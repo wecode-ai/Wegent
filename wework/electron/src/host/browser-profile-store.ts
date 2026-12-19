@@ -47,7 +47,10 @@ export class BrowserProfileStore {
   private revision = 0
   private preferences?: BrowserDisplayOptions
 
-  constructor(private readonly directory: string) {}
+  constructor(
+    private readonly directory: string,
+    private readonly onRulesChanged?: () => void
+  ) {}
 
   private db() {
     if (this.database) return this.database
@@ -74,6 +77,11 @@ export class BrowserProfileStore {
 
   get version() {
     return this.revision
+  }
+
+  private invalidateGrants() {
+    this.revision++
+    this.onRulesChanged?.()
   }
 
   private rulesFor(origins: Iterable<string>) {
@@ -191,20 +199,23 @@ export class BrowserProfileStore {
         throw new Error('Unknown website permission.')
       }
       const origin = normalizedOrigin(rule.origin)
-      if (decision === 'inherit')
-        this.db()
-          .prepare('DELETE FROM permissions WHERE origin=? AND permission=?')
-          .run(origin, permission)
-      else
-        this.db()
-          .prepare(
-            `INSERT INTO permissions VALUES (?,?,?,?) ON CONFLICT(origin,permission)
-      DO UPDATE SET decision=excluded.decision,updated=excluded.updated`
-          )
-          .run(origin, permission, decision, Date.now())
-      this.revision++
+      const db = this.db()
+      const { changes } =
+        decision === 'inherit'
+          ? db
+              .prepare('DELETE FROM permissions WHERE origin=? AND permission=?')
+              .run(origin, permission)
+          : db
+              .prepare(
+                `INSERT INTO permissions VALUES (?,?,?,?) ON CONFLICT(origin,permission)
+               DO UPDATE SET decision=excluded.decision,updated=excluded.updated
+               WHERE permissions.decision <> excluded.decision`
+              )
+              .run(origin, permission, decision, Date.now())
+      if (!changes) return this.listRules(origin)
       if (origin === '*') this.wildcardDecisions = undefined
       else this.decisions.delete(origin)
+      this.invalidateGrants()
       return this.listRules(origin)
     })
   }
@@ -220,7 +231,7 @@ export class BrowserProfileStore {
       if (!changes && since > 0) return false
       this.decisions.clear()
       this.wildcardDecisions = undefined
-      this.revision++
+      this.invalidateGrants()
       const after = this.rulesFor(origins)
       for (const { origin, permission, revoke } of grants) {
         // A timed clear preserves one-time consent unless it exposes a

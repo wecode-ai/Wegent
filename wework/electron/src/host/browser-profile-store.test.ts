@@ -1554,12 +1554,16 @@ function attachmentRequests(page: FakeWebContents) {
     const response = reply.mock.calls[0][0].responseHeaders ?? headers
     return response['Content-Disposition'][0]
   }
-  return { start, respond }
+  const failed = webRequest.onErrorOccurred.mock.lastCall![0]
+  return { start, respond, cancel: (id: number) => failed({ id }) }
 }
 
 test('checks a delayed agent attachment independently of a manual download of the same URL', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'browser-delayed-download-'))
-  const manager = new EmbeddedBrowserManager(directory)
+  const downloads: BrowserHostEvent[] = []
+  const manager = new EmbeddedBrowserManager(directory, event => {
+    if (event.type === 'download') downloads.push(event)
+  })
   const page = new FakeWebContents()
   const origin = 'https://example.test'
   const url = origin + '/report'
@@ -1567,7 +1571,7 @@ test('checks a delayed agent attachment independently of a manual download of th
   const download = on.mock.calls.findLast(([name]) => name === 'will-download')![1]
   const requests = attachmentRequests(page)
   const start = (id: number, target = url) => requests.start(id, target)
-  const finish = (id: number, target = url) => {
+  const finish = (id: number, target = url, sender: FakeWebContents | null = page) => {
     const disposition = target === url ? requests.respond(id) : ''
     const event = { preventDefault: vi.fn() }
     download(
@@ -1584,7 +1588,7 @@ test('checks a delayed agent attachment independently of a manual download of th
         on: vi.fn(),
         once: vi.fn(),
       },
-      page
+      sender
     )
     return event.preventDefault.mock.calls.length > 0
   }
@@ -1602,8 +1606,13 @@ test('checks a delayed agent attachment independently of a manual download of th
     page.emit('before-mouse-event', {}, { type: 'mouseDown' })
     start(1)
     start(3)
+    start(14)
     await manager.setSiteRule({ origin, permission: 'download', decision: 'block' })
     expect(finish(3)).toBe(false)
+    expect(finish(14, url, null)).toBe(false)
+    expect(downloads).toHaveLength(2)
+    expect(downloads[1].payload.nativeLabel).toBe(manager.state('tab').nativeLabel)
+    expect(finish(15, 'blob:' + origin + '/unknown', null)).toBe(true)
     expect(finish(1)).toBe(true)
     start(8, origin + '/user-redirect')
     manager.emitAgentState('tab', 'running', { action: 'inspect' })
@@ -1627,6 +1636,7 @@ test('checks a delayed agent attachment independently of a manual download of th
     const tab = manager.state('tab').nativeLabel
     const earlier = manager.downloads.watchNext(tab)
     start(5)
+    start(13)
     earlier.release()
     start(6)
     const approved = manager.downloads.watchNext(tab)
@@ -1639,6 +1649,13 @@ test('checks a delayed agent attachment independently of a manual download of th
       expect(finish(6)).toBe(true)
       const watch = manager.downloads.watchId(tab)
       expect(watch).toBeDefined()
+      // Saving the same rule or deleting an absent override preserves the grant.
+      await manager.setSiteRule({ origin, permission: 'download', decision: 'ask' })
+      await manager.setSiteRule({ origin, permission: 'upload', decision: 'inherit' })
+      expect(manager.downloads.watchId(tab)).toBe(watch)
+      // A detached response from an expired watch must not consume its successor.
+      expect(finish(13, url, null)).toBe(true)
+      expect(manager.downloads.watchId(tab)).toBe(watch)
       page.emit('before-input-event', {}, { type: 'keyDown', key: 'ArrowDown' })
       start(9)
       expect(finish(9)).toBe(false)
@@ -1652,7 +1669,16 @@ test('checks a delayed agent attachment independently of a manual download of th
       approved.release()
     }
 
-    for (const change of ['permission', 'page', 'reload', 'return']) {
+    for (const change of [
+      'permission',
+      'clear',
+      'handoff',
+      'page',
+      'reload',
+      'return',
+      'detached',
+      'cancelled',
+    ]) {
       const initial = change === 'page' ? source : origin
       page.commitUrl(initial)
       if (change === 'page')
@@ -1671,9 +1697,16 @@ test('checks a delayed agent attachment independently of a manual download of th
           start(11)
           if (change === 'permission') {
             await manager.setSiteRule({ origin, permission: 'download', decision: 'ask' })
-          } else if (change === 'page') page.commitUrl(origin)
-          else {
-            for (const destination of change === 'reload' ? [origin] : [source, origin]) {
+          } else if (change === 'clear') await manager.clearData(['permissions'])
+          else if (change === 'handoff') {
+            manager.startHandoff('tab')
+            manager.setAgentControlPaused('tab', true, true)
+            manager.setAgentControlPaused('tab', false)
+          } else if (change === 'page') {
+            page.commitUrl(origin)
+            expect(finish(11)).toBe(true)
+          } else {
+            for (const destination of change === 'return' ? [source, origin] : [origin]) {
               page.emit('did-start-navigation', {}, destination, false, true)
               page.commitUrl(destination)
               page.emit('did-navigate', {}, destination)
@@ -1682,7 +1715,8 @@ test('checks a delayed agent attachment independently of a manual download of th
             start(12)
             expect(finish(12)).toBe(false)
           }
-          expect(finish(11)).toBe(true)
+          // A reload can also abort the network request without a will-download event.
+          if (change === 'cancelled') requests.cancel(11)
           return { ok: true }
         },
         signal,
@@ -1692,6 +1726,9 @@ test('checks a delayed agent attachment independently of a manual download of th
       )
       expect(result).toMatchObject({ ok: false, error: { code: 'download_blocked' } })
       expect(manager.downloads.watchId(tab)).toBeUndefined()
+      // Revocation must settle before the server responds and still reject the late file.
+      if (change !== 'cancelled' && change !== 'page')
+        expect(finish(11, url, change === 'detached' ? null : page)).toBe(true)
     }
   } finally {
     await manager.stop()

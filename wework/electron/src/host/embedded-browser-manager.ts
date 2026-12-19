@@ -350,10 +350,11 @@ export class EmbeddedBrowserManager {
     private readonly annotationActive: (label: string) => boolean = () => false,
     private readonly onLabelChanged?: (label: string, next?: string) => void
   ) {
-    this.profile = new BrowserProfileStore(dataDirectory)
     this.downloads = new BrowserDownloads(dataDirectory, event =>
       this.emit('download', { ...event })
     )
+    // Every pending download grant is bound to the profile revision at dispatch.
+    this.profile = new BrowserProfileStore(dataDirectory, () => this.downloads.revokeWatches())
     this.history = new BrowserHistoryStore(join(dataDirectory, 'browser-history.json'))
     const browserSession = session.fromPartition(EMBEDDED_BROWSER_PARTITION)
     this.extensions = new BrowserExtensions(
@@ -384,12 +385,26 @@ export class EmbeddedBrowserManager {
       origin => permitsDownload(origin, false)
     )
     browserSession.on('will-download', (event, item, webContents) => {
-      const entry = this.tabs.byGuest(webContents.id)?.tab as BrowserEntry | undefined
-      const agentActiveAtResponse = Boolean(entry && this.agentOwnsInteraction(entry))
       const request = downloadAttribution(item)
+      const sender = webContents && !webContents.isDestroyed() ? webContents : undefined
+      // Chromium can detach the initiating frame before a delayed response arrives.
+      // Retain the original guest for manual Save As and download history.
+      const guestId = request?.guestId ?? sender?.id
+      const entry =
+        guestId === undefined
+          ? undefined
+          : (this.tabs.byGuest(guestId)?.tab as BrowserEntry | undefined)
+      if (guestId === undefined || (request && (!entry || (sender && sender.id !== guestId)))) {
+        event.preventDefault()
+        return
+      }
+      const agentActiveAtResponse = Boolean(entry && this.agentOwnsInteraction(entry))
       const agent = request?.agent ?? agentActiveAtResponse
       const watchId = entry && this.downloads.matchWatch(entry.nativeLabel, item, request, agent)
-      if (!this.downloads.acceptResponse(entry?.nativeLabel, item, watchId)) {
+      if (
+        (request?.watchId && request.watchId !== watchId) ||
+        !this.downloads.acceptResponse(entry?.nativeLabel, item, watchId)
+      ) {
         event.preventDefault()
         return
       }
@@ -401,9 +416,9 @@ export class EmbeddedBrowserManager {
         }
       }
       if (agent) {
-        if (!entry || request?.blocked) return denyDownload()
+        if (!entry || !sender || request?.blocked) return denyDownload()
         try {
-          const pageUrl = webContents.getURL()
+          const pageUrl = entry.contents.getURL()
           const pageOrigin =
             pageUrl && pageUrl !== 'about:blank' && !/^data:/i.test(pageUrl)
               ? siteAccessOrigin(pageUrl)
@@ -429,7 +444,8 @@ export class EmbeddedBrowserManager {
           return
         }
       }
-      this.downloadPolicy?.apply(item, webContents)
+      // Only a user download may consume a pending Save As for this guest and URL.
+      this.downloadPolicy?.apply(item, agent ? undefined : (sender ?? entry?.contents))
       if (event.defaultPrevented) {
         if (entry && watchId) this.downloads.rejectExpected(entry.nativeLabel, watchId)
         return
@@ -658,6 +674,7 @@ export class EmbeddedBrowserManager {
       const label = this.tabs.byGuest(contents.id)?.tab.label ?? normalizedLabel
       const entry = this.entries.get(label)
       if (entry?.contents === contents) {
+        this.downloads.revokeWatch(entry.nativeLabel)
         entry.deviceMetrics.dispose()
         this.capturing.delete(entry)
         this.lifecycle.forget(entry)
@@ -2301,6 +2318,7 @@ export class EmbeddedBrowserManager {
 
   startHandoff(label: string) {
     const entry = this.required(label)
+    this.downloads.revokeWatch(entry.nativeLabel)
     entry.agentAttributed = false
     const record = this.tabs.byGuest(entry.contents.id)
     entry.handoff = {
@@ -2659,6 +2677,7 @@ export class EmbeddedBrowserManager {
     const entry = this.entries.get(label)
     if (!entry) return
     if (expectedNativeLabel && entry.nativeLabel !== expectedNativeLabel) return
+    this.downloads.revokeWatch(entry.nativeLabel)
     entry.deviceMetrics.dispose()
     this.capturing.delete(entry)
     this.lifecycle.forget(entry)

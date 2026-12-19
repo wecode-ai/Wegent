@@ -426,16 +426,29 @@ export class EmbeddedBrowserBridge {
       canRead: access.canRead,
       siteUploadAllowed: access.allowUpload,
     }
-    const result = await this.dispatchGranted(
-      baseLabel,
-      label,
-      request,
-      signal,
-      mutating,
-      access,
-      approvalDeadline,
-      deadline
-    )
+    // A parallel attachment navigation must not inherit a click's download approval.
+    const navigation = ['open', 'navigate', 'reload', 'back', 'forward'].includes(request.action)
+    const lease =
+      navigation && this.browser.has(label)
+        ? await this.acquireMutationLease(label, request.action, 0, signal)
+        : null
+    if (lease && !lease.ok) return lease.response
+    let result: unknown
+    try {
+      if (lease && routeLabel(this.browser, baseLabel) !== label) return staleTab()
+      result = await this.dispatchGranted(
+        baseLabel,
+        label,
+        request,
+        signal,
+        mutating,
+        access,
+        approvalDeadline,
+        deadline
+      )
+    } finally {
+      lease?.release()
+    }
     if (
       request.action !== 'handoff' &&
       request.action !== 'newTab' &&

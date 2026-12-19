@@ -2261,18 +2261,23 @@ describe('EmbeddedBrowserBridge', () => {
         expect(browser.evaluate).toHaveBeenCalledTimes(1)
       })
       activeTabLabel = 'workspace-browser-relabeled'
-      const overlappingRelabeled = await fetch(`http://${identity.address}/browser`, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${identity.token}`,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({ action: 'fill', index: 2, text: 'second', timeoutMs: 60 }),
-      })
-      await expect(overlappingRelabeled.json()).resolves.toMatchObject({
-        ok: true,
-        data: { ok: false, error: { code: 'operation_in_flight' } },
-      })
+      for (const action of [
+        { action: 'fill', index: 2, text: 'second', timeoutMs: 60 },
+        { action: 'navigate', url: 'https://example.test/attachment' },
+      ]) {
+        const overlappingRelabeled = await fetch(`http://${identity.address}/browser`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${identity.token}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(action),
+        })
+        await expect(overlappingRelabeled.json()).resolves.toMatchObject({
+          ok: true,
+          data: { ok: false, error: { code: 'operation_in_flight' } },
+        })
+      }
       holdRelabelMutation.resolve({ ok: true, action: 'fill' })
       await expect((await relabeledFirstMutation).json()).resolves.toMatchObject({
         ok: true,

@@ -59,7 +59,6 @@ function isCorruptDatabase(error: unknown): boolean {
 export type DownloadResult = { record: BrowserDownloadRecord; cancelled: boolean } | 'blocked'
 interface PendingDownload {
   id: string
-  revoked?: boolean
   expectedUrl?: string
   accepts?: (item: DownloadItem) => boolean
   block: () => void
@@ -116,15 +115,21 @@ export class BrowserDownloads {
   }
 
   watchId(nativeLabel: string) {
-    const pending = this.pending.get(nativeLabel)
-    return pending?.revoked ? undefined : pending?.id
+    return this.pending.get(nativeLabel)?.id
   }
 
-  // Keep the ID to reject the original in-flight response. New requests
-  // from the replacement document must never be tagged with the old ID.
+  // Navigation can cancel the request entirely. Settle now, even if will-download
+  // never fires. A late response still carries the old watch ID.
   revokeWatch(nativeLabel: string) {
     const pending = this.pending.get(nativeLabel)
-    if (pending) pending.revoked = true
+    if (!pending) return
+    this.pending.delete(nativeLabel)
+    pending.block()
+  }
+
+  revokeWatches() {
+    for (const pending of this.pending.values()) pending.block()
+    this.pending.clear()
   }
 
   matchWatch(
@@ -144,10 +149,7 @@ export class BrowserDownloads {
   }
 
   rejectExpected(nativeLabel: string, watchId: string) {
-    const pending = this.pending.get(nativeLabel)
-    if (pending?.id !== watchId) return
-    this.pending.delete(nativeLabel)
-    pending.block()
+    if (this.watchId(nativeLabel) === watchId) this.revokeWatch(nativeLabel)
   }
 
   // Check a guarded response before applying a path or exposing it to download history.
@@ -155,16 +157,13 @@ export class BrowserDownloads {
     const pending = nativeLabel ? this.pending.get(nativeLabel) : undefined
     const initial = item.getURLChain()[0] ?? item.getURL()
     if (pending?.expectedUrl !== initial && initial.includes(this.exportFragment)) return false
-    if (!pending || pending.id !== watchId) return true
+    if (!nativeLabel || !pending || pending.id !== watchId) return true
     try {
-      if (!pending.revoked && (!pending.accepts || pending.accepts(item))) return true
+      if (!pending.accepts || pending.accepts(item)) return true
     } catch {
       // The tab or permission store may no longer be available.
     }
-    if (nativeLabel && this.pending.get(nativeLabel) === pending) {
-      this.pending.delete(nativeLabel)
-    }
-    pending.block()
+    this.rejectExpected(nativeLabel, watchId)
     return false
   }
 
@@ -503,7 +502,7 @@ export class BrowserDownloads {
     const activeDownloads = [...this.active.values()]
     this.active.clear()
     this.counts.clear()
-    this.pending.clear()
+    this.revokeWatches()
     this.tracked.clear()
     for (const { item } of activeDownloads) cancelUnfinishedDownload(item)
     return writeBrowserStore(this.db, () => {
