@@ -176,6 +176,7 @@ pub struct SocketRuntime {
     /// so the read is never queued behind the capability sync, exactly like
     /// the source's independent event-loop task.
     reconcile_jobs: mpsc::Sender<super::device_reconcile::ReconcileJob>,
+    pub(super) reconcile_cursors: wegent_runtime_execution::device_reconcile::ReconcileCursors,
     rpc_jobs: mpsc::Sender<RuntimeRpcCall>,
     /// Ordinary inbound adapter broadcasts, delivered locally to their room.
     emit_jobs: mpsc::Sender<redis_adapter::AdapterEmit>,
@@ -281,6 +282,7 @@ impl SocketRuntime {
                 jobs,
                 plugin_removal_jobs,
                 reconcile_jobs,
+                reconcile_cursors: Default::default(),
                 rpc_jobs,
                 emit_jobs,
                 auth_sync_jobs,

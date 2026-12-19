@@ -115,6 +115,7 @@ import {
   prepareRuntimeContinuationModel,
 } from './runtimeContinuationModel'
 import type { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
+import { hasProviderKeyPrefix } from '@wegent/chat-core/runtime-model-selection'
 import {
   inferRuntimeName,
   resolveAutomaticModel,
@@ -1452,7 +1453,14 @@ export function useWorkbenchRuntimeMessaging({
         )
         return false
       }
-      const runtime = options?.runtime ?? inferRuntimeName(selectedModel)
+      const runtime =
+        options?.runtime ??
+        (selectedModel
+          ? inferRuntimeName(selectedModel)
+          : executionModel.modelOptions?.providerInstanceId ||
+              hasProviderKeyPrefix(executionModel.modelId)
+            ? 'acp'
+            : inferRuntimeName(null))
       const friendlyTitle =
         typeof options?.origin?.generatedIssueTitle === 'string' && !options?.ephemeral
           ? titleModelForGeneration(preferences, modelSelection.models, executionModel)
@@ -1778,7 +1786,14 @@ export function useWorkbenchRuntimeMessaging({
         : null
       let rollbackPreparedRuntimeTask: (() => void | Promise<void>) | void
       try {
-        rollbackPreparedRuntimeTask = await options?.prepareRuntimeTask?.(optimisticAddress)
+        const prepared = await options?.prepareRuntimeTask?.(optimisticAddress)
+        if (typeof prepared === 'object') {
+          rollbackPreparedRuntimeTask = prepared.rollback
+          if (prepared.executionDeviceId)
+            createRequest.executionDeviceId = prepared.executionDeviceId
+        } else {
+          rollbackPreparedRuntimeTask = prepared
+        }
       } catch (error) {
         reportPreflightFailure('binding')
         const message = error instanceof Error ? error.message : '任务绑定失败'

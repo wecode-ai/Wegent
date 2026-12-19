@@ -110,7 +110,6 @@ impl ItemReadAccess {
             number,
             visibility,
             provider_is_local: self.provider() == "local",
-            created_by_user_id: 0,
             default_issue_security: default_issue_security(&self.project),
         }
     }

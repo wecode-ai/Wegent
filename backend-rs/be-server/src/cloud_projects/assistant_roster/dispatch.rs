@@ -264,9 +264,7 @@ async fn create_assistant_dispatch(
         .mysql
         .with_transaction(async |tx| {
             // Project locking serializes sequence allocation and intent requests.
-            let locked_project = store::locked(tx, "project", &access.project.id)
-                .await?
-                .ok_or(brz_mysql::MysqlError::RowNotFound)?;
+            let mut locked_project = issues::lock_issue_project(tx, &access.project.id).await?;
             if let Some(existing) = store::locked(tx, "assistant_dispatch", &dispatch_id).await? {
                 if existing.metadata.0["request_fingerprint"].as_str()
                     != Some(request_fingerprint.as_str())
@@ -309,7 +307,10 @@ async fn create_assistant_dispatch(
                     });
                 }
             }
-            let mut sequence = locked_project.next_item_number;
+            let mut sequence = issues::reserve_issue_numbers(
+                tx, &locked_project.id, &locked_project.name, &mut locked_project.project_key,
+                locked_project.next_item_number, selected.len() + 1,
+            ).await?;
             let root_context = json!({
                 "dispatch_id": dispatch_id,
                 "intent_id": request.intent_id,
@@ -565,11 +566,6 @@ async fn create_assistant_dispatch(
                     status: dispatch_status_for(entry, &request.risk_level).into(),
                 });
             }
-            tx.execute(
-                "UPDATE loop_items SET next_item_number=?,updated_at=UTC_TIMESTAMP(6) WHERE id=?",
-                (sequence, locked_project.id.as_str()),
-            )
-            .await?;
             let metadata = json!({
                 "intent_id": request.intent_id,
                 "root_issue_id": root.id,

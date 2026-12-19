@@ -19,6 +19,9 @@ use std::sync::Arc;
 pub struct AppState {
     /// Startup-owned, account-coalesced cold-history follow-up admission.
     pub builtin_history: wegent_plugin_runtime::BuiltinHistoryQueue,
+    /// Tracks cancellation-protected plugin write tasks so shutdown can close
+    /// admission and drain in-flight Redis lease cleanups cleanly.
+    pub plugin_write_tracker: Arc<wegent_plugin_runtime::PluginWriteTracker>,
     pub(crate) recovery_mode: crate::internal_callback::recovery::RecoveryMode,
     /// Weak access for response streams that outlive their request borrow.
     pub(crate) completion_app: std::sync::OnceLock<std::sync::Weak<AppState>>,
@@ -191,6 +194,7 @@ impl AppState {
             attachment_http: self.attachment_http.clone(),
             entity_resolvers: self.entity_resolvers.clone(),
             socketio_rpc: self.socketio_rpc.clone(),
+            write_tracker: Arc::clone(&self.plugin_write_tracker),
         }
     }
 

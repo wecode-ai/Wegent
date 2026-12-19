@@ -44,6 +44,13 @@ async fn verify(mysql: &MysqlService) {
         .await
         .unwrap();
     mysql.execute("INSERT INTO users VALUES (7,'Owner',true),(8,'Viewer',true),(9,'Outsider',true),(10,'Maintainer',true)", ()).await.unwrap();
+    mysql
+        .execute(
+            "CREATE TABLE namespace (id INT PRIMARY KEY, name VARCHAR(100) NOT NULL UNIQUE, is_active BOOL)",
+            (),
+        )
+        .await
+        .unwrap();
     mysql.execute("CREATE TABLE kinds (id BIGINT PRIMARY KEY,user_id INT,kind VARCHAR(50),name TEXT,namespace VARCHAR(100),json JSON,is_active BOOL,created_at DATETIME,updated_at DATETIME)", ()).await.unwrap();
     mysql.execute("CREATE TABLE resource_members (id BIGINT PRIMARY KEY AUTO_INCREMENT,resource_type VARCHAR(50),resource_id BIGINT,entity_type VARCHAR(50),entity_id VARCHAR(100),role VARCHAR(50),status VARCHAR(50),
         entity_display_name TEXT,user_id INT,invited_by_user_id INT,share_link_id INT,reviewed_by_user_id INT,
@@ -151,7 +158,8 @@ async fn verify_revocation_candidates(mysql: &MysqlService) {
       (1,'1001','agent',NULL,'pending_approval'),(2,'1001','agent',4001,'running'),
       (3,'1001','4001',NULL,'claimed'),(4,'1001',NULL,4001,'queued'),
       (5,'1002','agent',4001,'running'),(6,'1001','other',4002,'running'),
-      (7,'1001','agent',4001,'cancelled'),(8,'1001','agent',NULL,'waiting_runtime')",
+      (7,'1001','agent',4001,'cancelled'),(8,'1001','agent',NULL,'waiting_runtime'),
+      (9,'1001','agent',4001,'cancel_requested')",
             (),
         )
         .await
@@ -166,8 +174,11 @@ async fn verify_revocation_candidates(mysql: &MysqlService) {
             .await
             .unwrap()
     };
-    assert_eq!(affected(None).await, [(1,), (2,), (8,)]);
-    assert_eq!(affected(Some(4001)).await, [(1,), (2,), (3,), (4,), (8,)]);
+    assert_eq!(affected(None).await, [(1,), (2,), (8,), (9,)]);
+    assert_eq!(
+        affected(Some(4001)).await,
+        [(1,), (2,), (3,), (4,), (8,), (9,)]
+    );
 }
 
 async fn verify_project_invitation(mysql: &MysqlService) {

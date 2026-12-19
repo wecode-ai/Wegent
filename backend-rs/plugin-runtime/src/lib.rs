@@ -34,10 +34,11 @@ pub mod test_support;
 
 pub use plugins_installed::removal_sync::has_pending_removals;
 pub use plugins_installed::{
-    CapabilityDispatch, DispatchOutcome, PluginPreparation, builtin_plugin_names,
-    prepare_plugins_for_registered_device, prepare_plugins_for_registered_device_bound,
-    reconcile_builtin_for_device, record_registration_sync_result, refresh_builtin_history,
-    sync_registration_capabilities, sync_registration_capabilities_bound,
+    CapabilityDispatch, DispatchOutcome, PluginPreparation, PluginWriteTracker,
+    builtin_plugin_names, prepare_plugins_for_registered_device,
+    prepare_plugins_for_registered_device_bound, reconcile_builtin_for_device,
+    record_registration_sync_result, refresh_builtin_history, sync_registration_capabilities,
+    sync_registration_capabilities_bound,
 };
 
 #[derive(Clone)]
@@ -53,6 +54,7 @@ pub struct PluginState {
     pub attachment_http: brz_http::Client,
     pub entity_resolvers: permissions::EntityResolvers,
     pub socketio_rpc: Option<Arc<socketio_rpc::SocketIoRpc>>,
+    pub write_tracker: Arc<PluginWriteTracker>,
 }
 
 brz_http_server::registry!(

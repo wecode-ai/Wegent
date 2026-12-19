@@ -96,7 +96,7 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
     }
 
     /// Stop acquiring new keys at the shared deadline, then drain owned leases.
-    pub(super) async fn acquire_names_until(
+    pub(in crate::plugins_installed) async fn acquire_names_until(
         redis: Option<&'a R>,
         user_id: i64,
         names: Vec<String>,
@@ -119,23 +119,15 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         let wait_deadline = wait_deadline.filter(|_| names.len() == 1);
         let mut acquired: Option<Self> = None;
         for name in names {
-            let outcome = async {
-                let mut random = [0u8; 16];
-                getrandom::getrandom(&mut random)
-                    .map_err(|_| coordination_error("plugin_write_unavailable"))?;
-                let token = random.iter().map(|byte| format!("{byte:02x}")).collect();
-                let attempt_deadline = wait_deadline
-                    .unwrap_or_else(|| (Instant::now() + Duration::from_secs(1)).min(deadline));
-                Self::acquire_named_token(
-                    redis,
-                    user_id,
-                    &name,
-                    token,
-                    attempt_deadline,
-                    wait_deadline.is_none(),
-                )
-                .await
-            }
+            let attempt_deadline = wait_deadline
+                .unwrap_or_else(|| (Instant::now() + Duration::from_secs(1)).min(deadline));
+            let outcome = Self::acquire_single(
+                redis,
+                user_id,
+                &name,
+                wait_deadline.is_none(),
+                attempt_deadline,
+            )
             .await;
             match outcome {
                 Ok(lease) => match acquired.as_mut() {
@@ -165,13 +157,7 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         getrandom::getrandom(&mut random)
             .map_err(|_| coordination_error("plugin_write_unavailable"))?;
         let token = random.iter().map(|byte| format!("{byte:02x}")).collect();
-        let acquire_deadline = (Instant::now() + ACQUIRE_WAIT).min(deadline);
-        let attempt_deadline = if one_attempt {
-            (Instant::now() + Duration::from_secs(1)).min(deadline)
-        } else {
-            acquire_deadline
-        };
-        Self::acquire_named_token(redis, user_id, name, token, attempt_deadline, one_attempt).await
+        Self::acquire_named_token(redis, user_id, name, token, deadline, one_attempt).await
     }
 
     pub(crate) fn include(&mut self, mut other: Self) {
@@ -286,23 +272,7 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         deadline: Instant,
     ) -> MysqlResult<Self> {
         let single_installation = matches!(ids, Some([_]));
-        let started = Instant::now();
-        let (names, ids) = tokio::time::timeout_at(
-            deadline,
-            mysql.with_transaction(async |tx| installation_scope(tx, user_id, ids).await),
-        )
-        .await
-        .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")))
-        .inspect_err(|error| {
-            log_write_stage_error(
-                error,
-                user_id,
-                "installation_acquire",
-                "scope_mysql",
-                started,
-                Some(deadline),
-            );
-        })?;
+        let (names, ids) = installation_scope_until(mysql, user_id, ids, deadline).await?;
         let started = Instant::now();
         let lease = if single_installation {
             Self::acquire_receipt_names_until(redis, user_id, names, deadline).await
@@ -447,9 +417,17 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         let one_attempt = names.len() > 1;
         let deadline = Instant::now() + OPERATION_BUDGET;
         let mut acquired: Option<PluginWriteLease<'a, R>> = None;
+        let wait = if one_attempt {
+            Duration::from_secs(1)
+        } else {
+            ACQUIRE_WAIT
+        };
         for name in &names {
+            let attempt_deadline = (Instant::now() + wait).min(deadline);
             let lease =
-                match Self::acquire_single(redis, user_id, name, one_attempt, deadline).await {
+                match Self::acquire_single(redis, user_id, name, one_attempt, attempt_deadline)
+                    .await
+                {
                     Ok(lease) => lease,
                     Err(error) => {
                         if let Some(group) = acquired {
@@ -644,4 +622,109 @@ pub(super) fn check_revision_count(
         return Err(coordination_error("plugin_write_conflict"));
     }
     Ok(())
+}
+
+async fn installation_scope_until<M: Mysql>(
+    mysql: &M,
+    user_id: i64,
+    ids: Option<&[i64]>,
+    deadline: Instant,
+) -> MysqlResult<(Vec<String>, Vec<i64>)> {
+    let started = Instant::now();
+    tokio::time::timeout_at(
+        deadline,
+        mysql.with_transaction(async |tx| installation_scope(tx, user_id, ids).await),
+    )
+    .await
+    .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")))
+    .inspect_err(|error| {
+        log_write_stage_error(
+            error,
+            user_id,
+            "installation_acquire",
+            "scope_mysql",
+            started,
+            Some(deadline),
+        );
+    })
+}
+
+// One poll window per installation write. Ownership alternates between the
+// scheduler and its tracked attempt. No guard or acquired lease spans a delay.
+#[derive(Default)]
+pub(in crate::plugins_installed) struct BatchLeasePoll(std::sync::Mutex<Option<PendingLease>>);
+
+pub(super) struct PendingLease {
+    pub(super) name: String,
+    pub(super) ids: Vec<i64>,
+    pub(super) until: Instant,
+}
+
+impl BatchLeasePoll {
+    pub(in crate::plugins_installed) fn next_poll(&self) -> Option<Instant> {
+        let pending = self.0.lock().expect("exclusive batch poll");
+        pending
+            .as_ref()
+            .map(|poll| (Instant::now() + ACQUIRE_RETRY).min(poll.until))
+    }
+
+    pub(in crate::plugins_installed) async fn acquire<'a, M: Mysql, R: Redis>(
+        &self,
+        mysql: &M,
+        redis: Option<&'a R>,
+        user_id: i64,
+        ids: &[i64],
+        deadline: Instant,
+    ) -> MysqlResult<PluginWriteLease<'a, R>> {
+        let pending = self.0.lock().expect("exclusive batch poll").take();
+        let poll = if let Some(poll) = pending {
+            if Instant::now() >= poll.until {
+                return Err(coordination_error("plugin_write_busy"));
+            }
+            poll
+        } else {
+            let (mut names, ids) =
+                installation_scope_until(mysql, user_id, Some(ids), deadline).await?;
+            normalize_names(&mut names);
+            if names.len() > 1 {
+                return PluginWriteLease::acquire_names_until(
+                    redis,
+                    user_id,
+                    names,
+                    Duration::ZERO,
+                    deadline,
+                )
+                .await
+                .map(|lease| lease.for_installations(ids));
+            }
+            PendingLease {
+                name: names.pop().expect("normalized scope has a name"),
+                ids,
+                until: (Instant::now() + ACQUIRE_WAIT).min(deadline),
+            }
+        };
+        self.poll_single(redis, user_id, poll).await
+    }
+
+    pub(super) async fn poll_single<'a, R: Redis>(
+        &self,
+        redis: Option<&'a R>,
+        user_id: i64,
+        poll: PendingLease,
+    ) -> MysqlResult<PluginWriteLease<'a, R>> {
+        // Reuse the same scope as the blocking Redis loop. Once acquired,
+        // read_plugin_revisions rechecks the name and IDs inside the transaction.
+        let redis = redis.ok_or_else(|| coordination_error("plugin_write_unavailable"))?;
+        match PluginWriteLease::acquire_single(redis, user_id, &poll.name, true, poll.until).await {
+            Ok(lease) => Ok(lease.for_installations(poll.ids)),
+            Err(error) => {
+                if plugin_write_error_code(&error) == Some("plugin_write_busy")
+                    && Instant::now() < poll.until
+                {
+                    *self.0.lock().expect("exclusive batch poll") = Some(poll);
+                }
+                Err(error)
+            }
+        }
+    }
 }

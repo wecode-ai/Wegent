@@ -11,8 +11,8 @@ use wegent_project_coordination::project_chat_message::{
     shared_message_payload, utc_timestamp,
 };
 use wegent_project_coordination::{
-    project_issues::issue_status_event,
-    project_store::{DATABASE_NOW_SQL, default_status_name},
+    project_issues::{NEXT_ISSUE_NUMBER_SQL, issue_status_event, reserve_issue_numbers},
+    project_store::{DATABASE_NOW_SQL, LIVE as LIVE_PROJECT, default_status_name},
 };
 
 use crate::socketio::issue_discussion::publish_comment_on;
@@ -211,6 +211,9 @@ fn missing() -> FastApiError {
     FastApiError::detail(StatusCode::NOT_FOUND, "Issue not found")
 }
 fn internal(error: brz_mysql::MysqlError) -> FastApiError {
+    if let Some(conflict) = crate::cloud_projects::issue_creation::issue_number_conflict(&error) {
+        return conflict;
+    }
     tracing::error!(%error, "personal Issue storage failed");
     FastApiError::internal()
 }
@@ -1154,7 +1157,9 @@ struct ProjectInput {
 
 #[derive(FromMysqlRow)]
 struct TargetProject {
-    next_item_number: Option<i32>,
+    next_item_number: i64,
+    name: String,
+    project_key: String,
     metadata: Json<Value>,
 }
 
@@ -1173,7 +1178,17 @@ async fn editable_target(
     body: &ProjectInput,
 ) -> brz_mysql::MysqlResult<Option<EditableTarget>> {
     let id = body.project_id.parse().expect("validated project ID");
-    let project: Option<TargetProject> = tx.fetch_optional("SELECT next_item_number,COALESCE(metadata,JSON_OBJECT()) AS metadata FROM loop_items WHERE id=? AND resource_type='project' AND status='active' AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01')) FOR UPDATE", (body.project_id.as_str(),)).await?;
+    let project: Option<TargetProject> = tx
+        .fetch_optional(
+            format!(
+                "SELECT {NEXT_ISSUE_NUMBER_SQL} AS next_item_number,
+            COALESCE(name,'') AS name,COALESCE(project_key,'') AS project_key,
+            COALESCE(metadata,JSON_OBJECT()) AS metadata FROM loop_items
+            WHERE id=? AND resource_type='project' AND status='active' AND {LIVE_PROJECT} FOR UPDATE"
+            ),
+            (body.project_id.as_str(),),
+        )
+        .await?;
     let Some(project) = project else {
         return Ok(None);
     };
@@ -1253,7 +1268,7 @@ async fn move_to_project(
         None => editable_target(tx, user_id, body).await?,
     };
     let Some(EditableTarget {
-        project,
+        mut project,
         id: number,
         workspace_id,
         ..
@@ -1333,7 +1348,6 @@ async fn move_to_project(
     } else {
         requested_status
     };
-    let sequence = project.next_item_number.unwrap_or(1);
     let assignee_team = row
         .metadata
         .0
@@ -1396,9 +1410,13 @@ async fn move_to_project(
         ));
     }
     metadata["status_history"] = json!(status_history);
-    tx.execute(
-        "UPDATE loop_items SET next_item_number=? WHERE id=?",
-        (sequence + 1, body.project_id.as_str()),
+    let sequence = reserve_issue_numbers(
+        tx,
+        &body.project_id,
+        &project.name,
+        &mut project.project_key,
+        project.next_item_number,
+        1,
     )
     .await?;
     let required = crate::loop_node_storage::required_columns(tx).await?;

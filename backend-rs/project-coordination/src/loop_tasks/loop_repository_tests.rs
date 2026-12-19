@@ -142,13 +142,13 @@ async fn find_external_project_uses_the_labeled_projection() {
 #[tokio::test]
 async fn get_task_item_entity_inlines_the_item_id() {
     let mysql = crate::sql_test_support::KindQueryCapture::default();
-    let item = LoopItemRepository::new(&mysql)
-        .get_task_item_entity("WEGENTF6A670-261")
+    let item = entities::get_task_item_entity_on(&mut &mysql, "WEGENTF6A670-261")
         .await
         .expect("captured");
     assert!(item.is_none());
     let queries = mysql.queries();
     assert_eq!(queries.len(), 1);
+    assert_eq!(queries[0].args, 0);
     assert!(
         queries[0]
             .sql

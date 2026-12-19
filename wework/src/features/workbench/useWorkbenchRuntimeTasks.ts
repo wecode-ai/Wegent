@@ -181,7 +181,8 @@ export function useWorkbenchRuntimeTasks({
   const searchRuntimeTranscriptForPane = useCallback(
     async (
       address: RuntimeTaskAddress,
-      query: string
+      query: string,
+      options?: { outcomeOnly?: boolean }
     ): Promise<RuntimeTranscriptSearchResponse> => {
       const startedAt = performance.now()
       try {
@@ -189,6 +190,7 @@ export function useWorkbenchRuntimeTasks({
           ...address,
           query,
           limit: 250,
+          ...(options?.outcomeOnly ? { outcomeOnly: true } : {}),
         })
       } catch (error) {
         logRuntimeTaskCreateStage('pane-transcript-search-failed', {

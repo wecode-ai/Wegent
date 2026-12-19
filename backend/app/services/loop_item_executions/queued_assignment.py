@@ -12,6 +12,7 @@ from app.services.collaboration_revocation import execution_authorized
 from app.services.device.runtime_route import normalize_execution_device_id
 from app.services.execution_permission_scope import execution_resource_scope
 from app.services.loop_item_executions.assignment import prepare_assignment
+from app.services.loop_item_executions.cancellation import REVOCATION_NOTE_PREFIX
 from app.services.loop_item_executions.notification import notify_execution_lifecycle
 
 if TYPE_CHECKING:
@@ -199,8 +200,12 @@ def prepare_queued_assignments(
             db.rollback()
             continue
         if not execution_authorized(db, row):
-            service.cancel(
-                db, execution_id=row.id, note="Execution authorization revoked"
+            service._cancel_before_start(
+                db,
+                row,
+                REVOCATION_NOTE_PREFIX + "issue_or_resource_unavailable",
+                commit=True,
+                locked=True,
             )
             continue
         try:

@@ -6,9 +6,12 @@ import {
   modelMessageText,
   requestContainsToolOutput,
   selectTool,
+  toolOutputText,
 } from './response-protocol.mjs'
 import { isCollaborationSubagentRequest } from './subagent-request.mjs'
 
+const FIX = '已按评审意见修复，请复审。'
+const REVIEW = '已在原会话复审修复。'
 const CHILD = 'late_check'
 const EARLY = '已委派检查，结果还没返回。'
 const RESULT = '已核验子代理结果并完成后续处理。'
@@ -28,6 +31,26 @@ export function createNativeSubagentResumeStory() {
       const input = (body.input ?? []).filter(item => item.role === 'user').map(modelMessageText)
       const current = input.findLast(message => /late-native-(manual|assignment)-\d+/.test(message))
       if (!current?.includes(run.marker)) return false
+      if (current.includes(FIX)) {
+        assert.ok(run.followId)
+        const closed = toolOutputText(body, 'review-close')
+        if (!closed) {
+          reply(
+            response,
+            mcpToolRequestEvents(body, {
+              toolName: 'unfollow_issue',
+              directToolName: 'mcp__wework_stand_in__unfollow_issue',
+              searchCallId: 'review-close-search',
+              toolCallId: 'review-close',
+              argumentsValue: { followId: run.followId },
+            }).events
+          )
+          return true
+        }
+        assert.equal(JSON.parse(closed).closed, true)
+        reply(response, [assistantMessage(REVIEW)])
+        return true
+      }
       if (!run.spawned) {
         run.spawned = true
         reply(
@@ -71,6 +94,31 @@ export function createNativeSubagentResumeStory() {
           }).events
         )
         return true
+      }
+      if (run.issue) {
+        const receipt = toolOutputText(body, 'review-follow')
+        if (!receipt) {
+          reply(
+            response,
+            mcpToolRequestEvents(body, {
+              toolName: 'follow_issue',
+              directToolName: 'mcp__wework_stand_in__follow_issue',
+              searchCallId: 'review-follow-search',
+              toolCallId: 'review-follow',
+              argumentsValue: {
+                projectStore: 'cloud',
+                projectId: run.projectId,
+                issueId: run.issue.id,
+              },
+            }).events
+          )
+          return true
+        }
+        const { follow } = JSON.parse(receipt)
+        assert.equal(follow.source.id, run.issue.id)
+        assert.equal(follow.taskId, run.taskId)
+        assert.ok(follow.id)
+        run.followId = follow.id
       }
       reply(response, [assistantMessage(RESULT)])
       return true
@@ -135,6 +183,7 @@ export function createNativeSubagentResumeStory() {
           rows => rows.length === 1,
           'The human assignment must automatically start the Issue assistant'
         )
+        run.taskId = binding.task_id
         await releaseChild(binding.task_id)
         const updated = await request(`/v1/loop-items/${issue.id}`)
         assert.equal(String(updated.assignee_user_id), String(participant.id))
@@ -146,6 +195,29 @@ export function createNativeSubagentResumeStory() {
         )
         assert.equal(comments.filter(row => row.body === RESULT).length, 1)
         assert.equal((await request(`/v1/loop-items/${issue.id}/tasks`)).length, 1)
+        const before = await waitIdle(binding.task_id, 'The reviewer must finish the handoff')
+        const path = `/v1/cloud-projects/${project.id}/loop-items/${issue.id}/activity-comments`
+        const fix = await request(path, { body: `${run.marker} ${FIX}` }, participantToken)
+        assert.equal(fix.mentions?.length ?? 0, 0)
+        assert.ok(!fix.reply_to_comment_id)
+        const reviews = await until(
+          () => request(path),
+          rows => rows.some(row => row.body === REVIEW),
+          'Explicit feedback after reassignment must resume the original reviewer'
+        )
+        assert.equal(reviews.filter(row => row.body === REVIEW).length, 1)
+        const after = await waitIdle(binding.task_id, 'The re-review must finish')
+        assert.equal(after.threadId, before.threadId)
+        assert.ok(
+          JSON.stringify(
+            await rpc('runtime.tasks.transcript', { taskId: binding.task_id })
+          ).includes(REVIEW)
+        )
+        assert.equal((await request(`/v1/loop-items/${issue.id}/tasks`)).length, 1)
+        assert.equal(
+          String((await request(`/v1/loop-items/${issue.id}`)).assignee_user_id),
+          String(participant.id)
+        )
       } finally {
         run?.childResponse?.destroy()
         run = undefined

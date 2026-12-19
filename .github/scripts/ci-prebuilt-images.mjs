@@ -29,6 +29,7 @@ const definitions = {
       "backend-rs/src/task_export_docx/templates/thumbnail.jpeg",
       "shared/rust",
       "shared/assets/calendars",
+      "shared/data/collaboration-team.sql",
       "packages/smart-app-sdk/wegent.js",
       "wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json",
       ".github/ci/rust-toolchain",
@@ -78,7 +79,18 @@ function backendLibraries(directory) {
     .map((entry) => `backend-rs/${entry.name}`);
 }
 
-export function prebuiltImage(kind, owner, baseImage = "", directory = root) {
+// A PR can consume the published base recipe only if every dependency stage
+// matches byte-for-byte. All manifests and the pinned base image still come
+// from the current checkout.
+function executorRecipe(current, base) {
+  const boundary = "\nFROM ${DEPS_IMAGE} AS builder\n";
+  const end = current.indexOf(boundary);
+  if (end > 0 && base.indexOf(boundary) === end &&
+      current.subarray(0, end).equals(base.subarray(0, end))) return base;
+  return current;
+}
+
+export function prebuiltImage(kind, owner, baseImage = "", directory = root, baseRecipe) {
   const definition = definitions[kind];
   if (!definition) throw new Error(`Unsupported prebuilt image: ${kind}`);
   if (!/^[a-z0-9][a-z0-9-]*$/i.test(owner))
@@ -102,10 +114,13 @@ export function prebuiltImage(kind, owner, baseImage = "", directory = root) {
     );
   }
   for (const input of [...new Set(inputs)].sort()) {
+    const bytes = readFileSync(resolve(directory, input));
     hash
       .update(input)
       .update("\0")
-      .update(readFileSync(resolve(directory, input)))
+      .update(kind === "executor-deps" && input === definition.dockerfile && baseRecipe
+        ? executorRecipe(bytes, baseRecipe)
+        : bytes)
       .update("\0");
   }
   const image = `ghcr.io/${owner.toLowerCase()}/wegent-ci-${kind}:v1-${hash.digest("hex")}`;
@@ -124,5 +139,8 @@ if (
 ) {
   const [kind, owner = process.env.GITHUB_REPOSITORY_OWNER, baseImage = ""] =
     process.argv.slice(2);
-  console.log(JSON.stringify(prebuiltImage(kind, owner, baseImage)));
+  const baseRecipe = process.env.EXECUTOR_BASE_RECIPE
+    ? Buffer.from(process.env.EXECUTOR_BASE_RECIPE, "base64")
+    : undefined;
+  console.log(JSON.stringify(prebuiltImage(kind, owner, baseImage, root, baseRecipe)));
 }

@@ -347,6 +347,37 @@ it('updates only affected group views on page append and keeps earlier snapshots
   }
 })
 
+it('shows only directly invited issues outside the project catalog and drops revoked access', () => {
+  const store = new PersonalHomeGroupStore({
+    projects: [],
+    userId: 8,
+    assignedOnly: false,
+    showCompleted: false,
+    workbenchScope: 'participating',
+    order: 'attention',
+  })
+  const guest = {
+    ...issue('shared'),
+    cloud_project_id: 'outside',
+    invited_only: true,
+    can_view_detail: true,
+  }
+  const pages = [
+    [
+      guest,
+      { ...guest, id: 'hidden', can_view_detail: false },
+      { ...guest, id: 'other', invited_only: false },
+    ],
+  ]
+  const reset = { kind: 'reset' } as const
+  const initial = store.sync(pages, reset)
+  expect(initial.visibleCount).toBe(1)
+  expect(initial.groups.getAt(0)?.project).toBeNull()
+  expect(initial.groups.getAt(0)?.getAt(0)).toBe(guest)
+  const revoked = { ...guest, invited_only: false, can_view_detail: false }
+  expect(store.sync(pages, { kind: 'upsert', prev: reset, items: [revoked] }).visibleCount).toBe(0)
+})
+
 it('partitions mixed pages and rechecks pinned items after a status change on My work', () => {
   const local = { id: 'local', project_store: 'local' } as CollaborationProject
   const cloud = { id: 'cloud', current_user_id: 8 } as CollaborationProject

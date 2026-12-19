@@ -39,7 +39,7 @@ export function composerAppsFromRuntimeSnapshot(
     store.map(plugin => toWegentStoreInstalledPlugin(plugin, snapshot.store.storePath, translate))
   )
   return buildComposerPluginInventory({
-    deviceId,
+    deviceId: snapshot.cloudInventoryDeviceId ?? deviceId,
     apps: snapshot.apps,
     localInstalledPlugins: local,
     cloudInstalledPlugins: snapshot.cloudInstalledPlugins,

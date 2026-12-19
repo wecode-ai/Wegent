@@ -59,6 +59,12 @@ path = "/api/v1/git-connections/hooks/:id"
 [[routes]]
 methods = ["GET"]
 path = "/api/users/me"
+[[routes]]
+methods = ["GET"]
+path = "/api/users/me/managed-plugins"
+[[routes]]
+methods = ["GET", "PUT"]
+path = "/api/admin/managed-plugins"
 #[[routes]]
 #methods = ["GET"]
 #path = "/api/users/features"
@@ -1444,6 +1450,10 @@ path = "/api/v1/cloud-projects/:project_id/files"
 [[routes]]
 methods = ["GET"]
 path = "/api/v1/cloud-projects/:project_id/loop-items/:item_id/activity-comments"
+
+[[routes]]
+methods = ["DELETE"]
+path = "/api/v1/cloud-projects/:project_id/loop-items/:item_id/activity-comments/:message_id"
 
 [[routes]]
 methods = ["POST"]

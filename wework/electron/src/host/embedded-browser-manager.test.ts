@@ -1149,6 +1149,257 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     }
   })
 
+  test('forwards page-find shortcuts from focused visible browser guests and focuses host', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
+    const events: BrowserHostEvent[] = []
+    const host = Object.assign(new FakeWebContents(), { focus: vi.fn() })
+    let annotating = false
+    const manager = new EmbeddedBrowserManager(
+      directory,
+      event => events.push(event),
+      undefined,
+      undefined,
+      undefined,
+      label => annotating && label === input.label
+    )
+    const contents = Object.assign(new FakeWebContents(), {
+      isFocused: vi.fn(() => true),
+      hostWebContents: host,
+    })
+    contents.loadURL.mockImplementation(async url => {
+      contents.commitUrl(url)
+    })
+    const input = {
+      label: 'workspace-browser-collaboration-1',
+      url: 'https://example.com',
+      bounds: { x: 0, y: 0, width: 640, height: 480 },
+      visible: true,
+      navigateExisting: true,
+      rightWorkspacePanel: false,
+      pageFindEnabled: true,
+    }
+    manager.attach(input.label, contents as unknown as WebContents)
+    try {
+      const state = await manager.open(input)
+      const isMac = process.platform === 'darwin'
+      const findKey = {
+        key: 'f',
+        code: 'KeyF',
+        meta: isMac,
+        control: !isMac,
+      }
+      const nextKey = {
+        key: 'g',
+        code: 'KeyG',
+        meta: isMac,
+        control: !isMac,
+      }
+      const previousKey = { ...nextKey, shift: true }
+      const escape = { key: 'Escape', code: 'Escape' }
+      const findEvents = () => events.filter(event => event.type === 'find-request')
+
+      for (const open of [false, true]) {
+        manager.setFindOpen(input.label, open, true)
+        annotating = true
+        for (const key of [findKey, nextKey, previousKey, escape, { key: 'F3', code: 'F3' }]) {
+          expect(emitBeforeInput(contents, key).preventDefault).not.toHaveBeenCalled()
+        }
+        expect(host.focus).not.toHaveBeenCalled()
+        expect(findEvents()).toHaveLength(0)
+        annotating = false
+        expect(
+          emitBeforeInput(contents, { ...findKey, isAutoRepeat: true }).preventDefault
+        ).toHaveBeenCalledOnce()
+      }
+      manager.setFindOpen(input.label, false, false)
+      expect(emitBeforeInput(contents, findKey).preventDefault).not.toHaveBeenCalled()
+      expect(emitBeforeInput(contents, escape).preventDefault).not.toHaveBeenCalled()
+      expect(host.focus).not.toHaveBeenCalled()
+      manager.setFindOpen(input.label, false, true)
+
+      // The page owns Escape and match navigation while page find is closed.
+      expect(emitBeforeInput(contents, escape).preventDefault).not.toHaveBeenCalled()
+      expect(emitBeforeInput(contents, nextKey).preventDefault).not.toHaveBeenCalled()
+      expect(emitBeforeInput(contents, previousKey).preventDefault).not.toHaveBeenCalled()
+      if (!isMac) {
+        expect(
+          emitBeforeInput(contents, { key: 'F3', code: 'F3' }).preventDefault
+        ).not.toHaveBeenCalled()
+      }
+
+      expect(emitBeforeInput(contents, findKey).preventDefault).toHaveBeenCalledOnce()
+      expect(
+        emitBeforeInput(contents, { ...findKey, isAutoRepeat: true }).preventDefault
+      ).toHaveBeenCalledOnce()
+      manager.setFindOpen(input.label, true, true)
+      expect(emitBeforeInput(contents, nextKey).preventDefault).toHaveBeenCalledOnce()
+      expect(
+        emitBeforeInput(contents, { ...nextKey, isAutoRepeat: true }).preventDefault
+      ).toHaveBeenCalledOnce()
+      expect(emitBeforeInput(contents, previousKey).preventDefault).toHaveBeenCalledOnce()
+      expect(contents.hostWebContents.focus).toHaveBeenCalledTimes(1)
+
+      const expectedFindEvents = [
+        { label: input.label, nativeLabel: state.nativeLabel, action: 'open' },
+        { label: input.label, nativeLabel: state.nativeLabel, action: 'next' },
+        { label: input.label, nativeLabel: state.nativeLabel, action: 'previous' },
+      ]
+      if (!isMac) {
+        expect(
+          emitBeforeInput(contents, { key: 'F3', code: 'F3' }).preventDefault
+        ).toHaveBeenCalledOnce()
+        expect(
+          emitBeforeInput(contents, { key: 'F3', code: 'F3', shift: true }).preventDefault
+        ).toHaveBeenCalledOnce()
+        expectedFindEvents.push(
+          { label: input.label, nativeLabel: state.nativeLabel, action: 'next' },
+          { label: input.label, nativeLabel: state.nativeLabel, action: 'previous' }
+        )
+      } else {
+        expect(
+          emitBeforeInput(contents, { key: 'F3', code: 'F3' }).preventDefault
+        ).not.toHaveBeenCalled()
+      }
+      expect(emitBeforeInput(contents, escape).preventDefault).toHaveBeenCalledOnce()
+      expect(
+        emitBeforeInput(contents, { ...escape, isAutoRepeat: true }).preventDefault
+      ).toHaveBeenCalledOnce()
+      expectedFindEvents.push({
+        label: input.label,
+        nativeLabel: state.nativeLabel,
+        action: 'close',
+      })
+      expect(findEvents().map(event => event.payload)).toEqual(expectedFindEvents)
+      expect(contents.hostWebContents.focus).toHaveBeenCalledTimes(1)
+      manager.setFindOpen(input.label, false, true)
+      expect(emitBeforeInput(contents, escape).preventDefault).not.toHaveBeenCalled()
+      manager.setFindOpen(input.label, true, true)
+      for (const extra of [
+        { isComposing: true },
+        { shift: true },
+        { alt: true },
+        { meta: true },
+        { control: true },
+        { type: 'keyUp' },
+      ]) {
+        expect(
+          emitBeforeInput(contents, { ...escape, ...extra }).preventDefault
+        ).not.toHaveBeenCalled()
+      }
+
+      for (const extra of [
+        { isComposing: true },
+        { shift: true },
+        { alt: true },
+        { type: 'keyUp' },
+      ]) {
+        expect(
+          emitBeforeInput(contents, { ...findKey, ...extra }).preventDefault
+        ).not.toHaveBeenCalled()
+      }
+      for (const extra of [{ isComposing: true }, { alt: true }, { type: 'keyUp' }]) {
+        expect(
+          emitBeforeInput(contents, { ...nextKey, ...extra }).preventDefault
+        ).not.toHaveBeenCalled()
+      }
+
+      manager.setBounds(input.label, input.bounds, false)
+      expect(emitBeforeInput(contents, escape).preventDefault).not.toHaveBeenCalled()
+      expect(emitBeforeInput(contents, findKey).preventDefault).not.toHaveBeenCalled()
+      expect(emitBeforeInput(contents, nextKey).preventDefault).not.toHaveBeenCalled()
+      expect(emitBeforeInput(contents, previousKey).preventDefault).not.toHaveBeenCalled()
+
+      manager.setBounds(input.label, input.bounds, true)
+      contents.isFocused.mockReturnValue(false)
+      expect(emitBeforeInput(contents, escape).preventDefault).not.toHaveBeenCalled()
+      expect(emitBeforeInput(contents, findKey).preventDefault).not.toHaveBeenCalled()
+      expect(emitBeforeInput(contents, nextKey).preventDefault).not.toHaveBeenCalled()
+      expect(emitBeforeInput(contents, previousKey).preventDefault).not.toHaveBeenCalled()
+
+      contents.isFocused.mockReturnValue(true)
+      await manager.open({ ...input, pageFindEnabled: false })
+      expect(emitBeforeInput(contents, escape).preventDefault).not.toHaveBeenCalled()
+      expect(emitBeforeInput(contents, findKey).preventDefault).not.toHaveBeenCalled()
+      expect(emitBeforeInput(contents, nextKey).preventDefault).not.toHaveBeenCalled()
+      expect(emitBeforeInput(contents, previousKey).preventDefault).not.toHaveBeenCalled()
+      expect(findEvents()).toHaveLength(expectedFindEvents.length)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test('prefers configured right-panel shortcuts over page find in focused guests', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
+    const events: BrowserHostEvent[] = []
+    const host = new FakeWebContents()
+    const manager = new EmbeddedBrowserManager(
+      directory,
+      event => events.push(event),
+      undefined,
+      undefined,
+      id => (id === host.id ? 'main' : null)
+    )
+    const contents = Object.assign(new FakeWebContents(), {
+      isFocused: vi.fn(() => true),
+      hostWebContents: host,
+    })
+    contents.loadURL.mockImplementation(async url => {
+      contents.commitUrl(url)
+    })
+    const input = {
+      label: 'workspace-browser-panel-find',
+      url: 'https://example.com',
+      bounds: { x: 0, y: 0, width: 640, height: 480 },
+      visible: true,
+      navigateExisting: true,
+      rightWorkspacePanel: true,
+      pageFindEnabled: true,
+    }
+    manager.attach(input.label, contents as unknown as WebContents)
+    try {
+      const state = await manager.open(input)
+      const isMac = process.platform === 'darwin'
+      const findKey = {
+        key: 'f',
+        code: 'KeyF',
+        meta: isMac,
+        control: !isMac,
+      }
+      const nextKey = {
+        key: 'g',
+        code: 'KeyG',
+        meta: isMac,
+        control: !isMac,
+      }
+      const findEvents = () => events.filter(event => event.type === 'find-request')
+      const toggleEvents = () => events.filter(event => event.type === 'toggle-panel-request')
+
+      manager.setRightPanelShortcut('main', isMac ? 'Command+F' : 'Control+F')
+      expect(emitBeforeInput(contents, findKey).preventDefault).toHaveBeenCalledOnce()
+      expect(findEvents()).toHaveLength(0)
+      expect(toggleEvents().map(event => event.payload)).toEqual([
+        { label: input.label, nativeLabel: state.nativeLabel },
+      ])
+
+      manager.setRightPanelShortcut('main', isMac ? 'Command+G' : 'Control+G')
+      expect(emitBeforeInput(contents, nextKey).preventDefault).toHaveBeenCalledOnce()
+      expect(findEvents()).toHaveLength(0)
+      expect(toggleEvents()).toHaveLength(2)
+
+      manager.setRightPanelShortcut('main', null)
+      expect(emitBeforeInput(contents, findKey).preventDefault).toHaveBeenCalledOnce()
+      expect(emitBeforeInput(contents, nextKey).preventDefault).not.toHaveBeenCalled()
+      manager.setFindOpen(input.label, true, true)
+      expect(emitBeforeInput(contents, nextKey).preventDefault).toHaveBeenCalledOnce()
+      expect(findEvents().map(event => event.payload)).toEqual([
+        { label: input.label, nativeLabel: state.nativeLabel, action: 'open' },
+        { label: input.label, nativeLabel: state.nativeLabel, action: 'next' },
+      ])
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   test('shows the browser context menu and routes its actions', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
     const events: BrowserHostEvent[] = []

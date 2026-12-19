@@ -107,6 +107,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   )
   const {
     draft: issueDraft,
+    getDescriptionBase,
     getDraft,
     setField: setIssueDraftField,
     dirty: issueDirty,
@@ -298,7 +299,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     projectMembers,
     projectAgents,
     projectGroups,
-    wegentTeams,
     refreshExecutionArtifacts,
     openDelivery,
   } = collections
@@ -727,9 +727,12 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
 
   async function saveDetails() {
     if (!item || !editable || descriptionBodyMissing || !descriptionDirty || savingDescription) return
-    const updated = await fieldSaves.save('description', source =>
-      persistIssueDetailFields(source, { description }, editorPort.issues)
-    )
+    const base = getDescriptionBase()
+    const updated = await fieldSaves.save('description', source => {
+      const original =
+        base && source.description !== base.description ? { ...source, ...base } : source
+      return persistIssueDetailFields(original, { description }, editorPort.issues)
+    })
     if (updated && readFirst && getDraft().description === description) {
       setEditingContent(false)
       setDescriptionExpanded(false)
@@ -904,7 +907,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     projectMembers,
     projectAgents,
     projectGroups,
-    wegentTeams,
     refreshExecutionArtifacts,
     openDelivery,
     editingDelivery,

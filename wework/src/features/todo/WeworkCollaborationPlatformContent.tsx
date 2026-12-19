@@ -272,6 +272,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
         undefined,
         {
           userId: Number(cloudConnection.user?.id ?? props.user.id),
+          devices: props.devices,
           standInApi: props.services.standInApi,
           personalAssistantAccountApi: props.services.personalAssistantAccountApi,
           getLocalRuntimeSidebarIdentity: props.services.getLocalRuntimeSidebarIdentity,
@@ -280,6 +281,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
     [
       cloudConnection.user?.id,
       props.user.id,
+      props.devices,
       props.services.standInApi,
       props.services.personalAssistantAccountApi,
       props.services.getLocalRuntimeSidebarIdentity,

@@ -100,7 +100,8 @@ it('updates offered resources on return from delegation without reloading naviga
   const market = { ...location, rootView: 'agents' as const, workspaceId: null, projectId: null }
   const before = { id: 'agent', hasFixedModel: true, hasFixedDevice: false }
   const after = { id: 'agent', hasFixedModel: false, hasFixedDevice: true }
-  const list = vi.fn()
+  const list = vi
+    .fn()
     .mockResolvedValueOnce({ agents: [before], execution_environments: [] })
     .mockResolvedValue({ agents: [after], execution_environments: [] })
   api.resources = { list } as unknown as NonNullable<SharedWorkspaceApi['resources']>
@@ -142,14 +143,20 @@ it('keeps discovery selected when a slower management request finishes', async (
   api.resources = { list } as unknown as NonNullable<SharedWorkspaceApi['resources']>
   await render([api], { ...location, rootView: 'agents', projectId: null, workspaceId: null })
   let finish!: () => void
-  list.mockReturnValueOnce(new Promise(resolve => {
-    finish = () => resolve({ ...empty, agents: [{ id: 'local', location: 'local' }] })
-  }))
+  list.mockReturnValueOnce(
+    new Promise(resolve => {
+      finish = () => resolve({ ...empty, agents: [{ id: 'local', location: 'local' }] })
+    })
+  )
   await act(async () => commands.selectAgentScope('mine'))
   expect(currentState()).toMatchObject({ agentScope: 'mine', marketPending: true, loading: false })
   await act(async () => commands.selectAgentScope('all'))
   await act(async () => finish())
-  expect(currentState()).toMatchObject({ agentScope: 'all', marketPending: false, resources: empty })
+  expect(currentState()).toMatchObject({
+    agentScope: 'all',
+    marketPending: false,
+    resources: empty,
+  })
 })
 
 it('shows the market before navigation settles and keeps its cards on a failed refresh', async () => {
@@ -315,6 +322,40 @@ it.each([
     expect(localApi.workspaces!.list).toHaveBeenCalledOnce()
   }
 )
+
+it('rechecks cloud membership on directory reentry without reloading the local catalog', async () => {
+  const original = {
+    ...project,
+    project_store: 'backend' as const,
+    version: 3,
+    access_role: 'Maintainer' as const,
+  }
+  const invited = { ...original, id: 'invited' }
+  const localProject = { ...original, id: 'local-project', project_store: 'local' as const }
+  const cloud = apiFor(cloudWorkspace, [original])
+  const local = apiFor(localWorkspace, [localProject])
+  local.projects.location = 'local'
+  const home = { ...location, projectId: null, workspaceId: null }
+  const directory = { ...home, rootView: 'projects' as const }
+  await render([local, cloud], home)
+  vi.mocked(cloud.projects.list).mockResolvedValueOnce([
+    { ...original, access_role: 'Viewer' },
+    invited,
+  ])
+  await render([local, cloud], directory)
+  expect(currentState().projects).toEqual([
+    localProject,
+    { ...original, access_role: 'Viewer' },
+    invited,
+  ])
+  await render([local, cloud], home)
+  vi.mocked(cloud.projects.list).mockResolvedValueOnce([invited])
+  await render([local, cloud], directory)
+  expect(currentState().projects).toEqual([localProject, invited])
+  expect(cloud.projects.list).toHaveBeenCalledTimes(3)
+  for (const list of [local.projects.list, local.workspaces!.list, cloud.workspaces!.list])
+    expect(list).toHaveBeenCalledOnce()
+})
 
 it('reuses the cache when the navigation source identities are unchanged', async () => {
   const cloudApi = apiFor(cloudWorkspace, [project])

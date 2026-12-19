@@ -224,9 +224,10 @@ pub(crate) async fn load_plugins_payload(
     versioned: bool,
 ) -> Result<BoundPluginSnapshot, FastApiError> {
     if versioned {
+        let tracker = std::sync::Arc::clone(&state.write_tracker);
         let state = state.clone();
         let binding = binding.clone();
-        write_coordination::complete_plugin_write(async move {
+        write_coordination::complete_plugin_write(&tracker, async move {
             Ok(load_versioned_plugins_payload(&state, user_id, &binding).await)
         })
         .await
@@ -257,9 +258,10 @@ async fn record_reconciliation_result(
     payload: Value,
     result: SyncResult,
 ) -> Result<(Option<Value>, SyncResult), FastApiError> {
+    let tracker = std::sync::Arc::clone(&state.write_tracker);
     let state = state.clone();
     let binding = binding.clone();
-    write_coordination::complete_plugin_write(async move {
+    write_coordination::complete_plugin_write(&tracker, async move {
         let latest = retry_reconciliation_receipt(|| {
             persist_reconciliation_result(&state, user_id, &binding, &payload, &result)
         })
@@ -352,9 +354,10 @@ async fn desired_plugins(
     binding: &DeviceBinding,
 ) -> Result<Value, FastApiError> {
     let deadline = tokio::time::Instant::now() + WRITE_BUDGET;
+    let tracker = std::sync::Arc::clone(&state.write_tracker);
     let state = state.clone();
     let binding = binding.clone();
-    write_coordination::complete_plugin_write(async move {
+    write_coordination::complete_plugin_write(&tracker, async move {
         retry_plugin_receipt(deadline, || {
             refresh_catalog_snapshot(&state, user_id, &binding)
         })

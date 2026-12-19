@@ -1,8 +1,12 @@
-import { Button as ControlButton } from '../markdown/Button'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { createPortal } from 'react-dom'
+import { DialogSurface } from '../controls/DialogSurface'
+import { parseBackendTimestamp } from '../issue-detail/issueTimestamp'
+import { Button as ControlButton } from '../markdown/Button'
+import { useCollaborationPortalTheme } from '../theme'
 import type { CollaborationTranslate } from '../i18n'
 import { canEditCollaborationIssue } from '../permissions'
 import { collaborationTestIds } from '../testIds'
@@ -29,13 +33,21 @@ export function IssueArchiveDrawer({
   onRestore(issue: CollaborationIssue): void
   translate: CollaborationTranslate
 }) {
-  return (
-    <div
-      className="fixed inset-0 z-modal flex justify-end bg-black/25"
-      data-testid={collaborationTestIds.issueArchiveDrawer}
-      onMouseDown={event => {
-        if (event.currentTarget === event.target) onClose()
-      }}
+  const theme = useCollaborationPortalTheme()
+  return createPortal(
+    <DialogSurface
+      onClose={onClose}
+      render={
+        <div
+          {...theme}
+          aria-label={translate('todo.archive_box', '已归档')}
+          className={`${theme.className} fixed inset-0 z-modal flex justify-end bg-black/25`}
+          data-testid={collaborationTestIds.issueArchiveDrawer}
+          onMouseDown={event => {
+            if (event.currentTarget === event.target) onClose()
+          }}
+        />
+      }
     >
       <aside
         aria-label={translate('todo.archive_box', '已归档')}
@@ -79,7 +91,9 @@ export function IssueArchiveDrawer({
                       {issue.title}
                     </h3>
                     <p className="mt-1 text-xs text-text-muted">
-                      {issue.archived_at ? new Date(issue.archived_at).toLocaleString() : ''}
+                      {issue.archived_at
+                        ? parseBackendTimestamp(issue.archived_at)?.toLocaleString()
+                        : ''}
                     </p>
                   </div>
                   {canEditCollaborationIssue(issue) ? (
@@ -120,6 +134,7 @@ export function IssueArchiveDrawer({
           ) : null}
         </div>
       </aside>
-    </div>
+    </DialogSurface>,
+    document.body
   )
 }

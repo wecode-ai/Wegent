@@ -320,11 +320,11 @@ fi
 
 # GitHub expressions are matched literally in workflow source.
 # shellcheck disable=SC2016
-if ! grep -Fq -- '--shard=${{ matrix.shardIndex }}/${{ matrix.shardTotal }}' \
+if ! grep -Fq -- '--shard=${{ matrix.browserShardIndex }}/${{ matrix.shardTotal }}' \
   "$platform_e2e_workflow" ||
   grep -A3 -F 'name: Run Provider-native E2E tests' "$platform_e2e_workflow" |
     grep -Fq 'if: matrix.shardIndex == 4'; then
-  fail "Provider-native E2E coverage must be distributed across the existing platform shards"
+  fail "Browser and Provider-native E2E coverage must be distributed across the existing platform shards"
 fi
 
 if [[ "$(grep -Fc 'name: Prepare Chat Shell tokenizers' \

@@ -155,7 +155,9 @@ Review the change along the affected operation's normal entry point:
 
 ## Testing and verification
 
-Prioritize fast, iterative development. Run E2E tests and `ai:verify` only when the user explicitly requests them, except for changes to desktop updating, rollback, upgrade data migration, or their packaging and release gates: those changes require focused real packaged-Electron upgrade and rollback E2E verification. This execution policy overrides other automatic E2E and real-Electron verification requirements in scoped guides; those guides still define how to verify when requested.
+Prioritize fast, iterative development. Run E2E tests only when the user explicitly requests E2E. For changes to desktop updating, rollback, upgrade data migration, or their packaging and release gates, always run focused real packaged-Electron upgrade and rollback E2E verification.
+
+When asked to verify Wework changes, prefer `pnpm --filter wework wework:control start` (alias `ai:verify`) to launch and control an isolated Electron app. A general request to verify after development is sufficient. Follow `wework/AGENTS.md` for interactions, assertions and cleanup. Respect explicit tool choices and narrower test requests. Use Computer Use when requested or when a step needs desktop interaction beyond the CLI, such as a native dialog. Without a verification request, do not automatically run desktop verification. This policy overrides automatic E2E and real-Electron verification requirements in scoped guides.
 
 Desktop update eligibility uses interval compatibility: a CI-verified A-to-D package pair permits published sources B with A <= B < D to upgrade directly to D in the same platform, architecture, and channel catalog. Intermediate direct pairs are accepted without separate verification; never fabricate evidence for them. A target's minimum source version remains a constraint, never proof by itself. Preserve revocations and required intermediate packages, and only publish evidence records backed by successful upgrade and rollback verification of the delivered package hashes. See `wework/AGENTS.md` for the maintenance contract.
 

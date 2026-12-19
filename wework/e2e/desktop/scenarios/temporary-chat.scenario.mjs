@@ -843,7 +843,69 @@ export function createDesktopScenario({
           { role: 'user', content: RECOVERY_PROMPT },
           { role: 'assistant', content: RECOVERY_COMPLETION }
         )
-        await assertTemporaryChatMessages(control, { ...assertions, requireAllRendered: false })
+        const resumedSnapshot = await assertTemporaryChatMessages(control, {
+          ...assertions,
+          requireAllRendered: false,
+        })
+        const searchMessage =
+          resumedSnapshot.messages.find(
+            message =>
+              message.role === 'assistant' &&
+              !resumedSnapshot.renderedMessageIds.includes(message.id)
+          ) ?? resumedSnapshot.messages.findLast(message => message.role === 'assistant')
+        assert.ok(searchMessage, 'Temporary chat search requires an assistant message')
+        const sideFindKey = process.platform === 'darwin' ? 'Meta+F' : 'Control+F'
+        const findBar = '[data-testid="conversation-find-bar"]'
+        const findInput = '[data-testid="conversation-find-input"]'
+        const settledFindCount =
+          '[data-testid="conversation-find-bar"]:has([data-testid="conversation-find-input"]:not([aria-busy="true"])) [data-testid="conversation-find-count"]'
+        await control.command('nativePress', SIDE_COMPOSER, { key: sideFindKey })
+        await control.command('waitFor', findInput, { visible: true, timeoutMs: uiTimeoutMs })
+        await control.command('waitFor', findInput + ':focus', {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('fill', findInput, { value: searchMessage.content })
+        await control.command('waitFor', settledFindCount, {
+          text: '1 / 1',
+          timeoutMs: uiTimeoutMs,
+        })
+        assert.match(
+          (await control.command('getText', settledFindCount)).trim(),
+          /^1 \/ 1 (?:results|个结果)$/,
+          'Temporary chat search must find exactly one message'
+        )
+        await control.command('waitFor', SIDE_CHAT + ' [data-testid="assistant-message-content"]', {
+          text: searchMessage.content,
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        let searchHighlight
+        const highlightDeadline = Date.now() + uiTimeoutMs
+        do {
+          searchHighlight = JSON.parse(
+            await control.command(
+              'getConversationSearchHighlightMetrics',
+              SIDE_CHAT + ' [data-testid="assistant-message-content"]',
+              { text: searchMessage.content }
+            )
+          )
+          if (
+            searchHighlight.ranges.some(
+              range => range.text === searchMessage.content && range.height > 0
+            )
+          )
+            break
+          await new Promise(resolve => setTimeout(resolve, 100))
+        } while (Date.now() < highlightDeadline)
+        assert.ok(
+          searchHighlight.ranges.some(
+            range => range.text === searchMessage.content && range.height > 0
+          ),
+          'Temporary chat search did not highlight the selected message'
+        )
+        await control.command('nativePress', findInput, { key: 'Escape' })
+        await control.command('waitFor', findBar, { visible: false, timeoutMs: uiTimeoutMs })
         assert.ok(
           recoveredModelHistory,
           'The resumed side chat did not reach the real model transport'

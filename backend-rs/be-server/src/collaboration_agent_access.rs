@@ -8,7 +8,7 @@ pub(crate) use wegent_project_coordination::agent_authorization as authorization
 mod profile;
 mod resource_grants;
 mod resource_options;
-use resource_grants::CHILDREN;
+use resource_grants::{CHILDREN, SUBJECT_GRANT};
 pub(crate) mod routing;
 
 use brz_http_server::{Query, Response, StatusCode};
@@ -312,7 +312,7 @@ async fn read_grants(
     // Inactive users and groups remain revocable using the saved display snapshot.
     const COLUMNS: &str = "g.entity_type,g.entity_id,g.entity_display_name AS display_name,g.`role`,NULL AS device_id,NULL AS model_id";
     let scope = format!(
-        "{APPROVED_GRANT} AND g.resource_id=? AND g.invited_by_user_id=?
+        "{APPROVED_GRANT} AND g.invited_by_user_id=?
          AND (({EVERYONE_RECIPIENT}) OR (g.entity_type IN ('user','namespace','project') AND CAST(g.entity_type AS BINARY) IN ('user','namespace','project')
          AND CAST(g.`role` AS BINARY) IN ('Developer','Maintainer')
          AND CAST(g.entity_id AS SIGNED) BETWEEN 1 AND IF(g.entity_type='project',9223372036854775807,2147483647)
@@ -326,7 +326,7 @@ async fn read_grants(
                 .fetch_all(
                     format!(
                         "SELECT {COLUMNS} FROM {SUBJECTS} STRAIGHT_JOIN resource_members g
-                    ON g.entity_type=c.entity_type AND g.entity_id=c.entity_id WHERE {scope}"
+                    ON {SUBJECT_GRANT} WHERE {scope}"
                     ),
                     (Json(subjects), team_id, owner),
                 )
@@ -344,7 +344,7 @@ async fn read_grants(
                 .fetch_all(
                     format!(
                         "SELECT /*+ INDEX(g uniq_resource_members_entity) */ {COLUMNS}
-                    FROM resource_members g WHERE {scope}
+                    FROM resource_members g WHERE g.resource_id=? AND {scope}
                       AND (g.entity_type>? OR (g.entity_type=? AND g.entity_id>?))
                     ORDER BY g.entity_type,g.entity_id LIMIT {}",
                         SCAN_LIMIT + 1
@@ -464,10 +464,7 @@ async fn update_access(
                 tx.execute(
                     format!(
                         "DELETE g,r FROM {SUBJECTS} STRAIGHT_JOIN resource_members g
-                         ON g.resource_type='CollaborationAgent' AND g.resource_id=?
-                         AND g.entity_type=c.entity_type AND g.entity_id=c.entity_id
-                         AND CAST(g.entity_type AS BINARY)=CAST(c.entity_type AS BINARY)
-                         AND CAST(g.entity_id AS BINARY)=CAST(c.entity_id AS BINARY)
+                         ON {SUBJECT_GRANT}
                          LEFT JOIN resource_members r ON {CHILDREN}
                          WHERE g.invited_by_user_id=?"
                     ),

@@ -38,6 +38,7 @@ from app.schemas.subscription import (
 )
 from app.services.subscription.follow_service import subscription_follow_service
 from app.services.subscription.notification_service import (
+    NotificationBindingConflictError,
     subscription_notification_service,
 )
 
@@ -180,6 +181,23 @@ def update_follow_settings(
             user_id=current_user.id,
             notification_level=request.notification_level,
             notification_channel_ids=request.notification_channel_ids,
+            expected_notification_settings_revision=(
+                request.expected_notification_settings_revision
+            ),
+        )
+    except NotificationBindingConflictError as e:
+        from fastapi import HTTPException
+
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": str(e),
+                "notification_level": e.notification_level,
+                "notification_channel_ids": e.notification_channel_ids,
+                "notification_settings_revision": e.current_revision,
+                "channel_binding_revision": e.current_revision,
+                "channel_binding_configs": e.channel_binding_configs,
+            },
         )
     except ValueError as e:
         from fastapi import HTTPException
@@ -237,6 +255,22 @@ def update_developer_notification_settings(
             notification_level=request.notification_level,
             notification_channel_ids=request.notification_channel_ids,
             channel_binding_configs=request.channel_binding_configs,
+            expected_channel_binding_revision=(
+                request.expected_channel_binding_revision
+            ),
+        )
+    except NotificationBindingConflictError as e:
+        from fastapi import HTTPException
+
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": str(e),
+                "notification_level": e.notification_level,
+                "notification_channel_ids": e.notification_channel_ids,
+                "channel_binding_revision": e.current_revision,
+                "channel_binding_configs": e.channel_binding_configs,
+            },
         )
     except ValueError as e:
         from fastapi import HTTPException
@@ -320,6 +354,8 @@ def cancel_developer_binding_session_with_id(
             subscription_id=subscription_id,
             user_id=current_user.id,
             channel_id=request.channel_id,
+            binding_session_id=request.session_id,
+            clear_group_binding=request.clear_group_binding,
         )
     except ValueError as e:
         from fastapi import HTTPException
@@ -351,6 +387,8 @@ def cancel_developer_binding_session(
             subscription_id=subscription_id,
             user_id=current_user.id,
             channel_id=request.channel_id,
+            binding_session_id=request.session_id,
+            clear_group_binding=request.clear_group_binding,
         )
     except ValueError as e:
         from fastapi import HTTPException

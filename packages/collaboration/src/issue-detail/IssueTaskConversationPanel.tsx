@@ -38,6 +38,9 @@ export function IssueTaskConversationPanel({
       data-presentation="sidebar"
       onKeyDown={event => {
         if (event.key === 'Escape' && !event.defaultPrevented) {
+          if (event.currentTarget.querySelector('[aria-haspopup][aria-expanded="true"]')) {
+            return
+          }
           event.stopPropagation()
           onClose()
         }

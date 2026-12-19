@@ -160,6 +160,7 @@ function VerifiedAssistantConversation({
         readOnly={Boolean(roleStopped || stoppedContent)}
         initialAssistantMessageMotion={initialMessageMotion}
         active={active}
+        searchActive={active}
         emptyStateText={t('assistant.conversationEmpty')}
         placeholder={t('assistant.placeholder')}
       />

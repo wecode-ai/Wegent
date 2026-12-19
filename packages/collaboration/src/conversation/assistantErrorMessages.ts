@@ -121,9 +121,9 @@ export const assistantErrorMessages: Record<
     "conversation.assistant_error.types.permission_denied.description":
       "请确认模型访问权限，或切换到权限范围内的模型。",
     "conversation.assistant_error.types.authentication_expired.title":
-      "登录或凭据已失效",
+      '认证信息缺失或已失效',
     "conversation.assistant_error.types.authentication_expired.description":
-      "请查看错误详情，在对应账户或连接器中重新认证后重试。",
+      '请检查相关账户或连接器的登录状态。使用本地模型时，请在执行设备上登录模型服务或配置 API 密钥，然后重试。',
     "conversation.assistant_error.types.skills_unmanaged_entries.title":
       "Skills 目录与管理记录不一致",
     "conversation.assistant_error.types.skills_unmanaged_entries.description":
@@ -302,9 +302,9 @@ export const assistantErrorMessages: Record<
     "conversation.assistant_error.types.permission_denied.description":
       "Check model access permissions, or switch to a model within your permissions.",
     "conversation.assistant_error.types.authentication_expired.title":
-      "Login or credentials have expired",
+      'Credentials are missing or have expired',
     "conversation.assistant_error.types.authentication_expired.description":
-      "View the error details and authenticate again in the relevant account or connector before retrying.",
+      'Check the account or connector sign-in. For a local model, sign in to the model service or configure its API key on the execution device, then retry.',
     "conversation.assistant_error.types.skills_unmanaged_entries.title":
       "Skills directory does not match its managed records",
     "conversation.assistant_error.types.skills_unmanaged_entries.description":
