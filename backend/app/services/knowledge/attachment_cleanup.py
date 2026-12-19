@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Best-effort cleanup for attachments created by external Wiki sync."""
+"""Best-effort cleanup for attachments owned by external refresh flows."""
 
 from __future__ import annotations
 
@@ -10,19 +10,18 @@ import logging
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import Integer, cast, exists
-from sqlalchemy.orm import Session
+from sqlalchemy import Integer, cast, exists, or_
+from sqlalchemy.orm import Session, load_only
 from sqlalchemy.orm.attributes import flag_modified
 
-from app.models.knowledge import KnowledgeDocument
+from app.models.knowledge import EXTERNAL_REFRESH_SNAPSHOT_KEY, KnowledgeDocument
 from app.models.subtask_context import ContextType, SubtaskContext
-from app.services.knowledge.external_refresh_snapshot import (
-    EXTERNAL_REFRESH_SNAPSHOT_KEY,
-)
 
 logger = logging.getLogger(__name__)
 
 EXTERNAL_WIKI_ATTACHMENT_LIFECYCLE_OWNER = "external_wiki_sync"
+WEB_ATTACHMENT_LIFECYCLE_OWNER = "web_refresh"
+WEB_ATTACHMENT_UNLINKED_AT_KEY = "knowledge_unlinked_at"
 
 
 @dataclass(frozen=True)
@@ -39,18 +38,44 @@ class AttachmentOrphanCleanupReport:
 def mark_attachments_for_orphan_cleanup(
     db: Session,
     attachment_ids: set[int],
+    *,
+    owner_user_id: int | None = None,
+    published_attachment_id: int | None = None,
 ) -> None:
-    """Mark Wiki-owned attachments without changing their references."""
-    if not attachment_ids:
-        return
-    contexts = (
-        db.query(SubtaskContext).filter(SubtaskContext.id.in_(attachment_ids)).all()
+    """Mark attachments for deferred cleanup without changing their references."""
+    ids = attachment_ids | (
+        {published_attachment_id} if published_attachment_id else set()
     )
-    for context in contexts:
-        context.type_data = {
-            **(context.type_data or {}),
-            "lifecycle_owner": EXTERNAL_WIKI_ATTACHMENT_LIFECYCLE_OWNER,
-        }
+    if not ids:
+        return
+    query = (
+        db.query(SubtaskContext)
+        .options(load_only(SubtaskContext.id, SubtaskContext.type_data))
+        .filter(SubtaskContext.id.in_(ids))
+    )
+    if owner_user_id is not None:
+        query = query.filter(
+            SubtaskContext.user_id == owner_user_id,
+            SubtaskContext.context_type == ContextType.ATTACHMENT.value,
+            SubtaskContext.subtask_id == 0,
+        )
+    unlinked_at = int(datetime.now(timezone.utc).timestamp())
+    for context in query.all():
+        data = dict(context.type_data or {})
+        if context.id == published_attachment_id:
+            if data.get("lifecycle_owner") != WEB_ATTACHMENT_LIFECYCLE_OWNER:
+                continue
+            data.pop("lifecycle_owner")
+            data.pop(WEB_ATTACHMENT_UNLINKED_AT_KEY, None)
+        else:
+            data["lifecycle_owner"] = (
+                WEB_ATTACHMENT_LIFECYCLE_OWNER
+                if owner_user_id is not None
+                else EXTERNAL_WIKI_ATTACHMENT_LIFECYCLE_OWNER
+            )
+            if owner_user_id is not None:
+                data[WEB_ATTACHMENT_UNLINKED_AT_KEY] = unlinked_at
+        context.type_data = data
         flag_modified(context, "type_data")
 
 
@@ -61,37 +86,47 @@ def cleanup_orphaned_knowledge_attachments(
     batch_size: int,
     now: datetime | None = None,
 ) -> AttachmentOrphanCleanupReport:
-    """Delete aged, explicitly Wiki-owned attachments with no document link."""
+    """Delete aged, explicitly refresh-owned attachments with no document link."""
     current_time = now or datetime.now(timezone.utc).replace(tzinfo=None)
     cutoff = current_time - timedelta(hours=max(1, retention_hours))
-    converted_expression = cast(
-        KnowledgeDocument.source_config["converted_attachment_id"].as_string(),
-        Integer,
-    )
-    pending_attachment_expression = cast(
-        KnowledgeDocument.source_config[EXTERNAL_REFRESH_SNAPSHOT_KEY][
-            "previous_attachment_id"
-        ].as_string(),
-        Integer,
-    )
-    pending_converted_expression = cast(
-        KnowledgeDocument.source_config[EXTERNAL_REFRESH_SNAPSHOT_KEY][
-            "previous_converted_attachment_id"
-        ].as_string(),
-        Integer,
+    source_config = KnowledgeDocument.source_config
+    snapshot = source_config[EXTERNAL_REFRESH_SNAPSHOT_KEY]
+    json_references = (
+        cast(source_config["converted_attachment_id"].as_string(), Integer),
+        *(
+            cast(snapshot[key].as_string(), Integer)
+            for key in (
+                "previous_attachment_id",
+                "previous_converted_attachment_id",
+                "staged_attachment_id",
+            )
+        ),
     )
     candidates = (
-        db.query(SubtaskContext)
+        db.query(SubtaskContext.id, SubtaskContext.user_id)
         .filter(
             SubtaskContext.context_type == ContextType.ATTACHMENT.value,
             SubtaskContext.subtask_id == 0,
             SubtaskContext.created_at < cutoff,
-            SubtaskContext.type_data["lifecycle_owner"].as_string()
-            == EXTERNAL_WIKI_ATTACHMENT_LIFECYCLE_OWNER,
+            or_(
+                SubtaskContext.type_data[WEB_ATTACHMENT_UNLINKED_AT_KEY]
+                .as_integer()
+                .is_(None),
+                SubtaskContext.type_data[WEB_ATTACHMENT_UNLINKED_AT_KEY].as_integer()
+                < int(cutoff.replace(tzinfo=timezone.utc).timestamp()),
+            ),
+            SubtaskContext.type_data["lifecycle_owner"]
+            .as_string()
+            .in_(
+                (
+                    EXTERNAL_WIKI_ATTACHMENT_LIFECYCLE_OWNER,
+                    WEB_ATTACHMENT_LIFECYCLE_OWNER,
+                )
+            ),
             ~exists().where(KnowledgeDocument.attachment_id == SubtaskContext.id),
-            ~exists().where(converted_expression == SubtaskContext.id),
-            ~exists().where(pending_attachment_expression == SubtaskContext.id),
-            ~exists().where(pending_converted_expression == SubtaskContext.id),
+            ~exists().where(
+                or_(*(ref == SubtaskContext.id for ref in json_references))
+            ),
         )
         .order_by(SubtaskContext.id.asc())
         .limit(max(1, batch_size))
@@ -108,25 +143,15 @@ def cleanup_orphaned_knowledge_attachments(
         .filter(KnowledgeDocument.attachment_id.in_(candidate_ids))
         .all()
     }
-    converted_references = {
+    json_ids = {
         int(attachment_id)
-        for (attachment_id,) in db.query(converted_expression)
-        .filter(converted_expression.in_(candidate_ids))
+        for row in db.query(*json_references)
+        .filter(or_(*(ref.in_(candidate_ids) for ref in json_references)))
         .all()
+        for attachment_id in row
         if attachment_id is not None
     }
-    pending_references = {
-        int(attachment_id)
-        for expression in (
-            pending_attachment_expression,
-            pending_converted_expression,
-        )
-        for (attachment_id,) in db.query(expression)
-        .filter(expression.in_(candidate_ids))
-        .all()
-        if attachment_id is not None
-    }
-    referenced_ids = direct_references | converted_references | pending_references
+    referenced_ids = direct_references | json_ids
 
     from app.services.context.context_service import context_service
 

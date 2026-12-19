@@ -4,6 +4,7 @@
 
 """Regression contracts for caller-authorized, independent document bodies."""
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -12,7 +13,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
-from app.models.knowledge import KnowledgeDocument
+from app.models.knowledge import DocumentIndexStatus, DocumentStatus, KnowledgeDocument
 from app.models.subtask_context import ContextStatus, ContextType, SubtaskContext
 from app.models.user import User
 from app.schemas.knowledge import KnowledgeDocumentCreate, KnowledgeDocumentResponse
@@ -151,13 +152,20 @@ def test_create_discards_user_supplied_conversion_ref(
 ) -> None:
     source = attachment(test_db, test_user.id, bodies)
     foreign = attachment(test_db, test_admin_user.id, bodies)
-    config = {"converted_attachment_id": foreign.id, "client_note": "keep this"}
+    config = {
+        "converted_attachment_id": foreign.id,
+        "_client_tag": "keep this",
+        "_pending_external_refresh": {"staged_attachment_id": foreign.id},
+        "_web_http_validators": {"etag": "untrusted"},
+    }
+    original_config = dict(config)
 
     created = create(test_db, test_user, kb, source.id, source_config=config)
     stored = test_db.get(KnowledgeDocument, created.id)
 
-    assert stored.source_config == {"client_note": "keep this"}
-    assert config == {"converted_attachment_id": foreign.id, "client_note": "keep this"}
+    assert stored.source_config == {"_client_tag": "keep this"}
+    assert created.source_config["_client_tag"] == "keep this"
+    assert config == original_config
     assert test_db.get(SubtaskContext, stored.attachment_id).user_id == test_user.id
     assert test_db.get(SubtaskContext, foreign.id).user_id == test_admin_user.id
 
@@ -254,13 +262,14 @@ def test_committed_document_keeps_copy_when_dispatch_fails(
     enqueue.assert_called_once()
 
 
-@pytest.mark.parametrize("source_type", ["text", "file"])
+@pytest.mark.parametrize("source_type", ["text", "file", "web"])
 def test_dedicated_content_upload_creates_one_attachment(
     test_db,
     test_user,
     kb,
     bodies,
     source_type,
+    monkeypatch,
 ) -> None:
     arguments = (
         {"content": "original"}
@@ -270,6 +279,13 @@ def test_dedicated_content_upload_creates_one_attachment(
             "file_extension": "md",
         }
     )
+    url = "https://example.com/page"
+    if source_type == "web":
+        monkeypatch.setattr(
+            knowledge_orchestrator, "_scrape_url_content", lambda _: (b"original", "md")
+        )
+        arguments = {"url": url}
+
     document = knowledge_orchestrator.create_document_with_content(
         test_db,
         test_user,
@@ -281,6 +297,8 @@ def test_dedicated_content_upload_creates_one_attachment(
     )
 
     assert test_db.query(SubtaskContext).count() == 1
+    if source_type == "web":
+        assert document.source_config["url"] == url
     body = context_service.get_context(test_db, document.attachment_id)
     assert context_service.get_attachment_binary_data(test_db, body) == b"original"
     assert "source_attachment_id" not in body.type_data
@@ -376,7 +394,7 @@ def test_caller_kb_owner_and_document_attachment_owner_are_distinct(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "existing",
-    ["owned", "overwrite_failure", "no_reference", "missing", "foreign", "wrong_type"],
+    ["owned", "no_reference", "missing", "foreign", "wrong_type"],
 )
 async def test_manager_web_refresh_preserves_document_attachment_ownership(
     test_db, test_user, test_admin_user, kb, bodies, monkeypatch, existing
@@ -423,27 +441,34 @@ async def test_manager_web_refresh_preserves_document_attachment_ownership(
         assert not get_document_access_or_raise(
             test_db, user_id=test_admin_user.id, document_id=document.id
         ).content_readable
-    if existing == "overwrite_failure":
-        monkeypatch.setattr(
-            context_service,
-            "overwrite_attachment_internal",
-            MagicMock(side_effect=RuntimeError("overwrite unavailable")),
-        )
     scraped_content = "# Refreshed page\n\nNew body."
     scraper = SimpleNamespace(
         scrape_url=AsyncMock(
             return_value=SimpleNamespace(
                 success=True,
+                http_validators=None,
                 content=scraped_content,
                 url="https://example.com/page",
                 title="Page",
                 description=None,
                 scraped_at=datetime.now(timezone.utc),
             )
-        )
+        ),
+        close=AsyncMock(),
     )
     monkeypatch.setattr(
-        "app.services.web_scraper.get_web_scraper_service", lambda: scraper
+        "app.services.knowledge.web_refresh.WebScraperService", lambda: scraper
+    )
+
+    @asynccontextmanager
+    async def lease(_key):
+        yield
+
+    redis = MagicMock()
+    redis.exists.return_value = False
+    monkeypatch.setattr("app.services.knowledge.web_refresh._lease", lease)
+    monkeypatch.setattr(
+        "app.services.knowledge.web_refresh.distributed_lock._redis_client", redis
     )
 
     result = await knowledge_orchestrator.refresh_web_document(
@@ -473,12 +498,10 @@ async def test_manager_web_refresh_preserves_document_attachment_ownership(
     assert context_service.get_attachment_binary_data(test_db, body) == (
         scraped_content.encode("utf-8")
     )
-    if existing == "owned":
-        assert body.id == source.id
-    else:
-        assert body.id != source.id
-        assert source.extracted_text == "original"
-        assert bodies[1]["original"] == b"original"
+    assert body.id != source.id
+    assert source.extracted_text == "original"
+    assert bodies[1]["original"] == b"original"
+    scraper.close.assert_awaited_once()
     if existing == "foreign":
         assert source.user_id == test_admin_user.id
     elif existing == "wrong_type":
@@ -626,3 +649,126 @@ def test_document_mutation_preserves_source_and_sibling_content(
     assert (
         context_service.get_attachment_binary_data(test_db, sibling_body) == b"original"
     )
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "success",
+        "disabled_before_success",
+        "failed_before_replace",
+        "failed_after_replace",
+    ],
+)
+def test_web_refresh_publishes_staged_attachment_only_on_success(
+    test_db, test_user, kb, bodies, outcome, monkeypatch
+):
+    from app.core.config import settings
+    from app.services.knowledge.attachment_cleanup import WEB_ATTACHMENT_LIFECYCLE_OWNER
+    from app.services.knowledge.external_refresh_snapshot import StagedWebRefresh
+    from app.services.knowledge.index_state_machine import (
+        mark_document_index_failed,
+        mark_document_index_started,
+        mark_document_index_succeeded,
+        update_running_index,
+    )
+    from app.tasks.knowledge_tasks import index_document_task
+
+    original = attachment(test_db, test_user.id, bodies)
+    candidate, _ = context_service.upload_attachment(
+        test_db,
+        user_id=test_user.id,
+        filename="page.md",
+        binary_data=b"updated",
+        lifecycle_owner=WEB_ATTACHMENT_LIFECYCLE_OWNER,
+    )
+    document = KnowledgeDocument(
+        kind_id=kb.id,
+        user_id=test_user.id,
+        name="page.md",
+        file_extension="md",
+        file_size=8,
+        attachment_id=original.id,
+        source_type="web",
+        is_active=True,
+        status=DocumentStatus.ENABLED,
+        index_status=DocumentIndexStatus.SUCCESS,
+        source_config={"url": "https://example.com"},
+    )
+    test_db.add(document)
+    test_db.commit()
+
+    kb.json = {
+        "spec": {
+            "retrievalConfig": {
+                "retriever_name": "rag",
+                "embedding_config": {"model_name": "embedding"},
+            }
+        }
+    }
+    test_db.commit()
+    dispatch = MagicMock(return_value=SimpleNamespace(id="web-index"))
+    monkeypatch.setattr(index_document_task, "delay", dispatch)
+    monkeypatch.setattr(settings, "KNOWLEDGE_CONVERSION_ENABLED", True)
+    monkeypatch.setattr(settings, "KNOWLEDGE_CONVERSION_FILE_TYPES", "md")
+    assert settings.needs_conversion("md")
+    published = MagicMock()
+    monkeypatch.setattr(
+        "app.services.knowledge.index_state_machine.emit_manual_web_refresh", published
+    )
+    result = knowledge_orchestrator._schedule_indexing_celery(
+        test_db,
+        kb,
+        document,
+        test_user,
+        expected_generation=0,
+        staged_web_refresh=StagedWebRefresh(
+            candidate.id, 7, {"title": "Updated"}, manual=True
+        ),
+    )
+    assert result["scheduled"]
+    generation = result["index_generation"]
+    assert dispatch.call_args.kwargs["attachment_id"] == candidate.id
+    assert document.attachment_id == original.id
+    public_config = KnowledgeDocumentResponse.model_validate(document).source_config
+    assert "_pending_external_refresh" not in public_config
+    assert mark_document_index_started(test_db, document.id, generation).should_execute
+
+    published.assert_not_called()
+    if outcome in {"success", "disabled_before_success"}:
+        if outcome == "disabled_before_success":
+            document.status = DocumentStatus.DISABLED
+            test_db.commit()
+        assert mark_document_index_succeeded(test_db, document.id, generation)
+        assert document.attachment_id == candidate.id
+        published.assert_called_once_with(kb.id, document.id, 7, reindexed=True)
+        assert document.status == (
+            DocumentStatus.DISABLED
+            if outcome == "disabled_before_success"
+            else DocumentStatus.ENABLED
+        )
+        assert (
+            "lifecycle_owner" not in test_db.get(SubtaskContext, candidate.id).type_data
+        )
+        assert document.file_size == 7
+        assert document.source_config["title"] == "Updated"
+        assert test_db.get(SubtaskContext, original.id).type_data[
+            "lifecycle_owner"
+        ] == (WEB_ATTACHMENT_LIFECYCLE_OWNER)
+    else:
+        if outcome == "failed_after_replace":
+            assert (
+                update_running_index(test_db, document.id, generation, "replace")
+                == "active"
+            )
+        assert mark_document_index_failed(test_db, document.id, generation)
+        assert document.attachment_id == original.id
+        published.assert_not_called()
+        assert document.source_config["web_auto_update"]["last_error"]
+        assert document.source_config["web_auto_update"]["consecutive_failures"] == 1
+        assert document.index_status == (
+            DocumentIndexStatus.SUCCESS
+            if outcome == "failed_before_replace"
+            else DocumentIndexStatus.FAILED
+        )
+    assert "_pending_external_refresh" not in document.source_config

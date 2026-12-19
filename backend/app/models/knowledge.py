@@ -34,6 +34,18 @@ from sqlalchemy.sql import func
 from app.db.base import Base
 
 INDEX_SUBMISSION_KEY = "_index_submission_id"
+INDEX_REPLACEMENT_GENERATION_KEY = "_index_replacement_generation"
+EXTERNAL_REFRESH_SNAPSHOT_KEY = "_pending_external_refresh"
+WEB_HTTP_KEY = "_web_http_validators"
+WEB_CHECK_KEY = "web_auto_update"
+PRIVATE_SOURCE_CONFIG_KEYS = frozenset(
+    {
+        INDEX_SUBMISSION_KEY,
+        INDEX_REPLACEMENT_GENERATION_KEY,
+        EXTERNAL_REFRESH_SNAPSHOT_KEY,
+        WEB_HTTP_KEY,
+    }
+)
 
 
 class DocumentStatus(str, PyEnum):
