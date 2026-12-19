@@ -4,9 +4,11 @@
 
 //! Standalone skill acquisition. Codex remains responsible for discovery and execution.
 use super::{
-    codex_home::wework_codex_home_path, local_skills::parse_frontmatter,
-    native_git::run_git_capture, plugin_import::extract_capability_archive,
+    bundled_plugins::directory_content_hash, codex_home::wework_codex_home_path,
+    local_skills::parse_frontmatter_content, native_git::run_git_capture,
+    plugin_import::extract_capability_archive,
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -30,6 +32,9 @@ struct Request {
     source: Option<String>,
     source_kind: Option<String>,
     git_ref: Option<String>,
+    name: Option<String>,
+    description: Option<String>,
+    replace_digest: Option<String>,
     token: Option<String>,
     #[serde(default)]
     paths: Vec<String>,
@@ -73,6 +78,9 @@ fn dispatch(request: Request, home: &Path) -> Result<Value, String> {
         .map_err(io_error)?;
     lock.lock_exclusive().map_err(io_error)?;
     match request.action.as_str() {
+        "preview" if matches!(request.source_kind.as_deref(), Some("wegent" | "draft")) => {
+            preview_package(&request, home)
+        }
         "preview" => preview_local(&request, home),
         "install" => install(&request, home),
         "discard" => {
@@ -104,9 +112,9 @@ fn stage_path(home: &Path, token: &str) -> Result<PathBuf, String> {
 
 fn new_stage(home: &Path) -> Result<(String, PathBuf), String> {
     fs::create_dir_all(home).map_err(io_error)?;
-    cleanup_expired_stages(home)?;
     let token = Uuid::new_v4().to_string();
     let stage = stage_path(home, &token)?;
+    cleanup_expired_stages(home)?;
     fs::create_dir_all(stage.join("content")).map_err(io_error)?;
     fs::write(
         stage.join(STAGE_CREATED_AT_FILE),
@@ -127,7 +135,30 @@ fn cleanup_expired_stages(home: &Path) -> Result<(), String> {
     if !root.exists() {
         return Ok(());
     }
+    // Coalesce concurrent previews, including Git clones which do not hold the install lock.
+    let marker = root.join(".last-sweep");
+    reject_symlink_components(&marker)?;
+    let sweep = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(marker)
+        .map_err(io_error)?;
+    if FileExt::try_lock_exclusive(&sweep).is_err() {
+        return Ok(());
+    }
     let now = SystemTime::now();
+    let metadata = sweep.metadata().map_err(io_error)?;
+    if metadata.len() > 0
+        && metadata
+            .modified()
+            .ok()
+            .and_then(|time| now.duration_since(time).ok())
+            .is_some_and(|age| age < Duration::from_secs(3600))
+    {
+        return Ok(());
+    }
     for entry in fs::read_dir(root).map_err(io_error)? {
         let entry = entry.map_err(io_error)?;
         let is_stage = entry
@@ -150,7 +181,8 @@ fn cleanup_expired_stages(home: &Path) -> Result<(), String> {
             fs::remove_dir_all(path).map_err(io_error)?;
         }
     }
-    Ok(())
+    sweep.set_len(1).map_err(io_error)?;
+    sweep.set_modified(now).map_err(io_error)
 }
 
 fn validate_git_source(source: &str) -> Result<(), String> {
@@ -173,7 +205,9 @@ fn validate_git_source(source: &str) -> Result<(), String> {
 async fn preview_git(request: Request, home: PathBuf) -> Result<Value, String> {
     let source = required(&request.source)?.trim();
     validate_git_source(source)?;
-    let (token, stage) = new_stage(&home)?;
+    let (token, stage) = tokio::task::spawn_blocking(move || new_stage(&home))
+        .await
+        .map_err(|_| "Repository staging interrupted")??;
     let checkout = stage.join("checkout");
     let mut args = vec![
         "-c".to_owned(),
@@ -198,7 +232,7 @@ async fn preview_git(request: Request, home: PathBuf) -> Result<Value, String> {
     );
     let cloned = run_git_capture(&args, None, &environment, Duration::from_secs(45), 8192).await;
     if !cloned.is_ok_and(|result| result.success) {
-        let _ = fs::remove_dir_all(&stage);
+        let _ = tokio::fs::remove_dir_all(&stage).await;
         return Err(
             "Cannot read repository. Check the address, ref and your Git login, then retry."
                 .to_owned(),
@@ -215,6 +249,62 @@ async fn preview_git(request: Request, home: PathBuf) -> Result<Value, String> {
     })
     .await
     .map_err(|_| "Repository preview interrupted".to_owned())?
+}
+
+fn preview_package(request: &Request, home: &Path) -> Result<Value, String> {
+    let name = required(&request.name)?;
+    let source = required(&request.source)?;
+    let (token, stage) = new_stage(home)?;
+    let content = stage.join("content");
+    let result = (|| {
+        if request.source_kind.as_deref() == Some("draft") {
+            if !safe_name(name) {
+                return Err("Invalid skill name".to_owned());
+            }
+            let description = serde_json::to_string(required(&request.description)?)
+                .map_err(|_| "Invalid description")?;
+            let text = format!("---\nname: {name}\ndescription: {description}\n---\n\n{source}\n");
+            fs::write(content.join("SKILL.md"), text).map_err(io_error)?;
+        } else {
+            if source.len() > 14 * 1024 * 1024 {
+                return Err("Skill archive too large".to_owned());
+            }
+            let archive = STANDARD
+                .decode(source)
+                .map_err(|_| "Invalid skill archive")?;
+            extract_capability_archive(&archive, &content)?;
+            // Web uploads can supply the name separately from the SKILL.md frontmatter.
+            normalize_wegent_manifest(&content, name)?;
+            fs::write(stage.join("wegent"), b"").map_err(io_error)?;
+        }
+        finish_preview(&stage, &token)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(stage);
+    }
+    result
+}
+
+fn normalize_wegent_manifest(root: &Path, name: &str) -> Result<(), String> {
+    let mut entries = fs::read_dir(root).map_err(io_error)?;
+    let folder = entries
+        .next()
+        .ok_or("Empty skill archive")?
+        .map_err(io_error)?
+        .path();
+    if entries.next().is_some() || !folder.is_dir() {
+        return Err("Expected one Wegent skill directory".to_owned());
+    }
+    let path = folder.join("SKILL.md");
+    let text = fs::read_to_string(&path).map_err(io_error)?;
+    if !parse_frontmatter_content(&text).contains_key("name") && safe_name(name) {
+        let (header, body) = text.split_once('\n').ok_or("Missing skill frontmatter")?;
+        if header.trim() != "---" {
+            return Err("Missing skill frontmatter".to_owned());
+        }
+        fs::write(path, format!("---\nname: {name}\n{body}")).map_err(io_error)?;
+    }
+    Ok(())
 }
 
 fn preview_local(request: &Request, home: &Path) -> Result<Value, String> {
@@ -311,7 +401,7 @@ fn discover(root: &Path, current: &Path, result: &mut Vec<Candidate>) -> Result<
         if lines.next().map(str::trim) != Some("---") || !lines.any(|l| l.trim() == "---") {
             return Err("SKILL.md requires closed YAML frontmatter".to_owned());
         }
-        let meta = parse_frontmatter(&skill);
+        let meta = parse_frontmatter_content(&content);
         let name = meta
             .get("name")
             .filter(|s| !s.trim().is_empty())
@@ -325,7 +415,7 @@ fn discover(root: &Path, current: &Path, result: &mut Vec<Candidate>) -> Result<
         }
         result.push(Candidate {
             name: name.clone(),
-            description: description.clone(),
+            description: description.chars().take(512).collect(),
             path: current
                 .strip_prefix(root)
                 .map_err(|_| "Invalid skill path")?
@@ -343,13 +433,36 @@ fn discover(root: &Path, current: &Path, result: &mut Vec<Candidate>) -> Result<
     Ok(())
 }
 
-fn finish_preview(stage: &Path, token: &str) -> Result<Value, String> {
+fn candidates(stage: &Path) -> Result<Vec<Candidate>, String> {
     let mut skills = Vec::new();
     discover(&stage.join("content"), &stage.join("content"), &mut skills)?;
     if skills.is_empty() {
         return Err("No SKILL.md found in this source".to_owned());
     }
+    Ok(skills)
+}
+
+fn finish_preview(stage: &Path, token: &str) -> Result<Value, String> {
+    let mut skills = candidates(stage)?;
+    // The desktop transport closes the shared socket above 16 MiB. Allow for
+    // the worst-case six-byte JSON escape and the per-candidate envelope.
+    let bytes: usize = skills
+        .iter()
+        .map(|s| s.path.len() + s.name.len() + s.description.len() + 64)
+        .sum();
+    if bytes > 2 * 1024 * 1024 || skills.len() > MAX_FILES {
+        return Err("Too many skills for a single preview".to_owned());
+    }
     skills.sort_by(|a, b| a.path.cmp(&b.path));
+    let index: std::collections::HashMap<_, _> = skills
+        .iter()
+        .map(|skill| (&skill.path, &skill.name))
+        .collect();
+    if index.len() != skills.len() {
+        return Err("Ambiguous skill paths".to_owned());
+    }
+    let file = fs::File::create(stage.join("index.json")).map_err(io_error)?;
+    serde_json::to_writer(std::io::BufWriter::new(file), &index).map_err(|e| e.to_string())?;
     Ok(json!({"token": token, "skills": skills}))
 }
 
@@ -400,35 +513,72 @@ fn destination_root(home: &Path, project: &Option<String>) -> Result<PathBuf, St
 fn install(request: &Request, home: &Path) -> Result<Value, String> {
     let stage = stage_path(home, required(&request.token)?)?;
     let root = destination_root(home, &request.project_path)?;
-    let preview = finish_preview(&stage, required(&request.token)?)?;
+    let index = fs::read(stage.join("index.json")).map_err(io_error)?;
+    let candidates: std::collections::HashMap<String, String> =
+        serde_json::from_slice(&index).map_err(|_| "Invalid skill index")?;
+    let wegent = stage.join("wegent").is_file();
+    if request.replace_digest.is_some() && (!wegent || request.paths.len() != 1) {
+        return Err("Invalid skill update".to_owned());
+    }
     if request.paths.is_empty() {
         return Err("Select at least one skill".to_owned());
     }
     let mut names = HashSet::new();
     let mut selected = Vec::new();
     for path in &request.paths {
-        let candidate = preview["skills"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|c| c["path"].as_str() == Some(path))
-            .ok_or("Skill is not in this preview")?;
-        let name = candidate["name"].as_str().unwrap();
-        if !names.insert(name.to_lowercase()) || root.join(name).exists() {
+        let name = candidates.get(path).ok_or("Skill is not in this preview")?;
+        if !safe_name(name)
+            || !path.is_empty()
+                && !path
+                    .split('/')
+                    .all(|s| !s.is_empty() && s != "." && s != ".." && !s.contains(['\\', ':']))
+        {
+            return Err("Invalid skill path".to_owned());
+        }
+        let source = stage.join("content").join(path);
+        reject_symlink_components(&source)?;
+        if !names.insert(name.to_lowercase())
+            || (root.join(name).exists() && request.replace_digest.is_none())
+        {
             return Err(format!("Skill already exists: {name}. Remove the existing installation or choose another scope."));
         }
-        selected.push((stage.join("content").join(path), root.join(name)));
+        selected.push((source, root.join(name)));
     }
     fs::create_dir_all(&root).map_err(io_error)?;
     // Stage on the destination filesystem, then rename; failed batches roll back only our new paths.
     let prepared = tempfile::tempdir_in(&root).map_err(io_error)?;
-    for (index, (source, _)) in selected.iter().enumerate() {
+    let mut budget = (0, 0);
+    for (index, (source, target)) in selected.iter().enumerate() {
         copy_tree(
             source,
             &prepared.path().join(index.to_string()),
-            &mut (0, 0),
+            &mut budget,
             0,
         )?;
+        let folder = prepared.path().join(index.to_string());
+        let mut checked = Vec::new();
+        discover(&folder, &folder, &mut checked)?;
+        if checked.len() != 1
+            || !checked[0].path.is_empty()
+            || target.file_name() != Some(checked[0].name.as_ref())
+        {
+            return Err("Skill changed after preview".to_owned());
+        }
+    }
+    let digest = if wegent {
+        Some(directory_content_hash(&prepared.path().join("0"))?)
+    } else {
+        None
+    };
+    if let Some(expected) = &request.replace_digest {
+        let target = &selected[0].1;
+        reject_symlink_components(target)?;
+        if !target.is_dir() || directory_content_hash(target)? != *expected {
+            return Err("Local skill changed".to_owned());
+        }
+        replace_skill(&prepared.path().join("0"), target, &root)?;
+        let _ = fs::remove_dir_all(stage);
+        return Ok(json!({"installed":[target], "digest":digest}));
     }
     let mut installed = Vec::new();
     for (index, (_, target)) in selected.iter().enumerate() {
@@ -441,7 +591,24 @@ fn install(request: &Request, home: &Path) -> Result<Value, String> {
         installed.push(target.clone());
     }
     let _ = fs::remove_dir_all(stage);
-    Ok(json!({"installed": installed}))
+    Ok(json!({"installed": installed, "digest": digest}))
+}
+
+fn replace_skill(source: &Path, target: &Path, root: &Path) -> Result<(), String> {
+    let backup = tempfile::tempdir_in(root).map_err(io_error)?;
+    let previous = backup.path().join("previous");
+    fs::rename(target, &previous).map_err(io_error)?;
+    if let Err(err) = fs::rename(source, target) {
+        if fs::rename(&previous, target).is_err() {
+            // Keep the original files available for recovery if rollback also failed.
+            return Err(format!(
+                "Original skill preserved in {}",
+                backup.keep().display()
+            ));
+        }
+        return Err(io_error(err));
+    }
+    Ok(())
 }
 
 fn remove(request: &Request, home: &Path) -> Result<Value, String> {

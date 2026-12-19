@@ -10,23 +10,18 @@ export async function createDesktopScenario({ resultDir, executorHome, captureSc
     '---\nname: capability-e2e\ndescription: Verify standalone skill installation\n---\nUse scripts/check.txt\n'
   )
   await writeFile(join(source, 'scripts/check.txt'), 'complete package')
-  const mcpScript = join(resultDir, 'capability-mcp.cjs')
-  await writeFile(
-    mcpScript,
-    `const readline = require('node:readline');
-readline.createInterface({input:process.stdin}).on('line',line=>{
-const m=JSON.parse(line);if(m.id===undefined)return;
-const result=m.method==='initialize'?{protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'capability-e2e',version:'1.0.0'}}:m.method==='tools/list'?{tools:[{name:'check_capability',description:'Verify local MCP connectivity',inputSchema:{type:'object',properties:{}}}]}:m.method==='tools/call'?{content:[{type:'text',text:'connected'}]}:{};
-process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');
-});`
-  )
   const installed = join(executorHome, 'codex/skills/capability-e2e')
   return {
     async verify(control) {
-      const click = id => control.command('click', `[data-testid="${id}"]`)
+      const click = id =>
+        control.command('clickWhenEnabled', `[data-testid="${id}"]`, { timeoutMs: 5000 })
       const fill = (id, value) => control.command('fill', `[data-testid="${id}"]`, { value })
       const wait = (id, text) =>
-        control.command('waitFor', `[data-testid="${id}"]`, text ? { text } : {})
+        control.command('waitFor', `[data-testid="${id}"]`, {
+          text,
+          timeoutMs: 8000,
+          visible: true,
+        })
       await control.command('navigate', 'body', { value: '/plugins' })
       await wait('capability-tab-skills')
       await click('capability-tab-skills')
@@ -37,15 +32,26 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');
       await wait('skill-candidate-0')
       await click('skill-candidate-0')
       await click('skill-install-submit')
-      await control.command('waitFor', '[data-testid="skill-install-dialog"]', { visible: false })
+      await control.command('waitFor', '[data-testid="skill-install-dialog"]', {
+        visible: false,
+        timeoutMs: 8000,
+      })
       await wait('skills-panel', 'capability-e2e')
       assert.equal(await readFile(join(installed, 'scripts/check.txt'), 'utf8'), 'complete package')
       await fill('skills-search', 'capability-e2e')
       await wait('skill-toggle-0')
       await click('skill-toggle-0')
-      await control.command('waitFor', '[data-testid="skill-toggle-0"][aria-checked="false"]')
+      await control.command(
+        'waitFor',
+        '[data-testid="skill-toggle-0"][aria-checked="false"]:not(:disabled)',
+        { timeoutMs: 5000 }
+      )
       await click('skill-toggle-0')
-      await control.command('waitFor', '[data-testid="skill-toggle-0"][aria-checked="true"]')
+      await control.command(
+        'waitFor',
+        '[data-testid="skill-toggle-0"][aria-checked="true"]:not(:disabled)',
+        { timeoutMs: 5000 }
+      )
       await captureScreenshot(
         control,
         'standalone-skills.png',
@@ -59,38 +65,39 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');
       await click('skill-install-submit')
       await control.command('waitFor', '[data-testid="skill-install-dialog"] [role="alert"]', {
         text: '同名',
+        timeoutMs: 5000,
       })
       await click('skill-install-cancel')
       await click('skill-remove-0')
       await click('skill-remove-confirm')
       await wait('skills-panel', '没有匹配')
       await assert.rejects(access(installed))
-      await click('capability-tab-mcp')
-      await wait('mcp-panel')
-      await control.command('waitFor', '[data-testid="mcp-add"]:not(:disabled)')
-      await click('mcp-add')
-      await fill('mcp-name', 'capability-e2e')
-      await control.command('select', '[data-testid="mcp-transport"]', { value: 'stdio' })
-      await fill('mcp-command', process.execPath)
-      await fill('mcp-args', JSON.stringify([mcpScript]))
-      await click('mcp-save')
-      await wait('mcp-panel', 'capability-e2e')
-      await wait('mcp-panel', '已连接')
-      await click('mcp-tools-0')
-      await wait('mcp-panel', 'check_capability')
-      await wait('mcp-tool-0-0', 'check_capability')
-      await captureScreenshot(control, 'standalone-mcp.png', '[data-testid="capability-workspace"]')
-      await click('mcp-toggle-0')
-      await wait('mcp-panel', '已停用')
-      await control.command('waitFor', '[data-testid="mcp-toggle-0"]:not(:disabled)')
-      await click('mcp-toggle-0')
-      await wait('mcp-panel', '已连接')
-      await control.command('waitFor', '[data-testid="mcp-remove-0"]:not(:disabled)')
-      await click('mcp-remove-0')
-      await click('mcp-remove-confirm')
-      await wait('mcp-panel', '尚未添加')
-      const config = await readFile(join(executorHome, 'codex/config.toml'), 'utf8')
-      assert.ok(!config.includes('[mcp_servers.capability-e2e]'))
+
+      await click('skills-create')
+      await fill('skill-draft-name', 'created-locally')
+      await fill('skill-draft-description', 'Verify local authoring')
+      await fill('skill-draft-body', 'Write a brief report.')
+      await click('skill-install-submit')
+      await wait('skill-candidate-0')
+      await click('skill-install-submit')
+      await control.command('waitFor', '[data-testid="skill-install-dialog"]', {
+        visible: false,
+        timeoutMs: 8000,
+      })
+      await fill('skills-search', 'created-locally')
+      await wait('skill-row-0', 'created-locally')
+      const draft = join(executorHome, 'codex/skills/created-locally/SKILL.md')
+      assert.match(await readFile(draft, 'utf8'), /Write a brief report\./)
+      await click('skill-use-0')
+      await wait('chat-message-input', 'created-locally')
+      await control.command('navigate', 'body', { value: '/plugins' })
+      await click('capability-tab-skills')
+      await fill('skills-search', 'created-locally')
+      await wait('skill-row-0', 'created-locally')
+      await click('skill-remove-0')
+      await click('skill-remove-confirm')
+      await wait('skills-panel', '没有匹配')
+      await assert.rejects(access(draft))
     },
     diagnostics() {
       return { standaloneCapabilities: true }

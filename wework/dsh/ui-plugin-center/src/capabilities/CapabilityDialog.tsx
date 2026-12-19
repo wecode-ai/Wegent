@@ -4,9 +4,6 @@ import { X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 
-export const fieldClass =
-  'w-full rounded-md border border-border bg-background px-3 py-2 text-base text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50'
-
 export function CapabilityDialog({
   title,
   id,

@@ -407,7 +407,7 @@ fn plugin_source_priority(provider: Option<&str>) -> i64 {
     }
 }
 
-pub fn parse_frontmatter(path: &Path) -> HashMap<String, String> {
+pub(super) fn parse_frontmatter(path: &Path) -> HashMap<String, String> {
     let content = match fs::read(path) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(_) => return HashMap::new(),
@@ -416,7 +416,7 @@ pub fn parse_frontmatter(path: &Path) -> HashMap<String, String> {
 }
 
 /// Parse already-decoded content with the local skill frontmatter rules.
-pub(super) fn parse_frontmatter_content(content: &str) -> HashMap<String, String> {
+pub fn parse_frontmatter_content(content: &str) -> HashMap<String, String> {
     let mut metadata = HashMap::new();
     let lines = content.lines().collect::<Vec<_>>();
     if lines.first().map(|line| line.trim()) != Some("---") {

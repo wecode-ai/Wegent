@@ -1221,7 +1221,7 @@ function requestPluginInstalled(scope: AccountInstalledCatalogScope, reuseRecent
   )
 }
 
-async function codexAppServerRequest<T>(
+export async function codexAppServerRequest<T>(
   method: string,
   params: Record<string, unknown> = {}
 ): Promise<T> {

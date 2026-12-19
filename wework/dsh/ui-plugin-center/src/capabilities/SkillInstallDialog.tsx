@@ -1,11 +1,19 @@
+import { TextField, Textarea, Checkbox, SelectField } from '@wegent/collaboration/controls'
+import { SkillPager, PAGE_SIZE } from './SkillPager'
 import { createSkillPreviewResource } from './capabilityResources'
-import { useState, useSyncExternalStore } from 'react'
+import { useMemo, useState, useSyncExternalStore } from 'react'
 import { Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
-import { previewSkills, installSkills } from '@/api/local/capabilities'
+import { installation, recordInstall, type WegentSelection } from './skillOrigin'
+import {
+  previewDraft,
+  previewWegentSkill,
+  previewSkills,
+  installSkills,
+} from '@/api/local/capabilities'
 import { useTranslation } from '@/hooks/useTranslation'
-import { CapabilityDialog, fieldClass } from './CapabilityDialog'
+import { CapabilityDialog } from './CapabilityDialog'
 
 const SOURCES_KEY = 'wework.skill-repositories'
 function savedSources(): string[] {
@@ -18,20 +26,26 @@ function savedSources(): string[] {
 }
 export function SkillInstallDialog({
   kind,
+  wegent,
   projectPath,
   onClose,
   onInstalled,
 }: {
-  kind: 'git' | 'local'
+  kind: 'git' | 'local' | 'draft' | 'wegent'
+  wegent?: WegentSelection
   projectPath: string
   onClose: () => void
-  onInstalled: () => void
+  onInstalled: (warning?: boolean) => void
 }) {
   const { t } = useTranslation('capabilities')
-  const [source, setSource] = useState('')
+  const [source, setSource] = useState(wegent?.item.name ?? '')
+  const [name, setName] = useState('')
+  const [description, setDescription] = useState('')
   const [gitRef, setGitRef] = useState('')
   const [remember, setRemember] = useState(true)
   const [scope, setScope] = useState<'personal' | 'project'>('personal')
+  const target = scope === 'project' ? projectPath : undefined
+  const receipt = wegent && installation(wegent, target)
   const [previewResource] = useState(createSkillPreviewResource)
   const preview = useSyncExternalStore(
     previewResource.subscribe,
@@ -39,6 +53,8 @@ export function SkillInstallDialog({
     previewResource.getSnapshot
   )
   const [selected, setSelected] = useState<string[]>([])
+  const [page, setPage] = useState(0)
+  const selectedPaths = useMemo(() => new Set(selected), [selected])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   async function choose(directory: boolean) {
@@ -59,9 +75,18 @@ export function SkillInstallDialog({
     setBusy(true)
     setError('')
     try {
-      const result = await previewSkills(source.trim(), kind, gitRef.trim() || undefined)
+      const result = wegent
+        ? await previewWegentSkill(wegent.item.name, await wegent.source.download(wegent.item))
+        : kind === 'draft'
+          ? await previewDraft(name.trim(), description.trim(), source.trim())
+          : await previewSkills(
+              source.trim(),
+              kind === 'git' ? 'git' : 'local',
+              gitRef.trim() || undefined
+            )
       if (!previewResource.accept(result)) return
-      setSelected([])
+      setPage(0)
+      setSelected(wegent || kind === 'draft' ? result.skills.map(skill => skill.path) : [])
       if (kind === 'git' && remember) {
         try {
           localStorage.setItem(
@@ -75,7 +100,13 @@ export function SkillInstallDialog({
         }
       }
     } catch (e) {
-      setError(`${t('previewFailed')} ${e instanceof Error ? e.message : ''}`)
+      const denied =
+        wegent &&
+        e &&
+        typeof e === 'object' &&
+        'status' in e &&
+        [401, 403, 404].includes(Number(e.status))
+      setError(t(denied ? 'downloadDenied' : wegent ? 'downloadFailed' : 'previewFailed'))
     } finally {
       setBusy(false)
     }
@@ -85,18 +116,39 @@ export function SkillInstallDialog({
     setBusy(true)
     setError('')
     try {
-      await installSkills(preview.token, selected, scope === 'project' ? projectPath : undefined)
+      if (receipt && !receipt.path.endsWith('/' + preview.skills[0].name + '/SKILL.md'))
+        throw new Error('Skill name changed')
+      const result = receipt
+        ? await installSkills(preview.token, selected, target, receipt.digest)
+        : await installSkills(preview.token, selected, target)
       previewResource.installed()
-      onInstalled()
-    } catch (e) {
-      setError(`${t('installFailed')} ${e instanceof Error ? e.message : ''}`)
+      let warning = false
+      if (wegent) {
+        try {
+          if (!result.digest) throw new Error('Missing local digest')
+          recordInstall(wegent, target, result.installed[0], result.digest)
+        } catch {
+          warning = true
+        }
+      }
+      onInstalled(warning)
+    } catch {
+      setError(t(receipt ? 'replaceFailed' : 'installFailed'))
     } finally {
       setBusy(false)
     }
   }
   return (
     <CapabilityDialog
-      title={t(kind === 'git' ? 'installGit' : 'importLocal')}
+      title={t(
+        wegent
+          ? 'installWegent'
+          : kind === 'draft'
+            ? 'create'
+            : kind === 'git'
+              ? 'installGit'
+              : 'importLocal'
+      )}
       id="skill-install-dialog"
       busy={busy}
       onClose={onClose}
@@ -105,19 +157,80 @@ export function SkillInstallDialog({
         className="space-y-4"
         onSubmit={event => {
           event.preventDefault()
+          if (busy) return
           void (preview ? install() : readSource())
         }}
       >
-        <p className="text-sm text-text-secondary">{t(preview ? 'selectSkills' : 'readSource')}</p>
-        {!preview ? (
+        <p className="text-sm text-text-secondary">
+          {t(
+            preview
+              ? 'selectSkills'
+              : wegent
+                ? 'trustHint'
+                : kind === 'draft'
+                  ? 'draftHint'
+                  : 'readSource'
+          )}
+        </p>
+        {!preview && wegent ? (
+          <div className="break-words space-y-2">
+            <h3 className="font-medium">{wegent.item.displayName || wegent.item.name}</h3>
+            <p>{wegent.item.description}</p>
+            <p>
+              {[wegent.item.namespace, wegent.item.name, wegent.item.version]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
+          </div>
+        ) : !preview && kind === 'draft' ? (
+          <>
+            <label className="block space-y-2">
+              {t('name')}
+              <TextField
+                required
+                autoFocus
+                className="w-full"
+                data-testid="skill-draft-name"
+                pattern="[a-zA-Z0-9_\-]+"
+                maxLength={100}
+                disabled={busy}
+                value={name}
+                onChange={event => setName(event.target.value)}
+              />
+            </label>
+            <label className="block space-y-2">
+              {t('description')}
+              <TextField
+                required
+                className="w-full"
+                data-testid="skill-draft-description"
+                disabled={busy}
+                value={description}
+                onChange={event => setDescription(event.target.value)}
+              />
+            </label>
+            <label className="block space-y-2">
+              {t('instructions')}
+              <Textarea
+                required
+                rows={7}
+                className="w-full"
+                data-testid="skill-draft-body"
+                disabled={busy}
+                value={source}
+                onChange={event => setSource(event.target.value)}
+              />
+            </label>
+          </>
+        ) : !preview ? (
           <>
             <label className="block space-y-2">
               {t(kind === 'git' ? 'repository' : 'localPath')}
-              <input
+              <TextField
                 autoFocus
                 required
                 data-testid="skill-source"
-                className={fieldClass}
+                className="w-full"
                 disabled={busy}
                 value={source}
                 onChange={e => setSource(e.target.value)}
@@ -136,9 +249,9 @@ export function SkillInstallDialog({
                 </datalist>
                 <label className="block space-y-2">
                   {t('gitRef')}
-                  <input
+                  <TextField
                     data-testid="skill-git-ref"
-                    className={fieldClass}
+                    className="w-full"
                     disabled={busy}
                     value={gitRef}
                     onChange={e => setGitRef(e.target.value)}
@@ -146,12 +259,11 @@ export function SkillInstallDialog({
                   />
                 </label>
                 <label className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     data-testid="skill-remember-source"
                     disabled={busy}
                     checked={remember}
-                    onChange={e => setRemember(e.target.checked)}
+                    onCheckedChange={checked => setRemember(checked === true)}
                   />
                   {t('rememberSource')}
                 </label>
@@ -184,8 +296,11 @@ export function SkillInstallDialog({
         ) : (
           <>
             <div className="flex items-center gap-3">
-              <p className="min-w-0 flex-1 truncate text-sm text-text-secondary" title={source}>
-                {source}
+              <p
+                className="min-w-0 flex-1 truncate text-sm text-text-secondary"
+                title={kind === 'draft' ? name : source}
+              >
+                {kind === 'draft' ? name : source}
               </p>
               <Button
                 type="button"
@@ -209,47 +324,56 @@ export function SkillInstallDialog({
               </Button>
             </div>
             <div className="max-h-64 overflow-y-auto divide-y divide-border rounded-lg border border-border">
-              {preview.skills.map((skill, index) => (
-                <label key={skill.path} className="flex cursor-pointer items-start gap-3 p-3">
-                  <input
-                    data-testid={`skill-candidate-${index}`}
-                    type="checkbox"
-                    disabled={busy}
-                    checked={selected.includes(skill.path)}
-                    onChange={e =>
-                      setSelected(current =>
-                        e.target.checked
-                          ? [...current, skill.path]
-                          : current.filter(p => p !== skill.path)
-                      )
-                    }
-                    className="mt-1"
-                  />
-                  <span className="min-w-0">
-                    <span className="block font-medium">{skill.name}</span>
-                    <span className="block text-sm text-text-secondary">{skill.description}</span>
-                    <span className="block truncate text-xs text-text-muted">
-                      {skill.path || 'SKILL.md'}
+              {preview.skills
+                .slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
+                .map((skill, index) => (
+                  <label key={skill.path} className="flex cursor-pointer items-start gap-3 p-3">
+                    <Checkbox
+                      data-testid={`skill-candidate-${index}`}
+                      disabled={busy}
+                      checked={selectedPaths.has(skill.path)}
+                      onCheckedChange={checked =>
+                        setSelected(current =>
+                          checked ? [...current, skill.path] : current.filter(p => p !== skill.path)
+                        )
+                      }
+                      className="mt-1"
+                    />
+                    <span className="min-w-0">
+                      <span className="block font-medium">{skill.name}</span>
+                      <span className="block text-sm text-text-secondary">{skill.description}</span>
+                      <span className="block truncate text-xs text-text-muted">
+                        {skill.path || 'SKILL.md'}
+                      </span>
                     </span>
-                  </span>
-                </label>
-              ))}
+                  </label>
+                ))}
             </div>
+            <SkillPager
+              id="skill-candidate"
+              page={page}
+              count={preview.skills.length}
+              setPage={setPage}
+            />
             <label className="block space-y-2">
               {t('installTo')}
-              <select
-                data-testid="skill-install-scope"
-                className={fieldClass}
+              <SelectField<typeof scope>
+                testId="skill-install-scope"
+                accessibleLabel={t('installTo')}
                 disabled={busy}
                 value={scope}
-                onChange={e => setScope(e.target.value as typeof scope)}
-              >
-                <option value="personal">{t('personal')}</option>
-                <option value="project" disabled={!projectPath}>
-                  {t('project')}
-                </option>
-              </select>
+                onChange={setScope}
+                options={[
+                  { value: 'personal', label: t('personal') },
+                  { value: 'project', label: t('project'), disabled: !projectPath },
+                ]}
+              />
             </label>
+            {receipt && (
+              <p className="text-sm" role="status">
+                {t('replaceHint')}
+              </p>
+            )}
             <p className="text-sm text-text-secondary">
               {scope === 'project' ? projectPath : t('personalHint')}
             </p>
@@ -275,10 +399,19 @@ export function SkillInstallDialog({
             size="sm"
             type="submit"
             data-testid="skill-install-submit"
-            disabled={busy || (preview ? !selected.length : !source.trim())}
+            disabled={
+              busy ||
+              (preview
+                ? !selected.length
+                : !source.trim() || (kind === 'draft' && (!name.trim() || !description.trim())))
+            }
           >
             {busy && <Loader2 className="animate-spin" />}
-            {preview ? t('installCount', { count: selected.length }) : t('readRepository')}
+            {preview
+              ? receipt
+                ? t('update')
+                : t('installCount', { count: selected.length })
+              : t(wegent ? 'download' : kind === 'draft' ? 'preview' : 'readRepository')}
           </Button>
         </footer>
       </form>

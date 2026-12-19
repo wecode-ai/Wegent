@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 116500,
   "scenario": "./scenarios/plugin-capabilities.scenario.mjs",
   "scenarioOnly": true,
@@ -13,6 +14,7 @@
     "wework/dsh/ui-plugin-center/src/capabilities/*",
     "wework/dsh/ui-plugin-center/src/PluginsWorkspace*",
     "wework/src/api/local/capabilities*",
+    "wework/src/api/wegentSkillSource*",
     "executor/src/local/skill_install*"
   ]
 }

@@ -165,7 +165,7 @@ Removal processes each plugin's logout and uninstall in sequence. If logout time
 
 ## Import a personal plugin
 
-On the **Plugins** page, choose **Create → Import plugin** to import a standard ZIP package that follows the `wework-plugins` format. The ZIP root must contain `.codex-plugin/plugin.json`, and any Skills or MCP servers must be included in the same plugin package. Encrypted or password-protected ZIP files are not supported.
+On the **Plugins** page, choose **Create → Import plugin** to import a standard ZIP package that follows the `wework-plugins` format. The ZIP root must contain `.codex-plugin/plugin.json`, and any Skills or MCP servers must be included in the same plugin package. Encrypted or password-protected ZIP files are not supported. To import a standalone skill, choose **Skills → Import local skill**.
 
 If you do not have a package yet, choose **Download example plugin** in the import dialog and use it as the starting point for the manifest, Skills, and MCP configuration. After selecting a ZIP, Wework previews its name, version, and included capabilities. Packages with executable capabilities require an explicit trust confirmation before import and installation. When a package is invalid, the dialog identifies the missing file or unsupported ZIP type.
 
@@ -342,6 +342,20 @@ Every local harness session also receives the `wework_browser` MCP server and it
 The AI uses those controlled tools to open, inspect, and operate the Wework built-in browser
 without launching an external browser. Restored sessions reuse the plugin set recorded when they
 were created, so restarting Wework does not remove their plugin capabilities.
+
+<a id="standalone-skills"></a>
+
+## Manage standalone skills
+
+Open **Left sidebar → Plugins → Skills**. Under **Installed**, search by name or description, inspect file locations, or enable and disable skills. Choose **Use** to start a new conversation with the skill selected, then add your instructions and send. Manage plugin skills through their parent plugin.
+
+- **Create skill** saves the name, description, and instructions in a local `SKILL.md`. You can also import a directory, ZIP, or Git repository. Review the candidates and install only if you trust the source and its scripts.
+- The default scope is personal on this device. To install for one project, select its code directory first, then choose **Selected project** in the preview. Files go in the project's `.agents/skills` directory.
+- After signing in, open **Wegent**. Filter the current page of personal, shared, and official skills under **Available skills**, or search published skills under **Marketplace**. Choose **Preview** to download and confirm installation. Some listings require additional download permissions. Configure any required tools and accounts separately.
+- Wework keeps local copies after sign-out. Local creations stay on the device. Downloading or managing skills leaves web installations, enabled states, and default bindings unchanged. Review and confirm source updates manually. Updates preserve locally edited files by refusing to replace them.
+- **Uninstall** deletes the local installation directory, including edits made there. The original repository and Wegent content are unaffected.
+
+## Use a skill in a task
 
 Type `$` or `/` in the composer to choose a Skill, or name the Skill in your request. Wework supplies its instructions to AI for that task.
 

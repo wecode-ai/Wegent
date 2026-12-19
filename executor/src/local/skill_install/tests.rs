@@ -210,3 +210,96 @@ fn rejects_symlink_sources_and_destinations() {
     symlink(external.path(), home.path().join("skills")).unwrap();
     assert!(destination_root(home.path(), &None).is_err());
 }
+
+#[test]
+fn local_draft_is_validated_and_only_written_on_confirmation() {
+    let home = tempdir();
+    let preview = dispatch(request(json!({"action":"preview","sourceKind":"draft","name":"local-skill","description":"Describe: \"a\"","source":"Hello"})),home.path()).unwrap();
+    let manifest = home.path().join("skills/local-skill/SKILL.md");
+    assert!(!manifest.exists());
+    dispatch(
+        request(json!({"action":"install","token":preview["token"],"paths":[""]})),
+        home.path(),
+    )
+    .unwrap();
+    let body = fs::read_to_string(manifest).unwrap();
+    assert!(body.contains("name: local-skill"));
+    assert!(body.ends_with("Hello\n"));
+    assert!(dispatch(request(json!({"action":"preview","sourceKind":"draft","name":"../outside","description":"Test","source":"invalid"})),home.path()).is_err());
+}
+
+#[test]
+fn wegent_import_supplies_missing_name_and_updates_only_unmodified_copies() {
+    use std::io::Write;
+    let home = tempdir();
+    let preview = |body: &str| {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("source/SKILL.md", zip::write::FileOptions::default())
+            .unwrap();
+        write!(zip, "---\ndescription: Example\n---\n{body}").unwrap();
+        let source = STANDARD.encode(zip.finish().unwrap().into_inner());
+        dispatch(
+            request(
+                json!({"action":"preview","sourceKind":"wegent","name":"report","source":source}),
+            ),
+            home.path(),
+        )
+        .unwrap()
+    };
+    let install_version = |version: &str, digest: Value| {
+        let token = preview(version)["token"].clone();
+        dispatch(
+            request(
+                json!({"action":"install","token":token, "paths":["source"],"replaceDigest":digest}),
+            ),
+            home.path(),
+        )
+    };
+    let first = install_version("version 1", Value::Null).unwrap();
+    let folder = home.path().join("skills/report");
+    let manifest = folder.join("SKILL.md");
+    assert!(fs::read_to_string(&manifest)
+        .unwrap()
+        .contains("name: report"));
+    let second = install_version("version 2", first["digest"].clone()).unwrap();
+    assert!(fs::read_to_string(&manifest)
+        .unwrap()
+        .ends_with("version 2"));
+    fs::write(folder.join("notes.txt"), "local edits").unwrap();
+    assert!(install_version("version 3", second["digest"].clone())
+        .unwrap_err()
+        .contains("Local skill changed"));
+    assert_eq!(
+        fs::read_to_string(folder.join("notes.txt")).unwrap(),
+        "local edits"
+    );
+    assert!(fs::read_to_string(&manifest)
+        .unwrap()
+        .ends_with("version 2"));
+}
+
+#[test]
+fn limits_preview_metadata_without_truncating_the_installed_file() {
+    let home = tempdir();
+    let description = "例".repeat(2048);
+    let preview = dispatch(
+        request(json!({"action":"preview","sourceKind":"draft","name":"long","description":description,"source":"Instructions"})),
+        home.path(),
+    ).unwrap();
+    assert_eq!(
+        preview["skills"][0]["description"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        512
+    );
+    dispatch(
+        request(json!({"action":"install","token":preview["token"],"paths":[""]})),
+        home.path(),
+    )
+    .unwrap();
+    assert!(fs::read_to_string(home.path().join("skills/long/SKILL.md"))
+        .unwrap()
+        .contains(&description));
+}
