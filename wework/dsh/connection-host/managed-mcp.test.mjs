@@ -310,7 +310,9 @@ async function verifyProgramRollback(t, url, readonlyTool, legacyTool) {
   await rpc('approveMcp', { ref: second.ref, tools: [legacyTool] })
   await assert.rejects(rpc('save', binding), /storage/)
   assert.equal(saved.size, 0)
-  assert.deepEqual(await rpc('list'), [])
+  const page = await rpc('list')
+  assert.deepEqual(page.items, [])
+  assert.equal(page.cursor, undefined)
   capacity = 3
   const current = await rpc('save', binding)
   assert.equal(saved.size, 2)

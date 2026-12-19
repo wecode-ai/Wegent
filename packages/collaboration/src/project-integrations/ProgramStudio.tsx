@@ -3,6 +3,7 @@ import { createCollaborationTranslator } from '../i18n'
 import { PanelFeedback, usePanelData } from '../platform/usePanelData'
 import { ArrowRight, FileJson, MessageSquarePlus, SquareTerminal, Sparkles } from 'lucide-react'
 import { Button } from '../markdown/Button'
+import { CollapsibleRoot, CollapsibleTrigger, CollapsiblePanel } from '../controls/Collapsible'
 import { Textarea } from '../controls/Textarea'
 import { SelectField } from '../controls/SelectField'
 import {
@@ -344,17 +345,16 @@ export function ProgramStudio({ editor, device, zh, busy, setBusy, review, close
           </label>
         ))}
       </div>
-      <details className="text-xs leading-5 text-text-secondary">
-        <summary
-          className="w-fit cursor-pointer py-1 max-md:min-h-11"
-          data-testid="integration-code-help"
-        >
+      <CollapsibleRoot className="text-xs leading-5 text-text-secondary">
+        <CollapsibleTrigger className="w-fit text-xs" data-testid="integration-code-help">
           {zh ? 'SDK 与调试方法' : 'SDK and debugging tips'}
-        </summary>
-        {zh
-          ? 'sdk 为 true 时可直接使用 sources.read、issues.upsert、data.upsert、model.json 和 state.changed。试跑时可用 await debug(名称, 值) 查看样本。移除 sdk 即可直接用 call 调用底层能力并返回结果。'
-          : 'With sdk enabled, use sources.read, issues.upsert, data.upsert, model.json and state.changed. Use await debug(label, value) for preview samples. Omit sdk to use call and return your own result.'}
-      </details>
+        </CollapsibleTrigger>
+        <CollapsiblePanel>
+          {zh
+            ? 'sdk 为 true 时可直接使用 sources.read、issues.upsert、data.upsert、model.json 和 state.changed。试跑时可用 await debug(名称, 值) 查看样本。移除 sdk 即可直接用 call 调用底层能力并返回结果。'
+            : 'With sdk enabled, use sources.read, issues.upsert, data.upsert, model.json and state.changed. Use await debug(label, value) for preview samples. Omit sdk to use call and return your own result.'}
+        </CollapsiblePanel>
+      </CollapsibleRoot>
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {errorLabel(error, zh)}
