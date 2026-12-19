@@ -41,7 +41,7 @@ export default function IntegrationSettings({
   const {
     device,
     bindings,
-    focusedId,
+    partial,
     page = 0,
     more,
     paging,
@@ -332,31 +332,31 @@ export default function IntegrationSettings({
           }}
           saved={binding => {
             if (draft.binding.revision) job(device, draft.binding).disconnect()
-            const others = bindings.filter(item => item.definition.id !== binding.definition.id)
-            list.replace([binding, ...others])
+            list.saved(device, binding)
             setDraft(undefined)
             setEditor(undefined)
             setWeb(false)
           }}
         />
       )}
-      {overview &&
-        focusedId &&
-        (issue ? (
-          <Button
-            size="sm"
-            variant="outline"
-            data-testid="integration-reload-programs"
-            onClick={() => void list.reconcile()}
-          >
-            {zh ? '重新读取程序列表' : 'Reload programs'}
-          </Button>
-        ) : (
-          <p role="status" className="text-sm text-text-secondary">
-            {zh ? '正在读取其他程序…' : 'Loading other programs…'}
-          </p>
-        ))}
-      {overview && !focusedId && !bindings.length && !switching && !paging && !page && !more && (
+      {overview && partial && !switching && (
+        <Button
+          size="sm"
+          variant="outline"
+          data-testid="integration-reload-programs"
+          disabled={paging}
+          onClick={() => void list.readPage()}
+        >
+          {paging
+            ? zh
+              ? '正在读取其他程序…'
+              : 'Loading other programs…'
+            : zh
+              ? '查看全部程序'
+              : 'Show all programs'}
+        </Button>
+      )}
+      {overview && !partial && !bindings.length && !switching && !paging && !page && !more && (
         <div className="mx-auto flex max-w-md flex-col items-center gap-2 py-12 text-center">
           <Unplug className="mb-1 size-6 text-text-secondary" aria-hidden />
           <h3 className="text-base font-medium">
@@ -379,12 +379,12 @@ export default function IntegrationSettings({
           <div className="integration-columns border-b border-border pb-2 text-xs text-text-secondary">
             <h3 className="flex items-baseline gap-2 text-sm font-medium text-text-primary">
               {zh ? '接入程序' : 'Programs'}
-              {!focusedId && !page && !more && (
+              {!partial && !page && !more && (
                 <span className="font-normal tabular-nums text-text-secondary">
                   {bindings.length}
                 </span>
               )}
-              {!focusedId && (
+              {!partial && (
                 <Button
                   variant="ghost"
                   size="icon"
@@ -416,11 +416,7 @@ export default function IntegrationSettings({
                 zh={zh}
                 openIssue={openIssue}
                 edit={() => void edit(binding)}
-                removed={() => {
-                  list.replace(
-                    bindings.filter(item => item.definition.id !== binding.definition.id)
-                  )
-                }}
+                removed={() => void list.removed(device, binding)}
               />
             ))}
           </div>

@@ -281,7 +281,7 @@ export function deviceList(load: () => Promise<IntegrationDevice>) {
   type Snapshot = {
     device?: IntegrationDevice
     bindings?: Installed[]
-    focusedId?: string
+    partial?: boolean
     page?: number
     more?: boolean
     paging?: boolean
@@ -295,6 +295,7 @@ export function deviceList(load: () => Promise<IntegrationDevice>) {
   // Keep only IDs for navigation. Revisiting a page reads current headers and live job state.
   let pages: string[][] = []
   let cursor: string | undefined
+  const removedDuringRead = new Map<string, number>()
   let latest = 0
   let state: Snapshot = {}
   const listeners = new Set<() => void>()
@@ -303,17 +304,31 @@ export function deviceList(load: () => Promise<IntegrationDevice>) {
     state = next
     for (const notify of listeners) notify()
   }
-  function showPage(result: ProgramPage, page = 0, reset = false) {
-    if (reset) pages = []
-    if (page === pages.length) cursor = result.cursor
-    pages[page] = result.items.map(row => row.definition.id)
-    return {
-      bindings: result.items,
-      page,
-      more: !!cursor || page + 1 < pages.length,
-      paging: false,
-      issue: undefined,
-    }
+  function release(device?: IntegrationDevice, token?: string) {
+    if (!token || !device || device.account.aborted) return
+    // Release an abandoned directory without reading headers. Offline devices expire it locally.
+    void device.list(device.account, { programIds: [], replaceCursor: token }).catch(() => {})
+  }
+  function accept(
+    run: AbortController,
+    version: number,
+    device: IntegrationDevice,
+    result: ProgramPage
+  ) {
+    if (!run.signal.aborted && version === latest) return true
+    release(device, result.cursor)
+    return false
+  }
+  function view(bindings: Installed[], page: number, partial = false) {
+    if (partial) return { bindings, page: 0, more: false, partial }
+    pages[page] = bindings.map(row => row.definition.id)
+    return { bindings, page, more: !!cursor || page + 1 < pages.length, partial }
+  }
+  function showPage(result: ProgramPage, page?: number, partial = false) {
+    if (page === undefined) pages = []
+    const index = page ?? 0
+    if (index === pages.length) cursor = result.cursor
+    return { ...view(result.items, index, partial), paging: false, issue: undefined }
   }
   async function select(id: string, focusedId?: string) {
     const run = controller
@@ -327,8 +342,9 @@ export function deviceList(load: () => Promise<IntegrationDevice>) {
         run.signal,
         focusedId ? { programIds: [focusedId] } : undefined
       )
-      if (run.signal.aborted || version !== latest) return
-      emit({ ...state, device, ...showPage(result, 0, true), focusedId, switching: false })
+      if (!accept(run, version, device, result)) return
+      release(state.device, cursor)
+      emit({ ...state, device, ...showPage(result, undefined, !!focusedId), switching: false })
       return device
     } catch (error) {
       if (!run.signal.aborted && version === latest)
@@ -340,19 +356,28 @@ export function deviceList(load: () => Promise<IntegrationDevice>) {
     const device = state.device
     if (!run || !device || state.switching) return
     const version = ++latest
-    const query = page === undefined ? {} : pages[page] ? { programIds: pages[page] } : { cursor }
+    removedDuringRead.clear()
+    const query =
+      page === undefined
+        ? { replaceCursor: cursor }
+        : pages[page]
+          ? { programIds: pages[page] }
+          : { cursor }
     emit({ ...state, paging: true, issue: undefined })
     try {
       const result = await device.list(run.signal, query)
-      if (run.signal.aborted || version !== latest) return
-      emit({ ...state, ...showPage(result, page, page === undefined), focusedId: undefined })
+      if (!accept(run, version, device, result)) return
+      const items = removedDuringRead.size
+        ? result.items.filter(row => removedDuringRead.get(row.definition.id) !== row.revision)
+        : result.items
+      emit({ ...state, ...showPage({ items, cursor: result.cursor }, page) })
     } catch (error) {
       if (!run.signal.aborted && version === latest)
         emit({ ...state, paging: false, issue: failure(error) })
     }
   }
   function reconcile() {
-    return readPage(state.focusedId || !state.bindings?.length ? undefined : state.page)
+    return readPage(state.partial || !state.bindings?.length ? undefined : state.page)
   }
   async function discover() {
     const signal = controller?.signal
@@ -373,9 +398,9 @@ export function deviceList(load: () => Promise<IntegrationDevice>) {
       const device = await load()
       if (run.signal.aborted) return
       const result = await device.list(run.signal)
-      if (run.signal.aborted) return
+      if (run.signal.aborted) return release(device, result.cursor)
       local = device
-      emit({ device, ...showPage(result, 0, true) })
+      emit({ device, ...showPage(result) })
       void discover()
     } catch (error) {
       if (!run.signal.aborted) emit({ error: failure(error) })
@@ -389,8 +414,38 @@ export function deviceList(load: () => Promise<IntegrationDevice>) {
       if (!listeners.size) {
         controller?.abort()
         controller = undefined
+        release(state.device, cursor)
+        cursor = undefined
       }
     }
+  }
+  function saved(owner: IntegrationDevice, binding: Installed) {
+    if (owner !== state.device || state.switching) return
+    const { bindings = [], page = 0, more } = state
+    const id = binding.definition.id
+    const others = bindings.filter(item => item.definition.id !== id)
+    // Device cursors own page order. An off-page save may already belong to a later page.
+    const outsidePage =
+      others.length === bindings.length && (page > 0 || more || bindings.length >= 24)
+    const partial = state.partial || outsidePage
+    latest++
+    emit({
+      ...state,
+      ...view(partial ? [binding] : [binding, ...others], page, partial),
+      paging: false,
+      issue: undefined,
+    })
+  }
+  function removed(owner: IntegrationDevice, binding: Installed) {
+    if (owner !== state.device || !state.bindings) return
+    if (state.paging) removedDuringRead.set(binding.definition.id, binding.revision)
+    const items = state.bindings.filter(
+      row => row.definition.id !== binding.definition.id || row.revision !== binding.revision
+    )
+    if (items.length === state.bindings.length) return
+    // A removal can finish while the user is navigating. Keep the pending selection active.
+    emit({ ...state, ...view(items, state.page ?? 0, !items.length) })
+    if (!items.length && !state.paging) return readPage()
   }
   return {
     snapshot: () => state,
@@ -400,14 +455,7 @@ export function deviceList(load: () => Promise<IntegrationDevice>) {
     discover,
     reconcile,
     readPage,
-    replace(bindings: Installed[]) {
-      latest++
-      // Keep the current page intact when a new installation would displace its last row.
-      const overflow = bindings.length > 24
-      const page = overflow ? pages.length : (state.page ?? 0)
-      const items = overflow ? [bindings[0]] : bindings
-      emit({ ...state, ...showPage({ items, cursor }, page) })
-      if (!bindings.length || state.focusedId) void readPage()
-    },
+    saved,
+    removed,
   }
 }

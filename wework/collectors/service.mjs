@@ -250,6 +250,7 @@ export function createCollectorService(context) {
       const { items, cursor } = await device.list(signal, {
         programIds: body.programIds,
         cursor: body.cursor,
+        replaceCursor: body.replaceCursor,
       })
       if (indexing)
         await loadVisibleWatches(

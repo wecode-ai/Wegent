@@ -41,11 +41,16 @@ test('program pages stay scoped and only selected headers are read on return', a
       definition: { ...binding.definition, id: program },
     })
   }
-  const first = await store.list()
+  const replaced = await store.list()
+  const first = await store.list({ replaceCursor: replaced.cursor })
+  await assert.rejects(store.list({ cursor: replaced.cursor }), /changed/)
   assert.equal(first.items.length, 24)
   assert.ok(first.cursor)
   assert.equal(hasOpenProgramPages(), true)
+  const cancelled = projectStorage(dir, scope, AbortSignal.abort())
+  await assert.rejects(cancelled.list({ replaceCursor: first.cursor }), { name: 'AbortError' })
   const other = projectStorage(dir, hash('another project'))
+  await other.list({ replaceCursor: first.cursor })
   await assert.rejects(other.list({ cursor: first.cursor }), /changed/)
   const last = await store.list({ cursor: first.cursor })
   assert.equal(last.cursor, undefined)

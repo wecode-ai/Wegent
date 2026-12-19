@@ -180,7 +180,7 @@ export interface IntegrationDevice {
   ): Promise<unknown>
   list(
     signal: AbortSignal,
-    query?: { programIds?: string[]; cursor?: string }
+    query?: { programIds?: string[]; cursor?: string; replaceCursor?: string }
   ): Promise<ProgramPage>
   get(installed: Installed, signal: AbortSignal): Promise<Binding>
   save(binding: Binding, signal: AbortSignal): Promise<Binding>

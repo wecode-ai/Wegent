@@ -9,7 +9,7 @@ import {
 } from './authoring'
 import { defineIntegration } from '../../../smart-app-sdk/integration.js'
 import { definition, httpRequest, sourceGrant } from './definition'
-import { job } from './controller'
+import { deviceList, job } from './controller'
 import { restorePool } from './recovery'
 import type { Target, Binding } from './contract'
 import { canRenderEvidence, evidencePageSize, textPages } from './jsonDisplay'
@@ -512,6 +512,73 @@ describe('project integration protocol', () => {
     expect(() => page('#/incidents?access%5ftoken=invalid')).toThrow('invalidURL')
     expect(() => page('#access_token=invalid')).toThrow('invalidURL')
     expect(() => page('?password=invalid#/incidents')).toThrow('invalidURL')
+  })
+  it('shows an off-page upgrade without adding a second copy to the device pages', async () => {
+    const first = { definition: { id: 'first', name: 'First' }, revision: 1 }
+    const second = { definition: { id: 'second', name: 'Second' }, revision: 2 }
+    const device = {
+      list: async (_signal, query) =>
+        query?.cursor ? { items: [second] } : { items: [first], cursor: 'next' },
+    } as Target['device']
+    const programs = deviceList(async () => device)
+    await programs.refresh()
+    programs.saved(device, second)
+    expect(programs.snapshot().bindings).toEqual([second])
+    expect(programs.snapshot().more).toBe(false)
+    await programs.readPage()
+    expect(programs.snapshot().bindings).toEqual([first])
+    await programs.readPage(1)
+    expect(programs.snapshot().bindings).toEqual([second])
+    expect(programs.snapshot().more).toBe(false)
+  })
+  it('keeps a device change and retry available when a delayed removal completes', async () => {
+    const item = { definition: { id: 'sync', name: 'Sync' }, revision: 2 }
+    let offline = false
+    const cloud = {
+      list: async () => {
+        if (offline) throw new IntegrationError('offline')
+        return { items: [item] }
+      },
+    } as Target['device']
+    const local = { ...cloud, connect: async () => cloud }
+    const programs = deviceList(async () => local)
+    await programs.refresh()
+    const switching = programs.select('cloud')
+    programs.removed(local, item)
+    await switching
+    expect(programs.snapshot().device).toBe(cloud)
+    expect(programs.snapshot().switching).toBe(false)
+    programs.removed(local, item)
+    programs.removed(cloud, { ...item, revision: 1 })
+    expect(programs.snapshot().bindings).toEqual([item])
+    offline = true
+    await programs.removed(cloud, item)
+    expect(programs.snapshot()).toMatchObject({
+      bindings: [],
+      partial: true,
+      issue: { code: 'offline' },
+    })
+    offline = false
+    await programs.readPage()
+    expect(programs.snapshot()).toMatchObject({ partial: false, issue: undefined })
+  })
+  it('does not resurrect a removed revision or keep reconciling an empty page', async () => {
+    const item = { definition: { id: 'sync', name: 'Sync' }, revision: 1 }
+    let revision = 1
+    const device = {
+      list: async (_signal, query) => ({
+        items: query?.programIds?.length === 0 ? [] : [{ ...item, revision }],
+      }),
+    } as Target['device']
+    const programs = deviceList(async () => device)
+    await programs.refresh()
+    const inFlight = programs.readPage()
+    programs.removed(device, item)
+    await inFlight
+    expect(programs.snapshot().bindings).toEqual([])
+    revision++
+    await programs.reconcile()
+    expect(programs.snapshot().bindings).toEqual([{ ...item, revision }])
   })
   it('lets another startup slot proceed and rechecks a queued watch before accessing the project', async () => {
     const signal = new AbortController().signal

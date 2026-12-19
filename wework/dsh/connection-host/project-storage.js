@@ -192,7 +192,7 @@ export function projectStorage(root, scope, signal) {
   function summary({ definition, revision, lastRun }) {
     return lastRun ? { definition, revision, lastRun } : { definition, revision }
   }
-  async function list({ programIds, cursor } = {}) {
+  async function list({ programIds, cursor, replaceCursor } = {}) {
     if (programIds !== undefined) {
       check(Array.isArray(programIds) && programIds.length <= pageSize && !cursor)
     }
@@ -207,6 +207,7 @@ export function projectStorage(root, scope, signal) {
         return summary(row)
       })
       signal?.throwIfAborted()
+      if (replaceCursor && readers.get(replaceCursor)?.dir.path === dir) closeReader(replaceCursor)
       return { items: page.keys.map(key => rows[key]).filter(Boolean), cursor: page.cursor }
     } catch (error) {
       closeReader(page.cursor)
