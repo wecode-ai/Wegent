@@ -98,6 +98,13 @@ mod tests {
             assert!(body.contains("# TYPE wegent_chat_runs_total counter\n"));
             assert!(body.contains("# TYPE wegent_chat_run_failures_total counter\n"));
             assert!(body.contains("# TYPE wegent_chat_requests_total counter\n"));
+            assert!(body.contains("# TYPE wegent_wework_invalid_resource_id_total counter\n"));
+            assert_eq!(
+                body.lines()
+                    .filter(|line| line.starts_with("wegent_wework_invalid_resource_id_total{"))
+                    .count(),
+                16
+            );
         }
         assert_eq!(request.snapshot(), before);
         assert_eq!(current.get(), 3);

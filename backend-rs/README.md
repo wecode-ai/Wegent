@@ -136,6 +136,19 @@ CPS with `rate(brz_conn_total[1m])`. Scrapes do not reset metrics or write a
 A binary composing `Application` inherits the handler, and including this
 crate's route configuration activates it on the public gateway.
 
+Wework 续聊 ID 解析失败时，`POST /api/v1/responses` 在返回 HTTP 400 前计数一次。
+按字段和原因查看最近 5 分钟的增量可使用以下 PromQL。
+
+```promql
+sum by (field, reason) (increase(wegent_wework_invalid_resource_id_total[5m]))
+```
+
+The counter starts at zero for each combination of `field` (`conversation` or
+`previous_response_id`) and `reason` (`invalid_prefix`, `invalid_base64url`,
+`incomplete_json`, `invalid_json`, `invalid_string_array`, `wrong_part_count`,
+`empty_part`, or `too_long`). Each rejected continuation ID counts once.
+Valid IDs that fail a later device lookup and other HTTP 400 errors are excluded.
+
 Redis 指标把业务资源名称与地址分开：`name` 统一读取 `REDIS_RESOURCE_NAME`，默认 `backend`，`endpoint` 保留配置中的 `host:port`（包括 DNS 名称）。请求的 `access` 为 `read` / `write`；读请求回退到 master 时仍计为读，混合 pipeline 按每条命令分别计数。连接使用独立的 `role=read` / `write` 标签，复用和 clone 不增加连接累计值。MySQL 使用 `read` / `write` / `other`（完整事务），不采集连接数。
 
 主 Redis 和 MySQL 服务分别读取 `REDIS_RESOURCE_NAME`、`MYSQL_RESOURCE_NAME`，未设置或留空时均使用 `backend`。支持进程环境变量和已有 `.env` 配置规则，仅在启动时读取；独立缓存客户端、workspace、models 和 runtime check 的 Redis 客户端也使用同一个名称配置。

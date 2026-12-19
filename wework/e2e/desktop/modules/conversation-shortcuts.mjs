@@ -11,10 +11,12 @@ const PANEL_MOTION_TEST_IDS = new Set([
   'right-workspace-panel-motion-host',
   'right-workspace-panel-shell',
   'right-workspace-panel-motion',
+  'workspace-browser-electron-motion',
+  'workspace-browser-electron-webview',
 ])
 const MAX_PANEL_MOTION_FRAMES = 1024
 
-async function writePanelMotionEvidence(resultDir, sample) {
+export async function writePanelMotionEvidence(resultDir, sample, filename) {
   const frames =
     sample.frames.length <= MAX_PANEL_MOTION_FRAMES
       ? sample.frames
@@ -55,10 +57,31 @@ async function writePanelMotionEvidence(resultDir, sample) {
         })),
     })),
   }
-  await writeFile(
-    join(resultDir, 'conversation-browser-panel-motion.json'),
-    `${JSON.stringify(evidence)}\n`,
-    'utf8'
+  try {
+    await writeFile(join(resultDir, filename), `${JSON.stringify(evidence)}\n`, 'utf8')
+  } catch (error) {
+    const code =
+      typeof error?.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(error.code)
+        ? error.code
+        : 'UNKNOWN'
+    console.warn('[desktop-e2e-panel-motion] Evidence write failed', { code })
+  }
+}
+
+export async function settledPanelWidth(control, shell, timeoutMs) {
+  await control.command('waitFor', `${shell}[data-panel-settled="true"]`, { timeoutMs })
+  // The inner track excludes the shell border. Compare the same box at rest and in motion.
+  const [openPanel] = JSON.parse(await control.command('getElementMetrics', shell))
+  assert.ok(openPanel?.width > 0, 'The opened panel must have non-zero width')
+  return openPanel.width
+}
+
+export function isPanelSlideFrame(panel, host, settledOpenWidth) {
+  const animations = host?.animations.length ? host.animations : panel.animations
+  return (
+    panel.width > 1 &&
+    panel.width < settledOpenWidth - 1 &&
+    animations.some(animation => animation.state === 'running')
   )
 }
 
@@ -98,12 +121,7 @@ async function verifyBrowserPanelToggle(control, composerSelector, resultDir) {
       await control.command('nativePress', composerSelector, { key })
       await waitForPanel(true)
       await control.command('waitFor', address, { timeoutMs, visible: true })
-      await control.command('waitFor', `${shell}[data-panel-settled="true"]`, { timeoutMs })
-      // The inner track excludes the shell border. Measure the settled shell
-      // directly, using the same geometry as the motion samples.
-      const [openPanel] = JSON.parse(await control.command('getElementMetrics', shell))
-      settledOpenWidth = openPanel?.width
-      assert.ok(settledOpenWidth > 0, 'The opened panel must have non-zero width')
+      settledOpenWidth = await settledPanelWidth(control, shell, timeoutMs)
       tabId = await selectedTabId()
       await control.command('nativePress', address, { key })
       await waitForPanel(false)
@@ -122,15 +140,7 @@ async function verifyBrowserPanelToggle(control, composerSelector, resultDir) {
       )
     } finally {
       sample = JSON.parse(await control.command('stopElementMetricsSampling', workbench))
-      try {
-        await writePanelMotionEvidence(resultDir, sample)
-      } catch (error) {
-        const code =
-          typeof error?.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(error.code)
-            ? error.code
-            : 'UNKNOWN'
-        console.warn('[desktop-e2e-panel-motion] Evidence write failed', { code })
-      }
+      await writePanelMotionEvidence(resultDir, sample, 'conversation-browser-panel-motion.json')
     }
     assert.equal(sample.expired, false, 'Panel motion sampling expired')
     const initial = sample.frames[0].elements.find(
@@ -169,12 +179,7 @@ async function verifyBrowserPanelToggle(control, composerSelector, resultDir) {
       }
       minOpenChatWidth = Math.min(minOpenChatWidth, chat.width)
       assert.ok(chat.right <= panel.left + 2, 'The moving panel must never cover the conversation')
-      const slideAnimations = host?.animations.length ? host.animations : panel.animations
-      if (
-        panel.width > 1 &&
-        panel.width < settledOpenWidth - 1 &&
-        slideAnimations.some(animation => animation.state === 'running')
-      ) {
+      if (isPanelSlideFrame(panel, host, settledOpenWidth)) {
         if (panel.ariaHidden === 'true') closing = true
         else opening = true
       }

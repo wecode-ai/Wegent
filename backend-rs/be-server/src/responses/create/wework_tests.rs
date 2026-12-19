@@ -694,24 +694,56 @@ fn renders_sse_frames_with_sequence_numbers() {
     assert_eq!(parsed["type"], json!("response.created"));
 }
 
+fn invalid_id_count(field: &str, reason: &str) -> u64 {
+    let series = format!(
+        "wegent_wework_invalid_resource_id_total{{field=\"{field}\",reason=\"{reason}\"}} "
+    );
+    wegent_execution_completion::chat_metrics::prometheus()
+        .lines()
+        .find_map(|line| line.strip_prefix(&series))
+        .expect("continuation rejection series")
+        .parse()
+        .unwrap()
+}
+
+fn invalid_continuations() -> [(&'static str, String, &'static str); 8] {
+    let conv = |raw: &str| {
+        format!(
+            "conv_{}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw)
+        )
+    };
+    [
+        ("conversation", "wrong-prefix".into(), "invalid_prefix"),
+        ("conversation", "conv_!".into(), "invalid_base64url"),
+        (
+            "conversation",
+            conv(r#"["private-device""#),
+            "incomplete_json",
+        ),
+        ("conversation", conv("[]!"), "invalid_json"),
+        ("conversation", conv("[1]"), "invalid_string_array"),
+        (
+            "previous_response_id",
+            encode_identity("resp_", &["private-device", "task"]),
+            "wrong_part_count",
+        ),
+        ("conversation", conv(r#"["device",""]"#), "empty_part"),
+        ("conversation", "x".repeat(8193), "too_long"),
+    ]
+}
+
 #[tokio::test]
-async fn invalid_continuations_log_only_safe_context_and_preserve_the_error() {
+async fn invalid_continuations_report_safe_diagnostics_and_preserve_the_error() {
     use crate::responses::test_log::LogCapture;
     use wegent_identity::flexible_auth::hex_sha256;
 
-    let incomplete = format!(
-        "conv_{}",
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"["private-device""#)
-    );
-    let wrong_count = encode_identity("resp_", &["private-device", "task"]);
-    for (field, id, reason) in [
-        ("conversation", incomplete, "incomplete_json"),
-        ("previous_response_id", wrong_count, "wrong_part_count"),
-    ] {
+    for (field, id, reason) in invalid_continuations() {
         let request = serde_json::from_value(json!({
             "model": "m", "input": "private-prompt", (field): id
         }))
         .unwrap();
+        let before = invalid_id_count(field, reason);
         let capture = LogCapture::default();
         let error = capture
             .capture(async { continuation_address(&request, Some("request-42"), "test-user") })
@@ -719,6 +751,7 @@ async fn invalid_continuations_log_only_safe_context_and_preserve_the_error() {
             .unwrap_err();
         assert_eq!(error.status(), StatusCode::BAD_REQUEST);
         assert_eq!(error.detail_message(), Some("Invalid Wework resource ID"));
+        assert_eq!(invalid_id_count(field, reason), before + 1);
         let messages = capture.messages();
         assert_eq!(messages.len(), 1);
         let event = &messages[0];
@@ -728,9 +761,13 @@ async fn invalid_continuations_log_only_safe_context_and_preserve_the_error() {
             &format!("field=\"{field}\""),
             &format!("reason=\"{reason}\""),
             &format!("id_bytes={}", id.len()),
-            &hex_sha256(id.as_bytes()),
         ] {
             assert!(event.contains(value), "missing {value} in {event}");
+        }
+        if reason == "too_long" {
+            assert!(!event.contains("id_sha256"));
+        } else {
+            assert!(event.contains(&hex_sha256(id.as_bytes())));
         }
         for private in [id.as_str(), "private-device", "private-prompt"] {
             assert!(!event.contains(private));

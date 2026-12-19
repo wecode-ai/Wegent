@@ -548,7 +548,8 @@ mod tests {
 
     #[test]
     fn metrics_get_cutover_selects_registered_handler() {
-        let table = crate::app_test_support::cutover_route_table(&[("/metrics", &["GET"])]);
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
+        let table = load(&path).unwrap();
         assert!(table.matches(&Method::GET, "/metrics"));
         assert!(!table.matches(&Method::POST, "/metrics"));
         let registered =
