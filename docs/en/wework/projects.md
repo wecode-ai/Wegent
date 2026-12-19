@@ -914,6 +914,8 @@ Open **热搜选题台 → 热点选题**. Browse or search the 50 trending topi
 - **Assign it to a colleague.** Select **分给同事**, choose a writer, optionally add an angle, facts to check or a deadline, then select **确认分配**. Select **连同文案一起分配** to send the draft with the assignment. The writer finds it in **我的稿件**. During drafting, the writer or a manager can reassign or release it.
 - **Check the facts together.** Share leads under **讨论**. If two editors change the same story, the second editor can compare the project copy with their local text. The saved version stays intact. Use **核对更新** to check progress while editing. Check who owns the story before resolving unsaved changes.
 
+If **分给同事** is missing, check that the project has another writer and that the administrator granted **View project members** to the workbench. Writing your own draft and opening it for review work without access to the roster.
+
 #### Review and handoff
 
 1. Name a reviewer or leave the review open to other editors. After **提交复审**, a reviewer sees the submitted copy and evidence in **待我复审**. Authors cannot approve their own work.

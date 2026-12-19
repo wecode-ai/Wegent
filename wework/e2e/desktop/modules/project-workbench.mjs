@@ -162,7 +162,7 @@ export async function verifyDeviceFeedWorkbench(control, { scoped, request, proj
     minimal: true,
     releaseId: release.id,
     name: manifest.name,
-    approved: [...manifest.required, 'data.write', 'agents.invoke'],
+    approved: [...manifest.required, 'data.write', 'members.read', 'agents.invoke'],
   })
   const click = id => control.command('clickWhenEnabled', selector(id), { timeoutMs: 5000 })
   const wait = (target, visible = true) =>
@@ -174,7 +174,23 @@ export async function verifyDeviceFeedWorkbench(control, { scoped, request, proj
   await wait(scoped(selector('collaboration-project-settings-integrations')), false)
   await click('collaboration-project-settings-workbenches')
   await wait(scoped(selector('workbench-launch-' + installation.id)))
-  await verifyEditorialDesk(control, { click, wait, scoped, endpoint, installation, request })
+  await withWorkbenchMember(request, async ({ send, token, member }) => {
+    const roster = `/api/v1/cloud-projects/${project.id}/members`
+    await send(roster, { user_id: member.id, role: 'Developer' })
+    try {
+      await verifyEditorialDesk(control, {
+        click,
+        wait,
+        scoped,
+        endpoint,
+        installation,
+        request,
+        colleague: { send, token, member },
+      })
+    } finally {
+      await send(roster + '/' + member.id, null, null, 'DELETE')
+    }
+  })
   await wait(scoped(selector('workbench-feed-settings')), false)
 
   // Only opted-in operators see the local feed and project program controls.
@@ -194,7 +210,7 @@ export async function verifyDeviceFeedWorkbench(control, { scoped, request, proj
 // permissions, session payloads and revisions cross the real desktop and backend.
 async function verifyEditorialDesk(
   control,
-  { click, wait, scoped, endpoint, installation, request }
+  { click, wait, scoped, endpoint, installation, request, colleague }
 ) {
   const post = (path, body) =>
     request(path, { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(5000) })
@@ -257,6 +273,30 @@ async function verifyEditorialDesk(
     const submission = await call('data.get', { ...teamStore, key: ticket.key })
     assert.equal(submission.revision, 2)
     assert.equal(submission.value.history.at(-1).copy, copy)
+    await field('story-1', 'click')
+    await observe(
+      'topic',
+      row => row.text === rows[1].topic,
+      'The second ranked topic did not open'
+    )
+    await observe('handover', row => row.enabled, 'The handoff action did not load for two writers')
+    await field('handover', 'click')
+    await observe(
+      'author',
+      row => row.enabled && row.text.includes(colleague.member.user_name),
+      'The other project writer did not appear in the assignment menu'
+    )
+    await field('author', 'fill', String(colleague.member.id))
+    await field('assign', 'click')
+    await observe('status', row => row.text === '撰稿中', 'The handoff did not enter writing')
+    const assigned = await verifyWriterInbox(
+      colleague,
+      endpoint + '/' + installation.id + '/sessions',
+      ticket.key,
+      copy,
+      rows[1].topic
+    )
+    await call('data.delete', { ...teamStore, key: assigned.key, revision: assigned.revision })
     assert.equal(
       (await call('data.get', key)).revision,
       first.revision,
@@ -264,6 +304,33 @@ async function verifyEditorialDesk(
     )
     await call('data.delete', { ...teamStore, key: ticket.key, revision: submission.revision })
     await call('data.delete', { ...key, revision: first.revision })
+  } finally {
+    await call('session.close')
+  }
+}
+
+// A second project member opens their own session, without reusing the manager's session.
+async function verifyWriterInbox({ send, token, member }, path, submittedKey, copy, topic) {
+  const { sessionId, context } = await send(path, { dataOnly: true }, token)
+  const call = async (method, params = {}) =>
+    (
+      await send(
+        '/api/v1/workbench-sessions/' + sessionId + '/operations',
+        { method, params },
+        token
+      )
+    ).result
+  try {
+    assert.equal(context.user.id, String(member.id))
+    const { items } = await call('data.list', teamStore)
+    const submitted = items.find(item => item.key === submittedKey)
+    assert.equal(submitted.value.phase, 'review')
+    assert.equal(submitted.value.copy, copy)
+    const assigned = items.find(item => item.value.owner === context.user.id)
+    assert.equal(assigned.value.edition.stories[0].topic, topic)
+    assert.equal(assigned.value.phase, 'writing')
+    assert.equal(assigned.value.history.at(-1).action, 'assign')
+    return assigned
   } finally {
     await call('session.close')
   }
@@ -428,7 +495,7 @@ async function verifyCollectorStudio(control, scoped, click) {
 
 // Use the shared cloud fixture and published Web release. The second project
 // keeps permission changes and related-only Issues off the UI test's board.
-export async function verifyWorkbenchPermissions({ request, project, release }) {
+async function withWorkbenchMember(request, run) {
   const send = (path, body, token, method = 'POST') =>
     request(path, {
       method,
@@ -448,6 +515,14 @@ export async function verifyWorkbenchPermissions({ request, project, release }) 
   try {
     const { access_token: token } = await send('/api/auth/login', credentials)
     assert.ok(token, 'A distinct member session is required')
+    await run({ send, token, member })
+  } finally {
+    await send('/api/admin/users/' + member.id, { is_active: false }, null, 'PUT')
+  }
+}
+
+export async function verifyWorkbenchPermissions({ request, project, release }) {
+  await withWorkbenchMember(request, async ({ send, token, member }) => {
     const fixture = await send('/api/v1/cloud-projects', {
       name: 'Workbench permission checks ' + process.pid,
       visibility: 'public',
@@ -461,9 +536,7 @@ export async function verifyWorkbenchPermissions({ request, project, release }) 
       const latest = await send(root, null, null, 'GET')
       await send(root + '?version=' + latest.version, null, null, 'DELETE')
     }
-  } finally {
-    await send('/api/admin/users/' + member.id, { is_active: false }, null, 'PUT')
-  }
+  })
 }
 
 async function verifyGrantBoundary({ send, root, project, release, token, member }) {

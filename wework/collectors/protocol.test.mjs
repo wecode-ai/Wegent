@@ -105,8 +105,17 @@ describe('device collector transport', () => {
       expect(channel.read().needsDecision).toBe(false)
       channel.update({ result: { report: { waiting: 1 } } })
       expect(channel.read().needsDecision).toBe(true)
-      channel.update({ result: { report: { pending: 1 } } })
+      const report = {
+        at: 3,
+        mode: 'sync',
+        outcome: 'complete',
+        pending: 1,
+        steps: ['actions.status'],
+      }
+      channel.update({ lastRun: report, result: { report } })
       expect(channel.read().needsDecision).toBe(true)
+      expect(channel.read().lastRun.pending).toBe(1)
+      expect(channel.read().lastRun).not.toHaveProperty('steps')
     } finally {
       unsubscribe()
       lifetime.abort()

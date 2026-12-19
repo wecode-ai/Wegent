@@ -19,6 +19,7 @@ export class Channel {
       at: lastRun.at,
       mode: lastRun.mode,
       outcome: lastRun.outcome,
+      pending: lastRun.pending,
       error: lastRun.error,
     }
     this.state = {
