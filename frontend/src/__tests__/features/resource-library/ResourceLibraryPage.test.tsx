@@ -953,6 +953,20 @@ describe('ResourceLibraryPage', () => {
     }
   })
 
+  it('keeps the discovery catalog mounted when the account-specific list remounts', () => {
+    mockSearchParams = new URLSearchParams('type=skill')
+    const { rerender } = render(<ResourceLibraryPage />)
+    const catalog = screen.getByTestId('discover-resources')
+
+    mockSkillAccountKey = 'signed-in'
+    try {
+      rerender(<ResourceLibraryPage />)
+      expect(screen.getByTestId('discover-resources')).toBe(catalog)
+    } finally {
+      mockSkillAccountKey = 'anonymous'
+    }
+  })
+
   it('truncates a long selected team name and exposes the full name as a tooltip', async () => {
     const longGroupName = '这是一个很长的子组名字---001'
     mockedListGroups.mockResolvedValueOnce({

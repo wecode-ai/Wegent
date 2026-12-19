@@ -504,6 +504,12 @@ function ResourceLibraryContent() {
     </DropdownMenuItem>
   )
 
+  const showsInstalledResources = effectiveSource === 'installed' && supportsInstalledSource
+  const showsTeamSkills =
+    effectiveSource === 'group' && supportsInstalledSource && managedResourceType === 'skill'
+  const usesSharedSkillActions =
+    isMineView && !isPublishedView && !isTeamAddMode && (showsInstalledResources || showsTeamSkills)
+
   const renderContent = () => {
     if (!isMineView) {
       if (resourceType === 'mcp') {
@@ -596,7 +602,7 @@ function ResourceLibraryContent() {
         />
       )
     }
-    if (effectiveSource === 'installed' && supportsInstalledSource) {
+    if (showsInstalledResources) {
       return (
         <InstalledResources
           key={`installed:${resourceType}`}
@@ -964,7 +970,10 @@ function ResourceLibraryContent() {
         </section>
 
         <section className="pt-3" data-testid="resource-library-content">
-          <SharedSkillActionsProvider>{renderContent()}</SharedSkillActionsProvider>
+          <SharedSkillActionsProvider>
+            {usesSharedSkillActions ? renderContent() : null}
+          </SharedSkillActionsProvider>
+          {!usesSharedSkillActions && renderContent()}
         </section>
       </div>
 
