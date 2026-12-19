@@ -188,7 +188,7 @@ export function PluginConnectorSection({
   const selectedGroup = groups.find(group => group.key === selectedGroupKey)
   if (selectedGroupKey && !selectedGroup) setSelectedGroupKey(null)
   const manage = (slug: string, action?: 'logout') =>
-    onManage ? onManage(slug, action) : navigateTo('/settings/connections')
+    onManage ? onManage(slug, action) : navigateTo('/settings/external-systems')
   if (!groups.length) return null
   return (
     <section className="mt-7 space-y-3" data-testid="plugin-connector-section">

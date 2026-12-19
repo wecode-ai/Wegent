@@ -398,7 +398,8 @@ export interface WorkbenchContextValue {
   loadRuntimeTranscriptForPane: RuntimeTranscriptLoader
   searchRuntimeTranscriptForPane: (
     address: RuntimeTaskAddress,
-    query: string
+    query: string,
+    options?: { outcomeOnly?: boolean }
   ) => Promise<RuntimeTranscriptSearchResponse>
   subscribeRuntimeTaskStream: (
     address: RuntimeTaskAddress,

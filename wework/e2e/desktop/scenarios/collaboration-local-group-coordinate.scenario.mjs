@@ -280,7 +280,7 @@ async function configureDefaultDeviceAgent(control, captureScreenshot, timeoutMs
     await control.command('clickWhenEnabled', runtime, { timeoutMs })
     for (const name of [MODEL, ALTERNATE_MODEL]) {
       const checkbox = `[data-testid="cloud-project-chat-agent-model-${name}"]`
-      await control.command('scrollIntoView', checkbox)
+      await control.command('scrollIntoView', checkbox, { visible: true, timeoutMs })
       await control.command('waitFor', `${checkbox}[aria-checked="true"]`, {
         timeoutMs,
         visible: true,

@@ -1,3 +1,4 @@
+import { DevelopmentPreferencesStore } from './development-cloud.js'
 import { LOCAL_PROXY_SETTINGS_STORAGE_KEY } from '../shared/local-proxy-config.js'
 import { registerModelConfigurationCapabilities } from './model-configuration-capabilities.js'
 import { openInExternalBrowser } from './external-browser.js'
@@ -666,6 +667,7 @@ export function createElectronCapabilityRouter(
       visible: booleanParam(params, 'visible') ?? true,
       navigateExisting: booleanParam(params, 'navigateExisting') ?? true,
       rightWorkspacePanel: booleanParam(params, 'rightWorkspacePanel'),
+      pageFindEnabled: booleanParam(params, 'pageFindEnabled'),
       ...(observer && {
         viewportObserver: {
           id: stringParam(observer, 'id'),
@@ -684,6 +686,13 @@ export function createElectronCapabilityRouter(
     )
   )
   registerBrowserAnnotationCapabilities(router, desktopServices.browserAnnotations)
+  router.register('browser.setFindOpen', params =>
+    browser.setFindOpen(
+      stringParam(params, 'label'),
+      booleanParam(params, 'open') ?? false,
+      booleanParam(params, 'enabled') ?? false
+    )
+  )
   router.register('browser.setBounds', params =>
     browser.setBounds(
       stringParam(params, 'label'),
@@ -1423,6 +1432,13 @@ export function createElectronCapabilityRouter(
         'preferences_unreadable',
         'Application preferences are unreadable'
       )
+    if (
+      params.restoreCloudLogin === true &&
+      snapshot.readable &&
+      preferences instanceof DevelopmentPreferencesStore
+    ) {
+      return preferences.restoreLogin(snapshot.preferences)
+    }
     return snapshot.preferences
   })
   const updatePreferences = async (

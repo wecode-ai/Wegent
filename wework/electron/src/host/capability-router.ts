@@ -66,6 +66,7 @@ export const HOST_CAPABILITIES = [
   'browser.setActiveTab',
   'browser.setAgentControlPaused',
   'browser.setBounds',
+  'browser.setFindOpen',
   'browser.setDeviceMetrics',
   'browser.setRightPanelShortcut',
   'browser.completeViewportResize',

@@ -6,6 +6,8 @@ sidebar_position: 39
 
 Wework 支持启动隔离的开发验证会话，让 AI 在真实 Electron 应用中完成 UI 操作和断言。该机制复用桌面端 E2E 的 WebView 控制通道，不会操作外部 Chrome，也不会连接开发者日常使用的 Wework 窗口。
 
+使用 `pnpm --filter wework wework:control` 操作隔离的 Electron 应用。原命令 `ai:verify` 仍可使用，两者共用同一脚本和会话。
+
 ## 空闲 Executor 请求回归
 
 `idle-executor-requests` 使用无任务、断开云端的隔离真实 Electron 和 Executor，复用共享 runner 的首次遥测拒绝流程，然后重新加载主窗口并观测请求。启动后的工作树能力发现、遥测配置和共享 SSE 订阅必须各一次；前台与关闭到后台各观察 6.5 秒，跨过 5 秒轮询周期，要求继续发现待处理交互并保留 Runtime 身份检查，禁止全量任务目录轮询和重复启动配置。异步插件等已知启动请求允许完成，不以固定延时推断启动完成。
@@ -81,7 +83,7 @@ Windows CI 以普通账户执行桌面测试。DingTalk 协议 fixture 在切换
 构建时的 `prepare-codex-binary.mjs` 使用 Undici 流下载锁定版本，处理重定向，遵守连接、响应头和响应体超时，并读取 `HTTP_PROXY`、`HTTPS_PROXY` 和 `NO_PROXY` 环境变量。失败的重试会删除临时文件；归档通过完整性校验后才解包使用。
 
 ```bash
-pnpm --filter wework ai:verify start
+pnpm --filter wework wework:control start
 ```
 
 命令会输出 session 文件路径和本地控制地址。它会创建独立的 Executor Home、项目目录、设备 ID、IPC socket、Electron app-data namespace 和诊断目录，并从源码应用目录启动真实 Electron。任务、项目、应用数据和单实例锁不会与正式版或其他验证会话共享。所有日志位于 `wework/test-results/ai-verify/<run-id>/`。
@@ -111,27 +113,27 @@ Linux 隔离桌面使用 `Xvfb -noreset`，使显示服务在整个 checkpoint �
 创建 Issue 后，API 列表中已存在该记录不代表详情界面已完成渲染。共享的 `createAndAssignCloudIssue` 流程使用 `clickWhenEnabled` 等待详情负责人控件出现并启用后再点击，沿用默认步骤时限；不能用 API 落库状态代替控件就绪，也不能用延时或重跑掩盖竞争。
 
 ```bash
-pnpm --filter wework ai:verify snapshot --session /path/to/session.json
-pnpm --filter wework ai:verify fill --session /path/to/session.json \
+pnpm --filter wework wework:control snapshot --session /path/to/session.json
+pnpm --filter wework wework:control fill --session /path/to/session.json \
   --selector '[data-testid="chat-message-input"]' --value '验证内容'
-pnpm --filter wework ai:verify click --session /path/to/session.json \
+pnpm --filter wework wework:control click --session /path/to/session.json \
   --selector '[data-testid="send-message-button"]'
-pnpm --filter wework ai:verify wait-for --session /path/to/session.json \
+pnpm --filter wework wework:control wait-for --session /path/to/session.json \
   --selector '[data-testid="message-assistant"]' --text '完成'
-pnpm --filter wework ai:verify stop --session /path/to/session.json
+pnpm --filter wework wework:control stop --session /path/to/session.json
 ```
 
 可用操作包括 `snapshot`、`text`、`click`、`fill`、`press`、`wait-for`、`status` 和 `stop`。命令返回结构化 JSON；WebView 不可用、元素不存在或断言超时时，命令以非零状态退出。
 
 ## 安全边界
 
-控制器只监听 `127.0.0.1`，并为每个会话生成一次性 Bearer token。该通道只有在 `ai:verify start` 启动的开发实例中通过 Vite 环境变量启用；普通开发与生产构建不会暴露控制接口。session 文件包含 token，应视为短期本地凭据，不应提交或共享。
+控制器只监听 `127.0.0.1`，并为每个会话生成一次性 Bearer token。该通道只有在 `wework:control start` 启动的开发实例中通过 Vite 环境变量启用；普通开发与生产构建不会暴露控制接口。session 文件包含 token，应视为短期本地凭据，不应提交或共享。
 
 ## 控制协议
 
 WebView 启动后先调用 `/ready`，随后用短轮询请求 `/commands`。控制器在队列为空时立即返回 `204`；WebView 通过 `/control-tick` 做短暂节流，再发起下一次轮询。收到命令后，WebView 依次调用 `/started` 和 `/results`，分别确认命令已开始执行并提交最终结果。
 
-`ai:verify` 和桌面端 E2E 共用这套协议，修改任一端时必须保持端点和轮询语义一致。不要把 `/commands` 改成长轮询：这会与 WebView 的控制循环冲突，使后续命令留在队列中并表现为连续超时。控制器还必须在命令超时后将其从队列移除，避免过期命令在下一次轮询中被执行。
+`wework:control` 和桌面端 E2E 共用这套协议，修改任一端时必须保持端点和轮询语义一致。不要把 `/commands` 改成长轮询：这会与 WebView 的控制循环冲突，使后续命令留在队列中并表现为连续超时。控制器还必须在命令超时后将其从队列移除，避免过期命令在下一次轮询中被执行。
 
 ## 原生应用菜单刷新
 
@@ -172,10 +174,10 @@ AI 应先执行 `snapshot` 确认路由和可用的 `data-testid`，再进行最
 需要留存操作证据时，先确认 PATH 中的 FFmpeg 支持 `libx264`。用 `start --record true` 启动会话，主窗口就绪后开始录像，并在返回会话路径前采集首帧。也可以对已启动的会话执行 `record-start`，用 `record-stop` 结束当前片段，并按需开启下一段。
 
 ```bash
-pnpm --filter wework ai:verify start --record true
-pnpm --filter wework ai:verify record-stop --session SESSION
-pnpm --filter wework ai:verify record-start --session SESSION
-pnpm --filter wework ai:verify stop --session SESSION
+pnpm --filter wework wework:control start --record true
+pnpm --filter wework wework:control record-stop --session SESSION
+pnpm --filter wework wework:control record-start --session SESSION
+pnpm --filter wework wework:control stop --session SESSION
 ```
 
 `record-stop` 保存视频并输出路径。若录像仍在进行，`stop` 会先保存视频，再关闭会话，并输出视频路径。每段录像以独立的 MP4 文件保存在对应的 `wework/test-results/ai-verify/` 会话目录中。如果采集中断，录制器会尽量保存已采集画面，并在停止命令的错误信息中给出已保存的路径。
@@ -187,14 +189,14 @@ pnpm --filter wework ai:verify stop --session SESSION
 隔离验证实例通过主进程提供鉴权的 CDP 通道。它不经过渲染线程，因此在断点暂停时仍能读取事件并恢复执行。普通应用实例不注册此入口。先启动实例并枚举目标，将返回的 `id` 用作下面的 `ID`：
 
 ```bash
-pnpm --filter wework ai:verify start
-pnpm --filter wework ai:verify devtools --session SESSION --value '{"action":"targets"}'
-pnpm --filter wework ai:verify devtools --session SESSION --value '{"action":"command","target":ID,"method":"Schema.getDomains"}'
-pnpm --filter wework ai:verify performance-start --session SESSION --target ID
+pnpm --filter wework wework:control start
+pnpm --filter wework wework:control devtools --session SESSION --value '{"action":"targets"}'
+pnpm --filter wework wework:control devtools --session SESSION --value '{"action":"command","target":ID,"method":"Schema.getDomains"}'
+pnpm --filter wework wework:control performance-start --session SESSION --target ID
 # 使用已有 click、fill、press、wait-for 等命令复现需要分析的操作。
-pnpm --filter wework ai:verify performance-stop --session SESSION --target ID --output report.json
-pnpm --filter wework ai:verify devtools --session SESSION --value '{"action":"detach","target":ID}'
-pnpm --filter wework ai:verify stop --session SESSION
+pnpm --filter wework wework:control performance-stop --session SESSION --target ID --output report.json
+pnpm --filter wework wework:control devtools --session SESSION --value '{"action":"detach","target":ID}'
+pnpm --filter wework wework:control stop --session SESSION
 ```
 
 `devtools` 接受任意当前 Chromium 支持的 `Domain.command`、`params` 和可选的 `sessionId`，不维护协议域白名单。可直接使用 `Network.getResponseBody`、`Network.getRequestPostData`、`Runtime.getProperties`、`Debugger.getScriptSource`、`Debugger.setBreakpointByUrl`、`DOM.getDocument`、`CSS`、`HeapProfiler` 和 `Tracing`；用 `Target.setAutoAttach` / `Target.attachToTarget` 获取子会话，再将返回的 `sessionId` 传回命令。协议能力与限制取决于本实例的 Chromium/Electron 版本，并不承诺 DevTools 面板自身的 UI 或扩展功能。参见 [Electron Debugger API](https://www.electronjs.org/docs/latest/api/debugger)。
@@ -202,9 +204,9 @@ pnpm --filter wework ai:verify stop --session SESSION
 输入也可通过 `--file request.json` 提供；`--output result.json` 保存完整响应，适合源码、大对象或快照。启用所需协议域后，通过事件游标读取网络、console、异常、脚本和其他协议事件：
 
 ```bash
-pnpm --filter wework ai:verify devtools --session SESSION --value '{"action":"command","target":ID,"method":"Network.enable"}'
-pnpm --filter wework ai:verify devtools --session SESSION --value '{"action":"command","target":ID,"method":"Runtime.enable"}'
-pnpm --filter wework ai:verify devtools --session SESSION --value '{"action":"events","target":ID,"after":0,"limit":1000}' --output events.json
+pnpm --filter wework wework:control devtools --session SESSION --value '{"action":"command","target":ID,"method":"Network.enable"}'
+pnpm --filter wework wework:control devtools --session SESSION --value '{"action":"command","target":ID,"method":"Runtime.enable"}'
+pnpm --filter wework wework:control devtools --session SESSION --value '{"action":"events","target":ID,"after":0,"limit":1000}' --output events.json
 ```
 
 将返回的 `next` 作为下一次 `after`；`latest` 表示当前末尾。读取不删除事件。每个目标最多保留 20,000 个事件或 32 MiB，超过时 `lost` 明确报告该游标遗漏的事件数量。高频采集应及时分页读取；大 trace 使用 `Tracing.start` 的 `ReturnAsStream`，再用 `IO.read` / `IO.close`，避免把整个 trace 填入事件缓冲区。重连必须先显式 `detach`；发生意外断开时仍能读取已保留事件及 `Inspector.detached` 原因。打开该目标的 DevTools 面板可能使 Electron debugger 断开，不要同时使用。
@@ -283,12 +285,12 @@ CPU Trace 的采样时间、HTML 解析时间与进程内存应分别解释。�
 
 ## 按 PR 功能进行 Bombadil 探索
 
-使用固定版本 Bombadil 0.7.10（macOS ARM64 或 Linux），通过 BOMBADIL_BIN 指定可执行文件。先用 --plan true 检查选择结果，再显式运行；普通 ai:verify start 不开放调试端口。
+使用固定版本 Bombadil 0.7.10（macOS ARM64 或 Linux），通过 BOMBADIL_BIN 指定可执行文件。先用 --plan true 检查选择结果，再显式运行；普通 wework:control start 不开放调试端口。
 
 ```bash
-pnpm --filter wework ai:verify bombadil --base origin/main --plan true
-BOMBADIL_BIN=/absolute/path/bombadil pnpm --filter wework ai:verify bombadil --base origin/main --seconds 30
-BOMBADIL_BIN=/absolute/path/bombadil pnpm --filter wework ai:verify bombadil --suite appearance --seconds 30
+pnpm --filter wework wework:control bombadil --base origin/main --plan true
+BOMBADIL_BIN=/absolute/path/bombadil pnpm --filter wework wework:control bombadil --base origin/main --seconds 30
+BOMBADIL_BIN=/absolute/path/bombadil pnpm --filter wework wework:control bombadil --suite appearance --seconds 30
 ```
 
 --base 使用 merge-base 到 HEAD 的已提交差异，包括删除和重命名涉及的路径；未提交改动不在差异计划内。需要本地未提交验证时显式选择 --suite。路径映射位于 scripts/ai-verify-bombadil.mjs：外观选择 appearance，工作台、聊天和标签页选择 workbench，共享 UI 和桌面宿主选择两者。未映射的 Wework/packages 改动会报告覆盖缺口并阻止将自动选择结果视为通过；新增功能应补充规格和映射。映射只表达候选覆盖，不能证明行为正确。

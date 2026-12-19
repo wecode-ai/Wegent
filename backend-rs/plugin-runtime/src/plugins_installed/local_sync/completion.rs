@@ -38,9 +38,10 @@ async fn complete(
     validate(body.protocol_version, &body.instance_id)?;
     let mysql = state.mysql.clone();
     let redis = state.redis.clone();
-    crate::plugins_installed::write_coordination::complete_plugin_write(async move {
-        record(&mysql, redis.as_ref(), i64::from(user.id), body.completion).await
-    })
+    crate::plugins_installed::write_coordination::complete_plugin_write(
+        &state.write_tracker,
+        async move { record(&mysql, redis.as_ref(), i64::from(user.id), body.completion).await },
+    )
     .await
     .map_err(map_error)
 }

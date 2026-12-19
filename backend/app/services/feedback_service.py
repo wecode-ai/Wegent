@@ -11,8 +11,11 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models.delivery import CloudProject, LoopItem, loop_datetime_is_unset
 from app.models.user import User
+from app.schemas.base_role import BaseRole
 from app.schemas.delivery import LoopItemCreate
 from app.schemas.feedback import FeedbackCreate, FeedbackResponse
+from app.services.cloud_projects.access import require_cloud_project_role
+from app.services.feedback_reporters import require_feedback_reporter
 from app.services.loop_items.external_provider import external_loop_item_provider
 from app.services.loop_items.provider_router import loop_item_provider_router
 from app.services.loop_items.service import loop_item_service
@@ -28,18 +31,31 @@ class FeedbackService:
         values: FeedbackCreate,
         bundle: UploadFile | None,
         expected_project_id: str | None = None,
+        *,
+        reporter: User | None = None,
     ) -> FeedbackResponse:
-        project, user = self._configured_project_and_user(db)
+        project, user = self._configured_project_and_user(db, reporter)
         if expected_project_id is not None and str(project.id) != expected_project_id:
             raise HTTPException(
                 status.HTTP_409_CONFLICT, "The feedback destination changed"
             )
+        can_edit = (
+            require_feedback_reporter(db, project, user.id)
+            if reporter is not None and project.task_provider == "local"
+            else False
+        )
         existing = self._find_existing(db, project, user.id, values.report_id)
         duplicate = existing is not None
         if existing is not None:
             item_id, internal_item = existing
         else:
-            item_id, internal_item = self._create_item(db, project, user, values)
+            if reporter is None and project.task_provider == "local":
+                # Anonymous reports use the original project creator permissions.
+                require_cloud_project_role(db, project.id, user.id, BaseRole.Developer)
+                can_edit = True
+            item_id, internal_item = self._create_item(
+                db, project, user, values, can_edit
+            )
 
         if bundle is not None:
             self._ensure_bundle(
@@ -64,7 +80,20 @@ class FeedbackService:
         project: CloudProject,
         user: User,
         values: FeedbackCreate,
+        can_edit: bool,
     ) -> tuple[str, LoopItem | None]:
+        if project.task_provider == "local":
+            item = loop_item_service.create_feedback(
+                db,
+                project,
+                user.id,
+                values.title,
+                FeedbackService._description(values),
+                values.report_id,
+                can_edit=can_edit,
+            )
+            return item.id, item
+
         created = loop_item_provider_router.create(
             db,
             project,
@@ -75,18 +104,12 @@ class FeedbackService:
                 tags=["feedback", "wework"],
             ),
         )
-        item_id = str(created.values["id"])
-        internal_item = created.internal_item
-        if internal_item is not None:
-            internal_item.metadata_json = {
-                **internal_item.metadata_json,
-                "feedback_report_id": values.report_id,
-            }
-            db.commit()
-        return item_id, internal_item
+        return str(created.values["id"]), created.internal_item
 
     @staticmethod
-    def _configured_project_and_user(db: Session) -> tuple[CloudProject, User]:
+    def _configured_project_and_user(
+        db: Session, reporter: User | None = None
+    ) -> tuple[CloudProject, User]:
         project_id = settings.WEWORK_FEEDBACK_PROJECT_ID.strip()
         if not project_id:
             raise FeedbackService._channel_error()
@@ -94,12 +117,15 @@ class FeedbackService:
             db.query(CloudProject)
             .filter(
                 CloudProject.id == project_id,
+                CloudProject.status == "active",
                 loop_datetime_is_unset(CloudProject.deleted_at),
             )
             .first()
         )
         if project is None:
             raise FeedbackService._channel_error()
+        if reporter is not None and project.task_provider == "local":
+            return project, reporter
         if project.created_by_user_id is None:
             raise FeedbackService._channel_error()
         user = db.get(User, project.created_by_user_id)
@@ -159,26 +185,15 @@ class FeedbackService:
                 None,
             )
 
-        items = (
+        item = (
             db.query(LoopItem)
             .filter(
                 LoopItem.cloud_project_id == project.id,
                 LoopItem.created_by_user_id == user_id,
+                LoopItem.metadata_json["feedback_report_id"].as_string() == report_id,
                 loop_datetime_is_unset(LoopItem.deleted_at),
             )
-            .all()
-        )
-        item = next(
-            (
-                item
-                for item in items
-                if marker in item.description
-                or (
-                    isinstance(item.metadata_json, dict)
-                    and item.metadata_json.get("feedback_report_id") == report_id
-                )
-            ),
-            None,
+            .first()
         )
         return (item.id, item) if item is not None else None
 

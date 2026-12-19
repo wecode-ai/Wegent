@@ -123,6 +123,7 @@ function DesktopWorkbenchConversationSurface({
   model: DesktopWorkbenchPaneRenderModel
 }) {
   const issueShareRef = useRef<TaskIssueShareHandle>(null)
+  const conversationFindSurfaceRef = useRef<HTMLDivElement>(null)
   const [issueShareToolbarHost, setIssueShareToolbarHost] = useState<HTMLDivElement | null>(null)
   const {
     workbenchVisible,
@@ -374,6 +375,7 @@ function DesktopWorkbenchConversationSurface({
     <TaskDetailScrollArea
       viewportRef={workbenchScrollRef}
       scrollbarRef={workbenchScrollbarRef}
+      findSurfaceRef={conversationFindSurfaceRef}
       hasConversation={hasConversation}
       layoutResizing={chatContentResizing}
       viewportWidth={chatViewportLockedWidth}
@@ -485,7 +487,9 @@ function DesktopWorkbenchConversationSurface({
               <ScrollableMessageArea
                 trackAssistantMessageCopy={hasTask}
                 mcpApp={mcpAppConversationServices}
-                searchActive={paneActive && paneVisible && workbenchVisible}
+                searchActive={paneVisible && workbenchVisible && !rightPanelExpanded}
+                searchShortcutsActive={paneActive}
+                findSurfaceRef={conversationFindSurfaceRef}
                 imageTarget={conversationImageTarget}
                 messages={paneMessages}
                 transcript={transcript}
@@ -788,7 +792,8 @@ function DesktopWorkbenchConversationSurface({
             </div>
           ) : rightPanelExpanded ? null : (
             <DesktopEmptyTaskLauncher
-              searchActive={paneActive && paneVisible && workbenchVisible}
+              searchActive={paneVisible && workbenchVisible && !rightPanelExpanded}
+              searchShortcutsActive={paneActive}
               connectorAuthCard={connectorAuthCard}
               compact={presentation === 'popout'}
               projectName={currentProject?.name}

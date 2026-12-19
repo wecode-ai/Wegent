@@ -18,6 +18,7 @@ from pydantic import (
 from app.core.provider_credentials import mask_provider_config
 from app.schemas.base_role import BaseRole
 from app.schemas.board_views import BoardViews
+from app.schemas.feedback import FeedbackReporters
 from app.schemas.issue_workflow import ProjectWorkflowDefinition
 from app.schemas.tagging import (
     MAX_TAG_LENGTH,
@@ -241,6 +242,7 @@ class ProjectTagChange(BaseModel):
 
 
 class CloudProjectUpdate(BaseModel):
+    feedback_reporters: FeedbackReporters | None = None
     tag_change: ProjectTagChange | None = None
     membership_mode: Literal["inherit", "restricted"] | None = None
     name: str | None = Field(default=None, min_length=1, max_length=100)
@@ -289,6 +291,7 @@ class CloudProjectUpdate(BaseModel):
 
 
 class CloudProjectResponse(BaseModel):
+    feedback_reporters: FeedbackReporters | None = None
     model_config = ConfigDict(from_attributes=True)
 
     id: SnowflakeId
@@ -349,6 +352,11 @@ class CloudProjectResponse(BaseModel):
             metadata = metadata if isinstance(metadata, dict) else {}
             return {
                 **value,
+                "feedback_reporters": (
+                    metadata.get("feedback_reporters")
+                    if value.get("access_role") in ("Owner", "Maintainer")
+                    else None
+                ),
                 "project_store": "backend",
                 "task_provider": metadata.get("task_provider", "local"),
                 "provider_config": mask_provider_config(

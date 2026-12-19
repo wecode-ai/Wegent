@@ -80,7 +80,21 @@ impl RuntimeWorkRpcHandler {
         task_id: &str,
         state: &NativeExecutionState,
     ) {
-        if state.phase != NativeExecutionPhase::Idle || self.is_active_local_task(task_id) {
+        if state.phase != NativeExecutionPhase::Idle {
+            return;
+        }
+        // Native settlement can precede local cleanup or have no scheduler slot.
+        // Drop the registry lock before waking waiters or dropping the gate.
+        let gate = self
+            .task_send_gates
+            .lock()
+            .expect("task send gate map lock should not be poisoned")
+            .get(task_id)
+            .and_then(Weak::upgrade);
+        if let Some(gate) = gate {
+            gate.native_settled.notify_waiters();
+        }
+        if self.is_active_local_task(task_id) {
             return;
         }
         if !self

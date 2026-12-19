@@ -29,6 +29,9 @@ ruby -ryaml -e '
     end
   end
   consumer = consumer_workflow.fetch("jobs").fetch("build-wework-desktop-core-e2e")
+  build = consumer.fetch("steps").find { |item| item["uses"] == "./.github/actions/build-wework-core-e2e" }
+  executor_artifact = build.fetch("with").fetch("executor-artifact")
+  executor_producer = workflow.fetch("jobs").fetch("build-executor-e2e-runtime").fetch("if")
   permissions = consumer.fetch("permissions", consumer_workflow.fetch("permissions"))
   raise "Desktop runtime downloads need read-only Actions access" unless permissions.fetch("actions") == "read"
   raise "Desktop runtime consumers must not gain write permissions" if permissions.values.include?("write")
@@ -124,6 +127,17 @@ ruby -ryaml -e '
       eval(expression)
     end
     raise "wrong runtime artifact source for #{event}/#{head}" unless evaluate.call(artifact) == expected_artifact
+    if event == "pull_request"
+      values["github.event.pull_request.draft"] = false
+      values["needs.changes.outputs.wework_desktop_e2e"] = "true"
+      %w[true false].each do |platform|
+        values["needs.changes.outputs.platform_e2e"] = platform
+        consumes = expected_artifact || evaluate.call(executor_artifact)
+        unless consumes == evaluate.call(executor_producer)
+          raise "Executor artifact producer and desktop consumer disagree for #{head}, platform=#{platform}"
+        end
+      end
+    end
     raise "wrong package publication for #{event}/#{head}" unless evaluate.call(publish) == expected_publish
     artifact_sha = step.fetch("env").fetch("RUNTIME_HEAD_SHA")
     raise "wrong runtime artifact revision for #{event}" unless evaluate.call(artifact_sha) == expected_sha
@@ -205,7 +219,8 @@ chmod +x "$temp_dir/bin/"*
 
 run_case() {
   local mode="$1" failure="$2" expected="$3"
-  local repo="$temp_dir/repo-$mode-$failure"
+  local title="${4:-}" executor_artifact="${5:-false}"
+  local repo="$temp_dir/repo-$mode-$failure-${title:+pr}-$executor_artifact"
   mkdir -p "$repo/.github/scripts" "$repo/docker-config" "$repo/runtime-temp"
   cp "$script_dir/restore-actions-runtime.sh" "$script_dir/runtime-artifact.mjs" "$repo/.github/scripts/"
   printf '{"auths":{"ghcr.io":{"auth":"synthetic-credential"}}}\n' > "$repo/docker-config/config.json"
@@ -254,6 +269,7 @@ set -euo pipefail
 test "${GITHUB_TOKEN:-}" = synthetic-read-token
 test "$ACTIONS_ARTIFACT_WORKFLOW" = e2e-tests.yml
 test "$ACTIONS_ARTIFACT_HEAD_SHA" = synthetic-head-sha
+test "$ACTIONS_ARTIFACT_RUN_TITLE" = "$RUNTIME_PRODUCER_RUN_TITLE"
 test "$ACTIONS_ARTIFACT_WAIT_SECONDS" = 1800
 test -f "$DOCKER_CONFIG/config.json"
 case "$1" in
@@ -278,6 +294,7 @@ EOF
   (cd "$repo"; PATH="$temp_dir/bin:$PATH" TEST_LOG="$repo/log" \
     TMPDIR="$repo/runtime-temp" \
     RUNTIME_ARTIFACTS="$mode" RUNTIME_HEAD_SHA=synthetic-head-sha TRACK_RUNTIME_PRODUCERS=true \
+    RUNTIME_PRODUCER_RUN_TITLE="$title" EXECUTOR_ARTIFACT="$executor_artifact" \
     FAILURE="$failure" FAIL_LOGOUT="$([[ "$failure" == logout ]] && echo true || echo false)" \
     DOCKER_CONFIG="$repo/docker-config" GITHUB_TOKEN=synthetic-read-token \
     EXECUTOR_IMAGE=executor BACKEND_RS_IMAGE=backend timeout 15s bash "$temp_dir/build.sh") || status=$?
@@ -301,6 +318,10 @@ EOF
         test "$(sed -n '4p' "$repo/log")" = package
       fi
     fi
+  elif [[ "$executor_artifact" == true ]]; then
+    grep -Fxq 'artifact executor-e2e-binary' "$repo/log"
+    grep -Fxq 'oci .ci-artifacts/wegent-backend-rs' "$repo/log"
+    test "$(grep -Ec '^(artifact|oci) ' "$repo/log")" -eq 2
   else
     if grep -q logout "$repo/log"; then return 1; fi
     if grep -q '^artifact ' "$repo/log"; then return 1; fi
@@ -315,6 +336,8 @@ EOF
 
 run_case true none success
 run_case false none success
+run_case false none success 'E2E Tests · PR #5619 · synchronize'
+run_case false none success 'E2E Tests · PR #5619 · synchronize' true
 run_case true executor failure
 run_case true backend-rs failure
 run_case true checksum failure

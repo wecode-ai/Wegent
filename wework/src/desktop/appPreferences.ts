@@ -591,22 +591,25 @@ export function emitAppPreferencesChanged(preferences: AppPreferences) {
 }
 
 export function getAppPreferences(): Promise<AppPreferences> {
-  return readAppPreferences(false)
+  return readAppPreferences()
+}
+
+export function getCloudLoginPreferences(): Promise<AppPreferences> {
+  return readAppPreferences({ restoreCloudLogin: true })
 }
 
 export function getReadableAppPreferences(): Promise<AppPreferences> {
-  return readAppPreferences(true)
+  return readAppPreferences({ requireReadable: true })
 }
 
-async function readAppPreferences(requireReadable: boolean): Promise<AppPreferences> {
+async function readAppPreferences(
+  options?: { requireReadable: true } | { restoreCloudLogin: true }
+): Promise<AppPreferences> {
   if (typeof window === 'undefined') {
     return defaultAppPreferences
   }
   return mergeAppPreferences(
-    await invokeDesktopHost<Record<string, unknown>>(
-      'preferences.get',
-      requireReadable ? { requireReadable: true } : undefined
-    )
+    await invokeDesktopHost<Record<string, unknown>>('preferences.get', options)
   )
 }
 
