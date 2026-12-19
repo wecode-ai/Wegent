@@ -59,6 +59,22 @@ pub trait TaskStoreMaintenance: Send + Sync {
         at: NaiveDateTime,
     ) -> MysqlResult<bool>;
 
+    async fn reserve_sandbox_archive(
+        &self,
+        task_id: i64,
+        owner_id: i64,
+        generation: &str,
+    ) -> MysqlResult<bool>;
+
+    async fn finish_sandbox_archive(
+        &self,
+        task_id: i64,
+        owner_id: i64,
+        generation: &str,
+        archive: Option<&str>,
+        at: NaiveDateTime,
+    ) -> MysqlResult<bool>;
+
     /// Persist the archive document on the caller's write transaction.
     async fn update_archive_task_json_on(
         &self,
@@ -249,6 +265,53 @@ pub async fn save_archive<M: Mysql>(
         > 0)
 }
 
+pub async fn reserve_archive_generation<M: Mysql>(
+    mysql: &M,
+    table: &str,
+    task_id: i64,
+    owner_id: i64,
+    generation: &str,
+) -> MysqlResult<bool> {
+    let sql = format!(
+        "UPDATE `{table}` SET json = JSON_SET(json, '$.sandboxArchiveGeneration', ?)
+         WHERE id = ? AND user_id = ? AND is_active IN (1, 2) AND JSON_TYPE(json) = 'OBJECT'"
+    );
+    Ok(mysql
+        .execute(sql, (generation, task_id, owner_id))
+        .await?
+        .rows_affected
+        > 0)
+}
+
+pub async fn finish_archive_generation<M: Mysql>(
+    mysql: &M,
+    table: &str,
+    task_id: i64,
+    owner_id: i64,
+    generation: &str,
+    archive: Option<&str>,
+    at: NaiveDateTime,
+) -> MysqlResult<bool> {
+    // Check the generation in the same indexed write as the descriptor update.
+    // An empty source acknowledges the generation without replacing an older backup.
+    let sql = format!(
+        "UPDATE `{table}` SET json = JSON_REMOVE(
+            CASE WHEN ? IS NULL THEN json ELSE JSON_SET(json, '$.status',
+                 JSON_SET(COALESCE(JSON_EXTRACT(json, '$.status'), JSON_OBJECT()),
+                          '$.archive', CAST(? AS JSON))) END,
+            '$.sandboxArchiveGeneration'), updated_at = ?
+         WHERE id = ? AND user_id = ? AND is_active IN (1, 2)
+           AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.sandboxArchiveGeneration')) = ?
+           AND (JSON_EXTRACT(json, '$.status') IS NULL
+                OR JSON_TYPE(JSON_EXTRACT(json, '$.status')) = 'OBJECT')"
+    );
+    Ok(mysql
+        .execute(sql, (archive, archive, at, task_id, owner_id, generation))
+        .await?
+        .rows_affected
+        > 0)
+}
+
 pub async fn mark_executor_deleted<M: Mysql>(
     mysql: &M,
     table: &str,
@@ -269,6 +332,42 @@ pub async fn mark_executor_deleted<M: Mysql>(
 
 #[async_trait]
 impl<M: Mysql> TaskStoreMaintenance for DefaultTaskStore<M> {
+    async fn reserve_sandbox_archive(
+        &self,
+        task_id: i64,
+        owner_id: i64,
+        generation: &str,
+    ) -> MysqlResult<bool> {
+        reserve_archive_generation(
+            &self.mysql,
+            crate::task_store::TASKS_TABLE,
+            task_id,
+            owner_id,
+            generation,
+        )
+        .await
+    }
+
+    async fn finish_sandbox_archive(
+        &self,
+        task_id: i64,
+        owner_id: i64,
+        generation: &str,
+        archive: Option<&str>,
+        at: NaiveDateTime,
+    ) -> MysqlResult<bool> {
+        finish_archive_generation(
+            &self.mysql,
+            crate::task_store::TASKS_TABLE,
+            task_id,
+            owner_id,
+            generation,
+            archive,
+            at,
+        )
+        .await
+    }
+
     async fn scan_recent_group_chats(&self, since: NaiveDateTime) -> MysqlResult<Vec<MysqlRow>> {
         scan_group_chats_table(&self.mysql, crate::task_store::TASKS_TABLE, since).await
     }
@@ -360,10 +459,13 @@ mod tests {
         ))
         .await
         .unwrap();
-        db.execute("CREATE TABLE tasks (id BIGINT PRIMARY KEY, user_id BIGINT, json JSON, updated_at DATETIME(6))", ()).await.unwrap();
-        db.execute("INSERT INTO tasks VALUES (7, 9, JSON_OBJECT(), NOW())", ())
-            .await
-            .unwrap();
+        db.execute("CREATE TABLE tasks (id BIGINT PRIMARY KEY, user_id BIGINT, json JSON, updated_at DATETIME(6), is_active BOOLEAN)", ()).await.unwrap();
+        db.execute(
+            "INSERT INTO tasks VALUES (7, 9, JSON_OBJECT(), NOW(), TRUE)",
+            (),
+        )
+        .await
+        .unwrap();
 
         let archive = json!({"storageKey": "archive.tar.gz", "sizeBytes": 6816});
         let latest = json!({"spec":{"title":"changed during upload"}, "status":{"status":"CANCELLED","archive":{"old":true}}});
@@ -402,6 +504,56 @@ mod tests {
             }
             assert_eq!(serde_json::from_str::<Value>(&actual).unwrap(), expected);
         }
+        db.execute(
+            "UPDATE tasks SET json = JSON_OBJECT(), is_active = 2 WHERE id = 7",
+            (),
+        )
+        .await
+        .unwrap();
+        let now = chrono::Utc::now().naive_utc();
+        assert!(
+            reserve_archive_generation(&db, "tasks", 7, 9, "old")
+                .await
+                .unwrap()
+        );
+        assert!(
+            reserve_archive_generation(&db, "tasks", 7, 9, "new")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !finish_archive_generation(&db, "tasks", 7, 9, "old", Some("{}"), now)
+                .await
+                .unwrap()
+        );
+        assert!(
+            finish_archive_generation(&db, "tasks", 7, 9, "new", Some(&archive.to_string()), now)
+                .await
+                .unwrap()
+        );
+        assert!(
+            reserve_archive_generation(&db, "tasks", 7, 9, "empty")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !finish_archive_generation(&db, "tasks", 7, 9, "old", Some("{}"), now)
+                .await
+                .unwrap()
+        );
+        assert!(
+            finish_archive_generation(&db, "tasks", 7, 9, "empty", None, now)
+                .await
+                .unwrap()
+        );
+        let actual: String = db
+            .fetch_one("SELECT CAST(json AS CHAR) FROM tasks WHERE id = 7", ())
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&actual).unwrap(),
+            json!({"status":{"archive":archive}})
+        );
         mysql
             .execute(format!("DROP DATABASE `{database}`"), ())
             .await

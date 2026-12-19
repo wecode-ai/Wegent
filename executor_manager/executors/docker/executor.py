@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import httpx
 import requests
+from redis.exceptions import RedisError
 
 from executor_manager.clients.executor_binding import (
     BINDING_TOKEN,
@@ -50,6 +51,7 @@ from executor_manager.executors.docker.utils import (
     get_container_ports,
     get_container_status,
     get_running_task_details,
+    inspect_reports_missing_container,
     renew_running_docker_callback_bindings,
 )
 from executor_manager.utils.executor_info import attach_executor_info
@@ -76,6 +78,10 @@ STOPPED_CONTAINER_STATUSES = frozenset({"exited", "dead", "removing", "created"}
 CANCEL_STOP_WAIT_SECONDS = 3.0
 CANCEL_STOP_POLL_SECONDS = 0.25
 DOCKER_INSPECT_TIMEOUT_SECONDS = 10
+
+
+class DockerContainerNameConflict(RuntimeError):
+    """Docker rejected creation because the requested name is in use."""
 
 
 class DockerExecutor(Executor):
@@ -170,6 +176,8 @@ class DockerExecutor(Executor):
         self,
         task: Union[Dict[str, Any], ExecutionRequest],
         callback: Optional[callable] = None,
+        *,
+        sandbox_recovery_name: str | None = None,
     ) -> Dict[str, Any]:
         """
         Submit a Docker container for the given task.
@@ -177,6 +185,7 @@ class DockerExecutor(Executor):
         Args:
             task: Task information as dict or ExecutionRequest.
             callback: Optional callback function.
+            sandbox_recovery_name: Container name from the task's Docker binding.
 
         Returns:
             Dict[str, Any]: Submission result with unified structure.
@@ -242,9 +251,10 @@ class DockerExecutor(Executor):
                 else:
                     self._execute_in_existing_container(task_dict, execution_status)
             else:
-                # Generate new container name
-                execution_status["executor_name"] = generate_executor_name(
-                    task_id, subtask_id, user_name
+                recovery_name = sandbox_recovery_name if is_sandbox_task else None
+                execution_status["executor_name"] = (
+                    recovery_name
+                    or generate_executor_name(task_id, subtask_id, user_name)
                 )
                 attach_executor_info(
                     task_dict,
@@ -252,7 +262,41 @@ class DockerExecutor(Executor):
                     execution_status.get("executor_namespace"),
                 )
 
-                self._create_new_container(task_dict, task_info, execution_status)
+                try:
+                    self._create_new_container(task_dict, task_info, execution_status)
+                except DockerContainerNameConflict:
+                    if not is_sandbox_task:
+                        raise
+                    try:
+                        recovered = self._recover_started_sandbox(
+                            int(task_id), execution_status["executor_name"]
+                        )
+                    except (
+                        OSError,
+                        RedisError,
+                        subprocess.SubprocessError,
+                    ):
+                        return {
+                            "status": "failed",
+                            "executor_name": execution_status["executor_name"],
+                            "retryable": True,
+                            "error_msg": "Could not verify Docker Sandbox for recovery",
+                        }
+                    if recovered is None:
+                        raise
+                    recovered_id, running = recovered
+                    if not running:
+                        return {
+                            "status": "failed",
+                            "executor_name": execution_status["executor_name"],
+                            "retryable": True,
+                            "recovered_container_id": recovered_id,
+                            "error_msg": (
+                                "Docker Sandbox is stopped and must be preserved "
+                                "for workspace recovery"
+                            ),
+                        }
+                    execution_status["recovered_container_id"] = recovered_id
         except ObsoleteExecutorDispatch:
             raise
         except Exception as e:
@@ -492,6 +536,71 @@ class DockerExecutor(Executor):
                     )
                 raise
 
+    def _recover_started_sandbox(
+        self, task_id: int, executor_name: str
+    ) -> Optional[tuple[str, bool]]:
+        """Resolve the interrupted Docker startup and its running state."""
+        from executor_manager.services.sandbox.repository import get_sandbox_repository
+
+        binding = get_sandbox_repository().load_executor_binding_full(
+            task_id, sandbox=True, include_expired_owner=True
+        )
+        if not binding or binding.get("executor_name") != executor_name:
+            return None
+        container_id = binding.get("container_id")
+        if not container_id:
+            return None
+        running = self._inspect_owned_sandbox_running(
+            task_id, executor_name, container_id
+        )
+        return (container_id, running) if running is not None else None
+
+    def verify_started_sandbox(
+        self, task_id: int, executor_name: str, container_id: str
+    ) -> bool:
+        return (
+            self._inspect_owned_sandbox_running(task_id, executor_name, container_id)
+            is True
+        )
+
+    def _inspect_owned_sandbox_running(
+        self, task_id: int, executor_name: str, container_id: str
+    ) -> Optional[bool]:
+        """Return the running state of the verified container, or None if unmatched."""
+        if not re.fullmatch(r"[0-9a-f]{64}", container_id):
+            return None
+        template = (
+            '{{.Id}} {{.Name}} {{.State.Running}} {{index .Config.Labels "owner"}} '
+            '{{index .Config.Labels "task_id"}} '
+            '{{range .Config.Env}}{{if eq . "EXECUTOR_CALLBACK_SCOPE=sandbox"}}'
+            "sandbox{{end}}{{end}}"
+        )
+        command = ["docker", "container", "inspect", "--format", template, container_id]
+        result = self.subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=DOCKER_INSPECT_TIMEOUT_SECONDS,
+        )
+        if result.returncode:
+            if inspect_reports_missing_container(result.stderr):
+                return None
+            raise subprocess.CalledProcessError(result.returncode, command)
+
+        fields = result.stdout.split()
+        if len(fields) < 5 or fields[2] not in {"true", "false"}:
+            raise subprocess.SubprocessError("Invalid Docker Sandbox inspection output")
+        container, name, running, *ownership = fields
+        if [container, name, *ownership] != [
+            container_id,
+            f"/{executor_name}",
+            CONTAINER_OWNER,
+            str(task_id),
+            "sandbox",
+        ]:
+            return None
+        return running == "true"
+
     def _cleanup_failed_start(
         self,
         container_id: str,
@@ -624,6 +733,8 @@ class DockerExecutor(Executor):
                     error_message=error_msg,
                     valid=False,
                 )
+            if "is already in use by container" in (e.stderr or "").lower():
+                raise DockerContainerNameConflict(error_msg) from None
             raise RuntimeError(error_msg) from None
 
     def _publish_callback_binding(
@@ -1431,6 +1542,8 @@ class DockerExecutor(Executor):
 
         if status["status"] != "success":
             result["error_msg"] = status["error_msg"]
+        if "recovered_container_id" in status:
+            result["recovered_container_id"] = status["recovered_container_id"]
 
         return result
 

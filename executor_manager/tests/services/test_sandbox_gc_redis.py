@@ -1,0 +1,189 @@
+# SPDX-FileCopyrightText: 2026 WeCode, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""Exercise GC handoff with independent managers, Redis and a loopback archiver."""
+
+import asyncio
+import os
+import time
+from collections.abc import Iterator
+from urllib.parse import urlsplit
+
+import pytest
+import redis
+from pytest_mock import MockerFixture
+
+from executor_manager.common.config import get_config
+from executor_manager.common.distributed_lock import LOCK_KEY_PREFIX, DistributedLock
+from executor_manager.models.sandbox import Sandbox, SandboxStatus
+from executor_manager.services.sandbox import manager as sandbox_manager
+from executor_manager.services.sandbox.repository import (
+    SESSION_HASH_PREFIX,
+    SandboxRepository,
+)
+
+
+def _new_manager(client: redis.Redis) -> sandbox_manager.SandboxManager:
+    repository = object.__new__(SandboxRepository)
+    repository.__init__()
+    repository._redis_client = client
+    manager = object.__new__(sandbox_manager.SandboxManager)
+    manager._repository = repository
+    manager._config = get_config()
+    manager._lifecycle_lock = DistributedLock(client)
+    return manager
+
+
+@pytest.fixture
+def gc_redis_clients() -> Iterator[tuple[redis.Redis, redis.Redis]]:
+    url = os.getenv("WEGENT_TEST_SANDBOX_GC_REDIS_URL")
+    if not url:
+        pytest.skip("requires an isolated loopback Redis fixture")
+    assert urlsplit(url).hostname == "127.0.0.1"
+    with redis.Redis.from_url(url, decode_responses=True) as first_client:
+        with redis.Redis.from_url(url, decode_responses=True) as successor_client:
+            yield first_client, successor_client
+
+
+@pytest.mark.asyncio
+async def test_gc_handoff_serializes_archive_on_real_redis(
+    gc_redis_clients: tuple[redis.Redis, redis.Redis],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_client, successor_client = gc_redis_clients
+    first = _new_manager(first_client)
+    successor = _new_manager(successor_client)
+    task_id = "12345"
+    global_key = f"{LOCK_KEY_PREFIX}sandbox_gc"
+    task_key = f"{LOCK_KEY_PREFIX}sandbox-gc-task:{task_id}"
+    session_key = f"{SESSION_HASH_PREFIX}{task_id}"
+    index = first._repository.active_sandboxes_zset
+    assert not first_client.exists(global_key, task_key, session_key, index)
+    monkeypatch.setattr(sandbox_manager, "EXECUTOR_DISPATCHER_MODE", "local")
+
+    sandbox = Sandbox.create("ClaudeCode", 100, "gc-test", metadata={"task_id": 12345})
+    sandbox.last_activity_at = time.time() - first._config.timeout.redis_ttl - 1
+    assert first._repository.save_sandbox(sandbox)
+    first_client.zadd(index, {task_id: sandbox.last_activity_at})
+
+    started = asyncio.Event()
+    finish = asyncio.Event()
+    requests: list[str] = []
+
+    async def archive(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        try:
+            headers = (await reader.readuntil(b"\r\n\r\n")).decode("ascii")
+            length = next(
+                int(line.split(":", 1)[1])
+                for line in headers.splitlines()
+                if line.lower().startswith("content-length:")
+            )
+            await reader.readexactly(length)
+            requests.append(headers.splitlines()[0])
+            started.set()
+            await finish.wait()
+            writer.write(
+                b"HTTP/1.1 500 Archive Failed\r\nContent-Length: 0\r\n"
+                b"Connection: close\r\n\r\n"
+            )
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    server = await asyncio.start_server(archive, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    monkeypatch.setattr(sandbox_manager, "TASK_API_DOMAIN", f"http://127.0.0.1:{port}")
+    expected_request = (
+        f"POST /api/internal/workspace-archives/{task_id}/archive-sandbox HTTP/1.1"
+    )
+
+    async with server:
+        original = asyncio.create_task(first._collect_expired_sandboxes())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            task_owner = successor_client.get(task_key)
+            assert task_owner
+            assert successor_client.pexpireat(global_key, 1)
+            assert successor_client.get(global_key) is None
+            await asyncio.wait_for(successor._collect_expired_sandboxes(), timeout=5)
+            assert requests == [expected_request]
+            assert successor_client.get(task_key) == task_owner
+            finish.set()
+            await asyncio.wait_for(original, timeout=5)
+            assert successor_client.get(task_key) is None
+
+            await asyncio.wait_for(successor._collect_expired_sandboxes(), timeout=5)
+            assert requests == [expected_request, expected_request]
+        finally:
+            finish.set()
+            try:
+                await asyncio.wait_for(original, timeout=5)
+            finally:
+                first_client.delete(session_key)
+                first_client.zrem(index, task_id)
+
+
+@pytest.mark.asyncio
+async def test_gc_retries_absent_docker_metadata_cleanup_on_real_redis(
+    gc_redis_clients: tuple[redis.Redis, redis.Redis], mocker: MockerFixture
+) -> None:
+    client, successor_client = gc_redis_clients
+    manager = _new_manager(client)
+    successor = _new_manager(successor_client)
+    repository = manager._repository
+    task_id = "12346"
+    sandbox = Sandbox.create("ClaudeCode", 100, "gc-test", metadata={"task_id": 12346})
+    sandbox.last_activity_at = time.time() - manager._config.timeout.redis_ttl - 1
+    index = repository.active_sandboxes_zset
+    container_id = "a" * 64
+    session_key = f"{SESSION_HASH_PREFIX}{task_id}"
+    binding_key = repository._executor_binding_key(12346, True)
+    assert not client.exists(session_key, binding_key, f"{binding_key}:owner")
+    assert repository.save_sandbox(sandbox)
+    client.zadd(index, {task_id: sandbox.last_activity_at})
+    assert repository.save_executor_binding(
+        12346,
+        sandbox.container_name,
+        sandbox=True,
+        callback_token="b" * 64,
+        container_id=container_id,
+    )
+    mocker.patch.object(sandbox_manager, "EXECUTOR_DISPATCHER_MODE", "docker")
+    executor = mocker.patch.object(
+        sandbox_manager.ExecutorDispatcher, "get_executor"
+    ).return_value
+    executor.get_container_status.return_value = {"status": "not_found"}
+    archive = mocker.patch.object(
+        sandbox_manager.SandboxManager,
+        "_archive_sandbox_before_cleanup",
+        return_value=sandbox_manager._SandboxArchiveOutcome.FAILED,
+    )
+    # Lose only the session deletion. The TERMINATING checkpoint and
+    # binding revocation both run against Redis and must survive the handoff.
+    mocker.patch.object(repository, "delete_sandbox_if_current", return_value=False)
+    try:
+        await manager._terminate_expired_sandbox(task_id)
+        intermediate = successor._repository.load_sandbox(task_id)
+        assert intermediate is not None
+        assert intermediate.status is SandboxStatus.TERMINATING
+        assert intermediate.cleanup_container_removed
+        assert (
+            successor._repository.load_executor_binding_full(12346, sandbox=True)
+            is None
+        )
+
+        await successor._terminate_expired_sandbox(task_id)
+        assert successor._repository.load_sandbox(task_id) is None
+        assert successor_client.zscore(index, task_id) is None
+        assert successor_client.get(f"{binding_key}:owner") is None
+        archive.assert_awaited_once()
+        executor.get_container_status.assert_called_once_with(container_id, timeout=10)
+        executor.delete_executor.assert_not_called()
+        executor.delete_executor_by_task_id.assert_not_called()
+    finally:
+        client.delete(session_key, binding_key, f"{binding_key}:owner")
+        client.zrem(index, task_id)

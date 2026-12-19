@@ -416,7 +416,8 @@ def get_container_ports(container_name: str) -> dict:
     """
     try:
         # Check if container exists and is owned by executor_manager
-        if not check_container_ownership(container_name):
+        container_id = find_owned_container_id(container_name)
+        if container_id is None:
             return {
                 "status": "failed",
                 "error_msg": f"Container '{container_name}' not found or not owned by executor_manager",
@@ -428,11 +429,13 @@ def get_container_ports(container_name: str) -> dict:
             "docker",
             "ps",
             "--filter",
-            f"name={container_name}",
+            f"id={container_id}",
             "--format",
             "{{.Ports}}",
         ]
-        result = subprocess.run(cmd, check=True, capture_output=True, text=True)
+        result = subprocess.run(
+            cmd, check=True, capture_output=True, text=True, timeout=15
+        )
 
         # Parse port information
         ports = []
@@ -457,7 +460,7 @@ def get_container_ports(container_name: str) -> dict:
         return {"status": "success", "ports": ports}
 
     except subprocess.CalledProcessError as e:
-        error_msg = e.stderr.decode() if hasattr(e, "stderr") else str(e)
+        error_msg = e.stderr or str(e)
         logger.error(
             f"Docker error getting ports for container '{container_name}': {error_msg}"
         )
@@ -469,6 +472,11 @@ def get_container_ports(container_name: str) -> dict:
     except Exception as e:
         logger.error(f"Error getting ports for container '{container_name}': {e}")
         return {"status": "failed", "error_msg": f"Error: {e}", "ports": []}
+
+
+def inspect_reports_missing_container(error: str) -> bool:
+    error = error.lower()
+    return "no such object" in error or "no such container" in error
 
 
 def get_container_status(container_name: str, timeout: Optional[float] = None) -> dict:
@@ -506,9 +514,7 @@ def get_container_status(container_name: str, timeout: Optional[float] = None) -
 
         if result.returncode != 0:
             # Container doesn't exist or other error
-            if "no such object" in result.stderr.lower() or "no such container" in (
-                result.stderr.lower()
-            ):
+            if inspect_reports_missing_container(result.stderr):
                 return {
                     "exists": False,
                     "status": "not_found",
