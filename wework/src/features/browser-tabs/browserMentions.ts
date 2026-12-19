@@ -13,6 +13,7 @@ const GRAM_TWO_UNIT = 0x10000
 const GRAM_THREE_HIGH_UNIT = 0x100000000
 // Cold buckets stay bounded at 64 keys; hot buckets index remaining states in ordered suffix indexes.
 const COLD_BUCKET_LIMIT = 64
+const TAB_SEARCH_SLICE_MS = 3
 
 type BrowserStatesMap = RightWorkspacePanelProps['browserStates']
 type BrowserTabKey = keyof BrowserStatesMap
@@ -578,21 +579,64 @@ function nextSlice(resume: () => void) {
   return () => clearTimeout(timer)
 }
 
+export interface TabSearchList<T> {
+  sync(batchSize: number): boolean
+  search(): T[]
+}
+
+/** Stop at the first page of eligible tabs, without populating the text index. */
+export function createBrowserMentionList(
+  states: BrowserStatesMap,
+  category: string
+): TabSearchList<ComposerExternalMentionCandidate> {
+  let items: ComposerExternalMentionCandidate[] = []
+  let keys: Iterator<string> | undefined
+  return {
+    sync(batchSize: number) {
+      const { timeline, version } = ensureTimeline(states)
+      if (version !== timeline.version) {
+        items = []
+        return true
+      }
+      keys ??= timeline.keys.values()
+      const deadline = performance.now() + TAB_SEARCH_SLICE_MS
+      while (items.length < BROWSER_MENTION_LIMIT) {
+        const next = keys.next()
+        if (next.done) return true
+        const entry = buildMentionEntry(states[next.value as BrowserTabKey], category)
+        if (entry) items.push(entry.build().item)
+        if (--batchSize === 0 || performance.now() >= deadline) break
+      }
+      return items.length === BROWSER_MENTION_LIMIT
+    },
+    search: () => items,
+  }
+}
+
 /** Yield between batches and publish only a complete set of results for the latest query. */
 export function createTabSearchSource<T>(
   sync: (batchSize: number, query: string) => boolean,
   search: (query: string) => T[],
-  whenReady: (resume: () => void) => () => void = nextSlice
+  whenReady: (resume: () => void) => () => void = nextSlice,
+  list?: TabSearchList<T>
 ) {
+  const indexed = { sync, search, whenReady }
+  const unfiltered = list && { ...list, whenReady: nextSlice }
+  let active = indexed
   const listeners = new Set<() => void>()
   let pending: string | undefined
   let cancel: (() => void) | undefined
+  const cancelPending = () => {
+    pending = undefined
+    cancel?.()
+    cancel = undefined
+  }
   const schedule = () => {
     if (pending === undefined || !listeners.size || cancel) return
-    cancel = whenReady(() => {
+    cancel = active.whenReady(() => {
       cancel = undefined
       if (pending === undefined) return
-      if (!sync(TAB_SEARCH_BATCH_SIZE, pending)) {
+      if (!active.sync(TAB_SEARCH_BATCH_SIZE, pending)) {
         schedule()
         return
       }
@@ -602,8 +646,13 @@ export function createTabSearchSource<T>(
     })
   }
   const run = (query: string) => {
-    if (listeners.size && pending === undefined && sync(TAB_SEARCH_BATCH_SIZE, query))
-      return search(query)
+    const target = unfiltered && !query.trim() ? unfiltered : indexed
+    if (active !== target) {
+      cancelPending()
+      active = target
+    }
+    if (listeners.size && pending === undefined && active.sync(TAB_SEARCH_BATCH_SIZE, query))
+      return active.search(query)
     pending = query
     schedule()
     return []
@@ -611,11 +660,7 @@ export function createTabSearchSource<T>(
   let snapshot = run
   return {
     getSnapshot: () => snapshot,
-    cancel() {
-      pending = undefined
-      cancel?.()
-      cancel = undefined
-    },
+    cancel: cancelPending,
     subscribe(listener: () => void) {
       listeners.add(listener)
       schedule()
@@ -724,7 +769,7 @@ class TimelineSyncedIndex {
       this.changes = this.pendingKeys.entries()
     }
     this.lastVersion = version
-    const deadline = batchSize === Infinity ? Infinity : performance.now() + 3
+    const deadline = batchSize === Infinity ? Infinity : performance.now() + TAB_SEARCH_SLICE_MS
     for (let processed = 0; this.initial || this.changes; processed++) {
       if (
         batchSize !== Infinity &&

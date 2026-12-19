@@ -134,6 +134,7 @@ export async function handleBrowserDownloadHttp(request, response, url) {
     <a id="agent-allowed" download="${AGENT_ALLOWED_FILE}" href="${DOWNLOAD_FILE_PATH}?name=${AGENT_ALLOWED_FILE}&body=AGENT_ALLOWED_BYTES">Allowed download</a>
     <a id="agent-pending" download="${AGENT_PENDING_FILE}" href="${DOWNLOAD_FILE_PATH}?name=${AGENT_PENDING_FILE}">Pending download</a>
     <script>
+      window.__weworkE2eNavigationType = performance.getEntriesByType('navigation')[0]?.type
       window.addEventListener('keydown', event => {
         if (!event.isTrusted) return
         if (event.key === 'ArrowRight') window.__weworkE2eDownloadInput = 'received'
@@ -1218,21 +1219,28 @@ async function setSiteRuleForActiveOrigin(control, permission, decision, timeout
   })
 }
 
-async function pendingDownloadLink(run, tabId) {
-  const page = await run('browser_inspect', { tabId, interactiveOnly: true })
-  const link = page.nodes.find(node => node.role === 'link' && node.name === 'Pending download')
-  assert.ok(link?.ref, 'Expected a pending download link')
-  return { tabId, documentId: page.documentId, ref: link.ref }
+async function downloadLink(run, tabId, name = 'Pending download') {
+  const { documentId } = await run('browser_tab', { tabId })
+  assert.ok(documentId, 'Expected a document ID for the download tab')
+  const page = await run('browser_inspect', { tabId, documentId, interactiveOnly: true })
+  const link = page.nodes.find(node => node.role === 'link' && node.name === name)
+  assert.ok(link?.ref, 'Expected a download link named ' + name)
+  return { tabId, documentId, ref: link.ref }
 }
 
-async function verifyPendingDownloads(run, control, tabId, appLog, downloadsPath, timeoutMs) {
+async function activeDownloadLabel(control) {
   const label = await control.command(
     'getAttribute',
     `${ACTIVE_WORKBENCH} [data-testid="workspace-browser-panel"]`,
     { value: 'data-embedded-browser-label', visible: true }
   )
   assert.ok(label, 'Expected an active download tab')
-  const target = await pendingDownloadLink(run, tabId)
+  return label
+}
+
+async function verifyPendingDownloads(run, control, tabId, appLog, downloadsPath, timeoutMs) {
+  const label = await activeDownloadLabel(control)
+  const target = await downloadLink(run, tabId)
   const { started, release } = holdAgentDownload()
   try {
     await run('browser_click', target)
@@ -1280,7 +1288,7 @@ async function waitForWatchedRequest(held, receipt, timeoutMs) {
 }
 
 async function verifyDownloadReceipt(run, control, label, tabId, downloadsPath, timeoutMs) {
-  const target = await pendingDownloadLink(run, tabId)
+  const target = await downloadLink(run, tabId)
   const earlier = holdAgentDownload('agent-earlier.txt')
   let current
   let manual
@@ -1313,16 +1321,42 @@ async function verifyDownloadReceipt(run, control, label, tabId, downloadsPath, 
   }
 }
 
-async function verifyChangedDownloadRule(run, control, tabId, downloadsPath, timeoutMs) {
-  const target = await pendingDownloadLink(run, tabId)
-  const held = holdAgentDownload('agent-revoked.txt')
+async function verifyRevokedDownload(run, control, tabId, downloadsPath, timeoutMs, change) {
+  const target = await downloadLink(run, tabId)
+  const held = holdAgentDownload('agent-revoked-' + change + '.txt')
   try {
     const receipt = run('browser_click', { ...target, expect: 'download' }, true)
     await waitForWatchedRequest(held, receipt, timeoutMs)
-    await setSiteRuleForActiveOrigin(control, 'download', 'ask', timeoutMs)
+    if (change === 'reload') {
+      const label = await activeDownloadLabel(control)
+      await control.command(
+        'clickWhenEnabled',
+        `${ACTIVE_WORKBENCH} [data-testid="workspace-browser-reload-button"]`,
+        { visible: true, timeoutMs }
+      )
+      await waitForValue(
+        () =>
+          control.command('getEmbeddedBrowserWindowValue', 'body', {
+            value: JSON.stringify({ label, key: '__weworkE2eNavigationType' }),
+            timeoutMs,
+          }),
+        value => value === 'reload',
+        'The download tab did not load a new document at the same URL',
+        timeoutMs
+      )
+    } else await setSiteRuleForActiveOrigin(control, 'download', 'ask', timeoutMs)
     held.release.resolve()
-    assert.equal((await receipt).error.code, 'download_blocked')
+    // A permission change also revokes the bridge's permission to return page details.
+    assert.equal(
+      (await receipt).error.code,
+      change === 'reload' ? 'download_blocked' : 'site_denied'
+    )
     assert.equal(existsSync(join(downloadsPath, held.name)), false)
+    if (change === 'reload') {
+      const current = await run('browser_tab', { tabId })
+      assert.ok(current.documentId)
+      assert.notEqual(current.documentId, target.documentId)
+    }
   } finally {
     held.release.resolve()
     pendingAgentDownload = undefined
@@ -1352,10 +1386,11 @@ export async function verifyAgentDownloadPolicy({
     await run('browser_select_tab', { tabId: agentTabId })
     await waitForValue(
       () => run('browser_tab', { tabId: agentTabId }),
-      tab => tab?.title === AGENT_DOWNLOAD_FIXTURE_TITLE,
+      tab => tab?.active && tab.visible && tab.title === AGENT_DOWNLOAD_FIXTURE_TITLE,
       'Agent download fixture did not render in manual mode',
       uiTimeoutMs
     )
+    await verifyRevokedDownload(run, control, agentTabId, downloadsPath, uiTimeoutMs, 'reload')
     await setSiteRuleForActiveOrigin(control, 'download', 'block', uiTimeoutMs)
     ruleChanged = true
     await run('browser_navigate', {
@@ -1380,16 +1415,7 @@ export async function verifyAgentDownloadPolicy({
     )
     await setSiteRuleForActiveOrigin(control, 'download', 'inherit', uiTimeoutMs)
     ruleChanged = false
-    const inspect = await run('browser_inspect', { tabId: agentTabId, interactiveOnly: true })
-    const allowed = inspect.nodes.find(
-      node => node.role === 'link' && node.name === 'Allowed download' && node.ref
-    )
-    assert.ok(allowed, 'Expected allowed download link on agent download fixture')
-    await run('browser_click', {
-      tabId: agentTabId,
-      documentId: inspect.documentId,
-      ref: allowed.ref,
-    })
+    await run('browser_click', await downloadLink(run, agentTabId, 'Allowed download'))
     await waitForFileContent(
       join(downloadsPath, AGENT_ALLOWED_FILE),
       'AGENT_ALLOWED_BYTES',
@@ -1403,7 +1429,7 @@ export async function verifyAgentDownloadPolicy({
     )
     await verifyDownloadReceipt(run, control, label, agentTabId, downloadsPath, uiTimeoutMs)
     ruleChanged = true
-    await verifyChangedDownloadRule(run, control, agentTabId, downloadsPath, uiTimeoutMs)
+    await verifyRevokedDownload(run, control, agentTabId, downloadsPath, uiTimeoutMs, 'permission')
     await setSiteRuleForActiveOrigin(control, 'download', 'inherit', uiTimeoutMs)
     ruleChanged = false
     await run('browser_select_tab', { tabId: foreground.tabId })

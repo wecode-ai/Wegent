@@ -5,12 +5,14 @@ import {
   BROWSER_SWITCH_LIMIT,
   TAB_SEARCH_BATCH_SIZE,
   createBrowserMentionIndex,
+  createBrowserMentionList,
   createBrowserSwitchTabIndex,
   createTabSearchSource,
   sameTabSignature,
   type BrowserMentionIndex,
   type BrowserSwitchTabIndex,
   type TabIndex,
+  type TabSearchList,
   type TabSearchMaintenance,
   type TabSignature,
 } from './browserMentions'
@@ -136,7 +138,7 @@ function createTabSearchClient<K extends string, T, Index extends TabSearchMaint
     states: BrowserStates,
     sync: (index: Index, batchSize: number) => boolean,
     search: (index: Index, query: string) => U[],
-    exclude?: string
+    { exclude, list }: { exclude?: string; list?: TabSearchList<U> }
   ) {
     const source = Symbol()
     const channel = createTabSearchSource(
@@ -149,7 +151,8 @@ function createTabSearchClient<K extends string, T, Index extends TabSearchMaint
         return false
       },
       query => search(index, query),
-      whenReady
+      whenReady,
+      list
     )
     return {
       ...channel,
@@ -200,7 +203,8 @@ export function createMentionSearchClient(createWorker: () => Worker) {
     client.bind(
       states,
       (index, size) => index.sync(states, category, size),
-      (index, query) => index.search(query)
+      (index, query) => index.search(query),
+      { list: createBrowserMentionList(states, category) }
     )
 }
 
@@ -223,6 +227,6 @@ export function createSwitchSearchClient<T extends string>(
       (index, size) => index.sync(states, size),
       (index, query) =>
         index.search(activeView, query).map(item => ({ ...item, select: () => select(item.id) })),
-      activeView
+      { exclude: activeView }
     )
 }

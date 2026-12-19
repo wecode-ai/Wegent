@@ -597,6 +597,63 @@ test('tab search yields during restoration and preserves the last shared prefix 
   }
 })
 
+test('bare @ lists eligible tabs in timeline order without reading beyond the first page', () => {
+  const states: RightWorkspacePanelProps['browserStates'] = {}
+  const tailUrl = vi.fn(() => 'https://example.test/tail')
+  for (let i = 0; i <= 53; i++) {
+    const key = `browser:${i}` as const
+    states[key] = {
+      label: key,
+      browserSessionId: String(i),
+      nativeLabel: key,
+      documentId: i === 52 ? 'other@doc' : key + '@doc',
+      title: 'Page ' + i,
+      get url() {
+        if (i === 0) return tailUrl()
+        return i === 51 ? 'about:blank' : 'https://example.test/' + i
+      },
+      faviconUrl: null,
+      isLoading: i === 53,
+      hasActiveDownload: false,
+      openRequest: null,
+    }
+  }
+  recordBrowserStatesDelta({}, states, Object.keys(states).reverse())
+  const postMessage = vi.fn<(batch: TabSearchBatch) => void>()
+  const worker = { postMessage, terminate: vi.fn() } as unknown as Worker
+  const start = vi.fn(() => worker)
+  const source = createMentionSearchClient(start)(states, 'Browser')
+  const published = vi.fn()
+  const stop = source.subscribe(published)
+  vi.useFakeTimers()
+  try {
+    const expected = Array.from({ length: 50 }, (_, i) => 'browser:' + (50 - i))
+    const ids = () =>
+      source
+        .getSnapshot()('')
+        .map(item => item.id)
+    expect(ids()).toEqual([])
+    vi.runAllTimers()
+    expect(ids()).toEqual(expected)
+    expect(start).not.toHaveBeenCalled()
+    expect(tailUrl).not.toHaveBeenCalled()
+
+    // Backspacing to @ must not wait for or resume an outstanding indexing batch.
+    for (const cycle of [1, 2]) {
+      expect(source.getSnapshot()('tail')).toEqual([])
+      expect(start).toHaveBeenCalledOnce()
+      expect(ids()).toEqual(expected)
+      const [{ id }] = postMessage.mock.calls[cycle - 1]
+      worker.onmessage!(new MessageEvent('message', { data: { id, keys: [], visited: 0 } }))
+      expect(postMessage).toHaveBeenCalledTimes(cycle)
+      expect(published).toHaveBeenCalledOnce()
+    }
+  } finally {
+    stop()
+    vi.useRealTimers()
+  }
+})
+
 test('worker search coalesces typing and ignores superseded and cancelled replies', async () => {
   const key = 'browser:2'
   const url = 'https://example.test/' + 'a'.repeat(131_072) + '/target'
