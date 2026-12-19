@@ -22,9 +22,7 @@ import { Plus, Search, UserRoundPlus, X } from 'lucide-react'
 import {
   useCallback,
   useContext,
-  useEffect,
   useMemo,
-  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -177,9 +175,13 @@ export function ProjectAgentConfiguration({
       onOpenComposerRequestConsumed,
     ]
   )
+  const backendVersion = projectStore === 'backend' ? project.version : undefined
   const subscribe = useCallback(
-    (listener: () => void) => resource.subscribe(listener, input),
-    [resource, input]
+    (listener: () => void) => {
+      groups?.observeBackendVersion(backendVersion)
+      return resource.subscribe(listener, input)
+    },
+    [resource, input, groups, backendVersion]
   )
   const {
     agents,
@@ -202,21 +204,14 @@ export function ProjectAgentConfiguration({
     error,
     canBrowseSources,
   } = useSyncExternalStore(subscribe, resource.getSnapshot, resource.getSnapshot)
-  const editorGroups = useMemo(
-    () => groups?.forEditor(editingAgentId),
-    [groups, editingAgentId, editingVersion, composerVersion]
+  const visit = useMemo(
+    () => ({ id: editingAgentId }),
+    [editingAgentId, editingVersion, composerVersion]
   )
-  const previousProject = useRef({ groups, version: project.version })
-  useEffect(() => {
-    const previous = previousProject.current
-    if (
-      projectStore === 'backend' &&
-      previous.groups === groups &&
-      previous.version !== project.version
-    )
-      groups?.invalidate()
-    previousProject.current = { groups, version: project.version }
-  }, [groups, projectStore, project.version])
+  const editorGroups = useMemo(
+    () => groups?.forEditor(visit, backendVersion),
+    [groups, visit, backendVersion]
+  )
   useWindowEvent('focus', () => groups?.invalidate(), {
     enabled: !!groups && projectStore === 'backend',
   })

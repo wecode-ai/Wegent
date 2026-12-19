@@ -79,7 +79,9 @@ const cachePrefix = 'wegent:collaboration-templates:v2:'
 
 async function withCacheLock<T>(key: string, action: () => T) {
   const locks = globalThis.navigator?.locks
-  return locks ? locks.request(key, action) : action()
+  // Return a rejected promise even for synchronous storage errors. A synchronous
+  // throw can leave the native lock held and block every subsequent cache read.
+  return locks ? locks.request(key, async () => action()) : action()
 }
 
 // An old tab can download and delete a replacement between two reads. Its

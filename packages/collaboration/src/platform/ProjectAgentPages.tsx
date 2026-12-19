@@ -39,36 +39,47 @@ export function ProjectAgentPages({ children, ...context }: PageHost & { childre
   )
 }
 
+type EditorVisit = { id: string | null }
+
 export function createProjectAgentGroups(
   projectId: string,
   list: NonNullable<SharedWorkspaceApi['projects']['listCollaborationGroups']>,
   local: boolean
 ) {
   let embedded: CollaborationGroup[] | undefined
+  let backendVersion: number | undefined | null = null
   let revision: symbol | undefined
-  let active: { id: string | null; saved: boolean } | undefined
+  let active: EditorVisit | undefined
+  let savedVisit: EditorVisit | undefined
   // Consume invalidations on the next editor visit, never while editing.
   const invalidate = () => {
     revision = Symbol('team refresh')
+  }
+  const observeBackendVersion = (version?: number) => {
+    if (backendVersion !== null && backendVersion !== version) invalidate()
+    backendVersion = version
   }
   const source = createTeamGroups(projectId, async () => embedded ?? list(projectId))
   return {
     getRosterSnapshot: source.getRosterSnapshot,
     reload: source.reload,
     invalidate,
+    observeBackendVersion,
     // A visit lasts across tab changes. The list owns the initial read and a
     // confirmed write supplies the first read back for that same agent.
-    forEditor(id: string | null) {
-      const visit = { id, saved: false }
+    forEditor(visit: EditorVisit, version?: number) {
       return {
         ...source,
         local,
         invalidate,
         subscribe(listener: () => void) {
-          if (local || active === visit) return source.subscribe(listener)
+          if (local) return source.subscribe(listener)
+          // The editor can subscribe before its parent in the same React commit.
+          observeBackendVersion(version)
+          if (active === visit) return source.subscribe(listener)
           if (
             active &&
-            (!active.saved || active.id !== id) &&
+            (savedVisit !== active || active.id !== visit.id) &&
             source.getRosterSnapshot().status !== 'loading'
           )
             invalidate()
@@ -76,8 +87,13 @@ export function createProjectAgentGroups(
           return source.subscribe(listener, revision)
         },
         saveTeam(saved: CollaborationGroup, creating: boolean) {
-          visit.saved = true
-          source.saveTeam(saved, creating)
+          // Keep a reopened editor on its original write version until it reloads.
+          const preserveDraft =
+            active !== visit &&
+            active?.id === visit.id &&
+            source.getRosterSnapshot().status === 'ready'
+          if (active === visit) savedVisit = visit
+          source.saveTeam(saved, creating, preserveDraft ? invalidate : undefined)
         },
       }
     },

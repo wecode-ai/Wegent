@@ -63,6 +63,7 @@ function teamRoster(groups: TeamRosterEntry[]) {
 type TeamGroupData = {
   roster: ReturnType<typeof teamRoster>
   byKey: Map<string, CollaborationGroup>
+  draftBases?: Map<string, CollaborationGroup>
 }
 
 function indexTeamGroups(
@@ -131,16 +132,24 @@ export function createTeamGroups(scopeId: string, load: () => Promise<Collaborat
       return roster
     },
     getTeam(key: string | undefined) {
-      return key === undefined ? undefined : data?.byKey.get(key)
+      return key === undefined ? undefined : (data?.draftBases?.get(key) ?? data?.byKey.get(key))
     },
     getGroups() {
       return data ? [...data.byKey.values()] : []
     },
-    saveTeam(saved: CollaborationGroup, creating: boolean) {
+    saveTeam(saved: CollaborationGroup, creating: boolean, onDraftPreserved?: () => void) {
       if (!data || !listeners.size) return
       const key = teamKey(saved)
       const previous = data.byKey.get(key)
       if (previous ? previous.version > saved.version : !creating) return
+      // The roster and subsequent reads use the confirmed version immediately.
+      // Only the editor keeps its original base until a save or explicit reload.
+      if (onDraftPreserved && previous) {
+        if (previous.version === saved.version) return
+        data.draftBases ??= new Map()
+        if (!data.draftBases.has(key)) data.draftBases.set(key, previous)
+        onDraftPreserved()
+      } else data.draftBases?.delete(key)
       data.byKey.set(key, saved)
       if (!previous || !sameTeamRoster(previous, saved))
         data.roster = teamRoster([...data.byKey.values()])
