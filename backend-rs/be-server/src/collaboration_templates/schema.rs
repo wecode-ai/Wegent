@@ -168,6 +168,16 @@ fn validate_group(value: &Value) -> Result<(String, String), FastApiError> {
 }
 
 pub(super) fn validate(value: &Value) -> Result<(), FastApiError> {
+    validate_document(value, true)
+}
+
+// Owners must be able to open and repair templates saved before assignment
+// tags and priorities were checked against the Issue vocabulary.
+pub(super) fn validate_stored(value: &Value) -> Result<(), FastApiError> {
+    validate_document(value, false)
+}
+
+fn validate_document(value: &Value, strict_assignment: bool) -> Result<(), FastApiError> {
     if value.to_string().len() > 1024 * 1024 {
         return Err(invalid("file_size"));
     }
@@ -294,10 +304,11 @@ pub(super) fn validate(value: &Value) -> Result<(), FastApiError> {
     }
     let project = &collaboration["project"];
     if let Some(assignment) = project.get("taskAssignment") {
+        const FILTERS: &[&str] = &["tags", "priorities", "sources"];
         fields(
             assignment,
             &["enabled", "groupKey"],
-            &["tags", "priorities"],
+            FILTERS,
             "project.taskAssignment",
         )?;
         if !assignment["enabled"].is_boolean()
@@ -308,12 +319,21 @@ pub(super) fn validate(value: &Value) -> Result<(), FastApiError> {
         {
             return Err(invalid("project.taskAssignment"));
         }
-    }
-    if let Some(assignment) = project.get("taskAssignment") {
-        for field in ["tags", "priorities"] {
+        for &field in FILTERS {
             if let Some(values) = assignment.get(field) {
                 for value in array(values, "project.taskAssignment.filters", 100)? {
-                    text(value, "project.taskAssignment.filter", true, 100)?;
+                    let value = text(value, "project.taskAssignment.filter", true, 100)?;
+                    if !strict_assignment && assignment.get("sources").is_none() {
+                        continue;
+                    }
+                    if field == "tags" && (value != value.trim() || value.chars().count() > 32) {
+                        return Err(invalid("project.taskAssignment.tags"));
+                    }
+                    if field == "priorities"
+                        && !matches!(value, "none" | "low" | "medium" | "high" | "urgent")
+                    {
+                        return Err(invalid("project.taskAssignment.priorities"));
+                    }
                 }
             }
         }
@@ -367,6 +387,37 @@ mod tests {
         value["spec"]["resources"]["collaboration"]["agents"][0]["providerInstanceId"] =
             "antigravity".into();
         assert!(validate(&value).is_err());
+    }
+
+    #[test]
+    fn task_assignment_preserves_sources_and_validates_issue_filters() {
+        let mut value = builtin();
+        let assignment =
+            &mut value["spec"]["resources"]["collaboration"]["project"]["taskAssignment"];
+        assignment["sources"] = serde_json::json!(["github", "wework", "local", "custom"]);
+        assignment["priorities"] = serde_json::json!(["none", "low", "medium", "high", "urgent"]);
+        assignment["tags"] = serde_json::json!(["🎨".repeat(32), "desk sign"]);
+        validate(&value).unwrap();
+        for (field, invalid) in [
+            ("priorities", "not-a-priority".to_owned()),
+            ("tags", "🎨".repeat(33)),
+            ("tags", " untrimmed".to_owned()),
+            ("sources", " ".to_owned()),
+        ] {
+            let mut invalid_template = value.clone();
+            invalid_template["spec"]["resources"]["collaboration"]["project"]["taskAssignment"]
+                [field] = serde_json::json!([invalid]);
+            assert!(validate(&invalid_template).is_err(), "{field}");
+            assert!(validate_stored(&invalid_template).is_err(), "{field}");
+            if field != "sources" {
+                invalid_template["spec"]["resources"]["collaboration"]["project"]["taskAssignment"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("sources");
+                validate_stored(&invalid_template).unwrap();
+                assert!(validate(&invalid_template).is_err());
+            }
+        }
     }
 
     #[test]

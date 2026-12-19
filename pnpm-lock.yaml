@@ -570,6 +570,9 @@ importers:
       es-module-lexer:
         specifier: 2.1.0
         version: 2.1.0
+      fflate:
+        specifier: 0.8.3
+        version: 0.8.3
       jszip:
         specifier: 3.10.1
         version: 3.10.1

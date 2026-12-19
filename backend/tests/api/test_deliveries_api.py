@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.api.endpoints import deliveries as deliveries_endpoint
+from app.api.endpoints.project_incoming_hooks import _event_view
 from app.core.security import create_access_token, get_password_hash
 from app.models.cloud_project import CloudProject, LoopItemTaskBinding
 from app.models.delivery import (
@@ -2614,7 +2615,8 @@ def test_pr_delivery_resolves_unresolved_external_event_and_binds_run(
     assert bound.change_requests[0]["provider"] == "github"
 
     test_db.refresh(event)
-    assert event.status == "received"
+    assert event.status == "queued"
+    assert _event_view(event).status == "received"
 
     send_runtime_message = AsyncMock(
         return_value=SimpleNamespace(accepted=True, error=None)

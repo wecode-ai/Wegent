@@ -12,10 +12,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from app.api.endpoints.project_incoming_hooks import _event_view
 from app.mcp_server.auth import MCPAuthInfo, authenticate_mcp_token
 from app.mcp_server.tools import wework_space
+from app.mcp_server.tools.wework_space_batch import dispatch as dispatch_batch
 from app.models.delivery import (
     CloudProject,
     LoopItem,
@@ -23,6 +26,7 @@ from app.models.delivery import (
     ProjectAutomationRun,
     ProjectChatAgent,
     ProjectIncomingEvent,
+    ProjectIncomingHook,
 )
 from app.models.loop_item_execution import LoopItemExecution
 from app.models.project_chat_message import ProjectChatMessage
@@ -263,6 +267,185 @@ def _status_rule(project: CloudProject, user: User) -> ProjectAutomationRule:
     )
 
 
+def _creation_rule(project: CloudProject, user: User) -> ProjectAutomationRule:
+    destination = {"project_id": "1002", "automation_id": "accept"}
+    return ProjectAutomationRule(
+        id="source",
+        cloud_project_id=str(project.id),
+        title="Triage",
+        status="enabled",
+        created_by_user_id=user.id,
+        metadata_json={
+            "trigger_type": "event",
+            "event_type": "task.created",
+            "event_config": {
+                "execution_target": "existing_issue",
+                "feedback_handoff": destination,
+            },
+            "dispatch_target": {"kind": "human", "id": str(user.id), "name": "Owner"},
+            "feedback_handoff_grant": {
+                "source_project_id": str(project.id),
+                "source_rule_id": "source",
+                "user_id": user.id,
+                "revision": "original",
+                "destination": destination,
+            },
+        },
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fake_im_session_cache")
+async def test_mcp_explicit_agent_queues_once_without_a_default_human_run(
+    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _project(test_db, test_user, provider="local")
+    robot = ProjectChatAgent(
+        id="robot-2",
+        cloud_project_id=project.id,
+        title="Agent",
+        name="Agent",
+        status="active",
+        created_by_user_id=test_user.id,
+        metadata_json={"runtime": "codex"},
+    )
+    authorize_project_agent(test_db, robot)
+    rule = _creation_rule(project, test_user)
+    rule.metadata_json.pop("feedback_handoff_grant")
+    rule.metadata_json["event_config"].pop("feedback_handoff")
+    test_db.add(rule)
+    test_db.commit()
+    monkeypatch.setattr(wework_space, "SessionLocal", lambda: _SessionContext(test_db))
+    monkeypatch.setattr(
+        "app.tasks.robot_queue_tasks.consume_queues_background", AsyncMock()
+    )
+    item = {"title": "Assigned", "assignee_agent_id": robot.id, "request_id": "one"}
+    for _ in range(2):
+        created = await wework_space.create_board_item(
+            _token(test_user), item, str(project.id)
+        )
+        assert created["assignee_agent_id"] == robot.id
+    assert test_db.query(LoopItemExecution).one().status == "queued"
+    assert test_db.query(ProjectIncomingEvent).count() == 0
+    assert test_db.query(ProjectAutomationRun).count() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("fake_im_session_cache")
+@pytest.mark.parametrize("source", ["wework", "local"])
+async def test_mcp_creation_selection_is_per_entry_and_keeps_ordinary_dispatch(
+    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    project = _project(test_db, test_user, provider="local")
+    monkeypatch.setattr(wework_space, "SessionLocal", lambda: _SessionContext(test_db))
+    token = _token(test_user)
+    previous = {"title": "Before authorization", "request_id": "previous"}
+    await wework_space.create_board_item(token, previous, str(project.id))
+    rule = _creation_rule(project, test_user)
+    hook = ProjectIncomingHook(
+        id="wework-hook",
+        cloud_project_id=project.id,
+        created_by_user_id=test_user.id,
+        status="active",
+        source="wework",
+        metadata_json={"collection_mode": "internal"},
+    )
+    other = ProjectAutomationRule(
+        id="ordinary",
+        cloud_project_id=project.id,
+        title="Ordinary",
+        status="enabled",
+        created_by_user_id=test_user.id,
+        metadata_json={
+            "trigger_type": "event",
+            "event_type": "task.created",
+            "event_config": {
+                "sources": [source],
+                "subscription_id": hook.id,
+                "tags": ["review"],
+                "priorities": ["high"],
+            },
+        },
+    )
+    test_db.add_all([hook, rule, other])
+    test_db.commit()
+    await wework_space.create_board_item(token, previous, str(project.id))
+    personal = {"title": "Mine", "personal_task": True}
+    await wework_space.create_board_item(token, personal, str(project.id))
+    assert test_db.query(ProjectIncomingEvent).count() == 0
+    space = {"project_store": "backend", "space_id": str(project.id)}
+    review = {"tags": ["review"], "priority": "high"}
+    items = [
+        ("ambiguous", review),
+        ("stale", {"automation_rule_id": other.id}),
+        ("conflict", {"assignee_user_id": test_user.id, "automation_rule_id": rule.id}),
+        ("selected", {**review, "automation_rule_id": rule.id}),
+        ("ordinary", {**review, "automation_rule_id": other.id}),
+        ("assigned", {"assignee_user_id": test_user.id}),
+        ("workflow", {"workflow": {"stage_mode": "dag"}}),
+        ("candidate", {"tags": ["feedback-candidate"]}),
+        (
+            "repeated",
+            {"tags": ["feedback:area:assistant", " feedback:area:assistant "]},
+        ),
+    ]
+    request = {
+        "operation_key": "choices",
+        "items": [
+            {"request_id": key, "space": space, "item": {"title": key, **values}}
+            for key, values in items
+        ],
+    }
+    preview = dispatch_batch(
+        "batch_create_board_items", token, {**request, "preview": True}
+    )
+    assert test_db.query(LoopItem).count() == 2
+    choices = preview["results"][0]["error"]["candidates"]
+    assert sorted(choices, key=lambda entry: entry["id"]) == [
+        {"id": other.id, "name": other.title},
+        {"id": rule.id, "name": rule.title},
+    ]
+    result = dispatch_batch("batch_create_board_items", token, request)
+    assert result["counts"]["succeeded"] == 6, result
+    errors = [entry["error"] for entry in result["results"] if not entry["committed"]]
+    assert [error["code"] for error in errors] == [
+        "automation_selection_required",
+        "automation_selection_stale",
+        "automation_selection_stale",
+    ]
+    assert all("candidates" not in error for error in errors)
+    assert test_db.query(LoopItem).count() == 8
+    await wework_space.create_board_item(
+        token,
+        {"title": "Manual selection", "assignment_pending": True, **review},
+        str(project.id),
+    )
+    assert test_db.query(LoopItem).count() == 9
+    receipts = {
+        event.metadata_json["payload"]["title"]: event
+        for event in test_db.query(ProjectIncomingEvent)
+    }
+    assert set(receipts) == {"selected", "ordinary", "candidate", "repeated"}
+    assert receipts["selected"].metadata_json["feedback_handoff_revision"] == "original"
+    assert receipts["ordinary"].metadata_json["automation_id"] == other.id
+    for key in ("ordinary", "candidate", "repeated"):
+        assert "feedback_handoff_revision" not in receipts[key].metadata_json
+        assert receipts[key].status == "queued"
+        assert _event_view(receipts[key]).status == "received"
+        assert receipts[key].storage_prefix.startswith("evt:py:0:")
+    monkeypatch.setattr(project_automation_execution, "dispatch", AsyncMock())
+    monkeypatch.setattr(
+        "app.tasks.robot_queue_tasks.consume_queues_background", AsyncMock()
+    )
+    assert await project_incoming_hook_service.check_pending(test_db) == 3
+    assert receipts["selected"].status == "queued"
+    assert _event_view(receipts["selected"]).status == "received"
+    assert receipts["ordinary"].status == "processed"
+    assert test_db.query(ProjectAutomationRun).filter_by(
+        parent_id=other.id
+    ).one().task_id == (receipts["ordinary"].metadata_json["payload"]["id"])
+
+
 @pytest.mark.asyncio
 async def test_update_board_item_queues_and_dispatches_status_automation(
     test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
@@ -363,8 +546,10 @@ def test_local_project_tools_use_canonical_loop_item_service(
     assert detail["tags"] == ["automation"]
 
 
-def test_current_context_resolves_space_and_item_from_authenticated_task(
-    test_db: Session, test_user: User, monkeypatch
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["executor", "member", "worker"])
+async def test_current_context_resolves_space_and_item_from_authenticated_task(
+    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch, role: str
 ) -> None:
     project = _project(test_db, test_user, provider="local")
     item = LoopItem(
@@ -387,12 +572,14 @@ def test_current_context_resolves_space_and_item_from_authenticated_task(
                     "source": "project_automation",
                     "weworkSpaceProjectId": str(project.id),
                     "weworkSpaceTaskId": item.id,
-                    "dispatchRole": "executor",
+                    "dispatchRole": role,
                 }
             }
         },
     )
-    test_db.add_all([item, task])
+    rule = _creation_rule(project, test_user)
+    project.next_item_number = 2
+    test_db.add_all([item, task, rule])
     test_db.commit()
     monkeypatch.setattr(wework_space, "SessionLocal", lambda: _SessionContext(test_db))
     token = authenticate_mcp_token(
@@ -403,6 +590,18 @@ def test_current_context_resolves_space_and_item_from_authenticated_task(
         wework_space.list_board_items(token, participating=True)
     with pytest.raises(ValueError, match="not a dispatch manager"):
         wework_space.update_issue_status(token, "decision", "completed", "Reviewed")
+    with pytest.raises(HTTPException) as denied:
+        await wework_space.create_board_item(
+            token, {"title": "Outside my assignment", "automation_rule_id": rule.id}
+        )
+    assert denied.value.status_code == 403
+    assert denied.value.detail["code"] == "scope_violation"
+    with pytest.raises(HTTPException) as edit:
+        wework_space.update_space(token, {"version": project.version, "name": "Edited"})
+    assert edit.value.detail["code"] == "scope_violation"
+    assert test_db.query(LoopItem).one().id == item.id
+    assert test_db.query(ProjectIncomingEvent).count() == 0
+    assert test_db.query(ProjectAutomationRun).count() == 0
     context = wework_space.get_current_context(token)
 
     assert context["space_id"] == str(project.id)

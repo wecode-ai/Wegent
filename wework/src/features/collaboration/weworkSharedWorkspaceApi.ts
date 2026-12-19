@@ -550,6 +550,7 @@ export function createWeworkDeliverySharedWorkspaceApi(
               tags: input.tags,
               local_project_id: input.localProjectId,
               local_project_name: input.localProjectName,
+              assignment_pending: input.assignmentPending,
               assignee_user_id: input.assigneeUserId,
               assignee_group_id: input.assigneeGroupId,
               assignee_agent_id: input.assigneeAgentId,

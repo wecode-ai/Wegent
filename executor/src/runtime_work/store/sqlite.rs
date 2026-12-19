@@ -761,6 +761,14 @@ impl TaskDatabase {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
+            .inspect_err(|error| {
+                if let Some(code) = error.sqlite_error() {
+                    crate::logging::log_executor_event(
+                        "runtime task write transaction start failed",
+                        &[("sqlite_extended_code", code.extended_code.to_string())],
+                    );
+                }
+            })
             .map_err(io::Error::other)?;
         if tx
             .execute(

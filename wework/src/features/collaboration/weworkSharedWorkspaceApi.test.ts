@@ -523,6 +523,11 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
       title: 'Child issue',
       parent_id: null,
     })
+    await api.issues.create('project-1', { title: 'Choose a runner', assignmentPending: true })
+    expect(deliveryApi.createLoopItem).toHaveBeenLastCalledWith('project-1', {
+      title: 'Choose a runner',
+      assignment_pending: true,
+    })
 
     await api.issues.update('issue-1', {
       version: 5,

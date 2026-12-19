@@ -2459,12 +2459,15 @@ describe('Wework collaboration workspace API', () => {
 
     const updated = await api?.automations?.update('local-project', created!.id, {
       name: '更新后的自动处理',
+      targetId: 'agent-2',
       version: created!.version,
     })
 
     expect(updated).toMatchObject({
       id: created!.id,
       name: '更新后的自动处理',
+      targetId: 'agent-2',
+      targetName: 'agent-2',
       version: 2,
     })
     await expect(api?.automations?.remove('local-project', created!.id)).resolves.toEqual({

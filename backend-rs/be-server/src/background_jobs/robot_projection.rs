@@ -188,7 +188,13 @@ pub(super) async fn terminal_on(
         } else {
             description.trim().chars().take(2000).collect()
         };
-        tx.execute("UPDATE loop_items SET status=?,description=?,completed_at=?,version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND resource_type='automation_run' AND (status<>? OR description<>? OR NOT(completed_at<=>?))",(run_status,description.as_str(),at,row.automation_run_id.as_str(),run_status,description.as_str(),at)).await?;
+        // An authorized retry may already be pending without its execution.
+        // The previous attempt must not terminate that new run version.
+        tx.execute("UPDATE loop_items SET status=?,description=?,completed_at=?,version=version+1,updated_at=UTC_TIMESTAMP(6) \
+            WHERE id=? AND resource_type='automation_run' \
+            AND COALESCE(CAST(JSON_EXTRACT(metadata,'$.retry_execution_floor_id') AS UNSIGNED),0) < ? \
+            AND (status<>? OR description<>? OR NOT(completed_at<=>?))",
+            (run_status,description.as_str(),at,row.automation_run_id.as_str(),row.id,run_status,description.as_str(),at)).await?;
     }
     let mut effects = Effects::from(output);
     if notify
@@ -330,7 +336,12 @@ pub(super) async fn notify_on(
 }
 
 pub(super) async fn repair_terminal(state: &AppState) -> Result<usize> {
-    let rows:Vec<Execution>=state.mysql.fetch_all(format!("SELECT {COLUMNS} FROM loop_item_executions e WHERE e.status IN ('completed','failed','cancelled') AND e.automation_run_id<>'' AND e.id=(SELECT MAX(newest.id) FROM loop_item_executions newest WHERE newest.automation_run_id=e.automation_run_id) AND EXISTS (SELECT 1 FROM loop_items r WHERE r.id=e.automation_run_id AND r.resource_type='automation_run' AND r.status NOT IN ('succeeded','failed','cancelled','skipped')) LIMIT 100"),()).await?;
+    let rows:Vec<Execution>=state.mysql.fetch_all(format!("SELECT {COLUMNS} FROM loop_item_executions e \
+        WHERE e.status IN ('completed','failed','cancelled') AND e.automation_run_id<>'' \
+        AND e.id=(SELECT MAX(newest.id) FROM loop_item_executions newest WHERE newest.automation_run_id=e.automation_run_id) \
+        AND EXISTS (SELECT 1 FROM loop_items r WHERE r.id=e.automation_run_id AND r.resource_type='automation_run' \
+            AND r.status NOT IN ('succeeded','failed','cancelled','skipped') \
+            AND COALESCE(CAST(JSON_EXTRACT(r.metadata,'$.retry_execution_floor_id') AS UNSIGNED),0) < e.id) LIMIT 100"),()).await?;
     let mut repaired = 0;
     for row in rows {
         let messages = state

@@ -40,6 +40,9 @@ interface AutomaticProcessingTriggerFieldsProps {
   locale: 'zh-CN' | 'en'
   translate: CollaborationTranslate
   hooks: WorkspaceIncomingHook[]
+  selectedHook?: WorkspaceIncomingHook
+  selectHook(id: string): void
+  eventError?: string
   hooksLoading: boolean
   hooksError: string
   hasIncomingHooks: boolean
@@ -55,6 +58,9 @@ export function AutomaticProcessingTriggerFields({
   locale,
   translate,
   hooks,
+  selectedHook,
+  selectHook,
+  eventError,
   hooksLoading,
   hooksError,
   hasIncomingHooks,
@@ -82,7 +88,6 @@ export function AutomaticProcessingTriggerFields({
     [cronError]
   )
   const schedule = parseSchedule(draft.cronExpression)
-  const selectedHook = hooks.find(hook => hook.id === draft.hookId)
   const externalEventTypes = selectedHook ? eventTypesForHook(selectedHook) : []
 
   return (
@@ -465,12 +470,7 @@ export function AutomaticProcessingTriggerFields({
                     label: hook.name,
                   }))}
                   onValueChange={selectedValue => {
-                    if (selectedValue === null) return
-                    const hook = hooks.find(candidate => candidate.id === selectedValue)
-                    updateDraft({
-                      hookId: selectedValue,
-                      eventType: hook ? (eventTypesForHook(hook)[0] ?? '') : '',
-                    })
+                    if (selectedValue !== null) selectHook(selectedValue)
                   }}
                 >
                   <SelectTrigger
@@ -502,12 +502,13 @@ export function AutomaticProcessingTriggerFields({
                   {translate('todo.event_type', '事件')}
                 </label>
                 <SelectRoot
-                  disabled={hooksLoading || !draft.hookId}
+                  disabled={hooksLoading || !selectedHook}
                   value={normalizeSelectValue(draft.eventType)}
                   onValueChange={selectedValue => {
                     if (selectedValue !== null)
                       return updateDraft({
                         eventType: selectedValue as AutomationEventType,
+                        unavailableEvent: undefined,
                       })
                   }}
                 >
@@ -516,6 +517,8 @@ export function AutomaticProcessingTriggerFields({
                     className="min-w-0 flex-1"
                     data-testid="automatic-processing-event"
                     id="automatic-processing-event"
+                    aria-invalid={eventError ? true : undefined}
+                    aria-describedby={eventError ? 'automatic-processing-event-error' : undefined}
                   />
                   <SelectContent>
                     <SelectItem value="">{translate('common.select', '请选择')}</SelectItem>
@@ -527,6 +530,15 @@ export function AutomaticProcessingTriggerFields({
                   </SelectContent>
                 </SelectRoot>
               </div>
+              {eventError ? (
+                <p
+                  className="collaboration-alert"
+                  id="automatic-processing-event-error"
+                  role="alert"
+                >
+                  {eventError}
+                </p>
+              ) : null}
             </>
           ) : null}
         </div>

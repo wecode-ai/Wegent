@@ -88,10 +88,8 @@ export function AgentProjectTeams({
               key={project.id}
               api={source ?? api}
               locale={locale}
-              projectId={project.id}
+              project={project}
               onProjectChanged={onProjectChanged}
-              workspaceId={project.workspace_id}
-              location={project.project_store === 'local' ? 'local' : 'cloud'}
               currentUserId={host.currentUser?.id}
               agents={noAgents}
               members={noMembers}
