@@ -937,11 +937,12 @@ class ProjectAutomationService:
                 )
                 continue
 
+            # Advancing the schedule does not change the editable rule. Both
+            # writers lock the row and merge updates into its current metadata.
             if not can_dispatch:
                 rule.due_at = next_at
                 rule_metadata.pop("schedule_error", None)
                 rule.metadata_json = rule_metadata
-                rule.version += 1
                 db.commit()
                 continue
 
@@ -950,7 +951,6 @@ class ProjectAutomationService:
             rule_metadata["last_run_at"] = scheduled_for.isoformat()
             rule_metadata.pop("schedule_error", None)
             rule.metadata_json = rule_metadata
-            rule.version += 1
             db.commit()
             db.refresh(run)
             await project_automation_execution.dispatch(db, rule, run)

@@ -13,30 +13,62 @@ use super::{
 };
 use crate::{AppState, device_identity::DeviceKindRow};
 use wegent_backend_persistence::mysql_query::MysqlQuery;
+use wegent_project_coordination::loop_item_executions::REVOCATION_NOTE_PREFIX;
 
-pub(super) async fn sweep(app: &AppState) -> Result<Vec<Execution>> {
-    let mut pending: Vec<Execution> = app
+pub(super) async fn revoke(app: &AppState, row: &Execution) -> Result<Option<Execution>> {
+    let note = format!("{REVOCATION_NOTE_PREFIX}issue_or_resource_unavailable");
+    state::cancel(app, row, &note).await
+}
+
+pub(super) async fn sweep(app: &AppState, mut on_stop: impl FnMut(Execution)) -> Result<()> {
+    // Bound this pass even when new work arrives ahead of the running range.
+    let high_water: i64 = app
         .mysql
-        .fetch_all(
-            format!("SELECT {COLUMNS} FROM loop_item_executions WHERE status='cancel_requested'"),
-            (),
-        )
+        .fetch_one("SELECT COALESCE(MAX(id), 0) FROM loop_item_executions", ())
         .await?;
-    let rows:Vec<Execution>=app.mysql.fetch_all(format!("SELECT {COLUMNS} FROM loop_item_executions WHERE status IN ('pending_approval','waiting_runtime','queued','claimed','running')"),()).await?;
-    for row in rows {
-        if !authorized(app, &row).await?
-            && let Some(cancelled) = state::cancel(
-                app,
-                &row,
-                "Collaboration authorization revoked: issue_or_resource_unavailable",
-            )
-            .await?
-            && cancelled.status == "cancel_requested"
-        {
-            pending.push(cancelled);
+    let mut cursor = (String::new(), String::new(), 0_i64);
+    loop {
+        let (status, device, id) = &cursor;
+        // The status/device index carries the primary key as its final component.
+        let rows: Vec<Execution> = app.mysql.fetch_all(
+            format!("SELECT {COLUMNS} FROM loop_item_executions
+                     WHERE id <= ? AND status IN ('pending_approval','waiting_runtime','queued','claimed','running')
+                     AND (status > ? OR (status = ? AND execution_device_id > ?)
+                          OR (status = ? AND execution_device_id = ? AND id > ?))
+                     ORDER BY loop_item_executions.status, loop_item_executions.execution_device_id, loop_item_executions.id LIMIT 100"),
+            (high_water, status.as_str(), status.as_str(), device.as_str(), status.as_str(), device.as_str(), *id),
+        ).await?;
+        let Some(last) = rows.last() else { break };
+        let done = rows.len() < 100;
+        cursor = (
+            last.status.clone(),
+            last.execution_device_id.clone(),
+            last.id,
+        );
+        for row in rows {
+            match authorized(app, &row).await {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) if provider_unavailable(&error) => {
+                    tracing::warn!(
+                        execution_id = row.id,
+                        "Execution authority unavailable during sweep"
+                    );
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+            if let Some(cancelled) = revoke(app, &row).await?
+                && cancelled.status == "cancel_requested"
+            {
+                on_stop(cancelled);
+            }
+        }
+        if done {
+            break;
         }
     }
-    Ok(pending)
+    Ok(())
 }
 
 pub(crate) async fn authorized(app: &AppState, row: &Execution) -> Result<bool> {
@@ -86,9 +118,15 @@ async fn check_authority(
 }
 
 pub(crate) fn infrastructure(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|cause| cause.is::<brz_mysql::MysqlError>())
+        || provider_unavailable(error)
+}
+
+fn provider_unavailable(error: &anyhow::Error) -> bool {
     error.chain().any(|error| {
-        error.is::<brz_mysql::MysqlError>()
-            || error.is::<brz_http::Error>()
+        error.is::<brz_http::Error>()
             || error
                 .downcast_ref::<issues::ProviderRequestError>()
                 .is_some_and(|error| error.status != 404)
@@ -362,6 +400,37 @@ async fn group_on(
                 .context("Invalid group Agent identity")?;
             agent_use_on(app, query, row, workspace, &id, 0).await?;
         }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) async fn verify_revocation_sweep(mysql: &brz_mysql::MysqlService) -> Result<()> {
+    let app = crate::app_test_support::app(mysql.clone());
+    for status in ["queued", "running"] {
+        mysql.execute(
+            "INSERT INTO loop_item_executions(loop_item_id, cloud_project_id, status, execution_payload, error_message)
+             VALUES ('missing-issue', '900001', ?, JSON_OBJECT('origin_context',JSON_OBJECT('dispatch_role','member')), '')",
+            (status,),
+        ).await?;
+    }
+    // A missing project denies both attempts. Only delivered work requires a stop.
+    let mut ids = Vec::new();
+    sweep(&app, |row| ids.push(row.id)).await?;
+    let rows: Vec<Execution> = mysql.fetch_all(
+        format!("SELECT {COLUMNS} FROM loop_item_executions WHERE loop_item_id='missing-issue' ORDER BY id"),
+        (),
+    ).await?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].status, "cancelled");
+    assert_eq!(rows[1].status, "cancel_requested");
+    assert!(ids.contains(&rows[1].id));
+    for row in rows {
+        assert!(super::model::revoked_cancellation(
+            &row.status,
+            &row.execution_note
+        ));
+        assert!(row.intent().get("assignment_result").is_none());
     }
     Ok(())
 }

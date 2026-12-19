@@ -44,7 +44,6 @@ async fn related_item_permission_is_checked_before_assignee_lookup() {
         project_key: Some("PROJ".into()),
         name: None,
         description: None,
-        created_by_user_id: 10,
         status: "active".into(),
         version: 1,
         created_at: None,

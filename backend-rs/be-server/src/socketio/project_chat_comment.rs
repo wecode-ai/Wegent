@@ -15,7 +15,9 @@ use crate::state::AppState;
 pub(super) async fn enqueue_root(
     state: &AppState,
     user_id: i64,
-    trigger: &MessageRow,
+    project_id: &str,
+    task_id: &str,
+    trigger_id: &str,
     request: &Map<String, Value>,
 ) -> Result<(Vec<Value>, bool), Value> {
     let human_request = request
@@ -44,33 +46,31 @@ pub(super) async fn enqueue_root(
     let human_request_id = human_request.and_then(Value::as_str);
     let mut new_response = false;
     let result = state.mysql.with_transaction(async |tx| {
-        let Some(issue) = store::locked(tx, "task", &trigger.task_id).await? else {
+        let Some(issue) = store::locked(tx, "task", task_id).await? else {
             return Ok(Err(ack_error("SCOPE_NOT_FOUND", "The project issue is unavailable")));
         };
-        if issue.cloud_project_id != trigger.project_id {
+        if issue.cloud_project_id != project_id {
             return Ok(Err(ack_error("SCOPE_NOT_FOUND", "The project issue is unavailable")));
         }
         let mut query = &mut *tx;
-        let access = authority::execution_access_on(&mut query, &trigger.project_id, user_id)
+        let access = authority::execution_access_on(&mut query, project_id, user_id)
             .await.map_err(database_error)?;
         authority::require_issue_with_priority_on(&mut query, &access.project, &issue, user_id, access.priority)
             .await.map_err(database_error)?;
-        let locked: Option<(i64,)> = tx.fetch_optional(
-            "SELECT id FROM project_chat_messages WHERE id=? AND sender_type='user' AND sender_id=?
-             AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01')) FOR UPDATE",
-            (trigger.id, user_id.to_string()),
-        ).await?;
-        if locked.is_none() {
+        let Some(ref trigger) = messages::lock_comment_trigger(tx, project_id, task_id, trigger_id, user_id).await? else {
             return Ok(Err(ack_error("SCOPE_NOT_FOUND", "The saved comment was not found")));
+        };
+        if trigger.metadata()["execution_dispatch"] == "comment_only" {
+            return Ok(Ok(None));
         }
-        let existing: Option<(i64,)> = tx.fetch_optional(
-            "SELECT id FROM project_chat_messages WHERE project_id=? AND task_id=? AND trigger_message_id=?
+        let existing: Option<MessageRow> = tx.fetch_optional(
+            format!("SELECT {} FROM project_chat_messages WHERE project_id=? AND task_id=? AND trigger_message_id=?
              AND sender_type='agent' AND (deleted_at IS NULL OR deleted_at IN
-                 ('1970-01-01 00:00:00','1970-01-01 00:00:01')) ORDER BY id LIMIT 1 FOR UPDATE",
+                 ('1970-01-01 00:00:00','1970-01-01 00:00:01')) ORDER BY id LIMIT 1 FOR UPDATE", messages::MESSAGE_COLUMNS),
             (trigger.project_id.as_str(), trigger.task_id.as_str(), trigger.message_id.as_str()),
         ).await?;
-        if let Some((id,)) = existing {
-            return Ok(Ok(Some(id)));
+        if let Some(row) = existing {
+            return Ok(Ok(Some(messages::receipt_for_row_on(tx, user_id, row).await?)));
         }
         let mut original = None;
         if !trigger.reply_to_message_id.is_empty() {
@@ -200,7 +200,7 @@ pub(super) async fn enqueue_root(
             }
             let id = crate::external_agents::enqueue(tx, &agent, trigger, user_id).await?;
             new_response = true;
-            return Ok(Ok(Some(id)));
+            return Ok(Ok(Some(messages::message_receipt_on(tx, user_id, id).await?)));
         }
         let mut owner = if agent.created_by_user_id != 0 { agent.created_by_user_id } else { user_id };
         let mut environment = config["execution_environment"].as_str()
@@ -232,7 +232,7 @@ pub(super) async fn enqueue_root(
                 match guide_active_comment(state, tx, trigger, bound, original, &attachments).await? {
                     Ok(Some(id)) => {
                         new_response = true;
-                        return Ok(Ok(Some(id)));
+                        return Ok(Ok(Some(messages::message_receipt_on(tx, user_id, id).await?)));
                     }
                     Ok(None) => {}
                     Err(error) => return Ok(Err(error)),
@@ -314,17 +314,14 @@ pub(super) async fn enqueue_root(
                 (brz_mysql::Json(metadata), issue.id.as_str())).await?;
         }
         new_response = true;
-        Ok(Ok(Some(row_id)))
+        Ok(Ok(Some(messages::message_receipt_on(tx, user_id, row_id).await?)))
     }).await.map_err(|error| {
         tracing::error!(%error, "project comment admission failed");
         execution_failed()
     })??;
-    let Some(id) = result else {
+    let Some((row, view)) = result else {
         return Ok((Vec::new(), false));
     };
-    let row = messages::load_message_by_id(state, id)
-        .await?
-        .ok_or_else(execution_failed)?;
     if new_response && row.metadata()["externalInvocation"] == true {
         use crate::external_agents::socket::{NAMESPACE, WORK_AVAILABLE, room};
         let room = room(&row.agent_id);
@@ -349,16 +346,13 @@ pub(super) async fn enqueue_root(
             crate::background_jobs::robot::wake_after_enqueue(state, execution_id).await;
         }
         tracing::info!(
-            item_id = trigger.task_id,
-            trigger_id = trigger.message_id,
+            item_id = task_id,
+            trigger_id,
             execution_id = row.metadata()["execution_id"].as_i64(),
             "Project chat comment execution queued"
         );
     }
-    Ok((
-        vec![messages::message_view_with_actor(state, user_id, &row).await?],
-        new_response,
-    ))
+    Ok((vec![view], new_response))
 }
 
 async fn mark_comment_only(tx: &mut impl MysqlTransaction, id: i64) -> Result<(), MysqlError> {

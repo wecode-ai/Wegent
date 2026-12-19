@@ -37,7 +37,7 @@ async fn prepare_rows(app: &AppState, rows: Vec<Execution>) -> Result<usize> {
                 item_id = row.loop_item_id,
                 "Queued assignment authorization revoked"
             );
-            state::cancel(app, &row, "Execution authorization revoked").await?;
+            authority::revoke(app, &row).await?;
             continue;
         }
         match plan(app, &row).await {

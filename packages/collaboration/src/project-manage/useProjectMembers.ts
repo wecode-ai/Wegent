@@ -221,8 +221,9 @@ export function useProjectMembers<
 
   async function removeMember(member: Member) {
     if (!canManage || savingUserId !== null) return
+    const scope = projectScopeRef.current
     if (
-      !host.confirm(
+      !(await host.confirm(
         member.inherited_role
           ? host.translate(
               'todo.reset_member_role_confirm',
@@ -232,10 +233,10 @@ export function useProjectMembers<
           : host.translate('todo.remove_member_confirm', '从项目中移除“{{name}}”？', {
               name: member.user_name,
             })
-      )
+      )) ||
+      projectScopeRef.current !== scope
     )
       return
-    const scope = projectScopeRef.current
     setSavingUserId(member.user_id)
     try {
       await api.removeMember(scope.projectId, member.user_id)

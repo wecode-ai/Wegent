@@ -2012,7 +2012,8 @@ class ProjectChatService:
             status_value=row.status,
             error=None if row.status == "completed" else error or content,
         )
-        self._advance_task_to_review(db, row)
+        if row.status == "completed":
+            self._advance_task_to_review(db, row)
         self._index_activity_change_requests(db, row)
         # DB-generated timestamps lose subsecond precision. Record the result
         # after its status transition so the activity preserves causal order.
@@ -2533,7 +2534,8 @@ class ProjectChatService:
         row.status = status_value
         row.message_type = "text"
         row.metadata_json = {**metadata, "run_status": status_value}
-        self._advance_task_to_review(db, row)
+        if row.status == "completed":
+            self._advance_task_to_review(db, row)
         self._record_activity_timestamp(row)
         logger.warning(
             "[ProjectChat] Reconciled streaming AI message from loop_item AI state: "

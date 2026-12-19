@@ -1348,7 +1348,7 @@ export interface WeworkWorkspaceRuntimePort {
       dispatchRoundId: string;
       assignmentId: string;
     } | null,
-  ): Promise<void>;
+  ): Promise<WorkspaceRuntimeTaskAddress | void>
   unbindTask(issueId: string, task: WorkspaceRuntimeTaskAddress): Promise<void>;
   unbindCloudContext(task: WorkspaceRuntimeTaskAddress): Promise<void>;
   trackProjectTask(

@@ -158,7 +158,8 @@ async fn verify_revocation_candidates(mysql: &MysqlService) {
       (1,'1001','agent',NULL,'pending_approval'),(2,'1001','agent',4001,'running'),
       (3,'1001','4001',NULL,'claimed'),(4,'1001',NULL,4001,'queued'),
       (5,'1002','agent',4001,'running'),(6,'1001','other',4002,'running'),
-      (7,'1001','agent',4001,'cancelled'),(8,'1001','agent',NULL,'waiting_runtime')",
+      (7,'1001','agent',4001,'cancelled'),(8,'1001','agent',NULL,'waiting_runtime'),
+      (9,'1001','agent',4001,'cancel_requested')",
             (),
         )
         .await
@@ -173,8 +174,11 @@ async fn verify_revocation_candidates(mysql: &MysqlService) {
             .await
             .unwrap()
     };
-    assert_eq!(affected(None).await, [(1,), (2,), (8,)]);
-    assert_eq!(affected(Some(4001)).await, [(1,), (2,), (3,), (4,), (8,)]);
+    assert_eq!(affected(None).await, [(1,), (2,), (8,), (9,)]);
+    assert_eq!(
+        affected(Some(4001)).await,
+        [(1,), (2,), (3,), (4,), (8,), (9,)]
+    );
 }
 
 async fn verify_project_invitation(mysql: &MysqlService) {

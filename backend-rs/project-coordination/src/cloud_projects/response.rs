@@ -489,7 +489,7 @@ pub fn project_response(
             .and_then(|meta| meta.feedback_reporters.as_ref())
             .map(|value| brz_json::to_raw_value(value).unwrap()),
         default_issue_security: default_issue_security_value(metadata),
-        created_by_user_id: project.created_by_user_id,
+        created_by_user_id: project.created_by_user_id.unwrap_or_default(),
         current_user_id,
         current_user_name: current_user_name.to_owned(),
         access_role: access_role.to_owned(),
@@ -658,7 +658,7 @@ mod tests {
             project_key: Some("EXAMPLEPROJECT1".to_string()),
             name: Some("Example Project".to_string()),
             description: Some("Description".to_string()),
-            created_by_user_id: 101,
+            created_by_user_id: Some(101),
             status: "active".to_string(),
             version: 4,
             created_at: NaiveDateTime::parse_from_str("2026-07-28 15:44:57", "%Y-%m-%d %H:%M:%S")

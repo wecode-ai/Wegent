@@ -3,6 +3,7 @@ import type { RuntimeTaskAddress } from "@wegent/chat-core/runtime";
 import type { RuntimePaneQueuedMessage } from "@wegent/chat-core/conversation-queue";
 import { remoteAttachmentIds } from "@wegent/chat-core/runtime-attachments";
 import {
+  isCommentOnly,
   startTaskAiRun,
   type CommentExecutionTask,
   type StartTaskAiRunInput,
@@ -120,6 +121,7 @@ export async function dispatchTaskCommentReply(input: {
     persisted = true;
     input.onPersisted?.(message);
     input.onMessages([message]);
+    if (isCommentOnly(message)) return { ok: true, persisted }
     input.onMessages(
       await input.client.executeTaskComment({
         ...(input.humanRequestId

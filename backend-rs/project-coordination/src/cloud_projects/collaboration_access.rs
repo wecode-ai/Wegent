@@ -235,7 +235,7 @@ mod tests {
                 project_key: Some("CP".to_owned()),
                 name: Some("Restricted project".to_owned()),
                 description: None,
-                created_by_user_id: 7,
+                created_by_user_id: Some(7),
                 status: "active".to_owned(),
                 version: 1,
                 created_at: None,
@@ -295,7 +295,7 @@ mod tests {
             None,
             vec![json!({"type": "direct", "role": "Developer"})],
         );
-        access.project.created_by_user_id = 8;
+        access.project.created_by_user_id = Some(8);
         access.public = true;
         let body = serde_json::to_value(access.response(7, "guest")).unwrap();
         assert_eq!(body["access_role"], "Developer");
