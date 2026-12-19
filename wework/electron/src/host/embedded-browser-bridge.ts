@@ -2149,7 +2149,10 @@ async function readJsonBody(
     if (size > MAX_BODY_BYTES) throw new Error('Embedded browser bridge request is too large')
     chunks.push(bytes)
   }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as BrowserBridgeRequest
+  const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as BrowserBridgeRequest
+  // The MCP executor serializes omitted timeouts as null, which would arm a 1 ms timer.
+  if (body.timeoutMs === null) delete body.timeoutMs
+  return body
 }
 
 function writeResponse(
