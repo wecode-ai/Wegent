@@ -787,7 +787,8 @@ export function createLocalWorkspaceApi(
       ...delivery.projects,
       location: 'local',
       list: () => loadWorkspaceCatalog('navigation-projects', projects),
-      get: async projectId => decorateProject(await delivery.projects.get(projectId)),
+      get: async (projectId, ...options) =>
+        decorateProject(await delivery.projects.get(projectId, ...options)),
       create: async input => {
         const { includeDefaultAgent = false, ...projectInput } = input
         const project = decorateProject(await delivery.projects.create(projectInput))
@@ -833,10 +834,11 @@ export function createLocalWorkspaceApi(
     },
     issues: {
       ...delivery.issues,
+      batchNotifications: deliveryApi.batchMyWorkChanges,
       ...(coordinationApi
         ? ({
-            async get(issueId: string) {
-              const issue = await delivery.issues.get(issueId)
+            async get(issueId: string, ...options: [signal?: AbortSignal, projectId?: string]) {
+              const issue = await delivery.issues.get(issueId, ...options)
               if (!issue.assignee_group_id) return issue
               const coordination = await coordinationApi.get(
                 userId,

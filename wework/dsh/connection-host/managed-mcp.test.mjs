@@ -9,6 +9,8 @@ import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { projectOperation } from './project-bridge.js'
+import { commitGrants } from './project-mcp.js'
 import { readManagedMcp } from './managed-mcp.js'
 
 const require = createRequire(
@@ -237,6 +239,7 @@ test('reads paginated HTTP tools and closes sessions without replaying calls', a
     [readTool.name]
   )
   assert.deepEqual(events, ['initialize', 'first', 'second', 'close'])
+  await verifyProgramRollback(t, servers.source.url, readTool.name, unspecified.name)
   const target = {
     servers,
     server: 'source',
@@ -264,3 +267,71 @@ test('reads paginated HTTP tools and closes sessions without replaying calls', a
   )
   assert.deepEqual(events, ['initialize', 'first', 'second', 'revalidate', 'tools/call', 'close'])
 })
+
+async function verifyProgramRollback(t, url, readonlyTool, legacyTool) {
+  const root = await mkdtemp(join(tmpdir(), 'wework-program-'))
+  const oldRoot = process.env.WEWORK_CONNECTION_RUNTIME_ROOT
+  process.env.WEWORK_CONNECTION_RUNTIME_ROOT =
+    process.env.WEWORK_MCP_SDK_TEST_ROOT ??
+    dirname(fileURLToPath(import.meta.resolve('@modelcontextprotocol/ext-apps')))
+  t.after(async () => {
+    if (oldRoot) process.env.WEWORK_CONNECTION_RUNTIME_ROOT = oldRoot
+    else delete process.env.WEWORK_CONNECTION_RUNTIME_ROOT
+    await rm(root, { recursive: true, force: true })
+  })
+  const saved = new Map()
+  let capacity = 1
+  const vault = {
+    get: key => saved.get(key),
+    delete: key => saved.delete(key),
+    set(key, value) {
+      if (saved.size >= capacity) throw new Error('storage full')
+      saved.set(key, value)
+    },
+  }
+  const scope = '3'.repeat(64)
+  const id = 'twoFeeds'
+  const rpc = (op, extra) =>
+    projectOperation(root, { op, scope, id, ...extra }, new AbortController().signal, vault)
+  const source = (id, tool) => ({ kind: 'mcp', auth: 'device', id, tool, url })
+  const grant = tool =>
+    rpc('authorizeMcp', { endpoint: { url, tools: [tool] }, authorization: 'test-only' })
+  const first = await grant(readonlyTool)
+  const second = await grant(legacyTool)
+  const sources = [source('a', readonlyTool), source('b', legacyTool)]
+  const binding = {
+    id,
+    scope,
+    revision: 0,
+    mcp: { a: first.ref, b: second.ref },
+    definition: { id, version: 1, name: 'Services', program: 'async()=>({})', sources },
+  }
+  await assert.rejects(rpc('save', binding), /permission/)
+  await rpc('approveMcp', { ref: second.ref, tools: [legacyTool] })
+  await assert.rejects(rpc('save', binding), /storage/)
+  assert.equal(saved.size, 0)
+  assert.deepEqual(await rpc('list'), [])
+  capacity = 3
+  const current = await rpc('save', binding)
+  assert.equal(saved.size, 2)
+  const edited = structuredClone(binding)
+  edited.mcp.b = (await grant(readonlyTool)).ref
+  edited.definition.sources[1].tool = readonlyTool
+  await assert.rejects(rpc('save', edited), /changed/)
+  assert.equal(saved.size, 2)
+  edited.revision = current.revision
+  await assert.rejects(
+    commitGrants(vault, edited, async () => {
+      throw new Error('disk full')
+    }),
+    /disk full/
+  )
+  assert.equal(saved.size, 2)
+  edited.definition.sources[0].url = url + '/different'
+  await assert.rejects(rpc('save', edited), /permission/)
+  edited.definition.sources[0].url = url
+  const next = await rpc('save', edited)
+  assert.equal(saved.size, 2)
+  await rpc('remove', { revision: next.revision })
+  assert.equal(saved.size, 0)
+}

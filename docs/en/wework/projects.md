@@ -852,6 +852,40 @@ In Issue details, the action row beneath each top-level comment places **Create 
 
 The action row beneath an assistant reply provides **Copy** in the same row as **Create child Issue** and other comment actions. It copies the reply's original Markdown before rendering, preserving headings, lists, code blocks, and links for pasting into another task, conversation, or AI agent. The action briefly shows **Copied** after success. If copying fails, it shows **Copy failed**, and clicking again retries. User comments and execution events do not show this action.
 
+<a id="project-integrations"></a>
+
+## System integrations
+
+Enable **Settings → General → Experimental features** in Wework to see **System integrations** and **Device sync**. Both are hidden by default. Members can view workbenches, draft stories and assign work without enabling experimental features.
+
+Disabling the switch pauses collection on this computer. Saved programs, approvals and checkpoints are retained. Re-enabling it resumes local programs previously set to sync continuously. Other devices keep running independently. To stop a program there, select its execution device and choose **Stop** first.
+
+Open **Collaboration → Project → Project settings → System integrations** in Wework. Local projects run on this device. In a cloud project, an Owner or Maintainer can select this Wework instance, an online cloud device or a remote Executor under **Execution device**. Check network access from that device first. Programs and checkpoints live there. Project members read the shared issues and workbench data under the existing project permissions.
+
+- Choose **Import program** to load JSON. A program can contain plain JavaScript, point to an HTTP service that produces project results, or use the optional SDK.
+- Choose **Develop with AI**. Select a development model, describe the sources, business keys, change criteria and destination, and select **Generate code**. You can also edit the JavaScript and JSON directly. Check proposed permission changes and choose **Apply to draft** or **Apply code only**. Select **Review and test**.
+- In a cloud project, preview locally and choose **Edit and debug**. Changing **Execution device** keeps the code and manifest. Authorize sources, select any required runtime model and workbench, and preview on the destination. Switching leaves progress and schedules on the original device. Stop the previous schedule first to keep one writer.
+- For private MCP, verify the endpoint and tool names. Enter the full Authorization header value and choose **Verify and authorize**. Only approve unclassified tools after verifying they are read-only. Keep credentials out of programs and model prompts.
+- For internal sites, sign in through the right-hand built-in browser on the device. Choose **Start with a webpage**. Each run opens a hidden window in that browser session. Temporary filters in the original tab stay there.
+
+**Script** suits sites with a stable structure. Enter the page URL and an optional program name. Edit the JavaScript or choose **Develop a crawler with AI** to create a chat draft. Add the goal before sending. AI can write a script once for future local runs. Use **Read this page** for a single page. Choose **Same-origin browsing and requests** for detail pages, same-origin GET or a site’s JSON responses. Choose **Same-origin requests and interaction** for clicks, input or selections. Check **Allow model calls** only when the code needs a model during execution. Choose **Review program** and review the code and permissions. See the [developer guide](../wegent/developer-guide/collaboration-data-sources.md) for multi-page and API examples.
+
+**AI browsing** lets the model decide how to proceed based on the page. Enter the URL, goal and optional name. Select **Review program** and choose a model. This starter sends visible text and control information to that model, performs browser actions and extracts IDs and titles for issues. Confirm the model is permitted to receive this information. Inspect the page if extraction fails, sign-in expires or the site needs human approval.
+
+**Table helper** handles visible HTML tables with headers. Enter the URL and table number starting at 1, then **Read headers**. Choose the business ID and title manually or click **Suggest with AI**, select a model, then **Send headers and suggest**. Only column names go to the model. Check that the ID is unique and stable. Select optional description columns and click **Review program**. The starter uses Pending or the project’s first status. For custom logic, use **Draft with these columns** and add the URL and business rules in the chat draft.
+
+Select a model or a workbench with approved data access when requested. **Read and preview** accesses real sources and performs browser actions. Model charges may apply. Only approve trusted interactions since website buttons can have side effects. Project writes and declared events wait until saving. Review **Calls**, issue and workbench results and choose **Save and sync**. Saving reads sources again. The history shows `model.generate` for a model call and `model.generate (cache)` for a reused result. Failed previews show error codes such as `!tool` beside the call. Choose **Edit and debug** to make changes or select **Fix with AI**. The development model receives your description, code, manifest and diagnostics. Use `await debug('sample', value)` to inspect samples during preview. Wework does not automatically include them in development prompts. The runtime model is separate. Deterministic programs can omit it.
+
+Select the time under **Last run** to open **Run details** and compare saved and proposed progress, calls, writes, receipts and the last event ID. Choose **Sync once** to recheck sources and pending proposals. Expand an issue to see evidence links or choose **Show source** to read the original content.
+
+**Sync once** runs immediately. Choose an interval and select **Start sync**. The interval starts after each run. Local collectors continue when you leave the project and pause when Wework closes. Cloud devices continue independently with HTTP, direct MCP, approved connectors and cloud models. Use this computer for browser and table sources.
+
+Opening Wework under the same account or restarting the cloud Executor restores enabled programs. Transient connectivity failures retry with backoff. Stopped watches stay stopped. Use **Edit and debug** to replace a program, then re-enable the watch if needed. To move a program, stop the old watch and import and authorize on the new device. Checkpoints stay on the original device.
+
+If an issue has been edited or another device finds a different version of the same business record, sync pauses and shows the existing and proposed values side by side. Open the issue to check it, or choose **Apply proposed change and continue**. The host reads the source again and verifies the issue version before updating it.
+
+Review each destination, key and payload before confirming a send. Actions that require review cannot use automatic delivery. Choose **Decline → Decline event** to save a refusal on this device. Both decisions recheck the source and require a new review if the content has changed. Sync again or wait for the next watch cycle to update issues from the business outcome. If a receipt is unconfirmed, check the event ID in the target system before retrying. Removing a program under **Permissions** keeps existing issues and receipts. See the [integration protocol and examples](../wegent/developer-guide/collaboration-data-sources.md).
+
 <a id="project-workbenches"></a>
 
 ## Project workbenches
@@ -865,3 +899,30 @@ Administrators can configure, reorder, change versions, roll back, disable or un
 Choose **Linked business objects** in the title bar of a cloud project Issue and select the workbench. The list shows only available installation labels and reference numbers. The app checks external permissions and locates the object. Independent and invitation-only Issues omit this control.
 
 Choose **Project settings → Workbenches → Add workbench → Create with AI**. Wework opens a new task with Smart App Builder and the project name. Select a model, add any skills, describe your requirements and send the task. Review the ZIP, then return to **Add workbench → Import workbench** to preview and publish it.
+
+<a id="project-trends-sync"></a>
+
+### Weibo trends and device sync
+
+Open **热搜选题台 → 热点选题**. Browse or search the 50 trending topics on the left. Pick one to see its movement, heat chart and draft on the right. The ranking and suggestions have separate timestamps. You can write or assign any available topic without waiting for an AI suggestion. **选题建议** groups up to eight editions per page and deduplicates topics by day.
+
+#### Take a story
+
+- **Write it yourself.** Select **我来写**, or start typing and select **保存并认领** to save and claim the story together. Continue under **我的稿件**. Save before leaving the page.
+- **Assign it to a colleague.** Select **分给同事**, choose a writer, optionally add an angle, facts to check or a deadline, then select **确认分配**. Select **连同文案一起分配** to send the draft with the assignment. The writer finds it in **我的稿件**. During drafting, the writer or a manager can reassign or release it.
+- **Check the facts together.** Share leads under **讨论**. If two editors change the same story, the second editor can compare the project copy with their local text. The saved version stays intact. Use **核对更新** to check progress while editing. Check who owns the story before resolving unsaved changes.
+
+#### Review and handoff
+
+1. Name a reviewer or leave the review open to other editors. After **提交复审**, a reviewer sees the submitted copy and evidence in **待我复审**. Authors cannot approve their own work.
+2. A reviewer can explain the requested changes and select **退回修改**. When the author resubmits, the previous reviewer is selected by default if still eligible. Select **通过并待发** to approve.
+3. Under **待发**, select **我来跟进**, then **完成交接** once the handoff is complete. **团队进度** shows assignments, copy and up to 32 recent events per topic. Counts and filters apply to the current page of 16 records. Editors publish separately on Weibo.
+
+Eligible unclaimed stories can also be marked **选为待发** or put on hold with **暂缓**. The workbench labels direct selections as unreviewed. High-risk leads flagged for verification require original copy and a second editor's review.
+
+#### Connect live data as a manager
+
+1. Under **Collaboration → cloud project → Project settings → Workbenches → Add workbench → Import workbench**, choose `weibo-hot-editor-1.4.2.zip`. Review its source and allow project data writes, member lookup and event subscriptions so editors can save drafts, assign colleagues and receive updates. Select **Set as default** in the workbench menu to open the ranking on project entry.
+2. Under **Project settings → System integrations**, choose a local or cloud device with intranet access. Import `weibo-editor.json` and choose the installed workbench and model. Check the ranking, rising terms and popular post tools, then [authorize MCP on the device](../wegent/developer-guide/collaboration-data-sources.md). A portal login and device access are separate.
+3. Select **Read and preview** to inspect the live results and call order, then **Save and sync**. Choose an interval and select **Start sync**. Keep the execution device online. Editors can close their computers when a cloud device runs the collector. Verify the binding and preview again after a workbench upgrade.
+4. An installation with approved connector mappings and a model can also run locally under **热搜选题台 → Device sync**. Enable a single sync path.

@@ -7,6 +7,7 @@ import {
   prepareRemoteConnectionProfile,
 } from '../dsh/connection-host/remote-profile.js'
 import { assertPortableHarnessRuntime } from './lib/portable-runtime.mjs'
+import { packageCollectors } from './lib/package-collectors.mjs'
 import { packagedHarnessRuntimeCatalog } from './lib/packaged-harness-runtime.mjs'
 
 const readJson = async path => JSON.parse(await readFile(path, 'utf8'))
@@ -71,6 +72,7 @@ export async function packageConnectionRuntime({
       await copyConnectionPackage(item.root, join(destination, root))
       packageRoots.push(root.split(sep).join('/'))
     }
+    await packageCollectors(join(destination, 'collectors'))
     await mkdir(join(destination, 'node'))
     const nodeName = process.platform === 'win32' ? 'node.exe' : 'node'
     await cp(nodeExecutable, join(destination, 'node', nodeName))

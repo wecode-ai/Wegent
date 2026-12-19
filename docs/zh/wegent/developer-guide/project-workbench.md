@@ -17,7 +17,7 @@ flowchart TB
     A["Smart App · 同一作者和应用 ID"] --> D["独立 DSH 版本"]
     A --> W["项目 Web 版本"]
     D --> L["Wework 个人安装 · 本地 DSH 与 HostPipe"]
-    W --> S["发布校验与隔离静态资源服务"]
+    W --> S["发布校验与授权文件包"]
     P["发布者的项目分发授权"] --> I["项目安装实例 · 锁定 Web 版本"]
     W --> I
     I --> H["共享 ProjectWorkbenchHost"]
@@ -117,8 +117,8 @@ sequenceDiagram
     U->>H: 打开项目或工作台链接
     H->>B: 请求启动指定安装实例
     B->>B: 校验成员、分发、版本与安装状态
-    B-->>H: 返回隔离入口、修订号与能力上限
-    H->>F: 加载入口并建立专用消息通道
+    B-->>H: 返回已校验的文件包、会话和能力上限
+    H->>F: 创建沙箱，核验后通过专用端口传入文件包
     F->>H: ready 协商协议
     H-->>F: 上下文、有效能力与初始位置
     F->>H: issues.get
@@ -134,7 +134,7 @@ sequenceDiagram
 
 共享包 `@wegent/smart-app-sdk` 提供类型化调用，协议包维护版本、方法、输入输出 Schema、错误与契约样例。应用只依赖 SDK。协议使用 JSON-RPC 2.0，经每实例独立的 MessageChannel 传输。桌面项目页与 Web 完全相同。DSH 独立入口可通过 HostPipe 适配相同方法，未绑定项目时不暴露项目能力。
 
-**握手和生命周期**。宿主先注册监听，创建隔离 frame，核对消息来源窗口、精确来源域及一次性随机数后传递端口。`ready` 协商主版本与能力。返回最小项目标识、当前用户、安装实例、版本、公开配置、语言、主题和初始位置。主版本不兼容或必需能力不可用时仅阻止该应用启动。可选能力缺失时应用自行调整。实例从加载、握手进入活动，隐藏时暂停高频订阅，切换时释放端口、请求、计时器和资源。超时、异常、跨文档导航均使旧通道失效。
+**握手和生命周期**。宿主先注册监听，创建只允许脚本运行的沙箱。宿主核验来源窗口、浏览器分配的不透明来源（序列化为 `null`）、协议版本和一次性随机数。文件包和 SDK 会话只通过该文档创建的专用端口发送，不能仅凭 `null` 放行。`ready` 协商主版本与能力。返回最小项目标识、当前用户、安装实例、版本、公开配置、语言、主题和初始位置。主版本不兼容或必需能力不可用时仅阻止该应用启动。可选能力缺失时应用自行调整。实例从加载、握手进入活动，隐藏时暂停高频订阅，切换时释放端口、请求、计时器和资源。超时、异常、跨文档导航均使旧通道失效。
 
 | 能力组 | 建议接口 | 约束 |
 | --- | --- | --- |
@@ -223,18 +223,27 @@ const current = await app.actions.status({ id: receipt.id })
 
 | 服务端配置 | 用途 |
 | --- | --- |
-| `WEGENT_WORKBENCH_ASSET_ORIGIN` | 使用独立站点的通配符域名与 HTTPS 证书，如 `https://{instance}.apps.example.net`。每个会话生成独立子域。反向代理只开放工作台静态资源路径，保留 Host，不转发主站 Cookie。隔离测试使用 `http://{instance}.localhost:端口` |
 | `WEGENT_WORKBENCH_API_ORIGIN` | 可信网关根地址，只允许 HTTPS 或回环地址。项目请求使用当前成员身份，应用不能指定目标网关 |
 | `WEGENT_WORKBENCH_MODEL_ORIGIN`、`WEGENT_WORKBENCH_MODEL` | 运行时的 agents.invoke 在未指定 agentId 时使用回环地址上的 OpenAI 兼容服务和部署模型名，服务端请求 `/v1/chat/completions`。可选密钥 `WEGENT_WORKBENCH_MODEL_KEY` 仅由服务端读取 |
 
 普通模型推理与指派智能体是两种调用。没有 agentId 时使用本机模型服务生成内容。有 agentId 时还需管理员绑定该智能体并批准创建 Issue，返回协作记录标识。
 
+管理员要在 Wework 使用 **设备同步** 或 **系统接入**，先开启 **设置 → 通用 → 实验性功能**。关闭时，本机采集暂停。成员仍可使用已安装的工作台。
+
+工作台可在清单中用 `projectFeed` 指定发布包中的同步程序，例如 `dist/sync.js`。程序是返回异步函数的 JavaScript 表达式，运行在设备的隔离解释器中。它使用[项目接入协议](./collaboration-data-sources.md)的工作台子集。用 `feedCollections` 声明可读写的项目数据集合，用 `readOperations` 将程序的来源别名对应到连接器的原始工具名。只有明确设置 `feedImport: true` 才显示 JSON 文件入口。同步必须由管理者在设备上开启，单纯打开页面不会启动。
+
+也可把同一程序作为[独立采集程序](./collaboration-data-sources.md#热搜工作台实例)导入 **系统接入**。例如，热搜选题台由指定设备直接调用已授权的 MCP 和模型。安装工作台时只需为编辑开放项目数据、成员和事件能力。采集程序只写榜单、批次和建议，分工、稿件和复审单独保存在编辑使用的集合中。两条采集路径只需启用一条。
+
+声明 `projectFeed` 的工作台可从管理摘要和应用会话上下文读取 `modelGatewayConfigured`。只有回环服务地址合法、模型名非空时才显示项目网关选项。该字段不发起探测请求，也不返回密钥或服务地址。网关未配置时，Wework 仍可选择本机支持文本生成的模型。没有可用模型时，编辑可查看已共享的选题或导入回放。
+
+Web、Wework 和 Rust 后端应配套更新。文件包通过现有登录接口返回，无需额外的静态资源域名。站点如有自定义 CSP，须允许工作台的 `data:` 子页面及本站打包的解码 Worker。应用运行在不透明来源中，不能依赖 `localStorage` 或 `crypto.subtle`。将需要的依赖随应用打包，项目数据经 SDK 保存。
+
 - 在所有 API 和任务进程设置 `WEGENT_PROJECT_WORKBENCH_ENABLED=false` 并重启，可暂停工作台、续租及后台消费。保留安装与数据，项目默认入口返回原生协作。恢复后检查积压任务。
 - 确保有调度器和工作进程。单机可设 `SCHEDULED_TASKS_ENABLED=true` 和 `EMBEDDED_CELERY_ENABLED=true`。自定义 `WEGENT_RS_JOB_ALLOWLIST` 时保留原有任务并包含 `project_workbench_actions`。共享的 `FLOW_SCHEDULER_INTERVAL_SECONDS` 控制调度间隔，工作台默认 60 秒。每轮最多领取 8 批，每批 32 条，领取预算 5 秒。
-- 作者或项目管理接口用 `action: "preview"` 预览上传包或可用版本。Redis 按用户限制同时 8 份，每份保存 300 秒。隔离域名还需代理 `/api/v1/workbench-preview-assets/`。宿主只提供示例上下文和临时内存存储，关闭即清空。预览不能验证真实模型、连接器或项目写入。
+- 作者或项目管理接口用 `action: "preview"` 预览上传包或可用版本。Redis 只记录每位用户 300 秒内最多 8 次预览的配额。接口返回 `preview: true`、过期时间和文件包。宿主只提供示例上下文和临时内存存储，关闭即清空。预览不能验证真实模型、连接器或项目写入。
 - 安装列表使用 `cursor` 和 `nextCursor`，同一响应的市场目录使用 `catalogCursor` 和 `nextCatalogCursor`，作者目录单独使用 `cursor` 和 `nextCursor`。按对应游标前进，面板筛选或仅 DSH 的应用可能产生空页。仅当对应后续游标为空时结束。
 
-以下为以 `/api/v1` 为前缀的项目接口。管理器在本地校验目录或 ZIP，上传清单及构建文件。部署时避免在访问日志记录资源票据或会话标识。
+以下为以 `/api/v1` 为前缀的项目接口。管理器在本地校验目录或 ZIP，上传清单及构建文件。避免记录文件内容和会话标识。
 
 | 方法与路径 | 责任 |
 | --- | --- |
@@ -242,10 +251,9 @@ const current = await app.actions.status({ id: receipt.id })
 | POST `/smart-apps/project-releases` | 按应用所有权发布或撤回 Web 版本，凭目标项目邀请标识授权或撤权。无需目标项目管理权 |
 | GET `/cloud-projects/{projectId}/workbenches` | 默认或指定实例摘要、分页切换器、项目安装与发布目录 |
 | POST `/cloud-projects/{projectId}/workbenches` | 通过 action 发布、授权、撤权、安装、配置、排序、指定默认、升级回滚、停用或归档管理 |
-| POST `/cloud-projects/{projectId}/workbenches/{installationId}/sessions` | 按成员和安装实例创建有时限的会话 |
+| POST `/cloud-projects/{projectId}/workbenches/{installationId}/sessions` | 按成员和安装实例创建有时限的会话，并返回 `bundle`。指定设备仅同步数据时传 `dataOnly: true`，省去文件查询和传输 |
 | POST `/workbench-sessions/{sessionId}/operations` | 按 method 和 params 执行 SDK 操作，包含续租与关闭 |
 | POST / GET `/cloud-projects/{projectId}/workbenches/{installationId}/actions` | 以当前成员身份提交与 SDK 相同的动作参数，或通过 `?id=回执ID` 查询，无需打开 iframe |
-| GET `/workbench-assets/{ticket}/dist/…` | 校验独立来源和会话后提供带 CSP 的静态资源 |
 
 新增持久化关系，复用 Smart App 身份、对象存储、现有协作权限及审计设施。
 
@@ -262,8 +270,8 @@ const current = await app.actions.status({ id: receipt.id })
 
 ## 8. 隔离、授权与故障处理
 
-- **应用代码**。项目包从独立无主站凭据的站点加载，隔离不同实例和版本的来源。受限资源使用短时启动票据换取限定范围的资源访问，禁止主站 Cookie、令牌和下载签名进入插件上下文。验证浏览器禁用第三方 Cookie 的场景。应用可读取已交付给自己的静态代码，包内不得放秘密。
-- **沙箱**。使用受限 iframe，仅开启脚本及独立来源握手必需的权限。禁止主页面导航、弹窗、宿主预加载、Node 和 Electron IPC。服务端下发 CSP，默认限制网络、脚本、表单和嵌套页面，外部资源按申报和批准范围开放。外部页面禁止嵌入时走受控打开，不绕过其安全策略。
+- **应用代码**。Wegent 网页端和 Wework 桌面端共用加载器。现有登录接口在核验访问权限后返回 `bundle: { entry, files }`，其中 `files` 按包内路径保存 Base64 数据。后端与两端客户端需要配套更新。无需额外 DNS、证书、静态文件代理或数据迁移。包内不得放秘密，项目成员可以阅读交付给自己的代码。
+- **沙箱**。`iframe sandbox="allow-scripts"` 只加载宿主提供的启动页，包内 HTML 和资源在沙箱内解析，脚本以本地 Blob 和导入映射加载。入口使用外部脚本文件，模块使用相对路径，动态导入使用字符串字面量。CSP 禁止直接连接网络、表单提交、子页面和 Worker。禁止主页面导航、弹窗、宿主预加载、Node 和 Electron IPC。主站 Cookie、令牌和会话标识不交给应用，数据访问通过 SDK 逐次鉴权。
 - **服务端授权**。运行检查有效成员、项目分发、安装启用和版本可用。每个操作再取清单声明、管理员批准、当前用户资源权限和外部账号权限的交集。校验所有资源属于授权范围，不能仅相信前端能力列表。复用现有协作权限契约及其隐藏规则，尤其是受限 Issue、只读成员、附件和智能体执行。
 - **应用共享数据**。明确提示作者共享数据面向项目成员。不得把受限 Issue 正文、外部客户资料或个人令牌复制进共享字段。敏感数据保留在原服务，按用户权限即时读取。审批界面展示应用能读取及发送的数据，审核第三方代码和外发域名。
 - **可用性**。应用目录、连接器或业务服务异常只影响对应内容。可随时退出到原生工作台。按实例记录加载、握手、首屏、调用延迟、错误码、撤权和版本，避免记录业务载荷、用户定位串和凭据。

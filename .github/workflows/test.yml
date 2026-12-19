@@ -650,9 +650,13 @@ jobs:
           build=$!
           fixture="$RUNNER_TEMP/personal-coordination"
           mkdir -p "$fixture/wework"
-          npm install --prefix "$fixture/wework" --ignore-scripts --no-save --package-lock=false pnpm@11.7.0 tar@7.5.20
-          export PATH="$fixture/wework/node_modules/.bin:$PATH"
-          cp -R wework/harness-runtime wework/scripts "$fixture/wework/"
+          npm install --prefix "$fixture" --ignore-scripts --no-save --package-lock=false pnpm@11.7.0 tar@7.5.20 \
+            esbuild@0.28.1 @noble/hashes@2.0.1 @jitl/quickjs-singlefile-browser-release-sync@0.32.0 quickjs-emscripten-core@0.32.0
+          export PATH="$fixture/node_modules/.bin:$PATH"
+          mkdir -p "$fixture/packages/collaboration" "$fixture/packages/smart-app-sdk"
+          cp -R packages/collaboration/src "$fixture/packages/collaboration/"
+          cp packages/smart-app-sdk/integration.js "$fixture/packages/smart-app-sdk/"
+          cp -R wework/harness-runtime wework/scripts wework/collectors "$fixture/wework/"
           ln -s "$PWD/wework/dsh" "$fixture/wework/dsh"
           export WEWORK_HARNESS_RUNTIME_CACHE_ROOT="$fixture/runtime-cache"
           node "$fixture/wework/scripts/prepare-harness-runtime.mjs" --materialize
@@ -928,6 +932,7 @@ jobs:
         run: |
           pnpm --filter @wegent/collaboration build
           pnpm --filter @wegent/collaboration test
+          node --test examples/project-workbench/weibo-hot-editor/signals.test.mjs
 
       - name: Run frontend tests
         env:

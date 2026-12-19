@@ -110,6 +110,7 @@ describe('AI_VERIFY_ACTIONS', () => {
       'pointer-move': 'pointerMove',
       press: 'press',
       'native-press': 'nativePress',
+      'workbench-control': 'projectWorkbenchControl',
       submit: 'submit',
       'scroll-into-view': 'scrollIntoView',
       'select-text': 'selectText',

@@ -1095,7 +1095,6 @@ jobs:
           DELIVERY_S3_BUCKET: wegent-deliveries
           WEGENT_RS_BINARY_PATH: ${{ github.workspace }}/.ci-artifacts/wegent-backend-rs
           WEGENT_RS_ROUTES_FILE: ${{ github.workspace }}/.github/ci/backend-e2e-routes.toml
-          WEGENT_WORKBENCH_ASSET_ORIGIN: "http://{instance}.localhost:8000"
           WEGENT_WORKBENCH_MODEL_ORIGIN: "http://127.0.0.1:9999"
           WEGENT_WORKBENCH_MODEL: "mock-workbench"
           WEGENT_HYBRID_STATE_FILE: ${{ github.workspace }}/backend/backend-hybrid.state
