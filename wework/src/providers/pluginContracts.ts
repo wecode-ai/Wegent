@@ -269,7 +269,26 @@ export interface RuntimePluginConnectorAuth {
   appAuthorizationUrl(app: LocalDeviceApp): string | null
 }
 
+export interface StandaloneSkill {
+  name: string
+  description: string
+  path: string
+  scope: string
+  enabled: boolean
+  pluginId?: string | null
+}
+
+export interface RuntimeSkillInventory {
+  list(
+    projectPath?: string,
+    forceReload?: boolean
+  ): Promise<{ skills: StandaloneSkill[]; errors: Array<{ message: string }> }>
+  setEnabled(path: string, enabled: boolean): Promise<void>
+  readHome(): Promise<string>
+}
+
 export interface RuntimeProviderPluginService {
+  readonly skillInventory: RuntimeSkillInventory
   readonly externalImportSources: readonly ExternalContentImportOption[]
   createLocalPluginApi(): RuntimeLocalPluginApi
   createLocalProjectDevicePluginApi(): ProjectDevicePluginApi

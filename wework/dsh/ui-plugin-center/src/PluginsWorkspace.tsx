@@ -1,3 +1,4 @@
+import { CapabilityWorkspace } from './capabilities/CapabilityWorkspace'
 import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
 import { pluginMarketplaceCacheKey } from '@/features/plugins/pluginMarketplaceCache'
 import { isDesktopRuntime } from '@/lib/runtime-environment'
@@ -14,10 +15,15 @@ export function PluginsWorkspace(props: Parameters<typeof usePluginsWorkspaceCon
   ])
   return <PluginsWorkspaceContent key={key} {...props} />
 }
+
 function PluginsWorkspaceContent(props: Parameters<typeof usePluginsWorkspaceController>[0]) {
   const state = usePluginsWorkspaceController(props)
   const view = { ...state, ...renderPluginWorkspaceDialogs(state) }
   if (state.selectedPlugin) return renderInstalledPluginWorkspace(view)
   if (state.selectedMarketplacePlugin) return renderMarketplacePluginWorkspace(view)
-  return renderPluginCatalogWorkspace(view)
+  return (
+    <CapabilityWorkspace topBarLeftActions={props.topBarLeftActions}>
+      {renderPluginCatalogWorkspace({ ...view, topBarLeftActions: undefined })}
+    </CapabilityWorkspace>
+  )
 }

@@ -60,6 +60,7 @@ use transaction::{
     read_optional_file, restore_plugin_import, write_atomic_file,
 };
 mod archive;
+pub use archive::extract_capability_archive;
 use archive::{
     classify_plugin_import_error, extract_plugin_copy, manifest_string, plugin_component_summary,
     plugin_interface_string, read_plugin_archive, valid_plugin_slug,

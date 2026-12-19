@@ -1,3 +1,4 @@
+import { skillInventory } from './skillInventory'
 import type {
   ExternalContentImportOption,
   RuntimeProviderPluginService,
@@ -42,6 +43,7 @@ const EXTERNAL_IMPORT_SOURCES: readonly ExternalContentImportOption[] = [
 ]
 
 export const codexPluginService: RuntimeProviderPluginService = {
+  skillInventory,
   externalImportSources: EXTERNAL_IMPORT_SOURCES,
   createLocalPluginApi: createLocalCodexPluginApi,
   createLocalProjectDevicePluginApi,

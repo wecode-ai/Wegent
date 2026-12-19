@@ -864,7 +864,7 @@ pub fn publish_runtime_skill_revision(root: &Path) -> Result<(), String> {
     fs::write(marker, format!("{revision}\n")).map_err(|error| error.to_string())
 }
 
-pub(crate) fn directory_content_hash(root: &Path) -> Result<String, String> {
+pub fn directory_content_hash(root: &Path) -> Result<String, String> {
     let mut hasher = Sha256::new();
     hash_directory_contents(root, root, &mut hasher)?;
     Ok(format!("{:x}", hasher.finalize()))

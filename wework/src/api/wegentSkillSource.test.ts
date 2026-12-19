@@ -1,0 +1,64 @@
+import { afterEach, expect, test, vi } from 'vitest'
+import { createHttpClient } from './http'
+import { createWegentSkillSource } from './wegentSkillSource'
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+test('browses both sources under the signed-in account without changing cloud installs', async () => {
+  const baseUrl = 'https://wegent.example/api'
+  const request = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(
+      Response.json([
+        { id: 1, name: 'disabled', is_active: false, namespace: 'default' },
+        { id: 2, name: 'hidden', visible: false, is_active: true, namespace: 'default' },
+        { id: 3, name: 'shared', is_active: true, namespace: 'design', is_group_shared: true },
+      ])
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        items: [
+          {
+            id: 55,
+            name: 'published',
+            display_name: 'Published',
+            publisher_namespace: 'demo team',
+            current_version: { version: '2', updated_at: '2026-01-01' },
+          },
+        ],
+        next_cursor: 'next',
+      })
+    )
+    .mockResolvedValueOnce(new Response('zip'))
+    .mockResolvedValueOnce(new Response('forbidden', { status: 403 }))
+  vi.stubGlobal('fetch', request)
+  const source = createWegentSkillSource(
+    createHttpClient({ baseUrl, getToken: () => 'test-account', redirectOnUnauthorized: false }),
+    'account'
+  )
+  const signal = new AbortController().signal
+  const available = await source.list('available', '100', '', signal)
+  expect(available.items.map(x => [x.name, x.origin])).toEqual([['shared', 'team']])
+  const market = await source.list('market', 'a+b', 'one & two', signal)
+  expect(market.next).toBe('next')
+  expect(market.items[0]).toMatchObject({
+    id: 55,
+    namespace: 'demo team',
+    version: '2',
+    origin: 'published',
+  })
+  expect((await source.download(market.items[0])).size).toBe(3)
+  await expect(source.download(available.items[0])).rejects.toMatchObject({ status: 403 })
+  expect(request.mock.calls.map(([url]) => String(url).slice(baseUrl.length))).toEqual([
+    '/v1/kinds/skills/unified?scope=all&skip=100&limit=100',
+    '/resource-library/listings?resource_type=skill&limit=30&cursor=a%2Bb&keyword=one+%26+two',
+    '/v1/kinds/skills/55/download?namespace=demo+team',
+    '/v1/kinds/skills/3/download?namespace=design',
+  ])
+  for (const [, options] of request.mock.calls) {
+    expect(options?.method ?? 'GET').toBe('GET')
+    expect(new Headers(options?.headers).get('authorization')).toBe('Bearer test-account')
+  }
+})
