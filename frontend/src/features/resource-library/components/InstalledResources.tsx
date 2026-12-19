@@ -322,7 +322,7 @@ function InstalledResourceList({
   const { t } = useTranslation('resource-library')
   const { t: tSettings } = useTranslation('settings')
   const { toast } = useToast()
-  const { user } = useUser()
+  const { user, isLoading: isAccountLoading } = useUser()
   const [loadedInstalls, setLoadedInstalls] = useState({
     scope: '',
     page: 1,
@@ -344,6 +344,7 @@ function InstalledResourceList({
   const pendingDefaultChanges = useRef<{ scope: string; skills: Map<number, boolean> } | null>(null)
   const isGroupMode = groupNamespaces !== undefined
   const paginatesSkills = isGroupMode && resourceType === 'skill'
+  const awaitsAccount = paginatesSkills && !user && isAccountLoading
   const groupKeyword = paginatesSkills ? keyword?.trim().toLowerCase() : undefined
   const groupNamespacesKey = Array.from(
     new Set((groupNamespaces || []).map(namespace => namespace.trim()).filter(Boolean))
@@ -427,13 +428,14 @@ function InstalledResourceList({
   }, [groupKeyword, groupNamespacesKey, isGroupMode, page, paginatesSkills, resourceType, scope])
 
   useEffect(() => {
+    if (awaitsAccount) return
     void loadInstalls()
 
     return () => {
       requestGenerationRef.current += 1
       configureRequestRef.current = null
     }
-  }, [loadInstalls])
+  }, [awaitsAccount, loadInstalls])
 
   useLayoutEffect(() => {
     activeSkillRefresh.current = skillId => {

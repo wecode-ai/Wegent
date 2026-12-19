@@ -42,13 +42,14 @@ export function SkillShareScopeDialog({
   const [target, setTarget] = useState<CapabilityPublishTarget>('personal')
   const [groupNames, setGroupNames] = useState<string[]>([])
   const [marketplaceTags, setMarketplaceTags] = useState<string[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loadedSkillId, setLoadedSkillId] = useState<number | null>(null)
   const [saving, setSaving] = useState(false)
   const onOpenChangeRef = useRef(onOpenChange)
   const translateRef = useRef(t)
   onOpenChangeRef.current = onOpenChange
   translateRef.current = t
   const skillId = skill?.id
+  const loading = !skillId || loadedSkillId !== skillId
 
   const writableGroups = useMemo(
     () =>
@@ -62,10 +63,10 @@ export function SkillShareScopeDialog({
   )
 
   useEffect(() => {
+    setLoadedSkillId(null)
     if (!open || !skillId) return
 
     let cancelled = false
-    setLoading(true)
     resourceLibraryApi
       .getPublication(skillId)
       .then(listing => {
@@ -80,6 +81,7 @@ export function SkillShareScopeDialog({
               ? 'team'
               : 'personal'
         )
+        setLoadedSkillId(skillId)
       })
       .catch(error => {
         if (cancelled) return
@@ -90,9 +92,6 @@ export function SkillShareScopeDialog({
         )
         onOpenChangeRef.current(false)
       })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
 
     return () => {
       cancelled = true
@@ -100,7 +99,7 @@ export function SkillShareScopeDialog({
   }, [open, skillId])
 
   const handleSave = async () => {
-    if (!skill) return
+    if (!skill || loading || saving) return
     if (target === 'team' && groupNames.length === 0) {
       toast.error(t('new_capability.select_groups'))
       return

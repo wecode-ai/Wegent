@@ -37,14 +37,17 @@ import type {
 
 const mockPush = jest.fn()
 const mockToast = jest.fn()
-let mockUserId = 1
+let mockUserId: number | null = 1
 
 function render(view: ReactNode) {
   return renderComponent(view, { wrapper: SharedSkillActionsProvider })
 }
 
 jest.mock('@/features/common/UserContext', () => ({
-  useUser: () => ({ user: { id: mockUserId } }),
+  useUser: () => ({
+    user: mockUserId === null ? null : { id: mockUserId },
+    isLoading: mockUserId === null,
+  }),
 }))
 
 jest.mock('next/navigation', () => ({
@@ -750,6 +753,29 @@ describe('InstalledResources', () => {
       expect(screen.getByTestId('add-skill-default-button-92')).toBeEnabled()
       expect(screen.queryByTestId('remove-skill-default-button-92')).not.toBeInTheDocument()
       expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(2)
+    } finally {
+      mockUserId = 1
+    }
+  })
+
+  it('loads the first shared skill page once the account is identified', async () => {
+    mockUserId = null
+    try {
+      mockedListGroupInstallsBatch.mockResolvedValue({
+        items: [makeInstall('skill')],
+        total: 1,
+        page: 1,
+        limit: 100,
+      })
+      const list = <InstalledResources resourceType="skill" groupNamespaces={['engineering']} />
+      const { rerender } = render(list)
+      expect(screen.getByTestId('installed-resources-loading')).toBeVisible()
+      expect(mockedListGroupInstallsBatch).not.toHaveBeenCalled()
+
+      mockUserId = 1
+      rerender(<InstalledResources resourceType="skill" groupNamespaces={['engineering']} />)
+      expect(await screen.findByTestId('installed-resources-grid')).toBeVisible()
+      expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(1)
     } finally {
       mockUserId = 1
     }

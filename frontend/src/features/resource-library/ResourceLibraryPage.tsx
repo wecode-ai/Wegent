@@ -44,7 +44,10 @@ import { useToast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
 import { canEditContent } from '@/types/base-role'
 import type { Team } from '@/types/api'
+import { getGroup } from '@/apis/groups'
 import { listSkillMarketProviders, type SkillMarketProvider } from '@/apis/skillMarketplace'
+import type { Group } from '@/types/group'
+import { useUser } from '@/features/common/UserContext'
 import { DiscoverResources } from './components/DiscoverResources'
 import { FeaturedScenarios } from './components/FeaturedScenarios'
 import { InstalledResources, SharedSkillActionsProvider } from './components/InstalledResources'
@@ -84,6 +87,7 @@ const advancedCreateTypes: Array<{ type: ManagedResourceType; icon: typeof Bot }
 type MineSource = 'all' | 'mine' | 'personal' | 'group' | 'system' | 'installed'
 
 const mineSources: MineSource[] = ['all', 'mine', 'personal', 'group', 'system', 'installed']
+const ALL_TEAM_SCOPES = ':all'
 
 function isMineSource(value: string | null): value is MineSource {
   return mineSources.includes(value as MineSource)
@@ -154,11 +158,51 @@ function ResourceLibraryContent() {
     (resourceType === 'agent' || resourceType === 'skill') &&
     Boolean(keywordParam.trim())
   const selectedGroupName = searchParams.get('group')
+  const { user } = useUser()
+  const accountId = user?.id
   const teamGroupState = useTeamCapabilityGroups({
-    enabled: isMineView && effectiveSource === 'group',
+    enabled: accountId !== undefined && isMineView && effectiveSource === 'group',
+    accountId,
     initialGroupName: selectedGroupName || undefined,
   })
-  const selectedGroup = teamGroupState.groups.find(group => group.name === selectedGroupName)
+  const groupInCatalog = teamGroupState.groups.find(group => group.name === selectedGroupName)
+  const [linkedGroup, setLinkedGroup] = useState<{ accountId: number; group: Group } | null>(null)
+  const selectedGroup =
+    groupInCatalog ??
+    (linkedGroup &&
+    linkedGroup.accountId === accountId &&
+    linkedGroup.group.name === selectedGroupName
+      ? linkedGroup.group
+      : null)
+  const lookupLinkedGroup =
+    isMineView &&
+    effectiveSource === 'group' &&
+    selectedGroupName &&
+    !groupInCatalog &&
+    teamGroupState.status !== 'loading'
+      ? selectedGroupName
+      : null
+
+  useEffect(() => {
+    if (!lookupLinkedGroup || accountId === undefined) return
+    let active = true
+    void getGroup(lookupLinkedGroup).then(
+      group => {
+        if (active) setLinkedGroup({ accountId, group })
+      },
+      () => {
+        if (active) setLinkedGroup(null)
+      }
+    )
+    return () => {
+      active = false
+    }
+  }, [accountId, lookupLinkedGroup])
+
+  const selectableGroups =
+    selectedGroup && !groupInCatalog
+      ? [selectedGroup, ...teamGroupState.groups]
+      : teamGroupState.groups
   const selectedGroupLabel = selectedGroup
     ? getGroupDisplayName(selectedGroup)
     : selectedGroupName || t('sources.all_groups')
@@ -672,7 +716,7 @@ function ResourceLibraryContent() {
                 ? [selectedGroupName]
                 : teamGroupState.groups.map(group => group.name)
             }
-            groups={teamGroupState.groups}
+            groups={selectableGroups}
           />
         </div>
       )
@@ -901,10 +945,10 @@ function ResourceLibraryContent() {
 
                   {effectiveSource === 'group' && (
                     <Select
-                      value={selectedGroupName || 'all'}
+                      value={selectedGroupName || ALL_TEAM_SCOPES}
                       onValueChange={value =>
                         replaceParams({
-                          group: value === 'all' ? null : value,
+                          group: value === ALL_TEAM_SCOPES ? null : value,
                           ...(managedResourceType === 'skill' ? {} : { keyword: null }),
                           teamAction: null,
                         })
@@ -917,18 +961,21 @@ function ResourceLibraryContent() {
                         data-testid="resource-library-team-select"
                       >
                         <span className="min-w-0 flex-1 truncate text-left">
-                          <SelectValue />
+                          <SelectValue>{selectedGroupLabel}</SelectValue>
                         </span>
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="all" data-testid="resource-library-team-all-option">
+                        <SelectItem
+                          value={ALL_TEAM_SCOPES}
+                          data-testid="resource-library-team-all-option"
+                        >
                           {t('sources.all_groups')}
                         </SelectItem>
-                        {teamGroupState.groups.map(group => (
+                        {selectableGroups.map(group => (
                           <SelectItem
                             key={group.id}
                             value={group.name}
-                            data-testid={`resource-library-team-${group.name}-option`}
+                            data-testid={`resource-library-team-${group.name === 'all' ? 'group:all' : group.name}-option`}
                           >
                             {getGroupDisplayName(group)}
                           </SelectItem>

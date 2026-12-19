@@ -7,7 +7,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Fragment, type ReactNode } from 'react'
 
-import { listGroups } from '@/apis/groups'
+import { getGroup, listGroups } from '@/apis/groups'
 import { listSkillMarketProviders } from '@/apis/skillMarketplace'
 import ResourceLibraryPage from '@/features/resource-library/ResourceLibraryPage'
 import type { Team } from '@/types/api'
@@ -35,7 +35,12 @@ jest.mock('@/hooks/use-toast', () => ({
   useToast: () => ({ toast: mockToast }),
 }))
 
+jest.mock('@/features/common/UserContext', () => ({
+  useUser: () => ({ user: { id: 1 }, isLoading: false }),
+}))
+
 jest.mock('@/apis/groups', () => ({
+  getGroup: jest.fn().mockRejectedValue(new Error('Group not found')),
   listGroups: jest.fn().mockResolvedValue({
     items: [
       {
@@ -937,6 +942,22 @@ describe('ResourceLibraryPage', () => {
     )
   })
 
+  it('can select a team actually named all without clearing the team filter', async () => {
+    const user = userEvent.setup()
+    mockedListGroups.mockResolvedValueOnce({
+      items: [{ id: 7, name: 'all', display_name: 'All Engineering', my_role: 'Developer' }],
+    } as Awaited<ReturnType<typeof listGroups>>)
+    mockSearchParams = new URLSearchParams('tab=mine&type=skill&source=group')
+    render(<ResourceLibraryPage />)
+    await screen.findByTestId('installed-resources')
+    await user.click(screen.getByTestId('resource-library-team-select'))
+    await user.click(screen.getByRole('option', { name: 'All Engineering' }))
+    expect(mockReplace).toHaveBeenCalledWith(
+      '/resource-library?tab=mine&type=skill&source=group&group=all',
+      { scroll: false }
+    )
+  })
+
   it('does not reload the team catalog when the account-specific list remounts', async () => {
     mockSearchParams = new URLSearchParams('tab=mine&type=skill&source=group')
     const { rerender } = render(<ResourceLibraryPage />)
@@ -1057,6 +1078,26 @@ describe('ResourceLibraryPage', () => {
       'data-group-namespaces',
       'platform'
     )
+  })
+
+  it('resolves an authorized linked team outside the first page of the picker', async () => {
+    jest.mocked(getGroup).mockResolvedValueOnce({
+      id: 101,
+      name: 'review-team',
+      display_name: 'Review Team',
+      my_role: 'Developer',
+    } as Awaited<ReturnType<typeof getGroup>>)
+    mockSearchParams = new URLSearchParams('tab=mine&type=skill&source=group&group=review-team')
+    render(<ResourceLibraryPage />)
+
+    expect(screen.getByTestId('installed-resources')).toHaveAttribute(
+      'data-group-namespaces',
+      'review-team'
+    )
+    expect(await screen.findByTestId('resource-library-team-add-button')).toBeVisible()
+    expect(getGroup).toHaveBeenCalledTimes(1)
+    expect(getGroup).toHaveBeenCalledWith('review-team')
+    expect(screen.getByTestId('resource-library-team-select')).toHaveTextContent('Review Team')
   })
 
   it('does not offer team additions to read-only team members', async () => {
