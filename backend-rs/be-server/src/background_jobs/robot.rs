@@ -176,8 +176,7 @@ pub(super) fn register(registry: &mut BackgroundJobRegistry, app: Arc<AppState>)
 }
 
 async fn scan(app: &AppState, context: &JobContext) -> Result<Value> {
-    let revoked = authority::sweep(app).await?;
-    wake::cancels(app, &revoked).await;
+    wake::sweep_cancellations(app).await?;
     if context.cancellation.is_cancelled() {
         anyhow::bail!("Robot queue scan cancelled");
     }

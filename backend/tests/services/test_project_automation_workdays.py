@@ -157,6 +157,7 @@ async def test_due_scan_filters_actual_dispatch_day(
         assert runs[0].metadata_json["workday_only"] is True
     test_db.refresh(rule)
     assert rule.due_at > now
+    assert rule.version == created["version"]
 
 
 @pytest.mark.asyncio

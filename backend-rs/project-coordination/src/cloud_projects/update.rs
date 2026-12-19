@@ -358,7 +358,7 @@ async fn refresh_project<M: Mysql>(
         #[mysql(rename = "description")]
         description: Option<String>,
         #[mysql(rename = "created_by_user_id")]
-        created_by_user_id: i32,
+        created_by_user_id: Option<i32>,
         #[mysql(rename = "status")]
         status: String,
         #[mysql(rename = "version")]

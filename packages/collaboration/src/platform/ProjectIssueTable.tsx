@@ -10,8 +10,10 @@ import { SelectTrigger as UiSelectTrigger } from '@ui-sdk/react/select'
 import { Archive, ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, Search } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 
+import type { CollaborationTranslate } from '../i18n'
 import { IssueListTitle } from '../issue-card/IssueListTitle'
 import { IssueOpenControl } from '../issue-card/IssueOpenControl'
+import { executionErrorText } from '../issue-detail/activityDisplayBody'
 import { formatIssueTimestamp } from '../issue-detail/issueTimestamp'
 import { canEditCollaborationIssue } from '../permissions'
 import type { CollaborationAssignment, CollaborationIssue, CollaborationPriority } from '../types'
@@ -60,6 +62,7 @@ type ProjectIssueTableProps<Issue extends CollaborationIssue> = {
   }
   assignmentsLabel: string
   executionLabel?: string
+  translate?: CollaborationTranslate
   updatedLabel: string
   startAtLabel?: string
   dueAtLabel?: string
@@ -140,6 +143,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
   priorityColumn,
   assignmentsLabel,
   executionLabel,
+  translate,
   updatedLabel,
   startAtLabel = 'Start',
   dueAtLabel = 'End',
@@ -687,7 +691,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                       </td>
                       {executionLabel ? (
                         <Tooltip
-                          label={(issue.execution_error || undefined) ?? ''}
+                          label={executionErrorText(issue.execution_error, translate)}
                           onlyWhenTruncated="not-full"
                         >
                           <td

@@ -122,19 +122,29 @@ export class FeedbackBundleManager {
     expectedProjectId?: string
   ) {
     const { stagingId, staged } = await this.resolveStaged(stagingIdInput)
-    const form = new FormData()
-    if (expectedProjectId !== undefined) form.set('expected_project_id', expectedProjectId)
-    form.set('report_id', staged.reportId)
-    form.set('title', title)
-    form.set('description', description)
-    form.set(
-      'bundle',
-      await openAsBlob(staged.path, { type: 'application/zip' }),
-      `wework-feedback-${staged.reportId}.zip`
-    )
-    const result = await this.sendReport(staged.reportId, form)
-    await this.discard(stagingId).catch(() => undefined)
-    return result
+    const startedAt = Date.now()
+    let bundleBytes: number | undefined
+    try {
+      const bundle = await openAsBlob(staged.path, { type: 'application/zip' })
+      bundleBytes = bundle.size
+      const form = new FormData()
+      if (expectedProjectId !== undefined) form.set('expected_project_id', expectedProjectId)
+      form.set('report_id', staged.reportId)
+      form.set('title', title)
+      form.set('description', description)
+      form.set('bundle', bundle, `wework-feedback-${staged.reportId}.zip`)
+      const result = await this.sendReport(staged.reportId, form)
+      await this.discard(stagingId).catch(() => undefined)
+      return result
+    } catch (error) {
+      console.warn('[Wework] Feedback submission failed', {
+        reportId: staged.reportId,
+        bundleBytes,
+        elapsedMs: Date.now() - startedAt,
+        errorKind: feedbackFailureKind(error),
+      })
+      throw error
+    }
   }
 
   async submitReport(projectId: string, reportId: string, title: string, description: string) {
@@ -433,6 +443,21 @@ export class FeedbackBundleManager {
 
 function isRuntimeLogFile(fileName: string): boolean {
   return /\.log(?:\.\d+)?$/i.test(fileName)
+}
+
+function feedbackFailureKind(error: unknown): string {
+  if (!(error instanceof Error)) return 'unknown'
+  const status = /^Feedback service returned HTTP (\d{3})$/.exec(error.message)
+  if (status) return `http_${status[1]}`
+  if (error.name === 'TimeoutError') return 'timeout'
+  if (error instanceof SyntaxError || error.message === 'Invalid feedback response') {
+    return 'invalid_response'
+  }
+  const cause = error.cause instanceof Error ? error.cause : error
+  if ('code' in cause && typeof cause.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(cause.code)) {
+    return cause.code
+  }
+  return error.message === 'fetch failed' ? 'network' : 'unknown'
 }
 
 async function writeBundleArchive(bundle: PendingBundle, destination: string): Promise<void> {

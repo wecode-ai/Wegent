@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_backend_persistence::sql_support::quote_sql_literal as literal;
 use wegent_project_coordination::cloud_projects::{members, project_permission_statement};
-use wegent_project_coordination::project_store;
+use wegent_project_coordination::{project_issues::NEXT_ISSUE_NUMBER_SQL, project_store};
 
 use super::input::Input;
 use crate::issue_write_schema::{LoopNodeSchema, json_literal};
@@ -58,8 +58,11 @@ pub(super) async fn lock_project(
 ) -> MysqlResult<LockedProject> {
     tx.fetch_one(
         format!(
-            "SELECT id AS loop_items_id, metadata AS loop_items_metadata, project_key AS loop_items_project_key, next_item_number AS loop_items_next_item_number, name AS loop_items_name FROM loop_items \
-             WHERE loop_items.id = '{project_id}' AND loop_items.resource_type IN ('project') FOR UPDATE"
+            "SELECT id AS loop_items_id, metadata AS loop_items_metadata,
+                    COALESCE(project_key, '') AS loop_items_project_key,
+                    {NEXT_ISSUE_NUMBER_SQL} AS loop_items_next_item_number,
+                    COALESCE(name, '') AS loop_items_name FROM loop_items
+             WHERE loop_items.id = '{project_id}' AND loop_items.resource_type = 'project' FOR UPDATE"
         ),
         (),
     )
@@ -113,15 +116,6 @@ pub(super) async fn insert_issue(
     issue: &NewIssue<'_>,
     input: &Input,
 ) -> MysqlResult<()> {
-    tx.execute(
-        format!(
-            "UPDATE loop_items SET next_item_number={}, updated_at=now() WHERE loop_items.id = {}",
-            project.next_item_number + 1,
-            literal(&project.id)
-        ),
-        (),
-    )
-    .await?;
     let mut fields = BTreeMap::from([
         ("id", literal(&issue.id)),
         ("resource_type", "'task'".to_owned()),

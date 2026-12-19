@@ -22,7 +22,7 @@ import { useMemo, useRef, useState } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
 import { activityClassNames as cn } from './activityClassNames'
-import { publicExecutionReplyText } from './activityDisplayBody'
+import { executionErrorText, publicExecutionReplyText } from './activityDisplayBody'
 import {
   backendTaskExecution,
   resolveMessageRunStatus,
@@ -220,7 +220,7 @@ export function IssueExecutionStatusControl({
                 className="task-detail-execution-status-detail is-error"
               >
                 <span>{t('activity.task_activity_error_label')}</span>
-                <span>{error}</span>
+                <span>{executionErrorText(error, t)}</span>
               </span>
             ) : null}
             {refreshFailed ? (

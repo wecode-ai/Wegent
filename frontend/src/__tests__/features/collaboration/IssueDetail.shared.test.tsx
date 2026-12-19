@@ -28,6 +28,23 @@ async function openIssueProperties() {
   expect(await screen.findByTestId('cloud-todo-more-properties-popover')).toBeInTheDocument()
 }
 
+async function removeParticipantButton(name: string) {
+  const button = await screen.findByLabelText(`移除参与者 ${name}`)
+  expect(button).toHaveRole('button')
+  expect(button).toBeVisible()
+  expect(button).toBeEnabled()
+  return button
+}
+
+async function addParticipant(name: string, id: number) {
+  fireEvent.click(screen.getByTestId('cloud-todo-add-collaborator'))
+  fireEvent.input(screen.getByTestId('cloud-todo-collaborator-select'), { target: { value: name } })
+  fireEvent.click(await screen.findByTestId(`cloud-todo-collaborator-option-${id}`))
+  const confirm = screen.getByTestId('cloud-todo-confirm-collaborator')
+  await waitFor(() => expect(confirm).toBeEnabled())
+  fireEvent.click(confirm)
+}
+
 async function openParticipants() {
   await userEvent.click(screen.getByTestId('cloud-todo-collaborators'))
   expect(await screen.findByTestId('cloud-todo-add-collaborator')).toBeVisible()
@@ -1412,7 +1429,7 @@ describe('shared IssueDetail', () => {
       const input = screen.getByTestId(
         participants ? 'cloud-todo-collaborator-select' : 'cloud-todo-detail-assignee-search'
       )
-      await userEvent.type(input, 'directory')
+      fireEvent.input(input, { target: { value: 'directory' } })
 
       const prefix = participants
         ? 'cloud-todo-collaborator-option-'
@@ -1426,8 +1443,7 @@ describe('shared IssueDetail', () => {
       expect(searchUsers).toHaveBeenCalledWith('directory')
 
       searchUsers.mockResolvedValue([])
-      await userEvent.clear(input)
-      await userEvent.type(input, 'ROSTER-ONLY')
+      fireEvent.input(input, { target: { value: 'ROSTER-ONLY' } })
       await waitFor(() => expect(searchUsers).toHaveBeenCalledWith('ROSTER-ONLY'))
       expect(screen.getByTestId(prefix + member.user_id)).toBeVisible()
       expect(screen.queryByTestId(prefix + outsider.id)).not.toBeInTheDocument()
@@ -1460,26 +1476,16 @@ describe('shared IssueDetail', () => {
       const view = renderDetail(api, { members: [member] })
       await openParticipants()
       if (operation === 'add') {
-        fireEvent.click(screen.getByTestId('cloud-todo-add-collaborator'))
-        fireEvent.change(screen.getByTestId('cloud-todo-collaborator-select'), {
-          target: { value: '张三' },
-        })
-        fireEvent.click(await screen.findByTestId('cloud-todo-collaborator-option-5'))
-        fireEvent.click(screen.getByTestId('cloud-todo-confirm-collaborator'))
+        await addParticipant('张三', 5)
         await waitFor(() => expect(add).toHaveBeenCalledWith(issue.id, 5))
       } else {
-        fireEvent.click(await screen.findByRole('button', { name: '移除参与者 张三' }))
+        fireEvent.click(await removeParticipantButton('张三'))
         await waitFor(() => expect(remove).toHaveBeenCalledWith(issue.id, 5))
       }
       view.rerender(detailView(api, { issue: other, allIssues: [issue, other], members: [member] }))
       await waitFor(() => expect(list).toHaveBeenCalledWith(other.id))
       await openParticipants()
-      fireEvent.click(screen.getByTestId('cloud-todo-add-collaborator'))
-      fireEvent.change(screen.getByTestId('cloud-todo-collaborator-select'), {
-        target: { value: '张三' },
-      })
-      fireEvent.click(await screen.findByTestId('cloud-todo-collaborator-option-5'))
-      fireEvent.click(screen.getByTestId('cloud-todo-confirm-collaborator'))
+      await addParticipant('张三', 5)
       await waitFor(() => expect(add).toHaveBeenCalledWith(other.id, 5))
       await act(async () => {
         finish(operation === 'add' ? collaborator : undefined)
@@ -1588,17 +1594,12 @@ describe('shared IssueDetail', () => {
     fireEvent.click(screen.getByTestId('browser-attachment-preview-close'))
 
     await openParticipants()
-    expect(await screen.findByRole('button', { name: '移除参与者 张三' })).toBeEnabled()
-    fireEvent.click(screen.getByTestId('cloud-todo-add-collaborator'))
-    fireEvent.change(screen.getByTestId('cloud-todo-collaborator-select'), {
-      target: { value: '李四' },
-    })
-    fireEvent.click(await screen.findByTestId('cloud-todo-collaborator-option-6'))
-    fireEvent.click(screen.getByTestId('cloud-todo-confirm-collaborator'))
+    await removeParticipantButton('张三')
+    await addParticipant('李四', 6)
     await waitFor(() => expect(api.collaborators.add).toHaveBeenCalledWith(issue.id, 6))
-    expect(await screen.findByRole('button', { name: '移除参与者 李四' })).toBeEnabled()
+    await removeParticipantButton('李四')
 
-    fireEvent.click(screen.getByRole('button', { name: '移除参与者 张三' }))
+    fireEvent.click(await removeParticipantButton('张三'))
     await waitFor(() => expect(api.collaborators.remove).toHaveBeenCalledWith(issue.id, 5))
 
     await userEvent.keyboard('{Escape}')

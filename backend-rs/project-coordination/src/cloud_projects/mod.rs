@@ -70,6 +70,7 @@ pub struct CloudMetadataInput {
     pub legacy_device_revocations: Option<OpaqueJson>,
     pub visibility: Option<String>,
     pub task_provider: Option<String>,
+    pub feedback_reporters: Option<OpaqueJson>,
     pub default_issue_security: Option<String>,
     pub provider_config: Option<OpaqueJson>,
     pub card_display: Option<OpaqueJson>,
@@ -131,7 +132,7 @@ pub struct ProjectListRow {
     #[mysql(rename = "loop_items_description")]
     pub description: Option<String>,
     #[mysql(rename = "loop_items_created_by_user_id")]
-    pub created_by_user_id: i32,
+    pub created_by_user_id: Option<i32>,
     #[mysql(rename = "loop_items_status")]
     pub status: String,
     #[mysql(rename = "loop_items_version")]

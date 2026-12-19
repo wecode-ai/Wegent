@@ -53,17 +53,10 @@ impl<M: Mysql> LoopItemRepository<'_, M> {
         &self,
         item_id: &str,
     ) -> MysqlResult<Option<TaskItemFullRow>> {
+        // The shadow may have committed immediately before this read. A
+        // transaction uses the writer even when the replica is behind.
         self.mysql
-            .fetch_optional(
-                &format!(
-                    "SELECT {CLOUD_CONTEXT_COLUMNS} \nFROM loop_items \n\
-                     WHERE loop_items.id = {} AND (loop_items.deleted_at IS NULL OR \
-                     loop_items.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
-                     AND loop_items.resource_type IN ('task') \n LIMIT 1",
-                    quote_literal(item_id),
-                ),
-                (),
-            )
+            .with_transaction(async |tx| get_task_item_entity_on(&mut &mut *tx, item_id).await)
             .await
     }
 
@@ -97,6 +90,24 @@ impl<M: Mysql> LoopItemRepository<'_, M> {
             )
             .await
     }
+}
+
+pub(super) async fn get_task_item_entity_on(
+    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    item_id: &str,
+) -> MysqlResult<Option<TaskItemFullRow>> {
+    query
+        .fetch_optional(
+            &format!(
+                "SELECT {CLOUD_CONTEXT_COLUMNS} \nFROM loop_items \n\
+                     WHERE loop_items.id = {} AND (loop_items.deleted_at IS NULL OR \
+                     loop_items.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
+                     AND loop_items.resource_type IN ('task') \n LIMIT 1",
+                quote_literal(item_id),
+            ),
+            (),
+        )
+        .await
 }
 
 /// SQLAlchemy inlines the string literal; single quotes double inside it.

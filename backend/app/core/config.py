@@ -80,6 +80,8 @@ class Settings(BaseSettings):
     PROJECT_NAME: str = "Task Manager Backend"
     VERSION: str = "1.0.0"
     API_PREFIX: str = "/api"
+    LEGACY_BACKEND_URL: str = ""
+    LEGACY_API_ONLY: bool = False
     # API docs toggle (from env ENABLE_API_DOCS, default True)
     ENABLE_API_DOCS: bool = True
     # Whether the auth handshake should surface first-run system initialization.

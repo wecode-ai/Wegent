@@ -26,7 +26,6 @@
     "index.d.ts",
     "index.js",
     "managed-plugins.js",
-    "managed-trust.json",
     "connections.js",
     "connections.d.ts",
     "connection-dependencies.js",

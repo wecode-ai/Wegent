@@ -1,35 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { CloudConnectionContextValue } from './CloudConnectionContext'
-
-interface Bundle {
-  id: string
-  version: string
-  signature: string
-  host: string
-  client: string
-}
-
-// Bound decoded bytes before parsing or copying sources into the local RPC.
-async function readManifest(
-  response: Response
-): Promise<{ user_id: number; revision?: string; plugins: Bundle[] | null }> {
-  const reader = response.body?.getReader()
-  if (!reader || !response.ok) throw Error('Module request failed')
-  const decoder = new TextDecoder('utf-8', { fatal: true })
-  let remaining = 1000000
-  let text = ''
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) return JSON.parse(text + decoder.decode())
-      remaining -= value.byteLength
-      if (remaining < 0) throw Error('Module response too large')
-      text += decoder.decode(value, { stream: true })
-    }
-  } finally {
-    await reader.cancel()
-  }
-}
+import type { CloudConnectionContextValue, ManagedPluginControls } from './CloudConnectionContext'
 
 async function loadClient(ctx: Context, source: string, signal: AbortSignal) {
   const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))
@@ -53,7 +23,11 @@ async function loadClient(ctx: Context, source: string, signal: AbortSignal) {
   }
 }
 
-export function startManagedPlugins(ctx: Context, session: CloudConnectionContextValue) {
+export function startManagedPlugins(
+  ctx: Context,
+  session: CloudConnectionContextValue,
+  update: (controls: ManagedPluginControls) => void
+) {
   const { apiBaseUrl, getTokenForAccount } = session
   const userId = session.user?.id
   const owner = crypto.randomUUID()
@@ -61,68 +35,65 @@ export function startManagedPlugins(ctx: Context, session: CloudConnectionContex
   const lifetime = new AbortController()
   const { signal } = lifetime
   let timer: ReturnType<typeof setTimeout> | undefined
-  const clients: Awaited<ReturnType<typeof loadClient>>[] = []
-  let revision = ''
-  let loaded = ''
+  const clients = new Map<string, Awaited<ReturnType<typeof loadClient>>>()
+  let items: ManagedPluginControls['items'] = []
+  let busy = false
 
   async function reset() {
-    revision = ''
-    loaded = ''
-    await Promise.all(clients.splice(0).map(client => client.dispose()))
+    const previous = [...clients.values()]
+    clients.clear()
+    await Promise.all(previous.map(client => client.dispose()))
   }
 
   async function release() {
     await Promise.all([reset(), backend.request('release', { owner })]).catch(() => {})
   }
 
-  async function refresh() {
+  async function refresh(change?: { id: string; enabled: boolean }) {
+    if (busy || signal.aborted) return
+    busy = true
+    clearTimeout(timer)
+    if (change) update({ items, busy, failed: false, refresh })
+    let failed = false
+    let changed = Boolean(change)
     try {
       const token = getTokenForAccount?.(apiBaseUrl, userId)
-      if (!token || !apiBaseUrl || !userId) return await release()
-      const url = new URL(apiBaseUrl + '/users/me/managed-plugins')
-      if (revision) url.searchParams.set('revision', revision)
-      const response = await fetch(url.toString(), {
-        headers: { Authorization: 'Bearer ' + token },
-        cache: 'no-store',
-        redirect: 'error',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-      })
-      const body = await readManifest(response)
-      if (body.user_id !== userId) throw Error('Invalid account')
-      signal.throwIfAborted()
-      const plugins = body.plugins
-      if (revision && plugins === null) {
-        if (await backend.request<boolean>('renew', { owner })) {
-          if (!signal.aborted) timer = setTimeout(refresh, 240000)
+      if (!token || !apiBaseUrl || !userId) throw Error('Missing session')
+      const result = await backend.request<{
+        items: ManagedPluginControls['items']
+        clients: { client: string; hash: string }[]
+      } | null>('sync', { owner, apiBaseUrl, userId, token, change })
+      if (signal.aborted) return await release()
+      if (!result) return
+      changed = true
+      items = result.items
+      const keep = new Set(result.clients.map(p => p.hash))
+      for (const [hash, fiber] of clients) {
+        if (keep.has(hash)) continue
+        clients.delete(hash)
+        await fiber.dispose()
+      }
+      for (const plugin of result.clients) {
+        if (clients.has(plugin.hash)) continue
+        const fiber = await loadClient(ctx, plugin.client, signal)
+        if (signal.aborted) {
+          await fiber.dispose()
           return
         }
-        // The desktop host lost its lease while suspended. Fetch a fresh grant.
-        await reset()
-        if (!signal.aborted) void refresh()
-        return
+        clients.set(plugin.hash, fiber)
       }
-      if (!Array.isArray(plugins)) throw Error('Invalid manifest')
-      const hashes = await backend.request<string[]>('sync', { owner, apiBaseUrl, userId, plugins })
-      if (signal.aborted) return await release()
-      if (!plugins.length) await reset()
-      const next = hashes.join(',')
-      if (loaded !== next) {
-        await reset()
-        for (const plugin of plugins) {
-          const client = await loadClient(ctx, plugin.client, signal)
-          if (signal.aborted) return await client.dispose()
-          clients.push(client)
-        }
-        loaded = next
-      }
-      revision = body.revision ?? next
     } catch {
+      failed = true
       await release()
       if (!signal.aborted) console.warn('[Managed plugins] Synchronization failed')
+    } finally {
+      busy = false
+      if (!signal.aborted) {
+        if (changed || failed) update({ items, busy, failed, refresh })
+        timer = setTimeout(refresh, 240000)
+      }
     }
-    if (!signal.aborted) timer = setTimeout(refresh, 240000)
   }
-
   void refresh()
   return () => {
     lifetime.abort()

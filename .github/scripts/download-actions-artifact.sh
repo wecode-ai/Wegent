@@ -38,6 +38,10 @@ request() {
   local retry=(--retry 5 --retry-all-errors --retry-delay 2)
   if [[ "$check_producer" == true ]]; then
     retry=(--max-time 5)
+  elif [[ "$output" == "$archive" ]]; then
+    # A connected runner can stop receiving bytes indefinitely. Bound stalls
+    # without imposing a total transfer deadline on large build artifacts.
+    retry+=(--speed-limit 1 --speed-time 60)
   fi
   curl \
     --fail \
