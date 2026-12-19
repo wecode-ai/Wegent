@@ -1,5 +1,3 @@
-import { createPublicKey } from 'node:crypto'
-import { writeFile } from 'node:fs/promises'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -63,24 +61,4 @@ export function corePluginSource(weworkRoot, directory) {
   return internal
     ? join(weworkRoot, 'wecode', 'dsh', internal.source)
     : join(weworkRoot, 'dsh', directory)
-}
-
-export async function writeManagedKeys(directory, destination) {
-  if (directory === 'plugin-runtime' && process.env.WEWORK_MANAGED_PUBLIC_KEYS) {
-    const entries = JSON.parse(readFileSync(process.env.WEWORK_MANAGED_PUBLIC_KEYS, 'utf8'))
-    const ids = new Set()
-    const keys = entries.map(({ id, publicKey }) => {
-      const key = createPublicKey(publicKey)
-      if (
-        !/^[a-z][a-z0-9-]{0,63}$/.test(id) ||
-        ids.has(id) ||
-        key.asymmetricKeyType !== 'ed25519' ||
-        !publicKey.startsWith('-----BEGIN PUBLIC KEY-----')
-      )
-        throw Error('Invalid managed plugin public key')
-      ids.add(id)
-      return { id, publicKey: key.export({ type: 'spki', format: 'pem' }) }
-    })
-    await writeFile(join(destination, 'managed-trust.json'), JSON.stringify(keys) + '\n')
-  }
 }

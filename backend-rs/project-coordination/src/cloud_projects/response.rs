@@ -484,6 +484,10 @@ pub fn project_response(
         public_access: all_user_role.map(|role| PublicAccessGrant {
             role: role.to_owned(),
         }),
+        feedback_reporters: metadata
+            .filter(|_| matches!(access_role, "Owner" | "Maintainer"))
+            .and_then(|meta| meta.feedback_reporters.as_ref())
+            .map(|value| brz_json::to_raw_value(value).unwrap()),
         default_issue_security: default_issue_security_value(metadata),
         created_by_user_id: project.created_by_user_id,
         current_user_id,
@@ -523,6 +527,8 @@ pub struct CloudProjectBody {
     execution_environment: ExecutionEnvironment,
     visibility: &'static str,
     public_access: Option<PublicAccessGrant>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    feedback_reporters: Option<RawJson>,
     default_issue_security: String,
     created_by_user_id: i32,
     current_user_id: i32,
@@ -928,6 +934,16 @@ mod tests {
         .unwrap();
         assert_eq!(value["visibility"], json!("public"));
         assert_eq!(value["public_access"], json!({"role": "Viewer"}));
+    }
+
+    #[test]
+    fn feedback_reporters_are_visible_only_to_managers() {
+        let scope = json!({"mode":"selected", "user_ids":[42], "workspace_ids":["123"]});
+        let project = row(json!({"feedback_reporters": scope}));
+        let owner = project_response(&project, 1, "u", "Maintainer");
+        assert_eq!(owner["feedback_reporters"], scope);
+        let member = project_response(&project, 2, "v", "Developer");
+        assert!(member.get("feedback_reporters").is_none());
     }
 
     #[test]

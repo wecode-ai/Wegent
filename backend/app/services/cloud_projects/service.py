@@ -262,6 +262,7 @@ class CloudProjectService(CloudProjectMemberService):
             or "execution_environment" in values.model_fields_set
             or "visibility" in values.model_fields_set
             or "public_access" in values.model_fields_set
+            or "feedback_reporters" in values.model_fields_set
             or "default_issue_security" in values.model_fields_set
         ):
             metadata = dict(project.metadata_json or {})
@@ -392,6 +393,10 @@ class CloudProjectService(CloudProjectMemberService):
                         status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)
                     ) from exc
                 updates.pop("provider_config", None)
+            if values.feedback_reporters is not None:
+                if project.task_provider != "local":
+                    raise HTTPException(422, "Feedback scope requires native issues")
+                metadata["feedback_reporters"] = updates.pop("feedback_reporters")
             if values.default_issue_security is not None:
                 if (
                     project.task_provider == "dingtalk_aitable"

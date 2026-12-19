@@ -1,4 +1,5 @@
 import type { BrowserDataRange, BrowserRule } from '../shared/browser-profile.js'
+import { DevelopmentPreferencesStore } from './development-cloud.js'
 import { LOCAL_PROXY_SETTINGS_STORAGE_KEY } from '../shared/local-proxy-config.js'
 import { registerModelConfigurationCapabilities } from './model-configuration-capabilities.js'
 import { openInExternalBrowser } from './external-browser.js'
@@ -1556,6 +1557,13 @@ export function createElectronCapabilityRouter(
         'preferences_unreadable',
         'Application preferences are unreadable'
       )
+    if (
+      params.restoreCloudLogin === true &&
+      snapshot.readable &&
+      preferences instanceof DevelopmentPreferencesStore
+    ) {
+      return preferences.restoreLogin(snapshot.preferences)
+    }
     return snapshot.preferences
   })
   const updatePreferences = async (

@@ -24,10 +24,7 @@ import {
   CONNECTOR_OAUTH_SLUG,
   startConnectorOAuthProvider,
 } from '../modules/connector-oauth-provider.mjs'
-import {
-  openConnectorSettings,
-  verifyConnectorAccountSwitch,
-} from '../modules/connector-account-switch.mjs'
+import { verifyConnectorAccountSwitch } from '../modules/connector-account-switch.mjs'
 import { prepareExternalBrowserFixture } from '../modules/external-browser-fixture.mjs'
 import { waitForConnectorNativeTurn } from '../modules/connector-native-turn.mjs'
 import { reloadMainWindow, waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
@@ -671,7 +668,7 @@ export function createDesktopScenario({
         // A connected grant has no refresh action. Reloading exercises the
         // bridge's real catalog synchronization without changing authorization.
         await reloadMainWindow(control, `The workbench did not reload for ${mode} mode`)
-        await openConnectorSettings(control)
+        await control.command('navigate', 'body', { value: '/settings/external-systems' })
         await control.command('waitFor', testId(`connector-connection-${CONNECTOR_OAUTH_SLUG}`), {
           text: '已连接',
         })

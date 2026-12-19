@@ -302,6 +302,7 @@ async function verifyLegacyNativeOAuth({
   proxy,
   homePath,
   resultDir,
+  installedId,
   connectionFor,
   signalAutomaticRetry,
 }) {
@@ -385,7 +386,13 @@ async function verifyLegacyNativeOAuth({
   )
   // A completed ordinary local login exports its credentials once. It must not
   // ask the provider for a second grant just to register this Native principal.
-  await start()
+  // Enrollment can finish before the final login poll returns. Observe it from
+  // the start of this login, before seeding the abandoned refresh below.
+  await expectPluginLog(
+    join(resultDir, 'executor.log'),
+    `plugin auth automatic enrollment finished installed_plugin_id=${installedId} connector_slug=native ok=true`,
+    start
+  )
   assert.equal(
     (await readMarkers('native-account-authorize.jsonl')).length,
     beforeMarkers.length,
@@ -850,6 +857,7 @@ export async function verifyPluginNativeAuth({
       proxy,
       homePath,
       resultDir,
+      installedId,
       connectionFor,
       signalAutomaticRetry,
     })

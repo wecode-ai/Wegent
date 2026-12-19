@@ -99,34 +99,14 @@ async fn project_chat_agents(
         return Err(FastApiError::forbidden("Insufficient permission"));
     }
 
-    // `project_chat_service.list_agents_for_access`: chat-agent rows for the
-    // project, filtered by `cloud_project_id == access.project.id` and by
-    // visibility against the caller. The resolved access is threaded into every
-    // projection, so no second role read runs.
-    let repository = repository::BoardSnapshotRepository::new(&state.mysql);
-    let agents = repository
-        .list_agents(&access.project.id, include_archived)
-        .await
-        .map_err(internal_error)?;
-    let mut visible_agents: Vec<agents::AgentView> = Vec::new();
-    for agent in agents
-        .iter()
-        .filter(|agent| agents::agent_visible_to_user(agent, current_user.id))
-    {
-        visible_agents.extend(
-            agents::agent_to_view(
-                state,
-                agent,
-                current_user.id,
-                &current_user.user_name,
-                &access,
-                include_archived,
-            )
-            .await?,
-        );
-    }
-
-    Ok(visible_agents)
+    agents::visible_agents(
+        state,
+        &access,
+        current_user.id,
+        &current_user.user_name,
+        include_archived,
+    )
+    .await
 }
 
 /// `require_cloud_project_role(db, project_id, user_id, required_role)`:

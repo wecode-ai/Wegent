@@ -6,8 +6,8 @@ function linuxIdentity(pid) {
   try {
     stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
   } catch (error) {
-    if (error.code === 'ESRCH') return null
-    if (error.code === 'ENOENT') {
+    // A process may exit between opening its procfs stat file and reading it.
+    if (error.code === 'ENOENT' || error.code === 'ESRCH') {
       try {
         process.kill(pid, 0)
       } catch (probeError) {

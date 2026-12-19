@@ -20,7 +20,6 @@ static DIRECTORY: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
 });
 const READ: &str = "SELECT `json` FROM kinds WHERE user_id=? AND kind='ManagedPluginGrants' AND namespace='default' AND name='desktop' AND is_active=1 LIMIT 1";
 const ELIGIBLE: &str = "SELECT user_id AS id FROM kinds WHERE user_id=? AND kind='ManagedPluginGrants' AND namespace='default' AND name='desktop' AND is_active=1 AND JSON_LENGTH(`json`, '$.plugins')>0 LIMIT 1";
-const REFRESH: &str = "SELECT IF(JSON_LENGTH(`json`,'$.plugins')>0 AND JSON_EXTRACT(`json`,'$.revision')=?,JSON_EXTRACT('null','$'),`json`) AS grants_json FROM kinds WHERE user_id=? AND kind='ManagedPluginGrants' AND namespace='default' AND name='desktop' AND is_active=1 LIMIT 1";
 const UPDATE: &str = "UPDATE kinds SET `json`=?,updated_at=NOW() WHERE user_id=? AND kind='ManagedPluginGrants' AND namespace='default' AND name='desktop' AND is_active=1";
 const INSERT: &str = "INSERT INTO kinds (user_id,kind,namespace,name,`json`,is_active,created_at,updated_at) VALUES (?,'ManagedPluginGrants','default','desktop',?,1,NOW(),NOW())";
 
@@ -35,21 +34,34 @@ struct Entry {
 }
 type Catalog = BTreeMap<String, Entry>;
 struct BundleSelection {
+    enabled_by_default: bool,
     version: String,
     release: Release,
 }
 #[derive(Default, Deserialize, Serialize)]
 struct Grants {
     revision: u32,
-    plugins: BTreeMap<String, String>,
+    #[serde(deserialize_with = "read_defaults")]
+    plugins: BTreeMap<String, bool>,
+}
+
+fn read_defaults<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, bool>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Defaults(BTreeMap<String, bool>),
+        Pinned(BTreeMap<String, String>),
+    }
+    Ok(match Stored::deserialize(d)? {
+        Stored::Defaults(defaults) => defaults,
+        Stored::Pinned(old) => old.into_keys().map(|id| (id, false)).collect(),
+    })
 }
 #[derive(FromMysqlRow)]
 struct Row {
     json: Json<Grants>,
-}
-#[derive(FromMysqlRow)]
-struct Refresh {
-    grants_json: Json<Option<Grants>>,
 }
 #[derive(FromMysqlRow)]
 struct Account {
@@ -64,12 +76,12 @@ struct Target {
 struct Change {
     user_id: i32,
     revision: u32,
-    versions: BTreeMap<String, String>,
+    defaults: BTreeMap<String, bool>,
 }
 #[derive(Serialize)]
 struct Selection {
-    catalog: BTreeMap<String, Vec<String>>,
-    versions: BTreeMap<String, String>,
+    catalog: BTreeMap<String, String>,
+    defaults: BTreeMap<String, bool>,
     revision: u32,
 }
 
@@ -84,34 +96,43 @@ fn unavailable(error: impl std::fmt::Display) -> FastApiError {
 struct Snapshot {
     modified: SystemTime,
     size: u64,
-    entries: Arc<Catalog>,
+    entries: Catalog,
 }
 
-async fn catalog() -> Result<Arc<Catalog>, FastApiError> {
-    static CACHE: Mutex<Option<Snapshot>> = Mutex::new(None);
+async fn catalog() -> Result<Arc<Snapshot>, FastApiError> {
+    static CACHE: Mutex<Option<Arc<Snapshot>>> = Mutex::new(None);
     let Some(dir) = DIRECTORY.as_ref() else {
-        return Ok(Arc::default());
+        return Ok(Arc::new(Snapshot {
+            modified: SystemTime::UNIX_EPOCH,
+            size: 0,
+            entries: Catalog::new(),
+        }));
     };
     tokio::task::spawn_blocking(move || {
-        let mut cache = CACHE.lock().map_err(unavailable)?;
-        let file = std::fs::File::open(dir.join("catalog.json")).map_err(unavailable)?;
+        let mut file = std::fs::File::open(dir.join("catalog.json")).map_err(unavailable)?;
         let metadata = file.metadata().map_err(unavailable)?;
         let modified = metadata.modified().map_err(unavailable)?;
         let size = metadata.len();
+        let mut cache = CACHE.lock().map_err(unavailable)?;
         if let Some(snapshot) = cache.as_ref()
             && snapshot.modified == modified
             && snapshot.size == size
         {
-            return Ok(snapshot.entries.clone());
+            return Ok(snapshot.clone());
         }
-        let entries =
-            Arc::new(serde_json::from_reader(std::io::BufReader::new(file)).map_err(unavailable)?);
-        *cache = Some(Snapshot {
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut bytes).map_err(unavailable)?;
+        let entries: Catalog = serde_json::from_slice(&bytes).map_err(unavailable)?;
+        if entries.values().any(|entry| entry.releases.len() != 1) {
+            return Err(FastApiError::internal());
+        }
+        let snapshot = Arc::new(Snapshot {
             modified,
             size,
-            entries: Arc::clone(&entries),
+            entries,
         });
-        Ok(entries)
+        *cache = Some(snapshot.clone());
+        Ok(snapshot)
     })
     .await
     .map_err(unavailable)?
@@ -156,13 +177,16 @@ impl Grants {
     ) -> Result<BTreeMap<String, BundleSelection>, FastApiError> {
         let mut size = 0usize;
         let mut plugins = BTreeMap::new();
-        for (id, version) in &self.plugins {
-            let release = catalog
-                .get(id)
-                .and_then(|e| e.releases.get(version))
-                .ok_or_else(|| FastApiError::not_found("Unknown plugin release"))?;
-            size = size.saturating_add(release.bytes).saturating_add(1);
-            if size > 990001 {
+        for (id, enabled) in &self.plugins {
+            let Some(entry) = catalog.get(id) else {
+                continue;
+            };
+            let (version, release) = entry
+                .releases
+                .first_key_value()
+                .ok_or_else(FastApiError::internal)?;
+            size = size.saturating_add(release.bytes).saturating_add(28);
+            if size > 990028 {
                 return Err(FastApiError::detail(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     "Combined plugins exceed desktop response budget",
@@ -171,6 +195,7 @@ impl Grants {
             plugins.insert(
                 id.clone(),
                 BundleSelection {
+                    enabled_by_default: *enabled,
                     version: version.clone(),
                     release: release.clone(),
                 },
@@ -191,10 +216,11 @@ async fn list(
     Ok(Selection {
         catalog: catalog()
             .await?
+            .entries
             .iter()
-            .map(|(id, entry)| (id.clone(), entry.releases.keys().cloned().collect()))
+            .filter_map(|(id, entry)| Some((id.clone(), entry.releases.keys().next()?.clone())))
             .collect(),
-        versions: current.plugins,
+        defaults: current.plugins,
         revision: current.revision,
     })
 }
@@ -209,19 +235,21 @@ async fn save(
     let change: Change = serde_json::from_value(body).map_err(|_| {
         FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid plugin grants")
     })?;
-    let available = if change.versions.is_empty() {
-        Arc::default()
+    let available = if change.defaults.is_empty() {
+        None
     } else {
-        catalog().await?
+        Some(catalog().await?)
     };
     let next = Grants {
         revision: change
             .revision
             .checked_add(1)
             .ok_or_else(FastApiError::internal)?,
-        plugins: change.versions,
+        plugins: change.defaults,
     };
-    next.resolve(&available)?;
+    if let Some(snapshot) = &available {
+        next.resolve(&snapshot.entries)?;
+    }
     let id = change.user_id;
     let revision = change.revision;
     // Serialize the first grant too: there may not be a resource row to lock yet.
@@ -236,6 +264,16 @@ async fn save(
             }
             let row: Option<Row> = tx.fetch_optional(READ, (id,)).await?;
             if row.as_ref().map_or(0, |r| r.json.0.revision) != revision {
+                return Ok(Some(false));
+            }
+            if let Some(snapshot) = &available
+                && next.plugins.keys().any(|id| {
+                    !snapshot.entries.contains_key(id)
+                        && !row
+                            .as_ref()
+                            .is_some_and(|r| r.json.0.plugins.contains_key(id))
+                })
+            {
                 return Ok(Some(false));
             }
             if row.is_some() {
@@ -275,10 +313,27 @@ fn load(
         if plugin.id != id || plugin.version != grant.version {
             return Err(FastApiError::internal());
         }
+        plugin.enabled_by_default = grant.enabled_by_default;
         plugin.digest = digest;
         plugins.push(Arc::new(plugin));
     }
     Ok(plugins)
+}
+
+fn release_revision(
+    user_id: i32,
+    revision: u32,
+    selected: &BTreeMap<String, BundleSelection>,
+) -> Option<String> {
+    if selected.is_empty() {
+        return None;
+    }
+    let mut hashes = String::with_capacity(selected.len() * 64);
+    for selection in selected.values() {
+        hashes.push_str(&selection.release.digest);
+    }
+    let fingerprint = wegent_identity::flexible_auth::hex_sha256(hashes.as_bytes());
+    Some(format!("grants-{user_id}-{revision}-{fingerprint}"))
 }
 
 pub(crate) async fn deliver(
@@ -287,36 +342,18 @@ pub(crate) async fn deliver(
     known: Option<&str>,
 ) -> Result<crate::users_me::ManagedPlugins, FastApiError> {
     let dir = DIRECTORY.as_ref().ok_or_else(FastApiError::internal)?;
-    let prefix = format!("grants-{user_id}-");
-    let known_revision = known
-        .and_then(|s| s.strip_prefix(&prefix))
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(0);
-    let row: Option<Refresh> = state
-        .mysql
-        .fetch_optional(REFRESH, (known_revision, user_id))
-        .await
-        .map_err(unavailable)?;
-    let current = match row {
-        None => Grants::default(),
-        Some(Refresh {
-            grants_json: Json(Some(current)),
-        }) => current,
-        Some(Refresh {
-            grants_json: Json(None),
-        }) => {
-            return Ok(crate::users_me::ManagedPlugins {
-                user_id,
-                revision: None,
-                plugins: None,
-            });
-        }
-    };
-    let revision = (!current.plugins.is_empty()).then(|| format!("{prefix}{}", current.revision));
-    let plugins = if current.plugins.is_empty() {
-        Some(vec![])
+    let current = grants(&state.mysql, user_id).await?;
+    let selected = if current.plugins.is_empty() {
+        BTreeMap::new()
     } else {
-        let selected = current.resolve(catalog().await?.as_ref())?;
+        current.resolve(&catalog().await?.entries)?
+    };
+    let revision = release_revision(user_id, current.revision, &selected);
+    let plugins = if selected.is_empty() {
+        Some(vec![])
+    } else if known == revision.as_deref() {
+        None
+    } else {
         Some(
             tokio::task::spawn_blocking(move || load(dir, selected))
                 .await
@@ -355,13 +392,28 @@ mod tests {
         .unwrap();
         let mut change = Grants {
             revision: 4,
-            plugins: BTreeMap::from([("one".into(), "1.0.0".into())]),
+            plugins: BTreeMap::from([("one".into(), true)]),
         };
         let current = change.resolve(&catalog).unwrap();
         assert_eq!(current["one"].release.digest, "first");
-        change.plugins.insert("two".into(), "1.0.0".into());
-        assert!(change.resolve(&catalog).is_err());
-        change.plugins.insert("two".into(), "2.0.0".into());
+        let old: Grants = serde_json::from_value(
+            serde_json::json!({"revision":1,"plugins":{"one":"0.9.0","retired":"1.0.0"}}),
+        )
+        .unwrap();
+        let available = old.resolve(&catalog).unwrap();
+        assert_eq!(available.len(), 1);
+        assert_eq!(available["one"].version, "1.0.0");
+        assert_eq!(
+            serde_json::to_value(&old).unwrap()["plugins"],
+            serde_json::json!({"one":false,"retired":false})
+        );
+        let before = release_revision(42, 4, &current);
+        let mut upgraded = current;
+        upgraded.get_mut("one").unwrap().release.digest = "upgrade".into();
+        assert_ne!(before, release_revision(42, 4, &upgraded));
+        assert!(upgraded["one"].enabled_by_default);
+        assert!(!available["one"].enabled_by_default);
+        change.plugins.insert("two".into(), false);
         assert!(change.resolve(&catalog).is_err());
         change.plugins.clear();
         assert!(change.resolve(&catalog).unwrap().is_empty());

@@ -38,7 +38,6 @@ from app.services.workspaces.agent_access import (
     project_agent_resources,
 )
 from app.services.workspaces.resource_mapping import agent_catalog_name
-from app.services.workspaces.team_support import supported_team
 from shared.telemetry.decorators import trace_sync
 
 BotKey = tuple[int, str, str]
@@ -190,7 +189,6 @@ def list_agent_market(
         .where(
             Kind.kind == "Team",
             Kind.is_active.is_(True),
-            supported_team(db),
             ~Kind.namespace.startswith("projects/"),
             Kind.id.in_(visible),
         )
