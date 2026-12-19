@@ -137,6 +137,7 @@
     "stopping": "正在等待当前批次结束…",
     "stopped": "删除已停止，分组和剩余任务已保留。",
     "stoppedUnconfirmed": "已停止发送删除批次，分组已保留。",
+    "retryExhausted": "已完成 {{count}} 轮删除，分组已保留。需要继续时，请重新打开删除弹窗。",
     "unconfirmed_one": "有 {{count}} 个任务的删除结果尚未确认。",
     "unconfirmed_other": "有 {{count}} 个任务的删除结果尚未确认。",
     "skipped_one": "有 {{count}} 个任务已不在删除范围内。",

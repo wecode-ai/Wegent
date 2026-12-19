@@ -27,7 +27,11 @@ import { useTaskSession } from '@/features/tasks/session/TaskSession'
 import { getFirstSearchParam } from '@/lib/search-params'
 import { dispatchProjectTasksChangedEvent } from '../events'
 import { useProjectContext } from '../contexts/projectContext'
-import { runProjectDeletionBatches, type ProjectDeletionProgress } from '../projectDeletionBatches'
+import {
+  MAX_DELETION_PASSES,
+  runProjectDeletionBatches,
+  type ProjectDeletionProgress,
+} from '../projectDeletionBatches'
 import { ProjectWithTasks } from '@/types/api'
 
 type DeletionStatus =
@@ -37,6 +41,7 @@ type DeletionStatus =
   | 'stopping'
   | 'stopped'
   | 'blocked'
+  | 'exhausted'
   | 'finalizing'
   | 'limited'
 
@@ -108,7 +113,12 @@ function ProjectDeleteConfirmation({
 
   useEffect(() => {
     if (status === 'loading' || status === 'running') stopButton.current?.focus()
-    if (status === 'stopped' || status === 'blocked' || status === 'limited') {
+    if (
+      status === 'stopped' ||
+      status === 'blocked' ||
+      status === 'exhausted' ||
+      status === 'limited'
+    ) {
       closeButton.current?.focus()
     }
   }, [status])
@@ -116,20 +126,18 @@ function ProjectDeleteConfirmation({
   const exceedsLimit = (taskCount ?? 0) > MAX_TASKS_PER_DELETION
   const stopped = status === 'stopped'
   const blocked = status === 'blocked'
+  const exhausted = status === 'exhausted'
+  const deletionEnded = stopped || blocked || exhausted
   const limitedDeletionComplete = status === 'limited'
   const deletedCount = progress?.deleted ?? 0
   const canRetryFolderRemoval = progress !== null && progress.remaining === 0
-  const isDeleting = status !== 'idle' && !stopped && !blocked && !limitedDeletionComplete
+  const isDeleting = status !== 'idle' && !deletionEnded && !limitedDeletionComplete
   const showStop =
     status === 'running' ||
     status === 'stopping' ||
     (status === 'loading' && deleteTasks && !canRetryFolderRemoval)
   const showProgress =
-    showStop ||
-    stopped ||
-    blocked ||
-    status === 'finalizing' ||
-    (canRetryFolderRemoval && deletionError)
+    showStop || deletionEnded || status === 'finalizing' || (canRetryFolderRemoval && deletionError)
 
   const stopDeletion = () => {
     if (!stopSignal.current) return
@@ -209,6 +217,10 @@ function ProjectDeleteConfirmation({
         setStatus('blocked')
         return
       }
+      if (result.remaining > 0) {
+        setStatus('exhausted')
+        return
+      }
       if (scopeExceedsLimit) {
         setStatus('limited')
         return
@@ -229,7 +241,12 @@ function ProjectDeleteConfirmation({
       stopSignal.current = null
       if (mounted.current) {
         setStatus(current =>
-          current === 'stopped' || current === 'blocked' || current === 'limited' ? current : 'idle'
+          current === 'stopped' ||
+          current === 'blocked' ||
+          current === 'exhausted' ||
+          current === 'limited'
+            ? current
+            : 'idle'
         )
         if (!isCurrent()) {
           onOpenChange(false)
@@ -249,7 +266,7 @@ function ProjectDeleteConfirmation({
       ? t('delete.confirmLimited', { count: MAX_TASKS_PER_DELETION })
       : t('delete.confirmAll', { count: taskCount ?? 0 })
   const skippedCount = progress ? progress.total - progress.remaining - progress.deleted : 0
-  const unconfirmedCount = stopped || blocked ? (progress?.unconfirmed ?? 0) : 0
+  const unconfirmedCount = deletionEnded ? (progress?.unconfirmed ?? 0) : 0
   const progressPercent = progress?.total
     ? ((progress.deleted + skippedCount) / progress.total) * 100
     : 0
@@ -321,6 +338,7 @@ function ProjectDeleteConfirmation({
                           ? 'delete.requestRejectedUnconfirmed'
                           : 'delete.requestRejected'
                       )}
+                    {exhausted && t('delete.retryExhausted', { count: MAX_DELETION_PASSES })}
                     {status === 'finalizing' && t('delete.finalizing')}
                     {status === 'running' &&
                       (progress.batchSize
@@ -377,13 +395,13 @@ function ProjectDeleteConfirmation({
           ) : (
             <AlertDialogCancel ref={closeButton} disabled={isDeleting}>
               {t(
-                hasNewTasks || limitedDeletionComplete || stopped || blocked
+                hasNewTasks || limitedDeletionComplete || deletionEnded
                   ? 'common:actions.close'
                   : 'delete.cancel'
               )}
             </AlertDialogCancel>
           )}
-          {!hasNewTasks && !limitedDeletionComplete && !stopped && !blocked && !showStop && (
+          {!hasNewTasks && !limitedDeletionComplete && !deletionEnded && !showStop && (
             <Button
               data-testid="project-delete-confirm"
               variant="destructive"

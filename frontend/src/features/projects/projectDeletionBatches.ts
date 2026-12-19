@@ -5,13 +5,14 @@ import { ApiError } from '@/apis/client'
 import type { taskApis } from '@/apis/tasks'
 
 const BATCH_SIZE = 10
+export const MAX_DELETION_PASSES = 3
 const BATCH_INTERVAL_MS = 50
 const RETRY_BATCH_INTERVAL_MS = 1_000
 const PROGRESS_REFRESH_MS = 5_000
 const MAX_RETRY_DELAY_MS = 30_000
 const MAX_STATUS_CHECK_IDS = 50
 const MAX_FAILED_REQUEST_GAP_MS = 5_000
-const REJECTED_REQUEST_STATUSES = new Set([400, 401, 403, 405, 422])
+const REJECTED_REQUEST_STATUSES = new Set([400, 401, 403, 404, 405, 410, 413, 415, 422])
 
 type BatchResult = Awaited<ReturnType<typeof taskApis.bulkDeleteProjectTasks>>
 
@@ -137,7 +138,6 @@ export async function runProjectDeletionBatches({
   let pending = targetIds
   let batchDelay = 0
   let retryDelay = PROGRESS_REFRESH_MS
-  let batchSize = BATCH_SIZE
   let requestFailureGap = 0
   let requestRejected = false
   publish()
@@ -152,13 +152,21 @@ export async function runProjectDeletionBatches({
     void startStatusCheck(ids, true)
   }, PROGRESS_REFRESH_MS)
   try {
-    while (pending.length && pendingIds.size && canSend() && !requestRejected) {
+    for (
+      let pass = 0;
+      pass < MAX_DELETION_PASSES &&
+      pending.length &&
+      pendingIds.size &&
+      canSend() &&
+      !requestRejected;
+      pass++
+    ) {
       const remainingBeforePass = pendingIds.size
       const nextPass: string[] = []
-      const interval = pending === targetIds ? BATCH_INTERVAL_MS : RETRY_BATCH_INTERVAL_MS
-      for (let start = 0; start < pending.length; start += batchSize) {
+      const interval = pass === 0 ? BATCH_INTERVAL_MS : RETRY_BATCH_INTERVAL_MS
+      for (let start = 0; start < pending.length; start += BATCH_SIZE) {
         if (!canSend() || !pendingIds.size) break
-        const candidates = pending.slice(start, start + batchSize)
+        const candidates = pending.slice(start, start + BATCH_SIZE)
         if (!candidates.some(id => pendingIds.has(id))) continue
         if (batchDelay) await waitForBatch(batchDelay, batchWait.signal)
         if (!canSend()) break
@@ -221,16 +229,16 @@ export async function runProjectDeletionBatches({
         batchDelay = Math.max(interval, requestFailureGap)
       }
 
-      pending = nextPass
+      // Give later IDs a chance if the server stopped each retry batch early.
+      pending =
+        pass === MAX_DELETION_PASSES - 2 && pendingIds.size === remainingBeforePass
+          ? nextPass.reverse()
+          : nextPass
       batchDelay = Math.max(retryDelay, requestFailureGap)
-      if (pendingIds.size < remainingBeforePass) {
-        retryDelay = PROGRESS_REFRESH_MS
-      } else {
-        // The backend can stop a batch at its first blocked task. Smaller
-        // retry batches let later tasks make progress even if that ID fails.
-        batchSize = Math.max(1, Math.floor(batchSize / 2))
-        retryDelay = Math.min(retryDelay * 2, MAX_RETRY_DELAY_MS)
-      }
+      retryDelay =
+        pendingIds.size < remainingBeforePass
+          ? PROGRESS_REFRESH_MS
+          : Math.min(retryDelay * 2, MAX_RETRY_DELAY_MS)
     }
   } finally {
     clearInterval(progressTimer)

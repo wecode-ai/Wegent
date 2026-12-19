@@ -137,6 +137,7 @@
     "stopping": "Waiting for the current batch to finish…",
     "stopped": "Deletion stopped. The folder and remaining tasks were kept.",
     "stoppedUnconfirmed": "Sending deletion batches has stopped. The folder was kept.",
+    "retryExhausted": "Deletion stopped after {{count}} rounds. The folder was kept. Open this dialog again to continue.",
     "unconfirmed_one": "The result for {{count}} task is still unconfirmed.",
     "unconfirmed_other": "The results for {{count}} tasks are still unconfirmed.",
     "skipped_one": "{{count}} task was outside the deletion scope when processed.",
