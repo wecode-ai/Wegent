@@ -30,9 +30,12 @@ async fn issue_reply_projection_reauthorizes_the_exact_late_completion() -> Resu
             wegent_project_coordination::cloud_projects::project_permission_statement(8, 1001);
         let access: Option<(i64, i64)> = mysql.fetch_optional(&statement, ()).await?;
         assert_eq!(access, Some((2001, 2)), "approved Developer");
+        crate::socketio::project_chat_messages::verify_comment_receipt(mysql).await?;
         wegent_runtime_execution::runtime_projection::verify_public_reply(mysql).await?;
         let revoked: Option<(i64, i64)> = mysql.fetch_optional(&statement, ()).await?;
         assert_eq!(revoked, None, "revoked Developer");
+        wegent_project_coordination::loop_item_executions::verify_revocation_scope(mysql).await?;
+        crate::cloud_projects::issue_creation::tests::verify_legacy_project_creation(mysql).await?;
         Ok(())
     })
     .await
@@ -225,6 +228,7 @@ async fn verify(mysql: &MysqlService) -> Result<()> {
     verify_permission_data(mysql).await?;
     crate::socketio::issue_timestamp_tests::verify(mysql).await?;
     crate::socketio::project_chat_messages::verify_source_resolution(mysql).await?;
+    crate::background_jobs::robot::authority::verify_revocation_sweep(mysql).await?;
     crate::background_jobs::robot::verify_issue_activity_projection(mysql).await?;
     crate::socketio::verify_reconnect_projection(mysql).await?;
     crate::socketio::verify_late_human_reply_projection(mysql).await?;

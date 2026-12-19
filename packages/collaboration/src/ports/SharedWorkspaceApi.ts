@@ -50,6 +50,7 @@ export interface WorkspaceProjectCreateInput {
 }
 
 export interface WorkspaceProjectUpdateInput {
+  feedbackReporters?: import("../project-manage/types").FeedbackReporterScope;
   version: number;
   tagChange?: { source: string; target: string | null };
   name?: string;
@@ -1347,7 +1348,7 @@ export interface WeworkWorkspaceRuntimePort {
       dispatchRoundId: string;
       assignmentId: string;
     } | null,
-  ): Promise<void>;
+  ): Promise<WorkspaceRuntimeTaskAddress | void>
   unbindTask(issueId: string, task: WorkspaceRuntimeTaskAddress): Promise<void>;
   unbindCloudContext(task: WorkspaceRuntimeTaskAddress): Promise<void>;
   trackProjectTask(

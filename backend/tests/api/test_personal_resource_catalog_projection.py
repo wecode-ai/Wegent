@@ -14,6 +14,7 @@ from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from app.models.delivery import ProjectChatAgent
+from app.models.kind import Kind
 from app.models.loop_item_execution import LoopItemExecution
 from app.models.namespace import Namespace
 from app.models.resource_member import ResourceMember
@@ -24,6 +25,7 @@ from app.services.workspaces import agent_market
 from app.services.workspaces.agent_access import project_agent_resources
 from app.services.workspaces.agent_market import list_agent_market
 from app.services.workspaces.personal_resources import WorkspacePersonalResourceService
+from app.services.workspaces.team_support import supported_team
 from tests.api.test_personal_resources_queries import _catalog, _kind
 from tests.api.test_workspace_collaboration_api import (
     _auth,
@@ -87,7 +89,16 @@ async def test_light_catalog_does_not_read_execution_dependencies(
     record_property("catalog_selects", len(statements))
 
 
-def test_market_checks_all_members_and_resolves_private_shell_aliases(
+def _supported_names(db: Session, owner: int) -> list[str]:
+    return [
+        name
+        for (name,) in db.query(Kind.name).filter(
+            Kind.user_id == owner, Kind.kind == "Team", supported_team(db)
+        )
+    ]
+
+
+def test_market_lists_mixed_teams_but_authorization_checks_all_members(
     test_db: Session, test_user: User
 ) -> None:
     owner = test_user.id
@@ -103,7 +114,11 @@ def test_market_checks_all_members_and_resolves_private_shell_aliases(
         ]
     )
     test_db.flush()
-    assert [row["name"] for row in list_agent_market(test_db, owner)] == ["solo"]
+    assert [row["name"] for row in list_agent_market(test_db, owner)] == [
+        "mixed",
+        "solo",
+    ]
+    assert _supported_names(test_db, owner) == ["solo"]
 
 
 @pytest.mark.parametrize("scope", ["user", "namespace", "group"])
@@ -132,15 +147,16 @@ def test_unsupported_shell_scopes(test_db, test_user, test_admin_user, scope):
             )
         )
         test_db.flush()
-    assert not list_agent_market(test_db, owner)
+    assert [row["team_id"] for row in list_agent_market(test_db, owner)] == [team.id]
+    assert not _supported_names(test_db, owner)
     catalog = WorkspacePersonalResourceService()._load_personal_resource_catalog(
         test_db, owner, False
     )
-    assert not catalog.agents
+    assert [agent["team_id"] for agent in catalog.agents] == [team.id]
 
 
 @pytest.mark.parametrize("namespace", ["default", "shared-runtime"])
-def test_market_resolves_public_and_group_bots(
+def test_authorization_resolves_public_and_group_bots(
     test_db: Session, test_user: User, test_admin_user: User, namespace: str
 ) -> None:
     owner = test_user.id
@@ -158,29 +174,25 @@ def test_market_resolves_public_and_group_bots(
     team = _kind(owner, "Team", "mixed", {"members": [member]})
     test_db.add_all([bot, team])
     test_db.flush()
-    assert not list_agent_market(test_db, owner)
+    assert [row["team_id"] for row in list_agent_market(test_db, owner)] == [team.id]
+    assert not _supported_names(test_db, owner)
     catalog = WorkspacePersonalResourceService()._load_personal_resource_catalog(
         test_db, owner, False
     )
-    assert not catalog.agents
+    assert [agent["team_id"] for agent in catalog.agents] == [team.id]
     if public:
-        # An untyped personal Shell must not mask the builtin in the light catalog.
+        # An untyped personal Shell must not mask the builtin.
         test_db.add(_kind(owner, "Shell", "Dify", {}))
         test_db.flush()
-        assert not list_agent_market(test_db, owner)
-        assert (
-            not WorkspacePersonalResourceService()
-            ._load_personal_resource_catalog(test_db, owner, False)
-            .agents
-        )
+        assert not _supported_names(test_db, owner)
 
         private = _kind(owner, "Bot", "worker", {"shellRef": {"name": "Chat"}})
         test_db.add(private)
         test_db.flush()
-        assert [row["name"] for row in list_agent_market(test_db, owner)] == ["mixed"]
+        assert _supported_names(test_db, owner) == ["mixed"]
         private.is_active = False
         test_db.flush()
-        assert not list_agent_market(test_db, owner)
+        assert not _supported_names(test_db, owner)
 
 
 def test_market_work_is_independent_of_unrelated_resources(
@@ -265,7 +277,7 @@ def test_light_catalog_keeps_scope_names_and_devices_without_unused_bindings(
     metadata: object,
 ) -> None:
     """
-    Preserve owned-resource visibility and names while retaining the legacy response.
+    Preserve owned-resource visibility, stable deletion names and display names.
     """
     monkeypatch.setattr(
         "app.core.cache.cache_manager.mget_or_raise", AsyncMock(return_value={})
@@ -289,6 +301,8 @@ def test_light_catalog_keeps_scope_names_and_devices_without_unused_bindings(
         {
             "id": str(team.id),
             "team_id": team.id,
+            "technical_name": team.name,
+            "shared": False,
             "name": (
                 "Review Agent"
                 if metadata == {"displayName": "Review Agent"}
@@ -311,6 +325,8 @@ def test_light_catalog_keeps_scope_names_and_devices_without_unused_bindings(
         )
         assert original.status_code == 200
         assert original.json()["agents"][0]["status"] == "unavailable"
+        assert original.json()["agents"][0]["technical_name"] == team.name
+        assert original.json()["agents"][0]["shared"] is False
         assert original.json()["agents"][0]["execution_environment_ids"] == [
             str(device.id)
         ]

@@ -23,8 +23,8 @@ import { useTranslation } from '@/hooks/useTranslation'
 
 interface Selection {
   revision: number
-  catalog: Record<string, string[]>
-  versions: Record<string, string>
+  catalog: Record<string, string>
+  defaults: Record<string, boolean>
 }
 
 const endpoint = '/admin/managed-plugins'
@@ -34,7 +34,6 @@ export function ManagedPluginDialog({ user, close }: { user: AdminUser; close: (
   const [draft, setDraft] = useState<Selection>()
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
-  const [openId, setOpenId] = useState<string>()
   const [page, setPage] = useState(0)
   const [reload, setReload] = useState(0)
   const [loaded, setLoaded] = useState<Selection>()
@@ -56,15 +55,10 @@ export function ManagedPluginDialog({ user, close }: { user: AdminUser; close: (
   const ids = useMemo(
     () =>
       loaded
-        ? Array.from(new Set([...Object.keys(loaded.catalog), ...Object.keys(loaded.versions)]))
+        ? Array.from(new Set([...Object.keys(loaded.catalog), ...Object.keys(loaded.defaults)]))
         : [],
     [loaded]
   )
-  const history = useMemo(() => {
-    if (!openId || !loaded) return []
-    const order = new Intl.Collator('en', { numeric: true })
-    return [...(loaded.catalog[openId] ?? [])].sort((a, b) => order.compare(b, a))
-  }, [loaded, openId])
   const pageSize = 10
   const save = async () => {
     if (!draft || saving) return
@@ -73,7 +67,7 @@ export function ManagedPluginDialog({ user, close }: { user: AdminUser; close: (
       await apiClient.put(endpoint, {
         user_id: user.id,
         revision: draft.revision,
-        versions: draft.versions,
+        defaults: draft.defaults,
       })
       close()
     } catch {
@@ -122,8 +116,12 @@ export function ManagedPluginDialog({ user, close }: { user: AdminUser; close: (
         ) : (
           <div className="max-h-[50vh] space-y-3 overflow-y-auto">
             {ids.slice(page * pageSize, (page + 1) * pageSize).map(id => {
-              const versions = data.catalog[id] ?? []
-              const selected = data.versions[id]
+              const version = Object.hasOwn(data.catalog, id) ? data.catalog[id] : undefined
+              const selected = Object.hasOwn(data.defaults, id)
+                ? data.defaults[id]
+                  ? 'on'
+                  : 'optional'
+                : 'off'
               return (
                 <div key={id} className="space-y-1">
                   <label className="break-all text-sm" htmlFor={'plugin-' + id}>
@@ -131,13 +129,12 @@ export function ManagedPluginDialog({ user, close }: { user: AdminUser; close: (
                   </label>
                   <Select
                     disabled={saving}
-                    onOpenChange={open => setOpenId(open ? id : undefined)}
-                    value={selected ?? 'off'}
+                    value={selected}
                     onValueChange={value => {
-                      const next = { ...data.versions }
+                      const next = { ...data.defaults }
                       if (value === 'off') delete next[id]
-                      else next[id] = value
-                      setDraft({ ...data, versions: next })
+                      else next[id] = value === 'on'
+                      setDraft({ ...data, defaults: next })
                     }}
                   >
                     <SelectTrigger
@@ -145,27 +142,22 @@ export function ManagedPluginDialog({ user, close }: { user: AdminUser; close: (
                       id={'plugin-' + id}
                       data-testid={'plugin-grant-' + id}
                     >
-                      <SelectValue>{selected ?? t('managed_plugins.off')}</SelectValue>
+                      <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem data-testid={'plugin-off-' + id} value="off">
                         {t('managed_plugins.off')}
                       </SelectItem>
-                      {selected && !versions.includes(selected) && (
-                        <SelectItem disabled value={selected}>
-                          {selected} ({t('managed_plugins.missing')})
-                        </SelectItem>
-                      )}
-                      {openId === id &&
-                        history.map(version => (
-                          <SelectItem
-                            key={version}
-                            data-testid={'plugin-' + id + '-' + version}
-                            value={version}
-                          >
-                            {version}
-                          </SelectItem>
-                        ))}
+                      <SelectItem
+                        data-testid={'plugin-optional-' + id}
+                        value="optional"
+                        disabled={!version}
+                      >
+                        {t('managed_plugins.optional')} ({version ?? t('managed_plugins.missing')})
+                      </SelectItem>
+                      <SelectItem data-testid={'plugin-on-' + id} value="on" disabled={!version}>
+                        {t('managed_plugins.on')} ({version ?? t('managed_plugins.missing')})
+                      </SelectItem>
                     </SelectContent>
                   </Select>
                 </div>

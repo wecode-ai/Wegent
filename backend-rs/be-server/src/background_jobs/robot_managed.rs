@@ -295,6 +295,10 @@ pub(crate) async fn authorize_turn(
     authority::authorized(app, &row).await
 }
 
+fn may_deliver(row: &Execution) -> bool {
+    !super::model::revoked_cancellation(&row.status, &row.execution_note)
+}
+
 async fn settle(
     app: &AppState,
     row: &Execution,
@@ -317,12 +321,21 @@ async fn settle(
         let Some(issue) = store::locked(tx,"task",&row.loop_item_id).await? else { return Ok(projection::Effects::default()) };
         let current: Option<Execution> = tx.fetch_optional(format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=? FOR UPDATE"),(row.id,)).await?;
         let Some(current) = current.filter(|current| current.version == row.version && current.runtime_task_id == row.runtime_task_id && matches!(current.status.as_str(),"claimed"|"running"|"cancel_requested")) else { return Ok(projection::Effects::default()) };
-        let authorized = authority::authorized_on(app,&mut &mut *tx,&current,Some(&issue)).await
+        // Regranting a resource cannot revive a revoked attempt.
+        let authorized = may_deliver(&current) && authority::authorized_on(app,&mut &mut *tx,&current,Some(&issue)).await
             .map_err(|error|brz_mysql::MysqlError::InvalidQuery{reason:error.to_string()})?;
-        let (status, detail) = if authorized { (status, detail) } else { ("cancelled", "Execution authorization revoked") };
         let observed = if status == "completed" { "succeeded" } else { status };
-        tx.execute("UPDATE loop_item_executions SET status=?,completed_at=UTC_TIMESTAMP(6),observed_state=?,observed_at=UTC_TIMESTAMP(6),sync_state='in_sync',version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(status,observed,current.id)).await?;
-        projection::terminal_on(tx,app,&current,status,detail,"managed_task_completed",chrono::Utc::now().naive_utc(),true).await
+        let mut current = current;
+        let (status, detail, note) = if authorized {
+            (status, detail, "managed_task_completed")
+        } else {
+            if may_deliver(&current) {
+                current.execution_note = format!("{}issue_or_resource_unavailable", wegent_project_coordination::loop_item_executions::REVOCATION_NOTE_PREFIX);
+            }
+            ("cancelled", "", super::model::AUTHORIZATION_REVOKED)
+        };
+        tx.execute("UPDATE loop_item_executions SET status=?,completed_at=UTC_TIMESTAMP(6),observed_state=?,observed_at=UTC_TIMESTAMP(6),sync_state='in_sync',execution_note=?,termination_reason=IF(?,termination_reason,?),version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(status,observed,current.execution_note.as_str(),authorized,note,current.id)).await?;
+        projection::terminal_on(tx,app,&current,status,detail,note,chrono::Utc::now().naive_utc(),true).await
     }).await?;
     projection::publish(app, effects).await
 }
@@ -444,6 +457,17 @@ mod tests {
             start_requested_at: None,
             completed_at: None,
         }
+    }
+
+    #[test]
+    fn regranting_access_cannot_publish_a_revoked_managed_attempt() {
+        let mut row = execution();
+        row.status = "cancel_requested".into();
+        row.execution_note = "Runtime cancellation requested".into();
+        assert!(may_deliver(&row));
+        row.execution_note =
+            "Collaboration authorization revoked: issue_or_resource_unavailable".into();
+        assert!(!may_deliver(&row));
     }
 
     #[test]

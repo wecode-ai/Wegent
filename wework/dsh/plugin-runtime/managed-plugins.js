@@ -1,42 +1,89 @@
-import { createHash, createPublicKey, verify as verifySignature } from 'node:crypto'
-import keys from './managed-trust.json' with { type: 'json' }
+import { createHash } from 'node:crypto'
 
-const releaseKeys = new Map(keys.map(({ id, publicKey }) => [id, publicKey]))
 const leaseMs = 300000
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
-function verify({ id, version, host, client, signature }, trusted) {
-  if (
-    !trusted.has(id) ||
-    typeof version !== 'string' ||
-    !/^\d+\.\d+\.\d+$/.test(version) ||
-    typeof host !== 'string' ||
-    typeof client !== 'string' ||
-    typeof signature !== 'string' ||
-    !/^[A-Za-z0-9+/]{86}==$/.test(signature)
-  )
-    throw Error('Untrusted module')
-  const key = createPublicKey(trusted.get(id))
-  const payload = Buffer.from(JSON.stringify([id, version, host, client]))
-  if (
-    key.asymmetricKeyType !== 'ed25519' ||
-    !verifySignature(null, payload, key, Buffer.from(signature, 'base64'))
-  )
-    throw Error('Untrusted module')
-  return createHash('sha256').update(payload).digest('hex')
+async function readManifest(response) {
+  const reader = response.body?.getReader()
+  if (!reader || !response.ok) throw Error('Module request failed')
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  let remaining = 1000000
+  let text = ''
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) return JSON.parse(text + decoder.decode())
+      remaining -= value.byteLength
+      if (remaining < 0) throw Error('Module response too large')
+      text += decoder.decode(value, { stream: true })
+    }
+  } finally {
+    await reader.cancel()
+  }
 }
 
-export function registerManagedPlugins(ctx, service, trusted = releaseKeys) {
-  if (!trusted.size) return
+function validate(plugins) {
+  if (!Array.isArray(plugins)) throw Error('Invalid manifest')
+  const seen = new Set()
+  for (const { id, version, host, client, enabled_by_default } of plugins) {
+    if (
+      typeof id !== 'string' ||
+      !/^[a-z][a-z0-9-]{0,63}$/.test(id) ||
+      typeof version !== 'string' ||
+      !/^\d+\.\d+\.\d+$/.test(version) ||
+      typeof host !== 'string' ||
+      typeof client !== 'string' ||
+      typeof enabled_by_default !== 'boolean' ||
+      seen.has(id)
+    )
+      throw Error('Invalid managed plugin')
+    seen.add(id)
+  }
+}
+
+async function assertAccount(desktop, apiBaseUrl, userId) {
+  const { cloudConnection } = await desktop.preferences.get()
+  if (
+    !apiBaseUrl ||
+    !Number.isSafeInteger(userId) ||
+    userId <= 0 ||
+    cloudConnection?.apiBaseUrl !== apiBaseUrl ||
+    cloudConnection.user?.id !== userId
+  )
+    throw Error('Invalid account')
+}
+
+// Only fetch code from the saved account. RPC callers cannot supply modules.
+async function fetchGrants(desktop, { apiBaseUrl, userId, token }, revision, request, signal) {
+  await assertAccount(desktop, apiBaseUrl, userId)
+  const url = new URL(apiBaseUrl + '/users/me/managed-plugins')
+  if (!['https:', 'http:'].includes(url.protocol) || !token) throw Error('Invalid connection')
+  if (revision) url.searchParams.set('revision', revision)
+  const body = await readManifest(
+    await request(url, {
+      headers: { Authorization: 'Bearer ' + token },
+      redirect: 'error',
+      cache: 'no-store',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+    })
+  )
+  if (body.user_id !== userId) throw Error('Invalid account')
+  await assertAccount(desktop, apiBaseUrl, userId)
+  return body
+}
+
+export function registerManagedPlugins(ctx, service, request = fetch) {
   let active
   let pending = Promise.resolve()
   let closed = false
+  let fetching
 
   async function clear() {
     const previous = active
     active = undefined
     if (!previous) return
     clearTimeout(previous.timer)
-    await Promise.all(previous.fibers.map(fiber => fiber.dispose()))
+    await Promise.all(Array.from(previous.fibers.values(), fiber => fiber.dispose()))
   }
 
   function enqueue(operation) {
@@ -46,71 +93,104 @@ export function registerManagedPlugins(ctx, service, trusted = releaseKeys) {
   }
 
   function renew(owner) {
-    if (!active || active.owner !== owner) return false
     clearTimeout(active.timer)
-    const timer = setTimeout(
+    active.timer = setTimeout(
       () =>
         void enqueue(() => {
-          if (active?.timer === timer) return clear()
+          if (active?.owner === owner) return clear()
         }),
       leaseMs
     )
-    active.timer = timer
-    return true
   }
 
-  async function sync({ owner, userId, apiBaseUrl, plugins }) {
-    if (
-      closed ||
-      !owner ||
-      !Number.isInteger(userId) ||
-      typeof apiBaseUrl !== 'string' ||
-      !Array.isArray(plugins) ||
-      plugins.length > trusted.size
-    )
-      throw Error('Invalid session')
-    const hashes = plugins.map(plugin => verify(plugin, trusted))
-    if (new Set(plugins.map(plugin => plugin.id)).size !== hashes.length)
-      throw Error('Duplicate module')
-    const key = JSON.stringify([userId, apiBaseUrl, hashes])
-    if (key !== active?.key) {
-      await clear()
-      if (!plugins.length) return []
-      active = { key, fibers: [] }
-      try {
-        for (const { host, version } of plugins) {
-          const module = await import(
-            'data:text/javascript;base64,' + Buffer.from(host).toString('base64')
-          )
-          const fiber = ctx.plugin(module, { userId, apiBaseUrl, version })
-          active.fibers.push(fiber)
-          await fiber
-        }
-      } catch (error) {
-        await clear()
-        throw error
-      }
+  async function reconcile(selected, config) {
+    const keep = new Set(selected.map(p => p.hash))
+    for (const [hash, fiber] of active.fibers) {
+      if (keep.has(hash)) continue
+      active.fibers.delete(hash)
+      await fiber.dispose()
     }
-    active.owner = owner
+    for (const { hash, host, version } of selected) {
+      if (active.fibers.has(hash)) continue
+      const module = await import(
+        'data:text/javascript;base64,' + Buffer.from(host).toString('base64')
+      )
+      const fiber = ctx.plugin(module, { ...config, version })
+      active.fibers.set(hash, fiber)
+      await fiber
+    }
+  }
+
+  async function sync(input, signal) {
+    const { owner, userId, apiBaseUrl, change } = input
+    if (closed || typeof owner !== 'string' || !owner || 'plugins' in input)
+      throw Error('Invalid session')
+    const desktop = ctx.get('weworkDesktop')
+    const scope = digest([apiBaseUrl, userId])
+    const revision = active?.owner === owner && active.scope === scope ? active.revision : undefined
+    const body = await fetchGrants(desktop, input, revision, request, signal)
+    signal.throwIfAborted()
+    if (revision && body.plugins === null && !change) {
+      renew(owner)
+      return null
+    }
+    const unchanged = revision && body.plugins === null
+    const plugins = unchanged ? active.plugins : body.plugins
+    if (!unchanged) {
+      validate(plugins)
+      for (const p of plugins) p.hash = digest([p.id, p.version, p.host, p.client])
+    }
+    const key = 'managed.' + scope
+    const choices = new Map(JSON.parse((await desktop.secureStorage.get(key)) ?? '[]'))
+    if (change) {
+      if (typeof change.enabled !== 'boolean' || !plugins.some(p => p.id === change.id))
+        throw Error('Invalid choice')
+      choices.set(change.id, change.enabled)
+      await desktop.secureStorage.set(key, JSON.stringify([...choices]))
+    }
+    signal.throwIfAborted()
+    const selected = plugins.filter(p => (choices.get(p.id) ?? p.enabled_by_default) === true)
+    if (active?.scope !== scope || active.owner !== owner) await clear()
+    active ??= { scope, owner, fibers: new Map() }
+    try {
+      await reconcile(selected, { userId, apiBaseUrl })
+      signal.throwIfAborted()
+    } catch (error) {
+      await clear()
+      throw error
+    }
+    active.plugins = plugins
+    active.revision = unchanged ? revision : body.revision
     renew(owner)
-    return hashes
+    const enabled = new Set(selected.map(p => p.id))
+    return {
+      items: plugins.map(({ id, version }) => ({ id, version, enabled: enabled.has(id) })),
+      clients: selected.map(({ client, hash }) => ({ client, hash })),
+    }
   }
 
   service.register(ctx, {
     id: 'managed-plugins',
     methods: {
-      renew: ({ owner }) => enqueue(() => renew(owner)),
-      sync: input => enqueue(() => sync(input)),
-      release: ({ owner }) =>
-        enqueue(async () => {
+      sync: input => {
+        fetching?.controller.abort()
+        const controller = new AbortController()
+        fetching = { owner: input.owner, controller }
+        return enqueue(() => sync(input, controller.signal))
+      },
+      release: ({ owner }) => {
+        if (fetching?.owner === owner) fetching.controller.abort()
+        return enqueue(async () => {
           if (active?.owner === owner) await clear()
           return true
-        }),
+        })
+      },
     },
   })
   ctx.effect(
     () => () => {
       closed = true
+      fetching?.controller.abort()
       return enqueue(clear)
     },
     'Dispose managed modules'

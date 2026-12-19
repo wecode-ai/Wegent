@@ -4,7 +4,7 @@ import { isJsonObject, LocalJsonReadError, readLocalJson } from '../runtime/loca
 
 export class PreferencesStore {
   private operation = Promise.resolve()
-  private closed = false
+  protected closed = false
   private failure: LocalJsonReadError | null = null
   private readonly writes = new Set<Promise<unknown>>()
   private closing?: Promise<void>
@@ -135,7 +135,10 @@ export class PreferencesStore {
   }
 
   private trackWrite<Result>(operation: () => Promise<Result>): Promise<Result> {
-    const result = this.serial(operation)
+    return this.trackPendingWrite(this.serial(operation))
+  }
+
+  protected trackPendingWrite<Result>(result: Promise<Result>): Promise<Result> {
     this.writes.add(result)
     const done = () => this.writes.delete(result)
     void result.then(done, done)

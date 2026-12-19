@@ -56,10 +56,7 @@ type AiChatModalProps = {
     localProject: ProjectWithTasks | null,
     deviceWorkspaceId: number | null
   ) => Promise<void> | void
-  prepareTask?: (
-    address: RuntimeTaskAddress,
-    localProject: ProjectWithTasks | null
-  ) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>
+  prepareTask?: UseProjectRuntimeTaskComposerOptions['prepareTask']
   embedded?: boolean
   issueRun?: IssueConversationRun
   resolveTaskInput?: UseProjectRuntimeTaskComposerOptions['resolveTaskInput']

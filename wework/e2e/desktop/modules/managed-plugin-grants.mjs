@@ -1,19 +1,19 @@
 import assert from 'node:assert/strict'
-import { generateKeyPairSync, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { publish } from '../../../scripts/publish-managed-plugin.mjs'
 
 export async function verifyManagedPluginGrants(cloud, root) {
   const source = join(root, 'source')
-  const { privateKey } = generateKeyPairSync('ed25519')
   await mkdir(source, { recursive: true })
-  for (const version of ['1.0.0', '2.0.0']) {
+  const deploy = async version => {
     await writeFile(join(source, 'manifest.json'), JSON.stringify({ id: 'sample', version }))
     await writeFile(join(source, 'host.mjs'), 'export function apply() {}')
     await writeFile(join(source, 'client.mjs'), 'export function apply() {}')
-    await publish(source, root, privateKey)
+    await publish(source, root)
   }
+  await deploy('1.0.0')
   const request = async (path, method = 'GET', body, token = cloud.authToken, status = 200) => {
     const response = await fetch(cloud.backendUrl + '/api' + path, {
       method,
@@ -39,26 +39,31 @@ export async function verifyManagedPluginGrants(cloud, root) {
   const current = '/users/me/managed-plugins'
   const manifest = revision =>
     request(current + (revision ? '?revision=' + revision : ''), 'GET', undefined, token)
-  const change = (revision, versions) => ({ user_id: user.id, revision, versions })
+  const change = (revision, defaults) => ({ user_id: user.id, revision, defaults })
   await request(query, 'GET', undefined, token, 403)
-  await request(admin, 'PUT', change(0, { sample: '1.0.0' }), token, 403)
+  await request(admin, 'PUT', change(0, { sample: true }), token, 403)
   assert.deepEqual((await manifest()).plugins, [])
   const initial = await request(query)
-  assert.deepEqual(initial.catalog.sample, ['1.0.0', '2.0.0'])
+  assert.equal(initial.catalog.sample, '1.0.0')
   assert.equal(initial.revision, 0)
-  for (const [revision, version] of ['1.0.0', '2.0.0', '1.0.0'].entries()) {
-    await request(admin, 'PUT', change(revision, { sample: version }))
+  await request(admin, 'PUT', change(0, { sample: false }))
+  let previous
+  for (const version of ['1.0.0', '2.0.0', '1.0.0']) {
+    await deploy(version)
     assert.equal((await request('/users/me', 'GET', undefined, token)).has_managed_plugins, true)
-    const { plugins, revision: digest } = await manifest()
+    const { plugins, revision } = await manifest(previous)
     assert.equal(plugins.length, 1)
     assert.equal(plugins[0].version, version)
+    assert.equal(plugins[0].enabled_by_default, false)
     assert.deepEqual((await request(current)).plugins, [])
-    assert.ok(digest)
-    assert.equal((await manifest(digest)).plugins, null)
-    if (revision === 2) {
-      await request(admin, 'PUT', change(3, {}))
-      await request(admin, 'PUT', change(3, { sample: version }), cloud.authToken, 409)
-      assert.deepEqual((await manifest(digest)).plugins, [])
-    }
+    assert.ok(revision)
+    assert.equal((await manifest(revision)).plugins, null)
+    previous = revision
   }
+  await request(admin, 'PUT', change(1, { sample: true }))
+  const updated = await manifest(previous)
+  assert.equal(updated.plugins[0].enabled_by_default, true)
+  await request(admin, 'PUT', change(2, {}))
+  await request(admin, 'PUT', change(2, { sample: true }), cloud.authToken, 409)
+  assert.deepEqual((await manifest(updated.revision)).plugins, [])
 }

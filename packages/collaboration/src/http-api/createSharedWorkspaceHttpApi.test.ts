@@ -198,7 +198,8 @@ describe("createSharedWorkspaceHttpApi", () => {
     await api.resources.removeAgent?.({
       id: "team-kind-12",
       team_id: 12,
-      name: "review-agent",
+      name: 'Review',
+      technicalName: 'review-agent',
       owner_type: "user",
       owner_id: "8",
       owner_name: "王芳",
