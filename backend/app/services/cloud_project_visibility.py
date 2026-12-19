@@ -5,6 +5,7 @@
 
 from sqlalchemy import (
     Integer,
+    LargeBinary,
     String,
     and_,
     case,
@@ -56,6 +57,10 @@ def collaboration_role_expression():
         LEGACY_COLLABORATION_ROLES, value=ResourceMember.role, else_=ResourceMember.role
     )
 
+
+# MySQL's CHAR casts inherit the connection collation. Compare canonical
+# project IDs as bytes across all UNION branches, keeping the indexed join bare.
+_PROJECT_GRANT_ID = String(64).with_variant(LargeBinary(), "mysql", "mariadb")
 
 AUTHENTICATED_ENTITY_TYPE = "authenticated_users"
 AUTHENTICATED_ENTITY_ID = "*"
@@ -117,7 +122,7 @@ def _inherited_project_grants(user_id: int, parents: CTE) -> Select:
     is_admin = or_(Kind.user_id == user_id, members.c.role == BaseRole.Maintainer.value)
     return (
         select(
-            CloudProject.id.label("project_id"),
+            cast(CloudProject.id, _PROJECT_GRANT_ID).label("project_id"),
             case(
                 (is_admin, ROLE_HIERARCHY[BaseRole.Maintainer.value]),
                 else_=case(ROLE_HIERARCHY, value=members.c.role),
@@ -148,11 +153,11 @@ def project_access_query(
     direct = user_memberships(
         user_id, ResourceType.CLOUD_PROJECT.value
     ).with_only_columns(
-        cast(ResourceMember.resource_id, String(64)).label("project_id"),
+        cast(ResourceMember.resource_id, _PROJECT_GRANT_ID).label("project_id"),
         case(ROLE_HIERARCHY, value=collaboration_role_expression()).label("priority"),
     )
     public = select(
-        cast(ResourceMember.resource_id, String(64)).label("project_id"),
+        cast(ResourceMember.resource_id, _PROJECT_GRANT_ID).label("project_id"),
         literal(ROLE_HIERARCHY[BaseRole.Viewer.value]).label("priority"),
     ).where(
         ResourceMember.resource_type == ResourceType.CLOUD_PROJECT.value,

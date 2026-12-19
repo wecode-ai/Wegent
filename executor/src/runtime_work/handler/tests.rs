@@ -6251,6 +6251,22 @@ fn native_restore_commit_checks_revision_scope_and_delete_marker() {
 }
 
 #[tokio::test]
+async fn scoped_personal_admission_declines_legacy_storage_before_creation() {
+    let home = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(home.path().join("index.json"));
+    let error = handler.create_scoped_personal_task(json!({
+        "accountScope": "a".repeat(64),
+        "createParams": {
+            "taskId": "fresh",
+            "executionRequest": {"new_session": true, "team_namespace": "default", "history": []}
+        }
+    })).await.unwrap_err();
+    assert_eq!(error.code, "invalid_sync_admission");
+    assert!(!home.path().join("index.json").exists());
+}
+
+#[tokio::test]
 async fn scoped_personal_admission_disables_legacy_native_snapshots() {
     let home = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");

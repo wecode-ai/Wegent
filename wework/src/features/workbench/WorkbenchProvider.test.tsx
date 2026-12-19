@@ -135,6 +135,7 @@ import { createRuntimeUserMessage } from './runtimeUserMessage'
 import { useWorkbench } from './useWorkbench'
 import { useWorkbenchTaskReminders, useWorkbenchSidebarReminders } from './runtimeTaskReminders'
 import { WorkbenchProvider, type WorkbenchServices } from './WorkbenchProvider'
+import type { SendCurrentInputOptions } from './workbenchContextTypes'
 import { findRuntimeTask, readLastProjectId, writeLastProjectId } from './workbenchRuntimeHelpers'
 
 const localExecutorMocks = vi.hoisted(() => ({
@@ -1287,9 +1288,7 @@ function ProjectSendProbe({
   prepareRuntimeTask,
   onPreparedEnvironmentOptimisticOpen,
 }: {
-  prepareRuntimeTask?: (
-    address: RuntimeTaskAddress
-  ) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>
+  prepareRuntimeTask?: SendCurrentInputOptions['prepareRuntimeTask']
   onPreparedEnvironmentOptimisticOpen?: (address: RuntimeTaskAddress) => void
 } = {}) {
   const { workbench, paneSession, currentRuntimeTask } = useWorkbenchProbeSession()
@@ -10520,7 +10519,10 @@ describe('WorkbenchProvider runtime tasks', () => {
   })
 
   test('forwards the assigned Team without overriding it with the global model', async () => {
-    const prepareRuntimeTask = vi.fn(async () => undefined)
+    const prepareRuntimeTask = vi.fn(async () => ({
+      executionDeviceId: 'app-record-42',
+      rollback: async () => {},
+    }))
     const runtimeWorkApi = createRuntimeWorkApiMock({
       createRuntimeTask: vi.fn(async request => ({
         accepted: true,
@@ -10558,6 +10560,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledWith(
       expect.objectContaining({
         wegentTeamId: 1880,
+        executionDeviceId: 'app-record-42',
         modelId: undefined,
         modelSelection: null,
         message: 'Run assigned Team',

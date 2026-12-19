@@ -10,6 +10,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { CollaborationAssignment, CollaborationIssue } from '../types'
+import { createCollaborationTranslator } from '../i18n'
 import { ProjectIssueTable } from './ProjectIssueTable'
 import { visibleIssueAssignments } from './model'
 
@@ -320,7 +321,15 @@ describe('ProjectIssueTable', () => {
     act(() => {
       root.render(
         <ProjectIssueTable
-          issues={[failedIssue]}
+          issues={[
+            failedIssue,
+            {
+              ...failedIssue,
+              id: 'missing-credentials',
+              execution_error: '401 Unauthorized: Missing authentication credentials',
+            },
+          ]}
+          translate={createCollaborationTranslator('en')}
           assignmentsByIssueId={{ [failedIssue.id]: [assignment] }}
           emptyLabel="Empty"
           issueLabel="Issue"
@@ -338,6 +347,10 @@ describe('ProjectIssueTable', () => {
     ) as HTMLTableCellElement
     expect(cell.textContent).toBe('failed')
     expect(cell.getAttribute('data-tooltip-label')).toBe(failedIssue.execution_error)
+    const authCell = container.querySelector(
+      '[data-testid="collaboration-issue-table-execution-missing-credentials"]'
+    )
+    expect(authCell?.getAttribute('data-tooltip-label')).toContain('on the execution device')
   })
 
   it('selects visible issues and applies a batch status update', async () => {

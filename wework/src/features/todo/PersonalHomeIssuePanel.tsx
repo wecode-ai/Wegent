@@ -112,7 +112,7 @@ export function PersonalHomeIssuePanel({
     )
   }
   const detail = current.detail
-  const canAddChild = canEditCollaborationIssue(detail.issue)
+  const canAddChild = !detail.issue.invited_only && canEditCollaborationIssue(detail.issue)
   return (
     <InvitedIssuePanel
       key={detail.issue.id}
