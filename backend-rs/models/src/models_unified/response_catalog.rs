@@ -5,7 +5,6 @@
 use std::collections::BTreeSet;
 
 use brz_mysql::{FromMysqlRow, Json, Mysql};
-use brz_redis::Redis;
 use serde_json::Value;
 
 use super::models::{
@@ -18,90 +17,36 @@ struct ModelCandidate {
     model: Json<Value>,
 }
 
-#[derive(Eq, Ord, PartialEq, PartialOrd)]
-pub struct ShellFilter {
-    shell_type: String,
-    providers: Vec<String>,
-}
-
-impl ShellFilter {
-    pub fn new(shell_type: &str, shell: &Value) -> Self {
-        let shell_type = match shell_type.trim().to_ascii_lowercase().as_str() {
-            "claudecode" => "ClaudeCode".to_owned(),
-            "codex" => "Codex".to_owned(),
-            "agno" => "Agno".to_owned(),
-            "chat" => "Chat".to_owned(),
-            _ => shell_type.trim().to_owned(),
-        };
-        let mut providers: Vec<_> = shell["spec"]["supportModel"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|provider| !provider.is_empty())
-            .map(str::to_ascii_lowercase)
-            .collect();
-        providers.sort_unstable();
-        providers.dedup();
-        Self {
-            shell_type,
-            providers,
-        }
+fn matches_shell(model: &super::models::ModelInfo, shell_type: &str) -> bool {
+    let category = model.model_category_type.as_str();
+    if matches!(category, "image" | "video") {
+        return shell_type == "Chat";
     }
-
-    fn accepts(&self, model: &super::models::ModelInfo, provider: Option<&str>) -> bool {
-        let category = model.model_category_type.as_str();
-        if matches!(category, "image" | "video") {
-            return self.shell_type == "Chat";
-        }
-        is_model_compatible_with_shell(
-            category,
-            provider,
-            &self.shell_type,
-            &self.providers,
-            &model.config,
-        ) && (self.shell_type != "Codex"
+    let provider = model.provider.as_deref().map(str::to_ascii_lowercase);
+    let provider = provider.as_deref();
+    // The built-in Chat shell limits its language-model providers.
+    if shell_type == "Chat" && !matches!(provider, Some("claude" | "openai" | "gemini")) {
+        return false;
+    }
+    is_model_compatible_with_shell(category, provider, shell_type, &[], &model.config)
+        && (shell_type != "Codex"
             || provider == Some("openai")
             || is_codex_compatible_config(&model.config))
-    }
 }
 
-/// Suggest visible models using the resolved Shells' compatibility rules.
-/// The Responses creation path validates Bot overrides, bindings and execution config.
-pub async fn list_candidates<M: Mysql + Sync, R: Redis>(
+/// Suggest visible models for a Shell type. Responses creation validates execution.
+pub async fn list_candidates<M: Mysql>(
     mysql: &M,
-    redis: Option<&R>,
-    resolvers: &crate::permissions::EntityResolvers<R>,
-    user: (i32, &str),
-    namespace: &str,
-    shells: &BTreeSet<ShellFilter>,
+    user_id: i32,
+    user_name: &str,
+    shell_type: &str,
 ) -> anyhow::Result<Vec<String>> {
-    if shells.is_empty() {
-        return Ok(Vec::new());
-    }
-    let (user_id, user_name) = user;
-    let mut group = None;
-    if namespace != "default" {
-        let roles = crate::permissions::effective_roles_for_names(
-            mysql,
-            resolvers,
-            redis,
-            i64::from(user_id),
-            &[namespace.to_owned()],
-            true,
-        )
-        .await?;
-        if !roles.is_empty() {
-            group = Some(namespace);
-        }
-    }
-    let (sql, args) = catalog_query(user_id, user_name, group);
+    let (sql, args) = catalog_query(user_id, user_name);
     let rows: Vec<ModelCandidate> = mysql.fetch_all(sql, args).await?;
-    Ok(candidate_names(rows, shells))
+    Ok(candidate_names(rows, shell_type))
 }
 
-fn candidate_names(rows: Vec<ModelCandidate>, shells: &BTreeSet<ShellFilter>) -> Vec<String> {
+fn candidate_names(rows: Vec<ModelCandidate>, shell_type: &str) -> Vec<String> {
     rows.into_iter()
         .filter(|row| !row.name.is_empty() && !row.name.contains('#'))
         .filter_map(|row| {
@@ -114,18 +59,14 @@ fn candidate_names(rows: Vec<ModelCandidate>, shells: &BTreeSet<ShellFilter>) ->
                 return None;
             }
             let model = extract_model_info(&row.model.0);
-            let provider = model.provider.as_deref().map(str::to_ascii_lowercase);
-            shells
-                .iter()
-                .any(|shell| shell.accepts(&model, provider.as_deref()))
-                .then_some(row.name)
+            matches_shell(&model, shell_type).then_some(row.name)
         })
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
 }
 
-fn catalog_query(user_id: i32, user_name: &str, group: Option<&str>) -> (String, Vec<String>) {
+fn catalog_query(user_id: i32, user_name: &str) -> (String, Vec<String>) {
     let active = "kinds.kind = 'Model' AND kinds.is_active = 1";
     let mut sql = format!(
         "SELECT kinds.name, {MODEL_METADATA} AS model FROM kinds \
@@ -145,13 +86,6 @@ fn catalog_query(user_id: i32, user_name: &str, group: Option<&str>) -> (String,
         user_name.to_owned(),
         user_name.to_owned(),
     ];
-    if let Some(group) = group {
-        sql.push_str(&format!(
-            " UNION ALL SELECT kinds.name, {MODEL_METADATA} AS model FROM kinds \
-              WHERE {active} AND kinds.namespace = ? AND {CALLER_ALLOWLIST}"
-        ));
-        args.extend([group.to_owned(), user_name.to_owned()]);
-    }
     let shared = format!(
         " UNION ALL SELECT kinds.name, {MODEL_METADATA} AS model FROM resource_members AS member \
          USE INDEX (idx_resource_members_entity_lookup, idx_resource_members_resource_status) \
@@ -163,14 +97,6 @@ fn catalog_query(user_id: i32, user_name: &str, group: Option<&str>) -> (String,
         "{shared} AND member.entity_type = 'user' AND member.entity_id = ? AND {CALLER_ALLOWLIST}"
     ));
     args.extend([user_id.to_string(), user_name.to_owned()]);
-    if let Some(group) = group {
-        sql.push_str(&format!(
-            "{shared} AND member.entity_type = 'namespace' AND member.entity_id = ( \
-             SELECT CAST(id AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci \
-             FROM namespace WHERE name = ? AND is_active = 1) AND {CALLER_ALLOWLIST}"
-        ));
-        args.extend([group.to_owned(), user_name.to_owned()]);
-    }
     (sql, args)
 }
 
@@ -211,7 +137,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn candidates_follow_shell_types_and_merge_model_names() {
+    fn candidates_follow_shell_type_and_deduplicate_model_names() {
         let model = |name: &str, category, provider, protocol| ModelCandidate {
             name: name.to_owned(),
             model: Json(json!({"spec": {
@@ -230,30 +156,17 @@ mod tests {
                 model("decision", "decision", "openai", "openai-responses"),
             ]
         };
-        let shell = |name| ShellFilter::new(name, &Value::Null);
         assert_eq!(
-            candidate_names(models(), &BTreeSet::from([shell("cOdEx")])),
-            ["chat-completions", "responses"],
+            candidate_names(models(), "Codex"),
+            ["chat-completions", "responses"]
         );
         assert_eq!(
-            candidate_names(models(), &BTreeSet::from([shell("claudeCode")])),
-            ["claude", "responses"],
+            candidate_names(models(), "ClaudeCode"),
+            ["claude", "responses"]
         );
-        assert_eq!(
-            candidate_names(
-                models(),
-                &BTreeSet::from([shell("Codex"), shell("ClaudeCode")])
-            ),
-            ["chat-completions", "claude", "responses"],
-        );
-        let claude_only =
-            ShellFilter::new("ClaudeCode", &json!({"spec": {"supportModel": ["claude"]}}));
-        assert_eq!(
-            candidate_names(models(), &BTreeSet::from([claude_only])),
-            ["claude"],
-        );
+        assert!(candidate_names(Vec::new(), "Codex").is_empty());
         assert!(
-            candidate_names(models(), &BTreeSet::from([shell("Chat")]))
+            candidate_names(models(), "Chat")
                 .iter()
                 .any(|name| name == "image")
         );

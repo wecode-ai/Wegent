@@ -80,42 +80,6 @@ pub async fn execution_member_rows<M: Mysql>(
     if refs.is_empty() {
         return Ok(Vec::new());
     }
-    let (statement, name) = execution_member_statement(kind, KIND_COLUMNS);
-    mysql
-        .fetch_all(statement, (Json(refs), name, owner, owner))
-        .await
-}
-
-/// Return each resolved Bot's one-based position so strict callers can report missing refs.
-pub async fn execution_bot_rows_with_ordinal<M: Mysql>(
-    mysql: &M,
-    owner: i64,
-    refs: &[BotRef],
-) -> MysqlResult<Vec<(usize, KindRow)>> {
-    if refs.is_empty() {
-        return Ok(Vec::new());
-    }
-    let (statement, name) = execution_member_statement(
-        ExecutionMemberKind::Bot,
-        &format!("CAST(r.ord AS SIGNED) AS ord, {KIND_COLUMNS}"),
-    );
-    let rows: Vec<MysqlRow> = mysql
-        .fetch_all(statement, (Json(refs), name, owner, owner))
-        .await?;
-    rows.into_iter()
-        .map(|row| {
-            Ok((
-                row.get_at::<i64>(0)? as usize,
-                KindRow::from_mysql_row(row)?,
-            ))
-        })
-        .collect()
-}
-
-fn execution_member_statement(
-    kind: ExecutionMemberKind,
-    projection: &str,
-) -> (String, &'static str) {
     let (name, scope) = match kind {
         ExecutionMemberKind::Bot => (
             "Bot",
@@ -123,15 +87,16 @@ fn execution_member_statement(
         ),
         ExecutionMemberKind::PromptGhost => ("Ghost", "candidate.user_id=?"),
     };
-    (format!(
-        "SELECT {projection} FROM JSON_TABLE(?, '$[*]' COLUMNS(
+    mysql.fetch_all(format!(
+        "SELECT {KIND_COLUMNS} FROM JSON_TABLE(?, '$[*]' COLUMNS(
              ord FOR ORDINALITY, name VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$.name', namespace VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$.namespace'
          )) r JOIN kinds ON kinds.id=(
              SELECT candidate.id FROM kinds candidate
              WHERE candidate.is_active=TRUE AND candidate.kind=? AND candidate.namespace=r.namespace
                AND candidate.name=r.name AND {scope}
              ORDER BY (candidate.namespace='default' AND candidate.user_id=?) DESC, candidate.id LIMIT 1
-         ) ORDER BY r.ord"), name)
+         ) ORDER BY r.ord"),
+        (Json(refs),name,owner,owner)).await
 }
 
 /// The Team CRD's `spec.members[].botRef` list, in member order

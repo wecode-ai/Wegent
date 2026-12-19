@@ -33,34 +33,31 @@ sidebar_position: 1
 
 ## 端点
 
-### 获取智能体候选模型
+### 按 Shell 类型获取候选模型
 
-`GET /api/v1/agent-models` 使用与 Responses API 相同的认证。必填参数 `agent` 格式为
-`namespace#team_name`。在 URL 中将 `#` 编码为 `%23`。
+`GET /api/v1/shell-models` 使用与 Responses API 相同的认证。必填参数 `shell_type` 支持
+`ClaudeCode`、`Codex`、`ACP`、`Agno`、`Dify` 和 `Chat`，不区分大小写。
 
 ```bash
-curl -G 'https://your-domain/api/v1/agent-models' \
+curl -G 'https://your-domain/api/v1/shell-models' \
   -H "X-API-Key: $WEGENT_API_KEY" \
-  --data-urlencode 'agent=default#my-assistant'
+  --data-urlencode 'shell_type=Codex'
 ```
 
 ```json
 { "models": ["fast-model", "reasoning-model"] }
 ```
 
-接口按智能体各 Bot 的 Shell 类型筛选可能可用的模型。智能体有多种 Shell 时，合并各 Shell 的候选并按模型 ID 去重。
-候选范围包括调用方的个人模型、可见的公开模型、
-直接共享给调用方的模型，以及调用方有权访问的智能体所在组的模型。
-只有启用了用户白名单的模型才检查名单。请求者在名单内才会返回该模型，启用后名单为空时排除该模型。
-请先确认候选模型适用于当前智能体和配置。确认使用 `fast-model` 后，
-在创建响应的请求中传入 `"model": "default#my-assistant#fast-model"`。
-使用智能体配置的默认模型时传入 `"model": "default#my-assistant"`。
-创建响应时会校验机器人的模型覆盖白名单、模型绑定和执行配置，并可在调用方有权访问的其他组中解析指定模型。
-没有候选模型时，接口返回 `200 OK` 和 `{"models":[]}`。
+接口仅从已启用的模型中筛选候选，范围包括调用方的个人模型、可见的公开模型和直接共享给调用方的模型。
+结果按模型 ID 去重。
+启用用户白名单时，只返回名单内的请求者可见的模型。启用后名单为空时排除该模型。
+没有候选时返回 `200 OK` 和 `{"models":[]}`。
 
-省略 `agent` 返回 `400 Bad Request` 和 `{"detail":"agent is required"}`。
-流水线智能体缺少成员机器人时也返回 `400 Bad Request`，错误详情中会指出缺失的成员。
-智能体不存在或调用方无权使用时返回 `404 Not Found`。
+请先确认候选模型适用于实际智能体及其配置，再在 `POST /api/v1/responses` 中传入
+`"model": "default#my-assistant#fast-model"`。POST 会校验 Bot 的模型限制、绑定和执行配置。
+
+省略或留空 `shell_type` 返回 `400 Bad Request` 和 `{"detail":"shell_type is required"}`。
+不支持的类型返回 `400 Bad Request` 和 `{"detail":"unsupported shell_type"}`。
 超过请求频率限制时返回 `429 Too Many Requests`。
 
 ### 创建响应

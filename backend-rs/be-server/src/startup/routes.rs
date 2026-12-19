@@ -92,18 +92,6 @@ impl wegent_responses_api::ResponseCommands for ResponseCommands {
             None,
         ))
     }
-
-    fn list_models<'a>(
-        &'a self,
-        user: &'a wegent_responses_api::auth::ResponsesUser,
-        namespace: &'a str,
-        team_name: &'a str,
-    ) -> futures_util::future::BoxFuture<'a, Result<Vec<String>, wegent_http_compat::FastApiError>>
-    {
-        Box::pin(crate::responses::models::list_models(
-            &self.app, user, namespace, team_name,
-        ))
-    }
 }
 
 pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuthenticator>> {

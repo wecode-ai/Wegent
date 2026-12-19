@@ -6,9 +6,9 @@ import { scopedMockUrl } from '../../utils/mock-scope'
 const resources = '/api/v1/namespaces/default'
 const modelServer = process.env.MOCK_MODEL_SERVER_URL || 'http://localhost:9999'
 
-async function mediaTestHeaders(request: APIRequestContext, user = ADMIN_USER) {
+async function mediaTestHeaders(request: APIRequestContext) {
   const api = createApiClient(request)
-  const login = await api.login(user.username, user.password)
+  const login = await api.login(ADMIN_USER.username, ADMIN_USER.password)
   const token = login.data?.access_token
   if (!token) throw new Error('Media regression fixture could not authenticate')
   return { Authorization: `Bearer ${token}` }
@@ -39,8 +39,7 @@ async function createMediaAgent(
   type: 'image' | 'video',
   headers: Record<string, string>,
   cleanup: string[],
-  pipeline?: { models: readonly [string, string]; baseUrl: string; removeLastBot?: boolean },
-  restrictModels = false
+  pipeline?: { models: readonly [string, string]; baseUrl: string }
 ) {
   const name = `e2e-responses-${type}-${crypto.randomUUID().slice(0, 8)}`
   const createModel = (modelName: string, spec: Record<string, unknown>) =>
@@ -51,7 +50,6 @@ async function createMediaAgent(
       modelType: type,
       protocol: type === 'image' ? 'gpt-image' : 'seedance',
       modelConfig: {
-        ...(restrictModels ? { allowed_models: [{ name }] } : {}),
         env: {
           model: type === 'image' ? 'gpt-image' : 'seedance',
           model_id: modelId,
@@ -101,146 +99,88 @@ async function createMediaAgent(
   })
   expect(team.ok(), await team.text()).toBe(true)
   cleanup.unshift(`${resources}/teams/${name}`)
-  if (pipeline?.removeLastBot) {
-    const deleted = await request.delete(`/api/bots/${bots[1].bot_id}`, {
-      headers,
-      params: { force: 'true' },
-      timeout: 3_000,
-    })
-    expect(deleted.ok(), await deleted.text()).toBe(true)
-  }
   return `default#${name}`
 }
 
-test('lists caller-visible shell candidates before validating model overrides', async ({
-  request,
-}) => {
+test('lists models for a Shell type and applies the caller whitelist', async ({ request }) => {
   const cleanup: string[] = []
   const headers = await mediaTestHeaders(request)
-  const path = '/api/v1/agent-models'
-  try {
-    const agent = await createMediaAgent(request, 'image', headers, cleanup, undefined, true)
-    const modelId = agent.slice('default#'.length)
-    const candidate = {
-      modelType: 'image',
-      isCustomConfig: true,
-      modelConfig: { bind_model: modelId },
-    }
-    const missingBinding = `${modelId}-missing-binding`
-    const allowed = `${modelId}-allowed-user`
-    const disabledAllowlist = `${modelId}-disabled-allowlist`
-    await createMediaModel(request, headers, cleanup, missingBinding, {
-      ...candidate,
-      modelConfig: { bind_model: `${modelId}-missing` },
+  const path = '/api/v1/shell-models'
+  const prefix = `e2e-shell-models-${crypto.randomUUID().slice(0, 8)}`
+  const model = (suffix: string, provider: string, fields: Record<string, unknown> = {}) =>
+    createMediaModel(request, headers, cleanup, `${prefix}-${suffix}`, {
+      modelType: 'llm',
+      protocol: provider === 'claude' ? 'anthropic' : 'openai-responses',
+      modelConfig: {
+        env: {
+          model: provider,
+          model_id: 'mock-model',
+          base_url: `${modelServer}/v1`,
+          api_key: 'mock-model-key',
+        },
+      },
+      ...fields,
     })
-    await createMediaModel(request, headers, cleanup, allowed, {
-      ...candidate,
+  try {
+    await model('claude', 'claude')
+    await model('allowed', 'openai', {
       allowedUsersEnabled: true,
       allowedUsers: [ADMIN_USER.username],
     })
-    await createMediaModel(request, headers, cleanup, `${modelId}-denied-user`, {
-      ...candidate,
+    await model('denied', 'openai', {
       allowedUsersEnabled: true,
       allowedUsers: [REGULAR_USER.username],
     })
-    await createMediaModel(request, headers, cleanup, `${modelId}-empty-allowlist`, {
-      ...candidate,
-      allowedUsersEnabled: true,
-      allowedUsers: [],
-    })
-    await createMediaModel(request, headers, cleanup, disabledAllowlist, {
-      ...candidate,
-      allowedUsers: [REGULAR_USER.username],
-    })
-    const unauthenticated = await request.get(path, { params: { agent }, timeout: 3_000 })
-    expect(unauthenticated.status(), 'model listing requires authentication').toBe(401)
+    await model('empty', 'openai', { allowedUsersEnabled: true, allowedUsers: [] })
+    await model('disabled', 'openai', { allowedUsers: [REGULAR_USER.username] })
 
-    const missing = await request.get(path, { headers, timeout: 3_000 })
-    expect(missing.status(), 'model listing requires an agent').toBe(400)
-    expect(await missing.json()).toEqual({ detail: 'agent is required' })
+    const unauthenticated = await request.get(path, {
+      params: { shell_type: 'Codex' },
+      timeout: 3_000,
+    })
+    expect(unauthenticated.status()).toBe(401)
+
+    const missing = await request.get(path, {
+      headers,
+      params: { agent: 'default#old-client' },
+      timeout: 3_000,
+    })
+    expect(missing.status()).toBe(400)
+    expect(await missing.json()).toEqual({ detail: 'shell_type is required' })
 
     const unknown = await request.get(path, {
       headers,
-      params: { agent: `${agent}-missing` },
+      params: { shell_type: 'unknown' },
       timeout: 3_000,
     })
-    expect(unknown.status(), 'model listing rejects an unknown agent').toBe(404)
-
-    const otherUser = await mediaTestHeaders(request, REGULAR_USER)
-    const inaccessible = await request.get(path, {
-      headers: otherUser,
-      params: { agent },
-      timeout: 3_000,
-    })
-    expect(inaccessible.status(), 'model listing protects a private agent').toBe(404)
-    expect(await inaccessible.json()).toEqual({
-      detail: `Team '${agent}' not found or not accessible`,
-    })
+    expect(unknown.status()).toBe(400)
+    expect(await unknown.json()).toEqual({ detail: 'unsupported shell_type' })
 
     const keyResponse = await request.post('/api/api-keys', {
       headers,
-      data: { name: `Model catalog E2E ${modelId}` },
+      data: { name: `Model catalog E2E ${prefix}` },
       timeout: 3_000,
     })
-    expect(keyResponse.status(), 'create an API key for the catalog caller').toBe(201)
+    expect(keyResponse.status()).toBe(201)
     const { id: keyId, key } = (await keyResponse.json()) as { id: number; key: string }
     cleanup.unshift(`/api/api-keys/${keyId}`)
-    const listing = await request.get(path, {
-      headers: { 'X-API-Key': key },
-      params: { agent },
-      timeout: 3_000,
-    })
-    expect(listing.status(), 'model listing resolves the requested agent with an API key').toBe(200)
-    const body = await listing.json()
-    expect(body.models.filter((name: string) => name.startsWith(modelId))).toEqual([
-      modelId,
-      allowed,
-      disabledAllowlist,
-      missingBinding,
-    ])
-
-    const rejected = await request.post('/api/v1/responses', {
-      headers,
-      data: { model: `${agent}#${allowed}`, input: 'Draw a square.' },
-      timeout: 5_000,
-    })
-    expect(rejected.status(), 'a suggested model still needs to pass Bot override validation').toBe(
-      400
-    )
-    expect(await rejected.text()).toContain(
-      `Model '${allowed}' is not in the allowed models list for bot '${modelId}'`
-    )
-  } finally {
-    for (const url of cleanup) await request.delete(url, { headers })
-  }
-})
-
-test('rejects a Pipeline with a missing Bot in both Responses endpoints', async ({ request }) => {
-  const cleanup: string[] = []
-  const headers = await mediaTestHeaders(request)
-  try {
-    const agent = await createMediaAgent(request, 'image', headers, cleanup, {
-      models: ['gpt-image-test', 'gpt-image-test'],
-      baseUrl: `${modelServer}/v1`,
-      removeLastBot: true,
-    })
-    const listing = await request.get('/api/v1/agent-models', {
-      headers,
-      params: { agent },
-      timeout: 3_000,
-    })
-    const response = await request.post('/api/v1/responses', {
-      headers,
-      data: { model: `${agent}#${agent.slice('default#'.length)}`, input: 'Draw a square.' },
-      timeout: 5_000,
-    })
-    const error = {
-      detail: `Team member Bot 'default/${agent.slice('default#'.length)}-next' is unavailable`,
+    const candidates = async (shellType: string) => {
+      const listing = await request.get(path, {
+        headers: { 'X-API-Key': key },
+        params: { shell_type: shellType },
+        timeout: 3_000,
+      })
+      expect(listing.status()).toBe(200)
+      const body = (await listing.json()) as { models: string[] }
+      return body.models.filter(name => name.startsWith(prefix))
     }
-    expect(listing.status()).toBe(400)
-    expect(await listing.json()).toEqual(error)
-    expect(response.status()).toBe(400)
-    expect(await response.json()).toEqual(error)
+
+    expect(await candidates('Codex')).toEqual([`${prefix}-allowed`, `${prefix}-disabled`])
+    expect(await candidates('ClaudeCode')).toEqual([
+      `${prefix}-allowed`,
+      `${prefix}-claude`,
+      `${prefix}-disabled`,
+    ])
   } finally {
     for (const url of cleanup) await request.delete(url, { headers })
   }

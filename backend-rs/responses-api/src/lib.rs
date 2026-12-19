@@ -61,13 +61,6 @@ pub trait ResponseCommands: Send + Sync {
         request: CreateRequest<'a>,
     ) -> futures_util::future::BoxFuture<'a, Result<CreateResponse, FastApiError>>;
 
-    fn list_models<'a>(
-        &'a self,
-        user: &'a auth::ResponsesUser,
-        namespace: &'a str,
-        team_name: &'a str,
-    ) -> futures_util::future::BoxFuture<'a, Result<Vec<String>, FastApiError>>;
-
     fn delete(
         &self,
         user_id: i64,

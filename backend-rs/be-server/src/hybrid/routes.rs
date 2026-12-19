@@ -470,9 +470,9 @@ mod tests {
         let table = load(&path).unwrap();
 
         assert!(table.matches(&Method::POST, "/api/v1/responses"));
-        assert!(table.matches(&Method::GET, "/api/v1/agent-models"));
-        assert!(!table.matches(&Method::POST, "/api/v1/agent-models"));
-        assert!(!table.matches(&Method::GET, "/api/v1/models"));
+        assert!(table.matches(&Method::GET, "/api/v1/shell-models"));
+        assert!(!table.matches(&Method::POST, "/api/v1/shell-models"));
+        assert!(!table.matches(&Method::GET, "/api/v1/agent-models"));
         assert!(!table.matches(&Method::POST, "/api/v1/responses/"));
         assert!(!table.matches(&Method::POST, "/api/v1/responses/resp_123/cancel"));
         assert!(table.matches(&Method::GET, "/api/v1/responses/resp_123"));

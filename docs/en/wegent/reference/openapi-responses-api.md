@@ -33,39 +33,32 @@ All endpoints require authentication via one of the following methods:
 
 ## Endpoints
 
-### List candidate models for an agent
+### List candidate models by Shell type
 
-`GET /api/v1/agent-models` uses the same authentication as the Responses API. The required
-`agent` query parameter uses the format `namespace#team_name`. Encode `#` as `%23`
-in the URL.
+`GET /api/v1/shell-models` uses the same authentication as the Responses API. The required
+`shell_type` accepts `ClaudeCode`, `Codex`, `ACP`, `Agno`, `Dify`, and `Chat`, case-insensitively.
 
 ```bash
-curl -G 'https://your-domain/api/v1/agent-models' \
+curl -G 'https://your-domain/api/v1/shell-models' \
   -H "X-API-Key: $WEGENT_API_KEY" \
-  --data-urlencode 'agent=default#my-assistant'
+  --data-urlencode 'shell_type=Codex'
 ```
 
 ```json
 { "models": ["fast-model", "reasoning-model"] }
 ```
 
-The endpoint suggests models based on the Shell type of each Bot in the agent. For an
-agent with multiple Shell types, it combines suggestions and returns each model ID once.
-The list includes the caller's
-personal models, visible public models, models shared directly with the caller, and models
-available to the caller in the agent's group. An enabled user allowlist admits only
-callers it contains. An enabled empty allowlist excludes the model.
-Verify that the candidate works with your agent and configuration before selecting it.
-After confirming `fast-model`, send `"model": "default#my-assistant#fast-model"` when creating a response.
-To use the agent's configured default model, send `"model": "default#my-assistant"`.
-Creating a response validates the Bot's model override allowlist, model bindings, and
-execution configuration. It can also resolve a selected model from the caller's other groups.
-If there are no candidates, the endpoint returns `200 OK` with `{"models":[]}`.
+The endpoint considers active models from the caller’s personal models, visible public models,
+and models shared directly with the caller. Each model ID appears once. An enabled user allowlist includes
+the model only for callers on the list. An enabled empty allowlist excludes the model.
+An empty result returns `200 OK` with `{"models":[]}`.
 
-Omitting `agent` returns `400 Bad Request` with `{"detail":"agent is required"}`.
-A pipeline agent with a missing member bot also returns `400 Bad Request`. The error
-detail identifies the missing member.
-A missing or inaccessible agent returns `404 Not Found`.
+Verify that a candidate works with your agent and configuration before selecting it.
+Then pass `"model": "default#my-assistant#fast-model"` in `POST /api/v1/responses`.
+POST validates Bot model restrictions, bindings, and execution configuration.
+
+An omitted or blank `shell_type` returns `400 Bad Request` with `{"detail":"shell_type is required"}`.
+An unsupported type returns `400 Bad Request` with `{"detail":"unsupported shell_type"}`.
 Exceeding the request rate limit returns `429 Too Many Requests`.
 
 ### Create Response
