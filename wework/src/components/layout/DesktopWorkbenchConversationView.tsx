@@ -1,7 +1,3 @@
-import {
-  createBrowserMentionIndex,
-  type BrowserMentionIndex,
-} from '@/features/browser-tabs/browserMentions'
 import { useDesktopPaneMessageSequence } from './useDesktopPaneMessageSequence'
 import { findRuntimeProvider, resolveRuntimeProvider, supportsRuntimeCapability } from '@/providers'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
@@ -18,7 +14,7 @@ import { findWorkbenchDevice } from '@/lib/workbench-device'
 import { cn } from '@/lib/utils'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ChevronRight, Loader2, MessageCircle } from 'lucide-react'
-import { ScopedDraftChatInput } from './BufferedChatInput'
+import { BrowserMentionChatInput } from './BrowserMentionChatInput'
 import { CentralHarnessTerminal } from './CentralHarnessTerminal'
 import { DesktopConversationComposerContext } from './DesktopConversationComposerContext'
 import { DESKTOP_MESSAGE_LIST_CLASS, DESKTOP_MESSAGE_LIST_WIDTH_CLASS } from './desktopChatLayout'
@@ -254,15 +250,6 @@ function DesktopWorkbenchConversationSurface({
     clearCurrentGoal,
     showPageTopBar,
   } = model
-  const browserMentionIndexRef = useRef<BrowserMentionIndex | null>(null)
-  const browserMentionCategory = t('workbench.browser_mention')
-  const findBrowserMentions = useMemo(() => {
-    const index = (browserMentionIndexRef.current ??= createBrowserMentionIndex())
-    const states = model.browserStates
-    const category = browserMentionCategory
-    index.sync(states, category)
-    return (query: string) => index.search(query)
-  }, [browserMentionCategory, model.browserStates])
   const openConversationWorkspaceFile = useStableEvent(openWorkspaceFileFromMessage)
   const openConversationSubagent = useStableEvent(openSubagentConversation)
   const paneInlineGuidanceIds = paneSession.status.isPersistentTurnActive
@@ -672,8 +659,8 @@ function DesktopWorkbenchConversationSurface({
                                     }
                                   />
                                 )}
-                                <ScopedDraftChatInput
-                                  externalMentionCandidates={findBrowserMentions}
+                                <BrowserMentionChatInput
+                                  browserStates={model.browserStates}
                                   alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                                   autoFocus
                                   nativeEmptyCaret
@@ -830,8 +817,8 @@ function DesktopWorkbenchConversationSurface({
                       hideAvailableUpdates
                       className="mb-3"
                     />
-                    <ScopedDraftChatInput
-                      externalMentionCandidates={findBrowserMentions}
+                    <BrowserMentionChatInput
+                      browserStates={model.browserStates}
                       alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                       showProjectWorkBar={presentation !== 'popout'}
                       autoFocus

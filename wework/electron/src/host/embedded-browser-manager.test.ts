@@ -24,6 +24,67 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     vi.clearAllMocks()
   })
 
+  test('protects only the edited visit when traversing repeated form URLs', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'browser-form-visits-'))
+    const manager = new EmbeddedBrowserManager(directory)
+    onTestFinished(async () => {
+      await manager.stop()
+      await rm(directory, { recursive: true, force: true })
+    })
+    const contents = Object.assign(new FakeWebContents(), {
+      isCurrentlyAudible: () => false,
+      mainFrame: {},
+    })
+    const label = 'form-visits'
+    const form = 'https://example.test/form'
+    const visits: string[] = []
+    const history = contents.navigationHistory
+    history.length.mockImplementation(() => visits.length)
+    history.getEntryAtIndex.mockImplementation(index => ({ url: visits[index]! }))
+    manager.attach(label, contents as unknown as WebContents)
+    await manager.open({
+      label,
+      url: form,
+      visible: false,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+    })
+    const commit = (index: number, traversal: boolean, early = false) => {
+      const url = visits[index]!
+      history.getActiveIndex.mockReturnValue(index)
+      history.canGoForward.mockReturnValue(index < visits.length - 1)
+      contents.commitUrl(url)
+      if (early) manager.noteNavigationCommitted(contents.id, traversal)
+      contents.emit('did-navigate', {}, url)
+      if (!early) manager.noteNavigationCommitted(contents.id, traversal)
+      return manager.tabProtected(label)
+    }
+    for (const url of [form, 'https://example.test/other', form]) {
+      visits.push(url)
+      commit(visits.length - 1, false)
+    }
+    manager.markFormEdited(contents.id)
+    for (const early of [false, true]) {
+      expect(commit(1, true, early)).toBeNull()
+      expect(commit(0, true, early)).toBeNull()
+      expect(commit(1, true, early)).toBeNull()
+      expect(commit(2, true, early)).toBe('unsaved_input')
+    }
+    // Supersede an early traversal notification with a different frame at the same slot.
+    commit(1, true)
+    contents.prependOnceListener('did-navigate', () => {
+      contents.mainFrame = {}
+    })
+    expect(commit(2, true, true)).toBeNull()
+    commit(1, true)
+    expect(commit(2, true)).toBeNull()
+    manager.markFormEdited(contents.id)
+    commit(0, true)
+    visits.splice(1, 2, form)
+    expect(commit(1, false)).toBeNull()
+    expect(commit(0, true)).toBeNull()
+    expect(commit(1, true)).toBeNull()
+  })
+
   test('does not backfill a previous visit with a callback page title during navigation', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'wework-browser-history-navigation-'))
     try {
@@ -2356,6 +2417,7 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       const item = {
         cancel: vi.fn(),
         getFilename: () => 'video_123.mp4',
+        getContentDisposition: () => '',
         getSavePath: () => savePath,
         getURL: () => 'https://example.test/video_123.mp4?sig=synthetic-download-secret',
         getURLChain: () => ['https://example.test/video_123.mp4'],
@@ -2392,6 +2454,7 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       const preventedItem = {
         cancel: vi.fn(),
         getFilename: () => 'blocked.mp4',
+        getContentDisposition: () => '',
         getSavePath: () => '',
         getURL: () => 'https://example.test/blocked.mp4',
         getURLChain: () => ['https://example.test/blocked.mp4'],

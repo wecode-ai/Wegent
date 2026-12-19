@@ -3,6 +3,7 @@ import type { WorkspaceSessionApi } from '@/features/workbench/workbenchServices
 import type { createDesktopWorkbenchWorkspaceSource } from './desktopWorkbenchWorkspaceSource'
 import type { EmbeddedBrowserOpenRequest } from '@/lib/embedded-browser'
 import { browserDiagnosticOrigin } from '@/lib/browser-url'
+import { registerBrowserStates } from '@/features/browser-tabs/browserMentions'
 import { isMcpAppPanelTab } from '@/features/mcp-apps/workspacePanels'
 import { isWorkspaceFileTab, type WorkspaceFileTabs } from './workspace-panels/workspaceFileTabs'
 import type { ProjectChatControls } from '@/components/chat/ChatInput'
@@ -348,6 +349,7 @@ export function createInitialBrowserWorkspaceState({
     RightWorkspacePanelTab | 'browser'
   >
   const states: Partial<Record<RightWorkspaceBrowserTab, RightWorkspaceBrowserState>> = {}
+  const browserKeys = new Set<string>()
   let maxSequence = 0
 
   restoredTabs.forEach((restoredTab, index) => {
@@ -364,9 +366,11 @@ export function createInitialBrowserWorkspaceState({
       legacyLabel
     )
     states[tab].ownerLabel = defaultEmbeddedBrowserLabel
+    browserKeys.add(tab)
     maxSequence = Math.max(maxSequence, getRightWorkspaceBrowserNumericSuffix(tab), index + 1)
   })
 
+  registerBrowserStates(states, browserKeys)
   return { states, maxSequence }
 }
 export interface DesktopWorkbenchMainProps {

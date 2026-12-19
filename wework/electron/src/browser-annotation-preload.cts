@@ -7,6 +7,7 @@ import {
   releaseUnusedRanges,
 } from './browser-annotation/text-selection.js'
 import { siteSuggestion } from './browser-annotation/site-suggestions.js'
+import { MarkerScroll, type MarkerMovement } from './browser-annotation/marker-scroll.js'
 import { ipcRenderer } from 'electron'
 import {
   AnnotationPreview,
@@ -58,12 +59,12 @@ let selecting = false
 let pointerPosition: { x: number; y: number } | null = null
 let pendingPageClick: { x: number; y: number } | null = null
 let markerLayer: HTMLElement | undefined
+let markerScroll: MarkerScroll | undefined
 let submittedDraft: { identity: string; textId?: string } | null = null
 const design = new AnnotationPreview()
 let invalidTargets = new Set<string>()
 let geometryFrame: number | undefined
 let structuralChange = false
-let anchorsRevision = 0
 
 function emit(type: string, payload: Record<string, unknown> = {}) {
   ipcRenderer.send('wework:browser-annotation-event', {
@@ -89,10 +90,11 @@ function ensureRoot() {
   return shadowRoot
 }
 
-function markerButton(comment: RuntimeComment, anchor: Anchor, element?: Element) {
+function markerButton(comment: RuntimeComment, anchor: Anchor, element: Element) {
   const { point } = (anchor.kind === 'element' && anchor.siteSuggestion) || {}
   const { x, y, width, height } = anchor.kind === 'text' ? anchor.selectionRects[0] : anchor.rect
-  const rect = { right: x + width * (point?.x ?? 1), top: y + height * (point?.y ?? 0) }
+  const left = x + width * (point?.x ?? 1) - 12
+  const top = y + height * (point?.y ?? 0) - 12
   const marker = document.createElement('button')
   marker.type = 'button'
   marker.textContent = String(comment.number)
@@ -113,21 +115,28 @@ function markerButton(comment: RuntimeComment, anchor: Anchor, element?: Element
     font: '600 12px system-ui, sans-serif',
     height: '24px',
     justifyContent: 'center',
-    left: `${Math.max(4, rect.right - 12)}px`,
+    left: `${left}px`,
     padding: '0',
     pointerEvents: 'auto',
     position: 'fixed',
-    top: `${Math.max(4, rect.top - 12)}px`,
+    top: `${top}px`,
+    translate: `max(${4 - left}px, var(--dx)) max(${4 - top}px, var(--dy))`,
     width: '24px',
   })
   bindButtonActivation(marker, () => {
-    marker.setAttribute('aria-expanded', 'true')
-    draftAnchor = anchor
+    // Scrolling translates the layer without rewriting the anchor payload.
+    if (anchor.kind === 'text') {
+      draftAnchor = resolveTextAnchor(anchor)?.anchor ?? null
+    } else if (element.isConnected) {
+      draftAnchor = { ...anchorFor(element), siteSuggestion: anchor.siteSuggestion }
+    } else draftAnchor = null
     scheduleRender()
+    if (!draftAnchor) return
+    marker.setAttribute('aria-expanded', 'true')
     emit('open-comment', {
       commentId: comment.id,
-      anchor,
-      designValues: element ? designValuesFor(element) : {},
+      anchor: draftAnchor,
+      designValues: draftAnchor.kind === 'element' ? designValuesFor(element) : {},
     })
   })
   return marker
@@ -146,6 +155,7 @@ function selectionOutline(rect: Rect) {
     pointerEvents: 'none',
     position: 'fixed',
     top: `${rect.y}px`,
+    translate: 'var(--dx) var(--dy)',
     width: `${rect.width}px`,
   })
   return outline
@@ -368,11 +378,14 @@ const {
 function render() {
   renderTimer = null
   if (selecting) return
-  anchorsRevision += 1
+  if (geometryFrame !== undefined) cancelAnimationFrame(geometryFrame)
+  geometryFrame = undefined
+  structuralChange = false
   const root = ensureRoot()
   const focusSnapshot = editorFocusSnapshot(root)
   root.replaceChildren()
   syncEditorState(state.draft)
+  retainActiveRanges()
   observePage()
   design.sync(state, preview)
   if (observer) invalidateTextLocations(observer.takeRecords())
@@ -408,14 +421,19 @@ function render() {
   restoreEditorFocus(root, focusSnapshot)
 }
 
-const markers = new Map<string, { group: HTMLElement; rects: Rect[]; element?: Element }>()
-const anchorCache = new Map<
-  string,
-  { element: Element; commentAnchor: Anchor; revision: number; anchor: Anchor }
->()
-function drawMarker(rects: Rect[], comment?: RuntimeComment, anchor?: Anchor, element?: Element) {
+const markers = new Map<string, { group: HTMLElement; rects: Rect[]; element: Element }>()
+function drawMarker(
+  rects: Rect[],
+  element: Element,
+  anchor: Anchor,
+  movement: MarkerMovement,
+  comment?: RuntimeComment
+) {
   const key = comment?.id ?? 'draft'
   const previous = markers.get(key)
+  const group = previous?.group ?? document.createElement('div')
+  group.style.setProperty('--dx', movement.x)
+  group.style.setProperty('--dy', movement.y)
   if (
     previous &&
     previous.element === element &&
@@ -429,11 +447,10 @@ function drawMarker(rects: Rect[], comment?: RuntimeComment, anchor?: Anchor, el
     )
   )
     return
-  const group = previous?.group ?? document.createElement('div')
   const nodes = document.createDocumentFragment()
-  if (!comment || anchor?.kind === 'text')
+  if (!comment || anchor.kind === 'text')
     for (const rect of rects) nodes.append(selectionOutline(rect))
-  if (comment && anchor) nodes.append(markerButton(comment, anchor, element))
+  if (comment) nodes.append(markerButton(comment, anchor, element))
   group.replaceChildren(nodes)
   if (!previous) markerLayer?.append(group)
   markers.set(key, { group, rects, element })
@@ -494,45 +511,40 @@ function sameAnchorIdentity(left: Anchor, right: Anchor): boolean {
   )
 }
 
-function resolvedElementAnchor(comment: RuntimeComment, element: Element): Anchor {
-  const cached = anchorCache.get(comment.id)
-  if (
-    cached &&
-    cached.element === element &&
-    cached.commentAnchor === comment.anchor &&
-    cached.revision === anchorsRevision
-  )
-    return cached.anchor
-  const anchor = anchorFor(element)
-  anchorCache.set(comment.id, {
-    element,
-    commentAnchor: comment.anchor,
-    revision: anchorsRevision,
-    anchor,
-  })
-  return anchor
-}
-
-function refreshMarkers(notify: boolean) {
-  if (!markerLayer?.isConnected) return
+function retainActiveRanges() {
+  // The host keeps saved comments when annotation mode closes, including
+  // after a quick save. Their exact ranges belong to the comments, not the UI.
   const activeRanges = new Set<string>()
-  if (!draftAnchor && state.mode === 'off') {
-    for (const key of Array.from(markers.keys())) removeMarker(key)
-    releaseUnusedRanges(activeRanges)
-    return
-  }
+  for (const { anchor } of state.comments)
+    if (anchor.kind === 'text') activeRanges.add(anchor.textId)
+  if (draftAnchor?.kind === 'text') activeRanges.add(draftAnchor.textId)
   // The editor closes before the host publishes the saved comment. Keep the
   // exact selection until that sync, even if its text occurs more than once.
   if (submittedDraft?.textId) activeRanges.add(submittedDraft.textId)
+  releaseUnusedRanges(activeRanges)
+}
+
+function refreshMarkers(notify: boolean) {
+  markerScroll?.dispose()
+  markerScroll = undefined
+  if (!markerLayer?.isConnected || (!draftAnchor && state.mode === 'off')) return
+  // Read geometry before touching the overlay so each write cannot force
+  // another layout when measuring the next selection.
+  const scroll = new MarkerScroll(markerLayer)
+  const changes: Array<() => void> = []
+  const place = (rects: Rect[], element: Element, anchor: Anchor, comment?: RuntimeComment) => {
+    const movement = scroll.movement(element, anchor.kind === 'text')
+    changes.push(() => drawMarker(rects, element, anchor, movement, comment))
+  }
   if (draftAnchor?.kind === 'text') {
-    activeRanges.add(draftAnchor.textId)
     const resolved = resolveTextAnchor(draftAnchor)
-    if (resolved) drawMarker(resolved.selectionRects)
-    else removeMarker('draft')
+    if (resolved) place(resolved.anchor.selectionRects, resolved.scope, resolved.anchor)
+    else changes.push(() => removeMarker('draft'))
   } else if (draftAnchor) {
     const selectedElement = design.draft ?? queryAnchorSelector(draftAnchor.selector)
-    if (selectedElement?.isConnected) drawMarker([selectedElement.getBoundingClientRect()])
-    else removeMarker('draft')
+    if (selectedElement?.isConnected)
+      place([selectedElement.getBoundingClientRect()], selectedElement, draftAnchor)
+    else changes.push(() => removeMarker('draft'))
   }
   const unresolved: string[] = []
   const resolved: Array<{ commentId: string; anchor: Anchor }> = []
@@ -541,44 +553,38 @@ function refreshMarkers(notify: boolean) {
   for (const comment of state.comments) {
     const { anchor } = comment
     if (anchor.kind === 'text') {
-      activeRanges.add(anchor.textId)
       const current = resolveTextAnchor(anchor, showMarkers)
       if (!current) {
         unresolved.push(comment.id)
-        removeMarker(comment.id)
+        changes.push(() => removeMarker(comment.id))
         continue
       }
-      if (showMarkers) drawMarker(current.selectionRects, comment, current)
+      if (showMarkers) place(current.anchor.selectionRects, current.scope, current.anchor, comment)
       if (notify) {
-        resolved.push({ commentId: comment.id, anchor: current })
-        if (!sameAnchorIdentity(anchor, current)) anchorsChanged = true
+        resolved.push({ commentId: comment.id, anchor: current.anchor })
+        if (!sameAnchorIdentity(anchor, current.anchor)) anchorsChanged = true
       }
       continue
     }
     const element = design.element(comment.id)
     if (!element?.isConnected) {
       unresolved.push(comment.id)
-      removeMarker(comment.id)
+      changes.push(() => removeMarker(comment.id))
       continue
     }
+    const current = notify ? anchorFor(element) : null
     if (showMarkers) {
-      const { x, y, width, height } = element.getBoundingClientRect()
-      const updated = { ...anchor, rect: { x, y, width, height } }
-      drawMarker([updated.rect], comment, updated, element)
+      const rect = current?.rect ?? element.getBoundingClientRect()
+      place([rect], element, { ...anchor, rect }, comment)
     }
-    if (notify) {
-      const current = resolvedElementAnchor(comment, element)
+    if (current) {
       resolved.push({ commentId: comment.id, anchor: current })
       if (!sameAnchorIdentity(anchor, current)) anchorsChanged = true
     }
   }
-  if (notify) {
-    const activeIds = new Set(state.comments.map(comment => comment.id))
-    for (const id of Array.from(anchorCache.keys())) {
-      if (!activeIds.has(id)) anchorCache.delete(id)
-    }
-  }
-  releaseUnusedRanges(activeRanges)
+  markerScroll = scroll
+  scroll.applyOrigins()
+  for (const change of changes) change()
   if (!notify) return
   const unresolvedChanged =
     invalidTargets.size !== unresolved.length || unresolved.some(id => !invalidTargets.has(id))
@@ -797,9 +803,12 @@ if (window.top === window) {
 }
 
 function scheduleGeometry(event?: Event) {
-  if (event?.type === 'resize') anchorsRevision += 1
-  if (!draftAnchor && state.mode === 'off' && !hasLivePreviews()) return
   if (event && !draftAnchor && (state.mode === 'off' || hiddenMarkers || interacting)) return
+  if (event?.type === 'scroll') {
+    markerScroll?.scroll(event.target)
+    return
+  }
+  if (!draftAnchor && state.mode === 'off' && !hasLivePreviews()) return
   if (geometryFrame !== undefined || selecting || (!state.comments.length && !draftAnchor)) return
   geometryFrame = requestAnimationFrame(() => {
     geometryFrame = undefined
@@ -821,6 +830,16 @@ if (window.top === window) {
     globalThis.addEventListener(eventName, scheduleGeometry, true)
   globalThis.visualViewport?.addEventListener('scroll', scheduleGeometry)
   globalThis.visualViewport?.addEventListener('resize', scheduleGeometry)
+  // Late resources can reflow text without a DOM mutation or viewport resize.
+  document.fonts.addEventListener('loadingdone', scheduleGeometry)
+  document.addEventListener(
+    'load',
+    event => {
+      if (event.target instanceof HTMLImageElement || event.target instanceof HTMLLinkElement)
+        scheduleGeometry(event)
+    },
+    true
+  )
 
   ipcRenderer.on(
     'wework:browser-annotation-command',
@@ -874,6 +893,8 @@ function observePage() {
       ? Boolean(state.comments.length || state.draft || submittedDraft?.textId)
       : Boolean(state.draft || hasLivePreviews())
   if (!needsObservation) {
+    // A missing selector can become resolvable while page observation is off.
+    if (observer) invalidateTextLocations()
     observer?.disconnect()
     observer = undefined
     return
@@ -881,7 +902,6 @@ function observePage() {
   if (observer) return
   observer = new MutationObserver(mutations => {
     if (!mutations.some(shouldRenderForMutation)) return
-    anchorsRevision += 1
     invalidateTextLocations(mutations)
     if (mutations.some(mutation => mutation.type === 'childList')) structuralChange = true
     scheduleGeometry()

@@ -1,10 +1,12 @@
 import { File } from 'node:buffer'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
+import type { RightWorkspacePanelProps } from '@/components/layout/workspace-panels/RightWorkspacePanel.types'
 import { parseImports } from './browserImportParser'
 import {
   IncrementalTabIndex,
   createBrowserMentionIndex,
   createBrowserSwitchTabIndex,
+  createTabSearchSource,
   recordBrowserStatesDelta,
 } from './browserMentions'
 
@@ -495,4 +497,99 @@ test('shared tab URL states and large hot buckets stay exact without cold overfl
   expect(repeatedHot.lastSearchVisitedNodes).toBeLessThan(200)
   expect(repeatedHot.search(`${'a'.repeat(1_990)}hot-3`, 50)).toEqual(['hot-3'])
   expect(repeatedHot.lastSearchVisitedNodes).toBeLessThan(200)
+})
+
+test('tab search yields during restoration and preserves the last shared prefix across renames', () => {
+  type States = RightWorkspacePanelProps['browserStates']
+  const rows: States = {}
+  const last = 'browser:64'
+  const longUrl = 'https://example.test/' + 'a'.repeat(16_384) + '/tail-marker'
+  for (let i = 0; i <= 64; i++) {
+    const key = `browser:${i}` as const
+    rows[key] = {
+      label: key,
+      browserSessionId: String(i),
+      nativeLabel: key,
+      documentId: key + '@doc',
+      title: 'Shared prefix ' + i,
+      url: key === last ? longUrl : 'https://example.test/' + i,
+      faviconUrl: null,
+      isLoading: false,
+      hasActiveDownload: false,
+      openRequest: null,
+    }
+  }
+  const states = recordBrowserStatesDelta({}, rows, Object.keys(rows))
+  const mentions = createBrowserMentionIndex()
+  const tabs = createBrowserSwitchTabIndex((tab: string): tab is `browser:${string}` =>
+    tab.startsWith('browser:')
+  )
+  const source = (snapshot: States, category = 'Browser') =>
+    createTabSearchSource(size => mentions.sync(snapshot, category, size), mentions.search)
+  const initial = source(states)
+  const suggestions = createTabSearchSource(
+    size => tabs.sync(states, size),
+    query => tabs.search('browser:0', query)
+  )
+  const published = vi.fn()
+  vi.useFakeTimers()
+  try {
+    const stop = initial.subscribe(published)
+    const stopSuggestions = suggestions.subscribe(published)
+    expect(mentions.updateCount + tabs.updateCount).toBe(0)
+    initial.getSnapshot()('shared')
+    suggestions.getSnapshot()('shared')
+    expect(mentions.updateCount).toBeLessThan(65)
+    expect(tabs.updateCount).toBeLessThan(65)
+    stop()
+    const changed = recordBrowserStatesDelta(
+      states,
+      {
+        ...states,
+        'browser:1': {
+          ...rows['browser:1']!,
+          customTitle: 'Shared prefix updated while restoring',
+        },
+      },
+      ['browser:1']
+    )
+    const resumed = source(changed)
+    const stopResumed = resumed.subscribe(published)
+    resumed.getSnapshot()('updated')
+    vi.runAllTimers()
+    expect(published).toHaveBeenCalledTimes(2)
+    expect(resumed.getSnapshot()('updated')[0]?.id).toBe('browser:1')
+    expect(
+      suggestions
+        .getSnapshot()('shared')
+        .map(tab => tab.id)
+    ).toEqual(['browser:1', 'browser:2', 'browser:3', 'browser:4'])
+    stopSuggestions()
+    stopResumed()
+    expect(vi.getTimerCount()).toBe(0)
+    const remaining = recordBrowserStatesDelta(
+      changed,
+      { [last]: rows[last] },
+      Object.keys(rows).slice(0, 64)
+    )
+    mentions.sync(remaining, 'Browser')
+    tabs.sync(remaining)
+    const renamed = recordBrowserStatesDelta(
+      remaining,
+      { [last]: { ...rows[last]!, customTitle: 'Shared prefix renamed' } },
+      [last]
+    )
+    mentions.sync(renamed, 'Browser')
+    tabs.sync(renamed)
+    for (const query of ['shared', 'shared prefix renamed', 'tail-marker', longUrl]) {
+      expect(mentions.search(query).map(item => item.id)).toEqual([last])
+      expect(tabs.search('browser:0', query).map(item => item.id)).toEqual([last])
+    }
+    expect(mentions.search('shared prefix 64')).toEqual([])
+    expect(tabs.search(last, 'shared')).toEqual([])
+    expect(mentions.fullSyncCount).toBe(1)
+    expect(tabs.fullSyncCount).toBe(1)
+  } finally {
+    vi.useRealTimers()
+  }
 })

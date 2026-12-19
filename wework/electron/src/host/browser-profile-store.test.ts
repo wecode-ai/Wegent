@@ -494,11 +494,12 @@ test('keeps dirty history aligned across in-page FIFO eviction and duplicate hea
     manager.noteNavigationCommitted(duplicatePage.id, true)
     expect(manager.tabProtected('duplicate-fifo')).toBe('unsaved_input')
 
-    // An all-identical history cannot distinguish replaceState from FIFO eviction from URLs alone.
-    // Keep the conservative offset while dirty-history URL fallback preserves protection.
-    const identicalEntries = Array.from({ length: 50 }, () => ({
+    // Electron gives identical URLs distinct opaque page states. Replacing the
+    // active page changes its state but leaves all inactive entries in place.
+    const identicalEntries = Array.from({ length: 50 }, (_, index) => ({
       url: `${origin}/same`,
       title: '',
+      pageState: Buffer.from(`visit-${index}`).toString('base64'),
     }))
     const identicalPage = createPage(identicalEntries)
     await attachAtEnd('identical-fifo', identicalPage, identicalEntries)
@@ -511,6 +512,7 @@ test('keeps dirty history aligned across in-page FIFO eviction and duplicate hea
     identicalPage.navigationHistory.canGoForward.mockReturnValue(false)
     identicalPage.commitUrl(identicalEntries[49]!.url)
     identicalPage.emit('did-navigate', {}, identicalEntries[49]!.url, 200, 'OK')
+    identicalEntries[49]!.pageState = Buffer.from('replacement').toString('base64')
     identicalPage.emit('did-navigate', {}, identicalEntries[49]!.url, 200, 'OK')
     const identicalEntry = (
       manager as unknown as {
@@ -519,17 +521,23 @@ test('keeps dirty history aligned across in-page FIFO eviction and duplicate hea
     ).entries.get('identical-fifo')
     expect(identicalEntry?.dirtyHistoryOffset).toBeUndefined()
     identicalEntries.shift()
-    identicalEntries.push({ url: `${origin}/next`, title: '' })
+    identicalEntries.push({
+      url: `${origin}/next`,
+      title: '',
+      pageState: Buffer.from('next').toString('base64'),
+    })
     identicalPage.commitUrl(`${origin}/next`)
     identicalPage.emit('did-navigate', {}, `${origin}/next`, 200, 'OK')
-    expect(identicalEntry?.dirtyHistoryOffset).toBeUndefined()
-    // The unseen FIFO shift moves the edited entry from index 10 to index 9.
-    identicalPage.navigationHistory.getActiveIndex.mockReturnValue(9)
+    expect(identicalEntry?.dirtyHistoryOffset).toBe(1)
+    // The edited entry moved from index 10 to 9. Both adjacent visits must stay clean.
     identicalPage.navigationHistory.canGoForward.mockReturnValue(true)
     identicalPage.commitUrl(`${origin}/same`)
-    identicalPage.emit('did-navigate', {}, `${origin}/same`, 200, 'OK')
-    manager.noteNavigationCommitted(identicalPage.id, true)
-    expect(manager.tabProtected('identical-fifo')).toBe('unsaved_input')
+    for (const index of [10, 9, 8]) {
+      identicalPage.navigationHistory.getActiveIndex.mockReturnValue(index)
+      identicalPage.emit('did-navigate', {}, `${origin}/same`, 200, 'OK')
+      manager.noteNavigationCommitted(identicalPage.id, true)
+      expect(manager.tabProtected('identical-fifo')).toBe(index === 9 ? 'unsaved_input' : null)
+    }
   } finally {
     await manager.stop()
     await rm(directory, { recursive: true, force: true })
@@ -1483,6 +1491,7 @@ test('attributes downloads triggered while an agent opens a tab to the agent', a
     willDownload?.(
       downloadEvent,
       {
+        getContentDisposition: () => '',
         getURL: () => 'https://blocked.example.test/export.zip',
         getURLChain: () => ['https://blocked.example.test/export.zip'],
         getFilename: () => 'export.zip',
@@ -1520,6 +1529,87 @@ test('attributes downloads triggered while an agent opens a tab to the agent', a
   }
 })
 
+test('checks a delayed agent attachment independently of a manual download of the same URL', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'browser-delayed-download-'))
+  const manager = new EmbeddedBrowserManager(directory)
+  const page = new FakeWebContents()
+  const origin = 'https://example.test'
+  const url = origin + '/report'
+  const { on, webRequest } = electronMocks.browserSession
+  const download = on.mock.calls.findLast(([name]) => name === 'will-download')![1]
+  const start = (id: number, target = url) =>
+    webRequest.onBeforeRequest.mock.lastCall![0](
+      { id, webContentsId: page.id, resourceType: 'mainFrame', url: target },
+      vi.fn()
+    )
+  const finish = (id: number) => {
+    const headers = { 'Content-Disposition': ['attachment; filename="report.txt"'] }
+    const reply = vi.fn()
+    webRequest.onHeadersReceived.mock.lastCall![0](
+      {
+        id,
+        webContents: page,
+        statusCode: 200,
+        resourceType: 'mainFrame',
+        responseHeaders: headers,
+      },
+      reply
+    )
+    webRequest.onCompleted.mock.lastCall![0]({ id })
+    const response = reply.mock.calls[0][0].responseHeaders ?? headers
+    const event = { preventDefault: vi.fn() }
+    download(
+      event,
+      {
+        getContentDisposition: () => response['Content-Disposition'][0],
+        getURL: () => url,
+        getURLChain: () => [url],
+        getFilename: () => 'report.txt',
+        getSavePath: () => '',
+        getState: () => 'completed',
+        getReceivedBytes: () => 1,
+        getTotalBytes: () => 1,
+        on: vi.fn(),
+        once: vi.fn(),
+      },
+      page
+    )
+    return event.preventDefault.mock.calls.length > 0
+  }
+  try {
+    page.commitUrl(origin)
+    manager.attach('tab', page as unknown as WebContents)
+    await manager.open({
+      label: 'tab',
+      url: origin,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+    })
+    manager.markInteraction('tab', 'agent')
+    start(1, origin + '/redirect')
+    start(2)
+    page.emit('before-mouse-event', {}, { type: 'mouseDown' })
+    start(1)
+    start(3)
+    await manager.setSiteRule({ origin, permission: 'download', decision: 'block' })
+    expect(finish(3)).toBe(false)
+    expect(finish(1)).toBe(true)
+    await manager.setSiteRule({ origin, permission: 'download', decision: 'allow' })
+    expect(finish(2)).toBe(false)
+
+    const source = 'https://source.test'
+    page.commitUrl(source)
+    manager.markInteraction('tab', 'agent')
+    start(4)
+    page.emit('before-mouse-event', {}, { type: 'mouseDown' })
+    page.commitUrl(origin)
+    await manager.setSiteRule({ origin: source, permission: 'download', decision: 'block' })
+    expect(finish(4)).toBe(true)
+  } finally {
+    await manager.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 test('inherits agent download attribution on popup opens and window-open requests', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'wework-popup-attribution-'))
   const events: BrowserHostEvent[] = []
@@ -1546,6 +1636,7 @@ test('inherits agent download attribution on popup opens and window-open request
     willDownload?.(
       downloadEvent,
       {
+        getContentDisposition: () => '',
         getURL: () => 'https://blocked.example.test/export.zip',
         getURLChain: () => ['https://blocked.example.test/export.zip'],
       } as never,
@@ -1690,7 +1781,11 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
   )?.[1] as
     | ((
         event: { defaultPrevented: boolean; preventDefault: () => void },
-        item: { getURL: () => string; getURLChain: () => string[] },
+        item: {
+          getContentDisposition: () => string
+          getURL: () => string
+          getURLChain: () => string[]
+        },
         webContents: WebContents
       ) => void)
     | undefined
@@ -1837,6 +1932,7 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
       willDownloadHandler?.(
         downloadEvent,
         {
+          getContentDisposition: () => '',
           getURL: () => 'https://blocked.example.test/export.zip',
           getURLChain: () => [
             'https://allowed.example.test/download',
@@ -1883,7 +1979,7 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
       const evt = makeDownloadEvent()
       willDownloadHandler?.(
         evt,
-        { getURL: () => url, getURLChain: () => [...chain] },
+        { getContentDisposition: () => '', getURL: () => url, getURLChain: () => [...chain] },
         page as unknown as WebContents
       )
       expect(evt.defaultPrevented).toBe(true)
@@ -1902,6 +1998,7 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
       willDownloadHandler?.(
         firstEvt,
         {
+          getContentDisposition: () => '',
           getURL: () => 'https://other-ask.example.test/report.pdf',
           getURLChain: () => [
             'https://allowed.example.test/go',
@@ -1916,6 +2013,7 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
       willDownloadHandler?.(
         followUpEvt,
         {
+          getContentDisposition: () => '',
           getURL: () => 'https://allowed.example.test/second.pdf',
           getURLChain: () => ['https://allowed.example.test/second.pdf'],
         },
@@ -1930,6 +2028,7 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
         userDownload,
         {
           getFilename: () => 'manual.pdf',
+          getContentDisposition: () => '',
           getURL: () => 'https://allowed.example.test/manual.pdf',
           getURLChain: () => ['https://allowed.example.test/manual.pdf'],
           getSavePath: () => '',

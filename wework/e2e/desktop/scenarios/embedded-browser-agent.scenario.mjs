@@ -1541,6 +1541,26 @@ async function verifyScopedBrowserTab(
   assert.equal(visible.active, true)
   assert.equal(visible.documentId, foreground.documentId)
 
+  // Match the background tab by its URL in both search surfaces without navigating.
+  const address = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="workspace-browser-panel"]:not(.hidden) [data-testid="workspace-browser-url-input"]`
+  await control.command('fill', address, { value: 'captions' })
+  await control.command(
+    'waitFor',
+    `[data-testid="workspace-browser-switch-option"][title="${fixtureUrl}?captions"]`,
+    { visible: true, timeoutMs }
+  )
+  const composer = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="chat-message-input"][contenteditable="true"]`
+  const draft = await control.command('getValue', composer)
+  try {
+    await control.command('fill', composer, { value: '@captions' })
+    await control.command('waitFor', `[data-testid="browser-mention-${second.tabId}"]`, {
+      visible: true,
+      timeoutMs,
+    })
+  } finally {
+    await control.command('fill', composer, { value: draft })
+  }
+
   const match = await run('browser_locate', {
     ...target,
     locator: [{ selector: 'body' }, { role: 'textbox', name: 'Agent name' }],
@@ -3723,7 +3743,7 @@ export function createDesktopScenario({
       await withBrowserMcp(bridgeIdentity, browserLabel, async callTool => {
         const run = async (name, args, error = false) =>
           parseToolJson(await callTool(name, args, error))
-        await verifyAgentDownloadPolicy({ run, control, downloadsPath, uiTimeoutMs })
+        await verifyAgentDownloadPolicy({ run, control, downloadsPath, resultDir, uiTimeoutMs })
       })
 
       await writeFile(

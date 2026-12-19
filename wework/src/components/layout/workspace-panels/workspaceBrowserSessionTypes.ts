@@ -12,6 +12,7 @@ import {
   type EmbeddedBrowserRequestContext,
 } from '@/lib/embedded-browser'
 import { browserDiagnosticOrigin } from '@/lib/browser-url'
+import type { createTabSearchSource } from '@/features/browser-tabs/browserMentions'
 import { BROWSER_ZOOM_DEFAULT_PERCENT } from '@/lib/browser-zoom'
 import {
   defaultBrowserDeviceToolbarState,
@@ -100,7 +101,7 @@ export interface BrowserSwitchSuggestion {
   select: () => void
 }
 export interface WorkspaceBrowserPanelProps {
-  suggestTabs?: (query: string) => BrowserSwitchSuggestion[]
+  suggestTabs?: ReturnType<typeof createTabSearchSource<BrowserSwitchSuggestion>>
   tabTitle?: string | null
   active: boolean
   expanded?: boolean

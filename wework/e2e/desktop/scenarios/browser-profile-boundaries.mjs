@@ -18,10 +18,31 @@ const MEDIA_CAPTURE_PATH = '/embedded-browser-media-capture'
 const MEDIA_IFRAME_PATH = '/embedded-browser-media-iframe'
 const BFCACHE_A_PATH = '/embedded-browser-bfcache-a'
 const BFCACHE_B_PATH = '/embedded-browser-bfcache-b'
+const FORM_PATH = '/embedded-browser-repeated-form'
 const HISTORY_CAP_PATH = '/embedded-browser-history-cap'
 
 export function handleBrowserBoundaryHttp(request, response, url) {
   if (request.method !== 'GET') return false
+  if (url.pathname === FORM_PATH) {
+    response.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+    })
+    response.end(`<!doctype html><input autofocus aria-label="Note"><script>
+      const note = document.querySelector('input')
+      note.focus()
+      const visit = navigation.currentEntry.id
+      window.addEventListener('focus', () => note.focus())
+      window.addEventListener('pageshow', event => {
+        const type = event.persisted ? 'cached' : performance.getEntriesByType('navigation')[0].type
+        document.title = location.search ? 'away' : type + ':' + visit + ':' + note.value
+      })
+      note.addEventListener('input', event => {
+        if (event.isTrusted) document.title = 'edited:' + visit + ':' + note.value
+      })
+    </script>`)
+    return true
+  }
   if (url.pathname === IFRAME_CHILD_PATH) {
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
     response.end(`<!doctype html>
@@ -195,6 +216,54 @@ async function waitForInputValue(control, expected, timeoutMs, message) {
     message,
     timeoutMs
   )
+}
+
+async function verifyRepeatedFormHistory({
+  control,
+  run,
+  tabId,
+  logicalLabel,
+  foregroundId,
+  timeoutMs,
+}) {
+  const url = new URL(FORM_PATH, control.url).href
+  const waitForTab = (predicate, message) =>
+    waitForValue(() => run('browser_tab', { tabId }), predicate, message, timeoutMs)
+  const visit = async () => {
+    await run('browser_navigate', { tabId, url })
+    const tab = await waitForTab(
+      tab => tab.active && !tab.loading && tab.url === url && /^navigate:[^:]+:$/.test(tab.title),
+      'Repeated form did not load as a clean new visit'
+    )
+    return tab.title.split(':')[1]
+  }
+  await run('browser_select_tab', { tabId })
+  const first = await visit()
+  await run('browser_navigate', { tabId, url: url + '?away' })
+  await waitForTab(tab => tab.title === 'away' && !tab.loading, 'Form did not navigate away')
+  const second = await visit()
+  assert.notEqual(first, second)
+  await control.command('focus', `webview[data-wework-browser-label="${logicalLabel}"]`)
+  await control.command('pressWindowKey', 'body', { key: 'x', value: logicalLabel })
+  await waitForTab(tab => tab.title === `edited:${second}:x`, 'Second visit missed trusted input')
+  const protectedTabs = await run('browser_finish_tabs', { keep: [] })
+  assert.ok(
+    protectedTabs.retained.some(item => item.tabId === tabId && item.reason === 'unsaved_input')
+  )
+  await run('browser_back', { tabId })
+  await waitForTab(
+    tab => tab.title === 'away' && !tab.loading,
+    'Back did not reach the intervening visit'
+  )
+  await run('browser_back', { tabId })
+  await waitForTab(
+    tab => !tab.loading && tab.title === `back_forward:${first}:`,
+    'Back did not reload the original unedited visit through the navigation preload'
+  )
+  await run('browser_select_tab', { tabId: foregroundId })
+  await waitForTab(tab => !tab.active && !tab.visible, 'Clean form tab did not move to background')
+  const finished = await run('browser_finish_tabs', { keep: [] })
+  assert.ok(finished.closed.includes(tabId), 'The clean visit inherited the later draft')
 }
 
 async function seedPersistedExtension(electronUserDataDirectory) {
@@ -804,6 +873,15 @@ export async function verifyBrowserBoundariesAndBookmarks({
     ),
     `Expected FIFO-shifted dirty history entry to protect the tab: ${JSON.stringify(capProtected)}`
   )
+
+  await verifyRepeatedFormHistory({
+    control,
+    run,
+    tabId: capTab.tabId,
+    logicalLabel: capLogicalLabel,
+    foregroundId: foreground.tabId,
+    timeoutMs,
+  })
 
   // 4. Seed a real MV3 extension so restartBrowser() verifies load + toggle + remove.
   const extensionKey = await seedPersistedExtension(electronUserDataDirectory)

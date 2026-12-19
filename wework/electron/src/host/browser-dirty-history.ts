@@ -1,3 +1,14 @@
+import { hash } from 'node:crypto'
+import type { NavigationEntry, NavigationHistory } from 'electron'
+
+const CHROMIUM_SESSION_HISTORY_LIMIT = 50
+const LAST_INACTIVE_INDEX = CHROMIUM_SESSION_HISTORY_LIMIT - 2
+
+function visitKey(entry: NavigationEntry): string {
+  // Native page state distinguishes identical URLs. Keep only a digest, never form data.
+  return entry.pageState ? 'state:' + hash('sha256', entry.pageState) : 'url:' + entry.url
+}
+
 interface AvlNode {
   key: number
   url: string
@@ -135,6 +146,28 @@ function splitRight(node: AvlNode | null, minKey: number): AvlNode | null {
 /** Deterministic AVL tree supporting worst-case O(log n) get, set, delete, and pruning. */
 export class DirtyHistoryIndex {
   private root: AvlNode | null = null
+  private lastInactive?: string
+
+  /** At the cap, an append moves the previous inactive visit left. A replacement leaves it in place. */
+  observe(history: NavigationHistory, activeIndex: number): number {
+    const previous = this.lastInactive
+    this.lastInactive = undefined
+    if (
+      activeIndex !== CHROMIUM_SESSION_HISTORY_LIMIT - 1 ||
+      history.length() !== CHROMIUM_SESSION_HISTORY_LIMIT
+    ) {
+      return 0
+    }
+    // The active entry's pageState can change while typing or leaving the page.
+    this.lastInactive = visitKey(history.getEntryAtIndex(LAST_INACTIVE_INDEX))
+    if (!previous || this.lastInactive === previous) return 0
+    if (visitKey(history.getEntryAtIndex(LAST_INACTIVE_INDEX - 1)) === previous) return 1
+    // Only coalesced commits can move the anchor farther. Cross the native boundary once.
+    const index = history
+      .getAllEntries()
+      .findIndex((entry, i) => i < LAST_INACTIVE_INDEX - 1 && visitKey(entry) === previous)
+    return index < 0 ? 0 : LAST_INACTIVE_INDEX - index
+  }
 
   get height(): number {
     return nodeHeight(this.root)
@@ -173,5 +206,6 @@ export class DirtyHistoryIndex {
 
   clear(): void {
     this.root = null
+    this.lastInactive = undefined
   }
 }

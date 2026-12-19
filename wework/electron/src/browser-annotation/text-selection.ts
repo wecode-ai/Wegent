@@ -53,9 +53,10 @@ function scopeRevision(scope: Element) {
   return watch.revision
 }
 
-export function invalidateTextLocations(records: MutationRecord[]) {
+export function invalidateTextLocations(records?: MutationRecord[]) {
   if (!live.size) return
   if (
+    !records ||
     records.some(
       record =>
         record.type === 'childList' ||
@@ -171,7 +172,8 @@ export function resolveTextAnchor(anchor: TextAnchor, measure = true) {
   const cached = live.get(anchor.textId)
   if (cached && !cached.scope && cached.revision === selectorRevision) return null
   let range = cached?.range
-  if (cached?.scope?.isConnected && scopeRevision(cached.scope) === cached.revision) {
+  let scope = cached?.scope
+  if (cached && scope?.isConnected && scopeRevision(scope) === cached.revision) {
     // DOM moves collapse live ranges into the former parent. The original
     // endpoints are still valid when the container's contents are unchanged.
     if (range?.collapsed && cached.endpoints) {
@@ -181,7 +183,6 @@ export function resolveTextAnchor(anchor: TextAnchor, measure = true) {
     }
   } else {
     const raw = cached?.raw ?? anchor.selectedText
-    let scope = cached?.scope
     const rangeDisconnected = Boolean(
       range && (!range.startContainer.isConnected || !range.endContainer.isConnected)
     )
@@ -194,8 +195,8 @@ export function resolveTextAnchor(anchor: TextAnchor, measure = true) {
     }
     remember(anchor.textId, scope, range, range?.toString() ?? raw)
   }
-  if (!range) return null
-  if (!measure) return anchor
+  if (!range || !scope) return null
+  if (!measure) return { anchor, scope }
   const bounds = geometry(range)
-  return bounds ? { ...anchor, ...bounds } : null
+  return bounds ? { anchor: { ...anchor, ...bounds }, scope } : null
 }

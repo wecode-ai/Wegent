@@ -6,6 +6,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { withProjectRenderer } from '../modules/project-create-test-utils.mjs'
 import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
+import { waitForLogPattern } from '../modules/shared.mjs'
+import { withTimeout } from '../modules/wait.mjs'
 import {
   assertNoNativeSaveDialog,
   triggerEmbeddedBrowserContextMenuItem,
@@ -22,6 +24,8 @@ const AGENT_DOWNLOAD_FIXTURE_PATH = '/embedded-browser-agent-download-policy'
 const AGENT_DOWNLOAD_FIXTURE_TITLE = 'Agent Download Policy Fixture'
 const AGENT_DOWNLOAD_TRIGGERED_TITLE = 'Agent download triggered'
 const AGENT_BLOCKED_FILE = 'agent-blocked.txt'
+const AGENT_PENDING_FILE = 'agent-pending.txt'
+let pendingAgentDownload
 const AGENT_ALLOWED_FILE = 'agent-allowed.txt'
 const DOWNLOAD_FIXTURE_TITLE = 'Embedded Browser Download Policy Fixture'
 const ACTIVE_WORKBENCH = '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
@@ -122,7 +126,11 @@ export async function handleBrowserDownloadHttp(request, response, url) {
     <h1>${AGENT_DOWNLOAD_FIXTURE_TITLE}</h1>
     <a id="agent-blocked" download="${AGENT_BLOCKED_FILE}" href="${DOWNLOAD_FILE_PATH}?name=${AGENT_BLOCKED_FILE}&body=AGENT_BLOCKED_BYTES">Blocked download</a>
     <a id="agent-allowed" download="${AGENT_ALLOWED_FILE}" href="${DOWNLOAD_FILE_PATH}?name=${AGENT_ALLOWED_FILE}&body=AGENT_ALLOWED_BYTES">Allowed download</a>
+    <a download="${AGENT_PENDING_FILE}" href="${DOWNLOAD_FILE_PATH}?name=${AGENT_PENDING_FILE}">Pending download</a>
     <script>
+      window.addEventListener('keydown', event => {
+        if (event.isTrusted && event.key === 'ArrowRight') window.__weworkE2eDownloadInput = 'received'
+      })
       if (${manual ? 'false' : 'true'}) {
         document.getElementById('agent-blocked').click()
         document.title = '${AGENT_DOWNLOAD_TRIGGERED_TITLE}'
@@ -149,6 +157,12 @@ export async function handleBrowserDownloadHttp(request, response, url) {
   }
   if (url.pathname === DOWNLOAD_FILE_PATH) {
     const filename = url.searchParams.get('name') || 'download.bin'
+    if (filename === AGENT_PENDING_FILE && pendingAgentDownload) {
+      const { started, release } = pendingAgentDownload
+      started.resolve()
+      await release.promise
+      if (response.destroyed) return true
+    }
     const gate = heldDownloadGates.get(filename)
     if (gate) {
       const payload = Buffer.from(HELD_DOWNLOAD_CONTENT)
@@ -1195,7 +1209,49 @@ async function setSiteRuleForActiveOrigin(control, permission, decision, timeout
   })
 }
 
-export async function verifyAgentDownloadPolicy({ run, control, downloadsPath, uiTimeoutMs }) {
+async function verifyPendingAgentDownload(run, control, tabId, appLog, timeoutMs) {
+  const label = await control.command(
+    'getAttribute',
+    `${ACTIVE_WORKBENCH} [data-testid="workspace-browser-panel"]`,
+    { value: 'data-embedded-browser-label', visible: true }
+  )
+  assert.ok(label, 'Expected an active download tab')
+  const page = await run('browser_inspect', { tabId, interactiveOnly: true })
+  const link = page.nodes.find(node => node.role === 'link' && node.name === 'Pending download')
+  assert.ok(link?.ref, 'Expected a pending download link')
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  pendingAgentDownload = { started, release }
+  try {
+    await run('browser_click', { tabId, documentId: page.documentId, ref: link.ref })
+    await withTimeout(started.promise, timeoutMs, 'The agent download request did not arrive')
+    await control.command('pressWindowKey', 'body', { key: 'ArrowRight', value: label })
+    await waitForValue(
+      () =>
+        control.command('getEmbeddedBrowserWindowValue', 'body', {
+          value: JSON.stringify({ label, key: '__weworkE2eDownloadInput' }),
+          timeoutMs,
+        }),
+      value => value === 'received',
+      'Guest did not receive user input while the agent download was pending',
+      timeoutMs
+    )
+  } finally {
+    release.resolve()
+    pendingAgentDownload = undefined
+  }
+  await waitForLogPattern(appLog, /\[browser-download\] denied agent response after user input/, {
+    timeoutMs,
+  })
+}
+
+export async function verifyAgentDownloadPolicy({
+  run,
+  control,
+  downloadsPath,
+  resultDir,
+  uiTimeoutMs,
+}) {
   await mkdir(downloadsPath, { recursive: true })
   const tabs = await run('browser_tabs')
   const foreground = tabs.tabs.find(tab => tab.active)
@@ -1230,6 +1286,14 @@ export async function verifyAgentDownloadPolicy({ run, control, downloadsPath, u
       uiTimeoutMs
     )
     await run('browser_inspect', { tabId: agentTabId })
+    await verifyPendingAgentDownload(
+      run,
+      control,
+      agentTabId,
+      join(resultDir, 'app.log'),
+      uiTimeoutMs
+    )
+    assert.equal(existsSync(join(downloadsPath, AGENT_PENDING_FILE)), false)
     await setSiteRuleForActiveOrigin(control, 'download', 'inherit', uiTimeoutMs)
     ruleChanged = false
     const inspect = await run('browser_inspect', { tabId: agentTabId, interactiveOnly: true })

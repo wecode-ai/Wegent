@@ -448,6 +448,62 @@ export async function verifyBrowserAnnotationWorkflow({
     const [textMarker] = await waitForMarkerCount(1)
     const textMarkerId = markerId(textMarker)
 
+    // Put an identical line before the saved range. Reopening must preserve the
+    // original text node, even when both the page and its paragraph scroll.
+    await evalPage(`(() => {
+      const paragraph = document.getElementById('annotation-text')
+      const duplicate = document.createElement('span')
+      duplicate.textContent = ${JSON.stringify(ANNOTATION_SELECTION)}
+      duplicate.style.display = 'block'
+      paragraph.prepend(duplicate)
+      const spacer = document.createElement('span')
+      spacer.style.cssText = 'display:block;height:200px'
+      paragraph.append(spacer)
+      paragraph.style.cssText = 'max-height:6em;overflow:auto'
+      document.body.style.minHeight = '200vh'
+    })()`)
+    for (const [pageY, paragraphY] of [
+      [24, 10],
+      [0, 0],
+    ]) {
+      await control.command('clickWhenEnabled', closeButton, { timeoutMs: uiTimeoutMs })
+      await waitForShadowNode('browser-annotation-toolbar', false)
+      await waitForMarkerCount(0)
+      await control.command('clickWhenEnabled', annotateButton, { timeoutMs: uiTimeoutMs })
+      await waitForShadowNode('browser-annotation-toolbar')
+      await waitForMarkerCount(1)
+      await evalPage(`window.scrollTo(0, ${pageY})
+        document.getElementById('annotation-text').scrollTop = ${paragraphY}`)
+      await waitForValue(
+        () =>
+          withShadowNode('browser-annotation-marker-' + textMarkerId, objectId =>
+            callOnObject(
+              objectId,
+              `function (pageY, paragraphY) {
+                const paragraph = document.getElementById('annotation-text')
+                const original = document.createRange()
+                original.selectNodeContents(paragraph.childNodes[1])
+                const target = original.getClientRects()[0]
+                const marker = this.getBoundingClientRect()
+                return window.scrollY === pageY && paragraph.scrollTop === paragraphY &&
+                  Math.abs(marker.top + marker.height / 2 - target.top) < 1
+              }`,
+              [pageY, paragraphY]
+            )
+          ),
+        aligned => aligned,
+        'Reopened marker lost the original occurrence after page and paragraph scrolling',
+        uiTimeoutMs
+      )
+    }
+    await evalPage(`(() => {
+      const paragraph = document.getElementById('annotation-text')
+      paragraph.firstElementChild.remove()
+      paragraph.lastElementChild.remove()
+      paragraph.style.cssText = ''
+      document.body.style.minHeight = ''
+    })()`)
+
     const originalColor = await waitForValue(
       readButtonStyle,
       style => style?.color,

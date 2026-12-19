@@ -7,8 +7,6 @@ import { HotSuffixIndex, type SuffixState } from './browserMentionSuffixIndex'
 
 const FIELD_SEP = '\u0000'
 const BROWSER_MENTION_LIMIT = 50
-// Bound per-tab indexing work while covering URLs well beyond the old 512-character edge window.
-const MAX_INDEXED_TERM_CHARS = 16_384
 const GRAM_TWO_UNIT = 0x10000
 const GRAM_THREE_HIGH_UNIT = 0x100000000
 // Cold buckets stay bounded at 64 keys; hot buckets index remaining states in ordered suffix indexes.
@@ -19,11 +17,20 @@ type BrowserTabKey = keyof BrowserStatesMap
 
 interface BrowserStateTimeline {
   version: number
-  subscribers: Set<WeakRef<Map<string, number>>>
+  keys: Set<string>
+  subscribers: Set<WeakRef<TimelineSyncedIndex>>
 }
 
 const stateTimelines = new WeakMap<BrowserStatesMap, BrowserStateTimeline>()
 const stateVersions = new WeakMap<BrowserStatesMap, number>()
+
+/** Register the keys collected during workspace restoration without a second pass over the tabs. */
+export function registerBrowserStates(states: BrowserStatesMap, keys: Set<string>) {
+  const timeline: BrowserStateTimeline = { version: 0, keys, subscribers: new Set() }
+  stateTimelines.set(states, timeline)
+  stateVersions.set(states, 0)
+  return timeline
+}
 
 function ensureTimeline(states: BrowserStatesMap): {
   timeline: BrowserStateTimeline
@@ -32,10 +39,8 @@ function ensureTimeline(states: BrowserStatesMap): {
   let timeline = stateTimelines.get(states)
   let version = stateVersions.get(states)
   if (!timeline || version === undefined) {
-    timeline = { version: 0, subscribers: new Set() }
+    timeline = registerBrowserStates(states, new Set(Object.keys(states)))
     version = 0
-    stateTimelines.set(states, timeline)
-    stateVersions.set(states, version)
   }
   return { timeline, version }
 }
@@ -47,29 +52,24 @@ export function recordBrowserStatesDelta<T extends BrowserStatesMap>(
   keys: readonly string[]
 ): T {
   if (prev === next || keys.length === 0) return next
-  const prevTimeline = stateTimelines.get(prev)
-  const prevVersion = stateVersions.get(prev)
-  let timeline: BrowserStateTimeline
-  if (prevTimeline && prevVersion === prevTimeline.version) {
-    timeline = prevTimeline
-    timeline.version += 1
-  } else {
-    timeline = { version: 1, subscribers: new Set() }
-    if (!prevTimeline) {
-      stateTimelines.set(prev, timeline)
-      stateVersions.set(prev, 0)
+  const { timeline, version } = ensureTimeline(prev)
+  if (version !== timeline.version) {
+    registerBrowserStates(next, new Set(Object.keys(next)))
+    return next
+  }
+  timeline.version += 1
+  for (const key of keys) {
+    const present = Object.hasOwn(next, key)
+    if (present) timeline.keys.add(key)
+    else timeline.keys.delete(key)
+    for (const ref of timeline.subscribers) {
+      const index = ref.deref()
+      if (index) index.recordChange(key, present, timeline.version)
+      else timeline.subscribers.delete(ref)
     }
   }
   stateTimelines.set(next, timeline)
   stateVersions.set(next, timeline.version)
-  for (const subscriberRef of timeline.subscribers) {
-    const pending = subscriberRef.deref()
-    if (!pending) {
-      timeline.subscribers.delete(subscriberRef)
-      continue
-    }
-    for (const key of keys) pending.set(key, timeline.version)
-  }
   return next
 }
 
@@ -78,8 +78,7 @@ function sanitizeSegment(value: string): string {
 }
 
 function normalizeIndexedTerm(value: string): string {
-  const clean = sanitizeSegment(value).toLocaleLowerCase()
-  return clean.length <= MAX_INDEXED_TERM_CHARS ? clean : clean.slice(0, MAX_INDEXED_TERM_CHARS)
+  return sanitizeSegment(value).toLocaleLowerCase()
 }
 
 interface HotText<K extends string> extends SuffixState<K> {
@@ -202,10 +201,6 @@ export class IncrementalTabIndex<K extends string, T> {
       : { short: new Set<number>(), four: new Set<string>() }
     const nextGrams = collectGrams(nextTexts)
 
-    const nextTextSet = new Set(nextTexts)
-    for (const text of oldTexts) {
-      if (!nextTextSet.has(text)) this.releaseTextStateKey(text, key)
-    }
     for (const gram of oldGrams.short) {
       if (!nextGrams.short.has(gram)) this.removeShortGram(key, gram)
     }
@@ -229,6 +224,11 @@ export class IncrementalTabIndex<K extends string, T> {
       }
       state.keys.add(key)
       this.indexHotTextState(state)
+    }
+    // Keep a shared gram alive until its replacement text has joined the hot bucket.
+    const nextTextSet = new Set(nextTexts)
+    for (const text of oldTexts) {
+      if (!nextTextSet.has(text)) this.releaseTextStateKey(text, key)
     }
     this.records.set(key, { signature, item, search, texts: nextTexts })
     this.updates++
@@ -446,7 +446,6 @@ export class IncrementalTabIndex<K extends string, T> {
       }
       return hits
     }
-    if (needle.length > MAX_INDEXED_TERM_CHARS) return hits
     if (needle.length <= 3) {
       const gram =
         needle.length === 1
@@ -533,65 +532,146 @@ function buildMentionEntry(
   }
 }
 
+/** Yield to the renderer between slices and publish only a complete set of ranked results. */
+export function createTabSearchSource<T>(
+  sync: (batchSize: number) => boolean,
+  search: (query: string) => T[]
+) {
+  const listeners = new Set<() => void>()
+  const batchSize = 32
+  let waiting = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const schedule = () => {
+    if (!waiting || !listeners.size || timer !== undefined) return
+    timer = setTimeout(() => {
+      timer = undefined
+      if (!sync(batchSize)) {
+        schedule()
+        return
+      }
+      waiting = false
+      snapshot = query => run(query)
+      for (const listener of listeners) listener()
+    }, 0)
+  }
+  const run = (query: string) => {
+    if (!waiting && sync(batchSize)) return search(query)
+    waiting = true
+    schedule()
+    return []
+  }
+  let snapshot = run
+  return {
+    getSnapshot: () => snapshot,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      schedule()
+      return () => {
+        listeners.delete(listener)
+        if (!listeners.size && timer !== undefined) {
+          clearTimeout(timer)
+          timer = undefined
+        }
+      }
+    },
+  }
+}
+
+function* rebuildKeys(
+  states: BrowserStatesMap,
+  keys: Iterable<string>,
+  knownKeys: Iterable<string>
+) {
+  for (const key of knownKeys) yield Object.hasOwn(states, key) ? undefined : key
+  yield* keys
+}
+
 class TimelineSyncedIndex {
   private timeline: BrowserStateTimeline | undefined
   private lastVersion = -1
-  private pendingKeys = new Map<string, number>()
-  private subscriberRef: WeakRef<Map<string, number>> | undefined
+  private readonly pendingKeys = new Map<string, number>()
+  private readonly subscriber = new WeakRef(this)
+  private readonly known: ReadonlyMap<string, unknown>
+  private compactedBefore = -1
   private fullSyncs = 0
+  private category: string | undefined
+  private initial: Iterator<string | undefined> | undefined
+  private changes: Iterator<[string, number]> | undefined
+
+  constructor(known: ReadonlyMap<string, unknown>) {
+    this.known = known
+  }
+
+  recordChange(key: string, present: boolean, version: number) {
+    // A tab opened and closed between searches must not stay queued indefinitely.
+    if (!present && !this.known.has(key)) {
+      this.pendingKeys.delete(key)
+      this.compactedBefore = version
+    } else this.pendingKeys.set(key, version)
+  }
 
   get fullSyncCount(): number {
     return this.fullSyncs
   }
 
+  get ready(): boolean {
+    return !this.initial && !this.changes
+  }
+
   sync(
     states: BrowserStatesMap,
-    forceFull: boolean,
+    category: string | undefined,
     onKey: (key: string, tab: RightWorkspaceBrowserState | undefined) => void,
-    knownKeys: () => IterableIterator<string>
-  ): void {
+    batchSize = Infinity
+  ): boolean {
     const { timeline, version } = ensureTimeline(states)
-    if (timeline === this.timeline) {
-      if (version < this.lastVersion) return
-      if (!forceFull) {
-        if (version === this.lastVersion) return
-        const dirty = [...this.pendingKeys.entries()]
-        for (const [key, changedAt] of dirty) {
+    if (timeline === this.timeline && version < this.lastVersion) return true
+    if (
+      timeline !== this.timeline ||
+      category !== this.category ||
+      (version !== this.lastVersion && !timeline.subscribers.has(this.subscriber)) ||
+      version < this.compactedBefore
+    ) {
+      this.fullSyncs++
+      this.timeline?.subscribers.delete(this.subscriber)
+      this.pendingKeys.clear()
+      this.compactedBefore = -1
+      this.timeline = timeline
+      this.category = category
+      const current = version === timeline.version
+      if (current) timeline.subscribers.add(this.subscriber)
+      this.initial = rebuildKeys(
+        states,
+        current ? timeline.keys : Object.keys(states),
+        this.known.keys()
+      )
+      this.changes = undefined
+    } else if (version !== this.lastVersion) {
+      this.changes = this.pendingKeys.entries()
+    }
+    this.lastVersion = version
+    const deadline = batchSize === Infinity ? Infinity : performance.now() + 3
+    for (let processed = 0; this.initial || this.changes; processed++) {
+      if (
+        batchSize !== Infinity &&
+        (processed >= batchSize || (processed > 0 && performance.now() >= deadline))
+      )
+        return false
+      if (this.initial) {
+        const next = this.initial.next()
+        if (next.done) this.initial = undefined
+        else if (next.value !== undefined) onKey(next.value, states[next.value as BrowserTabKey])
+      } else if (this.changes) {
+        const next = this.changes.next()
+        if (next.done) this.changes = undefined
+        else {
+          const [key, changedAt] = next.value
           if (changedAt <= version) this.pendingKeys.delete(key)
           onKey(key, states[key as BrowserTabKey])
         }
-        this.lastVersion = version
-        return
       }
     }
-    this.fullSyncs++
-    this.detachTimeline()
-    if (version === timeline.version) {
-      this.attachTimeline(timeline)
-    }
-    for (const key of Object.keys(states)) {
-      onKey(key, states[key as BrowserTabKey])
-    }
-    for (const key of [...knownKeys()]) {
-      if (!(key in states)) onKey(key, undefined)
-    }
-    this.lastVersion = version
-  }
-
-  private detachTimeline(): void {
-    if (this.timeline && this.subscriberRef) {
-      this.timeline.subscribers.delete(this.subscriberRef)
-    }
-    this.timeline = undefined
-    this.subscriberRef = undefined
-    this.pendingKeys = new Map()
-  }
-
-  private attachTimeline(timeline: BrowserStateTimeline): void {
-    this.timeline = timeline
-    this.pendingKeys = new Map()
-    this.subscriberRef = new WeakRef(this.pendingKeys)
-    timeline.subscribers.add(this.subscriberRef)
+    return true
   }
 }
 
@@ -599,41 +679,28 @@ export interface BrowserMentionIndex {
   readonly updateCount: number
   readonly fullSyncCount: number
   readonly lastSearchVisitedNodes: number
-  sync(states: BrowserStatesMap, category: string): void
+  sync(states: BrowserStatesMap, category: string, batchSize?: number): boolean
   search(query: string): ComposerExternalMentionCandidate[]
 }
 
 /** Create a persistent incremental mention index with O(Δ) sync and exact high-frequency fallback search. */
 export function createBrowserMentionIndex(limit = BROWSER_MENTION_LIMIT): BrowserMentionIndex {
   const index = new IncrementalTabIndex<string, ComposerExternalMentionCandidate>()
-  const tracker = new TimelineSyncedIndex()
-  const lastRefs = new Map<string, RightWorkspaceBrowserState | undefined>()
-  let lastCategory: string | undefined
+  const lastRefs = new Map<string, { tab: RightWorkspaceBrowserState; category: string }>()
+  const tracker = new TimelineSyncedIndex(lastRefs)
 
-  const syncKey = (
-    key: string,
-    tab: RightWorkspaceBrowserState | undefined,
-    category: string,
-    categoryChanged: boolean
-  ) => {
-    if (!categoryChanged && lastRefs.get(key) === tab) return
+  const syncKey = (key: string, tab: RightWorkspaceBrowserState | undefined, category: string) => {
+    const previous = lastRefs.get(key)
+    if (previous?.tab === tab && previous?.category === category) return
     const entry = buildMentionEntry(tab, category)
     if (!entry) index.remove(key)
     else index.upsert(key, entry.signature, entry.build)
     if (tab === undefined) lastRefs.delete(key)
-    else lastRefs.set(key, tab)
+    else lastRefs.set(key, { tab, category })
   }
 
-  const sync = (states: BrowserStatesMap, category: string) => {
-    const categoryChanged = lastCategory !== undefined && category !== lastCategory
-    tracker.sync(
-      states,
-      categoryChanged,
-      (key, tab) => syncKey(key, tab, category, categoryChanged),
-      () => lastRefs.keys()
-    )
-    lastCategory = category
-  }
+  const sync = (states: BrowserStatesMap, category: string, batchSize?: number) =>
+    tracker.sync(states, category, (key, tab) => syncKey(key, tab, category), batchSize)
 
   return {
     get updateCount() {
@@ -646,7 +713,7 @@ export function createBrowserMentionIndex(limit = BROWSER_MENTION_LIMIT): Browse
       return index.lastSearchVisitedNodes
     },
     sync,
-    search: query => index.search(query, limit),
+    search: query => (tracker.ready ? index.search(query, limit) : []),
   }
 }
 
@@ -654,7 +721,7 @@ export interface BrowserSwitchTabIndex<T extends string> {
   readonly updateCount: number
   readonly fullSyncCount: number
   readonly lastSearchVisitedNodes: number
-  sync(states: BrowserStatesMap): void
+  sync(states: BrowserStatesMap, batchSize?: number): boolean
   search(activeView: string, query: string): Array<{ id: T; title: string; url: string }>
 }
 
@@ -664,8 +731,8 @@ export function createBrowserSwitchTabIndex<T extends string>(
   limit = 4
 ): BrowserSwitchTabIndex<T> {
   const index = new IncrementalTabIndex<T, { id: T; title: string; url: string }>()
-  const tracker = new TimelineSyncedIndex()
   const lastRefs = new Map<T, RightWorkspaceBrowserState | undefined>()
+  const tracker = new TimelineSyncedIndex(lastRefs)
 
   const syncKey = (rawKey: string, state: RightWorkspaceBrowserState | undefined) => {
     const key = rawKey as T
@@ -686,9 +753,8 @@ export function createBrowserSwitchTabIndex<T extends string>(
     else lastRefs.set(key, state)
   }
 
-  const sync = (states: BrowserStatesMap) => {
-    tracker.sync(states, false, syncKey, () => lastRefs.keys())
-  }
+  const sync = (states: BrowserStatesMap, batchSize?: number) =>
+    tracker.sync(states, undefined, syncKey, batchSize)
 
   return {
     get updateCount() {
@@ -701,6 +767,7 @@ export function createBrowserSwitchTabIndex<T extends string>(
       return index.lastSearchVisitedNodes
     },
     sync,
-    search: (activeView, query) => index.search(query, limit, key => key !== activeView),
+    search: (activeView, query) =>
+      tracker.ready ? index.search(query, limit, key => key !== activeView) : [],
   }
 }

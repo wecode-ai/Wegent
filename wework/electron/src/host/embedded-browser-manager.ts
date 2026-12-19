@@ -44,6 +44,7 @@ import { BrowserTabDirectory, tabDocumentId, type BrowserTab } from './browser-t
 import { currentChooser } from './browser-trigger-events.js'
 import { TabConsole } from './browser-diagnostics.js'
 import { BrowserDownloads } from './browser-downloads.js'
+import { observeAgentDownloads } from './browser-download-attribution.js'
 import {
   BrowserAgentApprovals,
   type BrowserAgentApprovalPageContext,
@@ -123,8 +124,7 @@ interface BrowserEntry extends BrowserTab {
   dirty?: boolean
   dirtyHistory?: DirtyHistoryIndex
   dirtyHistoryOffset?: number
-  historyUrls?: string[]
-  pendingRestoredHistory?: { index: number; url: string }
+  pendingRestoredHistory?: { index: number; url: string; frame: WebContents['mainFrame'] }
   lastHistoryIndex?: number
   agentAttributed?: boolean
   suspended?: boolean
@@ -267,58 +267,6 @@ const NAVIGATION_ABORTED_ERROR_CODE = -3
 export const EMBEDDED_BROWSER_PARTITION = 'persist:wework-browser'
 export const EMBEDDED_BROWSER_ROUTE_PARTITION_PREFIX = 'persist:wework-browser-app-route:'
 export const EMBEDDED_BROWSER_ROUTE_HOST_SEPARATOR = ':host:'
-const CHROMIUM_SESSION_HISTORY_LIMIT = 50
-
-function dirtyHistoryMatchesShiftedUrl(
-  history: DirtyHistoryIndex | undefined,
-  logicalIndex: number,
-  url: string
-): boolean {
-  if (!history) return false
-  if (history.get(logicalIndex) === url) return true
-  // When a capped history consists of identical URLs, Chromium's FIFO eviction is
-  // indistinguishable from replaceState, so the logical offset may lag by up to
-  // the 50-entry session-history cap.
-  for (let shift = 1; shift < CHROMIUM_SESSION_HISTORY_LIMIT; shift++) {
-    if (history.get(logicalIndex + shift) === url) return true
-  }
-  return false
-}
-
-function historyHeadEvictions(previous: readonly string[], current: readonly string[]): number {
-  // Chromium only evicts the head when appending at the 50-entry cap. A same-length
-  // history below the cap is an in-place replacement (replaceState or location.replace),
-  // which must not shift and prune dirty-history indices.
-  if (
-    previous.length !== CHROMIUM_SESSION_HISTORY_LIMIT ||
-    current.length !== CHROMIUM_SESSION_HISTORY_LIMIT
-  )
-    return 0
-  let inPlace = true
-  for (let i = 0; i < current.length - 1; i++) {
-    if (previous[i] !== current[i]) {
-      inPlace = false
-      break
-    }
-  }
-  if (inPlace) return 0
-  // A FIFO eviction by k entries leaves previous[k..] aligned with current[..len-k).
-  // KMP finds the longest overlapping suffix/prefix in one bounded linear pass.
-  const patternLength = current.length - 1
-  const prefix = new Array<number>(patternLength).fill(0)
-  for (let i = 1, matched = 0; i < patternLength; i++) {
-    while (matched > 0 && current[i] !== current[matched]) matched = prefix[matched - 1]!
-    if (current[i] === current[matched]) matched++
-    prefix[i] = matched
-  }
-  let matched = 0
-  for (let i = 0; i < previous.length; i++) {
-    while (matched > 0 && previous[i] !== current[matched]) matched = prefix[matched - 1]!
-    if (previous[i] === current[matched]) matched++
-    if (matched === patternLength && i + 1 < previous.length) matched = prefix[matched - 1]!
-  }
-  return matched ? previous.length - matched : 0
-}
 
 export class EmbeddedBrowserManager {
   private readonly entries = new Map<string, BrowserEntry>()
@@ -414,19 +362,39 @@ export class EmbeddedBrowserManager {
       this.profile,
       reviewRequired => this.emit('extensions-changed', { reviewRequired })
     )
+    const isAgent = (entry: BrowserEntry) =>
+      this.agentActive.has(entry.label) || entry.agentAttributed === true
+    const permitsDownload = (origin: string, approved: boolean) => {
+      const browse = this.profile.rule(origin, 'browse')
+      const download = this.profile.rule(origin, 'download')
+      if (browse === 'block' || download === 'block') return false
+      return approved || (browse !== 'ask' && download !== 'ask')
+    }
+    const agentRequest = observeAgentDownloads(
+      browserSession.webRequest,
+      id => {
+        const entry = this.tabs.byGuest(id)?.tab as BrowserEntry | undefined
+        return entry && isAgent(entry) ? entry.contents.getURL() : undefined
+      },
+      origin => permitsDownload(origin, false)
+    )
     browserSession.on('will-download', (event, item, webContents) => {
       const entry = this.tabs.byGuest(webContents.id)?.tab as BrowserEntry | undefined
       if (!this.downloads.acceptResponse(entry?.nativeLabel, item)) {
         event.preventDefault()
         return
       }
-      const agentAttributed =
-        entry && (this.agentActive.has(entry.label) || entry.agentAttributed === true)
+      const agentActiveAtResponse = entry && isAgent(entry)
       const denyDownload = () => {
         event.preventDefault()
         this.downloads.rejectExpected(entry?.nativeLabel, item)
+        if (process.env.VITE_WEWORK_E2E === 'true' && entry && !agentActiveAtResponse) {
+          console.info('[browser-download] denied agent response after user input')
+        }
       }
-      if (agentAttributed) {
+      const request = agentRequest(item)
+      if (agentActiveAtResponse || request) {
+        if (!entry || request === 'blocked') return denyDownload()
         try {
           const pageUrl = webContents.getURL()
           const pageOrigin =
@@ -445,23 +413,10 @@ export class EmbeddedBrowserManager {
             origins.add(origin)
           }
           if (!origins.size) origins.add('*')
+          const expected = this.downloads.isExpected(entry.nativeLabel, item)
           for (const origin of origins) {
-            const browseRule = this.profile.rule(origin, 'browse')
-            const downloadRule = this.profile.rule(origin, 'download')
-            if (browseRule === 'block' || downloadRule === 'block') {
-              denyDownload()
-              return
-            }
-            if (
-              (browseRule === 'ask' || downloadRule === 'ask') &&
-              !(
-                this.downloads.isExpected(entry.nativeLabel, item) &&
-                (origin === pageOrigin || (origin === '*' && !pageOrigin))
-              )
-            ) {
-              denyDownload()
-              return
-            }
+            const approved = expected && origin === (pageOrigin ?? '*')
+            if (!permitsDownload(origin, approved)) return denyDownload()
           }
         } catch {
           denyDownload()
@@ -949,29 +904,18 @@ export class EmbeddedBrowserManager {
       const history = contents.navigationHistory
       const activeIndex = history.getActiveIndex()
       const previousIndex = entry.lastHistoryIndex
-      const historyLength = history.length()
-      const canGoForward = history.canGoForward()
-      const atHistoryEnd = activeIndex >= 0 && activeIndex === historyLength - 1 && !canGoForward
-      const trackHistory = entry.dirtyHistory !== undefined && !entry.dirtyHistory.empty
-      if (trackHistory && atHistoryEnd && historyLength === CHROMIUM_SESSION_HISTORY_LIMIT) {
-        // Chromium caps session history at 50 entries and evicts index 0 FIFO while keeping activeIndex at 49.
-        // Compare the URL sequence so duplicate head URLs and in-page pushState evictions stay aligned.
-        const currentUrls = history.getAllEntries().map(historyEntry => historyEntry.url)
-        const previousUrls = entry.historyUrls
-        if (previousIndex !== undefined && activeIndex === previousIndex && previousUrls) {
-          const evicted = historyHeadEvictions(previousUrls, currentUrls)
-          if (evicted > 0) {
-            entry.dirtyHistoryOffset = (entry.dirtyHistoryOffset ?? 0) + evicted
-            entry.dirtyHistory?.pruneBelow(entry.dirtyHistoryOffset)
-          }
-        }
-        entry.historyUrls = currentUrls
-      } else {
-        entry.historyUrls = undefined
+      const evicted = entry.dirtyHistory?.observe(history, activeIndex)
+      if (evicted) {
+        entry.dirtyHistoryOffset = (entry.dirtyHistoryOffset ?? 0) + evicted
+        entry.dirtyHistory?.pruneBelow(entry.dirtyHistoryOffset)
       }
       const logicalIndex = activeIndex >= 0 ? (entry.dirtyHistoryOffset ?? 0) + activeIndex : -1
       entry.lastHistoryIndex = activeIndex
-      if (!canGoForward && logicalIndex >= 0) entry.dirtyHistory?.pruneAbove(logicalIndex)
+      const pending = entry.pendingRestoredHistory
+      entry.pendingRestoredHistory = undefined
+      if (entry.dirtyHistory && !history.canGoForward() && logicalIndex >= 0) {
+        entry.dirtyHistory.pruneAbove(logicalIndex)
+      }
       if (inPage) {
         if (entry.dirty && logicalIndex >= 0 && url) {
           ;(entry.dirtyHistory ??= new DirtyHistoryIndex()).set(logicalIndex, url)
@@ -979,9 +923,10 @@ export class EmbeddedBrowserManager {
           entry.dirtyHistory?.delete(logicalIndex)
         }
       } else {
-        const pending = entry.pendingRestoredHistory
-        entry.pendingRestoredHistory = undefined
-        if (previousIndex !== undefined && activeIndex === previousIndex) {
+        if (
+          activeIndex === previousIndex ||
+          (pending?.index === logicalIndex && pending.frame !== contents.mainFrame)
+        ) {
           entry.dirty = false
           if (logicalIndex >= 0) entry.dirtyHistory?.delete(logicalIndex)
         } else if (
@@ -999,10 +944,7 @@ export class EmbeddedBrowserManager {
           }
         }
       }
-      if (entry.dirtyHistory?.empty) {
-        entry.dirtyHistory = undefined
-        entry.historyUrls = undefined
-      }
+      if (entry.dirtyHistory?.empty) entry.dirtyHistory = undefined
     }
     const commitNavigation = (url: string, inPage = false) => {
       // The host's bootstrap commit can arrive after the requested navigation
@@ -1053,7 +995,7 @@ export class EmbeddedBrowserManager {
       entry.dirty = false
       entry.dirtyHistory?.clear()
       entry.dirtyHistory = undefined
-      entry.historyUrls = undefined
+      entry.dirtyHistoryOffset = undefined
       entry.pendingRestoredHistory = undefined
       entry.lastHistoryIndex = undefined
       this.agentApprovals.cancelLabel(entry.label)
@@ -1193,7 +1135,7 @@ export class EmbeddedBrowserManager {
   markFormEdited(contentsId: number) {
     const label = this.labelForContentsId(contentsId)
     const entry = label ? this.entries.get(label) : undefined
-    if (!entry || entry.contents.isDestroyed()) return
+    if (!entry || entry.contents.id !== contentsId || entry.contents.isDestroyed()) return
     entry.dirty = true
     const history = entry.contents.navigationHistory
     const activeIndex = history.getActiveIndex()
@@ -1203,30 +1145,29 @@ export class EmbeddedBrowserManager {
       const logicalIndex = (entry.dirtyHistoryOffset ?? 0) + activeIndex
       ;(entry.dirtyHistory ??= new DirtyHistoryIndex()).set(logicalIndex, url)
       if (activeIndex !== entry.lastHistoryIndex) {
-        entry.pendingRestoredHistory = { index: logicalIndex, url }
+        entry.pendingRestoredHistory = { index: logicalIndex, url, frame: entry.contents.mainFrame }
       }
     }
-    if (!hadDirtyHistory) {
-      const historyLength = history.length()
-      if (activeIndex >= 0 && activeIndex === historyLength - 1 && !history.canGoForward()) {
-        entry.historyUrls = history.getAllEntries().map(historyEntry => historyEntry.url)
-      }
-    }
+    if (!hadDirtyHistory) entry.dirtyHistory?.observe(history, activeIndex)
   }
 
   noteNavigationCommitted(contentsId: number, backForward: boolean) {
     const label = this.labelForContentsId(contentsId)
     const entry = label ? this.entries.get(label) : undefined
-    if (!entry || entry.contents.isDestroyed()) return
+    if (!entry || entry.contents.id !== contentsId || entry.contents.isDestroyed()) return
     const activeIndex = entry.contents.navigationHistory.getActiveIndex()
     const url = entry.contents.getURL()
     if (activeIndex < 0 || !url) return
     const logicalIndex = (entry.dirtyHistoryOffset ?? 0) + activeIndex
     if (backForward) {
-      if (dirtyHistoryMatchesShiftedUrl(entry.dirtyHistory, logicalIndex, url)) {
+      if (entry.dirtyHistory?.get(logicalIndex) === url) {
         entry.dirty = true
         if (activeIndex !== entry.lastHistoryIndex) {
-          entry.pendingRestoredHistory = { index: logicalIndex, url }
+          entry.pendingRestoredHistory = {
+            index: logicalIndex,
+            url,
+            frame: entry.contents.mainFrame,
+          }
         }
       }
       return
@@ -1236,6 +1177,7 @@ export class EmbeddedBrowserManager {
     }
     if (!entry.dirty || activeIndex !== entry.lastHistoryIndex) {
       entry.dirtyHistory?.delete(logicalIndex)
+      if (entry.dirtyHistory?.empty) entry.dirtyHistory = undefined
     }
   }
 

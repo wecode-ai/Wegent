@@ -24,10 +24,14 @@ import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
 import type { WorkspaceBrowserPanelProps } from './workspaceBrowserSessionTypes'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { ArrowUpRight, Globe, Search, PanelsTopLeft, X } from 'lucide-react'
-import { useRef, useState, type Ref } from 'react'
+import { useRef, useState, useSyncExternalStore, type Ref } from 'react'
 import { Tooltip } from '@/components/ui/tooltip'
 
 const retryHistoryValue = '__retry_browser_history__'
+const noTabSuggestions = {
+  subscribe: () => () => undefined,
+  getSnapshot: () => undefined,
+}
 
 interface BrowserAddressBarProps {
   active: boolean
@@ -74,7 +78,9 @@ export function BrowserAddressBar({
   const historyErrorLabel = t('workbench.browser_history_load_error')
   const entries =
     historyAvailable && history.query === query && history.status === 'idle' ? history.items : []
-  const tabs = active && open && query && suggestTabs ? suggestTabs(query) : []
+  const source = active && open && query && suggestTabs ? suggestTabs : noTabSuggestions
+  const searchTabs = useSyncExternalStore(source.subscribe, source.getSnapshot)
+  const tabs = searchTabs?.(query) ?? []
   const displayAddress =
     !fullUrl && !editing && /^https?:\/\//i.test(address) && URL.canParse(address)
       ? new URL(address).origin

@@ -13,6 +13,10 @@ const electronMocks = vi.hoisted(() => ({
     clearStorageData: vi.fn(),
     on: vi.fn(),
     webRequest: {
+      onBeforeRequest: vi.fn(),
+      onHeadersReceived: vi.fn(),
+      onErrorOccurred: vi.fn(),
+      onCompleted: vi.fn(),
       onBeforeSendHeaders: vi.fn(),
     },
   },
