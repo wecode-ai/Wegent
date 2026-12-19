@@ -124,6 +124,7 @@ services:
       WEWORK_PLUGIN_RELEASE_KEY_MAX_DAYS: "${WEWORK_PLUGIN_RELEASE_KEY_MAX_DAYS:-180}"
       SITES_API_BASE_URL: ${SITES_API_BASE_URL:-}
       SITES_API_TOKEN: ${SITES_API_TOKEN:-}
+      SITES_DIRECTORY_TOKEN: ${SITES_DIRECTORY_TOKEN:-}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       # Optional JSON override; unset keeps the Backend's default group names.
       TASK_SOURCE_GROUP_NAMES:

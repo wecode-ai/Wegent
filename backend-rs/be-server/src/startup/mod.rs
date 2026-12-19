@@ -10,6 +10,7 @@
 pub mod app;
 pub mod database;
 mod entry_routes;
+mod site_department_membership;
 pub mod models_unified;
 pub use wegent_backend_persistence::connection as mysql;
 pub mod prometheus;

@@ -424,20 +424,40 @@ export {
   installedMiniProgramPlugin,
 }
 
-async function verifySitesAccessConfiguration(control) {
-  await navigateToApplications(control)
-  await control.command('waitFor', '[data-testid="site-row-prj_e2e_product"]', {
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
+async function openSiteAccessDialog(control) {
   await control.command('clickWhenEnabled', '[data-testid="site-more-prj_e2e_product"]')
   await control.command('clickWhenEnabled', '[data-testid="site-access-menu-item-prj_e2e_product"]')
   await control.command('waitFor', '[data-testid="site-access-dialog"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
-  await control.command('clickWhenEnabled', '[data-testid="site-access-audience-custom"]')
-  await control.command('fill', '[data-testid="site-access-subjects"]', {
-    value: 'e2e-viewer-b, e2e-viewer-a',
+}
+
+async function verifySitesAccessConfiguration(control) {
+  await navigateToApplications(control)
+  await control.command('waitFor', '[data-testid="site-row-prj_e2e_product"]', {
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
+  await openSiteAccessDialog(control)
+  await control.command('clickWhenEnabled', '[data-testid="site-access-audience-custom"]')
+  await control.command('waitFor', '[data-testid="site-access-empty"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(
+    await control.command('clickIfPresent', '[data-testid="site-access-save"]:not([disabled])'),
+    'missing',
+    'An empty restricted scope must require a selection or a scope change'
+  )
+  for (const username of ['e2e-viewer-b', 'e2e-viewer-a']) {
+    await control.command('waitFor', '[data-testid="site-access-search"]', {
+      visible: true,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    await control.command('fill', '[data-testid="site-access-search"]', { value: username })
+    await control.command(
+      'clickWhenEnabled',
+      `[data-testid="site-access-member-select-${username}"]`
+    )
+  }
   await control.command('clickWhenEnabled', '[data-testid="site-access-save"]')
   await waitForSnapshot(
     control,
@@ -453,6 +473,18 @@ async function verifySitesAccessConfiguration(control) {
     'Saving Site access did not persist through the Backend fixture'
   )
   await captureVerificationScreenshot(control, 'plugins-06-site-access.png')
+  await control.command('click', '[data-testid="site-access-close"]')
+  await control.command('waitFor', '[data-testid="site-access-dialog"]', {
+    visible: false,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await openSiteAccessDialog(control)
+  for (const username of ['e2e-viewer-a', 'e2e-viewer-b']) {
+    await control.command('waitFor', `[data-testid="site-access-member-remove-${username}"]`, {
+      visible: true,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+  }
   await control.command('click', '[data-testid="site-access-close"]')
 
   await control.command('clickWhenEnabled', '[data-testid="site-more-prj_e2e_product"]')
