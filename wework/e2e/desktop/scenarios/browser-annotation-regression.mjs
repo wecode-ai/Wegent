@@ -307,11 +307,11 @@ export async function verifyBrowserAnnotationWorkflow({
       await waitForShadowNode('browser-annotation-editor-surface')
       await waitForValue(
         async () => {
-          if (await findShadowNode('browser-annotation-screenshot-ready')) return 'ready'
-          if (!(await findShadowNode('browser-annotation-screenshot-state'))) return null
-          return withShadowNode('browser-annotation-screenshot-state', objectId =>
-            callOnObject(objectId, 'function () { return this.textContent }')
-          )
+          // A successful capture replaces the status span. Read both states from one snapshot.
+          const editor = await findShadowNode('browser-annotation-editor-surface')
+          if (findNodeByTestId(editor, 'browser-annotation-screenshot-ready')) return 'ready'
+          const state = findNodeByTestId(editor, 'browser-annotation-screenshot-state')
+          return state?.children?.[0]?.nodeValue ?? null
         },
         state => state === 'ready' || state === 'failed',
         'The browser annotation draft screenshot did not settle',
