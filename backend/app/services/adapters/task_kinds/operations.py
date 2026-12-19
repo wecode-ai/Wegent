@@ -1442,6 +1442,11 @@ class TaskOperationsMixin:
         for index, task_id in enumerate(pending):
             now = monotonic()
             if now >= deadline:
+                logger.warning(
+                    "Project deletion batch budget exhausted project_id=%s remaining=%s",
+                    project_id,
+                    len(pending) - index,
+                )
                 failed.extend(str(task_id) for task_id in pending[index:])
                 break
             task_deadline = deadline
@@ -1465,11 +1470,15 @@ class TaskOperationsMixin:
                 queued.append(str(task_id))
             except ProjectCleanupUnavailable as exc:
                 db.rollback()
-                logger.warning("Project deletion paused task_id=%s: %s", task_id, exc)
                 failed.append(str(task_id))
-                if not isolate_cleanup_budget:
-                    failed.extend(str(task_id) for task_id in pending[index + 1 :])
-                    break
+                if isolate_cleanup_budget:
+                    logger.warning(
+                        "Project task cleanup incomplete task_id=%s: %s", task_id, exc
+                    )
+                    continue
+                logger.warning("Project deletion paused task_id=%s: %s", task_id, exc)
+                failed.extend(str(task_id) for task_id in pending[index + 1 :])
+                break
             except Exception:
                 db.rollback()
                 logger.exception("Failed to delete project task task_id=%s", task_id)

@@ -202,12 +202,14 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
 
   // Fetch projects
   const refreshProjects = useCallback(
-    async (preserveTaskPages: boolean = false) => {
+    async (preserveTaskPages: boolean = false, requestScope?: unknown) => {
       const request = ++refreshRequestRef.current
       const requestAccount = accountRef.current
       if (!requestAccount) return
-      const isCurrent = () =>
+      const ownsRefresh = () =>
         request === refreshRequestRef.current && accountRef.current === requestAccount
+      const isCurrent = () =>
+        ownsRefresh() && (requestScope === undefined || apiClient.getCacheScope() === requestScope)
       const preserveTasks = preserveTaskPages && metadataAccountRef.current === requestAccount
       if (!preserveTasks) {
         resetProjectTasks()
@@ -249,7 +251,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
         setError(message)
         console.error('[ProjectContext] Failed to load projects:', err)
       } finally {
-        if (isCurrent()) setIsLoading(false)
+        if (ownsRefresh()) setIsLoading(false)
       }
     },
     [resetProjectTasks, resolveSelectedTask, updateProjects]
@@ -332,7 +334,9 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
           if (!(error instanceof ApiError && error.status === 404)) throw error
         }
         if (!isCurrentRequest()) {
-          if (accountRef.current === requestAccount) await refreshProjects(true)
+          if (accountRef.current === requestAccount) {
+            void refreshProjects(true, apiClient.getCacheScope())
+          }
           return false
         }
         // Remove from local state

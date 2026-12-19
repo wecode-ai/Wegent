@@ -75,12 +75,12 @@ jest.mock('@/features/common/UserContext', () => ({
 const mockedProjectApis = projectApis as jest.Mocked<typeof projectApis>
 const mockedTaskApis = taskApis as jest.Mocked<typeof taskApis>
 
-function DeleteProjectProbe() {
+function DeleteProjectProbe({ onComplete }: { onComplete?: (deleted: boolean) => void }) {
   const { deleteProject, projects } = useProjectContext()
 
   return (
     <>
-      <button type="button" onClick={() => void deleteProject(42)}>
+      <button type="button" onClick={() => void deleteProject(42).then(onComplete)}>
         delete project
       </button>
       {projects.map(project => (
@@ -204,38 +204,54 @@ describe('ProjectContext delete project behavior', () => {
     }
   )
 
-  test('refreshes projects after a late folder deletion with a renewed API session', async () => {
-    mockedProjectApis.getProjects.mockResolvedValueOnce({ total: 1, items: [projectFixture] })
-    const requestScope = jest.spyOn(apiClient, 'getCacheScope').mockReturnValue('initial-session')
-    let rejectDelete!: (error: Error) => void
-    mockedProjectApis.deleteProject.mockReturnValueOnce(
-      new Promise((_resolve, reject) => {
-        rejectDelete = reject
-      })
-    )
-    const deletedListener = jest.fn()
-    window.addEventListener(PROJECT_DELETED_EVENT, deletedListener)
-    try {
-      render(
-        <ProjectProvider>
-          <DeleteProjectProbe />
-        </ProjectProvider>
+  test.each([false, true])(
+    'scopes the refresh after a late folder deletion (session changed again=%s)',
+    async sessionChangesAgain => {
+      mockedProjectApis.getProjects.mockResolvedValueOnce({ total: 1, items: [projectFixture] })
+      type ProjectList = Awaited<ReturnType<typeof projectApis.getProjects>>
+      let finishRefresh!: (result: ProjectList) => void
+      mockedProjectApis.getProjects.mockReturnValueOnce(
+        new Promise(resolve => {
+          finishRefresh = resolve
+        })
       )
-      await screen.findByText(projectFixture.name)
-      fireEvent.click(screen.getByText('delete project'))
-      expect(mockedProjectApis.deleteProject).toHaveBeenCalledWith(42)
+      const requestScope = jest.spyOn(apiClient, 'getCacheScope').mockReturnValue('initial-session')
+      let rejectDelete!: (error: Error) => void
+      mockedProjectApis.deleteProject.mockReturnValueOnce(
+        new Promise((_resolve, reject) => {
+          rejectDelete = reject
+        })
+      )
+      const deletedListener = jest.fn()
+      const onComplete = jest.fn()
+      window.addEventListener(PROJECT_DELETED_EVENT, deletedListener)
+      try {
+        render(
+          <ProjectProvider>
+            <DeleteProjectProbe onComplete={onComplete} />
+          </ProjectProvider>
+        )
+        await screen.findByText(projectFixture.name)
+        fireEvent.click(screen.getByText('delete project'))
+        expect(mockedProjectApis.deleteProject).toHaveBeenCalledWith(42)
 
-      requestScope.mockReturnValue('new-session')
-      await act(async () => rejectDelete(new ApiError('Project not found', 404)))
+        requestScope.mockReturnValue('new-session')
+        await act(async () => rejectDelete(new ApiError('Project not found', 404)))
 
-      await waitFor(() => expect(screen.queryByText(projectFixture.name)).not.toBeInTheDocument())
-      expect(deletedListener).not.toHaveBeenCalled()
-      expect(toastMock).not.toHaveBeenCalled()
-    } finally {
-      window.removeEventListener(PROJECT_DELETED_EVENT, deletedListener)
-      requestScope.mockRestore()
+        expect(onComplete).toHaveBeenCalledWith(false)
+        expect(mockedProjectApis.getProjects).toHaveBeenCalledTimes(2)
+        if (sessionChangesAgain) requestScope.mockReturnValue('replacement-session')
+        await act(async () => finishRefresh({ total: 0, items: [] }))
+        if (sessionChangesAgain) expect(screen.getByText(projectFixture.name)).toBeInTheDocument()
+        else expect(screen.queryByText(projectFixture.name)).not.toBeInTheDocument()
+        expect(deletedListener).not.toHaveBeenCalled()
+        expect(toastMock).not.toHaveBeenCalled()
+      } finally {
+        window.removeEventListener(PROJECT_DELETED_EVENT, deletedListener)
+        requestScope.mockRestore()
+      }
     }
-  })
+  )
 
   test('keeps the persisted expansion state aligned across refreshes', async () => {
     let persistedExpanded = true
