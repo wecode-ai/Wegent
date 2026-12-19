@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.api.endpoints.kind.skills import get_skill
 from app.core.security import get_password_hash
 from app.models.kind import Kind
 from app.models.marketplace_resource import MarketplaceResource
@@ -1214,6 +1215,207 @@ def test_group_install_batch_includes_group_owned_agent(test_db, test_user):
         "resource_type": "agent",
         "ownership": "group",
     }
+
+
+@pytest.mark.parametrize("fractional", [False, True])
+def test_group_skill_actions_apply_to_the_canonical_skill(
+    test_db, test_user, fractional
+):
+    owner = _create_user(test_db, "group-skill-owner")
+    group = _create_group_with_member(
+        test_db, test_user, role="Maintainer", owner_user_id=owner.id
+    )
+    another_group = _create_group_with_member(test_db, test_user, name="other-team")
+    group_skill = _create_skill(
+        test_db, user_id=owner.id, name="git-skill", namespace=group
+    )
+    private_skill = _create_skill(test_db, user_id=owner.id, name="git-skill")
+    for skill in (group_skill, private_skill):
+        skill.json["spec"]["author"] = "Example Author"
+        skill.json["spec"]["mcpServers"] = {
+            "internal": {"headers": {"Authorization": "secret"}}
+        }
+        skill.json["spec"]["source"] = {
+            "type": "git",
+            "repo_url": "https://git:example-secret@example.com/team/repo?token=secret",
+            "skill_path": "skills/review",
+        }
+        flag_modified(skill, "json")
+    test_db.add(
+        Kind(
+            user_id=owner.id,
+            kind="SkillBinding",
+            name=f"group-skill-{private_skill.id}",
+            namespace=another_group,
+            json={
+                "spec": {
+                    "targetType": "group",
+                    "targetId": another_group,
+                    "skillRef": {
+                        "skill_id": (
+                            private_skill.id + 0.5 if fractional else private_skill.id
+                        )
+                    },
+                }
+            },
+        )
+    )
+    test_db.commit()
+
+    def list_skills(names):
+        return {
+            item.listing_id: item
+            for item in resource_library_service.list_group_installs_batch(
+                test_db,
+                group_namespaces=names,
+                current_user=test_user,
+                resource_type="skill",
+                page=1,
+                limit=20,
+            ).items
+        }
+
+    all_skills = list_skills([group, another_group])
+    selected_skills = list_skills([group])
+    assert all_skills[group_skill.id] == selected_skills[group_skill.id]
+    assert selected_skills[group_skill.id].skill_author == "Example Author"
+    assert selected_skills[group_skill.id].skill_actions.model_dump() == {
+        "can_edit": True,
+        "can_edit_share_scope": True,
+        "can_update_from_git": True,
+        "can_download": True,
+        "can_enable_default": True,
+    }
+    assert all_skills[private_skill.id].skill_actions.model_dump() == {
+        "can_edit": False,
+        "can_edit_share_scope": False,
+        "can_update_from_git": False,
+        "can_download": True,
+        "can_enable_default": False,
+    }
+    with pytest.raises(HTTPException) as default_denied:
+        skill_binding_service.add_user_default_skill(
+            test_db,
+            user_id=test_user.id,
+            skill_id=private_skill.id,
+            created_by=test_user.id,
+        )
+    assert default_denied.value.status_code == 404
+    skill_binding_service.add_user_default_skill(
+        test_db, user_id=test_user.id, skill_id=group_skill.id, created_by=test_user.id
+    )
+    assert list_skills([group])[group_skill.id].listing.is_installed
+    with pytest.raises(HTTPException) as denied:
+        get_skill(private_skill.id, test_user, test_db, for_edit=True)
+    assert denied.value.status_code == 403
+    group_skill.json["spec"]["tags"] = {"legacy": "old-schema"}
+    flag_modified(group_skill, "json")
+    test_db.commit()
+    editable = get_skill(group_skill.id, test_user, test_db, for_edit=True)
+    assert editable.metadata.labels["id"] == str(group_skill.id)
+    assert editable.spec.source.repo_url == "https://example.com/team/repo"
+    assert editable.spec.source.skill_path == "skills/review"
+    assert editable.spec.mcpServers is None
+    group_skill.json["spec"]["source"]["skill_path"] = " "
+    flag_modified(group_skill, "json")
+    test_db.commit()
+    broken_git = list_skills([group])[group_skill.id]
+    assert broken_git.skill_actions.can_edit
+    assert not broken_git.skill_actions.can_update_from_git
+
+
+def test_group_skill_install_pages_omit_hidden_skills(test_db, test_user):
+    group = _create_group_with_member(test_db, test_user)
+    visible = _create_skill(test_db, user_id=test_user.id, name="listed-skill")
+    hidden_direct = _create_skill(
+        test_db, user_id=test_user.id, name=visible.name, namespace=group
+    )
+    hidden_bound = _create_skill(test_db, user_id=test_user.id, name="hidden-bound")
+    visible.json["spec"]["author"] = "Review_Lead"
+    visible.json["spec"]["tags"] = ["capacity", "review"]
+    flag_modified(visible, "json")
+    for skill in (hidden_direct, hidden_bound):
+        skill.json["spec"]["visible"] = False
+        skill.json["spec"]["author"] = "ReviewXLead"
+        skill.json["spec"]["tags"] = ["capacity review"]
+        flag_modified(skill, "json")
+    test_db.commit()
+    for skill in (visible, hidden_bound):
+        skill_binding_service.add_group_skill(
+            test_db, group_namespace=group, skill_id=skill.id, created_by=test_user.id
+        )
+
+    page = resource_library_service.list_group_installs_batch(
+        test_db,
+        group_namespaces=[group],
+        current_user=test_user,
+        resource_type="skill",
+        page=1,
+        limit=1,
+    )
+
+    assert page.total == 1
+    assert [item.listing_id for item in page.items] == [visible.id]
+
+    hidden_direct.json["spec"]["visible"] = True
+    flag_modified(hidden_direct, "json")
+    test_db.commit()
+    visible_page = resource_library_service.list_group_installs_batch(
+        test_db,
+        group_namespaces=[group],
+        current_user=test_user,
+        resource_type="skill",
+        page=1,
+        limit=2,
+    )
+    assert {item.listing_id for item in visible_page.items} == {
+        visible.id,
+        hidden_direct.id,
+    }
+    for keyword, total in (
+        ("  REVIEW_LEAD  ", 1),
+        ("capacity review", 2),
+        ("review_lead capacity", 1),
+    ):
+        matching_page = resource_library_service.list_group_installs_batch(
+            test_db,
+            group_namespaces=[group],
+            current_user=test_user,
+            resource_type="skill",
+            page=1,
+            limit=1,
+            keyword=keyword,
+        )
+        assert matching_page.total == total
+        assert len(matching_page.items) == 1
+        if total == 1:
+            assert matching_page.items[0].listing_id == visible.id
+
+    missing_page = resource_library_service.list_group_installs_batch(
+        test_db,
+        group_namespaces=[group],
+        current_user=test_user,
+        resource_type="skill",
+        page=3,
+        limit=1,
+        keyword="capacity review",
+    )
+    assert missing_page.total == 2
+    assert missing_page.items == []
+    hidden_bound.json["spec"]["visible"] = True
+    hidden_bound.json["spec"]["tags"] = {"legacy": "object-only-tag"}
+    flag_modified(hidden_bound, "json")
+    test_db.commit()
+    ignored_tag = resource_library_service.list_group_installs_batch(
+        test_db,
+        group_namespaces=[group],
+        current_user=test_user,
+        resource_type="skill",
+        page=1,
+        limit=1,
+        keyword="object-only-tag",
+    )
+    assert ignored_tag.total == 0
 
 
 def test_group_install_list_includes_group_owned_skill(test_db, test_user):

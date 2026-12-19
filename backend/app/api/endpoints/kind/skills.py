@@ -44,15 +44,21 @@ from app.schemas.kind import (
     GitImportResponse,
     GitScanResponse,
     GitSkillUpdateRequest,
+    ObjectMeta,
     Skill,
     SkillList,
+    SkillSource,
+    SkillSpec,
 )
 from app.schemas.resource_library import ResourceLibraryPublicationUpdateRequest
 from app.schemas.skill_binding import (
     SkillBindingResponse,
     SkillBindingUpdateRequest,
 )
-from app.services.adapters.public_skill import public_skill_service
+from app.services.adapters.public_skill import (
+    public_skill_service,
+    sanitize_skill_source,
+)
 from app.services.adapters.skill_kinds import skill_kinds_service
 from app.services.auth import verify_skill_identity_token
 from app.services.git_skill import git_skill_service
@@ -1260,9 +1266,12 @@ def invoke_skill(
 def list_my_default_skill_bindings(
     current_user: User = Depends(security.get_current_user),
     db: Session = Depends(get_db),
+    skill_id: int | None = Query(default=None, ge=1),
 ):
     """List Skills that are enabled by default for the current user."""
-    bindings = skill_binding_service.list_user_default_bindings(db, current_user.id)
+    bindings = skill_binding_service.list_user_default_bindings(
+        db, current_user.id, skill_id=skill_id
+    )
     return [skill_binding_service.to_response(binding) for binding in bindings]
 
 
@@ -1381,8 +1390,38 @@ def get_skill(
     skill_id: int,
     current_user: User = Depends(security.get_current_user),
     db: Session = Depends(get_db),
+    for_edit: bool = False,
 ):
-    """Get Skill details by ID"""
+    """Get owned Skill details or an authorized editor's metadata."""
+    if for_edit:
+        kind = _resolve_manageable_skill(db, skill_id, current_user, action="update")
+        if kind.user_id == 0:
+            raise HTTPException(
+                status_code=403, detail="System skills use public management"
+            )
+        spec = kind.json.get("spec", {})
+        description = spec.get("description")
+        source = spec.get("source")
+        editor_source = None
+        if isinstance(source, dict):
+            editor_source = SkillSource.model_validate(
+                {
+                    key: value
+                    for key, value in sanitize_skill_source(source).items()
+                    if isinstance(value, str)
+                }
+            )
+        return Skill(
+            metadata=ObjectMeta(
+                name=kind.name,
+                namespace=kind.namespace,
+                labels={"id": str(kind.id), "user_id": str(kind.user_id)},
+            ),
+            spec=SkillSpec(
+                description=description if isinstance(description, str) else "",
+                source=editor_source,
+            ),
+        )
     skill = skill_kinds_service.get_skill_by_id(
         db=db, skill_id=skill_id, user_id=current_user.id
     )

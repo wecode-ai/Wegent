@@ -74,10 +74,11 @@ export function SkillReferenceConflictDialog({
   const { t } = useTranslation('common')
   const [removingAll, setRemovingAll] = useState(false)
   const [removingGhostId, setRemovingGhostId] = useState<number | null>(null)
+  const [referenceInput, setReferenceInput] = useState(referencedGhosts)
   const [localGhosts, setLocalGhosts] = useState<ReferencedGhost[]>(referencedGhosts)
 
-  // Update local ghosts when props change
-  if (referencedGhosts !== localGhosts && referencedGhosts.length > 0) {
+  if (referencedGhosts !== referenceInput) {
+    setReferenceInput(referencedGhosts)
     setLocalGhosts(referencedGhosts)
   }
 
@@ -160,7 +161,7 @@ export function SkillReferenceConflictDialog({
                       variant="ghost"
                       size="sm"
                       onClick={() => handleRemoveSingle(ghost)}
-                      disabled={removingGhostId === ghost.id || removingAll}
+                      disabled={removingGhostId !== null || removingAll}
                       title={t('skills.remove_reference')}
                       className="h-8 w-8 p-0 text-red-500 hover:text-red-600"
                     >

@@ -5,9 +5,9 @@
 import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 
-import { listGroups } from '@/apis/groups'
+import { getGroup, listGroups } from '@/apis/groups'
 import { listSkillMarketProviders } from '@/apis/skillMarketplace'
 import ResourceLibraryPage from '@/features/resource-library/ResourceLibraryPage'
 import type { Team } from '@/types/api'
@@ -35,7 +35,12 @@ jest.mock('@/hooks/use-toast', () => ({
   useToast: () => ({ toast: mockToast }),
 }))
 
+jest.mock('@/features/common/UserContext', () => ({
+  useUser: () => ({ user: { id: 1 }, isLoading: false }),
+}))
+
 jest.mock('@/apis/groups', () => ({
+  getGroup: jest.fn().mockRejectedValue(new Error('Group not found')),
   listGroups: jest.fn().mockResolvedValue({
     items: [
       {
@@ -225,7 +230,12 @@ jest.mock('@/features/resource-library/components/FeaturedScenarios', () => ({
   FeaturedScenarios: () => <div data-testid="featured-scenarios">系统智能体</div>,
 }))
 
+let mockSkillAccountKey = 'anonymous'
+
 jest.mock('@/features/resource-library/components/InstalledResources', () => ({
+  SharedSkillActionsProvider: ({ children }: { children: ReactNode }) => (
+    <Fragment key={mockSkillAccountKey}>{children}</Fragment>
+  ),
   InstalledResources: ({
     resourceType,
     keyword,
@@ -242,24 +252,6 @@ jest.mock('@/features/resource-library/components/InstalledResources', () => ({
       data-group-namespaces={groupNamespaces?.join(',') ?? ''}
     >
       已添加能力
-    </div>
-  ),
-}))
-
-jest.mock('@/features/settings/components/SkillListWithScope', () => ({
-  SkillListWithScope: ({
-    selectedGroup,
-    searchQuery,
-  }: {
-    selectedGroup?: string | null
-    searchQuery?: string
-  }) => (
-    <div
-      data-testid="group-skill-management"
-      data-selected-group={selectedGroup ?? ''}
-      data-search-query={searchQuery ?? ''}
-    >
-      团队技能管理
     </div>
   ),
 }))
@@ -934,6 +926,68 @@ describe('ResourceLibraryPage', () => {
     expect(screen.queryByTestId('installed-resources')).not.toBeInTheDocument()
   })
 
+  it('keeps the skill search when changing the team filter', async () => {
+    const user = userEvent.setup()
+    mockSearchParams = new URLSearchParams('tab=mine&type=skill&source=group&keyword=review')
+    render(<ResourceLibraryPage />)
+
+    await waitFor(() =>
+      expect(screen.getByTestId('installed-resources')).toHaveAttribute('data-keyword', 'review')
+    )
+    await user.click(screen.getByTestId('resource-library-team-select'))
+    await user.click(await screen.findByTestId('resource-library-team-platform-option'))
+    expect(mockReplace).toHaveBeenCalledWith(
+      '/resource-library?tab=mine&type=skill&source=group&keyword=review&group=platform',
+      { scroll: false }
+    )
+  })
+
+  it('can select a team actually named all without clearing the team filter', async () => {
+    const user = userEvent.setup()
+    mockedListGroups.mockResolvedValueOnce({
+      items: [{ id: 7, name: 'all', display_name: 'All Engineering', my_role: 'Developer' }],
+    } as Awaited<ReturnType<typeof listGroups>>)
+    mockSearchParams = new URLSearchParams('tab=mine&type=skill&source=group')
+    render(<ResourceLibraryPage />)
+    await screen.findByTestId('installed-resources')
+    await user.click(screen.getByTestId('resource-library-team-select'))
+    await user.click(screen.getByRole('option', { name: 'All Engineering' }))
+    expect(mockReplace).toHaveBeenCalledWith(
+      '/resource-library?tab=mine&type=skill&source=group&group=all',
+      { scroll: false }
+    )
+  })
+
+  it('does not reload the team catalog when the account-specific list remounts', async () => {
+    mockSearchParams = new URLSearchParams('tab=mine&type=skill&source=group')
+    const { rerender } = render(<ResourceLibraryPage />)
+    expect(await screen.findByTestId('installed-resources')).toBeVisible()
+    expect(mockedListGroups).toHaveBeenCalledTimes(1)
+
+    mockSkillAccountKey = 'signed-in'
+    try {
+      rerender(<ResourceLibraryPage />)
+      expect(screen.getByTestId('installed-resources')).toBeVisible()
+      expect(mockedListGroups).toHaveBeenCalledTimes(1)
+    } finally {
+      mockSkillAccountKey = 'anonymous'
+    }
+  })
+
+  it('keeps the discovery catalog mounted when the account-specific list remounts', () => {
+    mockSearchParams = new URLSearchParams('type=skill')
+    const { rerender } = render(<ResourceLibraryPage />)
+    const catalog = screen.getByTestId('discover-resources')
+
+    mockSkillAccountKey = 'signed-in'
+    try {
+      rerender(<ResourceLibraryPage />)
+      expect(screen.getByTestId('discover-resources')).toBe(catalog)
+    } finally {
+      mockSkillAccountKey = 'anonymous'
+    }
+  })
+
   it('truncates a long selected team name and exposes the full name as a tooltip', async () => {
     const longGroupName = '这是一个很长的子组名字---001'
     mockedListGroups.mockResolvedValueOnce({
@@ -991,11 +1045,10 @@ describe('ResourceLibraryPage', () => {
     mockSearchParams = new URLSearchParams('tab=mine&type=skill&source=group&group=platform')
     const { unmount } = render(<ResourceLibraryPage />)
 
-    expect(screen.getByTestId('group-skill-management')).toHaveAttribute(
-      'data-selected-group',
+    expect(screen.getByTestId('installed-resources')).toHaveAttribute(
+      'data-group-namespaces',
       'platform'
     )
-    expect(screen.queryByTestId('installed-resources')).not.toBeInTheDocument()
     await user.click(await screen.findByTestId('resource-library-team-add-button'))
     expect(mockReplace).toHaveBeenCalledWith(
       '/resource-library?tab=mine&type=skill&source=group&group=platform&teamAction=add',
@@ -1013,6 +1066,38 @@ describe('ResourceLibraryPage', () => {
       'platform'
     )
     expect(screen.getByTestId('resource-library-team-current-button')).toBeInTheDocument()
+  })
+
+  it('keeps the selected team skill list open when the team picker request fails', async () => {
+    mockedListGroups.mockRejectedValueOnce(new Error('group failure'))
+    mockSearchParams = new URLSearchParams('tab=mine&type=skill&source=group&group=platform')
+    render(<ResourceLibraryPage />)
+
+    expect(await screen.findByTestId('team-resources-error')).toBeVisible()
+    expect(screen.getByTestId('installed-resources')).toHaveAttribute(
+      'data-group-namespaces',
+      'platform'
+    )
+  })
+
+  it('resolves an authorized linked team outside the first page of the picker', async () => {
+    jest.mocked(getGroup).mockResolvedValueOnce({
+      id: 101,
+      name: 'review-team',
+      display_name: 'Review Team',
+      my_role: 'Developer',
+    } as Awaited<ReturnType<typeof getGroup>>)
+    mockSearchParams = new URLSearchParams('tab=mine&type=skill&source=group&group=review-team')
+    render(<ResourceLibraryPage />)
+
+    expect(screen.getByTestId('installed-resources')).toHaveAttribute(
+      'data-group-namespaces',
+      'review-team'
+    )
+    expect(await screen.findByTestId('resource-library-team-add-button')).toBeVisible()
+    expect(getGroup).toHaveBeenCalledTimes(1)
+    expect(getGroup).toHaveBeenCalledWith('review-team')
+    expect(screen.getByTestId('resource-library-team-select')).toHaveTextContent('Review Team')
   })
 
   it('does not offer team additions to read-only team members', async () => {
@@ -1037,11 +1122,10 @@ describe('ResourceLibraryPage', () => {
     expect(screen.queryByTestId('resource-library-team-add-button')).not.toBeInTheDocument()
     expect(screen.queryByTestId('resource-library-team-current-button')).not.toBeInTheDocument()
     expect(screen.queryByTestId('discover-resources')).not.toBeInTheDocument()
-    expect(screen.getByTestId('group-skill-management')).toHaveAttribute(
-      'data-selected-group',
+    expect(screen.getByTestId('installed-resources')).toHaveAttribute(
+      'data-group-namespaces',
       'platform'
     )
-    expect(screen.queryByTestId('installed-resources')).not.toBeInTheDocument()
   })
 
   it('persists the applied search and clears it from the compact search control', async () => {

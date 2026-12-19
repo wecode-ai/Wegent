@@ -12,6 +12,30 @@ from app.services.adapters.skill_kinds import skill_kinds_service
 from app.services.git_skill.service import GitSkillService
 
 
+def test_saved_git_update_rejects_incomplete_location_before_fetching(monkeypatch):
+    db = MagicMock()
+    db.query.return_value.filter.return_value.first.return_value = SimpleNamespace(
+        name="current-skill",
+        json={
+            "spec": {
+                "source": {"type": "git", "repo_url": "https://example.com/org/repo"}
+            }
+        },
+    )
+    download = MagicMock()
+    monkeypatch.setattr("app.services.git_skill.service.download_repo_zip", download)
+    service = GitSkillService()
+
+    with pytest.raises(
+        HTTPException, match="source information is incomplete"
+    ) as exc_info:
+        service.update_skill_from_git(42, 7, db)
+    assert exc_info.value.status_code == 400
+    result = service.batch_update_skills_from_git([42], 7, db)
+    assert result.skipped[0]["reason"] == exc_info.value.detail
+    download.assert_not_called()
+
+
 def test_update_skill_from_repository_updates_the_exact_skill(monkeypatch):
     db = MagicMock()
     db.query.return_value.filter.return_value.first.return_value = SimpleNamespace(
@@ -58,7 +82,7 @@ def test_update_skill_from_repository_updates_the_exact_skill(monkeypatch):
         skill_id=42,
         skill_owner_user_id=7,
         auth_user_id=9,
-        repo_url="https://git.example.com/team/skills",
+        repo_url="https://user:example-secret@git.example.com/team/skills",
         skill_path="skills/current-skill",
         db=db,
     )
@@ -66,9 +90,11 @@ def test_update_skill_from_repository_updates_the_exact_skill(monkeypatch):
     assert result["id"] == 42
     assert result["name"] == "current-skill"
     assert result["version"] == "2.0.0"
+    assert result["source"]["repo_url"] == "https://git.example.com/team/skills"
     update_skill.assert_called_once()
     assert update_skill.call_args.kwargs["skill_id"] == 42
     assert update_skill.call_args.kwargs["user_id"] == 7
+    assert "example-secret" in update_skill.call_args.kwargs["source"]["repo_url"]
     assert (
         update_skill.call_args.kwargs["source"]["skill_path"] == "skills/current-skill"
     )

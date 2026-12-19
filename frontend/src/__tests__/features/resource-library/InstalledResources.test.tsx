@@ -3,12 +3,33 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import '@testing-library/jest-dom'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  render as renderComponent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from 'react'
 
 import { resourceLibraryApi } from '@/apis/resourceLibrary'
-import { fetchMyDefaultSkillBindings, removeSkillFromMyDefault } from '@/apis/skills'
-import { InstalledResources } from '@/features/resource-library/components/InstalledResources'
+import {
+  addSkillToMyDefault,
+  deleteSkill,
+  fetchMyDefaultSkillBindings,
+  fetchSkillReferences,
+  getSkill,
+  removeSkillReferences,
+  removeSingleSkillReference,
+  removeSkillFromMyDefault,
+  updateSkillFromGit,
+} from '@/apis/skills'
+import type { Skill } from '@/types/api'
+import {
+  InstalledResources,
+  SharedSkillActionsProvider,
+} from '@/features/resource-library/components/InstalledResources'
 import type {
   ResourceLibraryInstall,
   ResourceLibraryListing,
@@ -16,6 +37,18 @@ import type {
 
 const mockPush = jest.fn()
 const mockToast = jest.fn()
+let mockUserId: number | null = 1
+
+function render(view: ReactNode) {
+  return renderComponent(view, { wrapper: SharedSkillActionsProvider })
+}
+
+jest.mock('@/features/common/UserContext', () => ({
+  useUser: () => ({
+    user: mockUserId === null ? null : { id: mockUserId },
+    isLoading: mockUserId === null,
+  }),
+}))
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
@@ -30,8 +63,46 @@ jest.mock('@/apis/resourceLibrary', () => ({
 }))
 
 jest.mock('@/apis/skills', () => ({
+  addSkillToMyDefault: jest.fn(),
+  deleteSkill: jest.fn(),
   fetchMyDefaultSkillBindings: jest.fn(),
+  fetchSkillReferences: jest.fn(),
+  getSkill: jest.fn(),
+  parseSkillReferenceError: jest.requireActual('@/apis/skills').parseSkillReferenceError,
+  removeSkillReferences: jest.fn(),
   removeSkillFromMyDefault: jest.fn(),
+  removeSingleSkillReference: jest.fn(),
+  updateSkillFromGit: jest.fn(),
+}))
+
+jest.mock('@/features/settings/components/skills/SkillUploadModal', () => ({
+  __esModule: true,
+  default: ({
+    skill,
+    onClose,
+    runGitUpdate,
+  }: {
+    skill: Skill
+    onClose: (saved: boolean) => void
+    runGitUpdate: (update: () => Promise<unknown>) => Promise<boolean>
+  }) => (
+    <>
+      <button type="button" onClick={() => onClose(false)}>
+        {`Close editor: ${skill.metadata.name} ${skill.spec.source?.type} ${skill.spec.source?.skill_path}`}
+      </button>
+      <button
+        type="button"
+        onClick={async () => {
+          const { updateSkillFromGit } = jest.requireMock('@/apis/skills')
+          if (await runGitUpdate(() => updateSkillFromGit(Number(skill.metadata.labels?.id)))) {
+            onClose(true)
+          }
+        }}
+      >
+        Save Git source
+      </button>
+    </>
+  ),
 }))
 
 jest.mock('@/features/settings/components/skills/AutoEnabledSkillConfigDialog', () => ({
@@ -167,6 +238,7 @@ jest.mock('@/components/ui/dropdown', () => ({
     </button>
   ),
   DropdownMenuTrigger: ({ children }: { children: ReactNode }) => <>{children}</>,
+  DropdownMenuSeparator: () => <hr />,
 }))
 
 const mockedListMyInstalls = resourceLibraryApi.listMyInstalls as jest.MockedFunction<
@@ -222,6 +294,16 @@ function makeInstall(
     resource_type: resourceType,
     listing,
     installed_reference: resourceType === 'agent' ? { team_id: 128 } : { skill_id: listing.id },
+    skill_actions:
+      resourceType === 'skill'
+        ? {
+            can_edit: false,
+            can_edit_share_scope: false,
+            can_update_from_git: false,
+            can_download: false,
+            can_enable_default: true,
+          }
+        : undefined,
     install_status: 'installed',
     installed_at: '2026-07-29T00:00:00Z',
     updated_at: '2026-07-29T00:00:00Z',
@@ -436,7 +518,7 @@ describe('InstalledResources', () => {
     expect(screen.getByTestId('view-shared-skill-32-button')).toBeVisible()
   })
 
-  it('loads group installs, filters listing fields locally, and deduplicates installations', async () => {
+  it('queries group skills by normalized keyword and deduplicates installations', async () => {
     const nameMatch = makeInstall('skill', {
       id: 31,
       listing_id: 101,
@@ -470,22 +552,27 @@ describe('InstalledResources', () => {
     const unrelated = makeInstall('skill', {
       id: 34,
       listing_id: 104,
+      skill_author: 'Example Author',
       listing: makeListing('skill', {
         id: 104,
         name: 'unrelated',
         display_name: 'Unrelated Skill',
         description: 'Does not match',
+        feature_tags: ['review code'],
       }),
     })
 
-    mockedListGroupInstallsBatch.mockResolvedValue({
-      items: [nameMatch, displayNameMatch, nameMatch, descriptionMatch, unrelated],
-      total: 5,
+    mockedListGroupInstallsBatch.mockImplementation(async (_namespaces, params) => ({
+      items:
+        params?.keyword === 'needle'
+          ? [nameMatch, displayNameMatch, nameMatch, descriptionMatch]
+          : [unrelated],
+      total: params?.keyword === 'needle' ? 4 : 1,
       page: 1,
       limit: 100,
-    })
+    }))
 
-    render(
+    const { rerender } = render(
       <InstalledResources
         resourceType="skill"
         keyword="  NEEDLE  "
@@ -502,6 +589,7 @@ describe('InstalledResources', () => {
     expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(1)
     expect(mockedListGroupInstallsBatch).toHaveBeenCalledWith(['engineering', 'product'], {
       resourceType: 'skill',
+      keyword: 'needle',
       page: 1,
       limit: 100,
     })
@@ -513,6 +601,99 @@ describe('InstalledResources', () => {
     expect(within(sharedSkillCard).queryByText('配置')).not.toBeInTheDocument()
     fireEvent.click(detailButton)
     expect(screen.getByTestId('resource-detail-dialog')).toBeInTheDocument()
+
+    for (const keyword of ['EXAMPLE AUTHOR', 'Review Code']) {
+      rerender(
+        <InstalledResources
+          resourceType="skill"
+          keyword={keyword}
+          groupNamespaces={['engineering', 'product']}
+        />
+      )
+      expect(await screen.findByTestId('view-shared-skill-34-button')).toBeVisible()
+      expect(screen.queryByTestId('view-shared-skill-31-button')).not.toBeInTheDocument()
+      expect(mockedListGroupInstallsBatch).toHaveBeenLastCalledWith(['engineering', 'product'], {
+        resourceType: 'skill',
+        keyword: keyword.toLowerCase(),
+        page: 1,
+        limit: 100,
+      })
+    }
+  })
+
+  it('updates each shared-skill switch without a new request during a pending refresh', async () => {
+    let finishPage: (
+      page: Awaited<ReturnType<typeof resourceLibraryApi.listGroupInstallsBatch>>
+    ) => void
+    const originalItems = [
+      makeInstall('skill', {
+        id: 31,
+        installed_reference: { skill_id: 92, namespace: 'engineering' },
+        skill_actions: {
+          can_edit: true,
+          can_edit_share_scope: true,
+          can_update_from_git: true,
+          can_download: true,
+          can_enable_default: true,
+        },
+      }),
+      makeInstall('skill', {
+        id: 32,
+        installed_reference: { skill_id: 92, namespace: 'product' },
+      }),
+    ]
+    mockedListGroupInstallsBatch
+      .mockResolvedValueOnce({
+        items: originalItems,
+        total: 2,
+        page: 1,
+        limit: 100,
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            finishPage = resolve
+          })
+      )
+      .mockRejectedValue(new Error('unexpected catalog refresh'))
+    render(
+      <InstalledResources
+        resourceType="skill"
+        groupNamespaces={['engineering', 'product', 'review']}
+      />
+    )
+
+    const switches = await screen.findAllByTestId('add-skill-default-button-92')
+    expect(switches).toHaveLength(2)
+    fireEvent.click(screen.getByTestId('update-skill-from-git-button-92'))
+    await waitFor(() => expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(2))
+    fireEvent.click(switches[0])
+
+    await waitFor(() =>
+      expect(screen.getAllByTestId('remove-skill-default-button-92')).toHaveLength(2)
+    )
+    expect(addSkillToMyDefault).toHaveBeenCalledWith(92)
+    await act(async () =>
+      finishPage({
+        items: [
+          ...originalItems,
+          makeInstall('skill', {
+            id: 33,
+            installed_reference: { skill_id: 92, namespace: 'review' },
+          }),
+        ],
+        total: 3,
+        page: 1,
+        limit: 100,
+      })
+    )
+    expect(screen.getAllByTestId('remove-skill-default-button-92')).toHaveLength(3)
+    fireEvent.click(screen.getAllByTestId('remove-skill-default-button-92')[1])
+    await waitFor(() =>
+      expect(screen.getAllByTestId('add-skill-default-button-92')).toHaveLength(3)
+    )
+    expect(removeSkillFromMyDefault).toHaveBeenCalledWith(92)
+    expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(2)
   })
 
   it('keeps an empty group selection empty without loading personal installs', async () => {
@@ -523,23 +704,507 @@ describe('InstalledResources', () => {
     expect(mockedListMyInstalls).not.toHaveBeenCalled()
   })
 
-  it('loads every page of the selected group install sources in one batch', async () => {
+  it('keeps a default enablement pending across team filters and updates the active switch', async () => {
+    let completeUpdate: (binding: Awaited<ReturnType<typeof addSkillToMyDefault>>) => void
+    jest
+      .mocked(addSkillToMyDefault)
+      .mockImplementationOnce(() => new Promise(resolve => (completeUpdate = resolve)))
+    mockedListGroupInstallsBatch.mockImplementation(async ([namespace]) => ({
+      items: [makeInstall('skill', { installed_reference: { skill_id: 92, namespace } })],
+      total: 1,
+      page: 1,
+      limit: 100,
+    }))
+    const { rerender } = render(
+      <InstalledResources resourceType="skill" groupNamespaces={['engineering', 'product']} />
+    )
+    fireEvent.click(await screen.findByTestId('add-skill-default-button-92'))
+    rerender(<InstalledResources resourceType="skill" groupNamespaces={['product']} />)
+
+    const pendingSwitch = await screen.findByTestId('add-skill-default-button-92')
+    expect(pendingSwitch).toBeDisabled()
+    fireEvent.click(pendingSwitch)
+    expect(addSkillToMyDefault).toHaveBeenCalledTimes(1)
+    await act(async () => completeUpdate({} as Awaited<ReturnType<typeof addSkillToMyDefault>>))
+    expect(screen.getByTestId('remove-skill-default-button-92')).toBeEnabled()
+    expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not apply a previous account’s default enablement to the current account', async () => {
+    let completeUpdate: (binding: Awaited<ReturnType<typeof addSkillToMyDefault>>) => void
+    jest
+      .mocked(addSkillToMyDefault)
+      .mockImplementationOnce(() => new Promise(resolve => (completeUpdate = resolve)))
+    mockedListGroupInstallsBatch.mockResolvedValue({
+      items: [makeInstall('skill', { installed_reference: { skill_id: 92 } })],
+      total: 1,
+      page: 1,
+      limit: 100,
+    })
+    const { rerender } = render(
+      <InstalledResources resourceType="skill" groupNamespaces={['engineering']} />
+    )
+    fireEvent.click(await screen.findByTestId('add-skill-default-button-92'))
+    mockUserId = 2
+    try {
+      rerender(<InstalledResources resourceType="skill" groupNamespaces={['engineering']} />)
+      expect(await screen.findByTestId('add-skill-default-button-92')).toBeEnabled()
+      await act(async () => completeUpdate({} as Awaited<ReturnType<typeof addSkillToMyDefault>>))
+      expect(screen.getByTestId('add-skill-default-button-92')).toBeEnabled()
+      expect(screen.queryByTestId('remove-skill-default-button-92')).not.toBeInTheDocument()
+      expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(2)
+    } finally {
+      mockUserId = 1
+    }
+  })
+
+  it('loads the first shared skill page once the account is identified', async () => {
+    mockUserId = null
+    try {
+      mockedListGroupInstallsBatch.mockResolvedValue({
+        items: [makeInstall('skill')],
+        total: 1,
+        page: 1,
+        limit: 100,
+      })
+      const list = <InstalledResources resourceType="skill" groupNamespaces={['engineering']} />
+      const { rerender } = render(list)
+      expect(screen.getByTestId('installed-resources-loading')).toBeVisible()
+      expect(mockedListGroupInstallsBatch).not.toHaveBeenCalled()
+
+      mockUserId = 1
+      rerender(<InstalledResources resourceType="skill" groupNamespaces={['engineering']} />)
+      expect(await screen.findByTestId('installed-resources-grid')).toBeVisible()
+      expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(1)
+    } finally {
+      mockUserId = 1
+    }
+  })
+
+  it('shows downloads but no personal default switch for a binding-only skill', async () => {
+    const install = makeInstall('skill', {
+      skill_actions: {
+        can_edit: false,
+        can_edit_share_scope: false,
+        can_update_from_git: false,
+        can_download: true,
+        can_enable_default: false,
+      },
+    })
+    mockedListGroupInstallsBatch.mockResolvedValue({
+      items: [install],
+      total: 1,
+      page: 1,
+      limit: 100,
+    })
+    render(<InstalledResources resourceType="skill" groupNamespaces={['engineering']} />)
+
+    expect(await screen.findByTestId('download-skill-button-92')).toBeVisible()
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+  })
+
+  it.each(['menu', 'editor'])(
+    'keeps Git updates from the %s locked when leaving and reopening the list',
+    async entry => {
+      let completeUpdate: (response: Awaited<ReturnType<typeof updateSkillFromGit>>) => void
+      jest.mocked(updateSkillFromGit).mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            completeUpdate = resolve
+          })
+      )
+      mockedListGroupInstallsBatch.mockImplementation(async namespaces => ({
+        items: namespaces.map((namespace, index) =>
+          makeInstall('skill', {
+            id: 31 + index,
+            installed_reference: { skill_id: 92, namespace },
+            skill_actions: {
+              can_edit: true,
+              can_edit_share_scope: true,
+              can_update_from_git: true,
+              can_download: true,
+              can_enable_default: true,
+            },
+          })
+        ),
+        total: namespaces.length,
+        page: 1,
+        limit: 100,
+      }))
+      const { rerender } = render(
+        <InstalledResources resourceType="skill" groupNamespaces={['engineering', 'product']} />
+      )
+
+      const [first, second] = await screen.findAllByTestId('update-skill-from-git-button-92')
+      if (entry === 'editor') {
+        jest.mocked(getSkill).mockResolvedValue({
+          kind: 'Skill',
+          apiVersion: 'agent.wecode.io/v1',
+          metadata: { name: 'skill-resource', namespace: 'engineering', labels: { id: '92' } },
+          spec: { description: '' },
+        })
+        fireEvent.click(screen.getByTestId('edit-shared-skill-31-button'))
+        fireEvent.click(await screen.findByRole('button', { name: 'Save Git source' }))
+      } else {
+        fireEvent.click(first)
+      }
+      expect(second).toBeDisabled()
+      fireEvent.click(second)
+      rerender(<div>Personal skills</div>)
+      rerender(<InstalledResources resourceType="skill" groupNamespaces={['product']} />)
+      const selected = await screen.findByTestId('update-skill-from-git-button-92')
+      expect(selected).toBeDisabled()
+      fireEvent.click(selected)
+      expect(updateSkillFromGit).toHaveBeenCalledTimes(1)
+      await act(async () => completeUpdate({ id: 92, name: 'skill-resource' }))
+      await waitFor(() => expect(selected).toBeEnabled())
+      expect(mockedListGroupInstallsBatch.mock.calls.map(([namespaces]) => namespaces)).toEqual([
+        ['engineering', 'product'],
+        ['product'],
+        ['product'],
+      ])
+    }
+  )
+
+  it('does not refresh a loaded team that does not contain the updated skill', async () => {
+    let completeUpdate: (response: Awaited<ReturnType<typeof updateSkillFromGit>>) => void
+    jest
+      .mocked(updateSkillFromGit)
+      .mockImplementationOnce(() => new Promise(resolve => (completeUpdate = resolve)))
+    mockedListGroupInstallsBatch.mockImplementation(async ([namespace]) => ({
+      items: [
+        makeInstall('skill', {
+          installed_reference: { skill_id: namespace === 'engineering' ? 92 : 93, namespace },
+          skill_actions: {
+            can_edit: true,
+            can_edit_share_scope: true,
+            can_update_from_git: true,
+            can_download: true,
+            can_enable_default: true,
+          },
+        }),
+      ],
+      total: 1,
+      page: 1,
+      limit: 100,
+    }))
+    const { rerender } = render(
+      <InstalledResources resourceType="skill" groupNamespaces={['engineering']} />
+    )
+    fireEvent.click(await screen.findByTestId('update-skill-from-git-button-92'))
+    rerender(<InstalledResources resourceType="skill" groupNamespaces={['product']} />)
+    expect(await screen.findByTestId('update-skill-from-git-button-93')).toBeEnabled()
+    await act(async () => completeUpdate({ id: 92, name: 'skill-resource' }))
+
+    expect(mockedListGroupInstallsBatch.mock.calls.map(([namespaces]) => namespaces)).toEqual([
+      ['engineering'],
+      ['product'],
+    ])
+  })
+
+  it('removes the shared skill from the active team when deletion completes after a filter change', async () => {
+    let completeDeletion: () => void
+    let deleted = false
+    jest.mocked(deleteSkill).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          completeDeletion = () => {
+            deleted = true
+            resolve()
+          }
+        })
+    )
+    mockedListGroupInstallsBatch.mockImplementation(async ([namespace]) => ({
+      items: deleted
+        ? []
+        : [
+            makeInstall('skill', {
+              installed_reference: { skill_id: 92, namespace },
+              skill_actions: {
+                can_edit: true,
+                can_edit_share_scope: true,
+                can_update_from_git: true,
+                can_download: true,
+                can_enable_default: true,
+              },
+            }),
+          ],
+      total: deleted ? 0 : 1,
+      page: 1,
+      limit: 100,
+    }))
+    const { rerender } = render(
+      <InstalledResources resourceType="skill" groupNamespaces={['engineering', 'product']} />
+    )
+    fireEvent.click(await screen.findByTestId('delete-skill-button-92'))
+    fireEvent.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'actions.delete' })
+    )
+    expect(deleteSkill).toHaveBeenCalledWith(92)
+    rerender(<InstalledResources resourceType="skill" groupNamespaces={['product']} />)
+    expect(await screen.findByTestId('delete-skill-button-92')).toBeVisible()
+    await act(async () => completeDeletion())
+    expect(await screen.findByTestId('installed-resources-empty')).toBeVisible()
+    expect(mockedListGroupInstallsBatch.mock.calls.map(([namespaces]) => namespaces)).toEqual([
+      ['engineering', 'product'],
+      ['product'],
+      ['product'],
+    ])
+  })
+
+  it('keeps individual reference removals visible in the shared-skill dialog', async () => {
+    const install = makeInstall('skill', {
+      skill_actions: {
+        can_edit: true,
+        can_edit_share_scope: true,
+        can_update_from_git: false,
+        can_download: true,
+        can_enable_default: true,
+      },
+    })
+    mockedListGroupInstallsBatch.mockResolvedValue({
+      items: [install],
+      total: 1,
+      page: 1,
+      limit: 100,
+    })
+    jest.mocked(fetchSkillReferences).mockResolvedValue({
+      skill_id: 92,
+      skill_name: 'skill-resource',
+      referenced_ghosts: [
+        { id: 7, name: 'First agent', namespace: 'engineering' },
+        { id: 9, name: 'Second agent', namespace: 'engineering' },
+      ],
+    })
+    jest
+      .mocked(removeSingleSkillReference)
+      .mockResolvedValue({ success: true, ghost_name: 'First agent' })
+    render(<InstalledResources resourceType="skill" groupNamespaces={['engineering']} />)
+
+    fireEvent.click(await screen.findByTestId('view-skill-references-button-92'))
+    const firstAgent = await screen.findByText('First agent')
+    expect(firstAgent).toBeVisible()
+    fireEvent.click(screen.getAllByTitle('skills.remove_reference')[0])
+    await waitFor(() => expect(screen.queryByText('First agent')).not.toBeInTheDocument())
+    expect(screen.getByText('Second agent')).toBeVisible()
+    expect(removeSingleSkillReference).toHaveBeenCalledWith(92, 7)
+  })
+
+  it('retries only deletion after references were cleared successfully', async () => {
+    mockedListGroupInstallsBatch.mockResolvedValue({
+      items: [
+        makeInstall('skill', {
+          skill_actions: {
+            can_edit: true,
+            can_edit_share_scope: true,
+            can_update_from_git: false,
+            can_download: true,
+            can_enable_default: true,
+          },
+        }),
+      ],
+      total: 1,
+      page: 1,
+      limit: 100,
+    })
+    jest
+      .mocked(deleteSkill)
+      .mockRejectedValueOnce(
+        new Error(
+          JSON.stringify({
+            code: 'SKILL_REFERENCED',
+            referenced_ghosts: [{ id: 7, name: 'First agent', namespace: 'engineering' }],
+          })
+        )
+      )
+      .mockRejectedValueOnce(new Error('Delete temporarily unavailable'))
+      .mockResolvedValueOnce(undefined)
+    jest.mocked(removeSkillReferences).mockResolvedValue({
+      removed_count: 1,
+      affected_ghosts: ['First agent'],
+    })
+    render(<InstalledResources resourceType="skill" groupNamespaces={['engineering']} />)
+
+    fireEvent.click(await screen.findByTestId('delete-skill-button-92'))
+    fireEvent.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'actions.delete' })
+    )
+    expect(await screen.findByText('First agent')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'skills.remove_all_and_delete' }))
+    const confirmation = await screen.findByRole('alertdialog')
+    expect(screen.queryByText('First agent')).not.toBeInTheDocument()
+    fireEvent.click(within(confirmation).getByRole('button', { name: 'actions.delete' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(deleteSkill).toHaveBeenCalledTimes(3)
+    expect(removeSkillReferences).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens the requested configuration after an unrelated shared-skill refresh', async () => {
+    const defaultBindings = await mockedFetchMyDefaultSkillBindings()
+    let finishBindingLookup: (bindings: typeof defaultBindings) => void
+    mockedFetchMyDefaultSkillBindings.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          finishBindingLookup = resolve
+        })
+    )
+    mockedListGroupInstallsBatch.mockResolvedValue({
+      items: [
+        makeInstall('skill', { listing: makeListing('skill', { is_installed: true }) }),
+        makeInstall('skill', {
+          id: 22,
+          listing_id: 93,
+          installed_reference: { skill_id: 93, namespace: 'engineering' },
+          listing: makeListing('skill', { id: 93, display_name: 'Other skill' }),
+          skill_actions: {
+            can_edit: true,
+            can_edit_share_scope: true,
+            can_update_from_git: true,
+            can_download: true,
+            can_enable_default: true,
+          },
+        }),
+      ],
+      total: 2,
+      page: 1,
+      limit: 100,
+    })
+    render(<InstalledResources resourceType="skill" groupNamespaces={['engineering']} />)
+
+    fireEvent.click(await screen.findByTestId('configure-personal-skill-92'))
+    expect(mockedFetchMyDefaultSkillBindings).toHaveBeenLastCalledWith(92)
+    fireEvent.click(screen.getByTestId('update-skill-from-git-button-93'))
+    await waitFor(() => expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(2))
+    await act(async () => finishBindingLookup(defaultBindings))
+    expect(await screen.findByTestId('added-skill-config-dialog')).toHaveAttribute(
+      'data-skill-id',
+      '92'
+    )
+  })
+
+  it('discards the requested configuration if the same default binding is removed', async () => {
+    const defaultBindings = await mockedFetchMyDefaultSkillBindings()
+    let finishBindingLookup: (bindings: typeof defaultBindings) => void
+    mockedFetchMyDefaultSkillBindings.mockImplementationOnce(
+      () => new Promise(resolve => (finishBindingLookup = resolve))
+    )
+    mockedListGroupInstallsBatch.mockResolvedValue({
+      items: [makeInstall('skill', { listing: makeListing('skill', { is_installed: true }) })],
+      total: 1,
+      page: 1,
+      limit: 100,
+    })
+    render(<InstalledResources resourceType="skill" groupNamespaces={['engineering']} />)
+
+    fireEvent.click(await screen.findByTestId('configure-personal-skill-92'))
+    fireEvent.click(screen.getByTestId('remove-skill-default-button-92'))
+    expect(await screen.findByTestId('add-skill-default-button-92')).toBeEnabled()
+    await act(async () => finishBindingLookup(defaultBindings))
+
+    expect(screen.queryByTestId('added-skill-config-dialog')).not.toBeInTheDocument()
+    expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['all', 'selected'] as const)(
+    'preserves edit and the complete menu for a Git skill in the %s team scope',
+    async scope => {
+      const id = Number(process.env.WEGENT_TEST_SHARED_SKILL_ID || 911)
+      const name = process.env.WEGENT_TEST_SHARED_SKILL_NAME || 'query-review'
+      const namespace = process.env.WEGENT_TEST_SHARED_SKILL_NAMESPACE || 'database'
+      const groupNamespaces = scope === 'all' ? ['platform', namespace] : [namespace]
+      const install = makeInstall('skill', {
+        id: 31,
+        listing_id: id,
+        listing: makeListing('skill', { id, name, display_name: name }),
+        installed_reference: { skill_id: id, name, namespace },
+        skill_actions: {
+          can_edit: true,
+          can_edit_share_scope: true,
+          can_update_from_git: true,
+          can_download: true,
+          can_enable_default: true,
+        },
+      })
+      mockedListGroupInstallsBatch.mockResolvedValue({
+        items: [install],
+        total: 1,
+        page: 1,
+        limit: 100,
+      })
+      jest.mocked(getSkill).mockResolvedValue({
+        kind: 'Skill',
+        apiVersion: 'agent.wecode.io/v1',
+        metadata: { name, namespace, labels: { id: String(id) } },
+        spec: {
+          description: '',
+          version: '1',
+          source: { type: 'git', skill_path: 'skills/review' },
+        },
+      })
+      render(<InstalledResources resourceType="skill" groupNamespaces={groupNamespaces} />)
+
+      const card = await screen.findByTestId(`skill-library-item-${id}`)
+      expect(mockedListGroupInstallsBatch).toHaveBeenCalledWith(groupNamespaces, {
+        resourceType: 'skill',
+        page: 1,
+        limit: 100,
+      })
+      const menuIds = within(card)
+        .getAllByRole('button')
+        .map(button => button.dataset.testid)
+      expect(menuIds.filter(testId => testId?.endsWith(`-${id}`))).toEqual([
+        `skill-card-more-button-${id}`,
+        `edit-skill-share-scope-button-${id}`,
+        `update-skill-from-git-button-${id}`,
+        `download-skill-button-${id}`,
+        `view-skill-references-button-${id}`,
+        `delete-skill-button-${id}`,
+      ])
+      fireEvent.click(within(card).getByTestId('edit-shared-skill-31-button'))
+      fireEvent.click(
+        await screen.findByRole('button', { name: `Close editor: ${name} git skills/review` })
+      )
+      expect(getSkill).toHaveBeenCalledWith(id, { forEdit: true })
+      fireEvent.click(within(card).getByTestId(`update-skill-from-git-button-${id}`))
+      await waitFor(() => expect(updateSkillFromGit).toHaveBeenCalledWith(id))
+      await waitFor(() => expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(2))
+    }
+  )
+
+  it('requests only the selected group page and keeps it visible if a refresh fails', async () => {
+    let rejectNewPage: (reason: Error) => void
     mockedListGroupInstallsBatch.mockImplementation((_groupNamespaces, params) => {
       const page = params?.page || 1
       const listingId = page === 1 ? 301 : 302
+      if (mockedListGroupInstallsBatch.mock.calls.length === 2) {
+        return Promise.reject(new Error('second page unavailable'))
+      }
+      if (mockedListGroupInstallsBatch.mock.calls.length === 5) {
+        return new Promise((_, reject) => {
+          rejectNewPage = reject
+        })
+      }
 
       return Promise.resolve({
         items: [
           makeInstall('skill', {
             id: listingId,
             listing_id: listingId,
+            installed_reference: { skill_id: listingId, namespace: 'engineering' },
+            skill_actions: {
+              can_edit: true,
+              can_edit_share_scope: true,
+              can_update_from_git: true,
+              can_download: true,
+              can_enable_default: true,
+            },
             listing: makeListing('skill', {
               id: listingId,
               display_name: page === 1 ? 'Group Page One' : 'Group Page Two',
             }),
           }),
         ],
-        total: 2,
+        total: 101,
         page,
         limit: 100,
       })
@@ -547,18 +1212,49 @@ describe('InstalledResources', () => {
 
     render(<InstalledResources resourceType="skill" groupNamespaces={['engineering']} />)
 
-    expect(await screen.findByText('Group Page Two')).toBeInTheDocument()
-    expect(screen.getByText('Group Page One')).toBeInTheDocument()
+    expect(await screen.findByText('Group Page One')).toBeInTheDocument()
+    expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('pagination-page-1')).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByTestId('pagination-next')).toHaveClass('h-11', 'w-11')
+    expect(screen.getByTestId('pagination-next')).toHaveAccessibleName('common:common.next')
     expect(mockedListGroupInstallsBatch).toHaveBeenNthCalledWith(1, ['engineering'], {
       resourceType: 'skill',
       page: 1,
       limit: 100,
     })
+    fireEvent.click(screen.getByTestId('pagination-next'))
+    expect(await screen.findByTestId('installed-resources-error')).toBeVisible()
+    expect(screen.getByText('Group Page One')).toBeVisible()
+    expect(screen.getByTestId('pagination-prev')).toBeDisabled()
+    fireEvent.click(screen.getByTestId('update-skill-from-git-button-301'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('installed-resources-error')).not.toBeInTheDocument()
+      expect(screen.getByTestId('pagination-next')).toBeEnabled()
+    })
+    expect(mockedListGroupInstallsBatch).toHaveBeenNthCalledWith(3, ['engineering'], {
+      resourceType: 'skill',
+      page: 1,
+      limit: 100,
+    })
+    fireEvent.click(screen.getByTestId('pagination-next'))
+    expect(await screen.findByText('Group Page Two')).toBeInTheDocument()
+    expect(screen.queryByText('Group Page One')).not.toBeInTheDocument()
     expect(mockedListGroupInstallsBatch).toHaveBeenNthCalledWith(2, ['engineering'], {
       resourceType: 'skill',
       page: 2,
       limit: 100,
     })
+    fireEvent.click(screen.getByTestId('update-skill-from-git-button-302'))
+    await waitFor(() => expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(5))
+    expect(mockedListGroupInstallsBatch).toHaveBeenLastCalledWith(['engineering'], {
+      resourceType: 'skill',
+      page: 2,
+      limit: 100,
+    })
+    expect(screen.getByText('Group Page Two')).toBeVisible()
+    await act(async () => rejectNewPage(new Error('second page unavailable')))
+    expect(screen.getByTestId('installed-resources-error')).toBeVisible()
+    expect(screen.getByText('Group Page Two')).toBeVisible()
   })
 
   it('ignores stale results after the resource type and group selection change', async () => {
