@@ -365,6 +365,9 @@ def test_delete_task_terminates_sandbox_runtime_before_soft_delete():
     task_query = MagicMock()
     task_query.filter.return_value = task_query
     task_query.first.return_value = task
+    task_query.populate_existing.return_value = task_query
+    task_query.with_for_update.return_value = task_query
+    task_query.one_or_none.return_value = task
 
     subtask_query = MagicMock()
     subtask_query.filter.return_value = subtask_query
@@ -415,6 +418,9 @@ def test_delete_task_falls_back_to_executor_cleanup_when_no_sandbox():
     task_query = MagicMock()
     task_query.filter.return_value = task_query
     task_query.first.return_value = task
+    task_query.populate_existing.return_value = task_query
+    task_query.with_for_update.return_value = task_query
+    task_query.one_or_none.return_value = task
 
     subtask_query = MagicMock()
     subtask_query.filter.return_value = subtask_query
@@ -471,6 +477,9 @@ def test_delete_task_cleans_runtime_by_task_id_when_executor_binding_missing():
     task_query = MagicMock()
     task_query.filter.return_value = task_query
     task_query.first.return_value = task
+    task_query.populate_existing.return_value = task_query
+    task_query.with_for_update.return_value = task_query
+    task_query.one_or_none.return_value = task
 
     subtask_query = MagicMock()
     subtask_query.filter.return_value = subtask_query

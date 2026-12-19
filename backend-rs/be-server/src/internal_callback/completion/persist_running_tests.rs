@@ -449,7 +449,7 @@ async fn verify_obsolete_dispatches(writer: &MysqlService, tables: Tables) -> an
                 12,
                 43,
                 "FAILED",
-                Some(&json!({"value": "stale"})),
+                Some(json!({"value": "stale"})),
                 Some("late queue failure"),
                 Some("task_queue_failure"),
                 None,

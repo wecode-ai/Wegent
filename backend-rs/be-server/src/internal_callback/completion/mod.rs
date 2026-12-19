@@ -32,6 +32,7 @@ mod tests;
 mod persist_running_tests;
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use brz_mysql::{Mysql, MysqlResult};
 use brz_redis::Redis;
@@ -102,6 +103,7 @@ pub(crate) async fn complete_executor_failure<M: Mysql, R: Redis>(
         tracing::warn!(%error, task_id, subtask_id, "executor failure table read failed");
     })
     .ok()?;
+    let result = result.map(Arc::new);
     let (row, metrics_message, labels) = persist::persist_executor_failure(
         mysql,
         &task_table,
@@ -121,7 +123,7 @@ pub(crate) async fn complete_executor_failure<M: Mysql, R: Redis>(
         "FAILED",
         Some(code),
         Some(message),
-        result.as_ref(),
+        result.as_deref(),
         labels,
     );
     if let Some(ctx) = ctx {
@@ -143,12 +145,12 @@ pub(crate) async fn complete_executor_failure<M: Mysql, R: Redis>(
             task_id,
             subtask_id,
             "FAILED",
-            result.as_ref(),
+            result.as_deref(),
             Some(message),
         )
         .await;
     }
-    result
+    result.map(Arc::unwrap_or_clone)
 }
 
 /// The deployment inputs one completion flow renders.
@@ -212,6 +214,7 @@ pub(crate) use wegent_execution_events::event::terminal_status;
 /// A terminal state that was committed and can be delivered to callers.
 pub(crate) struct TerminalCompletion {
     pub(crate) result: Option<Value>,
+    pub(crate) guidance: Option<Vec<Value>>,
     pub(crate) user_id: Option<i64>,
     pub(crate) task: CollaborationStatus,
     pub(crate) replay_error: Option<Option<String>>,
@@ -368,7 +371,7 @@ async fn finish_terminal_event<M: Mysql, R: Redis>(
     device_attempt: Option<&DeviceAttempt<'_>>,
     delivery: Option<(Delivery<'_>, Option<&Value>)>,
 ) -> MysqlResult<Option<TerminalCompletion>> {
-    let final_result = collect::collect_completed_result(
+    let collected_result = collect::collect_completed_result(
         &ctx.storage(),
         task_id,
         subtask_id,
@@ -377,14 +380,15 @@ async fn finish_terminal_event<M: Mysql, R: Redis>(
         error,
         error_code,
     )
-    .await?;
+    .await?
+    .map(Arc::new);
 
     let committed = Box::pin(persist::persist_terminal_transition(
         &ctx.storage(),
         task_id,
         subtask_id,
         status,
-        final_result.as_ref(),
+        collected_result.as_ref(),
         error,
         error_code,
         executor_name,
@@ -406,29 +410,40 @@ async fn finish_terminal_event<M: Mysql, R: Redis>(
         return Ok(None);
     };
 
-    let (task, final_result, replay_error, replay_source) = match transition {
-        persist::Transition::Committed(task) => (task, final_result, None, None),
+    let (task, final_result, guidance, replay_error, replay_source) = match transition {
+        persist::Transition::Committed {
+            task,
+            reduced_result,
+            guidance,
+        } => {
+            events::publish_task_completed(
+                ctx,
+                task_id,
+                subtask_id,
+                status,
+                collected_result.as_deref(),
+                error,
+            )
+            .await;
+            (
+                task,
+                reduced_result.or_else(|| collected_result.map(Arc::unwrap_or_clone)),
+                guidance,
+                None,
+                None,
+            )
+        }
         persist::Transition::Replay {
             task,
             result,
             error,
             source,
-        } => (task, result, Some(error), source),
+            guidance,
+        } => (task, result, guidance, Some(error), source),
     };
-    if replay_error.is_none() {
-        events::publish_task_completed(
-            ctx,
-            task_id,
-            subtask_id,
-            status,
-            final_result.as_ref(),
-            error,
-        )
-        .await;
-    }
-
     Ok(Some(TerminalCompletion {
         result: final_result,
+        guidance,
         user_id: None,
         task,
         replay_error,

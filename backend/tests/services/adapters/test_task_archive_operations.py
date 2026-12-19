@@ -713,6 +713,52 @@ def test_unarchive_restores_task_to_active_lists(
     assert active_items[0]["id"] == task.id
 
 
+def test_delete_task_removes_guidance_snapshot_committed_during_runtime_cleanup(
+    test_db: Session,
+    test_user: User,
+):
+    task_id = 7006
+    task = _create_task(test_db, test_user.id, task_id, "Chat to delete")
+    snapshot_name = f"{task_id}:43:test"
+
+    def finish_terminal_write(*args, **kwargs):
+        payload = _task_json(task_id, task.name)
+        payload["metadata"]["labels"][
+            "terminal-delivery-callback-43-snapshot"
+        ] = snapshot_name
+        # Keep the already loaded task stale, as if a separate writer updated it.
+        test_db.query(TaskResource).filter(TaskResource.id == task_id).update(
+            {TaskResource.json: payload}, synchronize_session=False
+        )
+        test_db.add(
+            Kind(
+                user_id=0,
+                kind="TerminalDeliverySnapshot",
+                name=snapshot_name,
+                namespace="terminal-guidance",
+                json="[]",
+                is_active=False,
+            )
+        )
+        test_db.flush()
+        return True
+
+    with (
+        patch.object(
+            task_kinds_service,
+            "_cleanup_task_runtime_for_refs",
+            side_effect=finish_terminal_write,
+        ),
+        patch.object(task_kinds_service, "_cleanup_task_memories"),
+    ):
+        assert task_kinds_service.delete_task(
+            test_db, task_id=task.id, user_id=test_user.id
+        )
+
+    assert task.is_active == TaskResource.STATE_DELETED
+    assert test_db.query(Kind).filter(Kind.name == snapshot_name).count() == 0
+
+
 def test_delete_task_accepts_archived_tasks(
     test_db: Session,
     test_user: User,

@@ -13,6 +13,9 @@ use wegent_execution_runtime::stream_state;
 use crate::internal_callback::completion::task_column;
 use crate::sql_test_support::mysql_rows::{MysqlRows, Value as MysqlValue};
 
+#[path = "persist_guidance_tests.rs"]
+mod persist_guidance_tests;
+
 pub(super) async fn verify_terminal_callbacks(writer: &MysqlService) -> anyhow::Result<()> {
     use brz_redis::{RedisService, RedisServiceOptions};
 
@@ -38,7 +41,8 @@ pub(super) async fn verify_terminal_callbacks(writer: &MysqlService) -> anyhow::
     verify_device_dispatch_terminal_race(writer, &app).await?;
     verify_device_dispatch_retries_failed_terminal_read(writer, &app).await?;
     verify_device_dispatch_retries_failed_recovery_index(writer, &app).await?;
-    verify_terminal_callback_retry(writer, &app).await
+    verify_terminal_callback_retry(writer, &app).await?;
+    persist_guidance_tests::verify_guidance_replay(writer, &app).await
 }
 
 async fn verify_subscription_cancel_lifecycle(
@@ -805,6 +809,15 @@ async fn verify_terminal_callback_retry(
     app: &crate::state::AppState,
 ) -> anyhow::Result<()> {
     reset_callback_state(writer, "RUNNING").await?;
+    let redis = app.redis.as_ref().expect("Redis fixture");
+    redis
+        .del(wegent_execution_runtime::delivery::notification_key(
+            12, 43, "result",
+        ))
+        .await?;
+    let mut socketio = redis
+        .subscribe(crate::socketio_emit::SOCKETIO_CHANNEL)
+        .await?;
     writer
         .execute(
             "CREATE TRIGGER reject_terminal_status BEFORE UPDATE ON tasks FOR EACH ROW \
@@ -820,6 +833,13 @@ async fn verify_terminal_callback_retry(
         callback_statuses(writer).await?,
         ("RUNNING".into(), "RUNNING".into())
     );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), socketio.next_message())
+            .await
+            .is_err(),
+        "a rolled-back terminal write must not publish chat:done"
+    );
+    socketio.unsubscribe().await?;
     writer
         .execute("DROP TRIGGER reject_terminal_status", ())
         .await?;
