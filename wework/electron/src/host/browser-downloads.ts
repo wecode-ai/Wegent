@@ -1,4 +1,5 @@
 import { writeBrowserStore, pendingBrowserWrites } from './browser-storage-task.js'
+import { agentDownload } from './browser-download-attribution.js'
 import {
   clearLibrarySearchIndexes,
   libraryRows,
@@ -57,6 +58,7 @@ function isCorruptDatabase(error: unknown): boolean {
 
 export type DownloadResult = { record: BrowserDownloadRecord; cancelled: boolean } | 'blocked'
 interface PendingDownload {
+  id: string
   expectedUrl?: string
   accepts?: (item: DownloadItem) => boolean
   block: () => void
@@ -112,11 +114,19 @@ export class BrowserDownloads {
     return source.split('#', 1)[0] + this.exportFragment + randomUUID()
   }
 
-  /** Attach to the next item from this exact guest before dispatch, then track only its ID. */
+  watchId(nativeLabel: string) {
+    return this.pending.get(nativeLabel)?.id
+  }
+
   isExpected(nativeLabel: string, item: DownloadItem) {
     const pending = this.pending.get(nativeLabel)
     if (!pending) return false
-    return !pending.expectedUrl || (item.getURLChain()[0] ?? item.getURL()) === pending.expectedUrl
+    const initial = item.getURLChain()[0] ?? item.getURL()
+    if (pending.expectedUrl) return initial === pending.expectedUrl
+    // Only an HTTP request started under this watch can receive its approval
+    // or complete it. Chromium handles local data/blob clicks without WebRequest.
+    const request = agentDownload(item)
+    return request ? request.watchId === pending.id : /^(?:blob|data):/i.test(initial)
   }
 
   rejectExpected(nativeLabel: string | undefined, item: DownloadItem) {
@@ -154,6 +164,7 @@ export class BrowserDownloads {
       resolve = complete
     })
     const pending: PendingDownload = {
+      id: randomUUID(),
       expectedUrl,
       accepts,
       block: () => resolve('blocked'),

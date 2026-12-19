@@ -6,7 +6,8 @@ import type {
 import { HotSuffixIndex, type SuffixState } from './browserMentionSuffixIndex'
 
 const FIELD_SEP = '\u0000'
-const BROWSER_MENTION_LIMIT = 50
+export const BROWSER_MENTION_LIMIT = 50
+export const BROWSER_SWITCH_LIMIT = 4
 const GRAM_TWO_UNIT = 0x10000
 const GRAM_THREE_HIGH_UNIT = 0x100000000
 // Cold buckets stay bounded at 64 keys; hot buckets index remaining states in ordered suffix indexes.
@@ -532,45 +533,57 @@ function buildMentionEntry(
   }
 }
 
-/** Yield to the renderer between slices and publish only a complete set of ranked results. */
+function nextSlice(resume: () => void) {
+  const timer = setTimeout(resume, 0)
+  return () => clearTimeout(timer)
+}
+
+/** Yield between batches and publish only a complete set of results for the latest query. */
 export function createTabSearchSource<T>(
-  sync: (batchSize: number) => boolean,
-  search: (query: string) => T[]
+  sync: (batchSize: number, query: string) => boolean,
+  search: (query: string) => T[],
+  whenReady: (resume: () => void) => () => void = nextSlice
 ) {
   const listeners = new Set<() => void>()
   const batchSize = 32
-  let waiting = false
-  let timer: ReturnType<typeof setTimeout> | undefined
+  let pending: string | undefined
+  let cancel: (() => void) | undefined
   const schedule = () => {
-    if (!waiting || !listeners.size || timer !== undefined) return
-    timer = setTimeout(() => {
-      timer = undefined
-      if (!sync(batchSize)) {
+    if (pending === undefined || !listeners.size || cancel) return
+    cancel = whenReady(() => {
+      cancel = undefined
+      if (pending === undefined) return
+      if (!sync(batchSize, pending)) {
         schedule()
         return
       }
-      waiting = false
+      pending = undefined
       snapshot = query => run(query)
       for (const listener of listeners) listener()
-    }, 0)
+    })
   }
   const run = (query: string) => {
-    if (!waiting && sync(batchSize)) return search(query)
-    waiting = true
+    if (listeners.size && pending === undefined && sync(batchSize, query)) return search(query)
+    pending = query
     schedule()
     return []
   }
   let snapshot = run
   return {
     getSnapshot: () => snapshot,
+    cancel() {
+      pending = undefined
+      cancel?.()
+      cancel = undefined
+    },
     subscribe(listener: () => void) {
       listeners.add(listener)
       schedule()
       return () => {
         listeners.delete(listener)
-        if (!listeners.size && timer !== undefined) {
-          clearTimeout(timer)
-          timer = undefined
+        if (!listeners.size) {
+          cancel?.()
+          cancel = undefined
         }
       }
     },
@@ -683,9 +696,16 @@ export interface BrowserMentionIndex {
   search(query: string): ComposerExternalMentionCandidate[]
 }
 
+export type TabIndex<K extends string, T> = Pick<
+  IncrementalTabIndex<K, T>,
+  'upsert' | 'remove' | 'search' | 'updateCount' | 'lastSearchVisitedNodes'
+>
+
 /** Create a persistent incremental mention index with O(Δ) sync and exact high-frequency fallback search. */
-export function createBrowserMentionIndex(limit = BROWSER_MENTION_LIMIT): BrowserMentionIndex {
-  const index = new IncrementalTabIndex<string, ComposerExternalMentionCandidate>()
+export function createBrowserMentionIndex(
+  limit = BROWSER_MENTION_LIMIT,
+  index: TabIndex<string, ComposerExternalMentionCandidate> = new IncrementalTabIndex()
+): BrowserMentionIndex {
   const lastRefs = new Map<string, { tab: RightWorkspaceBrowserState; category: string }>()
   const tracker = new TimelineSyncedIndex(lastRefs)
 
@@ -728,9 +748,9 @@ export interface BrowserSwitchTabIndex<T extends string> {
 /** Create a persistent incremental switch-tab index with O(Δ) sync and exact high-frequency fallback search. */
 export function createBrowserSwitchTabIndex<T extends string>(
   isBrowserTab: (tab: T) => tab is T & BrowserTabKey,
-  limit = 4
+  limit = BROWSER_SWITCH_LIMIT,
+  index: TabIndex<T, { id: T; title: string; url: string }> = new IncrementalTabIndex()
 ): BrowserSwitchTabIndex<T> {
-  const index = new IncrementalTabIndex<T, { id: T; title: string; url: string }>()
   const lastRefs = new Map<T, RightWorkspaceBrowserState | undefined>()
   const tracker = new TimelineSyncedIndex(lastRefs)
 

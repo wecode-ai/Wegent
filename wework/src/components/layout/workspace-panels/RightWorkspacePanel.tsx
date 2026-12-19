@@ -1,7 +1,5 @@
-import {
-  createBrowserSwitchTabIndex,
-  createTabSearchSource,
-} from '@/features/browser-tabs/browserMentions'
+import { createSwitchSearchClient } from '@/features/browser-tabs/browserTabSearchClient'
+import TabSearchWorker from '@/features/browser-tabs/browserTabSearch.worker?worker'
 import { useBrowserTabMenu } from './BrowserTabMenu'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { McpAppPanelSlot } from '@/features/mcp-apps/McpAppPanelSlot'
@@ -273,20 +271,16 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
     [backgroundTerminals]
   )
 
-  const [switchTabIndex] = useState(() =>
-    createBrowserSwitchTabIndex<RightWorkspacePanelTab>(isRightWorkspaceBrowserTab, 4)
+  const [switchTabClient] = useState(() =>
+    createSwitchSearchClient<RightWorkspacePanelTab>(
+      isRightWorkspaceBrowserTab,
+      () => new TabSearchWorker()
+    )
   )
   const onSelectSuggestedTab = useStableEvent((tab: RightWorkspacePanelTab) => selectTab(tab))
   const suggestTabs = useMemo(
-    () =>
-      createTabSearchSource(
-        batchSize => switchTabIndex.sync(browserStates, batchSize),
-        query =>
-          switchTabIndex
-            .search(activeView, query)
-            .map(item => ({ ...item, select: () => onSelectSuggestedTab(item.id) }))
-      ),
-    [activeView, browserStates, onSelectSuggestedTab, switchTabIndex]
+    () => switchTabClient(browserStates, activeView, onSelectSuggestedTab),
+    [activeView, browserStates, onSelectSuggestedTab, switchTabClient]
   )
   const getNewTabOptions = (): WorkspaceAddMenuItem[] => [
     ...workspaceActions,

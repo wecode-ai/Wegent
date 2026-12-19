@@ -1,8 +1,31 @@
 type Point = { x: number; y: number }
 type Shift = { name: string; origin: Point; read: () => Point }
 export type MarkerMovement = { x: string; y: string }
+type Position = { box: MarkerMovement; contents: MarkerMovement; matrix?: DOMMatrixReadOnly }
 
 const stationary = { x: '0px', y: '0px' }
+
+// Scroll offsets are local CSS pixels. Compose the linear parts in CSS order,
+// ignoring translations and transform origins because we project a displacement.
+function viewportMatrix(style: CSSStyleDeclaration, parent?: DOMMatrixReadOnly) {
+  const { rotate, scale, transform } = style
+  if (rotate === 'none' && scale === 'none' && transform === 'none') return parent
+  const local = new DOMMatrix()
+  if (rotate !== 'none') {
+    const parts = rotate.split(' ')
+    const degrees = Number.parseFloat(parts.pop()!)
+    if (parts.length === 3) local.rotateAxisAngleSelf(+parts[0], +parts[1], +parts[2], degrees)
+    else if (parts[0] === 'x') local.rotateSelf(degrees, 0, 0)
+    else if (parts[0] === 'y') local.rotateSelf(0, degrees, 0)
+    else local.rotateSelf(degrees)
+  }
+  if (scale !== 'none') {
+    const [x, y = x, z = 1] = scale.split(' ').map(Number)
+    local.scaleSelf(x, y, z)
+  }
+  if (transform !== 'none') local.multiplySelf(new DOMMatrixReadOnly(transform))
+  return parent ? parent.multiply(local) : local
+}
 
 function offset(shift: Shift, parent = stationary): MarkerMovement {
   const axis = (key: keyof Point) => {
@@ -17,7 +40,7 @@ function offset(shift: Shift, parent = stationary): MarkerMovement {
 // change supplies new measured rectangles and scroll origins.
 export class MarkerScroll {
   private readonly sources = new Map<EventTarget, Shift>()
-  private readonly positions = new Map<Element, { box: MarkerMovement; contents: MarkerMovement }>()
+  private readonly positions = new Map<Element, Position>()
   private readonly pinned = new Map<Element, Shift>()
   private readonly visible = new Set<Shift>()
   private readonly pending = new Set<Shift>()
@@ -63,20 +86,23 @@ export class MarkerScroll {
     return offset(shift)
   }
 
-  private scroller(element: Element | Window, parent = stationary) {
+  private scroller(element: Element | Window, parent = stationary, matrix?: DOMMatrixReadOnly) {
     let shift = this.sources.get(element)
     if (!shift) {
-      const read = () =>
-        element instanceof Element
-          ? { x: -element.scrollLeft, y: -element.scrollTop }
-          : { x: -window.scrollX, y: -window.scrollY }
+      const read = () => {
+        if (!(element instanceof Element)) return { x: -window.scrollX, y: -window.scrollY }
+        const zoom = element.currentCSSZoom
+        const x = -element.scrollLeft * zoom
+        const y = -element.scrollTop * zoom
+        return matrix ? matrix.transformPoint({ x, y, w: 0 }) : { x, y }
+      }
       shift = this.shift('scroll-' + this.sources.size, read)
       this.sources.set(element, shift)
     }
     return offset(shift, parent)
   }
 
-  movement(element: Element, contents: boolean): MarkerMovement {
+  private coordinates(element: Element): Position {
     let position = this.positions.get(element)
     if (!position) {
       const root = element.parentElement ? null : element.getRootNode()
@@ -85,18 +111,23 @@ export class MarkerScroll {
         element.parentElement ??
         (root instanceof ShadowRoot ? root.host : null)
       const style = getComputedStyle(element)
+      const ancestor = parent ? this.coordinates(parent) : undefined
+      const matrix = viewportMatrix(style, ancestor?.matrix)
       const box =
         style.position === 'fixed' || style.position === 'sticky'
           ? this.position(element)
-          : parent
-            ? this.movement(parent, true)
-            : this.scroller(window)
+          : (ancestor?.contents ?? this.scroller(window))
       const scrollable =
         element !== document.scrollingElement &&
         /auto|scroll|hidden/.test(style.overflowX + style.overflowY)
-      position = { box, contents: scrollable ? this.scroller(element, box) : box }
+      position = { box, matrix, contents: scrollable ? this.scroller(element, box, matrix) : box }
       this.positions.set(element, position)
     }
+    return position
+  }
+
+  movement(element: Element, contents: boolean): MarkerMovement {
+    const position = this.coordinates(element)
     return contents ? position.contents : position.box
   }
 

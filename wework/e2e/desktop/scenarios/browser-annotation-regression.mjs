@@ -459,16 +459,19 @@ export async function verifyBrowserAnnotationWorkflow({
       const spacer = document.createElement('span')
       spacer.style.cssText = 'display:block;height:200px'
       paragraph.append(spacer)
-      paragraph.style.cssText = 'max-height:6em;overflow:auto'
+      paragraph.style.cssText = 'max-height:6em;overflow:auto;transform-origin:0 0'
       document.body.style.minHeight = '200vh'
     })()`)
-    for (const [pageY, paragraphY] of [
-      [24, 10],
-      [0, 0],
+    for (const [pageY, paragraphY, scale] of [
+      [24, 10, 1],
+      [0, 0, 0.5],
     ]) {
       await control.command('clickWhenEnabled', closeButton, { timeoutMs: uiTimeoutMs })
       await waitForShadowNode('browser-annotation-toolbar', false)
       await waitForMarkerCount(0)
+      await evalPage(
+        `document.getElementById('annotation-text').style.transform = 'scale(${scale})'`
+      )
       await control.command('clickWhenEnabled', annotateButton, { timeoutMs: uiTimeoutMs })
       await waitForShadowNode('browser-annotation-toolbar')
       await waitForMarkerCount(1)
@@ -479,16 +482,17 @@ export async function verifyBrowserAnnotationWorkflow({
           withShadowNode('browser-annotation-marker-' + textMarkerId, objectId =>
             callOnObject(
               objectId,
-              `function (pageY, paragraphY) {
+              `function (pageY, paragraphY, scale) {
                 const paragraph = document.getElementById('annotation-text')
                 const original = document.createRange()
                 original.selectNodeContents(paragraph.childNodes[1])
                 const target = original.getClientRects()[0]
                 const marker = this.getBoundingClientRect()
                 return window.scrollY === pageY && paragraph.scrollTop === paragraphY &&
+                  new DOMMatrix(getComputedStyle(paragraph).transform).d === scale &&
                   Math.abs(marker.top + marker.height / 2 - target.top) < 1
               }`,
-              [pageY, paragraphY]
+              [pageY, paragraphY, scale]
             )
           ),
         aligned => aligned,

@@ -1,8 +1,6 @@
 import { useMemo, useState, useSyncExternalStore, type ComponentProps } from 'react'
-import {
-  createBrowserMentionIndex,
-  createTabSearchSource,
-} from '@/features/browser-tabs/browserMentions'
+import { createMentionSearchClient } from '@/features/browser-tabs/browserTabSearchClient'
+import TabSearchWorker from '@/features/browser-tabs/browserTabSearch.worker?worker'
 import { useTranslation } from '@/hooks/useTranslation'
 import { ScopedDraftChatInput } from './BufferedChatInput'
 import type { RightWorkspacePanelProps } from './workspace-panels/RightWorkspacePanel.types'
@@ -14,11 +12,8 @@ export function BrowserMentionChatInput({
   Pick<RightWorkspacePanelProps, 'browserStates'>) {
   const { t } = useTranslation('common')
   const category = t('workbench.browser_mention')
-  const [index] = useState(() => createBrowserMentionIndex())
-  const source = useMemo(
-    () => createTabSearchSource(size => index.sync(browserStates, category, size), index.search),
-    [index, browserStates, category]
-  )
+  const [client] = useState(() => createMentionSearchClient(() => new TabSearchWorker()))
+  const source = useMemo(() => client(browserStates, category), [client, browserStates, category])
   const search = useSyncExternalStore(source.subscribe, source.getSnapshot)
   return <ScopedDraftChatInput {...props} externalMentionCandidates={search} />
 }

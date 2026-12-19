@@ -53,6 +53,7 @@ let renderTimer: ReturnType<typeof setTimeout> | null = null
 let interacting = false
 let hiddenMarkers = false
 let observer: MutationObserver | undefined
+let disconnectLayout: (() => void) | undefined
 let draftAnchor: Anchor | null = null
 let hoveredElement: Element | null = null
 let selecting = false
@@ -830,16 +831,6 @@ if (window.top === window) {
     globalThis.addEventListener(eventName, scheduleGeometry, true)
   globalThis.visualViewport?.addEventListener('scroll', scheduleGeometry)
   globalThis.visualViewport?.addEventListener('resize', scheduleGeometry)
-  // Late resources can reflow text without a DOM mutation or viewport resize.
-  document.fonts.addEventListener('loadingdone', scheduleGeometry)
-  document.addEventListener(
-    'load',
-    event => {
-      if (event.target instanceof HTMLImageElement || event.target instanceof HTMLLinkElement)
-        scheduleGeometry(event)
-    },
-    true
-  )
 
   ipcRenderer.on(
     'wework:browser-annotation-command',
@@ -887,7 +878,47 @@ if (window.top === window) {
   )
 }
 
+function observeLayout() {
+  let active = true
+  // Late images and fonts can move the page without a mutation. Observe actual
+  // shifts so loading a fixed-size resource never rescans the annotations.
+  const layoutObserver = new PerformanceObserver(list => {
+    if (!active) return
+    for (const entry of list.getEntries()) {
+      const { sources } = entry as PerformanceEntry & { sources: Array<{ node: Node | null }> }
+      if (sources.some(({ node }) => node && !isInternalMutationNode(node))) {
+        scheduleGeometry()
+        return
+      }
+    }
+  })
+  layoutObserver.observe({ type: 'layout-shift' })
+
+  // Shifts only cover visible content. A resource below the fold can resize
+  // the document before its annotations scroll into view.
+  const page = document.documentElement
+  let { offsetWidth, offsetHeight } = page
+  const sizes = new ResizeObserver(() => {
+    if (!active || (offsetWidth === page.offsetWidth && offsetHeight === page.offsetHeight)) return
+    offsetWidth = page.offsetWidth
+    offsetHeight = page.offsetHeight
+    scheduleGeometry()
+  })
+  sizes.observe(page, { box: 'border-box' })
+  return () => {
+    active = false
+    layoutObserver.disconnect()
+    sizes.disconnect()
+  }
+}
+
 function observePage() {
+  const visible = draftAnchor || (state.mode !== 'off' && !hiddenMarkers && !interacting)
+  if (visible && (state.comments.length || draftAnchor)) disconnectLayout ??= observeLayout()
+  else {
+    disconnectLayout?.()
+    disconnectLayout = undefined
+  }
   const needsObservation =
     state.mode !== 'off'
       ? Boolean(state.comments.length || state.draft || submittedDraft?.textId)

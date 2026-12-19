@@ -78,9 +78,9 @@ export function BrowserAddressBar({
   const historyErrorLabel = t('workbench.browser_history_load_error')
   const entries =
     historyAvailable && history.query === query && history.status === 'idle' ? history.items : []
-  const source = active && open && query && suggestTabs ? suggestTabs : noTabSuggestions
+  const source = active && suggestTabs ? suggestTabs : noTabSuggestions
   const searchTabs = useSyncExternalStore(source.subscribe, source.getSnapshot)
-  const tabs = searchTabs?.(query) ?? []
+  const tabs = open && query && searchTabs ? searchTabs(query) : []
   const displayAddress =
     !fullUrl && !editing && /^https?:\/\//i.test(address) && URL.canParse(address)
       ? new URL(address).origin
@@ -101,6 +101,7 @@ export function BrowserAddressBar({
     selectedUrl.current = null
     const switchTab = selectedTab.current
     selectedTab.current = undefined
+    if (switchTab || selected !== retryHistoryValue) suggestTabs?.cancel()
     if (switchTab) {
       setOpen(false)
       onBlur?.()
@@ -143,6 +144,7 @@ export function BrowserAddressBar({
             details.cancel()
             return
           }
+          if (!text.trim()) suggestTabs?.cancel()
           onChange(text)
           if (historyAvailable && reason === 'input-change') history.setQuery(text.trim())
         }}
@@ -154,6 +156,7 @@ export function BrowserAddressBar({
           }
           setOpen(next)
           if (!next) {
+            suggestTabs?.cancel()
             history.setQuery('')
             setRemoveFailed(false)
           } else if (historyAvailable && reason !== 'input-change') history.setQuery(query)

@@ -1529,23 +1529,17 @@ test('attributes downloads triggered while an agent opens a tab to the agent', a
   }
 })
 
-test('checks a delayed agent attachment independently of a manual download of the same URL', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'browser-delayed-download-'))
-  const manager = new EmbeddedBrowserManager(directory)
-  const page = new FakeWebContents()
-  const origin = 'https://example.test'
-  const url = origin + '/report'
-  const { on, webRequest } = electronMocks.browserSession
-  const download = on.mock.calls.findLast(([name]) => name === 'will-download')![1]
-  const start = (id: number, target = url) =>
-    webRequest.onBeforeRequest.mock.lastCall![0](
-      { id, webContentsId: page.id, resourceType: 'mainFrame', url: target },
-      vi.fn()
-    )
-  const finish = (id: number) => {
+function attachmentRequests(page: FakeWebContents) {
+  const { webRequest } = electronMocks.browserSession
+  const before = webRequest.onBeforeRequest.mock.lastCall![0]
+  const received = webRequest.onHeadersReceived.mock.lastCall![0]
+  const completed = webRequest.onCompleted.mock.lastCall![0]
+  const start = (id: number, target: string) =>
+    before({ id, webContentsId: page.id, resourceType: 'mainFrame', url: target }, vi.fn())
+  const respond = (id: number) => {
     const headers = { 'Content-Disposition': ['attachment; filename="report.txt"'] }
     const reply = vi.fn()
-    webRequest.onHeadersReceived.mock.lastCall![0](
+    received(
       {
         id,
         webContents: page,
@@ -1555,13 +1549,30 @@ test('checks a delayed agent attachment independently of a manual download of th
       },
       reply
     )
-    webRequest.onCompleted.mock.lastCall![0]({ id })
+    completed({ id })
     const response = reply.mock.calls[0][0].responseHeaders ?? headers
+    return response['Content-Disposition'][0]
+  }
+  return { start, respond }
+}
+
+test('checks a delayed agent attachment independently of a manual download of the same URL', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'browser-delayed-download-'))
+  const manager = new EmbeddedBrowserManager(directory)
+  const page = new FakeWebContents()
+  const origin = 'https://example.test'
+  const url = origin + '/report'
+  const { on } = electronMocks.browserSession
+  const download = on.mock.calls.findLast(([name]) => name === 'will-download')![1]
+  const requests = attachmentRequests(page)
+  const start = (id: number, target = url) => requests.start(id, target)
+  const finish = (id: number) => {
+    const disposition = requests.respond(id)
     const event = { preventDefault: vi.fn() }
     download(
       event,
       {
-        getContentDisposition: () => response['Content-Disposition'][0],
+        getContentDisposition: () => disposition,
         getURL: () => url,
         getURLChain: () => [url],
         getFilename: () => 'report.txt',
@@ -1604,6 +1615,25 @@ test('checks a delayed agent attachment independently of a manual download of th
     page.commitUrl(origin)
     await manager.setSiteRule({ origin: source, permission: 'download', decision: 'block' })
     expect(finish(4)).toBe(true)
+
+    await manager.setSiteRule({ origin, permission: 'download', decision: 'ask' })
+    manager.markInteraction('tab', 'agent')
+    const tab = manager.state('tab').nativeLabel
+    const earlier = manager.downloads.watchNext(tab)
+    start(5)
+    earlier.release()
+    start(6)
+    const approved = manager.downloads.watchNext(tab)
+    try {
+      start(7)
+      start(6)
+      expect(finish(5)).toBe(true)
+      expect(finish(6)).toBe(true)
+      expect(finish(7)).toBe(false)
+      expect(manager.downloads.watchId(tab)).toBeUndefined()
+    } finally {
+      approved.release()
+    }
   } finally {
     await manager.stop()
     await rm(directory, { recursive: true, force: true })
@@ -1813,6 +1843,7 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
     page.commitUrl(entries[1]!.url)
     page.isLoadingMainFrame.mockReturnValue(false)
     manager.attach('nav-guard', page as unknown as WebContents)
+    const request = attachmentRequests(page)
     await manager.open({
       label: 'nav-guard',
       ownerLabel: 'nav-guard',
@@ -1995,10 +2026,13 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
     const watched = manager.downloads.watchNext(manager.state('nav-guard').nativeLabel)
     try {
       const firstEvt = makeDownloadEvent()
+      request.start(1, 'https://allowed.example.test/go')
+      request.start(1, 'https://other-ask.example.test/report.pdf')
+      const disposition = request.respond(1)
       willDownloadHandler?.(
         firstEvt,
         {
-          getContentDisposition: () => '',
+          getContentDisposition: () => disposition,
           getURL: () => 'https://other-ask.example.test/report.pdf',
           getURLChain: () => [
             'https://allowed.example.test/go',

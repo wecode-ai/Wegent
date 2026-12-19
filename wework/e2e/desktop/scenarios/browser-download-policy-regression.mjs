@@ -25,7 +25,6 @@ const AGENT_DOWNLOAD_FIXTURE_TITLE = 'Agent Download Policy Fixture'
 const AGENT_DOWNLOAD_TRIGGERED_TITLE = 'Agent download triggered'
 const AGENT_BLOCKED_FILE = 'agent-blocked.txt'
 const AGENT_PENDING_FILE = 'agent-pending.txt'
-let pendingAgentDownload
 const AGENT_ALLOWED_FILE = 'agent-allowed.txt'
 const DOWNLOAD_FIXTURE_TITLE = 'Embedded Browser Download Policy Fixture'
 const ACTIVE_WORKBENCH = '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
@@ -36,6 +35,13 @@ const RETRY_RACE_FILE = 'retry-race.mp4'
 const CLEAR_HISTORY_FILE = 'keep-after-clearing.txt'
 const HELD_DOWNLOAD_CONTENT = 'CUSTOM_DIR_BYTES'.repeat(256)
 const heldDownloadGates = new Map()
+let pendingAgentDownload
+
+function holdAgentDownload(name = AGENT_PENDING_FILE) {
+  const gate = { name, started: Promise.withResolvers(), release: Promise.withResolvers() }
+  pendingAgentDownload = gate
+  return gate
+}
 
 // Valid 1x1 red PNG bytes served for the real image right-click Save Image As flow.
 const TEST_IMAGE_PNG = Buffer.from(
@@ -156,9 +162,10 @@ export async function handleBrowserDownloadHttp(request, response, url) {
     return true
   }
   if (url.pathname === DOWNLOAD_FILE_PATH) {
-    const filename = url.searchParams.get('name') || 'download.bin'
+    let filename = url.searchParams.get('name') || 'download.bin'
     if (filename === AGENT_PENDING_FILE && pendingAgentDownload) {
-      const { started, release } = pendingAgentDownload
+      const { started, release, name } = pendingAgentDownload
+      filename = name
       started.resolve()
       await release.promise
       if (response.destroyed) return true
@@ -1209,6 +1216,13 @@ async function setSiteRuleForActiveOrigin(control, permission, decision, timeout
   })
 }
 
+async function pendingDownloadLink(run, tabId) {
+  const page = await run('browser_inspect', { tabId, interactiveOnly: true })
+  const link = page.nodes.find(node => node.role === 'link' && node.name === 'Pending download')
+  assert.ok(link?.ref, 'Expected a pending download link')
+  return { tabId, documentId: page.documentId, ref: link.ref }
+}
+
 async function verifyPendingAgentDownload(run, control, tabId, appLog, timeoutMs) {
   const label = await control.command(
     'getAttribute',
@@ -1216,14 +1230,10 @@ async function verifyPendingAgentDownload(run, control, tabId, appLog, timeoutMs
     { value: 'data-embedded-browser-label', visible: true }
   )
   assert.ok(label, 'Expected an active download tab')
-  const page = await run('browser_inspect', { tabId, interactiveOnly: true })
-  const link = page.nodes.find(node => node.role === 'link' && node.name === 'Pending download')
-  assert.ok(link?.ref, 'Expected a pending download link')
-  const started = Promise.withResolvers()
-  const release = Promise.withResolvers()
-  pendingAgentDownload = { started, release }
+  const target = await pendingDownloadLink(run, tabId)
+  const { started, release } = holdAgentDownload()
   try {
-    await run('browser_click', { tabId, documentId: page.documentId, ref: link.ref })
+    await run('browser_click', target)
     await withTimeout(started.promise, timeoutMs, 'The agent download request did not arrive')
     await control.command('pressWindowKey', 'body', { key: 'ArrowRight', value: label })
     await waitForValue(
@@ -1243,6 +1253,34 @@ async function verifyPendingAgentDownload(run, control, tabId, appLog, timeoutMs
   await waitForLogPattern(appLog, /\[browser-download\] denied agent response after user input/, {
     timeoutMs,
   })
+}
+
+async function verifyDownloadReceipt(run, tabId, downloadsPath, timeoutMs) {
+  const target = await pendingDownloadLink(run, tabId)
+  const earlier = holdAgentDownload('agent-earlier.txt')
+  let current
+  try {
+    await run('browser_click', target)
+    await withTimeout(earlier.started.promise, timeoutMs, 'Earlier download did not start')
+    current = holdAgentDownload('agent-current.txt')
+    const receipt = run('browser_click', { ...target, expect: 'download' })
+    const started = await withTimeout(
+      Promise.race([current.started.promise.then(() => true), receipt.then(() => false)]),
+      timeoutMs,
+      'Watched download did not start'
+    )
+    assert.ok(started, 'A download receipt arrived before its request')
+    earlier.release.resolve()
+    await waitForFileContent(join(downloadsPath, earlier.name), 'payload', timeoutMs, earlier.name)
+    current.release.resolve()
+    const result = await receipt
+    assert.equal(result.fileName, current.name)
+    await waitForFileContent(join(downloadsPath, current.name), 'payload', timeoutMs, current.name)
+  } finally {
+    earlier.release.resolve()
+    current?.release.resolve()
+    pendingAgentDownload = undefined
+  }
 }
 
 export async function verifyAgentDownloadPolicy({
@@ -1317,6 +1355,7 @@ export async function verifyAgentDownloadPolicy({
       false,
       'Agent-attributed download bypassed the blocked site download rule'
     )
+    await verifyDownloadReceipt(run, agentTabId, downloadsPath, uiTimeoutMs)
     await run('browser_select_tab', { tabId: foreground.tabId })
     await waitForValue(
       () => run('browser_tabs'),

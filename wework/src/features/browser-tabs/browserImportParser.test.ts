@@ -2,6 +2,8 @@ import { File } from 'node:buffer'
 import { expect, test, vi } from 'vitest'
 import type { RightWorkspacePanelProps } from '@/components/layout/workspace-panels/RightWorkspacePanel.types'
 import { parseImports } from './browserImportParser'
+import { createSwitchSearchClient } from './browserTabSearchClient'
+import type { TabSearchBatch } from './browserTabSearch.worker'
 import {
   IncrementalTabIndex,
   createBrowserMentionIndex,
@@ -592,4 +594,72 @@ test('tab search yields during restoration and preserves the last shared prefix 
   } finally {
     vi.useRealTimers()
   }
+})
+
+test('worker search coalesces typing and ignores superseded and cancelled replies', async () => {
+  const key = 'browser:2'
+  const url = 'https://example.test/' + 'a'.repeat(131_072) + '/target'
+  const states = {
+    [key]: {
+      label: key,
+      browserSessionId: '2',
+      title: 'Page',
+      url,
+      faviconUrl: null,
+      isLoading: false,
+      hasActiveDownload: false,
+      openRequest: null,
+    },
+  }
+  const batches: TabSearchBatch[] = []
+  const worker = {
+    postMessage: (batch: TabSearchBatch) => batches.push(batch),
+    terminate: vi.fn(),
+  } as unknown as Worker
+  const reply = (id: number, keys: string[]) =>
+    worker.onmessage!(new MessageEvent('message', { data: { id, keys, visited: 1 } }))
+  const client = createSwitchSearchClient(
+    (tab: string): tab is `browser:${string}` => tab.startsWith('browser:'),
+    () => worker
+  )
+  const select = vi.fn()
+  const source = client(states, 'browser:1', select)
+  const published = vi.fn()
+  const stop = source.subscribe(published)
+  expect(batches).toHaveLength(0)
+  for (const query of ['old', 't', 'tar', 'target']) expect(source.getSnapshot()(query)).toEqual([])
+  expect(batches).toHaveLength(1)
+  expect(batches[0].updates[0][1]).toContain(url)
+  reply(batches[0].id, [])
+  expect(batches[1]).toMatchObject({ query: 'target', updates: [] })
+  reply(batches[0].id, [key])
+  expect(published).not.toHaveBeenCalled()
+  reply(batches[1].id, [key])
+  expect(published).toHaveBeenCalledOnce()
+  const [hit] = source.getSnapshot()('target')
+  expect(hit.url).toBe(url)
+  hit.select()
+  expect(select).toHaveBeenCalledWith(key)
+
+  for (const query of ['dismiss', 'clear']) {
+    source.getSnapshot()(query)
+    source.cancel()
+    const batch = batches.at(-1)!
+    expect(batch.updates).toEqual([])
+    reply(batch.id, [])
+  }
+  expect(published).toHaveBeenCalledOnce()
+  const closed = client(recordBrowserStatesDelta(states, {}, [key]), 'browser:1', select)
+  stop()
+  const stopClosed = closed.subscribe(published)
+  await Promise.resolve()
+  expect(worker.terminate).not.toHaveBeenCalled()
+  closed.getSnapshot()('target')
+  const removal = batches.at(-1)!
+  expect(removal.updates).toEqual([[key, null]])
+  reply(removal.id, [])
+  expect(closed.getSnapshot()('target')).toEqual([])
+  stopClosed()
+  await Promise.resolve()
+  expect(worker.terminate).toHaveBeenCalledOnce()
 })
