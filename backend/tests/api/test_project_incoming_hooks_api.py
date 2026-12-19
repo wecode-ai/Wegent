@@ -142,9 +142,16 @@ def test_subscription_persists_normalizes_and_deduplicates_input(
 
     event = test_db.get(ProjectIncomingEvent, first.json()["eventId"])
     assert event is not None
-    assert event.status == "received"
+    assert event.status == "queued"
+    assert event.storage_prefix == f"evt:due:0:py:{event.public_id}"
+    events = test_client.get(
+        f"/api/v1/cloud-projects/{project['id']}/incoming-hooks/{hook['id']}/events",
+        headers=_auth(test_token),
+    )
+    assert events.status_code == 200, events.text
+    assert events.json()[0]["status"] == "received"
 
-    asyncio.run(project_incoming_hook_service.process_event(test_db, str(event.id)))
+    asyncio.run(project_incoming_hook_service.check_pending(test_db))
     test_db.refresh(event)
     assert event.status == "processed"
     assert event.metadata_json["normalized_events"][0]["event_type"] == (

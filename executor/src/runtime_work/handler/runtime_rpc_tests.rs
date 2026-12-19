@@ -114,6 +114,71 @@ fn runtime_rpc_dispatch_retains_control_creation_routes() {
 }
 
 #[tokio::test]
+async fn only_verified_local_app_chat_creation_persists_personal_control() {
+    let (mut handler, root) = isolated_runtime_work_handler("desktop-create-scope");
+    handler
+        .startup_recovery_deferred
+        .store(true, Ordering::Release);
+    handler.turn_scheduler = Arc::new(Mutex::new(RuntimeTurnScheduler::new(
+        RuntimeSettings {
+            max_concurrent_tasks: 0,
+            max_concurrent_stand_in_tasks: 0,
+            max_concurrent_agent_tasks: 0,
+        },
+        VecDeque::new(),
+    )));
+    let create = |task, user| {
+        json!({
+            "method":"runtime.tasks.create",
+            "payload":{
+                "taskId":task, "workspacePath":root, "message":"Hello",
+                "runtimeHandle":{"executionDeviceId":"device-1"},
+                "executionRequest":{"task_id":task,"subtask_id":task,"user_id":user,"prompt":"Hello"},
+            }
+        })
+    };
+    let connection = ConnectionConfig {
+        backend_url: "http://127.0.0.1".into(),
+        auth_token: "desktop-session".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    };
+    let key = super::super::runtime_owner::connection_owner_key(&connection);
+    *handler.backend_connection.lock().unwrap() = Some(connection);
+    *handler.verified_connection_owner.lock().unwrap() = Some((key, None));
+    handler
+        .handle_app_runtime_rpc(create("denied", 7))
+        .await
+        .unwrap();
+    *handler.verified_connection_owner.lock().unwrap() = Some((key, Some(7)));
+    let mut spoofed = create("untrusted", 7);
+    spoofed["appIpc"] = json!(true);
+    spoofed["payload"]["personalRuntimeControl"] = json!(true);
+    spoofed["payload"]["personalRuntimeControlScope"] = json!({"controlUserId":7});
+    handler.handle_runtime_rpc(spoofed).await.unwrap();
+    handler
+        .handle_app_runtime_rpc(create("other-account", 8))
+        .await
+        .unwrap();
+    handler
+        .handle_app_runtime_rpc(create("verified", 7))
+        .await
+        .unwrap();
+    for task in ["denied", "untrusted", "other-account", "verified"] {
+        assert!(handler.queued_local_task_position(task).is_some(), "{task}");
+        let handle = handler.local_task_link(task).unwrap().runtime_handle;
+        if task == "verified" {
+            assert_eq!(handle["personalRuntimeControl"], true);
+            assert_eq!(handle["personalRuntimeControlScope"]["controlUserId"], 7);
+        } else {
+            assert!(handle["personalRuntimeControl"].is_null(), "{task}");
+            assert!(handle["personalRuntimeControlScope"].is_null(), "{task}");
+        }
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn control_continuation_requires_the_authenticated_socket_backend() {
     let mut handler = RuntimeWorkRpcHandler::new("control-scope", "unused");
     handler
@@ -443,6 +508,7 @@ fn slow_plugin_catalog_does_not_block_detail_but_fences_writes() {
     let _lock = crate::test_env::lock();
     let root = tempfile::tempdir().unwrap();
     let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+    let _codex = ScalarEnv::set("WEGENT_CODEX_HOME", root.path().to_str().unwrap());
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

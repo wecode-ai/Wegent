@@ -697,6 +697,8 @@ mod primary_task_tests {
         );
         let server = tokio::spawn(async move { axum::serve(listener, account).await.unwrap() });
         let root = tempfile::tempdir().unwrap();
+        // Initialize the shared journal before exposing the home to runtime index writers.
+        let store = LocalTaskStore::open(root.path().join("data/tasks.sqlite")).unwrap();
         let mut handler = {
             let _guard = crate::test_env::lock();
             let _home = super::super::super::tests::ScalarEnv::set(
@@ -745,7 +747,7 @@ mod primary_task_tests {
             "ownerRequest":owner,"roleDelegation":metadata,
             "execution":{"deviceId":"target","modelName":"chosen-model","projectKey":"chosen-project"}
         });
-        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        assert_eq!(store.path(), handler.task_store_path.as_ref());
         store
             .reserve_stand_in_role_request(
                 &id,

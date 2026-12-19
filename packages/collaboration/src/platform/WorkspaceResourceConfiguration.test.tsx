@@ -228,7 +228,7 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
     expect(byTestId('collaboration-group-detail-save')).toBeNull()
     expect(byTestId('collaboration-group-create-add-members')).toBeNull()
     expect(
-      byTestId<HTMLInputElement>('collaboration-group-create-responsibility-agent-2').disabled
+      byTestId<HTMLTextAreaElement>('collaboration-group-create-responsibility-agent-2').disabled
     ).toBe(true)
     expect(byTestId('collaboration-group-remove-member-agent-2')).toBeNull()
     expect(commands.updateCollaborationGroup).not.toHaveBeenCalled()
@@ -375,13 +375,13 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
     await click(byTestId('collaboration-group-create-member-human-7'))
     await click(byTestId('collaboration-group-create-member-agent-1'))
     await change(
-      byTestId<HTMLInputElement>('collaboration-group-create-responsibility-agent-1'),
+      byTestId<HTMLTextAreaElement>('collaboration-group-create-responsibility-agent-1'),
       '审查代码'
     )
     await click(byTestId('collaboration-group-leader'))
     await click(byTestId('collaboration-group-leader-agent-1'))
     expect(
-      byTestId<HTMLInputElement>('collaboration-group-create-responsibility-human-7').value
+      byTestId<HTMLTextAreaElement>('collaboration-group-create-responsibility-human-7').value
     ).toBe('')
     expect(byTestId('collaboration-group-create-responsibility-agent-1')).toBeNull()
     expect(
@@ -547,7 +547,7 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
     await click(byTestId('collaboration-group-leader-agent-1'))
     expect(byTestId('collaboration-group-create-responsibility-agent-1')).toBeNull()
     await change(
-      byTestId<HTMLInputElement>('collaboration-group-create-responsibility-human-7'),
+      byTestId<HTMLTextAreaElement>('collaboration-group-create-responsibility-human-7'),
       '代码审查'
     )
     await change(byTestId<HTMLInputElement>('collaboration-group-description'), '负责产品交付')
@@ -606,6 +606,7 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
       expect.objectContaining({
         description: 'Updated goal',
         leader: savedGroup.leader,
+        stages: savedGroup.stages,
         members: expect.arrayContaining([
           savedGroup.members[0],
           expect.objectContaining({ id: '2', name: 'Stored reviewer' }),
@@ -613,6 +614,59 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
         ]),
       })
     )
+  })
+
+  it('keeps legacy Team references and resolves colliding project IDs when editing duties', async () => {
+    const model = { runtime: 'codex', provider: 'native', model_id: 'pinned' } as const
+    const reviewer = { ...group.members[1], name: 'Reviewer', responsibility: 'Review\nCheck' }
+    const stage = { ...group.stages[0], assignee: reviewer, description: 'Check the references' }
+    const role = { ...stage, id: 'agent-role-review', description: reviewer.responsibility }
+    const unassigned = { ...stage, id: 'publish', assignee: null }
+    const saved = {
+      ...group,
+      members: [group.members[0], { ...reviewer, model_override: model }],
+      stages: [stage, role, unassigned],
+    }
+    await act(async () =>
+      root.render(
+        <WorkspaceCollaborationGroupsConfiguration
+          groups={[saved]}
+          members={[]}
+          agents={[
+            codexAgent,
+            { id: '2', team_id: 3, name: 'Reviewer' },
+            { id: '3', team_id: 2, name: 'Other agent' },
+          ]}
+          locale="en"
+          commands={commands}
+          projectRoles
+          canManage
+        />
+      )
+    )
+    expect(byTestId('project-leader-agent:agent-1').textContent).toContain('Reviewer')
+    await click(byTestId('collaboration-group-manage-group-1'))
+    await click(byTestId('collaboration-group-leader-agent-2'))
+    await click(byTestId('collaboration-group-leader-agent-1'))
+    const duty = byTestId<HTMLTextAreaElement>('collaboration-group-create-responsibility-agent-2')
+    expect(duty.getAttribute('aria-label')).toContain('Reviewer')
+    expect(duty.value).toBe(reviewer.responsibility)
+    await change(duty, duty.value + ' references')
+    expect(duty.value).toBe('Review\nCheck references')
+    await change(duty, 'Verify')
+    await click(byTestId('collaboration-group-detail-tab-rules'))
+    await sdkSelectValue(byTestId('collaboration-group-stage-assignee-publish'), 'agent:2')
+    await click(byTestId('collaboration-group-detail-save'))
+
+    const [, patch] = vi.mocked(commands.updateCollaborationGroup!).mock.calls[0]
+    const assignee = { ...reviewer, responsibility: 'Verify' }
+    expect(patch.leader).toEqual({ ...group.leader, name: 'Codex' })
+    expect(patch.members?.[1]).toEqual({ ...assignee, model_override: model })
+    expect(patch.stages).toEqual([
+      { ...stage, assignee },
+      { ...role, description: 'Verify', assignee },
+      { ...unassigned, assignee },
+    ])
   })
 
   it('saves project settings for an adopted group without submitting its source roster', async () => {
@@ -629,7 +683,9 @@ describe('WorkspaceCollaborationGroupsConfiguration', () => {
     await click(byTestId('collaboration-group-manage-group-1'))
     expect(byTestId<HTMLInputElement>('collaboration-group-detail-name').disabled).toBe(true)
     expect(byTestId('collaboration-group-remove-member-agent-2')).toBeNull()
-    expect(byTestId<HTMLInputElement>('collaboration-group-create-responsibility-agent-2').disabled).toBe(true)
+    expect(
+      byTestId<HTMLTextAreaElement>('collaboration-group-create-responsibility-agent-2').disabled
+    ).toBe(true)
     await change(byTestId<HTMLInputElement>('collaboration-group-detail-description'), 'Updated goal')
     await click(byTestId('collaboration-group-detail-save'))
     const [, patch] = vi.mocked(commands.updateCollaborationGroup!).mock.calls[0]

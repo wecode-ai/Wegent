@@ -1083,6 +1083,7 @@ export function createDeliveryApi(client: HttpClient) {
         local_project_id?: number | null
         local_project_name?: string | null
         automation_rule_id?: string | null
+        assignment_pending?: boolean
         assignee_user_id?: number | null
         assignee_group_id?: string | null
         assignee_agent_id?: string | null

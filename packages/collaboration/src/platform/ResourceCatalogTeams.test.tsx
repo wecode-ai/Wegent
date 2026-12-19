@@ -3,9 +3,13 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { sdkSelectValue } from '../test/selectControl'
+import { AgentStudioContext } from '../agent-form/AgentManagementPage'
+import { ProjectAgentConfiguration } from '../project-agent-config/ProjectAgentConfiguration'
+import { ProjectAgentPages } from './ProjectAgentPages'
 import { ResourceCatalogPage } from './ResourceCatalogPage'
 import { RootTeamEditor } from './PlatformRootTeamEditor'
 import { AgentTeamPanel } from './AgentTeamPanel'
+import { reviseTeamRoles, teamRoles } from './agentTeamRoles'
 import { platformMessages } from './platformMessages'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type {
@@ -187,6 +191,38 @@ it('waits for agent creation, then saves the assigned role under the authorized 
   expect(reloadCatalog).not.toHaveBeenCalled()
 })
 
+it('preserves independent duties while updating copied duties on role reassignment', () => {
+  const author = { kind: 'agent', id: '8', responsibility: 'Coordinate releases' } as const
+  const editor = { kind: 'agent', id: '9', responsibility: 'Publish' } as const
+  const draft = { id: 'agent-role-draft', name: 'Draft', description: 'Write', assignee: author }
+  const review = {
+    id: 'agent-role-review',
+    name: 'Review',
+    description: 'Review',
+    assignee: { ...author, responsibility: 'Check citations' },
+  }
+  const publish = {
+    id: 'agent-role-publish',
+    name: 'Publish',
+    description: 'Publish',
+    assignee: editor,
+  }
+  const team = {
+    ...group,
+    members: [group.leader, author, editor],
+    stages: [draft, review, publish],
+  }
+  const roles = teamRoles(team, new Map(), 'Member')
+  const renamed = reviseTeamRoles(team, group.leader, roles, draft, { ...draft, name: 'Copy' })
+  expect(renamed.members).toEqual(team.members)
+  expect(renamed.stages).toEqual([{ ...draft, name: 'Copy' }, review, publish])
+
+  const moved = reviseTeamRoles(team, group.leader, roles, draft, { ...draft, assignee: editor })
+  const assignee = { ...editor, responsibility: 'Write\nPublish' }
+  expect(moved.members).toEqual([group.leader, author, assignee])
+  expect(moved.stages).toEqual([{ ...draft, assignee }, review, { ...publish, assignee }])
+})
+
 it('locates the lead with one directory read and preserves existing workflow stages during a role edit', async () => {
   const leader = { kind: 'agent', id: '7', name: lead.name, responsibility: '' } as const
   const alice = { kind: 'human', id: '7', name: 'Alice', responsibility: 'Draft' } as const
@@ -346,6 +382,191 @@ it('uses scoped project IDs and never grants access to a workspace with the same
   expect(document.querySelector('[data-testid="agent-team-bind"]')).toBeNull()
   expect(addAgent).not.toHaveBeenCalled()
 })
+
+it('edits only the chosen project binding and resolves a historic Team ID for a model change', async () => {
+  const leader = { kind: 'agent', id: '7', responsibility: '' } as const
+  const member = { kind: 'agent', id: '8', name: 'Reader', responsibility: 'Read' } as const
+  const human = { kind: 'human', id: '108', name: 'Editor', responsibility: 'Edit' } as const
+  const pin = { runtime: 'codex', provider: 'native', model_id: 'pinned' } as const
+  const stage = { id: 'agent-role-read', name: 'Reader', description: 'Read', assignee: member }
+  const saved: CollaborationGroup = {
+    ...group,
+    owner_type: 'project',
+    owner_id: 'catalogue',
+    leader: { ...leader, id: '107' },
+    members: [{ ...leader, id: '107' }, { ...member, model_override: pin }, human],
+    stages: [stage, { ...stage, id: 'second' }, { ...stage, id: 'approve', assignee: human }],
+  }
+  const update = vi.fn(async (_scope: string, _id: string, patch: Partial<CollaborationGroup>) =>
+    ({ ...saved, ...patch, version: 2 })
+  )
+  const api = {
+    resources: { agentAccess: { projectOptions: async () => ({ projects: [{ id: 'catalogue' }] }) } },
+    projects: { listCollaborationGroups: async () => [saved], updateCollaborationGroup: update },
+    members: { list: async () => [] },
+    agents: {
+      list: async () => [
+        { ...lead, id: '207', status: 'active' },
+        { ...lead, id: '107', status: 'active' },
+        { id: '108', team_id: 8, name: 'Reader', status: 'active', can_edit: true },
+      ],
+    },
+  } as unknown as SharedWorkspaceApi
+  await act(async () => root.render(
+    <AgentTeamPanel
+      api={api}
+      locale="en"
+      host={{ currentUser: { id: 7 }, projectAgentConfiguration: {} } as CollaborationPlatformHostAdapter}
+      workspaces={[]}
+      agent={lead}
+      onSaved={vi.fn()}
+    />
+  ))
+  expect(container.querySelector('[data-testid="agent-team-add-role"]')).toBeNull()
+  await sdkSelectValue(teamControl('binding'), '107')
+  expect(teamControl('model').textContent).toContain('pinned')
+  await sdkSelectValue(teamControl('model'), 'inherit')
+  await act(async () => teamControl('save-role').click())
+  expect(update).toHaveBeenCalledExactlyOnceWith('catalogue', saved.id, expect.objectContaining({
+    members: [saved.leader, { ...member, id: '108' }, human],
+    stages: saved.stages.map(item => item.assignee === member
+      ? { ...item, assignee: { ...member, id: '108' } }
+      : item),
+  }))
+})
+
+it.each(['backend', 'local'] as const)(
+  'shows saved team assignments in %s project members without reopening the page',
+  async projectStore => {
+    const agents = ['lead', 'developer', 'tester'].map(id => ({
+      id,
+      name: id,
+      status: 'active',
+      canEdit: id === 'lead',
+    }))
+    let saved: CollaborationGroup = { ...group, owner_type: 'project', owner_id: 'first' }
+    const listCollaborationGroups = vi.fn(async (): Promise<CollaborationGroup[]> => [])
+    const projectChanged = vi.fn()
+    const refresh = deferred<{ id: string }>()
+    const update = deferred<void>()
+    const updateCollaborationGroup = vi.fn(
+      async (_id: string, _team: string, input: Partial<CollaborationGroup>) => {
+        await update.promise
+        saved = { ...saved, ...input, version: saved.version + 1 }
+        return saved
+      }
+    )
+    const api = {
+      projects: {
+        get: () => refresh.promise,
+        listCollaborationGroups,
+        createCollaborationGroup: async (_id: string, input: Partial<CollaborationGroup>) => {
+          saved = { ...saved, ...input }
+          return saved
+        },
+        updateCollaborationGroup,
+      },
+      agents: { list: async () => agents },
+      members: { list: async () => [] },
+    } as unknown as SharedWorkspaceApi
+    const render = (id: string, groups: CollaborationGroup[] = []) =>
+      act(async () =>
+        root.render(
+          <ProjectAgentPages
+            api={api}
+            host={{} as CollaborationPlatformHostAdapter}
+            locale="en"
+            workspaces={workspaces}
+            isCurrent={() => true}
+          >
+            <ProjectAgentConfiguration
+              api={api}
+              project={{
+                id,
+                workspace_id: workspace.id,
+                workspace_access_role: 'Owner',
+                project_store: projectStore,
+                collaboration_groups: projectStore === 'local' ? groups : undefined,
+              }}
+              host={{
+                renderDialog: () => null,
+                renderProjectAgentEditor: ({ onClose }) => (
+                  <AgentStudioContext.Consumer>
+                    {studio => (
+                      <>
+                        {studio?.team?.('Lead')}
+                        <button data-testid="agent-team-close" onClick={onClose}>
+                          Close
+                        </button>
+                      </>
+                    )}
+                  </AgentStudioContext.Consumer>
+                ),
+              }}
+              onError={vi.fn()}
+              onProjectChanged={projectChanged}
+              translate={(_key, fallback) => fallback ?? ''}
+            />
+          </ProjectAgentPages>
+        )
+      )
+    const row = (id: string) =>
+      container.querySelector<HTMLElement>(`[data-testid="project-agent-row-${id}"]`)!
+    const edit = async () => {
+      for (const action of ['profile', 'profile-edit'])
+        await act(async () =>
+          container
+            .querySelector<HTMLElement>(`[data-testid="project-agent-${action}-lead"]`)!
+            .click()
+        )
+    }
+    const add = async (id: string) => {
+      await act(async () => teamControl('add-role').click())
+      await editRole('role-name', id)
+      await editRole('role-duty', 'Deliver ' + id)
+      await act(async () => teamControl('assignee').click())
+      await act(async () => teamControl('assign-agent-' + id).click())
+      await act(async () => teamControl('save-role').click())
+      if (id === 'tester') {
+        // The first save's project snapshot can arrive during the second save.
+        await render('first', [saved])
+        await act(async () => update.resolve())
+      }
+      expect(teamControl('assignee').textContent).toContain(id)
+      return [row(id).dataset.depth, row(id).dataset.leaderId]
+    }
+    await render('first')
+    await edit()
+    const created = await add('developer')
+    const updated = await add('tester')
+    await act(async () => teamControl('close').click())
+    expect([created, updated]).toEqual([
+      ['1', 'lead'],
+      ['1', 'lead'],
+    ])
+    expect(row('developer').dataset.leaderId).toBe('lead')
+    expect(row('tester').dataset.leaderId).toBe('lead')
+    if (projectStore === 'backend')
+      expect(listCollaborationGroups).toHaveBeenCalledExactlyOnceWith('first')
+    else expect(listCollaborationGroups).not.toHaveBeenCalled()
+
+    await edit()
+    const late = deferred<CollaborationGroup>()
+    updateCollaborationGroup.mockReturnValueOnce(late.promise)
+    await editRole('role-duty', 'Updated delivery')
+    await act(async () => teamControl('save-role').click())
+    expect(updateCollaborationGroup).toHaveBeenCalledTimes(2)
+    await render('second')
+    await act(async () => {
+      refresh.resolve({ id: 'first' })
+      late.resolve({ ...saved, version: 3 })
+    })
+    expect(row('developer').dataset.depth).toBe('0')
+    expect(row('tester').dataset.depth).toBe('0')
+    expect(projectChanged).not.toHaveBeenCalled()
+    expect(listCollaborationGroups).toHaveBeenCalledTimes(projectStore === 'backend' ? 2 : 0)
+  }
+)
 
 it('keeps the newly created project lead when multiple local agents lack a team ID', async () => {
   const createCollaborationGroup = vi.fn(

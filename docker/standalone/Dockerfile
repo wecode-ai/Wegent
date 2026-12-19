@@ -188,6 +188,8 @@ COPY sdk/plugin-auth /app/sdk/plugin-auth
 COPY sdk/plugin-creator /app/sdk/plugin-creator
 COPY shared/assets /app/shared/assets
 COPY shared/protocol /app/shared/protocol
+COPY shared/data/collaboration-templates.json /app/shared/data/collaboration-templates.json
+COPY shared/data/collaboration-templates.en.json /app/shared/data/collaboration-templates.en.json
 RUN cd /app/executor && APP_VERSION="${APP_VERSION}" cargo build --release --locked
 
 COPY backend-rs /app/backend-rs

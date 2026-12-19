@@ -287,7 +287,7 @@ export async function createCollaborationGroup(
   projectId: string,
   name: string,
   members: {
-    agentIds: string[]
+    agents: Pick<ProjectAgent, 'id' | 'wegentTeamId'>[]
     humanId: string
     leader: { id: string; type: 'agent' | 'human' }
   }
@@ -297,8 +297,8 @@ export async function createCollaborationGroup(
   await page.getByTestId('collaboration-group-open-create').click()
   await page.getByTestId('collaboration-group-name').fill(name)
   await page.getByTestId('collaboration-group-create-add-members').click()
-  for (const agentId of members.agentIds) {
-    await page.getByTestId(`collaboration-group-create-member-agent-${agentId}`).click()
+  for (const agent of members.agents) {
+    await page.getByTestId(`collaboration-group-create-member-agent-${agent.id}`).click()
   }
   if (members.humanId) {
     await page.getByTestId(`collaboration-group-create-member-human-${members.humanId}`).click()
@@ -311,7 +311,7 @@ export async function createCollaborationGroup(
       page.getByTestId('collaboration-group-remove-member-human-' + members.leader.id)
     ).toBeVisible()
     await expect(
-      page.getByTestId('collaboration-group-leader-agent-' + members.agentIds[0])
+      page.getByTestId('collaboration-group-leader-agent-' + members.agents[0].id)
     ).toBeVisible()
     await expect(
       page.getByTestId('collaboration-group-leader-human-' + members.leader.id)
@@ -328,7 +328,12 @@ export async function createCollaborationGroup(
           leader,
           members: [
             leader,
-            ...members.agentIds.map(id => ({ kind: 'agent', id, responsibility: '' })),
+            // Historical human-led rosters stored Team IDs before project bindings.
+            ...members.agents.map(agent => ({
+              kind: 'agent',
+              id: String(agent.wegentTeamId),
+              responsibility: '',
+            })),
           ],
           coordination_mode: 'manager',
         },

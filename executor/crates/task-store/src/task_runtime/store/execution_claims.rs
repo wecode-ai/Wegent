@@ -1,5 +1,55 @@
 use super::*;
 
+// A separate predicate lets SQLite seek by device and status while retaining
+// legacy runs that have no device binding.
+fn next_eligible_execution(
+    connection: &Connection,
+    device_id: Option<&str>,
+) -> Result<Option<LocalExecution>, TaskRuntimeError> {
+    static CANDIDATES: std::sync::LazyLock<[String; 2]> = std::sync::LazyLock::new(|| {
+        [
+            "",
+            "AND (e.execution_device_id = ?1 OR e.execution_device_id IS NULL OR e.execution_device_id = '')",
+        ].map(|device_filter| {
+            format!(
+                "SELECT e.id
+                 FROM loop_item_executions e
+                 LEFT JOIN loop_items t ON t.id = e.loop_item_id
+                 WHERE e.execution_environment = 'local' AND e.status = 'queued'
+                   {device_filter}
+                   AND (e.execution_scope = '' OR NOT EXISTS (
+                       SELECT 1 FROM loop_item_executions active
+                       WHERE active.execution_scope = e.execution_scope
+                         AND active.status IN ('claimed', 'running', 'cancel_requested')
+                   ))
+                 ORDER BY {} DESC, e.queued_at, e.id",
+                *record_rows::QUEUED_WEIGHT,
+            )
+        })
+    });
+    let mut statement = connection.prepare_cached(&CANDIDATES[usize::from(device_id.is_some())])?;
+    let mut rows = statement.query(rusqlite::params_from_iter(device_id))?;
+    let mut blocked = Vec::new();
+    let mut selected = None;
+    while let Some(row) = rows.next()? {
+        let pending = execution_row(connection, row.get(0)?)?;
+        match super::local_automation::workday_block(connection, &pending, Utc::now())? {
+            Some(block) => blocked.push(block),
+            None => {
+                selected = Some(pending);
+                break;
+            }
+        }
+    }
+    // Close the ordered cursor before changing the queue it reads. Keep only
+    // the calendar decisions needed before the first dispatchable run.
+    drop(rows);
+    for block in blocked {
+        block.apply(connection)?;
+    }
+    Ok(selected)
+}
+
 impl LocalTaskStore {
     pub fn claim_next_local_execution(
         &self,
@@ -48,64 +98,8 @@ impl LocalTaskStore {
         }
         let mut guard = self.connection()?;
         let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut sql = String::from(
-            "SELECT e.id, e.execution_scope
-             FROM loop_item_executions e
-             WHERE e.execution_environment = 'local' AND e.status = 'queued'",
-        );
-        if execution_device_id.is_some() {
-            // Robots created before device binding have no bound device; the
-            // claiming Executor adopts those runs atomically.
-            sql.push_str(
-                " AND (e.execution_device_id = ?1
-                     OR e.execution_device_id IS NULL
-                     OR e.execution_device_id = '')",
-            );
-        }
-        sql.push_str(" ORDER BY e.priority_weight DESC, e.queued_at ASC, e.id ASC");
-        let mut statement = connection.prepare(&sql)?;
-        let candidates = if let Some(device_id) = execution_device_id {
-            statement
-                .query_map(params![device_id], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                })?
-                .collect::<Result<Vec<_>, _>>()?
-        } else {
-            statement
-                .query_map([], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                })?
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        let occupied_scopes = {
-            let mut statement = connection.prepare(
-                "SELECT execution_scope FROM loop_item_executions
-                 WHERE status IN ('claimed', 'running', 'cancel_requested')
-                   AND execution_scope != ''",
-            )?;
-            let scopes = statement
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<Result<HashSet<_>, _>>()?;
-            scopes
-        };
-        let mut selected = None;
-        for (id, scope) in candidates {
-            if !scope.is_empty() && occupied_scopes.contains(&scope) {
-                continue;
-            }
-            let pending = execution_row(&connection, id)?;
-            if !super::local_automation::enforce_execution_workday(
-                &connection,
-                &pending,
-                Utc::now(),
-            )? {
-                continue;
-            }
-            selected = Some(pending);
-            break;
-        }
+        let selected = next_eligible_execution(&connection, execution_device_id)?;
         let Some(pending) = selected else {
-            drop(statement);
             connection.commit()?;
             return Ok(None);
         };
@@ -140,7 +134,6 @@ impl LocalTaskStore {
             && super::runner_recovery::available_on(&connection, &issue.id, candidate_id)?;
         let project = get_item_from(&connection, &pending.cloud_project_id, "project")?;
         if project.is_none() {
-            drop(statement);
             connection.rollback()?;
             drop(guard);
             self.fail_runtime_preflight(candidate_id, "Project is unavailable")?;
@@ -165,7 +158,6 @@ impl LocalTaskStore {
         };
         if let Err(error) = validation {
             connection.execute("UPDATE loop_item_executions SET status='waiting_runtime', error_message=?1 WHERE id=?2", params![error.to_string(), candidate_id])?;
-            drop(statement);
             connection.commit()?;
             return Err(error);
         }
@@ -179,7 +171,7 @@ impl LocalTaskStore {
             "UPDATE loop_item_executions
              SET status = 'claimed', claimed_at = ?1, heartbeat_at = ?1,
                  execution_device_id = COALESCE(NULLIF(execution_device_id, ''), ?4),
-                 runtime_instance_id = ?6,
+                 runtime_instance_id = ?6, priority_weight = ?8,
                  runtime_device_id = ?4, runtime_task_id = ?5,
                  lease_expires_at = ?2, execution_payload = ?7, version = version + 1, updated_at = ?1
              WHERE id = ?3 AND status = 'queued'",
@@ -191,13 +183,13 @@ impl LocalTaskStore {
                 runtime_task_id,
                 runtime_instance_id,
                 payload.to_string(),
+                pending.priority_weight,
             ],
         )?;
         if changed != 1 {
             return Ok(None);
         }
         let mut execution = execution_row(&connection, candidate_id)?;
-        drop(statement);
         connection.execute(
             "UPDATE loop_items
              SET metadata=json_set(COALESCE(metadata, '{}'), '$.runner_binding',
@@ -341,7 +333,7 @@ impl LocalTaskStore {
             "UPDATE loop_item_comments
              SET metadata = json_set(metadata, '$.runtime_address', json(?1)),
                  updated_at = ?2
-             WHERE deleted_at IS NULL
+             WHERE deleted_at IS NULL AND json_valid(metadata)
                AND json_extract(metadata, '$.execution_id') = ?3",
             params![address, timestamp, execution_id],
         )?;
@@ -411,7 +403,12 @@ impl LocalTaskStore {
             params![runtime_task_id],
             |row| row.get(0),
         )?;
-        connection.execute("UPDATE loop_item_comments SET status='streaming', updated_at=?1 WHERE deleted_at IS NULL AND json_extract(metadata,'$.execution_id')=?2", params![timestamp, execution_id])?;
+        connection.execute(
+            "UPDATE loop_item_comments SET status='streaming', updated_at=?1
+             WHERE deleted_at IS NULL AND json_valid(metadata)
+               AND json_extract(metadata, '$.execution_id')=?2",
+            params![timestamp, execution_id],
+        )?;
         let execution = execution_row(&connection, execution_id)?;
         human_requests::settle_execution_reply(&connection, &execution)?;
         let dispatch_role = execution

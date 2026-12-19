@@ -33,13 +33,25 @@ pub(super) fn bind_compiled_continuation(
     Ok(())
 }
 
-fn desktop_personal_create(payload: &Value) -> bool {
-    ["origin", "runtimeHandle", "runtime_handle"]
-        .iter()
-        .all(|key| {
-            let value = &payload[*key];
-            value.is_null() || value.as_object().is_some_and(|value| value.is_empty())
-        })
+pub(super) fn desktop_personal_create(
+    payload: &Value,
+    request: &ExecutionRequest,
+    device_id: &str,
+) -> bool {
+    // Hybrid desktop requests carry the local routing ID even for unbound chats.
+    let local_handle = |value: &Value| {
+        value.is_null()
+            || value.as_object().is_some_and(|handle| {
+                handle.is_empty()
+                    || (handle.len() == 1
+                        && !device_id.is_empty()
+                        && value["executionDeviceId"] == device_id)
+            })
+    };
+    let origin = &payload["origin"];
+    (origin.is_null() || origin.as_object().is_some_and(|value| value.is_empty()))
+        && local_handle(&payload["runtimeHandle"])
+        && local_handle(&payload["runtime_handle"])
         && [
             "wegentTeamId",
             "wegent_team_id",
@@ -59,21 +71,36 @@ fn desktop_personal_create(payload: &Value) -> bool {
             "resourceEventKeys",
         ]
         .iter()
-        .all(|key| payload[*key].is_null())
+        .all(|key| payload[*key].is_null() && request.extra.get(*key).is_none_or(Value::is_null))
         && payload["automaticStandIn"] != true
-        && execution_request(payload).is_some_and(|request| {
-            turns::personal_runtime_scope(&request, payload)
-                && request.runtime_project_key.is_none()
-                && !request.project_group_execution()
-                && !crate::workbench_control::restricted_request(&request)
-        })
+        && !super::automatic_turns::is_automatic_input(request)
+        && turns::personal_runtime_scope(request, payload)
+        && request.runtime_project_key.is_none()
+        && crate::workbench_control::direct_configuration_request(request)
 }
 
 #[cfg(test)]
 #[test]
 fn desktop_personal_create_requires_an_unbound_ordinary_request() {
     let ordinary = json!({"executionRequest":{"user_id":7}});
-    assert!(desktop_personal_create(&ordinary));
+    let eligible = |payload: &Value| {
+        desktop_personal_create(
+            payload,
+            &execution_request(payload).unwrap(),
+            "local-device",
+        )
+    };
+    assert!(eligible(&ordinary));
+    let mut local = ordinary.clone();
+    local["runtimeHandle"] = json!({"executionDeviceId":"local-device"});
+    assert!(eligible(&local));
+    assert!(!desktop_personal_create(
+        &local,
+        &execution_request(&local).unwrap(),
+        "other-device"
+    ));
+    local["runtimeHandle"]["wegentTeam"] = json!({"id":42});
+    assert!(!eligible(&local));
     for (field, value) in [
         ("wegentTeamId", json!(42)),
         ("projectSpace", json!({"itemId":"issue"})),
@@ -86,15 +113,29 @@ fn desktop_personal_create_requires_an_unbound_ordinary_request() {
     ] {
         let mut bound = ordinary.clone();
         bound[field] = value;
-        assert!(!desktop_personal_create(&bound), "{field}");
+        assert!(!eligible(&bound), "{field}");
     }
     let mut project_workspace = ordinary.clone();
     project_workspace["projectId"] = json!(42);
     project_workspace["deviceWorkspaceId"] = json!(17);
-    assert!(!desktop_personal_create(&project_workspace));
+    assert!(!eligible(&project_workspace));
+    for field in ["executionRequest", "execution_request"] {
+        for binding in [
+            json!({"wegentTeam":{"id":42}}),
+            json!({"task_data":{"project_group_execution":true}}),
+            json!({"automation_info":{"id":"scheduled"}}),
+            json!({"standInAutomatic":true}),
+            json!({"resource_event_keys":["event"]}),
+            json!({"project_space":{"itemId":"issue"}}),
+        ] {
+            let mut bound = json!({});
+            bound[field] = binding;
+            assert!(!eligible(&bound), "{bound}");
+        }
+    }
     let mut role = ordinary;
     role["executionRequest"]["origin"] = json!({"type":"stand_in_task"});
-    assert!(!desktop_personal_create(&role));
+    assert!(!eligible(&role));
 }
 
 fn bind_personal_runtime_token(payload: &mut Value, token: &str) {
@@ -437,7 +478,7 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
 impl RuntimeWorkRpcHandler {
     fn handle_runtime_rpc_from<'a>(
         &'a self,
-        data: Value,
+        mut data: Value,
         socket: Option<(
             String,
             wegent_execution_contracts::ipc::SocketConnectionBinding,
@@ -448,8 +489,8 @@ impl RuntimeWorkRpcHandler {
             let method = string_field(&data, "method")
                 .ok_or_else(|| AppIpcError::new("bad_request", "method is required"))?;
             let mut payload = data
-                .get("payload")
-                .cloned()
+                .get_mut("payload")
+                .map(Value::take)
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
             for field in ["executionRequest", "execution_request"] {
@@ -696,7 +737,7 @@ impl RuntimeWorkRpcHandler {
                 "runtime.tasks.create" | "runtime.tasks.create_from_intent"
             );
             let actor = data.get("personalRuntimeContinuationUserId");
-            let continuation_scope = if personal_control
+            let control = if personal_control
                 && (creating || (method == "runtime.tasks.send" && actor.is_some()))
             {
                 let denied = || {
@@ -721,28 +762,16 @@ impl RuntimeWorkRpcHandler {
                     .ok_or_else(denied)?;
                 let scope =
                     turns::ControlAccountScope::from_connection(&connection).ok_or_else(denied)?;
-                Some(scope)
-            } else if app_ipc
-                && method == "runtime.tasks.create"
-                && desktop_personal_create(&payload)
-            {
-                self.verified_desktop_session()
-                    .await
-                    .ok()
-                    .flatten()
-                    .as_ref()
-                    .and_then(turns::ControlAccountScope::from_connection)
+                RpcControl::Personal(Some(scope))
+            } else if personal_control {
+                RpcControl::Personal(None)
+            } else if app_ipc && method == "runtime.tasks.create" {
+                RpcControl::DesktopCreate
             } else {
-                None
+                RpcControl::Unscoped
             };
             let result = self
-                .dispatch_with_personal_control(
-                    &method,
-                    payload,
-                    personal_control || continuation_scope.is_some(),
-                    continuation_scope,
-                    submitted_send,
-                )
+                .dispatch_with_personal_control(&method, payload, control, submitted_send)
                 .await;
             super::submitted_model::retain_accepted_binding(pending_binding, &result);
             result

@@ -5,7 +5,8 @@ import { agentTeamMessages } from '../platform/agentTeamMessages'
 import { EditProjectBinding, deferredBinding } from './ProjectBindingFields'
 import { CornerDownRight } from 'lucide-react'
 import { projectAgentTree } from './projectAgentTree'
-import { useMemo, useState, useContext } from 'react'
+import { useCallback, useMemo, useState, useContext, useSyncExternalStore } from 'react'
+import { getIdleResourceSnapshot, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { createPortal } from 'react-dom'
 import { AgentAvatar } from '../agent-form/AgentAvatar'
 import { Button } from '../markdown/Button'
@@ -17,7 +18,7 @@ import { useExecutionEnvironmentList } from '../execution-environment/useExecuti
 import type { CollaborationGroup } from '../types'
 import type { CollaborationTranslate } from '../i18n'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
-import { ProjectAgentPageContext } from '../platform/ProjectAgentPages'
+import { ProjectAgentPageContext, type ProjectAgentGroups } from '../platform/ProjectAgentPages'
 import { AgentProfileLayout } from '../platform/AgentMarketCard'
 import { agentMarketMessages, marketPermissions } from '../platform/agentMarketModel'
 import market from '../platform/AgentMarket.module.css'
@@ -47,6 +48,7 @@ function executorLabel(executorType: Agent['executorType'], translate: Collabora
 
 interface Props {
   leaderId?: string | null
+  groups?: ProjectAgentGroups
   localRoster?: CollaborationGroup[]
   agentRevision: number
   api: SharedWorkspaceApi
@@ -205,6 +207,7 @@ function useRosterResources({
   scope,
   projectId,
   canAssign,
+  groups,
   localRoster,
 }: Props) {
   const platform = useContext(ProjectAgentPageContext)
@@ -237,18 +240,23 @@ function useRosterResources({
     [directoryApi, userId, projectId, canAssign, sources.delegatable, agentRevision]
   )
   const directory = usePanelData(loadDirectory, !!pages)
-  const loadRoster = useMemo(() => {
-    const list = api.projects?.listCollaborationGroups
-    return scope === 'project' && list ? () => list(projectId) : undefined
-  }, [api, projectId, scope])
-  const roster = usePanelData(loadRoster, !!pages && !localRoster)
+  const subscribeRoster = useCallback(
+    (listener: () => void) =>
+      groups?.subscribeRoster(listener, localRoster) ?? subscribeIdleResource(),
+    [groups, localRoster]
+  )
+  const roster = useSyncExternalStore(
+    subscribeRoster,
+    groups?.getRosterSnapshot ?? getIdleResourceSnapshot,
+    getIdleResourceSnapshot
+  )
   return { pages, deviceNames, directory, roster }
 }
 
 export function ProjectAgentList(props: Props) {
   const { scope, projectId, agents, translate, query, archivingId } = props
   const { pages, directory, deviceNames, roster } = useRosterResources(props)
-  const groups = props.localRoster ?? roster.data
+  const groups = roster.data?.groups ?? props.localRoster
   const tree = useMemo(
     () =>
       groups?.length || props.leaderId
@@ -381,13 +389,13 @@ export function ProjectAgentList(props: Props) {
         label: translate('todo.project_delegate_issue', '委托事项'),
         onSelect: onDelegate,
       })
-    const { parent, depth } = tree?.position.get(id) ?? { depth: 0 }
+    const { parent, depth, isCollaborator } = tree?.position.get(id) ?? { depth: 0 }
     const busy = archivingId === id
     const summary = (
       <AgentSummary
         isLeader={id === props.leaderId}
         agent={agent}
-        parent={parent}
+        parent={isCollaborator ? parent : undefined}
         compact={!!pages}
         translate={translate}
       />
@@ -620,9 +628,9 @@ export function ProjectAgentList(props: Props) {
           onConfirm={() => pending.resource.archiveAgent(pending.agent, pending.activate)}
         />
       )}
-      {roster.error != null && (
+      {roster.status === 'error' && props.groups && (
         <PanelFeedback
-          state={roster}
+          state={{ error: roster.error, loading: false, refresh: props.groups.reload }}
           translate={translate}
           testId="project-agent-roster"
           errorMessage={translate('todo.load_collaboration_data_failed', '加载协作数据失败')}

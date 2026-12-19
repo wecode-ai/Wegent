@@ -69,8 +69,24 @@ export const settingsMessages: Record<'en' | 'zh-CN', Record<string, string>> = 
     'todo.event_type': 'Event',
     'todo.priority': 'Priority',
     'todo.automatic_processing_load_failed': 'Failed to load automatic rules',
+    'todo.automatic_processing_runs': 'Recent runs',
+    'todo.automatic_processing_refresh_runs': 'Refresh run history',
+    'todo.automatic_processing_no_runs': 'This rule has no runs yet.',
+    'todo.automatic_processing_runs_failed': 'Could not load run history. Refresh to try again.',
+    'todo.automatic_processing_selection_required':
+      'Multiple rules matched this issue. Choose one rule or assign the issue manually.',
+    'todo.automatic_processing_selection_stale':
+      'The issue or rule has changed. This choice is no longer available.',
+    'todo.automatic_processing_choose_rule': 'Choose this rule and retry',
+    'todo.automatic_processing_retrying': 'Retrying…',
+    'todo.automatic_processing_retry_submitted': 'Retry submitted.',
+    'todo.automatic_processing_retry_failed': 'Could not retry. Check the latest run status.',
     'todo.automatic_processing_unavailable': 'Automatic rules are unavailable for this project.',
+    'todo.automatic_processing_native_board_required':
+      'This local project uses an external board. Issue event rules and schedules that create issues can only be saved as disabled drafts. Clear the enable checkbox to save.',
     'todo.target_agent': 'Agent',
+    'todo.automatic_processing_run_alone': 'Run alone',
+    'todo.automatic_processing_run_with_collaborators': 'Run with collaborators',
     'todo.target_collaboration_group': 'Lead agent',
     'todo.automatic_processing_team_prompt_hint':
       'For a new Issue, this becomes its description. For an existing Issue, put instructions in the description or the team rules.',
@@ -78,11 +94,22 @@ export const settingsMessages: Record<'en' | 'zh-CN', Record<string, string>> = 
       'The lead coordinates the team. Each agent uses its own device and model settings.',
     'todo.trigger_issue_created': 'Issue created',
     'todo.trigger_schedule': 'Scheduled',
+    'todo.automatic_processing_schedule_create': 'Each run creates and processes one new issue.',
+    'todo.automatic_processing_schedule_open':
+      'Each run processes every issue in the project except completed and cancelled issues.',
+    'todo.automatic_processing_event_incompatible':
+      'Choose an event supported by this source or select a different source.',
+    'todo.automatic_processing_commit_incompatible':
+      'This rule requires the current commit to match. Select an active GitHub webhook or choose another event.',
+    'todo.automatic_processing_filters_incompatible':
+      'This source does not match the saved filters. Select a source that matches them.',
     'todo.trigger_external_event': 'External event',
     'todo.unavailable_target': 'Target unavailable',
     'todo.automatic_processing_default_instruction':
       'Handle the Issue according to the target’s responsibilities and record clear results.',
     'todo.automatic_processing_save_failed': 'Failed to save the automatic rule',
+    'todo.automatic_processing_agent_unavailable':
+      'An agent assigned to this rule is unavailable. Check the agent or group members and try again.',
     'todo.automatic_processing_description':
       'Manage automatic Issue processing and project manager trigger rules.',
     'todo.automatic_processing': 'Automatic processing',
@@ -241,8 +268,23 @@ export const settingsMessages: Record<'en' | 'zh-CN', Record<string, string>> = 
     'todo.event_type': '事件',
     'todo.priority': '优先级',
     'todo.automatic_processing_load_failed': '加载自动处理失败',
+    'todo.automatic_processing_runs': '最近运行记录',
+    'todo.automatic_processing_refresh_runs': '刷新运行记录',
+    'todo.automatic_processing_no_runs': '该规则暂无运行记录。',
+    'todo.automatic_processing_runs_failed': '无法加载运行记录，请刷新重试。',
+    'todo.automatic_processing_selection_required':
+      '此事项匹配了多条规则。请选择一条规则，或手动指派事项。',
+    'todo.automatic_processing_selection_stale': '事项或规则已变更，无法再选择此规则。',
+    'todo.automatic_processing_choose_rule': '选择此规则并重试',
+    'todo.automatic_processing_retrying': '正在重试…',
+    'todo.automatic_processing_retry_submitted': '已提交重试。',
+    'todo.automatic_processing_retry_failed': '重试失败，请查看最新运行状态。',
     'todo.automatic_processing_unavailable': '当前项目暂不支持自动处理。',
+    'todo.automatic_processing_native_board_required':
+      '此本地项目使用外部看板。事项事件规则和定时新建事项的规则只能保存为停用草稿。取消勾选启用选项后即可保存。',
     'todo.target_agent': '智能体',
+    'todo.automatic_processing_run_alone': '单独执行',
+    'todo.automatic_processing_run_with_collaborators': '按分工执行',
     'todo.target_collaboration_group': '负责智能体',
     'todo.automatic_processing_team_prompt_hint':
       '新建事项时写入事项说明。已有事项的处理要求可写在事项说明或智能体的协作规则里。',
@@ -250,11 +292,21 @@ export const settingsMessages: Record<'en' | 'zh-CN', Record<string, string>> = 
       '负责人按团队分工协调处理，智能体沿用各自的运行安排。',
     'todo.trigger_issue_created': '事项创建后',
     'todo.trigger_schedule': '按时间定期处理',
+    'todo.automatic_processing_schedule_create': '每次执行时，新建并处理一个事项。',
+    'todo.automatic_processing_schedule_open':
+      '每次执行时，逐一处理项目中所有未完成且未取消的事项。',
+    'todo.automatic_processing_event_incompatible': '请选择此来源支持的事件，或改选其他来源。',
+    'todo.automatic_processing_commit_incompatible':
+      '此规则要求匹配当前提交。请选择已启用的 GitHub Webhook，或改选其他事件。',
+    'todo.automatic_processing_filters_incompatible':
+      '此来源与规则中保存的筛选条件不匹配。请选择符合条件的来源。',
     'todo.trigger_external_event': '外部事件发生后',
     'todo.unavailable_target': '目标不可用',
     'todo.automatic_processing_default_instruction':
       '按照目标职责和事项内容完成处理，并记录清晰的执行结果。',
     'todo.automatic_processing_save_failed': '保存自动处理失败',
+    'todo.automatic_processing_agent_unavailable':
+      '此规则指定的智能体不可用，请检查智能体或协作组成员后重试。',
     'todo.automatic_processing_description': '统一管理事项自动处理和项目管理者的触发规则。',
     'todo.automatic_processing': '自动处理',
     'todo.automatic_processing_delete_failed': '删除自动处理失败',
