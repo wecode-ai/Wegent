@@ -1,8 +1,9 @@
 import { File } from 'node:buffer'
+import { MessageChannel } from 'node:worker_threads'
 import { expect, test, vi } from 'vitest'
 import type { RightWorkspacePanelProps } from '@/components/layout/workspace-panels/RightWorkspacePanel.types'
 import { parseImports } from './browserImportParser'
-import { createSwitchSearchClient } from './browserTabSearchClient'
+import { createMentionSearchClient, createSwitchSearchClient } from './browserTabSearchClient'
 import type { TabSearchBatch } from './browserTabSearch.worker'
 import {
   IncrementalTabIndex,
@@ -662,4 +663,75 @@ test('worker search coalesces typing and ignores superseded and cancelled replie
   stopClosed()
   await Promise.resolve()
   expect(worker.terminate).toHaveBeenCalledOnce()
+})
+
+test('both tab menus send only changed terms and keep shared matches through the worker', async () => {
+  type States = RightWorkspacePanelProps['browserStates']
+  const key = 'browser:2'
+  const url = 'https://example.test/' + 'segment/'.repeat(1024) + 'shared-tail'
+  const row = {
+    label: key,
+    nativeLabel: key,
+    documentId: key + '@doc',
+    browserSessionId: '2',
+    faviconUrl: null,
+    isLoading: false,
+    hasActiveDownload: false,
+    openRequest: null,
+  }
+  const { port1, port2 } = new MessageChannel()
+  const worker = Object.assign(port2, { terminate: vi.fn() }) as unknown as Worker
+  const mentions = createMentionSearchClient(() => worker)
+  const tabs = createSwitchSearchClient(
+    (tab: string): tab is `browser:${string}` => tab.startsWith('browser:'),
+    () => worker
+  )
+  let batch: TabSearchBatch
+  port1.on('message', message => (batch = message))
+  vi.stubGlobal('self', port1)
+  try {
+    await import('./browserTabSearch.worker')
+    for (const bind of [
+      (states: States) => mentions(states, 'Browser'),
+      (states: States) => tabs(states, 'browser:1', vi.fn()),
+    ]) {
+      let states: States = {}
+      let stop: (() => void) | undefined
+      const update = async (title: string | null, query: string, address = url) => {
+        states = recordBrowserStatesDelta(
+          states,
+          title === null ? {} : { [key]: { ...row, title, url: address } },
+          [key]
+        )
+        const source = bind(states)
+        const ready = Promise.withResolvers<void>()
+        stop?.()
+        stop = source.subscribe(ready.resolve)
+        expect(source.getSnapshot()(query)).toEqual([])
+        await ready.promise
+        return source
+          .getSnapshot()(query)
+          .map(hit => hit.title)
+      }
+
+      expect(await update('Shared old', 'shared-tail')).toEqual(['Shared old'])
+      expect(batch.updates[0][1]).toContain(url)
+      for (const title of ['New title', 'Shared old', 'New title']) {
+        expect(await update(title, 'shar')).toEqual([title])
+        expect(batch.updates[0][1]?.filter(term => term !== undefined)).toEqual([title])
+      }
+      expect(await update('New title', 'shared old')).toEqual([])
+      expect(batch.updates).toEqual([])
+      const next = 'https://example.test/new-path'
+      expect(await update('New title', 'shared-tail', next)).toEqual([])
+      expect(batch.updates[0][1]?.filter(term => term !== undefined)).toEqual([next])
+      expect(await update('Final', 'new', next)).toEqual(['Final'])
+      expect(await update(null, 'new')).toEqual([])
+      stop?.()
+    }
+  } finally {
+    vi.unstubAllGlobals()
+    port1.close()
+    port2.close()
+  }
 })

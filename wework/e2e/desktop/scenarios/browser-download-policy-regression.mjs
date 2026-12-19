@@ -132,10 +132,12 @@ export async function handleBrowserDownloadHttp(request, response, url) {
     <h1>${AGENT_DOWNLOAD_FIXTURE_TITLE}</h1>
     <a id="agent-blocked" download="${AGENT_BLOCKED_FILE}" href="${DOWNLOAD_FILE_PATH}?name=${AGENT_BLOCKED_FILE}&body=AGENT_BLOCKED_BYTES">Blocked download</a>
     <a id="agent-allowed" download="${AGENT_ALLOWED_FILE}" href="${DOWNLOAD_FILE_PATH}?name=${AGENT_ALLOWED_FILE}&body=AGENT_ALLOWED_BYTES">Allowed download</a>
-    <a download="${AGENT_PENDING_FILE}" href="${DOWNLOAD_FILE_PATH}?name=${AGENT_PENDING_FILE}">Pending download</a>
+    <a id="agent-pending" download="${AGENT_PENDING_FILE}" href="${DOWNLOAD_FILE_PATH}?name=${AGENT_PENDING_FILE}">Pending download</a>
     <script>
       window.addEventListener('keydown', event => {
-        if (event.isTrusted && event.key === 'ArrowRight') window.__weworkE2eDownloadInput = 'received'
+        if (!event.isTrusted) return
+        if (event.key === 'ArrowRight') window.__weworkE2eDownloadInput = 'received'
+        if (event.key === 'ArrowDown') document.getElementById('agent-pending').click()
       })
       if (${manual ? 'false' : 'true'}) {
         document.getElementById('agent-blocked').click()
@@ -1223,7 +1225,7 @@ async function pendingDownloadLink(run, tabId) {
   return { tabId, documentId: page.documentId, ref: link.ref }
 }
 
-async function verifyPendingAgentDownload(run, control, tabId, appLog, timeoutMs) {
+async function verifyPendingDownloads(run, control, tabId, appLog, downloadsPath, timeoutMs) {
   const label = await control.command(
     'getAttribute',
     `${ACTIVE_WORKBENCH} [data-testid="workspace-browser-panel"]`,
@@ -1253,6 +1255,18 @@ async function verifyPendingAgentDownload(run, control, tabId, appLog, timeoutMs
   await waitForLogPattern(appLog, /\[browser-download\] denied agent response after user input/, {
     timeoutMs,
   })
+  assert.equal(existsSync(join(downloadsPath, AGENT_PENDING_FILE)), false)
+
+  const manual = holdAgentDownload('manual-pending.txt')
+  try {
+    await control.command('pressWindowKey', 'body', { key: 'ArrowDown', value: label })
+    await withTimeout(manual.started.promise, timeoutMs, 'The user download request did not arrive')
+    await run('browser_inspect', { tabId })
+  } finally {
+    manual.release.resolve()
+    pendingAgentDownload = undefined
+  }
+  await waitForFileContent(join(downloadsPath, manual.name), 'payload', timeoutMs, manual.name)
 }
 
 async function verifyDownloadReceipt(run, tabId, downloadsPath, timeoutMs) {
@@ -1324,14 +1338,14 @@ export async function verifyAgentDownloadPolicy({
       uiTimeoutMs
     )
     await run('browser_inspect', { tabId: agentTabId })
-    await verifyPendingAgentDownload(
+    await verifyPendingDownloads(
       run,
       control,
       agentTabId,
       join(resultDir, 'app.log'),
+      downloadsPath,
       uiTimeoutMs
     )
-    assert.equal(existsSync(join(downloadsPath, AGENT_PENDING_FILE)), false)
     await setSiteRuleForActiveOrigin(control, 'download', 'inherit', uiTimeoutMs)
     ruleChanged = false
     const inspect = await run('browser_inspect', { tabId: agentTabId, interactiveOnly: true })

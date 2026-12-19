@@ -1,6 +1,12 @@
+import { renderHook } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
+import {
+  createBrowserMentionIndex,
+  createBrowserSwitchTabIndex,
+} from '@/features/browser-tabs/browserMentions'
 import { normalizeBrowserUrl } from '@/lib/browser-url'
 import {
+  closeEmbeddedBrowser,
   navigateEmbeddedBrowser,
   openEmbeddedBrowser,
   readEmbeddedBrowserPageState,
@@ -8,6 +14,14 @@ import {
   type EmbeddedBrowserOpenRequest,
   type EmbeddedBrowserPageState,
 } from '@/lib/embedded-browser'
+import { createDesktopPaneWorkspaceStateForPane } from '../desktopPaneWorkspaceState'
+import {
+  isRightWorkspaceBrowserTab,
+  normalizeRightWorkspaceBrowserState,
+} from '../desktopWorkbenchMainHelpers'
+import { useDesktopPaneBrowserActions } from '../useDesktopPaneBrowserActions'
+import { useDesktopPanePanelActions } from '../useDesktopPanePanelActions'
+import type { RightWorkspaceBrowserTab, RightWorkspacePanelTab } from './RightWorkspacePanel.types'
 import { createBrowserNavigation } from './workspaceBrowserNavigation'
 import {
   createBrowserSessionInitial,
@@ -17,6 +31,8 @@ import {
 
 vi.mock('@/lib/embedded-browser', async importOriginal => ({
   ...(await importOriginal<typeof import('@/lib/embedded-browser')>()),
+  closeEmbeddedBrowser: vi.fn(async () => undefined),
+  setEmbeddedBrowserActiveTab: vi.fn(async () => undefined),
   openEmbeddedBrowser: vi.fn(),
   navigateEmbeddedBrowser: vi.fn(async () => undefined),
   readEmbeddedBrowserPageState: vi.fn(),
@@ -25,6 +41,142 @@ vi.mock('@/lib/embedded-browser', async importOriginal => ({
 }))
 
 vi.mock('@/telemetry/client', () => ({ track: vi.fn() }))
+// These actions need only panel types. Keep the full desktop view out of this unit suite.
+vi.mock('./RightWorkspacePanel', () => ({}))
+
+function browserPanel(count: number, confirmDownload?: () => Promise<boolean>) {
+  const tabs = Array.from({ length: count }, (_, i) => `browser:${i + 1}` as const)
+  const states = Object.fromEntries(
+    tabs.map(tab => [
+      tab,
+      {
+        ...normalizeRightWorkspaceBrowserState(
+          tab,
+          { url: `https://example.test/${tab}`, title: 'Shared ' + tab },
+          tab
+        ),
+        nativeLabel: tab,
+        documentId: tab + '@doc',
+      },
+    ])
+  )
+  const state = createDesktopPaneWorkspaceStateForPane(undefined, states)
+  state.setRightPanelTabs(tabs)
+  state.setRightPanelView(tabs[count - 1])
+  state.setRightPanelOpen(true)
+  const isAvailable = (tab: RightWorkspacePanelTab) => tab !== 'files'
+  const input = {
+    ...state,
+    services: {},
+    paneMessages: [],
+    effectiveRightPanelTabs: tabs,
+    defaultEmbeddedBrowserLabel: 'example',
+    allocateBrowserTab: (): RightWorkspaceBrowserTab => `browser:${++count}`,
+    browserStatesRef: {
+      get current() {
+        return state.getSnapshot().browserStates
+      },
+    },
+    removeRightPanelTab: (tab: RightWorkspacePanelTab) =>
+      state.removeRightPanelTab(tab, isAvailable),
+    removeBrowserTabs: (
+      anchor: RightWorkspaceBrowserTab,
+      scope: 'others' | 'right',
+      confirm: () => Promise<boolean>
+    ) => state.removeBrowserTabs(anchor, scope, confirmDownload ?? confirm, isAvailable),
+  }
+  const { result } = renderHook(() => {
+    const browser = useDesktopPaneBrowserActions(
+      input as unknown as Parameters<typeof useDesktopPaneBrowserActions>[0]
+    )
+    const panel = useDesktopPanePanelActions({ ...input, ...browser } as unknown as Parameters<
+      typeof useDesktopPanePanelActions
+    >[0])
+    return { ...browser, ...panel }
+  })
+  vi.mocked(closeEmbeddedBrowser).mockClear()
+  return { state, actions: result.current }
+}
+
+test('publishes one batch closure and keeps both search indexes current through a rename and reopen', async () => {
+  const { state, actions } = browserPanel(66)
+  const mentions = createBrowserMentionIndex()
+  const tabs = createBrowserSwitchTabIndex(isRightWorkspaceBrowserTab)
+  const sync = () => {
+    const { browserStates } = state.getSnapshot()
+    mentions.sync(browserStates, 'Browser')
+    tabs.sync(browserStates)
+  }
+  sync()
+  const publish = vi.fn()
+  const stop = state.subscribe(publish)
+  await actions.closeOtherBrowserTabs('browser:1')
+  await actions.closeOtherBrowserTabs('browser:1')
+  stop()
+  expect(publish).toHaveBeenCalledOnce()
+  expect(closeEmbeddedBrowser).toHaveBeenCalledTimes(65)
+  expect(state.getSnapshot().closedBrowserTabs).toHaveLength(20)
+  expect(state.getSnapshot().rightPanelView).toBe('browser:1')
+  actions.updateBrowserState('browser:1', { customTitle: 'Shared renamed' })
+  sync()
+  expect(mentions.search('shared').map(hit => hit.title)).toEqual(['Shared renamed'])
+  expect(tabs.search('review', 'shared').map(hit => hit.title)).toEqual(['Shared renamed'])
+  expect(mentions.fullSyncCount).toBe(1)
+  expect(tabs.fullSyncCount).toBe(1)
+  for (let cycle = 0; cycle < 2; cycle++) {
+    actions.reopenClosedBrowserTab()
+    actions.reopenClosedBrowserTab()
+    const { rightPanelTabs, browserStates } = state.getSnapshot()
+    const open = rightPanelTabs.filter(isRightWorkspaceBrowserTab)
+    expect(open.map(tab => browserStates[tab]?.title)).toEqual([
+      'Shared browser:1',
+      'Shared browser:65',
+      'Shared browser:66',
+    ])
+    // The native page reports its URL only after the reopen request is consumed.
+    for (const tab of open.slice(1)) {
+      const url = browserStates[tab]?.openRequest?.url
+      expect(url).toBeTruthy()
+      actions.updateBrowserState(tab, { url })
+    }
+    await actions.closeBrowserTabsToRight('browser:1')
+    expect(state.getSnapshot().rightPanelTabs).toEqual(['browser:1'])
+  }
+})
+
+test('rechecks live targets and selection when a batch download confirmation is interrupted', async () => {
+  const approval = Promise.withResolvers<boolean>()
+  const confirm = vi.fn().mockReturnValueOnce(approval.promise).mockResolvedValueOnce(false)
+  const { state, actions } = browserPanel(9, confirm)
+  actions.updateBrowserState('browser:3', { hasActiveDownload: true })
+  actions.updateBrowserState('browser:4', { hasActiveDownload: true })
+  const pending = actions.closeBrowserTabsToRight('browser:1')
+  try {
+    expect(confirm).toHaveBeenCalledOnce()
+    actions.togglePinBrowserTab('browser:3')
+    actions.updateBrowserState('browser:2', { hasActiveDownload: true })
+    actions.updateBrowserState('browser:5', { browserSessionId: 'replacement' })
+    await actions.closeRightPanelTab('browser:6', 'browser:6')
+    actions.selectRightPanelTab('browser:4')
+  } finally {
+    approval.resolve(true)
+    await pending
+  }
+  expect(confirm).toHaveBeenCalledTimes(2)
+  expect(state.getSnapshot().rightPanelTabs).toEqual([
+    'browser:3',
+    'browser:1',
+    'browser:2',
+    'browser:4',
+    'browser:5',
+  ])
+  expect(state.getSnapshot().rightPanelView).toBe('browser:4')
+  expect(vi.mocked(closeEmbeddedBrowser).mock.calls.map(([label]) => label)).toEqual([
+    'browser:7',
+    'browser:8',
+    'browser:9',
+  ])
+})
 
 function createNavigationModel() {
   const options = {

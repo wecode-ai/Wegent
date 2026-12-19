@@ -102,12 +102,36 @@ function isHotFourGram<K extends string>(
   return typeof bucket === 'object' && !(bucket instanceof Set)
 }
 
+// A bucket already owns the first occurrence. Count only additional fields for this tab.
+// Hot suffixes own their text states independently, so only their cold keys need counts.
+type SharedGrams = Map<number | string, number>
+
+function retainSharedGram<K extends string>(
+  bucket: FourGramBuckets<K> | undefined,
+  key: K,
+  gram: string | number,
+  shared: SharedGrams
+) {
+  const keys = bucket && isHotFourGram(bucket) ? bucket.cold : bucket
+  if (keys instanceof Set ? !keys.has(key) : keys !== key) return false
+  shared.set(gram, (shared.get(gram) ?? 0) + 1)
+  return true
+}
+
+function releaseSharedGram(shared: SharedGrams, gram: number | string) {
+  const count = shared.get(gram)
+  if (!count) return false
+  if (count === 1) shared.delete(gram)
+  else shared.set(gram, count - 1)
+  return true
+}
+
 function addToBucket<K extends string>(
   bucket: ShortBuckets<K> | undefined,
   key: K
 ): ShortBuckets<K> {
   if (bucket === undefined) return key
-  if (typeof bucket === 'string') return bucket === key ? bucket : new Set([bucket, key])
+  if (typeof bucket === 'string') return new Set([bucket, key])
   bucket.add(key)
   return bucket
 }
@@ -123,11 +147,23 @@ function removeFromBucket<K extends string>(
   return bucket
 }
 
-interface IndexedEntry<T> {
-  signature: string
+export type TabSignature = string | readonly string[]
+
+export function sameTabSignature(previous: TabSignature | undefined, next: TabSignature) {
+  return (
+    previous === next ||
+    (Array.isArray(previous) &&
+      Array.isArray(next) &&
+      previous.length === next.length &&
+      previous.every((value, i) => value === next[i]))
+  )
+}
+
+interface IndexedEntry<K extends string, T> {
+  signature?: TabSignature
   item: T
-  search: string
-  texts: string[]
+  fields: Array<{ raw: string; state: HotText<K> }>
+  shared: SharedGrams
 }
 
 function gramTwo(first: number, second: number): number {
@@ -138,24 +174,22 @@ function gramThree(first: number, second: number, third: number): number {
   return first * GRAM_THREE_HIGH_UNIT + second * GRAM_TWO_UNIT + third
 }
 
-function collectGrams(terms: readonly string[]): { short: Set<number>; four: Set<string> } {
+function collectGrams(text: string): { short: Set<number>; four: Set<string> } {
   const short = new Set<number>()
   const four = new Set<string>()
-  for (const text of terms) {
-    for (let i = 0; i < text.length; i++) {
-      const first = text.charCodeAt(i)
-      if (first !== 0) short.add(first)
-      if (i + 1 < text.length) {
-        const second = text.charCodeAt(i + 1)
-        if (first !== 0 && second !== 0) short.add(gramTwo(first, second))
-      }
-      if (i + 2 < text.length) {
-        const second = text.charCodeAt(i + 1)
-        const third = text.charCodeAt(i + 2)
-        if (first !== 0 && second !== 0 && third !== 0) short.add(gramThree(first, second, third))
-      }
-      if (i + 3 < text.length) four.add(text.slice(i, i + 4))
+  for (let i = 0; i < text.length; i++) {
+    const first = text.charCodeAt(i)
+    if (first !== 0) short.add(first)
+    if (i + 1 < text.length) {
+      const second = text.charCodeAt(i + 1)
+      if (first !== 0 && second !== 0) short.add(gramTwo(first, second))
     }
+    if (i + 2 < text.length) {
+      const second = text.charCodeAt(i + 1)
+      const third = text.charCodeAt(i + 2)
+      if (first !== 0 && second !== 0 && third !== 0) short.add(gramThree(first, second, third))
+    }
+    if (i + 3 < text.length) four.add(text.slice(i, i + 4))
   }
   return { short, four }
 }
@@ -170,7 +204,7 @@ function threeGramAt(text: string, offset: number): number {
 
 /** Incrementally maintained n-gram index with bounded cold buckets and ordered 4-gram suffix indexes. */
 export class IncrementalTabIndex<K extends string, T> {
-  private readonly records = new Map<K, IndexedEntry<T>>()
+  private readonly records = new Map<K, IndexedEntry<K, T>>()
   private readonly byShortGram = new Map<number, ShortBuckets<K>>()
   private readonly byFourGram = new Map<string, FourGramBuckets<K>>()
   private readonly textStates = new Map<string, HotText<K>>()
@@ -190,59 +224,63 @@ export class IncrementalTabIndex<K extends string, T> {
     return this.records.size
   }
 
-  upsert(key: K, signature: string, build: () => { item: T; terms: string[] }): boolean {
-    const existing = this.records.get(key)
-    if (existing && existing.signature === signature) return false
+  upsert(key: K, signature: TabSignature, build: () => { item: T; terms: string[] }): boolean {
+    if (sameTabSignature(this.records.get(key)?.signature, signature)) return false
     const { item, terms } = build()
-    const nextTexts = [...new Set(terms.map(normalizeIndexedTerm))].filter(Boolean)
-    const search = nextTexts.join(FIELD_SEP)
-    const oldTexts = existing?.texts ?? []
-    const oldGrams = existing
-      ? collectGrams(oldTexts)
-      : { short: new Set<number>(), four: new Set<string>() }
-    const nextGrams = collectGrams(nextTexts)
+    this.applyTerms(key, item, terms, signature)
+    return true
+  }
 
-    for (const gram of oldGrams.short) {
-      if (!nextGrams.short.has(gram)) this.removeShortGram(key, gram)
-    }
-    for (const gram of oldGrams.four) {
-      if (!nextGrams.four.has(gram)) this.removeFourGram(key, gram)
-    }
-
-    for (const gram of nextGrams.short) {
-      if (!oldGrams.short.has(gram)) this.addShortGram(key, gram)
-    }
-    for (const gram of nextGrams.four) {
-      if (oldGrams.four.has(gram)) continue
-      this.byFourGram.set(gram, this.addFourGram(key, gram))
-    }
-
-    for (const text of nextTexts) {
-      let state = this.textStates.get(text)
-      if (!state) {
-        state = { id: this.nextTextId++, text, keys: new Set(), hotBuckets: new Map() }
-        this.textStates.set(text, state)
+  /** An unchanged slot retains its text and gram memberships, even for unbounded URLs. */
+  applyTerms(key: K, item: T, terms: Array<string | undefined>, signature?: TabSignature) {
+    const previous = this.records.get(key)
+    const shared = previous?.shared ?? new Map<number | string, number>()
+    const fields = terms.map((raw, i) => {
+      const field = previous?.fields[i]
+      if (raw === undefined) {
+        if (!field) throw new Error('Missing previous tab search term')
+        return field
       }
+      if (field?.raw === raw) return field
+      return { raw, state: this.textState(raw) }
+    })
+    const before = new Set(previous?.fields.map(field => field.state))
+    const after = new Set(fields.map(field => field.state))
+
+    // Join before releasing old texts to keep shared grams and their key order intact.
+    for (const state of after) {
+      if (before.has(state)) continue
+      const { short, four } = collectGrams(state.text)
+      for (const gram of short) {
+        const bucket = this.byShortGram.get(gram)
+        if (!retainSharedGram(bucket, key, gram, shared))
+          this.byShortGram.set(gram, addToBucket(bucket, key))
+      }
+      for (const gram of four) this.addFourGram(key, gram, shared)
       state.keys.add(key)
       this.indexHotTextState(state)
     }
-    // Keep a shared gram alive until its replacement text has joined the hot bucket.
-    const nextTextSet = new Set(nextTexts)
-    for (const text of oldTexts) {
-      if (!nextTextSet.has(text)) this.releaseTextStateKey(text, key)
+    for (const state of before) {
+      if (!after.has(state)) this.releaseTextStateKey(state, key, shared)
     }
-    this.records.set(key, { signature, item, search, texts: nextTexts })
+    this.records.set(key, { signature, item, fields, shared })
     this.updates++
-    return true
+  }
+
+  private textState(raw: string): HotText<K> {
+    const text = normalizeIndexedTerm(raw)
+    let state = this.textStates.get(text)
+    if (!state) {
+      state = { id: this.nextTextId++, text, keys: new Set(), hotBuckets: new Map() }
+      this.textStates.set(text, state)
+    }
+    return state
   }
 
   remove(key: K): boolean {
     const existing = this.records.get(key)
     if (!existing) return false
-    for (const text of existing.texts) this.releaseTextStateKey(text, key)
-    const oldGrams = collectGrams(existing.texts)
-    for (const gram of oldGrams.short) this.removeShortGram(key, gram)
-    for (const gram of oldGrams.four) this.removeFourGram(key, gram)
+    for (const { state } of existing.fields) this.releaseTextStateKey(state, key, existing.shared)
     this.records.delete(key)
     this.updates++
     return true
@@ -250,10 +288,6 @@ export class IncrementalTabIndex<K extends string, T> {
 
   getItem(key: K): T | undefined {
     return this.records.get(key)?.item
-  }
-
-  private addShortGram(key: K, gram: number): void {
-    this.byShortGram.set(gram, addToBucket(this.byShortGram.get(gram), key))
   }
 
   private removeShortGram(key: K, gram: number): void {
@@ -264,12 +298,13 @@ export class IncrementalTabIndex<K extends string, T> {
     else this.byShortGram.set(gram, next)
   }
 
-  private releaseTextStateKey(text: string, key: K): void {
-    const state = this.textStates.get(text)
-    if (!state) return
-    state.keys.delete(key)
+  private releaseTextStateKey(state: HotText<K>, key: K, shared: SharedGrams): void {
+    if (!state.keys.delete(key)) return
+    const { short, four } = collectGrams(state.text)
+    for (const gram of short) if (!releaseSharedGram(shared, gram)) this.removeShortGram(key, gram)
+    for (const gram of four) if (!releaseSharedGram(shared, gram)) this.removeFourGram(key, gram)
     if (state.keys.size > 0) return
-    this.textStates.delete(text)
+    this.textStates.delete(state.text)
     for (const [gram, suffixes] of state.hotBuckets) {
       suffixes.removeState(state)
       const bucket = this.byFourGram.get(gram)
@@ -305,22 +340,14 @@ export class IncrementalTabIndex<K extends string, T> {
     }
   }
 
-  private addFourGram(key: K, gram: string): FourGramBuckets<K> {
+  private addFourGram(key: K, gram: string, shared: SharedGrams): void {
     const bucket = this.byFourGram.get(gram)
-    if (bucket === undefined) return key
-    if (typeof bucket === 'string') return bucket === key ? bucket : new Set([bucket, key])
-    if (bucket instanceof Set) {
-      if (bucket.has(key)) return bucket
-      if (bucket.size >= COLD_BUCKET_LIMIT) {
-        return {
-          cold: bucket,
-          suffixes: new HotSuffixIndex<K>(),
-        }
-      }
-      bucket.add(key)
-      return bucket
+    if (retainSharedGram(bucket, key, gram, shared) || (bucket && isHotFourGram(bucket))) return
+    if (bucket instanceof Set && bucket.size >= COLD_BUCKET_LIMIT) {
+      this.byFourGram.set(gram, { cold: bucket, suffixes: new HotSuffixIndex<K>() })
+    } else {
+      this.byFourGram.set(gram, addToBucket(bucket, key))
     }
-    return bucket
   }
 
   private removeFourGram(key: K, gram: string): void {
@@ -396,7 +423,7 @@ export class IncrementalTabIndex<K extends string, T> {
         this.lastVisitedNodes++
         if (accept && !accept(key)) return false
         const entry = this.records.get(key)
-        if (entry && (exact || entry.search.includes(needle))) {
+        if (entry && (exact || entry.fields.some(field => field.state.text.includes(needle)))) {
           hits.push(entry.item)
           return hits.length >= limit
         }
@@ -416,7 +443,10 @@ export class IncrementalTabIndex<K extends string, T> {
       this.lastVisitedNodes++
       if (accept && !accept(key)) continue
       const entry = this.records.get(key)
-      if (entry && (needle.length === 4 || entry.search.includes(needle))) {
+      if (
+        entry &&
+        (needle.length === 4 || entry.fields.some(field => field.state.text.includes(needle)))
+      ) {
         seen.add(key)
         hits.push(entry.item)
         if (hits.length >= limit) return hits
@@ -477,11 +507,25 @@ export class IncrementalTabIndex<K extends string, T> {
   }
 }
 
+function parseMentionUrl(url: string) {
+  if (!/^https?:\/\//i.test(url) || !URL.canParse(url)) return null
+  const parsed = new URL(url)
+  return {
+    url,
+    host: sanitizeSegment(parsed.host),
+    searchableUrl: sanitizeSegment(parsed.origin + parsed.pathname + parsed.search + parsed.hash),
+  }
+}
+
+type MentionUrl = ReturnType<typeof parseMentionUrl>
+
 function buildMentionEntry(
   tab: RightWorkspaceBrowserState | undefined,
-  category: string
+  category: string,
+  previous?: MentionUrl
 ): {
-  signature: string
+  address: MentionUrl
+  signature: TabSignature
   build: () => { item: ComposerExternalMentionCandidate; terms: string[] }
 } | null {
   if (
@@ -491,27 +535,22 @@ function buildMentionEntry(
     tab.developmentPreview ||
     tab.isLoading ||
     !tab.documentId.startsWith(tab.nativeLabel + '@') ||
-    !tab.url ||
-    !/^https?:\/\//i.test(tab.url) ||
-    !URL.canParse(tab.url)
+    !tab.url
   ) {
     return null
   }
-  const parsed = new URL(tab.url)
-  const host = parsed.host
+  const address = previous?.url === tab.url ? previous : parseMentionUrl(tab.url)
+  if (!address) return null
+  const { host, searchableUrl } = address
   const fullTitle = sanitizeSegment(tab.customTitle || tab.title || host)
     .replace(/[[\]\\\r\n]/g, ' ')
     .trim()
   const title = fullTitle.slice(0, 120) || host
   const id = sanitizeSegment(tab.nativeLabel)
   const documentId = sanitizeSegment(tab.documentId)
-  const cleanHost = sanitizeSegment(host)
-  const searchableUrl = sanitizeSegment(
-    parsed.origin + parsed.pathname + parsed.search + parsed.hash
-  )
-  const signature = [id, documentId, fullTitle, cleanHost, category, searchableUrl].join(FIELD_SEP)
   return {
-    signature,
+    address,
+    signature: [id, documentId, fullTitle, host, category, searchableUrl],
     build: () => {
       const href =
         'wework-browser://tab?tabId=' +
@@ -519,12 +558,12 @@ function buildMentionEntry(
         '&documentId=' +
         encodeURIComponent(documentId).replace('%40', '@')
       return {
-        terms: [fullTitle, category, cleanHost, searchableUrl, 'browser'],
+        terms: [fullTitle, category, host, searchableUrl, 'browser'],
         item: {
           type: 'browser',
           id,
           title,
-          metaLabel: category + ' · ' + cleanHost,
+          metaLabel: category + ' · ' + host,
           reference: '[@' + title + '](' + href + ')',
           testId: 'browser-mention-' + id,
         },
@@ -706,17 +745,20 @@ export function createBrowserMentionIndex(
   limit = BROWSER_MENTION_LIMIT,
   index: TabIndex<string, ComposerExternalMentionCandidate> = new IncrementalTabIndex()
 ): BrowserMentionIndex {
-  const lastRefs = new Map<string, { tab: RightWorkspaceBrowserState; category: string }>()
+  const lastRefs = new Map<
+    string,
+    { tab: RightWorkspaceBrowserState; category: string; address?: MentionUrl }
+  >()
   const tracker = new TimelineSyncedIndex(lastRefs)
 
   const syncKey = (key: string, tab: RightWorkspaceBrowserState | undefined, category: string) => {
     const previous = lastRefs.get(key)
     if (previous?.tab === tab && previous?.category === category) return
-    const entry = buildMentionEntry(tab, category)
+    const entry = buildMentionEntry(tab, category, previous?.address)
     if (!entry) index.remove(key)
     else index.upsert(key, entry.signature, entry.build)
     if (tab === undefined) lastRefs.delete(key)
-    else lastRefs.set(key, { tab, category })
+    else lastRefs.set(key, { tab, category, address: entry?.address })
   }
 
   const sync = (states: BrowserStatesMap, category: string, batchSize?: number) =>
@@ -751,26 +793,29 @@ export function createBrowserSwitchTabIndex<T extends string>(
   limit = BROWSER_SWITCH_LIMIT,
   index: TabIndex<T, { id: T; title: string; url: string }> = new IncrementalTabIndex()
 ): BrowserSwitchTabIndex<T> {
-  const lastRefs = new Map<T, RightWorkspaceBrowserState | undefined>()
+  const lastRefs = new Map<T, { tab: RightWorkspaceBrowserState; url?: string }>()
   const tracker = new TimelineSyncedIndex(lastRefs)
 
   const syncKey = (rawKey: string, state: RightWorkspaceBrowserState | undefined) => {
     const key = rawKey as T
     if (!isBrowserTab(key)) return
-    if (lastRefs.get(key) === state) return
+    const previous = lastRefs.get(key)
+    if (previous?.tab === state) return
     if (!state?.url || state.developmentPreview || state.activity === 'handoff') {
       index.remove(key)
-    } else {
-      const title = sanitizeSegment(state.customTitle || state.title || state.url)
-      const url = sanitizeSegment(state.url)
-      const signature = title === url ? title : title + FIELD_SEP + url
-      index.upsert(key, signature, () => ({
-        terms: [title, url],
-        item: { id: key, title, url },
-      }))
+      if (state === undefined) lastRefs.delete(key)
+      else lastRefs.set(key, { tab: state })
+      return
     }
-    if (state === undefined) lastRefs.delete(key)
-    else lastRefs.set(key, state)
+    const url =
+      previous?.url && previous.tab.url === state.url ? previous.url : sanitizeSegment(state.url)
+    const label = state.customTitle || state.title
+    const title = label && label !== state.url ? sanitizeSegment(label) : url
+    index.upsert(key, [title, url], () => ({
+      terms: [title === url ? '' : title, url],
+      item: { id: key, title, url },
+    }))
+    lastRefs.set(key, { tab: state, url })
   }
 
   const sync = (states: BrowserStatesMap, batchSize?: number) =>

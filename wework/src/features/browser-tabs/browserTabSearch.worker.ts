@@ -2,7 +2,8 @@ import { IncrementalTabIndex } from './browserMentions'
 
 export interface TabSearchBatch {
   id: number
-  updates: Array<[string, string[] | null]>
+  /** Null removes a tab. Undefined slots reuse the previous term at that position. */
+  updates: Array<[string, Array<string | undefined> | null]>
   query?: string
   limit: number
   exclude?: string
@@ -15,11 +16,10 @@ export interface TabSearchResult {
 }
 
 const index = new IncrementalTabIndex<string, string>()
-let revision = 0
 self.onmessage = ({ data }: MessageEvent<TabSearchBatch>) => {
   for (const [key, terms] of data.updates) {
     if (terms === null) index.remove(key)
-    else index.upsert(key, String(++revision), () => ({ item: key, terms }))
+    else index.applyTerms(key, key, terms)
   }
   const keys =
     data.query === undefined

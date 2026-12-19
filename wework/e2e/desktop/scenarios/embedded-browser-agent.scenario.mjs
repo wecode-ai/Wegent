@@ -1513,6 +1513,45 @@ async function withBrowserMcp(identity, label, callback) {
   }
 }
 
+async function verifyBatchCloseAndRename(run, control, fixtureUrl, target, timeoutMs) {
+  const last =
+    '[data-testid="right-workspace-tabs-viewport"] > [role="tab"][data-testid^="right-workspace-browser-tab-"]:last-child:not([aria-selected="true"])'
+  const visible = { visible: true, timeoutMs }
+  await control.command('waitFor', last, visible)
+  const id = await control.command('getAttribute', last, { value: 'data-testid', visible: true })
+  const tab = `[role="tab"][data-testid="${id}"]`
+  const extra = new Set()
+  for (const i of [1, 2]) {
+    const opened = await run('browser_new_tab', {
+      url: fixtureUrl + '?close=' + i,
+      background: true,
+      temporary: true,
+      timeoutMs: 8_000,
+    })
+    extra.add(opened.tabId)
+  }
+  assert.equal(extra.size, 2)
+  await control.command('contextMenu', tab)
+  await control.command('clickWhenEnabled', '[data-testid="browser-tab-close-right"]', {
+    timeoutMs,
+  })
+  await waitForValue(
+    () => run('browser_tabs'),
+    state =>
+      !state.tabs.some(item => extra.has(item.tabId)) &&
+      state.tabs.some(item => item.tabId === target.tabId && item.documentId === target.documentId),
+    'Closing tabs to the right did not preserve the original background document',
+    timeoutMs
+  )
+  await control.command('contextMenu', tab)
+  await control.command('clickWhenEnabled', '[data-testid="browser-tab-rename"]', { timeoutMs })
+  const input = '[data-testid="browser-tab-title"]'
+  await control.command('waitFor', input, visible)
+  await control.command('fill', input, { value: 'SavedCaptions' })
+  await control.command('clickWhenEnabled', '[data-testid="browser-tab-save-name"]', { timeoutMs })
+  await control.command('waitFor', tab, { ...visible, text: 'SavedCaptions' })
+}
+
 async function verifyScopedBrowserTab(
   callTool,
   fixtureUrl,
@@ -1554,6 +1593,14 @@ async function verifyScopedBrowserTab(
   try {
     await control.command('fill', composer, { value: '@captions' })
     await control.command('waitFor', `[data-testid="browser-mention-${second.tabId}"]`, {
+      visible: true,
+      timeoutMs,
+    })
+    await control.command('fill', composer, { value: '' })
+    await verifyBatchCloseAndRename(run, control, fixtureUrl, target, timeoutMs)
+    await control.command('fill', composer, { value: '@SavedCaptions' })
+    await control.command('waitFor', `[data-testid="browser-mention-${second.tabId}"]`, {
+      text: 'SavedCaptions',
       visible: true,
       timeoutMs,
     })

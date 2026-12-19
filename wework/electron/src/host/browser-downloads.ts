@@ -1,5 +1,5 @@
 import { writeBrowserStore, pendingBrowserWrites } from './browser-storage-task.js'
-import { agentDownload } from './browser-download-attribution.js'
+import { downloadAttribution } from './browser-download-attribution.js'
 import {
   clearLibrarySearchIndexes,
   libraryRows,
@@ -125,7 +125,7 @@ export class BrowserDownloads {
     if (pending.expectedUrl) return initial === pending.expectedUrl
     // Only an HTTP request started under this watch can receive its approval
     // or complete it. Chromium handles local data/blob clicks without WebRequest.
-    const request = agentDownload(item)
+    const request = downloadAttribution(item)
     return request ? request.watchId === pending.id : /^(?:blob|data):/i.test(initial)
   }
 

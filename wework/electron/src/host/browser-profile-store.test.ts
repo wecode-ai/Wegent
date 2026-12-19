@@ -1604,6 +1604,11 @@ test('checks a delayed agent attachment independently of a manual download of th
     await manager.setSiteRule({ origin, permission: 'download', decision: 'block' })
     expect(finish(3)).toBe(false)
     expect(finish(1)).toBe(true)
+    start(8, origin + '/user-redirect')
+    manager.emitAgentState('tab', 'running', { action: 'inspect' })
+    manager.emitAgentState('tab', 'idle', { action: 'inspect' })
+    start(8)
+    expect(finish(8)).toBe(false)
     await manager.setSiteRule({ origin, permission: 'download', decision: 'allow' })
     expect(finish(2)).toBe(false)
 

@@ -6,9 +6,11 @@ import {
   createBrowserMentionIndex,
   createBrowserSwitchTabIndex,
   createTabSearchSource,
+  sameTabSignature,
   type BrowserMentionIndex,
   type BrowserSwitchTabIndex,
   type TabIndex,
+  type TabSignature,
 } from './browserMentions'
 import type { TabSearchBatch, TabSearchResult } from './browserTabSearch.worker'
 
@@ -18,7 +20,7 @@ function createTabSearchClient<K extends string, T, Index>(
   limit: number,
   createWorker: () => Worker
 ) {
-  const items = new Map<K, { signature: string; item: T }>()
+  const items = new Map<K, { signature: TabSignature; item: T; terms: string[] }>()
   const waiters = new Set<() => void>()
   let subscribers = 0
   let worker: Worker | undefined
@@ -36,10 +38,14 @@ function createTabSearchClient<K extends string, T, Index>(
       return lastSearchVisitedNodes
     },
     upsert(key, signature, build) {
-      if (items.get(key)?.signature === signature) return false
+      const previous = items.get(key)
+      if (sameTabSignature(previous?.signature, signature)) return false
       const { item, terms } = build()
-      items.set(key, { signature, item })
-      updates.push([key, terms])
+      const changes = terms.map((term, i) => (term === previous?.terms[i] ? undefined : term))
+      if (terms.length !== previous?.terms.length || changes.some(term => term !== undefined)) {
+        updates.push([key, changes])
+      }
+      items.set(key, { signature, item, terms })
       updateCount++
       return true
     },

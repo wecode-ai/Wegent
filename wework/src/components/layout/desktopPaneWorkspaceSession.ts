@@ -474,6 +474,15 @@ export function createDesktopPaneWorkspaceSession(
     removeRightPanelTab(tab: RightWorkspacePanelTab) {
       return state.removeRightPanelTab(tab, inputs().isRightPanelTabAvailable)
     },
+    removeBrowserTabs(
+      anchor: RightWorkspaceBrowserTab,
+      scope: 'others' | 'right',
+      confirmDownload: () => Promise<boolean>
+    ) {
+      return state.removeBrowserTabs(anchor, scope, confirmDownload, tab =>
+        inputs().isRightPanelTabAvailable(tab)
+      )
+    },
     isHeld,
     allocateBrowserTab(): RightWorkspaceBrowserTab {
       return `browser:${++resources.browserTabSequence.current}`

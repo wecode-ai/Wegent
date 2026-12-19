@@ -7,7 +7,11 @@ import {
   releaseUnusedRanges,
 } from './browser-annotation/text-selection.js'
 import { siteSuggestion } from './browser-annotation/site-suggestions.js'
-import { MarkerScroll, type MarkerMovement } from './browser-annotation/marker-scroll.js'
+import {
+  MarkerScroll,
+  type Marker,
+  type MarkerMovement,
+} from './browser-annotation/marker-scroll.js'
 import { ipcRenderer } from 'electron'
 import {
   AnnotationPreview,
@@ -91,7 +95,7 @@ function ensureRoot() {
   return shadowRoot
 }
 
-function markerButton(comment: RuntimeComment, anchor: Anchor, element: Element) {
+function markerButton(comment: RuntimeComment, anchor: Anchor, element: Element): Marker {
   const { point } = (anchor.kind === 'element' && anchor.siteSuggestion) || {}
   const { x, y, width, height } = anchor.kind === 'text' ? anchor.selectionRects[0] : anchor.rect
   const left = x + width * (point?.x ?? 1) - 12
@@ -116,12 +120,9 @@ function markerButton(comment: RuntimeComment, anchor: Anchor, element: Element)
     font: '600 12px system-ui, sans-serif',
     height: '24px',
     justifyContent: 'center',
-    left: `${left}px`,
     padding: '0',
     pointerEvents: 'auto',
-    position: 'fixed',
-    top: `${top}px`,
-    translate: `max(${4 - left}px, var(--dx)) max(${4 - top}px, var(--dy))`,
+    position: 'absolute',
     width: '24px',
   })
   bindButtonActivation(marker, () => {
@@ -140,7 +141,7 @@ function markerButton(comment: RuntimeComment, anchor: Anchor, element: Element)
       designValues: draftAnchor.kind === 'element' ? designValuesFor(element) : {},
     })
   })
-  return marker
+  return { button: marker, x: left, y: top }
 }
 
 function selectionOutline(rect: Rect) {
@@ -154,9 +155,8 @@ function selectionOutline(rect: Rect) {
     height: `${rect.height}px`,
     left: `${rect.x}px`,
     pointerEvents: 'none',
-    position: 'fixed',
+    position: 'absolute',
     top: `${rect.y}px`,
-    translate: 'var(--dx) var(--dy)',
     width: `${rect.width}px`,
   })
   return outline
@@ -422,7 +422,10 @@ function render() {
   restoreEditorFocus(root, focusSnapshot)
 }
 
-const markers = new Map<string, { group: HTMLElement; rects: Rect[]; element: Element }>()
+const markers = new Map<
+  string,
+  { group: HTMLElement; marker?: Marker; rects: Rect[]; element: Element }
+>()
 function drawMarker(
   rects: Rect[],
   element: Element,
@@ -433,8 +436,6 @@ function drawMarker(
   const key = comment?.id ?? 'draft'
   const previous = markers.get(key)
   const group = previous?.group ?? document.createElement('div')
-  group.style.setProperty('--dx', movement.x)
-  group.style.setProperty('--dy', movement.y)
   if (
     previous &&
     previous.element === element &&
@@ -446,19 +447,24 @@ function drawMarker(
         width === rects[i].width &&
         height === rects[i].height
     )
-  )
+  ) {
+    movement.add(group, previous.marker)
     return
+  }
   const nodes = document.createDocumentFragment()
   if (!comment || anchor.kind === 'text')
     for (const rect of rects) nodes.append(selectionOutline(rect))
-  if (comment) nodes.append(markerButton(comment, anchor, element))
   group.replaceChildren(nodes)
-  if (!previous) markerLayer?.append(group)
-  markers.set(key, { group, rects, element })
+  previous?.marker?.button.remove()
+  const marker = comment ? markerButton(comment, anchor, element) : undefined
+  movement.add(group, marker)
+  markers.set(key, { group, rects, element, marker })
 }
 
 function removeMarker(key: string) {
-  markers.get(key)?.group.remove()
+  const previous = markers.get(key)
+  previous?.group.remove()
+  previous?.marker?.button.remove()
   markers.delete(key)
 }
 
@@ -584,8 +590,8 @@ function refreshMarkers(notify: boolean) {
     }
   }
   markerScroll = scroll
-  scroll.applyOrigins()
   for (const change of changes) change()
+  scroll.prepare()
   if (!notify) return
   const unresolvedChanged =
     invalidTargets.size !== unresolved.length || unresolved.some(id => !invalidTargets.has(id))

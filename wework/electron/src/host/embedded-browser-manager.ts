@@ -44,7 +44,7 @@ import { BrowserTabDirectory, tabDocumentId, type BrowserTab } from './browser-t
 import { currentChooser } from './browser-trigger-events.js'
 import { TabConsole } from './browser-diagnostics.js'
 import { BrowserDownloads } from './browser-downloads.js'
-import { agentDownload, observeAgentDownloads } from './browser-download-attribution.js'
+import { downloadAttribution, observeDownloadRequests } from './browser-download-attribution.js'
 import {
   BrowserAgentApprovals,
   type BrowserAgentApprovalPageContext,
@@ -370,13 +370,16 @@ export class EmbeddedBrowserManager {
       if (browse === 'block' || download === 'block') return false
       return approved || (browse !== 'ask' && download !== 'ask')
     }
-    observeAgentDownloads(
+    observeDownloadRequests(
       browserSession.webRequest,
       id => {
         const entry = this.tabs.byGuest(id)?.tab as BrowserEntry | undefined
-        if (!entry || !isAgent(entry)) return undefined
+        if (!entry || entry.contents.isDestroyed()) return undefined
+        if (!isAgent(entry)) return 'user'
+        const url = entry.contents.getURL()
+        const empty = !url || url === 'about:blank' || /^data:/i.test(url)
         return {
-          url: entry.contents.getURL(),
+          origin: empty ? '' : siteAccessOrigin(url),
           watchId: this.downloads.watchId(entry.nativeLabel),
         }
       },
@@ -396,8 +399,8 @@ export class EmbeddedBrowserManager {
           console.info('[browser-download] denied agent response after user input')
         }
       }
-      const request = agentDownload(item)
-      if (agentActiveAtResponse || request) {
+      const request = downloadAttribution(item)
+      if (request?.agent ?? agentActiveAtResponse) {
         if (!entry || request?.blocked) return denyDownload()
         try {
           const pageUrl = webContents.getURL()
