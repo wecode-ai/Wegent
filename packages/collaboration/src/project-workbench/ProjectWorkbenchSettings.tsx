@@ -1,6 +1,6 @@
 import { WEWORK_DOWNLOAD_URL } from '../weworkLinks'
 import { useState } from 'react'
-import { ArrowLeft, Plus, RefreshCw, Sparkles, FolderUp, Store } from 'lucide-react'
+import { Archive, ArrowLeft, Plus, RefreshCw, Sparkles, FolderUp, Store } from 'lucide-react'
 import { useDialogRequests } from '../controls/useDialogRequests'
 import { Button, buttonVariants } from '../markdown/Button'
 import { CreateWorkbench } from './CreateWorkbench'
@@ -11,9 +11,11 @@ import { Installed } from './Installed'
 import { dialogLabels, messages } from './messages'
 import { PageControls } from './PageControls'
 import { useRegistry } from './registry'
+import type { DiscoverConnectors } from './feeds/bindings'
 
 interface SettingsProps {
   client: WorkbenchClient
+  discoverConnectors?: DiscoverConnectors
   locale: string
   nativeViews?: { id: string; label: string }[]
   onNativeView?(id: string): void
@@ -25,6 +27,7 @@ type Page = 'installed' | 'archived' | 'add' | Installation
 
 export function ProjectWorkbenchSettings({
   client,
+  discoverConnectors,
   locale,
   onOpen,
   onCreateWithAI,
@@ -39,7 +42,7 @@ export function ProjectWorkbenchSettings({
   const registry = useRegistry(
     client,
     page === 'installed' || page === 'archived' ? page : 'manage',
-    typeof page === 'object' ? page.id : undefined,
+    typeof page === 'object' ? page.id : undefined
   )
   const { state, failed, refresh, mutate } = registry
   const pending = registry.pending || busy
@@ -104,7 +107,7 @@ export function ProjectWorkbenchSettings({
       className="h-full min-w-0 overflow-y-auto text-sm text-text-primary"
       data-testid="project-workbench-settings"
     >
-      <div className="mx-auto grid w-full max-w-4xl gap-6 px-4 py-5 md:px-8 md:py-7">
+      <div className="mx-auto grid w-full max-w-5xl gap-6 px-4 py-5 md:px-8 md:py-7">
         <header className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1">
@@ -156,6 +159,16 @@ export function ProjectWorkbenchSettings({
               </Button>
               {state?.canManage && page === 'installed' && (
                 <>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={pending}
+                    data-testid="workbench-toggle-archived"
+                    onClick={() => show('archived')}
+                  >
+                    <Archive aria-hidden />
+                    {labels.archived}
+                  </Button>
                   <Button
                     variant="primary"
                     size="sm"
@@ -276,6 +289,7 @@ export function ProjectWorkbenchSettings({
             {editor ? (
               <InstallationForm
                 prepare={client.preview}
+                discoverConnectors={discoverConnectors}
                 labels={labels}
                 editor={editor}
                 onSubmit={input => void save(input)}
@@ -333,17 +347,6 @@ export function ProjectWorkbenchSettings({
                   }}
                 />
                 <PageControls registry={registry} list="installations" labels={labels} />
-                {!archived && (
-                  <Button
-                    className="justify-self-start text-text-secondary"
-                    variant="ghost"
-                    size="sm"
-                    data-testid="workbench-toggle-archived"
-                    onClick={() => show('archived')}
-                  >
-                    {labels.archived}
-                  </Button>
-                )}
               </>
             )}
           </fieldset>

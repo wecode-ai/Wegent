@@ -191,6 +191,7 @@ mod project_coordination_commands;
 mod project_coordination_execution;
 mod project_coordinator;
 mod project_preparation;
+mod project_programs;
 mod project_router;
 mod queries;
 mod queries_projection;
@@ -701,6 +702,7 @@ pub struct RuntimeWorkRpcHandler {
     backend_connection: Arc<Mutex<Option<ConnectionConfig>>>,
     verified_connection_owner: runtime_owner::ConnectionOwnerCache,
     connection_owner_initialization: Arc<AsyncMutex<()>>,
+    project_programs: project_programs::Host,
     connection_owner_verification: Arc<runtime_owner::OwnerVerification>,
     remote_comment_scope_cache:
         Arc<Mutex<Option<stand_in_issue_follow::passive::RemoteCommentScopeCache>>>,
@@ -1356,6 +1358,7 @@ impl RuntimeWorkRpcHandler {
             backend_connection,
             verified_connection_owner,
             connection_owner_initialization: Arc::new(AsyncMutex::new(())),
+            project_programs: Default::default(),
             connection_owner_verification: Arc::default(),
             remote_comment_scope_cache: Arc::new(Mutex::new(None)),
             portable_scope: Arc::new(Mutex::new(None)),

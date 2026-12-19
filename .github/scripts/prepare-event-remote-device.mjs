@@ -55,6 +55,7 @@ try {
     dshRoot: resolve("wework/dsh"),
     nodeExecutable: process.execPath,
     destination: join(directory, "connection-runtime"),
+    preparedCollectors: join(artifact, "e2e-client", "collectors"),
   });
   await rm(unpacked, { recursive: true });
   await cp(

@@ -5,6 +5,7 @@ import { copyFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
+import { packageCollectors } from './lib/package-collectors.mjs'
 
 const outputDirectory = process.argv[2]
 if (!outputDirectory) throw new Error('A desktop E2E client output directory is required')
@@ -47,3 +48,5 @@ await copyFile(
   createRequire(import.meta.url).resolve('tiktoken/tiktoken_bg.wasm'),
   resolve(outputDirectory, 'tiktoken_bg.wasm')
 )
+// Consumer shards assemble device deliveries without installing the workspace toolchain.
+await packageCollectors(resolve(outputDirectory, 'collectors'))

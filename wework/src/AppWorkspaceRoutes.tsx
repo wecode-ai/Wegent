@@ -20,10 +20,8 @@ import { useAuth } from '@/features/auth/useAuth'
 import { WorkbenchProvider } from '@/features/workbench/WorkbenchProvider'
 import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnership'
 import { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
-import {
-  createDefaultWorkbenchServices,
-  type WorkbenchServices,
-} from '@/features/workbench/workbenchServices'
+import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import { useResolvedWorkbenchServices } from '@/features/workbench/useWorkbenchServiceGraph'
 import { ReplyPredictionCoordinator } from '@/features/reply-predictions/ReplyPredictionCoordinator'
 import { OidcCallbackPage } from '@/pages/OidcCallbackPage'
 import { LoginPage } from '@/pages/LoginPage'
@@ -458,41 +456,7 @@ export function AppRoutes({
     user
   )
   const lifecycleStore = useMemo(() => new RuntimeTaskLifecycleStore(ownershipKey), [ownershipKey])
-  const workbenchIdentityId = workbenchIdentity?.id
-  const workbenchIdentityName = workbenchIdentity?.user_name
-  const workbenchIdentityEmail = workbenchIdentity?.email
-  const runtimeServiceUser = useMemo<User | undefined>(
-    () =>
-      workbenchIdentityId !== undefined
-        ? {
-            id: workbenchIdentityId,
-            user_name: workbenchIdentityName ?? '',
-            email: workbenchIdentityEmail ?? '',
-          }
-        : undefined,
-    [workbenchIdentityEmail, workbenchIdentityId, workbenchIdentityName]
-  )
-  const services = useMemo(
-    () =>
-      createDefaultWorkbenchServices({
-        isConnected: cloudConnection.isConnected,
-        backendUrl: cloudConnection.backendUrl,
-        apiBaseUrl: cloudConnection.apiBaseUrl,
-        socketBaseUrl: cloudConnection.socketBaseUrl,
-        socketPath: cloudConnection.socketPath,
-        token: cloudConnection.token,
-        user: runtimeServiceUser,
-      }),
-    [
-      cloudConnection.apiBaseUrl,
-      cloudConnection.backendUrl,
-      cloudConnection.isConnected,
-      cloudConnection.socketBaseUrl,
-      cloudConnection.socketPath,
-      cloudConnection.token,
-      runtimeServiceUser,
-    ]
-  )
+  const services = useResolvedWorkbenchServices(workbenchIdentity, cloudConnection)
   const routeSession = useMemo(
     () => createAppRouteSession({ tabs: tabsSession, lifecycleStore }),
     [tabsSession, lifecycleStore]

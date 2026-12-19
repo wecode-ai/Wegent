@@ -1,6 +1,9 @@
 import { createContext } from 'react'
+import type { SocketAccount } from '@wegent/chat-core'
 import type { User } from '@/types/api'
 import type { CloudConnectionSnapshot } from './cloudConnectionStorage'
+
+export const CLOUD_AUTHORIZATION_EXPIRED = 'Authorization session expired or not found'
 
 export interface CloudAuthorizationHandle {
   closed?: Promise<void>
@@ -22,6 +25,7 @@ export interface CloudConnectionContextValue extends CloudConnectionSnapshot {
   managedPlugins?: ManagedPluginControls
   isConnected: boolean
   serviceKey: string
+  accountSession?: SocketAccount
   getTokenForAccount?: (apiBaseUrl: string | undefined, userId: number | undefined) => string | null
   connectWithAuthorization: (
     backendUrl: string,
