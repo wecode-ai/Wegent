@@ -36,6 +36,7 @@ async fn run() -> Result<(), wegent_backend_rs::BoxError> {
     if !command.is_empty() {
         return database_command(&command).await;
     }
+    wegent_backend_rs::config::InternalChatConfig::from_env().require_service_token()?;
     let config = HybridConfig::from_env()?;
     let state = Arc::new(build_prepared_app_state().await?);
     use wegent_backend_rs::dingtalk_chatbot_runtime::{DefaultStaffMapper, serve_with_dingtalk};

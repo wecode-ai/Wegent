@@ -32,9 +32,10 @@ from shared.models import ExecutionRequest
     ],
 )
 async def test_background_dispatch_closes_client_without_replaying(
-    outcome, is_subscription: bool
+    outcome, is_subscription: bool, monkeypatch
 ) -> None:
     """Use the production SDK retry policy and send each background POST once."""
+    monkeypatch.setattr(settings, "INTERNAL_SERVICE_TOKEN", "service-token")
     requests = []
     clients = []
 
@@ -85,6 +86,10 @@ async def test_background_dispatch_closes_client_without_replaying(
         assert len(requests) == 1
         authorization = requests[0].headers["authorization"]
         if is_subscription:
+            assert (
+                requests[0].headers["x-wegent-internal-authorization"]
+                == "Bearer service-token"
+            )
             scheme, token = authorization.split(" ", 1)
             assert scheme == "WegentExecutorBinding"
             claims = jwt.decode(
@@ -98,7 +103,7 @@ async def test_background_dispatch_closes_client_without_replaying(
                 "user_id": 303,
             }
         else:
-            assert authorization == "Bearer dummy"
+            assert authorization == "Bearer service-token"
         assert len(clients) == 1
         assert clients[0].is_closed()
     finally:
