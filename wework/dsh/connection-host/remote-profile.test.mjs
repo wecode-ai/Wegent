@@ -87,6 +87,7 @@ test('remote profiles use only delivered code, isolate owners and preserve state
     const other = await prepareRemoteConnectionProfile({ ...options, ownerId: 8 })
     assert.notEqual(other.environment.DSH_HOME, first.environment.DSH_HOME)
     assert.equal(first.environment.WEWORK_CONNECTION_OWNER_ID, '7')
+    assert.equal(first.environment.WEWORK_CONNECTION_RUNTIME_ROOT, options.runtimeRoot)
     assert.equal(other.environment.WEWORK_CONNECTION_OWNER_ID, '8')
     assert.equal(first.environment.WEGENT_AUTH_TOKEN, undefined)
     assert.equal(first.environment.OPENAI_API_KEY, undefined)
@@ -218,6 +219,16 @@ test('a delivered connection runtime survives relocation and cannot overwrite a 
       join(deliveredProvider, 'absolute-helpers'),
       process.platform === 'win32' ? 'junction' : 'dir'
     )
+    const coordinator = join(dshRoot, 'coordination-runtime')
+    await mkdir(coordinator)
+    await writeFile(
+      join(coordinator, 'package.json'),
+      JSON.stringify({ name: '@wegent/dsh-coordination-runtime', version: '0.1.0' })
+    )
+    await cp(
+      new URL('../coordination-runtime/remote-worker.js', import.meta.url),
+      join(coordinator, 'remote-worker.js')
+    )
     const destination = join(root, 'delivery')
     const input = {
       runtimeRoot: options.runtimeRoot,
@@ -256,6 +267,15 @@ test('a delivered connection runtime survives relocation and cannot overwrite a 
         ),
         'export const portable = true\n'
       )
+    assert.deepEqual(profileManifest.dsh.profile.bundles, [
+      '@wegent/dsh-connection-host',
+      '@test/documents',
+    ])
+    const deliveredCoordinator = delivered.packageRoots.find(
+      path => path === join(moved, 'packages', 'coordination-runtime')
+    )
+    assert.ok(deliveredCoordinator, 'The personal coordination worker must ship with the delivery')
+    await access(join(deliveredCoordinator, 'remote-worker.js'))
     const persisted = await readFile(join(moved, 'connection-runtime.json'), 'utf8')
     assert.equal(persisted.includes(root), false)
   } finally {

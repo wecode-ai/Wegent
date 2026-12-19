@@ -1,4 +1,4 @@
-import { showAllCollaborationIssues } from '../modules/collaboration-board-flows.mjs'
+import { inArchive, showAllCollaborationIssues } from '../modules/collaboration-board-flows.mjs'
 import assert from 'node:assert/strict'
 import { withLegacyBoardGrouping } from '../modules/base-board-status-grouping.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
@@ -31,6 +31,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
   let project
   let milestone
   let issue
+  const inboxIssues = []
   const request = async (path, method = 'GET', body, expectedStatus, token = cloud.authToken) => {
     const response = await fetch(`${cloud.backendUrl}${path}`, {
       method,
@@ -303,6 +304,14 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         status: 'pending',
       })
       await request(`/api/v1/loop-items/${hidden.id}`, 'DELETE')
+      for (const title of ['Inbox Issue to archive A', 'Inbox Issue to archive B']) {
+        inboxIssues.push(
+          await request(`/api/v1/cloud-projects/${project.id}/loop-items`, 'POST', {
+            title,
+            status: 'inbox',
+          })
+        )
+      }
       const archivedUnfinished = (await request(path))[0]
       assert.equal(archivedUnfinished.closed_issues, 1)
       assert.equal(archivedUnfinished.open_issues, 1)
@@ -367,6 +376,40 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       assert.equal(preserved.title, issue.title)
       assert.equal(preserved.milestone_id, null)
 
+      await selectCollaborationProjectView(control, CONTENT, 'table')
+      for (const item of inboxIssues) {
+        assert.equal(item.status, 'inbox')
+        const checkbox = scoped(`collaboration-issue-table-select-${item.id}`)
+        await control.command('clickWhenEnabled', checkbox)
+        await control.command('waitFor', `${checkbox}[aria-checked="true"]`)
+      }
+      await control.command('clickWhenEnabled', scoped('collaboration-issue-table-batch-delete'))
+      await control.command('clickWhenEnabled', scoped('collaboration-issue-archive-confirm'))
+      for (const item of inboxIssues) {
+        await control.command('waitFor', scoped(`collaboration-issue-table-row-${item.id}`), {
+          visible: false,
+        })
+      }
+      await selectCollaborationProjectView(control, CONTENT, 'board')
+      await control.command('clickWhenEnabled', scoped('collaboration-issue-archive-open'))
+      for (const item of inboxIssues) {
+        const archivedRow = inArchive(`collaboration-archived-issue-${item.id}`)
+        await control.command('waitFor', archivedRow, { text: item.title, visible: true })
+        await control.command(
+          'clickWhenEnabled',
+          inArchive(`collaboration-archived-issue-restore-${item.id}`)
+        )
+        await control.command('waitFor', archivedRow, { visible: false })
+        assert.equal((await request(`/api/v1/loop-items/${item.id}`)).status, 'inbox')
+      }
+      await control.command('click', inArchive('collaboration-issue-archive-drawer-close'))
+      await selectCollaborationProjectView(control, CONTENT, 'table')
+      for (const item of inboxIssues) {
+        await control.command('waitFor', scoped(`collaboration-issue-table-row-${item.id}`), {
+          visible: true,
+        })
+      }
+
       await selectCollaborationDomain(control, CONTENT, 'local')
       await createLocalCollaborationProject(control, CONTENT, `Local milestones ${process.pid}`)
       const localProject = (await requestExecutor(control, 'projects.list', {}, uiTimeoutMs)).find(
@@ -374,6 +417,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       )
       assert.ok(localProject)
       await configureFirstProjectExecutionEnvironment(control, CONTENT, uiTimeoutMs)
+      await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)
       await openMilestones(control)
       await control.command('waitFor', scoped('milestones-page'), { text: '暂无里程碑' })
       await captureScreenshot(control, 'milestones-04-local-empty.png', 'body')
@@ -458,15 +502,20 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       const [description] = JSON.parse(
         await control.command('getElementMetrics', `${CONTENT} .task-detail-workspace-description`)
       )
-      const [children] = JSON.parse(
-        await control.command('getElementMetrics', scoped('issue-hierarchy-summary'))
+      const [addChild] = JSON.parse(
+        await control.command('getElementMetrics', scoped('issue-hierarchy-add-child'))
+      )
+      assert.equal(
+        await control.command('getElementCount', scoped('cloud-todo-toggle-children')),
+        '0',
+        'Empty child Issues section must stay hidden until a child Issue exists'
       )
       assert.ok(
-        properties && description && children,
-        'Expected properties, body and child section'
+        properties && description && addChild,
+        'Expected properties, add-child action and body'
       )
-      assert.ok(properties.bottom <= description.top + 1, 'Properties must precede the body')
-      assert.ok(description.bottom <= children.top + 1, 'Child Issues must follow the body')
+      assert.ok(properties.bottom <= addChild.top + 1, 'Properties must precede add-child action')
+      assert.ok(addChild.bottom <= description.top + 1, 'Add-child action must precede the body')
       await captureScreenshot(control, 'milestones-06-local-issue-assignment.png', 'body')
       await control.command('click', scoped('cloud-todo-detail-close'))
       await openMilestones(control)
@@ -511,16 +560,16 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       await control.command('waitFor', scoped(`milestone-${localId}`), { text: '100%' })
       await control.command('click', scoped(`milestone-open-${localId}`))
       await control.command('click', scoped('milestone-view-archive'))
-      await control.command('waitFor', scoped(`collaboration-archived-issue-${localIssue}`))
+      await control.command('waitFor', inArchive(`collaboration-archived-issue-${localIssue}`))
       await captureScreenshot(control, 'milestones-08b-local-archived-completion.png', 'body')
       await control.command(
         'clickWhenEnabled',
-        scoped(`collaboration-archived-issue-restore-${localIssue}`)
+        inArchive(`collaboration-archived-issue-restore-${localIssue}`)
       )
-      await control.command('waitFor', scoped(`collaboration-archived-issue-${localIssue}`), {
+      await control.command('waitFor', inArchive(`collaboration-archived-issue-${localIssue}`), {
         visible: false,
       })
-      await control.command('click', scoped('collaboration-issue-archive-drawer-close'))
+      await control.command('click', inArchive('collaboration-issue-archive-drawer-close'))
       await control.command('click', scoped('milestones-back'))
       await control.command('waitFor', scoped(`milestone-${localId}`), { text: '100%' })
       await control.command('click', scoped('milestone-create'))
@@ -613,6 +662,30 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       await control.command('waitFor', scoped(`cloud-todo-card-milestone-${localIssue}`), {
         text: '协作交付目标',
       })
+      await control.command('click', scoped(`cloud-todo-card-${localIssue}`))
+      await control.command('waitFor', scoped('cloud-todo-toggle-children'), {
+        timeoutMs: uiTimeoutMs,
+      })
+      if (
+        (await control.command('getAttribute', scoped('cloud-todo-toggle-children'), {
+          value: 'aria-expanded',
+        })) !== 'true'
+      ) {
+        await control.command('click', scoped('cloud-todo-toggle-children'))
+      }
+      await control.command('clickWhenEnabled', scoped('issue-children-add-child'))
+      await control.command('waitFor', scoped('cloud-todo-create-confirm'), {
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.equal(
+        await control.command('getAttribute', scoped('cloud-todo-create-parent'), {
+          value: 'data-value',
+        }),
+        localIssue,
+        'Child-list action must preselect its parent'
+      )
+      await control.command('click', scoped('cloud-todo-modal-close'))
+      await control.command('click', scoped('cloud-todo-detail-close'))
       await assertToolbarTypography(control)
       await selectCollaborationProjectView(control, CONTENT, 'milestones')
       await control.command('waitFor', scoped('milestones-back'))

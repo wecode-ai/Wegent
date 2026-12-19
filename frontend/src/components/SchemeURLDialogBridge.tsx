@@ -4,14 +4,16 @@
 
 'use client'
 
-import { useEffect, useCallback, useState } from 'react'
+import { useEffect, useCallback, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 
 import { useToast } from '@/hooks/use-toast'
+import { ToastAction } from '@/components/ui/toast'
 import { useTranslation } from '@/hooks/useTranslation'
 import { paths } from '@/config/paths'
 import { getCodingEntryHref, openNavigationHref } from '@/config/coding-route'
 import { taskApis } from '@/apis/tasks'
+import { userApis } from '@/apis/user'
 import { getRegisteredModal } from '@/lib/scheme/modal-registry'
 import { McpProviderConfigDialog } from '@/features/settings/components/McpProviderConfigDialog'
 import ConnectorOAuthDialog from '@/features/settings/components/ConnectorOAuthDialog'
@@ -38,6 +40,17 @@ export default function SchemeURLDialogBridge() {
   const [connectorOAuthSlug, setConnectorOAuthSlug] = useState<string>('')
   const [isConnectorOAuthOpen, setIsConnectorOAuthOpen] = useState(false)
   const [activeModal, setActiveModal] = useState<OpenDialogDetail | null>(null)
+  const authorizationRequest = useRef(0)
+  const dismissAuthorizationToast = useRef<(() => void) | null>(null)
+  const personalMcpOperations = useRef(new Map<string, Promise<void>>())
+
+  useEffect(
+    () => () => {
+      authorizationRequest.current += 1
+      dismissAuthorizationToast.current?.()
+    },
+    []
+  )
 
   const getCurrentTaskId = useCallback((): number | null => {
     if (typeof window === 'undefined') return null
@@ -53,6 +66,62 @@ export default function SchemeURLDialogBridge() {
     const taskId = Number(taskIdStr)
     return isNaN(taskId) ? null : taskId
   }, [])
+
+  const openMcpAuthorization = useCallback(
+    async function lookup(source: { slug: string } | { provider: string; service: string }) {
+      const request = ++authorizationRequest.current
+      const href = window.location.href
+      const isCurrent = () =>
+        request === authorizationRequest.current && href === window.location.href
+      setIsMcpProviderConfigOpen(false)
+      setIsConnectorOAuthOpen(false)
+      dismissAuthorizationToast.current?.()
+      const pending = toast({ title: t('common:loading'), duration: Infinity })
+      dismissAuthorizationToast.current = pending.dismiss
+      try {
+        const target =
+          'slug' in source
+            ? await userApis.getConnectorAuthorizationTarget(source.slug)
+            : await userApis.getMcpAuthorizationTarget(source.provider, source.service)
+        if (!isCurrent()) return
+        if (target.type === 'connector') {
+          setConnectorOAuthSlug(target.slug)
+          setIsConnectorOAuthOpen(true)
+        } else if (target.type === 'personal' && 'provider' in source) {
+          setMcpProviderId(source.provider)
+          setMcpProviderServiceId(source.service)
+          setIsMcpProviderConfigOpen(true)
+        } else {
+          toast({
+            variant: 'destructive',
+            title: t('common:integrations.connector_apps.unavailable'),
+          })
+        }
+      } catch {
+        if (!isCurrent()) return
+        const retry = t('common:integrations.connector_apps.retry')
+        dismissAuthorizationToast.current = toast({
+          variant: 'destructive',
+          title: t('common:integrations.connector_apps.load_failed'),
+          action: (
+            <ToastAction
+              altText={retry}
+              className="min-h-11 min-w-11 md:min-h-0 md:min-w-0"
+              data-testid="retry-mcp-authorization-lookup"
+              onClick={() => {
+                if (isCurrent()) void lookup(source)
+              }}
+            >
+              {retry}
+            </ToastAction>
+          ),
+        }).dismiss
+      } finally {
+        pending.dismiss()
+      }
+    },
+    [t, toast]
+  )
 
   const handleOpenDialog = useCallback(
     (e: Event) => {
@@ -112,9 +181,9 @@ export default function SchemeURLDialogBridge() {
         const serviceParam = params.service
         const providerId = Array.isArray(providerParam) ? providerParam[0] : providerParam
         const serviceId = Array.isArray(serviceParam) ? serviceParam[0] : serviceParam
-        setMcpProviderId(typeof providerId === 'string' && providerId ? providerId : 'dingtalk')
-        setMcpProviderServiceId(typeof serviceId === 'string' && serviceId ? serviceId : 'docs')
-        setIsMcpProviderConfigOpen(true)
+        const provider = typeof providerId === 'string' && providerId ? providerId : 'dingtalk'
+        const service = typeof serviceId === 'string' && serviceId ? serviceId : 'docs'
+        void openMcpAuthorization({ provider, service })
         return
       }
 
@@ -129,8 +198,7 @@ export default function SchemeURLDialogBridge() {
           })
           return
         }
-        setConnectorOAuthSlug(slug)
-        setIsConnectorOAuthOpen(true)
+        void openMcpAuthorization({ slug })
         return
       }
 
@@ -211,7 +279,7 @@ export default function SchemeURLDialogBridge() {
 
       toast({ title: `Scheme dialog not implemented: ${dialogType || 'unknown'}` })
     },
-    [getCurrentTaskId, router, t, toast]
+    [getCurrentTaskId, openMcpAuthorization, router, t, toast]
   )
 
   const handleExportEvent = useCallback(
@@ -276,12 +344,16 @@ export default function SchemeURLDialogBridge() {
 
   return (
     <>
-      <McpProviderConfigDialog
-        open={isMcpProviderConfigOpen}
-        onOpenChange={setIsMcpProviderConfigOpen}
-        providerId={mcpProviderId}
-        serviceId={mcpProviderServiceId}
-      />
+      {isMcpProviderConfigOpen ? (
+        <McpProviderConfigDialog
+          key={`${mcpProviderId}/${mcpProviderServiceId}`}
+          open={true}
+          onOpenChange={setIsMcpProviderConfigOpen}
+          providerId={mcpProviderId}
+          serviceId={mcpProviderServiceId}
+          pendingOperations={personalMcpOperations.current}
+        />
+      ) : null}
       <ConnectorOAuthDialog
         open={isConnectorOAuthOpen}
         slug={connectorOAuthSlug}

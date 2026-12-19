@@ -1,3 +1,7 @@
+import {
+  handleAssistantReviewRequest,
+  verifyAssistantTeam,
+} from '../modules/verify-assistant-team.mjs'
 import { createDesktopScenario as createReview } from './stand-in-profile-with-review.scenario.mjs'
 import { createDesktopScenario as createSharedSettings } from './stand-in-shared-settings.scenario.mjs'
 import { withScheduleUpdate } from '../modules/stand-in-schedule-update.mjs'
@@ -13,11 +17,27 @@ export function createDesktopScenario(options) {
     }
   )
   const sharedSettings = createSharedSettings(options)
+  let cloud
+  let assistantOwnerToken
   return {
     ...scheduledContext,
+    setCloudEnvironment(environment, token) {
+      cloud = environment
+      assistantOwnerToken = token
+      scheduledContext.setCloudEnvironment?.(environment, token)
+    },
+    async handleHttp(req, res, url) {
+      return (
+        (await handleAssistantReviewRequest(req, res, url)) ||
+        scheduledContext.handleHttp(req, res, url)
+      )
+    },
     async verify(control) {
       await scheduledContext.verify(control)
-      await sharedSettings.verify(control)
+      await options.measureCheckpoint('stand-in-shared-settings', () =>
+        sharedSettings.verify(control)
+      )
+      await verifyAssistantTeam(control, { ...options, cloud, assistantOwnerToken })
     },
   }
 }

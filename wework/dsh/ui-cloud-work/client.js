@@ -4,6 +4,34 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'wework'],
       apply(ctx) {
+        ctx.slots.inject('wework.settings.page', () =>
+          ctx.wework.contributions.register(ctx, 'wework.settings.page', {
+            id: 'connections',
+            path: '/settings/connections',
+            icon: 'globe-2',
+            labelKey: 'settings_nav_connections',
+            label: '云端连接',
+            category: 'personal',
+            categoryLabelKey: 'settings_category_personal',
+            categoryLabel: '个人',
+            order: 101,
+            module: 'plugins/wework-ui-connections-settings.js',
+          })
+        )
+        ctx.slots.inject('wework.settings.page', () =>
+          ctx.wework.contributions.register(ctx, 'wework.settings.page', {
+            id: 'external-systems',
+            path: '/settings/external-systems',
+            icon: 'globe-2',
+            labelKey: 'settings_nav_external_systems',
+            label: '外部系统',
+            category: 'integrations',
+            categoryLabelKey: 'settings_category_integrations',
+            categoryLabel: '集成',
+            order: 114,
+            module: 'plugins/wework-ui-external-systems.js',
+          })
+        )
         ctx.slots.inject('wework.route', () =>
           ctx.wework.contributions.register(ctx, 'wework.route', {
             id: 'cloud-work.root',

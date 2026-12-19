@@ -27,6 +27,8 @@ use std::sync::Arc;
 pub struct AuthServices {
     pub auth: config::AuthConfig,
     pub mysql: brz_mysql::MysqlService,
+    /// Anonymous login may skip the bootstrap read once startup found no pending setup.
+    pub admin_password_setup_required_at_startup: Option<bool>,
     pub jwt_secret_keys: Vec<Arc<str>>,
     pub jwt_algorithm: String,
     pub internal_chat: config::InternalChatConfig,

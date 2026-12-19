@@ -23,6 +23,9 @@ pub struct CollaborativeProject {
 
 pub fn access_sql(user_id: i32, project_id: Option<i64>, workspace_id: Option<i64>) -> String {
     let sql = include_str!("collaboration_access.sql")
+        .replace("{parent_filter}", "")
+        .replace("{membership_filter}", "")
+        .replace("{candidate_filter}", "")
         .replace("{columns}", LOOP_ITEMS_COLUMNS)
         .replace("{user_id}", &user_id.to_string())
         .replace(
@@ -38,6 +41,35 @@ pub fn access_sql(user_id: i32, project_id: Option<i64>, workspace_id: Option<i6
                 .unwrap_or_default(),
         );
     format!("{sql} ORDER BY loop_items.updated_at DESC, loop_items.id")
+}
+
+/// Limit project and membership lookups to the requested IDs and their parents.
+pub fn access_sql_for_project_ids(user_id: i32, project_ids: &[i64]) -> String {
+    // The caller has parsed every project identifier as a signed integer.
+    let ids = project_ids
+        .iter()
+        .map(i64::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let quoted = project_ids
+        .iter()
+        .map(|id| format!("'{id}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    include_str!("collaboration_access.sql")
+        .replace("{columns}", LOOP_ITEMS_COLUMNS)
+        .replace("{user_id}", &user_id.to_string())
+        .replace("{parent_filter}", &format!(" AND resource_id IN ({ids})"))
+        .replace(
+            "{membership_filter}",
+            &format!("AND ((resource_type='CloudProject' AND resource_id IN ({ids})) OR (resource_type='Workspace' AND resource_id IN (SELECT workspace_id FROM parents)))"),
+        )
+        .replace(
+            "{candidate_filter}",
+            &format!(" AND loop_items.id IN ({quoted})"),
+        )
+        .replace("{project_filter}", "")
+        .replace("{workspace_filter}", "")
 }
 
 pub struct AuthorizedProject {
@@ -95,6 +127,23 @@ pub async fn authorized_projects_on(
     let rows: Vec<MysqlRow> = query
         .fetch_all(access_sql(user_id, project_id, workspace_id), ())
         .await?;
+    project_access_rows(rows)
+}
+
+pub(super) async fn authorized_project_on(
+    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    user_id: i32,
+    project_id: i64,
+) -> Result<Option<AuthorizedProject>, brz_mysql::MysqlError> {
+    let rows = query
+        .fetch_all(access_sql_for_project_ids(user_id, &[project_id]), ())
+        .await?;
+    Ok(project_access_rows(rows)?.into_iter().next())
+}
+
+fn project_access_rows(
+    rows: Vec<MysqlRow>,
+) -> Result<Vec<AuthorizedProject>, brz_mysql::MysqlError> {
     rows.into_iter()
         .map(|row| {
             let workspace_id: i64 = row.get_required("workspace_id")?;
@@ -186,7 +235,7 @@ mod tests {
                 project_key: Some("CP".to_owned()),
                 name: Some("Restricted project".to_owned()),
                 description: None,
-                created_by_user_id: 7,
+                created_by_user_id: Some(7),
                 status: "active".to_owned(),
                 version: 1,
                 created_at: None,
@@ -246,7 +295,7 @@ mod tests {
             None,
             vec![json!({"type": "direct", "role": "Developer"})],
         );
-        access.project.created_by_user_id = 8;
+        access.project.created_by_user_id = Some(8);
         access.public = true;
         let body = serde_json::to_value(access.response(7, "guest")).unwrap();
         assert_eq!(body["access_role"], "Developer");

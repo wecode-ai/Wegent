@@ -5,6 +5,7 @@ import {
   createRuntimeConversationStreamHandlers,
   type RuntimeConversationStreamHandlers,
 } from './runtimePaneMessages'
+import { clearRuntimeTokenMetrics } from '@wegent/chat-core/runtime-token-metrics'
 
 interface Registration {
   active: boolean
@@ -15,6 +16,8 @@ interface Registration {
 
 interface Coordinator {
   registrations: Map<symbol, Registration>
+  preferred: Registration | null
+  activeCount: number
   nextOrder: number
   sourceStream: WorkbenchServices['chatStream'] | null
   unsubscribe: (() => void) | null
@@ -22,6 +25,8 @@ interface Coordinator {
 
 const coordinator: Coordinator = {
   registrations: new Map(),
+  preferred: null,
+  activeCount: 0,
   nextOrder: 1,
   sourceStream: null,
   unsubscribe: null,
@@ -48,9 +53,13 @@ export function registerRuntimeConversationStream(
     handlers,
     order: coordinator.nextOrder++,
   })
+  if (active) coordinator.activeCount++
   ensureSubscription()
   logCoordinatorStage('registered')
   const unregister = () => {
+    const registration = coordinator.registrations.get(token)
+    if (!registration) return
+    if (registration.active) coordinator.activeCount--
     coordinator.registrations.delete(token)
     ensureSubscription()
     logCoordinatorStage('unregistered')
@@ -63,8 +72,10 @@ export function registerRuntimeConversationStream(
     ) {
       const registration = coordinator.registrations.get(token)
       if (!registration) return
-      registration.chatStream = nextStream
       registration.handlers = nextHandlers
+      if (registration.chatStream === nextStream && registration.active === nextActive) return
+      if (registration.active !== nextActive) coordinator.activeCount += nextActive ? 1 : -1
+      registration.chatStream = nextStream
       registration.active = nextActive
       // Metadata updates retain both provider order and the existing parser subscription.
       ensureSubscription()
@@ -74,6 +85,7 @@ export function registerRuntimeConversationStream(
 
 function ensureSubscription(): void {
   const source = preferredRegistration()
+  coordinator.preferred = source
   if (coordinator.unsubscribe && coordinator.sourceStream === source?.chatStream) return
   disposeSubscription()
   if (!source) return
@@ -106,12 +118,8 @@ function preferredRegistration(): Registration | null {
 }
 
 function activeHandlers(coordinator: Coordinator): RuntimeConversationStreamHandlers | undefined {
-  let selected: Registration | undefined
-  for (const registration of coordinator.registrations.values()) {
-    if (!registration.active || (selected && selected.order > registration.order)) continue
-    selected = registration
-  }
-  return selected?.handlers
+  const source = coordinator.preferred
+  return source?.active ? source.handlers : undefined
 }
 
 function createDelegatingHandlers(coordinator: Coordinator): ChatStreamHandlers {
@@ -121,6 +129,8 @@ function createDelegatingHandlers(coordinator: Coordinator): ChatStreamHandlers 
     onAssistantStart: (...args) => activeHandlers(coordinator)?.onAssistantStart?.(...args),
     onAssistantFirstToken: (...args) =>
       activeHandlers(coordinator)?.onAssistantFirstToken?.(...args),
+    onAssistantOutputDelta: (...args) =>
+      activeHandlers(coordinator)?.onAssistantOutputDelta?.(...args),
     onAssistantResponseSize: (...args) =>
       activeHandlers(coordinator)?.onAssistantResponseSize?.(...args),
     onAssistantSettled: (...args) => {
@@ -129,6 +139,10 @@ function createDelegatingHandlers(coordinator: Coordinator): ChatStreamHandlers 
     },
     onContextUsageUpdated: (...args) =>
       activeHandlers(coordinator)?.onContextUsageUpdated?.(...args),
+    onAssistantUsageUpdated: (...args) =>
+      activeHandlers(coordinator)?.onAssistantUsageUpdated?.(...args),
+    onAssistantGenerationStarted: (...args) =>
+      activeHandlers(coordinator)?.onAssistantGenerationStarted?.(...args),
     onSubagentActivity: (...args) => activeHandlers(coordinator)?.onSubagentActivity?.(...args),
     onRuntimeTaskTitleUpdated: (...args) =>
       activeHandlers(coordinator)?.onRuntimeTaskTitleUpdated?.(...args),
@@ -140,6 +154,11 @@ function createDelegatingHandlers(coordinator: Coordinator): ChatStreamHandlers 
     onRuntimePlanUpdated: (...args) => activeHandlers(coordinator)?.onRuntimePlanUpdated?.(...args),
     onRuntimeTransportReplaced: (...args) =>
       activeHandlers(coordinator)?.onRuntimeTransportReplaced?.(...args),
+    onAssistantRecovered: (...args) => {
+      const [address] = args
+      activeHandlers(coordinator)?.onAssistantRecovered?.(...args)
+      clearRuntimeTokenMetrics(address)
+    },
   })
 }
 
@@ -148,9 +167,8 @@ function logCoordinatorStage(action: string, details: Record<string, unknown> = 
   logRuntimeTaskCreateStage('runtime-stream-owner', {
     action,
     registrations: coordinator.registrations.size,
-    activeRegistrations: [...coordinator.registrations.values()].filter(entry => entry.active)
-      .length,
-    sourceOrder: preferredRegistration()?.order ?? null,
+    activeRegistrations: coordinator.activeCount,
+    sourceOrder: coordinator.preferred?.order ?? null,
     subscribed: coordinator.unsubscribe !== null,
     ...details,
   })

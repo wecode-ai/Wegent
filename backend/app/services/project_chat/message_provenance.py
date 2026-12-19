@@ -14,6 +14,7 @@ SHARED_METADATA_KEYS = frozenset(
         "stand_in_reply_to",
         "execution_dispatch",
         "collaboration_public_reply",
+        "public_execution_reply",
         "collaboration_turn_start",
         "collaboration_guidance",
         "collaboration_execution_activity_id",
@@ -78,7 +79,12 @@ def shared_project_chat_message(message: dict[str, Any]) -> dict[str, Any]:
         if shared.get("type") == "text":
             shared["type"] = "agent_chunk"
     if "metadata" in shared:
-        shared["metadata"] = shared_message_metadata(shared["metadata"])
+        metadata = shared_message_metadata(shared["metadata"])
+        # The client resolves public reply text through a fresh Issue authorization.
+        if "public_execution_reply" in metadata:
+            del metadata["public_execution_reply"]
+            shared["content"] = ""
+        shared["metadata"] = metadata
     if "runtimeAddress" in shared:
         shared["runtimeAddress"] = None
         shared["traceState"] = (
@@ -176,6 +182,41 @@ def message_runtime_is_shared(db: Session, row: ProjectChatMessage) -> bool:
     return agent_metadata.get("visibility") != "private"
 
 
+def message_generation_source(sender_type: str, metadata: dict) -> str:
+    historical = bool(metadata.get("history_import") or metadata.get("imported_from"))
+    if historical:
+        return "human"
+    publication = metadata.get("assistant_publication")
+    if isinstance(publication, dict) and (
+        publication.get("verified") is True
+        or publication.get("source_verified") is True
+    ):
+        return "ai"
+    automation = metadata.get("automation_publication")
+    if (
+        sender_type == "user"
+        and isinstance(automation, dict)
+        and automation.get("device_owned") is True
+    ):
+        return "ai"
+    return {"user": "human", "agent": "ai"}.get(sender_type, "system")
+
+
+def automation_depth_source(sender_type: str, metadata: dict) -> str:
+    source = message_generation_source(sender_type, metadata)
+    publication = metadata.get("assistant_publication")
+    if (
+        source == "ai"
+        and isinstance(publication, dict)
+        and publication.get("verified") is True
+        and publication.get("published_by") == "human"
+    ):
+        # Human confirmation is a deliberate publication, but only genuine
+        # human-authored feedback resets an autonomous comment chain.
+        return "confirmed"
+    return source
+
+
 def message_provenance(db: Session, row: ProjectChatMessage) -> dict[str, object]:
     """Unconfirmed AI output never acquires authority from its own metadata."""
 
@@ -185,23 +226,12 @@ def message_provenance(db: Session, row: ProjectChatMessage) -> dict[str, object
     verified_publication = isinstance(assistant_publication, dict) and (
         assistant_publication.get("verified") is True
     )
-    verified_source = isinstance(assistant_publication, dict) and (
-        assistant_publication.get("source_verified") is True
-    )
     published_by = (
         assistant_publication.get("published_by")
         if verified_publication and isinstance(assistant_publication, dict)
         else None
     )
-    source = (
-        "human"
-        if historical
-        else (
-            "ai"
-            if verified_publication or verified_source
-            else {"user": "human", "agent": "ai"}.get(row.sender_type, "system")
-        )
-    )
+    source = message_generation_source(row.sender_type, metadata)
     actor_id = message_actor_id(db, row) if source != "system" else None
     actor = db.get(User, actor_id) if actor_id is not None else None
     name = actor.user_name if isinstance(actor, User) else None

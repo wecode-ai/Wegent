@@ -20,11 +20,33 @@ export async function initializeObservation(registry, providerId, source, option
   return { checkpoint, source: { ...freshSource, ...(boundary === undefined ? {} : { boundary }) } }
 }
 
+/** Collection demand must survive every transport and the event bus's query key. */
+export function collectionOptions(input) {
+  return {
+    ...(input.observationId && { observationId: input.observationId }),
+    force: input.force === true,
+    ...(input.includeReviewFeedback === true
+      ? { includeReviewFeedback: true, reviewFeedbackSince: input.reviewFeedbackSince }
+      : {}),
+  }
+}
+
 /** Drain a bounded provider cycle in Node; checkpoint and events commit together. */
-export async function collectObservation(registry, providerId, input, { signal } = {}) {
+export async function collectObservation(
+  registry,
+  providerId,
+  input,
+  { signal, publishProgress } = {}
+) {
   const events = []
   let checkpoint = input.checkpoint
   let resourceStates
+  const progress = () => ({ events, nextCheckpoint: checkpoint, hasMore: true, resourceStates })
+  const interrupted = error => ({
+    ...progress(),
+    errorCode: error.code ?? 'connection_collect_failed',
+    ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
+  })
   const maxPages =
     registry.entries?.get(providerId)?.provider.collectionPagination === 'staged' ? 8 : 1
   for (let page = 0; page < maxPages; page++) {
@@ -38,25 +60,17 @@ export async function collectObservation(registry, providerId, input, { signal }
           source: input.source,
           checkpoint: structuredClone(checkpoint),
           committedCheckpoint: structuredClone(input.checkpoint),
-          force: input.force === true,
+          ...collectionOptions(input),
         },
         { signal }
       )
     } catch (error) {
       signal?.throwIfAborted()
       if (page === 0) throw error
-      return {
-        events,
-        nextCheckpoint: checkpoint,
-        hasMore: true,
-        resourceStates,
-        errorCode: error.code ?? 'connection_collect_failed',
-        ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
-      }
+      return interrupted(error)
     }
     signal?.throwIfAborted()
-    if (events.length && events.length + result.events.length > 1000)
-      return { events, nextCheckpoint: checkpoint, hasMore: true, resourceStates }
+    if (events.length && events.length + result.events.length > 1000) return progress()
     events.push(...result.events)
     checkpoint = result.nextCheckpoint
     resourceStates = result.resourceStates ?? resourceStates
@@ -68,6 +82,7 @@ export async function collectObservation(registry, providerId, input, { signal }
         resourceStates,
         ...(Number.isSafeInteger(result.nextPollAt) ? { nextPollAt: result.nextPollAt } : {}),
       }
+    publishProgress?.(interrupted)
   }
-  return { events, nextCheckpoint: checkpoint, hasMore: true, resourceStates }
+  return progress()
 }

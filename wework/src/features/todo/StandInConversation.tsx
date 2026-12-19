@@ -1,7 +1,27 @@
-import { standInConversationTaskId } from '@/api/personalStandIn'
+import type { ScrollableMessageAreaProps } from '@wegent/collaboration/conversation'
+import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
+import { standInConversationTaskId, type StandInConversationScope } from '@/api/personalStandIn'
+import { useWorkbenchTaskReminders } from '@/features/workbench/runtimeTaskReminders'
+import type { PersonalAssistantDefinition } from '@/api/personalAssistantAccount'
 import type { StandInExecutorApi } from '@/api/standIn'
+import {
+  resolveConversationActiveModelState,
+  sameConversationActiveModelState,
+  type ConversationActiveModelState,
+} from '@/components/layout/workspace-panels/conversationModelControls'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { Button } from '@/components/ui/button'
+import { Tooltip } from '@/components/ui/tooltip'
+import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
+import {
+  applyRuntimeConversationAction,
+  removeRuntimeConversationTurn,
+} from '@/features/workbench/runtimeConversationCache'
+import {
+  useRuntimeTaskLifecycleSelection,
+  useRuntimeTaskLifecycleStore,
+  type RuntimeTaskLifecycleSnapshot,
+} from '@/features/workbench/runtimeTaskLifecycle'
 import { WorkbenchContext } from '@/features/workbench/useWorkbench'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -9,14 +29,17 @@ import { localRuntimeAttachments } from '@/lib/runtime-attachments'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
 import { createStandInOpenedReceipt } from '@/telemetry/standInOpenedReceipt'
-import type { RuntimeTaskAddress } from '@/types/api'
+import { modelSelectionFromRuntimeHandle } from '@/features/workbench/runtimeContextUsage'
+import type { ModelSelectionConfig, RuntimeTaskAddress, RuntimeTaskSummary } from '@/types/api'
 import {
   createAsyncResource,
   getIdleResourceSnapshot,
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
 import type { WorkspaceStandInSettings } from '@wegent/collaboration'
+import { composerIconActionDensity } from '@wegent/collaboration/controls/recipes'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { LayoutGrid } from 'lucide-react'
 import {
   useCallback,
   useContext,
@@ -32,7 +55,7 @@ import {
   standInDelegationsByMessage,
 } from './standInDelegatedBranches'
 import { StandInDelegatedWork } from './StandInDelegatedWork'
-import { StandInSidebarTaskList, type StandInSidebarTasks } from './StandInSidebarTaskList'
+import { StandInDelegationPopover, type StandInDelegationTasks } from './StandInDelegationPopover'
 import { useStandInConversationModel } from './useStandInConversationModel'
 
 export function StandInConversation({
@@ -42,16 +65,26 @@ export function StandInConversation({
   roleId,
   onOpenTask,
   active = true,
+  searchActive = active,
   hasPendingWork = false,
   draftRequest,
   onDraftRequestConsumed,
+  timelineItem,
   contentFooter,
-  delegationPanelOpen,
-  sidebarTasks,
+  templates,
+  showTemplates,
+  onSubmitWhileTemplatesOpen,
+  onOpenTemplates,
+  delegationPopover,
+  delegationTasks,
   renderDetails,
   settings,
   services,
   scope,
+  definition,
+  roleStopped,
+  stoppedActions,
+  readOnly: deviceReadOnly = false,
 }: {
   api: StandInExecutorApi
   userId: number
@@ -59,35 +92,131 @@ export function StandInConversation({
   roleId?: string
   onOpenTask?(address: RuntimeTaskAddress): Promise<void> | void
   active?: boolean
+  searchActive?: boolean
   hasPendingWork?: boolean
   draftRequest?: { id: number; text: string }
   onDraftRequestConsumed?(id: number): void
+  timelineItem?: ScrollableMessageAreaProps['timelineItem']
   contentFooter?: ReactNode
-  delegationPanelOpen?: boolean
-  sidebarTasks?: StandInSidebarTasks
+  templates?(composerTarget: HTMLElement | null, visible: boolean): ReactNode
+  showTemplates?: boolean
+  onSubmitWhileTemplatesOpen?(): void
+  onOpenTemplates?(trigger: HTMLElement, expanded: boolean): void
+  delegationPopover?: { anchor: HTMLElement; onClose(): void }
+  delegationTasks?: StandInDelegationTasks
   renderDetails?(activeBranches: ReturnType<typeof activeStandInBranchRows>): ReactNode
   settings?: Pick<WorkspaceStandInSettings, 'model' | 'modelOptions'>
   services?: WorkbenchServices
-  scope?: 'collaboration'
+  scope?: StandInConversationScope
+  definition?: PersonalAssistantDefinition
+  readOnly?: boolean
+  roleStopped?: boolean
+  stoppedActions?: ReactNode
 }) {
   const [recordOpened] = useState(createStandInOpenedReceipt)
   const openedIdentity = roleId ? 'role' : 'primary'
+  const readOnly = deviceReadOnly || Boolean(roleStopped)
   const { t } = useTranslation('common')
-  const taskId = standInConversationTaskId(userId, roleId, scope)
-  const [owner, setOwner] = useState(() => createConversationSource(api, deviceId, taskId))
-  if (owner.api !== api || owner.deviceId !== deviceId || owner.taskId !== taskId) {
-    const sameConversation = owner.deviceId === deviceId && owner.taskId === taskId
+  const identityTaskId = standInConversationTaskId(userId, roleId, scope)
+  const workbench = useContext(WorkbenchContext)
+  const lifecycleStore = useRuntimeTaskLifecycleStore()
+  const [owner, setOwner] = useState(() =>
+    createConversationSource(api, deviceId, identityTaskId, lifecycleStore)
+  )
+  if (
+    owner.api !== api ||
+    owner.deviceId !== deviceId ||
+    owner.taskId !== identityTaskId ||
+    owner.lifecycleStore !== lifecycleStore
+  ) {
+    const sameConversation = owner.deviceId === deviceId && owner.taskId === identityTaskId
     setOwner(
       createConversationSource(
         api,
         deviceId,
-        taskId,
+        identityTaskId,
+        lifecycleStore,
         sameConversation ? owner.resource.getSnapshot().data : undefined
       )
     )
   }
   const resource = owner.resource
-  const workbench = useContext(WorkbenchContext)
+  const remindOnUse = useCloudDeviceUpgradeReminder()
+  const { items: taskReminderItems } = useWorkbenchTaskReminders()
+  const isSharedConversation = Boolean(scope?.startsWith('shared:'))
+  const isPrimaryConversation = !scope && !roleId
+  const showModelSelector =
+    scope === 'collaboration' || isSharedConversation || (isPrimaryConversation && !settings?.model)
+  const devices = workbench?.state.devices
+  const aliases = useMemo(() => getUnambiguousWorkbenchDeviceAliases(devices ?? []), [devices])
+  const chatStream = (services ?? workbench?.services)?.chatStream
+  const reminderItemsByTaskKey = useMemo(() => {
+    const byKey = new Map<string, (typeof taskReminderItems)[number]>()
+    for (const item of taskReminderItems) {
+      const canonicalDevice = aliases.get(item.address.deviceId) ?? item.address.deviceId
+      const key = `${canonicalDevice}\0${item.address.taskId}`
+      if (!byKey.has(key)) byKey.set(key, item)
+    }
+    return byKey
+  }, [taskReminderItems, aliases])
+  const observedTaskId = resource.getSnapshot().data?.taskId ?? identityTaskId
+  const canonicalDeviceId = aliases.get(deviceId) ?? deviceId
+  const pipelineTask = reminderItemsByTaskKey.get(`${canonicalDeviceId}\0${observedTaskId}`)
+  const persistedTaskExists = Boolean(pipelineTask)
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const release = owner.subscribe(listener, persistedTaskExists)
+      const releaseWorkChanged = chatStream?.subscribe({
+        onRuntimeWorkChanged: event => {
+          const current = resource.getSnapshot().data?.taskId ?? identityTaskId
+          if (event.taskId !== current) return
+          if (
+            event.deviceId &&
+            (aliases.get(event.deviceId) ?? event.deviceId) !== (aliases.get(deviceId) ?? deviceId)
+          )
+            return
+          void owner.reload()
+        },
+      })
+      recordOpened('conversation', openedIdentity, active)
+      return () => {
+        releaseWorkChanged?.()
+        release()
+      }
+    },
+    [
+      owner,
+      resource,
+      persistedTaskExists,
+      chatStream,
+      aliases,
+      deviceId,
+      identityTaskId,
+      recordOpened,
+      openedIdentity,
+      active,
+    ]
+  )
+  const snapshot = useSyncExternalStore(subscribe, resource.getSnapshot, resource.getSnapshot)
+  const taskId = snapshot.data?.taskId ?? identityTaskId
+  const address = snapshot.data?.address
+  const detailActiveModel = useMemo<ConversationActiveModelState | undefined>(
+    () =>
+      snapshot.data ? detailActiveModelFromSnapshot(snapshot.data, address ?? null) : undefined,
+    [snapshot.data, address]
+  )
+  const selectActiveModel = useCallback(
+    (lifecycle: RuntimeTaskLifecycleSnapshot | null) =>
+      resolveConversationActiveModelState(detailActiveModel, address ? lifecycle?.task : null),
+    [detailActiveModel, address]
+  )
+  const confirmedActiveModel = useRuntimeTaskLifecycleSelection(
+    address ?? null,
+    selectActiveModel,
+    sameConversationActiveModelState
+  )
+  const persistedModelSelection = confirmedActiveModel?.selection ?? null
+  const hasComposerModel = showModelSelector || Boolean(settings?.model)
   const modelControls = useStandInConversationModel(
     services ?? workbench?.services,
     {
@@ -97,36 +226,31 @@ export function StandInConversation({
       prompt: '',
       version: 0,
     },
-    active
+    active && !readOnly && hasComposerModel,
+    isSharedConversation
+      ? { conversationKey: identityTaskId, selection: persistedModelSelection }
+      : undefined
   )
-  const showModelSelector = scope === 'collaboration'
-  const conversationModelControls =
+  const baseConversationModelControls =
     !showModelSelector && modelControls.unavailable
       ? {
           ...modelControls,
           unavailableReason: undefined,
           error: t('standIn.errors.conversation_profile_model_unavailable'),
         }
-      : modelControls
-  const aliases = getUnambiguousWorkbenchDeviceAliases(workbench?.state.devices ?? [])
-  const persistedTaskExists = Boolean(
-    workbench?.runtimeTaskReminders.items.some(
-      item =>
-        item.address.taskId === taskId &&
-        (aliases.get(item.address.deviceId) ?? item.address.deviceId) ===
-          (aliases.get(deviceId) ?? deviceId)
-    )
-  )
-  const subscribe = useCallback(
-    (listener: () => void) => {
-      const release = resource.subscribe(listener, persistedTaskExists)
-      recordOpened('conversation', openedIdentity, active)
-      return release
-    },
-    [resource, persistedTaskExists, recordOpened, openedIdentity, active]
-  )
-  const snapshot = useSyncExternalStore(subscribe, resource.getSnapshot, resource.getSnapshot)
-  const address = snapshot.data
+      : showModelSelector &&
+          modelControls.unavailable &&
+          !modelControls.loading &&
+          !modelControls.unavailableReason &&
+          !modelControls.error
+        ? {
+            ...modelControls,
+            error: t('standIn.errors.model_unavailable'),
+          }
+        : modelControls
+  const conversationModelControls = confirmedActiveModel
+    ? { ...baseConversationModelControls, confirmedActiveModel }
+    : baseConversationModelControls
   const roleBranches = useMemo(
     () =>
       createAsyncResource(
@@ -136,27 +260,49 @@ export function StandInConversation({
       ),
     [api, userId, deviceId, taskId]
   )
+  const roleDelegationEnabled =
+    !readOnly && scope !== 'collaboration' && !scope?.startsWith('shared:')
   const remoteBranches = useSyncExternalStore(
-    active && !scope && address ? roleBranches.subscribe : subscribeIdleResource,
+    active && roleDelegationEnabled && address ? roleBranches.subscribe : subscribeIdleResource,
     roleBranches.getSnapshot,
     getIdleResourceSnapshot
   )
-  const delegatedWork = scope
+  const delegatedWork = !roleDelegationEnabled
     ? []
     : selectStandInDelegatedWork(
-        workbench?.runtimeTaskReminders.items ?? [],
+        taskReminderItems,
         remoteBranches.data?.items ?? [],
         userId,
         deviceId,
         taskId,
         aliases
       )
-  const error = snapshot.status === 'error' ? getStandInErrorMessage(snapshot.error) : null
+  const conflictNeedsRetry =
+    snapshot.status !== 'loading' && Boolean(confirmedActiveModel?.needsRevalidation)
+  const error =
+    snapshot.status === 'error'
+      ? getStandInErrorMessage(snapshot.error)
+      : conflictNeedsRetry
+        ? t('standIn.errors.conversation_model_syncing')
+        : null
   const setAddress = useCallback(
     (value: RuntimeTaskAddress | null) => {
-      resource.update(() => value)
+      const previousAddress = resource.getSnapshot().data?.address
+      const revalidatedLifecycleTask = value ? (lifecycleStore.getTask(value)?.task ?? null) : null
+      resource.update(previous => ({
+        taskId: value?.taskId ?? previous?.taskId ?? identityTaskId,
+        address: value,
+        task: null,
+        revalidatedLifecycleTask,
+        modelSelection: value
+          ? (modelSelectionFromRuntimeHandle(value.runtimeHandle) ??
+            previous?.modelSelection ??
+            null)
+          : null,
+      }))
+      if (!value && previousAddress) void owner.reload()
     },
-    [resource]
+    [owner, resource, identityTaskId, lifecycleStore]
   )
   const failureNotice = error ? (
     <div role="alert" className="p-5 text-sm text-error">
@@ -167,7 +313,7 @@ export function StandInConversation({
         data-testid="stand-in-conversation-retry"
         className="mt-2 underline"
         onClick={() => {
-          void resource.reload()
+          void owner.reload()
         }}
       >
         {t('standIn.reload')}
@@ -195,7 +341,14 @@ export function StandInConversation({
           })
         }}
         taskId={taskId}
-        onOpenTask={onOpenTask}
+        onOpenTask={
+          onOpenTask && inSidebar
+            ? address => {
+                delegationPopover?.onClose()
+                return onOpenTask(address)
+              }
+            : onOpenTask
+        }
         onCancel={async (root, branch) => {
           await api.cancelRoleWork(
             userId,
@@ -230,13 +383,53 @@ export function StandInConversation({
       )
     ) : (
       <TemporaryChatPanel
-        key={taskId}
+        key={identityTaskId}
         currentProject={null}
         source={null}
-        instanceId={`stand-in:${deviceId}:${taskId}`}
+        instanceId={`stand-in:${deviceId}:${identityTaskId}`}
         testId="stand-in-conversation"
-        draftRequest={draftRequest}
-        contentFooter={contentFooter}
+        draftRequest={readOnly ? undefined : draftRequest}
+        timelineItem={timelineItem}
+        contentFooter={
+          <>
+            {address && !readOnly && (
+              <PersonalPipelineConfirmation
+                handle={pipelineTask?.task.runtimeHandle}
+                address={address}
+                services={services ?? workbench?.services}
+              />
+            )}
+            {contentFooter}
+          </>
+        }
+        readOnly={readOnly}
+        renderStarter={readOnly ? undefined : templates}
+        starterOpen={showTemplates}
+        onValidSubmit={showTemplates ? onSubmitWhileTemplatesOpen : undefined}
+        renderComposerToolbarLeading={expanded =>
+          onOpenTemplates && (
+            <Tooltip
+              label={t(
+                expanded ? 'standIn.welcome.collapse_templates' : 'standIn.welcome.templates'
+              )}
+            >
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className={composerIconActionDensity + ' aria-expanded:bg-muted'}
+                data-testid="stand-in-chat-templates"
+                aria-label={t(
+                  expanded ? 'standIn.welcome.collapse_templates' : 'standIn.welcome.templates'
+                )}
+                aria-expanded={expanded}
+                onClick={event => onOpenTemplates(event.currentTarget, expanded)}
+              >
+                <LayoutGrid aria-hidden="true" className="size-4" />
+              </Button>
+            </Tooltip>
+          )
+        }
         renderMessageGaps={
           groups.length
             ? messages =>
@@ -252,62 +445,114 @@ export function StandInConversation({
         }
         onDraftRequestConsumed={onDraftRequestConsumed}
         initialAddress={address}
+        catalogWorkspace={{ deviceId }}
         controlledAddress={address}
         onAddressChange={setAddress}
         sendEphemeral={false}
         showExecutionTools={false}
         showModelSelector={showModelSelector}
         composerHeader={
-          !showModelSelector && modelControls.unavailable && !modelControls.loading ? (
-            <Button
-              type="button"
-              variant="ghost"
-              className="min-h-11 self-start md:min-h-8"
-              data-testid="stand-in-conversation-model-retry"
-              onClick={modelControls.refreshModelCatalog}
-            >
-              {t('standIn.errors.reload_conversation_models')}
-            </Button>
-          ) : null
+          <>
+            {!showModelSelector &&
+            hasComposerModel &&
+            modelControls.unavailable &&
+            !modelControls.loading ? (
+              <Button
+                type="button"
+                variant="ghost"
+                className="min-h-11 self-start md:min-h-8"
+                data-testid="stand-in-conversation-model-retry"
+                onClick={modelControls.refreshModelCatalog}
+              >
+                {t('standIn.errors.reload_conversation_models')}
+              </Button>
+            ) : null}
+          </>
         }
-        hideProcessing
-        assistantMessageStyle="bubble"
+        isAssistantView
+        isDefaultAssistant={isPrimaryConversation}
         markReadWhenActive
         nativeConversation
+        allowExecutionToolSwitch={scope === 'collaboration' || isPrimaryConversation}
+        runtimeContext={
+          definition ? { assistantPrompt: definition.ghost.spec.systemPrompt } : undefined
+        }
         allowMessagesDuringApproval
-        modelControls={conversationModelControls}
+        modelControls={hasComposerModel ? conversationModelControls : undefined}
         expanded
         active={active}
+        searchActive={searchActive}
         placeholder={t(
           scope === 'collaboration'
             ? 'personalHome.conversationPrompt'
-            : roleId
-              ? 'standIn.workspace.role_prompt'
-              : 'standIn.workspace.primary_prompt'
+            : scope?.startsWith('team:')
+              ? 'standIn.teams.prompt'
+              : roleId
+                ? 'standIn.workspace.role_prompt'
+                : 'standIn.workspace.primary_prompt'
         )}
         emptyStateText={t(
           scope === 'collaboration'
             ? 'personalHome.conversationEmpty'
-            : hasPendingWork
-              ? 'standIn.workspace.pending_work_help'
-              : roleId
-                ? 'standIn.workspace.role_empty'
-                : 'standIn.workspace.primary_empty'
+            : scope?.startsWith('team:')
+              ? 'standIn.teams.empty_conversation'
+              : hasPendingWork
+                ? 'standIn.workspace.pending_work_help'
+                : roleId
+                  ? 'standIn.workspace.role_empty'
+                  : 'standIn.workspace.primary_empty'
         )}
         onOpenRuntimeTask={onOpenTask}
         createTask={async (message, options) => {
-          const target = { deviceId, taskId }
-          options.onRuntimeTaskOptimisticOpen(target)
+          remindOnUse?.(deviceId)
+          const previous = options.replaceConversation
+          const target = previous ?? { deviceId, taskId }
+          if (!previous) {
+            applyRuntimeConversationAction(target, {
+              type: 'user_added',
+              message: options.optimisticUserMessage,
+            })
+            lifecycleStore.sendRequested(target)
+            options.onRuntimeTaskOptimisticOpen(target)
+          }
           try {
             const result = await api.conversation(userId, deviceId, message, roleId, {
-              ...options.executionModel,
+              ...(showModelSelector ? options.executionModel : {}),
+              ...(showModelSelector && modelControls.selectedIdentity
+                ? { runnerModel: modelControls.selectedIdentity }
+                : {}),
               ...(scope ? { conversationScope: scope } : {}),
+              ...(definition ? { assistantPrompt: definition.ghost.spec.systemPrompt } : {}),
               attachments: localRuntimeAttachments(options.attachments),
+              ...(options.additionalContext && { additionalContext: options.additionalContext }),
               clientUserMessageId: options.optimisticUserMessage.id,
+              ...(previous
+                ? {
+                    startNewSession: true,
+                    expectedConversationTaskId: previous.taskId,
+                    expectedThreadId: previous.threadId,
+                  }
+                : {}),
             })
+            if (result.taskId !== target.taskId) {
+              if (!previous) {
+                removeRuntimeConversationTurn(target, {
+                  clientUserMessageId: options.optimisticUserMessage.id,
+                })
+                lifecycleStore.sendRejected(target)
+              }
+              applyRuntimeConversationAction(result, {
+                type: 'user_added',
+                message: options.optimisticUserMessage,
+              })
+              lifecycleStore.sendRequested(result)
+            }
+            lifecycleStore.sendAccepted(result)
+            if (previous) options.onRuntimeTaskOptimisticOpen(result)
             setAddress(result)
             return result
           } catch (cause) {
+            if (!previous) lifecycleStore.sendRejected(target)
             options.onError(getStandInErrorMessage(cause))
             return false
           }
@@ -317,53 +562,175 @@ export function StandInConversation({
   return (
     <>
       {failureNotice}
-      <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 min-w-0 flex-1">{conversation}</div>
+      {roleStopped && !deviceReadOnly && (
         <div
-          className={delegationPanelOpen ? 'hidden min-w-0 flex-1 md:flex' : 'flex min-w-0 flex-1'}
+          data-testid="stand-in-stopped-actions"
+          className="shrink-0 px-4 py-3 text-sm text-text-secondary"
         >
-          {conversation}
+          {stoppedActions ?? <span role="status">{t('standIn.instance.stopped')}</span>}
         </div>
-        {delegationPanelOpen && (
-          <StandInSidebarTaskList
-            tasks={sidebarTasks}
-            delegations={groups.map(group => ({
-              key: group.root,
-              createdAt: group.createdAt,
-              content: renderDelegation(group, true),
-            }))}
-            onOpenTask={onOpenTask}
-          />
-        )}
-      </div>
+      )}
+      {delegationPopover && (
+        <StandInDelegationPopover
+          {...delegationPopover}
+          tasks={delegationTasks}
+          delegations={groups.map(group => ({
+            key: group.root,
+            createdAt: group.createdAt,
+            content: renderDelegation(group, true),
+          }))}
+          onOpenTask={onOpenTask}
+        />
+      )}
       {details}
     </>
   )
 }
+
+interface ConversationSourceSnapshot {
+  taskId: string
+  address: RuntimeTaskAddress | null
+  modelSelection: ModelSelectionConfig | null
+  task: RuntimeTaskSummary | null
+  revalidatedLifecycleTask: RuntimeTaskSummary | null
+}
+
+function detailActiveModelFromSnapshot(
+  data: ConversationSourceSnapshot,
+  address: RuntimeTaskAddress | null
+): ConversationActiveModelState {
+  const threadId =
+    address?.threadId ??
+    (typeof address?.runtimeHandle?.threadId === 'string' ? address.runtimeHandle.threadId : null)
+  return {
+    taskId: data.taskId,
+    selection:
+      data.modelSelection ?? modelSelectionFromRuntimeHandle(address?.runtimeHandle) ?? null,
+    runtimeHandle: address?.runtimeHandle ?? null,
+    threadId,
+    task: data.task,
+    revalidatedLifecycleTask: data.revalidatedLifecycleTask,
+  }
+}
+
+const MAX_CONFLICT_REVALIDATIONS = 2
 
 /** API reconnects retain this conversation's accepted address while checking its metadata again. */
 function createConversationSource(
   api: StandInExecutorApi,
   deviceId: string,
   taskId: string,
-  initialData?: RuntimeTaskAddress | null
+  lifecycleStore: ReturnType<typeof useRuntimeTaskLifecycleStore>,
+  initialData?: ConversationSourceSnapshot
 ) {
-  const resource = createAsyncResource<RuntimeTaskAddress | null>(
-    JSON.stringify(['stand-in-conversation', deviceId, taskId]),
-    async () => {
-      const result = await api.readTask(deviceId, taskId)
-      return result.task
-        ? {
-            deviceId,
-            taskId,
-            runtime: result.task.runtime,
-            threadId: result.task.threadId,
-            workspacePath: result.task.workspacePath,
-            workspaceKind: result.task.workspaceKind,
-            runtimeHandle: result.task.runtimeHandle,
-          }
-        : null
-    },
-    { initialData }
-  )
-  return { api, deviceId, taskId, resource }
+  let revalidatingFor: RuntimeTaskSummary | null = null
+  let autoRevalidationCount = 0
+  let subscriberCount = 0
+  let subscribedAddressKey: string | null = null
+  let releaseLifecycle: (() => void) | undefined
+
+  const resource: ReturnType<typeof createAsyncResource<ConversationSourceSnapshot>> =
+    createAsyncResource<ConversationSourceSnapshot>(
+      JSON.stringify(['stand-in-conversation', deviceId, taskId]),
+      async () => {
+        const currentAddress = resource.getSnapshot().data?.address ?? null
+        const lifecycleTaskBeforeRead =
+          lifecycleStore.getTask(currentAddress ?? { deviceId, taskId })?.task ?? null
+        const result = await api.readTask(deviceId, taskId, { resolveIdentityConversation: true })
+        const resolvedTaskId = result.task?.taskId ?? result.conversationTaskId ?? taskId
+        const resolvedAddress = result.task
+          ? {
+              deviceId: result.deviceId ?? deviceId,
+              taskId: resolvedTaskId,
+              runtime: result.task.runtime,
+              threadId: result.task.threadId,
+              workspacePath: result.task.workspacePath,
+              workspaceKind: result.task.workspaceKind,
+              runtimeHandle: result.task.runtimeHandle,
+            }
+          : null
+        return {
+          taskId: resolvedTaskId,
+          modelSelection: result.task
+            ? (result.task.modelSelection ??
+              modelSelectionFromRuntimeHandle(result.task.runtimeHandle) ??
+              null)
+            : null,
+          address: resolvedAddress,
+          task: result.task ?? null,
+          revalidatedLifecycleTask: lifecycleTaskBeforeRead,
+        }
+      },
+      {
+        initialData,
+        success: () => {
+          syncLifecycleSubscription()
+          checkConflict()
+        },
+      }
+    )
+
+  const syncLifecycleSubscription = () => {
+    if (subscriberCount === 0) return
+    const target = resource.getSnapshot().data?.address ?? { deviceId, taskId }
+    const nextKey = `${target.deviceId}\0${target.taskId}`
+    if (nextKey === subscribedAddressKey) return
+    releaseLifecycle?.()
+    subscribedAddressKey = nextKey
+    releaseLifecycle = lifecycleStore.subscribeTask(target, checkConflict)
+  }
+
+  const checkConflict = () => {
+    const currentSnapshot = resource.getSnapshot()
+    if (currentSnapshot.status === 'loading') return
+    const currentData = currentSnapshot.data
+    if (!currentData?.address) {
+      revalidatingFor = null
+      autoRevalidationCount = 0
+      return
+    }
+    const currentLifecycleTask = lifecycleStore.getTask(currentData.address)?.task ?? null
+    if (!currentLifecycleTask) {
+      revalidatingFor = null
+      autoRevalidationCount = 0
+      return
+    }
+    const currentDetail = detailActiveModelFromSnapshot(currentData, currentData.address)
+    if (
+      !resolveConversationActiveModelState(currentDetail, currentLifecycleTask)?.needsRevalidation
+    ) {
+      revalidatingFor = null
+      autoRevalidationCount = 0
+      return
+    }
+    if (currentLifecycleTask === revalidatingFor) return
+    if (autoRevalidationCount >= MAX_CONFLICT_REVALIDATIONS) return
+    revalidatingFor = currentLifecycleTask
+    autoRevalidationCount += 1
+    void resource.reload()
+  }
+
+  const subscribe = (listener: () => void, persistedTaskExists: boolean) => {
+    subscriberCount += 1
+    const release = resource.subscribe(listener, persistedTaskExists)
+    syncLifecycleSubscription()
+    return () => {
+      release()
+      subscriberCount -= 1
+      if (subscriberCount === 0) {
+        releaseLifecycle?.()
+        releaseLifecycle = undefined
+        subscribedAddressKey = null
+      }
+    }
+  }
+
+  const reload = () => {
+    revalidatingFor = null
+    autoRevalidationCount = 0
+    return resource.reload()
+  }
+
+  return { api, deviceId, taskId, lifecycleStore, resource, subscribe, reload }
 }

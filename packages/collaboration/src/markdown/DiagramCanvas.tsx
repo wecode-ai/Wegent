@@ -102,7 +102,6 @@ export function DiagramCanvas({
             type="button"
             data-testid={`diagram-zoom-${id}-button`}
             aria-label={label}
-            title={label}
             disabled={disabled}
             onClick={() => panzoomRef.current?.[action]()}
             className="flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted disabled:opacity-50 md:h-7 md:w-7"

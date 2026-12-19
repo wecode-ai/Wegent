@@ -492,7 +492,11 @@ SECRET = "synthetic-native-secret"
 def export():
     print(SECRET)
     print(SECRET, file=sys.stderr)
-    assert "WEGENT_AUTH_TOKEN" not in os.environ
+    for name in ("WEGENT_AUTH_TOKEN", "GH_TOKEN", "WEGENT_PLUGIN_AUTH_BROKER_TOKEN"):
+        assert name not in os.environ
+    if Path("use-runtime-home").is_file():
+        home = Path(os.environ.get("WEGENT_EXECUTOR_HOME", str(Path.home())))
+        return json.loads((home / "native-credential.json").read_text())
     return {"username":"alice","password":SECRET}
 def execute(value, args):
     if len(args) > 1: assert Path(args[1]).read_text() == "workspace-input"
@@ -513,9 +517,47 @@ raise SystemExit(adapter.main(sys.argv[1:]))
     root
 }
 
+fn run_isolated_contract(name: &str, command: &mut std::process::Command) {
+    let output = command.args(["--exact", name]).output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[tokio::test]
 async fn native_adapter_exports_and_executes_without_secret_output() {
+    const EXECUTOR_HOME: &str = "WEGENT_TEST_ADAPTER_EXECUTOR_HOME";
+    let Some(home) = std::env::var_os(EXECUTOR_HOME) else {
+        // Isolate process-wide configuration from other native contract tests.
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir(home.path().join("os-home")).unwrap();
+        run_isolated_contract(
+            "native_adapter_exports_and_executes_without_secret_output",
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .env(EXECUTOR_HOME, home.path())
+                .env("HOME", home.path().join("os-home"))
+                .env("USERPROFILE", home.path().join("os-home"))
+                .env("WEGENT_AUTH_TOKEN", "synthetic-host-secret")
+                .env("GH_TOKEN", "synthetic-host-secret")
+                .env("WEGENT_PLUGIN_AUTH_BROKER_TOKEN", "synthetic-host-secret"),
+        );
+        return;
+    };
+    let home = PathBuf::from(home);
+    let _home = wegent_executor_test_support::ScalarEnv::set(
+        "WEGENT_EXECUTOR_HOME",
+        home.to_str().unwrap(),
+    );
+    fs::write(
+        home.join("native-credential.json"),
+        r#"{"username":"alice","password":"synthetic-native-secret"}"#,
+    )
+    .unwrap();
     let root = fixture();
+    fs::write(root.path().join("use-runtime-home"), "").unwrap();
     let adapter = NativeAdapter::load(root.path(), "mail", &definition()).unwrap();
     let exported = adapter
         .export(&python(), Duration::from_secs(10))
@@ -561,12 +603,50 @@ async fn provider_failure_and_oversized_output_do_not_escape() {
             .err()
             .unwrap();
         assert!(!error.to_string().contains("synthetic-native-secret"));
-        assert!([
-            "plugin_auth_execution_failed",
-            "plugin_auth_output_too_large"
-        ]
-        .contains(&error.0));
+        assert_eq!(
+            error.0,
+            if command == "fail" {
+                "plugin_auth_adapter_failed"
+            } else {
+                "plugin_auth_output_too_large"
+            }
+        );
     }
+    fs::write(
+        root.path().join("scripts/account-auth.py"),
+        "import sys\nsys.stdin.buffer.read(32)\nprint('x' * (1024 * 1024 + 1), flush=True)\n",
+    )
+    .unwrap();
+    let output_error = tokio::time::timeout(
+        Duration::from_secs(2),
+        adapter.export(&python(), Duration::from_secs(5)),
+    )
+    .await
+    .expect("oversized stdout must be drained while the private channel is pending")
+    .err()
+    .unwrap();
+    assert_eq!(output_error, AuthError("plugin_auth_output_too_large"));
+}
+
+#[tokio::test]
+async fn export_business_failure_survives_authenticated_channel_eof() {
+    let root = fixture();
+    fs::write(root.path().join("scripts/account-auth.py"), r#"
+import sys
+from wegent_plugin_auth import AccountAuthAdapter, AuthError
+def export():
+    raise AuthError("plugin_auth_oauth_source_unavailable", stage="source_validate", credential_effect="none")
+adapter = AccountAuthAdapter(connector_slug="mail", credential_type="password", export=export,
+    account_id=lambda value:"alice", execute=lambda value,args:0, allowed_commands=("read",))
+raise SystemExit(adapter.main(sys.argv[1:]))
+"#).unwrap();
+    let adapter = NativeAdapter::load(root.path(), "mail", &definition()).unwrap();
+    let failure = adapter
+        .export(&python(), Duration::from_secs(5))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(failure, AuthError("plugin_auth_oauth_source_unavailable"));
 }
 
 #[tokio::test]
@@ -909,7 +989,7 @@ adapter = AccountAuthAdapter"#,
         wegent_executor::plugin_account_auth::migrate(transport.clone(), &home, &"b".repeat(64))
             .await
             .unwrap_err();
-    assert_eq!(error, AuthError("plugin_auth_execution_failed"));
+    assert_eq!(error, AuthError("plugin_auth_adapter_failed"));
     assert!(!transport
         .calls
         .lock()
@@ -1098,6 +1178,15 @@ async fn public_sdk_cli_reaches_native_broker_without_local_login_or_secret_outp
         Arc,
     };
     use wegent_executor::plugin_account_auth::broker;
+    // Starting or dropping the process-wide broker invalidates the authorization
+    // epoch captured by concurrent migration tests.
+    const CHILD: &str = "WEGENT_TEST_AUTH_BROKER_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        return run_isolated_contract(
+            "public_sdk_cli_reaches_native_broker_without_local_login_or_secret_output",
+            std::process::Command::new(std::env::current_exe().unwrap()).env(CHILD, "1"),
+        );
+    }
     let root = fixture();
     let home = managed_fixture(root.path(), &format!("sha256:{}", "a".repeat(64)));
     let package = home.join("capabilities/store/plugins/mail-42");
@@ -1236,3 +1325,6 @@ async fn public_sdk_cli_reaches_native_broker_without_local_login_or_secret_outp
     }
     assert!(broker::environment().is_empty());
 }
+
+#[path = "plugin_account_auth_contract/recovery.rs"]
+mod recovery;

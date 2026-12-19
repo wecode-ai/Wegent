@@ -28,6 +28,9 @@ export type CodexInlineVisualizationPart =
 export function splitCodexInlineVisualizations(
   content: string,
 ): CodexInlineVisualizationPart[] {
+  if (!content.includes("::codex-inline-vis{") && !content.includes("visualize")) {
+    return [{ kind: "markdown", content }];
+  }
   const parts: CodexInlineVisualizationPart[] = [];
   let markdownLines: string[] = [];
   let inCodeFence = false;
@@ -60,6 +63,7 @@ export function splitCodexInlineVisualizations(
 }
 
 export function stripCodexUiDirectives(content: string): string {
+  if (!content.includes("::")) return content;
   let inCodeFence = false;
   let changed = false;
   const lines: string[] = [];

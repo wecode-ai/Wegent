@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 6050,
   "scenario": "./scenarios/inbox-command-approval.scenario.mjs",
   "scenarioOnly": true,

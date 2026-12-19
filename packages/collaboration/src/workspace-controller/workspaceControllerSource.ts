@@ -38,7 +38,6 @@ const unavailableCollaborationWorkspaceControllerCommands: CollaborationWorkspac
     replaceProject: () => undefined,
     appendIssue: () => undefined,
     replaceIssue: () => undefined,
-    replaceAttachments: () => undefined,
     replaceComments: () => undefined,
     replaceAssignments: () => undefined,
     reportError: () => undefined,
@@ -78,6 +77,7 @@ export function createWorkspaceControllerSource(initial: CollaborationWorkspaceC
     options.messages.conflict,
     options.myWorkEnabled ?? api?.myWork !== undefined,
     options.preloadHomeSnapshots ?? true,
+    options.loadDefaultIssueCollections ?? true,
   ]
   let config = configuration(initial)
   const changed = (previous: unknown[] | undefined, next: unknown[]) =>
@@ -91,11 +91,24 @@ export function createWorkspaceControllerSource(initial: CollaborationWorkspaceC
       messages: observation.messages,
       myWorkEnabled: observation.myWorkEnabled ?? api.myWork !== undefined,
       preloadHomeSnapshots: observation.preloadHomeSnapshots ?? true,
+      loadDefaultIssueCollections: observation.loadDefaultIssueCollections ?? true,
       isCurrent,
       getNavigationRevision: () => locationRevision,
       dispatch(action) {
         if (!isCurrent()) return
+        const previous = state
         state = collaborationWorkspaceControllerReducer(state, action)
+        // Navigation may remount the board with the parent's cached project.
+        if (
+          action.type === 'replace-project' &&
+          state !== previous &&
+          (previous.project?.id !== action.project.id ||
+            previous.project.version !== action.project.version ||
+            previous.project.access_role !== action.project.access_role) &&
+          action.project.id === observation.location.projectId
+        ) {
+          observation.onProjectChange?.(action.project)
+        }
         listeners.forEach(listener => listener())
       },
       getProjects: () => state.projects,
@@ -143,6 +156,7 @@ export function createWorkspaceControllerSource(initial: CollaborationWorkspaceC
         if (location.issueId) {
           const issue = await currentCommands.loadSelectedIssue(location.issueId)
           if (!isCurrent()) return
+          if (state.selectedIssueLoad?.status === 'unavailable') return
           if (issue?.invited_only) {
             state = { ...state, loading: false }
             listeners.forEach(listener => listener())
@@ -204,11 +218,14 @@ export function createWorkspaceControllerSource(initial: CollaborationWorkspaceC
           startLocation()
         }
         const interval = observation.pollIntervalMs ?? 15_000
+        const issueOnly = state.selectedIssue?.invited_only ||
+          (route.issueId && state.selectedIssueLoad?.issueId === route.issueId &&
+            state.selectedIssueLoad.status !== 'failed')
         const nextPollKeys = [
           route.projectId,
           route.view !== 'manage',
           interval,
-          state.selectedIssue?.invited_only,
+          issueOnly,
         ]
         if (changed(pollKeys, nextPollKeys)) {
           pollKeys = nextPollKeys
@@ -218,7 +235,7 @@ export function createWorkspaceControllerSource(initial: CollaborationWorkspaceC
             route.projectId &&
             route.view !== 'manage' &&
             interval > 0 &&
-            !state.selectedIssue?.invited_only
+            !issueOnly
           ) {
             const projectId = route.projectId
             const currentCommands = commands

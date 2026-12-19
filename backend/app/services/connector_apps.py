@@ -7,7 +7,8 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+import uuid
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -29,6 +30,7 @@ from app.schemas.connector import (
 from app.services.connector_connections import (
     CONNECTOR_CONNECTION_KIND,
     CONNECTOR_CONNECTION_NAMESPACE,
+    ConnectorConnection,
     connector_connection_service,
 )
 from shared.utils.crypto import decrypt_sensitive_data, encrypt_sensitive_data
@@ -188,9 +190,6 @@ class ConnectorAppService:
         for key, value in values.items():
             current[ConnectorAppService._spec_key(key)] = value
 
-        if payload.clear_oauth_client:
-            current.pop("oauthClientEncrypted", None)
-
         if payload.provider_headers is not None:
             current["providerHeadersEncrypted"] = _encrypt_json(
                 payload.provider_headers
@@ -205,10 +204,17 @@ class ConnectorAppService:
             http_tools=list(current.get("httpTools") or []),
             tool_allowlist=list(current.get("toolAllowlist") or []),
         )
-        if previous_resource != (current.get("mcpUrl"), current.get("authType")):
+        resource_changed = previous_resource != (
+            current.get("mcpUrl"),
+            current.get("authType"),
+        )
+        if payload.clear_oauth_client or resource_changed:
+            current.pop("oauthClientEncrypted", None)
+            current.pop("oauthClientRegistered", None)
+            current["oauthClientEpoch"] = uuid.uuid4().hex
+        if resource_changed:
             # Grants belong to a resource, not just a catalog slug. Never send
             # the old user's token to an administrator's replacement upstream.
-            current.pop("oauthClientEncrypted", None)
             db.query(Kind).filter(
                 Kind.kind == CONNECTOR_CONNECTION_KIND,
                 Kind.namespace == CONNECTOR_CONNECTION_NAMESPACE,
@@ -284,8 +290,19 @@ class ConnectorAppService:
         return ConnectorAppService._row_to_app(row)
 
     @staticmethod
-    def get_app_by_slug(db: Session, slug: str) -> ConnectorApp | None:
-        row = ConnectorAppService._find_row_by_slug(db, slug)
+    def get_app_by_slug(
+        db: Session,
+        slug: str,
+        *,
+        include_inactive: bool = False,
+        refresh_snapshot: bool = False,
+    ) -> ConnectorApp | None:
+        row = ConnectorAppService._find_row_by_slug(
+            db,
+            slug,
+            include_inactive=include_inactive,
+            refresh_snapshot=refresh_snapshot,
+        )
         return ConnectorAppService._row_to_app(row) if row else None
 
     @staticmethod
@@ -312,7 +329,10 @@ class ConnectorAppService:
             allowed_roles=list(app.allowed_roles or []),
             auth_type=app.auth_type,
             oauth_scope=app.oauth_scope,
-            oauth_client_registered=bool(app.oauth_client_encrypted),
+            oauth_client_registered=bool(
+                app.oauth_client_encrypted
+                or ConnectorAppService._spec(app.row).get("oauthClientRegistered")
+            ),
             transport=app.transport,
             mcp_url=app.mcp_url,
             tool_loading_mode=app.tool_loading_mode,
@@ -343,12 +363,17 @@ class ConnectorAppService:
         return [ConnectorAppService._row_to_app(row) for row in rows]
 
     @staticmethod
+    def is_visible_to_user(app: ConnectorApp, user: User) -> bool:
+        return app.enabled and (
+            app.visibility == "all" or user.role in (app.allowed_roles or [])
+        )
+
+    @staticmethod
     def list_visible_apps(db: Session, user: User) -> list[ConnectorApp]:
-        apps = [app for app in ConnectorAppService.list_all_apps(db) if app.enabled]
         return [
             app
-            for app in apps
-            if app.visibility == "all" or user.role in (app.allowed_roles or [])
+            for app in ConnectorAppService.list_all_apps(db)
+            if ConnectorAppService.is_visible_to_user(app, user)
         ]
 
     @staticmethod
@@ -361,9 +386,7 @@ class ConnectorAppService:
         request builder's MCP injection and the conversation guidance.
         """
         visible_apps = ConnectorAppService.list_visible_apps(db, user)
-        if not visible_apps:
-            return [], []
-        connections = connector_connection_service.list_for_user(db, user_id=user.id)
+        connections = ConnectorAppService._read_app_connections(db, user, visible_apps)
         available: list[ConnectorApp] = []
         pending: list[ConnectorApp] = []
         for app in visible_apps:
@@ -387,8 +410,57 @@ class ConnectorAppService:
         return static, lazy
 
     @staticmethod
-    def user_response(
-        db: Session, app: ConnectorApp, user: User
+    def _read_app_connections(
+        db: Session, user: User, apps: list[ConnectorApp]
+    ) -> dict[str, ConnectorConnection]:
+        from app.services import connector_oauth_registrations as registrations
+
+        connections = connector_connection_service.list_for_apps(
+            db,
+            user_id=user.id,
+            slugs=(app.slug for app in apps if app.auth_type != "none"),
+        )
+        owners = registrations.binding_owners(
+            db,
+            {
+                connection.oauth_registration_id
+                for connection in connections.values()
+                if connection.oauth_registration_id is not None
+                and connection.slug != "github"
+            },
+        )
+        for app in apps:
+            connection = connections.get(app.slug)
+            if connection is None or app.slug == "github":
+                continue
+            registration_id = connection.oauth_registration_id
+            if registration_id is not None and owners.get(registration_id) != (
+                app.id,
+                registrations.epoch(app),
+            ):
+                # Invalidate the projected binding without rewriting the stored grant.
+                connections[app.slug] = replace(connection, oauth_registration_id=None)
+        return connections
+
+    @staticmethod
+    def list_user_responses(db: Session, user: User) -> list[ConnectorAppResponse]:
+        apps = ConnectorAppService.list_visible_apps(db, user)
+        return ConnectorAppService.user_responses(db, user, apps)
+
+    @staticmethod
+    def user_responses(
+        db: Session, user: User, apps: list[ConnectorApp]
+    ) -> list[ConnectorAppResponse]:
+        connections = ConnectorAppService._read_app_connections(db, user, apps)
+        return [
+            ConnectorAppService._user_response(app, connections.get(app.slug))
+            for app in apps
+        ]
+
+    @staticmethod
+    def _user_response(
+        app: ConnectorApp,
+        stored_connection: ConnectorConnection | None,
     ) -> ConnectorAppResponse:
         if app.auth_type == "none":
             connection = ConnectorConnectionResponse(
@@ -398,13 +470,7 @@ class ConnectorAppService:
                 expires_at=None,
             )
         else:
-            connection = connector_connection_service.response(
-                connector_connection_service.get(
-                    db,
-                    slug=app.slug,
-                    user_id=user.id,
-                )
-            )
+            connection = connector_connection_service.response(stored_connection)
         return ConnectorAppResponse(
             id=app.id,
             slug=app.slug,
@@ -415,6 +481,9 @@ class ConnectorAppService:
             tool_loading_mode=app.tool_loading_mode,
             keywords=list(app.keywords or []),
             connection=connection,
+            can_refresh=app.auth_type == "oauth2"
+            and stored_connection is not None
+            and stored_connection.can_refresh,
         )
 
     @staticmethod
@@ -422,12 +491,9 @@ class ConnectorAppService:
         db: Session,
         app: ConnectorApp,
     ) -> None:
-        """Permanently delete an app and every user connection bound to it.
+        """Permanently delete an app, its user connections and local registrations."""
+        from app.services.connector_oauth_registrations import delete_app_registrations
 
-        Connector apps are shared by all users, so deletion also removes the
-        stored OAuth client and the connections of every user. Built-in apps
-        are re-created by the next startup bootstrap.
-        """
         # Match the callback lock order: app first, then user connections.
         row = ConnectorAppService._lock_app_row(db, app)
         db.query(Kind).filter(
@@ -435,11 +501,12 @@ class ConnectorAppService:
             Kind.namespace == CONNECTOR_CONNECTION_NAMESPACE,
             Kind.name == app.slug,
         ).delete(synchronize_session=False)
+        delete_app_registrations(db, row.id)
         db.delete(row)
         db.commit()
 
     @staticmethod
-    def _lock_app_row(db: Session, app: ConnectorApp) -> Kind:
+    def _lock_app_row(db: Session, app: ConnectorApp, *, read: bool = False) -> Kind:
         row = (
             db.query(Kind)
             .filter(
@@ -450,7 +517,7 @@ class ConnectorAppService:
                 Kind.user_id == CONNECTOR_APP_USER_ID,
             )
             .populate_existing()
-            .with_for_update()
+            .with_for_update(read=read)
             .first()
         )
         if row is None:
@@ -458,18 +525,24 @@ class ConnectorAppService:
         return row
 
     @staticmethod
-    def _find_row_by_slug(db: Session, slug: str) -> Kind | None:
-        return (
-            db.query(Kind)
-            .filter(
-                Kind.kind == CONNECTOR_APP_KIND,
-                Kind.namespace == CONNECTOR_APP_NAMESPACE,
-                Kind.name == slug,
-                Kind.user_id == CONNECTOR_APP_USER_ID,
-                Kind.is_active,
-            )
-            .first()
+    def _find_row_by_slug(
+        db: Session,
+        slug: str,
+        *,
+        include_inactive: bool = False,
+        refresh_snapshot: bool = False,
+    ) -> Kind | None:
+        query = db.query(Kind).filter(
+            Kind.kind == CONNECTOR_APP_KIND,
+            Kind.namespace == CONNECTOR_APP_NAMESPACE,
+            Kind.name == slug,
+            Kind.user_id == CONNECTOR_APP_USER_ID,
         )
+        if not include_inactive:
+            query = query.filter(Kind.is_active)
+        if refresh_snapshot:
+            query = query.populate_existing()
+        return query.first()
 
     @staticmethod
     def _payload(payload: ConnectorAppWrite, created_by: int) -> dict[str, Any]:

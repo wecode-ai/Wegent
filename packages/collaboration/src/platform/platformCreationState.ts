@@ -14,20 +14,20 @@ import type { CollaborationPlatformHostAdapter, CollaborationDomain } from './ty
 import type { PlatformMessages } from './platformMessages'
 import type { useCollaborationPlatformController } from './useCollaborationPlatformController'
 
-type Mode = 'blank' | 'folder' | 'existing'
-type Controller = ReturnType<typeof useCollaborationPlatformController>
+type Controller = Pick<ReturnType<typeof useCollaborationPlatformController>, 'state' | 'commands'>
 export interface PlatformCreationInput extends Controller {
   host: CollaborationPlatformHostAdapter
   messages: PlatformMessages
   ownsPageRequests: boolean
+  defaultProjectWorkspaceId?: string
   onReady?(): void
 }
 interface CreationSnapshot {
   workspaceDialogOpen: boolean
   projectDialogOpen: boolean
+  projectDialogOpener: HTMLElement | null
   standaloneProjectLocation: CollaborationDomain
   projectTemplate: CollaborationTemplate | null
-  projectImporter: { workspaceId: string; mode: 'folder' | 'existing' } | null
   projectWorkspaceId: string | null
   projectWorkspaceMembers: CollaborationWorkspaceMember[]
   projectWorkspaceAgents: CollaborationOwnedAgent[]
@@ -36,7 +36,6 @@ interface CreationSnapshot {
   projectEnvironmentLoading: boolean
   projectEnvironmentError: boolean
   workspacePickerOpen: boolean
-  pendingProjectMode: Mode
   createProjectAfterWorkspace: boolean
 }
 
@@ -49,9 +48,9 @@ export function createPlatformCreationState(
   let snapshot: CreationSnapshot = {
     workspaceDialogOpen: false,
     projectDialogOpen: false,
+    projectDialogOpener: null,
     standaloneProjectLocation: 'local',
     projectTemplate: null,
-    projectImporter: null,
     projectWorkspaceId: null,
     projectWorkspaceMembers: [],
     projectWorkspaceAgents: [],
@@ -60,7 +59,6 @@ export function createPlatformCreationState(
     projectEnvironmentLoading: false,
     projectEnvironmentError: false,
     workspacePickerOpen: false,
-    pendingProjectMode: 'blank',
     createProjectAfterWorkspace: false,
   }
   const observers = new Set<() => void>()
@@ -132,75 +130,81 @@ export function createPlatformCreationState(
         }
       )
   }
-  const openWorkspaceProjectCreator = (workspaceId: string, mode: Mode = 'blank') => {
+  const openWorkspaceProjectCreator = (
+    workspaceId: string | null,
+    opener: HTMLElement | null = null
+  ) => {
     if (!input) return
-    const workspace =
-      input.state.workspaces.find(item => item.id === workspaceId) ??
-      (input.state.workspace?.id === workspaceId ? input.state.workspace : null)
-    if (mode !== 'blank' && workspace?.location === 'local' && input.host.renderProjectImporter) {
-      publish({ projectImporter: { workspaceId, mode } })
-      return
-    }
-    publish({ projectWorkspaceId: workspaceId, projectDialogOpen: true })
-    loadResources()
-  }
-  const startStandaloneProjectCreation = (location: CollaborationDomain, mode: Mode = 'blank') => {
-    if (!input) return
-    const { host, state, messages } = input
+    const { host, state } = input
+    const workspace = !workspaceId
+      ? null
+      : state.workspace?.id === workspaceId
+        ? state.workspace
+        : state.workspaces.find(item => item.id === workspaceId)
+    const cloudOnly =
+      host.capabilities.projectNavigation === 'projects' &&
+      host.capabilities.projectLocation === 'cloud'
+    const location = cloudOnly ? 'cloud' : (workspace?.location ?? 'cloud')
     if (location === 'cloud' && host.cloudAccess?.authenticated === false) {
+      publish({ projectTemplate: null })
       host.cloudAccess.requestLogin()
       return
     }
-    publish({ standaloneProjectLocation: location })
-    const localWorkspace = state.workspaces.find(item => item.location === 'local')
-    if (location === 'local' && localWorkspace) {
-      openWorkspaceProjectCreator(localWorkspace.id, mode)
-      return
-    }
-    if (location === 'local') {
-      host.notify?.(messages.navigationLoadFailed, 'error')
-      return
-    }
-    const defaultWorkspace = state.workspaces.find(
-      item => item.location === 'cloud' && item.is_system_default && item.access_role === 'Owner'
-    )
-    publish({ projectWorkspaceId: defaultWorkspace?.id ?? null, projectDialogOpen: true })
+    const target =
+      location === 'cloud' && (!workspaceId || workspace?.location === 'local')
+        ? input.defaultProjectWorkspaceId
+        : workspaceId
+    publish({
+      standaloneProjectLocation: location,
+      projectWorkspaceId: target ?? null,
+      projectDialogOpen: true,
+      projectDialogOpener: opener,
+    })
     loadResources()
   }
-  const startProjectCreation = (mode: Mode = 'blank', templateRequested = false) => {
+  const startStandaloneProjectCreation = (
+    location: CollaborationDomain,
+    opener: HTMLElement | null = null
+  ) => {
+    if (!input) return
+    if (location === 'cloud') {
+      openWorkspaceProjectCreator(null, opener)
+      return
+    }
+    const localWorkspace = input.state.workspaces.find(item => item.location === 'local')
+    if (!localWorkspace) {
+      input.host.notify?.(input.messages.navigationLoadFailed, 'error')
+      return
+    }
+    openWorkspaceProjectCreator(localWorkspace.id, opener)
+  }
+  const startProjectCreation = (opener: HTMLElement | null = null, templateRequested = false) => {
     if (!input) return
     const { host, state } = input
+    if (host.location.workspaceId && state.workspace) {
+      openWorkspaceProjectCreator(state.workspace.id, opener)
+      return
+    }
     if (
-      !templateRequested &&
       host.capabilities.projectNavigation === 'projects' &&
-      !host.location.workspaceId
+      (!templateRequested || host.cloudAccess)
     ) {
-      startStandaloneProjectCreation(
-        mode === 'blank' ? (host.capabilities.projectLocation ?? 'local') : 'local',
-        mode
-      )
+      startStandaloneProjectCreation(host.capabilities.projectLocation ?? 'local', opener)
       return
     }
-    if (
-      host.location.workspaceId &&
-      state.workspace &&
-      (mode === 'blank' || state.workspace.location === 'local')
-    ) {
-      openWorkspaceProjectCreator(state.workspace.id, mode)
+    if (state.workspaces.length === 1) {
+      openWorkspaceProjectCreator(state.workspaces[0].id, opener)
       return
     }
-    const candidates =
-      mode === 'blank'
-        ? state.workspaces
-        : state.workspaces.filter(item => item.location === 'local')
-    if (candidates.length === 1) {
-      openWorkspaceProjectCreator(candidates[0].id, mode)
-      return
-    }
-    publish({ pendingProjectMode: mode, workspacePickerOpen: true })
+    publish({ workspacePickerOpen: true })
   }
   const closeProject = () => {
-    publish({ projectDialogOpen: false, projectTemplate: null, projectWorkspaceId: null })
+    publish({
+      projectDialogOpen: false,
+      projectDialogOpener: null,
+      projectTemplate: null,
+      projectWorkspaceId: null,
+    })
     loadResources()
   }
   return {
@@ -221,7 +225,12 @@ export function createPlatformCreationState(
         readyInput.ownsPageRequests !== ownsPageRequests ||
         readyInput.loading !== state.loading ||
         readyInput.error !== state.error
-      readyInput = { onReady, ownsPageRequests, loading: state.loading, error: state.error }
+      readyInput = {
+        onReady,
+        ownsPageRequests,
+        loading: state.loading,
+        error: state.error,
+      }
       if (readyChanged && (ownsPageRequests || (!state.loading && !state.error))) onReady?.()
       const projectIds = new Set(state.workspaces.map(item => item.id))
       const projects = state.projects.filter(
@@ -240,7 +249,7 @@ export function createPlatformCreationState(
       if (request && !state.loading && !state.error && handledTemplate !== request.key) {
         handledTemplate = request.key
         publish({ projectTemplate: request.document })
-        startProjectCreation('blank', true)
+        startProjectCreation(null, true)
         request.onHandled()
       }
       return () => {
@@ -288,7 +297,10 @@ export function createPlatformCreationState(
     },
     openWorkspaceDialog() {
       workspaceIntent += 1
-      publish({ createProjectAfterWorkspace: false, workspaceDialogOpen: true })
+      publish({
+        createProjectAfterWorkspace: false,
+        workspaceDialogOpen: true,
+      })
     },
     closeWorkspaceDialog() {
       workspaceIntent += 1
@@ -335,10 +347,7 @@ export function createPlatformCreationState(
     },
     selectPickerWorkspace(workspaceId: string) {
       publish({ workspacePickerOpen: false })
-      openWorkspaceProjectCreator(workspaceId, snapshot.pendingProjectMode)
-    },
-    closeImporter() {
-      publish({ projectImporter: null })
+      openWorkspaceProjectCreator(workspaceId)
     },
     async resourceSaved(refreshCreationCatalog = false) {
       if (!observers.size || !input) return

@@ -19,11 +19,16 @@ use super::http_error::HttpError;
 use super::loop_repository::{TaskItemFullRow, has_permission, is_related_item_on};
 use crate::cloud_projects::members;
 use crate::cloud_projects::{
-    CloudMetadataInput, project_access_details, project_access_point_statement, role_for_priority,
+    AccessSession, CloudMetadataInput, project_access_details, project_access_point_statement,
+    role_for_priority,
 };
 
 pub struct ItemReadAccess {
     pub project: members::ProjectEntityRow,
+    /// The caller's effective project role, resolved by the access check. The
+    /// detail projection reuses it instead of reading access a second time
+    /// (`None` only when an Issue invitation granted the read).
+    pub role: Option<String>,
     pub invited_only: bool,
     can_edit: bool,
 }
@@ -85,6 +90,35 @@ impl IssueReadScope {
     }
 }
 
+impl ItemReadAccess {
+    /// The Source's Issue permission grants explicit invitees the same content
+    /// and assignment permissions as Developers, without runner execution.
+    pub fn can_assign(&self) -> bool {
+        self.can_edit
+    }
+
+    pub fn can_execute(&self) -> bool {
+        self.can_edit && !self.invited_only
+    }
+
+    pub fn project_facts<'a>(
+        &'a self,
+        number: i64,
+        visibility: &'a str,
+    ) -> super::item_response::ProjectFacts<'a> {
+        super::item_response::ProjectFacts {
+            number,
+            visibility,
+            provider_is_local: self.provider() == "local",
+            default_issue_security: default_issue_security(&self.project),
+        }
+    }
+
+    pub fn provider(&self) -> String {
+        project_task_provider(&self.project)
+    }
+}
+
 pub fn can_read_issue_without_project(
     creator: Option<i32>,
     participants: &[i32],
@@ -120,7 +154,7 @@ async fn require_project_item_access(
         .map_err(|_| HttpError::cloud_project_not_found())?;
 
     // The access point statement plus the caller's permission-source reads.
-    let access = project_access_details(mysql, project_number, user_id)
+    let access = project_access_details(mysql, project_number, user_id, AccessSession::Request)
         .await
         .map_err(HttpError::internal)?;
     let role = access
@@ -133,6 +167,7 @@ async fn require_project_item_access(
         security_level,
         user_id,
         role,
+        None,
     )
     .await
 }
@@ -164,6 +199,7 @@ pub async fn require_project_collaborator_edit(
         security_level,
         user_id,
         role,
+        None,
     )
     .await?;
     if !access.can_edit {
@@ -172,13 +208,14 @@ pub async fn require_project_collaborator_edit(
     Ok(())
 }
 
-async fn require_project_item_access_on(
+pub async fn require_project_item_access_on(
     query: &mut impl MysqlQuery,
     issue_id: &str,
     project_number: i64,
     security_level: Option<&str>,
     user_id: i32,
     role: Option<&str>,
+    project_snapshot: Option<&members::ProjectEntityRow>,
 ) -> Result<ItemReadAccess, HttpError> {
     if role.is_some_and(|role| !has_permission(role, "Viewer")) {
         return Err(HttpError::insufficient_permission());
@@ -193,10 +230,13 @@ async fn require_project_item_access_on(
     }
 
     // The project metadata feeds `item_security` and the response projection.
-    let project = members::project_entity_on(query, project_number)
-        .await
-        .map_err(HttpError::internal)?
-        .ok_or_else(HttpError::internal_detail)?;
+    let project = match project_snapshot {
+        Some(project) => project.clone(),
+        None => members::project_entity_on(query, project_number)
+            .await
+            .map_err(HttpError::internal)?
+            .ok_or_else(HttpError::internal_detail)?,
+    };
 
     // `can_view_item`: Maintainer+ sees any item; everyone else needs an
     // invitation, an `open` item or a related-item relationship.
@@ -211,6 +251,7 @@ async fn require_project_item_access_on(
     }
     Ok(ItemReadAccess {
         project,
+        role: role.map(str::to_owned),
         invited_only,
         can_edit: invited_only || role.is_some_and(|role| has_permission(role, "Developer")),
     })
@@ -243,7 +284,7 @@ pub(crate) fn default_issue_security(project: &members::ProjectEntityRow) -> &'s
 }
 
 /// `project.visibility`: the metadata value, defaulting to `private`.
-pub(crate) fn project_visibility(project: &members::ProjectEntityRow) -> String {
+pub fn project_visibility(project: &members::ProjectEntityRow) -> String {
     project
         .metadata
         .as_ref()

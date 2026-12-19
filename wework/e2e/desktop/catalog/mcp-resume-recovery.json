@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 131100,
   "scenario": "./scenarios/mcp-resume-recovery.scenario.mjs",
   "scenarioOnly": true,

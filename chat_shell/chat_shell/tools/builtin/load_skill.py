@@ -16,10 +16,11 @@ In HTTP mode, skill prompts are obtained from the skill_configs passed via ChatR
 
 import asyncio
 import logging
+from collections.abc import Iterator
 from typing import Any, Awaitable, Callable, Optional, Set
 
 from langchain_core.callbacks import CallbackManagerForToolRun
-from langchain_core.tools import BaseTool
+from langchain_core.tools import BaseTool, ToolException
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 logger = logging.getLogger(__name__)
@@ -63,11 +64,12 @@ class LazySkillProviderTool(BaseTool):
             description=description
             or f"Tool '{tool_name}' from skill '{skill_name}'. Load the skill before use.",
             skill_name=skill_name,
+            handle_tool_error=True,
         )
         self._load_skill_tool = load_skill_tool
 
     def _to_args_and_kwargs(
-        self, tool_input: Any, *args: Any, **kwargs: Any
+        self, tool_input: Any, tool_call_id: str | None
     ) -> tuple[tuple, dict]:
         """Forward all model-provided arguments to the proxy implementation.
 
@@ -78,11 +80,13 @@ class LazySkillProviderTool(BaseTool):
         Returning the raw input preserves them so the concrete tool can validate.
         """
         if isinstance(tool_input, dict):
-            return (), dict(tool_input)
-        return super()._to_args_and_kwargs(tool_input, *args, **kwargs)
+            return (tool_call_id,), dict(tool_input)
+        return super()._to_args_and_kwargs(tool_input, tool_call_id)
 
     def _run(
         self,
+        tool_call_id: str | None = None,
+        /,
         run_manager: CallbackManagerForToolRun | None = None,
         **kwargs: Any,
     ) -> str:
@@ -94,6 +98,8 @@ class LazySkillProviderTool(BaseTool):
 
     async def _arun(
         self,
+        tool_call_id: str | None = None,
+        /,
         run_manager: CallbackManagerForToolRun | None = None,
         **kwargs: Any,
     ) -> Any:
@@ -102,9 +108,23 @@ class LazySkillProviderTool(BaseTool):
             self.skill_name, self.name
         )
         if actual_tool is None or actual_tool is self:
-            return (
+            raise ToolException(
                 f"Tool '{self.name}' for skill '{self.skill_name}' is not available "
                 "after loading the skill."
+            )
+        if (
+            tool_call_id
+            and getattr(actual_tool, "_wegent_tool_protocol", None) == "mcp_call"
+        ):
+            # Emit one lifecycle from the proxy while retaining the provider result.
+            return await actual_tool.ainvoke(
+                {
+                    "type": "tool_call",
+                    "id": tool_call_id,
+                    "name": self.name,
+                    "args": kwargs,
+                },
+                config={"callbacks": []},
             )
         return await actual_tool.ainvoke(kwargs)
 
@@ -145,12 +165,14 @@ class LoadSkillTool(BaseTool):
     skill_names: list[str]  # Available skill names for this session
     # Skill metadata from ChatRequest (skill_configs)
     skill_metadata: dict[str, dict] = {}  # skill_name -> {description, prompt, ...}
+    chat_only_skills: set[str] = Field(default_factory=set)
     # Number of turns to retain a loaded skill (default: 5)
     skill_retention_turns: int = DEFAULT_SKILL_RETENTION_TURNS
 
     # Private instance attribute for session-level cache (not shared between instances)
     # This tracks which skills have been expanded in the current conversation turn
     _expanded_skills: Set[str] = PrivateAttr(default_factory=set)
+    _loaded_sandbox_skills: set[str] = PrivateAttr(default_factory=set)
 
     # Store the actual skill prompts that have been loaded for dynamic injection
     _loaded_skill_prompts: dict[str, str] = PrivateAttr(default_factory=dict)
@@ -230,6 +252,8 @@ class LoadSkillTool(BaseTool):
 
         # Mark skill as expanded and store the prompt
         self._expanded_skills.add(skill_name)
+        if skill_name != "sandbox" and skill_name not in self.chat_only_skills:
+            self._loaded_sandbox_skills.add(skill_name)
         self._loaded_skill_prompts[skill_name] = prompt
 
         # Set the remaining turns counter
@@ -320,6 +344,7 @@ class LoadSkillTool(BaseTool):
         (after the AI has finished responding to the user).
         """
         self._expanded_skills.clear()
+        self._loaded_sandbox_skills.clear()
         self._loaded_skill_prompts.clear()
 
     def get_expanded_skills(self) -> set[str]:
@@ -791,6 +816,10 @@ The following skills provide specialized guidance for specific tasks. When your 
             Set of skill names that have been loaded
         """
         return self._expanded_skills.copy()
+
+    def iter_loaded_sandbox_skills(self) -> Iterator[str]:
+        """Iterate over the active Skills that need deployment to the sandbox."""
+        return iter(self._loaded_sandbox_skills)
 
     def get_skill_remaining_turns(self, skill_name: str) -> int:
         """Get the remaining turns for a loaded skill.

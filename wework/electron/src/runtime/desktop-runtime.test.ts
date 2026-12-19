@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { HostCapabilityRouter } from '../host/capability-router.js'
 import { HostPipeServer } from '../host/host-pipe.js'
 import {
@@ -82,6 +85,24 @@ class FakeExecutor implements ManagedExecutorHandle {
     return undefined as Result
   }
 
+  async createScopedPersonalTask(): Promise<never> {
+    throw new Error('Owner task creation is not implemented by the fixture')
+  }
+
+  async respondToScopedPersonalApproval(): Promise<never> {
+    throw new Error('Owner approval is not implemented by the fixture')
+  }
+
+  async sendScopedPersonalMessage(): Promise<never> {
+    throw new Error('Owner message is not implemented by the fixture')
+  }
+
+  async invalidatePortableAccount(): Promise<void> {}
+
+  async readScopedPortableFeed(): Promise<never> {
+    throw new Error('Owner history feed is not implemented by the fixture')
+  }
+
   pid(): number | null {
     return 2
   }
@@ -104,9 +125,14 @@ vi.mock('./core-dsh-runtime.js', () => ({
       prepareState.resolveLaunch = resolve
     })
   }),
-  createCoreDshLaunch: vi.fn((runtime, port) => ({
+  createCoreDshLaunch: vi.fn((runtime, port, startupPatch?: string) => ({
     ...runtime,
-    args: [...(runtime.args ?? []), '--port', String(port)],
+    args: [
+      ...(runtime.args ?? []),
+      ...(startupPatch ? ['--patch', startupPatch] : []),
+      '--port',
+      String(port),
+    ],
   })),
 }))
 
@@ -180,6 +206,46 @@ describe('DesktopRuntime lifecycle generation', () => {
     prepareState.resolveLaunch = null
   })
 
+  test('keeps an unconfirmed executor through desktop startup and repeated shutdown', async () => {
+    const executor = new FakeExecutor()
+    const createExecutor = vi.fn(() => executor)
+    vi.spyOn(executor, 'stop').mockRejectedValue(new Error('Executor exit was not confirmed'))
+    const runtime = createRuntime(
+      { ...EXTERNAL_DSH, WEWORK_EXECUTOR_PATH: '/executor' },
+      { createExecutor }
+    )
+    await runtime.start()
+
+    await expect(runtime.stop()).rejects.toThrow('Executor exit was not confirmed')
+    await runtime.start()
+    expect(runtime.state()).toMatchObject({ ready: true, executorUnavailable: true })
+    expect(createExecutor).toHaveBeenCalledOnce()
+    await expect(runtime.requestExecutor('test')).rejects.toThrow('Managed executor is unavailable')
+    await expect(runtime.stop()).rejects.toThrow('Executor exit was not confirmed')
+  })
+
+  test('retries required executor startup after the previous shutdown is confirmed', async () => {
+    const previous = new FakeExecutor()
+    const replacement = new FakeExecutor()
+    const createExecutor = vi.fn().mockReturnValueOnce(previous).mockReturnValue(replacement)
+    const stop = vi.spyOn(previous, 'stop').mockRejectedValue(new Error('Exit is unconfirmed'))
+    const runtime = createRuntime(
+      { ...EXTERNAL_DSH, WEWORK_EXECUTOR_PATH: '/executor' },
+      { createExecutor, requireExecutor: true }
+    )
+    await runtime.start()
+    await expect(runtime.stop()).rejects.toThrow('Exit is unconfirmed')
+    await expect(runtime.start()).rejects.toThrow('Exit is unconfirmed')
+    expect(createExecutor).toHaveBeenCalledOnce()
+
+    stop.mockResolvedValue(undefined)
+    await runtime.start()
+    expect(runtime.state()).toMatchObject({ ready: true })
+    expect(runtime.state().executorUnavailable).toBeUndefined()
+    expect(createExecutor).toHaveBeenCalledTimes(2)
+    await runtime.stop()
+  })
+
   test.each(['pending', 'failed'])(
     'opens Core while initial local model synchronization is %s',
     async state => {
@@ -243,6 +309,48 @@ describe('DesktopRuntime lifecycle generation', () => {
     }
   })
 
+  test('resyncs local models and notifies host when the managed executor restarts unexpectedly', async () => {
+    const executor = new FakeExecutor()
+    let capturedOnRestarted: (() => void) | undefined
+    const onExecutorRestarted = vi.fn()
+    const configuration = {
+      read: vi.fn().mockResolvedValue({ providers: [] }),
+      runtime: vi.fn().mockResolvedValue({ models: [] }),
+    }
+    const runtime = createRuntime(
+      { ...EXTERNAL_DSH, WEWORK_EXECUTOR_PATH: '/executor' },
+      {
+        createExecutor: options => {
+          capturedOnRestarted = options.onRestarted
+          return executor
+        },
+        modelConfiguration: configuration as unknown as ModelConfigurationStore,
+        onExecutorRestarted,
+      }
+    )
+    try {
+      await runtime.start()
+      await vi.waitFor(() =>
+        expect(executor.requests).toEqual(['runtime.runner.local_models.replace'])
+      )
+      expect(onExecutorRestarted).not.toHaveBeenCalled()
+
+      capturedOnRestarted?.()
+      await vi.waitFor(() =>
+        expect(executor.requests).toEqual([
+          'runtime.runner.local_models.replace',
+          'runtime.runner.local_models.replace',
+        ])
+      )
+      expect(onExecutorRestarted).toHaveBeenCalledOnce()
+    } finally {
+      await runtime.stop()
+    }
+
+    capturedOnRestarted?.()
+    expect(onExecutorRestarted).toHaveBeenCalledOnce()
+  })
+
   test('publishes device model interfaces during Core startup and removes disabled entries', async () => {
     const executor = new FakeExecutor()
     const request = vi.spyOn(executor, 'request')
@@ -258,11 +366,17 @@ describe('DesktopRuntime lifecycle generation', () => {
               api_format: 'openai-responses',
               api_key: 'private',
             },
-            model: { id: 'assistant', model_id: 'model', catalog_entry: { slug: 'custom' } },
+            model: {
+              id: 'assistant',
+              model_id: 'model',
+              catalog_entry: { slug: 'custom' },
+              interfaces: { 'openai-chat-completions': { model_id: 'chat-alias' } },
+            },
           },
         ],
       }),
     }
+    const resolveProxy = vi.fn().mockResolvedValue('http://localhost:8888')
     const runtime = createRuntime(
       {
         ...EXTERNAL_DSH,
@@ -272,6 +386,7 @@ describe('DesktopRuntime lifecycle generation', () => {
       {
         createExecutor: () => executor,
         modelConfiguration: configuration as unknown as ModelConfigurationStore,
+        prepareLocalModelProxy: async () => resolveProxy,
       }
     )
     try {
@@ -284,10 +399,22 @@ describe('DesktopRuntime lifecycle generation', () => {
           expect.objectContaining({
             provider: 'local-assistant',
             model_id: 'local-model:assistant',
+            runtime: 'codex',
             modelConfig: expect.objectContaining({ api_key: 'private' }),
+          }),
+          expect.objectContaining({
+            runtime: 'acp',
+            model_id: 'local-model:assistant',
+            modelConfig: expect.objectContaining({
+              api_key: 'private',
+              model_id: 'chat-alias',
+              upstream_api_format: 'openai-chat-completions',
+              proxy: { url: 'http://localhost:8888' },
+            }),
           }),
         ],
       })
+      expect(resolveProxy).toHaveBeenCalledWith('https://model.example/v1/chat/completions')
       configuration.runtime.mockResolvedValueOnce({ models: [] })
       await runtime.syncLocalModels()
       expect(request).toHaveBeenLastCalledWith('runtime.runner.local_models.replace', {
@@ -883,5 +1010,94 @@ describe('DesktopRuntime.openWorkbenchRuntime', () => {
       hostPipe: explicitPipe,
       hostPrincipal: '@wegent/explicit-principal',
     })
+  })
+
+  test('clears startup plugin isolation when a plugin is re-enabled and omits disabled patch on restart', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'wework-desktop-runtime-isolation-'))
+    try {
+      const dataDirectory = join(temp, 'data')
+      const dshHome = join(dataDirectory, 'dsh-core')
+      const profileRoot = join(dshHome, 'profiles', 'wework-core')
+      const runtimeRoot = join(temp, 'runtime')
+      const pluginRoot = join(profileRoot, 'node_modules', 'dsh-alpha')
+      await mkdir(pluginRoot, { recursive: true })
+      await mkdir(runtimeRoot, { recursive: true })
+      await writeFile(join(runtimeRoot, 'dsh.js'), 'process.exit(0)\n')
+      await writeFile(
+        join(profileRoot, 'package.json'),
+        JSON.stringify({
+          dependencies: { 'dsh-alpha': '1.0.0' },
+          dsh: { profile: { bundles: ['dsh-alpha'] } },
+        })
+      )
+      await writeFile(
+        join(pluginRoot, 'package.json'),
+        JSON.stringify({
+          name: 'dsh-alpha',
+          version: '1.0.0',
+          dsh: { bundle: { patch: './cordis.patch.yml' } },
+        })
+      )
+      await writeFile(
+        join(pluginRoot, 'cordis.patch.yml'),
+        '- insert:\n  - id: alpha-main\n    name: dsh-alpha\n'
+      )
+
+      const runtime = createRuntime(
+        { PATH: process.env.PATH ?? '', WEWORK_HARNESS_RUNTIME_ROOT: runtimeRoot },
+        {
+          dataDirectory,
+          logDirectory: join(temp, 'logs'),
+          createExecutor: () => new FakeExecutor(),
+        }
+      )
+      const prepared = {
+        command: process.execPath,
+        entry: join(runtimeRoot, 'dsh.js'),
+        cwd: runtimeRoot,
+        dshHome,
+        environment: { ...process.env, DSH_HOME: dshHome },
+        profile: 'wework-core',
+        version: '0.2.0-rc.2',
+        sourceFingerprint: 'a'.repeat(64),
+        managedPackages: new Set<string>(),
+      }
+
+      const startPromise = runtime.start()
+      await vi.waitFor(() => expect(prepareState.resolveLaunch).not.toBeNull())
+      prepareState.resolveLaunch!(prepared)
+      prepareState.resolveLaunch = null
+      await startPromise
+      expect(createdOptions.at(-1)?.args).not.toContain('--patch')
+
+      await expect(runtime.isolateFailedStartupPlugin('dsh-alpha')).resolves.toBe(true)
+      const isolatedRestart = runtime.restartCoreDsh()
+      await vi.waitFor(() => expect(prepareState.resolveLaunch).not.toBeNull())
+      prepareState.resolveLaunch!(prepared)
+      prepareState.resolveLaunch = null
+      await isolatedRestart
+
+      const overridePath = join(dshHome, 'wework-startup-plugin-overrides.json')
+      expect(createdOptions.at(-1)?.args).toContain('--patch')
+      expect(createdOptions.at(-1)?.args).toContain(overridePath)
+      expect(JSON.parse(await readFile(overridePath, 'utf8'))).toEqual([
+        { id: 'alpha-main', name: 'dsh-alpha', disabled: true },
+      ])
+
+      const plugins = await runtime.setCoreDshPluginEnabled('dsh-alpha', true)
+      expect(plugins.find(item => item.name === 'dsh-alpha')?.loadFailed).toBeUndefined()
+
+      const recoveredRestart = runtime.restartCoreDsh()
+      await vi.waitFor(() => expect(prepareState.resolveLaunch).not.toBeNull())
+      prepareState.resolveLaunch!(prepared)
+      prepareState.resolveLaunch = null
+      await recoveredRestart
+
+      expect(createdOptions.at(-1)?.args).not.toContain('--patch')
+      await expect(access(overridePath)).rejects.toMatchObject({ code: 'ENOENT' })
+      await runtime.stop()
+    } finally {
+      await rm(temp, { recursive: true, force: true })
+    }
   })
 })

@@ -36,13 +36,73 @@ fn execution_row(status: &str, agent_id: Option<&str>) -> ExecutionRow {
     }
 }
 
+#[tokio::test]
+async fn related_item_permission_is_checked_before_assignee_lookup() {
+    let project = ProjectRow {
+        id: "1".into(),
+        public_id: None,
+        project_key: Some("PROJ".into()),
+        name: None,
+        description: None,
+        status: "active".into(),
+        version: 1,
+        created_at: None,
+        updated_at: None,
+        metadata: None,
+    };
+    let issue: PageIssue = serde_json::from_value(serde_json::json!({
+        "number": 7,
+        "labels": ["wegent:security:related", "wegent:assignee:user:20"]
+    }))
+    .unwrap();
+
+    for (role, visible) in [("Viewer", false), ("Maintainer", true)] {
+        let mysql = crate::sql_test_support::KindQueryCapture::default();
+        let response = project_issue(
+            &mut &mysql,
+            &project,
+            role,
+            30,
+            &issue,
+            IssueProjection {
+                include_description: false,
+                include_badges: false,
+                assignee_caller: None,
+                check_related_access: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.can_view_detail(), visible);
+        let queries = mysql.queries();
+        assert_eq!(queries.len(), 3);
+        assert!(
+            queries[0]
+                .sql
+                .contains("loop_items.resource_type IN ('collaborator')")
+        );
+        assert!(
+            queries[0]
+                .sql
+                .contains("loop_items.resource_type IN ('execution')")
+        );
+        assert!(
+            queries[0]
+                .sql
+                .contains("loop_items.resource_type IN ('chat_agent')")
+        );
+        assert!(queries[1].sql.contains("WHERE users.id = 20"));
+        assert!(queries[2].sql.contains("FROM loop_item_executions"));
+    }
+}
+
 /// `execution_ai_state` issues the run's `Session.get(ProjectChatAgent,
 /// agent_id)` read and projects the recorded execution fields.
 #[tokio::test]
 async fn execution_ai_state_reads_the_run_agent() {
     let mysql = crate::sql_test_support::KindQueryCapture::default();
     let execution = execution_row("failed", Some("3658812874931794736"));
-    let state = execution_ai_state(&mysql, &execution)
+    let state = execution_ai_state(&mut &mysql, &execution)
         .await
         .unwrap()
         .expect("a non-approval run carries an AI state");
@@ -56,8 +116,8 @@ async fn execution_ai_state_reads_the_run_agent() {
         queries[0].sql
     );
     assert!(
-        !queries[0].sql.contains(" AS loop_items_"),
-        "the Session.get projection is unlabeled: {}",
+        queries[0].sql.contains("loop_items.id AS loop_items_id"),
+        "the Session.get projection is labeled: {}",
         queries[0].sql
     );
     assert_eq!(state["run_id"], "exec-4");
@@ -80,7 +140,7 @@ async fn execution_ai_state_reads_the_run_agent() {
 #[tokio::test]
 async fn latest_for_item_uses_the_labeled_execution_projection() {
     let mysql = crate::sql_test_support::KindQueryCapture::default();
-    let execution = ExecutionRow::latest_for_item(&mysql, "WEWORKBU0CEBB1-41")
+    let execution = ExecutionRow::latest_for_item(&mut &mysql, "WEWORKBU0CEBB1-41")
         .await
         .expect("captured");
     assert!(execution.is_none(), "the capture returns no row");
@@ -102,7 +162,7 @@ async fn execution_ai_state_skips_lookups_while_awaiting_approval() {
     let mysql = crate::sql_test_support::KindQueryCapture::default();
     let execution = execution_row("pending_approval", Some("3658812874931794736"));
     assert!(
-        execution_ai_state(&mysql, &execution)
+        execution_ai_state(&mut &mysql, &execution)
             .await
             .unwrap()
             .is_none()
@@ -120,7 +180,9 @@ async fn assignee_agent_label_without_a_name_reads_the_agent() {
     let mysql = crate::sql_test_support::KindQueryCapture::default();
     let labels = vec!["wegent:assignee:agent:3658812874931794736".to_string()];
     let (user_id, name, agent_id, agent_name) =
-        assignee_from_labels(&mysql, &labels).await.unwrap();
+        resolve_assignee(&mut &mysql, assignee_label(&labels), None)
+            .await
+            .unwrap();
     assert_eq!((user_id, name), (None, None));
     assert_eq!(agent_id.as_deref(), Some("3658812874931794736"));
     // The capture returns no row, so the display name stays unresolved.
@@ -137,31 +199,46 @@ async fn assignee_agent_label_without_a_name_reads_the_agent() {
 }
 
 /// A user-kind assignee label without a name resolves the display name
-/// through the unlabeled `Session.get(User, id)` projection.
+/// through the labeled `Session.get(User, id)` projection.
 #[tokio::test]
-async fn assignee_user_label_without_a_name_reads_the_unlabeled_user() {
+async fn assignee_user_label_without_a_name_reads_the_labeled_user() {
     let mysql = crate::sql_test_support::KindQueryCapture::default();
     let labels = vec!["wegent:assignee:user:2300".to_string()];
     let (user_id, name, agent_id, agent_name) =
-        assignee_from_labels(&mysql, &labels).await.unwrap();
+        resolve_assignee(&mut &mysql, assignee_label(&labels), None)
+            .await
+            .unwrap();
     assert_eq!(user_id, Some(2300));
     assert_eq!(name, None);
     assert_eq!((agent_id, agent_name), (None, None));
     let queries = mysql.queries();
     assert_eq!(queries.len(), 1);
-    assert!(
-        queries[0]
-            .sql
-            .starts_with("SELECT users.id, users.user_name,"),
-        "{}",
-        queries[0].sql
+    assert_eq!(
+        queries[0].sql,
+        "SELECT users.user_name AS users_user_name FROM users WHERE users.id = 2300"
     );
+}
+
+/// A caller-assigned issue resolves its display name from the authenticated
+/// identity: the source session already holds that `User` row, so
+/// `db.get(User, caller_id)` is an identity-map hit and issues no statement.
+/// The page handler's per-item loop must not emit the users read the source
+/// does not record.
+#[tokio::test]
+async fn caller_assigned_user_resolves_without_a_users_read() {
+    let mysql = crate::sql_test_support::KindQueryCapture::default();
+    let labels = vec!["wegent:assignee:user:2230".to_string()];
+    let (user_id, name, agent_id, agent_name) =
+        resolve_assignee(&mut &mysql, assignee_label(&labels), Some((2230, "chenbo")))
+            .await
+            .unwrap();
+    assert_eq!(user_id, Some(2230));
+    assert_eq!(name.as_deref(), Some("chenbo"));
+    assert_eq!((agent_id, agent_name), (None, None));
     assert!(
-        !queries[0].sql.contains(" AS users_"),
-        "the Session.get projection is unlabeled: {}",
-        queries[0].sql
+        mysql.queries().is_empty(),
+        "the authenticated caller needs no users read"
     );
-    assert!(queries[0].sql.contains("WHERE users.id = 2300"));
 }
 
 #[test]

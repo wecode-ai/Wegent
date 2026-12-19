@@ -4,6 +4,11 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./runner-selection": "./src/runner-selection.ts",
+    "./project-workbench": "./src/project-workbench/index.ts",
+    "./weworkLinks": "./src/weworkLinks.ts",
+    "./platform-task-continuation": "./src/platform-task-continuation.ts",
+    "./workbench-layout": "./src/workbench-layout.ts",
     "./tailwind-preset": "./tailwind-preset.js",
     ".": {
       "types": "./src/index.ts",
@@ -254,6 +259,10 @@
       "types": "./src/controls/project-work-bar-utils.ts",
       "import": "./src/controls/project-work-bar-utils.ts"
     },
+    "./controls/persistentLoop": {
+      "types": "./src/controls/persistentLoop.ts",
+      "import": "./src/controls/persistentLoop.ts"
+    },
     "./controls/ProjectFolderIcon": {
       "types": "./src/controls/ProjectFolderIcon.tsx",
       "import": "./src/controls/ProjectFolderIcon.tsx"
@@ -362,6 +371,10 @@
       "types": "./src/composer/ContextUsageIndicator.tsx",
       "import": "./src/composer/ContextUsageIndicator.tsx"
     },
+    "./composer/RuntimeTokenMetricsIndicator": {
+      "types": "./src/composer/RuntimeTokenMetricsIndicator.tsx",
+      "import": "./src/composer/RuntimeTokenMetricsIndicator.tsx"
+    },
     "./composer/QuickPhraseMenu": {
       "types": "./src/composer/QuickPhraseMenu.tsx",
       "import": "./src/composer/QuickPhraseMenu.tsx"
@@ -413,6 +426,10 @@
     "./issue-detail/IssueActivityTools": {
       "types": "./src/issue-detail/IssueActivityTools.tsx",
       "import": "./src/issue-detail/IssueActivityTools.tsx"
+    },
+    "./issue-detail/activityDisplayBody": {
+      "types": "./src/issue-detail/activityDisplayBody.ts",
+      "import": "./src/issue-detail/activityDisplayBody.ts"
     },
     "./issue-detail/activityApproval": {
       "types": "./src/issue-detail/activityApproval.ts",
@@ -589,6 +606,10 @@
     "./clock": {
       "types": "./src/clock.ts",
       "import": "./src/clock.ts"
+    },
+    "./useCopyFeedback": {
+      "types": "./src/useCopyFeedback.ts",
+      "import": "./src/useCopyFeedback.ts"
     },
     "./dom-events": {
       "types": "./src/dom-events.ts",

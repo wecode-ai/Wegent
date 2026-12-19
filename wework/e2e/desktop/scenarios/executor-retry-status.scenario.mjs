@@ -22,15 +22,30 @@ const WAIT_STATUS = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="runtime-rate-lim
 // to the same CI-covered checkpoint without changing its existing assertions.
 export function createDesktopScenario(options) {
   const existing = createStreamRecovery(options)
+  const waiting = createRateLimitStory(options)
+  return {
+    ...existing,
+    handleHttp: (...args) => (waiting.active ? waiting : existing).handleHttp(...args),
+    diagnostics: () => ({ ...existing.diagnostics?.(), ...waiting.diagnostics() }),
+    async verify(control) {
+      await existing.verify(control)
+      await waiting.verify(control)
+    },
+  }
+}
+
+export function createRateLimitStory(options) {
   let active = false
   let recover = false
   let attempts = 0
   const rateLimitRequestIdentities = []
 
   return {
-    ...existing,
+    get active() {
+      return active
+    },
     async handleHttp(request, response, url) {
-      if (!active) return existing.handleHttp(request, response, url)
+      if (!active) return false
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
@@ -65,13 +80,12 @@ export function createDesktopScenario(options) {
       return true
     },
     diagnostics() {
-      return { ...existing.diagnostics?.(), rateLimitRequestIdentities }
+      return { rateLimitRequestIdentities }
     },
     async verify(control) {
-      await existing.verify(control)
       active = true
       try {
-        await control.command('click', '[data-testid="new-chat-button"]')
+        await control.command('click', options.newChatSelector ?? '[data-testid="new-chat-button"]')
         await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR)
         await selectE2EModel(control, undefined, undefined, ACTIVE_WORKBENCH_SELECTOR)
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: PROMPT })
@@ -98,6 +112,7 @@ export function createDesktopScenario(options) {
           'Rate limiting incorrectly offered network proxy recovery'
         )
 
+        await options.verifyTaskOwner?.(taskId)
         recover = true
         await control.command(
           'waitFor',

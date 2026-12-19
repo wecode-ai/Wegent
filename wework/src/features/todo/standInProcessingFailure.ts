@@ -3,6 +3,32 @@ import type { StandInProcessingStatus } from '@/api/standIn'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import type { TFunction } from 'i18next'
 
+export function feedbackAttentionForRole(
+  attention: StandInProcessingStatus['feedbackAttention'],
+  roleId = '@primary'
+) {
+  const ambiguous = roleId === '@primary' ? (attention?.dingTalkAmbiguousCount ?? 0) : 0
+  const inquiries = roleId === '@primary' ? (attention?.dingTalkDeletedCount ?? 0) : 0
+  const issues = attention?.issueDeletedByRole?.[roleId] ?? 0
+  const gaps = attention?.issueRetentionGapsByRole?.[roleId] ?? 0
+  const ownerUnavailable = !!attention?.errors?.owner
+  const issueUnavailable = !!(
+    attention?.errors?.issueDeleted || attention?.errors?.issueRetentionGaps
+  )
+  const dingTalkUnavailable = roleId === '@primary' && !!attention?.errors?.dingTalk
+  return {
+    ambiguous,
+    inquiries,
+    issues,
+    gaps,
+    total: ambiguous + inquiries + issues + gaps,
+    ownerUnavailable,
+    issueUnavailable,
+    dingTalkUnavailable,
+    unavailable: ownerUnavailable || issueUnavailable || dingTalkUnavailable,
+  }
+}
+
 export function standInProcessingFailure(
   status: StandInProcessingStatus | null,
   requestError: string | null,

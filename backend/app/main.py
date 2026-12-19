@@ -20,16 +20,19 @@ import signal
 import sys
 import time
 import uuid
+from collections.abc import AsyncIterable, AsyncIterator
 from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING
 
 import redis
 import socketio
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.datastructures import QueryParams
+from starlette.types import Message
 
 from app.api.api import api_router
-from app.api.endpoints.health import probe_router
+from app.api.endpoints.health import health, probe_router
 from app.api.endpoints.oauth_provider import metadata_router as oauth_metadata_router
 from app.core.cache import cache_manager
 from app.core.config import settings
@@ -55,6 +58,10 @@ from app.services.execution.package_runtime import IMAGE_EXECUTION_PATH
 from app.services.jobs import start_background_jobs, stop_background_jobs
 from app.services.plugin_write_resources import close_plugin_write_resources
 from shared.telemetry.context.large_data import log_json_body
+
+if TYPE_CHECKING:
+    from opentelemetry.trace import Span
+
 
 # Redis lock key for startup operations (migrations + YAML init)
 # Only used to prevent concurrent initialization, not to skip initialization
@@ -143,12 +150,45 @@ def _request_context_fields(request_body: str) -> tuple[object, object, object]:
 
 
 def _should_capture_http_body(path: str) -> bool:
-    if path.rstrip("/") in SENSITIVE_HTTP_BODY_PATHS:
+    path = path.rstrip("/")
+    if path in SENSITIVE_HTTP_BODY_PATHS:
+        return False
+    if path.startswith(f"{settings.API_PREFIX}/connector-apps/") and path.endswith(
+        "/oauth/sessions"
+    ):
         return False
     return not (
         path.startswith(f"{settings.API_PREFIX}/sites/")
         and "/environment-variables" in path
     )
+
+
+async def _capture_response_body(
+    chunks: AsyncIterable[bytes | memoryview | Message], span: "Span", limit: int
+) -> AsyncIterator[bytes | memoryview | Message]:
+    """Observe a bounded prefix while forwarding each original chunk immediately."""
+    preview = bytearray()
+    total = 0
+    async for chunk in chunks:
+        if isinstance(chunk, dict):
+            # Starlette can pass through an ASGI http.response.pathsend message.
+            yield chunk
+            continue
+        total += len(chunk)
+        if len(preview) < limit:
+            preview.extend(chunk[: limit - len(preview)])
+        yield chunk
+
+    if total:
+        body = preview.decode("utf-8", errors="replace")
+        if total > limit:
+            body += f"... [truncated, total size: {total} bytes]"
+        try:
+            span.set_attribute("http.response.body", body)
+        except Exception:
+            logging.getLogger(__name__).debug(
+                "Failed to record response body", exc_info=True
+            )
 
 
 def _load_system_initialization_state(logger: logging.Logger) -> None:
@@ -187,6 +227,14 @@ async def lifespan(app: FastAPI):
 
     await cache_manager.start()
     try:
+        if settings.LEGACY_API_ONLY:
+            # The active Python backend owns periodic work, recovery and IM consumers.
+            require_internal_service_token_configured()
+            _load_system_initialization_state(_logger)
+            async with chat_shell_clients.lifespan():
+                yield
+            return
+
         async with (
             chat_shell_clients.lifespan(),
             _application_lifespan(app),
@@ -524,7 +572,7 @@ async def _application_lifespan(app: FastAPI):
         logger.info("Scheduled tasks are disabled; skipping device heartbeat monitor")
 
     # Initialize IM Channel Manager and start enabled channels
-    # This enables DingTalk, Feishu, WeChat bot integrations
+    # The Rust gateway starts DingTalk Stream independently.
     logger.info("Initializing IM Channel Manager...")
     from app.services.channels import get_channel_manager
 
@@ -699,6 +747,14 @@ def create_app():
     # the existing database-aware /health route must retain precedence.
     if settings.API_PREFIX:
         app.include_router(probe_router)
+    if settings.LEGACY_API_ONLY:
+        # Standalone Legacy has no Rust gateway to answer the startup probe.
+        app.add_api_route(
+            f"{settings.API_PREFIX}/startup",
+            health,
+            methods=["GET"],
+            include_in_schema=False,
+        )
 
     logger = _logger
 
@@ -753,8 +809,6 @@ def create_app():
 
     @app.middleware("http")
     async def log_requests(request: Request, call_next):
-        from starlette.responses import StreamingResponse
-
         # Skip logging for health check/probe requests (root path)
         if request.url.path == "/":
             return await call_next(request)
@@ -868,48 +922,20 @@ def create_app():
                                 f"http.response.header.{header_name}", header_value
                             )
 
-                    # Capture response body (only for non-streaming responses)
-                    if otel_config.capture_response_body and _should_capture_http_body(
-                        request.url.path
+                    # call_next wraps even ordinary responses in a stream. Preserve
+                    # the original headers, backpressure and disconnect handling.
+                    if (
+                        otel_config.capture_response_body
+                        and _should_capture_http_body(request.url.path)
+                        and not response.headers.get("content-type", "")
+                        .lower()
+                        .startswith("text/event-stream")
                     ):
-                        if not isinstance(response, StreamingResponse):
-                            try:
-                                # For regular responses, we need to read and reconstruct the body
-                                response_body_chunks = []
-                                async for chunk in response.body_iterator:
-                                    response_body_chunks.append(chunk)
-
-                                response_body = b"".join(response_body_chunks)
-
-                                # Limit body size
-                                max_body_size = otel_config.max_body_size
-                                if response_body:
-                                    if len(response_body) <= max_body_size:
-                                        body_str = response_body.decode(
-                                            "utf-8", errors="replace"
-                                        )
-                                    else:
-                                        body_str = (
-                                            response_body[:max_body_size].decode(
-                                                "utf-8", errors="replace"
-                                            )
-                                            + f"... [truncated, total size: {len(response_body)} bytes]"
-                                        )
-                                    current_span.set_attribute(
-                                        "http.response.body", body_str
-                                    )
-
-                                # Reconstruct the response with the body
-                                from starlette.responses import Response
-
-                                response = Response(
-                                    content=response_body,
-                                    status_code=response.status_code,
-                                    headers=dict(response.headers),
-                                    media_type=response.media_type,
-                                )
-                            except Exception as e:
-                                logger.debug(f"Failed to capture response body: {e}")
+                        response.body_iterator = _capture_response_body(
+                            response.body_iterator,
+                            current_span,
+                            otel_config.max_body_size,
+                        )
 
         # Post-request logging with request ID
         response_log_message = (
@@ -970,6 +996,14 @@ def create_app():
     if not settings.API_PREFIX:
         app.include_router(probe_router)
 
+    if settings.LEGACY_API_ONLY:
+        return app
+
+    if settings.LEGACY_BACKEND_URL:
+        from app.core.legacy_backend import install_legacy_backend
+
+        install_legacy_backend(app, settings.LEGACY_BACKEND_URL, settings.API_PREFIX)
+
     # Mount MCP Server endpoints
     # These provide system-level tools (silent_exit) and knowledge base tools
     try:
@@ -998,7 +1032,7 @@ def create_socketio_asgi_app():
     Returns a combined app that routes Socket.IO traffic to Socket.IO server
     and everything else through registered distribution wrappers to FastAPI.
     """
-    from app.api.ws import register_chat_namespace
+    from app.api.ws.chat_namespace import register_chat_namespace
     from app.api.ws.device_namespace import register_device_namespace
     from app.api.ws.terminal_namespace import register_terminal_namespace
     from app.api.ws.wework_runtime_namespace import register_wework_runtime_namespace
@@ -1039,4 +1073,4 @@ def create_socketio_asgi_app():
 
 
 # Combined ASGI app (Socket.IO + FastAPI)
-app = create_socketio_asgi_app()
+app = _fastapi_app if settings.LEGACY_API_ONLY else create_socketio_asgi_app()

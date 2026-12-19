@@ -18,6 +18,8 @@ arc and remaining track automatically adapt their contrast for light and dark th
 reaches the compaction threshold, the indicator switches to a warning color and, when compaction
 is available, offers the compact action.
 
+To compare a model's output speed and input-cache reuse for the current task, the main task composer shows estimated `tok/s` and the cache-hit rate for the latest model call. Details include cache-read tokens, uncached input and output. Timing starts at the first model output delta. An initial estimate appears after about 250ms, then the value uses the last second of text, reasoning and tool-argument deltas. It shows `0 tok/s` after one second without new output and retains the last positive value after a turn settles. Tool execution output and cumulative content snapshots are excluded. The cache ratio uses the latest model call, adds decimal places near 100%, and shows `100%` only for a true full hit. The indicator hides in a narrow composer. The context ring continues to represent context-window usage. This preference is on by default, applies only to the main task composer, and can be turned off under **Settings → Personal → General → Show speed and cache hits in the task composer**.
+
 The permission-mode control appears as the current mode's icon in the left composer toolbar,
 immediately after quick phrases. Hover to see the active mode, or click to choose **Read only**, **Workspace**, or
 **Full access**. After selecting a project space, the composer chip shows only the board name;
@@ -27,11 +29,15 @@ its hover text still explains that sending creates a task on that board.
 
 In a Codex conversation, select **Full access** in the permission menu. Choose how later messages handle risky commands in the confirmation dialog. You can change the choice from the permission menu after enabling Full access.
 
-- **Confirm risky commands manually** (default) shows an approval in the conversation.
-- **Review risky commands with AI** lets Codex decide whether to approve.
+- **Confirm risky commands manually** shows an approval in the conversation.
+- **Review risky commands with AI** (default) lets Codex decide whether to approve.
 - **Run risky commands automatically** opens a confirmation with all three choices. You can change your selection there. Eligible risky commands can run automatically once enabled.
 
-Wework remembers your last choice and uses it for Full access in new standalone conversations.
+In an Antigravity conversation, open the permission menu on the left side of the composer. With **Full access**, choose **Confirm risky commands manually**, **Review risky commands with AI** (when the device supports Antigravity `auto` mode; safe commands run automatically and risky ones ask for confirmation), or **Run risky commands automatically**. Confirm each time you switch to automatic execution. If the current device or Antigravity version does not support `auto` mode, AI review falls back to manual confirmation.
+
+In a personal conversation with **Full access**, Antigravity and Codex can use native file tools to read, search, create, and edit local files without confirmation. This includes attachments and files outside the workspace that you have not uploaded. Terminal commands still follow your risky command setting. MCP tools follow their own permissions. The built-in browser also checks its browser control settings.
+
+Wework remembers your last choice and uses it for Full access in new standalone conversations when the execution tool supports it.
 
 Under **Settings → General → General**, choose the Wework feature mode:
 
@@ -48,10 +54,12 @@ cannot be enabled or disabled separately from the plugin management page.
 
 <a id="settings-controls"></a>
 
-<!-- ui-source: src/components/settings/GeneralSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/GeneralSettingsPage.tsx -->
+
+On desktop, open **Settings → Personal → General → Import work from other AI apps → Import** and select Codex to import configuration, instructions, plugins, and skills. Choose **Sign in to Codex in model settings** to open Models, then open **Codex subscription → Manage account**. Choose **Sign in** if there is no account, or **Add account** if an account is already configured.
 
 If General shows a preference loading error, choose Retry at the bottom. With experimental features enabled, a failed Smart app list for Fixed tabs has its own Retry; other general controls remain available. Cloud quota issues do not prevent saving local preferences.
-<!-- ui-source: src/components/settings/RuntimeConcurrencySettings.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/RuntimeConcurrencySettings.tsx -->
 
 Open **bottom-left account menu → Settings → Personal → General**. The page groups basic preferences, runtime, AI assistance, privacy and the popout window. Most switches save immediately; check the page for save errors.
 
@@ -63,20 +71,24 @@ The workbench remains open when the settings file is damaged or unreadable, and 
 | Interface language                         | Select system language, Chinese or English                                                                   | Changes this device's UI, not task content                                                                                                          |
 | Message send shortcut                      | Select Enter or Command/Ctrl+Enter                                                                           | Check the option's newline behavior; composition input should not submit prematurely                                                                |
 | Follow-up behavior                         | Select queue or guide                                                                                        | Queue waits for the current turn; guide sends instructions to it. See [Task controls](./tasks.md#task-controls)                                     |
-| Fixed tabs                                 | Add Tasks, Collaboration or Agent tabs, reorder with up/down, choose the startup item or remove a fixed item | Explicit page links override startup; this replaces the older Default page dropdown                                                                 |
+| Fixed tabs                                 | Add Tasks, Collaboration or Wegent tabs, reorder with up/down, choose the startup item or remove a fixed item | Explicit page links override startup; this replaces the older Default page dropdown                                                                 |
 | Show main window after launch              | Toggle whether startup displays the main window                                                              | Separate from closing the window to the background                                                                                                  |
 | Experimental features                      | Enable, then look for experiment-marked entries                                                              | Does not authorize external accounts or remove OS restrictions                                                                                      |
 | Collaboration experience preview           | Enable Experimental features, then this switch; add Collaboration exp from Fixed tabs                        | Off by default and saved immediately; disabling retains hidden tabs and data. See [Collaboration experience preview](./collaboration-experience.md) |
-| Import work from other AI apps             | Open import, select a supported source and content, then confirm                                             | Do not share imported credential or session files in chat                                                                                           |
+| Import work from other AI apps             | Open import, select a supported source and content, then confirm                                             | Sign in to Codex in model settings                                                                                           |
 | Task, stand-in and agent concurrency       | Select each concurrency limit in the runtime group                                                           | Controls scheduling, not reasoning effort; high limits increase device load                                                                         |
 | Keep running after closing the main window | Enable to retain background work when closing the window                                                     | Quitting the application stops managed local execution processes                                                                                    |
 | Prevent sleep while tasks are running      | Enable the running-task sleep prevention preference                                                          | Does not allow execution through shutdown or loss of connectivity                                                                                   |
 | Record performance data                    | Enable, reproduce the slowdown, then export diagnostics through Feedback                                     | See sampling and retention rules below                                                                                                              |
+| Show speed and cache hits in the task composer | Show estimated output speed and latest-call cache hits in the main task composer                             | On by default; hides in a narrow composer. Open the metric for cache-read, uncached-input and output tokens. The context ring remains separate              |
 | Tray display content                       | Select Unread tasks, running tasks, Codex quota and cloud quota separately                                   | Codex quota requires the local subscription; cloud quota labels can be server-defined                                                               |
+| Persistent mode | Turn it on under **AI assistance**. It is off by default. On a supported model, click **∞** beside the reasoning slider to activate it for this chat. | This device remembers the setting. Persistent mode can use more quota. Turning the setting off restores the goal editor for `/goal` and ordinary reasoning for subsequent turns. The active turn continues. |
 | Use friendly titles                        | Enable and select the task model or a specific model                                                         | Generates titles asynchronously; manual renames are preserved                                                                                       |
 | Help improve Wework                        | Change the privacy preference and read the collection notice                                                 | Separate from explicitly exporting diagnostic logs                                                                                                  |
 | Popout Window shortcut                     | Record a new key combination or clear the binding                                                            | Opens the Wework popout, not the message-send action                                                                                                |
 | System drag panel                          | Toggle in the popout group                                                                                   | Availability depends on device and system capabilities                                                                                              |
+
+In **Settings → Personal → General → Privacy**, enable Help improve Wework. When PostHog is configured, **Share diagnostic details** appears. Enabling it separately sends final HTTP 4xx/5xx responses from the local model proxy through the Wework desktop host to the displayed PostHog service as `model_http_error`. Inspect `http_status`, `response_body` and `response_body_encoding`. Bodies can contain sensitive information. Diagnostic requests larger than 1 MiB after JSON encoding are dropped. Non-UTF-8 bodies count toward that limit after Base64 encoding. Turning either switch off immediately stops uploads for the running app and cancels requests in progress. A saved opt-out persists across restarts.
 
 Refusing data collection on first use or in privacy settings takes effect immediately. Enabling collection requires a successfully saved global preference, and a refusal saved by another window also applies. A failed save does not block the workbench; the next launch uses the saved preference or asks again. A later explicit choice takes precedence, so an older request completing late cannot re-enable collection after refusal.
 
@@ -91,6 +103,8 @@ Voice guidance, the model preparation dialog, and the General voice section foll
 <a id="voice-input-model"></a>
 
 Open **bottom-left account menu → Settings → Personal → General**, then find **Voice input** below the basic preferences. This section appears when the official voice plugin has loaded; Experimental features is not required. Choose a recognition model and follow the preparation prompts, then return to the task composer microphone to record. Opening settings does not download a model or start recording. See [Voice input](./tasks.md#voice-input) for model choices and transcription controls.
+
+During first-time setup, select the model's preparation status to expand disk, memory, and time estimates along with the preparation steps.
 
 ### System drag panel and stash
 
@@ -120,8 +134,8 @@ and per-process resource changes around that time.
 
 ## Archived conversations and worktree cleanup
 
-<!-- ui-source: src/components/settings/ArchivedConversationsSettingsPage.tsx -->
-<!-- ui-source: src/components/settings/WorktreesSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/ArchivedConversationsSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-git/src/WorktreesSettingsPage.tsx -->
 
 Local and remote archives load independently, so records appear as each source returns, with a loading indicator for pending sources. If one source fails, available records remain visible and you can retry. Delete all and delete project become available after the complete list loads successfully; individual records remain actionable. Switching API sources closes the previous deletion confirmation. If the device refuses a restore or deletion, the record remains visible with an error; deletion can be retried in the confirmation dialog.
 
@@ -151,7 +165,7 @@ verified, cleanup preserves the directory and reports the reason so you can repa
 
 ## Local device proxy
 
-<!-- ui-source: src/components/settings/ProxySettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/ProxySettingsPage.tsx -->
 
 Open **Settings → Personal → Proxy**, distinguish the local card from cloud-device cards, select a mode or edit the URL, and save that card. Saving local configuration does not update cloud devices. Cloud operations require a connection and corresponding permissions.
 
@@ -171,7 +185,7 @@ Local and cloud proxies load independently; local settings stay editable when cl
 
 ## Node.js execution environment
 
-<!-- ui-source: src/components/settings/ExecutionEnvironmentsSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/ExecutionEnvironmentsSettingsPage.tsx -->
 
 Open **Settings → Coding → Execution environments** and inspect each environment card's version, executable and readiness. On the Node.js card choose a custom executable or restore the built-in one; refresh Python detection on its card. Read card errors before retrying. This global preparation is distinct from initializing a project's repositories.
 
@@ -192,11 +206,13 @@ updated environment.
 
 If a version-notice card appears in the sidebar after an upgrade, open its version/new-features action to read **Wework release notes** and links. Close the dialog, press Esc or click its outside overlay to return. Dismissing the card neither uninstalls/rolls back the update nor performs an update check.
 
+<a id="account-menu-quota-details"></a>
+
 ### Account-menu quota details
 
-Open the **bottom-left account menu** and expand **Codex remaining usage** or the cloud quota row to inspect periods and usage. Inspect loading errors before retrying. The Codex row is hidden when the local subscription is off; the cloud quota name can be server-defined. This differs from model selection and tray display preferences.
+Open the **bottom-left account menu** and expand **Codex quota remaining**, **Antigravity quota remaining** or the cloud quota row to inspect periods and usage. Inspect loading errors before retrying. The Codex row is hidden when the local subscription is off; **Antigravity quota remaining** appears only when an official Antigravity account profile is signed in under **Settings → Coding → Coding tools** without an enabled custom gateway, showing 5-hour and 7-day remaining percentages and reset times grouped under **Gemini** and **Claude / GPT**; the cloud quota name can be server-defined. This differs from model selection and tray display preferences.
 
-<!-- ui-source: src/components/settings/AboutSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/AboutSettingsPage.tsx -->
 
 Under **Settings → Personal → About**, toggle **Automatic updates** and **Receive Beta updates**. The latter opts into prerelease updates; it does not immediately replace the running version. Check About for the actual version. Update, restart and diagnostic export retain their own confirmation flows.
 
@@ -213,7 +229,27 @@ the update action again reopens the confirmation without downloading it again. W
 updates have already finished the download in the background, selecting the update action enters
 the same restart-confirmation flow immediately.
 
-<!-- ui-source: src/components/settings/KeyboardShortcutsSettingsPage.tsx -->
+If extraction, verification, or preparation fails, Wework opens **Application update failed**.
+Use **Retry** or **Copy diagnostics**, or close the dialog and continue using the current version.
+
+On Windows, the first startup after an in-app update has up to three minutes to complete.
+After automatic rollback, the previous version shows **The new version failed to start. The previous version is running.**
+You can copy diagnostics from the notice. If local data needs recovery, follow the recovery
+window instructions before continuing. After installing over an existing copy, check **About**
+on the first launch, after reopening via a shortcut, and after restarting Windows.
+
+If Wework cannot read local settings at startup, it opens with defaults and preserves the
+original file. Choose **Copy diagnostics** in the startup notice, follow its instructions, and
+then reopen Wework.
+
+On the startup recovery screen, **Repair startup** shows a confirmation for the detected failure.
+For runtime failures, the confirmation offers to clear and rebuild the runtime and caches.
+If `renderer-local-storage.json` is damaged, **Back up and restart** saves its original contents
+in a sibling file with a `.corrupt-…` suffix and writes default local state. Interface settings
+and layouts may reset, and you may need to sign in again. For permissions, unsupported file
+versions, or other critical files, follow the recovery instructions and then choose **Restart**.
+
+<!-- ui-source: dsh/ui-core-settings/src/KeyboardShortcutsSettingsPage.tsx -->
 
 In **Settings → Personal → Shortcuts**, search for an action and click its binding or unset value. Press a new combination to save automatically; Esc cancels recording. Clear removes the binding; Reset restores its default. A duplicate combination may replace another action's binding, so inspect related actions after editing.
 
@@ -231,7 +267,25 @@ Common macOS shortcuts include:
 
 ## Local harnesses
 
-<!-- ui-source: src/components/settings/HarnessSettingsPage.tsx -->
+<a id="local-coding-harnesses"></a>
+
+<!-- ui-source: dsh/ui-core-settings/src/HarnessSettingsPage.tsx -->
+
+Open **Settings → Coding → Coding tools → Conversation tools** to see whether Codex and Claude Code
+are available on this device. For Antigravity, select **Sign in to Antigravity**. If the tool is
+not on your PATH, select **Configure**, choose the installed executable, and sign in from
+the form. Wework opens your system browser. After you sign in, paste the displayed authorization
+code in Settings and select **Finish sign-in**. Once the tool is available, select it in the
+conversation model picker. Use **Cancel sign-in** to stop waiting. The first successful sign-in
+saves the configuration. For an already connected instance, use **Save** to apply configuration changes.
+
+If a conversation reports that Antigravity requires sign-in, go to **Conversation tools → Antigravity → Edit → Sign in again**, then start a new conversation. Existing conversations remain bound to their original instance configuration and their history remains readable.
+
+For other compatible tools, select **Add ACP tool**. Enter the instance name, executable, and one
+default argument per line, then save. The executable receives those arguments directly. If the tool
+requires sign-in, complete it with the tool and save the configuration again to recheck availability.
+Use the model picker when starting a local conversation to choose the available instance and model. The permission menu shows which modes the tool can enforce.
+Select **Edit** to change an instance or choose **Remove** and confirm. Conversation history remains readable after removal.
 
 | Field             | Steps and effect                                                                                                  |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -241,7 +295,9 @@ Common macOS shortcuts include:
 | Environment       | Enter one NAME=VALUE per line; saved on this device, not in chat                                                  |
 
 The desktop app can launch an installed OpenCode, Claude Code, or Kimi Code executable as a local coding
-harness. Under **Settings → Coding → Coding tools** (experimental), you can:
+harness. These switches apply to terminal sessions. For example, turning off Claude Code here
+still allows you to use a configured Claude Code instance in the conversation model picker.
+Under **Settings → Coding → Coding tools → Terminal coding tools**, you can:
 
 - Enable or hide each harness. Only enabled harnesses that are detected successfully appear in
   the new-conversation runtime selector.
@@ -303,7 +359,7 @@ Responses, or OpenAI Chat Completions according to the selected model. Native An
 requests and responses preserve their original fields. Closing or exiting a harness unregisters
 its route; abandoned routes expire after an idle timeout.
 
-Harnesses are experimental; Codex itself is not marked experimental. OpenCode, Claude Code, and
+OpenCode, Claude Code, and
 Kimi Code load Agent Plugins-standard Skills and MCP servers from the Wework plugins selected for
 the task. They also connect automatically to the `wework_browser` MCP server so they can operate
 the Wework built-in browser through controlled tools. Plugin data is isolated by plugin and reused
@@ -387,7 +443,7 @@ Codex credentials participate in cloud synchronization only after an explicit up
 
 ## Appearance controls
 
-<!-- ui-source: src/features/appearance/AppearanceSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/AppearanceSettingsPage.tsx -->
 
 Open **Settings → Personal → Appearance**. Changes stay on this device. **Reset** at the top restores appearance defaults; consider whether you want to keep custom values first.
 
@@ -413,8 +469,8 @@ Reselecting a palette resets its color overrides; the light and dark choices rem
 
 ## Context and default instructions
 
-<!-- ui-source: src/components/settings/ContextSettingsPage.tsx -->
-<!-- ui-source: src/components/settings/CodexPersonalitySettings.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/ContextSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/CodexPersonalitySettings.tsx -->
 
 Open **Settings → Personal → Context**:
 
@@ -430,9 +486,9 @@ Open **Settings → Personal → Context**:
 
 ## Quick phrases, Runtime and Hooks
 
-<!-- ui-source: src/components/settings/QuickPhrasesSettingsPage.tsx -->
-<!-- ui-source: src/components/settings/RuntimeSettingsPage.tsx -->
-<!-- ui-source: src/features/hooks/HooksSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/QuickPhrasesSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/RuntimeSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/HooksSettingsPage.tsx -->
 
 | Entry                                | Features and steps                                                                                                               | Limits                                                                      |
 | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
@@ -454,8 +510,8 @@ The script owns all Git capture. Its initial snapshot is an internal comparison 
 
 ## Appshots and computer use
 
-<!-- ui-source: src/components/settings/AppshotsSettingsPage.tsx -->
-<!-- ui-source: src/components/settings/ComputerUseSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/AppshotsSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/ComputerUseSettingsPage.tsx -->
 
 | Entry and feature                                             | Steps and result                                                                    | Conditions or risks                                                     |
 | ------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |

@@ -1,6 +1,9 @@
 // @vitest-environment node
 
 import assert from 'node:assert/strict'
+import { rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'vitest'
 import {
   releasePreparationProgress,
@@ -148,6 +151,23 @@ test.each(['journal', 'stdout'])(
   }
 )
 
+test('reports each preparation phase transition once', async () => {
+  const phase = event('profile-copy')
+  const phases = []
+  const phaseLogFile = join(tmpdir(), `release-progress-${process.pid}.log`)
+  await writeFile(phaseLogFile, `${phase}\n`)
+  const result = await prepareReleaseProcess(process.execPath, ['-e', 'process.exit(0)'], {
+    progress: { logPath: phaseLogFile },
+    releaseId: 'source-preparation',
+    version: 'source',
+    stop: async () => assert.fail('A successful preparation must not be stopped'),
+    onProgress: ({ phase }) => phases.push(phase),
+  })
+  assert.deepEqual(phases, ['profile-copy'])
+  await rm(phaseLogFile)
+  assert.equal(result.stdout, '')
+})
+
 test('keeps the last phase bounded until the process actually exits', async () => {
   let reject
   const preparation = new Promise((_, fail) => {
@@ -204,4 +224,59 @@ test('a buffer failure still stops its live preparation owner', async () => {
     /buffer limit/
   )
   assert.equal(stopped, true)
+})
+
+test('spawnReleaseProcess attaches captured stderr and prepareReleaseProcess surfaces it', async () => {
+  const frame =
+    RELEASE_PREPARATION_PROGRESS_PREFIX +
+    JSON.stringify({
+      event: 'release-preparation-stage',
+      releaseId: 'target-slot',
+      version: 'target',
+      stage: 'profile-copy',
+    }) +
+    '\n'
+  const rawFailure = spawnReleaseProcess(
+    process.execPath,
+    ['-e', "process.stderr.write('[release-preparation] EPERM: locked file\\n');process.exit(1)"],
+    { env: { ...process.env } }
+  )
+  await assert.rejects(rawFailure, error => {
+    assert.equal(error.code, 1)
+    assert.match(error.stderr, /\[release-preparation\] EPERM: locked file/)
+    return true
+  })
+
+  await assert.rejects(
+    prepareReleaseProcess(
+      process.execPath,
+      [
+        '-e',
+        `process.stdout.write(${JSON.stringify(frame)});process.stderr.write('[release-preparation] EPERM: locked file\\n');process.exit(1)`,
+      ],
+      {
+        env: { ...process.env },
+        progress: 'stdout',
+        releaseId: 'target-slot',
+        version: 'target',
+        stop: async () => {},
+      }
+    ),
+    /Release preparation failed during profile-copy: EPERM: locked file/
+  )
+
+  await assert.rejects(
+    prepareReleaseProcess(
+      process.execPath,
+      ['-e', "process.stderr.write('Fatal uncaught error\\nstack line\\n');process.exit(1)"],
+      {
+        env: { ...process.env },
+        progress: 'stdout',
+        releaseId: 'target-slot',
+        version: 'target',
+        stop: async () => {},
+      }
+    ),
+    /Release preparation failed during preparing: Fatal uncaught error/
+  )
 })

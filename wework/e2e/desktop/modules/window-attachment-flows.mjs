@@ -1,6 +1,7 @@
 import {
   distanceFromBottom,
   distanceFromTop,
+  getElementMetrics,
   getSingleElementMetrics,
   waitForBottomMetrics,
   waitForNewTaskRow,
@@ -16,8 +17,11 @@ import {
 
 import { waitForBlankConversation } from './memory-tool-flows.mjs'
 import { logDesktopE2eSignal, processExitDiagnostics } from '../process-lifecycle.mjs'
+import { invokeLocalHost } from './runtime-request.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { collectRuntimeQueueEvidence } from './runtime-queue-evidence.mjs'
+import { readPersistedRuntimeWorkPresentations } from './runtime-task-evidence.mjs'
+import { waitForValue } from './wait.mjs'
 
 import {
   ACTIVE_SWITCH_MODEL_RETRY_SELECTOR,
@@ -51,6 +55,7 @@ import {
   ensureModelOptionVisible,
   join,
   processIsAlive,
+  prepareDesktopAppQuit,
   reactivateMacApplication,
   readFile,
   requestMacosApplicationQuit,
@@ -109,7 +114,7 @@ async function waitForInlineStyleValue(control, selector, property, expected, me
   throw new Error(message)
 }
 
-async function openBrowserForModelSwitchWarning(control) {
+export async function openTaskBrowser(control) {
   const browserInputSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="workspace-browser-url-input"]`
   let snapshot = JSON.parse(await control.command('snapshot', ACTIVE_WORKBENCH_SELECTOR))
   if (!snapshot.testIds.includes('workspace-browser-url-input')) {
@@ -148,6 +153,10 @@ async function openBrowserForModelSwitchWarning(control) {
   await control.command('waitFor', '[data-testid="workspace-browser-electron-webview"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+}
+
+async function openBrowserForModelSwitchWarning(control) {
+  await openTaskBrowser(control)
   await control.command('waitFor', '[data-testid="right-workspace-resize-handle"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
@@ -914,6 +923,12 @@ async function verifyBackgroundTaskWindowLifecycle({
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     }
   )
+  // Start the archive request budget after the undo window closes.
+  await control.command(
+    'waitFor',
+    `[data-testid="runtime-local-task-archive-toast-${freshTaskId}"]`,
+    { visible: false, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  )
   const archivedTaskSelector = `[data-testid="${freshTaskRowTestId}"]`
   const archiveRowRemovalStartedAt = Date.now()
   let archivedTaskRowCount = 1
@@ -970,6 +985,7 @@ async function verifyBackgroundTaskWindowLifecycle({
       'Closing the main window to tray terminated Wework before the quit request'
     )
 
+    await prepareDesktopAppQuit(activeApp)
     requestMacosApplicationQuit(appProcessId)
     await waitForProcessExit(
       appProcessId,
@@ -984,6 +1000,7 @@ async function verifyBackgroundTaskWindowLifecycle({
     assert.ok(forcedExitDshPid > 0, 'Core DSH PID was unavailable before forced Electron exit')
     assert.ok(forcedExitExecutorPid > 0, 'Executor PID was unavailable before forced Electron exit')
 
+    await prepareDesktopAppQuit(forcedExitApp)
     logDesktopE2eSignal({ action: 'force-exit-app', pid: forcedExitApp.pid, signal: 'SIGKILL' })
     process.kill(forcedExitApp.pid, 'SIGKILL')
     await Promise.all([
@@ -1030,6 +1047,7 @@ async function verifyBackgroundTaskWindowLifecycle({
       value: JSON.stringify({ closeToTrayEnabled: false }),
     })
 
+    await prepareDesktopAppQuit(activeApp)
     await control.command('requestMainWindowClose', 'body')
     const executorExitMs = await waitForProcessExitWithin(
       quitExecutorPid,
@@ -1080,6 +1098,7 @@ async function verifyBackgroundTaskWindowLifecycle({
     'closed',
     'The startup splash had already closed before the quit-during-startup request'
   )
+  await prepareDesktopAppQuit(startupQuitApp)
   if (process.platform === 'darwin') {
     requestMacosApplicationQuit(startupQuitApp.pid)
   } else {
@@ -1131,6 +1150,7 @@ async function verifyBackgroundTaskWindowLifecycle({
     'closed',
     'The startup splash had already closed before the close-during-startup request'
   )
+  await prepareDesktopAppQuit(startupCloseApp)
   await control.command('requestStartupSplashClose', 'body')
   const startupCloseExitMs = await waitForProcessExitWithin(
     startupCloseApp.pid,
@@ -1157,7 +1177,8 @@ async function verifyBackgroundTaskWindowLifecycle({
 }
 
 async function verifyPopoutWindowLifecycle(control, composerSelector) {
-  await control.command('closeMainWindowToTray', 'body')
+  // Native acknowledges the hide without blocking the main renderer’s next control poll.
+  await invokeLocalHost(control, 'e2e.hideMainWindow')
   try {
     await waitForWindowVisibility(control, { mainVisible: false })
     await verifyPopoutWithMainHidden(control)
@@ -1330,7 +1351,26 @@ async function verifyPopoutConversation(control) {
   )
   control.setScenario('fresh_chat')
   await selectE2EModel(popoutControl)
-  await sendPrompt(popoutControl, composer, FRESH_CHAT_PROMPT)
+  try {
+    await sendPrompt(popoutControl, composer, FRESH_CHAT_PROMPT)
+  } catch (error) {
+    const selectors = [
+      '[data-testid="popout-workbench-page"]',
+      '.popout-window-content',
+      '[data-testid="project-chat-composer-form"]',
+      composer,
+      '[data-testid="send-message-button"]',
+    ]
+    const [window, ...elements] = await Promise.allSettled([
+      control.command('getWindowFocusSnapshot', 'body'),
+      ...selectors.map(selector => getElementMetrics(popoutControl, selector)),
+    ])
+    console.error('[window-lifecycle] Failed compact-window submission', {
+      window,
+      elements: Object.fromEntries(selectors.map((selector, index) => [selector, elements[index]])),
+    })
+    throw error
+  }
   await popoutControl.command('waitFor', '[data-testid="message-user"]', {
     text: FRESH_CHAT_PROMPT,
     visible: true,
@@ -1413,11 +1453,6 @@ async function attachAndSendOnlyFile(control, composerSelector) {
 async function verifyAttachmentComposerClearsOnSubmit({ composerSelector, control }) {
   control.holdScenarioResponse('attachment_submit_cleanup')
   control.setScenario('attachment_submit_cleanup')
-  await control.command('click', '[data-testid="new-chat-button"]')
-  await control.command('waitFor', composerSelector, {
-    stableMs: COMPOSER_READY_STABILITY_MS,
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
   await control.command('fill', composerSelector, {
     value: 'WEWORK_DESKTOP_E2E_ATTACHMENT_SUBMIT_CLEANUP',
   })
@@ -1463,35 +1498,36 @@ async function verifyAttachmentComposerClearsOnSubmit({ composerSelector, contro
   })
 }
 
-async function waitForDurableAttachmentPreviews(executorHome, expectedCount) {
-  const indexPath = join(executorHome, 'runtime-work', 'index.json')
-  const startedAt = Date.now()
-  while (Date.now() - startedAt < DEFAULT_STEP_TIMEOUT_MS) {
-    const index = JSON.parse(await readFile(indexPath, 'utf8').catch(() => '{}'))
-    const attachments = Object.values(index.tasks ?? {}).flatMap(task =>
-      (task.runtime_handle?.userMessagePresentations ?? []).flatMap(presentation =>
-        (presentation.attachments ?? []).filter(
-          attachment => attachment.filename === ATTACHMENT_ONLY_FILENAME
-        )
+async function waitForDurableAttachmentPreviews(executorHome, taskIds) {
+  const attachmentsByTask = await waitForValue(
+    () =>
+      readPersistedRuntimeWorkPresentations(executorHome, taskIds).map(
+        ({ taskId, presentations }) => ({
+          taskId,
+          attachments: presentations.flatMap(presentation =>
+            (presentation.attachments ?? []).filter(
+              attachment => attachment.filename === ATTACHMENT_ONLY_FILENAME
+            )
+          ),
+        })
+      ),
+    rows => rows.every(({ attachments }) => attachments.length > 0),
+    'The attachment-only tasks did not persist durable attachment previews',
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+  for (const { attachments } of attachmentsByTask) {
+    for (const attachment of attachments) {
+      assert.equal(
+        attachment.local_preview_url,
+        attachment.local_path,
+        'A persisted local attachment retained a transient preview URL'
       )
-    )
-    if (attachments.length >= expectedCount) {
-      for (const attachment of attachments) {
-        assert.equal(
-          attachment.local_preview_url,
-          attachment.local_path,
-          'A persisted local attachment retained a transient preview URL'
-        )
-        assert.ok(
-          !attachment.local_preview_url.startsWith('blob:'),
-          'A persisted local attachment retained a renderer-scoped Blob URL'
-        )
-      }
-      return
+      assert.ok(
+        !attachment.local_preview_url.startsWith('blob:'),
+        'A persisted local attachment retained a renderer-scoped Blob URL'
+      )
     }
-    await new Promise(resolvePromise => setTimeout(resolvePromise, 100))
   }
-  throw new Error('The attachment-only tasks did not persist durable attachment previews')
 }
 
 function readGitStatus(workspacePath) {
@@ -1569,9 +1605,6 @@ async function verifyAttachmentOnlySidebarLifecycle({
     ? `runtime-local-task-row-${secondVerifiedTask.taskId}`
     : null
   if (secondVerifiedTask) verifiedTasks.push(secondVerifiedTask)
-  if (executorHome) {
-    await waitForDurableAttachmentPreviews(executorHome, 2)
-  }
   await verifyTaskAttachments?.(verifiedTasks)
   if (workspacePath) {
     assert.equal(
@@ -1605,6 +1638,12 @@ async function verifyAttachmentOnlySidebarLifecycle({
     )
   assert.ok(secondTaskRow, 'The second attachment-only task row was not found')
   const expectedRows = [firstTaskRow, secondTaskRow]
+  if (executorHome) {
+    await waitForDurableAttachmentPreviews(
+      executorHome,
+      expectedRows.map(row => row.slice('runtime-local-task-row-'.length))
+    )
+  }
   await captureVerificationScreenshot(control, '04-attachment-only-two-tasks-after-refresh.png')
 
   if (process.platform === 'darwin') {

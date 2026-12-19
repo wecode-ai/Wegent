@@ -6,19 +6,13 @@
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
-from starlette.background import BackgroundTask
 
 from app.api.dependencies import get_db
 from app.core.auth_utils import verify_api_key
 from app.core.security import get_api_key_from_header
 from app.models.user import User
-from app.schemas.wework_api import (
-    WeworkDevice,
-    WeworkDeviceList,
-    WeworkResponseCreate,
-)
+from app.schemas.wework_api import WeworkDevice, WeworkDeviceList
 from app.services.device_service import device_service
 from app.services.wework_api import models, native, service
 from shared.telemetry.decorators import trace_async
@@ -43,15 +37,6 @@ def current_api_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
     return user
-
-
-def _stream(response: service.LiveResponse) -> StreamingResponse:
-    return StreamingResponse(
-        service.stream_response(response),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        background=BackgroundTask(response.close),
-    )
 
 
 @router.get("/devices", response_model=WeworkDeviceList)
@@ -102,38 +87,6 @@ async def get_conversation(
     user: User = Depends(current_api_user),
 ):
     return await native.conversation_detail(db, user.id, conversation_id, limit, before)
-
-
-async def create_response(
-    request: Request,
-    body: WeworkResponseCreate,
-    db: Session,
-    user: User,
-):
-    response = await service.create_response(db, user, body)
-    db.rollback()
-    if body.stream:
-        return _stream(response)
-    if body.background:
-        return response.snapshot
-    return await service.wait_response(response)
-
-
-async def get_response(
-    response_id: str,
-    stream: bool,
-    starting_after: int | None,
-    db: Session,
-    user: User,
-):
-    if starting_after is not None:
-        raise HTTPException(
-            400,
-            "Event replay is not supported; read the current response and subscribe with stream=true",
-        )
-    response = await service.get_response(db, user.id, response_id, stream)
-    db.rollback()
-    return _stream(response) if isinstance(response, service.LiveResponse) else response
 
 
 async def cancel_response(

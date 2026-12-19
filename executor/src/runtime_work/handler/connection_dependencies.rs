@@ -33,7 +33,7 @@ fn native_install_params(catalog: &Value, target: &Value) -> Result<Value, AppIp
         || plugin["installed"] == true
         || plugin["availability"] == "DISABLED_BY_ADMIN"
         || version != &target["version"]
-        || plugin["name"].as_str().map_or(true, str::is_empty)
+        || plugin["name"].as_str().is_none_or(str::is_empty)
     {
         return Err(denied());
     }
@@ -59,7 +59,7 @@ impl RuntimeWorkRpcHandler {
         let aliases = payload["aliases"].as_array().ok_or_else(denied)?;
         if aliases
             .iter()
-            .any(|alias| alias.as_str().map_or(true, str::is_empty))
+            .any(|alias| alias.as_str().is_none_or(str::is_empty))
         {
             return Err(denied());
         }
@@ -77,7 +77,7 @@ impl RuntimeWorkRpcHandler {
         // The same gate covers ordinary native plugin edits. Do not hold it
         // while DSH plans or refreshes inventory through the read endpoint.
         let marketplace_gate = self.bundled_plugin_marketplace_reconciliation.lock().await;
-        let native_gate = codex_app_server_restart_gate().lock().await;
+        let native_gate = codex_app_server_restart_gate().write().await;
         let current_catalog = self
             .handle_codex_app_server_rpc_locked(
                 "plugin/list".into(),

@@ -4,6 +4,7 @@
 
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 
@@ -55,8 +56,9 @@ def test_create_stateless_response_accepts_string_input(
     assert first_call["input_data"] == "direct question"
 
 
+@pytest.mark.parametrize("use_device_key", [False, True])
 def test_create_stateless_response_resolves_model_reference(
-    test_client: TestClient, test_token: str
+    test_client: TestClient, test_token: str, test_api_key, use_device_key: bool
 ):
     resolved_config = {
         "model": "openai",
@@ -76,7 +78,7 @@ def test_create_stateless_response_resolves_model_reference(
     ):
         response = test_client.post(
             "/api/model-runtime/responses",
-            headers=_auth_header(test_token),
+            headers=_auth_header(test_api_key[0] if use_device_key else test_token),
             json={
                 "model": "review-model",
                 "model_ref": {

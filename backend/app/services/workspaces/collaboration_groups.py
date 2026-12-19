@@ -6,6 +6,7 @@
 from typing import Any
 
 from fastapi import HTTPException, status
+from sqlalchemy import and_, literal, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.delivery import CloudProject, ProjectChatAgent
@@ -19,11 +20,17 @@ from app.schemas.workspace import (
     CollaborationGroupStage,
     CollaborationGroupUpdate,
 )
+from app.services.cloud_project_visibility import readable_workspace_grant_ids
+from app.services.collaboration_permissions import (
+    RESOURCE_USE_ROLES,
+    collaboration_permission_service,
+)
 from app.services.workspaces.access import require_workspace_role
 from app.services.workspaces.storage import (
     ensure_resource_grant,
     workspace_id_for_project,
 )
+from shared.telemetry.decorators import trace_sync
 
 COLLABORATION_GROUP_KIND = ResourceType.COLLABORATION_GROUP.value
 
@@ -36,8 +43,8 @@ class WorkspaceCollaborationGroupService:
     ) -> list[dict[str, object]]:
         require_workspace_role(db, workspace_id, user_id)
         rows = (
-            db.query(ResourceMember, Kind)
-            .join(Kind, Kind.id == ResourceMember.resource_id)
+            db.query(Kind)
+            .join(ResourceMember, Kind.id == ResourceMember.resource_id)
             .filter(
                 ResourceMember.resource_type == COLLABORATION_GROUP_KIND,
                 ResourceMember.entity_type == "workspace",
@@ -47,11 +54,75 @@ class WorkspaceCollaborationGroupService:
                 Kind.is_active.is_(True),
             )
             .order_by(Kind.name, Kind.id)
-            .all()
         )
         return [
             _group_values(workspace_id, "workspace", workspace_id, group)
-            for _, group in rows
+            for group in rows
+        ]
+
+    @trace_sync("workspace.issue_groups", tracer_name="backend")
+    def list_issue_groups(
+        self, db: Session, user_id: int, project_id: str | None, group_id: int | None
+    ) -> list[dict[str, object]]:
+        """Read directory entries or a single roster under the same current grants."""
+        workspace_id = None
+        if project_id is None:
+            scope = and_(
+                ResourceMember.entity_type == "workspace",
+                ResourceMember.entity_id.in_(readable_workspace_grant_ids(db, user_id)),
+            )
+        else:
+            permissions = collaboration_permission_service
+            project = permissions.issue_resource_project(db, project_id, user_id)
+            if not project:
+                return []
+            workspace_id = project.workspace_id
+            scope = and_(
+                ResourceMember.entity_type == "project",
+                ResourceMember.entity_id == str(project.id),
+                Kind.namespace == f"projects/{project.id}",
+            )
+            if permissions.workspace_role(db, workspace_id, user_id):
+                scope = or_(
+                    scope,
+                    and_(
+                        ResourceMember.entity_type == "workspace",
+                        ResourceMember.entity_id == str(workspace_id),
+                        Kind.namespace == f"workspaces/{workspace_id}",
+                    ),
+                )
+        spec = Kind.json["spec"]
+        query = (
+            select(
+                ResourceMember.entity_id,
+                Kind.id,
+                Kind.name,
+                spec["leader"],
+                spec["members"] if group_id is not None else literal(None),
+            )
+            .join(ResourceMember, Kind.id == ResourceMember.resource_id)
+            .where(
+                scope,
+                ResourceMember.resource_type == COLLABORATION_GROUP_KIND,
+                ResourceMember.status == MemberStatus.APPROVED.value,
+                ResourceMember.role.in_(RESOURCE_USE_ROLES),
+                Kind.kind == COLLABORATION_GROUP_KIND,
+                Kind.is_active.is_(True),
+            )
+        )
+        if group_id is not None:
+            query = query.where(Kind.id == group_id)
+        else:
+            query = query.order_by(Kind.name, Kind.id)
+        return [
+            {
+                "id": resource_id,
+                "workspace_id": workspace_id or int(owner),
+                "name": name,
+                "leader": leader,
+                **({"members": members or []} if group_id is not None else {}),
+            }
+            for owner, resource_id, name, leader, members in db.execute(query)
         ]
 
     def create_collaboration_group(
@@ -332,6 +403,14 @@ class WorkspaceCollaborationGroupService:
             )
             for resource_grant in grants:
                 db.delete(resource_grant)
+            source = (group.json.get("metadata") or {}).get("personalTeamSource")
+            if source and source.get("publicationId"):
+                db.query(ResourceMember).filter_by(
+                    resource_type="PersonalTeamProjectBinding",
+                    resource_id=source["publicationId"],
+                    entity_type="collaboration_group",
+                    entity_id=str(group_id),
+                ).delete(synchronize_session=False)
         else:
             db.delete(grant)
         from app.services.collaboration_revocation import (
@@ -404,6 +483,7 @@ class WorkspaceCollaborationGroupService:
                 ResourceMember.entity_id == str(project_id),
                 ResourceMember.status == MemberStatus.APPROVED.value,
             )
+            .with_for_update()
             .first()
         )
         if row is None:
@@ -517,17 +597,46 @@ class WorkspaceCollaborationGroupService:
                 for stage in current["stages"]
             ]
         )
-        self._validate_members(
-            db,
-            workspace_id=workspace_id,
-            owner_type=owner_type,
-            owner_id=owner_id,
-            leader=leader,
-            members=members,
-            stages=stages,
-        )
+        source = (group.json.get("metadata") or {}).get("personalTeamSource")
+        source_managed = current["personal_team_managed"]
+        if source_managed and (
+            name != current["name"]
+            or (
+                values.leader is not None
+                and leader != CollaborationGroupMember.model_validate(current["leader"])
+            )
+            or (
+                values.members is not None
+                and members
+                != [
+                    CollaborationGroupMember.model_validate(member)
+                    for member in current["members"]
+                ]
+            )
+        ):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Update the personal team or its project Agent bindings to change the roster",
+            )
+        if not source_managed or (
+            values.stages is not None
+            and stages
+            != [
+                CollaborationGroupStage.model_validate(stage)
+                for stage in current["stages"]
+            ]
+        ):
+            self._validate_members(
+                db,
+                workspace_id=workspace_id,
+                owner_type=owner_type,
+                owner_id=owner_id,
+                leader=leader,
+                members=members,
+                stages=stages,
+            )
         group.name = name
-        group.json = _group_payload(
+        document = _group_payload(
             CollaborationGroupCreate(
                 name=name,
                 description=(
@@ -556,6 +665,13 @@ class WorkspaceCollaborationGroupService:
             ),
             version=values.version + 1,
         )
+        if source_managed:
+            document["metadata"]["personalTeamSource"] = source
+            document["status"] = {
+                **(group.json.get("status") or {}),
+                "version": values.version + 1,
+            }
+        group.json = document
         db.flush()
         db.refresh(group)
         return _group_values(
@@ -759,6 +875,10 @@ def _group_values(
         "workspace_id": workspace_id,
         "owner_type": owner_type,
         "owner_id": owner_id,
+        "binding_required": status_value.get("state") == "binding_required",
+        "personal_team_managed": isinstance(
+            (payload.get("metadata") or {}).get("personalTeamSource"), dict
+        ),
         "name": group.name,
         "description": str(spec.get("description") or ""),
         "instructions": str(spec.get("instructions") or ""),

@@ -151,6 +151,10 @@ const deliveryFile: ProjectDeliveryFile = {
 
 function createMockDeliveryApi() {
   return {
+    getCloudProject: vi.fn(async (id: string) => {
+      if (id !== project.id) throw new Error(`Project ${id} was not found`)
+      return project
+    }),
     listCloudProjects: vi.fn().mockResolvedValue({ items: [project] }),
     createCloudProject: vi.fn().mockResolvedValue(project),
     updateCloudProject: vi.fn().mockResolvedValue(project),
@@ -303,7 +307,7 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
       permission_sources: authoritative.permission_sources,
       capability_description: 'Reviewer',
     }
-    vi.mocked(deliveryApi.listCloudProjects).mockResolvedValue({ items: [authoritative] })
+    vi.mocked(deliveryApi.getCloudProject).mockResolvedValue(authoritative)
     vi.mocked(deliveryApi.listCloudProjectMembers).mockResolvedValue([member])
     vi.mocked(deliveryApi.updateCloudProjectMember).mockResolvedValue(member)
     const api = createWeworkDeliverySharedWorkspaceApi(deliveryApi)
@@ -683,11 +687,12 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
     await api.deliveries.finalize('delivery-1', { fulfillments: [] })
     await api.deliveries.discardDraft('delivery-1')
 
-    await api.executions.list('project-1', { includeTerminal: true })
+    await api.executions.list('project-1', { includeTerminal: true, issueId: 'issue-1' })
     expect(deliveryApi.listLoopItemExecutions).toHaveBeenCalledWith('project-1', {
       agent_id: undefined,
       status: undefined,
       include_terminal: true,
+      loop_item_id: 'issue-1',
     })
     await api.executions.stop('project-1', 5)
   })
@@ -1025,6 +1030,31 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
       runtimeProfileApi: runtimeProfileApi as never,
     })
 
+    const definition = {
+      id: 'review',
+      name: 'Review',
+      leadId: '@primary',
+      members: { '@primary': 'Approve' },
+    }
+    const executionTeam = {
+      name: 'Reviewer',
+      collaboration_model: 'solo',
+      bot: [{ id: 'reviewer' }],
+    }
+    await api.projects.adoptPersonalTeam!('project-1', {
+      definition,
+      memberAgentIds: { '@primary': 'project-agent-1' },
+      memberTeamDefinitions: { '@primary': executionTeam },
+    })
+    expect(client.put).toHaveBeenCalledWith(
+      '/v1/cloud-projects/project-1/personal-team-bindings/review',
+      {
+        root: { kind: 'team', definition },
+        member_agent_ids: { '@primary': 'project-agent-1' },
+        member_team_definitions: { '@primary': executionTeam },
+      }
+    )
+
     expect(Object.keys(api).sort()).toEqual(
       [
         'automationExecutionCatalog',
@@ -1153,7 +1183,7 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
     })
 
     await expect(api.projects.get('project/1')).resolves.toBe(project)
-    expect(client.get).toHaveBeenCalledWith('/v1/cloud-projects/project%2F1')
+    expect(client.get).toHaveBeenCalledWith('/v1/cloud-projects/project%2F1', { cache: 'no-store' })
 
     await expect(
       api.projects.importMessages('project/1', {

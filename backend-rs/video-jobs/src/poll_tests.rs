@@ -9,6 +9,12 @@ use tokio::sync::{Notify, oneshot};
 use wegent_job_runtime::{BackgroundJobsClient, config::BackgroundJobsConfig, with_lock_watchdog};
 
 #[test]
+fn provider_status_url_appends_one_opaque_job_segment() {
+    let url = provider_status_url("https://example.test/api/v3/", "job/123").unwrap();
+    assert_eq!(url.path(), "/api/v3/contents/generations/tasks/job%2F123");
+}
+
+#[test]
 fn estimated_progress_is_monotonic_and_below_completion() {
     assert_eq!(estimate(10, 1, 50), 50);
     assert_eq!(estimate(100, 1, 0), 99);

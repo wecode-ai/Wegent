@@ -1,3 +1,7 @@
+import type {
+  ProjectRuntimeTaskDraft,
+  RuntimeTaskPreparation,
+} from '@/features/workbench/workbenchContextTypes'
 import { useMemo } from 'react'
 
 import type { RuntimeTaskComposerCreateOptions } from '@/types/workbench'
@@ -10,18 +14,18 @@ import type {
 } from '@/types/api'
 
 export interface UseProjectRuntimeTaskComposerOptions {
-  resolveDeviceId?: () => Promise<string>
+  resolveDeviceId?: () => Promise<string | undefined>
   resolveTaskInput?: (message: string) => Promise<{ message: string; wegentTeamId?: number }>
   project: ProjectWithTasks | null
   deviceWorkspaceId?: number | null
   workspaceExecution?: RuntimeTaskCreateRequest['execution'] | null
   workspaceSource?: RuntimeTaskAddress | null
-  taskRequest?: RuntimeTaskCreateRequest | null
+  taskRequest?: ProjectRuntimeTaskDraft | null
   runtimeContext: Pick<RuntimeSendRequest, 'cloudProjectId' | 'origin' | 'additionalContext'>
   prepareTask?: (
     address: RuntimeTaskAddress,
     project: ProjectWithTasks | null
-  ) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>
+  ) => RuntimeTaskPreparation | Promise<RuntimeTaskPreparation>
   onTaskCreated?: (
     address: RuntimeTaskAddress,
     project: ProjectWithTasks | null,
@@ -62,13 +66,13 @@ export function createProjectRuntimeTaskComposer(
       ...(workspaceExecution !== undefined ? { workspaceExecution } : {}),
       workspaceSource,
       ...(taskRequest !== undefined ? { taskRequest } : {}),
-      runtime: 'codex',
       attachments: options.attachments,
       ...(options.initialGoal ? { initialGoal: options.initialGoal } : {}),
       optimisticUserMessage: options.optimisticUserMessage,
       executionModel: options.executionModel,
       collaborationMode: 'default',
       ...runtimeContext,
+      ...(options.additionalContext && { additionalContext: options.additionalContext }),
       onError: options.onError,
       prepareRuntimeTask: prepareTask ? address => prepareTask(address, project) : undefined,
       onRuntimeTaskOptimisticOpen: options.onRuntimeTaskOptimisticOpen,

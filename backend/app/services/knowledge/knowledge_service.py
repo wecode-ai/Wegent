@@ -9,6 +9,7 @@ Knowledge base and document service using kinds table.
 import asyncio
 import logging
 from dataclasses import dataclass, field
+from time import perf_counter
 from typing import Any, Optional
 
 from sqlalchemy import and_, case, func, or_
@@ -54,11 +55,12 @@ from app.schemas.knowledge import (
     KnowledgeBaseWithGroupInfo,
     KnowledgeDocumentCreate,
     KnowledgeDocumentUpdate,
+    KnowledgeShareSource,
     ResourceScope,
     TeamKnowledgeGroup,
     TransferDocumentsResponse,
 )
-from app.schemas.namespace import GroupLevel, GroupRole
+from app.schemas.namespace import GroupLevel
 from app.services.group_permission import (
     get_effective_role_in_group,
     get_effective_roles_in_groups,
@@ -92,6 +94,7 @@ from app.services.knowledge.knowledge_visibility_query import (
     filter_directly_accessible_knowledge_bases,
     knowledge_base_json_text,
 )
+from app.services.knowledge.library_level import enrich_library_levels
 from app.services.knowledge.namespace_utils import is_organization_namespace
 from app.services.knowledge.permission_policy import (
     can_create_namespace_knowledge_base,
@@ -786,6 +789,7 @@ class KnowledgeService:
         scope: ResourceScope = ResourceScope.ALL,
         group_name: Optional[str] = None,
         *,
+        allowed_ids: frozenset[int] | None = None,
         offset: int = 0,
         limit: int = 50,
     ) -> tuple[list[Kind], int]:
@@ -807,6 +811,8 @@ class KnowledgeService:
             user_id,
             permission_context,
         )
+        if allowed_ids is not None:
+            query = query.filter(Kind.id.in_(allowed_ids))
         total = query.order_by(None).count()
 
         if scope == ResourceScope.ALL:
@@ -2174,6 +2180,7 @@ class KnowledgeService:
                 document is kept so the caller can retry.
         """
         logger = logging.getLogger(__name__)
+        started_at = perf_counter()
 
         from app.services.knowledge.attachment_cleanup import (
             delete_attachment_best_effort,
@@ -2206,7 +2213,9 @@ class KnowledgeService:
         # the row deletion: a starting task blocks and then finds no row, and a
         # finishing task blocks and then matches nothing, which routes it into the
         # existing late-index compensation.
+        lock_started_at = perf_counter()
         locked_doc = KnowledgeService._lock_document_row(db, document_id)
+        lock_finished_at = perf_counter()
         if locked_doc is None:
             return DocumentDeleteResult(success=False, kb_id=None)
         doc = locked_doc
@@ -2306,7 +2315,9 @@ class KnowledgeService:
         # Update cached document count in knowledge base spec
         KnowledgeService._update_document_count_cache(db, kind_id)
 
+        commit_started_at = perf_counter()
         db.commit()
+        commit_finished_at = perf_counter()
         emit_binding_snapshot(binding_snapshot)
         emit_document_deleted(
             kb_id=kind_id,
@@ -2316,6 +2327,7 @@ class KnowledgeService:
             had_active_index=had_active_index,
         )
 
+        attachment_cleanup_started_at = perf_counter()
         # Delete associated attachment (context) if exists
         if attachment_id:
             delete_attachment_best_effort(
@@ -2333,6 +2345,21 @@ class KnowledgeService:
                 attachment_id=converted_attachment_id,
                 retry_orphan_cleanup=retry_orphan_cleanup,
             )
+
+        finished_at = perf_counter()
+        logger.info(
+            "[Knowledge] Document delete timings: document_id=%s kb_id=%s "
+            "total_ms=%.1f before_row_lock_ms=%.1f row_lock_ms=%.1f "
+            "prepare_commit_ms=%.1f commit_ms=%.1f attachment_cleanup_ms=%.1f",
+            document_id,
+            kind_id,
+            (finished_at - started_at) * 1000,
+            (lock_started_at - started_at) * 1000,
+            (lock_finished_at - lock_started_at) * 1000,
+            (commit_started_at - lock_finished_at) * 1000,
+            (commit_finished_at - commit_started_at) * 1000,
+            (finished_at - attachment_cleanup_started_at) * 1000,
+        )
 
         cleanup.content_deleted = True
         return DocumentDeleteResult(success=True, kb_id=kind_id, cleanup=cleanup)
@@ -2817,6 +2844,7 @@ class KnowledgeService:
         shared_from: str | None = None,
         shared_via: str | None = None,
         shared_from_users: list[str] | None = None,
+        shared_from_sources: list[KnowledgeShareSource] | None = None,
     ) -> KnowledgeBaseWithGroupInfo:
         """Convert a Kind KB to KnowledgeBaseWithGroupInfo response."""
         spec = kb.json.get("spec", {})
@@ -2838,6 +2866,7 @@ class KnowledgeService:
             shared_from=shared_from,
             shared_via=shared_via,
             shared_from_users=shared_from_users,
+            shared_from_sources=shared_from_sources or [],
             owner_name=owner_user_map.get(kb.user_id),
         )
 
@@ -2908,7 +2937,9 @@ class KnowledgeService:
                 )
                 .all()
             )
-            namespace_display_names = {ns.name: ns.display_name for ns in namespaces}
+            namespace_display_names = {
+                ns.name: ns.display_name or ns.name for ns in namespaces
+            }
 
         all_inviter_ids: set[int] = set()
         all_inviter_ids.update(shared_kb_inviter_map.values())
@@ -3067,6 +3098,17 @@ class KnowledgeService:
                     shared_from,
                     primary_via,
                     source_names if len(source_names) > 1 else None,
+                    [
+                        KnowledgeShareSource(source_type="entity", name=name)
+                        for name in sorted_source_groups
+                    ]
+                    + [
+                        KnowledgeShareSource(
+                            source_type="user", user_id=uid, name=inviter_user_map[uid]
+                        )
+                        for uid in sorted_inviter_ids
+                        if uid in inviter_user_map
+                    ],
                 )
             )
 
@@ -3119,10 +3161,12 @@ class KnowledgeService:
                         merged_shared_role, direct_role
                     )
                     shared_from_name = None
+                    shared_from_id = None
                     for inviter_id in entity_member_inviter_map.get(kb.id, set()):
                         name = inviter_user_map.get(inviter_id)
                         if name:
                             shared_from_name = name
+                            shared_from_id = inviter_id
                             break
                     kb_responses.append(
                         KnowledgeService._kb_to_response(
@@ -3135,6 +3179,17 @@ class KnowledgeService:
                             merged_role,
                             shared_from=shared_from_name,
                             shared_via="namespace",
+                            shared_from_sources=(
+                                [
+                                    KnowledgeShareSource(
+                                        source_type="user",
+                                        user_id=shared_from_id,
+                                        name=shared_from_name,
+                                    )
+                                ]
+                                if shared_from_id and shared_from_name
+                                else []
+                            ),
                         )
                     )
                 else:
@@ -3261,12 +3316,17 @@ class KnowledgeService:
             )
         ]
 
-        # 3. Get all accessible groups with roles (single query)
-        from app.services.group_member_helper import get_user_groups_with_roles
+        # Keep all membership sources for company view roles below.
+        from app.services.group_member_helper import iter_user_groups_with_roles
 
-        accessible_groups_with_roles = get_user_groups_with_roles(db, user_id)
-        accessible_group_names = [g[0] for g in accessible_groups_with_roles]
-        group_roles: dict[str, str] = {g[0]: g[1] for g in accessible_groups_with_roles}
+        memberships = iter_user_groups_with_roles(db, user_id, deduplicate=False)
+        group_roles = {
+            name: role.value
+            for name, role in get_effective_roles_in_groups(
+                db, user_id, [row[0] for row in memberships], memberships=memberships
+            ).items()
+        }
+        accessible_group_names = list(group_roles)
 
         accessible_group_namespaces = {}
         if accessible_group_names:
@@ -3360,19 +3420,15 @@ class KnowledgeService:
             db, org_kbs, user_id, permission_context
         )
 
-        organization_namespaces = (
+        org_namespace = (
             db.query(Namespace)
             .filter(
                 Namespace.level == GroupLevel.organization.value,
                 Namespace.is_active == True,
             )
             .order_by(Namespace.id.asc())
-            .all()
+            .first()
         )
-        organization_namespace_map = {
-            namespace.name: namespace for namespace in organization_namespaces
-        }
-        org_namespace = organization_namespaces[0] if organization_namespaces else None
 
         # 6. Batch fetch metadata
         (
@@ -3460,13 +3516,23 @@ class KnowledgeService:
         )
         org_ns_name = org_namespace.name if org_namespace else None
 
-        def get_namespace_view_role(namespace_name: str, namespace_level: str) -> str:
+        # As in get_effective_role_in_group, nested namespace grants do not
+        # supply a view role. Keep the existing admin fallback in the resolver.
+        company_roles = get_effective_roles_in_groups(
+            db,
+            user_id,
+            list({kb.namespace for kb in org_kbs}),
+            memberships=[row for row in memberships if row[2] != "namespace"],
+        )
+
+        def get_namespace_view_role(namespace_name: str) -> str:
             view_role = get_view_role_in_group(
                 db,
                 user_id,
                 namespace_name,
                 user_role=user.role,
-                group_level=namespace_level,
+                group_level=GroupLevel.organization.value,
+                role_resolver=lambda _db, _user_id, name: company_roles.get(name),
             )
             return view_role.value if view_role is not None else BaseRole.Reporter.value
 
@@ -3484,10 +3550,7 @@ class KnowledgeService:
                     owner_user_map,
                     KnowledgeService._merge_roles(
                         shared_kb_roles.get(kb.id),
-                        get_namespace_view_role(
-                            kb.namespace,
-                            organization_namespace_map[kb.namespace].level,
-                        ),
+                        get_namespace_view_role(kb.namespace),
                     ),
                 )
                 for kb in org_kbs
@@ -3527,6 +3590,13 @@ class KnowledgeService:
             organization=organization,
             summary=summary,
         )
+        listed_libraries = [
+            *created_by_me,
+            *shared_with_me,
+            *(kb for group in groups for kb in group.knowledge_bases),
+            *organization.knowledge_bases,
+        ]
+        enrich_library_levels(db, listed_libraries)
         return response
 
     @staticmethod

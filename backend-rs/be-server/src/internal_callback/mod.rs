@@ -213,7 +213,7 @@ async fn process_event(
     if let Err(error) = session::publish_callback_event(redis, event.subtask_id, &event).await {
         tracing::warn!(%error, "callback channel publish failed");
     }
-    channel::forward_event_to_channel_callbacks(redis, event.task_id, &event).await;
+    dingtalk_card::forward_execution_event(&state.mysql, redis, &event).await;
     Ok(())
 }
 
@@ -232,6 +232,7 @@ async fn deliver_terminal_callback(
         saved
     });
     recovery::track(
+        state.recovery_mode,
         redis,
         event.task_id,
         event.subtask_id,
@@ -267,7 +268,7 @@ async fn deliver_terminal_callback(
     let Some(completion::TerminalCompletion {
         result: final_result,
         user_id,
-        task,
+        mut task,
         replay_error,
         replay_source,
     }) = completion
@@ -292,6 +293,17 @@ async fn deliver_terminal_callback(
     } else {
         None
     };
+    if task.auto_advance
+        && advance.is_none()
+        && let Some(current) =
+            pipeline::settle_unavailable_advance(state, event.task_id, event.subtask_id).await?
+    {
+        if current.auto_advance {
+            // An existing RUNNING child can still deliver its terminal receipt.
+            return Ok(false);
+        }
+        task = current;
+    }
     if let Some(error) = replay_error {
         event.error = error;
     }
@@ -315,12 +327,20 @@ async fn deliver_terminal_callback(
     };
     // `WebSocketResultEmitter.emit`'s terminal branch: the event's frame
     // (`chat:done` / `chat:error` / `chat:cancelled`) then `task:status`.
-    emitter::emit_terminal_frames_once(redis, event, user_id, &result, &task, contexts.as_ref())
-        .await
-        .map_err(|error| {
-            tracing::warn!(%error, "callback terminal frames failed");
-            FastApiError::internal()
-        })?;
+    emitter::emit_terminal_frames_once(
+        redis,
+        event,
+        user_id,
+        &result,
+        &task,
+        contexts.as_ref(),
+        None,
+    )
+    .await
+    .map_err(|error| {
+        tracing::warn!(%error, "callback terminal frames failed");
+        FastApiError::internal()
+    })?;
     let has_pending_execution = advance.is_some();
     if let Some(advance) = advance {
         if defer_advance {
@@ -330,7 +350,7 @@ async fn deliver_terminal_callback(
         Box::pin(pipeline::dispatch_next(state, advance)).await?;
     }
 
-    let published = session::publish_terminal_callback(redis, event)
+    let published = session::publish_terminal_callback(redis, event, None)
         .await
         .map_err(|error| {
             tracing::warn!(%error, "terminal callback channel publish failed");
@@ -349,7 +369,8 @@ async fn deliver_terminal_callback(
     })?;
 
     if !has_pending_execution
-        && let Err(error) = recovery::retire(redis, event.task_id, event.subtask_id).await
+        && let Err(error) =
+            recovery::retire(state.recovery_mode, redis, event.task_id, event.subtask_id).await
     {
         tracing::warn!(%error, "could not retire terminal delivery from recovery index");
     }

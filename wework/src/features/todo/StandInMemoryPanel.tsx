@@ -44,6 +44,7 @@ interface StandInMemoryPanelProps {
   onClose(): void
   onBack?: () => void
   parentLabel?: string
+  inDrawer?: boolean
   ref?: Ref<StandInSettingsHandle>
 }
 
@@ -72,6 +73,7 @@ function StandInMemoryPanelContent({
   onClose,
   onBack,
   parentLabel,
+  inDrawer = false,
   ref,
 }: StandInMemoryPanelProps) {
   const { t } = useTranslation('common')
@@ -186,7 +188,7 @@ function StandInMemoryPanelContent({
   return (
     <DialogSurface
       onClose={close}
-      active={!discard}
+      active={!inDrawer && !discard}
       render={
         <div
           ref={dialogRef}

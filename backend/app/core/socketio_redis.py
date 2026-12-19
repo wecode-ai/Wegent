@@ -11,7 +11,7 @@ import logging
 from typing import Any
 
 from anyio import fail_after
-from socketio import AsyncRedisManager
+from socketio import AsyncRedisManager, packet
 
 from shared.telemetry.decorators import trace_async
 
@@ -148,6 +148,52 @@ class ObservedRedisManager(AsyncRedisManager):
         finally:
             # Keep the ACK counter so a late probe cannot match a later probe.
             self.callbacks[self._probe_sid].pop(callback_id, None)
+
+    async def call_task_close(
+        self, sid: str, payload: dict[str, Any], timeout: float
+    ) -> Any:
+        """Call one device and release its callback on timeout or cancellation."""
+        namespace = "/local-executor"
+        event = "task:close-session"
+        reply = asyncio.get_running_loop().create_future()
+
+        def acknowledge(result: Any = None, *_args: Any) -> None:
+            if not reply.done():
+                reply.set_result(result)
+
+        callback_id = self._generate_ack_id(sid, acknowledge)
+        try:
+            with fail_after(timeout):
+                eio_sid = self.eio_sid_from_sid(sid, namespace)
+                if eio_sid:
+                    await self.server._send_packet(
+                        eio_sid,
+                        self.server.packet_class(
+                            packet.EVENT,
+                            data=[event, payload],
+                            namespace=namespace,
+                            id=callback_id,
+                        ),
+                    )
+                else:
+                    sent = await self._publish(
+                        {
+                            "method": "emit",
+                            "event": event,
+                            "data": [payload],
+                            "binary": False,
+                            "namespace": namespace,
+                            "room": sid,
+                            "skip_sid": None,
+                            "callback": (sid, namespace, callback_id),
+                            "host_id": self.host_id,
+                        }
+                    )
+                    if not sent:
+                        raise ConnectionError("Socket.IO Redis publication unavailable")
+                return await reply
+        finally:
+            self.callbacks.get(sid, {}).pop(callback_id, None)
 
     @trace_async(span_name="socketio.ack_probe", tracer_name=__name__)
     async def check_ack(self) -> None:

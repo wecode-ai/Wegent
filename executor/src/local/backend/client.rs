@@ -18,7 +18,6 @@ use crate::{emitter::EventEnvelope, runner::EventSink, runtime_work::runtime_fea
 
 use super::{
     capability::{CapabilityReportProvider, DefaultCapabilityReporter},
-    tasks::LocalRunningTaskTracker,
     LocalBackendConfig, LocalBackendTransport,
 };
 
@@ -32,6 +31,15 @@ const RUNTIME_WORKSPACE_CLEANUP_ACCEPT_EVENT: &str = "runtime.workspace_cleanup.
 pub struct RuntimeWorkPull {
     pub task: Option<Value>,
     pub workspace_cleanup_intents: Vec<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegisteredDevice {
+    pub route_id: String,
+    /// The owned Device Kind primary key returned by this registration.
+    pub record_id: Option<i64>,
+    /// Effective type after the backend validates a managed cloud identity.
+    pub device_type: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,7 +72,7 @@ where
 {
     pub(super) config: Arc<LocalBackendConfig>,
     pub(super) transport: T,
-    running_tasks: LocalRunningTaskTracker,
+    running_tasks: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     capability_reporter: Arc<dyn CapabilityReportProvider>,
     runtime_transfer_port: Arc<Mutex<Option<u16>>>,
     pub(super) remote_task_access: crate::runtime_work::remote_task_access::RemoteTaskAccess,
@@ -86,27 +94,10 @@ where
     where
         R: CapabilityReportProvider,
     {
-        Self::with_capability_reporter_and_tracker(
-            config,
-            transport,
-            capability_reporter,
-            LocalRunningTaskTracker::default(),
-        )
-    }
-
-    pub fn with_capability_reporter_and_tracker<R>(
-        config: LocalBackendConfig,
-        transport: T,
-        capability_reporter: R,
-        running_tasks: LocalRunningTaskTracker,
-    ) -> Self
-    where
-        R: CapabilityReportProvider,
-    {
         Self {
             config: Arc::new(config),
             transport,
-            running_tasks,
+            running_tasks: Arc::new(Vec::new),
             capability_reporter: Arc::new(capability_reporter),
             runtime_transfer_port: Arc::new(Mutex::new(None)),
             remote_task_access: crate::runtime_work::remote_task_access::RemoteTaskAccess::from_env(
@@ -128,12 +119,15 @@ where
         self.transport.disconnect().await
     }
 
-    /// Register this device and return the backend-assigned record route id.
+    /// Register this device and return its backend-assigned route and record key.
     ///
     /// The route id uniquely identifies the persisted Device record for the
     /// current Runtime registration, even when historical records share this
     /// device's submitted id. An unrecognized rejection returns `Ok(None)`.
-    pub async fn register_device(&self, timeout: Duration) -> Result<Option<String>, String> {
+    pub async fn register_device(
+        &self,
+        timeout: Duration,
+    ) -> Result<Option<RegisteredDevice>, String> {
         if self.config.device_id.is_empty() || self.config.runtime_instance_id.is_empty() {
             return Err(
                 "persistent device and Runtime identities are required for registration".to_owned(),
@@ -144,37 +138,42 @@ where
             .call(REGISTER_EVENT, self.registration_payload(), timeout)
             .await?;
         if !ack_success(&response) {
-            // Other registration failures can contain raw database diagnostics.
-            match ack_payload(&response).and_then(|payload| payload.get("error")).and_then(Value::as_str) {
-                Some(message @ (
-                    "Registration failed: App device identity changed; reconnect using the original installation identity"
-                    | "Registration failed: Device name is already registered; configure a unique persistent device ID for this installation"
-                )) => return Err(message.to_owned()),
-                _ => return Ok(None),
-            }
+            // Registration failures can contain raw database diagnostics.
+            return Ok(None);
         }
-        let route_id = ack_payload(&response)
+        let payload = ack_payload(&response);
+        let route_id = payload
             .and_then(|payload| payload.get("device_route_id"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_owned)
             .unwrap_or_default();
-        Ok(Some(route_id))
+        let record_id = payload
+            .and_then(|payload| payload.get("device_record_id"))
+            .and_then(Value::as_i64)
+            .filter(|id| *id > 0);
+        let device_type = payload
+            .and_then(|payload| payload.get("device_type"))
+            .and_then(Value::as_str)
+            .unwrap_or(&self.config.device_type)
+            .to_owned();
+        Ok(Some(RegisteredDevice {
+            route_id,
+            record_id,
+            device_type,
+        }))
     }
 
     pub async fn send_heartbeat(&self, timeout: Duration) -> Result<bool, String> {
-        let response = self
-            .transport
-            .call(HEARTBEAT_EVENT, self.heartbeat_payload(), timeout)
-            .await?;
+        let response = tokio::time::timeout(
+            timeout,
+            self.transport
+                .call(HEARTBEAT_EVENT, self.heartbeat_payload(), timeout),
+        )
+        .await
+        .map_err(|_| "device:heartbeat timed out".to_owned())??;
         Ok(ack_success(&response))
-    }
-
-    pub async fn emit_liveness_heartbeat(&self) -> Result<(), String> {
-        self.transport
-            .emit(HEARTBEAT_EVENT, self.heartbeat_payload())
-            .await
     }
 
     pub async fn pull_runtime_work(
@@ -186,7 +185,7 @@ where
             .transport
             .call(
                 RUNTIME_TASK_PULL_EVENT,
-                json!({"runner_catalog": catalog}),
+                json!({"runner_catalog": catalog, "dispatch_protocol_version": 2}),
                 timeout,
             )
             .await?;
@@ -377,11 +376,12 @@ where
         })
     }
 
-    pub fn set_running_task_ids<I>(&self, task_ids: I)
-    where
-        I: IntoIterator<Item = String>,
-    {
-        self.running_tasks.set(task_ids);
+    pub fn with_running_task_ids(
+        mut self,
+        read: impl Fn() -> Vec<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.running_tasks = Arc::new(read);
+        self
     }
 
     pub fn set_runtime_transfer_port(&self, port: Option<u16>) {
@@ -393,6 +393,7 @@ where
 
     pub(super) fn runtime_features(&self) -> Value {
         let mut features = runtime_features();
+        features["projectTaskClose"] = json!(true);
         if self.config.device_type == "app" {
             features["remoteTaskAccess"] = json!({
                 "version": 1,
@@ -431,7 +432,7 @@ where
     }
 
     pub(super) fn heartbeat_payload(&self) -> Value {
-        let running_task_ids = self.running_tasks.running_task_ids();
+        let running_task_ids = (self.running_tasks)();
         let runtime_transfer_port = *self
             .runtime_transfer_port
             .lock()
@@ -441,7 +442,8 @@ where
             "runtime_instance_id": self.config.runtime_instance_id,
             "running_task_ids": running_task_ids,
             "executor_version": self.config.executor_version,
-            "capabilities": self.capability_reporter.build_report(),
+            "capabilities": crate::services::capability_activation::try_begin_execution()
+                .map(|_publication| self.capability_reporter.build_report()),
             "runtime_features": self.runtime_features(),
             "runtime_auth_files": build_runtime_auth_file_report(
                 &crate::agents::wework_codex_home()
@@ -502,7 +504,7 @@ fn ack_success(response: &Value) -> bool {
         .unwrap_or(false)
 }
 
-fn ack_payload(response: &Value) -> Option<&Value> {
+pub(super) fn ack_payload(response: &Value) -> Option<&Value> {
     if response.is_object() {
         return Some(response);
     }
@@ -518,6 +520,9 @@ fn backend_event_payload(event: EventEnvelope) -> Result<Value, String> {
         numeric_backend_id(&event.subtask_id)?,
     );
     object.insert("data".to_owned(), event.data);
+    if let Some(attempt) = event.execution_attempt_id {
+        object.insert("execution_attempt_id".into(), Value::String(attempt));
+    }
     if let Some(message_id) = event.message_id {
         object.insert("message_id".to_owned(), json!(message_id));
     }
@@ -544,6 +549,41 @@ fn numeric_backend_id(value: &str) -> Result<Value, String> {
         .map_err(|_| format!("backend task identity is not numeric: {trimmed}"))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PluginReconcileTrigger {
+    Registration,
+    Periodic,
+}
+
+impl PluginReconcileTrigger {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Registration => "registration",
+            Self::Periodic => "periodic",
+        }
+    }
+}
+
+pub(super) async fn reconcile_device_plugins(
+    config: &LocalBackendConfig,
+    registration: &RegisteredDevice,
+    trigger: PluginReconcileTrigger,
+    sequence: &super::reconcile_diagnostics::Sequence,
+) -> Result<(), String> {
+    let device_id = registration.route_id.as_str();
+    let request_id = sequence.phase_started("account", 130_000);
+    let result = reconcile_account_plugins(
+        &config.backend_url,
+        &config.auth_token,
+        device_id,
+        trigger,
+        &request_id,
+    )
+    .await;
+    sequence.phase_finished("account", result.is_ok());
+    result
+}
+
 /// Ask the backend to reconcile one device's account plugins.
 ///
 /// This is the low-frequency fallback for missed change notifications: the
@@ -551,10 +591,12 @@ fn numeric_backend_id(value: &str) -> Result<Value, String> {
 /// address should be the backend-assigned record route id so the request
 /// reaches this exact Runtime registration even when historical Device
 /// records share its name.
-pub(super) async fn reconcile_account_plugins(
+async fn reconcile_account_plugins(
     backend_url: &str,
     auth_token: &str,
     device_id: &str,
+    trigger: PluginReconcileTrigger,
+    request_id: &str,
 ) -> Result<(), String> {
     let base = backend_url.trim().trim_end_matches('/');
     let token = auth_token.trim();
@@ -566,9 +608,11 @@ pub(super) async fn reconcile_account_plugins(
         .map_err(|error| format!("invalid backend url: {error}"))?;
     url.query_pairs_mut()
         .append_pair("device_id", device_id)
-        .append_pair("reconcile", "true");
+        .append_pair("reconcile", "true")
+        .append_pair("trigger", trigger.as_str());
     let response = crate::agents::backend_url::backend_http_client()?
         .post(url)
+        .header("x-request-id", request_id)
         .bearer_auth(token)
         .timeout(Duration::from_secs(130))
         .send()

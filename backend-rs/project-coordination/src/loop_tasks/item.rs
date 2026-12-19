@@ -6,9 +6,10 @@
 //!
 //! Mirrors `app.api.endpoints.deliveries.get_loop_item`:
 //! `external_loop_item_provider.is_external_item(db, item_id)` selects the
-//! provider branch; otherwise `loop_item_service.get` reads the local task row
-//! (`_get_item_row` + `_require_item_access`) and projects it through
-//! `loop_item_service.response_values`.
+//! provider branch; otherwise `loop_item_service.get_detail_values` reads the
+//! local task row (`_get_item_row` + `_require_item_access`) and projects it
+//! through `loop_item_service.detail_values` (`response_values` plus the
+//! related-issue projection).
 //!
 //! The provider branch runs `_visible_issue`: resolve the project again,
 //! authorize `Viewer`, fetch the issue, project it, and map an invisible issue
@@ -21,7 +22,7 @@ use super::item_access::{
     default_issue_security, project_task_provider, project_visibility, require_item_access,
 };
 use super::item_response::{
-    LoopItemResponse, ProjectFacts, response_values_for_invited_item, response_values_many,
+    LoopItemDetailResponse, ProjectFacts, detail_values, response_values_for_invited_item,
 };
 use super::loop_repository::{LoopItemRepository, split_external_item_id};
 use crate::ProjectState;
@@ -40,7 +41,7 @@ async fn get_loop_item(
     #[inject(state)] state: &ProjectState,
     item_id: &str,
     #[auth] current_user: FlexibleUser,
-) -> Result<LoopItemResponse, FastApiError> {
+) -> Result<LoopItemDetailResponse, FastApiError> {
     get_loop_item_body(state, item_id, &current_user).await
 }
 
@@ -49,7 +50,7 @@ async fn get_loop_item_body(
     state: &ProjectState,
     item_id: &str,
     current_user: &FlexibleUser,
-) -> Result<LoopItemResponse, FastApiError> {
+) -> Result<LoopItemDetailResponse, FastApiError> {
     let repository = LoopItemRepository::new(&state.mysql);
 
     // `external_loop_item_provider.is_external_item(db, item_id)`: ids shaped
@@ -76,8 +77,9 @@ async fn get_loop_item_body(
     let access = require_item_access(&state.mysql, &item, current_user.id).await?;
     let project = access.project;
 
-    // `_loop_item_response` -> `response_values(db, item, user_id)`: the
-    // projection resolves the project access again (`access=None`).
+    // `detail_values` passes the access it already resolved into
+    // `response_values`, so the projection must not read the access again.
+    let role = access.role.as_deref().unwrap_or("Developer");
     let visibility = project_visibility(&project);
     let provider = project_task_provider(&project);
     let facts = ProjectFacts {
@@ -86,7 +88,6 @@ async fn get_loop_item_body(
         provider_is_local: provider == "local",
         // Not selected by the `db.get(CloudProject, ...)` entity read; the
         // projection does not consume it.
-        created_by_user_id: 0,
         default_issue_security: default_issue_security(&project),
     };
     let reads = crate::LoopItemReads {
@@ -94,26 +95,30 @@ async fn get_loop_item_body(
         user_reader: state.user_reader.as_ref(),
     };
     if access.invited_only {
-        return response_values_for_invited_item(&reads, &item, &current_user.0, &facts)
+        let base = response_values_for_invited_item(&reads, &item, &current_user.0, &facts)
             .await
-            .map_err(HttpError::into_fastapi);
+            .map_err(HttpError::into_fastapi)?;
+        // `detail_values` still issues the related read, but an
+        // `issue_invitation` access only allows the invited issue itself, so
+        // every related row is filtered out of `related_issues`.
+        if base.can_view_detail {
+            LoopItemRepository::new(&state.mysql)
+                .related_task_items(&item)
+                .await
+                .map_err(HttpError::internal)?;
+        }
+        return Ok(LoopItemDetailResponse {
+            item: base,
+            edit_context: None,
+            related_issues: Vec::new(),
+        });
     }
-    // `LoopItemReadContext.load(db, [item], user_id, access)`: the detail read
-    // builds the same full read context a page read does, so the recorded
-    // context statements (executions, users, agents, teams, messages,
-    // human bindings, visible ids) appear once each.
-    let mut responses = response_values_many(
-        &reads,
-        std::slice::from_ref(&item),
-        &current_user.0,
-        &facts,
-        None,
-    )
-    .await
-    .map_err(HttpError::into_fastapi)?;
-    responses
-        .pop()
-        .ok_or_else(|| HttpError::internal_detail().into())
+    // `LoopItemService.get_detail_values` -> `detail_values`: the full read
+    // context plus the related-issue projection (`related_issues`) and the
+    // unlinked-issue `edit_context` default.
+    detail_values(&reads, &item, &current_user.0, &facts, role)
+        .await
+        .map_err(HttpError::into_fastapi)
 }
 
 /// `external_loop_item_provider.get`: `_visible_issue` for one provider issue.
@@ -121,7 +126,7 @@ async fn external_item(
     state: &ProjectState,
     item_id: &str,
     current_user: &FlexibleUser,
-) -> Result<LoopItemResponse, FastApiError> {
+) -> Result<LoopItemDetailResponse, FastApiError> {
     let repository = LoopItemRepository::new(&state.mysql);
 
     // `_resolve_project`: the second `_find_project` call; an id that stopped
@@ -150,9 +155,16 @@ async fn external_item(
         resolve_provider_config(&state.jwt_key, &project).map_err(provider_config_error)?;
     let repository_name = provider_repository(&config).map_err(provider_config_error)?;
     let url = issue_get_url(&task_provider, &config, &repository_name, number);
-    let value = request_json(&state.attachment_http, &token, &task_provider, &url)
-        .await
-        .map_err(|error| error.into_fastapi())?;
+    let value = request_json(
+        &state
+            .attachment_http
+            .with_context(&brz_http_server::Context::current()),
+        &token,
+        &task_provider,
+        &url,
+    )
+    .await
+    .map_err(|error| error.into_fastapi())?;
     let issue: PageIssue = serde_json::from_value(value).map_err(|error| {
         tracing::error!(%error, "provider issue body is not an object");
         FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
@@ -168,13 +180,21 @@ async fn external_item(
         &issue,
         true,
         true,
+        None,
     )
     .await
     .map_err(HttpError::internal)?;
     if !response.can_view_detail() {
         return Err(HttpError::todo_not_found().into());
     }
-    Ok(response.into_loop_items())
+    // `LoopItemDetailResponse.model_validate(provider_values)`: the provider
+    // body has no `edit_context`/`related_issues`, so the schema defaults
+    // (`null` / `[]`) apply.
+    Ok(LoopItemDetailResponse {
+        item: response.into_loop_items(),
+        edit_context: None,
+        related_issues: Vec::new(),
+    })
 }
 
 /// `_config`'s credential/repository failures: `409` with the source message.

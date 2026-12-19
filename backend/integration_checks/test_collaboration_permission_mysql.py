@@ -1,6 +1,5 @@
 """Populated v1 MySQL data and interrupted-DDL recovery without migration."""
 
-import os
 import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -51,7 +50,10 @@ async def test_transcript_continuation_observes_committed_permission_changes(
     from app.schemas.runtime_work import RuntimeTranscriptRequest
     from app.services import runtime_work_service
     from app.services.project_chat.session_access import resolve_project_transcript
-    from tests.services.test_project_comment_execution import create_scenario
+    from tests.services.test_project_comment_execution import (
+        create_scenario,
+        move_transcript_to_project_member,
+    )
     from tests.services.test_runtime_transcript_transport import (
         packed_transcript_chunks,
     )
@@ -75,7 +77,7 @@ async def test_transcript_continuation_observes_committed_permission_changes(
             setup.commit()
             scenario = create_scenario(setup, member, owner, monkeypatch)
             scenario.issue.created_by_user_id = owner.id
-            setup.commit()
+            move_transcript_to_project_member(scenario)
             request = RuntimeTranscriptRequest(
                 deviceId="admin-cloud",
                 taskId="original-session",
@@ -98,7 +100,8 @@ async def test_transcript_continuation_observes_committed_permission_changes(
             initial_transaction = caller.get_transaction()
             assert initial_transaction is not None
 
-            async def revoke_after_first_packet(**_values: Any) -> dict[str, Any]:
+            async def revoke_after_first_packet(**values: Any) -> dict[str, Any]:
+                assert values["user_id"] == caller_id
                 if scenario.rpc.await_count > 1:
                     return packets[scenario.rpc.await_count - 1]
                 with Session(engine) as writer:
@@ -129,23 +132,6 @@ async def test_transcript_continuation_observes_committed_permission_changes(
             assert caller.get_transaction() is initial_transaction
     finally:
         engine.dispose()
-
-
-@pytest.fixture
-def mysql_url() -> Iterator[str]:
-    url = sa.engine.make_url(os.environ["COLLABORATION_PERMISSION_MYSQL_TEST_URL"])
-    assert url.get_backend_name() == "mysql" and url.host in {"127.0.0.1", "localhost"}
-    database = f"collaboration_permissions_test_{uuid.uuid4().hex}"
-    admin = sa.create_engine(url.set(database="mysql"), isolation_level="AUTOCOMMIT")
-    try:
-        with admin.connect() as db:
-            db.exec_driver_sql(f"CREATE DATABASE `{database}`")
-            try:
-                yield url.set(database=database).render_as_string(hide_password=False)
-            finally:
-                db.exec_driver_sql(f"DROP DATABASE `{database}`")
-    finally:
-        admin.dispose()
 
 
 def test_my_work_legacy_and_explicit_ordering_page_on_mysql(mysql_url: str) -> None:
@@ -725,7 +711,10 @@ def test_populated_v1_database_preserves_records_and_both_backend_writers(
             )
     with Session(engine) as db:
         owner = User(user_name="legacy-owner", password_hash="unused", is_active=True)
-        db.add(owner)
+        outsider = User(
+            user_name="legacy-outsider", password_hash="unused", is_active=True
+        )
+        db.add_all([owner, outsider])
         db.flush()
         space = Kind(
             kind="CollaborationWorkspace",
@@ -787,22 +776,36 @@ def test_populated_v1_database_preserves_records_and_both_backend_writers(
         )
         db.add(agent)
         db.commit()
+        db.refresh(owner)
+        db.refresh(outsider)
+        db.refresh(project)
         original = [
             dict(row)
             for row in db.execute(sa.select(ResourceMember.__table__)).mappings()
         ]
         statements = []
 
-        def capture(_db, _cursor, statement, _params, _context, _many):
-            statements.append(statement)
+        def capture(_db, _cursor, statement, _params, context, _many):
+            # SQLAlchemy renders a SELECT with a CTE using the WITH prefix.
+            compiled = context.compiled
+            statements.append(
+                (statement, compiled is not None and compiled.statement.is_select)
+            )
 
         sa.event.listen(engine, "before_cursor_execute", capture)
         try:
             projects = list_project_responses(db, owner)
+            assert len(statements) == 4
             spaces = list_workspace_responses(db, owner.id)
             assert len(projects) == len(spaces) == 1
             assert projects[0].access_role == "Maintainer"
             assert spaces[0].project_count == 1
+            assert list_project_responses(db, outsider) == []
+            assert project.membership_mode == "inherit"
+            management = collaboration_permission_service.check(
+                db, owner.id, "manage", project.id
+            )
+            assert management.allowed and management.role == BaseRole.Maintainer
             agents = project_chat_service.list_agents(
                 db, user_id=owner.id, project_id=project.id
             )
@@ -812,9 +815,7 @@ def test_populated_v1_database_preserves_records_and_both_backend_writers(
             ).allowed
         finally:
             sa.event.remove(engine, "before_cursor_execute", capture)
-        assert all(
-            statement.lstrip().upper().startswith("SELECT") for statement in statements
-        )
+        assert not [statement for statement, read_only in statements if not read_only]
         assert [
             dict(row)
             for row in db.execute(sa.select(ResourceMember.__table__)).mappings()
@@ -860,8 +861,16 @@ def test_populated_v1_database_preserves_records_and_both_backend_writers(
             )
         )
         db.commit()
-        assert len(list_project_responses(db, owner)) == 3
-        assert {row.id for row in list_project_responses(db, owner)} == {
+        db.refresh(owner)
+        statements.clear()
+        sa.event.listen(engine, "before_cursor_execute", capture)
+        try:
+            projects = list_project_responses(db, owner)
+        finally:
+            sa.event.remove(engine, "before_cursor_execute", capture)
+        assert len(statements) == 4
+        assert not [statement for statement, read_only in statements if not read_only]
+        assert {row.id for row in projects} == {
             "1001",
             "1002",
             created.id,

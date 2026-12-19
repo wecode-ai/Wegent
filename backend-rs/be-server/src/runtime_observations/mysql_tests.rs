@@ -1,6 +1,8 @@
 //! Reuses the Backend Rust CI MySQL fixture and real HTTP authentication.
 use std::sync::Arc;
+use std::time::Instant;
 
+use anyhow::Context;
 use brz_mysql::FromMysqlRow;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -187,12 +189,20 @@ async fn verify_http(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> {
         let url = format!("http://{address}{path}");
         let token = token.to_owned();
         async move {
+            let started = Instant::now();
             client
                 .post(url)?
                 .bearer_auth(token)
                 .json(&body)
                 .send()
                 .await
+                .with_context(|| {
+                    let action = body["action"].as_str().unwrap_or("<missing>");
+                    format!(
+                        "Observation request {action} failed after {:?}",
+                        started.elapsed()
+                    )
+                })
         }
     };
     let result=async {

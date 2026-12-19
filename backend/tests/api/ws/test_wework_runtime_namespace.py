@@ -224,6 +224,35 @@ async def test_runtime_event_completes_im_channel_callback_on_terminal_event(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("delivered", [False, True])
+async def test_stand_in_terminal_ack_only_includes_confirmed_external_send(
+    monkeypatch, delivered
+):
+    registry = MagicMock()
+    registry.get_service_by_name.return_value.accepts_runtime_source = AsyncMock(
+        return_value=True
+    )
+    registry.handle_task_completed = AsyncMock(return_value=delivered)
+    monkeypatch.setattr(local_task_responses, "get_callback_registry", lambda: registry)
+    reply = await _relay_runtime_event(
+        DeviceNamespace(),
+        monkeypatch,
+        {
+            "event_type": "response.completed",
+            "taskId": "assistant-conversation",
+            "data": {"value": "done"},
+            "source": {**_im_source(), "stand_in": True, "callback_id": "card"},
+        },
+    )
+    expected = {"success": True}
+    if delivered:
+        expected.update(
+            userId=7, standInMessagesSent=[{"channel": "dingtalk", "id": "card"}]
+        )
+    assert reply == expected
+
+
+@pytest.mark.asyncio
 async def test_runtime_waiting_result_preserves_terminal_metadata(
     monkeypatch,
     runtime_notification_sender,
@@ -519,7 +548,7 @@ async def test_runtime_event_projects_logical_id_but_publishes_runtime_route(
 ):
     namespace = DeviceNamespace()
     sio = AsyncMock()
-    forward = AsyncMock()
+    forward = AsyncMock(return_value=[])
     publish = AsyncMock()
     monkeypatch.setattr(
         namespace,

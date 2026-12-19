@@ -87,10 +87,18 @@ interface UseWorkbenchProjectActionsOptions {
 }
 
 export function normalizeGitRepositoryUrl(value: string): string {
-  return value
-    .trim()
-    .replace(/\/+$/, '')
-    .replace(/\.git$/i, '')
+  let normalized = value.trim()
+  try {
+    const url = new URL(normalized)
+    if (url.protocol === 'http:' || url.protocol === 'https:') {
+      url.username = ''
+      url.password = ''
+      normalized = url.href
+    }
+  } catch {
+    // SCP-style and local Git remotes keep their original path syntax.
+  }
+  return normalized.replace(/\/+$/, '').replace(/\.git$/i, '')
 }
 
 export async function isMatchingGitCheckout(
@@ -179,7 +187,6 @@ export function useWorkbenchProjectActions({
       const response = await executorClient.runtime.upsertLocalRuntimeProject({
         ...data,
         projectKey: crypto.randomUUID(),
-        runtime: 'codex',
       })
       if (!response.accepted) {
         throw new Error(response.error || 'Failed to create local project')
@@ -280,7 +287,6 @@ export function useWorkbenchProjectActions({
             deviceId: runtimeWorkspace.deviceId,
             projectKey: runtimeProject?.key,
             workspacePath: runtimeWorkspace.workspacePath,
-            runtime: 'codex',
             name,
           })
         const primaryTargetsRemoteProjectState =
@@ -305,7 +311,6 @@ export function useWorkbenchProjectActions({
               deviceId: runtimeProject.stateDeviceId!,
               projectKey: runtimeProject.sidebarStateKey,
               workspacePath: runtimeWorkspace.workspacePath,
-              runtime: 'codex',
               name,
             })
           )
@@ -439,7 +444,6 @@ export function useWorkbenchProjectActions({
           deviceId: runtimeWorkspace.deviceId,
           projectKey: runtimeProject?.key,
           workspacePath: runtimeWorkspace.workspacePath,
-          runtime: 'codex',
         })
       const primaryTargetsRemoteProjectState =
         Boolean(runtimeProject?.sidebarStateKey) &&
@@ -469,7 +473,6 @@ export function useWorkbenchProjectActions({
               deviceId: runtimeProject.stateDeviceId!,
               projectKey: runtimeProject.sidebarStateKey,
               workspacePath: runtimeWorkspace.workspacePath,
-              runtime: 'codex',
             })
           )
           if (!response.accepted) {
@@ -541,7 +544,6 @@ export function useWorkbenchProjectActions({
         deviceId: standaloneDeviceId,
         projectKey: standaloneRuntimeProjectKey(standaloneWorkspacePath),
         workspacePath: standaloneWorkspacePath,
-        runtime: 'codex',
       })
       if (!response.accepted) {
         const message = response.error || 'Failed to remove runtime workspace'
@@ -614,10 +616,17 @@ export function useWorkbenchProjectActions({
 
   const setRuntimeProjectPinned = useCallback(
     async (data: RuntimeProjectPinRequest) => {
-      await executorClient.runtime.setRuntimeProjectPinned(data)
+      const identity = await services.getLocalRuntimeSidebarIdentity?.()
+      const options =
+        identity && data.deviceId === identity.deviceId
+          ? { localSidebarIdentity: identity }
+          : undefined
+      await (options
+        ? executorClient.runtime.setRuntimeProjectPinned(data, options)
+        : executorClient.runtime.setRuntimeProjectPinned(data))
       await refreshWorkLists()
     },
-    [executorClient, refreshWorkLists]
+    [executorClient, refreshWorkLists, services]
   )
 
   const setRuntimeProjectAppearance = useCallback(

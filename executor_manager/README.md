@@ -84,3 +84,7 @@ Run tests:
 # Ensure PYTHONPATH is set as above
 uv run pytest
 ```
+
+## Troubleshooting the Task Queue
+
+If the task consumer logs Redis `MISCONF`, check the Redis logs for RDB save errors and verify that the data directory exists, is writable, and has enough disk space. The consumer waits one second after a dequeue failure and resumes consuming tasks when Redis recovers.

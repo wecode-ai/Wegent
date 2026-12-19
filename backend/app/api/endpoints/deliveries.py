@@ -5,6 +5,7 @@
 """Authenticated project TODO and delivery endpoints."""
 
 import logging
+from time import perf_counter
 from typing import Literal
 
 from fastapi import (
@@ -31,9 +32,12 @@ from app.api.endpoints.issue_assignment_actions import (
 )
 from app.core.config import settings
 from app.core.security import (
+    RuntimeAccount,
     get_current_user,
+    get_current_user_flexible_for_executor,
     get_current_user_jwt_apikey_tasktoken,
     get_current_user_optional,
+    get_runtime_account,
 )
 from app.models.delivery import (
     Delivery,
@@ -66,6 +70,7 @@ from app.schemas.delivery import (
     LoopItemListResponse,
     LoopItemPageResponse,
     LoopItemRead,
+    LoopItemReadResponse,
     LoopItemReorder,
     LoopItemResponse,
     LoopItemRestoreResponse,
@@ -114,6 +119,7 @@ from app.services.project_change_request_bindings import (
 from app.services.project_incoming_hooks import project_incoming_hook_service
 
 router = APIRouter()
+reference_router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
@@ -178,10 +184,20 @@ def _selected_event_automation_id(
 
 
 def _delivery_response(db: Session, delivery: Delivery) -> DeliveryResponse:
+    metadata = (
+        delivery.metadata_json if isinstance(delivery.metadata_json, dict) else {}
+    )
+    correlation_id = (
+        metadata.get("delivery_correlation_id")
+        if delivery.status == "delivered"
+        else None
+    )
     return DeliveryResponse.model_validate(
         {
             "id": delivery.id,
             "title": delivery.title or "",
+            "has_notes": metadata.get("has_notes"),
+            "message_count": metadata.get("message_count"),
             "version": delivery.version,
             "loop_item_id": delivery.loop_item_id,
             "created_by_user_id": delivery.created_by_user_id,
@@ -190,6 +206,9 @@ def _delivery_response(db: Session, delivery: Delivery) -> DeliveryResponse:
             "status": delivery.status,
             "created_at": delivery.created_at,
             "delivered_at": delivery.delivered_at,
+            "delivery_correlation_id": (
+                correlation_id if isinstance(correlation_id, str) else None
+            ),
             "assets": delivery_service.list_assets(db, delivery.id),
             "fulfillments": delivery_service.fulfillment_values(delivery),
         }
@@ -231,6 +250,22 @@ def list_my_work(
     )
 
 
+def _collaborator_user(
+    request: Request,
+    project_id: str | None = None,
+    user: User = Depends(get_current_user_jwt_apikey_tasktoken),
+) -> User:
+    """Only accept task credentials for a project matched by the Issue lookup."""
+    if project_id and project_id.strip():
+        return user
+    if getattr(request.state, "execution_task_identity", None) is not None or (
+        request.method == "POST"
+        and getattr(request.state, "user_session_id", None) != user.id
+    ):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User session required")
+    return user
+
+
 @router.get(
     "/loop-items/{item_id}/collaborators",
     response_model=list[LoopItemCollaboratorResponse],
@@ -238,9 +273,12 @@ def list_my_work(
 def list_loop_item_collaborators(
     item_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_collaborator_user),
+    project_id: str | None = None,
 ) -> list[LoopItemCollaboratorResponse]:
-    collaborators = loop_item_service.list_collaborators(db, item_id, current_user.id)
+    collaborators = loop_item_service.list_collaborators(
+        db, item_id, current_user.id, project_id=project_id
+    )
     return [
         LoopItemCollaboratorResponse.model_validate(collaborator)
         for collaborator in collaborators
@@ -256,10 +294,11 @@ def add_loop_item_collaborator(
     item_id: str,
     values: LoopItemCollaboratorCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_collaborator_user),
+    project_id: str | None = None,
 ) -> LoopItemCollaboratorResponse:
     collaborator = loop_item_service.add_collaborator(
-        db, item_id, values.user_id, current_user.id
+        db, item_id, values.user_id, current_user.id, project_id=project_id
     )
     return LoopItemCollaboratorResponse.model_validate(collaborator)
 
@@ -286,10 +325,10 @@ def bind_cloud_project_task(
     project_id: int,
     values: LoopItemTaskBind,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    account: RuntimeAccount = Depends(get_runtime_account),
 ) -> LoopItemTaskBindingResponse:
     binding = loop_item_service.bind_project_task(
-        db, project_id, values, current_user.id
+        db, project_id, values, account.user.id
     )
     return LoopItemTaskBindingResponse.model_validate(binding)
 
@@ -298,12 +337,13 @@ def bind_cloud_project_task(
 def unbind_runtime_task_cloud_context(
     values: LoopItemTaskBind,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    account: RuntimeAccount = Depends(get_runtime_account),
 ) -> None:
-    loop_item_service.unbind_cloud_context(db, values, current_user.id)
+    loop_item_service.unbind_cloud_context(db, values, account.user.id)
 
 
-@router.get(
+# @router.get('/cloud-projects/{project_id}/loop-items')  # Public route handled by Rust.
+@reference_router.get(
     "/cloud-projects/{project_id}/loop-items",
     response_model=LoopItemListResponse,
 )
@@ -326,7 +366,8 @@ def list_loop_items(
     return LoopItemListResponse(items=items)
 
 
-@router.get(
+# @router.get('/cloud-projects/{project_id}/loop-item-pages')  # Public route handled by Rust.
+@reference_router.get(
     "/cloud-projects/{project_id}/loop-item-pages",
     response_model=LoopItemPageResponse,
 )
@@ -364,7 +405,8 @@ def list_loop_item_page(
     )
 
 
-@router.post(
+# @router.post('/cloud-projects/{project_id}/loop-items')  # Public route handled by Rust.
+@reference_router.post(
     "/cloud-projects/{project_id}/loop-items",
     response_model=LoopItemResponse,
     status_code=status.HTTP_201_CREATED,
@@ -427,6 +469,13 @@ async def create_loop_item(
         )
 
     # Lock waits must leave the event loop free to finish other transactions.
+    if project.task_provider == "local" and not selected_automation_id:
+        item = await run_in_threadpool(
+            loop_item_service.create, db, project.id, current_user.id, values
+        )
+        db.refresh(item)
+        return _loop_item_response(db, item, current_user)
+
     created = await run_in_threadpool(
         loop_item_provider_router.create, db, project, current_user, values
     )
@@ -501,41 +550,59 @@ def get_loop_item(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_jwt_apikey_tasktoken),
 ) -> LoopItemDetailResponse:
-    if external_loop_item_provider.is_external_item(db, item_id):
-        return LoopItemDetailResponse.model_validate(
-            external_loop_item_provider.get(db, item_id, current_user.id)
-        )
-    return LoopItemDetailResponse.model_validate(
-        loop_item_service.get_detail_values(
+    started_at = perf_counter()
+    external = external_loop_item_provider.is_external_item(db, item_id)
+    routed_at = perf_counter()
+    if external:
+        values = external_loop_item_provider.get(db, item_id, current_user.id)
+    else:
+        values = loop_item_service.get_detail_values(
             db,
             item_id,
             current_user.id,
             allow_no_project=getattr(request.state, "user_session_id", None)
             == current_user.id,
         )
-    )
+    read_at = perf_counter()
+    response = LoopItemDetailResponse.model_validate(values)
+    validated_at = perf_counter()
+    if validated_at - started_at >= 1:
+        logger.warning(
+            "Slow Issue detail handler: external=%s routing_ms=%.1f read_ms=%.1f "
+            "validation_ms=%.1f",
+            external,
+            (routed_at - started_at) * 1000,
+            (read_at - routed_at) * 1000,
+            (validated_at - read_at) * 1000,
+        )
+    return response
 
 
-@router.post("/loop-items/{item_id}/read", response_model=LoopItemResponse)
+@router.post("/loop-items/{item_id}/read", response_model=LoopItemReadResponse)
 def mark_loop_item_read(
     item_id: str,
     values: LoopItemRead | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
-) -> LoopItemResponse:
+) -> LoopItemReadResponse:
     if external_loop_item_provider.is_external_item(db, item_id):
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            "External provider tasks do not support Wegent read state",
+        detail = external_loop_item_provider.get(db, item_id, current_user.id)
+        return LoopItemReadResponse.model_validate(
+            {**detail, "notifications_marked_read": 0}
         )
-    item = loop_item_service.mark_read(
+    item, notifications_marked_read = loop_item_service.mark_read(
         db,
         item_id,
         current_user.id,
         activity_sequence=values.activity_sequence if values else None,
         observed_content_revision=values.content_revision if values else None,
     )
-    return _loop_item_response(db, item, current_user)
+    return LoopItemReadResponse.model_validate(
+        {
+            **loop_item_service.response_values(db, item, current_user.id),
+            "notifications_marked_read": notifications_marked_read,
+        }
+    )
 
 
 @router.patch(
@@ -575,8 +642,14 @@ async def update_loop_item(
         == current_user.id,
     )
     if not existing.cloud_project_id:
-        item, affected = loop_item_service.update_unlinked_issue(
-            db, item_id, current_user.id, values
+        # Attachment requests can hold the same row lock until dependency
+        # cleanup runs on the event loop.
+        item, affected = await run_in_threadpool(
+            loop_item_service.update_unlinked_issue,
+            db,
+            item_id,
+            current_user.id,
+            values,
         )
         if affected:
             from app.services.wework_notifications import emit_issue_assignments_changed
@@ -812,7 +885,8 @@ def archive_loop_item(
         background_tasks.add_task(emit_issue_assignments_changed, item.assignee_user_id)
 
 
-@router.get(
+# @router.get('/cloud-projects/{project_id}/archived-loop-items')  # Public route handled by Rust.
+@reference_router.get(
     "/cloud-projects/{project_id}/archived-loop-items",
     response_model=ArchivedLoopItemPageResponse,
 )
@@ -981,6 +1055,7 @@ async def create_issue_assignment(
             "Assignment is already active for this workflow step",
         )
 
+    is_agent_assignment = values.target_type == "agent"
     if is_external:
         comment_values = None
         if values.comment_body:
@@ -1060,16 +1135,17 @@ async def create_issue_assignment(
         except Exception:
             db.rollback()
             raise
-        issue_values = loop_item_service.response_values(
-            db, item, current_user.id, access=access
-        )
+        if not is_agent_assignment:
+            issue_values = loop_item_service.response_values(
+                db, item, current_user.id, access=access
+            )
         publish_loop_item_changed(
             db,
             item=item,
             reason="assignment",
             actor_user_id=current_user.id,
         )
-        if values.target_type == "agent":
+        if is_agent_assignment:
             agent = db.get(ProjectChatAgent, values.target_id)
             if agent is not None and agent.created_by_user_id:
                 from app.services.loop_item_executions.wake import wake_robot_creator
@@ -1080,7 +1156,7 @@ async def create_issue_assignment(
                     agent_id=agent.id,
                 )
 
-    if values.target_type == "agent":
+    if is_agent_assignment:
         from app.tasks.robot_queue_tasks import consume_queues_background
 
         background_tasks.add_task(consume_queues_background)
@@ -1267,10 +1343,10 @@ def unbind_loop_item_task(
     item_id: str,
     values: LoopItemTaskBind,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    account: RuntimeAccount = Depends(get_runtime_account),
 ) -> None:
-    external_loop_item_provider.ensure_shadow(db, item_id, current_user.id)
-    loop_item_service.unbind_task(db, item_id, values, current_user.id)
+    external_loop_item_provider.ensure_shadow(db, item_id, account.user.id)
+    loop_item_service.unbind_task(db, item_id, values, account.user.id)
 
 
 @router.post(
@@ -1282,7 +1358,7 @@ def bind_loop_item_task(
     item_id: str,
     values: LoopItemTaskBind,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_flexible_for_executor),
 ) -> LoopItemTaskBindingResponse:
     external_loop_item_provider.ensure_shadow(db, item_id, current_user.id)
     binding = loop_item_service.bind_task(db, item_id, values, current_user.id)

@@ -1,3 +1,4 @@
+import type { IssueAgentBinding, IssueAgentOffers } from './issueResources'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import type { ProjectChatMessage } from '@wegent/chat-core'
 import type {
@@ -47,6 +48,7 @@ export type TaskIssueConversationFile = {
 }
 
 export type TaskIssueShareDraft = {
+  projectPreference?: { read(): string; save(projectId: string): void }
   title: string
   requestId: string
   source: SharedIssueSource
@@ -175,6 +177,7 @@ export function unlinkedIssueFromDetail(
 }
 
 export interface IssueCreationInput extends IndependentIssueInput {
+  bindings?: ReadonlyMap<number, IssueAgentBinding>
   project_id?: string
   project_status?: string
 }
@@ -198,11 +201,24 @@ export function independentIssueInput(issue: IndependentIssue): IndependentIssue
 }
 
 export function createPersonalIssuesApi<Project>(client: PersonalIssueTransport) {
+  const bindingPath = (id: string, team: number) =>
+    `/v1/personal-issues/${encodeURIComponent(id)}/agents/${team}/binding`
   const issueDetail = (id: string): Promise<IssueDetailResponse> =>
     client.get(`/v1/loop-items/${encodeURIComponent(id)}`)
   return {
-    assignmentCount(signal?: AbortSignal): Promise<{ count: number }> {
-      return client.get('/v1/me/issue-assignment-count', { signal })
+    getAgentBinding(id: string, team: number) {
+      return client.get<IssueAgentOffers & { binding: IssueAgentBinding | null }>(
+        bindingPath(id, team)
+      )
+    },
+    saveAgentBindings(id: string, settings: Record<number, IssueAgentBinding>) {
+      return client.patch(
+        '/v1/personal-issues/' + encodeURIComponent(id) + '/agent-bindings',
+        settings
+      )
+    },
+    independentAssignmentCount(signal?: AbortSignal): Promise<{ unlinked_count: number }> {
+      return client.get('/v1/me/issue-assignment-count?unlinked=true', { signal })
     },
     async list(
       scope: PersonalIssueScope,
@@ -275,7 +291,7 @@ export function createPersonalIssuesApi<Project>(client: PersonalIssueTransport)
     },
     createShared(
       requestId: string,
-      source: SharedIssueSource,
+      source: SharedIssueSource | undefined,
       issue: IndependentIssueInput,
       files: File[],
       projectId?: string,

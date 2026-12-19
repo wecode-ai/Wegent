@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import {
+  CLOUD_DEVICE_ID,
+  CLOUD_MULTIMODAL_VISION_CASE,
+  DEFAULT_STEP_TIMEOUT_MS,
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
   createSingleRootLocalProject,
@@ -10,6 +14,7 @@ import {
 } from '../modules/shared.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
+import { initializeFixtureAssistant } from '../modules/stand-in-onboarding-fixture.mjs'
 import { waitForClosedStartupSplash } from '../modules/native-window-state.mjs'
 import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
 import { waitForCompletedRuntimeTaskThread } from '../modules/runtime-task-evidence.mjs'
@@ -19,15 +24,30 @@ import {
   verifyCollaborationExpPrivateMessage,
 } from '../modules/collaboration-exp-issue-flows.mjs'
 import { verifyCollaborationExpViewports } from '../modules/collaboration-exp-viewport-flows.mjs'
+import {
+  openAssistantDashboard,
+  verifyAssistantEntrySingleton,
+  verifyAssistantPreferenceGate,
+} from '../modules/collaboration-exp-assistant-entry.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
-import { createSse, readRequestBody, streamingTextEvents } from '../modules/response-protocol.mjs'
+import { finishStandInOnboarding } from '../modules/stand-in-instance-flows.mjs'
+import {
+  createSse,
+  delegatedTaskResultEvents,
+  readRequestBody,
+  responseCompleted,
+  responseCreated,
+  streamingTextEvents,
+} from '../modules/response-protocol.mjs'
 import {
   COLLABORATION_EXP_RHYTHM_MARKER,
+  COLLABORATION_EXP_RHYTHM_ROLE,
   createCollaborationExpRhythmFixture,
 } from '../modules/collaboration-exp-rhythm.mjs'
 
 const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
 const APP = `${ACTIVE} [data-testid="collaboration-exp-app"]`
+const ASSISTANT = `${ACTIVE} [data-testid="stand-in-experience"]`
 const TAB = '[data-testid="workspace-tab-select-fixed-collaboration-exp"]'
 const PROMPT = 'COLLABORATION_EXP_NATIVE_PRIVATE_CONVERSATION'
 const DRAFT = 'COLLABORATION_EXP_UNSENT_PRIVATE_DRAFT'
@@ -41,6 +61,7 @@ const testId = id => `${APP} [data-testid=${JSON.stringify(id)}]`
 export const COLLABORATION_EXP_USER_STORIES = [
   'default-off-preserves-baseline-and-makes-no-targeted-business-requests',
   'deliberate-beta-toggle-and-fixed-tab-survive-reload',
+  'assistant-waits-for-preferences-and-keeps-one-instance-across-retry-reload-and-navigation',
   'local-and-cloud-issues-keep-their-canonical-source',
   'project-notifications-and-deep-links-reuse-one-experiment-tab',
   'assistant-tasks-project-timeline-private-discussion-work-in-three-viewports',
@@ -51,6 +72,7 @@ export const COLLABORATION_EXP_USER_STORIES = [
   'source-discussion-shows-only-the-proven-owned-native-turn',
   'ordinary-private-message-preserves-canonical-issue-status-and-shared-comments',
   'edited-conclusion-publishes-exactly-once-and-rechecks-current-permission',
+  'remote-task-conclusion-publishes-once-and-preserves-private-draft',
   'private-unsent-draft-and-query-survive-reload-and-native-restart',
   'disable-and-reenable-retain-experiment-data-and-old-collaboration',
 ]
@@ -64,6 +86,7 @@ export function createDesktopScenario({
   captureScreenshot: captureSurface,
   restartDesktopApp,
   resultDir,
+  electronUserDataDirectory,
 }) {
   // Full viewport evidence includes portalled dialogs as well as the native conversation composer.
   const captureScreenshot = (control, name) =>
@@ -142,8 +165,8 @@ export function createDesktopScenario({
     assert.ok(metrics.viewportWidth <= width + 1)
     assert.ok(metrics.scrollWidth <= metrics.clientWidth + 1, `${selector} overflowed horizontally`)
   }
-  async function openPrivate(control) {
-    const discussion = testId(`collaboration-exp-task-discussion-${conversation.taskId}`)
+  async function openPrivate(control, taskId = conversation.taskId) {
+    const discussion = testId(`collaboration-exp-task-discussion-${taskId}`)
     await control.command(
       'waitFor',
       `${testId('collaboration-exp-timeline')}[data-read-state="ready"][aria-busy="false"]`,
@@ -155,7 +178,7 @@ export function createDesktopScenario({
   }
   return {
     requiresCloudEnvironment: true,
-    requiresRemoteExecutor: false,
+    requiresRemoteExecutor: true,
     async prepareCloud(environment) {
       cloud = environment
       await request('/api/admin/setup-complete', {})
@@ -201,6 +224,15 @@ export function createDesktopScenario({
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const resultId = `collaboration-exp-result-${Date.now()}`
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        response.end(
+          createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
+        )
+        return true
+      }
       const marker = [
         COLLABORATION_EXP_RHYTHM_MARKER,
         PRIVATE_MESSAGE,
@@ -236,6 +268,10 @@ export function createDesktopScenario({
       return true
     },
     async verify(control) {
+      const { deviceId: localDeviceId } = JSON.parse(
+        await control.command('getLocalExecutorStatus', 'body')
+      )
+      await initializeFixtureAssistant(cloud.backendUrl, cloud.authToken, localDeviceId)
       const initialPreferences = JSON.parse(await control.command('getAppPreferences', 'body'))
       let previousSize
       const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
@@ -552,6 +588,12 @@ export function createDesktopScenario({
           JSON.stringify(['local', localProject.id])
         )
         await control.command('waitFor', APP, { text: cloudIssue.title })
+        const contributions = JSON.parse(
+          await control.command('getAttribute', '[data-testid="wework-dsh-root"]', {
+            value: 'data-wework-dsh-slots',
+          })
+        )
+        assert.ok(contributions['wework.route'].includes('collaboration-experience.root'))
         const actualCloudIssue = await request(`/api/v1/loop-items/${cloudIssue.id}`)
         assert.equal(actualCloudIssue.title, cloudIssue.title)
         const device = await cloudRuntime.waitForConnectedAppDevice()
@@ -625,6 +667,60 @@ export function createDesktopScenario({
           localIssue.title
         )
 
+        await click(control, '[data-testid="workspace-tab-select-fixed-task"]')
+        await control.command('navigate', 'body', { value: '/' })
+        await createCloudProjectFixture(control, workspacePath)
+        await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: PROMPT })
+        await click(control, `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`)
+        await control.command(
+          'waitFor',
+          `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+          {
+            text: `${PROMPT}_COMPLETE`,
+            timeoutMs: modelResponseTimeoutMs,
+          }
+        )
+        const remote = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+          .workbench.currentRuntimeTask
+        assert.equal(remote.deviceId, CLOUD_DEVICE_ID)
+        await cloudRuntime.waitForRuntimeTask({ ...remote, workspacePath })
+        await request(`/api/v1/loop-items/${cloudIssue.id}/tasks`, {
+          deviceId: remote.deviceId,
+          taskId: remote.taskId,
+          taskTitle: 'Remote private discussion',
+        })
+        await click(control, TAB)
+        await control.command('navigate', 'body', {
+          value: `/collaboration-exp?view=tasks&relevance=all&projectStore=backend&projectId=${cloudProject.id}&issueId=${cloudIssue.id}&future=keep`,
+        })
+        await openPrivate(control, remote.taskId)
+        await control.command('waitFor', testId('collaboration-exp-private-conversation'), {
+          text: `${PROMPT}_COMPLETE`,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('fill', PRIVATE_INPUT, { value: DRAFT })
+        await click(control, testId('collaboration-exp-conclusion-open'))
+        await control.command('fill', testId('collaboration-exp-conclusion-text'), {
+          value: PUBLIC,
+        })
+        await click(control, testId('collaboration-exp-conclusion-publish'))
+        const publishedCloud = await waitForValue(
+          () =>
+            request(
+              `/api/v1/cloud-projects/${cloudProject.id}/loop-items/${cloudIssue.id}/activity-comments`
+            ),
+          rows => rows.some(row => row.body === PUBLIC) && rows,
+          'Explicit remote conclusion did not reach the shared Issue',
+          uiTimeoutMs
+        )
+        assert.equal(publishedCloud.filter(row => row.body === PUBLIC).length, 1)
+        for (const secret of [DRAFT, PROMPT])
+          assert.ok(!JSON.stringify(publishedCloud.map(row => row.body)).includes(secret))
+        assert.equal(
+          await control.command('getValueWhenReady', PRIVATE_INPUT, { visible: true }),
+          DRAFT
+        )
+
         await verifyCollaborationExpIssueCreateAndEdit({
           control,
           localProject,
@@ -640,19 +736,56 @@ export function createDesktopScenario({
           click,
         })
 
+        await verifyAssistantPreferenceGate(
+          control,
+          join(electronUserDataDirectory, 'app-preferences.json')
+        )
         await control.command('navigate', 'body', { value: '/collaboration-exp?view=assistant' })
-        const assistantInput = testId('collaboration-exp-assistant-input')
-        await control.command('waitFor', assistantInput, { visible: true })
-        await selectE2EModel(control, undefined, undefined, APP)
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="stand-in-welcome-advanced"][aria-label="设置我的助理"]'
+        )
+        const onboardingModel = '[data-testid="stand-in-onboarding-model"]'
+        await control.command('waitFor', onboardingModel, { visible: true })
+        const redirected = JSON.parse(await control.command('snapshot', 'body')).location
+        assert.ok(new URL(redirected).pathname.endsWith('/stand-in'))
+        await control.command(
+          'waitFor',
+          `${onboardingModel} [data-testid="model-selector-button"]`,
+          {
+            text: CLOUD_MULTIMODAL_VISION_CASE.mainLabel,
+          }
+        )
+        await finishStandInOnboarding(control)
+        await verifyAssistantEntrySingleton(control, () =>
+          rpc('runtime.stand_in.binding', { operation: 'get' })
+        )
+
+        await control.command('navigate', 'body', { value: '/' })
+        await click(control, `${ACTIVE} [data-testid="personal-stand-in-button"]`)
+        const assistantInput = `${ASSISTANT} [data-testid="collaboration-exp-assistant-input"]`
+        await openAssistantDashboard(control)
+        const assistantLocation = JSON.parse(await control.command('snapshot', 'body')).location
+        assert.ok(new URL(assistantLocation).pathname.endsWith('/stand-in'))
+        await control.command('navigate', 'body', {
+          value: '/collaboration-exp?view=assistant&profileId=missing-assistant',
+        })
+        await control.command('waitFor', `${ACTIVE} [data-testid="stand-in-route-error"]`)
+        await click(control, `${ACTIVE} [data-testid="stand-in-route-return"]`)
+        await openAssistantDashboard(control)
         const beforeLocal = await localIssueIdentities()
         const beforeCloud = await request(`/api/v1/cloud-projects/${cloudProject.id}/loop-items`)
         const beforeShared = await comments()
         await control.command('fill', assistantInput, { value: ORDINARY })
-        await click(control, testId('collaboration-exp-assistant-send'))
-        await control.command('waitFor', testId('collaboration-exp-assistant-conversation'), {
-          text: `${ORDINARY}_COMPLETE`,
-          timeoutMs: modelResponseTimeoutMs,
-        })
+        await click(control, `${ASSISTANT} [data-testid="collaboration-exp-assistant-send"]`)
+        await control.command(
+          'waitFor',
+          `${ASSISTANT} [data-testid="collaboration-exp-assistant-conversation"]`,
+          {
+            text: `${ORDINARY}_COMPLETE`,
+            timeoutMs: modelResponseTimeoutMs,
+          }
+        )
         assert.deepEqual(
           await localIssueIdentities(),
           beforeLocal,
@@ -672,6 +805,24 @@ export function createDesktopScenario({
           localProject,
           secondIssue,
           cloudUser.id
+        )
+        assert.equal(
+          runningAddress.deviceId,
+          localDeviceId,
+          'The local Issue must keep its owning desktop when a remote Executor is available'
+        )
+        const profile = await rpc('runtime.stand_in.personal.get', { userId: cloudUser.id })
+        assert.equal(profile.userId, cloudUser.id, 'The rhythm role must keep its account owner')
+        const role = profile.roles.find(role => role.id === COLLABORATION_EXP_RHYTHM_ROLE)
+        assert.ok(role, 'The running role must persist in the owning desktop profile')
+        assert.deepEqual(
+          { name: role.name, prompt: role.prompt, deviceId: role.executionDeviceId },
+          {
+            name: 'Integration assistant',
+            prompt: COLLABORATION_EXP_RHYTHM_MARKER,
+            deviceId: runningAddress.deviceId,
+          },
+          'Dispatch must preserve the saved native role definition and execution device'
         )
 
         const logPath = join(resultDir, 'app.log')
@@ -824,13 +975,31 @@ export function createDesktopScenario({
         })
         const legacyDetail = `${ACTIVE} [data-testid="collaboration-issue-detail"]`
         const legacyActivity = `${legacyDetail} [data-testid="cloud-task-activity-${localIssue.id}"]`
-        // The activity mounts below the fold after the restored board route commits.
-        await control.command('waitFor', legacyActivity)
-        await control.command('scrollIntoView', legacyActivity, { visible: true })
-        await control.command('waitFor', legacyActivity, {
+        const legacyConclusion = `${legacyActivity} [data-testid="task-activity-content-${conclusion.message_id}"]`
+        const scroller = `${legacyDetail} [data-testid="cloud-todo-detail-scroll"]`
+        const scrollMetrics = `${scroller}, ${legacyConclusion}`
+        // The activity view can remount between commands. Measure and scroll on the same match.
+        const beforeScroll = await control.command('scrollIntoViewAsUser', legacyConclusion, {
           visible: true,
           text: PUBLIC,
+          value: JSON.stringify({ beforeScrollMetrics: scrollMetrics }),
+          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
         })
+        try {
+          await control.command('waitFor', legacyConclusion, {
+            visible: true,
+            text: PUBLIC,
+            timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+          })
+        } catch (error) {
+          const afterScroll = await control
+            .command('getElementMetrics', scrollMetrics)
+            .catch(() => 'unavailable')
+          throw new Error(
+            `Published conclusion was not visible after scrolling. Before: ${beforeScroll}; after: ${afterScroll}`,
+            { cause: error }
+          )
+        }
         assert.equal((await comments()).filter(row => row.content === PUBLIC).length, 1)
         assert.equal((await rpc('todos.bindings', { task_id: localIssue.id })).length, 1)
         await control.command('setAppPreferences', 'body', {

@@ -4,7 +4,8 @@ use async_trait::async_trait;
 use brz_mysql::{Mysql, MysqlResult, MysqlRow};
 use chrono::NaiveDateTime;
 
-use crate::task_store::DefaultTaskStore;
+use crate::request_sql::RequestSql;
+use crate::task_store::{DefaultTaskStore, TaskStore};
 use crate::task_store_statements::{SUBTASK_COLUMNS, SUBTASKS_TABLE};
 
 #[derive(Clone, Debug)]
@@ -18,6 +19,11 @@ pub enum MaintenanceScan {
     },
     CursorLatest,
     RuntimeExecutors,
+    CompletionCleanup {
+        last_id: i64,
+        through_id: i64,
+        limit: usize,
+    },
     CleanupPrimary {
         last_id: i64,
         cutoff: NaiveDateTime,
@@ -53,6 +59,16 @@ pub trait TaskStoreMaintenance: Send + Sync {
         at: NaiveDateTime,
     ) -> MysqlResult<bool>;
 
+    /// Persist the archive document on the caller's write transaction.
+    async fn update_archive_task_json_on(
+        &self,
+        sql: &mut dyn RequestSql,
+        task_id: i64,
+        owner_id: i64,
+        json: &str,
+        updated_at: &str,
+    ) -> MysqlResult<()>;
+
     async fn mark_maintenance_executor_deleted(
         &self,
         task_id: i64,
@@ -70,18 +86,30 @@ pub async fn scan_group_chats_table<M: Mysql>(
 }
 
 pub fn maintenance_statement(table: &str, scan: &MaintenanceScan) -> String {
+    if let MaintenanceScan::CompletionCleanup { limit, .. } = scan {
+        // Physical task/subtask shards share their suffix. A base table uses
+        // the store's base task table; shard scans pass the corresponding
+        // physical subtask table, preserving that same pairing.
+        let tasks = table
+            .strip_prefix("subtasks")
+            .map(|suffix| format!("tasks{suffix}"))
+            .expect("completion cleanup requires a paired physical subtask table");
+        return completion_cleanup_statement(&tasks, table, *limit);
+    }
     let condition = match scan {
         MaintenanceScan::RunningDevices => "status = 'RUNNING' AND executor_name LIKE 'device-%'".to_owned(),
         MaintenanceScan::RunningSince { .. } => "status = 'RUNNING' AND created_at >= ?".to_owned(),
         MaintenanceScan::CursorRecent { .. } => "created_at >= ? ORDER BY created_at, id LIMIT 1".to_owned(),
         MaintenanceScan::CursorLatest => "1 = 1 ORDER BY id DESC LIMIT 1".to_owned(),
         MaintenanceScan::RuntimeExecutors => "executor_name IS NOT NULL AND executor_name != '' AND executor_deleted_at = false ORDER BY updated_at, id".to_owned(),
+        MaintenanceScan::CompletionCleanup { limit, .. } => format!("id > ? AND role='ASSISTANT' AND status IN ('COMPLETED','FAILED','CANCELLED') AND executor_deleted_at=false ORDER BY id LIMIT {limit}"),
         MaintenanceScan::CleanupPrimary { limit, .. } => format!("id > ? AND created_at <= ? ORDER BY id LIMIT {limit}"),
         MaintenanceScan::CleanupLookback { limit, .. } => format!("status IN ('PENDING', 'COMPLETED', 'FAILED', 'CANCELLED') AND created_at > ? AND created_at <= ? AND executor_name IS NOT NULL AND executor_name != '' AND executor_deleted_at = false ORDER BY created_at, id LIMIT {limit}"),
     };
     let projection = if matches!(
         scan,
         MaintenanceScan::RuntimeExecutors
+            | MaintenanceScan::CompletionCleanup { .. }
             | MaintenanceScan::CleanupPrimary { .. }
             | MaintenanceScan::CleanupLookback { .. }
             | MaintenanceScan::CursorRecent { .. }
@@ -92,6 +120,20 @@ pub fn maintenance_statement(table: &str, scan: &MaintenanceScan) -> String {
         SUBTASK_COLUMNS
     };
     format!("SELECT {projection} FROM `{table}` WHERE {condition}")
+}
+
+/// Select only cleanup-owned terminal references, including sandbox-only rows.
+/// The owner join is required even when task IDs match across physical shards.
+pub fn completion_cleanup_statement(tasks: &str, subtasks: &str, limit: usize) -> String {
+    format!(
+        "SELECT s.id,s.task_id,s.status,s.executor_name,s.executor_namespace,s.executor_deleted_at,s.updated_at,s.created_at \
+        FROM `{subtasks}` s JOIN `{tasks}` t ON t.id=s.task_id AND t.user_id=s.user_id \
+        WHERE s.id>? AND s.id<=? AND s.role='ASSISTANT' AND s.status IN ('COMPLETED','FAILED','CANCELLED') \
+        AND s.executor_deleted_at=false AND t.kind='Task' AND t.is_active IN (1,2) \
+        AND (JSON_UNQUOTE(JSON_EXTRACT(t.json,'$.metadata.labels.type'))='subscription' \
+            OR JSON_UNQUOTE(JSON_EXTRACT(t.json,'$.metadata.labels.autoDeleteExecutor'))='true') \
+        ORDER BY s.id LIMIT {limit}"
+    )
 }
 
 pub async fn scan_table<M: Mysql>(
@@ -111,6 +153,11 @@ pub async fn scan_table<M: Mysql>(
         MaintenanceScan::CleanupPrimary {
             last_id, cutoff, ..
         } => mysql.fetch_all(statement, (*last_id, *cutoff)).await,
+        MaintenanceScan::CompletionCleanup {
+            last_id,
+            through_id,
+            ..
+        } => mysql.fetch_all(statement, (*last_id, *through_id)).await,
         MaintenanceScan::CleanupLookback { after, cutoff, .. } => {
             mysql.fetch_all(statement, (*after, *cutoff)).await
         }
@@ -120,7 +167,8 @@ pub async fn scan_table<M: Mysql>(
 /// Shard scans select a bounded page per table and merge by the source ordering.
 pub fn order_scan(rows: &mut Vec<MysqlRow>, scan: &MaintenanceScan) -> MysqlResult<()> {
     let (time_column, limit) = match scan {
-        MaintenanceScan::CleanupPrimary { limit, .. } => (None, Some(*limit)),
+        MaintenanceScan::CleanupPrimary { limit, .. }
+        | MaintenanceScan::CompletionCleanup { limit, .. } => (None, Some(*limit)),
         MaintenanceScan::CleanupLookback { limit, .. } => (Some("created_at"), Some(*limit)),
         MaintenanceScan::RuntimeExecutors => (Some("updated_at"), None),
         MaintenanceScan::CursorRecent { .. } => (Some("created_at"), Some(1)),
@@ -184,8 +232,15 @@ pub async fn save_archive<M: Mysql>(
     archive: &str,
     at: NaiveDateTime,
 ) -> MysqlResult<bool> {
+    // A missing status is initialized, but an explicit null or scalar is
+    // invalid and must not be silently replaced by an archive object.
     let sql = format!(
-        "UPDATE `{table}` SET json = JSON_SET(json, '$.status', JSON_SET(CASE WHEN JSON_TYPE(JSON_EXTRACT(json, '$.status')) = 'OBJECT' THEN JSON_EXTRACT(json, '$.status') ELSE JSON_OBJECT() END, '$.archive', CAST(? AS JSON))), updated_at = ? WHERE id = ? AND user_id = ?"
+        "UPDATE `{table}` SET json = JSON_SET(json, '$.status',
+            JSON_SET(COALESCE(JSON_EXTRACT(json, '$.status'), JSON_OBJECT()),
+                     '$.archive', CAST(? AS JSON))), updated_at = ?
+         WHERE id = ? AND user_id = ? AND JSON_TYPE(json) = 'OBJECT'
+           AND (JSON_EXTRACT(json, '$.status') IS NULL
+                OR JSON_TYPE(JSON_EXTRACT(json, '$.status')) = 'OBJECT')"
     );
     Ok(mysql
         .execute(sql, (archive, at, task_id, owner_id))
@@ -252,6 +307,19 @@ impl<M: Mysql> TaskStoreMaintenance for DefaultTaskStore<M> {
         .await
     }
 
+    async fn update_archive_task_json_on(
+        &self,
+        sql: &mut dyn RequestSql,
+        task_id: i64,
+        owner_id: i64,
+        json: &str,
+        updated_at: &str,
+    ) -> MysqlResult<()> {
+        self.update_task_json_on(sql, task_id, owner_id, json, updated_at)
+            .await?;
+        Ok(())
+    }
+
     async fn mark_maintenance_executor_deleted(
         &self,
         task_id: i64,
@@ -265,6 +333,80 @@ impl<M: Mysql> TaskStoreMaintenance for DefaultTaskStore<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires disposable loopback MySQL 8"]
+    async fn archive_preserves_concurrent_changes_and_rejects_invalid_status() {
+        use brz_mysql::MysqlService;
+        use serde_json::{Value, json};
+        use wegent_backend_test_support::unique_database_name;
+
+        let address: std::net::SocketAddr = std::env::var("WEGENT_TEST_MYSQL_ADDRESS")
+            .expect("set WEGENT_TEST_MYSQL_ADDRESS to the disposable MySQL fixture")
+            .parse()
+            .unwrap();
+        assert!(address.ip().is_loopback());
+        let mysql =
+            MysqlService::connect(&format!("mysql://root@{address}/mysql?ssl-mode=disabled"))
+                .await
+                .unwrap();
+        let database = unique_database_name("archive");
+        mysql
+            .execute(format!("CREATE DATABASE `{database}`"), ())
+            .await
+            .unwrap();
+        let db = MysqlService::connect(&format!(
+            "mysql://root@{address}/{database}?ssl-mode=disabled"
+        ))
+        .await
+        .unwrap();
+        db.execute("CREATE TABLE tasks (id BIGINT PRIMARY KEY, user_id BIGINT, json JSON, updated_at DATETIME(6))", ()).await.unwrap();
+        db.execute("INSERT INTO tasks VALUES (7, 9, JSON_OBJECT(), NOW())", ())
+            .await
+            .unwrap();
+
+        let archive = json!({"storageKey": "archive.tar.gz", "sizeBytes": 6816});
+        let latest = json!({"spec":{"title":"changed during upload"}, "status":{"status":"CANCELLED","archive":{"old":true}}});
+        for (document, valid) in [
+            (latest, true),
+            (json!({"kind":"Task"}), true),
+            (json!({"status":null}), false),
+            (json!({"status":"x"}), false),
+            (json!({"status":1}), false),
+            (json!([]), false),
+        ] {
+            db.execute(
+                "UPDATE tasks SET json = CAST(? AS JSON) WHERE id = 7",
+                (document.to_string(),),
+            )
+            .await
+            .unwrap();
+            let saved = save_archive(
+                &db,
+                "tasks",
+                7,
+                9,
+                &archive.to_string(),
+                chrono::Utc::now().naive_utc(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(saved, valid, "{document}");
+            let actual: String = db
+                .fetch_one("SELECT CAST(json AS CHAR) FROM tasks WHERE id = 7", ())
+                .await
+                .unwrap();
+            let mut expected = document;
+            if valid {
+                expected["status"]["archive"] = archive.clone();
+            }
+            assert_eq!(serde_json::from_str::<Value>(&actual).unwrap(), expected);
+        }
+        mysql
+            .execute(format!("DROP DATABASE `{database}`"), ())
+            .await
+            .unwrap();
+    }
 
     #[test]
     fn primary_scan_does_not_filter_out_running_or_unassigned_rows_before_cursor_advances() {

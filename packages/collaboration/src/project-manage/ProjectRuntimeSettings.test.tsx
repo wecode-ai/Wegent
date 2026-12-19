@@ -237,7 +237,7 @@ it('retries a catalog load failure without retaining the prior API catalog', asy
     .mockResolvedValueOnce(runtimeCatalog())
   const replacement = { ...api, automationExecutionCatalog: { load } }
   await showRuntime(replacement)
-  expect(container.textContent).toContain('Catalog unavailable')
+  expect(container.textContent).toContain('加载执行配置失败')
   expect(container.querySelector('[data-testid="project-runtime-current"]')).toBeNull()
   await click('retry')
   expect(element('current').textContent).toContain(profile.name)

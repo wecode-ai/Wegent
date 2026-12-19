@@ -14,15 +14,14 @@ use serde_json::Value;
 use tf_rust_engineio::header::{HeaderMap, HeaderValue};
 use tokio::{
     sync::RwLock,
-    task::JoinHandle,
-    time::{sleep, timeout, Duration, Instant},
+    time::{sleep, timeout, Duration},
 };
 
 use super::{
-    ack::Ack,
+    ack::{Ack, PendingAcks},
     builder::ClientBuilder,
     callback::{Callback, DynAsyncCallback},
-    lifetime::{ClientLifetime, TransportCleanup, CLEANUP_TIMEOUT},
+    lifetime::{ClientLifetime, DispatchTasks, TransportCleanup, CLEANUP_TIMEOUT},
 };
 use crate::{
     asynchronous::socket::Socket as InnerSocket,
@@ -83,10 +82,6 @@ impl ReconnectSettings {
     }
 }
 
-/// An in-flight per-packet dispatch task plus whether it is a terminal
-/// notification (Close/Error of a dying session).
-pub(super) type DispatchTask = (JoinHandle<()>, bool);
-
 /// A socket which handles communication with the server. It's initialized with
 /// a specific address as well as an optional namespace to connect to. If `None`
 /// is given the client will connect to the default namespace `"/"`.
@@ -96,7 +91,7 @@ pub(super) type DispatchTask = (JoinHandle<()>, bool);
 pub struct Client {
     /// The inner socket client to delegate the methods to.
     socket: Arc<RwLock<InnerSocket>>,
-    outstanding_acks: Arc<RwLock<Vec<Ack>>>,
+    outstanding_acks: PendingAcks,
     // namespace, for multiplexing messages
     nsp: String,
     // Data send in the opening packet (commonly used as for auth)
@@ -112,7 +107,7 @@ pub struct Client {
     // aborted on teardown. `true` marks a task as terminal: terminal tasks
     // (Close/Error notifications of a dead session) survive a stream-end
     // abort but are cut by a manual disconnect.
-    dispatch_tasks: Arc<std::sync::Mutex<Vec<DispatchTask>>>,
+    dispatch_tasks: Arc<std::sync::Mutex<DispatchTasks>>,
     shutdown: Arc<AtomicBool>,
     lifetime: Option<Arc<ClientLifetime>>,
     weak_lifetime: Weak<ClientLifetime>,
@@ -143,7 +138,7 @@ impl Client {
     /// ```
     pub(crate) fn new(socket: InnerSocket, builder: ClientBuilder) -> Result<Self> {
         let socket = Arc::new(RwLock::new(socket));
-        let dispatch_tasks = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let dispatch_tasks = Arc::new(std::sync::Mutex::new(DispatchTasks::default()));
         let shutdown = Arc::new(AtomicBool::new(false));
         let lifetime = Arc::new(ClientLifetime::new(
             socket.clone(),
@@ -153,7 +148,7 @@ impl Client {
         Ok(Client {
             socket,
             nsp: builder.namespace.to_owned(),
-            outstanding_acks: Arc::new(RwLock::new(Vec::new())),
+            outstanding_acks: PendingAcks::default(),
             auth: builder.auth.clone(),
             builder: Arc::new(RwLock::new(builder)),
             disconnect_reason: Arc::new(RwLock::new(DisconnectReason::default())),
@@ -666,25 +661,17 @@ impl Client {
         let socket_packet =
             Packet::new_from_payload(data.into(), event.into(), &self.nsp, Some(id))?;
 
-        let ack = Ack {
+        Ack::register(
+            &self.outstanding_acks,
             id,
-            time_started: Instant::now(),
             timeout,
-            callback: Callback::<DynAsyncCallback>::new(callback),
-        };
-
-        {
-            let mut outstanding = self.outstanding_acks.write().await;
-            outstanding.retain(|ack| ack.time_started.elapsed() < ack.timeout);
-            outstanding.push(ack);
-        }
+            Callback::<DynAsyncCallback>::new(callback),
+        )
+        .await;
 
         let result = self.socket.read().await.send(socket_packet).await;
         if result.is_err() {
-            self.outstanding_acks
-                .write()
-                .await
-                .retain(|ack| ack.id != id);
+            self.outstanding_acks.write().await.remove(&id);
         }
         result
     }
@@ -698,14 +685,7 @@ impl Client {
         task: impl std::future::Future<Output = ()> + Send + 'static,
         terminal: bool,
     ) {
-        let mut tasks = self.dispatch_tasks.lock().unwrap();
-        if self.shutdown.load(Ordering::Acquire) {
-            return;
-        }
-        let handle = tokio::spawn(task);
-        // Prune finished handles so the list only holds in-flight tasks.
-        tasks.retain(|(h, _)| !h.is_finished());
-        tasks.push((handle, terminal));
+        DispatchTasks::spawn(&self.dispatch_tasks, &self.shutdown, task, terminal);
     }
 
     /// Aborts in-flight dispatch tasks, keeping terminal tasks unless
@@ -718,16 +698,7 @@ impl Client {
         if !include_terminal && self.shutdown.load(Ordering::Acquire) {
             return;
         }
-        let mut tasks = self.dispatch_tasks.lock().unwrap();
-        let mut remaining = Vec::new();
-        for (handle, terminal) in tasks.drain(..) {
-            if include_terminal || !terminal {
-                handle.abort();
-            } else {
-                remaining.push((handle, terminal));
-            }
-        }
-        *tasks = remaining;
+        self.dispatch_tasks.lock().unwrap().abort(include_terminal);
     }
 
     async fn callback<P: Into<Payload>>(
@@ -788,33 +759,15 @@ impl Client {
         Ok(())
     }
 
-    /// Handles an incoming ack. Matching outstanding acks are taken out under
-    /// one short lock; the user callbacks run outside the lock so a slow ack
-    /// callback cannot stall the reader or other ack/event dispatch (issue #12).
-    /// Taking the acks out (draining) also fixes the stale-index removal bug of
-    /// the old implementation: with colliding ids the index-based removal
-    /// missed entries, leaking acks that later re-fired for the same id.
+    /// Takes the matching ack under a short lock and calls it outside the lock.
     #[inline]
     async fn handle_ack(&self, socket_packet: &Packet) {
         let Some(id) = socket_packet.id else {
             return;
         };
 
-        let acks = {
-            let mut outstanding = self.outstanding_acks.write().await;
-            let mut matched = Vec::new();
-            let mut index = 0;
-            while index < outstanding.len() {
-                if outstanding[index].id == id {
-                    matched.push(outstanding.remove(index));
-                } else {
-                    index += 1;
-                }
-            }
-            matched
-        };
-
-        for ack in acks {
+        let ack = self.outstanding_acks.write().await.remove(&id);
+        if let Some(ack) = ack {
             if ack.time_started.elapsed() < ack.timeout {
                 // The user ack callback type is `Fn(...) -> BoxFuture<'static, ()>`
                 // so there is no error channel to propagate (same as in the

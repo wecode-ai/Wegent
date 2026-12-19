@@ -15,11 +15,17 @@ use tokio::{
     process::{Child, Command},
 };
 
-const MAX_STDOUT_BYTES: u64 = 1024 * 1024;
+mod failure;
+pub(crate) use failure::{AdapterFailure, CredentialEffect};
+
+pub(super) const MAX_STDOUT_BYTES: u64 = 1024 * 1024;
+const FAILURE_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+const DIAGNOSTIC_DRAIN_TIMEOUT: Duration = Duration::from_millis(100);
 
 pub(super) struct AdapterResult {
     pub frame: Option<Value>,
     pub stdout: Vec<u8>,
+    pub failure: Option<AdapterFailure>,
 }
 
 struct AdapterChild {
@@ -69,6 +75,97 @@ pub(super) async fn invoke(
     working_directory: Option<&Path>,
     deadline: Duration,
 ) -> Result<AdapterResult, AuthError> {
+    invoke_checked(
+        adapter,
+        interpreter,
+        arguments,
+        frame,
+        working_directory,
+        deadline,
+        InvocationPolicy {
+            output_limit: MAX_STDOUT_BYTES,
+            admit: &|| Ok(()),
+        },
+    )
+    .await
+}
+
+pub(super) struct InvocationPolicy<'a> {
+    pub(super) output_limit: u64,
+    pub(super) admit: &'a super::execution::Admission<'a>,
+}
+
+pub(super) async fn invoke_checked(
+    adapter: &NativeAdapter,
+    interpreter: &Path,
+    arguments: &[String],
+    frame: Option<Value>,
+    working_directory: Option<&Path>,
+    deadline: Duration,
+    policy: InvocationPolicy<'_>,
+) -> Result<AdapterResult, AuthError> {
+    invoke_detailed(
+        adapter,
+        interpreter,
+        arguments,
+        frame,
+        working_directory,
+        deadline,
+        policy,
+    )
+    .await
+    .map_err(|failure| failure.error)
+}
+
+struct InvocationState<'a> {
+    started: AtomicBool,
+    output_limit: u64,
+    admit: &'a super::execution::Admission<'a>,
+}
+
+pub(super) async fn invoke_detailed(
+    adapter: &NativeAdapter,
+    interpreter: &Path,
+    arguments: &[String],
+    frame: Option<Value>,
+    working_directory: Option<&Path>,
+    deadline: Duration,
+    policy: InvocationPolicy<'_>,
+) -> Result<AdapterResult, AdapterFailure> {
+    let state = InvocationState {
+        started: AtomicBool::new(false),
+        output_limit: policy.output_limit,
+        admit: policy.admit,
+    };
+    invoke_inner(
+        adapter,
+        interpreter,
+        arguments,
+        frame,
+        working_directory,
+        deadline,
+        &state,
+    )
+    .await
+    .map_err(|error| {
+        if state.started.load(Ordering::Acquire) {
+            error.into()
+        } else {
+            AdapterFailure::before_provider(error)
+        }
+    })
+}
+
+async fn invoke_inner(
+    adapter: &NativeAdapter,
+    interpreter: &Path,
+    arguments: &[String],
+    frame: Option<Value>,
+    working_directory: Option<&Path>,
+    deadline: Duration,
+    state: &InvocationState<'_>,
+) -> Result<AdapterResult, AuthError> {
+    let output_limit = state.output_limit;
     let requires_python = adapter_uses_python(adapter);
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
@@ -93,9 +190,19 @@ pub(super) async fn invoke(
             .as_ref()
             .map_or(interpreter, |python| python.path.as_path()),
     );
-    let local_configuration = super::local_configuration::capture(
+    // The owner retains the adapter's download scratch space through child cleanup.
+    let scratch = (output_limit > MAX_STDOUT_BYTES)
+        .then(|| {
+            tempfile::Builder::new()
+                .prefix("wework-dws-download-")
+                .tempdir()
+        })
+        .transpose()
+        .map_err(|_| AuthError("plugin_auth_transport_unavailable"))?;
+    let local_configuration = super::local_configuration::capture_with_context(
         adapter.definition.local_environment.as_ref(),
         arguments.first().map(String::as_str),
+        adapter.authorization_context.as_ref(),
     )?;
     crate::process::hide_windows_console(&mut command);
     command
@@ -107,8 +214,13 @@ pub(super) async fn invoke(
         .env("WEGENT_PLUGIN_AUTH_PORT", port.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if let Some(scratch) = &scratch {
+        command.env("TMPDIR", scratch.path());
+        command.env("TMP", scratch.path());
+        command.env("TEMP", scratch.path());
+    }
     if requires_python {
         let result = if let Some(selected) = &selected {
             selected.configure(&mut command)
@@ -121,14 +233,19 @@ pub(super) async fn invoke(
     if let Some(configuration) = local_configuration {
         command.env("WEGENT_PLUGIN_AUTH_LOCAL_CONFIGURATION", configuration);
     }
+    if let Some(context) = adapter.authorization_context.as_ref() {
+        command.env("WEGENT_PLUGIN_AUTH_CONTEXT", context.to_string());
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.as_std_mut().process_group(0);
     }
+    (state.admit)()?;
     let spawned = command
         .spawn()
         .map_err(|_| AuthError("plugin_auth_launch_failed"))?;
+    state.started.store(true, Ordering::Release);
     let mut child = AdapterChild {
         tree: wegent_subprocess::ProcessTreeGuard::new(spawned.id()),
         #[cfg(unix)]
@@ -154,18 +271,42 @@ pub(super) async fn invoke(
             .stdout
             .take()
             .ok_or(AuthError("plugin_auth_transport_unavailable"))?;
+        let stderr = child
+            .child
+            .stderr
+            .take()
+            .ok_or(AuthError("plugin_auth_transport_unavailable"))?;
         let output = async {
-            let mut bytes = Vec::new();
-            stdout
-                .take(MAX_STDOUT_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .await
-                .map_err(|_| AuthError("plugin_auth_execution_failed"))?;
-            if bytes.len() as u64 > MAX_STDOUT_BYTES {
-                return Err(AuthError("plugin_auth_output_too_large"));
+            let stdout = async {
+                let mut bytes = Vec::new();
+                stdout
+                    .take(output_limit + 1)
+                    .read_to_end(&mut bytes)
+                    .await
+                    .map_err(|_| AuthError("plugin_auth_execution_failed"))?;
+                if bytes.len() as u64 > output_limit {
+                    return Err(AuthError("plugin_auth_output_too_large"));
+                }
+                stdout_finished.store(true, Ordering::Relaxed);
+                Ok(bytes)
+            };
+            let diagnostic = crate::runtime_work::local_connector_auth::diagnostics::read_stderr(
+                stderr,
+                |mut event| {
+                    event["connector"] = serde_json::json!(adapter.connector_slug);
+                    crate::runtime_work::local_connector_auth::diagnostics::log_event(event);
+                },
+            );
+            tokio::pin!(stdout, diagnostic);
+            tokio::select! {
+                result = &mut stdout => {
+                    let bytes = result?;
+                    // A descendant inheriting stderr must not suppress the result.
+                    let _ = tokio::time::timeout(DIAGNOSTIC_DRAIN_TIMEOUT, diagnostic).await;
+                    Ok(bytes)
+                },
+                _ = &mut diagnostic => stdout.await,
             }
-            stdout_finished.store(true, Ordering::Relaxed);
-            Ok(bytes)
         };
         let transfer = async {
             let mut stream = authenticate(&listener, &nonce).await?;
@@ -215,9 +356,27 @@ pub(super) async fn invoke(
         };
         // Keep ownership of the child PID until transfer/output finish. A timed-out
         // grandchild holding stdout must not leave us signalling a recycled PID.
-        let (frame, stdout) = tokio::select! {
-            result = async { tokio::try_join!(transfer, output) } => result?,
-            error = wait_for_failure(&child.child) => return Err(error),
+        tokio::pin!(output, transfer);
+        let mut collected = None;
+        let frame = tokio::select! {
+            result = &mut transfer => result,
+            result = &mut output => {
+                collected = Some(result?);
+                tokio::select! {
+                    result = &mut transfer => result,
+                    error = wait_for_failure(&child.child) => Err(error),
+                }
+            },
+            error = wait_for_failure(&child.child) => Err(error),
+        };
+        let stdout = if let Some(stdout) = collected {
+            stdout
+        } else if frame.is_err() {
+            tokio::time::timeout(FAILURE_DRAIN_TIMEOUT, &mut output)
+                .await
+                .map_err(|_| AuthError("plugin_auth_execution_failed"))??
+        } else {
+            output.await?
         };
         let status = child
             .child
@@ -232,10 +391,33 @@ pub(super) async fn invoke(
         {
             child.group_id = None;
         }
+        if let Some(failure) = failure::parse(&stdout).filter(|_| !status.success()) {
+            crate::logging::log_executor_event(
+                "plugin auth adapter rejected operation",
+                &[
+                    ("connector_slug", adapter.connector_slug.clone()),
+                    ("code", failure.error.0.to_owned()),
+                    ("stage", failure.stage.to_owned()),
+                    (
+                        "credential_effect",
+                        format!("{:?}", failure.credential_effect),
+                    ),
+                ],
+            );
+            return Ok(AdapterResult {
+                frame: None,
+                stdout,
+                failure: Some(failure),
+            });
+        }
         if !status.success() {
             return Err(AuthError("plugin_auth_execution_failed"));
         }
-        Ok(AdapterResult { frame, stdout })
+        Ok(AdapterResult {
+            frame: frame?,
+            stdout,
+            failure: None,
+        })
     })
     .await
     .map_err(|_| {
@@ -352,6 +534,7 @@ fn native_environment() -> Vec<(String, String)> {
                 key.to_ascii_uppercase().as_str(),
                 "PATH"
                     | "HOME"
+                    | "WEGENT_EXECUTOR_HOME"
                     | "USERPROFILE"
                     | "APPDATA"
                     | "LOCALAPPDATA"

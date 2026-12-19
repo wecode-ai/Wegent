@@ -50,7 +50,7 @@ impl TasksParams {
 #[brz_http_server::get("/api/tasks", group = tasks)]
 async fn get_tasks(
     #[inject(state)] state: &TasksState,
-    #[auth] current_user: crate::auth::SessionUser,
+    #[auth] current_user: crate::auth::RuntimeAccount,
     query: Query<TasksParams>,
 ) -> Result<TaskListResponse, FastApiError> {
     let (skip, limit) = TasksParams {

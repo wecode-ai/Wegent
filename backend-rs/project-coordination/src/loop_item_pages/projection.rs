@@ -20,8 +20,10 @@
 //! re-emitted all 47 fields and the defaults table filled every unset
 //! field with its schema default.
 use serde::Serialize;
+use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 use crate::board_snapshot::repository::ProjectRow;
+use crate::loop_tasks::loop_repository::is_related_item_on;
 use brz_mysql::MysqlService;
 
 use super::execution::{ApprovalView, ExecutionRow, execution_ai_state, execution_display_state};
@@ -29,12 +31,6 @@ use super::{
     ASSIGNEE_PREFIX, CREATOR_PREFIX, PRIORITY_PREFIX, PageIssue, SECURITY_PREFIX, STATUS_PREFIX,
     has_permission, parent_id_from_issue,
 };
-
-/// The bare `users` entity column list SQLAlchemy renders for
-/// `Session.get(User, id)`: every mapped column, no labels, no `LIMIT`.
-const USER_ENTITY_COLUMNS: &str = "users.id, users.user_name, users.password_hash, \
-     users.email, users.git_info, users.is_active, users.`role`, users.auth_source, \
-     users.preferences, users.created_at, users.updated_at";
 
 /// `LoopItemPermissions` (`app.schemas.delivery`): the per-item capability
 /// flags emitted on every item. The external-provider path never narrows
@@ -139,6 +135,13 @@ impl LoopItemResponse {
         mysql: &brz_mysql::MysqlService,
         responses: Vec<Self>,
     ) -> Result<Vec<Self>, brz_mysql::MysqlError> {
+        Self::attach_badges_on(&mut &*mysql, responses).await
+    }
+
+    async fn attach_badges_on(
+        mysql: &mut impl MysqlQuery,
+        responses: Vec<Self>,
+    ) -> Result<Vec<Self>, brz_mysql::MysqlError> {
         let ids: Vec<String> = responses
             .iter()
             .filter(|response| response.can_view_detail)
@@ -150,9 +153,8 @@ impl LoopItemResponse {
                 .map(|response| response.with_badges(Vec::new()))
                 .collect());
         }
-        let metadata = crate::loop_tasks::loop_repository::LoopItemRepository::new(mysql)
-            .item_metadata_for_ids(&ids)
-            .await?;
+        let metadata =
+            crate::loop_tasks::loop_repository::item_metadata_for_ids_on(mysql, &ids).await?;
         Ok(responses
             .into_iter()
             .map(|response| {
@@ -177,7 +179,7 @@ impl LoopItemResponse {
     /// unchanged (every overlaid field keeps its `None` schema default).
     async fn with_execution_state(
         self,
-        mysql: &MysqlService,
+        mysql: &mut impl MysqlQuery,
         item_id: &str,
         user_id: i32,
     ) -> Result<Self, brz_mysql::MysqlError> {
@@ -242,7 +244,37 @@ pub async fn issue_response(
     // The loop-item-pages read passes `include_description=False` and
     // `include_badges=False`, so its description is always empty and badges
     // are the schema default.
-    issue_response_with(mysql, project, role, user_id, issue, false, false).await
+    issue_response_with(mysql, project, role, user_id, issue, false, false, None).await
+}
+
+/// [`issue_response`] for a request whose authenticated caller is known. The
+/// source session already holds that `User` row from `get_current_user`, so
+/// `_base_response`'s `db.get(User, caller_id)` for a caller-assigned issue is
+/// an ORM identity-map hit and issues no statement. Raw SQL has no identity
+/// map, so the caller's name is supplied to preserve that observable read
+/// count.
+pub async fn issue_response_for_caller(
+    mysql: &MysqlService,
+    project: &ProjectRow,
+    role: &str,
+    caller_id: i32,
+    caller_name: &str,
+    issue: &PageIssue,
+) -> Result<LoopItemResponse, brz_mysql::MysqlError> {
+    project_issue(
+        &mut &*mysql,
+        project,
+        role,
+        caller_id,
+        issue,
+        IssueProjection {
+            include_description: false,
+            include_badges: false,
+            assignee_caller: Some((caller_id, caller_name)),
+            check_related_access: true,
+        },
+    )
+    .await
 }
 
 /// `_response` with the source's `include_description` / `include_badges`
@@ -259,6 +291,65 @@ pub async fn issue_response_with(
     issue: &PageIssue,
     include_description: bool,
     include_badges: bool,
+    assignee_caller: Option<(i32, &str)>,
+) -> Result<LoopItemResponse, brz_mysql::MysqlError> {
+    issue_response_with_on(
+        &mut &*mysql,
+        project,
+        role,
+        user_id,
+        issue,
+        include_description,
+        include_badges,
+        assignee_caller,
+    )
+    .await
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors the source projection parameters"
+)]
+pub async fn issue_response_with_on(
+    mysql: &mut impl MysqlQuery,
+    project: &ProjectRow,
+    role: &str,
+    user_id: i32,
+    issue: &PageIssue,
+    include_description: bool,
+    include_badges: bool,
+    assignee_caller: Option<(i32, &str)>,
+) -> Result<LoopItemResponse, brz_mysql::MysqlError> {
+    project_issue(
+        mysql,
+        project,
+        role,
+        user_id,
+        issue,
+        IssueProjection {
+            include_description,
+            include_badges,
+            assignee_caller,
+            check_related_access: false,
+        },
+    )
+    .await
+}
+
+struct IssueProjection<'a> {
+    include_description: bool,
+    include_badges: bool,
+    assignee_caller: Option<(i32, &'a str)>,
+    check_related_access: bool,
+}
+
+async fn project_issue(
+    mysql: &mut impl MysqlQuery,
+    project: &ProjectRow,
+    role: &str,
+    user_id: i32,
+    issue: &PageIssue,
+    options: IssueProjection<'_>,
 ) -> Result<LoopItemResponse, brz_mysql::MysqlError> {
     let labels = issue.labels();
     let creator_id = creator_id_from_labels(&labels);
@@ -289,17 +380,23 @@ pub async fn issue_response_with(
         .unwrap_or(created_at_raw);
     let created_at = datetime_reformat(created_at_raw);
     let updated_at = datetime_reformat(updated_at_raw);
-    let (assignee_user_id, assignee_name, assignee_agent_id, assignee_agent_name) =
-        assignee_from_labels(mysql, &labels).await?;
-    // `_security_level(labels, project)` and `_permissions(access, ...)`: the
-    // security level drives `can_view`, whose `related` disjunct also depends
-    // on the resolved assignee, so both follow the assignee lookup.
+    let key = project.project_key.as_deref().unwrap_or_default();
+    let item_id = format!("{key}-{number}");
+    let assignee = assignee_label(&labels);
     let security_level = security_level_from_labels(&labels, project);
-    let (can_view, can_edit) =
-        permissions(role, &security_level, creator_id, assignee_user_id, user_id);
+    // Related visibility is evaluated before resolving the assignee's name.
+    let related = security_level == "related"
+        && (creator_id == i64::from(user_id)
+            || assignee
+                .is_some_and(|label| label.kind == "user" && label.id == user_id.to_string())
+            || (options.check_related_access
+                && is_related_item_on(mysql, &item_id, user_id).await?));
+    let can_view = has_permission(role, "Maintainer") || security_level == "open" || related;
+    let can_edit = can_view && has_permission(role, "Developer");
+    let (assignee_user_id, assignee_name, assignee_agent_id, assignee_agent_name) =
+        resolve_assignee(mysql, assignee, options.assignee_caller).await?;
     let version = derived_version(updated_at_raw);
 
-    let key = project.project_key.clone().unwrap_or_default();
     // `completed_at`: the source emits `str(issue.get("closed_at") or
     // updated_at)` (re-formatted by pydantic datetime serialization) when the
     // status is `completed`, else `None` (→ `null`). When the closed_at raw
@@ -318,12 +415,12 @@ pub async fn issue_response_with(
     // `due_at` is always `None` on this provider path (no due-date label is
     // read), so it serializes as `null`, matching the source's `due_at: None`.
     let response = LoopItemResponse {
-        id: format!("{key}-{number}"),
+        id: item_id,
         cloud_project_id: project.id.clone(),
         sequence_number: number,
         parent_id,
         title: issue.title.clone().unwrap_or_default(),
-        description: if can_view && include_description {
+        description: if can_view && options.include_description {
             body
         } else {
             String::new()
@@ -365,7 +462,7 @@ pub async fn issue_response_with(
         security_level,
         can_edit,
         permissions: Permissions::default(),
-        detail_loaded: include_description,
+        detail_loaded: options.include_description,
         badges: Vec::new(),
         content_revision: 1,
         activity_read_sequence: 0,
@@ -381,12 +478,12 @@ pub async fn issue_response_with(
     let response = response
         .with_execution_state(mysql, &item_id, user_id)
         .await?;
-    if !include_badges {
+    if !options.include_badges {
         return Ok(response);
     }
     // `_attach_badges(db, [response])`: the stored shadow metadata supplies the
     // badge list for a visible response.
-    Ok(LoopItemResponse::attach_badges(mysql, vec![response])
+    Ok(LoopItemResponse::attach_badges_on(mysql, vec![response])
         .await?
         .pop()
         .expect("one response"))
@@ -418,10 +515,14 @@ impl LoopItemResponse {
             assignee_agent_name: self.assignee_agent_name,
             assignee_team_id: self.assignee_team_id.map(|id| id as i32),
             assignee_team_name: self.assignee_team_name,
+            // `_base_response` does not project the invitation list, so the
+            // schema default applies.
+            resource_participants: Vec::new(),
             ai_state: self.ai_state.as_ref().map(raw_value),
             processing_actor: None,
             human_waiting_since: None,
             human_requests: Vec::new(),
+            personal_task_assignment_at: None,
             execution_id: self.execution_id,
             execution_state: self.execution_state,
             execution_control_state: self.execution_control_state,
@@ -436,6 +537,7 @@ impl LoopItemResponse {
                 .approval
                 .and_then(|view| serde_json::to_value(view).ok()),
             human_task_binding: None,
+            coordination: None,
             queued_at: self.queued_at,
             execution_note: self.execution_note,
             execution_error: self.execution_error,
@@ -504,7 +606,7 @@ fn creator_name_from_labels(labels: &[String]) -> Option<String> {
 }
 
 /// `_priority(labels)`: the priority label value within the known set.
-fn priority_from_labels(labels: &[String]) -> String {
+pub fn priority_from_labels(labels: &[String]) -> String {
     let value = labels
         .iter()
         .find_map(|label| label.strip_prefix(PRIORITY_PREFIX))
@@ -543,27 +645,23 @@ fn security_level_from_labels(labels: &[String], project: &ProjectRow) -> String
     }
 }
 
-/// `_permissions(access, ...)`: `can_view` is granted to members with
-/// `Maintainer` or higher, to any `open` item, and to `related` items the
-/// caller created or is assigned; `can_edit` additionally needs `Developer`.
-///
-/// The source's `related` disjunct also consults `is_related_item(db, ...)`,
-/// which this read path does not issue; projects that opt into
-/// `default_issue_security = related` therefore rely on the creator/assignee
-/// match alone.
-pub(super) fn permissions(
-    role: &str,
-    security_level: &str,
-    creator_id: i64,
-    assignee_user_id: Option<i64>,
-    user_id: i32,
-) -> (bool, bool) {
-    let user_id = i64::from(user_id);
-    let related = security_level == "related"
-        && ((creator_id > 0 && creator_id == user_id) || assignee_user_id == Some(user_id));
-    let can_view = has_permission(role, "Maintainer") || security_level == "open" || related;
-    let can_edit = can_view && has_permission(role, "Developer");
-    (can_view, can_edit)
+#[derive(Clone, Copy)]
+struct AssigneeLabel<'a> {
+    kind: &'a str,
+    id: &'a str,
+    name: &'a str,
+}
+
+fn assignee_label(labels: &[String]) -> Option<AssigneeLabel<'_>> {
+    let label = labels
+        .iter()
+        .find_map(|label| label.strip_prefix(ASSIGNEE_PREFIX))?;
+    let mut parts = label.splitn(3, ':');
+    Some(AssigneeLabel {
+        kind: parts.next()?,
+        id: parts.next().filter(|id| !id.is_empty())?,
+        name: parts.next().map(str::trim).unwrap_or_default(),
+    })
 }
 
 /// `_assignee_from_labels` + the per-kind name resolution in
@@ -575,29 +673,32 @@ pub(super) fn permissions(
 /// source's raw-label semantics (id kept as-is when parsable, name from the
 /// label only).
 #[allow(clippy::type_complexity)]
-async fn assignee_from_labels<M: brz_mysql::Mysql>(
-    mysql: &M,
-    labels: &[String],
+async fn resolve_assignee(
+    mysql: &mut impl MysqlQuery,
+    assignee: Option<AssigneeLabel<'_>>,
+    assignee_caller: Option<(i32, &str)>,
 ) -> Result<(Option<i64>, Option<String>, Option<String>, Option<String>), brz_mysql::MysqlError> {
-    let Some(label) = labels.iter().find(|l| l.starts_with(ASSIGNEE_PREFIX)) else {
+    let Some(AssigneeLabel { kind, id, name }) = assignee else {
         return Ok((None, None, None, None));
     };
-    let rest = label.trim_start_matches(ASSIGNEE_PREFIX);
-    let mut parts = rest.splitn(3, ':');
-    let kind = parts.next().unwrap_or("");
-    let id = parts.next().unwrap_or("");
-    let name = parts.next().map(str::trim).unwrap_or("");
     match kind {
-        "user" if !id.is_empty() => {
+        "user" => {
             let assignee_user_id: i64 = id.parse().unwrap_or(0);
-            let assignee_name = if name.is_empty() {
-                user_name_by_id(mysql, assignee_user_id).await?
-            } else {
+            let assignee_name = if !name.is_empty() {
                 Some(name.to_string())
+            } else if assignee_caller
+                .is_some_and(|(caller_id, _)| i64::from(caller_id) == assignee_user_id)
+            {
+                // `db.get(User, caller_id)`: the authenticated row is already
+                // in the request session's identity map, so the source emits
+                // no users read for a caller-assigned issue.
+                assignee_caller.map(|(_, caller_name)| caller_name.to_string())
+            } else {
+                user_name_by_id(mysql, assignee_user_id).await?
             };
             Ok((Some(assignee_user_id), assignee_name, None, None))
         }
-        "agent" if !id.is_empty() => {
+        "agent" => {
             let assignee_agent_name = if name.is_empty() {
                 let agent = ExecutionRow::chat_agent(mysql, id).await?;
                 agent.and_then(|agent| agent.display_name())
@@ -611,20 +712,22 @@ async fn assignee_from_labels<M: brz_mysql::Mysql>(
 }
 
 /// `db.get(User, id)`: the user's `user_name` when the row exists. The ORM
-/// `Session.get` renders the bare entity column list with the id inlined as
-/// an integer literal, matching the recorded exchange.
-async fn user_name_by_id<M: brz_mysql::Mysql>(
-    mysql: &M,
+/// `Session.get` renders the labeled `users_<column>` entity projection with
+/// the id inlined as an integer literal and no `LIMIT`, matching the recorded
+/// exchange.
+async fn user_name_by_id(
+    mysql: &mut impl MysqlQuery,
     user_id: i64,
 ) -> Result<Option<String>, brz_mysql::MysqlError> {
     #[derive(Debug, brz_mysql::FromMysqlRow)]
     struct NameRow {
+        #[mysql(rename = "users_user_name")]
         user_name: String,
     }
     let row: Option<NameRow> = mysql
         .fetch_optional(
             &format!(
-                "SELECT {USER_ENTITY_COLUMNS} \nFROM users \n\
+                "SELECT users.user_name AS users_user_name \nFROM users \n\
                  WHERE users.id = {user_id}"
             ),
             (),

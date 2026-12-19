@@ -186,16 +186,31 @@ for destination in "$@"; do
   chmod +x "$destination"
 done
 EOF
+cat >"$repo/bin/cargo" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo executor >> "$BUILD_EVENTS"
+[[ "$*" == *"--config profile.release.package.wegent-executor.opt-level=$EXECUTOR_OPT_LEVEL" ]]
+if [[ "$WARM_EXECUTOR_TARGET" == true || "$EXECUTOR_OPT_LEVEL" != 0 ]]; then
+  test -z "${CARGO_PROFILE_RELEASE_OPT_LEVEL:-}"
+else
+  test "$CARGO_PROFILE_RELEASE_OPT_LEVEL" = "$EXECUTOR_OPT_LEVEL"
+fi
+if ((FAIL_RUNTIME_BUILD)); then exit "$FAIL_RUNTIME_BUILD"; fi
+output="$CARGO_TARGET_DIR/aarch64-apple-darwin/release/wegent-executor"
+mkdir -p "$(dirname "$output")"
+printf '#!/bin/sh\nexit 0\n' > "$output"
+chmod +x "$output"
+EOF
 cat >"$repo/bin/pnpm" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ "$*" == *install* ]]; then exit "${FAIL_DEPENDENCIES:-0}"; fi
 echo package >> "$BUILD_EVENTS"
+test -x "$WEWORK_E2E_PREBUILT_EXECUTOR_PATH"
 if [[ "$INCLUDE_BACKEND" == true ]]; then
-  test -x "$WEWORK_E2E_PREBUILT_EXECUTOR_PATH"
   test -x "$TEST_RUNTIME_ROOT/wegent-backend-rs"
 else
-  test -z "${WEWORK_E2E_PREBUILT_EXECUTOR_PATH:-}"
   test ! -e "$TEST_RUNTIME_ROOT/wegent-backend-rs"
 fi
 app="wework/electron/release/WeWork-darwin-arm64/WeWork.app/Contents"
@@ -205,27 +220,43 @@ for binary in "$app/MacOS/WeWork" "$app/Resources/bin/wegent-executor"; do
   chmod +x "$binary"
 done
 EOF
-chmod +x "$repo/.github/scripts/build-macos-e2e-runtimes.sh" "$repo/bin/pnpm"
+chmod +x "$repo/.github/scripts/build-macos-e2e-runtimes.sh" "$repo/bin/pnpm" "$repo/bin/cargo"
 
 verify_build() {
-  local include_backend="$1" fail_runtime="$2" fail_install="$3" expected="$4"
-  local case_id="$include_backend-$fail_runtime-$fail_install"
+  local include_backend="$1" fail_runtime="$2" fail_install="$3" expected="$4" opt_level="${5:-3}"
+  local warm="${6:-false}" restored="${7:-false}"
+  local case_id="$include_backend-$fail_runtime-$fail_install-$opt_level-$warm-$restored"
   local events="$temp_dir/build-$case_id.events" status=0
-  touch "$events"
+  touch "$events" "$temp_dir/output-$case_id"
+  if [[ "$restored" == true ]]; then
+    mkdir -p "$temp_dir/runtime-$case_id"
+    cp "$repo/bin/cargo" "$temp_dir/runtime-$case_id/wegent-executor"
+  fi
   (
     cd "$repo"
     PATH="$repo/bin:$PATH" TEST_RUNTIME_ROOT="$temp_dir/runtime-$case_id" \
-      BUILD_EVENTS="$events" INCLUDE_BACKEND="$include_backend" \
+      BUILD_EVENTS="$events" INCLUDE_BACKEND="$include_backend" GITHUB_OUTPUT="$temp_dir/output-$case_id" \
+      EXECUTOR_OPT_LEVEL="$opt_level" WARM_EXECUTOR_TARGET="$warm" \
+      WEWORK_EXECUTOR_TARGET_DIR="$temp_dir/target-$case_id" \
       FAIL_RUNTIME_BUILD="$fail_runtime" FAIL_DEPENDENCIES="$fail_install" \
       bash -e -o pipefail "$temp_dir/build.sh"
   ) || status=$?
   test "$status" -eq "$((fail_install || fail_runtime))"
   test "$(cat "$events")" = "$expected"
+  if [[ "$restored" == true ]]; then
+    test ! -s "$temp_dir/output-$case_id"
+  elif [[ "$status" == 0 ]]; then
+    grep -Fxq "executor-opt-level=$opt_level" "$temp_dir/output-$case_id"
+  fi
 }
 
 verify_build true 0 0 $'runtimes\npackage'
 verify_build true 1 0 runtimes
-verify_build false 0 0 package
-verify_build false 0 1 ''
+verify_build false 0 0 $'executor\npackage' 0
+verify_build false 0 0 $'executor\npackage' 1
+verify_build false 0 0 $'executor\npackage' 1 true
+verify_build false 0 0 package 0 false true
+verify_build false 1 0 executor 1
+verify_build false 0 1 executor 0
 
 echo "Wework macOS E2E build tests passed"

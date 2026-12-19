@@ -75,3 +75,16 @@ Sources read on November 7, 2026: [OpenAI's announcement](https://openai.com/ind
 Reuse the shared runner, checkpoints, model protocol, delegation receipts and artifact preview under `wework/e2e/desktop/`. Preserve existing meeting, weekly, source-version and email stories; they do not substitute for the actual edits, computation and human-decision assertions here. Every added checkpoint needs minimal independent prerequisites and registration in existing GitHub CI, without a separate test service or duplicate build.
 
 For each run record environment, input, task identities, observed steps, command exit codes, actual files, failure causes, repairs, independent review and revalidation. The merge handoff must distinguish real-model exploration, E2E with scripted model responses, and unverified external-service compatibility. This page specifies acceptance; execution evidence and PR checks establish results. No pass is predeclared.
+
+## Story four: rotate assistant conversations and reclaim old history
+
+**User story.** As someone who works with several assistants over time, I want each assistant to continue in the original conversation while old history expires and stays within the execution device's storage budget.
+
+**Setup.** Reuse the isolated desktop `stand-in-sessions` scenario. Exercise real Electron, Executor, Codex and on-disk cleanup with a short retention period and a small capacity budget. Script the model to emit a searchable marker in the old segment and record a decision in independent work that can continue across segments.
+
+**Steps and acceptance.**
+
+1. Send messages to both the default assistant and an added assistant. Reach the segment threshold in one conversation while it has an unanswered question. Verify that the reply reaches the original active thread and the other conversation can rotate independently.
+2. Resolve the pending interaction and continue in the original window. Verify that the task ID stays stable and the native thread ID changes exactly once. Check the handoff context on the model request, page back and search the old segment, and reopen after restart to continue the original work with exactly one delivered result.
+3. Let the oldest closed segment expire while below the device budget. Verify that history, search, recall, and an old cursor no longer expose it and that its native history is reclaimed. Trigger early reclamation independently with capacity pressure and verify that newer and active segments remain available.
+4. Send another message in the original window and verify that separately saved memory is available. For cross-device restore, first confirm that the destination has received the updated retention watermark. Then attempt to restore a snapshot with an older watermark and verify that deleted segments remain unavailable.

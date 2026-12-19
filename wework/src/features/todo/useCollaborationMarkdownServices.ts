@@ -8,7 +8,6 @@ export function useCollaborationMarkdownServices(): MarkdownServices {
     () => ({
       translate: desktopServices.translate,
       copyText: desktopServices.copyText,
-      onCopy: desktopServices.onCopy,
       openExternalUrl: desktopServices.openExternalUrl,
       openAuthorizationUrl: desktopServices.openAuthorizationUrl,
       navigateTo: desktopServices.navigateTo,

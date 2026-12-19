@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { parseBackendTimestamp } from '../issue-detail/issueTimestamp'
+import { localDateKey } from '../project-schedule/model'
 import type { CollaborationPriority } from '../types'
 
 export interface CollaborationIssueCardItem {
@@ -100,8 +102,9 @@ export function resolveIssueCardAssignee(
 
 function formatIssueCardDate(value?: string | null): string | null {
   if (!value) return null
-  const date = value.slice(0, 10)
-  return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : value
+  if (value.length === 10) return value
+  const date = parseBackendTimestamp(value)
+  return date ? localDateKey(date) : value
 }
 
 export function createCollaborationIssueCardModel({

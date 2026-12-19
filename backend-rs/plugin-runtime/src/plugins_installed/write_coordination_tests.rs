@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::plugins_installed::plugin_sync_protocol::WRITE_BUDGET;
 use brz_http_server::{EphemeralBytesArena, IntoHttpError, ResponseBody, ResponseCors, StatusCode};
 use brz_mysql::{FromMysqlRow, MysqlArgs, MysqlExecution};
 use brz_redis::{
@@ -35,6 +36,41 @@ fn coordination_failures_keep_the_service_unavailable_response_contract() {
             serde_json::json!({"detail": code})
         );
     }
+}
+
+#[test]
+fn a_vanished_installation_maps_to_the_source_not_found() {
+    let error = coordination_error("installed_plugin_not_found");
+    assert!(!is_plugin_write_error(&error));
+    let response = http_error(error).into_http_error(&EphemeralBytesArena::new(256));
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let ResponseBody::Arena(body) = response.body() else {
+        panic!("expected the source detail body")
+    };
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(body.as_ref()).unwrap(),
+        serde_json::json!({"detail": "Installed plugin not found"})
+    );
+}
+
+#[tokio::test]
+async fn an_empty_installation_scope_acquires_no_lease_key() {
+    let redis = LeaseRedis::default();
+    let mut transaction = RevisionTransaction::default();
+    let lease =
+        PluginWriteLease::acquire_installed_in(&mut transaction, Some(&redis), 23, Some(&[]))
+            .await
+            .unwrap();
+    assert_eq!(lease.installation_ids().map(<[i64]>::len), Some(0));
+    assert!(redis.owners.lock().unwrap().is_empty());
+    assert!(
+        transaction
+            .statements
+            .iter()
+            .any(|sql| sql.contains("kinds.id IN (NULL) AND (1 != 1)")),
+        "the source renders an empty IN expansion"
+    );
+    lease.verify_owned().await.unwrap();
 }
 
 #[test]
@@ -77,6 +113,7 @@ struct LeaseRedis {
     policy_get_delay: Duration,
     block_set_reply: Option<Arc<RedisReplyGate>>,
     block_promotion_reply: Option<Arc<RedisReplyGate>>,
+    block_release_reply: Option<Arc<RedisReplyGate>>,
     released: Arc<tokio::sync::Notify>,
 }
 
@@ -100,11 +137,13 @@ async fn native_admission_distinguishes_occupied_from_expired_without_polling() 
         23,
         "busy".into(),
         now + Duration::from_millis(200),
+        None,
     )
     .await;
     assert!(matches!(occupied, Err(NativeAdmissionError::Occupied)));
     assert_eq!(Instant::now(), now);
-    let expired = PluginWriteLease::acquire_native_named(&redis, 23, "other".into(), now).await;
+    let expired =
+        PluginWriteLease::acquire_native_named(&redis, 23, "other".into(), now, None).await;
     assert!(matches!(expired, Err(NativeAdmissionError::Deadline)));
     assert_eq!(redis.commands.lock().unwrap().len(), 1);
     assert_eq!(
@@ -126,6 +165,7 @@ async fn native_admission_times_out_once_and_unlocks_a_late_set_success() {
             23,
             "delayed".into(),
             start + Duration::from_millis(200),
+            None,
         )
         .await;
         assert_eq!(start.elapsed(), Duration::from_millis(200));
@@ -166,6 +206,7 @@ async fn native_admission_sends_no_set_when_late_cleanup_slots_are_full() {
         "delayed".into(),
         Instant::now() + Duration::from_millis(200),
         &CLEANUP_SLOTS,
+        None,
     )
     .await;
     assert!(matches!(
@@ -186,6 +227,7 @@ async fn native_admission_sends_no_set_when_late_cleanup_slots_are_full() {
         "another".into(),
         Instant::now() + Duration::from_millis(200),
         &CLEANUP_SLOTS,
+        None,
     )
     .await;
     assert!(matches!(
@@ -216,6 +258,7 @@ async fn native_admission_keeps_the_unobserved_set_on_the_provisional_ttl() {
         "unobserved".into(),
         Instant::now() + Duration::from_millis(200),
         &CLEANUP_SLOTS,
+        None,
     )
     .await;
     assert!(matches!(
@@ -250,6 +293,7 @@ async fn native_admission_cleans_up_an_acknowledged_set_after_a_promotion_timeou
         23,
         "unconfirmed-promotion".into(),
         start + Duration::from_millis(200),
+        None,
     )
     .await;
     assert!(matches!(
@@ -280,24 +324,33 @@ async fn cancelling_native_response_during_set_keeps_cleanup_owned() {
         ..LeaseRedis::default()
     };
     let service = redis.clone();
+    let tracker = Arc::new(PluginWriteTracker::new());
     let (outcome, finished) = tokio::sync::oneshot::channel();
-    let request = tokio::spawn(complete_native_write(move |liveness| async move {
-        let admission = NativeWriteAdmission {
-            deadline: Instant::now() + Duration::from_millis(200),
-            is_cancelled: &|| liveness.is_closed(),
-        };
-        let lease = PluginWriteLease::acquire_native_named(
-            &service,
-            23,
-            "example".into(),
-            admission.deadline,
-        )
-        .await
-        .unwrap_or_else(|_| panic!("the applied SET should return its lease"));
-        let result = admission.check_cancelled();
-        lease.release().await;
-        outcome.send(result).ok().unwrap();
-    }));
+    let request = tokio::spawn({
+        let tracker = Arc::clone(&tracker);
+        async move {
+            complete_native_write(&tracker, move |liveness, guard| async move {
+                let admission = NativeWriteAdmission {
+                    deadline: Instant::now() + Duration::from_millis(200),
+                    is_cancelled: &|| liveness.is_closed(),
+                    guard: Some(&guard),
+                };
+                let lease = PluginWriteLease::acquire_native_named(
+                    &service,
+                    23,
+                    "example".into(),
+                    admission.deadline,
+                    admission.guard,
+                )
+                .await
+                .unwrap_or_else(|_| panic!("the applied SET should return its lease"));
+                let result = admission.check_cancelled();
+                lease.release().await;
+                outcome.send(result).ok().unwrap();
+            })
+            .await
+        }
+    });
     tokio::time::timeout(Duration::from_secs(1), gate.applied.notified())
         .await
         .expect("Redis must apply SET before the response is canceled");
@@ -319,6 +372,64 @@ async fn cancelling_native_response_during_set_keeps_cleanup_owned() {
     assert!(redis.owners.lock().unwrap().is_empty());
 }
 
+#[tokio::test(start_paused = true)]
+async fn detached_native_cleanup_keeps_shutdown_drain_waiting() {
+    let promotion_gate = Arc::new(RedisReplyGate::default());
+    let release_gate = Arc::new(RedisReplyGate::default());
+    let redis = LeaseRedis {
+        block_promotion_reply: Some(promotion_gate),
+        block_release_reply: Some(release_gate.clone()),
+        ..LeaseRedis::default()
+    };
+    let service = redis.clone();
+    let tracker = Arc::new(PluginWriteTracker::new());
+    let request = {
+        let tracker = Arc::clone(&tracker);
+        tokio::spawn(async move {
+            complete_native_write(&tracker, move |_liveness, guard| async move {
+                let admission = NativeWriteAdmission {
+                    deadline: Instant::now() + Duration::from_millis(200),
+                    is_cancelled: &|| false,
+                    guard: Some(&guard),
+                };
+                let result = PluginWriteLease::acquire_native_named(
+                    &service,
+                    23,
+                    "detached-cleanup".into(),
+                    admission.deadline,
+                    admission.guard,
+                )
+                .await;
+                assert!(matches!(
+                    result,
+                    Err(NativeAdmissionError::RedisPromotionNotConfirmed)
+                ));
+            })
+            .await
+        })
+    };
+    assert!(request.await.unwrap().is_ok());
+    release_gate.applied.notified().await;
+
+    let drain = {
+        let tracker = Arc::clone(&tracker);
+        tokio::spawn(async move { tracker.close_and_drain(Duration::from_secs(1)).await })
+    };
+    tokio::task::yield_now().await;
+    assert!(
+        !drain.is_finished(),
+        "shutdown drain must wait for a detached lease cleanup"
+    );
+    release_gate.respond.notify_one();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), drain)
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    assert!(redis.owners.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn cancelling_plugin_write_response_keeps_transaction_and_unlock_owned() {
     let redis = std::sync::Arc::new(LeaseRedis::default());
@@ -326,16 +437,20 @@ async fn cancelling_plugin_write_response_keeps_transaction_and_unlock_owned() {
     let (entered, entered_rx) = tokio::sync::oneshot::channel();
     let (finish, finish_rx) = tokio::sync::oneshot::channel();
     let (released, released_rx) = tokio::sync::oneshot::channel();
-    let response = tokio::spawn(async move {
-        complete_plugin_write(async move {
-            let lease = PluginWriteLease::acquire(Some(operation_redis.as_ref()), 23).await?;
-            entered.send(()).unwrap();
-            finish_rx.await.unwrap();
-            lease.release().await;
-            released.send(()).unwrap();
-            Ok(())
-        })
-        .await
+    let tracker = Arc::new(PluginWriteTracker::new());
+    let response = tokio::spawn({
+        let tracker = Arc::clone(&tracker);
+        async move {
+            complete_plugin_write(&tracker, async move {
+                let lease = PluginWriteLease::acquire(Some(operation_redis.as_ref()), 23).await?;
+                entered.send(()).unwrap();
+                finish_rx.await.unwrap();
+                lease.release().await;
+                released.send(()).unwrap();
+                Ok(())
+            })
+            .await
+        }
     });
     entered_rx.await.unwrap();
     response.abort();
@@ -360,6 +475,89 @@ async fn cancelling_plugin_write_response_keeps_transaction_and_unlock_owned() {
         .unwrap()
         .release()
         .await;
+}
+
+#[tokio::test]
+async fn close_and_drain_waits_for_cancelled_write_and_rejects_new_writes() {
+    let tracker = Arc::new(PluginWriteTracker::new());
+    let redis = std::sync::Arc::new(LeaseRedis::default());
+    let operation_redis = redis.clone();
+    let (entered, entered_rx) = tokio::sync::oneshot::channel();
+    let (finish, finish_rx) = tokio::sync::oneshot::channel();
+    let response = tokio::spawn({
+        let tracker = Arc::clone(&tracker);
+        async move {
+            complete_plugin_write(&tracker, async move {
+                let lease = PluginWriteLease::acquire(Some(operation_redis.as_ref()), 24).await?;
+                entered.send(()).unwrap();
+                finish_rx.await.unwrap();
+                lease.release().await;
+                Ok(())
+            })
+            .await
+        }
+    });
+    entered_rx.await.unwrap();
+    response.abort();
+    assert!(response.await.unwrap_err().is_cancelled());
+
+    let drain = tokio::spawn({
+        let tracker = Arc::clone(&tracker);
+        async move { tracker.close_and_drain(Duration::from_secs(2)).await }
+    });
+    tokio::task::yield_now().await;
+    assert!(
+        !drain.is_finished(),
+        "close_and_drain must wait until the in-flight write releases its Redis lease"
+    );
+
+    // Once draining starts, the gate must already be closed so concurrent callers
+    // cannot acquire a fresh Redis lease while shutting down.
+    let late_redis = redis.clone();
+    let rejected = complete_plugin_write(&tracker, async move {
+        let lease = PluginWriteLease::acquire(Some(late_redis.as_ref()), 25).await?;
+        lease.release().await;
+        Ok(())
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(
+        plugin_write_error_code(&rejected),
+        Some("plugin_write_unavailable")
+    );
+    let native_rejected = complete_native_write(&tracker, |_liveness, _guard| async move {
+        panic!("closed tracker must reject before invoking operation");
+    })
+    .await;
+    assert!(matches!(
+        native_rejected,
+        Err(native::NativeWriteSpawnError::Closing)
+    ));
+    assert!(
+        !redis
+            .owners
+            .lock()
+            .unwrap()
+            .contains_key("wegent:plugin-write:25:@account-policy")
+    );
+
+    finish.send(()).unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), drain)
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    assert!(redis.owners.lock().unwrap().is_empty());
+
+    // Subsequent writes remain closed after drain completes.
+    let after_drain = complete_plugin_write(&tracker, async move { Ok(()) })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        plugin_write_error_code(&after_drain),
+        Some("plugin_write_unavailable")
+    );
 }
 
 impl LeaseRedis {
@@ -511,6 +709,10 @@ impl Redis for LeaseRedis {
         keys.encode_args(&mut command)?;
         arguments.encode_args(&mut command)?;
         let result = self.run(command);
+        if let Some(gate) = &self.block_release_reply {
+            gate.applied.notify_one();
+            gate.respond.notified().await;
+        }
         self.released.notify_one();
         result
     }
@@ -578,6 +780,16 @@ impl MysqlTransaction for RevisionTransaction {
         if sql.as_ref().starts_with("INSERT INTO kinds") {
             assert_eq!(args.len(), 1);
             self.inserted_user = first_argument;
+        } else if args.len() == 0 {
+            // Text-protocol writes render their values into the statement.
+            let marker = "'$.spec.writeRevision', ";
+            if let Some((_, rest)) = sql.as_ref().split_once(marker) {
+                let digits: String = rest
+                    .chars()
+                    .take_while(|character| character.is_ascii_digit())
+                    .collect();
+                self.next_revision = digits.parse().ok();
+            }
         } else {
             assert!([4, 5].contains(&args.len()));
             self.next_revision = first_argument;
@@ -788,11 +1000,10 @@ async fn stale_owner_cannot_validate_or_release_the_successor_lease() {
     let lease = PluginWriteLease::acquire_token(&redis, 23, "previous-owner".into(), ACQUIRE_WAIT)
         .await
         .unwrap();
-    redis
-        .owners
-        .lock()
-        .unwrap()
-        .insert(lease.key.clone(), "successor".into());
+    redis.owners.lock().unwrap().insert(
+        lease.key.clone().expect("an acquired lease owns its key"),
+        "successor".into(),
+    );
     assert_eq!(
         redis.get::<_, String>(key).await.unwrap().as_deref(),
         Some("previous-owner")
@@ -820,7 +1031,7 @@ async fn changed_parent_revision_rejects_commit_even_if_redis_still_matches() {
         revision: 6,
     };
     let error = lease
-        .commit_plugin_revision(&mut transaction, expected, "plugin-a")
+        .commit_plugin_revision(&mut transaction, &expected)
         .await
         .unwrap_err();
     assert_eq!(
@@ -830,9 +1041,10 @@ async fn changed_parent_revision_rejects_commit_even_if_redis_still_matches() {
     assert_eq!(transaction.statements.len(), 1);
     let sql = &transaction.statements[0];
     assert!(sql.contains("'$.spec.writeRevision'"));
-    assert!(sql.contains("kind='InstalledPlugin'"));
-    assert!(sql.contains("namespace='default' AND name=?"));
-    assert!(sql.contains("user_id=?"));
+    assert!(sql.contains("kinds.kind = 'InstalledPlugin'"));
+    assert!(sql.contains("kinds.namespace = 'default' AND kinds.name = 'plugin-a'"));
+    assert!(sql.contains("kinds.user_id = 23"));
+    assert!(!sql.contains('?'));
     assert!(!sql.contains("ConnectorAuthPolicy"));
     assert_eq!(transaction.next_revision, Some(7));
 }
@@ -848,12 +1060,11 @@ async fn current_parent_revision_accepts_commit_without_a_locking_read() {
     lease
         .commit_plugin_revision(
             &mut transaction,
-            scoped::PluginRevision {
+            &scoped::PluginRevision {
                 id: 42,
                 name: "plugin-a".into(),
                 revision: 0,
             },
-            "plugin-a",
         )
         .await
         .unwrap();
@@ -871,12 +1082,11 @@ async fn operation_deadline_rejects_commit_before_any_revision_write() {
     let error = lease
         .commit_plugin_revision(
             &mut transaction,
-            scoped::PluginRevision {
+            &scoped::PluginRevision {
                 id: 42,
                 name: "plugin-a".into(),
                 revision: 0,
             },
-            "plugin-a",
         )
         .await
         .unwrap_err();
@@ -1157,6 +1367,110 @@ async fn batch_never_holds_another_plugin_while_waiting_for_a_busy_one() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn builtin_admission_waits_for_registration_without_retaining_partial_groups() {
+    let redis = LeaseRedis::default();
+    let held = PluginWriteLease::acquire_names(Some(&redis), 23, vec!["builtin-b".into()])
+        .await
+        .unwrap();
+    let names = vec!["builtin-a".into(), "builtin-b".into()];
+    let started = Instant::now();
+    let deadline = started + WRITE_BUDGET;
+    let waiting =
+        super::super::builtin_cloud::acquire_reconcile_lease(Some(&redis), 23, &names, deadline);
+    tokio::pin!(waiting);
+    assert!(futures_util::poll!(waiting.as_mut()).is_pending());
+    assert!(
+        !redis
+            .owners
+            .lock()
+            .unwrap()
+            .contains_key("wegent:plugin-write:23:builtin-a"),
+        "The failed group releases its free name before waiting for registration"
+    );
+    held.verify_owned().await.unwrap();
+    held.release().await;
+    let lease = waiting.await.unwrap();
+    assert_eq!(lease.deadline, deadline);
+    assert!(started.elapsed() < Duration::from_millis(100));
+    lease.release().await;
+    assert!(redis.owners.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn builtin_admission_stops_at_its_shared_deadline_and_releases_partial_groups() {
+    let redis = LeaseRedis::default();
+    let held = PluginWriteLease::acquire_names(Some(&redis), 23, vec!["builtin-b".into()])
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_millis(75);
+    let error = super::super::builtin_cloud::acquire_reconcile_lease(
+        Some(&redis),
+        23,
+        &["builtin-a".into(), "builtin-b".into()],
+        deadline,
+    )
+    .await
+    .err()
+    .expect("Registration still owns the second name");
+    assert_eq!(plugin_write_error_code(&error), Some("plugin_write_busy"));
+    assert_eq!(Instant::now(), deadline);
+    assert_eq!(redis.owners.lock().unwrap().len(), 1);
+    held.verify_owned().await.unwrap();
+    held.release().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn builtin_admission_does_not_retry_an_unavailable_coordinator() {
+    let redis = LeaseRedis {
+        fail: true,
+        ..LeaseRedis::default()
+    };
+    let started = Instant::now();
+    let error = super::super::builtin_cloud::acquire_reconcile_lease(
+        Some(&redis),
+        23,
+        &["builtin-a".into(), "builtin-b".into()],
+        started + WRITE_BUDGET,
+    )
+    .await
+    .err()
+    .expect("Unavailable coordinators remain failures");
+    assert_eq!(
+        plugin_write_error_code(&error),
+        Some("plugin_write_unavailable")
+    );
+    assert_eq!(Instant::now(), started, "No retry backoff runs");
+    assert!(redis.owners.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn receipt_does_not_restart_scope_lookup_after_its_last_redis_poll() {
+    let redis = LeaseRedis::default();
+    let held = PluginWriteLease::acquire_names(Some(&redis), 23, vec!["plugin-a".into()])
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_millis(75);
+    let mut scope_lookups = 0;
+    let result = super::super::plugin_sync_protocol::retry_plugin_receipt(deadline, || {
+        scope_lookups += 1;
+        PluginWriteLease::acquire_receipt_names_until(
+            Some(&redis),
+            23,
+            vec!["plugin-a".into()],
+            deadline,
+        )
+    })
+    .await;
+    let error = result
+        .err()
+        .expect("The foreground writer still holds the lease");
+    assert_eq!(plugin_write_error_code(&error), Some("plugin_write_busy"));
+    assert_eq!(scope_lookups, 1);
+    assert_eq!(Instant::now(), deadline);
+    held.release().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn slow_batch_acquisition_stops_at_the_shared_deadline_and_releases_owned_keys() {
     let redis = LeaseRedis {
         set_delay: Duration::from_millis(75),
@@ -1197,4 +1511,30 @@ async fn slow_batch_acquisition_stops_at_the_shared_deadline_and_releases_owned_
             .any(|command| command[0] == "EVALSHA"
                 && command[3] == "wegent:plugin-write:23:plugin-a")
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn batch_poll_waits_for_an_applied_set_reply_inside_the_lease_window() {
+    let gate = Arc::new(RedisReplyGate::default());
+    let redis = LeaseRedis {
+        block_set_reply: Some(Arc::clone(&gate)),
+        ..LeaseRedis::default()
+    };
+    let poll = BatchLeasePoll::default();
+    let pending = scoped::PendingLease {
+        name: "delayed".into(),
+        ids: vec![7],
+        until: Instant::now() + ACQUIRE_WAIT,
+    };
+    let reply = async {
+        gate.applied.notified().await;
+        tokio::time::advance(Duration::from_millis(1500)).await;
+        tokio::task::yield_now().await;
+        gate.respond.notify_one();
+    };
+    let (outcome, ()) = tokio::join!(poll.poll_single(Some(&redis), 23, pending), reply);
+    let lease = outcome.expect("a slow SET reply must retain its ownership token");
+    assert_eq!(lease.installation_ids(), Some([7].as_slice()));
+    lease.release().await;
+    assert!(redis.owners.lock().unwrap().is_empty());
 }

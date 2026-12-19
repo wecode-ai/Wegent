@@ -50,8 +50,29 @@ Use this decision order:
 5. A new local pattern only when the previous sources cannot express the need.
 
 Codex is the visual and interaction baseline. WCAG and native platform rules
-remain normative constraints; Apple HIG, Material, and Fluent are not alternate
-visual directions for Wework.
+remain normative constraints.
+
+### 1.1 Apple Human Interface Guidelines
+
+When designing or changing a Wework frontend feature, consult the relevant
+[Apple Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/)
+topics and use them to resolve concrete questions about layout, navigation,
+controls, feedback, or accessibility. Apply the guidance to the feature's
+platform and workflow using Wework's Codex visual and interaction baseline. The
+decision order above governs how the guidance applies.
+
+- **Clarity.** Use readable text, descriptive labels, and a clear visual
+  hierarchy so people can recognize the current state and available actions.
+- **Content priority.** Give the user's work and primary action prominence.
+  Keep supporting controls secondary and show them where they are useful.
+- **Spatial hierarchy.** Use layout, layering, and purposeful transitions to
+  communicate where people are and how views, panels, and dialogs relate.
+- **Consistency and feedback.** Reuse familiar controls and interaction patterns.
+  Show progress, completion, and errors at the point of interaction. Offer a
+  recovery action when one is available.
+- **Accessibility.** Design for keyboard navigation, visible focus, screen
+  readers, readable text at larger sizes, and sufficient contrast. Pair color
+  with text, icons, or another indicator when conveying status.
 
 ## 2. Product character
 
@@ -68,9 +89,16 @@ Codex's recognizable visual grammar is:
   four-card quick-start row is intentional and must not expand into a dashboard;
 - soft rounded shapes are systematic, not decorative;
 - borders are low-contrast hairlines and elevation is restrained;
-- one strong action is allowed; surrounding actions remain quiet;
-- information appears progressively instead of every option being visible at
-  equal weight.
+- buttons on the same surface must use the shared recipes in section 6.1.
+  Actions of equal importance use the same variant and size within a group.
+  When there is a clear next step, give that action the strongest emphasis;
+- organize each view around the user's current task. Show the work item and
+  the context needed to act on it together. For example, an issue detail view
+  should open with the issue and its status; choosing Edit reveals its fields;
+- ask only for information the current task requires. Reuse known values,
+  group fields that users decide together, and reveal occasional settings
+  when relevant. Keep essential choices visible and advanced options easy
+  to find.
 
 A normal screenshot should first read as work content, then structure, then
 controls. It must not first read as green, colorful, card-heavy, glossy, or
@@ -122,6 +150,11 @@ Rules:
 - Page-level content normally uses a `20px` desktop gutter.
 - Do not repair a component's incorrect internals with arbitrary external
   margins; fix or reuse the shared component.
+- Keep a single left and right content edge down a vertical flow so headings,
+  metadata rows, containers, and body copy share one alignment axis.
+- When a row begins with a borderless ghost control, offset its leading edge by
+  its horizontal padding so the visible icon or label aligns optically with the
+  heading and body text above and below.
 
 ### 3.2 Typography
 
@@ -201,6 +234,13 @@ Use the established icon library and this Codex-derived scale:
 Icons are normally outline symbols with consistent stroke weight. Icon-only
 controls must have a localized accessible name and a tooltip unless the action
 is universally recognizable in context.
+
+Peer icons in a compact control group must share the same icon box size and
+stroke weight, and distinct concepts should use distinct visual metaphors rather
+than overloading one icon. User and participant avatars use a circular
+(full-radius) shape. Within a compact trigger or person badge, show at most one
+highest-priority status indicator inline; never stack multiple diagnostic,
+repair, and receipt icons side by side.
 
 ### 3.4 Radius and corner shape
 
@@ -330,7 +370,9 @@ Green is semantic only:
 
 Orange is warning/modified, red is error/destructive/deleted, and purple is
 reserved for a feature with explicit semantic meaning. Status must always have
-a non-color cue such as text, icon, shape, or accessible label.
+a non-color cue such as text, icon, shape, or accessible label. A given status
+must use the same semantic color and glyph consistently across headers, badges,
+lists, and menus.
 
 ### 4.3 Absolute green/teal restriction
 
@@ -435,9 +477,12 @@ may reveal on hover/focus but must remain keyboard accessible.
   navigation rows. They use a `48px` minimum height so the title and `12px–14px`
   source metadata remain readable.
 - Hover and active states use subtle neutral surface changes, not colored fills.
-- Running-task indicators use the same neutral `16px` spinner in every state.
-  An active goal is distinguished by a small centered dot; do not replace the
-  neutral status with a larger or saturated target glyph.
+- Trailing task status icons use a neutral `16px` footprint. Running tasks
+  show a four-dot chase, active goals add a pulsing center dot, and event
+  waiting uses three fixed points with a clockwise chase. The indicators share
+  a 24-frame cycle and pause offscreen, in a hidden window, or with reduced
+  motion enabled. Keep the queue position readable beside the queue glyph
+  and reserve emphasis for statuses that need user attention.
 - Keep the sidebar base surface stable when the application window gains or
   loses focus. Window focus must not darken the task or work-items sidebar.
 - Sortable sidebar rows must keep the sortable container separate from the
@@ -473,7 +518,9 @@ may reveal on hover/focus but must remain keyboard accessible.
 - Search has one visible sidebar entry: the icon beside the product title. Do
   not duplicate Search as a primary-navigation list row.
 - Secondary row actions can appear on hover/focus but must not steal the row's
-  primary click and must have a keyboard path.
+  primary click and must have a keyboard path. While task actions are visible,
+  hide the trailing status and metadata in place. Restore them when the pointer
+  and keyboard focus leave the row.
 - Overflowing sidebar lists use a quiet theme-aware `6px` overlay thumb inside an
   `8px` drag target inset `3px` from the sidebar edge. Show it while the pointer
   is anywhere in the sidebar, a sidebar control has visible keyboard focus, or
@@ -539,6 +586,26 @@ The active-conversation capture is also normative:
 - User messages are right-aligned compact neutral bubbles. Assistant content is
   left-aligned prose, not wrapped in a card. Turn metadata and feedback actions
   are quiet and subordinate.
+- Personal assistant conversations use blue user bubbles and neutral gray
+  assistant bubbles, with separate light and dark values.
+  The transcript and composer share the same `min(48rem, calc(100% - 2rem))`
+  column so left and right edges stay aligned at every width, and both sides
+  scale text bubbles to `min(88%, calc(100% - 72px))` of that column (`16px`
+  horizontal padding) to keep clear opposite-edge separation. Assistant
+  acknowledgements and replies appear as independent bubbles. While awaiting a
+  reply, the thread shows a compact thinking indicator. In the default
+  assistant, a live start or progress update shows one icon and three dots for
+  up to six seconds. Select the icon locally from the latest activity. Use a
+  brain for thinking, a magnifying glass for search, a file for reading, a bot
+  for delegation, and an hourglass while waiting for results. Keep the dots
+  mounted when the icon changes. The first visible text replaces the indicator.
+  Replies use the same conversation cache and Markdown buffering as other
+  desktop chats. A new progress update can bring back the dots after an
+  acknowledgement.
+  Recent tasks remain in Assistant details. Tool timelines and elapsed time
+  stay in task conversations.
+  On send, submitted text travels from the composer to its
+  user bubble with a short transition that respects reduced motion.
 - Conversation prose and tool-process rows inherit the primary UI `445` weight; chat
   headings, strong text, and table headings use `500`. Keep document-preview
   typography separate. Tool summaries use tertiary text and expandable details,
@@ -589,6 +656,12 @@ Codex button rules:
 Use at most one primary action in a group. Use visible text for consequential,
 unfamiliar, or low-frequency actions. Use red only when the action itself is
 destructive.
+
+Peer triggers in the same metadata or toolbar row must share one visual tier—
+uniform height, radius, and hover surface—rather than mixing bordered pills with
+bare ghost icons. When metadata spans two tiers, place primary interactive
+triggers on the first row and quiet secondary or read-only metadata on the
+second row separated by middots, without decorative chevrons on static items.
 
 ### 6.2 Composer
 
@@ -660,7 +733,8 @@ recipe closely:
   is a virtual row; prefix and footer geometry are counted exactly once.
   Reading pauses end-follow immediately, including upward movement within the
   bottom tolerance. Text anchoring corrects only residual reflow after actual
-  virtualizer compensation. Streaming and bottom-button motion share one spring.
+  virtualizer compensation. Keep streaming follow separate from an explicit
+  jump to the bottom.
 - While the scrollbar is held, its pointer owns the viewport and measured height
   changes keep the grabbed thumb point under that pointer. Disable both row and
   text compensation during the drag; release samples the new reading position.
@@ -707,25 +781,26 @@ for unmounted content. Cached heights must not absolutely position visible rows
 or fix the entire list height: wrapping after a column resize can cross stale
 coordinates, overlap messages and put the composer inside the transcript.
 
-跟随动画从实际滚动位置开始，持有连续位置计算下一帧；浏览器取整后的显示位置
-不能覆盖未完成的亚像素进度。内容缩短时将连续位置限制到新的实际底部，弹簧收敛后
-精确写入底部。用户输入、导航、暂停或会话切换均清除位置、速度和时钟。
-Streaming follow starts from the actual scroll position and retains a continuous
-position between frames. Browser quantization affects presentation, not the next
-spring step. Content shrink clamps the retained position to the new DOM end;
-settling writes that exact end. Input, navigation, suspension and conversation
-changes clear the position, velocity and clock.
+流式回复使用原生平滑滚动。点击「下拉到底」时，若距离超过两屏且下方仍有虚拟占位，
+直接跳到最新内容。其他情况使用 260 毫秒的三次缓出，距离底部 24 像素以内直接贴底。
+内容增高时将新增距离分摊到剩余时间内。开启「减少动态效果」时直接贴底。
+用户滚动、导航、暂停或切换会话时立即取消动画。
+
+Streaming uses native smooth scrolling. The bottom button jumps immediately
+when more than two viewport heights remain and rows below are virtualized.
+Otherwise, use a 260 ms cubic ease-out and snap within 24 px of the live end.
+Absorb content growth within the remaining time. Reduced motion skips animation.
+Reader input, navigation, suspension and conversation changes cancel motion.
 
 ```mermaid
 flowchart LR
-    Start[Start from actual scrollTop] --> Position[Retain continuous position]
-    Position --> Clamp[Clamp to current DOM end]
-    Clamp --> Step[Advance spring toward end]
-    Step --> Position
-    Step --> DOM[Write position; browser may quantize]
-    Step --> Settle[On settle write exact end]
-    Settle --> Reset[Clear position, velocity and clock]
-    Cancel[Input, navigation, suspension or conversation change] --> Reset
+    Start[Bottom button] --> Skip{Reduced motion or distant virtual rows?}
+    Skip -->|Yes| End[Align to live bottom]
+    Skip -->|No| Frame[Measure remaining distance and time]
+    Frame -->|Within 24 px or out of time| End
+    Frame -->|Continue| Ease[Advance cubic ease-out]
+    Ease --> Frame
+    Frame -->|Interrupted| Cancel[Cancel pending frame]
 ```
 
 The Composer is not a green brand block, a thick outlined form, or a card with
@@ -805,6 +880,9 @@ sequenceDiagram
 - A whole row is clickable only when it has one clear primary destination.
 - Enter and Space activate a custom row button; prefer native elements when
   possible.
+- Secondary item actions (such as reply, copy, or derive) should remain hidden
+  until row hover or keyboard focus and appear in a consistent order, rather
+  than repeating permanently beneath every item.
 
 ### 6.4 Dropdowns and popovers
 
@@ -828,6 +906,13 @@ Menu items use `14px` text, an `8px` radius, `8px–10px` horizontal padding,
 `4px` vertical padding, a `6px` icon gap, and a neutral hover/focus surface.
 Icons default to `16px` at `75%` opacity and become fully visible on hover or
 focus. Disabled items use `50%` opacity and do not activate.
+
+Indicate selected menu options with a checkmark (`✓`) only; reserve the neutral
+background tint for hover and keyboard focus rather than combining a static tint
+with the checkmark. Multi-select menus keep explicit selection indicators and
+remain open while toggling options. Date and structured-value popovers must use
+styled Wework controls with semantic focus blue rather than exposing unstyled
+browser-native date inputs.
 
 In the narrow environment popover, workspace and executor metadata form one
 compact two-line item. Lead with a folder icon and the recognizable workspace
@@ -862,6 +947,10 @@ Opening moves focus into the dialog. Closing restores focus to the trigger when
 it still exists. Escape closes the topmost dismissible dialog. Clicking outside
 must not discard entered data without warning. Do not stack modal dialogs.
 
+A floating drawer closes when the user clicks its exposed backdrop. Route that
+request through the drawer’s existing unsaved-change and pending-operation
+guards. Embedded panes have no backdrop of their own.
+
 ### 6.6 Tooltips
 
 - Default delay is `700ms`; the warm handoff window between nearby tooltips is
@@ -889,7 +978,8 @@ must not discard entered data without warning. Do not stack modal dialogs.
 
 ### 6.7 Cards and empty states
 
-项目看板卡片按短编号/标签、两行标题、进展摘要、负责人/日期排列。
+项目看板卡片按短编号/标签、标题、进展摘要、负责人/日期排列。
+协作工作台的项目卡片和拖动预览最多显示三行标题，其他看板保留两行。
 只突出高和紧急优先级，完整编号和标签通过提示保留；卡片日期固定展示创建时间，
 不随更新时间或截止日期变化，提示明确标注“创建时间”。
 点击卡片打开 Issue 详情与动态，点击“查看进展”打开可回复的
@@ -897,10 +987,12 @@ must not discard entered data without warning. Do not stack modal dialogs.
 桌面端还保留未关闭 PR/MR 的任务入口。无绑定或无详情权限时隐藏，拖拽或已打开
 Issue 侧栏时禁用预览。已完成且无活动任务、未关闭 PR/MR 的卡片不显示入口。
 
-Project-board cards order short reference/tags, a two-line title, progress summary,
-and an assignee/date row. Highlight only high and urgent priorities; retain
-full references and tags in tooltips. Always show the creation date with a Created
-tooltip and accessible label; updates and deadlines must not change that date.
+Project-board cards show a short reference and tags, title, progress summary,
+then assignee and date. Titles can span three lines on Collaboration project
+cards and their drag previews, and two lines on other boards.
+Highlight only high and urgent priorities. Keep full references and tags in
+tooltips. Show the creation date with a Created tooltip and accessible label.
+Updates and deadlines must not change that date.
 Card clicks open Issue details and activity; View progress
 opens the existing task conversation with its reply composer. The progress action
 requires a bound task that is running, an active execution, or an Issue in review;
@@ -910,7 +1002,9 @@ Completed Issues without active tasks or open PR/MRs have no progress action.
 
 Use a card only when a boundary communicates grouping, preview, selection, or a
 single contained action. Prefer rows, whitespace, and a quiet surface. Do not
-nest visible cards more than two levels.
+nest visible cards more than two levels. Keep freeform prose and description
+bodies borderless so they do not visually compete with summary or action
+containers.
 
 Empty states are concise and task-oriented. They may use one quiet symbol and
 one relevant action. Avoid generic colorful suggestion grids, large
@@ -2226,6 +2320,10 @@ implementation and WCAG conflict.
   Chinese UI uses “智能体” and “机器人”.
 - Use the single ellipsis character `…` only when an action opens another step
   before taking effect.
+- Use one consistent label for unset/empty values across peer selectors on the
+  same surface (do not mix “None” and “Unset” across adjacent fields), and
+  prefer explicit verb–object labels over ambiguous noun labels on
+  state-changing triggers.
 
 ## 12. Desktop platform behavior
 
@@ -2253,10 +2351,24 @@ implementation and WCAG conflict.
 - 进程浏览器关闭时，进行中的 DOM 快照读取必须随原生窗口或渲染器销毁立即结算，
   返回既有的窗口不存在状态；活窗口的读取错误仍须上抛。执行脚本前注册生命周期
   监听，并在所有结算路径移除监听，不得以超时、重试或等待渲染器响应代替关闭事件。
+- 进程查看器窗口可见时每秒采样，窗口不可见时停止采样（最小化，macOS 上也包括被完全遮挡），回到窗口立即补采；
+  置顶但失焦时继续刷新，便于边操作边观察。
+- 退出的进程变灰并在原父进程下保留 5 秒，运行时长停在退出时刻，不计入分组和顶部汇总；
+  采集失败或采样间隔超过保留时长时不得把进程误报为已退出。
+- 子进程的每一级缩进处画一条贯穿行高的竖向引导线，层级关系不只依赖缩进。
 - Process Explorer snapshots must settle when their native window closes or its
   renderer is destroyed, preserving the existing absent-window result. Register
   lifecycle listeners before executing renderer code, remove them after every
   settlement, and propagate failures from a live window.
+- Sample the process explorer every second while its window is visible, stop
+  sampling while the window is not visible (minimized, and on macOS also fully
+  covered), and read once on return. A
+  pinned window keeps refreshing without focus so it can be watched while working.
+- An exited process fades to grey and stays under its parent for 5 seconds with
+  uptime frozen at exit, excluded from group and header totals. Failed reads and
+  sampling gaps longer than the linger window must not report exits.
+- Draw one full-height vertical guide at every indentation level of a child
+  process, so the hierarchy does not rely on indentation alone.
 
   ```mermaid
   sequenceDiagram
@@ -2281,10 +2393,15 @@ implementation and WCAG conflict.
 
 ## 13. Implementation and review contract
 
-Before adding a component, search `src/components/ui/`,
-`src/components/common/`, and the feature directory. Improve a shared component
-when the recipe is reusable. Do not create a second design system in feature
-code.
+When the same function appears in multiple views, use the same shared control
+in each view. Before adding a component, search `src/components/ui/`,
+`src/components/common/`, and the feature directory. Extend an existing
+shared control if it needs a reusable variant. Do not create a second design
+system in feature code.
+
+Define styles common to multiple controls in a view once at the appropriate
+shared component, container, or view level. Apply the shared rule to all
+affected controls and avoid per-control overrides for those styles.
 
 Use semantic tokens. Literal values are allowed only when defining a token,
 matching a verified one-off Codex recipe, or expressing local data
@@ -2296,6 +2413,8 @@ patch.
 
 For each material UI change, review:
 
+- Do views reuse the same shared control for the same function, and does each
+  view define common control styles in one place?
 - Does it look like Codex rather than a generic SaaS dashboard?
 - Is the normal state grayscale and content-first?
 - Is green/teal absent except for a real success/addition state?
@@ -2398,7 +2517,9 @@ flowchart LR
   Runtime[Visible runtime tasks and lifecycle read state] --> Tasks[Task updates]
   Cloud[Persistent cloud inbox and server read state] --> Collaboration[Collaboration]
   Cloud --> General[Other notifications]
+  Runtime --> Alerts[Stand-in alerts]
   Tasks --> Bell[Category popover and total badge]
+  Alerts --> Bell
   Collaboration --> Bell
   General --> Bell
   Bell --> Dock[macOS Dock count]
@@ -2412,7 +2533,7 @@ flowchart LR
 - Only visible runtime tasks count. A stored lifecycle key whose task has been
   removed from the runtime work list must not produce a notification or badge.
 - The bell opens a compact category index, inspired by message inboxes. Show
-  Task updates, Collaboration, and Other notifications as separate rows with
+  Task updates, Stand-in alerts, Collaboration, and Other notifications as separate rows with
   each category's unread count and latest title. Selecting a row opens only
   that category's entries; never interleave unrelated events in one list.
   Keep the popover approximately 374px wide, with one 48px header and compact
@@ -2426,7 +2547,9 @@ flowchart LR
   first page. Cloud `assignment`, `mention`, `execution` and
   `issue_dispatch_assignment` events
   belong to Collaboration; every other cloud kind belongs to Other notifications
-  until given an explicit category in the product contract.
+  until given an explicit category in the product contract. Stand-in messages and
+  local processing results count under Stand-in alerts. An unread cloud assignment
+  takes precedence over its local result until acknowledged.
 - Make the full notification entry open its destination, including the icon,
   padding, and empty space below the title. Inline actions and input controls
   handle their own interaction without navigating. Paint hover backgrounds
@@ -2469,7 +2592,7 @@ flowchart LR
   ```
 
 - The bell's settings view is the single notification-preference surface.
-  Preferences are account-scoped and grouped by Task updates, Collaboration,
+  Preferences are account-scoped and grouped by Task updates, Stand-in alerts, Collaboration,
   and Other notifications. Each category exposes only channels that it can
   actually deliver: in-app, system, and IM independently. Disabling in-app
   delivery prevents new unread items and acknowledges existing unread items in

@@ -26,7 +26,8 @@ async fn local_comment_write_persists_in_the_same_issue_activity() {
         .await
         .unwrap();
     let args = json!({"space_id":project.id,"item_id":issue.id,"body":"PR link"});
-    let written = add_local(&runtime, &args).await.unwrap();
+    let context = SpaceMcpRequestContext::default();
+    let written = add_local(&runtime, &args, &context).await.unwrap();
     let history = list(&runtime, &args).await.unwrap();
     assert_eq!(history.as_array().unwrap().len(), 1);
     assert_eq!(history[0]["id"], written["id"]);
@@ -35,10 +36,10 @@ async fn local_comment_write_persists_in_the_same_issue_activity() {
 
     let mut invalid = args.clone();
     invalid["space_id"] = json!(other.id);
-    assert!(add_local(&runtime, &invalid).await.is_err());
+    assert!(add_local(&runtime, &invalid, &context).await.is_err());
     invalid = args.clone();
     invalid["body"] = json!("  ");
-    assert!(add_local(&runtime, &invalid).await.is_err());
+    assert!(add_local(&runtime, &invalid, &context).await.is_err());
     assert_eq!(list(&runtime, &args).await.unwrap(), history);
 }
 
@@ -88,7 +89,7 @@ async fn backend_comment_tools_use_the_visible_issue_activity() {
                 }
             }
             (StatusCode::OK, Json(
-                json!({"id": "visible-report", "body": body["body"], "mentions": body["mentions"], "assistant_source":body["assistant_source"], "collaboration":body["collaboration"]}),
+                json!({"id": "visible-report", "body": body["body"], "mentions": body["mentions"], "assistant_source":body["assistant_source"], "collaboration":body["collaboration"], "automation_source":body["automation_source"]}),
             ))
            }
           }
@@ -102,6 +103,7 @@ async fn backend_comment_tools_use_the_visible_issue_activity() {
         project_id: "12",
         grant: None,
         collaboration_dispatcher: None,
+        comment_origin: None,
     };
     let written = call_backend_tool(
         &context,
@@ -114,6 +116,26 @@ async fn backend_comment_tools_use_the_visible_issue_activity() {
     assert_eq!(written["id"], "visible-report");
     assert_eq!(written["mentions"][0]["id"], "52");
     assert!(written["assistant_source"].is_null());
+    assert!(written["automation_source"].is_null());
+    let origin = json!({"user_id":52,"role_id":"coordinator","name":"Coordinator","device_id":"native-device","task_id":"logical-origin"});
+    let automation = BackendToolContext {
+        comment_origin: Some(&origin),
+        ..context
+    };
+    let written = call_backend_tool(
+        &automation,
+        "add_board_item_comment",
+        &json!({
+            "item_id":"ISSUE-1","body":"Review report",
+            "mentions":[{"type":"user","id":"52","label":"Reviewer"}],
+            "automation_source":{"device_id":"forged","task_id":"forged"}
+        }),
+    )
+    .await
+    .unwrap();
+    let expected_automation = json!({"device_id":"native-device","task_id":"logical-origin"});
+    assert_eq!(written["automation_source"], expected_automation);
+    assert!(written["assistant_source"].is_null());
     let mut grant = SpaceContextGrant {
         space_id: Some("12".into()),
         item_id: Some("ISSUE-1".into()),
@@ -125,7 +147,7 @@ async fn backend_comment_tools_use_the_visible_issue_activity() {
         grant.item_id = Some(target.into());
         let bound = BackendToolContext {
             grant: Some(&grant),
-            ..context
+            ..automation
         };
         let published = call_backend_tool(
             &bound,
@@ -145,8 +167,10 @@ async fn backend_comment_tools_use_the_visible_issue_activity() {
                     "device_id":"cloud-device","task_id":"owned-runtime","requires_confirmation":true
                 })
             );
+            assert!(published["automation_source"].is_null());
         } else {
             assert!(published["assistant_source"].is_null());
+            assert_eq!(published["automation_source"], expected_automation);
         }
     }
     grant.item_id = Some("ISSUE-1".into());
@@ -155,7 +179,7 @@ async fn backend_comment_tools_use_the_visible_issue_activity() {
     let published = call_backend_tool(
         &BackendToolContext {
             grant: Some(&grant),
-            ..context
+            ..automation
         },
         "add_board_item_comment",
         &json!({
@@ -168,6 +192,7 @@ async fn backend_comment_tools_use_the_visible_issue_activity() {
     .await
     .unwrap();
     assert!(published["assistant_source"].is_null());
+    assert!(published["automation_source"].is_null());
     assert_eq!(published["collaboration"]["dispatch_id"], "group-dispatch");
     assert_eq!(published["collaboration"]["device_id"], "cloud-device");
     assert_eq!(published["collaboration"]["task_id"], "owned-runtime");
@@ -220,25 +245,6 @@ async fn local_comment_history_pages_the_same_activity_without_crossing_issues()
     let args = json!({"space_id": project.id, "item_id": issue.id, "limit": 1});
     let latest = list(&runtime, &args).await.unwrap();
     assert_eq!(latest[0]["body"], "Review report");
-    let error = add_local(
-        &runtime,
-        &json!({
-            "space_id": project.id, "item_id": issue.id, "body": "@Reviewer review",
-            "mentions": [{"type": "user", "id": "52", "label": "Reviewer"}]
-        }),
-    )
-    .await
-    .unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("require a shared Backend project"));
-    assert_eq!(
-        runtime
-            .list_comments(&project.id, &issue.id, 0)
-            .unwrap()
-            .len(),
-        2
-    );
     let mut after = args.clone();
     after["after_sequence"] = json!(1);
     assert_eq!(list(&runtime, &after).await.unwrap(), latest);
@@ -252,4 +258,52 @@ async fn local_comment_history_pages_the_same_activity_without_crossing_issues()
     after["space_id"] = json!(other.id);
     after["limit"] = json!(1);
     assert!(list(&runtime, &after).await.is_err());
+
+    // The real local space tool writes the comment into the same activity and
+    // leaves the persisted source identity available to the feedback collector.
+    let source = json!({"kind":"project","id":project.id,"after":null});
+    let baseline = runtime
+        .stand_in_store()
+        .stand_in_issue_comment_events(52, std::slice::from_ref(&source), 10)
+        .unwrap();
+    let mut request = ExecutionRequest {
+        task_id: "origin".into(),
+        device_id: Some("device".into()),
+        backend_url: Some("http://localhost.invalid".into()),
+        auth_token: Some("test-only".into()),
+        ..Default::default()
+    };
+    request.extra.insert("origin".into(),json!({"type":"stand_in_identity","userId":52,"standInId":"coordinator","roleName":"Coordinator","deviceId":"device","runtimeTaskId":"origin"}));
+    let context = super::super::project_space_request_context(&request).unwrap();
+    let written = super::super::call_tool_with_context(
+        &runtime,
+        "add_board_item_comment",
+        json!({"space_id":project.id,"item_id":issue.id,
+        "body":"@Reviewer review","reply_to_comment_id":latest[0]["id"],
+        "mentions":[{"type":"user","id":"52","label":"Reviewer"}]}),
+        &context,
+    )
+    .await;
+    assert_eq!(written["isError"], false, "{written}");
+    let written: Value =
+        serde_json::from_str(written["content"][0]["text"].as_str().unwrap()).unwrap();
+    let mut query = source;
+    query["after"] = baseline["sources"][0]["cursor"].clone();
+    let page = runtime
+        .stand_in_store()
+        .stand_in_issue_comment_events(52, &[query], 10)
+        .unwrap();
+    let event = &page["sources"][0]["events"][0];
+    assert_eq!(event["commentId"], written["id"]);
+    assert_eq!(event["replyToCommentId"], latest[0]["id"]);
+    assert_eq!(event["generationSource"], "ai");
+    assert_eq!(event["standIn"]["taskId"], "origin");
+    assert_eq!(event["mentions"][0]["id"], "52");
+    assert_eq!(
+        runtime
+            .list_comments(&project.id, &issue.id, 0)
+            .unwrap()
+            .len(),
+        3
+    );
 }

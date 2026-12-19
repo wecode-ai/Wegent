@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 149000,
   "scenario": "./scenarios/codex-invalid-launch-cwd.scenario.mjs",
   "scenarioOnly": true,

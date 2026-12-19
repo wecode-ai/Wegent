@@ -18,6 +18,7 @@ import type {
   PluginPublicationInitResponse,
   PluginPublicationRequestItem,
   PluginPublicationRequestListResponse,
+  PluginReleaseConfirmation,
   PluginSubmissionCompleteResponse,
   PluginSubmissionInitRequest,
   PluginSubmissionInitResponse,
@@ -122,7 +123,8 @@ export function createPluginApi(client: HttpClient, apiBaseUrl = '') {
 
   return {
     listInstalledPlugins(deviceId?: string): Promise<InstalledPluginListResponse> {
-      return client.get(`/plugins/installed${deviceQuery(deviceId)}`)
+      // An older in-flight read may have captured membership before a mutation.
+      return client.get(`/plugins/installed${deviceQuery(deviceId)}`, { cache: 'no-store' })
     },
     readInstalledPluginsForUninstall(): Promise<InstalledPluginListResponse> {
       return readInstalledPluginsForUninstall(client)
@@ -185,7 +187,19 @@ export function createPluginApi(client: HttpClient, apiBaseUrl = '') {
       const suffix = query.toString() ? `?${query.toString()}` : ''
       return client.get(`/plugins/marketplace${suffix}`)
     },
-    installMarketplacePlugin(id: string | number, deviceId?: string) {
+    installMarketplacePlugin(
+      id: string | number,
+      deviceId?: string,
+      _reportProgress?: (progress: 'processing' | 'confirming' | 'settled') => void,
+      release?: PluginReleaseConfirmation & { releaseId: number }
+    ) {
+      if (release) {
+        const query = new URLSearchParams(deviceQuery(deviceId))
+        query.set('release_id', String(release.releaseId))
+        query.set('confirmed_version', release.version)
+        query.set('confirmed_sha256', release.sha256)
+        return requestMarketplaceInstall(id, `?${query}`)
+      }
       return requestMarketplaceInstall(id, deviceQuery(deviceId))
     },
     installMarketplacePluginForAccount(
@@ -201,9 +215,14 @@ export function createPluginApi(client: HttpClient, apiBaseUrl = '') {
     updateMarketplacePlugin(
       installedId: string | number,
       releaseId: number,
-      deviceId?: string
+      deviceId?: string,
+      _reportProgress?: (progress: 'processing' | 'confirming' | 'settled') => void,
+      confirmedRelease?: PluginReleaseConfirmation
     ): Promise<InstalledPlugin> {
-      return client.put(`/plugins/installed/${installedId}${deviceQuery(deviceId)}`, { releaseId })
+      return client.put(`/plugins/installed/${installedId}${deviceQuery(deviceId)}`, {
+        releaseId,
+        confirmedRelease,
+      })
     },
     getMarketplacePluginOwner(id: string | number): Promise<{ pluginId: number }> {
       return client.get(`/plugins/marketplace/${id}/owner`)

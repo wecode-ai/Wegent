@@ -30,11 +30,13 @@ class MilvusWriteClient:
         max_batch_bytes: int,
         batch_headroom_bytes: int,
         max_rows: int,
+        request_timeout: float | None = None,
     ) -> None:
         validate_batch_limits(max_batch_bytes, batch_headroom_bytes, max_rows)
         self._client = client
         self._budget = max_batch_bytes - batch_headroom_bytes
         self._max_rows = max_rows
+        self._request_timeout = request_timeout
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._client, name)
@@ -104,6 +106,9 @@ class MilvusWriteClient:
         options: dict,
         operation: str,
     ) -> list[dict]:
+        from knowledge_engine.storage.index_writes import check_index_write
+
+        check_index_write()
         try:
             return [
                 getattr(self._client, operation)(
@@ -161,7 +166,12 @@ class MilvusWriteClient:
     def validate_insert_rows(self, collection: str, rows: list[dict]) -> None:
         """Check replacement rows before the caller deletes the previous parent set."""
         if rows:
-            list(self._batches(collection, rows, {}, "insert"))
+            list(self._batches(collection, rows, self._bounded_options({}), "insert"))
+
+    def _bounded_options(self, options: dict) -> dict:
+        if self._request_timeout is not None and options.get("timeout") is None:
+            return {"retry_times": 0, **options, "timeout": self._request_timeout}
+        return options
 
     def _mutate(
         self,
@@ -173,6 +183,7 @@ class MilvusWriteClient:
         rows = [data] if isinstance(data, dict) else data
         if not rows:
             return {f"{operation}_count": 0, "ids": []}
+        options = self._bounded_options(options)
         # Validate all rows in this SDK batch before sending any of its sub-batches.
         batches = list(self._batches(collection_name, rows, options, operation))
         results = [

@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   openDeveloperCommandMenu: vi.fn(),
   requestOpenTaskSearch: vi.fn(),
-  openFeedbackDialog: vi.fn(),
+  executeDshCommand: vi.fn(),
   dispatchBuiltinShortcutCommand: vi.fn(),
   i18nOn: vi.fn(),
   resolvedLanguage: 'zh-CN',
@@ -35,8 +35,8 @@ vi.mock('@/lib/developerCommandMenu', () => ({
 vi.mock('@/components/layout/workbenchShellEvents', () => ({
   requestOpenTaskSearch: mocks.requestOpenTaskSearch,
 }))
-vi.mock('@/features/feedback/feedbackDialogStore', () => ({
-  openFeedbackDialog: mocks.openFeedbackDialog,
+vi.mock('@/features/dsh-runtime/dshExtensions', () => ({
+  executeDshCommand: mocks.executeDshCommand,
 }))
 vi.mock('@/lib/keybindings', () => ({
   OPEN_TERMINAL_COMMAND: 'openTerminal',
@@ -69,7 +69,7 @@ describe('application menu navigation actions', () => {
 
   test('opens the in-app feedback dialog', () => {
     emit('open-feedback')
-    expect(mocks.openFeedbackDialog).toHaveBeenCalledOnce()
+    expect(mocks.executeDshCommand).toHaveBeenCalledWith('feedback.open')
   })
 
   test('opens the developer command menu', () => {

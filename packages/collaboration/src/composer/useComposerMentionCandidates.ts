@@ -20,12 +20,14 @@ import {
 } from './composerMentionCandidates'
 import { localSkillTestId } from './composerMentions'
 
+const EMPTY_CONVERSATION_CANDIDATES: never[] = []
+
 export function useComposerMentionCandidates<Project = unknown, Conversation = unknown>(
   apps: LocalDeviceApp[],
   skills: LocalDeviceSkill[],
   query: string,
   cloudCandidates: ComposerCloudMentionCandidate<Project>[] = [],
-  conversationCandidates: ComposerConversationMentionCandidate<Conversation>[] = [],
+  conversationCandidates: ComposerConversationMentionCandidate<Conversation>[] = EMPTY_CONVERSATION_CANDIDATES,
   t: CollaborationTranslate,
   compareApps?: (left: LocalDeviceApp, right: LocalDeviceApp) => number
 ) {

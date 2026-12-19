@@ -1,17 +1,22 @@
 import type { SetStateAction } from 'react'
 import type {
   LocalDeviceApp,
-  LocalDeviceSkill,
   ProjectExecutionMode,
   RuntimeContextUsage,
   RuntimeTaskAddress,
+  RuntimeTaskSummary,
   User,
   UserPreferences,
 } from '@/types/api'
 import type { RuntimeProjectSyncTarget } from '@/lib/runtime-project-identity'
-import { syncRuntimeConversationDeviceAliases } from './runtimeConversationCache'
+import {
+  runtimeConversationKey,
+  syncRuntimeConversationDeviceAliases,
+} from './runtimeConversationCache'
+import { isNewerRuntimeTaskSnapshotRevision } from './runtimeTaskLifecycle/projection'
 import {
   createRuntimeTaskLifecycleOwnershipView,
+  type RuntimeTaskLifecycleSnapshot,
   type RuntimeTaskLifecycleStore,
 } from './runtimeTaskLifecycle'
 import {
@@ -31,19 +36,54 @@ export interface RemoteProjectSyncAttempt {
   activationRevision: number
 }
 
+export interface WorkbenchSessionStateOptions {
+  initialStandaloneChatKey?: number
+  onStandaloneChatKeyChange?: (value: number) => void
+}
+
 /** The reducer and scoped draft choices are the canonical state of one Workbench owner. */
 export function createWorkbenchSessionState(
   identity: User,
   sharedLifecycleStore: RuntimeTaskLifecycleStore,
-  initialLifecycleEnabled: boolean
+  initialLifecycleEnabled: boolean,
+  options: WorkbenchSessionStateOptions = {}
 ) {
   let alive = true
   let lifecycleEnabled = initialLifecycleEnabled
+  const initialState = workbenchReducer(initialWorkbenchState, {
+    type: 'user_updated',
+    user: identity,
+  })
   let snapshot = {
-    state: workbenchReducer(initialWorkbenchState, { type: 'user_updated', user: identity }),
+    state: {
+      ...initialState,
+      standaloneChatKey: options.initialStandaloneChatKey ?? initialState.standaloneChatKey,
+    },
     contextUsageByRuntimeTask: {} as Record<string, RuntimeContextUsage>,
     projectExecutionMode: 'current_workspace' as ProjectExecutionMode,
     projectWorktreeBranch: null as string | null,
+  }
+  let renderSnapshot = {
+    state: snapshot.state,
+    currentContextUsage: undefined as RuntimeContextUsage | undefined,
+    projectExecutionMode: snapshot.projectExecutionMode,
+    projectWorktreeBranch: snapshot.projectWorktreeBranch,
+  }
+  const getRenderSnapshot = () => {
+    const { state, contextUsageByRuntimeTask, projectExecutionMode, projectWorktreeBranch } =
+      snapshot
+    const currentContextUsage = state.currentRuntimeTask
+      ? contextUsageByRuntimeTask[runtimeConversationKey(state.currentRuntimeTask)]
+      : undefined
+    if (
+      state !== renderSnapshot.state ||
+      currentContextUsage !== renderSnapshot.currentContextUsage ||
+      projectExecutionMode !== renderSnapshot.projectExecutionMode ||
+      projectWorktreeBranch !== renderSnapshot.projectWorktreeBranch
+    ) {
+      renderSnapshot = { state, currentContextUsage, projectExecutionMode, projectWorktreeBranch }
+    }
+    return renderSnapshot
   }
   const listeners = new Set<() => void>()
   const lifecycleStore = createRuntimeTaskLifecycleOwnershipView(
@@ -55,11 +95,12 @@ export function createWorkbenchSessionState(
   }
   const preferenceScope = () => {
     const state = snapshot.state
+    if (!state.currentProject) return null
     return resolveProjectWorkPreferenceScope(
       state.currentProject,
       findProjectMetadataDeviceWorkspace(
         state.runtimeWork,
-        state.currentProject?.id,
+        state.currentProject.id,
         state.selectedDeviceWorkspaceId
       )
     )
@@ -67,15 +108,19 @@ export function createWorkbenchSessionState(
   const syncLifecycle = (
     previous: typeof snapshot.state | null,
     receivedRuntimeWork = false,
-    updatedAddress?: RuntimeTaskAddress
+    inventoryOnly = false
   ) => {
     const state = snapshot.state
     if (!previous || previous.devices !== state.devices) {
       syncRuntimeConversationDeviceAliases(state.devices)
       lifecycleStore.syncDevices(state.devices)
     }
-    if (receivedRuntimeWork || !previous || previous.runtimeWork !== state.runtimeWork)
-      lifecycleStore.syncRuntimeWork(state.runtimeWork, updatedAddress)
+    if (
+      receivedRuntimeWork ||
+      (!inventoryOnly && (!previous || previous.runtimeWork !== state.runtimeWork))
+    ) {
+      lifecycleStore.syncRuntimeWork(state.runtimeWork)
+    }
     if (!previous || previous.currentRuntimeTask !== state.currentRuntimeTask)
       lifecycleStore.setCurrentTask(state.currentRuntimeTask)
   }
@@ -87,7 +132,13 @@ export function createWorkbenchSessionState(
       previous.user?.preferences === action.preferences
     )
       return
-    const previousPreferenceKey = getProjectWorkPreferenceKey(preferenceScope())
+    // The point snapshot and supervisor stream already publish executor facts to lifecycle.
+    const inventoryOnly =
+      action.type === 'runtime_task_snapshot_updated' ||
+      action.type === 'runtime_task_supervisor_updated'
+    const previousPreferenceKey = inventoryOnly
+      ? undefined
+      : getProjectWorkPreferenceKey(preferenceScope())
     const state = workbenchReducer(previous, action)
     const receivedRuntimeWork =
       action.type === 'runtime_work_refreshed' ||
@@ -97,10 +148,13 @@ export function createWorkbenchSessionState(
       if (receivedRuntimeWork) syncLifecycle(previous, true)
       return
     }
+    if (state.standaloneChatKey !== previous.standaloneChatKey)
+      options.onStandaloneChatKeyChange?.(state.standaloneChatKey)
     snapshot = { ...snapshot, state }
     if (
-      previous.user?.preferences !== state.user?.preferences ||
-      previousPreferenceKey !== getProjectWorkPreferenceKey(preferenceScope())
+      !inventoryOnly &&
+      (previous.user?.preferences !== state.user?.preferences ||
+        previousPreferenceKey !== getProjectWorkPreferenceKey(preferenceScope()))
     ) {
       const preference = readProjectWorkPreference(
         state.user?.preferences ?? identity.preferences,
@@ -112,12 +166,34 @@ export function createWorkbenchSessionState(
         projectWorktreeBranch: preference.worktreeBranch,
       }
     }
-    syncLifecycle(
-      previous,
-      receivedRuntimeWork,
-      action.type === 'runtime_task_snapshot_updated' ? action.address : undefined
-    )
+    syncLifecycle(previous, receivedRuntimeWork, inventoryOnly)
     publish()
+  }
+  const applyRuntimeTaskSnapshot = (
+    address: RuntimeTaskAddress,
+    task: RuntimeTaskSummary,
+    expectedLifecycle: RuntimeTaskLifecycleSnapshot | null
+  ) => {
+    const current = lifecycleStore.getTask(address)
+    if (
+      isNewerRuntimeTaskSnapshotRevision(current?.task?.snapshotRevision, task.snapshotRevision)
+    ) {
+      return false
+    }
+    const updatedTask = { ...current?.task, ...task }
+    const updatedAddress = {
+      ...address,
+      runtime: updatedTask.runtime ?? address.runtime,
+      threadId: updatedTask.threadId ?? address.threadId,
+      workspacePath:
+        updatedTask.workspacePath || address.workspacePath || current?.address.workspacePath,
+      runtimeHandle: updatedTask.runtimeHandle ?? address.runtimeHandle,
+    }
+    if (!lifecycleStore.syncRuntimeTask(updatedAddress, updatedTask, expectedLifecycle))
+      return false
+
+    dispatch({ type: 'runtime_task_snapshot_updated', address, task })
+    return true
   }
   const resources = {
     runtimeTaskSettleSyncGenerationRef: { current: new Map<string, number>() },
@@ -138,12 +214,10 @@ export function createWorkbenchSessionState(
     projectActivationSignatureRef: { current: '' },
     lastProjectRestoreAttemptedRef: { current: false },
     projectSelectionStartedRef: { current: false },
-    localSkillsCacheRef: {
-      current: new Map<string, { expiresAt: number; skills: LocalDeviceSkill[] }>(),
-    },
     localAppsInflightRef: { current: null as Promise<LocalDeviceApp[]> | null },
     localAppsLoadGenerationRef: { current: 0 },
     localAppsRefreshTimerRef: { current: null as number | null },
+    localAppsRefreshObservationRef: { current: null as (() => void) | null },
     localAppsRequestedRef: { current: false },
     activeProjectWorkPreferenceKeyRef: {
       get current() {
@@ -179,7 +253,9 @@ export function createWorkbenchSessionState(
     lifecycleStore,
     resources,
     getSnapshot: () => snapshot,
+    getRenderSnapshot,
     getCurrentRuntimeTask: () => snapshot.state.currentRuntimeTask,
+    applyRuntimeTaskSnapshot,
     dispatch,
     subscribe(listener: () => void) {
       listeners.add(listener)
@@ -228,6 +304,8 @@ export function createWorkbenchSessionState(
       if (resources.localAppsRefreshTimerRef.current !== null)
         window.clearTimeout(resources.localAppsRefreshTimerRef.current)
       resources.localAppsRefreshTimerRef.current = null
+      resources.localAppsRefreshObservationRef.current?.()
+      resources.localAppsRefreshObservationRef.current = null
     },
   }
 }

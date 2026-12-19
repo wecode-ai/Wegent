@@ -6,7 +6,7 @@ fn explicit_activity_presentation_restores_the_exact_native_turn_without_changin
     let mut payload = json!({
         "message":internal,"clientUserMessageId":"activity-1",
         "executionRequest":{"prompt":internal,"origin":{"type":"stand_in_identity","userId":7}},
-        "userMessagePresentation":{"content":"每日简报已完成","source":{"type":"stand_in_activity"}}
+        "userMessagePresentation":{"content":"    每日简报已完成  \n","source":{"type":"stand_in_activity"}}
     });
     let execution = payload["executionRequest"].clone();
     normalize_user_message_presentation(&mut payload).unwrap();
@@ -15,7 +15,7 @@ fn explicit_activity_presentation_restores_the_exact_native_turn_without_changin
     let request = ExecutionRequest::default();
     assert_eq!(
         cached_user_message("chat", &request, &payload).unwrap()["content"],
-        "每日简报已完成"
+        "    每日简报已完成  \n"
     );
     let mut handle = json!({});
     append_runtime_handle_user_message_presentation(
@@ -26,6 +26,7 @@ fn explicit_activity_presentation_restores_the_exact_native_turn_without_changin
         &mut handle,
         "activity-1",
         "turn-activity",
+        None,
     );
     let mut link = RuntimeTaskLink::new_pending("chat".into(), "/work".into(), "Chat".into());
     link.runtime_handle = handle;
@@ -40,7 +41,7 @@ fn explicit_activity_presentation_restores_the_exact_native_turn_without_changin
     assert_eq!(messages.len(), 3);
     assert_eq!(messages[0]["content"], "请整理简报");
     assert_eq!(messages[1]["clientUserMessageId"], "activity-1");
-    assert_eq!(messages[1]["content"], "每日简报已完成");
+    assert_eq!(messages[1]["content"], "    每日简报已完成  \n");
     assert_eq!(messages[1]["source"]["type"], "stand_in_activity");
     assert_eq!(messages[2]["content"], "今天最重要的三件事……");
     assert!(!serde_json::to_string(&messages).unwrap().contains(internal));
@@ -56,6 +57,89 @@ fn explicit_activity_presentation_rejects_unbound_or_empty_overrides() {
         let error = normalize_user_message_presentation(&mut payload).unwrap_err();
         assert_eq!(error.code, "bad_request");
     }
+}
+
+#[test]
+fn guidance_correction_updates_the_guidance_row_without_adding_a_prompt_row() {
+    let mut handle = json!({});
+    append_runtime_handle_user_message_presentation(
+        &mut handle,
+        user_message_presentation(&json!({
+            "clientUserMessageId": "guidance-1",
+            "message": "Original guidance"
+        }))
+        .expect("guidance presentation"),
+    );
+    bind_runtime_handle_user_message_presentation_to_turn(
+        &mut handle,
+        "guidance-1",
+        "turn-1",
+        None,
+    );
+
+    let payload = json!({
+        "message": "Wrapped correction prompt",
+        "clientUserMessageId": "correction-1",
+        "guidanceCorrection": {"clientGuidanceId": "guidance-1", "content": "    Revised guidance  \n"}
+    });
+    apply_guidance_correction_presentation(&mut handle, &payload);
+    let presentations = user_message_presentations(&RuntimeTaskLink {
+        runtime_handle: handle.clone(),
+        ..RuntimeTaskLink::default()
+    });
+    let guidance = presentations
+        .iter()
+        .find(|presentation| presentation["clientUserMessageId"] == "guidance-1")
+        .expect("guidance presentation");
+    assert_eq!(guidance["content"], "    Revised guidance  \n");
+    assert_eq!(guidance["turnId"], "turn-1");
+    assert_eq!(guidance["runtimeGuidance"], true);
+
+    let mut correction = user_message_presentation(&payload).expect("correction presentation");
+    assert_eq!(correction["suppressUserMessage"], true);
+    correction["turnId"] = json!("turn-2");
+    let mut messages = vec![
+        json!({"id":"guidance-native","role":"user","turnId":"turn-1","content":"Original guidance"}),
+        json!({"id":"correction-native","role":"user","turnId":"turn-2","content":"Wrapped correction prompt"}),
+        json!({"id":"correction-answer","role":"assistant","turnId":"turn-2","content":"Done"}),
+    ];
+    attach_user_message_presentations_for_page(
+        &mut messages,
+        vec![correction],
+        &[],
+        &[],
+        false,
+        false,
+    );
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[1]["suppressedUserMessage"], true);
+    assert_eq!(
+        messages[2]["suppressedUserMessage"],
+        serde_json::Value::Null
+    );
+}
+
+#[test]
+fn suppressed_presentation_without_a_matching_prompt_adds_no_synthetic_row() {
+    let presentation = user_message_presentation(&json!({
+        "message": "Wrapped correction prompt",
+        "clientUserMessageId": "correction-1",
+        "guidanceCorrection": {"clientGuidanceId": "guidance-1", "content": ""}
+    }))
+    .expect("correction presentation");
+    assert_eq!(presentation["suppressUserMessage"], true);
+    let mut messages =
+        vec![json!({"id":"answer","role":"assistant","turnId":"turn-2","content":"Done"})];
+    attach_user_message_presentations_for_page(
+        &mut messages,
+        vec![presentation],
+        &[],
+        &[],
+        false,
+        false,
+    );
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["role"], "assistant");
 }
 
 #[test]
@@ -610,6 +694,9 @@ fn transcript_does_not_apply_provider_ranges_after_restoring_attachment_content(
         }]
     }))
     .expect("saved attachment message");
+    let mut presentation = presentation;
+    presentation["createdAt"] = json!(1234);
+    presentation["attachments"][0]["created_at"] = json!(567);
     let mut messages = vec![json!({
         "id": "provider-user",
         "clientUserMessageId": "client-user",
@@ -621,7 +708,34 @@ fn transcript_does_not_apply_provider_ranges_after_restoring_attachment_content(
 
     assert_eq!(messages[0]["content"], original);
     assert!(messages[0].get("presentationReferences").is_none());
-    assert_eq!(messages[0]["attachments"][0]["filename"], "abc.pdf");
+    let attachment = &messages[0]["attachments"][0];
+    assert_eq!(attachment["filename"], "abc.pdf");
+    assert_eq!(attachment["mime_type"], "application/octet-stream");
+    assert_eq!(attachment["file_extension"], ".pdf");
+    assert_eq!(attachment["created_at"], 567);
+}
+
+#[test]
+fn a_legacy_attachment_without_a_timestamp_stays_after_dated_turns() {
+    let presentation = json!({
+        "clientUserMessageId": "legacy-user",
+        "ensureVisible": true,
+        "attachments": [{"filename": "notes.txt"}]
+    });
+    let mut messages = vec![json!({
+        "id": "previous-message",
+        "role": "assistant",
+        "content": "Previous reply",
+        "createdAt": 1000,
+        "turnId": "previous-turn",
+    })];
+
+    attach_user_message_presentations(&mut messages, vec![presentation]);
+
+    assert_eq!(messages[0]["id"], "previous-message");
+    assert_eq!(messages[1]["id"], "legacy-user");
+    assert!(messages[1].get("turnId").is_none());
+    assert_eq!(messages[1]["attachments"][0]["created_at"], 0);
 }
 
 #[tokio::test]
@@ -723,4 +837,30 @@ async fn goal_continuation_events_do_not_reuse_initial_user_presentation() {
             .is_none());
     }
     let _ = fs::remove_file(index_path);
+}
+
+#[test]
+fn interaction_history_keeps_replies_and_runtime_approval_overlays() {
+    let user = json!({"id":"reply","role":"user","content":"Use the second option"});
+    let question = json!({"id":"question","render_payload":{"kind":"request_user_input"}});
+    let tool = json!({"id":"large-tool","tool_output":"unrelated command output"});
+    let mut response = json!({
+        "beforeCursor": "older",
+        "hasMoreBefore": true,
+        "messages": [
+            {"id":"assistant","role":"assistant","blocks":[question,tool]},
+            user,
+        ],
+        "turns": [{"id":"turn","items":[{"type":"block","block":tool}]}],
+        "runtimeTurns": [{"id":"turn","items":[{"type":"block","block":question}]}],
+    });
+
+    project_interaction_history(&mut response);
+
+    assert_eq!(response["beforeCursor"], "older");
+    assert_eq!(response["hasMoreBefore"], true);
+    assert_eq!(response["messages"][1], user);
+    assert_eq!(response["messages"][0]["blocks"], json!([question]));
+    assert_eq!(response["turns"][0]["items"], json!([]));
+    assert_eq!(response["runtimeTurns"][0]["items"][0]["block"], question);
 }

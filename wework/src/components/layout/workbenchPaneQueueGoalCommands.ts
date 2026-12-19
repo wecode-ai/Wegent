@@ -1,3 +1,5 @@
+import { resolveRuntimeProvider } from '@/providers'
+import { formatOperationError } from '@/lib/operation-error'
 import { syncRuntimeGoal } from '@/features/workbench/runtimeTaskLifecycle/goalSynchronization'
 
 import i18n from '@/i18n'
@@ -40,7 +42,9 @@ export function createPaneQueueGoalCommands(sessionOwner: PaneCommandContext) {
     if (queuedMessage?.runtimeQueued && currentRuntimeTask) {
       setQueuedMessages(messages =>
         messages.map(message =>
-          message.id === id ? { ...message, status: 'sending', notice: '正在取消排队' } : message
+          message.id === id
+            ? { ...message, status: 'sending', notice: i18n.t('workbench.queue_cancelling') }
+            : message
         )
       )
       try {
@@ -53,7 +57,7 @@ export function createPaneQueueGoalCommands(sessionOwner: PaneCommandContext) {
                   ...message,
                   status: 'failed',
                   notice: undefined,
-                  error: error instanceof Error ? error.message : '取消排队失败',
+                  error: formatOperationError(error, i18n.t('workbench.queue_cancel_failed')),
                 }
               : message
           )
@@ -73,7 +77,9 @@ export function createPaneQueueGoalCommands(sessionOwner: PaneCommandContext) {
     if (!queuedMessage?.runtimeQueued || !currentRuntimeTask) return
     setQueuedMessages(messages =>
       messages.map(message =>
-        message.id === id ? { ...message, status: 'sending', notice: '正在插队' } : message
+        message.id === id
+          ? { ...message, status: 'sending', notice: i18n.t('workbench.queue_promoting') }
+          : message
       )
     )
     try {
@@ -86,7 +92,7 @@ export function createPaneQueueGoalCommands(sessionOwner: PaneCommandContext) {
                 ...message,
                 status: 'failed',
                 notice: undefined,
-                error: error instanceof Error ? error.message : '插队失败',
+                error: formatOperationError(error, i18n.t('workbench.queue_promote_failed')),
               }
             : message
         )
@@ -305,7 +311,7 @@ export function createPaneQueueGoalCommands(sessionOwner: PaneCommandContext) {
     const { send, setError } = sessionOwner.commands
 
     if (!currentRuntimeTask) {
-      setError('当前对话还没有可压缩的 Codex 线程')
+      setError(i18n.t('workbench.compact_context_not_ready'))
       return false
     }
     const currentTaskIsBusy =
@@ -314,7 +320,10 @@ export function createPaneQueueGoalCommands(sessionOwner: PaneCommandContext) {
       setError('当前回复进行中，完成后再压缩上下文')
       return false
     }
-    if (currentRuntimeTask.runtime === 'claude_code') {
+    if (
+      resolveRuntimeProvider(currentRuntimeTask.runtime).conversationPolicy.compactMode ===
+      'slash_command'
+    ) {
       return send('/compact')
     }
     return compactRuntimePaneTask(currentRuntimeTask, { onError: setError })
@@ -403,7 +412,8 @@ export function createPaneQueueGoalCommands(sessionOwner: PaneCommandContext) {
     } = sessionOwner.commands
 
     if (
-      currentRuntime !== 'claude_code' ||
+      !resolveRuntimeProvider(currentRuntime).conversationPolicy
+        .resumesGoalWithContinuationMessage ||
       !goal ||
       (goal.status !== 'paused' && goal.status !== 'blocked')
     ) {
@@ -439,7 +449,7 @@ export function createPaneQueueGoalCommands(sessionOwner: PaneCommandContext) {
         sendError = error
       },
     })
-    if (result.queued) {
+    if (result.queued && !result.sequenceQueued) {
       retainRuntimeQueuedMessage(message, result.queuePosition)
     }
     if (result.accepted) return true

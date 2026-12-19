@@ -25,6 +25,7 @@ interface Input {
   paused: boolean
 }
 const CLOUD_CATEGORIES: WeworkNotificationCategory[] = ['collaboration', 'general']
+const INBOX_PAGE_SIZE = 50
 /** One account owns inbox reads, preferences and request invalidation. */
 export function createNotificationCenterFeed(accountKey: string) {
   let snapshot: Snapshot = {
@@ -42,6 +43,7 @@ export function createNotificationCenterFeed(accountKey: string) {
   let preferenceTimer: ReturnType<typeof setTimeout> | undefined
   const listeners = new Set<() => void>()
   const requestId = { current: 0 }
+  let pendingRefresh: { id: number; promise: Promise<void> } | undefined
   const preferenceRequestId = { current: 0 }
   function publish(patch: Partial<Snapshot>) {
     snapshot = { ...snapshot, ...patch }
@@ -107,26 +109,64 @@ export function createNotificationCenterFeed(accountKey: string) {
       return merged
     })
   }
+  const invalidateRequests = () => {
+    requestId.current += 1
+  }
   const refresh = () => {
     const client = api
     if (!client || !listeners.size) return Promise.resolve()
+    if (pendingRefresh?.id === requestId.current) return pendingRefresh.promise
     const id = ++requestId.current
-    return Promise.all(
+    const current = () => id === requestId.current && listeners.size > 0
+    const promise = Promise.all(
       CLOUD_CATEGORIES.map(async cloudCategory => {
         try {
           const inbox = await client.list(0, cloudCategory)
-          if (id === requestId.current && !dequal(inbox, snapshot.inboxes[cloudCategory]))
+          if (current() && !dequal(inbox, snapshot.inboxes[cloudCategory]))
             setInboxes(current => ({ ...current, [cloudCategory]: inbox }))
           return null
         } catch (cause) {
           const message = cause instanceof Error ? cause.message : String(cause)
-          if (id === requestId.current) setError(message)
+          if (current()) setError(message)
           return message
         }
       })
-    ).then(errors => {
-      if (id === requestId.current) setError(errors.find(error => error !== null) ?? null)
-    })
+    )
+      .then(errors => {
+        if (current()) setError(errors.find(error => error !== null) ?? null)
+      })
+      .finally(() => {
+        if (pendingRefresh?.id === id) pendingRefresh = undefined
+      })
+    pendingRefresh = { id, promise }
+    return promise
+  }
+  const reload = () => {
+    invalidateRequests()
+    return refresh()
+  }
+  const reloadAfterIssueRead = (issueId: string) => {
+    // The server consumed no notifications. Refresh if our local inbox may
+    // still contain an unread entry (including a read on a different device).
+    if (
+      pendingRefresh ||
+      CLOUD_CATEGORIES.some(category => {
+        const inbox = snapshot.inboxes[category]
+        if (!inbox || inbox.next_offset !== null || inbox.items.length > INBOX_PAGE_SIZE)
+          return true
+        let unread = 0
+        for (const item of inbox.items) {
+          if (item.read_at) continue
+          if (item.payload.itemId === issueId || item.payload.issueId === issueId) return true
+          unread += 1
+        }
+        // The list and count are separate queries and can disagree during a concurrent update.
+        return unread !== inbox.unread_count
+      })
+    ) {
+      return reload()
+    }
+    return Promise.resolve()
   }
 
   const refreshPreferences = async () => {
@@ -144,14 +184,14 @@ export function createNotificationCenterFeed(accountKey: string) {
       if (listeners.size) cacheNotificationPreferences(accountKey, preferences)
     },
     refresh,
+    reload,
+    reloadAfterIssueRead,
     refreshPreferences,
     setPreferences,
     setInboxes,
     setError,
     setBusy,
-    invalidateRequests: () => {
-      requestId.current += 1
-    },
+    invalidateRequests,
     invalidatePreferences: () => {
       preferenceRequestId.current += 1
     },
@@ -160,6 +200,7 @@ export function createNotificationCenterFeed(accountKey: string) {
       listeners.add(listener)
       const apiChanged = api !== next.api || runtimeApi !== next.runtimeApi
       const pauseChanged = paused !== next.paused
+      if (apiChanged) invalidateRequests()
       api = next.api
       runtimeApi = next.runtimeApi
       paused = next.paused
@@ -179,14 +220,14 @@ export function createNotificationCenterFeed(accountKey: string) {
       if (!started) {
         started = true
         pollTimer = setInterval(() => {
-          if (!paused) void refresh()
+          if (!paused) void reload()
         }, 15000)
       }
       return () => {
         listeners.delete(listener)
-        requestId.current += 1
         queueMicrotask(() => {
           if (listeners.size || observation !== revision) return
+          invalidateRequests()
           preferenceRequestId.current += 1
           clearTimeout(preferenceTimer)
           clearInterval(pollTimer)

@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 from app.core.async_utils import run_in_main_loop
 from app.db.session import SessionLocal
 from app.models.subtask import Subtask, SubtaskStatus
+from app.models.task import TaskResource
 from app.services.chat.storage.db import TerminalPersistenceError
 from app.services.device.identity import lock_online_device_for_binding
 from app.services.task_status import extract_task_error
@@ -464,6 +465,7 @@ class ExecutionDispatcher:
 
     async def _set_subtask_executor(
         self,
+        task_id: int,
         subtask_id: int,
         device_id: str,
         user_id: Optional[int],
@@ -485,13 +487,23 @@ class ExecutionDispatcher:
             with SessionLocal() as db:
                 if lock_online_device_for_binding(db, user_id, device_id) != device_id:
                     raise RuntimeError("Selected device is offline")
+                task = task_store.get_by_id_for_update(
+                    db, task_id=task_id, owner_user_id=user_id
+                )
+                if task is None or task.is_active not in TaskResource.is_active_query():
+                    raise RuntimeError("Task is no longer dispatchable")
                 subtask = subtask_store.get_basic_by_id_for_update(
                     db, subtask_id=subtask_id, owner_user_id=user_id
                 )
-                if subtask is None or subtask.status not in {
-                    SubtaskStatus.PENDING,
-                    SubtaskStatus.RUNNING,
-                }:
+                if (
+                    subtask is None
+                    or subtask.task_id != task_id
+                    or subtask.status
+                    not in {
+                        SubtaskStatus.PENDING,
+                        SubtaskStatus.RUNNING,
+                    }
+                ):
                     raise RuntimeError("Subtask is no longer dispatchable")
                 updated = subtask_store.update_fields_if_status(
                     db,
@@ -656,7 +668,9 @@ class ExecutionDispatcher:
             if len(parts) == 3 and parts[0] == "device":
                 device_id = parts[2]
                 user_id = request.user.get("id") if request.user else None
-                await self._set_subtask_executor(request.subtask_id, device_id, user_id)
+                await self._set_subtask_executor(
+                    request.task_id, request.subtask_id, device_id, user_id
+                )
                 request.executor_name = f"device-{device_id}"
                 request.executor_namespace = f"user-{user_id}"
 
@@ -800,10 +814,29 @@ class ExecutionDispatcher:
         # Lazy import OpenAI SDK for memory optimization
         from openai import AsyncOpenAI
 
+        binding_headers = None
+        if request.is_subscription:
+            from app.core.security import create_access_token
+
+            # Use the same purpose-bound grant as Rust cloud conversation dispatch.
+            binding_token = create_access_token(
+                {
+                    "type": "executor_binding",
+                    "task_id": request.task_id,
+                    "subtask_id": request.subtask_id,
+                    "user_id": request.user_id,
+                },
+                expires_delta=24 * 60,
+            )
+            binding_headers = {
+                "Authorization": f"WegentExecutorBinding {binding_token}"
+            }
+
         # Create OpenAI client pointing to executor-manager
         async with AsyncOpenAI(
             base_url=base_url,
             api_key="dummy",  # Not used by executor_manager but required by client
+            default_headers=binding_headers,
             timeout=300.0,
             max_retries=0,  # Queue submission is not idempotent; never replay it.
         ) as client:

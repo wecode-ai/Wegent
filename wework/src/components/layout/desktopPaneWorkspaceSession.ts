@@ -17,7 +17,6 @@ import {
   createDesktopPaneBrowserService,
   type DesktopPaneBrowserInput,
 } from './desktopPaneBrowserService'
-import type { FeedbackDialogRequest } from '@/features/feedback/feedbackDialogStore'
 import type { WorkbenchMessage } from '@/types/workbench'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { RuntimeTaskAddress } from '@/types/api'
@@ -46,15 +45,14 @@ import { isQuestionDiscussionTab } from '@/features/notifications/questionDiscus
 import type {
   RightWorkspaceBrowserTab,
   RightWorkspaceChatTab,
+  RightWorkspacePanelTab,
 } from './workspace-panels/RightWorkspacePanel'
 
 export interface DesktopPaneWorkspaceInput
   extends DesktopPaneSubagentInput, DesktopPanePanelProjectionInput {
   setHasPreviousTurnReview(value: boolean): void
   sidebar: DesktopPaneSidebarInput
-  registerInteractionView: RuntimeInteractionsValue['registerView'] | undefined
-  interactionViewOwner: string
-  viewedInteractionId: string | null
+  isRightPanelTabAvailable(tab: RightWorkspacePanelTab): boolean
   workspaceLaunchDeviceId: string | undefined
   workspaceLaunchPath: string | undefined
   replacePaneInput(text: string): void
@@ -78,7 +76,6 @@ export interface DesktopPaneWorkspaceInput
   startupSurfaceReady: boolean
   startupSurfaceSource: string
   paneMessages: WorkbenchMessage[]
-  feedbackDialogRequest: FeedbackDialogRequest
   activeBottomPanelContext: BottomPanelRenderContext
   environmentInfoDocked: boolean
   environmentInfoLayoutRightPanelOpen: boolean
@@ -125,11 +122,21 @@ export function createDesktopPaneWorkspaceSession(
   let version = 0
   let scheduled = false
   let stopLaunch: (() => void) | null = null
-  let viewed: {
+  type InteractionView = {
     register: RuntimeInteractionsValue['registerView']
     owner: string
-    id: string | null
-  } | null = null
+    id: string
+  }
+  let interactionView: InteractionView | undefined
+  let viewed: InteractionView | undefined
+  let canRegisterView = false
+  function reconcileInteractionView() {
+    const next = canRegisterView ? interactionView : undefined
+    if (viewed === next) return
+    viewed?.register(viewed.owner, null)
+    viewed = next
+    viewed?.register(viewed.owner, viewed.id)
+  }
   let restoredReview = state.getSnapshot().reviewState.loading
     ? state.getSnapshot().reviewState
     : null
@@ -225,11 +232,6 @@ export function createDesktopPaneWorkspaceSession(
         return input?.paneMessages ?? []
       },
     },
-    feedbackDialogRequestRef: {
-      get current() {
-        return inputs().feedbackDialogRequest
-      },
-    },
     activeBottomPanelContextRef: {
       get current() {
         return inputs().activeBottomPanelContext
@@ -252,8 +254,8 @@ export function createDesktopPaneWorkspaceSession(
     sidebarService.suspend()
     stopLaunch?.()
     stopLaunch = null
-    viewed?.register(viewed.owner, null)
-    viewed = null
+    canRegisterView = false
+    reconcileInteractionView()
     if (releaseResources) browserService.disposePreviews()
     stopState?.()
     stopState = null
@@ -413,27 +415,16 @@ export function createDesktopPaneWorkspaceSession(
       if (!input.currentRuntimeTask || input.environmentInfoDocked)
         input.onEnvironmentOverlayDismiss()
     }
+    const workspaceTabActive =
+      !input.tabs ||
+      !input.workspaceTabId ||
+      input.tabs.getSessionSnapshot().state.activeTabId === input.workspaceTabId
     const active =
-      input.paneActive &&
-      input.paneVisible &&
-      input.workbenchVisible &&
-      (!input.tabs ||
-        !input.workspaceTabId ||
-        input.tabs.getSessionSnapshot().state.activeTabId === input.workspaceTabId)
+      input.paneActive && input.paneVisible && input.workbenchVisible && workspaceTabActive
     if (observers) sidebarService.reconcile({ ...input.sidebar, active })
     else sidebarService.suspend()
-    const viewId = active && observers > 0 ? input.viewedInteractionId : null
-    if (
-      viewed?.register !== input.registerInteractionView ||
-      viewed?.owner !== input.interactionViewOwner ||
-      viewed?.id !== viewId
-    ) {
-      viewed?.register(viewed.owner, null)
-      viewed = input.registerInteractionView
-        ? { register: input.registerInteractionView, owner: input.interactionViewOwner, id: viewId }
-        : null
-      viewed?.register(viewed.owner, viewed.id)
-    }
+    canRegisterView = active && observers > 0
+    reconcileInteractionView()
     if (restoredReview) {
       const restored = restoredReview
       restoredReview = null
@@ -475,17 +466,17 @@ export function createDesktopPaneWorkspaceSession(
     if (observers) subagents.reconcile(input)
     browserService.reconcile({
       ...input.browser,
-      active:
-        input.browser.active &&
-        (!input.tabs ||
-          !input.workspaceTabId ||
-          input.tabs.getSessionSnapshot().state.activeTabId === input.workspaceTabId),
+      active: input.browser.active && workspaceTabActive,
+      visible: input.browser.visible && workspaceTabActive,
     })
   }
   return {
     resources,
     state,
     closeWorkspaceTabs: browserService.closeWorkspaceTabs,
+    removeRightPanelTab(tab: RightWorkspacePanelTab) {
+      return state.removeRightPanelTab(tab, inputs().isRightPanelTabAvailable)
+    },
     isHeld,
     allocateBrowserTab(): RightWorkspaceBrowserTab {
       return `browser:${++resources.browserTabSequence.current}`
@@ -541,6 +532,15 @@ export function createDesktopPaneWorkspaceSession(
             issueContext(current) === issueContext(task)
           )
         },
+      }
+    },
+    observeInteractionView(view: InteractionView) {
+      interactionView = view
+      reconcileInteractionView()
+      return () => {
+        if (interactionView !== view) return
+        interactionView = undefined
+        reconcileInteractionView()
       }
     },
     observe(next: DesktopPaneWorkspaceInput) {
@@ -604,8 +604,8 @@ export function createDesktopPaneWorkspaceSession(
             queueMicrotask(() => {
               if (closed !== version || observers) return
               subagents.suspend()
-              viewed?.register(viewed.owner, null)
-              viewed = null
+              canRegisterView = false
+              reconcileInteractionView()
               sidebarService.suspend()
               if (!isHeld()) retire(true)
             })

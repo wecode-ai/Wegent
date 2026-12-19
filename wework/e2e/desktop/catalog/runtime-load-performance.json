@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 156500,
   "scenario": "./scenarios/runtime-load-performance.scenario.mjs",
   "scenarioOnly": true,

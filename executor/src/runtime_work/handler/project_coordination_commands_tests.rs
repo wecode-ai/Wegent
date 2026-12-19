@@ -18,6 +18,10 @@ pub(in crate::runtime_work::handler) fn fixture() -> (
     handler.task_store_path = Arc::new(directory.path().join("tasks.sqlite"));
     handler.turn_queue_path = Arc::new(directory.path().join("queue.json"));
     handler.store = RuntimeWorkStore::new(directory.path().join("runtime.json"));
+    // The constructor restores queue state before the fixture replaces its paths.
+    handler.turn_scheduler.lock().unwrap().queued_turns.clear();
+    handler.command_journal.lock().unwrap().clear();
+    handler.active_goal_turns.lock().unwrap().clear();
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
     let project = store
         .create_project(serde_json::from_value(json!({"name":"Protocol"})).unwrap())
@@ -142,18 +146,7 @@ async fn revocation_of_native_accepted_unstarted_work_releases_queue_scope() {
         "Queued work".into(),
     ));
     handler
-        .queue_turn(SpawnTurnRequest {
-            task_kind: None,
-            local_task_id: task.clone(),
-            runtime: "codex".into(),
-            request,
-            send_payload: None,
-            direct_thread_id: None,
-            fork_thread_id: None,
-            fork_thread_path: None,
-            resume_thread_id: None,
-            initial_thread_goal: None,
-        })
+        .queue_turn(SpawnTurnRequest::new(task.clone(), "codex".into(), request))
         .await
         .unwrap();
     assert!(handler.is_queued_local_task(&task));
@@ -221,7 +214,9 @@ async fn cloud_command_protocol_keeps_actor_device_and_structured_error_boundari
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
-    let mut handler = RuntimeWorkRpcHandler::new("actual-host", "/bin/false");
+    let registered = Arc::new(Mutex::new(Some("app-record-42".to_owned())));
+    let mut handler = RuntimeWorkRpcHandler::new("actual-host", "/bin/false")
+        .with_backend_device_route(registered.clone());
     handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
         backend_url: url,
         auth_token: "fixture".into(),
@@ -239,7 +234,7 @@ async fn cloud_command_protocol_keeps_actor_device_and_structured_error_boundari
             .unwrap()["accepted"],
         true
     );
-    assert_eq!(submitted.lock().unwrap()[0]["deviceId"], "actual-host");
+    assert_eq!(submitted.lock().unwrap()[0]["deviceId"], "app-record-42");
     for (generation, code) in [("revoked", "permission_denied"), ("stale", "stale_context")] {
         let mut changed = payload.clone();
         changed["input"]["generation"] = json!(generation);
@@ -252,7 +247,7 @@ async fn cloud_command_protocol_keeps_actor_device_and_structured_error_boundari
             code
         );
     }
-    let mut other = payload;
+    let mut other = payload.clone();
     other["userId"] = json!(8);
     assert_eq!(
         handler
@@ -261,6 +256,15 @@ async fn cloud_command_protocol_keeps_actor_device_and_structured_error_boundari
             .unwrap_err()
             .code,
         "permission_denied"
+    );
+    *registered.lock().unwrap() = None;
+    assert_eq!(
+        handler
+            .dispatch_method("runtime.project_coordinator.command.dispatch", payload)
+            .await
+            .unwrap_err()
+            .code,
+        "cloud_unavailable"
     );
     assert_eq!(submitted.lock().unwrap().len(), 3);
     server.abort();
@@ -271,6 +275,11 @@ async fn private_project_turns_reject_changed_project_or_group_configuration() {
     let (_directory, handler, store, payload, _) = fixture();
     let project = payload["projectId"].as_str().unwrap();
     let context = store.project_coordinator_context(project, "group").unwrap();
+    assert_eq!(
+        context["agent"]["bot"][0]["id"],
+        context["group"]["leader"]["id"]
+    );
+    assert_eq!(context["agent"]["collaboration_model"], "single");
     let again = store.project_coordinator_context(project, "group").unwrap();
     assert_eq!(context["group"]["version"], again["group"]["version"]);
     assert!(context["group"]["version"].is_string());
@@ -355,4 +364,30 @@ async fn missing_cloud_project_version_never_becomes_a_valid_null_revision() {
         "cloud_response_invalid"
     );
     server.abort();
+}
+
+#[tokio::test]
+async fn project_coordinator_accepts_cloud_team_profiles_for_materialization() {
+    let handler = RuntimeWorkRpcHandler::new("runner-a", "/bin/false");
+    let mut profile = crate::runtime_work::handler::stand_in_agent::cloud_agent_profile(&json!({
+        "wegentTeamId": 42,
+        "runtime": "wegent",
+        "executionPolicy": null,
+        "modelPolicy": null
+    }))
+    .unwrap();
+    let normalized = handler
+        .normalize_project_coordinator_agent(profile.clone())
+        .await
+        .unwrap();
+    assert_eq!(normalized["wegentTeamId"], 42);
+    profile["wegentTeamId"] = Value::Null;
+    assert_eq!(
+        handler
+            .normalize_project_coordinator_agent(profile)
+            .await
+            .unwrap_err()
+            .code,
+        "unsupported_runtime"
+    );
 }

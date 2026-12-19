@@ -206,7 +206,14 @@ it.each(['Escape', 'unmount'])(
               resourceSetup={{
                 location: 'cloud',
                 currentUser: { id: 1, name: 'Me' },
-                members: [{ id: 2, user_id: 2, user_name: person.user_name, role: 'Developer' }],
+                members: [
+                  {
+                    id: 2,
+                    user_id: 2,
+                    user_name: person.user_name,
+                    role: 'Developer',
+                  },
+                ],
                 agents: [],
                 groups: [],
                 configure: vi.fn(),
@@ -293,7 +300,7 @@ it('does not restore a closing picker into the hidden project form after opening
   const menu = get('collaboration-project-create-collaborator-menu')
   expect(menu.closest('[role="dialog"][aria-modal="true"]')).toBe(modal)
   expect(menu.closest('form')).toBeNull()
-  await click('collaboration-project-create-collaborator-tab-groups')
+  await click('collaboration-project-create-collaborator-tab-agents')
   const trigger = get('collaboration-project-create-add-collaborator')
   const restoreTriggerFocus = vi.spyOn(trigger, 'focus')
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -313,7 +320,7 @@ it('does not restore a closing picker into the hidden project form after opening
   }
 })
 
-it('uses one search query across people, Agents and groups with keyboard navigation', async () => {
+it('uses one search query across people, agents and their assistants with keyboard navigation', async () => {
   const selectPerson = vi.fn(),
     selectAgent = vi.fn(),
     selectGroup = vi.fn()
@@ -325,7 +332,7 @@ it('uses one search query across people, Agents and groups with keyboard navigat
         onOpenChange={vi.fn()}
         people={[person]}
         excludedIds={[]}
-        agents={[agent]}
+        agents={[agent, { ...agent, id: 'qa-direct' }]}
         groups={[group]}
         onSelectPerson={selectPerson}
         onSelectAgent={selectAgent}
@@ -336,17 +343,16 @@ it('uses one search query across people, Agents and groups with keyboard navigat
   expect([...document.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)).toEqual([
     '人员',
     '智能体',
-    '小组',
   ])
   await input('missing')
   expect(get('collaboration-project-create-member-2')).toBeNull()
   await input('QA')
   await click('collaboration-project-create-member-2')
   await click('collaboration-project-create-collaborator-tab-agents')
-  await click('collaboration-project-create-agent-qa-agent')
-  await click('collaboration-project-create-collaborator-tab-groups')
+  expect(get('collaboration-project-create-agent-qa-agent')).toBeNull()
+  await click('collaboration-project-create-agent-qa-direct')
   await click('collaboration-project-create-group-qa-group')
-  const tab = get('collaboration-project-create-collaborator-tab-groups')
+  const tab = get('collaboration-project-create-collaborator-tab-agents')
   await act(async () =>
     tab.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))
   )
@@ -358,7 +364,7 @@ it('uses one search query across people, Agents and groups with keyboard navigat
   ).toHaveLength(1)
   expect((get('collaboration-project-create-people-search') as HTMLInputElement).value).toBe('QA')
   expect(selectPerson).toHaveBeenCalledWith(person)
-  expect(selectAgent).toHaveBeenCalledWith(agent.id)
+  expect(selectAgent).toHaveBeenCalledWith('qa-direct')
   expect(selectGroup).toHaveBeenCalledWith(group.id)
 })
 
@@ -387,11 +393,10 @@ it('explains empty categories separately from a search with no matches', async (
   expect(menu()).toContain(labels.collaboratorsOptionalHint)
   await click('collaboration-project-create-collaborator-tab-agents')
   expect(menu()).toContain(labels.noAvailableAgents)
-  await click('collaboration-project-create-collaborator-tab-groups')
-  expect(menu()).toContain(labels.noAvailableGroups)
+  expect(get('collaboration-project-create-collaborator-tab-groups')).toBeNull()
   await input('missing')
   expect(menu()).toContain(labels.noMatchingCollaborators)
-  expect(menu()).not.toContain(labels.noAvailableGroups)
+  expect(menu()).not.toContain(labels.noAvailableAgents)
 })
 
 it('offers a directory search when no other space members are listed', async () => {
@@ -462,13 +467,22 @@ it('retains manually added collaborators while changing template roles and creat
     )
   )
   await click('collaboration-project-create-add-collaborator')
+  await input('QA')
   await click('collaboration-project-create-member-2')
-  await click('collaboration-project-create-add-collaborator')
+  const search = get('collaboration-project-create-people-search') as HTMLInputElement
+  expect(document.activeElement).toBe(search)
+  expect(search.value).toBe('QA')
+  expect(search.selectionStart).toBe(0)
+  expect(search.selectionEnd).toBe(search.value.length)
+  expect(get('collaboration-project-create-member-2')).toBeNull()
+  await input('')
   await click('collaboration-project-create-collaborator-tab-agents')
   await click('collaboration-project-create-agent-qa-agent')
   const customize = container.querySelector<HTMLElement>('[data-testid^="template-customize-"]')!
   if (customize.getAttribute('aria-expanded') !== 'true') await act(async () => customize.click())
-  const role = document.querySelector<HTMLButtonElement>('[data-testid^="template-role-"]')!
+  const role = document.querySelector<HTMLButtonElement>(
+    '[data-testid="template-role-main-role-1"]'
+  )!
   await act(async () => role.click())
   const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(option =>
     option.textContent?.includes(person.user_name)
@@ -483,9 +497,15 @@ it('retains manually added collaborators while changing template roles and creat
   expect(selection.executionEnvironmentDeviceIds).toEqual([])
   expect(selection.collaborationGroupDrafts).toHaveLength(1)
   expect(selection.collaborationGroupDrafts[0].leader).toMatchObject({
-    kind: 'human',
-    id: '2',
+    kind: 'agent',
+    id: 'template-agent:main-role-0',
   })
+  expect(selection.collaborationGroupDrafts[0].members).toContainEqual(
+    expect.objectContaining({
+      kind: 'human',
+      id: '2',
+    })
+  )
 })
 
 it('keeps direct collaborators visible and removable after importing a group', async () => {
@@ -519,8 +539,8 @@ it('keeps direct collaborators visible and removable after importing a group', a
                 role: 'Developer',
               },
             ],
-            agents: [agent, manual],
-            groups: [group],
+            agents: [{ ...agent, team_id: 91 }, manual],
+            groups: [{ ...group, leader: { ...group.leader, id: '91' } }],
             configure,
           }}
         />
@@ -529,11 +549,10 @@ it('keeps direct collaborators visible and removable after importing a group', a
   )
   await click('collaboration-project-create-add-collaborator')
   await click('collaboration-project-create-member-2')
-  await click('collaboration-project-create-add-collaborator')
   await click('collaboration-project-create-collaborator-tab-agents')
   await click('collaboration-project-create-agent-manual')
   await click('collaboration-project-create-add-collaborator')
-  await click('collaboration-project-create-collaborator-tab-groups')
+  await click('collaboration-project-create-collaborator-tab-agents')
   await click('collaboration-project-create-group-qa-group')
   const tokens = container.querySelector('.collaboration-project-create-collaborator-tokens')!
   expect(tokens.textContent).toContain('QA Person')
@@ -555,4 +574,6 @@ it('keeps direct collaborators visible and removable after importing a group', a
   const selection = configure.mock.calls[0][1]
   expect(selection.memberUserIds).not.toContain(2)
   expect(selection.agentResourceIds).not.toContain(manual.id)
+  expect(selection.agentResourceIds).toContain(agent.id)
+  expect(selection.collaborationGroupDrafts[0].leader.id).toBe(agent.id)
 })

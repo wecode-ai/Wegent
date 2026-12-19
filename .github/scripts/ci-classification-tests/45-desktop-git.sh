@@ -15,8 +15,8 @@ for git_path in \
   node --input-type=module - "$git_path" "$git_output" <<'NODE'
 import assert from 'node:assert/strict'
 const [path, output] = process.argv.slice(2)
-const matrix = output.split('\n').find(line => line.startsWith('wework_desktop_core_e2e_matrix='))
-assert(matrix, `${path} must produce a Core matrix`)
+const matrix = output.split('\n').find(line => line.startsWith('wework_desktop_cloud_e2e_matrix='))
+assert(matrix, `${path} must produce a Cloud matrix`)
 const checkpoints = JSON.parse(matrix.slice(matrix.indexOf('=') + 1)).include
   .flatMap(entry => entry.segments.split(','))
 assert(checkpoints.includes('stand-in-git'), `${path} must select stand-in-git`)

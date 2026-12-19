@@ -5,8 +5,8 @@
 
 use super::Poll;
 use crate::VideoJobs;
-use anyhow::Result;
-use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
+use anyhow::{Context, Result};
+use brz_mysql::{FromMysqlRow, Json, MysqlRow, MysqlTransaction};
 use serde_json::{Value, json};
 use wegent_backend_persistence::task_routing::ByTaskId;
 
@@ -58,7 +58,6 @@ pub async fn save(
     status: Option<&str>,
     progress: i64,
     block: Option<&Value>,
-    terminal_result: Option<&Value>,
     error: Option<&str>,
 ) -> Result<bool> {
     let tables = state.task_store.table_templates();
@@ -68,7 +67,7 @@ pub async fn save(
         let current=row.result.map(|v|v.0).unwrap_or_else(||json!({}));
         if !can_write(&row.status,&current,poll){return Ok(false)}
         let job_status=match status {Some("COMPLETED")=>"completed",Some("FAILED")=>"failed",Some("CANCELLED")=>"cancelled",_=>"polling"};
-        let result=terminal_result.cloned().unwrap_or_else(||merge(current,&tracking(poll,job_status,progress),block));
+        let result=merge(current,&tracking(poll,job_status,progress),block);
         if let Some(status)=status {
             tx.execute(format!("UPDATE {} SET status=?,result=?,error_message=COALESCE(?,error_message),completed_at=NOW(),updated_at=NOW() WHERE id=?",tables.subtasks),(status,Json(result),error,poll.subtask_id)).await?;
         }else{
@@ -98,6 +97,60 @@ pub async fn save(
         .await;
     }
     Ok(updated)
+}
+
+/// Commit the generation-scoped result and leave an automatic pipeline turn
+/// to the terminal delivery worker. Return whether to emit the standalone result.
+pub async fn save_video_completion(state: &VideoJobs, poll: &Poll, result: &Value) -> Result<bool> {
+    use wegent_execution_completion::{
+        delivery::{Delivery, with_delivery_lock},
+        persist,
+    };
+    use wegent_task_store::projection::task_column;
+
+    let redis = state
+        .redis
+        .as_ref()
+        .context("Video polling requires Redis")?;
+    let tables = state.task_store.message_edit_tables(poll.task_id).await?;
+    let (tasks, subtasks) = (tables.tasks.as_str(), tables.subtasks.as_str());
+    with_delivery_lock(
+        redis,
+        poll.subtask_id,
+        Delivery::Callback,
+        || anyhow::anyhow!("Video terminal delivery lease unavailable"),
+        async {
+            // With no event payload the worker can replay only a committed receipt.
+            (state.index_poll_completion)(redis.clone(), poll.task_id, poll.subtask_id).await?;
+            let mysql = state.mysql.route(ByTaskId(poll.task_id as u64));
+            Ok(mysql.with_transaction(async |tx| {
+                let task: Option<MysqlRow> = tx.fetch_optional(
+                    wegent_task_store::task_store::task_for_update_first_statement(tasks),
+                    (poll.task_id,),
+                ).await?;
+                let Some(task) = task.filter(|task| {
+                    wegent_execution_completion::sql::is_active_task(task)
+                        && task_column::<i64>(task, "user_id") == Some(poll.user_id)
+                }) else { return Ok(false); };
+                let row: Option<Row> = tx.fetch_optional(
+                    format!("SELECT result,status FROM {subtasks} WHERE id=? AND task_id=? AND role='ASSISTANT' FOR UPDATE"),
+                    (poll.subtask_id, poll.task_id),
+                ).await?;
+                let Some(row) = row else { return Ok(false); };
+                if !can_write(&row.status, &row.result.map_or(Value::Null, |value| value.0), poll) {
+                    return Ok(false);
+                }
+                tx.execute(
+                    format!("UPDATE {subtasks} SET status='COMPLETED',result=?,completed_at=NOW(),updated_at=NOW() WHERE id=?"),
+                    (Json(result), poll.subtask_id),
+                ).await?;
+                let advance = persist::update_video_completion_on(
+                    tx, tasks, subtasks, task, poll.task_id, poll.subtask_id, poll.message_id, result,
+                ).await?;
+                Ok(!advance)
+            }).await?)
+        },
+    ).await
 }
 
 fn can_write(status: &str, result: &Value, poll: &Poll) -> bool {
@@ -179,6 +232,24 @@ pub fn merge(mut result: Value, job: &Value, block: Option<&Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completion_admits_only_the_active_video_attempt() {
+        let poll: Poll = serde_json::from_value(json!({
+            "subtask_id": 4, "task_id": 2, "user_id": 1, "job_id": "current",
+            "provider_protocol": "seedance", "video_block_id": "block",
+            "model_config": {}, "message_id": null, "poll_count": 3
+        }))
+        .unwrap();
+        let mut result = json!({"video_job": {"job_id": "current", "poll_count": 3}});
+        assert!(can_write("RUNNING", &result, &poll));
+        assert!(!can_write("CANCELLED", &result, &poll));
+        result["video_job"]["poll_count"] = 4.into();
+        assert!(!can_write("RUNNING", &result, &poll));
+        result["video_job"] = json!({"job_id": "replacement", "poll_count": 3});
+        assert!(!can_write("RUNNING", &result, &poll));
+    }
+
     #[test]
     fn claim_heartbeat_keeps_provider_card_content() {
         let card = json!({"id":"b","type":"card","timestamp":1,"card_data":{"title":"Research","body":"Keep me"},"card_preview_data":{"cover_url":"https://example.test"}});

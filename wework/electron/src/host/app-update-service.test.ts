@@ -73,6 +73,7 @@ async function readyFixture(readableDataSchemas = [1], currentVersion = '1.0.0')
 async function fixture(currentVersion = '1.0.0') {
   const directory = await mkdtemp(join(tmpdir(), 'wework-updater-test-'))
   roots.push(directory)
+  await writeFile(join(directory, 'host'), '')
   const store = new ReleaseStore(join(directory, 'releases'))
   await store.save({
     schemaVersion: 1,
@@ -142,6 +143,7 @@ async function fixture(currentVersion = '1.0.0') {
   const options = {
     store,
     dataDirectory: directory,
+    executorHome: directory,
     currentVersion,
     executable: join(directory, 'host'),
     resources: join(directory, 'resources'),
@@ -367,32 +369,73 @@ test('corrupt downloads fail once, retain the active release, and never shut dow
   expect(() => service.createInstallAction()).toThrow('not ready')
 })
 
-test('retains a running thin installation without copying or preparing its host', async () => {
-  const { options, store, fetch, shutdown } = await fixture()
-  await rm(join(store.root, 'active'))
-  const profile = currentCoreProfile(options.dataDirectory)
-  await mkdir(profile, { recursive: true })
-  await writeFile(join(profile, 'package.json'), '{"name":"running-profile"}')
-  const components = { executor: '/running/executor' } as ComponentPaths
-  const service = new AppUpdateService({ ...options, runningComponents: () => components })
-  await service.check('stable')
-  // There is deliberately no host, preparation CLI, or bundled component tree.
-  // Reaching download integrity validation proves source preparation was removed.
-  await expect(service.download()).rejects.toThrow('Release package integrity check failed')
-  const baseline = (await store.active())!
-  expect(baseline).toMatchObject({
-    executable: options.executable,
-    resources: options.resources,
-    runtimeRoot: options.runtimeRoot,
-    componentDataDirectory: options.dataDirectory,
-    profileRoot: await realpath(profile),
+test.each(['no active pointer', 'missing descriptor', 'different executable'])(
+  'retains a running thin installation with %s without preparing its host',
+  async state => {
+    const { options, store, fetch, shutdown } = await fixture()
+    if (state === 'no active pointer') await rm(join(store.root, 'active'))
+    if (state === 'missing descriptor') {
+      await rm(join(store.slot('source'), 'release.json'))
+      await atomicReleaseWrite(join(store.root, 'previousHealthy'), 'older')
+    }
+    if (state === 'different executable') {
+      const source = await store.read('source')
+      const executable = join(options.dataDirectory, 'other-host')
+      await writeFile(executable, '')
+      await store.save({ ...source, executable })
+    }
+    const profile = currentCoreProfile(options.dataDirectory)
+    await mkdir(profile, { recursive: true })
+    await writeFile(join(profile, 'package.json'), '{"name":"running-profile"}')
+    const components = { executor: '/running/executor' } as ComponentPaths
+    const service = new AppUpdateService({ ...options, runningComponents: () => components })
+    await service.check('stable')
+    // There is deliberately no preparation CLI or bundled component tree.
+    // Reaching download integrity validation proves source preparation was removed.
+    await expect(service.download()).rejects.toThrow('Release package integrity check failed')
+    const baseline = (await store.active())!
+    expect(baseline.id).toMatch(/^installed-1\.0\.0-/)
+    expect(baseline).toMatchObject({
+      version: options.currentVersion,
+      executable: options.executable,
+      resources: options.resources,
+      runtimeRoot: options.runtimeRoot,
+      componentDataDirectory: options.dataDirectory,
+      profileRoot: await realpath(profile),
+    })
+    expect(
+      JSON.parse(await readFile(join(store.slot(baseline.id), 'prepared.json'), 'utf8'))
+    ).toEqual({ components })
+    expect(fetch.mock.calls.filter(([url]) => String(url).endsWith('.tar.gz'))).toHaveLength(1)
+    expect(shutdown).not.toHaveBeenCalled()
+    expect(await readFile(join(profile, 'package.json'), 'utf8')).toContain('running-profile')
+    expect(await service.previousRelease()).toBeNull()
+  }
+)
+
+test('keeps the active pointer when its missing descriptor belongs to an unfinished activation', async () => {
+  const { options, store, fetch } = await fixture()
+  await rm(join(store.slot('source'), 'release.json'))
+  const journal = join(store.root, 'activation.json')
+  const activation = {
+    token: 'token',
+    from: 'older',
+    to: 'source',
+    snapshot: 'snapshot',
+    restoreRequired: false,
+  }
+  await atomicReleaseWrite(journal, JSON.stringify(activation))
+  const service = new AppUpdateService({
+    ...options,
+    runningComponents: () => ({ executor: '/actual/executor' }) as ComponentPaths,
   })
-  expect(
-    JSON.parse(await readFile(join(store.slot(baseline.id), 'prepared.json'), 'utf8'))
-  ).toEqual({ components })
-  expect(fetch.mock.calls.filter(([url]) => String(url).endsWith('.tar.gz'))).toHaveLength(1)
-  expect(shutdown).not.toHaveBeenCalled()
-  expect(await readFile(join(profile, 'package.json'), 'utf8')).toContain('running-profile')
+  await service.check('stable')
+  await expect(service.download()).rejects.toThrow(
+    'A release activation or rollback is still in progress'
+  )
+  expect(await readFile(join(store.root, 'active'), 'utf8')).toBe('source')
+  expect(await store.activation()).toEqual(activation)
+  expect(fetch.mock.calls.some(([url]) => String(url).endsWith('.tar.gz'))).toBe(false)
 })
 
 test('registers the actual manually installed version and retains its live profile owner', async () => {
@@ -439,6 +482,14 @@ test('does not offer a stale rollback belonging to a different installed version
   await atomicReleaseWrite(join(store.root, 'previousHealthy'), 'old')
   const service = new AppUpdateService({ ...options, currentVersion: '1.1.0' })
   expect(await service.previousRelease()).toBeNull()
+  const otherHost = join(options.dataDirectory, 'other-host')
+  await writeFile(otherHost, '')
+  const sameVersion = new AppUpdateService({ ...options, executable: otherHost })
+  expect(await sameVersion.previousRelease()).toBeNull()
+  const running = new AppUpdateService(options)
+  expect(await running.previousRelease()).toEqual({ version: '0.9.0', restoreRequired: false })
+  await rm(join(store.slot('old'), 'release.json'))
+  expect(await running.previousRelease()).toBeNull()
 })
 
 test.each(['replaced', 'missing-components', 'activation', 'different-path'] as const)(
@@ -560,6 +611,48 @@ test.each([false, true])(
     expect(restart).toHaveBeenCalledOnce()
   }
 )
+test('keeps the runtime available while pending snapshot maintenance completes', async () => {
+  const { service, store, shutdown, restart } = await fixture()
+  const current = (await store.active())!
+  const previous = { ...current, id: 'previous', version: '0.9.0' }
+  await store.save(previous)
+  await atomicReleaseWrite(join(store.root, 'active'), previous.id)
+  await store.activate(current, 'snapshot')
+  await store.confirm(current.id)
+  const pending = Promise.withResolvers<{ status: 'completed' }>()
+  vi.spyOn(store, 'pruneSnapshots').mockReturnValueOnce(pending.promise)
+  const previousRelease = vi.spyOn(service, 'previousRelease')
+  const maintenance = service.maintainRollbackSnapshots()
+  const rollback = service.createRollbackAction(false)()
+
+  await previousRelease.mock.results[0].value
+  expect(shutdown).not.toHaveBeenCalled()
+  expect(await store.activation()).toBeNull()
+
+  pending.resolve({ status: 'completed' })
+  await maintenance
+  await rollback
+  expect(shutdown).toHaveBeenCalledOnce()
+  expect(restart).toHaveBeenCalledOnce()
+})
+
+test('does not journal or restart a rollback when executor shutdown fails', async () => {
+  const { service, store, shutdown, restart } = await fixture()
+  const current = (await store.active())!
+  const previous = { ...current, id: 'previous', version: '0.9.0' }
+  await store.save(previous)
+  await atomicReleaseWrite(join(store.root, 'active'), previous.id)
+  await store.activate(current, 'snapshot')
+  await store.confirm(current.id)
+  const failure = new Error('Executor exit was not confirmed')
+  shutdown.mockRejectedValue(failure)
+
+  await expect(service.createRollbackAction(false)()).rejects.toBe(failure)
+  expect(await store.activation()).toBeNull()
+  expect((await store.active())?.id).toBe(current.id)
+  expect(restart).not.toHaveBeenCalled()
+})
+
 test('rollback cannot restore incompatible data without an explicit boolean confirmation', async () => {
   const { service, store } = await fixture()
   const previous = {
@@ -858,4 +951,100 @@ test('locks the selected target throughout installation and shutdown', async () 
   expect(restart).not.toHaveBeenCalled()
   // Once shutdown starts the runtime may be partially stopped; keep the target locked.
   await expect(service.check('stable')).rejects.toThrow('operation is in progress')
+})
+
+test('completes update preparation when pruning an obsolete slot fails', async () => {
+  const { options, catalog, store } = await fixture()
+  const log = vi.fn()
+  const service = new AppUpdateService({ ...options, log })
+  const source = (await store.active())!
+  await mkdir(source.profileRoot, { recursive: true })
+  await writeFile(join(source.profileRoot, 'package.json'), '{}')
+  const profile = currentCoreProfile(options.dataDirectory)
+  await mkdir(profile, { recursive: true })
+  await writeFile(join(profile, 'package.json'), '{}')
+  await store.save({ ...source, id: 'locked-obsolete', version: '0.9.0' })
+  const lockedPath = store.slot('locked-obsolete')
+  vi.spyOn(physicalRelease, 'removePhysicalRelease').mockImplementation(async path => {
+    if (path === lockedPath)
+      throw new Error(`Physical release remove failed for ${path}: EPERM: file in use`)
+  })
+  const target = catalog.releases[1]
+  target.sha256 = createHash('sha256').update('damaged').digest('hex')
+  catalog.edges[0].toSha256 = target.sha256
+  vi.spyOn(physicalRelease, 'extractPhysicalRelease').mockImplementation(async (_archive, host) => {
+    await writeFile(
+      join(host, 'wework-release.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        version: target.version,
+        sourceSha: target.sourceSha,
+        executable: 'host',
+        resources: 'resources',
+      })
+    )
+  })
+  vi.spyOn(releaseSignature, 'verifyReleaseSignature').mockResolvedValue(undefined)
+  vi.spyOn(
+    service as unknown as { prepareHostEnvironment: (release: DesktopRelease) => Promise<void> },
+    'prepareHostEnvironment'
+  ).mockImplementation(async release => {
+    await store.save(release)
+    await atomicReleaseWrite(
+      join(store.slot(release.id), 'prepared.json'),
+      JSON.stringify({ sourceRevision: await profileRevision(profile) })
+    )
+  })
+
+  await service.check('stable')
+  await service.download('stable')
+
+  expect(service.downloadProgress()).toMatchObject({ phase: 'ready' })
+  expect(log).toHaveBeenCalledWith(
+    expect.objectContaining({
+      event: 'release-prune-partial',
+      failureCount: 1,
+      failures: [
+        expect.objectContaining({
+          kind: 'release',
+          path: lockedPath,
+          reason: expect.stringContaining('EPERM: file in use'),
+        }),
+      ],
+    })
+  )
+})
+
+test('preserves the original preparation error when failed-slot cleanup also fails', async () => {
+  const { options, catalog, store } = await fixture()
+  const log = vi.fn()
+  const service = new AppUpdateService({ ...options, log })
+  const source = (await store.active())!
+  await mkdir(source.profileRoot, { recursive: true })
+  await writeFile(join(source.profileRoot, 'package.json'), '{}')
+  const target = catalog.releases[1]
+  target.sha256 = createHash('sha256').update('damaged').digest('hex')
+  catalog.edges[0].toSha256 = target.sha256
+  vi.spyOn(physicalRelease, 'extractPhysicalRelease').mockRejectedValueOnce(
+    new Error('Physical release extract failed: archive corrupt')
+  )
+  vi.spyOn(physicalRelease, 'removePhysicalRelease').mockRejectedValue(
+    new Error('Physical release remove failed: EBUSY')
+  )
+
+  await service.check('stable')
+  await expect(service.download('stable')).rejects.toThrow('archive corrupt')
+  expect(service.downloadProgress()).toMatchObject({
+    phase: 'failed',
+    failure: {
+      stage: 'extract',
+      message: 'Physical release extract failed: archive corrupt',
+    },
+  })
+  expect(log).toHaveBeenCalledWith(
+    expect.objectContaining({
+      event: 'release-slot-cleanup-failed',
+      reason: 'Physical release remove failed: EBUSY',
+    })
+  )
 })

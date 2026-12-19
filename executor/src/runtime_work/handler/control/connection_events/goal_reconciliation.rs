@@ -87,6 +87,48 @@ impl RuntimeWorkRpcHandler {
         )
     }
 
+    fn has_goal_inquiries(&self, task: &str) -> Result<bool, AppIpcError> {
+        event_store::read(
+            &self.event_subscription_path(),
+            event_store::Scope::InquiryTask(task),
+            |state| {
+                Ok(state["inquiries"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .any(|record| {
+                        inquiries::is_collecting(record) && record["owning_goal"].is_object()
+                    }))
+            },
+        )
+    }
+
+    pub(super) fn close_completed_goal_inquiries(
+        &self,
+        task: &str,
+        goal: &Value,
+    ) -> Result<(), AppIpcError> {
+        if goal["status"] != "complete" {
+            return Ok(());
+        }
+        let identity = goal_identity(goal);
+        event_store::update(
+            &self.event_subscription_path(),
+            event_store::Scope::InquiryTask(task),
+            |state| {
+                for record in state["inquiries"].as_object_mut().unwrap().values_mut() {
+                    if inquiries::is_collecting(record) && record["owning_goal"] == identity {
+                        record["status"] = json!("closed");
+                        // Keep already captured feedback until expiry, but stop automatic delivery.
+                        record["inflight"] = Value::Null;
+                        record["accepted_commands"] = json!({});
+                    }
+                }
+                Ok(())
+            },
+        )
+    }
+
     pub(in crate::runtime_work::handler) fn schedule_connection_goal_reconciliation(
         &self,
         task: &str,
@@ -131,10 +173,11 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         let gate = self.task_send_gate(&format!("goal-status:{task}"));
         let _guard = gate.lock().await;
-        if self.connection_goal_records(task)?.is_empty() {
+        if self.connection_goal_records(task)?.is_empty() && !self.has_goal_inquiries(task)? {
             return Ok(());
         }
         let current = self.read_event_goal(task).await?;
+        self.close_completed_goal_inquiries(task, &current)?;
         let link = self
             .store
             .get_task(task)

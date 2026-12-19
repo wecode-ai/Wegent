@@ -36,6 +36,7 @@ import type {
   ProjectDeliveryFile,
   createDeliveryApi,
 } from '@/api/deliveries'
+import { readCloudProject } from '@/api/deliveries'
 import type { HttpClient } from '@/api/http'
 import type { createProjectAutomationApi } from '@/api/projectAutomations'
 import type { createProjectIncomingHookApi } from '@/api/projectIncomingHooks'
@@ -402,11 +403,7 @@ export function createWeworkDeliverySharedWorkspaceApi(
         return (await deliveryApi.listCloudProjects()).items.map(toProject)
       },
       async get(projectId) {
-        const project = (await deliveryApi.listCloudProjects()).items.find(
-          candidate => String(candidate.id) === String(projectId)
-        )
-        if (!project) throw new Error(`Project ${projectId} was not found`)
-        return toProject(project)
+        return toProject(await deliveryApi.getCloudProject(projectId))
       },
       create(input) {
         return deliveryApi
@@ -443,7 +440,9 @@ export function createWeworkDeliverySharedWorkspaceApi(
               provider_config: input.providerConfig as Parameters<
                 DeliveryApi['updateCloudProject']
               >[1]['provider_config'],
+              feedback_reporters: input.feedbackReporters,
               board_config: input.boardConfig,
+              leader_agent_id: input.leaderAgentId,
               board_views: input.boardViews,
               tag_change: input.tagChange,
               card_display: input.cardDisplay,
@@ -573,6 +572,7 @@ export function createWeworkDeliverySharedWorkspaceApi(
               assignee_agent_id: input.assigneeAgentId,
               assignee_team_id: input.assigneeTeamId,
               notify_assignee: input.notifyAssignee,
+              redeliver: input.redeliver,
               start_at: input.startAt,
               due_at: input.dueAt,
               tags: input.tags,
@@ -781,6 +781,7 @@ export function createWeworkDeliverySharedWorkspaceApi(
             agent_id: filters?.agentId,
             status: filters?.status,
             include_terminal: filters?.includeTerminal,
+            loop_item_id: filters?.issueId,
           })
         ).items.map(mapCollaborationExecutionDto)
       },
@@ -906,6 +907,20 @@ export function createWeworkSharedWorkspaceApi<
     projects: {
       ...delivery.projects,
       ...sharedHttpApi.projects,
+      async adoptPersonalTeam(
+        projectId,
+        { definition, memberAgentIds, memberTeamDefinitions, memberSourceTeamIds }
+      ) {
+        await client.put(
+          `/v1/cloud-projects/${encodeURIComponent(projectId)}/personal-team-bindings/${encodeURIComponent(definition.id)}`,
+          {
+            root: { kind: 'team', definition },
+            member_agent_ids: memberAgentIds,
+            member_team_definitions: memberTeamDefinitions,
+            ...(memberSourceTeamIds && { member_source_team_ids: memberSourceTeamIds }),
+          }
+        )
+      },
       async list(workspaceId) {
         if (!workspaceId) return delivery.projects.list()
         const response = await client.get<{ items: CloudProject[] }>(
@@ -934,7 +949,7 @@ export function createWeworkSharedWorkspaceApi<
         )
       },
       get(projectId) {
-        return client.get<CloudProject>(`/v1/cloud-projects/${encodeURIComponent(projectId)}`)
+        return readCloudProject(client, projectId)
       },
       async initializeExecutionEnvironment(projectId, input) {
         return toProject(

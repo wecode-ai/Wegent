@@ -171,6 +171,8 @@ pub const MODEL_CONFIG_KEY_ORDER: &[&str] = &[
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct ExecutionRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Value>,
     pub task_id: i64,
     pub subtask_id: i64,
     pub subtask_next_id: Option<i64>,
@@ -205,6 +207,8 @@ pub struct ExecutionRequest {
     pub skill_refs: Value,
     pub preload_skill_refs: Value,
     pub mcp_servers: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub connector_authorization: Vec<ConnectorAuthorization>,
     pub knowledge_base_ids: Option<Value>,
     pub document_ids: Option<Value>,
     pub knowledge_base_scopes: Vec<Value>,
@@ -258,6 +262,8 @@ pub struct ExecutionRequest {
     // part of this struct's wire shape, so chat-shell/SSE request bodies are
     // unchanged; only `device_execution_payload` renders them.
     #[serde(skip)]
+    pub device_execution_attempt_id: Option<String>,
+    #[serde(skip)]
     pub device_project_id: i64,
     #[serde(skip)]
     pub device_task_mode: String,
@@ -275,9 +281,22 @@ pub struct ExecutionRequest {
     pub device_skills: Vec<Value>,
 }
 
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct ConnectorAuthorization {
+    pub slug: String,
+    pub name: String,
+    pub preflight: bool,
+    /// Current-turn relevance for authorization from already active skills.
+    #[serde(default)]
+    pub requested: bool,
+    pub provider_skills: Vec<String>,
+    pub personal_skills: Vec<String>,
+}
+
 impl Default for ExecutionRequest {
     fn default() -> Self {
         Self {
+            origin: None,
             task_id: 0,
             subtask_id: 0,
             subtask_next_id: None,
@@ -311,6 +330,7 @@ impl Default for ExecutionRequest {
             skill_refs: Value::Object(Map::new()),
             preload_skill_refs: Value::Object(Map::new()),
             mcp_servers: Vec::new(),
+            connector_authorization: Vec::new(),
             knowledge_base_ids: None,
             document_ids: None,
             knowledge_base_scopes: Vec::new(),
@@ -356,6 +376,7 @@ impl Default for ExecutionRequest {
             is_group_chat: false,
             history_limit: None,
             stateless: false,
+            device_execution_attempt_id: None,
             device_project_id: 0,
             device_task_mode: String::new(),
             device_timezone: DEVICE_TIMEZONE.to_string(),
@@ -529,6 +550,12 @@ pub fn device_execution_payload(request: &ExecutionRequest, device_id: &str) -> 
         };
         payload.insert(key.to_string(), value);
     }
+    if let Some(attempt) = &request.device_execution_attempt_id {
+        payload.insert(
+            "execution_attempt_id".into(),
+            Value::String(attempt.clone()),
+        );
+    }
     Value::Object(payload)
 }
 
@@ -583,6 +610,9 @@ pub fn assemble(request: &ExecutionRequest, stream: bool, background: bool) -> D
     };
 
     let mut metadata = Map::new();
+    if let Some(origin) = &request.origin {
+        metadata.insert("origin".into(), origin.clone());
+    }
     metadata.insert("task_id".into(), serde_json::json!(request.task_id));
     metadata.insert("subtask_id".into(), serde_json::json!(request.subtask_id));
     metadata.insert("user".into(), request.user.clone());
@@ -700,6 +730,12 @@ pub fn assemble(request: &ExecutionRequest, stream: bool, background: bool) -> D
         serde_json::json!(request.kb_meta_prompt),
     );
     metadata.insert("task_data".into(), serde_json::json!(request.task_data));
+    if !request.connector_authorization.is_empty() {
+        metadata.insert(
+            "connector_authorization".into(),
+            serde_json::json!(request.connector_authorization),
+        );
+    }
     metadata.insert(
         "interactive_form_answer".into(),
         serde_json::json!(request.interactive_form_answer),

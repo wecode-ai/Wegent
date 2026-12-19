@@ -16,6 +16,8 @@ import {
 
 const catalogPath = '/api/plugins/marketplace'
 const installedPath = '/api/plugins/installed'
+const syncDevicePath = '/api/plugins/installed/sync-device'
+const deviceSyncTimeoutMs = 20_000
 const fixturePrefix = 'catalog-boundary-'
 
 /** Compare real source failures without substituting API responses or cache state. */
@@ -76,6 +78,22 @@ export async function verifyPluginCatalogBoundaries({
           : hasSuccess(requests, path),
       `Refresh did not ${failed ? 'reach the transport fault' : 'receive HTTP 200'} for ${path}`
     )
+    if (failed && path === catalogPath) {
+      // The healthy installed source still drives a full device reconciliation.
+      await until(
+        () => requestsSince(index),
+        requests =>
+          requests.some(
+            request =>
+              request.method === 'POST' &&
+              request.path === syncDevicePath &&
+              request.delivered === true &&
+              request.status === 200
+          ),
+        'The healthy installed source did not finish device reconciliation during the catalog fault',
+        deviceSyncTimeoutMs
+      )
+    }
     await control.command('waitFor', testId('plugins-refresh-button'), {
       enabled: true,
       stableMs: 250,
@@ -95,7 +113,6 @@ export async function verifyPluginCatalogBoundaries({
       errorNotice: await present(`${testId('plugin-operation-notice')}[data-notice-kind="error"]`),
       localMaterialized: Boolean(await materializedPlugin(executorHome, installed.installedId)),
       sharedInstalled: containsInstalled(state.sharedInventory.installedPlugins),
-      composerInstalled: containsInstalled(state.composerApps),
     }
   }
 
@@ -172,12 +189,12 @@ export async function verifyPluginCatalogBoundaries({
           entry.observed.localMaterialized
         )
         check(entry, 'The shared installed inventory is retained', entry.observed.sharedInstalled)
-        check(entry, 'The loaded composer projection is retained', entry.observed.composerInstalled)
         check(
           entry,
           'The existing error notice explains the source failure',
           entry.observed.errorNotice
         )
+        await assertInventory(control, installed.slug, true)
       })
     } finally {
       apiProxy.rule = () => null
@@ -204,15 +221,14 @@ export async function verifyPluginCatalogBoundaries({
       check(
         entry,
         'The recovered inventory still contains the installed plugin',
-        entry.observed.sharedInstalled &&
-          entry.observed.localMaterialized &&
-          entry.observed.composerInstalled
+        entry.observed.sharedInstalled && entry.observed.localMaterialized
       )
       check(
         entry,
         'A successful explicit refresh clears the error notice',
         !entry.observed.errorNotice
       )
+      await assertInventory(control, installed.slug, true)
     })
   }
 
@@ -322,6 +338,7 @@ export async function verifyPluginCatalogBoundaries({
     await assertInstallButton(control, listing)
     await control.command('waitFor', installedAction(), { enabled: true })
     await assertInventory(control, installed.slug, true)
+    await openFixtures()
     const prepared = await observe()
     assert.ok(
       prepared.localMaterialized,
@@ -382,17 +399,19 @@ export async function verifyPluginCatalogBoundaries({
       check(
         entry,
         'The removed membership is absent from shared inventory',
-        !entry.observed.sharedInstalled && !entry.observed.composerInstalled
+        !entry.observed.sharedInstalled
       )
       check(
         entry,
         'A successful response is not reported as a source failure',
         !entry.observed.errorNotice
       )
+      await assertInventory(control, installed.slug, false)
     })
 
     try {
       await phase('successful-empty-catalog', async entry => {
+        await openFixtures()
         await setListingsPublished(false)
         const response = await pluginApi(cloud, '/plugins/marketplace')
         assert.equal(response.items.length, 0, 'The real source did not become an empty catalog')
@@ -448,10 +467,9 @@ export async function verifyPluginCatalogBoundaries({
         check(
           entry,
           'Refreshing an empty catalog does not revive the removed installation',
-          !entry.observed.localMaterialized &&
-            !entry.observed.sharedInstalled &&
-            !entry.observed.composerInstalled
+          !entry.observed.localMaterialized && !entry.observed.sharedInstalled
         )
+        await assertInventory(control, installed.slug, false)
       })
     } finally {
       await setListingsPublished(true)
@@ -482,11 +500,10 @@ export async function verifyPluginCatalogBoundaries({
       check(
         entry,
         'Republication does not recreate account or device installation membership',
-        !entry.observed.localMaterialized &&
-          !entry.observed.sharedInstalled &&
-          !entry.observed.composerInstalled
+        !entry.observed.localMaterialized && !entry.observed.sharedInstalled
       )
       check(entry, 'Republication refresh clears source errors', !entry.observed.errorNotice)
+      await assertInventory(control, installed.slug, false)
     })
   } catch (error) {
     report.setupError = String(error?.message ?? error)

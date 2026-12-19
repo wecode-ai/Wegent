@@ -589,10 +589,9 @@ describe('ProjectExecutionEnvironments', () => {
     expect(api.projects.initializeExecutionEnvironment).toHaveBeenCalledOnce()
     expect(element('-21').textContent).toContain('项目准备失败')
     expect(shown?.textContent).toBe(
-      'Failed to prepare execution repositories: fatal: could not read ' +
-        "Username for 'https://git.example.com': terminal prompts disabled"
+      '无法准备执行环境，请检查设备连接、仓库访问权限和初始化配置后重试。'
     )
-    expect(shown?.getAttribute('title')).toBe(rawError)
+    expect(shown?.getAttribute('data-tooltip-label')).toBe(rawError)
     expect(container?.querySelector(`[data-testid="${prefix}s-error"]`)).toBeNull()
   })
 
@@ -721,7 +720,7 @@ describe('ProjectExecutionEnvironments', () => {
     expect(shown.textContent).toContain(
       '当前设备的 Executor 不支持空白执行环境，请升级或重启 Executor 后重试'
     )
-    expect(shown.getAttribute('title')).toBe(rawError)
+    expect(shown.getAttribute('data-tooltip-label')).toBe(rawError)
   })
 
   it('shows available environments before the collapsed project setup', async () => {
@@ -1008,7 +1007,7 @@ describe('ProjectExecutionEnvironments', () => {
         environment(24, 'Assigned error', 'error'),
       ],
     })
-    expect(element('-environments').textContent).toContain('Available environments')
+    expect(element('-environments').textContent).toContain('Project devices')
     expect(element('-preparation-toggle').textContent).toContain('Project setup')
     expect(element('-preparation-toggle').textContent).toContain('Uses a blank working directory')
     await addRepositoryDraft()

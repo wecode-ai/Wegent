@@ -163,18 +163,15 @@ class DeviceService:
         )
 
     @staticmethod
-    async def set_device_offline(user_id: int, device_id: str) -> bool:
-        """Remove device online status from Redis.
+    async def set_device_offline(user_id: int, device_id: str, socket_id: str) -> bool:
+        """Clear only the disconnecting socket's registration."""
+        from app.core.cache import cache_manager
 
-        Args:
-            user_id: Device owner user ID
-            device_id: Device unique identifier
-
-        Returns:
-            True if deleted successfully
-        """
-        provider = DeviceService._get_provider(DeviceType.LOCAL)
-        return await provider.unregister(db=None, user_id=user_id, device_id=device_id)
+        return await cache_manager.delete_unless_json_field_changed(
+            DeviceService.generate_online_key(user_id, device_id),
+            "socket_id",
+            socket_id,
+        )
 
     @staticmethod
     async def update_device_status_in_redis(
@@ -367,7 +364,7 @@ class DeviceService:
         # Registration owns its commit boundary. Finish authentication reads
         # before taking the owner lock so the identity read has a fresh snapshot.
         db.commit()
-        device_kind = find_registration_device(
+        target = find_registration_device(
             db,
             user_id,
             device_id,
@@ -375,6 +372,7 @@ class DeviceService:
             app_device_id,
             device_type=device_type,
         )
+        device_kind = target.device
 
         if device_kind:
             # Update existing device (reactivate if soft-deleted)
@@ -385,11 +383,6 @@ class DeviceService:
                 runtime_instance_id,
                 device_id=device_id,
             )
-            persisted_app_id = device_json.get("spec", {}).get("appDeviceId")
-            if persisted_app_id and app_device_id != persisted_app_id:
-                raise DeviceIdentityConflictError(
-                    f"App device ID mismatch for device {device_id}"
-                )
             persisted_display_name = resolve_device_display_name(device_json, name)
             set_device_display_name(device_json, persisted_display_name)
             # Update device type if provided, otherwise preserve existing value
@@ -461,7 +454,7 @@ class DeviceService:
                 "apiVersion": "agent.wecode.io/v1",
                 "kind": "Device",
                 "metadata": {
-                    "name": device_id,
+                    "name": target.name,
                     "namespace": "default",
                 },
                 "spec": {
@@ -490,7 +483,7 @@ class DeviceService:
             device_kind = Kind(
                 user_id=user_id,
                 kind="Device",
-                name=device_id,
+                name=target.name,
                 namespace="default",
                 json=device_json,
             )

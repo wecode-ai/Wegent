@@ -5,21 +5,20 @@
 //! Inbound header forwarding and route registration for the LLM proxy gateway.
 //!
 //! The source forwards every `x-wegent-upstream-header-*` header and the fixed
-//! `RUNTIME_METADATA_HEADERS` set, which the function API's named-header
-//! parameters cannot express; this hand-written [`Handler`] therefore owns the
-//! route and reads the complete request header list.
+//! `RUNTIME_METADATA_HEADERS` set from the original header list.
 
 use std::sync::Arc;
 
+use brz_http::RequestHttp;
 use brz_http_server::{
-    AuthRequest, Handler, Header, IntoHttpError, IntoHttpResponse, Request, Response, StatusCode,
+    AuthRequest, Header, IntoHttpError, IntoHttpResponse, Request, Response, Router, StatusCode,
 };
 
 use crate::LlmProxyState;
 use crate::auth::AppAuthenticator;
 use crate::http_compat::FastApiError;
 use wegent_http_compat::source_cors;
-use wegent_identity::runtime_model_auth::RuntimeModelUser;
+use wegent_identity::runtime_model_auth::TransactionRuntimeModelUser;
 
 use super::MODEL_TYPE_HEADER;
 
@@ -71,16 +70,10 @@ const RUNTIME_METADATA_HEADERS: [&str; 16] = [
 pub const ROUTE_PATH: &str = "/api/runtime-work/llm-responses-proxy/responses";
 /// The Anthropic Messages physical sibling served by the same source handler.
 pub const MESSAGES_ROUTE_PATH: &str = "/api/runtime-work/llm-responses-proxy/messages";
-/// Every path this hand-written handler owns.
-const ROUTE_PATHS: [&str; 2] = [ROUTE_PATH, MESSAGES_ROUTE_PATH];
-/// Route priority for the hand-written handler, matching the function API's
-/// `(1 << 24) + specificity * 1024 + segment_count` rule for four literal path
-/// segments.
-const ROUTE_PRIORITY: usize = (1 << 24) + 4 * 1024 + 5;
-/// `POST` in the platform router's method bitset
-/// (`DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT`).
-const POST_METHOD_BIT: u16 = 1 << 5;
-
+/// The OpenAI Chat Completions physical sibling served by the same source
+/// handler.
+pub const CHAT_COMPLETIONS_ROUTE_PATH: &str =
+    "/api/runtime-work/llm-responses-proxy/chat/completions";
 /// The inbound request headers the proxy consumes.
 ///
 /// Starlette exposes request header names lowercased and values decoded as
@@ -176,66 +169,88 @@ fn is_protected_upstream_header(name: &str) -> bool {
             .any(|marker| normalized.contains(marker))
 }
 
-/// `POST /api/runtime-work/llm-responses-proxy/{responses,messages}`.
-pub struct LlmResponsesProxyRoute {
+brz_http_server::registry!(
+    group = llm_proxy,
+    dependencies(
+        state: Arc<LlmProxyState>,
+        upstream_http: brz_http::Client,
+        credentials_http: brz_http::Client,
+        authenticator: AppAuthenticator,
+    ),
+    auth = AppAuthenticator
+);
+
+/// Register the three proxy endpoints over one dedicated upstream pool.
+pub fn routes(
     state: Arc<LlmProxyState>,
-    upstream_http: brz_http::Client,
+    authenticator: AppAuthenticator,
+) -> anyhow::Result<Router<AppAuthenticator>> {
+    let upstream_http = super::transport::build_http()?;
+    let credentials_http = state
+        .llm_proxy_credentials
+        .http_client()
+        .unwrap_or(&upstream_http)
+        .clone();
+    Ok(
+        brz_http_server::handlers!(state, upstream_http, credentials_http, authenticator; group = crate::route::llm_proxy)?,
+    )
 }
 
-impl LlmResponsesProxyRoute {
-    /// Builds the route handler over the shared application state.
-    ///
-    /// # Errors
-    /// Returns an error when the dedicated upstream transport cannot be built.
-    pub fn new(state: Arc<LlmProxyState>) -> anyhow::Result<Self> {
-        Ok(Self {
-            state,
-            upstream_http: super::transport::build_http()?,
-        })
-    }
+// The proxy applies required authentication inside its shared timeout and
+// translates authentication failures using the same CORS policy as upstream replies.
+#[brz_http_server::post("/api/runtime-work/llm-responses-proxy/responses", group = crate::route::llm_proxy, access = public)]
+async fn responses(
+    #[request] request: Request<'_>,
+    #[inject(state)] state: &LlmProxyState,
+    #[inject(upstream_http)] http: RequestHttp<'_>,
+    #[inject(credentials_http)] credentials_http: RequestHttp<'_>,
+    #[inject(authenticator)] authenticator: &AppAuthenticator,
+) -> Response {
+    proxy(request, state, http, credentials_http, authenticator).await
 }
 
-/// Route selection for the hand-written handler.
-fn route_priority(path: &str, method: &str) -> Option<usize> {
-    (ROUTE_PATHS.contains(&path) && method == "POST").then_some(ROUTE_PRIORITY)
+#[brz_http_server::post("/api/runtime-work/llm-responses-proxy/messages", group = crate::route::llm_proxy, access = public)]
+async fn messages(
+    #[request] request: Request<'_>,
+    #[inject(state)] state: &LlmProxyState,
+    #[inject(upstream_http)] http: RequestHttp<'_>,
+    #[inject(credentials_http)] credentials_http: RequestHttp<'_>,
+    #[inject(authenticator)] authenticator: &AppAuthenticator,
+) -> Response {
+    proxy(request, state, http, credentials_http, authenticator).await
 }
 
-/// Advertised methods for the matching path, so another method renders 405
-/// rather than an unmatched 404.
-fn route_methods(path: &str) -> u16 {
-    if ROUTE_PATHS.contains(&path) {
-        POST_METHOD_BIT
-    } else {
-        0
-    }
+#[brz_http_server::post("/api/runtime-work/llm-responses-proxy/chat/completions", group = crate::route::llm_proxy, access = public)]
+async fn chat_completions(
+    #[request] request: Request<'_>,
+    #[inject(state)] state: &LlmProxyState,
+    #[inject(upstream_http)] http: RequestHttp<'_>,
+    #[inject(credentials_http)] credentials_http: RequestHttp<'_>,
+    #[inject(authenticator)] authenticator: &AppAuthenticator,
+) -> Response {
+    proxy(request, state, http, credentials_http, authenticator).await
 }
 
-impl Handler<AppAuthenticator> for LlmResponsesProxyRoute {
-    fn route_priority(&self, path: &str, method: &str) -> Option<usize> {
-        route_priority(path, method)
-    }
-
-    fn route_methods(&self, path: &str) -> u16 {
-        route_methods(path)
-    }
-
-    async fn call<'a>(
-        &'a self,
-        request: Request<'a>,
-        authenticator: &'a AppAuthenticator,
-    ) -> Response {
-        let deadline = tokio::time::Instant::now() + super::REQUEST_TIMEOUT;
-        let headers = InboundHeaders {
-            headers: request.headers(),
-        };
-        // The source middleware only wraps a request that carries an `Origin`.
-        let origin = headers.first("origin");
-        let authentication = brz_http_server::__private::authenticate_required(
-            authenticator,
-            AuthRequest::from_request(&request),
-            request.response_arena(),
-        );
-        let user: RuntimeModelUser = match tokio::time::timeout_at(deadline, authentication).await {
+async fn proxy(
+    request: Request<'_>,
+    state: &LlmProxyState,
+    upstream_http: RequestHttp<'_>,
+    credentials_http: RequestHttp<'_>,
+    authenticator: &AppAuthenticator,
+) -> Response {
+    let deadline = tokio::time::Instant::now() + super::REQUEST_TIMEOUT;
+    let headers = InboundHeaders {
+        headers: request.headers(),
+    };
+    // The source middleware only wraps a request that carries an `Origin`.
+    let origin = headers.first("origin");
+    let authentication = brz_http_server::__private::authenticate_required(
+        authenticator,
+        AuthRequest::from_request(&request),
+        request.response_arena(),
+    );
+    let user: TransactionRuntimeModelUser =
+        match tokio::time::timeout_at(deadline, authentication).await {
             Ok(Ok(user)) => user,
             Ok(Err(response)) => return source_cors(response, origin.as_deref()),
             Err(_) => {
@@ -246,26 +261,25 @@ impl Handler<AppAuthenticator> for LlmResponsesProxyRoute {
                 );
             }
         };
-        match super::proxy_llm_responses(
-            &self.state,
-            &self.upstream_http,
-            &user.0,
-            &headers,
-            request.body(),
-            request.path(),
-            deadline,
-        )
-        .await
-        {
-            Ok(reply) => source_cors(
-                reply.into_http_response(request.response_arena()),
-                origin.as_deref(),
-            ),
-            Err(error) => source_cors(
-                error.into_http_error(request.response_arena()),
-                origin.as_deref(),
-            ),
-        }
+    match super::proxy_llm_responses(
+        state,
+        (&upstream_http, &credentials_http),
+        user,
+        &headers,
+        || request.body(),
+        request.path(),
+        deadline,
+    )
+    .await
+    {
+        Ok(reply) => source_cors(
+            reply.into_http_response(request.response_arena()),
+            origin.as_deref(),
+        ),
+        Err(error) => source_cors(
+            error.into_http_error(request.response_arena()),
+            origin.as_deref(),
+        ),
     }
 }
 
@@ -273,6 +287,27 @@ impl Handler<AppAuthenticator> for LlmResponsesProxyRoute {
 mod tests {
     use super::super::merge_headers_case_insensitive;
     use super::*;
+
+    #[test]
+    fn optional_model_interface_never_replaces_the_resource_owner() {
+        let headers = [
+            Header {
+                name: "X-Wegent-Model-User-Id",
+                value: b"0",
+            },
+            Header {
+                name: "X-Wegent-Model-Interface",
+                value: b"anthropic-messages",
+            },
+        ];
+        for (count, expected) in [(1, None), (2, Some("anthropic-messages"))] {
+            let model = crate::ModelHeaders::read(&InboundHeaders {
+                headers: &headers[..count],
+            });
+            assert_eq!(crate::resource_user_id(model.resource_user_id).unwrap(), 0);
+            assert_eq!(model.interface.as_deref(), expected);
+        }
+    }
 
     #[test]
     fn protected_upstream_headers_match_source_rules() {
@@ -492,17 +527,24 @@ mod tests {
     }
 
     #[test]
-    fn route_selects_only_the_assigned_method() {
-        assert_eq!(route_priority(ROUTE_PATH, "POST"), Some(ROUTE_PRIORITY));
+    fn registers_only_the_three_post_routes() {
+        let mut routes: Vec<_> =
+            brz_http_server::__private::inventory::iter::<__http_registry_llm_proxy::Entry>
+                .into_iter()
+                .flat_map(|entry| {
+                    (entry.0.routes)()
+                        .iter()
+                        .map(|route| (route.path, route.methods))
+                })
+                .collect();
+        routes.sort_unstable();
         assert_eq!(
-            route_priority(MESSAGES_ROUTE_PATH, "POST"),
-            Some(ROUTE_PRIORITY)
+            routes,
+            [
+                (CHAT_COMPLETIONS_ROUTE_PATH, 1 << 5),
+                (MESSAGES_ROUTE_PATH, 1 << 5),
+                (ROUTE_PATH, 1 << 5),
+            ]
         );
-        assert_eq!(route_priority(ROUTE_PATH, "GET"), None);
-        assert_eq!(route_priority(MESSAGES_ROUTE_PATH, "GET"), None);
-        assert_eq!(route_priority("/api/other", "POST"), None);
-        assert_eq!(route_methods(ROUTE_PATH), POST_METHOD_BIT);
-        assert_eq!(route_methods(MESSAGES_ROUTE_PATH), POST_METHOD_BIT);
-        assert_eq!(route_methods("/api/other"), 0);
     }
 }

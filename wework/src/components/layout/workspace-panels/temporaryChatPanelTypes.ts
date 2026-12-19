@@ -1,16 +1,19 @@
+import type { ScrollableMessageAreaProps } from '@wegent/collaboration/conversation'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import type { AssistantInteractionRequest } from '@wegent/collaboration'
 import type { WorkspaceFileOpenOptions } from '@/types/workspace-files'
-import { type PrivateHistorySource } from '@/features/collaboration-exp/private/privateConversationHistory'
+import { type PrivateHistorySource } from '@/lib/privateConversationHistory'
 import type { ConversationModelControls } from './conversationModelControls'
 import { type ReactNode } from 'react'
 import { type RequestUserInputPayload } from '@/components/chat/RequestUserInputCard'
 import type { ProjectWorkControls } from '@/components/chat/ChatInput'
 import type { ProjectWithTasks, RuntimeSendRequest, RuntimeTaskAddress } from '@/types/api'
 import type { RuntimeTaskComposerCreateOptions } from '@/types/workbench'
+import type { AssistantMessageMotion } from './assistantMessageMotion'
 export interface TemporaryChatPanelProps {
   currentProject: ProjectWithTasks | null
   source: RuntimeTaskAddress | null
+  catalogWorkspace?: Pick<RuntimeTaskAddress, 'deviceId' | 'workspacePath'> | null
   instanceId: string
   testId?: string
   initialInput?: string
@@ -42,7 +45,7 @@ export interface TemporaryChatPanelProps {
   onAddressChange?: (address: RuntimeTaskAddress | null) => void
   runtimeContext?: Pick<
     RuntimeSendRequest,
-    'cloudProjectId' | 'origin' | 'additionalContext' | 'conversationContext'
+    'cloudProjectId' | 'origin' | 'additionalContext' | 'conversationContext' | 'assistantPrompt'
   >
   sendEphemeral?: boolean
   emptyStateText?: string
@@ -50,9 +53,13 @@ export interface TemporaryChatPanelProps {
   showExecutionTools?: boolean
   showModelSelector?: boolean
   hideProcessing?: boolean
-  assistantMessageStyle?: 'plain' | 'bubble'
+  isAssistantView?: boolean
+  isDefaultAssistant?: boolean
+  initialAssistantMessageMotion?: AssistantMessageMotion
   markReadWhenActive?: boolean
   nativeConversation?: boolean
+  allowExecutionToolSwitch?: boolean
+  allowConversationToolSelection?: boolean
   allowMessagesDuringApproval?: boolean
   modelControls?: ConversationModelControls
   allowInitialGoal?: boolean
@@ -61,12 +68,21 @@ export interface TemporaryChatPanelProps {
   showWorkbenchBackground?: boolean
   collapseComposerWhenIdle?: boolean
   readOnly?: boolean
+  /** Keep approvals and user-input cards interactive even when readOnly hides the composer. */
+  allowRequestUserInput?: boolean
   active?: boolean
+  searchActive?: boolean
+  requireFindFocus?: boolean
   projectWork?: ProjectWorkControls
   showProjectWorkBar?: boolean
   projectWorkBarMiddleContext?: ReactNode
   projectWorkBarTrailingContext?: ReactNode
   composerHeader?: ReactNode
+  renderComposerToolbarLeading?(starterVisible: boolean): ReactNode
+  renderStarter?(composerTarget: HTMLElement | null, visible: boolean): ReactNode
+  starterOpen?: boolean
+  onValidSubmit?(): void
+  timelineItem?: ScrollableMessageAreaProps['timelineItem']
   contentFooter?: ReactNode
   renderMessageGaps?: (messages: WorkbenchMessage[]) => ReadonlyMap<string, ReactNode>
   onRestoreConversation?: () => void

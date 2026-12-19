@@ -13,11 +13,14 @@ interface TaskDetailScrollAreaProps {
   defaultEmbeddedBrowserLabel: string
   frameClassName?: string
   frameStyle?: CSSProperties
+  findSurfaceRef?: RefObject<HTMLDivElement | null>
   hasConversation: boolean
+  layoutResizing?: boolean
   overlay?: ReactNode
   scrollbarRef: RefObject<HTMLDivElement | null>
   showPageTopBar: boolean
   viewportRef: RefObject<HTMLDivElement | null>
+  viewportWidth?: number | null
 }
 
 export function TaskDetailScrollArea({
@@ -25,18 +28,24 @@ export function TaskDetailScrollArea({
   defaultEmbeddedBrowserLabel,
   frameClassName,
   frameStyle,
+  findSurfaceRef,
   hasConversation,
+  layoutResizing = false,
   overlay,
   scrollbarRef,
   showPageTopBar,
   viewportRef,
+  viewportWidth = null,
 }: TaskDetailScrollAreaProps) {
   const viewportId = useId()
   const { t } = useTranslation('common')
+  const lockViewportWidth = hasConversation && viewportWidth !== null && viewportWidth > 0
   return (
     <ScrollArea
+      ref={findSurfaceRef}
       type="auto"
       data-testid="desktop-workbench-scroll-frame"
+      data-conversation-find-surface={hasConversation ? '' : undefined}
       className={frameClassName}
       style={frameStyle}
     >
@@ -45,11 +54,17 @@ export function TaskDetailScrollArea({
         ref={viewportRef}
         data-testid="desktop-workbench-content"
         data-scroll-origin="top"
+        data-layout-resizing={layoutResizing ? 'true' : undefined}
         tabIndex={hasConversation ? 0 : undefined}
         data-embedded-browser-label={defaultEmbeddedBrowserLabel}
-        style={{ overflowX: 'hidden', overflowY: hasConversation ? 'auto' : 'hidden' }}
+        style={{
+          overflowX: 'hidden',
+          overflowY: hasConversation ? 'auto' : 'hidden',
+          ...(lockViewportWidth ? { width: `${viewportWidth}px` } : undefined),
+        }}
         className={cn(
-          'relative flex h-full min-w-0 flex-1 scrollbar-none [overflow-anchor:none]',
+          'relative flex h-full min-h-0 scrollbar-none [overflow-anchor:none]',
+          lockViewportWidth ? 'shrink-0' : 'min-w-0 flex-1',
           hasConversation && 'flex-col',
           showPageTopBar && 'pt-11'
         )}

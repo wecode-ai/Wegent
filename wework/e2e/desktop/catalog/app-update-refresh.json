@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 160000,
   "scenario": "./scenarios/app-upgrade.scenario.mjs",
   "scenarioOnly": true,

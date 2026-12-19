@@ -31,11 +31,22 @@ export function createUnownedDshCookieFixtures(protectedNames) {
 export async function prepareSmartAppCookieRegression(control, resultDir, installationId) {
   const mainOrigin = await control.command('getLocationOrigin', 'body')
   const client = await createDevtoolsClient(resultDir)
-  const targetFor = async (origin, type) => {
-    const targets = await client({ action: 'targets' })
-    const target = targets.find(item => item.type === type && item.url.startsWith(origin + '/'))
-    assert.ok(target, `Missing ${type} target for Smart app cookie verification`)
-    return target.id
+  const targetFor = async (origin, type, timeoutMs = 15_000) => {
+    const deadline = Date.now() + timeoutMs
+    let lastTargets = []
+    while (Date.now() < deadline) {
+      lastTargets = await client({ action: 'targets' })
+      const target = lastTargets.find(
+        item => item.type === type && item.url.startsWith(origin + '/')
+      )
+      if (target) return target.id
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    assert.fail(
+      `Missing ${type} target for Smart app cookie verification at ${origin} (targets=${JSON.stringify(
+        lastTargets.map(item => ({ type: item.type, url: item.url }))
+      )})`
+    )
   }
   const command = (target, method, params) => client({ action: 'command', target, method, params })
   const names = async target => {
@@ -120,22 +131,16 @@ export async function prepareSmartAppCookieRegression(control, resultDir, instal
       const url = await appUrl()
       const reopened = await targetFor(new URL(url).origin, 'webview')
       try {
-        assert.deepEqual(
-          await names(main),
+        // A newly assigned loopback port can reclaim a historical cookie name.
+        const reopenedName = cookieName(url)
+        const expectedNames = before =>
           [
-            ...mainBefore.filter(name => name !== oldName),
-            ...stale.map(cookie => cookie.name),
-            cookieName(url),
+            ...before.filter(name => name !== oldName && name !== reopenedName),
+            ...stale.map(cookie => cookie.name).filter(name => name !== reopenedName),
+            reopenedName,
           ].sort()
-        )
-        assert.deepEqual(
-          await names(reopened),
-          [
-            ...browserBefore.filter(name => name !== oldName),
-            ...stale.map(cookie => cookie.name),
-            cookieName(url),
-          ].sort()
-        )
+        assert.deepEqual(await names(main), expectedNames(mainBefore))
+        assert.deepEqual(await names(reopened), expectedNames(browserBefore))
         assert.equal(
           await pageStatus(reopened),
           200,

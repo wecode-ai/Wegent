@@ -18,7 +18,7 @@ export interface LocalExecutorCloudConnection {
   socketBaseUrl?: string
   isConnected: boolean
   token: string | null
-  user?: { id: number } | null
+  user?: { id: number; user_name?: string } | null
 }
 
 export interface LocalExecutorCloudConnectionResult {
@@ -99,7 +99,12 @@ export async function applyLocalExecutorCloudConnection(
           backendUrl,
           socketBaseUrl,
           authToken: token,
-          ...(user ? { authenticatedUserId: user.id } : {}),
+          ...(user
+            ? {
+                authenticatedUserId: user.id,
+                authenticatedUserName: user.user_name?.trim() || undefined,
+              }
+            : {}),
           runtimeAuthToken: runtimeToken.authToken,
           deviceType: 'app',
         }),

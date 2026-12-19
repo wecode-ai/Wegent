@@ -25,11 +25,14 @@ const SAFE_PROPERTY_NAMES = new Set([
   'enabled',
   'action',
   'identity',
+  'assistant_key',
+  'channel',
   'trigger',
   'result',
   'duration_ms',
 ])
 const SAFE_STRING_PROPERTY_PATTERNS = {
+  assistant_key: /^[a-f0-9]{64}$/,
   plugin_id: /^[a-z0-9][a-z0-9._-]{0,63}\/[a-z0-9][a-z0-9._-]{0,95}$/,
   startup_id: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
 }
@@ -78,6 +81,10 @@ export function validateRegistry(registry) {
       throw new Error('failureStages must not be empty')
     }
     for (const stage of operation.failureStages) assertSnakeCase(stage, 'failure stage')
+    if (operation.failureCodes !== undefined) {
+      assertArray(operation.failureCodes, 'failureCodes')
+      for (const code of operation.failureCodes) assertSnakeCase(code, 'failure code')
+    }
     for (const outcome of ['succeeded', 'failed']) {
       const eventName = operationEventName(registry.domain, operation.action, outcome)
       assertUnique(eventNames, eventName, 'duplicate event name')
@@ -135,6 +142,9 @@ export function buildCatalog(registry) {
           properties: [
             ...operation.publicProperties,
             { name: 'failure_stage', type: 'enum', values: operation.failureStages },
+            ...(operation.failureCodes
+              ? [{ name: 'error_code', type: 'enum', values: operation.failureCodes }]
+              : []),
           ],
           title: operation.name,
         },

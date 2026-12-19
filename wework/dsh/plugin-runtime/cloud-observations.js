@@ -1,3 +1,5 @@
+import { collectionOptions } from './connection-observations.js'
+
 /** The token authorizes only one Backend-owned source lease. */
 export function cloudObservationClient(backendUrl, collectorToken, fetchRequest = fetch) {
   const endpoint = new URL(`${backendUrl.replace(/\/+$/, '')}/api/runtime-observations/collector`)
@@ -28,7 +30,8 @@ export function cloudObservationClient(backendUrl, collectorToken, fetchRequest 
 
 /** A caller runs this inside the user's DSH sandbox with its read capability adapter. */
 export async function runCloudObservation(request, collect, { expectedOwnerId } = {}) {
-  const { observation, ownerId } = await request('read_lease')
+  const { observation, ownerId, includeReviewFeedback, reviewFeedbackSince } =
+    await request('read_lease')
   if (expectedOwnerId !== undefined && ownerId !== expectedOwnerId)
     throw Object.assign(new Error('Observation account changed'), {
       code: 'observation_owner_changed',
@@ -56,9 +59,14 @@ export async function runCloudObservation(request, collect, { expectedOwnerId } 
     page = await collect(
       observation.source.providerId,
       {
+        observationId: observation.id,
         source: observation.source,
         checkpoint: observation.checkpoint,
-        force: observation.lease.forceVersion > observation.collectedForceVersion,
+        ...collectionOptions({
+          force: observation.lease.forceVersion > observation.collectedForceVersion,
+          includeReviewFeedback,
+          reviewFeedbackSince,
+        }),
       },
       collection.signal
     )

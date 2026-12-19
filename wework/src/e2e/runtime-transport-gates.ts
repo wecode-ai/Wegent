@@ -8,9 +8,13 @@ export interface RuntimeTransportGateRule {
   kind: 'request' | 'response' | 'event'
   name: string
   where?: Match[]
+  // Match the initial snapshot without narrowing later deliveries for the same target.
+  firstWhere?: Match[]
   hold?: boolean
   holdFollowing?: boolean
   drop?: boolean
+  rejectRequest?: string
+  afterReload?: boolean
 }
 
 interface Capture {
@@ -26,9 +30,25 @@ const gates = new Map<
   string,
   { rule: RuntimeTransportGateRule; capture?: Capture; following: Array<() => void> }
 >()
+const reloadGateKey = 'wework.e2e.runtimeTransportGatesAfterReload'
+let restoredReloadGates = false
+
+function restoreReloadGates() {
+  if (restoredReloadGates) return
+  restoredReloadGates = true
+  const queued = globalThis.sessionStorage?.getItem(reloadGateKey)
+  if (!queued) return
+  sessionStorage.removeItem(reloadGateKey)
+  for (const rule of JSON.parse(queued) as RuntimeTransportGateRule[])
+    gates.set(rule.id, { rule, following: [] })
+}
+
+function isE2E(): boolean {
+  return import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true'
+}
 
 function requireE2E(): void {
-  if (import.meta.env.MODE !== 'e2e' && import.meta.env.VITE_WEWORK_E2E !== 'true') {
+  if (!isE2E()) {
     throw new Error('Runtime transport gates are only available in E2E mode')
   }
 }
@@ -49,12 +69,31 @@ function valuesAt(value: unknown, path: string[]): unknown[] {
   return valuesAt(record[path[0]], path.slice(1))
 }
 
+function matches(value: unknown, conditions: Match[] = []): boolean {
+  return conditions.every(match =>
+    valuesAt(value, match.path.split('.')).some(found => found === match.equals)
+  )
+}
+
 export function armRuntimeTransportGate(rule: RuntimeTransportGateRule): void {
   requireE2E()
+  restoreReloadGates()
   if (rule.drop && rule.kind !== 'response') {
     throw new Error('Dropped runtime transport gates must target responses')
   }
+  if (rule.rejectRequest && (rule.kind !== 'request' || rule.holdFollowing)) {
+    throw new Error('Request rejection gates must target a single request')
+  }
   if (gates.has(rule.id)) throw new Error(`Duplicate runtime gate: ${rule.id}`)
+  if (rule.afterReload) {
+    const queued = JSON.parse(
+      sessionStorage.getItem(reloadGateKey) ?? '[]'
+    ) as RuntimeTransportGateRule[]
+    if (queued.some(candidate => candidate.id === rule.id))
+      throw new Error(`Duplicate runtime gate: ${rule.id}`)
+    sessionStorage.setItem(reloadGateKey, JSON.stringify([...queued, rule]))
+    return
+  }
   gates.set(rule.id, { rule, following: [] })
 }
 
@@ -64,17 +103,19 @@ export function deliverRuntimeTransport(
   name: string,
   value: unknown,
   deliver: () => void,
-  drop?: () => void
+  onDrop?: (message?: string) => void
 ): void {
+  if (!isE2E()) return deliver()
+  restoreReloadGates()
   const gate = [...gates.values()].find(
     candidate =>
       candidate.rule.kind === kind &&
       candidate.rule.name === name &&
-      ((!candidate.capture &&
-        (candidate.rule.where ?? []).every(match =>
-          valuesAt(value, match.path.split('.')).some(found => found === match.equals)
-        )) ||
-        (candidate.capture && candidate.rule.holdFollowing === true))
+      matches(value, candidate.rule.where) &&
+      (candidate.capture
+        ? candidate.rule.holdFollowing === true &&
+          valuesAt(value, ['deviceId'])[0] === valuesAt(candidate.capture.value, ['deviceId'])[0]
+        : matches(value, candidate.rule.firstWhere))
   )
   if (!gate) return deliver()
   if (gate.capture) {
@@ -86,32 +127,51 @@ export function deliverRuntimeTransport(
     capturedAt: performance.now(),
     deliveries: 0,
     deliver() {
+      if (gate.rule.drop || gate.rule.rejectRequest) {
+        if (capture.dropped) return
+        if (!onDrop) throw new Error(`Runtime gate ${gate.rule.id} requires a drop handler`)
+        capture.dropped = true
+        onDrop(gate.rule.rejectRequest)
+        return
+      }
       capture.deliveredAt = performance.now()
       capture.deliveries += 1
       deliver()
     },
   }
   gate.capture = capture
-  if (gate.rule.drop) {
-    if (!drop) throw new Error(`Runtime gate ${gate.rule.id} requires a drop handler`)
-    capture.dropped = true
-    drop()
-    return
-  }
-  if (gate.rule.hold === false) capture.deliver()
+  if (
+    gate.rule.hold === false ||
+    gate.rule.drop ||
+    (gate.rule.rejectRequest && gate.rule.hold !== true)
+  )
+    capture.deliver()
+}
+
+export function gateRuntimeRequest(
+  method: string,
+  params: Record<string, unknown>,
+  deviceId?: string
+): Promise<void> {
+  return new Promise((resolve, reject) =>
+    deliverRuntimeTransport('request', method, { params, deviceId }, resolve, message =>
+      reject(new Error(message))
+    )
+  )
 }
 
 export function gateRuntimeResponse<T>(
   method: string,
   params: Record<string, unknown>,
   result: T,
-  dropError?: () => Error
+  dropError?: () => Error,
+  context?: { deviceId?: string }
 ): Promise<T> {
   return new Promise((resolve, reject) =>
     deliverRuntimeTransport(
       'response',
       method,
-      { params, result },
+      { params, result, ...context },
       () => resolve(result),
       dropError ? () => reject(dropError()) : undefined
     )
@@ -140,6 +200,14 @@ export function releaseRuntimeTransportGate(id: string): void {
 
 export function resetRuntimeTransportGates(keep: string[] = []): void {
   requireE2E()
+  const stored = globalThis.sessionStorage?.getItem(reloadGateKey)
+  if (stored) {
+    const queued = (JSON.parse(stored) as RuntimeTransportGateRule[]).filter(rule =>
+      keep.includes(rule.id)
+    )
+    if (queued.length) sessionStorage.setItem(reloadGateKey, JSON.stringify(queued))
+    else sessionStorage.removeItem(reloadGateKey)
+  }
   for (const [id, { capture, following }] of gates) {
     if (keep.includes(id)) continue
     if (capture && !capture.dropped && !capture.deliveries) capture.deliver()

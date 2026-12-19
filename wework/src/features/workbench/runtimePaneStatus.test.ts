@@ -1,9 +1,9 @@
 // @vitest-environment node
 
 import type { RuntimeTaskAddress, RuntimeTaskSummary } from '@/types/api'
-import type { WorkbenchMessage } from '@/types/workbench'
+import type { RuntimeConversationTurn, WorkbenchMessage } from '@/types/workbench'
 import { describe, expect, test } from 'vitest'
-import { deriveRuntimePaneStatus } from './runtimePaneStatus'
+import { deriveRuntimePaneStatus, persistentTurnTiming } from './runtimePaneStatus'
 import { RuntimeTaskMachine } from './runtimeTaskLifecycle/RuntimeTaskMachine'
 
 const runtimeAddress: RuntimeTaskAddress = {
@@ -44,6 +44,88 @@ function statusFor(machine: RuntimeTaskMachine, messages: WorkbenchMessage[] = [
 }
 
 describe('runtime pane status from task lifecycle machine', () => {
+  test('tracks only the active persistent turn across sleep, wake and settlement', () => {
+    const machine = new RuntimeTaskMachine(runtimeAddress)
+    const turn: RuntimeConversationTurn = { id: 't1', items: [], status: 'streaming' }
+    const timing = () => persistentTurnTiming(machine.getSnapshot(), turn)
+    machine.dispatch({
+      type: 'executor_snapshot_received',
+      address: runtimeAddress,
+      task: task({
+        modelSelection: { modelName: 'gpt-6.3-astra', options: { reasoning: 'persistent' } },
+      }),
+    })
+    expect(timing()).toBeNull()
+    expect(statusFor(machine).isPersistentTurnActive).toBe(false)
+    machine.dispatch({ type: 'send_requested' })
+    expect(statusFor(machine).isPersistentTurnActive).toBe(false)
+    machine.dispatch({ type: 'send_accepted' })
+    expect(statusFor(machine).isPersistentTurnActive).toBe(true)
+    expect(timing()).toBeNull()
+    machine.dispatch({ type: 'turn_started', turnId: 't1' })
+    expect(statusFor(machine).isPersistentTurnActive).toBe(true)
+    const working = timing()
+    expect(working?.state).toBe('working')
+    expect(persistentTurnTiming(machine.getSnapshot(), { ...turn }, working)).toBe(working)
+    expect(
+      persistentTurnTiming(machine.getSnapshot(), { ...turn, id: 'previous' }, working)
+    ).toBeNull()
+    const sleep = {
+      type: 'tool' as const,
+      id: 'sleep-1',
+      subtaskId: 't1',
+      toolName: 'sleep',
+      createdAt: 10,
+    }
+    turn.items = [{ id: sleep.id, type: 'block', block: { ...sleep, status: 'streaming' } }]
+    expect(timing()).toEqual({ state: 'sleeping', wakeAt: undefined })
+    turn.items = [
+      {
+        id: sleep.id,
+        type: 'block',
+        block: { ...sleep, status: 'pending', toolInput: { duration_ms: 4_000 } },
+      },
+    ]
+    const sleeping = persistentTurnTiming(machine.getSnapshot(), turn, working)
+    expect(sleeping).toEqual({ state: 'sleeping', wakeAt: 4_010 })
+    expect(persistentTurnTiming(machine.getSnapshot(), { ...turn }, sleeping)).toBe(sleeping)
+    expect(statusFor(machine).isPersistentTurnActive).toBe(true)
+    turn.items = [
+      ...turn.items,
+      {
+        id: 'guidance-during-sleep',
+        type: 'user_message',
+        message: {
+          id: 'guidance-during-sleep',
+          role: 'user',
+          content: 'Check once awake',
+          status: 'pending',
+          runtimeGuidance: true,
+          createdAt: '2026-07-02T00:00:01.000Z',
+        },
+      },
+    ]
+    expect(persistentTurnTiming(machine.getSnapshot(), turn, sleeping)).toBe(sleeping)
+    turn.items = [
+      { id: sleep.id, type: 'block', block: { ...sleep, status: 'done' } },
+      turn.items[1],
+    ]
+    expect(persistentTurnTiming(machine.getSnapshot(), turn, sleeping)?.state).toBe('working')
+    machine.dispatch({ type: 'turn_settled', turnId: 't1', outcome: 'succeeded' })
+    expect(timing()).toBeNull()
+    expect(statusFor(machine).isPersistentTurnActive).toBe(false)
+    machine.dispatch({
+      type: 'executor_snapshot_received',
+      address: runtimeAddress,
+      task: task({
+        modelSelection: { modelName: 'gpt-6.3-astra', options: { reasoning: 'high' } },
+      }),
+    })
+    machine.dispatch({ type: 'turn_started', turnId: 't2' })
+    expect(statusFor(machine).isPersistentTurnActive).toBe(false)
+    expect(persistentTurnTiming(machine.getSnapshot(), { ...turn, id: 't2', items: [] })).toBeNull()
+  })
+
   test('distinguishes optimistic task creation from sending in an existing task', () => {
     const machine = new RuntimeTaskMachine(runtimeAddress)
     machine.dispatch({ type: 'send_requested' })
@@ -164,5 +246,34 @@ describe('runtime pane status from task lifecycle machine', () => {
     expect(status.taskExecution.running).toBe(true)
     expect(status.isBusy).toBe(true)
     expect(status.canSendQueuedMessage).toBe(false)
+  })
+
+  test('reports submitting and waiting while a blank pane user message is pending preparation', () => {
+    const pendingUserMessage: WorkbenchMessage = {
+      id: 'runtime-local-pane-pending',
+      role: 'user',
+      content: 'Start a new blank chat',
+      status: 'pending',
+      createdAt: '2026-07-02T00:00:00.000Z',
+    }
+    const pending = deriveRuntimePaneStatus({
+      messages: [pendingUserMessage],
+      currentRuntimeTask: null,
+      lifecycle: null,
+    })
+    expect(pending.sendPhase).toBe('submitting')
+    expect(pending.isSubmitting).toBe(true)
+    expect(pending.isWaitingForAssistantIndicator).toBe(true)
+    expect(pending.isBusy).toBe(false)
+    expect(pending.isCreatingTask).toBe(false)
+
+    const settled = deriveRuntimePaneStatus({
+      messages: [{ ...pendingUserMessage, status: 'done' }],
+      currentRuntimeTask: null,
+      lifecycle: null,
+    })
+    expect(settled.sendPhase).toBe('idle')
+    expect(settled.isSubmitting).toBe(false)
+    expect(settled.isWaitingForAssistantIndicator).toBe(false)
   })
 })

@@ -1,9 +1,10 @@
+import { supportsRuntimeCapability } from '@/providers'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { ModelSelectionConfig } from '@/types/api'
 import {
   cancellableTextGeneration,
   textGenerationRequest,
-} from '@/features/reply-predictions/textGenerationCancellation'
+} from '@/api/runtime/textGenerationCancellation'
 
 export function createReplyPredictionApi(
   request: <T>(method: string, params: Record<string, unknown>, signal?: AbortSignal) => Promise<T>,
@@ -14,6 +15,14 @@ export function createReplyPredictionApi(
   return {
     predict(data) {
       return cancellableTextGeneration(data.signal, 30000, async signal => {
+        const runtime = data.address.runtime ?? data.address.runtimeHandle?.runtime
+        if (
+          typeof runtime === 'string' &&
+          runtime &&
+          !supportsRuntimeCapability(runtime, 'supportsReplyPrediction')
+        ) {
+          return { suggestion: null }
+        }
         const modelConfig = await resolveModelConfig(data.modelSelection)
         signal.throwIfAborted()
         const requestId = `reply-prediction-${crypto.randomUUID()}`

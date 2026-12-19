@@ -103,10 +103,27 @@ test('the Cloud workflow command accepts populated and empty classifier matrices
         .sort()
     assert.deepEqual(selected(balanced), selected(original))
     assert(balanced.include.every((entry) => entry.segments.length > 0))
+    const startPeers = new Set([
+      'plugin-package-integrity-recovery',
+      'plugin-periodic-reconcile',
+      'plugin-runtime-path-recovery',
+      'stand-in-sharing',
+    ])
+    for (const entry of balanced.include) {
+      const peers = entry.segments.split(',').filter((checkpoint) => startPeers.has(checkpoint))
+      assert.ok(peers.length <= 1, `${entry.id} co-locates Cloud cold starts: ${peers.join(", ")}`)
+    }
+    if (selected(original).includes('plugin-write-coordination')) {
+      const coordination = balanced.include.find((entry) =>
+        entry.segments.split(',').includes('plugin-write-coordination'),
+      )
+      assert.equal(coordination.segments, 'plugin-write-coordination')
+      assert.equal(balanced.include.length, Math.ceil(original.include.length * 1.5))
+    }
   }
 })
 
-test('Linux balancing reuses the history runner without changing coverage, runners or exclusive benchmarks', () => {
+test('Linux balancing isolates history without changing coverage, runners or exclusive benchmarks', () => {
   const original = JSON.parse(matrices.wework_desktop_core_e2e_matrix)
   const snapshot = JSON.stringify(original)
   const balanced = balanceLinuxCoreMatrix(original)
@@ -136,12 +153,7 @@ test('Linux balancing reuses the history runner without changing coverage, runne
   const historyShard = balanced.include
     .find((entry) => entry.id === 'core-6')
     .segments.split(',')
-  assert.equal(historyShard[0], LINUX_CORE_HISTORY_CHECKPOINT)
-  assert(historyShard.length > 1)
-  for (const checkpoint of historyShard.slice(1)) {
-    assert(!isResourceExclusiveCheckpoint(checkpoint, true))
-    assert(measurements.scopes.core[checkpoint] > 0)
-  }
+  assert.deepEqual(historyShard, [LINUX_CORE_HISTORY_CHECKPOINT])
   for (const [id, checkpoint] of [
     ['core-9', 'human-interactions-hidden'],
     ['core-10', 'collaboration-shared-core'],
@@ -163,10 +175,14 @@ test('Linux balancing reuses the history runner without changing coverage, runne
   const step = workflow.jobs.changes.steps.find(
     (step) => step.id === 'linux-matrix',
   )
-  assert.match(step.run, /order-wework-linux-e2e.mjs --balance-core/)
+  assert.match(step.run, /order-wework-linux-e2e.mjs --balance-linux/)
   assert.equal(
     workflow.jobs.changes.outputs.wework_desktop_core_e2e_matrix,
-    '${{ steps.linux-matrix.outputs.matrix }}',
+    '${{ steps.linux-matrix.outputs.core }}',
+  )
+  assert.equal(
+    workflow.jobs.changes.outputs.wework_desktop_cloud_e2e_matrix,
+    '${{ steps.linux-matrix.outputs.cloud }}',
   )
   const windows = workflow.jobs.changes.steps.find(
     (step) => step.id === 'windows-matrix',
@@ -177,22 +193,49 @@ test('Linux balancing reuses the history runner without changing coverage, runne
   )
 })
 
-test('changes to Linux scheduling or MinIO setup select the existing desktop suites', () => {
+test('Linux scheduling runs desktop smoke coverage and MinIO setup retains full suites', () => {
   for (const path of [
     '.github/ci/wework-linux-checkpoint-durations.json',
     '.github/scripts/order-wework-linux-e2e.mjs',
     '.github/scripts/order-wework-linux-e2e.test.mjs',
-    '.github/actions/setup-minio-e2e/action.yml',
-    '.github/actions/build-minio-e2e/action.yml',
   ]) {
     const outputs = classifiedMatrices([path])
-    assert.deepEqual(outputs, matrices, path)
+    assert.deepEqual(
+      JSON.parse(outputs.wework_desktop_core_e2e_matrix).include.map(({ segments }) => segments),
+      ['release-package-startup,native-lifecycle'],
+      path,
+    )
+    assert.deepEqual(
+      JSON.parse(outputs.wework_desktop_cloud_e2e_matrix).include.map(({ segments }) => segments),
+      ['plugin-runtime-route-refresh'],
+      path,
+    )
     const result = classifiedMatrices(
       [path],
       '.github/scripts/classify-ci-changes.sh',
     )
     assert.equal(result.wework_e2e, 'true', path)
   }
+  for (const path of [
+    '.github/actions/setup-minio-e2e/action.yml',
+    '.github/actions/build-minio-e2e/action.yml',
+  ]) assert.deepEqual(classifiedMatrices([path]), matrices, path)
+  const storage = classifiedMatrices(['wework/e2e/desktop/modules/real-object-storage.mjs'])
+  assert.ok(
+    JSON.parse(storage.wework_desktop_core_e2e_matrix).include.some(({ segments }) =>
+      segments.split(',').includes('transcript-sync'),
+    ),
+  )
+  const helper = classifiedMatrices(['wework/e2e/desktop/modules/shared.mjs'])
+  const core = JSON.parse(helper.wework_desktop_core_e2e_matrix).include
+  assert.deepEqual(
+    core.flatMap(({ segments }) => segments.split(',')).sort(),
+    ['device-artifact-declaration', 'embedded-browser', 'native-lifecycle'],
+  )
+  assert.deepEqual(
+    JSON.parse(helper.wework_desktop_cloud_e2e_matrix).include.map(({ segments }) => segments),
+    ['plugin-runtime-route-refresh'],
+  )
 })
 
 function completionSeconds(checkpoints, seconds) {
@@ -210,7 +253,7 @@ function completionSeconds(checkpoints, seconds) {
   return exclusiveSeconds + Math.max(...workers)
 }
 
-test('reuses the existing history runner after its isolated checkpoint', async () => {
+test('assigns parallel work to other runners when history already takes most of the budget', async () => {
   const checkpoints = [
     'codex-native-catalog',
     'collaboration-personal-issues',
@@ -241,17 +284,13 @@ test('reuses the existing history runner after its isolated checkpoint', async (
     ],
   }
   const seconds = Object.fromEntries(
-    [...checkpoints, history].map((checkpoint) => [checkpoint, 100]),
+    [...checkpoints, history].map((checkpoint) => [checkpoint, checkpoint === history ? 475 : 100]),
   )
   const balanced = balanceLinuxCoreMatrix(matrix, seconds)
   const tail = balanced.include
     .find((entry) => entry.id === 'core-6')
     .segments.split(',')
-  assert.equal(tail[0], history)
-  assert(
-    tail.length > 1,
-    'the history runner should execute work after history',
-  )
+  assert.deepEqual(tail, [history])
   const peak = (value) =>
     Math.max(
       ...value.include
@@ -263,7 +302,7 @@ test('reuses the existing history runner after its isolated checkpoint', async (
           ),
         ),
     )
-  assert(peak(balanced) < peak(matrix))
+  assert.equal(peak(balanced), seconds[history])
   for (const id of ['core-9', 'core-10'])
     assert.deepEqual(
       balanced.include.find((entry) => entry.id === id),
@@ -273,7 +312,7 @@ test('reuses the existing history runner after its isolated checkpoint', async (
   const events = []
   await runWithCheckpointResources({
     // Prove isolation even when the CLI order is not already history-first.
-    checkpoints: [...tail.slice(1), history],
+    checkpoints: [checkpoints[0], history],
     workerCount: 4,
     resourceFor: () => [],
     exclusiveFor: (checkpoint) =>
@@ -288,7 +327,7 @@ test('reuses the existing history runner after its isolated checkpoint', async (
     ['start', history],
     ['end', history],
   ])
-  assert.equal(events.length, 2 * tail.length)
+  assert.equal(events.length, 4)
   assert(!isResourceExclusiveCheckpoint(history))
   for (const checkpoint of RESOURCE_EXCLUSIVE_CHECKPOINTS) {
     assert(isResourceExclusiveCheckpoint(checkpoint))
@@ -347,7 +386,7 @@ test('balancing distributes the four-worker tail across existing Core runners', 
       {
         id: 'core-1',
         segments:
-          'plugin-development,harness-app-lifecycle,harness-app-models,temporary-chat,core-task-flow',
+          'plugin-development,harness-app-lifecycle,harness-app-models,temporary-chat,archived-fork-cleanup',
       },
       { id: 'core-2', segments: 'codex-native-catalog' },
       { id: 'core-6', segments: 'running-conversation-history' },
@@ -385,6 +424,33 @@ test('balancing distributes the four-worker tail across existing Core runners', 
       .sort(),
   )
   assert.deepEqual(balanceLinuxCoreMatrix(balanced, seconds), balanced)
+})
+
+test('Cloud balancing fills idle workers beside one long checkpoint', () => {
+  const seconds = {
+    'conversation-state': 680,
+    'model-routing': 350,
+    'stand-in-model-catalog': 320,
+    'stand-in-plugin-bridge': 300,
+    'workspace-attachments': 260,
+    'stand-in': 220,
+    'stand-in-email': 220,
+    'stand-in-mcp': 100,
+  }
+  const checkpoints = Object.keys(seconds)
+  const matrix = {
+    include: [
+      { id: 'cloud-1', segments: checkpoints.slice(0, 4).join(',') },
+      { id: 'cloud-2', segments: checkpoints.slice(4).join(',') },
+    ],
+  }
+  const balanced = balanceLinuxCoreMatrix(matrix, seconds, 1, 'cloud')
+  const assignments = balanced.include.map((entry) => entry.segments.split(','))
+  assert.deepEqual(assignments.flat().sort(), checkpoints.sort())
+  for (const selected of assignments) {
+    assert.equal(selected.length, measurements.workers)
+    assert.equal(selected.filter((checkpoint) => seconds[checkpoint] >= 280).length, 2)
+  }
 })
 
 test('ordering preserves every selected checkpoint in its existing shard and runner budget', () => {
@@ -608,7 +674,20 @@ test('one existing producer builds MinIO for exactly the consumers that need it 
       required.push({ scope, segment: match[1] })
     }
   }
-  assert.equal(required.length, 7)
+  const windows = workflow.jobs['wework-desktop-windows-core-e2e'].steps
+  for (const name of [
+    'Restore real object storage for Issue MCP E2E',
+    'Set up Go for real object storage',
+    'Build real object storage',
+    'Enable real object storage',
+  ]) {
+    const step = windows.find((step) => step.name === name)
+    assert.match(step?.if ?? '', /contains\(matrix.segments, 'transcript-sync'\)/, name)
+  }
+  assert.equal(required.length, 8)
+  assert.ok(
+    required.some(({ scope, segment }) => scope === 'core' && segment === 'transcript-sync'),
+  )
   assert.ok(
     required.some(
       ({ scope, segment }) =>

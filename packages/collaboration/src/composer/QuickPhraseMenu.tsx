@@ -1,22 +1,34 @@
-import type { QuickPhrase } from '@wegent/chat-core/composer-quick-phrases'
-import { File, FileText, MessageSquareText, Settings } from 'lucide-react'
+import type {
+  QuickPhrase,
+  QuickPhraseEntry,
+  QuickPhraseGroup,
+} from '@wegent/chat-core/composer-quick-phrases'
+import { File, FileText, ListOrdered, MessageSquareText, Settings } from 'lucide-react'
 import { useState } from 'react'
 import { composerIconActionDensity } from '../controls/recipes'
-import { SearchableSelect } from '../controls/SearchableSelect'
+import { SearchableSelect, type SearchableSelectAction } from '../controls/SearchableSelect'
 import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
 
+export interface MessageSequenceMenu {
+  hasDraft: boolean
+  onOpen?(): void
+  onSelectGroup(group: QuickPhraseGroup): void
+}
+
 export interface QuickPhraseMenuProps {
   translate: CollaborationTranslate
-  globalPhrases: QuickPhrase[]
+  globalPhrases: QuickPhraseEntry[]
   attachmentUrl?: (path: string) => string | undefined
-  onRemoveStash?: (phrase: QuickPhrase) => Promise<void>
+  onRemoveStash?: (phrase: QuickPhraseEntry) => Promise<void>
   onClearStash?: () => Promise<void>
   onManage?: () => void
   disabled?: boolean
   compact?: boolean
+  testId?: string
   projectPhrases?: QuickPhrase[]
   onSelect: (phrase: QuickPhrase) => void
+  messageSequence?: MessageSequenceMenu
 }
 
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif'])
@@ -57,7 +69,7 @@ function StashPreview({
   phrase,
   attachmentUrl,
 }: {
-  phrase: QuickPhrase
+  phrase: QuickPhraseEntry
   attachmentUrl?: QuickPhraseMenuProps['attachmentUrl']
 }) {
   const paths = phrase.attachmentPaths ?? []
@@ -102,28 +114,36 @@ export function QuickPhraseMenu({
   onManage,
   disabled,
   compact,
+  testId = 'quick-phrase-button',
   projectPhrases = [],
   onSelect,
+  messageSequence,
 }: QuickPhraseMenuProps) {
   const [open, setOpen] = useState(false)
-  const [previewedStash, setPreviewedStash] = useState<QuickPhrase | null>(null)
+  const [previewedStash, setPreviewedStash] = useState<QuickPhraseEntry | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionPending, setActionPending] = useState(false)
-  const stashed = globalPhrases.filter(phrase => phrase.id.startsWith('stash-'))
+  const visibleGlobalPhrases = open
+    ? messageSequence
+      ? globalPhrases
+      : globalPhrases.filter(phrase => !phrase.steps)
+    : []
+  const visibleProjectPhrases = open ? projectPhrases : []
+  const stashed = visibleGlobalPhrases.filter(phrase => phrase.id.startsWith('stash-'))
   const entries = [
     ...stashed.map(phrase => ({
       phrase,
       value: `global:${phrase.id}`,
       group: t('workbench.quick_phrases_stash', '暂存区'),
     })),
-    ...projectPhrases
+    ...visibleProjectPhrases
       .filter(phrase => !phrase.id.startsWith('stash-'))
       .map(phrase => ({
         phrase,
         value: `project:${phrase.id}`,
         group: t('workbench.project_quick_phrases_title', '项目快捷短语'),
       })),
-    ...globalPhrases
+    ...visibleGlobalPhrases
       .filter(phrase => !phrase.id.startsWith('stash-'))
       .map(phrase => ({
         phrase,
@@ -144,6 +164,25 @@ export function QuickPhraseMenu({
       setActionPending(false)
     }
   }
+  const actions: SearchableSelectAction[] = []
+  if (messageSequence?.onOpen) {
+    actions.push({
+      testId: 'composer-message-sequence',
+      label: messageSequence.hasDraft
+        ? t('workbench.message_sequence_resume', '继续编辑消息组…')
+        : t('workbench.message_sequence_open', '按顺序发送…'),
+      icon: <ListOrdered aria-hidden="true" className="h-4 w-4" />,
+      onSelect: messageSequence.onOpen,
+    })
+  }
+  if (onManage) {
+    actions.push({
+      testId: 'manage-quick-phrases-button',
+      label: t('workbench.quick_phrases_manage', '管理快捷短语…'),
+      icon: <Settings aria-hidden="true" className="h-4 w-4" />,
+      onSelect: onManage,
+    })
+  }
   return (
     <SearchableSelect
       density="dense"
@@ -157,7 +196,7 @@ export function QuickPhraseMenu({
         if (!next) setPreviewedStash(null)
       }}
       autoHighlight="always"
-      testId="quick-phrase-button"
+      testId={testId}
       menuTestId="quick-phrase-menu"
       searchTestId="quick-phrase-search-input"
       accessibleLabel={t('workbench.quick_phrases', '快捷短语')}
@@ -172,11 +211,14 @@ export function QuickPhraseMenu({
       options={entries.map(({ phrase, value, group }) => ({
         value,
         label: phrase.title,
-        description:
-          phrase.content ||
-          t('workbench.quick_phrase_attachment_count', '{{count}} 个附件', {
-            count: phrase.attachmentPaths?.length ?? 0,
-          }),
+        description: phrase.steps
+          ? t('workbench.quick_phrase_message_count', '{{count}} 条消息', {
+              count: phrase.steps.length,
+            })
+          : phrase.content ||
+            t('workbench.quick_phrase_attachment_count', '{{count}} 个附件', {
+              count: phrase.attachmentPaths?.length ?? 0,
+            }),
         group,
         testId: phrase.id.startsWith('stash-')
           ? `quick-phrase-stash-${phrase.id}`
@@ -199,7 +241,8 @@ export function QuickPhraseMenu({
       }}
       onChange={value => {
         const phrase = entries.find(entry => entry.value === value)?.phrase
-        if (phrase) onSelect(phrase)
+        if (phrase?.steps) messageSequence?.onSelectGroup(phrase)
+        else if (phrase) onSelect(phrase)
         setOpen(false)
       }}
       searchStatus={
@@ -243,18 +286,7 @@ export function QuickPhraseMenu({
           </div>
         ) : undefined
       }
-      actions={
-        onManage
-          ? [
-              {
-                testId: 'manage-quick-phrases-button',
-                label: t('workbench.quick_phrases_manage', '管理快捷短语…'),
-                icon: <Settings aria-hidden="true" className="h-4 w-4" />,
-                onSelect: onManage,
-              },
-            ]
-          : []
-      }
+      actions={actions}
     />
   )
 }

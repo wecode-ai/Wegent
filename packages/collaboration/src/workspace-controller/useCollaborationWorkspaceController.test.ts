@@ -7,7 +7,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SharedWorkspaceApi } from "../ports/SharedWorkspaceApi";
 import type {
   CollaborationAssignment,
-  CollaborationAttachment,
   CollaborationComment,
   CollaborationIssue,
   CollaborationProject,
@@ -55,17 +54,6 @@ const issue: CollaborationIssue = {
   created_at: "2026-09-10T00:00:00Z",
   updated_at: "2026-09-10T00:00:00Z",
   completed_at: null,
-};
-
-const attachment: CollaborationAttachment = {
-  id: "attachment-1",
-  loop_item_id: issue.id,
-  display_name: "proof.txt",
-  content_type: "text/plain",
-  size_bytes: 5,
-  created_by_user_id: 1,
-  created_at: "2026-09-10T00:00:00Z",
-  markdown_url: "/attachments/attachment-1",
 };
 
 const comment: CollaborationComment = {
@@ -131,7 +119,7 @@ function createApi() {
       list: vi.fn().mockResolvedValue([]),
     },
     attachments: {
-      list: vi.fn().mockResolvedValue([attachment]),
+      list: vi.fn().mockResolvedValue([]),
     },
     comments: {
       list: vi.fn().mockResolvedValue([comment]),
@@ -176,6 +164,7 @@ describe("collaboration workspace controller", () => {
     },
     myWorkEnabled = false,
     deferDispatch = false,
+    loadDefaultIssueCollections = true,
   ) {
     const dispatch = (action: CollaborationWorkspaceControllerAction) => {
       actions.push(action);
@@ -188,6 +177,7 @@ describe("collaboration workspace controller", () => {
       commands: createCollaborationWorkspaceControllerCommands({
         api,
         myWorkEnabled,
+        loadDefaultIssueCollections,
         messages: {
           loadFailed: "load failed",
           saveFailed: "save failed",
@@ -564,19 +554,19 @@ describe("collaboration workspace controller", () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
-  it("loads the selected issue, attachments and comments as one detail snapshot", async () => {
+  it("loads the selected issue and activity without preloading attachments", async () => {
     const { api, commands } = createController();
 
     await commands.loadSelectedIssue(issue.id);
 
     expect(api.issues.get).toHaveBeenCalledWith(issue.id);
-    expect(api.attachments.list).toHaveBeenCalledWith(issue.id);
+    expect(api.attachments.list).not.toHaveBeenCalled();
     expect(api.comments.list).toHaveBeenCalledWith(issue.id);
     expect(api.executions.list).toHaveBeenCalledWith(project.id, {
       includeTerminal: true,
+      issueId: issue.id,
     });
     expect(state.selectedIssue).toEqual(issue);
-    expect(state.attachments).toEqual([attachment]);
     expect(state.comments).toEqual([comment]);
   });
 
@@ -621,8 +611,9 @@ describe("collaboration workspace controller", () => {
     expect(state.selectedIssue?.is_unread).toBe(true);
     expect(state.error).toBeNull();
     await commands.markIssueRead(unread);
-    expect(state.error).toBe("save failed");
-    expect(notify).toHaveBeenCalledWith("save failed", "error");
+    expect(state.selectedIssue?.is_unread).toBe(true);
+    expect(state.error).toBeNull();
+    expect(notify).not.toHaveBeenCalled();
     await commands.markIssueRead(unread);
     expect(state.selectedIssue?.is_unread).toBe(false);
   });
@@ -817,13 +808,76 @@ describe("collaboration workspace controller", () => {
     const load = commands.loadSelectedIssue(issue.id);
 
     expect(state.selectedIssue).toEqual(issue);
-    expect(state.attachments).toEqual([]);
     expect(state.comments).toEqual([]);
 
     issueResponse.resolve(issue);
     await load;
-    expect(state.attachments).toEqual([attachment]);
     expect(state.comments).toEqual([comment]);
+  });
+
+  it("retries a failed description load and shows the body before comments finish", async () => {
+    const summary = { ...issue, description: "", detail_loaded: false };
+    const detail = { ...summary, description: "Issue body", detail_loaded: true };
+    const comments = deferred<CollaborationComment[]>();
+    const api = createApi();
+    vi.mocked(api.issues.get)
+      .mockRejectedValueOnce(new Error("Detail unavailable"))
+      .mockResolvedValueOnce(detail);
+    vi.mocked(api.comments.list).mockReturnValueOnce(comments.promise);
+    const { commands } = createController(api);
+    state = { ...state, project, issues: [summary] };
+
+    await commands.loadSelectedIssue(issue.id);
+    expect(state.selectedIssue).toEqual(summary);
+    expect(state.selectedIssueLoad).toEqual({ issueId: issue.id, status: "failed" });
+
+    vi.mocked(api.comments.list).mockReturnValueOnce(comments.promise);
+    const retry = commands.loadSelectedIssue(issue.id);
+    expect(state.selectedIssueLoad).toEqual({ issueId: issue.id, status: "loading" });
+    await vi.waitFor(() => expect(state.selectedIssue).toEqual(detail));
+    expect(state.comments).toEqual([]);
+
+    comments.resolve([comment]);
+    await retry;
+    expect(state.comments).toEqual([comment]);
+  });
+
+  it("keeps the loaded description when an external board refresh returns only a summary", async () => {
+    const externalProject = { ...project, task_provider: "gitlab" as const };
+    const summary = { ...issue, description: "", detail_loaded: false };
+    const detail = { ...summary, description: "Issue body", detail_loaded: true };
+    let listed = summary;
+    const api = createApi();
+    api.projects.get = vi.fn().mockResolvedValue(externalProject);
+    api.issues.listPage = vi.fn().mockImplementation((_id, options) =>
+      Promise.resolve({
+        items: options.status === summary.status ? [listed] : [],
+        taskBindings: [],
+        nextCursor: null,
+      }),
+    );
+    vi.mocked(api.issues.get).mockResolvedValue(detail);
+    const { commands } = createController(api);
+
+    await commands.loadProject(project.id, false);
+    await commands.loadSelectedIssue(issue.id);
+    await commands.loadProject(project.id, false);
+
+    await commands.loadProjectSnapshot(project.id);
+    expect(state.selectedIssue).toEqual(detail);
+    expect(api.issues.get).toHaveBeenCalledTimes(1);
+
+    listed = { ...summary, version: detail.version + 1 };
+    const response = deferred<CollaborationIssue>();
+    vi.mocked(api.issues.get).mockReturnValueOnce(response.promise);
+    const refresh = commands.loadProject(project.id, false);
+    await vi.waitFor(() => expect(state.issues).toEqual([listed]));
+    expect(state.selectedIssue).toEqual(detail);
+
+    const updated = { ...detail, version: listed.version, description: "Updated body" };
+    response.resolve(updated);
+    await refresh;
+    expect(state.selectedIssue).toEqual(updated);
   });
 
   it("does not let a stale detail load overwrite a comment changed while it was loading", async () => {
@@ -867,7 +921,6 @@ describe("collaboration workspace controller", () => {
     await load;
 
     expect(state.selectedIssue).toEqual(issue);
-    expect(state.attachments).toEqual([attachment]);
     expect(state.comments).toEqual([newerComment]);
     expect(state.assignments).toEqual([loadedAssignment]);
   });
@@ -896,7 +949,6 @@ describe("collaboration workspace controller", () => {
 
     expect(await load).toEqual(savedIssue);
     expect(state.selectedIssue).toEqual(savedIssue);
-    expect(state.attachments).toEqual([attachment]);
     expect(state.comments).toEqual([comment]);
   });
 
@@ -958,7 +1010,6 @@ describe("collaboration workspace controller", () => {
       project,
       issues: [issue],
       selectedIssue: issue,
-      attachments: [attachment],
       comments: [comment],
     };
     const issueResponse = deferred<CollaborationIssue>();
@@ -969,7 +1020,6 @@ describe("collaboration workspace controller", () => {
     const load = commands.loadSelectedIssue(issue.id);
 
     expect(state.selectedIssue).toEqual(issue);
-    expect(state.attachments).toEqual([attachment]);
     expect(state.comments).toEqual([comment]);
 
     issueResponse.resolve(issue);
@@ -1521,7 +1571,6 @@ describe("collaboration workspace controller", () => {
     await load;
 
     expect(state.selectedIssue).toBeNull();
-    expect(state.attachments).toEqual([]);
     expect(state.comments).toEqual([]);
   });
 
@@ -1543,7 +1592,6 @@ describe("collaboration workspace controller", () => {
 
     expect(state.project).toBeNull();
     expect(state.selectedIssue).toBeNull();
-    expect(state.attachments).toEqual([]);
     expect(state.comments).toEqual([]);
   });
 
@@ -1802,4 +1850,23 @@ describe("collaboration workspace controller", () => {
     expect(api.projects.get).not.toHaveBeenCalled();
     expect(api.members.list).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    "only loads controller collections for an invited Issue when a custom detail host is used (%s)",
+    async (invited) => {
+      const api = createApi();
+      const detail = { ...issue, invited_only: invited, detail_loaded: true };
+      vi.mocked(api.issues.get).mockResolvedValue(detail);
+      api.assignments = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
+      const { commands } = createController(
+        api, undefined, undefined, false, false, false,
+      );
+      expect(await commands.loadSelectedIssue(issue.id)).toEqual(detail);
+      expect(api.assignments.list).toHaveBeenCalledExactlyOnceWith(issue.id);
+      expect(api.executions!.list).not.toHaveBeenCalled();
+      expect(api.attachments.list).not.toHaveBeenCalled();
+      expect(api.comments.list).toHaveBeenCalledTimes(invited ? 1 : 0);
+      expect(state.comments).toEqual(invited ? [comment] : []);
+    },
+  );
 });

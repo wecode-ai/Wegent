@@ -1,14 +1,20 @@
-import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { useWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { useTranslation } from '@/hooks/useTranslation'
 import { TransientNotice } from '@/components/common/TransientNotice'
 import { useNotificationTaskSource } from './NotificationTaskSourceContext'
-import { RuntimeInteractionsContext } from './RuntimeInteractionsContext'
+import {
+  PendingCommandApprovalContext,
+  PendingInteractionCountContext,
+  ProjectAssignmentCountContext,
+  RuntimeInteractionsContext,
+} from './RuntimeInteractionsContext'
 import { NOTIFICATION_PREFERENCES_CHANGED_EVENT } from './notificationPreferences'
 import { QuestionDiscussionProvider } from './QuestionDiscussionProvider'
 import { useInteractionDrafts } from './useInteractionDrafts'
 import { readPendingInteractionCache } from './interactionStorage'
+import { usePendingProjectIssues } from './usePendingProjectIssues'
 import { createRuntimeInteractionsSource } from './runtimeInteractionsSource'
 
 export function RuntimeInteractionsProvider({
@@ -64,15 +70,39 @@ export function RuntimeInteractionsProvider({
     observation.getSnapshot,
     observation.getSnapshot
   )
+  const projectIssues = usePendingProjectIssues(snapshot.value, snapshot.questionIssues)
+  const refreshInteractions = snapshot.value.refresh
+  const refreshProjectIssues = projectIssues.refresh
+  const refresh = useCallback(async () => {
+    await Promise.all([refreshInteractions(), refreshProjectIssues()])
+  }, [refreshInteractions, refreshProjectIssues])
   const value = useMemo(
-    () => ({ ...snapshot.value, drafts, replyDrafts, setDraft, discardDraft }),
-    [snapshot.value, drafts, replyDrafts, setDraft, discardDraft]
+    () => ({
+      ...snapshot.value,
+      drafts,
+      replyDrafts,
+      setDraft,
+      discardDraft,
+      projectIssues,
+      refresh,
+      projectItemsSupported: projectIssues.supported,
+      pendingProjectCount: projectIssues.ready ? projectIssues.count : null,
+    }),
+    [snapshot.value, drafts, replyDrafts, setDraft, discardDraft, projectIssues, refresh]
   )
   useDOMEvent<StorageEvent>('window', 'storage', store.handleStorage)
   useDOMEvent('window', NOTIFICATION_PREFERENCES_CHANGED_EVENT, store.refreshPreferences)
   return (
     <RuntimeInteractionsContext.Provider value={value}>
-      <QuestionDiscussionProvider accountKey={accountKey}>{children}</QuestionDiscussionProvider>
+      <PendingInteractionCountContext.Provider value={value.pending.length}>
+        <PendingCommandApprovalContext.Provider value={snapshot.value.pendingCommandApproval}>
+          <QuestionDiscussionProvider accountKey={accountKey}>
+            <ProjectAssignmentCountContext.Provider value={projectIssues.assignmentCount}>
+              {children}
+            </ProjectAssignmentCountContext.Provider>
+          </QuestionDiscussionProvider>
+        </PendingCommandApprovalContext.Provider>
+      </PendingInteractionCountContext.Provider>
       <TransientNotice
         message={snapshot.replyNotice}
         tone="success"

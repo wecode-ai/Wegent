@@ -98,7 +98,7 @@ impl RuntimeWorkRpcHandler {
             let superseded = superseded_transcript_turn_ids(&link.runtime_handle);
             if let Some(turns) = thread.get_mut("turns").and_then(Value::as_array_mut) {
                 turns.retain(|turn| {
-                    string_field(turn, "id").map_or(true, |id| !superseded.contains(id.as_str()))
+                    string_field(turn, "id").is_none_or(|id| !superseded.contains(id.as_str()))
                 });
             }
         }
@@ -143,12 +143,18 @@ impl RuntimeWorkRpcHandler {
             .or_else(|| string_field(&payload, "workspace_path"))
             .unwrap_or_default();
 
-        let context_usage = transcript_context_usage(&thread);
+        let interaction_history_only = payload["interactionHistoryOnly"] == true;
+        let context_usage = if interaction_history_only {
+            None
+        } else {
+            transcript_context_usage(&thread)
+        };
         let projection = super::super::transcript::project_transcript_cancellable(
             &thread,
             &handler.device_id,
             full_item_content,
             payload["transcriptProtocolVersion"] == 2,
+            !interaction_history_only,
             cancellation,
         )?;
         let mut native_turns = projection.turns;
@@ -193,6 +199,7 @@ impl RuntimeWorkRpcHandler {
         if before_cursor.is_none()
             && after_cursor.is_none()
             && !include_full_content
+            && !interaction_history_only
             && thread.get("timeline").and_then(Value::as_bool) != Some(true)
         {
             let snapshot_changed = local_link.as_ref().is_some_and(|link| {
@@ -220,8 +227,11 @@ impl RuntimeWorkRpcHandler {
         }
         let running = local_execution_running || codex_thread_has_in_progress_turn(&thread);
         let message_count = messages.len();
-        let turn_navigation = if include_full_content
-            || (before_cursor.is_none() && after_cursor.is_none() && page_before_cursor.is_none())
+        let turn_navigation = if !interaction_history_only
+            && (include_full_content
+                || (before_cursor.is_none()
+                    && after_cursor.is_none()
+                    && page_before_cursor.is_none()))
         {
             transcript_turn_navigation(&messages)
         } else {
@@ -281,12 +291,59 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
+        let mut assistant_before_cursor = None;
         let runtime_turns = local_link
             .as_ref()
-            .filter(|_| !direct_thread_override && thread["timeline"] == true)
-            .map(|link| {
-                super::transcript_overlays::runtime_transcript_overlay_turns(link, &native_turns)
-            });
+            .filter(|_| {
+                (!direct_thread_override || historical_session) && thread["timeline"] == true
+            })
+            .map(|link| -> Result<_, AppIpcError> {
+                let mut external = Vec::new();
+                if crate::runtime_work::conversation_sessions::is_identity_conversation(link) {
+                    if let Some(user) = link.runtime_handle["origin"]["userId"].as_i64() {
+                        let mut anchors = native_turns
+                            .iter()
+                            .filter_map(|turn| turn["id"].as_str())
+                            .filter(|id| Some(*id) != thread["timelineContinuationTurnId"].as_str())
+                            .collect::<Vec<_>>();
+                        if page_before_cursor.is_none() {
+                            anchors.insert(0, "assistant-head");
+                        }
+                        if include_full_content {
+                            external = self
+                                .issue_store_pool
+                                .open(&self.task_store_path)
+                                .map_err(super::stand_in::settings_error)?
+                                .assistant_history_all(
+                                    user,
+                                    &link.local_task_id,
+                                    &thread_id,
+                                    &anchors,
+                                )
+                                .map_err(super::stand_in::settings_error)?;
+                        } else {
+                            let page = self.assistant_history_overlay(
+                                link,
+                                &thread_id,
+                                &anchors,
+                                None,
+                                page_before_cursor.as_deref(),
+                                page_after_cursor.as_deref(),
+                            )?;
+                            external = page.0;
+                            assistant_before_cursor = page.1;
+                        }
+                    }
+                }
+                Ok(
+                    super::transcript_overlays::runtime_transcript_overlay_turns(
+                        link,
+                        &native_turns,
+                        &external,
+                    ),
+                )
+            })
+            .transpose()?;
         let mut response = transcript_response(TranscriptResponseInput {
             canonical_turns: (thread.get("timeline").and_then(Value::as_bool) == Some(true))
                 .then_some(native_turns),
@@ -300,7 +357,7 @@ impl RuntimeWorkRpcHandler {
                 before_cursor: if include_full_content {
                     None
                 } else {
-                    page_before_cursor
+                    assistant_before_cursor.or(page_before_cursor)
                 },
                 after_cursor: if include_full_content {
                     None
@@ -317,7 +374,10 @@ impl RuntimeWorkRpcHandler {
         if conversation_context_only {
             response["fullItemContent"] = json!(full_item_content);
         }
-        if let Some(link) = local_link.as_ref().filter(|_| !direct_thread_override) {
+        if let Some(link) = local_link
+            .as_ref()
+            .filter(|_| !direct_thread_override || historical_session)
+        {
             if let Some(runtime_turns) = runtime_turns {
                 response["runtimeTurns"] = json!(runtime_turns);
             }

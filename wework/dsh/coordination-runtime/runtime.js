@@ -17,13 +17,11 @@ export class CoordinationRuntime {
     this.timer = null
   }
 
-  async start() {
+  async start({ personalOnly = false } = {}) {
     const capabilities = this.executor.describe().capabilities
-    for (const capability of [
-      'runtime.command-receipts-v1',
-      'runtime.coordination-v1',
-      'runtime.coordination-arrangements-v1',
-    ]) {
+    const required = ['runtime.command-receipts-v1', 'runtime.coordination-v1']
+    if (!personalOnly) required.push('runtime.coordination-arrangements-v1')
+    for (const capability of required) {
       if (!capabilities.includes(capability)) {
         throw new Error(`Executor does not support ${capability}`)
       }

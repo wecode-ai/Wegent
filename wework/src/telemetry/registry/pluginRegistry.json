@@ -215,7 +215,15 @@
         "zh-CN": "完成插件自动更新批次的确认结果",
         "en": "Confirmed result of: Complete plugin automatic update pass"
       },
-      "failureStages": ["request", "confirm"],
+      "failureStages": [
+        "request",
+        "confirm",
+        "authorization",
+        "rate_limited",
+        "server",
+        "client_request",
+        "aborted"
+      ],
       "publicProperties": [
         {
           "name": "domain",

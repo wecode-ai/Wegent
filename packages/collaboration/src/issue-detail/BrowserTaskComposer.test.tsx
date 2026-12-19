@@ -3,6 +3,10 @@ import {
   createQuickPhrasePreferencesStore,
   defaultQuickPhrases,
 } from '@wegent/chat-core/composer-quick-phrases'
+import type {
+  RuntimeComposerCatalogSnapshot,
+  RuntimeComposerCatalogTarget,
+} from '@wegent/chat-core/runtime-composer-snapshot'
 // @vitest-environment jsdom
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -408,12 +412,12 @@ describe('browser adapter for the PC task composer', () => {
     await mount()
     const editor = element('chat-input') as HTMLElement & { value: string }
     await act(async () => {
-      editor.value = '$pdf'
       editor.focus()
+      editor.value = '$pdf'
       editor.dispatchEvent(new KeyboardEvent('keyup', { key: 'f', bubbles: true }))
     })
     expect(readCatalog).toHaveBeenCalledWith({ deviceId: 'device-1', taskId: 'task-1' }, true)
-    expect(element('local-skill-option-pdf')).not.toBeNull()
+    await vi.waitFor(() => expect(element('local-skill-option-pdf')).not.toBeNull())
     await click('local-skill-option-pdf')
     expect(editor.value).toBe('[$pdf](/skills/pdf/SKILL.md) ')
     await click('send-message-button')
@@ -451,8 +455,8 @@ describe('browser adapter for the PC task composer', () => {
     await mount()
     const editor = element('chat-input') as HTMLElement & { value: string }
     await act(async () => {
-      editor.value = 'Review'
       editor.focus()
+      editor.value = 'Review'
     })
     await click('composer-plugin-picker-button')
     expect(readCatalog).toHaveBeenCalledWith(address, true)
@@ -483,16 +487,13 @@ describe('browser adapter for the PC task composer', () => {
   })
 
   it('ignores a catalog response after switching the bound task', async () => {
-    let finishOld!: (snapshot: unknown) => void
-    const readCatalog = vi
-      .fn()
-      .mockImplementationOnce(
-        () =>
-          new Promise(resolve => {
-            finishOld = resolve
-          })
-      )
-      .mockResolvedValueOnce({
+    let finishOld!: (snapshot: RuntimeComposerCatalogSnapshot) => void
+    const oldCatalog = new Promise<RuntimeComposerCatalogSnapshot>(resolve => {
+      finishOld = resolve
+    })
+    const readCatalog = vi.fn(async ({ taskId }: RuntimeComposerCatalogTarget) => {
+      if (taskId === 'task-1') return oldCatalog
+      return {
         ...emptyPluginSnapshot,
         taskId: 'task-2',
         skills: [
@@ -503,25 +504,35 @@ describe('browser adapter for the PC task composer', () => {
             source: 'codex',
           },
         ],
-      })
+      }
+    })
     runtime.composer = { readCatalog, searchWorkspaceEntries: vi.fn() }
     await mount()
     const openSkills = async () => {
       const editor = element('chat-input') as HTMLElement & { value: string }
       await act(async () => {
-        editor.value = '$'
         editor.focus()
+        editor.value = '$'
         editor.dispatchEvent(new KeyboardEvent('keyup', { key: '$', bubbles: true }))
       })
     }
     await openSkills()
+    expect(readCatalog).toHaveBeenCalledWith({ deviceId: 'device-1', taskId: 'task-1' }, true)
     await click('switch')
     await openSkills()
     expect(readCatalog).toHaveBeenLastCalledWith({ deviceId: 'device-1', taskId: 'task-2' }, true)
+    await vi.waitFor(() => expect(element('local-skill-option-new-skill')).not.toBeNull())
     await act(async () =>
       finishOld({
         ...emptyPluginSnapshot,
-        skills: [{ name: 'old-skill', path: '/task-1/SKILL.md', source: 'codex' }],
+        skills: [
+          {
+            name: 'old-skill',
+            path: '/task-1/SKILL.md',
+            description: 'Old task skill',
+            source: 'codex',
+          },
+        ],
       })
     )
     expect(element('local-skill-option-new-skill')).not.toBeNull()

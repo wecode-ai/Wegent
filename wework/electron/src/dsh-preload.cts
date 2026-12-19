@@ -22,6 +22,10 @@ contextBridge.exposeInMainWorld('weworkElectronFiles', {
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
 })
 
+contextBridge.exposeInMainWorld('weworkElectronClipboard', {
+  writeText: (text: string) => ipcRenderer.invoke('clipboard:write-text', text),
+})
+
 contextBridge.exposeInMainWorld('weworkElectronLifecycle', {
   getWorkbenchActivity: () => ipcRenderer.invoke('window:get-workbench-activity'),
   onWorkbenchActivityChanged: (listener: (activity: unknown) => void) => {
@@ -53,6 +57,11 @@ contextBridge.exposeInMainWorld('weworkElectronCloudCredentials', {
   refreshAccessToken: (apiBaseUrl: string, expectedUserId: number) =>
     ipcRenderer.invoke('cloud-credentials:refresh-access-token', apiBaseUrl, expectedUserId),
   clear: () => ipcRenderer.invoke('cloud-credentials:clear'),
+})
+
+contextBridge.exposeInMainWorld('weworkElectronPortableHistory', {
+  list: (input: unknown) => ipcRenderer.invoke('portable-history:list', input),
+  read: (input: unknown) => ipcRenderer.invoke('portable-history:read', input),
 })
 
 contextBridge.exposeInMainWorld('weworkElectronPluginAuth', {

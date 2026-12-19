@@ -9,6 +9,7 @@ import io
 import json
 import uuid
 from copy import deepcopy
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, BinaryIO
 from unittest.mock import AsyncMock, MagicMock
@@ -53,6 +54,8 @@ from tests.utils.collaboration import (
     authorize_project_agent,
     authorize_resource,
 )
+
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
 
 
 class FakeDeliveryStorage:
@@ -274,6 +277,42 @@ def delivery_project(test_db: Session, test_user: User) -> CloudProject:
 
 def _auth(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+def test_task_collaborators_require_matching_project(
+    test_client: TestClient,
+    test_task_token: str,
+    test_token: str,
+    test_api_key,
+    test_admin_user: User,
+    delivery_project: CloudProject,
+) -> None:
+    project_id = delivery_project.id
+    item = test_client.post(
+        f"/api/v1/cloud-projects/{project_id}/loop-items",
+        headers=_auth(test_token),
+        json={"title": "Project invitation"},
+    ).json()
+    url = f"/api/v1/loop-items/{item['id']}/collaborators"
+    headers = _auth(test_task_token)
+    body = {"user_id": test_admin_user.id}
+    assert test_client.post(url, headers=headers, json=body).status_code == 401
+    wrong = test_client.post(
+        url, headers=headers, params={"project_id": int(project_id) + 1}, json=body
+    )
+    assert wrong.status_code == 404
+    params = {"project_id": project_id}
+    added = test_client.post(url, headers=headers, params=params, json=body)
+    assert added.status_code == 201, added.text
+    listed = test_client.get(url, headers=headers, params=params)
+    assert listed.status_code == 200
+    assert test_admin_user.id in [row["user_id"] for row in listed.json()]
+    for credential in (test_token, test_api_key[0]):
+        response = test_client.get(
+            url, headers={"Authorization": f"bearer {credential}"}
+        )
+        assert response.status_code == 200
+        assert response.json() == listed.json()
 
 
 def test_completed_todo_subtree_can_be_archived_listed_and_restored(
@@ -517,7 +556,7 @@ def test_external_loop_item_update_allows_unchanged_null_schedule_fields(
     update_issue.assert_called_once_with(project, 7, {"title": "New title"})
 
 
-def test_external_loop_item_comments_reject_unauthorized_private_project_access(
+def test_external_loop_item_comments_and_read_reject_unauthorized_access(
     test_client: TestClient,
     test_db: Session,
     test_user: User,
@@ -560,10 +599,14 @@ def test_external_loop_item_comments_reject_unauthorized_private_project_access(
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Cloud project not found"
+    read = test_client.post(
+        "/api/v1/loop-items/PRIVATECOMMENTS-7/read", headers=_auth(token)
+    )
+    assert read.status_code == 404
     issue_loader.assert_not_called()
 
 
-def test_external_loop_item_comments_return_empty_list_for_authorized_user(
+def test_external_loop_item_empty_comments_and_read_acknowledgement(
     test_client: TestClient,
     test_token: str,
     test_db: Session,
@@ -593,12 +636,12 @@ def test_external_loop_item_comments_return_empty_list_for_authorized_user(
     monkeypatch.setattr(
         external_loop_item_provider,
         "_get_issue",
-        MagicMock(return_value={"number": 7}),
-    )
-    monkeypatch.setattr(
-        external_loop_item_provider,
-        "_response",
-        MagicMock(return_value={"can_view_detail": True}),
+        MagicMock(
+            return_value={
+                "number": 7,
+                "labels": [f"wegent:assignee:user:{test_user.id}"],
+            }
+        ),
     )
     comment_loader = MagicMock(return_value=[])
     monkeypatch.setattr(
@@ -615,6 +658,45 @@ def test_external_loop_item_comments_return_empty_list_for_authorized_user(
     assert response.status_code == 200
     assert response.json() == []
     comment_loader.assert_called_once_with(project, 7)
+
+    read = test_client.post(
+        "/api/v1/loop-items/EMPTYCOMMENTS-7/read",
+        headers=_auth(test_token),
+        json={"activity_sequence": 3},
+    )
+    assert read.status_code == 200, read.text
+    assert read.json()["id"] == "EMPTYCOMMENTS-7"
+    assert read.json()["assignee_user_id"] == test_user.id
+    assert read.json()["is_unread"] is False
+    assert read.json()["notifications_marked_read"] == 0
+
+
+@pytest.mark.parametrize("sentinel_second", [0, 1])
+def test_start_date_without_deadline_on_sentinel_schema(
+    sentinel_second: int,
+    test_client: TestClient,
+    test_token: str,
+    test_db: Session,
+    delivery_project: CloudProject,
+) -> None:
+    headers = _auth(test_token)
+    issue = test_client.post(
+        f"/api/v1/cloud-projects/{delivery_project.id}/loop-items",
+        headers=headers,
+        json={"title": "Planning"},
+    ).json()
+    item = test_db.get(LoopItem, issue["id"])
+    item.due_at = datetime(1970, 1, 1, 0, 0, sentinel_second)
+    test_db.commit()
+
+    response = test_client.patch(
+        f"/api/v1/loop-items/{item.id}",
+        headers=headers,
+        json={"version": item.version, "start_at": "2026-10-11T00:00:00Z"},
+    )
+    assert response.status_code == 200
+    assert response.json()["start_at"].startswith("2026-10-11")
+    assert response.json()["due_at"] is None
 
 
 def test_loop_items_support_unbounded_hierarchy_and_reject_cycles(
@@ -935,12 +1017,22 @@ def test_delivery_flow_creates_immutable_snapshot(
         headers=_auth(test_token),
         json={
             "markdown": "# Handoff\nContinue from here.",
-            "chat": {"scope": "conversation", "messages": [{"role": "user"}]},
+            "chat": {
+                "scope": "conversation",
+                "messages": [
+                    {"role": "user", "content": "question"},
+                    {"sender": {"type": "agent"}, "content": "reply"},
+                    {"role": "user"},
+                ],
+            },
             "source_task": source_task,
         },
     )
     assert draft_response.status_code == 201
     delivery_id = draft_response.json()["id"]
+    assert "delivery_correlation_id" not in (
+        test_db.get(Delivery, delivery_id).metadata_json or {}
+    )
 
     asset_response = test_client.post(
         f"/api/v1/deliveries/{delivery_id}/assets",
@@ -958,6 +1050,9 @@ def test_delivery_flow_creates_immutable_snapshot(
     )
     assert finalized.status_code == 200
     assert finalized.json()["status"] == "delivered"
+    correlation_id = finalized.json()["delivery_correlation_id"]
+    assert uuid.UUID(correlation_id).version == 4
+    assert correlation_id != delivery_id
     assert any(key.endswith("manifest.json") for key in delivery_storage.objects)
     assert published_events == [(item_id, "delivery_finalized")]
     test_db.expire_all()
@@ -966,12 +1061,21 @@ def test_delivery_flow_creates_immutable_snapshot(
     assert item.status == "inbox"
     assert item.completed_at is None
     assert item.current_delivery_id == delivery_id
+    listed = test_client.get(
+        f"/api/v1/loop-items/{item_id}/deliveries", headers=_auth(test_token)
+    )
+    assert listed.status_code == 200
+    summary = listed.json()["items"][0]
+    assert summary["has_notes"] is True
+    assert summary["message_count"] == 2
+    assert "markdown" not in summary and "chat" not in summary
     assert (item.metadata_json or {}).get("status_history", []) == initial_history
 
     detail = test_client.get(
         f"/api/v1/deliveries/{delivery_id}", headers=_auth(test_token)
     )
     assert detail.status_code == 200
+    assert detail.json()["delivery_correlation_id"] == correlation_id
     assert detail.json()["markdown"].startswith("# Handoff")
     assert detail.json()["chat"]["scope"] == "conversation"
     assert detail.json()["source_task_snapshot"]["taskId"] == "runtime-task-1"
@@ -1143,6 +1247,7 @@ def test_delivery_response_reads_expired_orm_fields(
     assert response.id == delivery.id
     assert response.loop_item_id == item_id
     assert response.status == "draft"
+    assert response.delivery_correlation_id is None
 
 
 def test_pull_request_delivery_creates_change_request_binding(
@@ -1942,17 +2047,21 @@ def test_binding_task_preserves_started_or_finished_todo_status(
     assert item["version"] == created["version"]
 
 
+@pytest.mark.parametrize("use_device_key", [False, True])
 def test_runtime_task_can_narrow_project_context_to_todo(
     test_client: TestClient,
     test_token: str,
+    test_api_key,
     test_db: Session,
     test_user: User,
     delivery_project: CloudProject,
+    use_device_key: bool,
 ) -> None:
     task = {"deviceId": "local-device", "taskId": "project-context-task"}
+    runtime_headers = _auth(test_api_key[0] if use_device_key else test_token)
     project_binding = test_client.post(
         f"/api/v1/cloud-projects/{delivery_project.id}/tasks",
-        headers=_auth(test_token),
+        headers=runtime_headers,
         json=task,
     )
     assert project_binding.status_code == 201
@@ -1972,7 +2081,7 @@ def test_runtime_task_can_narrow_project_context_to_todo(
     ).json()
     todo_binding = test_client.post(
         f"/api/v1/loop-items/{item['id']}/tasks",
-        headers=_auth(test_token),
+        headers=runtime_headers,
         json=task,
     )
     assert todo_binding.status_code == 201
@@ -1982,6 +2091,33 @@ def test_runtime_task_can_narrow_project_context_to_todo(
     )
     assert str(narrowed.cloud_project_id) == str(delivery_project.id)
     assert loop_item.id == item["id"]
+    assert (
+        test_client.request(
+            "DELETE",
+            f"/api/v1/loop-items/{item['id']}/tasks",
+            headers=runtime_headers,
+            json=task,
+        ).status_code
+        == 204
+    )
+    assert (
+        test_client.post(
+            f"/api/v1/cloud-projects/{delivery_project.id}/tasks",
+            headers=runtime_headers,
+            json=task,
+        ).status_code
+        == 201
+    )
+    assert (
+        test_client.request(
+            "DELETE",
+            "/api/v1/runtime-tasks/cloud-context",
+            headers=runtime_headers,
+            json=task,
+        ).status_code
+        == 204
+    )
+    assert narrowed.unlinked_at is not None
 
 
 def test_delivery_submitter_becomes_collaborator_without_runtime_task(
@@ -2190,18 +2326,40 @@ def test_reading_issue_consumes_only_its_readers_notifications(
     original_read_at = rows[2].read_at
 
     # Reading the Issue directly must work without clicking an inbox entry.
-    for _ in range(2):
+    for expected_count in (2, 0):
         response = test_client.post(
             f"/api/v1/loop-items/{item.id}/read",
             headers=_auth(test_token),
             json={"activity_sequence": 0},
         )
         assert response.status_code == 200
+        assert response.json()["notifications_marked_read"] == expected_count
         for row in rows:
             test_db.refresh(row)
         assert [row.is_read for row in rows] == [True, True, True, False, False, False]
         assert all(row.read_at is not None for row in rows[:3])
         assert rows[2].read_at == original_read_at
+
+    later = WeworkNotification(
+        id=str(uuid.uuid4()),
+        user_id=user_id,
+        kind="mention",
+        title="Later notification",
+        body="Read the Issue again",
+        payload={"itemId": item.id},
+        is_read=False,
+    )
+    test_db.add(later)
+    test_db.commit()
+    response = test_client.post(
+        f"/api/v1/loop-items/{item.id}/read",
+        headers=_auth(test_token),
+        json={"activity_sequence": 0},
+    )
+    assert response.status_code == 200
+    assert response.json()["notifications_marked_read"] == 1
+    test_db.refresh(later)
+    assert later.is_read is True
 
 
 def test_mark_loop_item_read_repairs_legacy_metadata_without_read_revisions(

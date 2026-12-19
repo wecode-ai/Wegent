@@ -7,7 +7,7 @@ export function isValidFileSize(size: number): boolean {
   return size <= MAX_FILE_SIZE
 }
 
-function getFileExtension(fileName: string): string {
+export function getFileExtension(fileName: string): string {
   const dotIndex = fileName.lastIndexOf('.')
   return dotIndex >= 0 ? fileName.substring(dotIndex) : ''
 }

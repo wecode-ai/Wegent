@@ -2,9 +2,104 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { connectorAuthSlug, stripConnectorAuthMarkers } from '@/lib/connectorAuthMarkers'
+import {
+  connectorAuthLinkSlugs,
+  connectorAuthSlug,
+  connectorAuthSlugs,
+  renderConnectorAuthLinks,
+  standaloneConnectorAuthBlock,
+  stripConnectorAuthMarkers,
+} from '@/lib/connectorAuthMarkers'
 
 describe('stripConnectorAuthMarkers', () => {
+  test('recovers only missing authorization links across separately rendered blocks', () => {
+    const blocks = [
+      'connector_auth_required connectorSlug=docs\nconnector_auth_required connectorSlug=calendar',
+      '[Connect Docs](wegent://modal/connector-oauth?slug=docs)',
+      '```md\n[Example](wegent://modal/connector-oauth?slug=calendar)\n```',
+      'connector_auth_required connectorSlug=calendar',
+    ]
+    const linked = new Set(blocks.flatMap(connectorAuthLinkSlugs))
+    expect(blocks.map(block => renderConnectorAuthLinks(block, 'Authorize', linked))).toEqual([
+      '[Authorize](wegent://modal/connector-oauth?slug=calendar)',
+      blocks[1],
+      blocks[2],
+      '',
+    ])
+  })
+
+  test('adds a labeled authorization link when the previous anchor has no label', () => {
+    const href = 'wegent://modal/connector-oauth?slug=docs'
+    const linked = new Set(connectorAuthLinkSlugs(`[](${href})`))
+    expect(
+      renderConnectorAuthLinks('connector_auth_required connectorSlug=docs', 'Authorize', linked)
+    ).toBe(`[Authorize](${href})`)
+  })
+
+  test.each([
+    ['```markdown\nAn unfinished example', '```'],
+    ['~~~~markdown\nAn unfinished example', '~~~~'],
+    ['<!-- unfinished comment', '-->'],
+  ])(
+    'renders authorization independently of an unfinished earlier text block',
+    (previous, closer) => {
+      const link = '[Authorize Docs](wegent://modal/connector-oauth?slug=docs)'
+      const guidance = `${closer}\n\n${link}\n\nconnector_auth_required connectorSlug=docs`
+      expect(
+        renderConnectorAuthLinks(standaloneConnectorAuthBlock(guidance, [previous]), 'Authorize')
+      ).toBe(link)
+      expect(standaloneConnectorAuthBlock(guidance, ['An ordinary paragraph'])).toBe(guidance)
+      const before = 'Text belongs to the new block.\n\n'
+      expect(
+        renderConnectorAuthLinks(
+          standaloneConnectorAuthBlock(before + guidance, [previous]),
+          'Authorize'
+        )
+      ).toBe(before + link)
+    }
+  )
+
+  test('collects every connector required to resume a blocked turn', () => {
+    const text = [
+      'connector_auth_required connectorSlug=docs',
+      'connector_auth_required connectorSlug=sheet',
+      'connector_auth_required connectorSlug=docs',
+    ].join('\n')
+    expect(connectorAuthSlugs(text)).toEqual(['docs', 'sheet'])
+    expect(connectorAuthSlug(text)).toBe('docs')
+  })
+
+  test('adds a link for every unlinked connector while preserving literal examples', () => {
+    const example = '```markdown\n[example](wegent://modal/connector-oauth?slug=docs)\n```'
+    const existing = '[Connect sheets](wegent://modal/connector-oauth?slug=sheets)'
+    const text = [
+      example,
+      existing,
+      'connector_auth_required connectorSlug=docs\nconnector_auth_required connectorSlug=sheets',
+    ].join('\n\n')
+
+    expect(renderConnectorAuthLinks(text, 'Authorize')).toBe(
+      [example, existing, '[Authorize](wegent://modal/connector-oauth?slug=docs)'].join('\n\n')
+    )
+  })
+
+  test('an image target or escaped link does not count as an authorization action', () => {
+    const target = 'wegent://modal/connector-oauth?slug=docs'
+    const examples = `![image](${target})\n\n\\[escaped](${target})`
+    const text = `${examples}\n\nconnector_auth_required connectorSlug=docs`
+
+    expect(renderConnectorAuthLinks(text, 'Authorize')).toBe(
+      `${examples}\n\n[Authorize](${target})`
+    )
+  })
+
+  test('preserves a reference-style authorization link without adding a duplicate', () => {
+    const content = '[Connect docs][login]\n\n[login]: wegent://modal/connector-oauth?slug=docs'
+    const text = `${content}\n\nconnector_auth_required connectorSlug=docs`
+
+    expect(renderConnectorAuthLinks(text, 'Authorize')).toBe(content)
+  })
+
   test('removes trailing markers printed on the last line', () => {
     expect(
       stripConnectorAuthMarkers(

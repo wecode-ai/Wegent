@@ -296,7 +296,18 @@ class WeworkRuntimeNamespace(socketio.AsyncNamespace):
 
         # ``device.execute_command`` uses ``success`` for the command exit
         # status, so a non-zero exit remains a valid pass-through result.
-        if method != "device.execute_command" and result.get("success") is False:
+        cancelled_send_receipt = (
+            method == "runtime.tasks.send"
+            and result.get("accepted") is False
+            and result.get("code") == "cancelled"
+            and isinstance(result.get("taskId"), str)
+            and bool(result["taskId"])
+        )
+        if (
+            method != "device.execute_command"
+            and result.get("success") is False
+            and not cancelled_send_receipt
+        ):
             error = runtime_rpc_failure(result, method)
             return ipc_error(
                 data,
@@ -608,7 +619,9 @@ def _project_transcript_request(
         RuntimeTranscriptRequest,
         RuntimeTranscriptSearchRequest,
     )
-    from app.services.project_chat.session_access import resolve_project_transcript
+    from app.services.project_chat.session_access import (
+        resolve_owned_project_transcript,
+    )
     from app.services.runtime_work_service import (
         _runtime_transcript_payload,
         _runtime_transcript_search_payload,
@@ -620,7 +633,7 @@ def _project_transcript_request(
     )
     request = request_type.model_validate({**params, "deviceId": device_id})
     with get_db_session() as db:
-        owner, address = resolve_project_transcript(db, user_id, request)
+        owner, address = resolve_owned_project_transcript(db, user_id, request)
         payload = (
             _runtime_transcript_search_payload(request, address)
             if search

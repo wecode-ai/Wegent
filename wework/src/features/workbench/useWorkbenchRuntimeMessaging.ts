@@ -1,3 +1,5 @@
+import { listRuntimeProviders } from '@/providers'
+import { formatOperationError } from '@/lib/operation-error'
 import {
   loadRuntimeFileChangesDiff,
   revertRuntimeFileChanges,
@@ -8,7 +10,7 @@ import {
   requestUserInputResponseAttachments,
 } from '@wegent/chat-core/runtime-user-input'
 import { pendingRequestUserInputPayload } from '@/components/layout/requestUserInputOverlay'
-import { useCallback, useRef } from 'react'
+import { useCallback, useMemo, useRef } from 'react'
 import type { Dispatch } from 'react'
 import { ApiError } from '@/api/http'
 import type { ExecutorClient } from '@/api/executorAccess'
@@ -22,7 +24,8 @@ import {
   isDeviceBelowWeWorkVersion,
   isWeWorkCompatibleDevice,
 } from '@/lib/device-capabilities'
-import { isSameModelSelection } from '@/lib/model-ui'
+import { modelSelectionKey } from '@/lib/model-ui'
+import { supervisorModelNeedsCodex } from '@/lib/supervisor-model-selection'
 import {
   resolvePreparingAttachments,
   localRuntimeAttachments,
@@ -40,7 +43,10 @@ import {
 } from '@/lib/worktree-availability'
 import { notifyMainRuntimeWorkChanged } from '@/desktop/runtimeWorkSync'
 import type { AppPreferences } from '@/desktop/appPreferences'
-import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
+import {
+  isPersistentModeEnabled,
+  useAppPreferencesState,
+} from '@/features/app-preferences/useAppPreferencesState'
 import {
   findWorkbenchDevice,
   getActiveWorkbenchDeviceId,
@@ -69,14 +75,17 @@ import type {
   UnifiedModel,
 } from '@/types/api'
 import type { WorkbenchMessage, WorkbenchState } from '@/types/workbench'
+import { findModelForSelection } from './runtimeContextUsage'
 import { normalizeTurnFileChanges } from './turnFileChanges'
 import type {
   CreateProjectRuntimeTaskOptions,
   CreateTemporaryRuntimeTaskOptions,
+  ProjectRuntimeTaskDraft,
   RuntimePaneActionOptions,
   RuntimePaneGuidanceResult,
   RuntimeTaskModelSelectionControls,
   SendCurrentInputOptions,
+  RuntimeAttachmentTransport,
 } from './workbenchContextTypes'
 import { DEVICE_STATUS_LABELS, normalizeGuidanceError } from './workbenchProviderHelpers'
 import type { WorkbenchAction } from './workbenchReducer'
@@ -101,12 +110,17 @@ import {
 } from './runtimeConversationCache'
 import { findFileChangesBySubtaskId } from './runtimePaneMessages'
 import { isRuntimeTaskBusyError } from './runtimePaneStatus'
-import { prepareRuntimeContinuationModel } from './runtimeContinuationModel'
+import {
+  applyPersistentModePreference,
+  prepareRuntimeContinuationModel,
+} from './runtimeContinuationModel'
 import type { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
+import { hasProviderKeyPrefix } from '@wegent/chat-core/runtime-model-selection'
 import {
   inferRuntimeName,
   resolveAutomaticModel,
   selectedModelExecutionFields,
+  supportsLocalTextGeneration,
 } from './runtimeModelSelection'
 export function buildRuntimeTaskCreateHandle(
   modelSelection: ModelSelectionConfig | null,
@@ -137,12 +151,29 @@ export interface PreparedRuntimeTaskIntent {
 
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import type { WorkbenchServices } from './workbenchServices'
-import { track } from '@/telemetry/client'
+import { trackBusinessEvent } from '@/telemetry/businessEvents'
+import { isTelemetryEnabled } from '@/telemetry/client'
+import type {
+  ConversationLaunchFailureStage,
+  ConversationLaunchProperties,
+} from '@/telemetry/events'
 import { telemetryExecutionTarget } from '@/telemetry/executionTarget'
 
-interface RuntimeAttachmentTransport {
-  attachmentIds: number[]
-  attachments: Attachment[]
+function launchMode(
+  initialGoal: RuntimeTaskCreateRequest['initialGoal'],
+  modelOptions: ModelOptions | undefined
+): ConversationLaunchProperties['mode'] {
+  if (initialGoal) return 'goal'
+  return (modelOptions?.collaborationMode ?? modelOptions?.collaboration_mode) === 'plan'
+    ? 'plan'
+    : 'default'
+}
+
+function trackLaunchFailure(
+  launch: ConversationLaunchProperties,
+  failureStage: ConversationLaunchFailureStage
+): void {
+  trackBusinessEvent('conversation_launch_failed', { ...launch, failure_stage: failureStage })
 }
 
 function runtimeCreateMessage(intent: PreparedRuntimeTaskIntent): string {
@@ -286,13 +317,13 @@ interface UseWorkbenchRuntimeMessagingOptions {
 }
 
 export function runtimeSendError(error: unknown, fallback: string): string {
-  const message = error instanceof Error ? error.message : fallback
+  const message = error instanceof Error ? error.message : ''
   if (message === REMOTE_TEAM_BACKEND_UNSUPPORTED) {
     return i18n.t('workbench.remote_team_backend_unsupported')
   }
   return isRuntimeTaskBusyError(message)
     ? i18n.t('workbench.runtime_task_running_message')
-    : message
+    : formatOperationError(error, fallback)
 }
 
 export function runtimeThreadId(address?: RuntimeTaskAddress | null): string | null {
@@ -374,20 +405,19 @@ export function titleModelForGeneration(
   executionModel: Pick<RuntimeSendRequest, 'modelId' | 'modelType' | 'modelOptions'>
 ): RuntimeTaskFriendlyTitleConfig | null {
   const configuredModel = preferences?.friendlyTaskTitleModel
-  const configuredModelIsAvailable =
-    configuredModel &&
-    models.some(
+  if (configuredModel) {
+    const model = models.find(
       model => model.name === configuredModel.modelName && model.type === configuredModel.modelType
     )
-  if (configuredModel) {
-    if (!configuredModelIsAvailable) return null
+    if (!model || !supportsLocalTextGeneration(model)) return null
+    const resolved = selectedModelExecutionFields(model, configuredModel.options ?? {})
+    if (!resolved.modelId) return null
     return {
-      modelId: configuredModel.executionModelId,
-      modelType: configuredModel.executionModelType,
-      modelOptions: configuredModel.options,
+      modelId: resolved.modelId,
+      modelType: resolved.modelType,
+      modelOptions: resolved.modelOptions,
     }
   }
-
   return executionModel.modelId
     ? {
         modelId: executionModel.modelId,
@@ -395,6 +425,159 @@ export function titleModelForGeneration(
         modelOptions: executionModel.modelOptions,
       }
     : null
+}
+
+type RuntimeModelGuardRequest = Pick<
+  RuntimeSendRequest,
+  'address' | 'modelId' | 'modelType' | 'modelOptions' | 'modelSelection'
+>
+
+interface ModelCatalogIndex {
+  bySelection: Map<string, UnifiedModel>
+  byModelKey: Map<string, UnifiedModel>
+}
+
+const CLOUD_IDENTITY_OPTION_KEYS = [
+  'weworkCloudModelNamespace',
+  'weworkCloudModelResourceUserId',
+] as const
+
+// Match execution precedence in resolveLocalRuntimeModelConfig and
+// localRuntimeModelConfig: runnerModelProvider takes priority over codexProviderId.
+function selectionProviderId(options: ModelOptions | undefined): string | undefined {
+  for (const provider of listRuntimeProviders()) {
+    const resolved = provider.modelPolicy.resolveOptionProviderId?.(options)
+    if (resolved) return resolved
+  }
+  return options?.runnerModelProvider?.trim() || undefined
+}
+
+function modelProviderId(model: UnifiedModel): string | undefined {
+  for (const provider of listRuntimeProviders()) {
+    const resolved = provider.modelPolicy.resolveModelProviderId?.(model)
+    if (resolved) return resolved
+  }
+  return model.runtime?.provider?.trim() || undefined
+}
+
+function catalogSelectionKey(
+  modelName: string,
+  modelType: string,
+  providerId: string,
+  namespace: string,
+  resourceUserId: string
+): string {
+  return `${modelName}\0${modelType}\0${providerId}\0${namespace}\0${resourceUserId}`
+}
+
+function buildModelCatalogIndex(models: readonly UnifiedModel[]): ModelCatalogIndex {
+  const bySelection = new Map<string, UnifiedModel>()
+  const byModelKey = new Map<string, UnifiedModel>()
+  for (const model of models) {
+    const modelKey = modelSelectionKey(model)
+    if (!byModelKey.has(modelKey)) byModelKey.set(modelKey, model)
+    const types = model.type ? ['', model.type] : ['']
+    const providerId = modelProviderId(model) ?? ''
+    const providers = providerId ? ['', providerId] : ['']
+    const namespace = model.namespace?.trim() ?? ''
+    const namespaces = namespace ? ['', namespace] : ['']
+    const resourceUserId = model.resourceUserId != null ? String(model.resourceUserId) : ''
+    const resourceUserIds = resourceUserId ? ['', resourceUserId] : ['']
+    for (const type of types) {
+      for (const provider of providers) {
+        for (const ns of namespaces) {
+          for (const uid of resourceUserIds) {
+            const key = catalogSelectionKey(model.name, type, provider, ns, uid)
+            if (!bySelection.has(key)) bySelection.set(key, model)
+          }
+        }
+      }
+    }
+  }
+  return { bySelection, byModelKey }
+}
+
+function lookupCatalogModelForSelection(
+  index: ModelCatalogIndex,
+  selection: ModelSelectionConfig
+): UnifiedModel | null {
+  const key = catalogSelectionKey(
+    selection.modelName,
+    selection.modelType ?? '',
+    selectionProviderId(selection.options) ?? '',
+    selection.options?.weworkCloudModelNamespace?.trim() ?? '',
+    selection.options?.weworkCloudModelResourceUserId?.trim() ?? ''
+  )
+  return index.bySelection.get(key) ?? null
+}
+
+function explicitRequestModelSelection(
+  request: RuntimeModelGuardRequest
+): ModelSelectionConfig | null {
+  const modelName = request.modelId?.trim()
+  if (modelName) {
+    return {
+      modelName,
+      modelType: request.modelType ?? null,
+      options: request.modelOptions ?? {},
+    }
+  }
+  const selectionName = request.modelSelection?.modelName?.trim()
+  return selectionName ? { ...request.modelSelection, modelName: selectionName } : null
+}
+
+function matchesTaskModelSelection(
+  explicitSelection: ModelSelectionConfig,
+  taskSelection: Pick<RuntimeTaskModelSelectionControls, 'taskSelection' | 'selectedModel'>
+): boolean {
+  const saved = taskSelection.taskSelection
+  const explicitOptions = explicitSelection.options ?? {}
+  const explicitProvider = selectionProviderId(explicitOptions)
+  if (saved?.modelName) {
+    if (explicitSelection.modelName !== saved.modelName) return false
+    if (
+      explicitSelection.modelType &&
+      saved.modelType &&
+      explicitSelection.modelType !== saved.modelType
+    ) {
+      return false
+    }
+    const savedOptions = saved.options ?? {}
+    const savedProvider = selectionProviderId(savedOptions)
+    if (explicitProvider && savedProvider && explicitProvider !== savedProvider) {
+      return false
+    }
+    return CLOUD_IDENTITY_OPTION_KEYS.every(
+      key =>
+        !explicitOptions[key] || !savedOptions[key] || explicitOptions[key] === savedOptions[key]
+    )
+  }
+  const selectedModel = taskSelection.selectedModel
+  if (!selectedModel || selectedModel.name !== explicitSelection.modelName) return false
+  if (explicitSelection.modelType && selectedModel.type !== explicitSelection.modelType) {
+    return false
+  }
+  const selectedProvider = modelProviderId(selectedModel)
+  if (explicitProvider && selectedProvider && explicitProvider !== selectedProvider) {
+    return false
+  }
+  const explicitNamespace = explicitOptions.weworkCloudModelNamespace?.trim()
+  if (
+    explicitNamespace &&
+    selectedModel.namespace &&
+    explicitNamespace !== selectedModel.namespace
+  ) {
+    return false
+  }
+  const explicitResourceUserId = explicitOptions.weworkCloudModelResourceUserId?.trim()
+  if (
+    explicitResourceUserId &&
+    selectedModel.resourceUserId != null &&
+    explicitResourceUserId !== String(selectedModel.resourceUserId)
+  ) {
+    return false
+  }
+  return true
 }
 
 export function useWorkbenchRuntimeMessaging({
@@ -417,6 +600,7 @@ export function useWorkbenchRuntimeMessaging({
   const sendAttemptsRef = useRef(new Map<string, number>())
   const appPreferences = useAppPreferencesState()
   const preferences = appPreferences?.preferences
+  const persistentModeEnabled = isPersistentModeEnabled(appPreferences)
   const reportError = useCallback(
     (error: string, options?: RuntimePaneActionOptions) => {
       if (options?.onError) {
@@ -448,7 +632,8 @@ export function useWorkbenchRuntimeMessaging({
         return request
       }
       const selection = resolveRuntimeTaskModelSelection(request.address)
-      if (!selection.selectionReady || !selection.selectedModel) return request
+      if (selection.fixedModelName || !selection.selectionReady || !selection.selectedModel)
+        return request
       const requestOptions = request.modelOptions ?? {}
       // Downstream readers prefer the canonical key, and alias normalization
       // does not rename keys, so promote an explicit request alias.
@@ -494,7 +679,8 @@ export function useWorkbenchRuntimeMessaging({
             : input
         ),
         state.runtimeWork,
-        () => executorClient.runtime.listRuntimeWork()
+        () => executorClient.runtime.listRuntimeWork(),
+        persistentModeEnabled
       )
       if (!request.attachments?.length) return request
       const prepared = await prepareRuntimeAttachmentsForDevice(
@@ -513,14 +699,24 @@ export function useWorkbenchRuntimeMessaging({
     [
       applyReadyRuntimeTaskModel,
       executorClient,
+      persistentModeEnabled,
       services.attachmentApi,
       state.devices,
       state.runtimeWork,
     ]
   )
 
+  const modelCatalogIndex = useMemo(
+    () => buildModelCatalogIndex(modelSelection.models),
+    [modelSelection.models]
+  )
+
   const blockRuntimeSendForUnavailableModel = useCallback(
-    (address: RuntimeTaskAddress, options?: RuntimePaneActionOptions): boolean => {
+    (request: RuntimeModelGuardRequest, options?: RuntimePaneActionOptions): boolean => {
+      const { address } = request
+      const isCurrentTask =
+        state.currentRuntimeTask && isSameRuntimeTaskIdentity(state.currentRuntimeTask, address)
+      if (!isCurrentTask) return false
       if (
         isAsyncRequestUserInputPayload(
           pendingRequestUserInputPayload(getRuntimeConversationMessages(address))
@@ -530,21 +726,40 @@ export function useWorkbenchRuntimeMessaging({
         // resolution and native validation still apply to the continuation.
         return false
       }
+      const explicitSelection = explicitRequestModelSelection(request)
+      const explicitCatalogModel = explicitSelection
+        ? lookupCatalogModelForSelection(modelCatalogIndex, explicitSelection)
+        : null
+      if (explicitCatalogModel && !explicitCatalogModel.compatibilityDisabled) {
+        return false
+      }
       const taskSelection = resolveRuntimeTaskModelSelection(address)
       // A ready per-task selection (including a replacement chosen in the pane)
-      // is authoritative. Otherwise keep the legacy active-scope guard below.
-      if (taskSelection.selectionReady) return false
-      const isCurrentTask =
-        state.currentRuntimeTask && isSameRuntimeTaskIdentity(state.currentRuntimeTask, address)
-      if (!isCurrentTask) return false
+      // is authoritative unless the request explicitly targets a disabled model.
+      if (taskSelection.selectionReady && !explicitCatalogModel?.compatibilityDisabled) {
+        return false
+      }
+      // Surfaces with their own model catalog (for example stand-in
+      // conversations) pass an explicit replacement model on the request
+      // without updating the workbench provider's active model store. Let that
+      // replacement supersede an unavailable saved model unless the catalog
+      // confirms the requested model itself is compatibility-disabled.
+      if (
+        explicitSelection &&
+        !explicitCatalogModel?.compatibilityDisabled &&
+        !matchesTaskModelSelection(explicitSelection, taskSelection)
+      ) {
+        return false
+      }
       // Catalog-confirmed compatibility-disabled models are unusable even when
       // the active-scope selection state does not track compatibility. Other
       // not-ready states (catalog loading, stale catalogs) stay sendable.
       const resolvedModel = taskSelection.selectedModel
       const resolvedCatalogModel = resolvedModel
-        ? modelSelection.models.find(model => isSameModelSelection(model, resolvedModel))
+        ? (modelCatalogIndex.byModelKey.get(modelSelectionKey(resolvedModel)) ?? null)
         : null
       if (
+        !explicitCatalogModel?.compatibilityDisabled &&
         !resolvedCatalogModel?.compatibilityDisabled &&
         modelSelection.isSelectionReady !== false &&
         modelSelection.isConfiguredModelUnavailable !== true
@@ -564,9 +779,9 @@ export function useWorkbenchRuntimeMessaging({
       return true
     },
     [
+      modelCatalogIndex,
       modelSelection.isConfiguredModelUnavailable,
       modelSelection.isSelectionReady,
-      modelSelection.models,
       reportSendBlocked,
       resolveRuntimeTaskModelSelection,
       state.currentRuntimeTask,
@@ -592,7 +807,7 @@ export function useWorkbenchRuntimeMessaging({
       try {
         if (!isCurrent()) return false
         // Replies settle an existing native request and do not select a model.
-        if (!userInputResponse && blockRuntimeSendForUnavailableModel(request.address, options))
+        if (!userInputResponse && blockRuntimeSendForUnavailableModel(request, options))
           return false
         if (optimisticUserMessage) {
           applyRuntimeConversationAction(request.address, {
@@ -604,12 +819,11 @@ export function useWorkbenchRuntimeMessaging({
           lifecycleStore.sendRequested(request.address)
           sendRequested = true
         }
+        const sendAttempt = sendRequested
+          ? advanceRuntimeSendAttempt(sendAttemptsRef.current, request.address)
+          : null
         const outboundRequest = await prepareRuntimeSendRequest(outboundRequestWithClientId)
         if (!isCurrent()) return false
-        const sendAttempt = advanceRuntimeSendAttempt(
-          sendAttemptsRef.current,
-          outboundRequest.address
-        )
         const response = await executorClient.runtime.sendRuntimeMessage(outboundRequest)
         if (!response.accepted && response.code === 'cancelled') {
           if (optimisticUserMessage) {
@@ -617,10 +831,8 @@ export function useWorkbenchRuntimeMessaging({
               clientUserMessageId: optimisticUserMessage.id,
             })
           }
-          if (isLatestRuntimeSendAttempt(sendAttemptsRef.current, sendAttempt)) {
-            lifecycleStore.stopRequested(outboundRequest.address)
-            lifecycleStore.turnSettled(outboundRequest.address, undefined, 'cancelled')
-            lifecycleStore.executorSettled(outboundRequest.address)
+          if (sendAttempt && isLatestRuntimeSendAttempt(sendAttemptsRef.current, sendAttempt)) {
+            lifecycleStore.pendingSendCancelled(outboundRequest.address)
           }
           await refreshWorkLists().catch(error => {
             console.warn('[Wework] Cancelled stale send but work list refresh failed', {
@@ -632,7 +844,18 @@ export function useWorkbenchRuntimeMessaging({
         }
         if (!isCurrent()) return false
         if (!response.accepted) {
-          throw new Error(response.error || '发送失败')
+          throw Object.assign(new Error(response.error || '发送失败'), { code: response.code })
+        }
+        if (response.sequenceQueued) {
+          if (sendRequested) lifecycleStore.sendRejected(outboundRequest.address)
+          if (optimisticUserMessage) {
+            removeRuntimeConversationTurn(outboundRequest.address, {
+              clientUserMessageId: optimisticUserMessage.id,
+            })
+          }
+          options?.onQueued?.(response)
+          options?.onAccepted?.(response)
+          return true
         }
         if (response.guided) {
           if (sendRequested) lifecycleStore.sendAccepted(outboundRequest.address)
@@ -699,7 +922,7 @@ export function useWorkbenchRuntimeMessaging({
             error: errorMessage,
           })
         }
-        reportError(runtimeSendError(error, '发送失败'), options)
+        reportError(runtimeSendError(error, i18n.t('workbench.project_chat_send_failed')), options)
         return false
       } finally {
         operation?.dispose()
@@ -717,13 +940,14 @@ export function useWorkbenchRuntimeMessaging({
 
   const interruptAndSendRuntimePaneMessage = useCallback(
     async (request: RuntimeSendRequest, options?: RuntimePaneActionOptions): Promise<boolean> => {
-      if (blockRuntimeSendForUnavailableModel(request.address, options)) return false
+      if (blockRuntimeSendForUnavailableModel(request, options)) return false
 
       let sendRequested = false
       try {
         const outboundRequest = await prepareRuntimeSendRequest(request)
         const prepared = await executorClient.runtime.prepareRuntimeModel({
           deviceId: outboundRequest.address.deviceId,
+          runtime: outboundRequest.address.runtime,
           modelId: outboundRequest.modelId,
         })
         if (!prepared) {
@@ -745,7 +969,7 @@ export function useWorkbenchRuntimeMessaging({
         return true
       } catch (error) {
         if (sendRequested) lifecycleStore.sendRejected(request.address)
-        reportError(runtimeSendError(error, '打断并发送失败'), options)
+        reportError(runtimeSendError(error, i18n.t('workbench.project_chat_send_failed')), options)
         return false
       }
     },
@@ -761,13 +985,14 @@ export function useWorkbenchRuntimeMessaging({
 
   const editLastUserMessage = useCallback(
     async (request: RuntimeRollbackRequest): Promise<boolean> => {
-      if (blockRuntimeSendForUnavailableModel(request.address)) return false
+      if (blockRuntimeSendForUnavailableModel(request)) return false
 
       let sendRequested = false
       try {
         const outboundRequest = await prepareRuntimeSendRequest(request)
         const prepared = await executorClient.runtime.prepareRuntimeModel({
           deviceId: outboundRequest.address.deviceId,
+          runtime: outboundRequest.address.runtime,
           modelId: outboundRequest.modelId,
         })
         if (!prepared) return false
@@ -798,7 +1023,7 @@ export function useWorkbenchRuntimeMessaging({
         })
         dispatch({
           type: 'error_set',
-          error: error instanceof Error ? error.message : '编辑失败',
+          error: formatOperationError(error, i18n.t('workbench.message_edit_failed')),
         })
         return false
       }
@@ -869,7 +1094,7 @@ export function useWorkbenchRuntimeMessaging({
           workspacePath: request.address.workspacePath ?? null,
           error: error instanceof Error ? error.message : String(error),
         })
-        reportError(normalizeGuidanceError(error instanceof Error ? error.message : '引导发送失败'))
+        reportError(normalizeGuidanceError(error instanceof Error ? error.message : undefined))
         return {
           sent: false,
           error: error instanceof Error ? error.message : '引导发送失败',
@@ -886,7 +1111,8 @@ export function useWorkbenchRuntimeMessaging({
         const continuation = await prepareRuntimeContinuationModel(
           { address, message: '' },
           state.runtimeWork,
-          () => executorClient.runtime.listRuntimeWork()
+          () => executorClient.runtime.listRuntimeWork(),
+          persistentModeEnabled
         )
         const response = await executorClient.runtime.compactRuntimeTask({
           address,
@@ -913,11 +1139,21 @@ export function useWorkbenchRuntimeMessaging({
           workspacePath: address.workspacePath ?? null,
           error: message,
         })
-        reportError(message, options)
+        reportError(
+          formatOperationError(error, i18n.t('operation_errors.compact_context')),
+          options
+        )
         return false
       }
     },
-    [executorClient, lifecycleStore, refreshWorkLists, reportError, state.runtimeWork]
+    [
+      executorClient,
+      lifecycleStore,
+      persistentModeEnabled,
+      refreshWorkLists,
+      reportError,
+      state.runtimeWork,
+    ]
   )
 
   const cancelRuntimePaneTask = useCallback(
@@ -929,7 +1165,7 @@ export function useWorkbenchRuntimeMessaging({
             : address
         )
         if (!ack.accepted) {
-          reportError(normalizeGuidanceError(ack.error ?? '取消当前回复失败'), options)
+          reportError(formatOperationError(ack, i18n.t('operation_errors.stop_reply')), options)
           return false
         }
         lifecycleStore.stopRequested(address)
@@ -943,10 +1179,7 @@ export function useWorkbenchRuntimeMessaging({
         }
         return true
       } catch (error) {
-        reportError(
-          normalizeGuidanceError(error instanceof Error ? error.message : '取消当前回复失败'),
-          options
-        )
+        reportError(formatOperationError(error, i18n.t('operation_errors.stop_reply')), options)
         return false
       }
     },
@@ -1064,12 +1297,16 @@ export function useWorkbenchRuntimeMessaging({
     async (
       displayMessage: string,
       intent: PreparedRuntimeTaskIntent,
-      activeDeviceId?: string,
-      options?: Pick<
+      activeDeviceId: string | undefined,
+      options: Pick<
         SendCurrentInputOptions,
         | 'clientUserMessageId'
+        | 'launchBatch'
         | 'optimisticUserMessage'
         | 'initialGoal'
+        | 'initialMessageSequence'
+        | 'prepareInitialMessageSequence'
+        | 'codeCommentContexts'
         | 'initialSupervisor'
         | 'onError'
         | 'onRuntimeTaskOptimisticOpen'
@@ -1082,6 +1319,7 @@ export function useWorkbenchRuntimeMessaging({
         | 'modelSelection'
         | 'wegentTeamId'
       > & {
+        entryPoint: 'composer' | 'temporary_chat' | 'project_task'
         collaborationMode?: 'default' | 'plan'
         deliveryId?: string
         cloudProjectId?: string
@@ -1091,9 +1329,11 @@ export function useWorkbenchRuntimeMessaging({
         openInMainPane?: boolean
         refreshWorkListsOnResolve?: boolean
         sideSource?: RuntimeTaskAddress | null
+        executionModel?: CreateTemporaryRuntimeTaskOptions['executionModel']
         preserveAttachments?: boolean
+        hasSelectedAttachments?: boolean
         launchStartedAt?: number
-        taskCreateRequest?: RuntimeTaskCreateRequest | null
+        taskCreateRequest?: ProjectRuntimeTaskDraft | null
         project?: ProjectWithTasks | null
       }
     ): Promise<RuntimeTaskAddress | false> => {
@@ -1106,11 +1346,13 @@ export function useWorkbenchRuntimeMessaging({
       const overrideSelection = options?.modelSelection ?? null
       const selectedModel = hasOverrideSelection
         ? overrideSelection
-          ? (modelSelection.models.find(
+          ? (findModelForSelection(modelSelection.models, overrideSelection) ??
+            modelSelection.models.find(
               model =>
                 model.name === overrideSelection.modelName &&
                 (!overrideSelection.modelType || model.type === overrideSelection.modelType)
-            ) ?? null)
+            ) ??
+            null)
           : null
         : (modelSelection.getSelectedModel?.() ??
           modelSelection.selectedModel ??
@@ -1139,28 +1381,99 @@ export function useWorkbenchRuntimeMessaging({
               modelType: taskRequestSelection.modelType,
               modelOptions: taskRequestSelection.options,
             }
-          : overrideExecutionModel
-            ? overrideExecutionModel
-            : {
-                modelId: intent.modelId,
-                modelType: intent.modelType,
-                modelOptions: intent.modelOptions,
-              }
-      const runtime = options?.runtime ?? inferRuntimeName(selectedModel)
+          : (options?.executionModel ??
+            overrideExecutionModel ?? {
+              modelId: intent.modelId,
+              modelType: intent.modelType,
+              modelOptions: intent.modelOptions,
+            })
+      const modelOptions = {
+        ...executionModel.modelOptions,
+        ...(options.collaborationMode && { collaborationMode: options.collaborationMode }),
+      }
+      const hasTransportAttachments = Boolean(
+        intent.attachmentIds?.length || intent.attachments?.length
+      )
+      const mainSurface = options.openInMainPane !== false
+      const submission: ConversationLaunchProperties = {
+        entry_point: options.origin?.type ?? options.entryPoint,
+        launch_id: crypto.randomUUID(),
+        execution_target: telemetryExecutionTarget(
+          options.sideSource?.deviceId ?? activeDeviceId ?? '',
+          state.devices
+        ),
+        mode: launchMode(options.initialGoal, modelOptions),
+        surface: mainSurface ? 'main' : 'non_main',
+        has_attachments: options.hasSelectedAttachments ?? hasTransportAttachments,
+      }
+      trackBusinessEvent('conversation_submit_requested', submission)
+      const reportPreflightFailure = (stage: ConversationLaunchFailureStage) =>
+        trackLaunchFailure(submission, stage)
+
+      if (!options.ephemeral && activeDeviceId) {
+        const device = findWorkbenchDevice(state.devices, activeDeviceId)
+        const request = options.taskCreateRequest
+        const hasPreparedTarget = request?.deviceId?.trim() && request.workspacePath?.trim()
+        if (!isWorkbenchDeviceOnline(device) && (mainSurface || device || !hasPreparedTarget)) {
+          reportPreflightFailure('device_unavailable')
+          const name =
+            getWorkbenchDeviceUnavailableDisplayName(device) || i18n.t('workbench.current_device')
+          const status = device ? (DEVICE_STATUS_LABELS[device.status] ?? device.status) : '不可用'
+          reportSendBlocked(
+            mainSurface ? `${name} ${status}，恢复在线后可继续对话` : `${name} 当前不可用`,
+            mainSurface ? { activeDeviceId, deviceStatus: device?.status ?? null } : undefined,
+            options
+          )
+          return false
+        }
+        if (device && isDeviceBelowWeWorkVersion(device)) {
+          reportPreflightFailure('device_incompatible')
+          const message = `${getWorkbenchDeviceDisplayName(device, activeDeviceId)} 版本低于 ${WEWORK_MIN_EXECUTOR_VERSION}`
+          reportSendBlocked(
+            mainSurface ? `${message}，升级后可继续对话` : message,
+            mainSurface
+              ? { activeDeviceId, executorVersion: device.executor_version ?? null }
+              : undefined,
+            options
+          )
+          return false
+        }
+      } else if (
+        mainSurface &&
+        !state.currentProject &&
+        !state.devices.some(
+          device => isWorkbenchDeviceOnline(device) && isWeWorkCompatibleDevice(device)
+        )
+      ) {
+        reportPreflightFailure('device_unavailable')
+        reportSendBlocked(
+          `暂无满足 ${WEWORK_MIN_EXECUTOR_VERSION} 的在线设备，请连接或升级设备`,
+          { deviceCount: state.devices.length },
+          options
+        )
+        return false
+      }
+      const runtime =
+        options?.runtime ??
+        (selectedModel
+          ? inferRuntimeName(selectedModel)
+          : executionModel.modelOptions?.providerInstanceId ||
+              hasProviderKeyPrefix(executionModel.modelId)
+            ? 'acp'
+            : inferRuntimeName(null))
       const friendlyTitle =
-        runtime === 'codex'
-          ? typeof options?.origin?.generatedIssueTitle === 'string' && !options?.ephemeral
-            ? titleModelForGeneration(preferences, modelSelection.models, executionModel)
-            : friendlyTitleForTask(
-                preferences,
-                modelSelection.models,
-                executionModel,
-                options?.ephemeral
-              )
-          : null
+        typeof options?.origin?.generatedIssueTitle === 'string' && !options?.ephemeral
+          ? titleModelForGeneration(preferences, modelSelection.models, executionModel)
+          : friendlyTitleForTask(
+              preferences,
+              modelSelection.models,
+              executionModel,
+              options?.ephemeral
+            )
       const taskSeed = createRuntimeTaskId(runtime)
-      const taskId = createRuntimeTaskIdFromSeed(taskSeed)
-      const clientUserMessageId = options?.optimisticUserMessage?.id ?? options?.clientUserMessageId
+      const taskId = createRuntimeTaskIdFromSeed(options?.initialMessageSequence?.id ?? taskSeed)
+      const clientUserMessageId =
+        options?.optimisticUserMessage?.id ?? options?.clientUserMessageId ?? crypto.randomUUID()
       logRuntimeTaskLaunchTiming('prepared-send-entered', launchStartedAt, {
         taskId,
         clientUserMessageId: clientUserMessageId ?? null,
@@ -1213,6 +1526,7 @@ export function useWorkbenchRuntimeMessaging({
         }
       } else if (projectId) {
         if (!selectedProjectWorkspace) {
+          reportPreflightFailure('workspace')
           reportSendBlocked('请选择任务运行位置', undefined, options)
           return false
         }
@@ -1226,6 +1540,7 @@ export function useWorkbenchRuntimeMessaging({
               : options.deviceWorkspaceId,
         })
         if (!workspaceBinding) {
+          reportPreflightFailure('workspace')
           reportSendBlocked('无法解析任务运行项目', undefined, options)
           return false
         }
@@ -1235,6 +1550,7 @@ export function useWorkbenchRuntimeMessaging({
         }
       } else {
         if (!activeDeviceId) {
+          reportPreflightFailure('device_unavailable')
           reportSendBlocked('请选择设备后再发送', undefined, options)
           return false
         }
@@ -1254,6 +1570,7 @@ export function useWorkbenchRuntimeMessaging({
         const worktreeDevice = findWorkbenchDevice(state.devices, worktreeDeviceId)
         const runtimeWorkApi = services.runtimeWorkApi
         if (!runtimeWorkApi || !worktreeProject) {
+          reportPreflightFailure('workspace')
           reportSendBlocked(
             i18n.t('workbench.worktree_unavailable_preflight_failed'),
             { worktreeDeviceId, reason: 'runtime_api_unavailable' },
@@ -1269,6 +1586,7 @@ export function useWorkbenchRuntimeMessaging({
             ref: workspaceExecution?.workspace?.branch ?? projectWorktreeBranch,
           })
           if (!availability.available) {
+            reportPreflightFailure('workspace')
             reportSendBlocked(
               i18n.t(`workbench.worktree_unavailable_${availability.reason}`),
               {
@@ -1291,19 +1609,23 @@ export function useWorkbenchRuntimeMessaging({
       try {
         const prepared = await executorClient.runtime.prepareRuntimeModel({
           deviceId: optimisticDeviceId,
+          runtime,
           modelId: executionModel.modelId,
         })
         if (!prepared) {
+          reportPreflightFailure('model_cancelled')
           reportError(i18n.t('workbench.cloud_model_catalog_sync_cancelled'), options)
           return false
         }
-        const supervisorModelId = options?.initialSupervisor?.modelSelection?.modelName
-        if (supervisorModelId) {
+        const supervisorSelection = options?.initialSupervisor?.modelSelection
+        const supervisorModelId = supervisorSelection?.modelName
+        if (supervisorModelId && supervisorModelNeedsCodex(supervisorSelection)) {
           const supervisorPrepared = await executorClient.runtime.prepareRuntimeModel({
             deviceId: optimisticDeviceId,
             modelId: supervisorModelId,
           })
           if (!supervisorPrepared) {
+            reportPreflightFailure('model_cancelled')
             reportError(i18n.t('workbench.cloud_model_catalog_sync_cancelled'), options)
             return false
           }
@@ -1315,12 +1637,13 @@ export function useWorkbenchRuntimeMessaging({
           supervisorModelId: supervisorModelId ?? null,
         })
       } catch (error) {
+        reportPreflightFailure('model')
         logRuntimeTaskCreateStage('workbench-model-prepare-failed', {
           taskId,
           deviceId: optimisticDeviceId,
           error: runtimeLaunchErrorName(error),
         })
-        reportError(runtimeSendError(error, '发送失败'), options)
+        reportError(runtimeSendError(error, i18n.t('operation_errors.prepare_model')), options)
         return false
       }
 
@@ -1338,7 +1661,13 @@ export function useWorkbenchRuntimeMessaging({
             ? selectedProjectWorkspace?.workspaceSource
             : undefined,
       })
-      const createRequest: RuntimeTaskCreateRequest = {
+      const sequence = options?.initialMessageSequence
+      const createMessage =
+        runtimeCreateMessage(intent) ||
+        (sequence?.steps[0]?.attachmentIds?.length
+          ? i18n.t('workbench.message_sequence_attached_files')
+          : '')
+      const draftRequest: RuntimeTaskCreateRequest = {
         schemaVersion: 2,
         ...(options?.taskCreateRequest
           ? withoutRuntimeTaskWorkspaceBinding(options.taskCreateRequest)
@@ -1346,23 +1675,21 @@ export function useWorkbenchRuntimeMessaging({
         ...runtimeTaskTarget,
         taskId,
         runtime,
+        ...(executionModel.modelOptions?.providerInstanceId
+          ? { providerInstanceId: executionModel.modelOptions.providerInstanceId }
+          : {}),
         ...(runtimeExecutablePath ? { runtimeExecutablePath } : {}),
         ...(options?.runtimePermissionMode
           ? { runtimePermissionMode: options.runtimePermissionMode }
           : {}),
         ...(options?.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
-        message: runtimeCreateMessage(intent),
-        ...(clientUserMessageId ? { clientUserMessageId } : {}),
+        message: createMessage,
+        clientUserMessageId,
         title:
           options?.taskCreateRequest?.title ?? buildRuntimeTaskTitle(displayMessage, intent.title),
         modelId: executionModel.modelId,
         modelType: executionModel.modelType ?? null,
-        modelOptions: {
-          ...(executionModel.modelOptions ?? {}),
-          ...(options && 'collaborationMode' in options && options.collaborationMode
-            ? { collaborationMode: options.collaborationMode }
-            : {}),
-        },
+        modelOptions,
         modelSelection:
           selectedModel && executionModel.modelId
             ? {
@@ -1387,12 +1714,32 @@ export function useWorkbenchRuntimeMessaging({
         ...(options?.ephemeral ? { ephemeral: true } : {}),
         ...(options?.sideSource ? { sideSource: options.sideSource } : {}),
         ...(options?.initialGoal ? { initialGoal: options.initialGoal } : {}),
+        ...(sequence
+          ? {
+              initialMessageSequence: {
+                ...sequence,
+                steps: sequence.steps.map((step, index) =>
+                  index === 0 ? { ...step, content: createMessage } : step
+                ),
+              },
+            }
+          : {}),
         ...(options?.initialSupervisor ? { initialSupervisor: options.initialSupervisor } : {}),
         ...(options?.deliveryId ? { deliveryId: options.deliveryId } : {}),
         ...(options?.cloudProjectId ? { cloudProjectId: options.cloudProjectId } : {}),
         ...(options?.origin ? { origin: options.origin } : {}),
-        ...(options?.additionalContext ? { additionalContext: options.additionalContext } : {}),
+        ...(sequence?.steps[0]?.additionalContext
+          ? {
+              additionalContext: {
+                ...options?.additionalContext,
+                ...sequence.steps[0].additionalContext,
+              },
+            }
+          : options?.additionalContext
+            ? { additionalContext: options.additionalContext }
+            : {}),
       }
+      const createRequest = applyPersistentModePreference(draftRequest, persistentModeEnabled)
       debugRuntimeCreateFlow('create-request-built', {
         taskId,
         runtime,
@@ -1439,8 +1786,16 @@ export function useWorkbenchRuntimeMessaging({
         : null
       let rollbackPreparedRuntimeTask: (() => void | Promise<void>) | void
       try {
-        rollbackPreparedRuntimeTask = await options?.prepareRuntimeTask?.(optimisticAddress)
+        const prepared = await options?.prepareRuntimeTask?.(optimisticAddress)
+        if (typeof prepared === 'object') {
+          rollbackPreparedRuntimeTask = prepared.rollback
+          if (prepared.executionDeviceId)
+            createRequest.executionDeviceId = prepared.executionDeviceId
+        } else {
+          rollbackPreparedRuntimeTask = prepared
+        }
       } catch (error) {
+        reportPreflightFailure('binding')
         const message = error instanceof Error ? error.message : '任务绑定失败'
         reportError(message, options)
         return false
@@ -1469,16 +1824,61 @@ export function useWorkbenchRuntimeMessaging({
       })
       // Start the primary request before optimistic navigation mounts task readers.
       // Presentation work must never leave a visible pending task without a runtime request.
+      const launch = {
+        ...submission,
+        execution_target: telemetryExecutionTarget(optimisticAddress.deviceId, state.devices),
+        has_attachments: hasTransportAttachments,
+      } as const
+      const firstTurnTelemetry = isTelemetryEnabled()
+        ? lifecycleStore.beginFirstTurnTelemetry(
+            optimisticAddress,
+            clientUserMessageId,
+            launch.launch_id
+          )
+        : undefined
+      let launchStage: 'attachments' | 'dispatch' = 'attachments'
       const createResponsePromise = (async () => {
-        const prepared = await prepareRuntimeAttachmentsForDevice(
-          optimisticDeviceId,
-          state.devices,
-          intent.attachmentIds,
-          intent.attachments,
-          services.attachmentApi?.uploadLocalAttachmentToCloud
-        )
-        createRequest.attachmentIds = prepared.attachmentIds
-        createRequest.attachments = prepared.attachments
+        if (options.prepareInitialMessageSequence) {
+          const batch = await options.prepareInitialMessageSequence(optimisticDeviceId)
+          const [first, ...remaining] = batch.steps
+          const message = appendCodeCommentContexts(
+            first.content ||
+              i18n.t(
+                options.codeCommentContexts?.length
+                  ? 'workbench.code_comment_fallback'
+                  : 'workbench.message_sequence_attached_files'
+              ),
+            options.codeCommentContexts ?? []
+          )
+          createRequest.message = message
+          createRequest.attachmentIds = first.attachmentIds
+          createRequest.attachments = first.attachments
+          if (first.additionalContext) {
+            createRequest.additionalContext = {
+              ...createRequest.additionalContext,
+              ...first.additionalContext,
+            }
+          }
+          createRequest.initialMessageSequence = {
+            ...batch,
+            steps: [{ ...first, content: message }, ...remaining],
+          }
+        } else {
+          const prepareAttachments = () =>
+            prepareRuntimeAttachmentsForDevice(
+              optimisticDeviceId,
+              state.devices,
+              intent.attachmentIds,
+              intent.attachments,
+              services.attachmentApi?.uploadLocalAttachmentToCloud
+            )
+          const cache = options.launchBatch?.attachmentsByDevice
+          const preparation = cache?.get(optimisticDeviceId) ?? prepareAttachments()
+          cache?.set(optimisticDeviceId, preparation)
+          const prepared = await preparation
+          createRequest.attachmentIds = prepared.attachmentIds
+          createRequest.attachments = prepared.attachments
+        }
         const worktreeCreationDelayMs = Number(
           getDesktopE2ERuntimeConfig().worktreeCreationDelayMs ??
             import.meta.env.VITE_WEWORK_E2E_WORKTREE_CREATION_DELAY_MS ??
@@ -1495,10 +1895,38 @@ export function useWorkbenchRuntimeMessaging({
           taskId,
           deviceId: optimisticAddress.deviceId,
           runtime,
+          worktreeRefProvided: Boolean(createRequest.execution?.workspace?.branch),
         })
+        launchStage = 'dispatch'
         return executorClient.runtime.createRuntimeTask(createRequest)
       })()
-      void createResponsePromise.catch(() => undefined)
+      trackBusinessEvent('conversation_launch_requested', launch)
+      void createResponsePromise
+        .then(
+          response => {
+            if (response.accepted) {
+              trackBusinessEvent('conversation_created', {
+                ...launch,
+                execution_target: telemetryExecutionTarget(
+                  response.deviceId || optimisticAddress.deviceId,
+                  state.devices
+                ),
+              })
+              firstTurnTelemetry?.({
+                deviceId: response.deviceId || optimisticAddress.deviceId,
+                taskId: response.taskId || optimisticAddress.taskId,
+              })
+            } else {
+              firstTurnTelemetry?.()
+              trackLaunchFailure(launch, 'rejected')
+            }
+          },
+          () => {
+            firstTurnTelemetry?.()
+            trackLaunchFailure(launch, launchStage)
+          }
+        )
+        .catch(() => undefined)
       logRuntimeTaskLaunchTiming('optimistic-open-started', launchStartedAt, {
         taskId,
         clientUserMessageId: clientUserMessageId ?? null,
@@ -1645,22 +2073,26 @@ export function useWorkbenchRuntimeMessaging({
         } else {
           lifecycleStore.sendAccepted(address)
         }
-        track('conversation_created', {
-          execution_target: telemetryExecutionTarget(address.deviceId, state.devices),
-        })
-        if (!options?.ephemeral) {
-          void notifyMainRuntimeWorkChanged(
-            { deviceId: address.deviceId, taskId: address.taskId },
-            workspaceTabId
-          ).catch(error => {
+        const notifyCreated = ({ deviceId, taskId }: RuntimeTaskAddress) => {
+          void notifyMainRuntimeWorkChanged({ deviceId, taskId }, workspaceTabId).catch(error => {
             console.warn('[Wework] Failed to notify main window about runtime task creation', {
-              deviceId: address.deviceId,
-              taskId: address.taskId,
+              deviceId,
+              taskId,
               error,
             })
           })
         }
-        if (options?.refreshWorkListsOnResolve !== false) {
+        if (options.launchBatch) {
+          options.launchBatch.reconcile ??= created => {
+            notifyCreated(created)
+            void refreshWorkLists().catch(error => {
+              console.warn('[Wework] Failed to refresh created runtime tasks', { error })
+            })
+          }
+        } else if (!options.ephemeral) {
+          notifyCreated(address)
+        }
+        if (!options.launchBatch && options.refreshWorkListsOnResolve !== false) {
           try {
             await refreshWorkLists()
           } catch (error) {
@@ -1689,7 +2121,7 @@ export function useWorkbenchRuntimeMessaging({
           deviceId: optimisticAddress.deviceId,
           error: runtimeLaunchErrorName(error),
         })
-        const message = runtimeSendError(error, '发送失败')
+        const message = runtimeSendError(error, i18n.t('workbench.project_chat_send_failed'))
         if (rollbackPreparedRuntimeTask) {
           try {
             await rollbackPreparedRuntimeTask()
@@ -1730,6 +2162,7 @@ export function useWorkbenchRuntimeMessaging({
     [
       attachmentSelection,
       preferences,
+      persistentModeEnabled,
       dispatch,
       executorClient,
       lifecycleStore,
@@ -1765,7 +2198,11 @@ export function useWorkbenchRuntimeMessaging({
       const trimmedMessage = rawInput.trim()
       const effectiveCodeCommentContexts = options?.codeCommentContexts ?? []
       const selectedAttachments = options?.attachments ?? attachmentSelection.attachments
-      const hasAttachments = selectedAttachments.length > 0
+      const sequenceAttachmentIds = options?.initialMessageSequence?.steps[0]?.attachmentIds ?? []
+      const hasAttachments =
+        selectedAttachments.length > 0 ||
+        sequenceAttachmentIds.length > 0 ||
+        Boolean(!trimmedMessage && options?.prepareInitialMessageSequence)
       const hasCodeComments = effectiveCodeCommentContexts.length > 0
       if (!trimmedMessage && !hasAttachments && !hasCodeComments) {
         reportSendBlocked('请输入内容或添加附件后再发送', undefined, options)
@@ -1774,16 +2211,6 @@ export function useWorkbenchRuntimeMessaging({
       const message =
         trimmedMessage || (hasCodeComments ? i18n.t('workbench.code_comment_fallback') : '')
       const payloadMessage = appendCodeCommentContexts(message, effectiveCodeCommentContexts)
-      const runtimeSelectedModel =
-        modelSelection.getSelectedModel?.() ??
-        modelSelection.selectedModel ??
-        resolveAutomaticModel(modelSelection.models)
-      const runtimeSelectedModelOptions =
-        modelSelection.getSelectedModelOptions?.() ?? modelSelection.selectedModelOptions
-      const runtimeModelFields = selectedModelExecutionFields(
-        runtimeSelectedModel,
-        runtimeSelectedModelOptions
-      )
 
       if (state.currentRuntimeTask && !options?.forceNewTask) {
         if (hasCodeComments) {
@@ -1797,6 +2224,12 @@ export function useWorkbenchRuntimeMessaging({
         const currentAttachments = selectedAttachments
         const attachmentIds = remoteAttachmentIds(currentAttachments)
         const attachments = localRuntimeAttachments(currentAttachments)
+        const runtimeModelFields = selectedModelExecutionFields(
+          modelSelection.getSelectedModel?.() ??
+            modelSelection.selectedModel ??
+            resolveAutomaticModel(modelSelection.models),
+          modelSelection.getSelectedModelOptions?.() ?? modelSelection.selectedModelOptions
+        )
         const sent = await sendRuntimePaneMessage(
           {
             address: state.currentRuntimeTask,
@@ -1824,60 +2257,25 @@ export function useWorkbenchRuntimeMessaging({
         options?.forceNewTask || !isOptionsLocked,
         options?.additionalSkills
       )
-      if (prepared.activeDeviceId) {
-        const activeDevice = findWorkbenchDevice(state.devices, prepared.activeDeviceId)
-        if (!isWorkbenchDeviceOnline(activeDevice)) {
-          const deviceName =
-            getWorkbenchDeviceUnavailableDisplayName(activeDevice) ||
-            i18n.t('workbench.current_device')
-          const status = activeDevice
-            ? (DEVICE_STATUS_LABELS[activeDevice.status] ?? activeDevice.status)
-            : '不可用'
-          reportSendBlocked(
-            `${deviceName} ${status}，恢复在线后可继续对话`,
-            {
-              activeDeviceId: prepared.activeDeviceId,
-              deviceStatus: activeDevice?.status ?? null,
-            },
-            options
-          )
-          return false
-        }
-        if (activeDevice && isDeviceBelowWeWorkVersion(activeDevice)) {
-          const deviceName = getWorkbenchDeviceDisplayName(activeDevice, prepared.activeDeviceId)
-          reportSendBlocked(
-            `${deviceName} 版本低于 ${WEWORK_MIN_EXECUTOR_VERSION}，升级后可继续对话`,
-            {
-              activeDeviceId: prepared.activeDeviceId,
-              executorVersion: activeDevice.executor_version ?? null,
-            },
-            options
-          )
-          return false
-        }
-      } else if (!state.currentProject) {
-        const hasOnlineCompatibleDevice = state.devices.some(
-          device => isWorkbenchDeviceOnline(device) && isWeWorkCompatibleDevice(device)
-        )
-        if (!hasOnlineCompatibleDevice) {
-          reportSendBlocked(
-            `暂无满足 ${WEWORK_MIN_EXECUTOR_VERSION} 的在线设备，请连接或升级设备`,
-            {
-              deviceCount: state.devices.length,
-            },
-            options
-          )
-          return false
-        }
+      if (sequenceAttachmentIds.length) {
+        prepared.intent.attachmentIds = [
+          ...new Set([...(prepared.intent.attachmentIds ?? []), ...sequenceAttachmentIds]),
+        ]
       }
-
       const sent = await sendPreparedRuntimeMessage(
         message,
         prepared.intent,
         prepared.activeDeviceId,
         {
+          entryPoint: 'composer',
+          openInMainPane: options?.openInMainPane,
+          launchBatch: options?.launchBatch,
           launchStartedAt,
+          hasSelectedAttachments: hasAttachments,
           initialGoal: options?.initialGoal,
+          initialMessageSequence: options?.initialMessageSequence,
+          prepareInitialMessageSequence: options?.prepareInitialMessageSequence,
+          codeCommentContexts: effectiveCodeCommentContexts,
           initialSupervisor: options?.initialSupervisor,
           onError: options?.onError,
           onRuntimeTaskOptimisticOpen: options?.onRuntimeTaskOptimisticOpen,
@@ -1915,9 +2313,7 @@ export function useWorkbenchRuntimeMessaging({
       reportSendBlocked,
       sendPreparedRuntimeMessage,
       sendRuntimePaneMessage,
-      state.currentProject,
       state.currentRuntimeTask,
-      state.devices,
     ]
   )
 
@@ -1932,12 +2328,18 @@ export function useWorkbenchRuntimeMessaging({
         return false
       }
       const prepared = buildSendPayload(message, options?.attachments, options?.project)
-
+      const executionModel = options?.executionModel
       return sendPreparedRuntimeMessage(message, prepared.intent, prepared.activeDeviceId, {
+        entryPoint: 'temporary_chat',
+        additionalContext: options?.additionalContext,
         optimisticUserMessage: options?.optimisticUserMessage,
         onError: options?.onError,
         onRuntimeTaskOptimisticOpen: options?.onRuntimeTaskOptimisticOpen,
         ephemeral: true,
+        executionModel,
+        modelSelection: executionModel?.modelId
+          ? modelSelectionFromCreateRequest(executionModel)
+          : undefined,
         sideSource: options?.source && runtimeThreadId(options.source) ? options.source : null,
         openInMainPane: false,
         refreshWorkListsOnResolve: false,
@@ -1988,31 +2390,6 @@ export function useWorkbenchRuntimeMessaging({
         taskRequest?.deviceId ?? options.deviceId,
         taskRequest ? (taskRequest.deviceWorkspaceId ?? null) : options.deviceWorkspaceId
       )
-      if (prepared.activeDeviceId) {
-        const activeDevice = findWorkbenchDevice(state.devices, prepared.activeDeviceId)
-        const hasPreparedExecutionTarget = Boolean(
-          taskRequest?.deviceId?.trim() && taskRequest.workspacePath?.trim()
-        )
-        if (
-          !isWorkbenchDeviceOnline(activeDevice) &&
-          (activeDevice || !hasPreparedExecutionTarget)
-        ) {
-          const deviceName =
-            getWorkbenchDeviceUnavailableDisplayName(activeDevice) ||
-            i18n.t('workbench.current_device')
-          reportSendBlocked(`${deviceName} 当前不可用`, undefined, options)
-          return false
-        }
-        if (activeDevice && isDeviceBelowWeWorkVersion(activeDevice)) {
-          reportSendBlocked(
-            `${getWorkbenchDeviceDisplayName(activeDevice, prepared.activeDeviceId)} 版本低于 ${WEWORK_MIN_EXECUTOR_VERSION}`,
-            undefined,
-            options
-          )
-          return false
-        }
-      }
-
       const executionModel = taskRequest?.modelId
         ? {
             modelId: taskRequest.modelId,
@@ -2026,6 +2403,7 @@ export function useWorkbenchRuntimeMessaging({
               modelOptions: taskRequest.modelSelection.options,
             }
           : options.executionModel
+      const initialGoal = taskRequest?.initialGoal ?? options.initialGoal
       const workspaceSourceTask = taskRequest?.workspaceSourceTask ?? options.workspaceSource
       const workspaceExecution = workspaceSourceTask
         ? undefined
@@ -2038,7 +2416,6 @@ export function useWorkbenchRuntimeMessaging({
         ? {
             ...(taskRequest ?? {
               schemaVersion: 2 as const,
-              runtime: options.runtime ?? 'codex',
               message,
             }),
             workspaceSourceTask,
@@ -2063,10 +2440,12 @@ export function useWorkbenchRuntimeMessaging({
           ? taskRequest.modelSelection
           : options.modelSelection
       return sendPreparedRuntimeMessage(message, intent, prepared.activeDeviceId, {
+        entryPoint: 'project_task',
+        hasSelectedAttachments: selectedAttachments.length > 0,
         ...(taskRequest?.runtime || options.runtime
           ? { runtime: taskRequest?.runtime ?? options.runtime }
           : {}),
-        initialGoal: taskRequest?.initialGoal ?? options.initialGoal,
+        initialGoal,
         initialSupervisor: taskRequest?.initialSupervisor ?? options.initialSupervisor,
         optimisticUserMessage: options.optimisticUserMessage,
         collaborationMode: options.collaborationMode,
@@ -2094,7 +2473,6 @@ export function useWorkbenchRuntimeMessaging({
       buildSendPayload,
       reportSendBlocked,
       sendPreparedRuntimeMessage,
-      state.devices,
     ]
   )
 
@@ -2182,7 +2560,7 @@ export function useWorkbenchRuntimeMessaging({
     if (!ack.accepted) {
       dispatch({
         type: 'error_set',
-        error: normalizeGuidanceError(ack.error ?? '取消当前回复失败'),
+        error: formatOperationError(ack, i18n.t('operation_errors.stop_reply')),
       })
       return
     }
@@ -2279,7 +2657,10 @@ function buildOptimisticRuntimeTask({
 }
 
 function modelSelectionFromCreateRequest(
-  request: RuntimeTaskCreateRequest
+  request: Pick<
+    RuntimeTaskCreateRequest,
+    'modelId' | 'modelType' | 'modelOptions' | 'modelSelection'
+  >
 ): ModelSelectionConfig | null {
   if (request.modelSelection?.modelName) {
     return request.modelSelection

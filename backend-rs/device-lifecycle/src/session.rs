@@ -16,7 +16,7 @@
 //! They are bounded: the limiter keeps only attempts inside its window and the
 //! debounce expires entries after its window, so neither grows without limit.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
@@ -43,7 +43,7 @@ pub const CONNECT_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(30);
 pub const CONNECT_RATE_LIMIT_MAX_ATTEMPTS: usize = 30;
 /// `DEVICE_REGISTER_UPSERT_DEBOUNCE_SECONDS`.
 pub const REGISTER_DEBOUNCE: Duration = Duration::from_secs(10);
-/// Bound on distinct rate-limit keys retained by one process.
+/// Start evicting expired peers after this many keys are retained.
 const MAX_RATE_LIMIT_KEYS: usize = 4096;
 /// Bound on distinct devices retained by the registration debounce.
 const MAX_DEBOUNCE_ENTRIES: usize = 4096;
@@ -196,29 +196,53 @@ pub struct RegistrationSession {
     pub execution_target_id: String,
 }
 
-/// `_is_connection_rate_limited`: a fixed 30 s window per peer address.
+#[derive(Default)]
+struct ConnectionAttempts {
+    by_peer: HashMap<String, Vec<Instant>>,
+    newest_by_peer: BTreeSet<(Instant, String)>,
+}
+
+/// `_is_connection_rate_limited`: a sliding 30 s window per peer address.
 #[derive(Default)]
 pub struct ConnectionRateLimiter {
-    attempts: Mutex<HashMap<String, Vec<Instant>>>,
+    attempts: Mutex<ConnectionAttempts>,
 }
 
 impl ConnectionRateLimiter {
     /// Records one attempt; returns `false` once the window is full.
     pub fn allow(&self, key: &str, now: Instant) -> bool {
         let mut attempts = self.attempts.lock().expect("rate limiter lock");
-        if attempts.len() > MAX_RATE_LIMIT_KEYS {
-            attempts.retain(|_, window| {
-                window
-                    .iter()
-                    .any(|at| *at > now - CONNECT_RATE_LIMIT_WINDOW)
-            });
+        if attempts.by_peer.len() >= MAX_RATE_LIMIT_KEYS {
+            // A call can add one peer, so evict up to two expired peers to
+            // shrink after bursts without scanning the peer collection.
+            for _ in 0..2 {
+                let Some((newest, _)) = attempts.newest_by_peer.first() else {
+                    break;
+                };
+                if *newest + CONNECT_RATE_LIMIT_WINDOW > now {
+                    break;
+                }
+                if let Some((_, oldest)) = attempts.newest_by_peer.pop_first() {
+                    attempts.by_peer.remove(&oldest);
+                }
+            }
         }
-        let window = attempts.entry(key.to_owned()).or_default();
-        window.retain(|at| *at > now - CONNECT_RATE_LIMIT_WINDOW);
+
+        let window = attempts.by_peer.entry(key.to_owned()).or_default();
+        let previous = window.iter().copied().max();
+        window.retain(|at| *at + CONNECT_RATE_LIMIT_WINDOW > now);
         if window.len() >= CONNECT_RATE_LIMIT_MAX_ATTEMPTS {
             return false;
         }
         window.push(now);
+
+        let newest = previous.map_or(now, |at| at.max(now));
+        if previous != Some(newest) {
+            if let Some(at) = previous {
+                attempts.newest_by_peer.remove(&(at, key.to_owned()));
+            }
+            attempts.newest_by_peer.insert((newest, key.to_owned()));
+        }
         true
     }
 }
@@ -373,6 +397,27 @@ mod tests {
         }
         assert!(!limiter.allow("ip:127.0.0.1", now));
         assert!(limiter.allow("ip:127.0.0.1", now + CONNECT_RATE_LIMIT_WINDOW));
+    }
+
+    #[test]
+    fn rate_limiter_reclaims_expired_peers_without_resetting_an_active_peer() {
+        let limiter = ConnectionRateLimiter::default();
+        let now = Instant::now();
+        for index in 0..MAX_RATE_LIMIT_KEYS {
+            assert!(limiter.allow(&format!("peer-{index}"), now));
+        }
+        for _ in 0..CONNECT_RATE_LIMIT_MAX_ATTEMPTS {
+            assert!(limiter.allow("active", now + Duration::from_secs(1)));
+        }
+
+        let after_expiry = now + CONNECT_RATE_LIMIT_WINDOW;
+        assert!(limiter.allow("new", after_expiry));
+        assert_eq!(
+            limiter.attempts.lock().unwrap().by_peer.len(),
+            MAX_RATE_LIMIT_KEYS,
+        );
+        assert!(!limiter.allow("active", after_expiry));
+        assert!(limiter.allow("peer-0", after_expiry));
     }
 
     #[test]

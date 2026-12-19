@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use wegent_executor::local::app_ipc::AppIpcServer;
 
 #[tokio::test]
-async fn task_projects_join_local_space_once_without_resurrecting_archived_projects() {
+async fn listing_preserves_existing_projects_without_importing_local_directories() {
     let home = tempfile::tempdir().unwrap();
     let codex_home = tempfile::tempdir().unwrap();
     std::env::set_var("WEGENT_EXECUTOR_HOME", home.path());
@@ -27,6 +27,19 @@ async fn task_projects_join_local_space_once_without_resurrecting_archived_proje
         },
         "remote-projects": [{"id":"remote", "label":"Remote", "hostId":"server-1", "remotePath":"/remote"}]
     }).to_string()).unwrap();
+    let initial = server.dispatch("projects.list", json!({})).await.unwrap();
+    assert_eq!(initial.as_array().unwrap().len(), 2);
+    assert!(initial
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|project| project["metadata"]["code_project_key"].is_null()));
+    for (key, roots) in [
+        ("product", vec!["/work/product", "/work/shared"]),
+        ("other", vec!["/work/other"]),
+    ] {
+        seed_existing_project(&server, key, &roots).await;
+    }
     let projects = server.dispatch("projects.list", json!({})).await.unwrap();
     let imported: Vec<&Value> = projects
         .as_array()
@@ -202,7 +215,7 @@ async fn task_projects_join_local_space_once_without_resurrecting_archived_proje
         .unwrap();
 
     // Reproduce a directory imported before it became part of a named project.
-    let state_path = codex_home.path().join(".codex-global-state.json");
+    let state_path = home.path().join("runtime-work/project-state.json");
     std::fs::write(
         &state_path,
         json!({
@@ -211,6 +224,7 @@ async fn task_projects_join_local_space_once_without_resurrecting_archived_proje
         .to_string(),
     )
     .unwrap();
+    seed_existing_project(&server, "/work/repo", &["/work/repo"]).await;
     let before = server.dispatch("projects.list", json!({})).await.unwrap();
     let alias = before
         .as_array()
@@ -245,6 +259,8 @@ async fn task_projects_join_local_space_once_without_resurrecting_archived_proje
         .to_string(),
     )
     .unwrap();
+    seed_existing_project(&server, "multi-root", &["/work/repo", "/work/video"]).await;
+    seed_existing_project(&server, "old-name", &["/work/repo/"]).await;
     let catalog = server.dispatch("projects.list", json!({})).await.unwrap();
     assert!(!catalog
         .as_array()
@@ -303,4 +319,14 @@ async fn verify_comment_child_request_idempotency(server: &AppIpcServer) {
         next["sequence_number"].as_i64().unwrap(),
         first["sequence_number"].as_i64().unwrap() + 1
     );
+}
+
+async fn seed_existing_project(server: &AppIpcServer, key: &str, roots: &[&str]) {
+    server
+        .dispatch(
+            "projects.import_code_project",
+            json!({"project_key": key, "name":key, "roots":roots}),
+        )
+        .await
+        .unwrap();
 }

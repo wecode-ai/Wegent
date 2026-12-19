@@ -1,13 +1,28 @@
+import { appendConversationMentionContext } from '@/lib/conversation-mentions'
+import { useStableEvent } from '@/features/workbench/useStableEvent'
+import {
+  useComposerMessageSequence,
+  type ComposerMessageSequenceTarget,
+} from './composer/useComposerMessageSequence'
 import type { CloudProject } from '@/api/deliveries'
+import type { RuntimeMessageSequenceStep } from '@/api/runtimeMessageSequence'
 import { Button } from '@/components/ui/button'
 import { X } from 'lucide-react'
 import type { QuickPhrase } from '@/desktop/appPreferences'
+import type { MessageSequenceMenu } from '@wegent/collaboration/composer/QuickPhraseMenu'
 import { buildRefinedPluginPrompt, buildTrialTemplatePrompt } from '@/features/plugins/pluginTrial'
 import type { PluginTrialRefinementRequest } from '@/features/plugins/usePluginTrialPromptRefinement'
 import { ReplyPredictionProvider } from '@/features/reply-predictions/ReplyPredictionProvider'
 import { requiresNewConversationForModelSwitch } from '@/features/workbench/runtimeModelSelection'
 import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
 import { useIsMobile } from '@/hooks/useIsMobile'
+import { usePersistentModeEnabled } from '@/features/app-preferences/useAppPreferencesState'
+import {
+  getDefaultModelOptions,
+  isSameModelSelection,
+  MODEL_SELECTION_OPTION,
+  withPersistentMode,
+} from '@wegent/collaboration/controls/model-ui'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
   buildConversationMentionCandidates,
@@ -46,10 +61,15 @@ import { ComposerErrorBanner } from '@wegent/collaboration/composer'
 import { PluginTrialSelectionContext } from '@wegent/collaboration/composer/PluginTrialSelectionContext'
 import { PluginTrialTemplateStrip } from '@wegent/collaboration/composer/PluginTrialTemplateStrip'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
+import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import type { ProjectWorkBarProps } from '@wegent/collaboration/controls/ProjectWorkBar'
-import type { ModelSelectorCloseReason } from '@wegent/collaboration/controls/model-selector-types'
+import type {
+  ModelSelectorCloseReason,
+  ParallelModelSelection,
+} from '@wegent/collaboration/controls/model-selector-types'
 import {
   forwardRef,
+  useCallback,
   useContext,
   useImperativeHandle,
   useMemo,
@@ -59,20 +79,30 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { ConversationQueuePanel } from './ConversationQueuePanel'
+import { ComposerMessageSequenceQueue } from './composer/ComposerMessageSequenceQueue'
 import { QuotaWaitStatus } from './QuotaWaitStatus'
 import { CompactChatComposer } from './composer/CompactChatComposer'
 import { ComposerPluginIcon } from './composer/ComposerPluginIcon'
 import type { ComposerTextareaHandle } from './composer/ComposerTextarea'
+import type { ComposerFollowUpBehavior } from './composer/composerTextareaTypes'
 import { ConversationEventContext } from './composer/ConversationEventContext'
 import { ProjectChatComposer } from './composer/ProjectChatComposer'
 import { TaskPlanProgress } from './composer/TaskPlanProgress'
 import type { ComposerCloudMentionCandidate } from './composer/composerMentionCandidates'
 import type { ComposerExternalMentionCandidate } from './composer/composerTextareaTypes'
+import {
+  RUNTIME_COMMAND_APPROVAL_OPTION,
+  RUNTIME_PERMISSION_MODE_OPTION,
+  restrictedRuntimePermissionModes,
+  runtimePermissionMode,
+} from '@wegent/chat-core/runtime-permission'
 import type { ComposerPermissionControls } from '@wegent/collaboration/controls'
+import { Tooltip } from '@/components/ui/tooltip'
 
 export type ProjectCreateMode = 'scratch' | 'existing' | 'git'
 
 export type ChatInputHandle = ComposerTextareaHandle
+const emptyConversationQueue = { queuedMessages: [], guidanceMessages: [] }
 
 export interface ProjectChatControls {
   scopeKey?: string
@@ -82,6 +112,7 @@ export interface ProjectChatControls {
   activeModel?: UnifiedModel | null
   activeModelSelection?: ModelSelectionConfig | null
   activeModelProvider?: string | null
+  fixedModelName?: string
   supportsModelProviderSwitch?: boolean
   modelSwitchMode?: 'session'
   requiresNewSession?: boolean
@@ -104,6 +135,7 @@ export interface ProjectChatControls {
   errors: Map<string, string>
   contextUsage?: RuntimeContextUsage
   isOptionsLocked: boolean
+  parallelSelection?: ParallelModelSelection
   modelSelectorOpenSignal?: number
   onModelSelectorOpenChange?: (open: boolean, closeReason?: ModelSelectorCloseReason) => void
   setSelectedModel: (model: UnifiedModel | null) => void
@@ -123,6 +155,7 @@ export interface ProjectChatControls {
   toggleSkill: (skill: SkillRef) => void
   handleFileSelect: (files: File | File[]) => Promise<void>
   removeAttachment: (attachmentId: number) => Promise<void>
+  releaseAttachmentForScope?: (scope: string, attachmentId: number) => void
   dismissAttachmentError?: (filename: string) => void
   listLocalSkills: () => Promise<LocalDeviceSkill[]>
   listLocalApps?: () => Promise<LocalDeviceApp[]>
@@ -167,6 +200,7 @@ export interface ProjectWorkControls {
 
 export interface ChatInputProps {
   predictionAddress?: RuntimeTaskAddress | null
+  runtimeTokenMetricsAddress?: RuntimeTaskAddress | null
   presentation?: 'chat' | 'document' | 'configuration'
   value: string
   onChange: (value: string) => void
@@ -197,8 +231,15 @@ export interface ChatInputProps {
   collapseWhenIdle?: boolean
   alwaysShowComposerToolbar?: boolean
   projectPhrases?: QuickPhrase[]
+  sequenceMenu?: MessageSequenceMenu
+  messageSequenceTarget?: ComposerMessageSequenceTarget
+  sequenceQueueOnly?: boolean
   projectChat?: ProjectChatControls
   projectWork?: ProjectWorkControls
+  conversationMentionSource?: {
+    runtimeWork: RuntimeWorkListResponse | null
+    currentTask?: RuntimeTaskAddress | null
+  }
   showProjectWorkBar?: boolean
   projectWorkBar?: ReactNode
   showModelSelector?: boolean
@@ -232,11 +273,15 @@ export interface ChatInputProps {
   onSelectExternalMention?: (candidate: ComposerExternalMentionCandidate) => void
   onSelectCloudProject?: (project: CloudProject) => void
   isStreaming?: boolean
+  isPersistentTurnActive?: boolean
+  inlineGuidanceMessageIds?: Pick<ReadonlySet<string>, 'has'>
   showPauseButton?: boolean
   onPause?: () => void
   showWorkspaceMenu?: boolean
   contextHeader?: ReactNode
+  allowContextHeaderCollapse?: boolean
   inputLeadingContext?: ReactNode
+  hideDraftEditor?: boolean
   onDismissInputLeadingContext?: () => void
   toolbarLeadingContext?: ReactNode
   projectWorkBarMiddleContext?: ReactNode
@@ -249,6 +294,8 @@ export interface ChatInputProps {
   goalExecutionStatus?: RuntimeGoalExecutionStatus | null
   eventSubscriptions?: unknown
   eventSubscriptionScope?: string
+  showLocalGitSettings?: boolean
+  onRefreshEventSubscription?: (key: string) => Promise<void>
   onCancelEventSubscription?: (key: string) => Promise<void>
   eventCancellationUnavailable?: boolean
   eventCancellationUnsupported?: boolean
@@ -316,6 +363,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
 const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatInputBody(
   {
     value,
+    runtimeTokenMetricsAddress,
     presentation,
     onChange,
     onBlur,
@@ -342,6 +390,9 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     collapseWhenIdle = false,
     alwaysShowComposerToolbar = false,
     projectPhrases,
+    sequenceMenu,
+    messageSequenceTarget,
+    sequenceQueueOnly = false,
     projectChat,
     projectWork,
     showProjectWorkBar = true,
@@ -368,16 +419,21 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     cloudMentionCandidates,
     externalMentionCandidates,
     mentionScope,
+    conversationMentionSource,
     cloudProjectCandidates,
     cloudSpaceEnabled,
     onSelectExternalMention,
     onSelectCloudProject,
     isStreaming = false,
+    isPersistentTurnActive = false,
+    inlineGuidanceMessageIds,
     showPauseButton,
     onPause,
     showWorkspaceMenu,
     contextHeader,
+    allowContextHeaderCollapse,
     inputLeadingContext,
+    hideDraftEditor,
     onDismissInputLeadingContext,
     toolbarLeadingContext,
     projectWorkBarMiddleContext,
@@ -391,6 +447,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     goalExecutionStatus = null,
     eventSubscriptions,
     eventSubscriptionScope,
+    showLocalGitSettings,
+    onRefreshEventSubscription,
     onCancelEventSubscription,
     eventCancellationUnavailable,
     eventCancellationUnsupported,
@@ -411,16 +469,40 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
 ) {
   const { t } = useTranslation('common')
   const isMobile = useIsMobile()
+  const persistentModeEnabled = usePersistentModeEnabled()
   const { t: tChat } = useTranslation('chat')
   const workbench = useContext(WorkbenchContext)
   const sendKey = workbench?.state?.user?.preferences?.send_key ?? 'enter'
-  const followUpBehavior = workbench?.state?.user?.preferences?.follow_up_behavior ?? 'queue'
+  const followUpBehavior: ComposerFollowUpBehavior = isPersistentTurnActive
+    ? 'send-only'
+    : (workbench?.state?.user?.preferences?.follow_up_behavior ?? 'queue')
   const [pendingQueuedSend, setPendingQueuedSend] = useState<PendingQueuedSend | null>(null)
+  const [queuedEdit, setQueuedEdit] = useState<{
+    scope: string
+    step: RuntimeMessageSequenceStep
+    value: string
+    saving?: boolean
+    error?: string
+  } | null>(null)
+  const sequenceSteps = messageSequenceTarget?.queue?.snapshot.steps
+  const sequencePositions = useMemo(
+    () => new Map(sequenceSteps?.map((step, index) => [step.id, index])),
+    [sequenceSteps]
+  )
+  const activeQueuedEdit = queuedEdit?.scope === messageSequenceTarget?.scope ? queuedEdit : null
+  const changeComposerValue = activeQueuedEdit
+    ? (value: string) => setQueuedEdit(edit => (edit && !edit.saving ? { ...edit, value } : edit))
+    : onChange
   const [pendingModelSelection, setPendingModelSelection] = useState<PendingModelSelection | null>(
     null
   )
 
   const composerRef = useRef<ComposerTextareaHandle>(null)
+  const sequenceEditContainer = useRef<HTMLDivElement>(null)
+  useFocusRequest(sequenceEditContainer, activeQueuedEdit?.step.id, {
+    enabled: sequenceQueueOnly && Boolean(activeQueuedEdit),
+    selector: '[data-testid="pending-sequence-message-input"]',
+  })
 
   useImperativeHandle(
     ref,
@@ -440,9 +522,10 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   // Apply through the live composer handle so BufferedChatInput's debounced parent
   // onChange path cannot leave ProseMirror on the pre-apply draft for ~300ms.
   const applyRefinedPrompt = (prompt: string) => {
+    if (activeQueuedEdit?.saving) return
     const next = buildRefinedPluginPrompt(composerRef.current?.getValue() ?? value, prompt)
     composerRef.current?.setValue(next)
-    onChange(next)
+    changeComposerValue(next)
   }
 
   const handleEditQueuedMessage = (id: string) => {
@@ -450,7 +533,65 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     composerRef.current?.focus()
   }
 
+  function editSequenceStep(step: RuntimeMessageSequenceStep) {
+    if (!messageSequenceTarget || activeQueuedEdit?.saving) return
+    setQueuedEdit({ scope: messageSequenceTarget.scope, step, value: step.content })
+    composerRef.current?.focus()
+  }
+
+  async function saveSequenceStep(content: string) {
+    if (!activeQueuedEdit || activeQueuedEdit.saving || !content) return
+    const edit = { ...activeQueuedEdit, value: content }
+    const queue = messageSequenceTarget?.queue
+    const index = sequencePositions.get(edit.step.id)
+    const current = index === undefined ? undefined : sequenceSteps?.[index]
+    if (
+      !queue ||
+      !current ||
+      current.content !== edit.step.content ||
+      (queue.snapshot.started && current.id === queue.snapshot.steps[0]?.id)
+    ) {
+      setQueuedEdit({ ...edit, error: t('workbench.message_sequence_edit_reopen') })
+      return
+    }
+    const pending = { ...edit, saving: true, error: undefined }
+    setQueuedEdit(pending)
+    try {
+      const { additionalContext: previousContext, ...step } = current
+      const retainedContext = { ...previousContext }
+      delete retainedContext.referencedConversations
+      const additionalContext = appendConversationMentionContext(
+        content,
+        Object.keys(retainedContext).length ? retainedContext : undefined
+      )
+      await queue.change(
+        {
+          action: 'edit',
+          step: { ...step, content, ...(additionalContext && { additionalContext }) },
+        },
+        queue.snapshot.revision
+      )
+      setQueuedEdit(value => (value === pending ? null : value))
+    } catch (cause) {
+      setQueuedEdit(value =>
+        value === pending
+          ? {
+              ...edit,
+              error:
+                cause instanceof Error
+                  ? cause.message
+                  : t('workbench.message_sequence_submit_failed'),
+            }
+          : value
+      )
+    }
+  }
+
   const displayedGoal = visibleRuntimeGoal(goal)
+  const hasEventSubscriptions = useMemo(
+    () => connectionEventSubscriptions(eventSubscriptions).length > 0,
+    [eventSubscriptions]
+  )
   const inputPlaceholder = goalDraftActive
     ? t('workbench.goal_input_placeholder', 'WeWork 应该往哪个方向努力?')
     : (placeholder ?? t('workbench.input_placeholder', '随心输入'))
@@ -478,32 +619,120 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     listLocalSkills: async () => [],
     listLocalApps: async () => [],
   }
-  const currentRuntimeProject = projectWork?.runtimeWork?.projects.find(
-    item => runtimeProjectUiId(item.project) === projectWork.currentProject?.id
-  )?.project
-  const projectQuickPhrases =
-    projectPhrases ??
-    (isDeviceRuntimeProject(currentRuntimeProject)
-      ? (currentRuntimeProject?.aiSettings?.quickPhrases ?? [])
-      : [])
+  const planModeActive = controls.selectedModelOptions.collaborationMode === 'plan'
+  const clearSequenceDraft = useStableEvent(
+    (scope: string, expected: string, ids: number[], revision: number) => {
+      if (
+        messageSequenceTarget?.scope !== scope ||
+        messageSequenceTarget.draftOwner.read(scope).revision !== revision ||
+        (composerRef.current?.getValue() ?? value) !== expected
+      )
+        return
+      for (const id of ids) controls.releaseAttachmentForScope?.(scope, id)
+      composerRef.current?.setValue('', 0)
+      onChange('')
+    }
+  )
+  const runtimeWork = projectWork?.runtimeWork
+  const projectId = projectWork?.currentProject?.id
+  const projectQuickPhrases = useMemo(() => {
+    if (projectPhrases) return projectPhrases
+    const project = runtimeWork?.projects.find(
+      item => runtimeProjectUiId(item.project) === projectId
+    )?.project
+    return isDeviceRuntimeProject(project) ? project?.aiSettings?.quickPhrases : undefined
+  }, [projectPhrases, runtimeWork, projectId])
+  const taskId = projectWork?.currentRuntimeTask?.taskId
+  const deviceId = projectWork?.currentRuntimeTask?.deviceId
+  const quotaWait = useMemo(
+    () =>
+      deviceId && taskId
+        ? findRuntimeTask(runtimeWork, { deviceId, taskId })?.runtimeHandle?.quotaWait
+        : undefined,
+    [runtimeWork, deviceId, taskId]
+  )
   const applyTrialTemplate = (template: PluginPathComponent) => {
+    if (activeQueuedEdit?.saving) return
     const editor = composerRef.current
     if (!editor) return
     const next = buildTrialTemplatePrompt(editor.getValue(), template, controls.trialPluginName)
     editor.setValue(next)
-    onChange(next)
+    changeComposerValue(next)
     editor.focus()
   }
-  const conversationMentionCandidates = useMemo(
+  const mentionWork = conversationMentionSource
+    ? conversationMentionSource.runtimeWork
+    : projectWork?.runtimeWork
+  const mentionCurrentTask = conversationMentionSource
+    ? conversationMentionSource.currentTask
+    : projectWork?.currentRuntimeTask
+  const getConversationMentionCandidates = useCallback(
     () =>
-      buildConversationMentionCandidates(
-        projectWork?.runtimeWork,
-        projectWork?.currentRuntimeTask
-      ).map(candidate => conversationMentionCandidate(candidate, t)),
-    [projectWork?.currentRuntimeTask, projectWork?.runtimeWork, t]
+      buildConversationMentionCandidates(mentionWork, mentionCurrentTask).map(candidate =>
+        conversationMentionCandidate(candidate, t)
+      ),
+    [mentionWork, mentionCurrentTask, t]
   )
 
-  const planModeActive = controls.selectedModelOptions.collaborationMode === 'plan'
+  const sequenceEditorContext = useMemo(
+    () => ({
+      nativeEmptyCaret,
+      onOpenSkillFile,
+      workspaceTarget,
+      workspaceFileApi,
+      cloudMentionCandidates,
+      externalMentionCandidates,
+      mentionScope,
+      getConversationMentionCandidates,
+      cloudProjectCandidates,
+      cloudSpaceEnabled,
+      onSelectExternalMention,
+      onSelectCloudProject,
+      onListLocalSkills: controls.listLocalSkills,
+      onListLocalApps: controls.listLocalApps,
+    }),
+    [
+      nativeEmptyCaret,
+      onOpenSkillFile,
+      workspaceTarget,
+      workspaceFileApi,
+      cloudMentionCandidates,
+      externalMentionCandidates,
+      mentionScope,
+      getConversationMentionCandidates,
+      cloudProjectCandidates,
+      cloudSpaceEnabled,
+      onSelectExternalMention,
+      onSelectCloudProject,
+      controls.listLocalSkills,
+      controls.listLocalApps,
+    ]
+  )
+  const messageSequence = useComposerMessageSequence({
+    target: variant === 'desktop' ? messageSequenceTarget : undefined,
+    disabled,
+    readDraft: () => composerRef.current?.getValue() ?? value,
+    clearDraft: clearSequenceDraft,
+    mode: goalDraftActive ? 'goal' : planModeActive ? 'plan' : 'normal',
+    attachments: controls.attachments,
+    editorContext: sequenceEditorContext,
+    onReturn: () =>
+      window.requestAnimationFrame(() => {
+        const active = document.activeElement
+        if (active && active !== document.body && active !== document.documentElement) return
+        composerRef.current?.focus()
+      }),
+    projectPhrases: projectQuickPhrases,
+  })
+
+  const availableMenu = sequenceMenu ?? messageSequence?.menu
+  const editingQueuedStep = Boolean(activeQueuedEdit)
+  const desktopSequenceMenu = useMemo(
+    () =>
+      editingQueuedStep && availableMenu ? { ...availableMenu, onOpen: undefined } : availableMenu,
+    [availableMenu, editingQueuedStep]
+  )
+
   const handleSetPlanMode = () => {
     if (goalDraftActive) {
       onCancelGoalDraft?.()
@@ -513,23 +742,44 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   const handleClearPlanMode = () => {
     controls.setSelectedModelOption('collaborationMode', 'default')
   }
-  const handleCompactContext = () => {
-    if (onCompactContext) {
-      void onCompactContext()
-      return
-    }
+  const handleCompactContext = useCallback(() => {
     void onSubmit('/compact')
-  }
+  }, [onSubmit])
 
   const applyModelSelection = (model: UnifiedModel | null, options?: ModelOptions) => {
     if (options && model && controls.setSelectedModelAndOptions) {
       controls.setSelectedModelAndOptions(model, options)
+      if (
+        goalDraftActive &&
+        options.reasoning === 'persistent' &&
+        controls.selectedModelOptions.reasoning !== 'persistent'
+      ) {
+        onCancelGoalDraft?.()
+      }
       return
     }
     controls.setSelectedModel(model)
   }
 
+  const selectableModels = controls.fixedModelName ? [] : controls.models
+  const fixedModel = controls.fixedModelName ? (
+    <Tooltip
+      label={t('workbench.fixed_task_model', { model: controls.fixedModelName }) ?? ''}
+      onlyWhenTruncated="not-full"
+    >
+      <span
+        className="min-w-0 truncate text-chat text-text-secondary"
+        data-testid="fixed-task-model"
+      >
+        <span className="sr-only">
+          {t('workbench.fixed_task_model', { model: controls.fixedModelName })}
+        </span>
+        <span aria-hidden="true">{controls.fixedModelName}</span>
+      </span>
+    </Tooltip>
+  ) : undefined
   const requestModelSelection = (model: UnifiedModel | null, options?: ModelOptions) => {
+    if (controls.fixedModelName) return false
     const selectionChangesModel = !isSameModel(controls.selectedModel, model)
     const continueInNewConversation =
       (controls.modelSwitchMode === 'session' && Boolean(controls.requiresNewSession && model)) ||
@@ -538,7 +788,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
         model,
         controls.activeModelSelection,
         controls.activeModelProvider,
-        controls.supportsModelProviderSwitch
+        controls.supportsModelProviderSwitch,
+        projectWork?.currentRuntimeTask?.runtime
       )
     if (
       (controls.modelSwitchMode === 'session' && continueInNewConversation) ||
@@ -558,6 +809,41 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     applyModelSelection(model, options)
     return true
   }
+
+  const selectPersistentModel = useStableEvent((model: UnifiedModel) => {
+    const current = isSameModelSelection(model, controls.selectedModel)
+    const preservedOptions: ModelOptions = {}
+    const currentPermissionMode =
+      controls.permissionControls?.value ??
+      controls.selectedModelOptions[RUNTIME_PERMISSION_MODE_OPTION]
+    if (currentPermissionMode) {
+      preservedOptions[RUNTIME_PERMISSION_MODE_OPTION] = currentPermissionMode
+    }
+    const currentCommandApproval =
+      controls.permissionControls?.commandApproval ??
+      controls.selectedModelOptions[RUNTIME_COMMAND_APPROVAL_OPTION]
+    if (currentCommandApproval) {
+      preservedOptions[RUNTIME_COMMAND_APPROVAL_OPTION] = currentCommandApproval
+    }
+    if (controls.selectedModelOptions.collaborationMode) {
+      preservedOptions.collaborationMode = controls.selectedModelOptions.collaborationMode
+    }
+    const options: ModelOptions = current
+      ? { ...controls.selectedModelOptions, ...preservedOptions }
+      : {
+          ...getDefaultModelOptions(model),
+          ...preservedOptions,
+          [MODEL_SELECTION_OPTION]: 'model',
+        }
+    if (options.reasoning === 'persistent') {
+      if (goalDraftActive) onCancelGoalDraft?.()
+      return
+    }
+    requestModelSelection(
+      model,
+      withPersistentMode(options, options.reasoning ?? getDefaultModelOptions(model).reasoning)
+    )
+  })
 
   const confirmModelSelection = () => {
     if (!pendingModelSelection) return
@@ -586,8 +872,25 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     controls.onModelSelectorOpenChange?.(false, 'dismiss')
   }
 
+  const supportedPermissionModes = restrictedRuntimePermissionModes(
+    controls.selectedModel ?? controls.activeModel
+  )
+  const permissionMode =
+    controls.permissionControls?.value ?? runtimePermissionMode(controls.selectedModelOptions)
+  const unsupportedPermission = supportedPermissionModes?.includes(permissionMode) === false
+
   const handleSubmit = (valueOverride?: string, options?: ChatSubmitOptions) => {
+    if (activeQueuedEdit) {
+      void saveSequenceStep((valueOverride ?? activeQueuedEdit.value).trim())
+      return
+    }
+    if (sequenceQueueOnly || unsupportedPermission || messageSequence?.draftOpen) return
     const submittedValue = (valueOverride ?? value).trim()
+    if (isPersistentTurnActive) {
+      // Cover all submission paths, including an expanded editor and alternate shortcuts.
+      void onSubmit(valueOverride, { guideWhenBusy: true })
+      return
+    }
     if (queuePaused && queuedMessages.length > 0 && submittedValue) {
       setPendingQueuedSend({ valueOverride, options })
       return
@@ -600,7 +903,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   }
 
   const sendWithQueue = (clearQueue: boolean) => {
-    if (!pendingQueuedSend) return
+    if (!pendingQueuedSend || unsupportedPermission) return
     const { valueOverride, options } = pendingQueuedSend
     setPendingQueuedSend(null)
     if (clearQueue) {
@@ -618,44 +921,57 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   }
 
   const composerProps = {
+    runtimeTokenMetricsAddress,
     presentation,
-    value,
-    onChange,
-    onBlur,
-    onCompositionStart,
-    onCompositionEnd,
+    value: activeQueuedEdit?.value ?? value,
+    onChange: changeComposerValue,
+    onBlur: activeQueuedEdit ? undefined : onBlur,
+    onCompositionStart: activeQueuedEdit ? undefined : onCompositionStart,
+    onCompositionEnd: activeQueuedEdit ? undefined : onCompositionEnd,
     onSubmit: handleSubmit,
-    disabled,
-    submitDisabled,
-    requireText,
-    allowEmptySubmit,
+    disabled: disabled || Boolean(activeQueuedEdit?.saving),
+    submitDisabled: activeQueuedEdit
+      ? Boolean(activeQueuedEdit.saving || !activeQueuedEdit.value.trim())
+      : unsupportedPermission ||
+        messageSequence?.draftOpen ||
+        (submitDisabled && !messageSequence?.pending),
+    requireText: activeQueuedEdit ? true : requireText,
+    allowEmptySubmit: activeQueuedEdit ? false : allowEmptySubmit,
     disabledReason,
     placeholder: disabledReason ? '' : inputPlaceholder,
     inputTestId,
-    nativeEmptyCaret,
     submitButtonTestId,
-    submitLabel,
-    showSubmitButton,
-    showAttachmentActions,
-    onOpenSkillFile,
-    workspaceTarget,
-    workspaceFileApi,
-    cloudMentionCandidates,
-    externalMentionCandidates,
-    mentionScope,
-    conversationMentionCandidates,
-    cloudProjectCandidates,
-    cloudSpaceEnabled,
-    onSelectExternalMention,
-    onSelectCloudProject,
+    submitLabel: activeQueuedEdit ? t('common.save', '保存') : submitLabel,
+    showSubmitButton: activeQueuedEdit
+      ? true
+      : messageSequence?.draftOpen
+        ? false
+        : showSubmitButton,
+    showAttachmentActions: activeQueuedEdit ? false : showAttachmentActions,
+    ...sequenceEditorContext,
     sendKey,
     followUpBehavior,
+    onSelectPersistentModel:
+      persistentModeEnabled &&
+      controls.setSelectedModelAndOptions &&
+      !controls.isOptionsLocked &&
+      !activeQueuedEdit &&
+      !messageSequence?.draftOpen &&
+      !disabled
+        ? selectPersistentModel
+        : undefined,
     isStreaming,
   }
-  const dismissError = controls.permissionError?.dismiss ?? onDismissError
+  const dismissError = unsupportedPermission
+    ? undefined
+    : (controls.permissionError?.dismiss ?? onDismissError)
   const errorBanner = (
     <ComposerErrorBanner
-      error={controls.permissionError?.message ?? error}
+      error={
+        unsupportedPermission
+          ? t('workbench.permission_mode_choose_supported')
+          : (controls.permissionError?.message ?? error)
+      }
       action={
         dismissError && (
           <Button
@@ -664,7 +980,6 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             size="icon"
             className="h-11 w-11 shrink-0 text-current md:h-7 md:w-7"
             aria-label={t('workbench.dismiss_composer_error')}
-            title={t('workbench.dismiss_composer_error')}
             data-testid="dismiss-chat-input-error"
             onClick={dismissError}
           >
@@ -674,30 +989,87 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       }
     />
   )
-  const quotaWaitStatus = (
-    <QuotaWaitStatus
-      onCancel={onPause}
-      wait={
-        findRuntimeTask(projectWork?.runtimeWork, projectWork?.currentRuntimeTask)?.runtimeHandle
-          ?.quotaWait
-      }
-    />
+  const quotaWaitStatus = <QuotaWaitStatus onCancel={onPause} wait={quotaWait} />
+  const queue = {
+    queuedMessages,
+    guidanceMessages,
+    inlineGuidance: isPersistentTurnActive,
+    inlineGuidanceIds: inlineGuidanceMessageIds,
+    onCancelQueuedMessage,
+    onForceStartQueuedMessage,
+    onSendQueuedAsGuidance,
+    onInterruptAndSendQueuedMessage,
+    onEditQueuedMessage: onEditQueuedMessage ? handleEditQueuedMessage : undefined,
+    onReorderQueuedMessages,
+    queuePaused,
+    onResumeQueue,
+    onCancelGuidanceMessage,
+  }
+  const queuePanel =
+    variant === 'desktop' ? (
+      <ComposerMessageSequenceQueue
+        key={controls.scopeKey}
+        conversation={sequenceQueueOnly ? emptyConversationQueue : queue}
+        sequence={messageSequenceTarget?.queue}
+        positions={sequencePositions}
+        admission={sequenceQueueOnly ? undefined : messageSequence?.pending}
+        onEditStep={editSequenceStep}
+      />
+    ) : (
+      <ConversationQueuePanel {...queue} />
+    )
+  const sequenceEditContext = activeQueuedEdit && (
+    <div className="px-2">
+      <div className="flex items-center justify-between gap-2 text-sm text-text-secondary">
+        <span>{t('workbench.message_sequence_edit_pending')}</span>
+        <Button
+          data-testid="cancel-sequence-composer-edit"
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={activeQueuedEdit.saving}
+          onClick={() => setQueuedEdit(null)}
+        >
+          {t('workbench.cancel', 'Cancel')}
+        </Button>
+      </div>
+      <ComposerErrorBanner error={activeQueuedEdit.error} />
+    </div>
   )
-  const queuePanel = (
-    <ConversationQueuePanel
-      queuedMessages={queuedMessages}
-      guidanceMessages={guidanceMessages}
-      onCancelQueuedMessage={onCancelQueuedMessage}
-      onForceStartQueuedMessage={onForceStartQueuedMessage}
-      onSendQueuedAsGuidance={onSendQueuedAsGuidance}
-      onInterruptAndSendQueuedMessage={onInterruptAndSendQueuedMessage}
-      onEditQueuedMessage={onEditQueuedMessage ? handleEditQueuedMessage : undefined}
-      onReorderQueuedMessages={onReorderQueuedMessages}
-      queuePaused={queuePaused}
-      onResumeQueue={onResumeQueue}
-      onCancelGuidanceMessage={onCancelGuidanceMessage}
-    />
-  )
+  if (sequenceQueueOnly) {
+    return (
+      <>
+        {queuePanel}
+        {activeQueuedEdit && (
+          <div ref={sequenceEditContainer}>
+            <ProjectChatComposer
+              {...composerProps}
+              ref={composerRef}
+              inputTestId="pending-sequence-message-input"
+              submitButtonTestId="save-pending-sequence-message"
+              inputLeadingContext={sequenceEditContext}
+              showPluginPicker={false}
+              showExecutionTools={false}
+              showModelSelector={false}
+              showWorkspaceMenu={false}
+              isStreaming={false}
+              models={[]}
+              selectedModel={null}
+              selectedModelOptions={{}}
+              attachments={[]}
+              uploadingFiles={controls.uploadingFiles}
+              attachmentErrors={controls.errors}
+              isModelSelectionReady
+              onSelectModel={() => {}}
+              onSelectModelOption={() => {}}
+              onFileSelect={() => {}}
+              onRemoveAttachment={() => {}}
+            />
+          </div>
+        )}
+      </>
+    )
+  }
   const queueResumeDialog = pendingQueuedSend ? (
     <QueueResumeDialog
       t={tChat}
@@ -726,6 +1098,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   ) : null
 
   if (variant === 'desktop') {
+    const hasExecutionContext = hasEventSubscriptions || Boolean(displayedGoal && !goalDraftActive)
     return (
       <PluginTrialSelectionContext.Provider value={controls.showTrialGuide}>
         <div className="w-full min-w-0">
@@ -762,25 +1135,34 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             {...composerProps}
             showPluginPicker={showPluginPicker}
             pluginPickerIconOnly={pluginPickerIconOnly}
-            models={controls.models}
+            models={selectableModels}
             selectedModel={controls.selectedModel}
             activeModel={controls.activeModel}
             selectedModelOptions={controls.selectedModelOptions}
             permissionControls={controls.permissionControls}
+            parallelSelection={controls.parallelSelection}
             modelSelectorOpenSignal={controls.modelSelectorOpenSignal}
             onModelSelectorOpenChange={controls.onModelSelectorOpenChange}
-            isModelSelectionReady={controls.isModelSelectionReady ?? true}
-            attachments={controls.attachments}
-            codeComments={codeComments}
+            isModelSelectionReady={
+              Boolean(activeQueuedEdit) || (controls.isModelSelectionReady ?? true)
+            }
+            hideDraftEditor={
+              hideDraftEditor || Boolean(messageSequence?.draftOpen && !activeQueuedEdit)
+            }
+            attachments={activeQueuedEdit || messageSequence?.draftOpen ? [] : controls.attachments}
+            codeComments={activeQueuedEdit ? undefined : codeComments}
             uploadingFiles={controls.uploadingFiles}
             attachmentErrors={controls.errors}
             onDismissAttachmentError={controls.dismissAttachmentError}
             contextUsage={controls.contextUsage}
+            runtimeTokenMetricsAddress={runtimeTokenMetricsAddress}
             onSelectModel={model => requestModelSelection(model)}
-            onSelectModelAndOptions={(model, options) => requestModelSelection(model, options)}
+            onSelectModelAndOptions={requestModelSelection}
             onSelectModelOption={controls.setSelectedModelOption}
             onBlockedModelSelect={controls.onBlockedModelSelect}
-            onFileSelect={files => controls.handleFileSelect(files)}
+            onFileSelect={files => {
+              if (!activeQueuedEdit) controls.handleFileSelect(files)
+            }}
             planModeActive={planModeActive}
             onSetPlanMode={handleSetPlanMode}
             onClearPlanMode={handleClearPlanMode}
@@ -788,7 +1170,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             onConfigureSupervisor={onConfigureSupervisor}
             supervisorEnabled={supervisorEnabled}
             supervisorPending={supervisorPending}
-            onCompactContext={handleCompactContext}
+            onCompactContext={onCompactContext ?? handleCompactContext}
             goalDraftActive={goalDraftActive}
             onCancelGoalDraft={onCancelGoalDraft}
             onRemoveAttachment={attachmentId => {
@@ -816,6 +1198,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
               }
             }
             projectPhrases={projectQuickPhrases}
+            sequenceMenu={desktopSequenceMenu}
             showProjectWorkBar={showProjectWorkBar}
             showExecutionTools={showExecutionTools}
             showModelSelector={showModelSelector}
@@ -823,20 +1206,16 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             projectWorkBar={projectWorkBar}
             projectWorkBarTrailingContext={projectWorkBarTrailingContext}
             projectWorkBarEndContext={projectWorkBarEndContext}
-            modelSelectorOverride={modelSelectorOverride}
-            onListLocalSkills={controls.listLocalSkills}
-            onListLocalApps={controls.listLocalApps}
+            modelSelectorOverride={fixedModel ?? modelSelectorOverride}
             isStreaming={isStreaming}
             showPauseButton={showPauseButton}
             onPause={onPause}
             showWorkspaceMenu={showWorkspaceMenu}
             collapseWhenIdle={collapseWhenIdle}
             alwaysShowComposerToolbar={alwaysShowComposerToolbar || isMobile}
+            allowContextHeaderCollapse={allowContextHeaderCollapse && !hasExecutionContext}
             contextHeader={
-              (contextHeader ||
-                onCancelEventSubscription ||
-                connectionEventSubscriptions(eventSubscriptions).length > 0 ||
-                (displayedGoal && !goalDraftActive)) && (
+              (contextHeader || onCancelEventSubscription || hasExecutionContext) && (
                 <div
                   data-testid="composer-context-rail"
                   className={[
@@ -854,6 +1233,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
                     executionStatus={goalExecutionStatus}
                     subscriptions={eventSubscriptions}
                     eventSubscriptionScope={eventSubscriptionScope}
+                    showLocalGitSettings={showLocalGitSettings}
+                    onRefreshEventSubscription={onRefreshEventSubscription}
                     onCancelEventSubscription={onCancelEventSubscription}
                     eventCancellationUnavailable={eventCancellationUnavailable}
                     eventCancellationUnsupported={eventCancellationUnsupported}
@@ -868,7 +1249,22 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
                 </div>
               )
             }
-            inputLeadingContext={inputLeadingContext}
+            inputLeadingContext={
+              activeQueuedEdit ? (
+                <div className="w-full min-w-0 space-y-1">
+                  {inputLeadingContext}
+                  {sequenceEditContext}
+                </div>
+              ) : messageSequence?.panel || messageSequence?.cancelFailedAdmission ? (
+                <div className="w-full min-w-0 space-y-1">
+                  {inputLeadingContext}
+                  {messageSequence.panel}
+                  {messageSequence.cancelFailedAdmission}
+                </div>
+              ) : (
+                inputLeadingContext
+              )
+            }
             onDismissInputLeadingContext={onDismissInputLeadingContext}
             toolbarLeadingContext={toolbarLeadingContext}
           />
@@ -916,6 +1312,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           executionStatus={goalExecutionStatus}
           subscriptions={eventSubscriptions}
           eventSubscriptionScope={eventSubscriptionScope}
+          showLocalGitSettings={showLocalGitSettings}
+          onRefreshEventSubscription={onRefreshEventSubscription}
           onCancelEventSubscription={onCancelEventSubscription}
           eventCancellationUnavailable={eventCancellationUnavailable}
           eventCancellationUnsupported={eventCancellationUnsupported}
@@ -932,6 +1330,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           codeComments={codeComments}
           uploadingFiles={controls.uploadingFiles}
           attachmentErrors={controls.errors}
+          runtimeTokenMetricsAddress={runtimeTokenMetricsAddress}
           onDismissAttachmentError={controls.dismissAttachmentError}
           onFileSelect={files => controls.handleFileSelect(files)}
           planModeActive={planModeActive}
@@ -946,20 +1345,24 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           onClearCodeComments={onClearCodeComments}
           onListLocalSkills={controls.listLocalSkills}
           onListLocalApps={controls.listLocalApps}
-          models={controls.models}
+          models={selectableModels}
           selectedModel={controls.selectedModel}
           activeModel={controls.activeModel}
           selectedModelOptions={controls.selectedModelOptions}
           permissionControls={controls.permissionControls}
           onSelectModel={model => requestModelSelection(model)}
+          onSelectModelAndOptions={
+            controls.setSelectedModelAndOptions ? requestModelSelection : undefined
+          }
           onSelectModelOption={controls.setSelectedModelOption}
           onBlockedModelSelect={controls.onBlockedModelSelect}
           isModelSelectionReady={controls.isModelSelectionReady ?? true}
-          modelSelectorOverride={modelSelectorOverride}
+          modelSelectorOverride={fixedModel ?? modelSelectorOverride}
           isStreaming={isStreaming}
           showPauseButton={showPauseButton}
           onPause={onPause}
           projectPhrases={projectQuickPhrases}
+          sequenceMenu={sequenceMenu}
         />
         {queueResumeDialog}
         {modelSwitchWarningDialog}
@@ -1108,7 +1511,7 @@ function ModelSwitchWarningDialog({
           {continueInNewConversation || startNewSession
             ? t(
                 'workbench.model_switch_new_conversation_description',
-                '{{model}} uses a different model provider, so it cannot continue this Codex thread directly.',
+                'The current session cannot continue with {{model}}.',
                 { model: targetModelLabel }
               )
             : t(
@@ -1126,7 +1529,7 @@ function ModelSwitchWarningDialog({
             : continueInNewConversation
               ? t(
                   'workbench.model_switch_new_conversation_effect',
-                  'Wework will open a new conversation, reference this conversation, and preserve the current draft.'
+                  'The new conversation will include the reference and text draft. Attachments stay in this conversation.'
                 )
               : t(
                   'workbench.model_switch_warning_effect',

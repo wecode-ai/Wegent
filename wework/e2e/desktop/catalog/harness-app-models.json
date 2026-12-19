@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 2680,
+      "max": 4020
+    },
+    "mysqlRowsExamined": {
+      "expected": 547,
+      "max": 821
+    },
+    "redisCommands": {
+      "expected": 33569,
+      "max": 50354
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 203000,
   "scenario": "./scenarios/harness-apps.scenario.mjs",
   "scenarioOnly": true,

@@ -531,6 +531,8 @@ class WebPageSocketEmitter:
         task_id: int,
         subtask_id: int,
         guidance_ids: list[str],
+        *,
+        cancelled: bool = False,
     ) -> None:
         """Emit chat:guidance_expired event to task room."""
         await self.sio.emit(
@@ -539,6 +541,7 @@ class WebPageSocketEmitter:
                 "task_id": task_id,
                 "subtask_id": subtask_id,
                 "guidance_ids": guidance_ids,
+                "cancelled": cancelled,
             },
             room=f"task:{task_id}",
             namespace=self.namespace,

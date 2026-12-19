@@ -62,6 +62,8 @@ Use the `Button` variants `primary`, `ghost`, `outline` and `destructive` for di
 
 `DialogSurface` composes SDK Dialog or AlertDialog. Callers control dismissal and pending-operation cancellation gates. Existing application backdrops can use its default inline layout; browser top-layer content uses `inline={false}`. Embedded steps use `InlinePanel` for Escape layering and focus recovery; the parent retains modal isolation.
 
+Floating drawers use `DialogSurface`’s `onOutsidePress` to handle backdrop clicks through their existing unsaved-change and pending-operation guards. The outer drawer owns modal interaction for embedded pages.
+
 Keep one focus and dismissal owner per popup. Remove old Escape, Tab loops, background isolation and positioning listeners when adopting SDK popups. Specialized editors retain their editing behavior; surrounding controls use the project library.
 
 ## Coverage and verification
@@ -102,7 +104,7 @@ These links open runnable Story source. Examples use production controls or trac
 | [Button](../../../wework/src/stories/Button.stories.tsx)                                       | Production component and applicable states                                                          |
 | [Checkbox](../../../wework/src/stories/Checkbox.stories.tsx)                                   | Production component and applicable states                                                          |
 | [Collapsible](../../../wework/src/stories/Collapsible.stories.tsx)                             | Closed, initially expanded; retained panel input                                                    |
-| [ComposerComparison](../../../wework/src/stories/ComposerComparison.stories.tsx)               | Production component and applicable states                                                          |
+| [ComposerComparison](../../../wework/src/stories/ComposerComparison.stories.tsx)               | Three production composer chains plus runtime speed, cache-hit, zero-hit and settled states. In Persistent Commands, toggle the setting and compare `/goal`, `/persistent` and **+ → Goal**. The production editor simulates sends locally so you can try several follow-ups. |
 | [ComposerProjectSelector](../../../wework/src/stories/ComposerProjectSelector.stories.tsx)     | Production component and applicable states                                                          |
 | [DeviceSelect](../../../wework/src/stories/DeviceSelect.stories.tsx)                           | Production component and applicable states                                                          |
 | [Dialogs](../../../wework/src/stories/Dialogs.stories.tsx)                                     | Production component and applicable states                                                          |
@@ -116,7 +118,7 @@ These links open runnable Story source. Examples use production controls or trac
 | [MemberSearchPicker](../../../wework/src/stories/MemberSearchPicker.stories.tsx)               | Production component and applicable states                                                          |
 | [MenuPrimitives](../../../wework/src/stories/MenuPrimitives.stories.tsx)                       | Production component and applicable states                                                          |
 | [Menus](../../../wework/src/stories/Menus.stories.tsx)                                         | Production component and applicable states                                                          |
-| [ModelSelector](../../../wework/src/stories/ModelSelector.stories.tsx)                         | Production component and applicable states                                                          |
+| [ModelSelector](../../../wework/src/stories/ModelSelector.stories.tsx)                         | Model picker, reasoning slider and ∞ Persistent mode for supported models. Turn on the demo switch in the Persistent Mode story. Drag right from Ultra and release when ∞ fills. Drag ∞ left to preview ordinary efforts. Start the demo in Persistent mode to see the timer and sleep countdown. |
 | [OverlayParts](../../../wework/src/stories/OverlayParts.stories.tsx)                           | Arrows, shortcut hints, context and data menus                                                      |
 | [PermissionModeSelector](../../../wework/src/stories/PermissionModeSelector.stories.tsx)       | Production component and applicable states                                                          |
 | [Popover](../../../wework/src/stories/Popover.stories.tsx)                                     | Production component and applicable states                                                          |

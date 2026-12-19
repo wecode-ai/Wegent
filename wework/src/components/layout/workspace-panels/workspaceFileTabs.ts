@@ -2,7 +2,11 @@ import {
   normalizeAbsoluteWorkspacePath,
   normalizeWorkspaceSeparators,
 } from '@/lib/workspace-file-contract'
-import type { WorkspaceFileOpenRequest, WorkspaceTarget } from '@/types/workspace-files'
+import type {
+  WorkspaceFileOpenOptions,
+  WorkspaceFileOpenRequest,
+  WorkspaceTarget,
+} from '@/types/workspace-files'
 
 export type WorkspaceFileTabId = `file:${string}`
 
@@ -30,3 +34,8 @@ export function workspaceFileTabId(target: WorkspaceTarget, path: string): Works
 export function workspaceFileTabLabel(path: string): string {
   return normalizeWorkspaceSeparators(path).split('/').filter(Boolean).at(-1) ?? path
 }
+export type OpenWorkspaceFileTab = (
+  target: WorkspaceTarget,
+  path: string,
+  options?: WorkspaceFileOpenOptions | { independent: true }
+) => void

@@ -113,20 +113,9 @@ async fn run_catalog_command(
     let start_error = |error| format!("Could not start Codex marketplace {operation}: {error}");
     command.stdout(Stdio::piped()).kill_on_drop(true);
     configure_codex_app_server_process_group(&mut command);
-    #[cfg(windows)]
-    let (mut child, mut tree) = {
-        let mut tree = wegent_subprocess::ProcessTreeGuard::prepare_child(&mut command)
-            .map_err(start_error)?;
-        let mut child = command.spawn().map_err(start_error)?;
-        if let Err(error) = tree.attach_child(&child) {
-            tree.terminate();
-            let _ = child.kill().await;
-            return Err(start_error(error));
-        }
-        (child, tree)
-    };
-    #[cfg(not(windows))]
-    let mut child = CodexAppServerChild::new(command.spawn().map_err(start_error)?, None);
+    let mut child = CodexAppServerChild::spawn(&mut command, None)
+        .await
+        .map_err(start_error)?;
     let mut stdout = child.stdout.take().expect("piped Codex marketplace output");
     let mut output = Vec::new();
     let result = timeout(budget, async {
@@ -136,8 +125,6 @@ async fn run_catalog_command(
     let status = match result {
         Ok(Ok((status, _))) => status,
         failure => {
-            #[cfg(windows)]
-            tree.terminate();
             let _ = timeout(Duration::from_secs(1), child.kill()).await;
             return Err(match failure {
                 Ok(Err(error)) => format!("Could not read Codex marketplace {operation}: {error}"),

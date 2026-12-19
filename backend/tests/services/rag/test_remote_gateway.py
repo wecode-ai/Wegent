@@ -47,6 +47,27 @@ def _build_response(
 
 
 @pytest.mark.asyncio
+async def test_index_submission_does_not_accept_a_redirect_with_a_json_body(mocker):
+    mocker.patch(
+        "httpx.AsyncClient.post",
+        return_value=_build_response(
+            url="http://knowledge-runtime/internal/rag/index",
+            status_code=307,
+            json_body={"status": "accepted"},
+        ),
+    )
+    gateway = RemoteRagGateway(base_url="http://knowledge-runtime")
+    payload = PresignedUrlContentRef(
+        kind="presigned_url", url="https://example.invalid/doc.md"
+    )
+
+    with pytest.raises(RemoteRagGatewayError) as rejected:
+        await gateway._post_model("/internal/rag/index", payload, submit_index=True)
+
+    assert rejected.value.status_code == 307
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("caller_user_id,request_user_id", [(None, 3), (84, 84)])
 async def test_remote_gateway_index_document_posts_reference_mode_request(
     mocker,
@@ -70,7 +91,7 @@ async def test_remote_gateway_index_document_posts_reference_mode_request(
         "httpx.AsyncClient.post",
         return_value=_build_response(
             url="http://knowledge-runtime/internal/rag/index",
-            status_code=200,
+            status_code=202,
             json_body={"status": "accepted", "knowledge_id": "1"},
         ),
     )
@@ -100,11 +121,11 @@ async def test_remote_gateway_index_document_posts_reference_mode_request(
 
     result = await gateway.index_document(spec, db=db)
 
-    assert timeouts[0].read == 600.0
-    assert timeouts[0].connect == 30.0
-    assert timeouts[0].write == 30.0
-    assert timeouts[0].pool == 30.0
-    assert result == {"status": "accepted", "knowledge_id": "1"}
+    assert timeouts[0].read == 5.0
+    assert timeouts[0].connect == 2.0
+    assert timeouts[0].write == 5.0
+    assert timeouts[0].pool == 5.0
+    assert result == {"status": "accepted"}
     post_mock.assert_awaited_once()
     args, kwargs = post_mock.await_args
     assert args[0] == "http://knowledge-runtime/internal/rag/index"
@@ -112,6 +133,7 @@ async def test_remote_gateway_index_document_posts_reference_mode_request(
         "knowledge_base_id": 1,
         "user_id": request_user_id,
         "document_id": 2,
+        "attempt": {"generation": 0, "trigger_summary": True, "trigger": "upload"},
         "source_file": "release-notes.md",
         "file_extension": ".md",
         "content_ref": {
@@ -144,7 +166,7 @@ async def test_remote_gateway_index_document_sends_authorized_resources(
         "httpx.AsyncClient.post",
         return_value=_build_response(
             url="http://knowledge-runtime/internal/rag/index",
-            status_code=200,
+            status_code=202,
             json_body={"status": "accepted", "knowledge_id": "1"},
         ),
     )
@@ -221,7 +243,7 @@ async def test_remote_gateway_index_document_closes_owned_session_before_http(
         assert db.closed is True
         return _build_response(
             url="http://knowledge-runtime/internal/rag/index",
-            status_code=200,
+            status_code=202,
             json_body={"status": "accepted", "knowledge_id": "1"},
         )
 
@@ -243,7 +265,7 @@ async def test_remote_gateway_index_document_closes_owned_session_before_http(
 
     result = await gateway.index_document(spec)
 
-    assert result == {"status": "accepted", "knowledge_id": "1"}
+    assert result == {"status": "accepted"}
     db.rollback.assert_called_once()
     db.close.assert_called_once()
     post_mock.assert_awaited_once()

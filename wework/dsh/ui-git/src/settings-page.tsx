@@ -1,5 +1,5 @@
-import { GitHostingSettingsPage } from '@/components/settings/GitHostingSettingsPage'
-import { WorktreesSettingsPage } from '@/components/settings/WorktreesSettingsPage'
+import { GitHostingSettingsPage } from './GitHostingSettingsPage'
+import { WorktreesSettingsPage } from './WorktreesSettingsPage'
 import type { WeworkDshSettingsModuleProps } from '@/features/dsh-runtime/DshSettingsSurface'
 
 export default function GitSettingsPage({

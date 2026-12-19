@@ -33,6 +33,8 @@ from sqlalchemy.sql import func
 
 from app.db.base import Base
 
+INDEX_SUBMISSION_KEY = "_index_submission_id"
+
 
 class DocumentStatus(str, PyEnum):
     """Document status for knowledge documents."""

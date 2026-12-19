@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { openIssueLinkedTasks } from './issue-linked-tasks.mjs'
 
 import {
   assistantMessage,
@@ -164,9 +165,7 @@ export function createPersonalIssueAccessRegression({
     return mcpToolRequestEvents(body, {
       toolName: step.name,
       argumentsValue: step.args(),
-      directToolName: (body.tools ?? [])
-        .map(tool => tool.name)
-        .find(name => name?.endsWith(`__${step.name}`)),
+      directToolName: `mcp__wework_space__${step.name}`,
       searchCallId: `${callId()}-search`,
       toolCallId: callId(),
     }).events
@@ -340,6 +339,7 @@ export function createPersonalIssueAccessRegression({
       await control.command('openWeworkScheme', 'body', {
         value: `wework://boards/${sourceProject.id}/issues/${sourceIssue.id}`,
       })
+      await openIssueLinkedTasks(control)
       await control.command('waitFor', `${CONTENT} [data-testid="cloud-todo-create-task"]`, {
         visible: true,
       })

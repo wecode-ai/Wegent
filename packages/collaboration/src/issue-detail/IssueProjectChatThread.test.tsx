@@ -6,10 +6,12 @@ import type { ProjectChatClient, ProjectChatMessage } from "@wegent/chat-core";
 import { createCollaborationTranslator } from "../i18n";
 import {
   groupIssueActivityThreads,
+  IssueActivityThread,
   groupIssueTimelineThreads,
 } from "./IssueActivityThread";
 import { IssueProjectChatThread } from "./IssueProjectChatThread";
 import { IssueActivityMarkdown } from "./IssueActivityMarkdown";
+import { PlatformTaskConnection } from "../platform-task-continuation";
 import { IssueChatMessage } from "./IssueChatMessage";
 import {
   backendTaskExecution,
@@ -104,6 +106,71 @@ describe("shared Issue threads", () => {
     },
   );
 
+  it.each(["available", "restricted"] as const)(
+    "shows the public Issue result with %s native history",
+    (traceState) => {
+      const open = vi.fn();
+      const reply = {
+        ...message,
+        traceState,
+        runtimeAddress: { deviceId: "execution-device", taskId: "execution-task" },
+        content: "",
+        metadata: { public_execution_reply: "Published Issue result" },
+      };
+      act(() =>
+        root.render(
+          <IssueProjectChatThread
+            thread={{ root: reply, replies: [] }}
+            canComment={false}
+            send={vi.fn()}
+            translate={translate}
+            executions={[]}
+            requireNativeHistoryGrant
+            onOpenExecution={open}
+          />,
+        ),
+      );
+      expect(container.textContent).toContain("Published Issue result");
+      const badge = container.querySelector<HTMLButtonElement>(
+        '[data-testid="cloud-task-activity-execution-badge-root"]',
+      )!;
+      expect(badge.disabled).toBe(traceState === "restricted");
+      act(() => badge.click());
+      expect(open).toHaveBeenCalledTimes(traceState === "available" ? 1 : 0);
+    },
+  );
+
+  it("reopens collapsed replies for either disclosure request", () => {
+    const thread = {
+      root: message,
+      replies: [{ ...message, messageId: "reply", sequenceNumber: 2 }],
+    };
+    const render = (reveal: boolean, revealRevision: number) =>
+      act(() =>
+        root.render(
+          <IssueActivityThread
+            thread={thread}
+            renderMessage={(entry) => <span key={entry.messageId}>{entry.messageId}</span>}
+            replyDisclosure={{ label: "Replies", reveal, revealRevision }}
+          />,
+        ),
+      );
+    render(false, 1);
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="issue-thread-show-replies-root"]',
+    )!;
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    act(() => trigger.click());
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    render(true, 1);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    render(false, 1);
+    act(() => trigger.click());
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    render(false, 2);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  });
+
   it("groups shuffled events under the actual root and keeps replies chronological", () => {
     const reply = {
       ...message,
@@ -189,13 +256,18 @@ describe("shared Issue threads", () => {
     ).toHaveLength(1);
   });
 
-  it("shows one public start comment with the recorded task link and threaded result", () => {
+  it.each([
+    { activity_type: "member_execution" },
+    { dispatch_role: "member", execution_id: 17 },
+  ])("opens the authorized task from its public start for %j", (identity) => {
     const runtimeAddress = { deviceId: "executor", taskId: "member-task" };
     const execution: ProjectChatMessage = {
       ...message,
       runtimeAddress,
+      traceState: "available",
+      traceRef: "member-trace",
       metadata: {
-        activity_type: "member_execution",
+        ...identity,
         workflow_task_title: "Task",
       },
     };
@@ -204,6 +276,7 @@ describe("shared Issue threads", () => {
       messageId: "start",
       sequenceNumber: 2,
       content: "开始处理",
+      traceState: "history-unavailable",
       metadata: {
         execution_dispatch: "comment_only",
         collaboration_turn_start: true,
@@ -218,14 +291,140 @@ describe("shared Issue threads", () => {
       replyToMessageId: start.messageId,
     };
     const threads = groupIssueTimelineThreads([result, start, execution]);
-
     expect(threads).toHaveLength(1);
     expect(threads[0].root).toMatchObject({
       messageId: start.messageId,
       runtimeAddress,
+      traceState: "available",
+      traceRef: "member-trace",
       metadata: { workflow_task_title: "Task" },
     });
     expect(threads[0].replies).toEqual([result]);
+
+    const open = vi.fn();
+    act(() =>
+      root.render(
+        <IssueProjectChatThread
+          thread={threads[0]}
+          canComment={false}
+          send={vi.fn()}
+          translate={translate}
+          executions={[]}
+          requireNativeHistoryGrant
+          onOpenExecution={open}
+        />,
+      ),
+    );
+    const badge = container.querySelector<HTMLButtonElement>(
+      '[data-testid="cloud-task-activity-execution-badge-start"]',
+    )!;
+    expect(badge.disabled).toBe(false);
+    act(() => badge.click());
+    expect(open).toHaveBeenCalledWith(
+      expect.objectContaining({ address: runtimeAddress }),
+    );
+  });
+
+  it.each([
+    ["restricted execution", { traceState: "restricted" }, {}],
+    ["restricted start", {}, { traceState: "restricted" }],
+    ["another project", { projectId: "other" }, {}],
+    ["another Issue", { taskId: "other" }, {}],
+    ["another agent", { sender: { ...message.sender, id: "other" } }, {}],
+    ["another trace", {}, { traceRef: "other" }],
+    ["missing execution address", { runtimeAddress: null }, {}],
+    [
+      "another execution device",
+      {},
+      { runtimeAddress: { deviceId: "other", taskId: "member-task" } },
+    ],
+  ] as const)(
+    "keeps the public start closed for %s",
+    (_case, executionFields, startFields) => {
+      const execution: ProjectChatMessage = {
+        ...message,
+        traceState: "available",
+        traceRef: "member-trace",
+        runtimeAddress: { deviceId: "executor", taskId: "member-task" },
+        metadata: {
+          activity_type: "member_execution",
+          workflow_task_title: "Task",
+        },
+        ...executionFields,
+      };
+      const start: ProjectChatMessage = {
+        ...message,
+        messageId: "start",
+        sequenceNumber: 2,
+        traceState: "history-unavailable",
+        runtimeAddress: null,
+        metadata: {
+          execution_dispatch: "comment_only",
+          collaboration_turn_start: true,
+          collaboration_execution_activity_id: execution.messageId,
+        },
+        ...startFields,
+      };
+      const card = groupIssueTimelineThreads([execution, start]).find(
+        (thread) => thread.root.messageId === start.messageId,
+      )!;
+      expect(card.root.traceState).not.toBe("available");
+      expect(card.root.runtimeAddress).toEqual(start.runtimeAddress);
+    },
+  );
+
+  it("renders a linked public execution summary only in the dedicated Issue comment", () => {
+    const summary = "Both discussion threads were answered.";
+    const execution: ProjectChatMessage = {
+      ...message,
+      content: "Compatibility execution text",
+      metadata: { public_execution_reply: summary },
+    };
+    const publicComment: ProjectChatMessage = {
+      ...message,
+      messageId: "published-summary",
+      sequenceNumber: 2,
+      content: summary,
+      metadata: {
+        execution_dispatch: "comment_only",
+        collaboration_execution_activity_id: execution.messageId,
+      },
+    };
+    const distinctComment: ProjectChatMessage = {
+      ...publicComment,
+      messageId: "distinct-comment",
+      sequenceNumber: 3,
+      content: "Additional context in the same Issue.",
+    };
+    const threads = groupIssueTimelineThreads([
+      execution,
+      publicComment,
+      distinctComment,
+    ]);
+    act(() =>
+      root.render(
+        <>
+          {threads.map((thread) => (
+            <IssueProjectChatThread
+              key={thread.root.messageId}
+              thread={thread}
+              canComment={false}
+              send={vi.fn()}
+              translate={translate}
+              executions={[]}
+            />
+          ))}
+        </>,
+      ),
+    );
+
+    expect(container.textContent?.split(summary)).toHaveLength(2);
+    expect(
+      container.querySelector('[data-message-id="published-summary"]')
+        ?.textContent,
+    ).toContain(summary);
+    expect(container.textContent).toContain(distinctComment.content);
+    expect(container.textContent).not.toContain(execution.content);
   });
 
   it("renders Markdown, bot avatar, reply row and distinct execution event status", () => {
@@ -479,6 +678,10 @@ describe("shared Issue threads", () => {
     expect(comment?.textContent).toContain(
       "负责人已综合证据，将 Issue 提交待确认。",
     );
+    expect(
+      comment?.querySelector('[data-testid="cloud-task-activity-role-root"]')
+        ?.textContent,
+    ).toBe('团队负责人')
     expect(comment?.textContent).not.toContain("已完成任务规划");
   });
 
@@ -555,6 +758,37 @@ describe("shared Issue threads", () => {
     ).not.toBeNull();
   });
 
+  it.each([
+    { actorDisplayName: "Ada", memberNames: undefined },
+    { actorDisplayName: null, memberNames: new Map([["7", "Ada"]]) },
+  ])("shows a stand-in owner from public authorship or local members", ({
+    actorDisplayName,
+    memberNames,
+  }) => {
+    act(() =>
+      root.render(
+        <IssueChatMessage
+          message={{
+            ...message,
+            sender: { type: "agent", id: "stand-in:7:review", name: "Reviewer" },
+            actorUserId: "7",
+            actorDisplayName,
+            metadata: { execution_dispatch: "comment_only" },
+          }}
+          memberNames={memberNames}
+          mine={false}
+          compact
+          plain
+          translate={translate}
+          onOpenUrl={vi.fn()}
+        />,
+      ),
+    );
+    expect(
+      container.querySelector(".task-detail-thread-message-author")?.textContent,
+    ).toBe("Ada (Reviewer)");
+  });
+
   it("does not infer agent receipt from a saved mention", () => {
     act(() =>
       root.render(
@@ -612,7 +846,9 @@ describe("shared Issue threads", () => {
     expect(disclosure.getAttribute("aria-expanded")).toBe("false");
     act(() => disclosure.click());
     expect(disclosure.getAttribute("aria-expanded")).toBe("true");
-    const metadata = container.querySelector(".task-detail-thread-run-metadata");
+    const metadata = container.querySelector(
+      ".task-detail-thread-run-metadata",
+    );
     expect(metadata?.textContent).toContain("Run run-123");
     expect(metadata?.textContent).toContain("test-model");
   });
@@ -651,6 +887,50 @@ describe("shared Issue threads", () => {
         },
       }),
     ).toEqual({ taskId: "7", executionUrl: "https://example.com/task/7" });
+  });
+
+  it.each([
+    [new Map([[7, { task_user_id: 42, device_id: "device" }]]), true],
+    [new Map([[7, { task_user_id: 43, device_id: "device" }]]), false],
+    [new Map([[7, { task_user_id: 42, device_id: "" }]]), false],
+    [new Map([[8, { task_user_id: 42, device_id: "device" }]]), false],
+    [undefined, false],
+  ] as const)("keeps the web task accessible and scopes desktop continuation %#", (bindings, eligible) => {
+    const open = vi.fn();
+    const url = "https://web.example/chat?taskId=7";
+    act(() =>
+      root.render(
+        <PlatformTaskConnection.Provider
+          value={{ apiBaseUrl: "https://backend.example/api", userId: 42 }}
+        >
+          <IssueChatMessage
+            message={{
+              ...message,
+              metadata: { backend_task_id: 7, execution_url: url },
+            }}
+            platformTaskBindings={bindings}
+            mine={false}
+            translate={translate}
+            onOpenUrl={open}
+          />
+        </PlatformTaskConnection.Provider>,
+      ),
+    );
+    expect(
+      container
+        .querySelector(
+          '[data-testid="cloud-task-activity-continue-in-wework-root"]',
+        )
+        ?.getAttribute("href"),
+    ).toBe(eligible ? "wework://platform-tasks/https%3A%2F%2Fbackend.example%2Fapi/42/7" : undefined);
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="cloud-task-activity-open-backend-task-root"]',
+        )!
+        .click(),
+    );
+    expect(open).toHaveBeenCalledWith(url);
   });
 
   it("opens stored attachments through the host instead of navigating to a custom URL", () => {

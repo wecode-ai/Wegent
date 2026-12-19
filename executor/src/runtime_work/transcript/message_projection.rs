@@ -4,31 +4,49 @@
 
 use super::*;
 
+fn is_request_user_input_block(block: &Value) -> bool {
+    block.get("tool_name").and_then(Value::as_str) == Some("request_user_input")
+        || block["render_payload"]["kind"] == "request_user_input"
+        || block["renderPayload"]["kind"] == "request_user_input"
+}
+
 fn apply_turn_completed_at(blocks: &mut [Value], completed_at: Option<i64>) {
     let Some(completed_at) = completed_at else {
         return;
     };
-    let Some(block) = blocks.last_mut().and_then(Value::as_object_mut) else {
+    // Interactive question cards keep their creation event time rather than
+    // adopting the turn completion timestamp when the turn later settles.
+    let Some(block) = blocks
+        .iter_mut()
+        .rev()
+        .find(|block| !is_request_user_input_block(block))
+        .and_then(Value::as_object_mut)
+    else {
         return;
     };
     if block.get("type").and_then(Value::as_str) != Some("tool") {
         block.insert("timestamp".to_owned(), json!(completed_at));
         return;
     }
+    // The inbox uses the question's timestamp even after its originating turn ends.
+    if block.get("tool_name").and_then(Value::as_str) == Some("request_user_input") {
+        return;
+    }
     let has_completed_at =
         block.get("completedAt").is_some() || block.get("completed_at").is_some();
+    if has_completed_at {
+        return;
+    }
     let duration_ms = block
         .get("durationMs")
         .or_else(|| block.get("duration_ms"))
         .and_then(Value::as_i64)
         .filter(|duration| *duration >= 0);
-    if !has_completed_at && duration_ms.is_none() {
+    if duration_ms.is_none() {
         block.insert("timestamp".to_owned(), json!(completed_at));
         return;
     }
-    if !has_completed_at {
-        block.insert("completedAt".to_owned(), json!(completed_at));
-    }
+    block.insert("completedAt".to_owned(), json!(completed_at));
     if let Some(duration_ms) = duration_ms {
         block.insert(
             "timestamp".to_owned(),
@@ -39,6 +57,7 @@ fn apply_turn_completed_at(blocks: &mut [Value], completed_at: Option<i64>) {
 
 pub(super) struct AssistantTurnAccumulation {
     pub(super) blocks: Vec<Value>,
+    tool_block_positions: HashMap<String, usize>,
     pub(super) file_changes: Option<Value>,
     assistant_parts: Vec<AssistantTextPart>,
     item_order: Vec<AssistantItemIdentity>,
@@ -63,6 +82,7 @@ impl AssistantTurnAccumulation {
     pub(super) fn new(file_changes: Option<Value>) -> Self {
         Self {
             blocks: Vec::new(),
+            tool_block_positions: HashMap::new(),
             file_changes,
             assistant_parts: Vec::new(),
             item_order: Vec::new(),
@@ -99,6 +119,7 @@ impl AssistantTurnAccumulation {
 
     fn clear_after_emit(&mut self) {
         self.blocks.clear();
+        self.tool_block_positions = HashMap::new();
         self.file_changes = None;
         self.assistant_parts.clear();
         self.item_order.clear();
@@ -118,13 +139,14 @@ impl AssistantTurnAccumulation {
         } else {
             previous_block_count.min(self.blocks.len())
         };
-        self.item_order.extend(
-            self.blocks[block_start..]
-                .iter()
-                .enumerate()
-                .filter(|(_, block)| !is_projected_guidance_block(block))
-                .map(|(index, _)| AssistantItemIdentity::Block(block_start + index)),
-        );
+        for (index, block) in self.blocks.iter().enumerate().skip(block_start) {
+            if let Some(call_id) = block.get("tool_use_id").and_then(Value::as_str) {
+                self.tool_block_positions.insert(call_id.to_owned(), index);
+            }
+            if !is_projected_guidance_block(block) {
+                self.item_order.push(AssistantItemIdentity::Block(index));
+            }
+        }
 
         let part_start = if started_new_segment {
             0
@@ -133,6 +155,11 @@ impl AssistantTurnAccumulation {
         };
         self.item_order
             .extend((part_start..self.assistant_parts.len()).map(AssistantItemIdentity::Text));
+    }
+
+    pub(super) fn tool_block_mut(&mut self, call_id: &str) -> Option<&mut Value> {
+        let index = *self.tool_block_positions.get(call_id)?;
+        self.blocks.get_mut(index)
     }
 
     pub(super) fn record_item_positions(

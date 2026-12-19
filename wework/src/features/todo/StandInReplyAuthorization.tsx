@@ -9,12 +9,14 @@ export function StandInReplyAuthorization({
   policy,
   disabled,
   testId,
+  email = false,
   onChange,
 }: {
   name: string
   policy: StandInHandlingPolicy
   disabled: boolean
   testId: string
+  email?: boolean
   onChange(policy: StandInHandlingPolicy): void
 }) {
   const { t } = useTranslation('common')
@@ -41,9 +43,15 @@ export function StandInReplyAuthorization({
       <ConfirmDialog
         open={confirming}
         title={t('standIn.authorization.allow_title')}
-        description={t('standIn.authorization.allow_description', { name })}
-        cancelLabel={t('standIn.close')}
+        description={t(
+          email
+            ? 'standIn.authorization.allow_description_email'
+            : 'standIn.authorization.allow_description',
+          { name }
+        )}
+        cancelLabel={t('standIn.cancel')}
         confirmLabel={t('standIn.authorization.allow')}
+        cancelTestId={`${testId}-keep-confirmation`}
         confirmTestId={`${testId}-allow-replies`}
         dialogTestId={`${testId}-authorization-dialog`}
         confirmDisabled={disabled}

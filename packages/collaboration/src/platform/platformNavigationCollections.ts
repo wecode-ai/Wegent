@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { ResourceScope } from './resourceCatalogModel'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type {
   CollaborationGroup,
@@ -14,12 +15,20 @@ import type {
 } from '../types'
 import type { WorkspaceMyWorkItem } from '../ports/SharedWorkspaceApi'
 import type { WorkspaceProjectIssuesSnapshot } from './workspaceOperations'
+export type ProjectListStatus = 'loading' | 'ready' | 'error'
+export type ProjectLists = Partial<Record<'local' | 'cloud', ProjectListStatus>>
+
+export function projectsLoading(lists: ProjectLists) {
+  return lists.local === 'loading' || lists.cloud === 'loading'
+}
+
 export interface CollaborationPlatformState {
   workspaces: CollaborationWorkspace[]
   workspace: CollaborationWorkspace | null
   workspaceNavigationContext: CollaborationWorkspaceNavigationContext | null
   navigationProjects: CollaborationProject[]
   navigationIncomplete: boolean
+  projectLists: ProjectLists
   projects: CollaborationProject[]
   projectIssues: Record<string, WorkspaceProjectIssuesSnapshot>
   myWork: WorkspaceMyWorkItem[]
@@ -28,6 +37,8 @@ export interface CollaborationPlatformState {
   collaborationGroups: CollaborationGroup[]
   executionEnvironments: CollaborationExecutionEnvironment[]
   resources: CollaborationPlatformResources
+  agentScope?: ResourceScope
+  marketPending?: boolean
   loading: boolean
   error: string | null
 }
@@ -35,6 +46,35 @@ export const emptyResources: CollaborationPlatformResources = {
   agents: [],
   execution_environments: [],
 }
+/** Keep each source's last successful response only while its market is open. */
+export function createAgentCatalog() {
+  const local = new Map<string, CollaborationOwnedAgent>()
+  const cloud = new Map<string, CollaborationOwnedAgent>()
+  const directory = (agent: CollaborationOwnedAgent) => (agent.location === 'local' ? local : cloud)
+  let snapshot: CollaborationPlatformResources | undefined
+  function publish(resources: CollaborationPlatformResources) {
+    snapshot = { ...resources, agents: [...local.values(), ...cloud.values()] }
+    return snapshot
+  }
+  return {
+    get snapshot() {
+      return snapshot
+    },
+    replace(resources: CollaborationPlatformResources) {
+      const unavailable = resources.unavailableSource
+      if (unavailable !== 'local') local.clear()
+      if (unavailable !== 'cloud') cloud.clear()
+      for (const agent of resources.agents) directory(agent).set(agent.id, agent)
+      if (unavailable) return publish(resources)
+      snapshot = resources
+      return snapshot
+    },
+    remove(agent: CollaborationOwnedAgent) {
+      if (snapshot && directory(agent).delete(agent.id)) publish(snapshot)
+    },
+  }
+}
+
 export function updateCurrentWorkspace(
   state: CollaborationPlatformState,
   update: (workspace: CollaborationWorkspace) => CollaborationWorkspace
@@ -65,7 +105,6 @@ export interface RootNavigationSnapshot {
   projects: CollaborationProject[]
   myWork: WorkspaceMyWorkItem[]
   collaborationGroups: CollaborationGroup[]
-  resources: CollaborationPlatformResources
 }
 export interface NavigationCollections {
   workspaces: CollaborationWorkspace[]
@@ -83,6 +122,72 @@ export function mergeByKey<T>(collections: T[][], keyFor: (item: T) => string): 
   }
   return [...merged.values()]
 }
+function sameViewerAccess(cached: CollaborationProject, next: CollaborationProject) {
+  const workspace = next.workspace_context
+  const previous = cached.workspace_context
+  const sources = next.permission_sources
+  return (
+    (!('current_user_id' in next) || next.current_user_id === cached.current_user_id) &&
+    (!('current_user_name' in next) || next.current_user_name === cached.current_user_name) &&
+    (!('access_role' in next) || next.access_role === cached.access_role) &&
+    (!('workspace_access_role' in next) ||
+      next.workspace_access_role === cached.workspace_access_role) &&
+    (!('workspace_context' in next) ||
+      workspace === previous ||
+      (workspace &&
+        previous &&
+        workspace.id === previous.id &&
+        workspace.name === previous.name &&
+        workspace.public_id === previous.public_id)) &&
+    (!('permission_sources' in next) ||
+      sources === cached.permission_sources ||
+      (sources &&
+        sources.length === cached.permission_sources?.length &&
+        sources.every((source, index) => {
+          const before = cached.permission_sources?.[index]
+          return (
+            before?.type === source.type &&
+            before.role === source.role &&
+            before.workspace_id === source.workspace_id
+          )
+        })))
+  )
+}
+
+/** Keep the local partition intact when a directory refresh only rereads cloud projects. */
+export function createNavigationProjectIndex() {
+  let indexed: CollaborationProject[] | undefined
+  let local = new Map<string, CollaborationProject>()
+  let cloud: CollaborationProject[] = []
+  function observe(projects: CollaborationProject[]) {
+    if (indexed === projects) return
+    indexed = projects
+    local = new Map()
+    cloud = []
+    for (const project of projects) {
+      if (project.project_store === 'local') local.set(project.id, project)
+      else cloud.push(project)
+    }
+  }
+  function replaceCloud(current: CollaborationProject[], incoming: CollaborationProject[]) {
+    observe(current)
+    const nextCloud = reconcileNavigationProjects(
+      mergeByKey([incoming], project => project.id).filter(project => !local.has(project.id)),
+      cloud
+    )
+    if (
+      nextCloud.length === cloud.length &&
+      nextCloud.every((project, i) => project === cloud[i])
+    ) {
+      return current
+    }
+    cloud = nextCloud
+    indexed = [...local.values(), ...cloud]
+    return indexed
+  }
+  return { observe, replaceCloud }
+}
+
 export function reconcileNavigationProjects(
   incoming: CollaborationProject[],
   cached: CollaborationProject[]
@@ -100,6 +205,7 @@ export function reconcileNavigationProjects(
     )
       return project
     // Viewer authorization is not versioned with the project resource.
+    if (sameViewerAccess(cachedProject, project)) return cachedProject
     return {
       ...cachedProject,
       ...('current_user_id' in project ? { current_user_id: project.current_user_id } : {}),
@@ -116,13 +222,11 @@ export function reconcileNavigationProjects(
   })
 }
 export function mergeRootNavigationSnapshots(
-  snapshots: RootNavigationSnapshot[]
+  snapshots: RootNavigationSnapshot[],
+  workspaces: CollaborationWorkspace[]
 ): RootNavigationSnapshot {
   return {
-    workspaces: mergeByKey(
-      snapshots.map(snapshot => snapshot.workspaces),
-      workspace => workspace.id
-    ),
+    workspaces,
     projects: mergeByKey(
       snapshots.map(snapshot => snapshot.projects),
       project => project.id
@@ -135,16 +239,6 @@ export function mergeRootNavigationSnapshots(
       snapshots.map(snapshot => snapshot.collaborationGroups),
       group => group.id
     ),
-    resources: {
-      agents: mergeByKey(
-        snapshots.map(snapshot => snapshot.resources.agents),
-        agent => agent.id
-      ),
-      execution_environments: mergeByKey(
-        snapshots.map(snapshot => snapshot.resources.execution_environments),
-        environment => environment.id
-      ),
-    },
   }
 }
 export async function loadNavigationCollections(

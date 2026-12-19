@@ -28,6 +28,12 @@ Backend returns apps according to administrator visibility policy. OAuth grants 
 - Disabled apps disappear from user catalogs and runtime tool lists.
 - Changing an app's MCP URL or authentication type removes its old connections and requires fresh authorization.
 
+## Managing Authorization in Wegent Web
+
+Open **Settings → Integrations → App Connections** to see the grants for your account. Apps marked **Refresh needed** can still be renewed. Wegent tries to refresh the grant when a task uses the app, or you can select **Refresh** to renew it now. If the grant was revoked or can no longer be renewed, select **OAuth Authorization** to reconnect.
+
+After authorization completes, select **Close window** on the result page to return to Wegent.
+
 ## Using Apps In Wework
 
 After Wework connects to Wegent Cloud, it synchronizes Connector Apps that are visible and callable for the current user:
@@ -47,5 +53,7 @@ Connector App definitions are stored in the `kinds` table with `kind = "Connecto
 Production deployments must protect `GIT_TOKEN_AES_KEY` and `GIT_TOKEN_AES_IV` and configure `CONNECTOR_OAUTH_REDIRECT_URI` for OAuth. Fixed headers and user tokens use the existing sensitive-data encryption mechanism.
 
 Built-in DingTalk docs, sheets, AI tables, and wiki are enabled with lazy loading by default. Deleting an app physically removes its definition and every user connection; built-in apps are restored at the next backend startup, while administrator-disabled apps remain disabled.
+
+If an older connection shows as expired after an upgrade and cannot refresh, authorize the app again under **Settings → Integrations**.
 
 For architecture, database tables, and security boundaries, see [Connector Apps Architecture and Deployment](../../developer-guide/connector-apps.md).

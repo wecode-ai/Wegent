@@ -1,12 +1,14 @@
+import { formatOperationError } from '@/lib/operation-error'
 import type { GitPatchAction } from '@/api/environment'
 import { PierreCodeProvider } from '@/components/code/PierreCodeProvider'
-import { createTransientFeedback } from '@/components/common/transientFeedback'
+import { RefreshButton } from '@/components/common/RefreshButton'
+import { useTransientFlag } from '@/components/common/transientFeedback'
 import { useDialogRequests } from '@/components/common/useDialogRequests'
 import { defaultAppearance, useOptionalAppearance } from '@/features/appearance'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import type { CodeCommentContext } from '@/types/workspace-files'
-import { Virtualizer } from '@pierre/diffs/react'
+import { useWorkerPool, Virtualizer } from '@pierre/diffs/react'
 import { SelectField } from '@wegent/collaboration/controls/SelectField'
 import { useScrollRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -23,7 +25,6 @@ import {
   GitBranch,
   GitCompareArrows,
   ListCollapse,
-  RefreshCw,
   Rows3,
   WrapText,
 } from 'lucide-react'
@@ -40,29 +41,25 @@ import {
   type DiffCommentSelection,
   type FileChangesReviewMode,
 } from './fileChangesReviewUtils'
-import {
-  getDiffStats,
-  getSectionsDiffStats,
-  parseUnifiedDiff,
-  type DiffFileSection,
-} from './parseUnifiedDiff'
+import { getDiffStats, parseUnifiedDiff, type DiffFileSection } from './parseUnifiedDiff'
 
 const COPY_FEEDBACK_DURATION_MS = 1500
-const REFRESH_FEEDBACK_DURATION_MS = 600
 
 interface FileChangesReviewPanelProps {
   loading: boolean
   diff: string
   error?: string
+  refreshError?: string
   className?: string
   reviewTitle?: string
   defaultFileTreeVisible?: boolean
   branchName?: string
   targetBranchName?: string
   focusFilePath?: string
+  focusRequestId?: number
   reviewMode?: 'branch' | 'unstaged' | 'staged' | 'commit' | 'previous-turn'
   viewOptions?: FileChangesReviewViewOption[]
-  onRefresh?: () => void
+  onRefresh?: () => Promise<void>
   onOpenSourceFile?: (path: string, lineStart?: number, lineEnd?: number) => void
   onApplyPatch?: (action: GitPatchAction, patch: string) => Promise<void>
   onAddCodeComment?: (context: CodeCommentContext) => void
@@ -77,17 +74,20 @@ export interface FileChangesReviewViewOption {
 }
 
 type ReviewMode = FileChangesReviewMode
+type ReviewSection = DiffFileSection & { stats: ReturnType<typeof getDiffStats> }
 
 export function FileChangesReviewPanel({
   loading,
   diff,
   error,
+  refreshError,
   className,
   reviewTitle,
   defaultFileTreeVisible = true,
   branchName,
   targetBranchName,
   focusFilePath,
+  focusRequestId,
   reviewMode,
   viewOptions,
   onRefresh,
@@ -110,10 +110,8 @@ export function FileChangesReviewPanel({
     (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark'
       ? 'dark'
       : 'light')
-  const [selection, setSelection] = useState<{
-    focusFilePath?: string
-    path?: string
-  }>({})
+  const focusRequest = focusRequestId ?? focusFilePath
+  const [selection, setSelection] = useState<{ request?: number | string; path: string }>()
   const [wrapLines, setWrapLines] = useState(false)
   const [hunksCollapsed, setHunksCollapsed] = useState(false)
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(new Set())
@@ -123,54 +121,44 @@ export function FileChangesReviewPanel({
   const [actionError, setActionError] = useState<string | null>(null)
   const [commentSelection, setCommentSelection] = useState<DiffCommentSelection | null>(null)
   const [comment, setComment] = useState('')
-  // Kept here rather than in the toolbar, which unmounts while a refresh reloads the diff.
   const [gitApplyCommandCopied, showGitApplyCommandCopied] =
     useTransientFlag(COPY_FEEDBACK_DURATION_MS)
-  const [refreshFeedbackActive, showRefreshFeedback] = useTransientFlag(
-    REFRESH_FEEDBACK_DURATION_MS
-  )
   const diffLinesRef = useRef<HTMLDivElement>(null)
 
-  const sections = useMemo(() => parseUnifiedDiff(diff), [diff])
+  const { sections, diffStats } = useMemo(() => {
+    const diffStats = { additions: 0, deletions: 0 }
+    const sections = parseUnifiedDiff(diff).map(section => {
+      const stats = getDiffStats(section.lines)
+      diffStats.additions += stats.additions
+      diffStats.deletions += stats.deletions
+      return { ...section, stats }
+    })
+    return { sections, diffStats }
+  }, [diff])
   const focusSectionIndex = useMemo(
     () => (focusFilePath ? findSectionIndexForPath(sections, focusFilePath) : -1),
     [focusFilePath, sections]
   )
   const defaultSelectedIndex = focusSectionIndex >= 0 ? focusSectionIndex : 0
-  const selectedPathIndex =
-    selection.focusFilePath === focusFilePath && selection.path
-      ? findSectionIndexForPath(sections, selection.path)
-      : -1
+  const selectedPathIndex = useMemo(
+    () =>
+      selection && selection.request === focusRequest
+        ? findSectionIndexForPath(sections, selection.path)
+        : -1,
+    [selection, focusRequest, sections]
+  )
   const selectedIndex = selectedPathIndex >= 0 ? selectedPathIndex : defaultSelectedIndex
   const selectedSection = sections[selectedIndex] ?? sections[0]
-  const diffStats = useMemo(() => getSectionsDiffStats(sections), [sections])
-
-  const scrollToSection = useCallback((section: DiffFileSection, behavior: ScrollBehavior) => {
-    const container = diffLinesRef.current
-    const target = Array.from(
-      container?.querySelectorAll<HTMLElement>('[data-review-path]') ?? []
-    ).find(element => element.dataset.reviewPath === section.path)
-    target?.scrollIntoView({ behavior, block: 'start' })
-  }, [])
 
   const selectSection = useCallback(
     (index: number) => {
       const section = sections[index]
       if (!section) return
-      setSelection({ focusFilePath, path: section.path })
+      setSelection({ request: focusRequest, path: section.path })
       setHunksCollapsed(false)
-      requestAnimationFrame(() => scrollToSection(section, 'smooth'))
     },
-    [focusFilePath, scrollToSection, sections]
+    [focusRequest, sections]
   )
-
-  const focusScrollRequest = useMemo(() => ({ focusFilePath, sections }), [focusFilePath, sections])
-  useScrollRequest(diffLinesRef, `[data-review-index="${focusSectionIndex}"]`, focusScrollRequest, {
-    enabled: focusSectionIndex >= 0,
-    block: 'start',
-    behavior: 'instant',
-    animationFrame: true,
-  })
 
   const applyPatch = useCallback(
     async (action: GitPatchAction, patch: string, operationKey: string) => {
@@ -186,7 +174,7 @@ export function FileChangesReviewPanel({
       try {
         await onApplyPatch(action, ensureTrailingNewline(patch))
       } catch (error) {
-        setActionError(error instanceof Error ? error.message : String(error))
+        setActionError(formatOperationError(error, t('file_changes.patch_failed')))
       } finally {
         setPendingAction(null)
       }
@@ -214,15 +202,9 @@ export function FileChangesReviewPanel({
       .then(showGitApplyCommandCopied, () => undefined)
   }
 
-  const refresh = onRefresh
-    ? () => {
-        showRefreshFeedback()
-        onRefresh()
-      }
-    : undefined
-
   return (
-    <>
+    // Keep the highlighter alive across loading and refresh, and start it while the diff is fetched.
+    <PierreCodeProvider>
       {' '}
       {requestDialogs}{' '}
       <div
@@ -251,9 +233,7 @@ export function FileChangesReviewPanel({
               hunksCollapsed={hunksCollapsed}
               fileTreeVisible={fileTreeVisible}
               diffStyle={diffStyle}
-              canRefresh={Boolean(onRefresh)}
-              refreshing={refreshFeedbackActive}
-              onRefresh={refresh}
+              onRefresh={onRefresh}
               onToggleWrap={() => setWrapLines(value => !value)}
               onToggleHunks={() => setHunksCollapsed(value => !value)}
               onToggleFileTree={() => setFileTreeVisible(value => !value)}
@@ -263,14 +243,15 @@ export function FileChangesReviewPanel({
               gitApplyCommandCopied={gitApplyCommandCopied}
               onCopyGitApplyCommand={copyGitApplyCommand}
             />
-            {actionError ? (
-              <p
+            {refreshError || actionError ? (
+              <div
                 role="alert"
                 data-testid="file-changes-review-action-error"
                 className="shrink-0 border-b border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive wework:border-red-200 wework:bg-red-50 wework:text-red-700"
               >
-                {actionError}
-              </p>
+                {refreshError && <p>{refreshError}</p>}
+                {actionError && <p>{actionError}</p>}
+              </div>
             ) : null}
             <div
               data-testid="file-changes-review-content"
@@ -309,6 +290,14 @@ export function FileChangesReviewPanel({
                     setComment('')
                   }}
                   themeType={themeType}
+                />
+              )}
+              {selectedSection && (selectedPathIndex >= 0 || focusSectionIndex >= 0) && (
+                <ReviewSectionScroll
+                  target={diffLinesRef}
+                  path={selectedSection.path}
+                  request={selectedPathIndex >= 0 ? selection : focusRequest}
+                  behavior={selectedPathIndex >= 0 ? 'smooth' : 'instant'}
                 />
               )}
               {sections.length > 0 && (
@@ -350,9 +339,41 @@ export function FileChangesReviewPanel({
           </div>
         )}
       </div>{' '}
-    </>
+    </PierreCodeProvider>
   )
 }
+
+function ReviewSectionScroll({
+  target,
+  path,
+  request,
+  behavior,
+}: {
+  target: RefObject<HTMLDivElement | null>
+  path: string
+  request: unknown
+  behavior: ScrollBehavior
+}) {
+  // On a cold open Pierre renders only the headers until the worker pool is ready.
+  const pool = useWorkerPool()
+  const ready = useSyncExternalStore(
+    notify =>
+      pool?.isWorkingPool() && !pool.isInitialized()
+        ? pool.subscribeToStatChanges(notify)
+        : () => {},
+    () => !pool?.isWorkingPool() || pool.isInitialized()
+  )
+  useScrollRequest(target, `[data-review-path="${CSS.escape(path)}"]`, request, {
+    enabled: ready,
+    block: 'start',
+    behavior,
+    animationFrame: true,
+  })
+  return null
+}
+
+const toolbarButtonClass =
+  'flex h-8 w-8 items-center justify-center rounded-md border border-transparent text-text-secondary transition-colors hover:bg-muted hover:text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-40'
 
 function ReviewToolbar({
   title,
@@ -365,8 +386,6 @@ function ReviewToolbar({
   hunksCollapsed,
   fileTreeVisible,
   diffStyle,
-  canRefresh,
-  refreshing,
   onRefresh,
   onToggleWrap,
   onToggleHunks,
@@ -385,9 +404,7 @@ function ReviewToolbar({
   hunksCollapsed: boolean
   fileTreeVisible: boolean
   diffStyle: 'unified' | 'split'
-  canRefresh: boolean
-  refreshing: boolean
-  onRefresh?: () => void
+  onRefresh?: () => Promise<void>
   onToggleWrap: () => void
   onToggleHunks: () => void
   onToggleFileTree: () => void
@@ -439,13 +456,11 @@ function ReviewToolbar({
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          <ToolbarButton
+          <RefreshButton
             testId="refresh-review-diff-button"
             label={t('file_changes.actions.refresh')}
-            onClick={onRefresh}
-            disabled={!canRefresh}
-            icon={RefreshCw}
-            iconClassName={refreshing ? 'animate-spin motion-reduce:animate-none' : undefined}
+            className={toolbarButtonClass}
+            onRefresh={onRefresh}
           />
           <ToolbarButton
             testId="toggle-file-tree-button"
@@ -527,7 +542,6 @@ function ToolbarButton({
   disabled,
   pressed,
   icon: Icon,
-  iconClassName,
 }: {
   testId: string
   label: string
@@ -535,7 +549,6 @@ function ToolbarButton({
   disabled?: boolean
   pressed?: boolean
   icon: typeof FileText
-  iconClassName?: string
 }) {
   return (
     <ControlButton
@@ -543,28 +556,14 @@ function ToolbarButton({
       type="button"
       data-testid={testId}
       aria-label={label}
-      title={label}
       aria-pressed={pressed}
       disabled={disabled}
       onClick={onClick}
-      className={cn(
-        'flex h-8 w-8 items-center justify-center rounded-md border border-transparent text-text-secondary transition-colors hover:bg-muted hover:text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-40',
-        pressed && 'border-border bg-muted text-text-primary'
-      )}
+      className={cn(toolbarButtonClass, pressed && 'border-border bg-muted text-text-primary')}
     >
-      <Icon className={cn('h-4 w-4', iconClassName)} />
+      <Icon className="h-4 w-4" />
     </ControlButton>
   )
-}
-
-function useTransientFlag(durationMs: number) {
-  const feedback = useMemo(() => createTransientFeedback(durationMs), [durationMs])
-  const active = useSyncExternalStore(
-    feedback.subscribe,
-    feedback.getSnapshot,
-    feedback.getServerSnapshot
-  )
-  return [active, feedback.show] as const
 }
 
 function AllDiffSections({
@@ -589,7 +588,7 @@ function AllDiffSections({
   themeType,
 }: {
   codeLineHeight: number
-  sections: DiffFileSection[]
+  sections: ReviewSection[]
   ariaLabel: string
   wrapLines: boolean
   diffLinesRef: RefObject<HTMLDivElement | null>
@@ -623,41 +622,40 @@ function AllDiffSections({
         data-diff-style={diffStyle}
         className="pierre-diff-view min-h-0 flex-1 overflow-hidden bg-background text-xs"
       >
-        <PierreCodeProvider>
-          <Virtualizer
-            className="scrollbar-soft h-full overflow-auto"
-            contentClassName="min-h-full"
-          >
-            {sections.map((section, index) => {
-              const sectionKey = getDiffSectionKey(section, index)
-              const collapsed = collapsedSections.has(sectionKey)
+        <Virtualizer
+          className="scrollbar-soft h-full overflow-auto"
+          contentClassName="min-h-full"
+          layoutRevision={codeLineHeight}
+        >
+          {sections.map((section, index) => {
+            const sectionKey = getDiffSectionKey(section, index)
+            const collapsed = collapsedSections.has(sectionKey)
 
-              return (
-                <FileDiffSection
-                  codeLineHeight={codeLineHeight}
-                  key={sectionKey}
-                  section={section}
-                  index={index}
-                  collapsed={collapsed}
-                  wrapLines={wrapLines}
-                  diffStyle={diffStyle}
-                  hunksCollapsed={hunksCollapsed}
-                  expandFileLabel={expandFileLabel}
-                  collapseFileLabel={collapseFileLabel}
-                  onToggle={() => onToggleSectionCollapsed(section, index)}
-                  reviewMode={reviewMode}
-                  pendingAction={pendingAction}
-                  onApplyPatch={onApplyPatch}
-                  onOpenSourceFile={onOpenSourceFile}
-                  canComment={canComment}
-                  commentSelection={commentSelection}
-                  onCommentSelectionChange={onCommentSelectionChange}
-                  themeType={themeType}
-                />
-              )
-            })}
-          </Virtualizer>
-        </PierreCodeProvider>
+            return (
+              <FileDiffSection
+                codeLineHeight={codeLineHeight}
+                key={sectionKey}
+                section={section}
+                index={index}
+                collapsed={collapsed}
+                wrapLines={wrapLines}
+                diffStyle={diffStyle}
+                hunksCollapsed={hunksCollapsed}
+                expandFileLabel={expandFileLabel}
+                collapseFileLabel={collapseFileLabel}
+                onToggle={() => onToggleSectionCollapsed(section, index)}
+                reviewMode={reviewMode}
+                pendingAction={pendingAction}
+                onApplyPatch={onApplyPatch}
+                onOpenSourceFile={onOpenSourceFile}
+                canComment={canComment}
+                commentSelection={commentSelection}
+                onCommentSelectionChange={onCommentSelectionChange}
+                themeType={themeType}
+              />
+            )
+          })}
+        </Virtualizer>
       </div>
     </section>
   )
@@ -684,7 +682,7 @@ function FileDiffSection({
   themeType,
 }: {
   codeLineHeight: number
-  section: DiffFileSection
+  section: ReviewSection
   index: number
   collapsed: boolean
   wrapLines: boolean
@@ -702,12 +700,15 @@ function FileDiffSection({
   onCommentSelectionChange: (selection: DiffCommentSelection | null) => void
   themeType: 'light' | 'dark'
 }) {
-  const stats = useMemo(() => getDiffStats(section.lines), [section.lines])
+  const { stats } = section
   const patchChunks = useMemo(() => getPierrePatchChunks([section]), [section])
   const actionLabel = collapsed ? expandFileLabel : collapseFileLabel
-  const filePatch = useMemo(() => ensureTrailingNewline(section.lines.join('\n')), [section.lines])
-  const firstChangedLine = useMemo(() => getFirstChangedLine(section.lines), [section.lines])
   const fileActions = getReviewActions(reviewMode)
+  const filePatch = useMemo(
+    () => (fileActions.length > 0 ? ensureTrailingNewline(section.lines.join('\n')) : ''),
+    [section.lines, fileActions.length]
+  )
+  const firstChangedLine = useMemo(() => getFirstChangedLine(section.lines), [section.lines])
 
   return (
     <article
@@ -724,7 +725,6 @@ function FileDiffSection({
           aria-expanded={!collapsed}
           aria-controls={getDiffSectionDomId(index)}
           aria-label={`${actionLabel}: ${section.path}`}
-          title={actionLabel}
           onClick={onToggle}
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded hover:bg-muted focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/35"
         >
@@ -740,9 +740,21 @@ function FileDiffSection({
           variant="unstyled"
           type="button"
           data-testid="file-changes-review-open-source-button"
-          title={section.path}
-          onClick={() => onOpenSourceFile?.(section.path, firstChangedLine, firstChangedLine)}
-          className="min-w-0 flex-1 truncate rounded px-1 text-left hover:bg-muted hover:underline"
+          aria-label={section.path}
+          onClick={event => {
+            if (event.detail > 0) {
+              const selection = window.getSelection()
+              if (
+                selection?.toString() &&
+                ((selection.anchorNode && event.currentTarget.contains(selection.anchorNode)) ||
+                  (selection.focusNode && event.currentTarget.contains(selection.focusNode)))
+              ) {
+                return
+              }
+            }
+            onOpenSourceFile?.(section.path, firstChangedLine, firstChangedLine)
+          }}
+          className="min-w-0 flex-1 select-text truncate rounded px-1 text-left hover:bg-muted hover:underline"
         >
           {section.path}
         </ControlButton>

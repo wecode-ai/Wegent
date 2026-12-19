@@ -1,12 +1,13 @@
 import { randomBytes } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import type { WebContents } from 'electron'
 import { PythonRuntimeDownloadTimeoutError } from '../runtime/python-runtime-downloads.js'
+import { dispatchDiagnosticsMcp } from './diagnostics-mcp.js'
 import { captureWebContentsDataUrl } from './web-contents-capture.js'
 import type { VerificationDevtools } from './verification-devtools.js'
+import { loadBrowserRuntimeScript } from './browser-runtime-scripts.js'
 
 const MAX_BODY_BYTES = 1024 * 1024
 const DEFAULT_TIMEOUT_MS = 10_000
@@ -45,6 +46,9 @@ export interface WeworkDesktopControlBridgeOptions {
   projectRoot: string | null
   registryDirectory: string
   window: () => DesktopWindow | null
+  installPlugin?: (
+    projectRoot: string
+  ) => Promise<{ name: string; version: string; sha256: string }>
   smartApps?: () => SmartAppControlService | null
   ensurePython?: () => Promise<unknown>
   pythonStatus?: () => Promise<unknown>
@@ -55,6 +59,7 @@ export interface WeworkDesktopControlBridgeOptions {
     allowSystemFallback: boolean,
     prepare: boolean
   ) => Promise<unknown>
+  diagnostics?: (input: Record<string, unknown>) => Promise<unknown>
   devtools?: VerificationDevtools
 }
 
@@ -64,24 +69,12 @@ export interface SmartAppControlService {
   packProject(projectRoot: string, outputPath: string): Promise<unknown>
 }
 
-interface RuntimeRecord {
-  schemaVersion: 1
-  instanceId: string
-  instanceKind: WeworkDesktopControlBridgeOptions['instanceKind']
-  displayName: string
-  projectRoot: string | null
-  pid: number
-  address: string
-  token: string
-  startedAtUnixMs: number
-}
-
 export class WeworkDesktopControlBridge {
   private server: Server | null = null
   private runtimePath: string | null = null
+  private diagnosticsPath: string | null = null
   private pythonEnvironment: NodeJS.ProcessEnv = {}
   private lifecycleGeneration = 0
-  private readonly scripts = new Map<string, string>()
 
   constructor(private readonly options: WeworkDesktopControlBridgeOptions) {}
 
@@ -90,8 +83,9 @@ export class WeworkDesktopControlBridge {
     const generation = this.lifecycleGeneration
     const token = randomBytes(32).toString('base64url')
     const pythonToken = this.options.ensurePython ? randomBytes(32).toString('base64url') : null
+    const diagnosticsToken = this.options.diagnostics ? randomBytes(32).toString('base64url') : null
     const server = createServer((request, response) => {
-      void this.handleRequest(request, response, token, pythonToken)
+      void this.handleRequest(request, response, token, pythonToken, diagnosticsToken)
     })
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject)
@@ -129,21 +123,41 @@ export class WeworkDesktopControlBridge {
       server.close()
       throw error
     }
+    const diagnosticsPath = this.diagnosticsRecordPath()
+    if (diagnosticsPath && diagnosticsToken) {
+      await writeRuntimeRecord(diagnosticsPath, {
+        instanceId: this.options.instanceId,
+        url: `http://127.0.0.1:${address.port}/diagnostics`,
+        token: diagnosticsToken,
+      }).catch(() => {
+        console.warn('[desktop-control] Could not publish the local diagnostics endpoint')
+      })
+    }
     if (generation !== this.lifecycleGeneration) {
       await Promise.all([
         rm(runtimePath, { force: true }),
+        diagnosticsPath ? rm(diagnosticsPath, { force: true }).catch(() => {}) : Promise.resolve(),
         new Promise<void>(resolve => server.close(() => resolve())),
       ])
       return
     }
     this.server = server
     this.runtimePath = runtimePath
+    this.diagnosticsPath = diagnosticsPath
     this.pythonEnvironment = pythonToken
       ? {
           WEWORK_PYTHON_RUNTIME_URL: `http://127.0.0.1:${address.port}/runtime/python/ensure`,
           WEWORK_PYTHON_RUNTIME_TOKEN: pythonToken,
         }
       : {}
+  }
+
+  diagnosticsRecordPath(): string | null {
+    if (!this.options.diagnostics) return null
+    return join(
+      this.options.registryDirectory,
+      `${safeInstanceFilename(this.options.instanceId)}.mcp`
+    )
   }
 
   environment(): NodeJS.ProcessEnv {
@@ -157,11 +171,14 @@ export class WeworkDesktopControlBridge {
     const runtimePath = this.runtimePath
     this.server = null
     this.runtimePath = null
+    const diagnosticsPath = this.diagnosticsPath
+    this.diagnosticsPath = null
     this.pythonEnvironment = {}
     // Pending runtime downloads must not keep application shutdown waiting on HTTP clients.
     server?.closeAllConnections()
     await Promise.allSettled([
       runtimePath ? rm(runtimePath, { force: true }) : Promise.resolve(),
+      diagnosticsPath ? rm(diagnosticsPath, { force: true }) : Promise.resolve(),
       server ? new Promise<void>(resolve => server.close(() => resolve())) : Promise.resolve(),
     ])
   }
@@ -170,7 +187,8 @@ export class WeworkDesktopControlBridge {
     request: import('node:http').IncomingMessage,
     response: import('node:http').ServerResponse,
     token: string,
-    pythonToken: string | null
+    pythonToken: string | null,
+    diagnosticsToken: string | null
   ): Promise<void> {
     response.setHeader('content-type', 'application/json; charset=utf-8')
     if (request.method === 'POST' && request.url === '/runtime/python/downloads') {
@@ -240,6 +258,28 @@ export class WeworkDesktopControlBridge {
       }
       return
     }
+    if (request.url === '/diagnostics') {
+      if (!diagnosticsToken || request.headers.authorization !== `Bearer ${diagnosticsToken}`) {
+        writeResponse(response, 401, {
+          ok: false,
+          error: 'Unauthorized Wework diagnostics request',
+        })
+        return
+      }
+      if (request.method !== 'POST') {
+        writeResponse(response, 405, { ok: false, error: 'Diagnostics requires POST' })
+        return
+      }
+      try {
+        const input = await readJsonBody(request)
+        const result = await dispatchDiagnosticsMcp(input, this.options.diagnostics!)
+        if (result) writeResponse(response, 200, result)
+        else response.writeHead(202).end()
+      } catch (error) {
+        writeResponse(response, 200, { ok: false, error: errorMessage(error) })
+      }
+      return
+    }
     if (request.headers.authorization !== `Bearer ${token}`) {
       writeResponse(response, 401, { ok: false, error: 'Unauthorized Wework desktop request' })
       return
@@ -247,6 +287,15 @@ export class WeworkDesktopControlBridge {
     try {
       if (request.method === 'GET' && request.url === '/status') {
         writeResponse(response, 200, { ok: true, data: this.status() })
+        return
+      }
+      if (request.method === 'POST' && request.url === '/connection/install') {
+        const input = await readJsonBody(request)
+        if (!this.options.installPlugin) throw new Error('Plugin installation unavailable')
+        const identity = await this.options.installPlugin(
+          requiredAbsolutePath(input.projectRoot, 'projectRoot')
+        )
+        writeResponse(response, 200, { ok: true, data: { installed: true, ...identity } })
         return
       }
       if (request.method === 'POST' && request.url === '/smart-app') {
@@ -322,9 +371,9 @@ export class WeworkDesktopControlBridge {
     }
     if (request.action === 'inspect') {
       return this.evaluate(
-        (await this.loadScript('embedded_browser_inspect.js')).replace(
+        (await loadBrowserRuntimeScript('embedded_browser_inspect.js')).replace(
           '__WEWORK_INSPECT_OPTIONS__',
-          JSON.stringify(request.options ?? {})
+          () => JSON.stringify(request.options ?? {})
         )
       )
     }
@@ -342,9 +391,9 @@ export class WeworkDesktopControlBridge {
         previewOnly: false,
       }
       return this.evaluate(
-        (await this.loadScript('embedded_browser_action.js')).replace(
+        (await loadBrowserRuntimeScript('embedded_browser_action.js')).replace(
           '__WEWORK_ACTION_INPUT__',
-          JSON.stringify(input)
+          () => JSON.stringify(input)
         ),
         true
       )
@@ -366,9 +415,9 @@ export class WeworkDesktopControlBridge {
         options: request.options ?? null,
       }
       lastResult = await this.evaluate(
-        (await this.loadScript('embedded_browser_wait.js')).replace(
+        (await loadBrowserRuntimeScript('embedded_browser_wait.js')).replace(
           '__WEWORK_WAIT_INPUT__',
-          JSON.stringify(input)
+          () => JSON.stringify(input)
         )
       )
       if (
@@ -399,32 +448,30 @@ export class WeworkDesktopControlBridge {
   private evaluate(code: string, userGesture = false): Promise<unknown> {
     return this.requiredContents().executeJavaScript(code, userGesture)
   }
-
-  private async loadScript(filename: string): Promise<string> {
-    const cached = this.scripts.get(filename)
-    if (cached) return cached
-    const path = join(dirname(fileURLToPath(import.meta.url)), 'browser-runtime', filename)
-    const script = await readFile(path, 'utf8')
-    this.scripts.set(filename, script)
-    return script
-  }
 }
 
 function safeInstanceFilename(instanceId: string): string {
   return instanceId.replace(/[^a-zA-Z0-9._-]+/g, '-')
 }
 
-async function writeRuntimeRecord(path: string, record: RuntimeRecord): Promise<void> {
+async function writeRuntimeRecord(
+  path: string,
+  record: { instanceId: string } & Record<string, unknown>
+): Promise<void> {
   const directory = dirname(path)
   await mkdir(directory, { recursive: true, mode: 0o700 })
   await chmod(directory, 0o700)
   const temporary = join(
     directory,
-    `.${safeInstanceFilename(record.instanceId)}.${process.pid}.tmp`
+    `.${safeInstanceFilename(record.instanceId)}.${randomBytes(8).toString('hex')}.tmp`
   )
   await writeFile(temporary, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 })
-  await chmod(temporary, 0o600)
-  await rename(temporary, path)
+  try {
+    await chmod(temporary, 0o600)
+    await rename(temporary, path)
+  } finally {
+    await rm(temporary, { force: true }).catch(() => {})
+  }
 }
 
 async function readJsonBody(
@@ -447,7 +494,7 @@ async function readJsonBody(
 
 function requiredAbsolutePath(value: unknown, field: string): string {
   if (typeof value !== 'string' || !value.trim() || !isAbsolute(value)) {
-    throw new Error(`Smart App ${field} must be an absolute path`)
+    throw new Error(`${field} must be an absolute path`)
   }
   return value
 }

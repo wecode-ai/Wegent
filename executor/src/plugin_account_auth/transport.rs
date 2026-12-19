@@ -17,6 +17,9 @@ pub trait PluginAuthTransport: Clone + Send + Sync + 'static {
     fn uses_native_http(&self) -> bool {
         false
     }
+    fn account_scope(&self) -> Option<Value> {
+        None
+    }
     fn exchange<'a>(
         &'a self,
         operation: &'a str,
@@ -36,7 +39,8 @@ pub(super) fn completes_side_effect(operation: &str) -> bool {
 
 pub(super) fn is_write(operation: &str, payload: &Value) -> bool {
     match operation {
-        "plugin.auth.execute"
+        "plugin.auth.accounts"
+        | "plugin.auth.execute"
         | "plugin.auth.read"
         | "plugin.auth.prepare"
         | "plugin.auth.transfer.prepare"
@@ -44,12 +48,16 @@ pub(super) fn is_write(operation: &str, payload: &Value) -> bool {
         | "session" => false,
         "plugin.auth.automatic" => payload["prepare_only"] != true,
         "plugin.auth.local_lifecycle" => payload["action"] != "status",
+        "plugin.auth.recovery" => payload["action"] != "pending",
         _ => true,
     }
 }
 
 // Retain the released Socket protocol for cloud and legacy runtimes.
 impl<T: LocalBackendTransport> PluginAuthTransport for T {
+    fn account_scope(&self) -> Option<Value> {
+        self.plugin_auth_account_scope()
+    }
     fn exchange<'a>(
         &'a self,
         operation: &'a str,

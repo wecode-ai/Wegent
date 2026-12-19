@@ -75,6 +75,34 @@ fn admitted_turn_history_cannot_synthesize_interruption_before_native_start() {
 }
 
 #[test]
+fn notification_before_callback_keeps_the_interrupted_continuation_binding() {
+    let (handler, root, mut request) = setup("interrupted-continuation-notification-first");
+    request
+        .extra
+        .insert("runtime_command_id".into(), json!("command"));
+    request.extra.insert(
+        command_journal::INTERRUPTED_TURN.into(),
+        json!("prior-turn"),
+    );
+    handler.store.update_task("task-1", |link| {
+        link.goal_status = None;
+        store_runtime_execution_request(&mut link.runtime_handle, &request);
+    });
+    let execution = start_test_execution(&handler, "task-1");
+    handler.apply_native_lifecycle("task-1", &request, &notification("turn/started", "turn-1"));
+    handler.bind_native_turn_start("task-1", &request, execution, "thread-1", "turn-1");
+    handler.bind_native_turn_start("task-1", &request, execution, "thread-1", "stale-turn");
+    let restored = RuntimeWorkStore::new(handler.store.index_path().to_path_buf());
+    assert_eq!(
+        restored.read_task("task-1", |link| {
+            link.runtime_handle["executionRequest"][command_journal::CONTINUATION_BINDING].clone()
+        }),
+        Some(json!({"threadId": "thread-1", "turnId": "turn-1"}))
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn started_turn_history_stays_running_before_its_transcript_buffer_is_created() {
     let (handler, root, request) = setup("native-start-history-publication");
     handler.apply_native_lifecycle("task-1", &request, &notification("turn/started", "turn-1"));
@@ -149,6 +177,29 @@ fn recovery_exit_settles_only_its_own_failed_turn() {
         }
         let _ = fs::remove_dir_all(root);
     }
+}
+
+#[test]
+fn native_parent_completion_persists_paired_child_confirmation_before_rpc_settlement() {
+    let (handler, root, _) = setup("native-child-terminal-confirmation");
+    handler.store.update_task("task-1", |link| {
+        link.goal_status = None;
+        link.runtime_handle[crate::runtime_work::handler::NATIVE_CHILD_RESULTS] = json!({
+            "child": {"completion": {"thread": "thread-1", "parent_turn": "turn-1"}},
+            "unrelated": {"completion": {"thread": "thread-1", "parent_turn": "turn-2"}},
+        });
+    });
+    handler.route_codex_notification(notification("turn/started", "turn-1"));
+    handler.route_codex_notification(notification("turn/completed", "turn-1"));
+
+    let reopened = RuntimeWorkStore::new(handler.store.index_path().to_path_buf());
+    let link = reopened.get_task("task-1").unwrap();
+    assert_eq!(link.runtime_handle["lastTurnId"], "turn-1");
+    assert_eq!(
+        link.runtime_handle[crate::runtime_work::handler::NATIVE_CHILD_PARENT_OUTCOME],
+        json!({"threadId": "thread-1", "turnId": "turn-1", "succeeded": true})
+    );
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -396,7 +447,7 @@ fn late_text_delta_cannot_reassign_the_open_native_transcript() {
     let transcript = active.get("task-1").unwrap();
     assert_eq!(transcript.turn_id, "turn-2");
     assert_eq!(transcript.items.len(), 1);
-    assert_eq!(transcript.items[0]["text"], "current");
+    assert_eq!(transcript.items[&0]["text"], "current");
     drop(active);
     let _ = fs::remove_dir_all(root);
 }
@@ -455,6 +506,56 @@ async fn request_observer_does_not_wait_for_native_publication() {
     assert!(observation.as_mut().poll(&mut context).is_ready());
     drop(observation);
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn interrupted_terminal_result_settles_only_its_current_execution() {
+    for replaced in [false, true] {
+        let (handler, root, mut request) = setup(&format!("interrupted-terminal-owner-{replaced}"));
+        request.extra.insert(
+            command_journal::INTERRUPTED_TURN.into(),
+            json!("prior-turn"),
+        );
+        let old = start_test_execution(&handler, "task-1");
+        let current = if replaced {
+            start_test_execution(&handler, "task-1")
+        } else {
+            old
+        };
+        handler.store.update_task("task-1", |link| {
+            link.goal_status = None;
+            link.runtime_handle["messages"] = json!([{"role":"user","content":"current input"}]);
+        });
+        let before = handler.local_task_link("task-1").unwrap();
+        handler.handle_turn_result(
+            "task-1",
+            old,
+            &request,
+            None,
+            Ok(crate::agents::completed_native_codex_turn(
+                "thread-1",
+                &json!({"id":"prior-turn","status":"completed","items":[]}),
+            )),
+        );
+        let after = handler.local_task_link("task-1").unwrap();
+        if replaced {
+            assert_eq!(after.execution_state, before.execution_state);
+            assert_eq!(after.runtime_handle, before.runtime_handle);
+            assert_eq!(after.status, before.status);
+            assert_eq!(after.running, before.running);
+            assert!(handler.is_current_local_task_execution("task-1", current));
+        } else {
+            assert_eq!(after.status, "done");
+            assert!(!after.running);
+            assert_eq!(
+                after.execution_state.unwrap().phase,
+                crate::runtime_work::lifecycle::NativeExecutionPhase::Idle
+            );
+            assert!(!handler.is_active_local_task("task-1"));
+            assert!(after.runtime_handle.get("messages").is_none());
+        }
+        let _ = fs::remove_dir_all(root);
+    }
 }
 
 #[test]
@@ -530,7 +631,7 @@ async fn saved_backend_fallback_resumes_on_the_next_local_send() {
         .lock()
         .unwrap()
         .active_task_ids
-        .insert("task-1".into(), RuntimeTaskKind::Personal);
+        .insert("task-1".into(), RuntimeTaskKind::Personal.into());
     handler.route_codex_notification(notification("turn/started", "turn-1"));
     handler.route_codex_notification(notification("turn/completed", "turn-1"));
     let saved = runtime_event_request_from_link(&handler.local_task_link("task-1").unwrap());
@@ -579,7 +680,7 @@ async fn backend_fallback_admits_an_existing_task_without_a_native_thread() {
         .lock()
         .unwrap()
         .active_task_ids
-        .insert("task-1".into(), RuntimeTaskKind::Personal);
+        .insert("task-1".into(), RuntimeTaskKind::Personal.into());
 
     let result = handler
         .send_message(json!({
@@ -613,6 +714,9 @@ async fn starting_a_backend_fallback_does_not_rebind_an_identity_thread() {
     );
     handler.start_authorized_turn(
         SpawnTurnRequest {
+            claude_edit: None,
+            scoped_followup: None,
+            platform_command: None,
             task_kind: None,
             local_task_id: "task-1".into(),
             runtime: "codex".into(),
@@ -653,7 +757,7 @@ async fn assert_completed_send_session_routing(backend_fallback: bool) {
         let mut scheduler = handler.turn_scheduler.lock().unwrap();
         scheduler
             .active_task_ids
-            .insert("task-1".into(), RuntimeTaskKind::Personal);
+            .insert("task-1".into(), RuntimeTaskKind::Personal.into());
     }
     handler.route_codex_notification(notification("turn/started", "turn-1"));
     let payload = json!({
@@ -715,7 +819,7 @@ async fn continuation_admission_observes_a_turn_that_settled_during_preparation(
         .lock()
         .unwrap()
         .active_task_ids
-        .insert("task-1".into(), RuntimeTaskKind::Personal);
+        .insert("task-1".into(), RuntimeTaskKind::Personal.into());
     let execution = start_test_execution(&handler, "task-1");
     assert!(handler.is_busy_local_task("task-1"));
 
@@ -730,6 +834,9 @@ async fn continuation_admission_observes_a_turn_that_settled_during_preparation(
     handler
         .submit_continuation(
             SpawnTurnRequest {
+                claude_edit: None,
+                scoped_followup: None,
+                platform_command: None,
                 task_kind: None,
                 local_task_id: "task-1".into(),
                 runtime: "codex".into(),
@@ -741,7 +848,7 @@ async fn continuation_admission_observes_a_turn_that_settled_during_preparation(
                 resume_thread_id: Some("thread-1".into()),
                 initial_thread_goal: None,
             },
-            false,
+            super::turns::StandInPermissionSource::SourcePolicy,
         )
         .await
         .unwrap();
@@ -787,6 +894,9 @@ async fn queued_goal_recovery_preserves_owned_recovery_without_claiming_a_model_
         .insert(RESUME_GOAL_ONLY_MARKER.into(), json!(true));
     handler
         .queue_turn(SpawnTurnRequest {
+            claude_edit: None,
+            scoped_followup: None,
+            platform_command: None,
             task_kind: None,
             local_task_id: "task-1".into(),
             runtime: "codex".into(),
@@ -818,6 +928,10 @@ async fn queued_goal_recovery_preserves_owned_recovery_without_claiming_a_model_
 #[tokio::test]
 async fn queue_admission_and_cancellation_publish_new_versions_without_rewriting_the_last_turn() {
     let (handler, root, request) = setup("native-queue-admission");
+    handler.store.update_task("task-1", |link| {
+        link.runtime_handle["origin"] =
+            json!({"type":"stand_in_identity","userId":7,"standInId":"review"});
+    });
     handler.route_codex_notification(notification("turn/started", "old-turn"));
     handler.route_codex_notification(notification("turn/completed", "old-turn"));
     handler.route_codex_notification(
@@ -830,6 +944,9 @@ async fn queue_admission_and_cancellation_publish_new_versions_without_rewriting
         .unwrap();
     handler
         .queue_turn(SpawnTurnRequest {
+            claude_edit: None,
+            scoped_followup: None,
+            platform_command: None,
             task_kind: None,
             local_task_id: "task-1".into(),
             runtime: "codex".into(),
@@ -843,6 +960,16 @@ async fn queue_admission_and_cancellation_publish_new_versions_without_rewriting
         })
         .await
         .unwrap();
+    assert_eq!(
+        handler.store.active_assistant_tasks(7, "review").unwrap(),
+        vec!["task-1".to_owned()],
+        "Admission must index an idle assistant continuation before any task read"
+    );
+    assert!(handler
+        .store
+        .active_assistant_tasks(7, "@primary")
+        .unwrap()
+        .is_empty());
     let queued = handler.get_task(&json!({"taskId":"task-1"})).unwrap();
     assert_eq!(queued["task"]["executionState"]["phase"], "queued");
     assert_eq!(queued["task"]["status"], "queued");
@@ -1146,3 +1273,231 @@ async fn completing_goal_between_turns_settles_execution_but_not_an_open_turn() 
 
 #[path = "guidance_tests.rs"]
 mod guidance_tests;
+
+#[test]
+fn first_codex_completion_records_only_the_verified_portable_turn_once() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("index.json");
+    let database = home.path().join("tasks.sqlite");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
+    let account = "a".repeat(64);
+    for (task, invalidate) in [("verified", false), ("guided", true)] {
+        let mut link = RuntimeTaskLink::new_pending(task.into(), "/tmp".into(), "Personal".into());
+        link.thread_id = Some("thread-1".into());
+        link.runtime_handle["portableInitialCodexTurn"] = json!({"requestTurnId":"request-1"});
+        set_runtime_handle_messages(
+            &mut link.runtime_handle,
+            vec![json!({
+                "id":"opening","role":"user","turnId":"request-1","content":"Original question",
+                "status":"done",
+            })],
+        );
+        handler
+            .store
+            .try_create_scoped_task(link, &account, "request-1")
+            .unwrap();
+        let request = ExecutionRequest {
+            task_id: task.into(),
+            subtask_id: "request-1".into(),
+            ..Default::default()
+        };
+        handler.apply_native_lifecycle(task, &request, &notification("turn/started", "turn-1"));
+        handler.record_runtime_turn_id(task, "request-1", "turn-1", Some("client"));
+        let mut late = notification("turn/completed", "other-turn");
+        late["params"]["turn"]["items"] = json!([{"id":"unrelated","type":"agentMessage","text":"Other reply","phase":"final_answer"}]);
+        handler.apply_native_lifecycle(task, &request, &late);
+        if invalidate {
+            handler
+                .invalidate_portable_codex_provenance(task, Some("turn-1"))
+                .unwrap();
+        }
+        let mut done = notification("turn/completed", "turn-1");
+        done["params"]["turn"]["items"] = json!([{"id":"final","type":"agentMessage","text":"Exact reply","phase":"final_answer"}]);
+        handler.apply_native_lifecycle(task, &request, &done);
+        handler.apply_native_lifecycle(task, &request, &done);
+    }
+    handler.store = RuntimeWorkStore::open_device(legacy, &database, false);
+    let page = handler
+        .read_scoped_portable_feed(json!({"accountScope":account}))
+        .unwrap();
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["taskId"], "verified");
+    assert_eq!(items[0]["turnId"], "request-1");
+    let receipt = &items[0]["receiptId"];
+    let turn = handler
+        .read_scoped_portable_feed(json!({"accountScope":account,"receiptId":receipt}))
+        .unwrap();
+    assert_eq!(
+        turn,
+        json!({"userText":"Original question","assistantText":"Exact reply","status":"completed"})
+    );
+    assert_eq!(
+        handler
+            .read_scoped_portable_feed(json!({"accountScope":"b".repeat(64),"receiptId":receipt}))
+            .unwrap(),
+        Value::Null
+    );
+}
+
+#[tokio::test]
+async fn codex_portable_continuation_preserves_prior_receipts_after_an_account_switch() {
+    use sha2::{Digest, Sha256};
+
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("index.json");
+    let database = home.path().join("tasks.sqlite");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
+    let task = "codex";
+    let thread = "thread-1";
+    let account = |owner| {
+        let identity = json!(["wework-sync-account-v1", "https://backend.test/api", owner]);
+        format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&identity).unwrap())
+        )
+    };
+    let original = account(7);
+    let other = account(8);
+    let connect = |handler: &RuntimeWorkRpcHandler, owner| {
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: "https://backend.test".into(),
+            auth_token: "fixture".into(),
+            authenticated_user_id: Some(owner),
+            ..Default::default()
+        });
+        handler.set_portable_scope(Some(&account(owner))).unwrap()
+    };
+    let native_turn = |handler: &RuntimeWorkRpcHandler, request: &ExecutionRequest, turn, reply| {
+        handler.apply_native_lifecycle(task, request, &notification("turn/started", turn));
+        handler.record_runtime_turn_id(task, &request.subtask_id, turn, None);
+        let mut done = notification("turn/completed", turn);
+        done["params"]["turn"]["items"] =
+            json!([{"id":"final","type":"agentMessage","text":reply,"phase":"final_answer"}]);
+        handler.apply_native_lifecycle(task, request, &done);
+    };
+    async fn deliver_input(
+        handler: &RuntimeWorkRpcHandler,
+        request: &ExecutionRequest,
+        thread: &str,
+        continuation: bool,
+    ) {
+        let mut request = request.clone();
+        let candidate = super::transcript_sync::codex_portable_candidate_input(&request);
+        let task = request.task_id.clone();
+        crate::runtime_work::api_context::inject_current_session(&mut request, "device-1", &task);
+        let deliver = handler
+            .prepare_codex_turn_input_delivery(
+                &task,
+                &mut request,
+                continuation.then_some(thread),
+                candidate,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        if continuation {
+            assert_eq!(
+                request.extra["additionalContext"]["wework.connection-events.waiting"]["value"],
+                "[]"
+            );
+        }
+        deliver(thread, request.prompt.as_str()).unwrap();
+    }
+    let mut link = RuntimeTaskLink::new_pending(task.into(), "/tmp".into(), "Personal".into());
+    link.thread_id = Some(thread.into());
+    link.runtime_handle["portableInitialCodexTurn"] = json!({"requestTurnId":"first"});
+    set_runtime_handle_messages(
+        &mut link.runtime_handle,
+        vec![
+            json!({"id":"opening","role":"user","turnId":"first","content":"First","status":"done"}),
+        ],
+    );
+    handler
+        .store
+        .try_create_scoped_task(link, &original, "first")
+        .unwrap();
+    let mut request = ExecutionRequest {
+        task_id: task.into(),
+        subtask_id: "first".into(),
+        prompt: json!("First"),
+        ..Default::default()
+    };
+    for key in ["wework.session.current", "wework.connection-events.waiting"] {
+        let mut supplied_context = request.clone();
+        supplied_context.extra.insert(
+            "additionalContext".into(),
+            json!({(key): {"kind": "application", "value": "[]"}}),
+        );
+        assert!(
+            super::transcript_sync::codex_portable_candidate_input(&supplied_context).is_none()
+        );
+    }
+    deliver_input(&handler, &request, thread, false).await;
+    native_turn(&handler, &request, "turn-1", "First reply");
+
+    handler.store = RuntimeWorkStore::open_device(legacy, &database, false);
+    let generation = connect(&handler, 7);
+    request.subtask_id = "second".into();
+    request.prompt = json!("Second");
+    handler
+        .store
+        .enroll_portable_continuation(task, "second", &original, &generation)
+        .unwrap();
+    deliver_input(&handler, &request, thread, true).await;
+    native_turn(&handler, &request, "turn-2", "Second reply");
+
+    // The proof was valid when queued. The original session receives local-only
+    // input after the account changes, including when the original owner returns.
+    request.subtask_id = "queued".into();
+    request.prompt = json!("Queued");
+    handler
+        .store
+        .enroll_portable_continuation(task, "queued", &original, &generation)
+        .unwrap();
+    connect(&handler, 8);
+    deliver_input(&handler, &request, thread, true).await;
+    native_turn(&handler, &request, "turn-3", "Local reply");
+
+    let generation = connect(&handler, 7);
+    request.subtask_id = "returned".into();
+    request.prompt = json!("Returned");
+    handler
+        .store
+        .enroll_portable_continuation(task, "returned", &original, &generation)
+        .unwrap();
+    deliver_input(&handler, &request, thread, true).await;
+    native_turn(&handler, &request, "turn-4", "Another local reply");
+
+    let page = handler
+        .read_scoped_portable_feed(json!({"accountScope":original}))
+        .unwrap();
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[1]["turnId"], "second");
+    assert_eq!(items[1]["turnSequence"], 2);
+    let turn = handler
+        .read_scoped_portable_feed(json!({
+            "accountScope": original, "receiptId": items[1]["receiptId"],
+        }))
+        .unwrap();
+    assert_eq!(
+        turn,
+        json!({"userText":"Second","assistantText":"Second reply","status":"completed"})
+    );
+    let foreign = handler
+        .read_scoped_portable_feed(json!({"accountScope":other}))
+        .unwrap();
+    assert_eq!(foreign["items"], json!([]));
+    handler
+        .invalidate_portable_codex_provenance(task, None)
+        .unwrap();
+    assert_eq!(
+        handler
+            .read_scoped_portable_feed(json!({"accountScope":original}))
+            .unwrap()["items"],
+        page["items"]
+    );
+}

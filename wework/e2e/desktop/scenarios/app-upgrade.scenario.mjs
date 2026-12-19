@@ -1,6 +1,7 @@
 import { confirmUpgradeRecovery } from '../modules/upgrade-recovery-consent.mjs'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import {
   mkdir,
   readFile,
@@ -9,14 +10,17 @@ import {
   rename,
   lstat,
   realpath,
+  readlink,
   rm,
   symlink,
 } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { hashReleaseAsset } from '../../../scripts/lib/portable-desktop-release.mjs'
 import { compareVersions } from '../../../electron/src/runtime/upgrade-policy.mjs'
 import { createSingleRootLocalProject } from '../modules/shared.mjs'
+import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 import { createUpgradeConversationContinuity } from '../modules/upgrade-conversation-continuity.mjs'
 import { createUpgradeGoalContinuity } from '../modules/upgrade-goal-continuity.mjs'
 import { createUpgradeAuxiliaryHistory } from '../modules/upgrade-auxiliary-history.mjs'
@@ -28,7 +32,10 @@ import { waitForUpdatePreparation } from '../modules/update-preparation-progress
 import { createUpgradeUpdateServer } from '../modules/upgrade-update-server.mjs'
 import { startRefreshedAppUpdate } from '../modules/app-update-refresh.mjs'
 import { finishFailedUpgradeRetry } from '../modules/failed-upgrade-retry.mjs'
-import { prepareReleaseProcess } from '../../../electron/src/runtime/release-preparation-progress.mjs'
+import {
+  prepareReleaseProcess,
+  preparationPhaseProgress,
+} from '../../../electron/src/runtime/release-preparation-progress.mjs'
 import {
   stopProcessGroup,
   stopRecoveryProcess,
@@ -53,6 +60,10 @@ import {
 import { assertDelayedRecoveryHandoffs } from '../modules/delayed-recovery-handoff.mjs'
 import { upgradeCredentials } from '../modules/upgrade-credentials.mjs'
 import { upgradeUserEnvironment } from '../modules/upgrade-user-environment.mjs'
+import {
+  assertPackagedTeamProtocol,
+  createUpgradeTeamContinuity,
+} from '../modules/upgrade-team-continuity.mjs'
 import { reupgradeAfterRollback } from '../modules/reupgrade-after-rollback.mjs'
 import { verifyRollbackProtection } from '../modules/rollback-protection.mjs'
 import {
@@ -91,7 +102,108 @@ const PROMPT = 'WEWORK_UPGRADE_PERSISTENCE'
 const ANSWER = 'WEWORK_UPGRADE_REAL_RUNTIME_OK'
 const STORAGE_KEY = 'wework:upgrade-regression-marker'
 
+async function seedLegacyUpdaterCache(home, environment, namespace, resources) {
+  const workbench = environment.WEGENT_WORKBENCH_HOME || join(home, '.wegent', 'workbench')
+  const desktop = join(workbench, 'wework', namespace || 'default')
+  const target = join(desktop, 'updater-cache')
+  const journal = join(desktop, 'migrations', 'desktop-updater-cache-v1.json')
+  let source = join(home, 'retired-native-updater-cache')
+  const usesNativeBridge = process.platform === 'darwin'
+  if (usesNativeBridge) {
+    const { parse } = createRequire(join(import.meta.dirname, '../../../electron/package.json'))(
+      process.env.WEWORK_E2E_YAML_PARSER || 'yaml'
+    )
+    const { updaterCacheDirName } = parse(await readFile(join(resources, 'app-update.yml'), 'utf8'))
+    assert.match(updaterCacheDirName, /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/)
+    source = join(home, 'Library', 'Caches', updaterCacheDirName)
+  }
+  const marker = join(target, 'pending', 'retained-download')
+  const payload = randomUUID()
+  await mkdir(dirname(marker), { recursive: true })
+  await mkdir(dirname(journal), { recursive: true })
+  await writeFile(marker, payload)
+  const identity = await stat(target, { bigint: true })
+  const record = JSON.stringify({
+    source,
+    target,
+    journal,
+    version: 1,
+    device: String(identity.dev + 1n),
+    inode: String(identity.ino),
+    directory: true,
+    completed: true,
+  })
+  await writeFile(journal, record)
+  if (usesNativeBridge) {
+    await mkdir(dirname(source), { recursive: true })
+    await symlink(target, source, 'dir')
+    assert.equal(await readFile(join(source, 'pending', 'retained-download'), 'utf8'), payload)
+  }
+  return async stage => {
+    assert.equal(await readFile(marker, 'utf8'), payload, `${stage} modified the old updater cache`)
+    assert.equal(await readFile(journal, 'utf8'), record, `${stage} modified the cache receipt`)
+    if (usesNativeBridge) {
+      const entry = await lstat(source).catch(error => {
+        if (error.code !== 'ENOENT') throw error
+      })
+      // Historical packages can detach the bridge and recreate a native directory.
+      if (entry?.isSymbolicLink()) {
+        assert.equal(resolve(dirname(source), await readlink(source)), target)
+      } else if (entry) {
+        assert.ok(entry.isDirectory(), `${stage} replaced the native cache with a non-directory`)
+      }
+    }
+  }
+}
+
 /** One reusable flow for fixed A -> B pairs. Version numbers never select assertions. */
+// The source is still running this isolated fixture after preparation has
+// finished. Model the snapshot and journal left by an earlier confirmed update.
+async function seedSupersededRollbackSnapshot(root) {
+  const snapshot = randomUUID()
+  const directory = join(root, 'snapshots', snapshot)
+  const journal = join(root, 'last-activation.json')
+  const active = (await readFile(join(root, 'active'), 'utf8')).trim()
+  await mkdir(directory, { recursive: true })
+  await writeFile(
+    join(directory, 'snapshot.json'),
+    JSON.stringify({ schemaVersion: 1, entries: [], executorDataCaptured: true })
+  )
+  await writeFile(
+    journal,
+    JSON.stringify({
+      token: randomUUID(),
+      from: active,
+      to: active,
+      snapshot,
+      restoreRequired: false,
+    }),
+    { flag: 'wx' }
+  )
+  return directory
+}
+
+async function verifySupersededRollbackSnapshot(root, superseded, targetReleaseId) {
+  assert.ok(superseded, 'The upgrade fixture must include a superseded snapshot')
+  await waitForValue(
+    () =>
+      lstat(superseded).then(
+        () => false,
+        error => {
+          if (error.code === 'ENOENT') return true
+          throw error
+        }
+      ),
+    Boolean,
+    'The healthy target did not remove the superseded rollback snapshot',
+    10_000
+  )
+  const confirmed = JSON.parse(await readFile(join(root, 'last-activation.json'), 'utf8'))
+  const active = targetReleaseId ?? (await readFile(join(root, 'active'), 'utf8')).trim()
+  assert.equal(confirmed.to, active)
+  await stat(join(root, 'snapshots', confirmed.snapshot, 'snapshot.json'))
+}
+
 export async function createDesktopScenario(options) {
   const {
     checkpoint,
@@ -119,6 +231,7 @@ export async function createDesktopScenario(options) {
     (pair.kind === 'regression' || Boolean(pair.from.installedSource))
   let legacyDataDirectory
   let launchEnvironment
+  let verifyLegacyUpdaterCache
   assert.equal(pair.schemaVersion, 1)
   assert.equal(
     pair.suiteVersion,
@@ -176,7 +289,17 @@ export async function createDesktopScenario(options) {
   let passed = false
   let modelRequests = 0
   const continuity = createUpgradeConversationContinuity(() => control, workbenchReadyTimeoutMs)
-  const goalContinuity = createUpgradeGoalContinuity(pair, () => control, workbenchReadyTimeoutMs)
+  const goalContinuity = createUpgradeGoalContinuity(
+    pair,
+    () => control,
+    workbenchReadyTimeoutMs,
+    executorHome
+  )
+  const team =
+    checkpoint === 'app-rollback' &&
+    pair.to.teamAssignmentProtocol === 1 &&
+    createUpgradeTeamContinuity(() => control, workbenchReadyTimeoutMs)
+  let teamContinuity
   const auxiliaryHistory = createUpgradeAuxiliaryHistory(pair, () => control, options)
   const { server, origin, requests, releaseHostDownload, unavailablePolicy, intervalProbe } =
     await createUpgradeUpdateServer({
@@ -259,7 +382,7 @@ export async function createDesktopScenario(options) {
         }
       : {}),
     appEnvironment,
-    async prepareApp({ appEnvironment: sourceEnvironment }) {
+    async prepareApp({ appEnvironment: sourceEnvironment, control: preparationControl }) {
       launchEnvironment = sourceEnvironment
       // Exercise each delivered package's own executor and coding CLIs. Fixed
       // runner binary overrides would otherwise survive into the target release.
@@ -336,11 +459,15 @@ export async function createDesktopScenario(options) {
             version: pair.from.version,
             releaseId: 'source-preparation',
             stop: stopProcessGroup,
+            onProgress: ({ phase }) => {
+              console.log(preparationPhaseProgress('source preparation', phase))
+            },
           }
         )
         try {
-          await preparation
+          await preparationControl.guard(preparation)
         } catch (error) {
+          if (preparation.child?.pid) await stopProcessGroup(preparation.child).catch(() => {})
           await writeFile(
             join(resultDir, 'source-preparation.log'),
             `${error.stdout ?? ''}\n${error.stderr ?? ''}`
@@ -434,6 +561,7 @@ export async function createDesktopScenario(options) {
       if (pair.to.afterStopPreparation === 1) continuity.seedTool(workspace)
       await send(PROMPT)
       await continuity.assertThread()
+      if (team) await team.seed()
       await auxiliaryHistory.seed(continuity.nativeThread())
       await goalContinuity.arm({ send, prompt: PROMPT, answer: `${ANSWER} ${modelRequests + 1}` })
       await continuity.assertThread()
@@ -470,6 +598,13 @@ export async function createDesktopScenario(options) {
           '[upgrade-e2e] Reproduced the shipped unstarted activation with a usable source'
         )
       }
+      if (checkpoint === 'app-rollback')
+        verifyLegacyUpdaterCache = await seedLegacyUpdaterCache(
+          options.homePath,
+          launchEnvironment,
+          namespace,
+          sourceResources
+        )
       await about()
       const updateButton = '[data-testid="about-check-update-button"]'
       if (verifiesRefreshedUpdate) {
@@ -517,6 +652,7 @@ export async function createDesktopScenario(options) {
           )
           preparationPhase = progress.phase
           phaseStarted = now
+          console.log(preparationPhaseProgress('target preparation', preparationPhase))
         }
         return progress
       })
@@ -584,11 +720,19 @@ export async function createDesktopScenario(options) {
           executorPid,
         })
       }
+      const supersededSnapshot =
+        checkpoint === 'app-rollback' || verifiesRetry
+          ? await seedSupersededRollbackSnapshot(root)
+          : null
       const readyCount = control.readyCount
       await writerWait.beforeRestart(workspace)
-      goalContinuity.beforeRestart()
+      const captureStoppedQueue = await goalContinuity.beforeRestart()
       await control.command('click', '[data-testid="app-update-restart-confirm"]')
-      await writerWait.afterRestart(root, () => goalContinuity.assertStopped())
+      await writerWait.afterRestart(
+        root,
+        () => goalContinuity.assertStopped(),
+        verifiesFailedActivation ? undefined : captureStoppedQueue
+      )
       if (verifiesFailedActivation && !pair.from.readableDataSchemas.includes(pair.to.dataSchema))
         await confirmUpgradeRecovery(root, workbenchReadyTimeoutMs)
       await control.awaitReadyAfter(readyCount, workbenchReadyTimeoutMs)
@@ -640,6 +784,7 @@ export async function createDesktopScenario(options) {
             captureScreenshot: options.captureScreenshot,
             routeCurrentUpdateRequests: () =>
               routeRunningUpgradeRequests(inspectorPorts, control, origin),
+            afterStartupConfirmed: () => verifySupersededRollbackSnapshot(root, supersededSnapshot),
           })
         passed = true
         return
@@ -653,6 +798,9 @@ export async function createDesktopScenario(options) {
       assert.equal(preparedTarget.version, pair.to.version)
       if (preparedTarget.packageSha256 !== undefined)
         assert.equal(preparedTarget.packageSha256, pair.to.sha256)
+      if (supersededSnapshot)
+        await verifySupersededRollbackSnapshot(root, supersededSnapshot, targetReleaseId)
+      await verifyLegacyUpdaterCache?.('Upgrade')
       console.log(`[upgrade-e2e] Running target ${pair.to.version}`)
       await verifyCredentials('upgraded')
       await control.command(
@@ -677,11 +825,48 @@ export async function createDesktopScenario(options) {
         timeoutMs: workbenchReadyTimeoutMs,
       })
       const beforeRequests = modelRequests
-      await goalContinuity.verifyResumed('upgrade')
+      await goalContinuity.verifyResumed('upgrade', preparedTarget.resources)
+      if (checkpoint === 'app-rollback')
+        await assertPackagedTeamProtocol(preparedTarget.resources, pair.to.teamAssignmentProtocol)
+      if (team) await team.upgrade()
       await auxiliaryHistory.verify('upgrade')
       await send(`${PROMPT} continue after upgrade`)
       await continuity.assertThread()
       await assertSelectedComposition(pair.to.version)
+      if (process.platform === 'win32') {
+        const markers = await waitForValue(
+          async () => {
+            try {
+              const confirmed = JSON.parse(
+                await readFile(join(root, 'last-activation.json'), 'utf8')
+              )
+              const [healthy, active, previousHealthy] = await Promise.all([
+                readFile(join(root, 'healthy'), 'utf8'),
+                readFile(join(root, 'active'), 'utf8'),
+                readFile(join(root, 'previousHealthy'), 'utf8'),
+              ])
+              return {
+                confirmed,
+                healthy: healthy.trim(),
+                active: active.trim(),
+                previousHealthy: previousHealthy.trim(),
+              }
+            } catch (error) {
+              if (error?.code === 'ENOENT' || error instanceof SyntaxError) return null
+              throw error
+            }
+          },
+          state =>
+            Boolean(state) &&
+            state.confirmed.to === targetReleaseId &&
+            state.healthy === state.confirmed.token &&
+            state.active === state.confirmed.to &&
+            state.previousHealthy === state.confirmed.from,
+          'Windows release confirmation markers did not reach the confirmed target state',
+          workbenchReadyTimeoutMs
+        )
+        assert.equal(markers.confirmed.to, targetReleaseId)
+      }
       assert.ok(
         modelRequests > beforeRequests,
         'The restored task did not execute through the real runtime'
@@ -811,6 +996,7 @@ export async function createDesktopScenario(options) {
           })
         }
         await pruneWithRolledBackSource(root, resultDir, options.homePath)
+        await verifyLegacyUpdaterCache?.('Rollback')
         await goalContinuity.verifyResumed('rollback')
         await auxiliaryHistory.verify('rollback')
         await send(`${PROMPT} continue after rollback`)
@@ -823,15 +1009,14 @@ export async function createDesktopScenario(options) {
             historicalBackup,
           })
         }
+        let preservedDirectory
         if (restoreRequired) {
           const { readdir } = await import('node:fs/promises')
           const preserved = await readdir(join(root, 'preserved-data'))
           assert.equal(preserved.length, 1, 'Expected one preserved post-update data set')
+          preservedDirectory = join(root, 'preserved-data', preserved[0])
           const storage = JSON.parse(
-            await readFile(
-              join(root, 'preserved-data', preserved[0], 'renderer-local-storage.json'),
-              'utf8'
-            )
+            await readFile(join(preservedDirectory, 'renderer-local-storage.json'), 'utf8')
           )
           assert.equal(
             storage.entries[STORAGE_KEY],
@@ -839,6 +1024,7 @@ export async function createDesktopScenario(options) {
             'Rollback did not preserve the newer local data'
           )
         }
+        if (team) await team.rollback(preservedDirectory)
         if (checkpoint === 'app-rollback') {
           rollbackProtection = await verifyRollbackProtection({
             control,
@@ -863,10 +1049,13 @@ export async function createDesktopScenario(options) {
             verifyCredentials: () => verifyCredentials('re-upgraded'),
             timeoutMs: workbenchReadyTimeoutMs,
           })
+          if (team) teamContinuity = await team.reupgrade(restoreRequired)
           rollbackProtection.retryConfirmed = true
         }
       }
+      if (team) assert.ok(teamContinuity, 'Team receipt requires verification after re-upgrade')
       const evidence = JSON.stringify({
+        teamContinuity,
         schemaVersion: 1,
         kind: pair.kind,
         suiteVersion: pair.suiteVersion,

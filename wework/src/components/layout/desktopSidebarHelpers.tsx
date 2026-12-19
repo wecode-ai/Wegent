@@ -144,9 +144,6 @@ export function standaloneRuntimeProjectWork(
   }
 }
 
-export const SIDEBAR_ROW_METADATA_CLASS =
-  'flex items-center gap-1 text-xs text-[rgb(var(--color-sidebar-text-muted))] group-hover/task:invisible group-focus-visible/task:invisible group-has-[:focus-visible]/task:invisible'
-
 export const SIDEBAR_HEADER_ICON_BUTTON_CLASS =
   'text-[rgb(var(--color-sidebar-text-primary))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))] active:bg-[rgb(var(--color-sidebar-active))]'
 
@@ -287,7 +284,10 @@ export function filterOfflineRuntimeProjectWorkspaces(
     const deviceWorkspaces = projectWork.deviceWorkspaces.filter(
       workspace => !isRuntimeWorkspaceOffline(workspace, devices)
     )
-    return deviceWorkspaces.length > 0 ? [{ ...projectWork, deviceWorkspaces }] : []
+    if (!deviceWorkspaces.length) return []
+    return deviceWorkspaces.length === projectWork.deviceWorkspaces.length
+      ? [projectWork]
+      : [{ ...projectWork, deviceWorkspaces }]
   })
 }
 

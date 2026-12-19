@@ -1,9 +1,8 @@
 import { useMemo } from 'react'
-import { findWorkbenchDevice, getActiveWorkbenchDeviceId } from '@/lib/workbench-device'
+import { getActiveWorkbenchDeviceId } from '@/lib/workbench-device'
 import { resolveProjectRuntimeWorkspaceTargets } from '@/lib/workspace-target'
 import { isRemoteTaskDevice } from '@/lib/device-capabilities'
 import type { WorkspaceFileOpenRequest, WorkspaceTarget } from '@/types/workspace-files'
-import { isElectronRuntime } from '@/lib/runtime-environment'
 import { getWeworkDevInstanceInfo } from '@/lib/wework-dev-instance'
 import { type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
 import { type BottomPanelRenderContext } from './desktopWorkbenchPaneTypes'
@@ -122,20 +121,18 @@ export function useDesktopPaneWorkspaceTargets({
           source: 'runtime' as const,
         }
       : null)
-  const conversationImageTarget = currentRuntimeConversationSource?.workspacePath
-    ? {
-        deviceId: currentRuntimeConversationSource.deviceId,
-        workspacePath: currentRuntimeConversationSource.workspacePath,
-      }
-    : composerWorkspaceTarget
-      ? { deviceId: composerWorkspaceTarget.deviceId, workspacePath: composerWorkspaceTarget.path }
-      : null
-  const conversationImageDevice = findWorkbenchDevice(devices, conversationImageTarget?.deviceId)
-  const remoteImageTarget =
-    conversationImageTarget &&
-    (!isElectronRuntime() || conversationImageDevice?.device_type !== 'local')
-      ? conversationImageTarget
-      : null
+  const imageDeviceId = currentRuntimeConversationSource?.workspacePath
+    ? currentRuntimeConversationSource.deviceId
+    : composerWorkspaceTarget?.deviceId
+  const imageWorkspacePath =
+    currentRuntimeConversationSource?.workspacePath || composerWorkspaceTarget?.path
+  const conversationImageTarget = useMemo(
+    () =>
+      imageDeviceId !== undefined && imageWorkspacePath !== undefined
+        ? { deviceId: imageDeviceId, workspacePath: imageWorkspacePath }
+        : null,
+    [imageDeviceId, imageWorkspacePath]
+  )
   const selectedFileWorkspaceTarget =
     fileWorkspaceTargets.find(
       target => `${target.deviceId}:${target.path}` === selectedFileWorkspaceTargetKey
@@ -223,7 +220,7 @@ export function useDesktopPaneWorkspaceTargets({
     effectiveWorkspaceTarget,
     fileWorkspaceTargets,
     composerWorkspaceTarget,
-    remoteImageTarget,
+    conversationImageTarget,
     fileWorkspaceTarget,
     initialFileWorkspaceSelection,
     centralHarnessTargetDevice,

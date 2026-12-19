@@ -2,8 +2,8 @@
 use super::personal_stand_in::read_personal;
 use super::stand_in_memories::training_cases_on;
 use super::*;
+use sampling::{evidence_refs, fingerprint};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 
 fn invalid(message: &str) -> TaskRuntimeError {
     TaskRuntimeError::Invalid(message.into())
@@ -17,9 +17,16 @@ fn prompt_digest(prompt: &Value) -> String {
     format!("{:x}", Sha256::digest(prompt.as_str().unwrap_or_default()))
 }
 
+#[path = "stand_in_ghost_history.rs"]
+mod history;
+#[path = "stand_in_ghost_sampling.rs"]
+mod sampling;
+pub use sampling::GhostSampling;
+
 struct EvaluationRow {
     id: String,
     iteration: Option<i64>,
+    version: i64,
     status: String,
     evaluated_at: String,
     metadata: String,
@@ -31,12 +38,13 @@ fn latest_evaluation(
 ) -> Result<Option<EvaluationRow>, TaskRuntimeError> {
     Ok(db
         .query_row(
-            "SELECT sequence_number,status,created_at,metadata,id FROM loop_items
+            "SELECT sequence_number,status,created_at,metadata,id,version FROM loop_items
          WHERE resource_type='ghost_evaluation' AND name=?1 ORDER BY rowid DESC LIMIT 1",
             [owner],
             |row| {
                 Ok(EvaluationRow {
                     id: row.get(4)?,
+                    version: row.get(5)?,
                     iteration: row.get(0)?,
                     status: row.get(1)?,
                     evaluated_at: row.get(2)?,
@@ -45,15 +53,6 @@ fn latest_evaluation(
             },
         )
         .optional()?)
-}
-
-fn evaluation_count(db: &Connection, owner: &str) -> Result<i64, TaskRuntimeError> {
-    // Only evaluations created before iteration numbers were stored need to be counted.
-    Ok(db.query_row(
-        "SELECT COUNT(*) FROM loop_items WHERE resource_type='ghost_evaluation' AND name=?1",
-        [owner],
-        |row| row.get(0),
-    )?)
 }
 
 fn ensure_report_index(db: &Connection) -> Result<(), TaskRuntimeError> {
@@ -176,36 +175,6 @@ fn comparison(rows: &[Value]) -> Option<Value> {
     )
 }
 
-fn evidence_refs(evidence: &Value) -> Result<BTreeMap<&str, i64>, TaskRuntimeError> {
-    let entries = evidence
-        .as_array()
-        .filter(|entries| entries.len() >= 2)
-        .ok_or_else(|| {
-            invalid("Ghost evaluation requires training and independent evaluation evidence")
-        })?;
-    let mut refs = BTreeMap::new();
-    for row in entries {
-        let id = row["id"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| invalid("Missing training case id"))?;
-        let version = row["version"]
-            .as_i64()
-            .filter(|v| *v > 0)
-            .ok_or_else(|| invalid("Missing training case version"))?;
-        if refs.insert(id, version).is_some() {
-            return Err(invalid("Repeated training case"));
-        }
-    }
-    Ok(refs)
-}
-
-fn fingerprint(evidence: &Value) -> Result<String, TaskRuntimeError> {
-    let bytes =
-        serde_json::to_vec(&evidence_refs(evidence)?).map_err(|_| invalid("Invalid evidence"))?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
-}
-
 fn decided(
     connection: &Connection,
     owner: &str,
@@ -256,6 +225,7 @@ fn visible_cases(
         role.unwrap_or("@primary"),
         Some(evidence),
     )?
+    .0
     .into_iter()
     .filter(|case| {
         case["id"]
@@ -273,8 +243,13 @@ pub(super) fn forget_evidence(
     case_id: &str,
 ) -> Result<(), TaskRuntimeError> {
     connection.execute(
-        "UPDATE loop_items SET status='obsolete',metadata=json_object('roleId',json_extract(metadata,'$.roleId')),updated_at=?3
-        WHERE resource_type='ghost_evaluation' AND user_id=?1 AND status='pending' AND EXISTS (
+        "UPDATE loop_items
+        SET status=CASE WHEN status='pending' THEN 'obsolete' ELSE status END,
+            metadata=CASE WHEN status='pending' THEN json_object('roleId',json_extract(metadata,'$.roleId'),'sampling',json_extract(metadata,'$.sampling'))
+                ELSE json_remove(metadata,'$.judgments','$.evidence') END,updated_at=?3
+        WHERE resource_type='ghost_evaluation' AND user_id=?1
+            AND (status='pending' OR (status='unchanged' AND json_type(metadata,'$.judgments')='array'))
+            AND EXISTS (
         SELECT 1 FROM json_each(metadata,'$.evidence') WHERE json_extract(value,'$.id')=?2)",
         params![user, case_id, now()],
     )?;
@@ -287,7 +262,7 @@ pub(super) fn retire_stale_candidates(
     user: i64,
     version: &Value,
 ) -> Result<(), TaskRuntimeError> {
-    connection.execute("UPDATE loop_items SET status='obsolete',metadata=json_object('roleId',json_extract(metadata,'$.roleId')),updated_at=?3 WHERE
+    connection.execute("UPDATE loop_items SET status='obsolete',metadata=json_object('roleId',json_extract(metadata,'$.roleId'),'sampling',json_extract(metadata,'$.sampling')),updated_at=?3 WHERE
         resource_type='ghost_evaluation' AND user_id=?1 AND status='pending' AND version<>?2",
         params![user,version.as_i64(),now()])?;
     Ok(())
@@ -298,7 +273,7 @@ fn latest_applied_ghost_on(
     settings: &mut Value,
     owner: &str,
     role: Option<&str>,
-) -> Result<Value, TaskRuntimeError> {
+) -> Result<(Value, Option<f64>), TaskRuntimeError> {
     let row: Option<(String, String)> = db
         .query_row(
             "SELECT id,metadata FROM loop_items WHERE name=?1 AND resource_type='ghost_evaluation'
@@ -308,15 +283,17 @@ fn latest_applied_ghost_on(
         )
         .optional()?;
     let Some((id, raw)) = row else {
-        return Ok(Value::Null);
+        return Ok((Value::Null, None));
     };
     let data: Value = serde_json::from_str(&raw).map_err(|_| invalid("Invalid Ghost revision"))?;
+    let score = data["comparison"]["candidateScore"].as_f64();
     if identity(settings, role)?["prompt"] != data["prompt"] {
-        return Ok(Value::Null);
+        return Ok((Value::Null, score));
     }
-    Ok(
+    Ok((
         json!({"id":id,"before":data["before"],"after":data["prompt"],"version":settings["version"]}),
-    )
+        score,
+    ))
 }
 
 impl LocalTaskStore {
@@ -353,6 +330,7 @@ impl LocalTaskStore {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn record_ghost_evaluation_no_change(
         &self,
         user: i64,
@@ -361,18 +339,18 @@ impl LocalTaskStore {
         base_version: i64,
         evidence: &Value,
         tied_samples: Option<usize>,
+        judgments: &[Value],
+        sampling: &GhostSampling,
     ) -> Result<(), TaskRuntimeError> {
         let comparison = tied_samples
             .map(|count| json!({"sampleCount":count,"baselineScore":50.0,"candidateScore":50.0}));
-        self.record_ghost_evaluation(
-            user,
-            device,
-            role,
-            base_version,
-            evidence,
-            json!({"comparison":comparison}),
-        )
-        .map(|_| ())
+        let mut data = json!({"comparison":comparison,"sampling":sampling});
+        if !judgments.is_empty() {
+            data["judgments"] = json!(judgments);
+            data["evidence"] = evidence.clone();
+        }
+        self.record_ghost_evaluation(user, device, role, base_version, evidence, data)
+            .map(|_| ())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -386,6 +364,7 @@ impl LocalTaskStore {
         summary: &str,
         evidence: &Value,
         evaluation: &Value,
+        sampling: &GhostSampling,
     ) -> Result<bool, TaskRuntimeError> {
         let refs = evidence_refs(evidence)?;
         let comparisons = evaluation
@@ -408,7 +387,7 @@ impl LocalTaskStore {
             return Err(invalid("Invalid evaluated Ghost proposal"));
         }
         let data = json!({"prompt":candidate_prompt,"summary":summary,"evaluation":evaluation,
-            "evidence":evidence,"comparison":comparison(comparisons)});
+            "evidence":evidence,"comparison":comparison(comparisons),"sampling":sampling});
         self.record_ghost_evaluation(user, device, role, base_version, evidence, data)
     }
 
@@ -446,6 +425,9 @@ impl LocalTaskStore {
         if status == "pending" && profile["prompt"] == data["prompt"] {
             return Ok(false);
         }
+        if data["comparison"].is_null() && data["judgments"].is_array() {
+            data["feedbackPrompt"] = json!(prompt_digest(&profile["prompt"]));
+        }
         if !data["comparison"].is_null() {
             let candidate_digest = data["prompt"]
                 .as_str()
@@ -453,6 +435,7 @@ impl LocalTaskStore {
             data["comparison"]["baselinePrompt"] = json!(prompt_digest(&profile["prompt"]));
             data["comparison"]["candidatePrompt"] = json!(candidate_digest);
         }
+        sampling::mark_replayed(&tx, device, &data)?;
         data["roleId"] = json!(role);
         // The optional learning service owns these indexes; first use does not affect desktop startup.
         tx.execute_batch("CREATE INDEX IF NOT EXISTS ix_ghost_evaluation_owner
@@ -465,7 +448,7 @@ impl LocalTaskStore {
                 iteration: Some(count),
                 ..
             }) => count + 1,
-            Some(_) => evaluation_count(&tx, &owner)? + 1,
+            Some(_) => history::evaluation_count(&tx, &owner)? + 1,
             None => 1,
         };
         let id = format!("ghost:{}", Uuid::new_v4());
@@ -489,13 +472,14 @@ impl LocalTaskStore {
             return Err(TaskRuntimeError::VersionConflict);
         }
         let owner = owner_key(user, device, role);
-        let revision = latest_applied_ghost_on(&tx, &mut settings, &owner, role)?;
+        let (revision, last_accepted_score) =
+            latest_applied_ghost_on(&tx, &mut settings, &owner, role)?;
         let Some(row) = latest_evaluation(&tx, &owner)? else {
-            return Ok(json!({"iterations":0,"latest":null,"revision":revision}));
+            return Ok(json!({"iterations":0,"history":[],"latest":null,"revision":revision}));
         };
         let iterations = match row.iteration {
             Some(count) => count,
-            None => evaluation_count(&tx, &owner)?,
+            None => history::evaluation_count(&tx, &owner)?,
         };
         let data: Value =
             serde_json::from_str(&row.metadata).map_err(|_| invalid("Invalid Ghost evaluation"))?;
@@ -507,6 +491,21 @@ impl LocalTaskStore {
         } else {
             &data["comparison"]
         };
+        let judgments = if data["judgments"].is_array()
+            && visible_cases(&tx, user, device, role, &data["evidence"])?.is_some()
+        {
+            &data["judgments"]
+        } else {
+            &Value::Null
+        };
+        let decisions = judgments.as_array().map(Vec::as_slice).unwrap_or_default();
+        let blocker = decisions.iter().find(|row| {
+            matches!(
+                row["verdict"].as_str(),
+                Some("baseline_better" | "duplicate" | "insufficient")
+            )
+        });
+        let blocked_by = blocker.map(|row| &row["verdict"]);
         let current = prompt_digest(&identity(&mut settings, role)?["prompt"]);
         let current_score = if comparison["baselinePrompt"] == current {
             comparison["baselineScore"].as_f64()
@@ -516,11 +515,14 @@ impl LocalTaskStore {
             previous_score(&tx, &owner, &current)?
         };
         Ok(json!({
-            "iterations":iterations,"revision":revision,
+            "iterations":iterations,"revision":revision,"lastAcceptedScore":last_accepted_score,
+            "history":history::recent(&tx, &owner, iterations, &row, status, comparison, blocked_by)?,
             "latest":{"status":status,"evaluatedAt":row.evaluated_at,"currentScore":current_score,
+                "blockedBy":blocked_by,"blockReason":blocker.map(|row| &row["reason"]),
+                "checked":decisions.iter().filter(|row| row["round"] == "initial").count(),
                 "pendingProposalId":(status == "pending").then_some(row.id),
                 "baselineScore":comparison["baselineScore"],"candidateScore":comparison["candidateScore"],
-                "sampleCount":comparison["sampleCount"],"dimensions":comparison["dimensions"]}
+                "sampleCount":comparison["sampleCount"],"dimensions":comparison["dimensions"],"judgments":judgments}
         }))
     }
 
@@ -538,7 +540,7 @@ impl LocalTaskStore {
             return Ok(manual);
         }
         let mut statement = tx.prepare(
-            "SELECT id,metadata FROM loop_items WHERE resource_type='ghost_evaluation'
+            "SELECT id,metadata,created_at FROM loop_items WHERE resource_type='ghost_evaluation'
              AND name=?1 AND status='pending' AND version=(
                  SELECT json_extract(metadata,'$.version') FROM loop_items WHERE id=?2 AND resource_type='personal_stand_in'
              ) ORDER BY created_at,id",
@@ -574,6 +576,7 @@ impl LocalTaskStore {
                 .collect();
             return Ok(json!({
                 "id": id,
+                "createdAt": row.get::<_, String>(2)?,
                 "userId": user,
                 "roleId": role,
                 "status": "pending",
@@ -605,6 +608,7 @@ impl LocalTaskStore {
             return Ok(Value::Null);
         }
         latest_applied_ghost_on(&tx, &mut settings, &owner_key(user, device, role), role)
+            .map(|(revision, _)| revision)
     }
 
     pub fn undo_trained_ghost(
@@ -614,7 +618,7 @@ impl LocalTaskStore {
         id: &str,
         reviewed_version: i64,
     ) -> Result<Value, TaskRuntimeError> {
-        self.apply_ghost_decision(user, device, id, true, Some(reviewed_version))
+        self.apply_ghost_decision(user, device, id, true, Some(reviewed_version), None)
     }
 
     /// Lookup by owner and opaque proposal id before verifying the runtime's current route.
@@ -632,6 +636,7 @@ impl LocalTaskStore {
         id: &str,
         accept: bool,
         undo_version: Option<i64>,
+        backend: Option<&str>,
     ) -> Result<Value, TaskRuntimeError> {
         let mut connection = self.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -648,7 +653,8 @@ impl LocalTaskStore {
         if !role_device_matches(&settings, role, device) {
             return Err(TaskRuntimeError::VersionConflict);
         }
-        let mut retained = json!({"roleId":role,"comparison":data["comparison"]});
+        let mut retained =
+            json!({"roleId":role,"comparison":data["comparison"],"sampling":data["sampling"]});
         let new_status =
             if let Some(reviewed_version) = undo_version {
                 let latest: Option<String> = tx.query_row(
@@ -694,7 +700,16 @@ impl LocalTaskStore {
                 .as_str()
                 .ok_or_else(|| invalid("Missing profile device"))?
                 .to_owned();
-            settings = self.save_personal_stand_in_on(&tx, user, &profile_device, settings)?;
+            settings = self.save_personal_stand_in_on(
+                &tx,
+                user,
+                &profile_device,
+                settings,
+                super::personal_stand_in::StandInSaveOptions {
+                    workspace_owner: false,
+                    backend,
+                },
+            )?;
         }
         tx.execute(
             "UPDATE loop_items SET status=?1,metadata=?2,updated_at=?3 WHERE id=?4",
@@ -709,7 +724,7 @@ impl LocalTaskStore {
 mod tests {
     use super::*;
 
-    fn training_fixture() -> (tempfile::TempDir, LocalTaskStore, Value, Value) {
+    pub(super) fn training_fixture() -> (tempfile::TempDir, LocalTaskStore, Value, Value) {
         let root = tempfile::tempdir().unwrap();
         let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
         let mut settings = store.personal_stand_in(7, "mac").unwrap();
@@ -729,7 +744,7 @@ mod tests {
 
     fn draft(store: &LocalTaskStore, settings: &Value, evidence: &Value) -> bool {
         store.propose_trained_ghost(7,"mac",None,settings["version"].as_i64().unwrap(),"new","Learn from corrections",evidence,
-            &json!([{"caseId":evidence[1]["id"],"baseline":"Infer","candidate":"Ask first","reason":"Uses the evidence"}])).unwrap()
+            &json!([{"caseId":evidence[1]["id"],"baseline":"Infer","candidate":"Ask first","reason":"Uses the evidence"}]), &GhostSampling::from_cases(now(),evidence.as_array().unwrap())).unwrap()
     }
 
     #[test]
@@ -751,6 +766,7 @@ mod tests {
                     "actionability":{"score":"notApplicable"},"clarity":{"score":2}}
             })
         };
+        let sampling = GhostSampling::from_cases(now(), evidence.as_array().unwrap());
         let comparisons = json!([
             {"caseId":evidence[1]["id"],"baseline":"Infer","candidate":"Ask","reason":"Clarifies","candidateWon":true,
                 "dimensionRounds":[round(1),round(2)]},
@@ -767,6 +783,7 @@ mod tests {
                 "Clarify",
                 &evidence,
                 &comparisons,
+                &sampling,
             )
             .unwrap();
         assert_eq!(get()["latest"]["currentScore"], 25.0);
@@ -795,6 +812,10 @@ mod tests {
             .unwrap();
         assert_eq!(get()["latest"]["currentScore"], 75.0);
         assert_eq!(get()["latest"]["dimensions"], dimensions);
+        let judgments = [json!({
+            "caseId":evidence[0]["id"],"round":"initial","verdict":"baseline_better",
+            "reason":"The revised responsibilities omit a required verification."
+        })];
         store
             .record_ghost_evaluation_no_change(
                 7,
@@ -803,14 +824,25 @@ mod tests {
                 settings["version"].as_i64().unwrap(),
                 &json!([evidence[0], extra]),
                 None,
+                &judgments,
+                &sampling,
             )
             .unwrap();
         let report = get();
         assert_eq!(report["iterations"], 2);
+        assert_eq!(report["lastAcceptedScore"], 75.0);
+        assert_eq!(report["history"][0]["status"], "unchanged");
+        assert_eq!(report["history"][1]["id"], id);
+        assert_eq!(report["history"][1]["iteration"], 1);
+        assert_eq!(report["history"][1]["candidateScore"], 75.0);
         assert_eq!(report["latest"]["status"], "unchanged");
         assert_eq!(report["latest"]["currentScore"], 75.0);
         assert!(report["latest"]["candidateScore"].is_null());
         assert!(report["latest"]["dimensions"].is_null());
+        assert_eq!(report["latest"]["judgments"], json!(judgments));
+        assert_eq!(report["latest"]["blockReason"], judgments[0]["reason"]);
+        assert_eq!(report["latest"]["checked"], 1);
+        assert_eq!(report["history"][0]["blockedBy"], "baseline_better");
         store
             .undo_trained_ghost(
                 7,
@@ -820,7 +852,15 @@ mod tests {
             )
             .unwrap();
         assert_eq!(get()["latest"]["currentScore"], 25.0);
+        assert_eq!(get()["history"][1]["status"], "reverted");
         assert!(get()["revision"].is_null());
+        forget_evidence(
+            &store.connection().unwrap(),
+            7,
+            evidence[0]["id"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert!(get()["latest"]["judgments"].is_null());
     }
 
     #[test]
@@ -857,8 +897,9 @@ mod tests {
                 settings["version"].as_i64().unwrap(),
                 "ask",
                 "clarify",
-                &json!(evidence),
+                &json!(&evidence),
                 &evaluation,
+                &GhostSampling::from_cases(now(), &evidence),
             )
             .unwrap();
         let ghost = store

@@ -98,12 +98,27 @@ pub(crate) fn refresh_runtime_projection_additional_context(
     let Some(mut task) = load_runtime_projection_task(connection, task_id)? else {
         return Ok(());
     };
+    if !update_projection_context(connection, task_id, &mut task)? {
+        return Ok(());
+    }
+    connection.execute(
+        "UPDATE loop_items SET metadata = ?1 WHERE id = ?2 AND resource_type = 'task'",
+        params![task.metadata.to_string(), task_id],
+    )?;
+    Ok(())
+}
+
+pub(super) fn update_projection_context(
+    connection: &Connection,
+    task_id: &str,
+    task: &mut RuntimeProjectionTask,
+) -> Result<bool, TaskRuntimeError> {
     let Some(projection) = task
         .metadata
         .get(RUNTIME_PROJECTION_METADATA_KEY)
         .and_then(Value::as_object)
     else {
-        return Ok(());
+        return Ok(false);
     };
     let source_title = projection
         .get("source_title")
@@ -114,7 +129,7 @@ pub(crate) fn refresh_runtime_projection_additional_context(
         .and_then(Value::as_str)
         .unwrap_or_default();
     let has_additional_context =
-        projection_has_intrinsic_context(&task, source_title, source_description)
+        projection_has_intrinsic_context(task, source_title, source_description)
             || projection_has_related_context(connection, task_id)?;
     if task
         .metadata
@@ -122,14 +137,28 @@ pub(crate) fn refresh_runtime_projection_additional_context(
         .and_then(Value::as_bool)
         == Some(has_additional_context)
     {
-        return Ok(());
+        return Ok(false);
     }
     task.metadata["has_additional_context"] = json!(has_additional_context);
-    connection.execute(
-        "UPDATE loop_items SET metadata = ?1 WHERE id = ?2 AND resource_type = 'task'",
-        params![task.metadata.to_string(), task_id],
-    )?;
-    Ok(())
+    Ok(true)
+}
+
+const ITEM_BY_ID: &str = "SELECT id, resource_type, project_space, cloud_project_id, parent_id,
+                    public_id, project_key, name, title, description, sequence_number,
+                    next_item_number, status, priority, sort_order, current_delivery_id,
+                    metadata, version, created_at, updated_at, completed_at,
+                    assignee_agent_id, created_by_user_id, assignee_user_id
+             FROM loop_items
+             WHERE id = ?1 AND resource_type = ?2 AND deleted_at IS NULL";
+
+pub(super) fn get_item_fields(
+    connection: &Connection,
+    id: &str,
+    resource_type: &str,
+) -> Result<Option<LoopItem>, rusqlite::Error> {
+    connection
+        .query_row(ITEM_BY_ID, params![id, resource_type], map_loop_item_fields)
+        .optional()
 }
 
 pub(crate) fn get_item_from(
@@ -138,22 +167,24 @@ pub(crate) fn get_item_from(
     resource_type: &str,
 ) -> Result<Option<LoopItem>, rusqlite::Error> {
     connection
-        .query_row(
-            "SELECT id, resource_type, project_space, cloud_project_id, parent_id,
-                    public_id, project_key, name, title, description, sequence_number,
-                    next_item_number, status, priority, sort_order, current_delivery_id,
-                    metadata, version, created_at, updated_at, completed_at,
-                    assignee_agent_id, created_by_user_id, assignee_user_id
-             FROM loop_items
-             WHERE id = ?1 AND resource_type = ?2 AND deleted_at IS NULL",
-            params![id, resource_type],
-            |row| map_loop_item(connection, row),
-        )
+        .query_row(ITEM_BY_ID, params![id, resource_type], |row| {
+            map_loop_item(connection, row)
+        })
         .optional()
 }
 
 pub(super) fn map_loop_item(connection: &Connection, row: &Row<'_>) -> rusqlite::Result<LoopItem> {
     let mut item = map_loop_item_fields(row)?;
+    if item.resource_type == "chat_agent" && item.metadata.get("bot").is_none() {
+        binding_rows::save_solo_bot(
+            &mut item.metadata,
+            &item.id,
+            item.name
+                .as_deref()
+                .or(item.title.as_deref())
+                .unwrap_or("AI"),
+        );
+    }
     item.metadata = crate::task_runtime::runner_history::metadata(
         connection,
         &item.id,
@@ -213,21 +244,45 @@ pub(super) struct ExecutionProjection {
     completed_at: Option<String>,
 }
 
+#[derive(serde::Deserialize)]
+pub(super) struct ExecutionProjectionRow(
+    i64,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+impl ExecutionProjectionRow {
+    pub(super) fn project(self) -> ExecutionProjection {
+        let Self(id, status, observed, sync, name, title, metadata, completed_at) = self;
+        let metadata = metadata
+            .and_then(|value| serde_json::from_str(&value).ok())
+            .unwrap_or(Value::Null);
+        ExecutionProjection {
+            id,
+            state: local_execution_display_state(&status, &observed, &sync),
+            agent_name: super::record_rows::execution_agent_name(&metadata, name, title),
+            completed_at,
+        }
+    }
+}
+
 fn execution_projection(row: &Row<'_>) -> rusqlite::Result<ExecutionProjection> {
-    let metadata: Value = row
-        .get::<_, Option<String>>(6)?
-        .and_then(|value| serde_json::from_str(&value).ok())
-        .unwrap_or(Value::Null);
-    Ok(ExecutionProjection {
-        id: row.get(0)?,
-        state: local_execution_display_state(
-            &row.get::<_, String>(1)?,
-            &row.get::<_, String>(2)?,
-            &row.get::<_, String>(3)?,
-        ),
-        agent_name: super::record_rows::execution_agent_name(&metadata, row.get(4)?, row.get(5)?),
-        completed_at: row.get(7)?,
-    })
+    Ok(ExecutionProjectionRow(
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        row.get(6)?,
+        row.get(7)?,
+    )
+    .project())
 }
 
 /// Newest execution attempt for one task, projected to the UI vocabulary.
@@ -239,7 +294,7 @@ pub(super) fn latest_execution(
         .query_row(
             "SELECT e.id, e.status, e.observed_state, e.sync_state, a.name, a.title, a.metadata, e.completed_at
              FROM loop_item_executions e
-             LEFT JOIN loop_items a ON a.id=e.agent_id AND a.resource_type='chat_agent' AND a.cloud_project_id=e.cloud_project_id
+             LEFT JOIN loop_items a ON a.id=e.agent_id AND a.resource_type='chat_agent' AND (a.cloud_project_id=e.cloud_project_id OR EXISTS (SELECT 1 FROM loop_items b WHERE b.resource_type='project_team_binding' AND b.id='project-team:' || json_array(e.cloud_project_id,a.id)))
              WHERE e.loop_item_id = ?1
              ORDER BY e.id DESC
              LIMIT 1",
@@ -258,14 +313,13 @@ pub(super) fn latest_executions_for_items(
     if item_ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let placeholders = std::iter::repeat("?")
-        .take(item_ids.len())
+    let placeholders = std::iter::repeat_n("?", item_ids.len())
         .collect::<Vec<_>>()
         .join(",");
     let mut statement = connection.prepare(&format!(
         "SELECT e.id,e.status,e.observed_state,e.sync_state,a.name,a.title,a.metadata,e.completed_at,e.loop_item_id
          FROM loop_item_executions e
-         LEFT JOIN loop_items a ON a.id=e.agent_id AND a.resource_type='chat_agent' AND a.cloud_project_id=e.cloud_project_id
+         LEFT JOIN loop_items a ON a.id=e.agent_id AND a.resource_type='chat_agent' AND (a.cloud_project_id=e.cloud_project_id OR EXISTS (SELECT 1 FROM loop_items b WHERE b.resource_type='project_team_binding' AND b.id='project-team:' || json_array(e.cloud_project_id,a.id)))
          WHERE e.loop_item_id IN ({placeholders}) ORDER BY e.id DESC"
     ))?;
     let rows = statement.query_map(params_from_iter(item_ids), |row| {
@@ -275,29 +329,6 @@ pub(super) fn latest_executions_for_items(
     for row in rows {
         let (item_id, projection) = row?;
         executions.entry(item_id).or_insert(projection);
-    }
-    Ok(executions)
-}
-
-pub(super) fn latest_executions_for_project(
-    connection: &Connection,
-    project_id: &str,
-) -> Result<HashMap<String, ExecutionProjection>, TaskRuntimeError> {
-    let mut statement = connection.prepare(
-        "SELECT e.id, e.status, e.observed_state, e.sync_state, a.name, a.title, a.metadata, e.completed_at, e.loop_item_id
-         FROM loop_item_executions e
-         JOIN loop_items t ON t.id = e.loop_item_id
-         LEFT JOIN loop_items a ON a.id=e.agent_id AND a.resource_type='chat_agent' AND a.cloud_project_id=e.cloud_project_id
-         WHERE t.cloud_project_id = ?1 AND t.resource_type = 'task'
-         ORDER BY e.id DESC",
-    )?;
-    let rows = statement.query_map(params![project_id], |row| {
-        Ok((row.get::<_, String>(8)?, execution_projection(row)?))
-    })?;
-    let mut executions = HashMap::new();
-    for row in rows {
-        let (item_id, pair) = row?;
-        executions.entry(item_id).or_insert(pair);
     }
     Ok(executions)
 }

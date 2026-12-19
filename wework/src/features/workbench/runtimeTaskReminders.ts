@@ -1,7 +1,17 @@
-import { createRuntimeTaskReminderSource } from './runtimeTaskReminderSource'
+import {
+  getListedIssueIndex,
+  createRunningIssueIndex,
+  type ProjectIssueKeys,
+} from '@/features/notifications/projectIssueMembership'
+import {
+  createRuntimeTaskReminderSource,
+  EMPTY_RUNTIME_TASK_REMINDERS,
+  projectRuntimeTaskReminders,
+  type RuntimeTaskUnreadKeySource,
+} from './runtimeTaskReminderSource'
 import { createAppPreferencesStore } from '@/features/app-preferences/appPreferencesStore'
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
-import { defaultAppPreferences, type AppPreferences } from '@/desktop/appPreferences'
+import { useCallback, useContext, useMemo, useState, useSyncExternalStore } from 'react'
+import type { AppPreferences } from '@/desktop/appPreferences'
 import { createActiveNotificationPreferencesStore } from '@/features/notifications/notificationPreferences'
 import type {
   RuntimeDeviceWorkspace,
@@ -14,9 +24,11 @@ import {
   getRuntimeTaskWorkspaceTitle,
 } from '@/components/layout/runtimeTaskSidebarHelpers'
 import { useStandInMessageReminders } from './useStandInMessageReminders'
+import { getRuntimeTaskLifecycleKey as getRuntimeTaskReminderKey } from './runtimeTaskLifecycle/RuntimeTaskMachine'
 import { useUnlistedStandInTasks } from '@/features/notifications/useUnlistedStandInTasks'
 import type { StandInExecutorApi } from '@/api/standIn'
 import type { WorkbenchServices } from './workbenchServices'
+import { RuntimeTaskRemindersContext, WorkbenchSidebarRemindersContext } from './workbenchContexts'
 import type {
   RuntimeTaskLifecycleStore,
   RuntimeTaskLifecycleStoreSnapshot,
@@ -33,6 +45,8 @@ export interface RuntimeTaskReminderItem {
 }
 
 export interface RuntimeTaskReminderState {
+  runningProjectIssues?: ProjectIssueKeys
+  unreadKeySource?: RuntimeTaskUnreadKeySource
   unreadMessageCounts?: ReadonlyMap<string, number>
   unreadTaskKeys: ReadonlySet<string>
   unreadCount: number
@@ -42,18 +56,17 @@ export interface RuntimeTaskReminderState {
   items: RuntimeTaskReminderItem[]
 }
 
-export const EMPTY_RUNTIME_TASK_REMINDERS: RuntimeTaskReminderState = {
-  unreadTaskKeys: new Set<string>(),
-  unreadCount: 0,
-  hasRunningTasks: false,
-  preferences: defaultAppPreferences,
-  markRuntimeTaskRead: () => {},
-  items: [],
+export { EMPTY_RUNTIME_TASK_REMINDERS }
+
+export function useWorkbenchTaskReminders(): RuntimeTaskReminderState {
+  return useContext(RuntimeTaskRemindersContext) ?? EMPTY_RUNTIME_TASK_REMINDERS
 }
 
-export function getRuntimeTaskReminderKey(address: RuntimeTaskAddress): string {
-  return `${address.deviceId}\0${address.taskId}`
+export function useWorkbenchSidebarReminders() {
+  return useContext(WorkbenchSidebarRemindersContext) ?? EMPTY_RUNTIME_TASK_REMINDERS
 }
+
+export { getRuntimeTaskReminderKey }
 
 export function getRuntimeTaskReminderItemKey(
   workspace: RuntimeDeviceWorkspace,
@@ -62,18 +75,17 @@ export function getRuntimeTaskReminderItemKey(
   return getRuntimeTaskReminderKey(getRuntimeTaskAddress(workspace, task))
 }
 
-export function collectRuntimeTaskReminderItems(
-  runtimeWork: RuntimeWorkListResponse | null | undefined
-): RuntimeTaskReminderItem[] {
-  if (!runtimeWork) return []
-
-  const items: RuntimeTaskReminderItem[] = []
+function indexRuntimeTaskReminderItems(runtimeWork: RuntimeWorkListResponse | null | undefined) {
+  const items = new Map<string, RuntimeTaskReminderItem>()
+  if (!runtimeWork) return items
   for (const projectWork of runtimeWork.projects) {
     for (const workspace of projectWork.deviceWorkspaces) {
       for (const task of workspace.tasks) {
         const address = getRuntimeTaskAddress(workspace, task)
-        items.push({
-          key: getRuntimeTaskReminderKey(address),
+        const key = getRuntimeTaskReminderKey(address)
+        if (items.has(key)) continue
+        items.set(key, {
+          key,
           address,
           task,
           workspace,
@@ -85,8 +97,10 @@ export function collectRuntimeTaskReminderItems(
   for (const workspace of runtimeWork.chats) {
     for (const task of workspace.tasks) {
       const address = getRuntimeTaskAddress(workspace, task)
-      items.push({
-        key: getRuntimeTaskReminderKey(address),
+      const key = getRuntimeTaskReminderKey(address)
+      if (items.has(key)) continue
+      items.set(key, {
+        key,
         address,
         task,
         workspace,
@@ -95,12 +109,13 @@ export function collectRuntimeTaskReminderItems(
     }
   }
 
-  const seen = new Set<string>()
-  return items.filter(item => {
-    if (seen.has(item.key)) return false
-    seen.add(item.key)
-    return true
-  })
+  return items
+}
+
+export function collectRuntimeTaskReminderItems(
+  runtimeWork: RuntimeWorkListResponse | null | undefined
+): RuntimeTaskReminderItem[] {
+  return Array.from(indexRuntimeTaskReminderItems(runtimeWork).values())
 }
 
 export function useRuntimeTaskReminders({
@@ -109,12 +124,14 @@ export function useRuntimeTaskReminders({
   lifecycleSnapshot,
   standInApi,
   runtimeApi,
+  publish,
 }: {
   runtimeWork: RuntimeWorkListResponse | null | undefined
   lifecycleStore: RuntimeTaskLifecycleStore
   lifecycleSnapshot: RuntimeTaskLifecycleStoreSnapshot
   standInApi?: StandInExecutorApi
   runtimeApi?: WorkbenchServices['runtimeWorkApi']
+  publish?: (reminders: RuntimeTaskReminderState) => void
 }): RuntimeTaskReminderState {
   const [appPreferences] = useState(createAppPreferencesStore)
   const [notificationPreferencesStore] = useState(createActiveNotificationPreferencesStore)
@@ -124,11 +141,32 @@ export function useRuntimeTaskReminders({
     notificationPreferencesStore.getSnapshot
   )
 
-  const sidebarItems = useMemo(() => collectRuntimeTaskReminderItems(runtimeWork), [runtimeWork])
-  const listedItems = useUnlistedStandInTasks(sidebarItems, lifecycleSnapshot, standInApi)
+  const { sidebarItems, listedIssues } = useMemo(() => {
+    const rows = indexRuntimeTaskReminderItems(runtimeWork)
+    return {
+      sidebarItems: Array.from(rows.values()),
+      listedIssues: getListedIssueIndex(runtimeWork, rows),
+    }
+  }, [runtimeWork])
+  const { rows: listedItems, loaded } = useUnlistedStandInTasks(
+    sidebarItems,
+    lifecycleSnapshot,
+    lifecycleStore,
+    standInApi
+  )
+  const interactions = useSyncExternalStore(
+    lifecycleStore.subscribe,
+    lifecycleStore.getPendingInteractions
+  )
+  const index = useMemo(() => createRunningIssueIndex(), [])
+  const runningProjectIssues = useMemo(
+    () => index(listedIssues, loaded, lifecycleSnapshot.tasks, interactions),
+    [index, listedIssues, loaded, lifecycleSnapshot.tasks, interactions]
+  )
   const items = useMemo(() => {
+    if (!interactions.size) return listedItems
     const visible = new Set(listedItems.map(item => item.key))
-    const unlisted = [...lifecycleSnapshot.tasks.values()].flatMap(snapshot => {
+    const unlisted = [...interactions.values()].flatMap(snapshot => {
       if (visible.has(snapshot.key) || !snapshot.interactionStatus || !snapshot.task) return []
       return [
         {
@@ -147,7 +185,7 @@ export function useRuntimeTaskReminders({
       ]
     })
     return unlisted.length ? [...listedItems, ...unlisted] : listedItems
-  }, [listedItems, lifecycleSnapshot.tasks])
+  }, [listedItems, interactions])
   const unreadMessageCounts = useStandInMessageReminders(
     items,
     lifecycleStore,
@@ -162,35 +200,44 @@ export function useRuntimeTaskReminders({
         listedItems,
         notificationPreferences,
         unreadMessageCounts,
+        runningProjectIssues,
+        preferences,
+        publish,
       }),
-    [source, items, listedItems, notificationPreferences, unreadMessageCounts]
+    [
+      source,
+      items,
+      listedItems,
+      notificationPreferences,
+      unreadMessageCounts,
+      runningProjectIssues,
+      preferences,
+      publish,
+    ]
   )
-  const visibleUnreadTaskKeys = useSyncExternalStore(subscribe, source.getSnapshot)
-  const markRuntimeTaskRead = useCallback(
-    (address: RuntimeTaskAddress) => lifecycleStore.markRead(address),
-    [lifecycleStore]
-  )
-
+  const unreadTaskKeys = useSyncExternalStore(subscribe, source.getSnapshot)
+  const hasRunningTasks = lifecycleSnapshot.runningTaskKeys.size > 0
   return useMemo(
     () => ({
-      unreadTaskKeys: visibleUnreadTaskKeys,
-      unreadMessageCounts,
-      unreadCount: [...visibleUnreadTaskKeys].reduce(
-        (total, key) => total + (unreadMessageCounts.get(key) ?? 1),
-        0
-      ),
-      hasRunningTasks: lifecycleSnapshot.runningTaskKeys.size > 0,
-      preferences,
-      items,
-      markRuntimeTaskRead,
+      ...projectRuntimeTaskReminders({
+        unreadTaskKeys,
+        unreadMessageCounts,
+        hasRunningTasks,
+        runningProjectIssues,
+        preferences,
+        items,
+        markRuntimeTaskRead: source.markRuntimeTaskRead,
+      }),
+      unreadKeySource: source,
     }),
     [
-      items,
-      lifecycleSnapshot.runningTaskKeys.size,
-      markRuntimeTaskRead,
-      preferences,
-      visibleUnreadTaskKeys,
+      unreadTaskKeys,
       unreadMessageCounts,
+      hasRunningTasks,
+      runningProjectIssues,
+      preferences,
+      items,
+      source,
     ]
   )
 }

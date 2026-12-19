@@ -42,3 +42,7 @@ Architecture transaction `tx-76face5c9721` merged into `A00000003`. The UI is `a
 On 2026-10-14, all 830 shared-component tests passed, together with shared/web/desktop TypeScript checks, ESLint for six changed presentation/controller files, formatting checks and two CP contract guards. The desktop E2E addition passed syntax checks and is called by the existing CI checkpoint.
 
 Compilation and full-suite testing ran separately using `pnpm --filter @wegent/collaboration test --maxWorkers=1`, retaining the existing five-second test limit. An earlier run concurrent with compilation had six timeouts, recorded as validation-environment resource contention. No tests were skipped, retried automatically or given longer timeouts.
+
+## Managing project members with AI
+
+In a personal Wework conversation, a project administrator can ask “Add yingeng to this project.” The assistant checks the shared project roster and resolves the account by user ID. New members receive the Developer role by default. Adding an existing member preserves their role and project duties. Administrators can also change roles, edit duties, remove direct grants, or switch between inherited and invitation-only membership. After a direct grant is removed, the tool reports any remaining inherited role.

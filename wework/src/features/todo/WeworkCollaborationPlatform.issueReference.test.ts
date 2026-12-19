@@ -1,5 +1,6 @@
+import zhCommon from '@/i18n/locales/zh-CN/common.json'
 import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
-import { DEFAULT_WORK_ITEM_PROJECT_ID } from '@/api/deliveries'
+import { createLocalDeliveryApi } from './WeworkCollaborationPlatform.testFixtures'
 
 import { createPersonalHomeTaskDraftStore } from './personalHomeTaskDrafts'
 
@@ -11,10 +12,7 @@ import {
 
 import { clearRuntimeConversationCacheForTests } from '@/features/workbench/runtimeConversationCache'
 
-import type {
-  LocalProjectSpaceApi,
-  ProjectSpaceDetailServices,
-} from '@/features/workbench/workbenchServices'
+import type { ProjectSpaceDetailServices } from '@/features/workbench/workbenchServices'
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
@@ -52,44 +50,6 @@ afterEach(() => {
   localStorage.clear()
 })
 
-function createLocalDeliveryApi() {
-  return {
-    listCloudProjects: vi.fn().mockResolvedValue({
-      items: [
-        {
-          id: DEFAULT_WORK_ITEM_PROJECT_ID,
-          project_key: 'WORK',
-          name: 'My Tasks',
-          project_store: 'local',
-          metadata: { system_kind: 'default_work_items' },
-          collaboration_groups: [],
-        },
-        {
-          id: 'local-project',
-          name: 'Local project',
-          project_store: 'local',
-          metadata: { code_project_key: 'runtime-project' },
-        },
-      ],
-    }),
-    getBoardSnapshot: vi.fn().mockResolvedValue({
-      items: [],
-      task_bindings: [],
-      members: [],
-      agents: [],
-    }),
-    importLocalCodeProject: vi.fn().mockResolvedValue({
-      id: 'local-project',
-      name: 'Local project',
-      project_store: 'local',
-      metadata: {
-        code_project_key: 'runtime-project',
-        workspace_roots: ['/workspace/imported'],
-      },
-    }),
-  } as unknown as LocalProjectSpaceApi
-}
-
 function createLocalDetailServices() {
   return {
     deviceApi: {
@@ -119,6 +79,9 @@ it('opens a selected cloud Issue while the local runtime is unavailable', async 
   const localDeliveryApi = createLocalDeliveryApi()
   localDeliveryApi.getLoopItem = vi.fn().mockRejectedValue(new Error('Local runtime unavailable'))
   vi.mocked(localDeliveryApi.listCloudProjects).mockRejectedValue(
+    new Error('Local runtime unavailable')
+  )
+  vi.mocked(localDeliveryApi.getCloudProject).mockRejectedValue(
     new Error('Local runtime unavailable')
   )
   const project = { id: 'cloud-project', project_store: 'backend', name: 'Cloud project' }
@@ -162,7 +125,9 @@ it('opens a selected cloud Issue while the local runtime is unavailable', async 
     target: { value: 'CLOUD-1' },
   })
   fireEvent.click(screen.getByTestId('cloud-global-search-open-issue'))
-  expect(await screen.findByRole('alert')).toHaveTextContent('Local runtime unavailable')
+  const error = await screen.findByRole('alert')
+  expect(error).toHaveTextContent(zhCommon.workbench.global_search_source_local)
+  expect(error).toHaveTextContent(zhCommon.workbench.global_search_lookup_failed)
   fireEvent.click(screen.getByTestId('cloud-global-search-direct-backend:cloud-project'))
   await waitFor(() =>
     expect(onActiveProjectChange).toHaveBeenCalledWith(
@@ -178,6 +143,7 @@ it('opens a selected cloud Issue while the local runtime is unavailable', async 
     project
   )
   expect(localDeliveryApi.listCloudProjects).not.toHaveBeenCalled()
+  expect(localDeliveryApi.getCloudProject).not.toHaveBeenCalled()
 })
 
 it('loads a source-qualified cloud project without consulting the local runtime', async () => {

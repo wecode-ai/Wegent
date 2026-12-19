@@ -173,10 +173,47 @@ fn immutable_prewarmed_package_is_reused_without_network() {
             "cached",
             Some(&reference),
             "http://127.0.0.1:1",
+            false,
         ))
         .unwrap();
     assert!(result.success);
     assert!(result.installed.is_some());
+    let unauthenticated = SkillDeploymentPlan {
+        auth_token: String::new(),
+        ..plan.clone()
+    };
+    let client = reqwest::Client::new();
+    let cached = runtime
+        .block_on(download_skill(
+            &client,
+            &unauthenticated,
+            "cached",
+            Some(&reference),
+            "http://127.0.0.1:1",
+            true,
+        ))
+        .unwrap();
+    assert!(cached.installed.is_some());
+    assert!(runtime
+        .block_on(download_skill(
+            &client,
+            &unauthenticated,
+            "cached",
+            None,
+            "http://127.0.0.1:1",
+            true,
+        ))
+        .is_err());
+    assert!(runtime
+        .block_on(download_skill(
+            &client,
+            &unauthenticated,
+            "cached",
+            Some(&reference),
+            "http://127.0.0.1:1",
+            false,
+        ))
+        .is_err());
     assert!(!root.path().join("agents").exists());
 }
 
@@ -356,6 +393,17 @@ fn assert_codex_skill_deployment(with_owner: bool, direct_profile: bool) {
         if direct_profile {
             assert!(!temp.path().join("agents").exists());
             assert!(!temp.path().join("codex/skills").exists());
+            request
+                .extra
+                .insert("team_ref".to_owned(), json!("stand-in-team-imported"));
+            request.bot[0]["native_capability_scope"] = json!("bot");
+            request.bot[0]["skills"] = json!([]);
+            request.extra.remove("preload_skills");
+            request.extra.remove("skill_refs");
+            prepare_codex_runtime(&request).await.unwrap();
+            assert!(!skills_dir.join("required-skill/SKILL.md").exists());
+            let home = crate::agents::instance_home::request_home(&request).unwrap();
+            assert!(!home.join("skills/required-skill/SKILL.md").exists());
         } else {
             assert!(!temp.path().join("workspace/.codex").exists());
         }

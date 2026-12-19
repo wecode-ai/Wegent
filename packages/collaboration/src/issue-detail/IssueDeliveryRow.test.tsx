@@ -3,9 +3,12 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createCollaborationTranslator } from '../i18n'
+import { browserMarkdownServices, MarkdownServicesProvider } from '../markdown/MarkdownServices'
 import { IssueDeliveryRow } from './IssueDeliveryRow'
+import { IssueDetailDeliveryView } from './IssueDetailDeliveryView'
 import { IssueDeliveries } from './IssueExecutionLists'
 import type { SharedIssueDetailDeliveryDetail } from './createSharedIssueDetailPort'
+import type { IssueDetailModel } from './useSharedIssueDetailModel'
 
 const translate = createCollaborationTranslator('zh-CN')
 const delivery: SharedIssueDetailDeliveryDetail = {
@@ -41,6 +44,95 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+it('reports visible recipient details once and excludes the sender', () => {
+  const onDeliveryDetailViewed = vi.fn()
+  const correlationId = '5ffd7ead-a9b6-4c02-a81f-59b06dfe5610'
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  const observe = vi.fn()
+  let intersection: IntersectionObserverCallback | undefined
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        intersection = callback
+      }
+      observe = observe
+      disconnect() {}
+    }
+  )
+  const model = {
+    props: { currentUserId: 8 },
+    item: { id: 'issue-1', title: 'Delivery issue' },
+    selectedDelivery: { ...delivery, delivery_correlation_id: correlationId },
+    extensions: { onDeliveryDetailViewed },
+    t: translate,
+  } as IssueDetailModel
+  act(() => root.render(<IssueDetailDeliveryView model={model} />))
+  expect(observe).not.toHaveBeenCalled()
+  const viewerModel = { ...model, props: { ...model.props, currentUserId: 9 } }
+  act(() => root.render(<IssueDetailDeliveryView model={viewerModel} />))
+  expect(observe).toHaveBeenCalledOnce()
+  const intersect = (intersectionRatio: number) =>
+    act(() =>
+      intersection?.(
+        [{ isIntersecting: true, intersectionRatio } as IntersectionObserverEntry],
+        {} as IntersectionObserver
+      )
+    )
+  intersect(1)
+  expect(onDeliveryDetailViewed).not.toHaveBeenCalled()
+  visibility.mockReturnValue('visible')
+  intersect(0)
+  act(() => document.dispatchEvent(new Event('visibilitychange')))
+  expect(onDeliveryDetailViewed).not.toHaveBeenCalled()
+  act(() =>
+    root.render(<IssueDetailDeliveryView model={{ ...viewerModel, selectedDelivery: delivery }} />)
+  )
+  intersect(1)
+  intersect(1)
+  act(() => document.dispatchEvent(new Event('visibilitychange')))
+  expect(onDeliveryDetailViewed).toHaveBeenCalledExactlyOnceWith(correlationId)
+})
+
+it('reports a delivery table copy only after a recipient writes it to the clipboard', async () => {
+  const onDeliveryContentCopied = vi.fn()
+  const copyText = vi.fn().mockResolvedValue(undefined)
+  const correlationId = '5ffd7ead-a9b6-4c02-a81f-59b06dfe5610'
+  async function copyAs(currentUserId: number) {
+    const model = {
+      props: { currentUserId },
+      item: { id: delivery.loop_item_id },
+      selectedDelivery: {
+        ...delivery,
+        delivery_correlation_id: correlationId,
+        markdown: '| A | B |\n|---|---|\n| 1 | 2 |',
+      },
+      extensions: { onDeliveryContentCopied },
+      t: translate,
+    } as unknown as IssueDetailModel
+    await act(async () =>
+      root.render(
+        <MarkdownServicesProvider value={{ ...browserMarkdownServices, copyText }}>
+          <IssueDetailDeliveryView model={model} />
+        </MarkdownServicesProvider>
+      )
+    )
+    const button = container.querySelector<HTMLButtonElement>(
+      '[data-testid="markdown-table-copy-button"]'
+    )
+    expect(button).toBeTruthy()
+    await act(async () => button!.click())
+  }
+  await copyAs(8)
+  copyText.mockRejectedValueOnce(new Error('Clipboard blocked'))
+  await copyAs(9)
+  expect(onDeliveryContentCopied).not.toHaveBeenCalled()
+  await copyAs(9)
+  expect(onDeliveryContentCopied).toHaveBeenCalledExactlyOnceWith(correlationId, 'table')
 })
 
 it('distinguishes multiple batches by contents, files, authors and time', async () => {
@@ -49,6 +141,7 @@ it('distinguishes multiple batches by contents, files, authors and time', async 
   await act(async () =>
     root.render(
       <IssueDeliveries
+        compact={{ open: true, toggle: vi.fn() }}
         deliveries={[
           delivery,
           {
@@ -130,4 +223,66 @@ it('reports loading failure while keeping known files and author visible', async
   expect(container.textContent).toContain('报告.pdf')
   expect(container.textContent).toContain('张三 交付')
   expect(container.textContent).not.toContain('无交付内容')
+})
+
+it('loads a preview only when an untitled delivery becomes visible', async () => {
+  let reveal!: () => void
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        reveal = () =>
+          callback(
+            [{ isIntersecting: true } as IntersectionObserverEntry],
+            this as unknown as IntersectionObserver
+          )
+      }
+      observe() {}
+      disconnect() {}
+    }
+  )
+  const getDelivery = vi.fn().mockResolvedValue({ ...delivery, id: 'batch-3' })
+  const onOpen = vi.fn()
+  await act(async () =>
+    root.render(
+      <IssueDeliveries
+        compact={{ open: true, toggle: vi.fn() }}
+        deliveries={['batch-1', 'batch-2', 'batch-3'].map(id => ({
+          ...delivery,
+          id,
+          title: id === 'batch-3' ? '  ' : id,
+          has_notes: true,
+          message_count: 2,
+          markdown: undefined,
+          chat: undefined,
+        }))}
+        getDelivery={getDelivery}
+        memberName={() => '张三'}
+        onOpen={onOpen}
+        translate={translate}
+      />
+    )
+  )
+
+  const rows = container.querySelectorAll<HTMLButtonElement>(
+    '[data-testid^="todo-detail-open-delivery-"]'
+  )
+  expect(rows).toHaveLength(2)
+  expect(rows[0].textContent).toContain('交付说明 · 2 条消息 · 1 个附件')
+  expect(rows[0].textContent).toContain('报告.pdf')
+  await act(async () => rows[0].click())
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith('batch-1')
+  expect(getDelivery).not.toHaveBeenCalled()
+
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[data-testid="todo-detail-toggle-deliveries-show-all"]')!
+      .click()
+  )
+  expect(getDelivery).not.toHaveBeenCalled()
+  await act(async () => reveal())
+  expect(getDelivery).toHaveBeenCalledExactlyOnceWith('batch-3')
+  expect(
+    container.querySelector('[data-testid="todo-detail-open-delivery-batch-3"]')?.textContent
+  ).toContain('分析报告')
 })

@@ -2,6 +2,7 @@ import { useState, type RefObject } from "react";
 import type { ComposerEditorHandle } from "./ComposerProseMirrorEditor";
 import {
   serializeComposerLink,
+  type ComposerLinkEditRange,
   type ComposerLinkPayload,
 } from "./composerLinks";
 
@@ -12,16 +13,14 @@ export function useComposerLinkEditing(
   const [editingLink, setEditingLink] = useState<ComposerLinkPayload | null>(
     null,
   );
-  const [editingLinkRange, setEditingLinkRange] = useState<{
-    start: number;
-    end: number;
-  } | null>(null);
+  const [editingLinkRange, setEditingLinkRange] =
+    useState<ComposerLinkEditRange | null>(null);
   const [editingLinkAnchor, setEditingLinkAnchor] =
     useState<HTMLElement | null>(null);
   const editComposerLink = (
     payload: ComposerLinkPayload,
     anchor?: HTMLElement,
-    range?: { start: number; end: number },
+    range?: ComposerLinkEditRange,
   ) => {
     setEditingLink(payload);
     setEditingLinkRange(range ?? null);
@@ -36,7 +35,10 @@ export function useComposerLinkEditing(
     const editor = editorRef.current;
     if (!editor || !editingLink || !editingLinkRange) return;
     const snapshot = editor.getSnapshot();
-    const nextMarkdown = serializeComposerLink({ ...editingLink, ...next });
+    const nextMarkdown = serializeComposerLink(
+      { ...editingLink, ...next },
+      { inCell: editingLinkRange.inCell },
+    );
     const nextValue =
       snapshot.value.slice(0, editingLinkRange.start) +
       nextMarkdown +

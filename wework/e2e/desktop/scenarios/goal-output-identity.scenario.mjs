@@ -37,6 +37,7 @@ const FINAL = 'The ordinary follow-up must also keep its own answer.'
 const RESTARTED_FINAL = 'A completed conversation must remain sendable after recovery.'
 const INTERRUPTED = 'The interrupted continuation had already saved this commentary.'
 const RESTORED_FINAL = 'Restored history with an older streaming turn must remain sendable.'
+const UNSENT_DRAFT = 'WEWORK_OUTPUT_IDENTITY_UNSENT_DRAFT'
 
 function assertLatestDoneSendable({ transcript, lifecycle }) {
   const latestTurn = transcript.turns.at(-1)
@@ -219,9 +220,29 @@ export function createDesktopScenario(options) {
         assert.equal(payload.ok, true, payload.error?.message)
         return payload.result
       }
+      const restartAndOpenConversation = async restartOptions => {
+        await restartDesktopApp(restartOptions)
+        // Control reconnects before the workbench restores the persisted task index.
+        await waitForWorkbenchDebugState(
+          control,
+          snapshot =>
+            snapshot.workbench?.isBootstrapping === false &&
+            snapshot.workbench.runtimeWorkSummary.totalTasks > 0,
+          `The workbench did not restore the task index during ${phase}`,
+          options.workbenchReadyTimeoutMs
+        )
+        const row = `[data-testid="runtime-local-task-row-${address.taskId}"]`
+        await control.command('waitFor', row)
+        await control.command('click', row)
+      }
       const waitText = text => control.command('waitFor', activeTranscriptSelector(), { text })
       const send = async text => {
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: text })
+        await control.command(
+          'waitFor',
+          `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`,
+          { enabled: true, timeoutMs: options.uiTimeoutMs }
+        )
         await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
       }
       const transcript = () => rpc('runtime.tasks.transcript', { address, refresh: true })
@@ -277,9 +298,7 @@ export function createDesktopScenario(options) {
         assert.equal(recoveryEvidence.beforeCrashLifecycle?.derived.canSend, false)
         assert.equal(recoveryEvidence.beforeCrashLifecycle?.derived.isBusy, true)
         phase = 'restart'
-        await restartDesktopApp({ forceStop: true })
-        await control.command('waitFor', `[data-testid="runtime-local-task-row-${address.taskId}"]`)
-        await control.command('click', `[data-testid="runtime-local-task-row-${address.taskId}"]`)
+        await restartAndOpenConversation({ forceStop: true })
         await waitText(RECOVERED)
         phase = 'reopen-recovered-conversation'
         await control.command('click', '[data-testid="new-chat-button"]')
@@ -328,6 +347,10 @@ export function createDesktopScenario(options) {
           }
         )
         phase = 'pause-response'
+        await control.command(
+          'waitFor',
+          `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="pause-response-button"]`
+        )
         await control.command(
           'click',
           `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="pause-response-button"]`
@@ -389,9 +412,7 @@ export function createDesktopScenario(options) {
         assertCompletedRecovery(recoveryEvidence.beforeCompletedRestart, interruptedTurn.id)
         assertNativeTurnSettled(recoveryEvidence.beforeCompletedRestart)
         phase = 'restart-completed-conversation'
-        await restartDesktopApp()
-        await control.command('waitFor', `[data-testid="runtime-local-task-row-${address.taskId}"]`)
-        await control.command('click', `[data-testid="runtime-local-task-row-${address.taskId}"]`)
+        await restartAndOpenConversation()
         await waitText(FINAL)
         await control.command(
           'waitFor',
@@ -491,9 +512,7 @@ export function createDesktopScenario(options) {
           sha256: exported.sha256,
         }
         phase = 'restart-restored-conversation'
-        await restartDesktopApp()
-        await control.command('waitFor', `[data-testid="runtime-local-task-row-${address.taskId}"]`)
-        await control.command('click', `[data-testid="runtime-local-task-row-${address.taskId}"]`)
+        await restartAndOpenConversation()
         await waitText(RESTARTED_FINAL)
         await control.command(
           'waitFor',
@@ -522,6 +541,25 @@ export function createDesktopScenario(options) {
           recoveryEvidence.afterRestoredSend.transcript.turns.at(-1).id,
           recoveryEvidence.afterRestoredRestart.transcript.turns.at(-1).id
         )
+        phase = 'persist-unsent-draft'
+        await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: UNSENT_DRAFT })
+        await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
+          text: UNSENT_DRAFT,
+          stableMs: 500,
+        })
+        phase = 'restart-with-unsent-draft'
+        await restartAndOpenConversation({ forceStop: true })
+        await waitText(RESTORED_FINAL)
+        await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
+          text: UNSENT_DRAFT,
+          stableMs: 500,
+        })
+        assert.equal(
+          await control.command('getValue', ACTIVE_COMPOSER_SELECTOR),
+          UNSENT_DRAFT,
+          'A forced restart discarded the unsent composer draft'
+        )
+        await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '' })
         await writeFile(
           join(options.resultDir, 'output-identity-recovery.json'),
           JSON.stringify({ ...recoveryEvidence, requestTrace }, null, 2)

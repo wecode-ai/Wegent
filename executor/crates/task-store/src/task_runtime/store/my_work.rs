@@ -1,6 +1,47 @@
 use super::*;
 
 impl LocalTaskStore {
+    pub fn active_assigned_issue_sources(
+        &self,
+        user: i64,
+    ) -> Result<Vec<(String, String, Value, bool)>, TaskRuntimeError> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(
+            "SELECT issue.id, issue.cloud_project_id,
+                    COALESCE(json_extract(issue.metadata, '$.status_history'), '[]'),
+                    EXISTS (SELECT 1 FROM loop_items participant
+                        WHERE participant.resource_type='collaborator'
+                          AND participant.loop_item_id=issue.id
+                          AND participant.deleted_at IS NULL
+                          AND participant.user_id IN (0,?1))
+             FROM loop_items issue JOIN loop_items project ON project.id=issue.cloud_project_id
+             WHERE issue.resource_type='task' AND issue.assignee_user_id=?1
+               AND issue.deleted_at IS NULL
+               AND COALESCE(issue.status,'') NOT IN ('completed','cancelled')
+               AND project.resource_type='project' AND project.status='active'
+               AND project.deleted_at IS NULL
+               AND COALESCE(json_extract(project.metadata,'$.task_provider'),'local')='local'",
+        )?;
+        let rows = statement.query_map([user], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, bool>(3)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (id, project, history, participant) = row?;
+            Ok((
+                id,
+                project,
+                serde_json::from_str(&history).unwrap_or(Value::Null),
+                participant,
+            ))
+        })
+        .collect()
+    }
+
     pub fn participating_issue_ids(
         &self,
         project_id: &str,
@@ -23,6 +64,27 @@ impl LocalTaskStore {
             })?
             .collect::<Result<_, _>>()?;
         Ok(ids)
+    }
+
+    pub fn is_participating_issue(
+        &self,
+        project_id: &str,
+        issue_id: &str,
+        viewer_ids: &[i64],
+    ) -> Result<bool, TaskRuntimeError> {
+        Ok(self.connection()?.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM loop_items participant
+                JOIN loop_items issue ON issue.id=participant.loop_item_id
+                WHERE participant.loop_item_id=?3 AND participant.resource_type='collaborator'
+                  AND participant.deleted_at IS NULL
+                  AND participant.user_id IN (SELECT value FROM json_each(?2))
+                  AND issue.resource_type='task' AND issue.deleted_at IS NULL
+                  AND issue.cloud_project_id=?1
+            )",
+            params![project_id, json!(viewer_ids).to_string(), issue_id],
+            |row| row.get(0),
+        )?)
     }
 
     /// Page across local projects in one query, with batched task bindings.
@@ -92,20 +154,25 @@ impl LocalTaskStore {
                       COALESCE((SELECT MAX(c.created_at) FROM loop_item_comments c WHERE c.task_id=t.id AND c.deleted_at IS NULL),t.updated_at),
                       COALESCE((SELECT MAX(e.completed_at) FROM loop_item_executions e WHERE e.loop_item_id=t.id AND e.status IN ('completed','failed','cancelled')),t.updated_at)) END AS activity_at
              FROM loop_items t JOIN loop_items p ON p.id=t.cloud_project_id
+             LEFT JOIN loop_items coordinator ON coordinator.id=json_extract(t.metadata,'$.human_coordination_dispatch') AND coordinator.resource_type='issue_coordination'
+             LEFT JOIN (SELECT DISTINCT value FROM json_each(?7)) manager_identity ON CAST(manager_identity.value AS TEXT)=
+                 CASE WHEN json_extract(t.metadata,'$.human_coordination_dispatch') IS NOT NULL THEN CAST(coordinator.assignee_user_id AS TEXT)
+                      WHEN json_extract(t.metadata,'$.collaboration_group.leader.kind')='human' THEN json_extract(t.metadata,'$.collaboration_group.leader.id') END
              WHERE t.resource_type='task' AND t.deleted_at IS NULL
                AND p.resource_type='project' AND p.deleted_at IS NULL AND p.status='active'
                AND p.id<>?1 AND COALESCE(json_extract(p.metadata,'$.task_provider'),'local')='local'
                AND json_extract(t.metadata,'$.archived_at') IS NULL
                AND (?11=0 OR COALESCE(t.created_by_user_id,0) IN (SELECT value FROM json_each(?7)))
-               AND (?2=0 OR t.assignee_user_id IN (SELECT value FROM json_each(?7)))
+               AND (?2=0 OR t.assignee_user_id IN (SELECT value FROM json_each(?7)) OR manager_identity.value IS NOT NULL)
                AND (COALESCE(t.created_by_user_id,0) IN (SELECT value FROM json_each(?7))
                  OR t.assignee_user_id IN (SELECT value FROM json_each(?7))
+                 OR manager_identity.value IS NOT NULL
                  OR EXISTS(SELECT 1 FROM loop_items b WHERE b.resource_type='execution'
                    AND b.loop_item_id=t.id AND b.cloud_project_id=t.cloud_project_id
                    AND b.task_user_id IN (SELECT value FROM json_each(?7))
                    AND b.unlinked_at IS NULL AND b.deleted_at IS NULL)
                  OR EXISTS(SELECT 1 FROM loop_items a WHERE a.resource_type='chat_agent'
-                   AND a.id=t.assignee_agent_id AND a.cloud_project_id=t.cloud_project_id
+                   AND a.id=t.assignee_agent_id AND (a.cloud_project_id=t.cloud_project_id OR EXISTS (SELECT 1 FROM loop_items b WHERE b.resource_type='project_team_binding' AND b.id='project-team:' || json_array(t.cloud_project_id,a.id)))
                    AND COALESCE(a.created_by_user_id,0) IN (SELECT value FROM json_each(?7))
                    AND a.status='active' AND a.deleted_at IS NULL)
                  OR EXISTS(SELECT 1 FROM loop_item_comments c WHERE c.task_id=t.id
@@ -630,6 +697,14 @@ mod tests {
             .unwrap()
             .iter()
             .all(|row| [json!(0), json!(7)].contains(&row["issue"]["assignee_user_id"])));
+        let active = store.active_assigned_issue_sources(0).unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].1, project.id);
+        assert_eq!(
+            active[0].2.as_array().unwrap().last().unwrap()["to_status"],
+            "pending"
+        );
+        assert_eq!(store.active_assigned_issue_sources(7).unwrap().len(), 1);
         assert_eq!(
             store
                 .my_work_page(30, None, "participating", true, &[0], "recent")

@@ -113,7 +113,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 ### 5. ProcessExplorerPage
 
-[wework/src/pages/ProcessExplorerPage.tsx](../../../wework/src/pages/ProcessExplorerPage.tsx)
+[wework/dsh/ui-process-explorer/src/ProcessExplorerPage.tsx](../../../wework/dsh/ui-process-explorer/src/ProcessExplorerPage.tsx)
 
 初始源码结论：页面仅绑定 ProcessExplorerView 与 host ports；按钮、排序及字段实际属于委托视图。
 
@@ -137,7 +137,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 ### 7. WorkbenchPage
 
-[wework/src/pages/WorkbenchPage.tsx](../../../wework/src/pages/WorkbenchPage.tsx)
+[wework/dsh/ui-core-apps/src/app-surface.tsx](../../../wework/dsh/ui-core-apps/src/app-surface.tsx)
 
 初始源码结论：仅选择桌面/移动布局并绑定运行时；不可把 Page 适配层无控件误判为整个工作台通过。
 
@@ -145,7 +145,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 入口/调用方：[wework/dsh/ui-core-apps/src/app-surface.tsx](../../../wework/dsh/ui-core-apps/src/app-surface.tsx)
 
-依赖/委托：hooks: `useWorkbench`；委托：`SystemDragBridge`, `DesktopWorkbenchLayout`, `TaskWorkbenchPage`, `WorkbenchPageLayout`, `MobileWorkbenchLayout`
+依赖/委托：hooks: `useWorkbench`；委托：`SystemDragBridge`, `DesktopWorkbenchLayout`, `MobileWorkbenchLayout`
 
 ### 8. WorkbenchErrorPage
 
@@ -161,7 +161,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 ### 9. AboutSettingsPage
 
-[wework/src/components/settings/AboutSettingsPage.tsx](../../../wework/src/components/settings/AboutSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/AboutSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/AboutSettingsPage.tsx)
 
 初始源码结论：设置组和开关已共用；AboutActionButton 重复 primary 视觉配方，AboutLink 也重新指定小字号与间距。
 
@@ -173,7 +173,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 ### 10. AppshotsSettingsPage
 
-[wework/src/components/settings/AppshotsSettingsPage.tsx](../../../wework/src/components/settings/AppshotsSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/AppshotsSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/AppshotsSettingsPage.tsx)
 
 初始源码结论：设置行和开关共用；打开系统设置的 outline 按钮重复定义圆角、边框和 text-xs。
 
@@ -185,7 +185,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 ### 11. ArchivedConversationsSettingsPage
 
-[wework/src/components/settings/ArchivedConversationsSettingsPage.tsx](../../../wework/src/components/settings/ArchivedConversationsSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/ArchivedConversationsSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/ArchivedConversationsSettingsPage.tsx)
 
 初始源码结论：归档过滤/分组委托已有组件；删除确认已是 destructive，仍以本地红色和圆角覆盖共享配方。
 
@@ -197,19 +197,19 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 ### 12. BrowserHistoryPage
 
-[wework/src/components/settings/BrowserHistoryPage.tsx](../../../wework/src/components/settings/BrowserHistoryPage.tsx)
+[wework/dsh/browser-runtime/src/BrowserHistoryPage.tsx](../../../wework/dsh/browser-runtime/src/BrowserHistoryPage.tsx)
 
 初始源码结论：搜索字段、勾选和操作菜单共用；重试/删除所选按钮仍用 unstyled+完整灰色按钮样式，删除颜色需与统一策略核对。
 
 修复记录：此页无单独确认的源码缺陷；委托边界不算作已验收。
 
-入口/调用方：[wework/src/components/settings/BrowserSettingsPage.tsx](../../../wework/src/components/settings/BrowserSettingsPage.tsx)
+入口/调用方：[wework/dsh/browser-runtime/src/BrowserSettingsPage.tsx](../../../wework/dsh/browser-runtime/src/BrowserSettingsPage.tsx)
 
 依赖/委托：hooks: `useTranslation`；委托：`Globe`, `HistoryEntryFavicon`, `ActionMenu`, `History`, `ChevronDown`, `HistoryEntryRow`, `ClearBrowserDataDialog`, `TransientNotice`
 
 ### 13. BrowserSettingsPage
 
-[wework/src/components/settings/BrowserSettingsPage.tsx](../../../wework/src/components/settings/BrowserSettingsPage.tsx)
+[wework/dsh/browser-runtime/src/BrowserSettingsPage.tsx](../../../wework/dsh/browser-runtime/src/BrowserSettingsPage.tsx)
 
 初始源码结论：设置行、共享 Select 和 Switch 适用；清除数据已走 destructive-ghost，普通管理/重置按钮仍有重复灰色配方。
 
@@ -221,7 +221,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 ### 14. ComputerUseSettingsPage
 
-[wework/src/components/settings/ComputerUseSettingsPage.tsx](../../../wework/src/components/settings/ComputerUseSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/ComputerUseSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/ComputerUseSettingsPage.tsx)
 
 初始源码结论：设置行与开关共用，权限操作 outline 按钮再次声明边框、圆角和小字号。
 
@@ -239,13 +239,13 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 修复记录：重复按钮配方（原证据行 167）：已复用公共控件配方/变体；业务 handler、权限与 pending 取消归属保留，待真实 UI 复核。 重复按钮配方（原证据行 268）：已复用公共控件配方/变体；业务 handler、权限与 pending 取消归属保留，待真实 UI 复核。 重复按钮配方（原证据行 397）：已复用公共控件配方/变体；业务 handler、权限与 pending 取消归属保留，待真实 UI 复核。 重复按钮配方（原证据行 1159）：已复用公共控件配方/变体；业务 handler、权限与 pending 取消归属保留，待真实 UI 复核。 重复按钮配方（原证据行 1231）：已复用公共控件配方/变体；业务 handler、权限与 pending 取消归属保留，待真实 UI 复核。
 
-入口/调用方：桌面工作台在设置打开时挂载连接设置壳。核心设置插件注册 `/settings/connections`，并在壳内加载设备设置子页。[/settings/connections 注册](../../../wework/dsh/ui-core-settings/client.js)、[桌面工作台](../../../wework/src/components/layout/DesktopWorkbenchLayoutView.tsx)、[核心设置模块](../../../wework/dsh/ui-core-settings/src/settings-page.tsx)
+入口/调用方：桌面工作台在设置打开时挂载连接设置壳。核心设置插件注册 `/settings/connections`，并在壳内加载设备设置子页。[/settings/connections 注册](../../../wework/dsh/ui-core-settings/client.js)、[桌面工作台](../../../wework/dsh/ui-core-apps/src/DesktopWorkbenchLayoutView.tsx)、[核心设置模块](../../../wework/dsh/ui-core-settings/src/settings-page.tsx)
 
 依赖/委托：hooks: `useCloudConnection`, `useTranslation`；权限相关标识（非授权结论）：`isConnected`；委托：`Pencil`, `DeviceVersionBadge`, `StatusPill`, `DeviceSurfaceDeviceAction`, `ActionMenu`, `CloudDeviceRestartProgress`, `AlertCircle`, `Terminal`, `RemoteTerminal`, `ConfirmDeleteDeviceDialog`, `CloudDeviceConnectionInfoDialog`, `DeviceCard`, `Code2`, `SettingsPage`, `SettingsPageHeader`, `RemoteTaskAccessSetting`, `DshSettingsSectionSurface`, `CloudConnectionDialog`, `LogOut`, `CloudModelsSection`, `ConnectorConnectionsSection`, `DeviceSection`, `DeviceGitSyncSection`, `AddCloudDeviceDialog`, `WorkbenchCloudDeviceRestarts`, `DesktopTopBar`, `ArrowLeft`, `ExperimentalBadge`, `DshSettingsSurface`, `DshSlotSurface`
 
 ### 16. ContextSettingsPage
 
-[wework/src/components/settings/ContextSettingsPage.tsx](../../../wework/src/components/settings/ContextSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/ContextSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/ContextSettingsPage.tsx)
 
 初始源码结论：两个相同保存按钮重复 primary 配方；文本域重复背景、边框、圆角、focus 样式，普通字段密度须实测。
 
@@ -257,7 +257,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 ### 17. ExecutionEnvironmentsSettingsPage
 
-[wework/src/components/settings/ExecutionEnvironmentsSettingsPage.tsx](../../../wework/src/components/settings/ExecutionEnvironmentsSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/ExecutionEnvironmentsSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/ExecutionEnvironmentsSettingsPage.tsx)
 
 初始源码结论：Node/Python 操作直接使用共享 Button outline/ghost，未发现直接重复视觉配方；状态与权限仍需真实运行时。
 
@@ -269,7 +269,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 ### 18. GeneralSettingsPage
 
-[wework/src/components/settings/GeneralSettingsPage.tsx](../../../wework/src/components/settings/GeneralSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/GeneralSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/GeneralSettingsPage.tsx)
 
 初始源码结论：共享设置行、选择和开关已复用；外部导入、快捷键记录和行为选项仍有局部 unstyled 配方，不能仅以标签类型判断正确性。
 
@@ -281,7 +281,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 ### 19. GitHostingSettingsPage
 
-[wework/src/components/settings/GitHostingSettingsPage.tsx](../../../wework/src/components/settings/GitHostingSettingsPage.tsx)
+[wework/dsh/ui-git/src/GitHostingSettingsPage.tsx](../../../wework/dsh/ui-git/src/GitHostingSettingsPage.tsx)
 
 初始源码结论：Git CLI 刷新、安装、登录复制均有相同 unstyled 灰色按钮配方，可提取共同样式；开关复用 SettingsSwitch。
 
@@ -293,7 +293,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 ### 20. HarnessSettingsPage
 
-[wework/src/components/settings/HarnessSettingsPage.tsx](../../../wework/src/components/settings/HarnessSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/HarnessSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/HarnessSettingsPage.tsx)
 
 初始源码结论：工具展开、启用和权限选择语义分离；可执行文件选择 outline 再写完整配方，重置图标可复用 IconButton。
 
@@ -305,7 +305,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 ### 21. KeyboardShortcutsSettingsPage
 
-[wework/src/components/settings/KeyboardShortcutsSettingsPage.tsx](../../../wework/src/components/settings/KeyboardShortcutsSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/KeyboardShortcutsSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/KeyboardShortcutsSettingsPage.tsx)
 
 初始源码结论：搜索用 compact TextField；快捷键录制和重置为共享行为，清除用 DeleteIconButton；录制按钮 min-h-8 的移动触控目标需实际确认。
 
@@ -323,13 +323,13 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 修复记录：此页无单独确认的源码缺陷；委托边界不算作已验收。
 
-入口/调用方：移动工作台在 `/settings` 及其子路径挂载此页。应用页也在移动布局中通过设置入口直接挂载此页。[移动工作台](../../../wework/src/components/layout/MobileWorkbenchLayout.tsx)、[设置路径判定](../../../wework/src/lib/navigation.ts)、[应用页](../../../wework/dsh/ui-applications/src/SitesPage.tsx)
+入口/调用方：移动工作台在 `/settings` 及其子路径挂载此页。应用页也在移动布局中通过设置入口直接挂载此页。[移动工作台](../../../wework/dsh/ui-core-apps/src/MobileWorkbenchLayout.tsx)、[设置路径判定](../../../wework/src/lib/navigation.ts)、[应用页](../../../wework/dsh/ui-applications/src/SitesPage.tsx)
 
 依赖/委托：hooks: `useTranslation`；委托：`ArrowLeft`, `DshSettingsSurface`, `ConnectionsDeviceSettingsPage`, `QuickPhrasesSettingsPage`, `RuntimeSettingsPage`, `GeneralSettingsPage`, `AppearanceSettingsPage`, `ContextSettingsPage`, `AboutSettingsPage`, `ArchivedConversationsSettingsPage`, `ExperimentalBadge`, `HarnessSettingsPage`, `PluginSettingsPage`, `SlidersHorizontal`, `ChevronRight`, `Palette`, `Terminal`, `UserRound`, `Server`, `MessageSquareText`, `ModelSettingsPage`, `Plug`, `Globe2`, `Archive`, `Package`
 
 ### 23. ModelSettingsPage
 
-[wework/src/components/settings/ModelSettingsPage.tsx](../../../wework/src/components/settings/ModelSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/ModelSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/ModelSettingsPage.tsx)
 
 初始源码结论：模型选择/切换用统一控件；详情、刷新、同步 outline 按钮重复边框圆角配方；隐藏文件导入不应误报原生表单遗漏。
 
@@ -341,7 +341,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 ### 24. PluginSettingsPage
 
-[wework/src/components/settings/PluginSettingsPage.tsx](../../../wework/src/components/settings/PluginSettingsPage.tsx)
+[wework/dsh/ui-plugin-center/src/PluginSettingsPage.tsx](../../../wework/dsh/ui-plugin-center/src/PluginSettingsPage.tsx)
 
 初始源码结论：页面委托共享 SettingsPage/Group/Row/Switch，无独立普通按钮或删除；加载错误状态需要真实插件端口。
 
@@ -353,7 +353,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 ### 25. ProxySettingsPage
 
-[wework/src/components/settings/ProxySettingsPage.tsx](../../../wework/src/components/settings/ProxySettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/ProxySettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/ProxySettingsPage.tsx)
 
 初始源码结论：代理方式采用 RadioGroup；多个保存/重启 primary 按钮使用 h-8/h-9、text-xs/text-sm 的不同局部配方。
 
@@ -365,7 +365,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 ### 26. QuickPhrasesSettingsPage
 
-[wework/src/components/settings/QuickPhrasesSettingsPage.tsx](../../../wework/src/components/settings/QuickPhrasesSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/QuickPhrasesSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/QuickPhrasesSettingsPage.tsx)
 
 初始源码结论：纯 SettingsPage 包装 QuickPhrasesEditor；字段、排序、删除均需在真实编辑器进一步 review。
 
@@ -377,7 +377,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 ### 27. RuntimeSettingsPage
 
-[wework/src/components/settings/RuntimeSettingsPage.tsx](../../../wework/src/components/settings/RuntimeSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/RuntimeSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/RuntimeSettingsPage.tsx)
 
 初始源码结论：运行配置创建/保存重复圆角和小字号 primary 配方，删除已用 DeleteIconButton；MenuSelect 与输入密度需真实比较。
 
@@ -389,7 +389,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 ### 28. WorktreesSettingsPage
 
-[wework/src/components/settings/WorktreesSettingsPage.tsx](../../../wework/src/components/settings/WorktreesSettingsPage.tsx)
+[wework/dsh/ui-git/src/WorktreesSettingsPage.tsx](../../../wework/dsh/ui-git/src/WorktreesSettingsPage.tsx)
 
 初始源码结论：分支保留确认与恢复语义；禁用清理的 destructive 确认重新设置红色圆角，工作树行条件式按钮配方仍重复。
 
@@ -401,7 +401,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 ### 29. AppearanceSettingsPage
 
-[wework/src/features/appearance/AppearanceSettingsPage.tsx](../../../wework/src/features/appearance/AppearanceSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/AppearanceSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/AppearanceSettingsPage.tsx)
 
 初始源码结论：字体数字字段已 compact、滑块与开关复用；重置和选择背景重复按钮配方，背景移除已 destructive-ghost。
 
@@ -413,7 +413,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 ### 30. AutomationsPage
 
-[wework/src/features/automations/AutomationsPage.tsx](../../../wework/src/features/automations/AutomationsPage.tsx)
+[wework/dsh/ui-automations/src/AutomationsPage.tsx](../../../wework/dsh/ui-automations/src/AutomationsPage.tsx)
 
 初始源码结论：页面主要组合列表/详情工作区和统一 ConfirmDialog/MobileDrawer；移动菜单 44px，详情错误重试仍局部样式。
 
@@ -425,7 +425,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 ### 31. HooksSettingsPage
 
-[wework/src/features/hooks/HooksSettingsPage.tsx](../../../wework/src/features/hooks/HooksSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/HooksSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/HooksSettingsPage.tsx)
 
 初始源码结论：导入/新增操作功能清楚，新增 primary 又重复完整按钮样式；HookEditorDialog 为字段与删除审查边界。
 
@@ -491,7 +491,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 修复记录：重复按钮配方（原证据行 1456）：已复用公共控件配方/变体；业务 handler、权限与 pending 取消归属保留，待真实 UI 复核。 重复按钮配方（原证据行 2070）：已复用公共控件配方/变体；业务 handler、权限与 pending 取消归属保留，待真实 UI 复核。
 
-入口/调用方：`/sites` 的应用页在智能应用标签中通过 `SitesWorkspace` 挂载此组件。默认显示市场，`view=owned` 显示我的应用。[应用页调用方](../../../wework/dsh/ui-applications/src/SitesPage.tsx)、[智能应用标签面板](../../../wework/src/components/sites/SitesWorkspace.tsx)
+入口/调用方：`/sites` 的应用页在智能应用标签中通过 `SitesWorkspace` 挂载此组件。默认显示市场，`view=owned` 显示我的应用。[应用页调用方](../../../wework/dsh/ui-applications/src/SitesPage.tsx)、[智能应用标签面板](../../../wework/dsh/ui-applications/src/SitesWorkspace.tsx)
 
 依赖/委托：hooks: `useTranslation`；权限相关标识（非授权结论）：`accessRole`；委托：`Upload`, `CirclePlus`, `FolderOpen`, `Download`, `ApplicationContextToolbar`, `SmartAppsSectionNav`, `CheckCircle2`, `EmptyState`, `Box`, `PackageCheck`, `SmartAppCard`, `Play`, `ActionMenu`, `SmartAppDetails`, `HarnessAppInstallDialog`, `SmartAppPublishDialog`, `SmartAppShareDialog`, `SmartAppDevelopmentDialog`, `SmartAppPluginDialog`, `SmartAppRemoveLocalDialog`, `VisibilityIcon`, `Puzzle`, `DialogSurface`, `Boxes`, `ShieldCheck`, `PackageOpen`, `CalendarDays`, `ReactMarkdown`, `TargetPicker`, `SmartAppFilePicker`
 
@@ -499,7 +499,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 [wework/dsh/ui-automations/src/AutomationsPage.tsx](../../../wework/dsh/ui-automations/src/AutomationsPage.tsx)
 
-初始源码结论：只是 re-export 主 AutomationsPage；真实控件审查归对应 feature 页面，不重复宣称 UI 验收。
+初始源码结论：插件拥有独立路由和内嵌日历共用的安排列表与编辑器。
 
 修复记录：此页无单独确认的源码缺陷；委托边界不算作已验收。
 

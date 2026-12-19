@@ -96,24 +96,53 @@ export async function startSourceStory(
   return { original, saved }
 }
 
+export async function verifyAssistantDelivery(
+  control,
+  { text, timeoutMs, resolveTaskId, readTask, runtime, chat = STORY_CHAT }
+) {
+  await control.command('waitFor', `${chat} [data-testid="message-assistant"]`, { text, timeoutMs })
+  const taskId = await resolveTaskId()
+  assert.ok(taskId, 'Assistant delivery must be bound to a runtime task')
+  const { task } = await readTask(taskId)
+  assert.equal(task?.taskId, taskId)
+  assert.equal(task.runtime, runtime)
+  return task
+}
+
 export async function assertStoryPrimaryOutcome(control, rpc, fact, timeoutMs) {
+  return assertStoryOutcome(control, rpc, fact, timeoutMs)
+}
+
+export async function assertStoryOutcome(control, rpc, fact, timeoutMs, roleId) {
+  const taskId = roleId ? `stand-in-chat-${STORY_USER}-role-${roleId}` : STORY_PRIMARY
   const transcript = await storyUntil(
-    () => rpc('runtime.tasks.transcript', { taskId: STORY_PRIMARY, limit: 100 }),
+    () => rpc('runtime.tasks.transcript', { taskId, limit: 100 }),
     value =>
       value.messages?.some(
         message => message.role === 'assistant' && message.content?.includes(fact)
       ),
     timeoutMs,
-    'The completed useful outcome must return to the original primary conversation'
+    `The completed useful outcome must appear in ${taskId}`
   )
   assert.equal(
     transcript.messages.filter(
       message => message.role === 'assistant' && message.content?.includes(fact)
     ).length,
     1,
-    'The primary must report each concrete outcome exactly once'
+    'The receiving assistant must report each concrete outcome exactly once'
   )
   await openStoryPrimary(control)
+  if (roleId) {
+    const primary = await rpc('runtime.tasks.transcript', { taskId: STORY_PRIMARY, limit: 100 })
+    assert.ok(Array.isArray(primary.messages), 'Read the existing primary conversation')
+    assert.ok(
+      !primary.messages.some(
+        message => message.role === 'assistant' && message.content?.includes(fact)
+      ),
+      'The primary conversation must not repeat the handling assistant’s outcome'
+    )
+    await control.command('clickWhenEnabled', `[data-testid="stand-in-overview-role-${roleId}"]`)
+  }
   await control.command('waitFor', `${STORY_CHAT} [data-testid="message-assistant"]`, {
     text: fact,
     timeoutMs,

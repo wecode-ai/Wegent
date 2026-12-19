@@ -150,3 +150,21 @@ async fn every_source_is_scoped_to_the_exact_project_issue_and_owner() {
     assert!(!sql.contains("m.sender_id=CAST(? AS CHAR)"));
     assert_eq!(sql.matches("COLLATE utf8mb4_unicode_ci AS").count(), 6);
 }
+
+#[test]
+fn generated_conversation_preserves_role_identity() {
+    let suffix = "a".repeat(64);
+    assert_eq!(
+        role_from_conversation(&format!("stand-in-chat-7-role-reviewer-session-{suffix}"))
+            .as_deref(),
+        Some("reviewer")
+    );
+    assert_eq!(
+        role_from_conversation(&format!("stand-in-chat-7-primary-session-{suffix}")).as_deref(),
+        Some("@primary")
+    );
+    assert_eq!(
+        role_from_conversation("stand-in-chat-7-role-reviewer-session-not-a-hash").as_deref(),
+        Some("reviewer-session-not-a-hash")
+    );
+}

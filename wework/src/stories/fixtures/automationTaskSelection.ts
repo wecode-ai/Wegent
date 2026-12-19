@@ -1,4 +1,4 @@
-import { emptyAutomationDraft } from '@/features/automations/automationDraft'
+import { emptyAutomationDraft } from '../../../dsh/ui-automations/src/automationDraft'
 import type { DeviceInfo, RuntimeWorkListResponse } from '@/types/api'
 
 export function automationTaskSelectionFixture(empty = false) {

@@ -120,18 +120,27 @@ def publish_stand_in_reply(
     owner_matches = _dispatch_endpoint_belongs_to(
         metadata, user_id=user_id, role_id=identity.role_id
     )
-    current_assignment = human_task_bindings(
-        db, [item], user_id, projects=[project]
-    ).get(item.id, {})
-    assignment_id = current_assignment.get("humanAssignmentId")
-    current_dispatch = bool(
-        assignment_id
-        and identity.human_assignment_id == assignment_id
+    summary_candidate = (
+        metadata.get("assistant_dispatch_role") == "member"
+        and owner_matches
+        and metadata.get("awaiting_public_summary") is True
+        and metadata.get("publish_policy") == "summary_only"
+        and identity.status == "completed"
+    )
+    assignment_id = identity.human_assignment_id
+    current_dispatch = False
+    if (
+        summary_candidate
+        and assignment_id
         and any(
             (binding.metadata_json or {}).get("human_assignment_id") == assignment_id
             for binding in bindings
         )
-    )
+    ):
+        current_assignment = human_task_bindings(
+            db, [item], user_id, projects=[project]
+        ).get(item.id, {})
+        current_dispatch = current_assignment.get("humanAssignmentId") == assignment_id
     completion_status = automatic_project_status(
         project, current_status=item.status, candidate_status="completed"
     )
@@ -139,14 +148,9 @@ def publish_stand_in_reply(
         project, current_status=item.status, candidate_status="in_review"
     )
     auto_publish = (
-        metadata.get("assistant_dispatch_role") == "member"
-        and owner_matches
-        and current_dispatch
-        and metadata.get("awaiting_public_summary") is True
-        and metadata.get("publish_policy") == "summary_only"
+        current_dispatch
         and metadata.get("risk_level") == "low"
         and identity.publish_policy == "summary_only"
-        and identity.status == "completed"
         and bool(body.strip())
         and isinstance(policy, dict)
         and policy.get("automatic") is True
@@ -154,14 +158,7 @@ def publish_stand_in_reply(
         and policy.get("risk_ceiling") == "low"
     )
     dispatch_review = (
-        metadata.get("assistant_dispatch_role") == "member"
-        and owner_matches
-        and current_dispatch
-        and metadata.get("awaiting_public_summary") is True
-        and metadata.get("publish_policy") == "summary_only"
-        and identity.status == "completed"
-        and not auto_publish
-        and review_status != item.status
+        current_dispatch and not auto_publish and review_status != item.status
     )
     message_metadata = {
         "execution_dispatch": "comment_only",
@@ -229,4 +226,11 @@ def publish_stand_in_reply(
         status="completed",
         thread_root_message_id=message_id,
     )
-    return save_public_reply(db, item=item, row=row, item_metadata=metadata)
+    return save_public_reply(
+        db,
+        item=item,
+        row=row,
+        item_metadata=metadata,
+        project=project,
+        actor_user_id=user_id,
+    )

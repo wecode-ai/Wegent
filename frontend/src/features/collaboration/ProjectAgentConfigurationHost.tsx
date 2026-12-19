@@ -2,7 +2,9 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import type { ProjectAgentConfigurationHost } from '@wegent/collaboration'
+import { createModelApi } from '@wegent/chat-core/model-api'
+import { apiClient } from '@/apis/client'
+import { cloudRunnerModels, type ProjectAgentConfigurationHost } from '@wegent/collaboration'
 import {
   Dialog,
   DialogContent,
@@ -15,6 +17,10 @@ import { listWebTemplateAgentEnvironments } from './templateAgentRouting'
 import { collaborationLocationPath } from './routes'
 
 export const webProjectAgentConfigurationHost: ProjectAgentConfigurationHost = {
+  async listTemplateCloudAgentModels(runtime) {
+    const { data } = await createModelApi(apiClient).listModels()
+    return cloudRunnerModels(data).filter(model => model.runtime === runtime)
+  },
   listTemplateAgentEnvironments: listWebTemplateAgentEnvironments,
   templateAgentEnvironmentSettingsHref: project =>
     collaborationLocationPath({

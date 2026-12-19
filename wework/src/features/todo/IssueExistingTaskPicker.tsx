@@ -14,14 +14,21 @@ export interface ExistingIssueTask {
 export function IssueExistingTaskPicker({
   tasks,
   onSelect,
+  open,
+  onOpenChange,
+  loadingTasks = false,
+  taskLoadError = false,
   deviceNamesById,
 }: {
   deviceNamesById?: Readonly<Record<string, string>>
   tasks: ExistingIssueTask[]
   onSelect: (task: ExistingIssueTask) => Promise<void>
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  loadingTasks?: boolean
+  taskLoadError?: boolean
 }) {
   const { t } = useTranslation('common')
-  const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [pending, setPending] = useState(false)
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
@@ -37,7 +44,7 @@ export function IssueExistingTaskPicker({
     setError(null)
     try {
       await onSelect(task)
-      setOpen(false)
+      onOpenChange(false)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('todo.link_existing_failed'))
     } finally {
@@ -50,7 +57,7 @@ export function IssueExistingTaskPicker({
       open={open}
       onOpenChange={next => {
         if (!pending) {
-          setOpen(next)
+          onOpenChange(next)
           setQuery('')
           setError(null)
         }
@@ -81,17 +88,19 @@ export function IssueExistingTaskPicker({
             <p className="text-base font-medium">{t('todo.link_existing_task')}</p>
             <p className="mt-1 text-xs text-text-muted">{t('todo.link_existing_hint')}</p>
           </div>
-          <div className="mb-2 flex shrink-0 items-center gap-2 rounded-lg border border-border px-3">
-            <Search aria-hidden="true" className="h-4 w-4 shrink-0 text-text-muted" />
+          <div className="relative mb-2 flex shrink-0 items-center">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3 h-4 w-4 text-text-muted"
+            />
             <ControlInput
-              appearance="plain"
               aria-label={t('todo.search_existing_task')}
               placeholder={t('todo.search_existing_task')}
               data-testid="issue-existing-task-search"
               value={query}
               disabled={pending}
               onChange={event => setQuery(event.target.value)}
-              className="h-11 min-w-0 flex-1 md:h-9"
+              className="h-11 min-w-0 flex-1 pl-9 md:h-9"
             />
           </div>
           {error && (
@@ -99,8 +108,21 @@ export function IssueExistingTaskPicker({
               {t('todo.link_existing_failed')} {error}
             </p>
           )}
-          <div aria-busy={pending} className="min-h-0 max-h-72 overflow-y-auto overscroll-contain">
-            {candidates.length === 0 && (
+          <div
+            aria-busy={pending || loadingTasks}
+            className="min-h-0 max-h-72 overflow-y-auto overscroll-contain"
+          >
+            {taskLoadError && (
+              <p role="alert" className="p-3 text-sm text-destructive">
+                {t('workbench.runtime_work_load_failed')}
+              </p>
+            )}
+            {loadingTasks && (
+              <p role="status" className="p-3 text-sm text-text-muted">
+                {t('workbench.runtime_work_loading')}
+              </p>
+            )}
+            {!loadingTasks && !taskLoadError && candidates.length === 0 && (
               <p role="status" className="p-3 text-sm text-text-muted">
                 {query.trim() ? t('todo.no_existing_tasks') : t('todo.no_available_tasks')}
               </p>
@@ -113,7 +135,7 @@ export function IssueExistingTaskPicker({
                 data-testid={`issue-existing-task-${task.address.deviceId}-${task.address.taskId}`}
                 disabled={pending}
                 onClick={() => void select(task)}
-                title={task.title}
+                aria-label={task.title}
                 className="group flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus disabled:opacity-50"
               >
                 <Monitor aria-hidden="true" className="h-4 w-4 shrink-0 text-text-muted" />

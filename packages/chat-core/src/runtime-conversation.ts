@@ -75,12 +75,21 @@ export type WorkbenchMessage = Omit<
   runtimeGoalRequest?: boolean | null;
   runtimeClientUserMessageId?: string | null;
   runtimeGuidance?: boolean | null;
+  suppressedUserMessage?: boolean | null;
   runtimeGuidanceSplitBefore?: boolean | null;
   runtimeGuidanceContinuation?: boolean | null;
   codeComments?: CodeCommentContext[] | null;
   references?: CodexReference[] | null;
   memoryCitations?: CodexMemoryCitation[] | null;
 };
+
+export function isFailedClaudeEdit(message: WorkbenchMessage): boolean {
+  return (
+    message.role === "assistant" &&
+    message.status === "failed" &&
+    ((message.turnId ?? message.subtaskId)?.startsWith("edit:") ?? false)
+  );
+}
 
 export type RuntimeAssistantDisplayItem =
   | {
@@ -93,8 +102,26 @@ export type RuntimeAssistantDisplayItem =
       type: "block";
     };
 
+type NativePosition = Pick<RuntimeConversationTurn, "sessionOffset" | "position">
+
+export function compareNativePositions(
+  left: NativePosition,
+  right: NativePosition,
+): number {
+  return (
+    (left.sessionOffset ?? 0) - (right.sessionOffset ?? 0) ||
+    (left.position ?? Infinity) - (right.position ?? Infinity) ||
+    0
+  );
+}
+
 export interface RuntimeConversationTurn {
+  /** Zero for the active session, negative for preceding sessions. */
+  sessionOffset?: number;
+  /** Ordering witness only; never replaces the lifecycle of a loaded turn. */
+  orderOnly?: boolean;
   id: string | null;
+  source?: import("./workbench-message-reducer").MessageSource;
   position?: number;
   clientUserMessageId?: string;
   runtimeMessageIndex?: number;

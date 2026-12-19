@@ -7,6 +7,7 @@ use super::*;
 use crate::local::plugin_cache::{
     native_cache_segment, read_codex_marketplace_cache, CachedCodexPlugin,
 };
+use crate::services::capability_activation;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use toml_edit::DocumentMut;
@@ -28,7 +29,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn list_configured_marketplaces(&self) -> Result<Value, AppIpcError> {
-        let _guard = codex_app_server_restart_gate().lock().await;
+        let _guard = codex_app_server_restart_gate().write().await;
         let config = self.read_marketplace_config().await?;
         configured_marketplace_entries(&config, &crate::agents::wework_codex_home())
     }
@@ -62,7 +63,7 @@ impl RuntimeWorkRpcHandler {
             .codex_app_server
             .read_git_marketplace_versions(&name, source, reference, &sparse_paths)
             .await;
-        let _guard = codex_app_server_restart_gate().lock().await;
+        let _guard = codex_app_server_restart_gate().write().await;
         let current = self.read_marketplace_config().await?;
         confirmed_marketplace_source(&current, &name, &source_revision)?;
         let versions = preview.map_err(marketplace_management_error)?;
@@ -112,7 +113,7 @@ impl RuntimeWorkRpcHandler {
         };
         let mut reviewed = {
             let _marketplace = self.bundled_plugin_marketplace_reconciliation.lock().await;
-            let _native = codex_app_server_restart_gate().lock().await;
+            let _native = codex_app_server_restart_gate().write().await;
             let (_, installed) = read_installations().await?;
             confirm_marketplace_plugins(&installed, confirmed)?;
             confirm_marketplace_installations_revision(&installed, &installations_revision)?;
@@ -126,7 +127,7 @@ impl RuntimeWorkRpcHandler {
         loop {
             let config = {
                 let _marketplace = self.bundled_plugin_marketplace_reconciliation.lock().await;
-                let _native = codex_app_server_restart_gate().lock().await;
+                let _native = codex_app_server_restart_gate().write().await;
                 let (config, installed) = read_installations().await?;
                 confirm_reviewed_marketplace_packages(&reviewed, &installed)?;
                 if reviewed.is_empty() {
@@ -172,7 +173,7 @@ impl RuntimeWorkRpcHandler {
                 }
             }
             let _marketplace = self.bundled_plugin_marketplace_reconciliation.lock().await;
-            let _native = codex_app_server_restart_gate().lock().await;
+            let _native = codex_app_server_restart_gate().write().await;
             let (_, installed) = read_installations().await?;
             confirm_reviewed_marketplace_packages(&reviewed, &installed)?;
             self.codex_app_server
@@ -199,37 +200,20 @@ impl RuntimeWorkRpcHandler {
         let source = string_field(&payload, "source")
             .ok_or_else(|| AppIpcError::new("bad_request", "source is required"))?;
         let _guard = self.bundled_plugin_marketplace_reconciliation.lock().await;
-        let available = self
-            .codex_app_server
-            .request(
-                "plugin/list",
-                json!({
-                    "cwds": null,
-                    "marketplaceKinds": ["local"],
-                }),
-            )
-            .await
-            .map_err(plugin_marketplace_reconciliation_error)?;
-        let existing_marketplace = marketplace_entry(&available, &marketplace_id);
-        let configured_marketplace = configured_marketplace(&marketplace_id)
-            .map_err(plugin_marketplace_reconciliation_error)?;
-        let app_server_source = existing_marketplace.and_then(marketplace_source);
-        let configured_source = configured_marketplace
-            .as_ref()
-            .and_then(|entry| entry.source.clone());
-        let existing_source = app_server_source
-            .clone()
-            .or_else(|| configured_source.clone());
-        let existing_marketplace_present =
-            existing_marketplace.is_some() || configured_marketplace.is_some();
-        let app_server_source_matches = app_server_source
-            .as_deref()
-            .is_some_and(|existing| marketplace_sources_match(existing, &source));
-        let configured_source_matches = configured_source
-            .as_deref()
-            .is_some_and(|existing| marketplace_sources_match(existing, &source));
-        if app_server_source_matches || (app_server_source.is_none() && configured_source_matches) {
-            if !configured_source_matches {
+        let native_read = codex_app_server_restart_gate().read().await;
+        let snapshot = self.bundled_marketplace_snapshot(&marketplace_id).await?;
+        if snapshot.configured_source_matches(&source) && snapshot.can_keep(&source) {
+            log_plugin_marketplace_reconciliation(&marketplace_id, "unchanged", &source);
+            return Ok(json!({"marketplaceName": marketplace_id, "action": "unchanged"}));
+        }
+        // The marketplace mutex precedes the native configuration gate. Recheck
+        // the snapshot after switching to a write guard before changing config.
+        drop(native_read);
+        let _native = codex_app_server_restart_gate().write().await;
+        let snapshot = self.bundled_marketplace_snapshot(&marketplace_id).await?;
+        if snapshot.can_keep(&source) {
+            if !snapshot.configured_source_matches(&source) {
+                let _activation = capability_activation::activate().await;
                 self.write_configured_marketplace_source(&marketplace_id, &source)
                     .await?;
             }
@@ -240,6 +224,11 @@ impl RuntimeWorkRpcHandler {
             }));
         }
 
+        // Native marketplace edits can truncate config.toml in place. Exclude turn
+        // startup until the source is committed or the old marketplace is restored.
+        let _activation = capability_activation::activate().await;
+        let existing_marketplace_present = snapshot.present;
+        let existing_source = snapshot.app_server_source.or(snapshot.configured_source);
         if should_remove_existing_marketplace(
             existing_marketplace_present,
             existing_source.as_deref(),
@@ -317,6 +306,28 @@ impl RuntimeWorkRpcHandler {
         }))
     }
 
+    async fn bundled_marketplace_snapshot(
+        &self,
+        marketplace_id: &str,
+    ) -> Result<BundledMarketplaceSnapshot, AppIpcError> {
+        let available = self
+            .codex_app_server
+            .request(
+                "plugin/list",
+                json!({"cwds": null, "marketplaceKinds": ["local"]}),
+            )
+            .await
+            .map_err(plugin_marketplace_reconciliation_error)?;
+        let existing = marketplace_entry(&available, marketplace_id);
+        let configured = configured_marketplace(marketplace_id)
+            .map_err(plugin_marketplace_reconciliation_error)?;
+        Ok(BundledMarketplaceSnapshot {
+            present: existing.is_some() || configured.is_some(),
+            app_server_source: existing.and_then(marketplace_source),
+            configured_source: configured.and_then(|entry| entry.source),
+        })
+    }
+
     async fn write_configured_marketplace_source(
         &self,
         marketplace_id: &str,
@@ -335,6 +346,27 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
+struct BundledMarketplaceSnapshot {
+    present: bool,
+    app_server_source: Option<String>,
+    configured_source: Option<String>,
+}
+
+impl BundledMarketplaceSnapshot {
+    fn can_keep(&self, source: &str) -> bool {
+        self.app_server_source.as_deref().map_or_else(
+            || self.configured_source_matches(source),
+            |existing| marketplace_sources_match(existing, source),
+        )
+    }
+
+    fn configured_source_matches(&self, source: &str) -> bool {
+        self.configured_source
+            .as_deref()
+            .is_some_and(|existing| marketplace_sources_match(existing, source))
+    }
+}
+
 fn marketplace_cache_root(home: &Path) -> PathBuf {
     home.canonicalize()
         .unwrap_or_else(|_| home.to_path_buf())
@@ -344,7 +376,7 @@ fn marketplace_cache_root(home: &Path) -> PathBuf {
 pub(super) async fn check_marketplace_write(
     method: &str,
     params: &Value,
-) -> Result<(), AppIpcError> {
+) -> Result<Option<String>, AppIpcError> {
     check_marketplace_write_at(&crate::agents::wework_codex_home(), method, params).await
 }
 
@@ -352,7 +384,7 @@ async fn check_marketplace_write_at(
     home: &Path,
     method: &str,
     params: &Value,
-) -> Result<(), AppIpcError> {
+) -> Result<Option<String>, AppIpcError> {
     if !matches!(
         method,
         "plugin/install"
@@ -361,31 +393,27 @@ async fn check_marketplace_write_at(
             | "marketplace/upgrade"
             | "config/value/write"
     ) {
-        return Ok(());
+        return Ok(None);
     }
     let mut cleaning = local_connector_auth::MarketplaceRemoval::cleaning_marketplaces(home);
-    if cleaning.is_empty() {
-        return Ok(());
-    }
     let mut install_marketplace = None;
     if method == "plugin/install" {
         if let Some(path) = string_field(params, "marketplacePath") {
-            let name = read_install_marketplace_name(PathBuf::from(path)).await;
-            // A cancelled removal can release its protection during the bounded read.
+            install_marketplace = Some(read_install_marketplace_name(PathBuf::from(path)).await?);
             cleaning = local_connector_auth::MarketplaceRemoval::cleaning_marketplaces(home);
-            if cleaning.is_empty() {
-                return Ok(());
-            }
-            install_marketplace = Some(name?);
+        } else {
+            install_marketplace = string_field(params, "remoteMarketplaceName");
         }
     }
-    if marketplace_write_conflicts(method, params, install_marketplace.as_deref(), &cleaning) {
+    if !cleaning.is_empty()
+        && marketplace_write_conflicts(method, params, install_marketplace.as_deref(), &cleaning)
+    {
         return Err(AppIpcError::new(
             "marketplace_removal_in_progress",
             "The plugin marketplace is being removed",
         ));
     }
-    Ok(())
+    Ok(install_marketplace)
 }
 
 fn marketplace_write_conflicts(
@@ -411,7 +439,7 @@ fn marketplace_write_conflicts(
             .as_str()
             .is_some_and(plugin_market_is_cleaning),
         "marketplace/remove" => params["marketplaceName"].as_str().is_some_and(is_cleaning),
-        "marketplace/upgrade" => params["marketplaceName"].as_str().map_or(true, is_cleaning),
+        "marketplace/upgrade" => params["marketplaceName"].as_str().is_none_or(is_cleaning),
         "config/value/write" => {
             let Some(path) = params["keyPath"].as_str() else {
                 return false;
@@ -428,7 +456,7 @@ fn marketplace_write_conflicts(
                 params["mergeStrategy"] != "upsert"
                     || params["value"]
                         .as_object()
-                        .map_or(true, |entries| entries.keys().any(|key| conflicts(key)))
+                        .is_none_or(|entries| entries.keys().any(|key| conflicts(key)))
             };
             if let Ok(keys) = toml_edit::Key::parse(path) {
                 return keys.first().is_some_and(|section| {
@@ -984,18 +1012,34 @@ mod tests {
             release_tx.send(()).unwrap();
             occupied.await.unwrap();
             tokio::time::resume();
-            check_marketplace_write_at(home_path, "plugin/install", &params)
-                .await
-                .unwrap();
+            let healthy = home_path.join("healthy-marketplace.json");
+            fs::write(&healthy, r#"{"name":"other","plugins":[]}"#).unwrap();
+            check_marketplace_write_at(
+                home_path,
+                "plugin/install",
+                &json!({"marketplacePath":healthy}),
+            )
+            .await
+            .unwrap();
         });
     }
 
     #[test]
-    fn marketplace_listing_keeps_healthy_sources_when_one_inventory_fails() {
+    fn marketplace_listing_keeps_healthy_plugins_and_sources_when_one_inventory_fails() {
         let home = tempfile::tempdir().unwrap();
         let cache = home.path().join("plugins/cache");
         fs::create_dir_all(&cache).unwrap();
         fs::write(cache.join("broken"), "not a directory").unwrap();
+        for version in ["2.0.0", "10.0.0", "11-custom"] {
+            fs::create_dir_all(cache.join("healthy/ambiguous").join(version)).unwrap();
+        }
+        let healthy_package = cache.join("healthy/second/1.0.0/.codex-plugin");
+        fs::create_dir_all(&healthy_package).unwrap();
+        fs::write(
+            healthy_package.join("plugin.json"),
+            r#"{"name":"second","version":"1.0.0"}"#,
+        )
+        .unwrap();
         let config = json!({
             "config": {"plugins": {"first@broken": {"enabled": true}, "second@healthy": {"enabled": true}}},
             "layers": [{"name": {"type": "user"}, "config": {"marketplaces": {
@@ -1009,7 +1053,10 @@ mod tests {
         assert_eq!(sources[0]["id"], "broken");
         assert!(sources[0]["installed"].is_null());
         assert_eq!(sources[1]["id"], "healthy");
-        assert_eq!(sources[1]["installed"][0]["id"], "second@healthy");
+        assert_eq!(sources[1]["installed"][0]["id"], "ambiguous@healthy");
+        assert!(sources[1]["installed"][0]["version"].is_null());
+        assert_eq!(sources[1]["installed"][1]["id"], "second@healthy");
+        assert_eq!(sources[1]["installed"][1]["version"], "1.0.0");
     }
 
     #[test]
@@ -1195,8 +1242,25 @@ done
     #[cfg(unix)]
     #[test]
     fn native_write_failure_preserves_existing_marketplaces_and_plugin_settings() {
-        use std::os::unix::fs::PermissionsExt;
+        use std::{future::Future, os::unix::fs::PermissionsExt, task::Poll};
 
+        const ISOLATED: &str = "WEGENT_TEST_ISOLATED_MARKETPLACE_RECONCILIATION";
+        if std::env::var_os(ISOLATED).is_none() {
+            // Keep other tests' native gate operations out of the contention assertion.
+            let thread = std::thread::current();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", thread.name().unwrap(), "--nocapture"])
+                .env(ISOLATED, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "Isolated marketplace reconciliation failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
         let _lock = crate::test_env::lock();
         let root = tempfile::tempdir().unwrap();
         let _executor_home = super::super::tests::ScalarEnv::set(
@@ -1222,6 +1286,8 @@ while IFS= read -r line; do
   id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   [ -n "$id" ] || continue
   case "$line" in
+    *'"method":"marketplace/add"'*)
+      printf '{"id":%s,"result":{"marketplaceName":"wework-personal"}}\n' "$id" ;;
     *'"method":"config/batchWrite"'*)
       printf '{"id":%s,"error":{"code":-32000,"message":"native config write rejected"}}\n' "$id" ;;
     *) printf '{"id":%s,"result":{}}\n' "$id" ;;
@@ -1238,19 +1304,78 @@ done
             .unwrap()
             .block_on(async {
                 let handler = RuntimeWorkRpcHandler::new("device-1", native.to_str().unwrap());
-                let error = handler
-                    .write_configured_marketplace_source(
-                        WEWORK_PERSONAL_MARKETPLACE_ID,
-                        "/current/wework-personal",
-                    )
-                    .await
-                    .unwrap_err();
+                let gate = codex_app_server_restart_gate();
+                let discovery = gate.read().await;
+                let reconcile = handler.reconcile_bundled_plugin_marketplace(json!({
+                    "marketplaceId": WEWORK_PERSONAL_MARKETPLACE_ID,
+                    "source": "/current/wework-personal",
+                }));
+                tokio::pin!(reconcile);
+                // Wait for the writer to queue behind model discovery, before
+                // allowing the real reconciliation to invoke native mutations.
+                tokio::time::timeout(
+                    Duration::from_secs(10),
+                    std::future::poll_fn(|cx| {
+                        assert!(
+                            reconcile.as_mut().poll(cx).is_pending(),
+                            "marketplace mutation bypassed model discovery"
+                        );
+                        if gate.try_read().is_err() {
+                            Poll::Ready(())
+                        } else {
+                            Poll::Pending
+                        }
+                    }),
+                )
+                .await
+                .expect("reconciliation did not reach the native write gate");
+                // A turn can already be resolving its provider when discovery finishes.
+                let launch = capability_activation::begin_execution().await;
+                drop(discovery);
+                tokio::time::timeout(
+                    Duration::from_secs(10),
+                    std::future::poll_fn(|cx| {
+                        assert!(
+                            reconcile.as_mut().poll(cx).is_pending(),
+                            "marketplace mutation bypassed turn startup"
+                        );
+                        if capability_activation::try_begin_execution().is_none() {
+                            Poll::Ready(())
+                        } else {
+                            Poll::Pending
+                        }
+                    }),
+                )
+                .await
+                .expect("reconciliation did not wait for the launch configuration read");
+                drop(launch);
+                let error = reconcile.await.unwrap_err();
                 assert_eq!(
                     error.code,
                     "bundled_plugin_marketplace_reconciliation_failed"
                 );
                 assert!(error.message.contains("native config write rejected"));
                 assert_eq!(fs::read_to_string(&config_path).unwrap(), original);
+
+                let current = format!(
+                    "{original}\n[marketplaces.wework-personal]\nsource = \"/current/wework-personal\"\n"
+                );
+                fs::write(&config_path, &current).unwrap();
+                let discovery = gate.read().await;
+                let _launch = capability_activation::begin_execution().await;
+                let unchanged = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    handler.reconcile_bundled_plugin_marketplace(json!({
+                        "marketplaceId": WEWORK_PERSONAL_MARKETPLACE_ID,
+                        "source": "/current/wework-personal",
+                    })),
+                )
+                .await
+                .expect("unchanged marketplace should not block model discovery")
+                .unwrap();
+                assert_eq!(unchanged["action"], "unchanged");
+                assert_eq!(fs::read_to_string(&config_path).unwrap(), current);
+                drop(discovery);
             });
     }
 

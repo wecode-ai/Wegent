@@ -10,6 +10,7 @@
 //! stored token state.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use brz_http_server::StatusCode;
 use brz_mysql::Mysql;
@@ -33,9 +34,14 @@ const NOT_OAUTH: &str = "Connector app does not use OAuth";
 async fn refresh_connector_connection(
     #[inject(state)] state: &Arc<ConnectorState>,
     #[auth] principal: InstalledAppsUser,
+    #[header("x-request-id")] request_id: Option<crate::LogRequestId<'_>>,
     slug: String,
 ) -> Result<super::models::ConnectionResponse, FastApiError> {
-    refresh_for(&state.mysql, &principal.into_row(), &slug).await
+    crate::with_request_id(
+        request_id,
+        refresh_for(&state.mysql, &principal.into_row(), &slug),
+    )
+    .await
 }
 
 /// Handler body shared with the compatibility tests.
@@ -47,13 +53,12 @@ pub(crate) async fn refresh_for<M>(
 where
     M: Mysql,
 {
-    let rows = db::list_connector_app_kinds(mysql)
+    let app = db::find_connector_app(mysql, slug)
         .await
-        .map_err(internal_error)?;
-    let apps: Vec<ConnectorApp> = rows.iter().map(service::row_to_app).collect();
-    let app = service::list_visible_apps(&apps, user)
-        .into_iter()
-        .find(|app| app.slug == slug)
+        .map_err(internal_error)?
+        .as_ref()
+        .map(service::row_to_app)
+        .filter(|app| app.slug == slug && service::is_visible(app, user))
         .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, APP_NOT_FOUND))?;
     if app.auth_type != "oauth2" {
         return Err(FastApiError::detail(
@@ -61,7 +66,7 @@ where
             NOT_OAUTH,
         ));
     }
-    let Some(row) = db::find_connector_connection(mysql, slug, user.users_id)
+    let Some(row) = service::credential_row(mysql, &app, user.users_id)
         .await
         .map_err(internal_error)?
     else {
@@ -72,20 +77,40 @@ where
     };
 
     let mut row = row;
-    if connection::response(Some(&ConnectorConnection::from_row(&row))).status == "expired" {
-        refresh::refresh(mysql, app, user.users_id)
+    let connection = ConnectorConnection::from_row(&row);
+    if connection::response(Some(&connection)).status == "expired" {
+        let started = Instant::now();
+        let refreshed = refresh::refresh(mysql, &app, user.users_id)
             .await
-            .map_err(map_refresh_error)?;
+            .map_err(|error| {
+                tracing::warn!(
+                    connector = %app.slug,
+                    request_id = crate::request_id().as_deref(),
+                    failure = error.kind(),
+                    trigger = "manual",
+                    "connector grant refresh failed"
+                );
+                map_refresh_error(error)
+            })?;
         row = db::find_connector_connection(mysql, slug, user.users_id)
             .await
             .map_err(internal_error)?
             .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, CONNECTION_NOT_FOUND))?;
+        refreshed.log(&app.slug, "manual", started);
+    } else {
+        tracing::info!(
+            connector = %app.slug,
+            request_id = crate::request_id().as_deref(),
+            trigger = "manual",
+            expires_at = ?connection.expires_at,
+            "connector grant refresh skipped because it was not expired"
+        );
     }
 
-    match probe_upstream(mysql, app, user).await {
+    match probe_upstream(mysql, &app, user).await {
         Ok((tools, attempted_access)) => {
             let discovered_at = Utc::now().to_rfc3339();
-            let summaries = tool_summaries(app, &tools);
+            let summaries = tool_summaries(&app, &tools);
             let _ = refresh::write_discovery_state(
                 mysql,
                 &row,
@@ -128,11 +153,13 @@ where
         }
     }
 
-    let refreshed = db::find_connector_connection(mysql, slug, user.users_id)
+    let current = service::credential_row(mysql, &app, user.users_id)
         .await
-        .map_err(internal_error)?;
-    let current = refreshed.as_ref().map(ConnectorConnection::from_row);
-    Ok(connection::response(current.as_ref()))
+        .map_err(internal_error)?
+        .as_ref()
+        .map(ConnectorConnection::from_row)
+        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, CONNECTION_NOT_FOUND))?;
+    Ok(connection::response(Some(&current)))
 }
 
 /// Probe the app's MCP endpoint once with the stored credential.
@@ -175,6 +202,18 @@ where
         Ok(tools) => Ok((tools, attempted_access)),
         Err(error) => Err(ProbeError::from_mcp(error, attempted_access)),
     }
+}
+
+pub(crate) async fn discover_authorized_tools<M: Mysql>(
+    mysql: &M,
+    app: &ConnectorApp,
+    user: &UserRow,
+) -> Result<(Vec<serde_json::Value>, String), RefreshError> {
+    let (tools, expected_access) = probe_upstream(mysql, app, user)
+        .await
+        .map_err(|_| RefreshError::Provider("tool discovery failed".into()))?;
+    let expected_access = expected_access.ok_or(RefreshError::Unavailable)?;
+    Ok((tool_summaries(app, &tools), expected_access))
 }
 
 /// `_cache_tool_summaries`: the cached surface the settings view renders.
@@ -222,10 +261,7 @@ fn map_refresh_error(error: RefreshError) -> FastApiError {
         RefreshError::Unavailable => {
             FastApiError::detail(StatusCode::NOT_FOUND, CONNECTION_NOT_FOUND)
         }
-        other => {
-            tracing::warn!(%other, "connector grant refresh failed");
-            FastApiError::internal()
-        }
+        _ => FastApiError::internal(),
     }
 }
 

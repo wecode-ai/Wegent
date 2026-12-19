@@ -5,6 +5,8 @@ import {
 } from "./runtime-turns";
 import type {
   RuntimeName,
+  RuntimeTaskAddress,
+  RuntimeTranscriptRequest,
   RuntimeContextUsage,
   RuntimeTurnNavigationItem,
   RuntimeTranscriptResponse,
@@ -17,6 +19,23 @@ import {
   runtimeMessagesToWorkbenchMessages,
   runtimeTranscriptTurnsToConversationTurns,
 } from "./runtime-transcript";
+const MAX_SUPERSEDED_TURN_CANDIDATES = 256;
+
+export function supersededTurnReconciliationOptions(
+  address: RuntimeTaskAddress,
+  options: Pick<RuntimeTranscriptRequest, "beforeCursor" | "afterCursor" | "refresh">,
+  turns: readonly RuntimeConversationTurn[],
+): Pick<RuntimeTranscriptRequest, "reconcileSupersededTurnIds"> {
+  const cursor = options.beforeCursor ?? options.afterCursor;
+  if (
+    address.runtime !== "claude_code" ||
+    options.refresh ||
+    !cursor?.startsWith("offset:") ||
+    turns.length > MAX_SUPERSEDED_TURN_CANDIDATES
+  ) return {};
+  return { reconcileSupersededTurnIds: turns.flatMap(turn => turn.id ? [turn.id] : []) };
+}
+
 export interface LoadedTranscriptRange {
   start: number;
   end: number;
@@ -44,13 +63,33 @@ export interface RuntimePaneTranscript {
 export function projectRuntimePaneTranscript(
   transcript: RuntimeTranscriptResponse,
 ): RuntimePaneTranscript {
-  const messages = runtimeMessagesToWorkbenchMessages(
+  const projectedMessages = runtimeMessagesToWorkbenchMessages(
     transcript.messages ?? [],
+  );
+  // A guidance correction keeps a single visible user message. Provider turns
+  // can outlive the message list, so carry the suppression by identity.
+  const suppressedUserMessageIds = new Set(
+    projectedMessages
+      .filter((message) => message.suppressedUserMessage === true)
+      .map((message) => message.id),
+  );
+  const messages = projectedMessages.filter(
+    (message) => !suppressedUserMessageIds.has(message.id),
   );
   let turns = mergeRuntimeConversationTurns(
     runtimeTranscriptTurnsToConversationTurns(transcript.turns ?? []),
     runtimeTranscriptTurnsToConversationTurns(transcript.runtimeTurns ?? []),
   );
+  if (suppressedUserMessageIds.size > 0) {
+    turns = turns.map((turn) => ({
+      ...turn,
+      items: turn.items.filter(
+        (item) =>
+          item.type !== "user_message" ||
+          !suppressedUserMessageIds.has(item.message.id),
+      ),
+    }));
+  }
   // Legacy previews own a user presentation but have no provider turn identity.
   // Represent them in the same store without inventing a native turn.
   if (
@@ -90,15 +129,18 @@ export function projectRuntimePaneTranscript(
 export function transcriptRangeFromPage(
   transcript: RuntimePaneTranscript,
 ): LoadedTranscriptRange[] {
-  const indexedRange = transcriptRangeFromMessageIndexes(transcript.messages);
+  const pageStart =
+    numericValue(transcript.rangeStart) ?? cursorOffset(transcript.beforeCursor);
+  const pageEnd =
+    numericValue(transcript.rangeEnd) ?? cursorOffset(transcript.afterCursor);
+  const indexedRange =
+    pageStart === null || pageEnd === null
+      ? transcriptRangeFromMessageIndexes(transcript.messages)
+      : null;
   const rangeStart =
-    numericValue(transcript.rangeStart) ??
-    cursorOffset(transcript.beforeCursor) ??
-    indexedRange?.start ??
-    (transcript.hasMoreBefore ? null : 0);
+    pageStart ?? indexedRange?.start ?? (transcript.hasMoreBefore ? null : 0);
   const rangeEnd =
-    numericValue(transcript.rangeEnd) ??
-    cursorOffset(transcript.afterCursor) ??
+    pageEnd ??
     indexedRange?.end ??
     (rangeStart === null ? null : rangeStart + transcript.messages.length);
 
@@ -110,19 +152,15 @@ export function transcriptRangeFromPage(
 export function transcriptRangeFromMessageIndexes(
   messages: WorkbenchMessage[],
 ): LoadedTranscriptRange | null {
-  const indexes = messages
-    .map((message) =>
-      typeof message.runtimeMessageIndex === "number" &&
-      Number.isFinite(message.runtimeMessageIndex)
-        ? message.runtimeMessageIndex
-        : null,
-    )
-    .filter((index): index is number => index !== null);
-  if (indexes.length === 0) return null;
-  return {
-    start: Math.min(...indexes),
-    end: Math.max(...indexes) + 1,
-  };
+  let start = Number.POSITIVE_INFINITY;
+  let end = Number.NEGATIVE_INFINITY;
+  for (const message of messages) {
+    const index = numericValue(message.runtimeMessageIndex);
+    if (index === null) continue;
+    start = Math.min(start, index);
+    end = Math.max(end, index);
+  }
+  return Number.isFinite(start) ? { start, end: end + 1 } : null;
 }
 
 export function mergeTranscriptRanges(

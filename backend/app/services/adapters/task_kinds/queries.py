@@ -10,9 +10,12 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from app.models.subtask import SubtaskStatus
 from app.models.task import TaskResource
 from app.schemas.kind import Task
+from app.services.task_fork_history import task_fork_history_resolver
 from app.stores.tasks import task_access_store, task_store
+from app.stores.tasks.history_window import HistoryCursor
 from shared.telemetry.decorators import trace_sync
 
 from .converters import convert_to_task_dict, convert_to_task_dict_optimized
@@ -34,10 +37,8 @@ from .query_utils import (
 )
 from .task_detail_helpers import (
     add_group_chat_info_to_task,
-    convert_subtasks_to_dict,
-    filter_conversation_contexts_for_viewer,
-    get_bots_for_subtasks,
     get_requested_skills_from_task,
+    serialize_task_history,
 )
 
 logger = logging.getLogger(__name__)
@@ -302,6 +303,19 @@ class TaskQueryMixin:
 
         Allows access if user is owner or approved member.
         """
+        task = self._require_task_access(
+            db, task_id=task_id, user_id=user_id, client_origin=client_origin
+        )
+        return convert_to_task_dict(task, db, task.user_id)
+
+    def _require_task_access(
+        self,
+        db: Session,
+        *,
+        task_id: int,
+        user_id: int,
+        client_origin: Optional[str] = None,
+    ) -> TaskResource:
         task = task_store.get_active_non_deleted_task(
             db, task_id=task_id, client_origin=client_origin
         )
@@ -312,7 +326,37 @@ class TaskQueryMixin:
         if not task_access_store.is_member(db, task_id=task_id, user_id=user_id):
             raise HTTPException(status_code=404, detail="Task not found")
 
-        return convert_to_task_dict(task, db, task.user_id)
+        return task
+
+    @trace_sync("task.history.page")
+    def get_task_history_page(
+        self,
+        db: Session,
+        *,
+        task_id: int,
+        user_id: int,
+        cursor: HistoryCursor,
+        limit: int,
+    ) -> dict[str, Any]:
+        from app.services.execution.agents.video.extensions import (
+            refresh_extended_video_result_urls,
+        )
+
+        task = self._require_task_access(db, task_id=task_id, user_id=user_id)
+        items = task_fork_history_resolver.resolve_for_task(
+            db,
+            task_id=task_id,
+            user_id=task.user_id,
+            current_task=task,
+            cursor=cursor,
+            limit=limit + 1,
+            statuses=[
+                status for status in SubtaskStatus if status != SubtaskStatus.DELETE
+            ],
+        )
+        subtasks = serialize_task_history(db, items[-limit:], viewer_id=user_id)
+        refresh_extended_video_result_urls({"subtasks": subtasks}, user_id)
+        return {"items": subtasks, "has_more": len(items) > limit}
 
     def get_task_detail(
         self,
@@ -326,10 +370,6 @@ class TaskQueryMixin:
         from app.services.adapters.team_kinds import team_kinds_service
         from app.services.readers.kinds import KindType, kindReader
         from app.services.readers.users import userReader
-        from app.services.task_fork_history import (
-            ForkHistoryItem,
-            task_fork_history_resolver,
-        )
 
         task_dict = self.get_task_by_id(
             db, task_id=task_id, user_id=user_id, client_origin=client_origin
@@ -398,17 +438,7 @@ class TaskQueryMixin:
             limit=100,
         )
 
-        all_bot_ids = set()
-        for item in subtasks:
-            subtask = item.subtask if isinstance(item, ForkHistoryItem) else item
-            if subtask.bot_ids:
-                all_bot_ids.update(subtask.bot_ids)
-
-        bots = get_bots_for_subtasks(db, all_bot_ids)
-        subtasks_dict = convert_subtasks_to_dict(subtasks, bots)
-        filter_conversation_contexts_for_viewer(
-            db, subtasks=subtasks_dict, user_id=user_id
-        )
+        subtasks_dict = serialize_task_history(db, subtasks, viewer_id=user_id)
 
         task_dict["user"] = user
         task_dict["team"] = team

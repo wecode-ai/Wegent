@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 193510,
   "scenario": "./scenarios/paste-image-send.scenario.mjs",
   "scenarioOnly": true,

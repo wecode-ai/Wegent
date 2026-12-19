@@ -1,12 +1,16 @@
 //! Native-only bridge for the existing local login UI. Never a model capability.
 
-use super::{broker::ReconciliationRequest, AuthError, NativeAuthGateway};
+use super::{
+    authorization::{self, AuthorizationScope, AuthorizedAttempt},
+    broker::ReconciliationRequest,
+    AuthError, NativeAuthGateway,
+};
 #[cfg(test)]
 use crate::local::backend::LocalBackendTransport;
 use serde_json::{json, Value};
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -18,98 +22,452 @@ use tokio::{
     task::JoinHandle,
 };
 
+mod background;
+pub(crate) use background::{login_pending, prepare_login, queue_login, PreparedLogin};
+
 pub(super) struct Request {
     payload: Value,
+    account_scope: Option<Value>,
+    projection: Option<StatusProjection>,
+    ticket: Option<watch::Receiver<()>>,
     reply: oneshot::Sender<Result<Value, AuthError>>,
 }
+
+struct StatusProjection {
+    scope: AuthorizationScope,
+    root: PathBuf,
+    slug: String,
+    unbound_query: bool,
+}
+
+impl StatusProjection {
+    async fn apply(self, id: u64, response: Value) -> Result<Value, AuthError> {
+        self.scope.ensure_current()?;
+        if self.unbound_query {
+            if let Some((logins, revision)) = super::broker::authorization_epoch() {
+                self.scope.ensure_current()?;
+                logins.observe_status(revision, id, &self.slug, &response);
+            }
+        }
+        if response["probeOutcome"] != "confirmed"
+            || response["managedState"] == "disabled"
+            || !response["connection_id"].is_string()
+        {
+            return Ok(response);
+        }
+        // Serialize the binding write with the next logout, including slow disk I/O.
+        authorization::blocking(move || {
+            self.scope.ensure_current()?;
+            if let (Some(home), Some(account)) = (&self.scope.home, &self.scope.account) {
+                authorization::remember(id, &self.slug, &self.root, &response, home, account)?;
+            }
+            Ok(response)
+        })
+        .await
+    }
+}
+
+const MAX_REQUESTS: usize = 16;
+const MAX_QUEUED_PER_INSTALLATION: usize = 4;
 
 pub(super) fn start<T: super::PluginAuthTransport>(
     transport: T,
     connected: Arc<AtomicBool>,
     mut cancelled: watch::Receiver<bool>,
     reconcile: mpsc::Sender<ReconciliationRequest>,
+    pending_logins: Arc<super::automation::PendingLogins>,
 ) -> (mpsc::Sender<Request>, JoinHandle<()>) {
-    let (sender, mut receiver) = mpsc::channel::<Request>(16);
+    use futures_util::{stream::FuturesUnordered, StreamExt};
+    use std::collections::{HashMap, VecDeque};
+
+    let (sender, mut receiver) = mpsc::channel::<Request>(MAX_REQUESTS);
     let task = tokio::spawn(async move {
+        // Keep writes ordered per installation without serializing unrelated plugins.
+        let mut queues = HashMap::<u64, VecDeque<Request>>::new();
+        let mut active = FuturesUnordered::new();
+        let mut outstanding = 0;
         loop {
-            let mut request = tokio::select! {
+            let (id, request) = tokio::select! {
+                biased;
                 _ = cancelled.changed() => break,
-                request = receiver.recv() => match request { Some(value) => value, None => break },
-            };
-            if request.reply.is_closed() {
-                continue;
-            }
-            let installed_id = request.payload["installed_plugin_id"].as_u64();
-            let action = request.payload["action"].as_str();
-            let scoped = if let Some(id) = installed_id {
-                transport.for_plugin(id, true)
-            } else {
-                transport.clone()
-            };
-            // Native login publishes its targeted registration while holding the write reservation.
-            let target = installed_id.filter(|_| {
-                action == Some("logout") || action == Some("login") && !scoped.uses_native_http()
-            });
-            let result = if !transport.available(connected.load(Ordering::Acquire)) {
-                Err(AuthError("plugin_auth_backend_unavailable"))
-            } else {
-                let gateway = NativeAuthGateway::new(scoped);
-                tokio::select! {
-                    biased;
-                    _ = cancelled.changed() => break,
-                    _ = request.reply.closed() => continue,
-                    result = gateway.call(
-                        "plugin.auth.local_lifecycle", request.payload
-                    ) => result,
+                Some(id) = active.next(), if !active.is_empty() => {
+                    outstanding -= 1;
+                    let queue = queues.get_mut(&id).expect("active installation");
+                    let Some(request) = queue.pop_front() else {
+                        queues.remove(&id);
+                        continue;
+                    };
+                    (id, request)
+                }
+                incoming = receiver.recv(), if outstanding < MAX_REQUESTS => {
+                    let Some(request) = incoming else { break };
+                    let Some(id) = request.payload["installed_plugin_id"].as_u64() else {
+                        let _ = request.reply.send(Err(AuthError("plugin_auth_invalid_request")));
+                        continue;
+                    };
+                    if let Some(queue) = queues.get_mut(&id) {
+                        // Reserve the final slot for disconnect. It may pass pending
+                        // reads, but never an earlier write for this installation.
+                        let logout = request.payload["action"] == "logout";
+                        let limit = MAX_QUEUED_PER_INSTALLATION - usize::from(!logout);
+                        if queue.len() >= limit {
+                            let _ = request.reply.send(Err(AuthError("plugin_auth_busy_retry_later")));
+                            continue;
+                        }
+                        if logout {
+                            let position = queue.iter()
+                                .rposition(|prior| prior.payload["action"] != "status")
+                                .map_or(0, |index| index + 1);
+                            queue.insert(position, request);
+                        } else {
+                            queue.push_back(request);
+                        }
+                        outstanding += 1;
+                        continue;
+                    }
+                    outstanding += 1;
+                    queues.insert(id, VecDeque::new());
+                    (id, request)
                 }
             };
-            if result.as_ref().is_ok_and(|result| result["status"] == "ok") {
-                if let Some(id) = target {
-                    let _ = reconcile.try_send(ReconciliationRequest::Target(id));
-                }
-            }
-            let _ = request.reply.send(result);
+            active.push(dispatch(
+                id,
+                request,
+                &transport,
+                &connected,
+                &reconcile,
+                &pending_logins,
+            ));
         }
     });
     (sender, task)
 }
 
+async fn dispatch<T: super::PluginAuthTransport>(
+    id: u64,
+    request: Request,
+    transport: &T,
+    connected: &AtomicBool,
+    reconcile: &mpsc::Sender<ReconciliationRequest>,
+    pending_logins: &super::automation::PendingLogins,
+) -> u64 {
+    let Request {
+        payload,
+        account_scope,
+        projection,
+        ticket,
+        mut reply,
+    } = request;
+    if reply.is_closed() || ticket.is_some_and(|ticket| ticket.has_changed().is_err()) {
+        return id;
+    }
+    let scoped = transport.for_plugin(id, true);
+    let action = payload["action"].as_str();
+    let logout = (action == Some("logout")).then(|| {
+        (
+            pending_logins.revision(),
+            payload["connector_slug"].as_str().map(str::to_owned),
+        )
+    });
+    let read_only = action == Some("status");
+    // Native login publishes registration while holding the write reservation.
+    let login = (action == Some("login") && !scoped.uses_native_http())
+        .then(|| payload["connector_slug"].as_str().map(str::to_owned))
+        .flatten();
+    let result =
+        if transport.account_scope() != account_scope || scoped.account_scope() != account_scope {
+            Err(AuthError("plugin_auth_execution_cancelled"))
+        } else if !transport.available(connected.load(Ordering::Acquire)) {
+            Err(AuthError("plugin_auth_backend_unavailable"))
+        } else {
+            let gateway = NativeAuthGateway::new(scoped);
+            // A submitted login must finish before a subsequent logout can be sent.
+            tokio::select! {
+                _ = reply.closed(), if read_only => return id,
+                result = tokio::time::timeout(Duration::from_secs(15), gateway.call(
+                    "plugin.auth.local_lifecycle", payload
+                )) => result.unwrap_or(Err(AuthError("plugin_auth_timeout"))),
+            }
+        };
+    let result = if transport.account_scope() != account_scope {
+        Err(AuthError("plugin_auth_execution_cancelled"))
+    } else {
+        result
+    };
+    if result.as_ref().is_ok_and(|result| result["status"] == "ok") {
+        if let Some(slug) = login {
+            pending_logins.submit(id, slug);
+        }
+        if let Some((revision, slug)) = logout {
+            if let Some(slug) = slug {
+                pending_logins.disconnect(revision, (id, slug));
+            }
+            let _ = reconcile.try_send(ReconciliationRequest::Target(id));
+        }
+    }
+    let result = match (projection, result) {
+        (Some(projection), Ok(response)) => projection.apply(id, response).await,
+        (_, result) => result,
+    };
+    let _ = reply.send(result);
+    id
+}
+
 /// Return None only for a connector without a managed account adapter.
 pub async fn exchange(root: &Path, slug: &str, action: &str) -> Result<Option<Value>, AuthError> {
-    let shared_plugins = crate::services::workbench::workbench_root()
-        .map_err(|_| AuthError("plugin_auth_invalid_package"))?
-        .join("shared/plugins");
-    let Some(id) = installed_id_at(
-        &crate::local::capabilities::default_manifest_path(),
-        &shared_plugins,
-        &crate::agents::wework_codex_home().join("plugins"),
-        root,
-        slug,
-        action == "logout",
-    )?
-    else {
-        return Ok(None);
-    };
-    let sender = super::broker::lifecycle_sender()?;
-    let (reply, result) = oneshot::channel();
-    sender
-        .try_send(Request {
-            payload: json!({"installed_plugin_id": id, "connector_slug": slug, "action": action}),
-            reply,
-        })
-        .map_err(|_| AuthError("plugin_auth_broker_unavailable"))?;
-    let response = tokio::time::timeout(Duration::from_secs(20), result)
+    exchange_target(root, slug, action, &Value::Null).await
+}
+
+pub async fn exchange_target(
+    root: &Path,
+    slug: &str,
+    action: &str,
+    target: &Value,
+) -> Result<Option<Value>, AuthError> {
+    bounded(async {
+        let Some(connector) = resolve(root, slug, action == "logout", true).await? else {
+            return Ok(None);
+        };
+        if action == "logout" {
+            background::cancel(root, slug);
+        }
+        let mut status = connector.exchange(action, target, None).await?;
+        if action == "status"
+            && super::broker::authorization_epoch()
+                .is_some_and(|(logins, _)| logins.registering(connector.id, slug))
+        {
+            status["localSyncPending"] = json!(true);
+        }
+        Ok(Some(status))
+    })
+    .await
+}
+
+async fn bounded<T>(
+    operation: impl std::future::Future<Output = Result<T, AuthError>>,
+) -> Result<T, AuthError> {
+    tokio::time::timeout(Duration::from_secs(20), operation)
         .await
         .map_err(|_| AuthError("plugin_auth_backend_unavailable"))?
-        .map_err(|_| AuthError("plugin_auth_backend_unavailable"))??;
+}
+
+pub(crate) async fn register(
+    root: &Path,
+    slug: &str,
+    target: &Value,
+    proof: Option<&AuthorizedAttempt>,
+    timeout: Duration,
+) -> Result<Value, AuthError> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    tokio::time::timeout_at(deadline, async {
+        // The installation can change while the browser is open. Revalidate once at
+        // handoff, then pin login, the registration receipt and status to that ID.
+        let connector = bounded(async {
+            let connector = resolve(root, slug, false, true)
+                .await?
+                .ok_or(AuthError("plugin_auth_package_sync_required"))?;
+            background::cancel(root, slug);
+            if proof.is_none() {
+                authorization::mark_login(connector.id, slug, connector.scope.clone(), None)
+                    .await?;
+            }
+            connector.exchange("login", target, proof).await?;
+            Ok(connector)
+        })
+        .await?;
+        connector
+            .scope
+            .wait_for_registration(connector.id, slug, deadline)
+            .await?;
+        bounded(connector.exchange("status", target, None)).await
+    })
+    .await
+    .map_err(|_| AuthError("plugin_auth_timeout"))?
+}
+
+pub(crate) async fn revoke(
+    root: &Path,
+    slug: &str,
+    scope: AuthorizationScope,
+) -> Result<Option<(Value, bool)>, AuthError> {
+    let revoked = bounded(async {
+        let Some(connector) = resolve(root, slug, true, true).await? else {
+            return Ok(None);
+        };
+        scope.ensure_current()?;
+        background::cancel(root, slug);
+        let cleanup = authorization::prepare_disconnect(connector.id, slug, scope).await?;
+        let response = connector.exchange("logout", &Value::Null, None).await?;
+        Ok(Some((response, cleanup)))
+    })
+    .await?;
+    let Some((response, cleanup)) = revoked else {
+        return Ok(None);
+    };
+    Ok(Some((response, authorization::disconnect(cleanup).await?)))
+}
+
+struct ResolvedConnector<'a> {
+    id: u64,
+    root: &'a Path,
+    slug: &'a str,
+    scope: AuthorizationScope,
+}
+
+async fn resolve<'a>(
+    root: &'a Path,
+    slug: &'a str,
+    revoking: bool,
+    require_local_auth: bool,
+) -> Result<Option<ResolvedConnector<'a>>, AuthError> {
+    let scope = AuthorizationScope::capture();
+    let account = scope.account.clone();
+    let owned_root = root.to_owned();
+    let owned_slug = slug.to_owned();
+    let selected = authorization::blocking_target(root.to_owned(), move || {
+        let shared = crate::services::workbench::workbench_root()
+            .map_err(|_| AuthError("plugin_auth_invalid_package"))?
+            .join("shared/plugins");
+        installed_id_at_in_scope(
+            &crate::local::capabilities::default_manifest_path(),
+            &shared,
+            &crate::agents::wework_codex_home().join("plugins"),
+            &owned_root,
+            &owned_slug,
+            revoking,
+            require_local_auth,
+            account.as_ref(),
+        )
+    })
+    .await?;
+    scope.ensure_current()?;
+    Ok(selected.map(|id| ResolvedConnector {
+        id,
+        root,
+        slug,
+        scope,
+    }))
+}
+
+impl ResolvedConnector<'_> {
+    async fn payload(
+        &self,
+        action: &str,
+        target: &Value,
+        proof: Option<&AuthorizedAttempt>,
+    ) -> Result<Value, AuthError> {
+        let (id, slug) = (self.id, self.slug);
+        self.scope.ensure_current()?;
+        // Registration may have activated a different account since the login request.
+        let owned_slug = slug.to_owned();
+        let binding =
+            authorization::blocking(move || authorization::binding(id, &owned_slug)).await?;
+        self.scope.ensure_current()?;
+        let mut payload = json!({"installed_plugin_id":id,"connector_slug":slug,"action":action});
+        for (public, wire) in [
+            ("accountId", "account_id"),
+            ("connectionId", "connection_id"),
+        ] {
+            let value = target[public]
+                .as_str()
+                .or_else(|| binding.as_ref().and_then(|binding| binding[wire].as_str()));
+            if let Some(value) = value.filter(|value| !value.is_empty() && value.len() <= 256) {
+                payload[wire] = json!(value);
+            }
+        }
+        if let Some(proof) = proof {
+            proof.ensure_target(id, slug)?;
+            payload["account_id"] = json!(proof.account_id());
+            payload["authorization_attempt_id"] = json!(proof.attempt_id());
+        }
+        Ok(payload)
+    }
+
+    async fn exchange(
+        &self,
+        action: &str,
+        target: &Value,
+        proof: Option<&AuthorizedAttempt>,
+    ) -> Result<Value, AuthError> {
+        let payload = self.payload(action, target, proof).await?;
+        let response = self.send(payload, None).await?;
+        project_managed_response(&response, action)
+    }
+
+    async fn send(
+        &self,
+        payload: Value,
+        ticket: Option<watch::Receiver<()>>,
+    ) -> Result<Value, AuthError> {
+        self.scope.ensure_current()?;
+        let sender = super::broker::lifecycle_sender()?;
+        let (reply, result) = oneshot::channel();
+        sender
+            .try_send(Request {
+                projection: (payload["action"] == "status").then(|| StatusProjection {
+                    scope: self.scope.clone(),
+                    root: self.root.to_owned(),
+                    slug: self.slug.to_owned(),
+                    unbound_query: payload["account_id"].is_null()
+                        && payload["connection_id"].is_null(),
+                }),
+                payload,
+                account_scope: self.scope.account.clone(),
+                ticket,
+                reply,
+            })
+            .map_err(|_| AuthError("plugin_auth_broker_unavailable"))?;
+        let response = result
+            .await
+            .map_err(|_| AuthError("plugin_auth_backend_unavailable"))??;
+        self.scope.ensure_current()?;
+        Ok(response)
+    }
+}
+
+fn project_managed_response(response: &Value, action: &str) -> Result<Value, AuthError> {
     match response["status"].as_str() {
-        Some("ok") => Ok(Some(json!({"status": "ok"}))),
-        Some("need_login") => Ok(Some(json!({"status": "need_login"}))),
-        None if action == "status" && response["status"].is_null() => Ok(None),
+        Some(
+            "ok" | "need_login" | "refresh_required" | "refreshing" | "recovering"
+            | "waiting_source" | "error",
+        ) => {
+            let mut projected = json!({"status":response["status"]});
+            for field in ["managedState", "probeOutcome", "reasonCode", "actionScope"] {
+                if let Some(value) = response.get(field) {
+                    projected[field] = value.clone();
+                }
+            }
+            for (wire, public) in [
+                ("account_id", "accountId"),
+                ("connection_id", "connectionId"),
+                ("credential_expires_at", "credentialExpiresAt"),
+            ] {
+                if let Some(value) = response.get(wire) {
+                    projected[public] = value.clone();
+                }
+            }
+            Ok(projected)
+        }
+        None if action == "status" && response["status"].is_null() => Ok(json!({
+            "status":"need_login", "managedState":"needs_auth",
+            "probeOutcome":"reauth_required", "actionScope":"managed"
+        })),
         _ => Err(AuthError("plugin_auth_invalid_response")),
     }
 }
 
+/// Resolve a managed installation ID for any connector with `accountAuth`,
+/// without requiring `localAuth`.
+pub(crate) async fn installed_plugin_id_for_connector(
+    root: &Path,
+    slug: &str,
+) -> Result<Option<u64>, AuthError> {
+    Ok(bounded(resolve(root, slug, false, false))
+        .await?
+        .map(|connector| connector.id))
+}
+
+#[cfg(test)]
 fn installed_id_at(
     path: &Path,
     shared_plugins: &Path,
@@ -118,13 +476,38 @@ fn installed_id_at(
     slug: &str,
     revoking: bool,
 ) -> Result<Option<u64>, AuthError> {
+    installed_id_at_in_scope(
+        path,
+        shared_plugins,
+        codex_plugins,
+        root,
+        slug,
+        revoking,
+        true,
+        super::broker::account_scope().as_ref(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn installed_id_at_in_scope(
+    path: &Path,
+    shared_plugins: &Path,
+    codex_plugins: &Path,
+    root: &Path,
+    slug: &str,
+    revoking: bool,
+    require_local_auth: bool,
+    scope: Option<&Value>,
+) -> Result<Option<u64>, AuthError> {
     let root = root
         .canonicalize()
         .map_err(|_| AuthError("plugin_auth_invalid_package"))?;
     let plugin: Value = read_json(&root.join(".codex-plugin/plugin.json"))?;
     if !plugin["connectors"].as_array().is_some_and(|items| {
         items.iter().any(|item| {
-            item["slug"] == slug && item["accountAuth"].is_object() && item["localAuth"].is_object()
+            item["slug"] == slug
+                && item["accountAuth"].is_object()
+                && (!require_local_auth || item["localAuth"].is_object())
         })
     }) {
         return Ok(None);
@@ -138,12 +521,20 @@ fn installed_id_at(
     {
         return Ok(None);
     }
-    let manifest = read_json(path)?;
-    let entries = manifest["plugins"]
-        .as_object()
-        .ok_or(AuthError("plugin_auth_invalid_package"))?;
+    let snapshot = crate::local::capabilities::ManagedCapabilityManifest::new(path)
+        .load_installed_snapshot()
+        .map_err(|_| AuthError("plugin_auth_invalid_package"))?;
+    if !snapshot.manifest()["plugins"].is_object() {
+        return Err(AuthError("plugin_auth_invalid_package"));
+    }
     let mut matched = None;
-    for entry in entries.values() {
+    for entry in snapshot.plugin_candidates(&root, codex_plugins, plugin["name"].as_str()) {
+        // An author source remains local when this account does not own its link.
+        if entry["materialization"] == "author_source"
+            && super::author_source::require_scope(entry, scope).is_err()
+        {
+            continue;
+        }
         let package_matches =
             crate::local::plugin_catalog::managed_plugin_root(capabilities, shared_plugins, entry)
                 .ok()
@@ -151,7 +542,20 @@ fn installed_id_at(
                 == Some(&root);
         let runtime_matches =
             !package_matches && registered_runtime(entry, codex_plugins).as_ref() == Some(&root);
-        if !package_matches && !runtime_matches {
+        let author_matches = !package_matches
+            && author_source_matches(
+                path,
+                shared_plugins,
+                codex_plugins,
+                entry,
+                &root,
+                &plugin,
+                slug,
+            )?;
+        if !package_matches && !runtime_matches && !author_matches {
+            continue;
+        }
+        if author_matches && entry["enabled"] != true {
             continue;
         }
         if entry["managed"] != true {
@@ -168,16 +572,68 @@ fn installed_id_at(
         );
     }
     if let Some(id) = matched {
-        if entries
-            .values()
-            .filter(|entry| entry["installed_plugin_id"].as_u64() == Some(id))
-            .count()
-            != 1
-        {
-            return Err(AuthError("plugin_auth_invalid_package"));
-        }
+        snapshot
+            .installed_plugin(id)
+            .map_err(|_| AuthError("plugin_auth_invalid_package"))?
+            .ok_or(AuthError("plugin_auth_invalid_package"))?;
     }
     Ok(matched)
+}
+
+fn author_source_matches(
+    manifest: &Path,
+    shared_plugins: &Path,
+    codex_plugins: &Path,
+    entry: &Value,
+    root: &Path,
+    plugin: &Value,
+    slug: &str,
+) -> Result<bool, AuthError> {
+    if entry["materialization"] != "author_source"
+        || !entry["name"]
+            .as_str()
+            .zip(plugin["name"].as_str())
+            .is_some_and(|(slug, name)| {
+                crate::local::capabilities::personal_manifest_name_matches_slug(name, slug)
+            })
+    {
+        return Ok(false);
+    }
+    let codex_home = codex_plugins
+        .parent()
+        .ok_or(AuthError("plugin_auth_invalid_package"))?;
+    let Some(source) =
+        crate::local::capabilities::read_personal_author_source(manifest, codex_home, entry)
+            .map_err(|_| AuthError("plugin_auth_invalid_package"))?
+    else {
+        return Ok(false);
+    };
+    let owns_root = ["source_path", "runtime_path"].into_iter().any(|field| {
+        source[field]
+            .as_str()
+            .and_then(|path| Path::new(path).canonicalize().ok())
+            .as_deref()
+            == Some(root)
+    });
+    if source["installed"] != true || !owns_root {
+        return Ok(false);
+    }
+    // A disabled account link cannot publish credentials; ownership still permits local auth.
+    if entry["enabled"] != true {
+        return Ok(true);
+    }
+    let capabilities = manifest
+        .parent()
+        .ok_or(AuthError("plugin_auth_invalid_package"))?;
+    let trusted =
+        crate::local::plugin_catalog::managed_plugin_root(capabilities, shared_plugins, entry)
+            .map_err(|_| AuthError("plugin_auth_package_sync_required"))?;
+    if super::author_source::definition(root, slug)?
+        != super::author_source::definition(&trusted, slug)?
+    {
+        return Err(AuthError("plugin_auth_definition_mismatch"));
+    }
+    Ok(true)
 }
 
 fn registered_runtime(entry: &Value, codex_plugins: &Path) -> Option<std::path::PathBuf> {
@@ -203,402 +659,4 @@ fn read_json(path: &Path) -> Result<Value, AuthError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::local::backend::{EventHandler, LocalBackendConfig};
-    use std::{future::Future, path::PathBuf, pin::Pin, sync::Mutex};
-
-    type TransportFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
-
-    fn relocated_fixture(home: &Path) -> (PathBuf, PathBuf, PathBuf, Value) {
-        let capabilities = home.join("current/workbench/wework/test/capabilities");
-        let shared = home.join("current/workbench/shared/plugins");
-        let root = shared.join("a".repeat(64));
-        let legacy = home.join("removed-home/capabilities/store/plugins/mail");
-        for path in [&root, &legacy] {
-            fs::create_dir_all(path.join(".codex-plugin")).unwrap();
-            fs::write(
-                path.join(".codex-plugin/plugin.json"),
-                json!({"connectors":[
-                    {"slug":"mail","accountAuth":{},"localAuth":{}}
-                ]})
-                .to_string(),
-            )
-            .unwrap();
-        }
-        fs::remove_dir_all(home.join("removed-home")).unwrap();
-        fs::create_dir_all(&capabilities).unwrap();
-        let manifest_path = capabilities.join("manifest-v2.json");
-        let entry = json!({
-            "name": "mail", "marketplace": "wegent", "version": "1.0",
-            "store_path": legacy,
-            "checksum": format!("sha256:{}", "a".repeat(64)),
-            "installed_plugin_id": 42, "managed": true, "enabled": true
-        });
-        fs::write(
-            &manifest_path,
-            json!({"plugins":{"mail":entry}}).to_string(),
-        )
-        .unwrap();
-        (manifest_path, shared, root, entry)
-    }
-
-    #[test]
-    fn lifecycle_keeps_account_identity_when_the_recorded_home_is_removed() {
-        let temp = tempfile::tempdir().unwrap();
-        let codex_plugins = temp.path().join("agent/plugins");
-        let (manifest, shared, root, mut entry) = relocated_fixture(temp.path());
-
-        assert_eq!(
-            installed_id_at(&manifest, &shared, &codex_plugins, &root, "mail", false),
-            Ok(Some(42))
-        );
-        entry["enabled"] = json!(false);
-        fs::write(&manifest, json!({"plugins":{"mail":entry}}).to_string()).unwrap();
-
-        assert_eq!(
-            installed_id_at(&manifest, &shared, &codex_plugins, &root, "mail", false),
-            Err(AuthError("plugin_auth_invalid_package"))
-        );
-        assert_eq!(
-            installed_id_at(&manifest, &shared, &codex_plugins, &root, "mail", true),
-            Ok(Some(42))
-        );
-    }
-
-    #[test]
-    fn lifecycle_rejects_a_duplicated_installation_id_after_home_relocation() {
-        let temp = tempfile::tempdir().unwrap();
-        let codex_plugins = temp.path().join("agent/plugins");
-        let (manifest, shared, root, entry) = relocated_fixture(temp.path());
-        let mut duplicate = entry.clone();
-        duplicate["checksum"] = json!(format!("sha256:{}", "b".repeat(64)));
-        fs::write(
-            &manifest,
-            json!({"plugins":{"mail":entry,"different-package":duplicate}}).to_string(),
-        )
-        .unwrap();
-
-        assert_eq!(
-            installed_id_at(&manifest, &shared, &codex_plugins, &root, "mail", false),
-            Err(AuthError("plugin_auth_invalid_package"))
-        );
-    }
-
-    #[test]
-    fn lifecycle_rejects_historical_native_runtime_until_current_runtime_is_registered() {
-        let temp = tempfile::tempdir().unwrap();
-        let codex_plugins = temp.path().join("agent/plugins");
-        let (manifest, shared, root, mut entry) = relocated_fixture(temp.path());
-        let native = temp
-            .path()
-            .join("native/.codex/plugins/cache/wegent/mail/1.0");
-        let current = codex_plugins.join("cache/wegent/mail/1.0");
-        for runtime in [&native, &current] {
-            fs::create_dir_all(runtime.join(".codex-plugin")).unwrap();
-            fs::copy(
-                root.join(".codex-plugin/plugin.json"),
-                runtime.join(".codex-plugin/plugin.json"),
-            )
-            .unwrap();
-        }
-        entry["runtime"] = json!({"codex_link":native});
-        fs::write(&manifest, json!({"plugins":{"mail":entry}}).to_string()).unwrap();
-
-        assert_eq!(
-            installed_id_at(&manifest, &shared, &codex_plugins, &native, "mail", false),
-            Ok(None)
-        );
-        assert_eq!(
-            installed_id_at(&manifest, &shared, &codex_plugins, &current, "mail", false),
-            Ok(None)
-        );
-        assert_eq!(
-            installed_id_at(&manifest, &shared, &codex_plugins, &root, "mail", false),
-            Ok(Some(42))
-        );
-
-        entry["runtime"]["codex_link"] = json!(current);
-        fs::write(&manifest, json!({"plugins":{"mail":entry}}).to_string()).unwrap();
-
-        assert_eq!(
-            installed_id_at(&manifest, &shared, &codex_plugins, &current, "mail", false),
-            Ok(Some(42))
-        );
-        assert!(native.join(".codex-plugin/plugin.json").is_file());
-    }
-
-    #[test]
-    fn lifecycle_does_not_infer_the_shared_store_from_an_unrelated_requested_root() {
-        let temp = tempfile::tempdir().unwrap();
-        let codex_plugins = temp.path().join("agent/plugins");
-        let (manifest, shared, _, mut entry) = relocated_fixture(temp.path());
-        let unrelated = temp.path().join("unrelated/plugins").join("a".repeat(64));
-        fs::create_dir_all(unrelated.join(".codex-plugin")).unwrap();
-        fs::write(
-            unrelated.join(".codex-plugin/plugin.json"),
-            json!({"connectors":[
-                {"slug":"mail","accountAuth":{},"localAuth":{}}
-            ]})
-            .to_string(),
-        )
-        .unwrap();
-        entry["store_path"] = json!(unrelated);
-        fs::write(&manifest, json!({"plugins":{"mail":entry}}).to_string()).unwrap();
-
-        assert_eq!(
-            installed_id_at(
-                &manifest,
-                &shared,
-                &codex_plugins,
-                &unrelated,
-                "mail",
-                false
-            ),
-            Ok(None)
-        );
-    }
-
-    #[test]
-    fn lifecycle_resolves_relocated_shared_package_and_runtime_copy_by_exact_installation() {
-        let temp = tempfile::tempdir().unwrap();
-        let codex_plugins = temp.path().join("agent/plugins");
-        let capabilities = temp.path().join("workbench/wework/test/capabilities");
-        let shared = temp.path().join("workbench/shared/plugins");
-        let root = shared.join("a".repeat(64));
-        let runtime = codex_plugins.join("cache/wegent/mail/1.0");
-        for path in [&root, &runtime] {
-            fs::create_dir_all(path.join(".codex-plugin")).unwrap();
-            fs::write(
-                path.join(".codex-plugin/plugin.json"),
-                json!({"connectors":[
-                    {"slug":"mail","accountAuth":{},"localAuth":{}}
-                ]})
-                .to_string(),
-            )
-            .unwrap();
-        }
-        fs::create_dir_all(&capabilities).unwrap();
-        let manifest_path = capabilities.join("manifest.json");
-        let entry = json!({"store_path":root,"runtime":{"codex_link":runtime},
-            "checksum":format!("sha256:{}", "a".repeat(64)),
-            "name":"mail","marketplace":"wegent","version":"1.0",
-            "installed_plugin_id":42,"managed":true,"enabled":true});
-        fs::write(
-            &manifest_path,
-            json!({"plugins":{"mail":entry}}).to_string(),
-        )
-        .unwrap();
-        assert_eq!(
-            installed_id_at(
-                &manifest_path,
-                &shared,
-                &codex_plugins,
-                &root,
-                "mail",
-                false
-            ),
-            Ok(Some(42))
-        );
-        assert_eq!(
-            installed_id_at(
-                &manifest_path,
-                &shared,
-                &codex_plugins,
-                &runtime,
-                "mail",
-                false
-            ),
-            Ok(Some(42))
-        );
-        fs::write(
-            &manifest_path,
-            json!({"plugins":{"mail":entry,"duplicate":entry}}).to_string(),
-        )
-        .unwrap();
-        assert_eq!(
-            installed_id_at(
-                &manifest_path,
-                &shared,
-                &codex_plugins,
-                &root,
-                "mail",
-                false
-            ),
-            Err(AuthError("plugin_auth_invalid_package"))
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn lifecycle_rejects_symlinked_capabilities_manifest() {
-        let temp = tempfile::tempdir().unwrap();
-        let codex_plugins = temp.path().join("agent/plugins");
-        let root = temp.path().join("plugin");
-        fs::create_dir_all(root.join(".codex-plugin")).unwrap();
-        fs::write(
-            root.join(".codex-plugin/plugin.json"),
-            json!({"connectors":[
-                {"slug":"mail","accountAuth":{},"localAuth":{}}
-            ]})
-            .to_string(),
-        )
-        .unwrap();
-        let actual = temp.path().join("actual.json");
-        fs::write(&actual, json!({"plugins":{}}).to_string()).unwrap();
-        let manifest = temp.path().join("manifest.json");
-        std::os::unix::fs::symlink(actual, &manifest).unwrap();
-        assert_eq!(
-            installed_id_at(
-                &manifest,
-                &temp.path().join("shared/plugins"),
-                &codex_plugins,
-                &root,
-                "mail",
-                false
-            ),
-            Err(AuthError("plugin_auth_invalid_package"))
-        );
-    }
-
-    #[derive(Clone, Default)]
-    struct Transport(Arc<Mutex<Vec<Value>>>);
-
-    impl LocalBackendTransport for Transport {
-        fn connect<'a>(&'a self, _: &'a LocalBackendConfig) -> TransportFuture<'a, ()> {
-            Box::pin(async { Ok(()) })
-        }
-        fn disconnect<'a>(&'a self) -> TransportFuture<'a, ()> {
-            Box::pin(async { Ok(()) })
-        }
-        fn call<'a>(
-            &'a self,
-            event: &'a str,
-            payload: Value,
-            _: Duration,
-        ) -> TransportFuture<'a, Value> {
-            assert_eq!(event, "plugin.auth.local_lifecycle");
-            self.0.lock().unwrap().push(payload);
-            Box::pin(async { Ok(json!({"success":true,"status":"ok"})) })
-        }
-        fn emit<'a>(&'a self, _: &'a str, _: Value) -> TransportFuture<'a, ()> {
-            panic!("local lifecycle must use authenticated request/reply")
-        }
-        fn on(&self, _: &str, _: EventHandler) {
-            panic!("no subscription")
-        }
-
-        fn on_close(&self, _: crate::local::backend::ConnectionClosedHandler) {
-            panic!("no subscription")
-        }
-    }
-
-    #[tokio::test]
-    async fn lifecycle_is_native_only_and_stops_when_the_backend_disconnects() {
-        let transport = Transport::default();
-        let connected = Arc::new(AtomicBool::new(true));
-        let (cancel, receiver) = watch::channel(false);
-        let (sender, task) = start(
-            transport.clone(),
-            connected.clone(),
-            receiver,
-            mpsc::channel(16).0,
-        );
-        let payload = json!({"installed_plugin_id":42,"connector_slug":"mail","action":"logout"});
-        let (reply, response) = oneshot::channel();
-        sender
-            .send(Request {
-                payload: payload.clone(),
-                reply,
-            })
-            .await
-            .unwrap();
-        assert_eq!(response.await.unwrap().unwrap()["status"], "ok");
-        connected.store(false, Ordering::Release);
-        let (reply, response) = oneshot::channel();
-        sender
-            .send(Request {
-                payload: payload.clone(),
-                reply,
-            })
-            .await
-            .unwrap();
-        assert_eq!(
-            response.await.unwrap(),
-            Err(AuthError("plugin_auth_backend_unavailable"))
-        );
-        assert_eq!(*transport.0.lock().unwrap(), vec![payload]);
-        cancel.send_replace(true);
-        task.await.unwrap();
-    }
-
-    #[test]
-    fn managed_target_requires_exact_installation_and_only_revokes_disabled_packages() {
-        let home = tempfile::tempdir().unwrap();
-        let codex_plugins = home.path().join("agent/plugins");
-        let capabilities = home.path().join("capabilities");
-        let shared = home.path().join("shared/plugins");
-        let root = capabilities.join("store/plugins/mail");
-        fs::create_dir_all(root.join(".codex-plugin")).unwrap();
-        fs::write(
-            root.join(".codex-plugin/plugin.json"),
-            json!({"connectors":[
-                {"slug":"mail","accountAuth":{},"localAuth":{}},
-                {"slug":"legacy","localAuth":{}}
-            ]})
-            .to_string(),
-        )
-        .unwrap();
-        let manifest = |enabled| {
-            json!({"plugins":{"mail":{
-            "store_path":"store/plugins/mail","installed_plugin_id":42,"managed":true,"enabled":enabled
-        }}}).to_string()
-        };
-        fs::write(capabilities.join("manifest.json"), manifest(true)).unwrap();
-        assert_eq!(
-            installed_id_at(
-                &capabilities.join("manifest.json"),
-                &shared,
-                &codex_plugins,
-                &root,
-                "mail",
-                false
-            ),
-            Ok(Some(42))
-        );
-        assert_eq!(
-            installed_id_at(
-                &capabilities.join("manifest.json"),
-                &shared,
-                &codex_plugins,
-                &root,
-                "legacy",
-                false
-            ),
-            Ok(None)
-        );
-        fs::write(capabilities.join("manifest.json"), manifest(false)).unwrap();
-        assert_eq!(
-            installed_id_at(
-                &capabilities.join("manifest.json"),
-                &shared,
-                &codex_plugins,
-                &root,
-                "mail",
-                false
-            ),
-            Err(AuthError("plugin_auth_invalid_package"))
-        );
-        assert_eq!(
-            installed_id_at(
-                &capabilities.join("manifest.json"),
-                &shared,
-                &codex_plugins,
-                &root,
-                "mail",
-                true
-            ),
-            Ok(Some(42))
-        );
-    }
-}
+mod tests;

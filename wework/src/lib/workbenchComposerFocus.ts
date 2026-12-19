@@ -1,3 +1,5 @@
+import type { ModelOptions, UnifiedModel } from '@/types/api'
+
 export const WORKBENCH_NEW_CHAT_FOCUS_EVENT = 'wework:focus-new-chat-composer'
 export const WORKBENCH_NEW_CHAT_STARTED_EVENT = 'wework:new-chat-started'
 export const WORKBENCH_NEW_CHAT_REQUEST_EVENT = 'wework:request-new-chat'
@@ -5,6 +7,14 @@ export const WORKBENCH_COMPOSER_FOCUS_EVENT = 'wework:focus-composer'
 
 export interface WorkbenchComposerFocusDetail {
   scopeKey: string
+}
+
+export interface NewWorkbenchChatOptions {
+  initialInput?: string
+  standalone?: boolean
+  localDeviceId?: string
+  workspace?: { deviceId: string; path: string }
+  modelSelection?: { model: UnifiedModel; options: ModelOptions }
 }
 
 interface PendingWorkbenchComposerFocus {
@@ -17,16 +27,16 @@ const WORKBENCH_COMPOSER_FOCUS_TTL_MS = 2_000
 const WORKBENCH_COMPOSER_FOCUS_RETRY_MS = 16
 let pendingWorkbenchComposerFocus: PendingWorkbenchComposerFocus | null = null
 const pendingNewChatScopes = new Set<string>()
-let pendingWorkbenchNewChat = false
+let pendingWorkbenchNewChat: NewWorkbenchChatOptions | null = null
 
-export function requestWorkbenchNewChat() {
-  pendingWorkbenchNewChat = true
+export function requestWorkbenchNewChat(options: NewWorkbenchChatOptions = {}) {
+  pendingWorkbenchNewChat = options
   window.dispatchEvent(new Event(WORKBENCH_NEW_CHAT_REQUEST_EVENT))
 }
 
 export function consumeWorkbenchNewChatRequest() {
   const pending = pendingWorkbenchNewChat
-  pendingWorkbenchNewChat = false
+  pendingWorkbenchNewChat = null
   return pending
 }
 

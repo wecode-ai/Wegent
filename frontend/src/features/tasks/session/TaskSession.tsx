@@ -15,15 +15,23 @@ import React, {
   ReactNode,
 } from 'react'
 import type { Task } from '@/types/api'
+import { subtaskApis } from '@/apis/subtasks'
+import { useUser } from '@/features/common/UserContext'
 import { TaskStateMachine } from '@wegent/chat-core'
 import type {
   SyncOptions,
   TaskRecoveryReason,
+  TaskHistoryCursor,
   TaskStateMachineDeps,
   TaskStateSnapshot,
   UnifiedMessage,
 } from '@wegent/chat-core'
 import { MessageSyncer, useMessageSyncer } from './messageSyncer'
+import {
+  createMessageSendQueue,
+  type MessageSendQueue,
+  type PreparedChatSend,
+} from './messageSendQueue'
 import { useRuntimeSignalBridge } from './runtimeSignalBridge'
 import { TaskPuller, useTaskPuller } from './taskPuller'
 
@@ -43,6 +51,7 @@ export type TaskSession = Omit<
 > &
   MessageSession & {
     currentTaskId: number | null
+    messageSendQueue: MessageSendQueue<PreparedChatSend>
     taskState: TaskStateSnapshot | null
     messages: Map<string, UnifiedMessage>
     isStreaming: boolean
@@ -56,6 +65,11 @@ export type TaskSession = Omit<
       team?: Parameters<MessageSyncer['stopStream']>[2]
     ) => Promise<void>
     recoverCurrentTask: (reason?: TaskRecoveryReason) => Promise<void>
+    loadOlderHistory: (
+      taskId: number,
+      before: TaskHistoryCursor,
+      onBeforeMerge: () => void
+    ) => Promise<void>
     setMessageSyncOptions: (options?: SyncOptions) => void
   }
 
@@ -64,6 +78,8 @@ const TaskSessionContext = createContext<TaskSession | null>(null)
 export { TaskSessionContext }
 
 export function TaskSessionProvider({ children }: { children: ReactNode }) {
+  const userId = useUser().user?.id
+  const messageSendQueue = useMemo(() => createMessageSendQueue<PreparedChatSend>(), [userId])
   const taskPuller = useTaskPuller()
   const {
     pullTaskDetail,
@@ -253,6 +269,19 @@ export function TaskSessionProvider({ children }: { children: ReactNode }) {
     return selectedTask?.id && selectedTask.id > 0 ? selectedTask.id : null
   }, [selectedTask?.id])
 
+  const loadOlderHistory = useCallback<TaskSession['loadOlderHistory']>(
+    async (taskId, before, onBeforeMerge) => {
+      const machine = machineRef.current
+      if (machine?.getState().taskId !== taskId) return
+
+      const page = await subtaskApis.listOlderHistory(taskId, before)
+      if (machineRef.current === machine) {
+        machine.prependHistory(before, page.items, page.has_more, onBeforeMerge)
+      }
+    },
+    []
+  )
+
   const value = useMemo<TaskSession>(() => {
     const {
       writeSelectedTask: _writeSelectedTask,
@@ -264,6 +293,7 @@ export function TaskSessionProvider({ children }: { children: ReactNode }) {
     return {
       ...publicTaskPuller,
       currentTaskId,
+      messageSendQueue,
       selectTask,
       sendMessage: messageSyncer.sendMessage,
       stopStream,
@@ -275,10 +305,13 @@ export function TaskSessionProvider({ children }: { children: ReactNode }) {
       runtime: taskState?.runtime ?? null,
       derived: taskState?.derived ?? null,
       recoverCurrentTask,
+      loadOlderHistory,
       setMessageSyncOptions,
     }
   }, [
     currentTaskId,
+    loadOlderHistory,
+    messageSendQueue,
     messageSyncer,
     recoverCurrentTask,
     selectTask,

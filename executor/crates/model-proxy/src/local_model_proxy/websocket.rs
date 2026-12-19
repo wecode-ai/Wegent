@@ -4,6 +4,7 @@
 
 use axum::extract::ws::{Message as ClientMessage, WebSocket, WebSocketUpgrade};
 use futures_util::SinkExt;
+use tokio::sync::Semaphore;
 use tokio_tungstenite::{
     tungstenite::{
         handshake::{client::generate_key, derive_accept_key},
@@ -21,10 +22,15 @@ use super::{
 
 const TIMING_HEADER: &str = "x-responsesapi-include-timing-metrics";
 const UPSTREAM_TIMING_EVENT: &str = "responsesapi.websocket_timing";
+// Upgraded sockets can outlive both the HTTP admission slot and the active turn.
+static WEBSOCKET_CAPACITY: Semaphore = Semaphore::const_new(32);
 
 fn supports_websocket(upstream: &LocalModelProxyUpstream) -> bool {
     upstream.uses_native_chatgpt_auth()
-        && upstream.codex_request_mode == CodexRequestMode::Passthrough
+        && matches!(
+            upstream.codex_request_mode,
+            CodexRequestMode::Passthrough | CodexRequestMode::OfficialSubscription
+        )
 }
 
 pub(super) async fn handle_upgrade(
@@ -40,12 +46,15 @@ pub(super) async fn handle_upgrade(
         registry
             .routes
             .get(&token)
-            .filter(|route| supports_websocket(&route.upstream))
+            .filter(|route| !route.harness && supports_websocket(&route.upstream))
             .map(|route| route.upstream.clone())
     }
     // Codex handles 426 by switching to POST. POST can recover a persisted
     // route token using the thread identity in its body.
     .ok_or_else(|| upgrade_required("This model route requires HTTP POST"))?;
+    let permit = WEBSOCKET_CAPACITY
+        .try_acquire()
+        .map_err(|_| upgrade_required("Responses WebSocket capacity is full. Use HTTP POST."))?;
     let started_at = Instant::now();
     let client = proxy_client_builder(upstream.proxy_url.as_deref())?
         .redirect(reqwest::redirect::Policy::none())
@@ -133,7 +142,10 @@ pub(super) async fn handle_upgrade(
         .max_frame_size(MAX_REQUEST_BODY_BYTES)
         .on_upgrade({
             let upstream = upstream.clone();
-            move |socket| relay(socket, remote, token, headers, upstream, trace_enabled)
+            move |socket| async move {
+                let _permit = permit;
+                relay(socket, remote, token, headers, upstream, trace_enabled).await;
+            }
         });
     forward_official_response_headers(&upstream, &upstream_headers, response.headers_mut());
     Ok(response)
@@ -385,7 +397,10 @@ async fn prepare_create(
         }
         .into());
     }
-    let authorized = authorize_request(token, text.as_bytes())?;
+    let identity = request
+        .get("client_metadata")
+        .and_then(RequestThreadIdentity::from_metadata);
+    let authorized = authorize_request(token, text.as_bytes(), identity.as_ref())?;
     if !supports_websocket(&authorized.upstream)
         || authorized.upstream.resolved_request_url() != connected_upstream.resolved_request_url()
         || authorized.upstream.proxy_url != connected_upstream.proxy_url
@@ -412,14 +427,8 @@ async fn prepare_create(
     let body = String::from_utf8(prepared.body)
         .map_err(|_| bad_gateway("Invalid Responses WebSocket payload"))?;
     let previous_response_id = request.get("previous_response_id").and_then(Value::as_str);
-    if previous_response_id.is_some()
-        && body != text
-        && serde_json::from_str::<Value>(&body).ok().map(|body| {
-            body.get("previous_response_id").and_then(Value::as_str) == previous_response_id
-        }) != Some(true)
-    {
-        // Removing the response ID from a delta would turn it into a request
-        // with missing history. Codex retries with the full input on this error.
+    if previous_response_id.is_some() && authorized.model_routing.model_switched {
+        // Codex must replay full history when a delta belongs to a different model.
         return Err(RequestError {
             error: HttpError {
                 status: StatusCode::BAD_REQUEST,
@@ -766,7 +775,8 @@ mod tests {
         }))
         .unwrap()
         .unwrap();
-        let token = register("websocket-switch-delta", upstream.clone());
+        let token = register("websocket-switch-delta", upstream);
+        let connected_upstream = registry().lock().unwrap().routes[&token].upstream.clone();
         bind_thread(&token, "ws-switch-thread").unwrap();
         mark_model_switch(&token);
         let mut thread = None;
@@ -774,7 +784,7 @@ mod tests {
         request["previous_response_id"] = json!("resp_foreign");
         let Err(error) = prepare_create(
             &token,
-            &upstream,
+            &connected_upstream,
             &HeaderMap::new(),
             &mut thread,
             &request.to_string(),

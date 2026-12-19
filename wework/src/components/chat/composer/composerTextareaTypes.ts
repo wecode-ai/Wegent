@@ -12,6 +12,7 @@ export type ComposerTextareaProps = Omit<
   ComposerAutocompleteInputProps<CloudProject, ConversationMentionCandidate>,
   'translate' | 'workspaceTarget' | 'workspaceFileApi'
 > & {
+  bindDesktopComposer?: boolean
   workspaceTarget?: WorkspaceTarget | null
   workspaceFileApi?: WorkspaceFileApi
 }

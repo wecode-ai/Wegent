@@ -29,6 +29,10 @@ export interface ProjectConfig {
   modelSelection?: ModelSelectionConfig | null
 }
 
+export interface CloudDeviceUpgradeReminderInfo {
+  target_version: string
+}
+
 export interface DeviceInfo {
   id: number
   device_id: string
@@ -47,6 +51,7 @@ export interface DeviceInfo {
   executor_version?: string | null
   latest_version?: string | null
   update_available?: boolean
+  cloud_upgrade_reminder?: CloudDeviceUpgradeReminderInfo
   error?: string | null
   bind_shell?: 'claudecode' | 'openclaw' | string
   client_ip?: string | null
@@ -60,6 +65,8 @@ export interface DeviceInfo {
 }
 
 export interface DeviceRuntimeRoute {
+  /** Source device record before routes for the same runtime are merged. */
+  record_id?: number
   kind: DeviceRuntimeRouteKind
   device_id: string
   runtime_device_id: string
@@ -127,6 +134,7 @@ export interface RuntimeProjectEditingCapability {
 
 export interface RuntimeFeatureSet {
   schemaVersion: number
+  codexAvailable?: boolean
   connectionEvents?: { protocolVersion: number } | null
   remoteTaskAccess?: { version: number; enabled: boolean; taskCreation?: boolean } | null
   interactiveSessions?: RuntimeInteractiveSessionCapability | null

@@ -251,6 +251,34 @@
     {
       "key": "stand_in.dispatch",
       "action": "dispatch",
+      "failureCodes": [
+        "agent_device_conflict",
+        "agent_model_conflict",
+        "assignment_already_handled",
+        "assignment_claimed",
+        "bad_request",
+        "cloud_request_failed",
+        "cloud_response_invalid",
+        "cloud_unavailable",
+        "forbidden",
+        "invalid_assignment",
+        "model_reasoning_unavailable",
+        "model_unavailable",
+        "permission_denied",
+        "runtime_task_save_failed",
+        "source_removed",
+        "stand_in_agent_unavailable",
+        "stand_in_busy",
+        "stand_in_settings",
+        "stand_in_start_failed",
+        "stand_in_team_missing",
+        "stand_in_workspace_unavailable",
+        "task_device_mismatch",
+        "unauthorized",
+        "unknown",
+        "workspace_unavailable",
+        "wrong_device"
+      ],
       "name": {
         "zh-CN": "派发助理工作",
         "en": "Dispatch stand-in work"
@@ -383,6 +411,11 @@
           "name": "executor_location",
           "type": "enum",
           "values": ["local", "cloud", "remote", "unknown"]
+        },
+        {
+          "name": "assistant_key",
+          "type": "string",
+          "maxLength": 64
         }
       ]
     },
@@ -484,6 +517,72 @@
           "name": "executor_location",
           "type": "enum",
           "values": ["local", "cloud", "remote", "unknown"]
+        }
+      ]
+    },
+    {
+      "key": "stand_in.message_received",
+      "eventName": "stand_in_message_received",
+      "name": {
+        "zh-CN": "助理收到消息",
+        "en": "Stand-in received a message"
+      },
+      "description": {
+        "zh-CN": "助理收到消息",
+        "en": "Stand-in received a message"
+      },
+      "publicProperties": [
+        {
+          "name": "domain",
+          "type": "enum",
+          "values": ["stand_in"]
+        },
+        {
+          "name": "channel",
+          "type": "enum",
+          "values": [
+            "conversation",
+            "project_comment",
+            "dingtalk",
+            "email",
+            "github",
+            "gitlab",
+            "telegram",
+            "weibo"
+          ]
+        }
+      ]
+    },
+    {
+      "key": "stand_in.message_sent",
+      "eventName": "stand_in_message_sent",
+      "name": {
+        "zh-CN": "助理发出消息",
+        "en": "Stand-in sent a message"
+      },
+      "description": {
+        "zh-CN": "助理发出消息",
+        "en": "Stand-in sent a message"
+      },
+      "publicProperties": [
+        {
+          "name": "domain",
+          "type": "enum",
+          "values": ["stand_in"]
+        },
+        {
+          "name": "channel",
+          "type": "enum",
+          "values": [
+            "conversation",
+            "project_comment",
+            "dingtalk",
+            "email",
+            "github",
+            "gitlab",
+            "telegram",
+            "weibo"
+          ]
         }
       ]
     }

@@ -1,8 +1,9 @@
-import { useIssueOutsideAssignee } from './useIssueOutsideAssignee'
+import { inactiveRecipientError, useIssueAssigneeController } from './useIssueAssigneeController'
 import { useIssueDetailAttachmentActions } from './useIssueDetailAttachmentActions'
 import { useIssueDescriptionOverflow } from './useIssueDescriptionOverflow'
+import { IssueDescriptionLoadContext } from './IssueDescriptionLoad'
 import { useIssuePendingFiles } from './issuePendingFiles'
-import { useElementGeometry, useEditorFocusRequest } from '../dom-events'
+import { useEditorFocusRequest } from '../dom-events'
 import { useIssueDetailCollections } from './useIssueDetailCollections'
 import { useCommentChildIssue } from './useCommentChildIssue'
 import { composerMarkdownText } from '../composer/composerMarkdownParser'
@@ -14,6 +15,7 @@ import { runnerEnvironmentError } from '../execution-environment/runnerEnvironme
 import { collectProjectTags } from '../project-board/projectTags'
 import {
   useCallback,
+  useContext,
   useId,
   useMemo,
   useRef,
@@ -33,9 +35,8 @@ import {
   type SharedIssueDetailCreateInput,
 } from './index'
 import { issueDraftFromText } from '../issueDraft'
-import { canAssignCollaborationIssue, canManageCollaborationIssueSecurity } from '../permissions'
+import { canManageCollaborationIssueSecurity } from '../permissions'
 import { markdownAttachmentRows } from './attachmentMarkdown'
-import { useIssueAssigneeResources } from './useIssueAssigneeResources'
 import { useIssueCreation } from './useIssueCreation'
 import {
   issueEditorStatuses,
@@ -49,6 +50,7 @@ import {
   type AttachmentRow,
   type TodoEditorProps,
 } from './issueEditorSupport'
+
 export function useSharedIssueDetailModel(props: TodoEditorProps) {
   const { allItems, onClose } = props
   const editorPort = props.port
@@ -63,6 +65,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   const canStartWork = !isCreate && props.canStartWork !== false && Boolean(props.onCreateTask)
   const editable = (isCreate && !props.closeDisabled) || editProps?.editable === true
   const workspacePanel = props.presentation === 'workspace-panel'
+  const createModal = isCreate && !workspacePanel && props.presentation !== 'embedded'
   const readFirst = workspacePanel && props.readFirst === true && !isCreate
   const showPanelControls = props.showPanelControls !== false
   const showFullscreenControl = props.showFullscreenControl !== false
@@ -72,15 +75,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   const project = createProps?.project ?? editProps?.project
   const [commentChildren, setCommentChildren] = useState<CloudLoopItem[]>([])
 
-  const createCommentChild = useCommentChildIssue({
-    port: editorPort,
-    project,
-    parent: item,
-    resolveTarget: resolveAssigneeTarget,
-    assign: persistAssignee,
-    onCreated: child =>
-      setCommentChildren(current => [...current.filter(value => value.id !== child.id), child]),
-  })
   const statusOptions = issueEditorStatuses(
     project?.board_config?.statuses,
     t,
@@ -113,6 +107,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   )
   const {
     draft: issueDraft,
+    getDescriptionBase,
     getDraft,
     setField: setIssueDraftField,
     dirty: issueDirty,
@@ -159,11 +154,83 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   }
   const setTitle = (value: SetStateAction<string>) => setDraftField('title', value)
   const setDescription = (value: SetStateAction<string>) => setDraftField('description', value)
-  const [notifyAssignee, setNotifyAssignee] = useState(true)
+  const collections = useIssueDetailCollections(props)
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const assigneeController = useIssueAssigneeController({
+    props,
+    item,
+    project,
+    editorPort,
+    collections,
+    fieldSaves,
+    assigneeTarget,
+    setIssueDraftField,
+    setDraftField,
+    getDraft,
+    setSaveError,
+    t,
+  })
+  const createCommentChild = useCommentChildIssue({
+    port: editorPort,
+    project,
+    parent: item,
+    resolveTarget: assigneeController.resolveAssigneeTarget,
+    assign: assigneeController.persistAssignee,
+    onCreated: child =>
+      setCommentChildren(current => [...current.filter(value => value.id !== child.id), child]),
+  })
+
+  function saveScheduleRange(start: string, due: string) {
+    if (!item || !editable || isScheduleRangeInvalid(start, due)) return
+    void fieldSaves.save('schedule', source => {
+      const convert = (
+        value: string,
+        original: string | null,
+        from: typeof todoDueDateFromSource,
+        to?: (value: string, context: DueDateSourceContext) => string
+      ) =>
+        value
+          ? (to?.(value, {
+              sourceValue: original,
+              sourceInputValue: from(original),
+            }) ?? value)
+          : null
+      return persistIssueDetailFields(
+        source,
+        {
+          start_at: convert(
+            start,
+            source.start_at ?? null,
+            extensions?.startDateFromSource ?? todoDueDateFromSource,
+            extensions?.startDateToSource
+          ),
+          due_at: convert(
+            due,
+            source.due_at,
+            extensions?.dueDateFromSource ?? todoDueDateFromSource,
+            extensions?.dueDateToSource
+          ),
+        },
+        editorPort.issues
+      )
+    })
+  }
+
+  function setScheduleRange(nextStart: string, nextDue: string) {
+    setDraftField('startDate', nextStart)
+    setDraftField('dueDate', nextDue)
+    saveScheduleRange(nextStart, nextDue)
+  }
+
   function changeProperty<K extends keyof IssueDetailDraftValue>(
     field: K,
     value: SetStateAction<IssueDetailDraftValue[K]>
   ) {
+    if (field === 'assigneeTarget') {
+      assigneeController.saveAssigneeProperty(value as SetStateAction<IssueAssigneeTarget>)
+      return
+    }
     const next =
       typeof value === 'function'
         ? (value as (current: IssueDetailDraftValue[K]) => IssueDetailDraftValue[K])(
@@ -171,70 +238,11 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
           )
         : value
     setDraftField(field, next)
-    if (
-      !item ||
-      (!editable && field !== 'assigneeTarget') ||
-      (field === 'assigneeTarget' && !canAssign)
-    )
-      return
-    if (field === 'assigneeTarget') {
-      void fieldSaves.save(field, async source => {
-        let updated
-        try {
-          updated = await persistAssignee(source, next as IssueAssigneeTarget, notifyAssignee)
-        } catch (error) {
-          const latest = fieldSaves.getSource() ?? item
-          if (runnerEnvironmentError(error, t) && latest?.id === source.id)
-            setIssueDraftField('assigneeTarget', current =>
-              current === next ? issueAssigneeTarget(latest) : current
-            )
-          throw error
-        }
-        if ((fieldSaves.getSource() ?? item)?.id === source.id) {
-          setIssueDraftField('assigneeTarget', current =>
-            current === next ? issueAssigneeTarget(updated) : current
-          )
-        }
-        return updated
-      })
-      return
-    }
+    if (!item || !editable) return
     if (field === 'startDate' || field === 'dueDate') {
       const start = field === 'startDate' ? (next as string) : startDate
       const due = field === 'dueDate' ? (next as string) : dueDate
-      if (isScheduleRangeInvalid(start, due)) return
-      void fieldSaves.save('schedule', source => {
-        const convert = (
-          value: string,
-          original: string | null,
-          from: typeof todoDueDateFromSource,
-          to?: (value: string, context: DueDateSourceContext) => string
-        ) =>
-          value
-            ? (to?.(value, {
-                sourceValue: original,
-                sourceInputValue: from(original),
-              }) ?? value)
-            : null
-        return persistIssueDetailFields(
-          source,
-          {
-            start_at: convert(
-              start,
-              source.start_at ?? null,
-              extensions?.startDateFromSource ?? todoDueDateFromSource,
-              extensions?.startDateToSource
-            ),
-            due_at: convert(
-              due,
-              source.due_at,
-              extensions?.dueDateFromSource ?? todoDueDateFromSource,
-              extensions?.dueDateToSource
-            ),
-          },
-          editorPort.issues
-        )
-      })
+      saveScheduleRange(start, due)
       return
     }
     const key = field === 'parentId' ? 'parent_id' : field
@@ -279,7 +287,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
       : null
   )
   const { files: pendingFiles, fileId: pendingFileId } = pendingAttachments
-  const collections = useIssueDetailCollections(props)
   const {
     deliveries,
     setDeliveries,
@@ -292,7 +299,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     projectMembers,
     projectAgents,
     projectGroups,
-    wegentTeams,
     refreshExecutionArtifacts,
     openDelivery,
   } = collections
@@ -316,18 +322,17 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
       {t('todo.collaborators_unavailable', '此项目暂不支持编辑参与者')}
     </span>
   ) : null
-  const outside = useIssueOutsideAssignee(props, item, projectMembers)
   const [collaboratorBusy, setCollaboratorBusy] = useState(false)
   const [collaboratorError, setCollaboratorError] = useState<string | null>(null)
   const [descriptionExpanded, setDescriptionExpanded] = useState(false)
   const [expandedRailSections, setExpandedRailSections] = useState<Record<string, boolean>>({})
-  const [saving, setSaving] = useState(false)
-  const [saveError, setSaveError] = useState<string | null>(null)
   const descriptionDirty = Boolean(
     item &&
     description !==
       (extensions?.normalizeDescription ?? ((value: string) => value))(item.description ?? '')
   )
+  const descriptionLoad = useContext(IssueDescriptionLoadContext)
+  const descriptionBodyMissing = descriptionLoad?.issueId === item?.id && descriptionLoad?.bodyMissing
   const savingDescription = fieldSaves.pendingFields.has('description')
   const titleScope = `${isCreate ? 'create' : 'edit'}:${project?.id ?? ''}:${item?.id ?? ''}`
   const [invalidTitleScope, setInvalidTitleScope] = useState<string | null>(null)
@@ -353,12 +358,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     )
   }
 
-  const workspaceAgents = useIssueAssigneeResources(
-    editorPort,
-    item?.invited_only ? undefined : project,
-    setSaveError,
-    item?.assignee_agent_id
-  )
   const [fullScreen, setFullScreen] = useState(false)
   const [assignmentChainOpen, setAssignmentChainOpen] = useState(false)
   const [assignmentChainTrigger, setAssignmentChainTrigger] = useState<HTMLButtonElement | null>(
@@ -367,22 +366,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   const [statusHistoryOpen, setStatusHistoryOpen] = useState(false)
   const [statusHistoryAnchor, setStatusHistoryTrigger] = useState<HTMLButtonElement | null>(null)
   const detailScrollRef = useRef<HTMLDivElement>(null)
-  const personalTaskActionRef = useRef<HTMLButtonElement>(null)
-  const canPinPersonalTaskAction = Boolean(
-    workspacePanel && item && props.onCreateTask && extensions?.renderPersonalTaskAction
-  )
-
-  const personalTaskGeometry = useElementGeometry(
-    [personalTaskActionRef, detailScrollRef],
-    canPinPersonalTaskAction
-  )
-  const [personalAnchor, personalRoot] = personalTaskGeometry?.elements ?? []
-  const personalTaskActionPinned = Boolean(
-    canPinPersonalTaskAction &&
-    personalAnchor &&
-    personalRoot &&
-    personalAnchor.bottom <= personalRoot.top
-  )
   const titleRef = useIssueTitleSize({
     value: title,
     issueId: item?.id ?? null,
@@ -412,12 +395,12 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
 
   const beginContentEditing = useCallback(
     (target: 'title' | 'description') => {
-      if (!readFirst || !editable || editingContent) return
+      if (!readFirst || !editable || editingContent || descriptionBodyMissing) return
       setContentFocusRequest({ target })
       setDescriptionExpanded(true)
       setEditingContent(true)
     },
-    [editable, editingContent, readFirst, setDescriptionExpanded, setEditingContent]
+    [descriptionBodyMissing, editable, editingContent, readFirst]
   )
 
   const contentFocusTarget = useMemo(
@@ -486,20 +469,35 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     ]
   }, [props.initialTaskBindings, tasks])
 
-  const availableCollaborators = projectMembers.filter(
-    member => !collaborators.some(collaborator => collaborator.user_id === member.user_id)
-  )
   const excludedParentIds = item ? descendantIds(allItems, item.id) : new Set<string>()
   if (item) excludedParentIds.add(item.id)
   const parentOptions = allItems.filter(candidate => !excludedParentIds.has(candidate.id))
-  const childItems = item
-    ? [
-        ...new Map([...commentChildren, ...allItems].map(child => [child.id, child])).values(),
-      ].filter(
-        candidate =>
-          candidate.parent_id === item.id && candidate.cloud_project_id === item.cloud_project_id
-      )
-    : []
+  const childIssueId = item?.id
+  const childIssueProjectId = item?.cloud_project_id
+  const { childItems, childProgress } = useMemo(() => {
+    const childItems: CloudLoopItem[] = []
+    const childProgress = { approval: 0, active: 0, idle: 0, done: 0 }
+    if (!childIssueId) return { childItems, childProgress }
+
+    const byId = new Map<string, CloudLoopItem>()
+    for (const child of commentChildren) byId.set(child.id, child)
+    for (const child of allItems) byId.set(child.id, child)
+    for (const child of byId.values()) {
+      if (
+        child.parent_id !== childIssueId ||
+        child.cloud_project_id !== childIssueProjectId ||
+        (workspacePanel && child.can_view_detail === false)
+      ) {
+        continue
+      }
+      childItems.push(child)
+      if (child.status === 'completed') childProgress.done++
+      else if (child.status === 'in_progress' || child.status === 'in_review')
+        childProgress.active++
+      else childProgress.idle++
+    }
+    return { childItems, childProgress }
+  }, [allItems, commentChildren, childIssueId, childIssueProjectId, workspacePanel])
   const itemHasActiveTask = item ? (extensions?.isExecutionActive?.(item) ?? false) : false
   const displayedTasks = props.showCurrentTaskOnly
     ? itemHasActiveTask
@@ -565,35 +563,8 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   const statusLabel =
     statusOptions.find(option => option.id === status)?.name ?? t('todo.not_set', '未设置')
   const parentItem = allItems.find(candidate => candidate.id === parentId)
-  const assignee = projectMembers.find(member => assigneeTarget === `user:${member.user_id}`)
-  const assigneeAgent = projectAgents.find(agent => assigneeTarget === `agent:${agent.id}`)
-  const assigneeResource = workspaceAgents.find(agent => assigneeTarget === `resource:${agent.id}`)
-  const assigneeTeam = wegentTeams.find(team => assigneeTarget === `team:${team.id}`)
-  const assigneeGroup = projectGroups.find(group => assigneeTarget === `group:${group.id}`)
-  const assigneeName =
-    assigneeGroup?.name ||
-    assigneeTeam?.displayName ||
-    assigneeTeam?.name ||
-    assigneeAgent?.name ||
-    assigneeResource?.name ||
-    assignee?.user_name ||
-    (item && assigneeTarget && assigneeTarget === issueAssigneeTarget(item)
-      ? assigneeTarget.startsWith('group:')
-        ? item.assignee_group_name
-        : assigneeTarget.startsWith('team:')
-          ? item.assignee_team_name
-          : assigneeTarget.startsWith('agent:')
-            ? item.assignee_agent_name
-            : item.assignee_name
-      : null) ||
-    (assigneeTarget ? assigneeTarget.slice(assigneeTarget.indexOf(':') + 1) : null)
-  const canAssign =
-    props.canAssign ??
-    (item?.invited_only === true ||
-      (project !== undefined &&
-        (item === null || item.can_view_detail !== false) &&
-        canAssignCollaborationIssue(project)))
-  const commentActions =
+  const { canAssign } = assigneeController
+  const boardCommentActions =
     item && editProps && (editable || canAssign)
       ? createIssueCommentActions({
           issue: item,
@@ -604,7 +575,8 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
           editable,
           canAssign,
           currentUserId: props.currentUserId ?? project?.current_user_id,
-          confirmAssignee: target => outside.confirmOutsideTarget(target as IssueAssigneeTarget),
+          confirmAssignee: target =>
+            assigneeController.confirmOutsideTarget(target as IssueAssigneeTarget),
           issues: editorPort.issues,
           onUpdated: updated => {
             if (collections.isActive()) editProps.onUpdated(updated)
@@ -612,16 +584,26 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
           translate: t,
         })
       : undefined
+  const commentActions = boardCommentActions && {
+    ...boardCommentActions,
+    async move(target: string) {
+      if (!boardCommentActions.assigneeMoves?.includes(target))
+        return boardCommentActions.move(target)
+      return assigneeController.runIssueAssignment(async owner => {
+        const result = await boardCommentActions.move(target)
+        if (result !== false) assigneeController.completeIssueAssignment(owner)
+        return result
+      })
+    },
+  }
   const canManageIssueSecurity =
     project !== undefined && canManageCollaborationIssueSecurity(project)
-  const assigneeChanged = item !== null && assigneeTarget !== issueAssigneeTarget(item)
-  const creator =
-    item?.created_by_user_name ||
-    (item && item.created_by_user_id === editProps?.project?.current_user_id
-      ? editProps?.project?.current_user_name
-      : item
-        ? memberNameById(projectMembers, item.created_by_user_id)
-        : null)
+  const creator = item
+    ? item.created_by_user_name ||
+      (item.created_by_user_id === project?.current_user_id ? project.current_user_name : null) ||
+      memberNameById(projectMembers, item.created_by_user_id) ||
+      (item.created_by_user_id > 0 ? `#${item.created_by_user_id}` : '—')
+    : null
   const createTitle = title.trim() || issueDraftFromText(description).title
 
   async function submitCreate(notifyAssignee = true) {
@@ -634,7 +616,10 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
         await props.draftForm.submit(getDraft())
       } catch (cause) {
         if (collections.isActive())
-          setSaveError(cause instanceof Error ? cause.message : t('todo.save_issue_failed'))
+          setSaveError(
+            inactiveRecipientError(cause, t)?.message ??
+              (cause instanceof Error ? cause.message : t('todo.save_issue_failed'))
+          )
       } finally {
         if (collections.isActive()) setSaving(false)
       }
@@ -680,7 +665,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     const create = async (
       overrides: Partial<SharedIssueDetailCreateInput> = {}
     ): Promise<CloudLoopItem> => {
-      const target = await resolveAssigneeTarget(assigneeTarget)
+      const target = await assigneeController.resolveAssigneeTarget(assigneeTarget)
       if (!collections.isActive()) throw new Error('Issue editor scope changed')
       const progress = await creation.create(
         props.project.id,
@@ -692,7 +677,20 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
       // Human ownership must be part of creation so task.created automation
       // cannot start AI work before a follow-up assignment reaches the server.
       if (progress.syncAssignee && target !== issueAssigneeTarget(created)) {
-        created = await persistAssignee(created, target, notifyAssignee)
+        try {
+          created = await assigneeController.persistAssignee(created, target, notifyAssignee)
+        } catch (cause) {
+          if (!(cause instanceof Error && cause.name === 'RunnerSelectionCancelled')) throw cause
+          if (collections.isActive()) {
+            setSaveError(
+              t(
+                'todo.created_assignment_cancelled',
+                '任务已创建，已取消指派。重新提交可继续指派同一任务。'
+              )
+            )
+          }
+          return created
+        }
       }
       if (!collections.isActive()) return created
       await creation.upload(created.id, pendingFiles)
@@ -719,61 +717,22 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
       })
       if (handled) return
       setSaveError(
-        cause instanceof Error ? cause.message : t('todo.create_issue_failed', '创建任务失败')
+        inactiveRecipientError(cause, t)?.message ??
+          (cause instanceof Error ? cause.message : t('todo.create_issue_failed', '创建任务失败'))
       )
     } finally {
       setSaving(false)
     }
   }
 
-  async function resolveAssigneeTarget(target: IssueAssigneeTarget): Promise<IssueAssigneeTarget> {
-    if (!target.startsWith('resource:')) return target
-    if (!project || !editorPort.agentResources) throw new Error('Workspace Agent is not available')
-    if (!collections.isActive()) throw new Error('Issue editor scope changed')
-    const id = await editorPort.agentResources.bind(project, target.slice(9))
-    return `agent:${id}`
-  }
-
-  async function persistAssignee(
-    source: CloudLoopItem,
-    selectedTarget: IssueAssigneeTarget,
-    shouldNotify: boolean
-  ): Promise<CloudLoopItem> {
-    const target = await resolveAssigneeTarget(selectedTarget)
-    if (!collections.isActive()) throw new Error('Issue editor scope changed')
-    if (!target)
-      return editorPort.issues.update(source.id, {
-        version: source.version,
-        assignee_user_id: null,
-        assignee_agent_id: null,
-        assignee_team_id: null,
-        ...(source.assignee_group_id ? { assignee_group_id: null } : {}),
-      })
-    if (target.startsWith('group:')) {
-      return editorPort.issues.update(source.id, {
-        version: source.version,
-        assignee_group_id: target.slice(6),
-      })
-    }
-    const { assigneeUserId, assigneeAgentId, assigneeTeamId } = parseIssueAssigneeTarget(target)
-    return editorPort.issues.update(source.id, {
-      version: source.version,
-      ...(assigneeUserId == null
-        ? assigneeAgentId == null
-          ? { assignee_team_id: assigneeTeamId }
-          : { assignee_agent_id: assigneeAgentId }
-        : {
-            assignee_user_id: assigneeUserId,
-            notify_assignee: shouldNotify,
-          }),
-    })
-  }
-
   async function saveDetails() {
-    if (!item || !editable || !descriptionDirty || savingDescription) return
-    const updated = await fieldSaves.save('description', source =>
-      persistIssueDetailFields(source, { description }, editorPort.issues)
-    )
+    if (!item || !editable || descriptionBodyMissing || !descriptionDirty || savingDescription) return
+    const base = getDescriptionBase()
+    const updated = await fieldSaves.save('description', source => {
+      const original =
+        base && source.description !== base.description ? { ...source, ...base } : source
+      return persistIssueDetailFields(original, { description }, editorPort.issues)
+    })
     if (updated && readFirst && getDraft().description === description) {
       setEditingContent(false)
       setDescriptionExpanded(false)
@@ -818,30 +777,40 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     }
   }
 
-  async function removeCollaborator(collaborator: CloudLoopItemCollaborator) {
-    if (!canEditCollaborators || !editItemId || collaboratorBusy) return
+  async function removeCollaborator(collaborator: CloudLoopItemCollaborator): Promise<boolean> {
+    if (!canEditCollaborators || !editItemId || collaboratorBusy) return false
     setCollaboratorBusy(true)
     setCollaboratorError(null)
+    const owner = collections.getOwner()
     try {
       await editorPort.collaborators.remove(editItemId, collaborator.user_id)
-      if (!collections.isActive()) return
+      if (!collections.isActive(owner)) return false
       setCollaborators(current => current.filter(entry => entry.id !== collaborator.id))
+      return true
     } catch (cause) {
+      if (!collections.isActive(owner)) return false
       setCollaboratorError(
         cause instanceof Error
           ? cause.message
           : t('todo.remove_collaborator_failed', '移除参与者失败')
       )
+      return false
     } finally {
-      setCollaboratorBusy(false)
+      if (collections.isActive(owner)) setCollaboratorBusy(false)
     }
   }
 
   function handleKeyDown(event: ReactKeyboardEvent) {
     // Portaled controls own their keyboard events even though React bubbles them here.
     if (event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && !createModal) {
       event.stopPropagation()
+      if (workspacePanel && editingContent && !savingDescription) {
+        event.preventDefault()
+        setEditingContent(false)
+        setDescriptionExpanded(false)
+        return
+      }
       ;(props.onEscape ?? onClose)()
       return
     }
@@ -858,8 +827,27 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     if (isCreate) void attachmentActions.stageFiles(event.dataTransfer.files)
     else if (editable) void attachmentActions.addAttachments(event.dataTransfer.files)
   }
+  const resourcePeople = item?.resource_participants
+  const participantDisplay = useMemo(() => {
+    if (!workspacePanel) return null
+    const faces = collaborators.slice(0, 4).map(person => ({
+      key: 'user:' + person.id,
+      name: person.user_name,
+    }))
+    let teams = 0
+    let people = collaborators.length
+    for (const resource of resourcePeople ?? []) {
+      if (resource.kind === 'group') {
+        teams++
+      } else {
+        people++
+        if (faces.length < 4) faces.push({ key: 'agent:' + resource.id, name: resource.name })
+      }
+    }
+    return { faces, people, teams }
+  }, [collaborators, resourcePeople, workspacePanel])
   return {
-    ...outside,
+    ...assigneeController,
     ...attachmentActions,
     props,
     allItems,
@@ -872,6 +860,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     createProps,
     editProps,
     isCreate,
+    createModal,
     canStartWork,
     editable,
     workspacePanel,
@@ -899,13 +888,12 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     tags,
     setTitle,
     setDescription,
-    notifyAssignee,
-    setNotifyAssignee,
     changeProperty,
     setStatus,
     setPriority,
     setDueDate,
     setStartDate,
+    setScheduleRange,
     scheduleRangeInvalid,
     setTags,
     tagSuggestions,
@@ -915,10 +903,10 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     selectedDelivery,
     setSelectedDelivery,
     collaborators,
+    participantDisplay,
     projectMembers,
     projectAgents,
     projectGroups,
-    wegentTeams,
     refreshExecutionArtifacts,
     openDelivery,
     editingDelivery,
@@ -943,7 +931,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     titleInvalid,
     titleErrorId,
     saveTitle,
-    workspaceAgents,
     fullScreen,
     setFullScreen,
     assignmentChainOpen,
@@ -955,8 +942,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     statusHistoryAnchor,
     setStatusHistoryTrigger,
     detailScrollRef,
-    personalTaskActionRef,
-    personalTaskActionPinned,
     titleRef,
     descriptionWidget,
     descriptionOverflowing,
@@ -972,9 +957,10 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     allAttachments,
     visibleAttachments,
     effectiveTasks,
-    availableCollaborators,
     parentOptions,
     childItems,
+    childProgress,
+    completedChildCount: childProgress.done,
     displayedTasks,
     executionChildItems,
     executionTaskCount,
@@ -993,15 +979,11 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     toggleRailSection,
     statusLabel,
     parentItem,
-    assigneeName,
-    canAssign,
     commentActions,
     canManageIssueSecurity,
-    assigneeChanged,
     creator,
     createTitle,
     submitCreate,
-    persistAssignee,
     saveDetails,
     cancelContentEditing,
     addCollaborator,

@@ -1,3 +1,4 @@
+import { findHarnessLabel, findHarnessLaunchPolicy } from '@/providers'
 import i18n from '@/i18n'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { requestDshTerminal, subscribeDshTerminalEvents } from '@/api/dsh/terminalTransport'
@@ -362,24 +363,26 @@ export async function startLocalHarness({
     ? readElectronHarnessSessions().find(session => session.session_id === resumeSessionId)
     : undefined
   const sessionId = persisted?.session_id ?? `local-harness-${Date.now()}-${crypto.randomUUID()}`
-  const nativeSessionId =
-    harnessId === 'claude_code' ? persisted?.native_session_id || crypto.randomUUID() : null
-  let launchArgs = [...payload.args]
-  if (persisted) {
-    if (harnessId === 'claude_code' && nativeSessionId) {
-      launchArgs.push('--resume', nativeSessionId)
-    } else {
+  const harnessLaunch = findHarnessLaunchPolicy(harnessId)
+  let nativeSessionId: string | null = null
+  let launchArgs: string[]
+  let acceptBypassPermissions = false
+  if (harnessLaunch?.buildTerminalSessionLaunch) {
+    const spec = harnessLaunch.buildTerminalSessionLaunch({
+      args: payload.args,
+      prompt: payload.prompt,
+      persisted: Boolean(persisted),
+      persistedNativeSessionId: persisted?.native_session_id,
+    })
+    launchArgs = spec.args
+    nativeSessionId = spec.nativeSessionId
+    acceptBypassPermissions = spec.acceptBypassPermissions
+  } else {
+    launchArgs = [...payload.args]
+    if (persisted) {
       launchArgs.push('--continue')
     }
-  } else if (harnessId === 'claude_code' && nativeSessionId) {
-    launchArgs.push('--session-id', nativeSessionId)
-  }
-  if (!persisted && payload.prompt.trim()) {
-    if (harnessId === 'opencode') {
-      launchArgs.push('--prompt', payload.prompt.trim())
-    } else if (harnessId === 'claude_code') {
-      launchArgs.push(payload.prompt.trim())
-    } else if (harnessId === 'kimi_code') {
+    if (!persisted && payload.prompt.trim()) {
       launchArgs.push('--prompt', payload.prompt.trim())
     }
   }
@@ -391,13 +394,7 @@ export async function startLocalHarness({
       cwd: payload.cwd,
       args: launchArgs,
       uses_wework_model: Boolean(payload.proxyToken),
-      accept_bypass_permissions:
-        harnessId === 'claude_code' &&
-        (launchArgs.includes('--dangerously-skip-permissions') ||
-          launchArgs.some(
-            (argument, index) =>
-              argument === '--permission-mode' && launchArgs[index + 1] === 'bypassPermissions'
-          )),
+      accept_bypass_permissions: acceptBypassPermissions,
     }
   )
   launchArgs = prepared.args
@@ -417,11 +414,8 @@ export async function startLocalHarness({
     title:
       persisted?.title ||
       payload.prompt.split(/\r?\n/, 1)[0]?.trim().slice(0, 80) ||
-      (harnessId === 'opencode'
-        ? 'OpenCode'
-        : harnessId === 'claude_code'
-          ? 'Claude Code'
-          : 'Kimi Code'),
+      findHarnessLabel(harnessId) ||
+      'Kimi Code',
     cwd: payload.cwd || '',
     created_at: persisted?.created_at ?? Date.now(),
     is_primary: persisted?.is_primary ?? isPrimary,
@@ -516,18 +510,24 @@ export interface LocalWorkspaceOpenerAvailability {
   category: string
   available: boolean
   label?: string
+  iconDataUrl?: string
+  shortcutError?: string
 }
 
 let workspaceOpenersRequest: Promise<LocalWorkspaceOpenerAvailability[]> | null = null
 
-export async function listLocalWorkspaceOpeners(): Promise<LocalWorkspaceOpenerAvailability[]> {
+export async function listLocalWorkspaceOpeners(
+  refreshWindowsShortcuts = false
+): Promise<LocalWorkspaceOpenerAvailability[]> {
   if (!isLocalTerminalAvailable()) {
     return []
   }
 
+  if (refreshWindowsShortcuts) workspaceOpenersRequest = null
   if (!workspaceOpenersRequest) {
     const request = invokeDesktopHost<LocalWorkspaceOpenerAvailability[]>(
-      'workspace.listOpeners'
+      'workspace.listOpeners',
+      refreshWindowsShortcuts ? { refreshWindowsShortcuts } : undefined
     ).finally(() => {
       if (workspaceOpenersRequest === request) workspaceOpenersRequest = null
     })
@@ -568,10 +568,14 @@ export async function openLocalFileInWorkspaceApp(
   }
   const trimmedPath = path.trim()
   if (!trimmedPath) throw new Error('Local file path is empty')
-  const { getPreferredWorkspaceOpener, resolveWorkspaceOpener } =
-    await import('./workspace-opener-preferences')
+  const {
+    getPreferredWorkspaceOpener,
+    getWorkspaceOpenerDisplayPreferences,
+    resolveWorkspaceOpener,
+  } = await import('./workspace-opener-preferences')
+  const hidden = new Set(getWorkspaceOpenerDisplayPreferences().hidden)
   const available = (await listLocalWorkspaceOpeners())
-    .filter(item => item.available)
+    .filter(item => item.available && !hidden.has(item.id))
     .map(item => item.id)
   const opener = resolveWorkspaceOpener(available, getPreferredWorkspaceOpener(workspacePath))
   if (!opener) throw new Error('No available file opener')
@@ -594,7 +598,7 @@ export async function revealLocalFile(path?: string): Promise<void> {
 export interface LocalFileOpener {
   name: string
   path: string
-  icon_path: string | null
+  iconDataUrl: string | null
 }
 
 export interface LocalFileOpeners {
@@ -602,7 +606,10 @@ export interface LocalFileOpeners {
   applications: LocalFileOpener[]
 }
 
-export async function listLocalFileOpeners(path?: string): Promise<LocalFileOpeners> {
+export async function listLocalFileOpeners(
+  path?: string,
+  includeIcons = false
+): Promise<LocalFileOpeners> {
   if (!isLocalTerminalAvailable()) {
     throw new Error(i18n.t('localRuntime:local_file_opening_unavailable'))
   }
@@ -612,25 +619,10 @@ export async function listLocalFileOpeners(path?: string): Promise<LocalFileOpen
     throw new Error('Local file path is empty')
   }
 
-  return { default_path: null, applications: [] }
-}
-
-export async function getLocalFileOpenerIcon(iconPath?: string): Promise<string> {
-  if (!isLocalTerminalAvailable()) {
-    throw new Error(i18n.t('localRuntime:local_app_icons_unavailable'))
-  }
-
-  const trimmedIconPath = iconPath?.trim()
-  if (!trimmedIconPath) {
-    throw new Error('Local application icon path is empty')
-  }
-
-  throw new Error('Local application icons are not available in Electron')
-}
-
-export function getCachedLocalFileOpenerIcon(iconPath?: string | null): string | null {
-  void iconPath
-  return null
+  return invokeDesktopHost<LocalFileOpeners>('workspace.listFileOpeners', {
+    path: trimmedPath,
+    includeIcons,
+  })
 }
 
 export async function openLocalFileWithApplication(
@@ -646,7 +638,10 @@ export async function openLocalFileWithApplication(
     throw new Error('Local file path or application path is empty')
   }
 
-  throw new Error('Opening a local file with a selected application is not available in Electron')
+  await invokeDesktopHost('workspace.openFileWithApplication', {
+    path: trimmedPath,
+    applicationPath,
+  })
 }
 
 export async function writeLocalTerminal(sessionId: string, data: string): Promise<void> {

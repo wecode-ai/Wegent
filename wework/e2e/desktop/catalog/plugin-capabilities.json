@@ -10,8 +10,8 @@
     }
   },
   "paths": [
-    "wework/src/components/plugins/capabilities/*",
-    "wework/src/components/plugins/PluginsWorkspace*",
+    "wework/dsh/ui-plugin-center/src/capabilities/*",
+    "wework/dsh/ui-plugin-center/src/PluginsWorkspace*",
     "wework/src/api/local/capabilities*",
     "executor/src/local/skill_install*"
   ]

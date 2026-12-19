@@ -95,6 +95,7 @@ impl CodexAppServerClient {
                 "mcpServerStatus/list",
                 json!({"threadId":thread,"serverName":server,"detail":"toolsAndAuthOnly"}),
                 launch_config,
+                None,
             )
         }))
         .await
@@ -177,7 +178,12 @@ impl CodexAppServerClient {
             ],
         );
         if self
-            .request_with_thread_admission("config/mcpServer/reload", Value::Null, launch_config)
+            .request_with_thread_admission(
+                "config/mcpServer/reload",
+                Value::Null,
+                launch_config,
+                None,
+            )
             .await
             .is_err()
         {

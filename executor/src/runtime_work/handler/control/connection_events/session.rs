@@ -40,8 +40,7 @@ pub(super) fn binding(link: &RuntimeTaskLink) -> Result<Value, AppIpcError> {
 
 pub(super) fn validate(record: &Value, link: &RuntimeTaskLink) -> Result<(), AppIpcError> {
     let expected = &record["session"];
-    if expected["engine"].as_str().is_none() || expected["id"].as_str().map_or(true, str::is_empty)
-    {
+    if expected["engine"].as_str().is_none() || expected["id"].as_str().is_none_or(str::is_empty) {
         return Err(invalid("Event wait has no original native session binding"));
     }
     if expected["engine"].as_str() != engine(link) {
@@ -168,7 +167,7 @@ mod tests {
             let original=binding(&link).unwrap();
             let record=json!({"task_id":"caller","subscription_key":"wait","status":"armed","session":original,"source":{"name":"Review"},"waiting_goal":null});
             handler.save_event_subscription("wait",&record).unwrap();
-            assert!(crate::runtime_work::conversation_sessions::bind_thread(&mut link,"replacement-thread",now_ms()));
+            assert!(crate::runtime_work::conversation_sessions::bind_thread(&mut link, "replacement-thread", now_ms(), None));
             handler.store.upsert_task(link);
             handler.collect_conversation_subscription("wait",record).await.unwrap();
             let saved=event_store::transact(&handler.event_subscription_path(),|state|Ok(state["operations"]["wait"].clone())).unwrap();

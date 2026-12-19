@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 use serde_json::{json, Map, Value};
 use toml_edit::{DocumentMut, Item, Table};
 
-use crate::{agents::claude_options::extract_codex_mcp_templates, protocol::ExecutionRequest};
+use crate::{agents::claude_options::extract_raw_mcp_templates, protocol::ExecutionRequest};
 
 use super::mcp_environment::{
     append_stdio_environment, bind_available_context, resolve_context, retain_available_servers,
@@ -51,7 +51,7 @@ pub(super) fn prepare(
         BTreeMap::new()
     });
     let previous = servers.clone();
-    let mut incoming = extract_codex_mcp_templates(request, &BTreeMap::new());
+    let mut incoming = extract_raw_mcp_templates(request, &BTreeMap::new());
     let configured_names = servers
         .keys()
         .chain(incoming.keys())
@@ -133,7 +133,7 @@ fn remove_managed_servers(servers: &mut BTreeMap<String, Value>) {
     servers.retain(|name, _| !is_managed_server(name));
 }
 
-fn is_managed_server(name: &str) -> bool {
+pub(in crate::agents) fn is_managed_server(name: &str) -> bool {
     matches!(
         name,
         crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME
@@ -143,19 +143,35 @@ fn is_managed_server(name: &str) -> bool {
     )
 }
 
+pub(super) fn bind_transport_context(
+    servers: &mut BTreeMap<String, Value>,
+    request: &ExecutionRequest,
+    include: impl Fn(&str, &Value) -> bool,
+) -> BTreeMap<String, String> {
+    retain_available_servers(
+        servers,
+        request,
+        "transport_configuration",
+        |name, server| {
+            if is_managed_server(name) || !include(name, server) {
+                return Ok(false);
+            }
+            remove_inactive_transport_fields(server)?;
+            Ok(true)
+        },
+    );
+    let mut environment = BTreeMap::new();
+    bind_available_context(servers, request, &mut environment);
+    environment
+}
+
 /// Share binding across every Home and send resolved values only through stdin.
 fn prepare_runtime(
     servers: &mut BTreeMap<String, Value>,
     request: &ExecutionRequest,
     thread_config: &mut Map<String, Value>,
 ) -> Result<(), String> {
-    remove_managed_servers(servers);
-    retain_available_servers(servers, request, "transport_configuration", |_, server| {
-        remove_inactive_transport_fields(server)?;
-        Ok(true)
-    });
-    let mut environment = BTreeMap::new();
-    bind_available_context(servers, request, &mut environment);
+    let environment = bind_transport_context(servers, request, |_, _| true);
     let mut runtime = Map::new();
     retain_available_servers(
         servers,
@@ -167,6 +183,14 @@ fn prepare_runtime(
             resolved = native_definition(resolved)?;
             crate::mcp_utils::validate_mcp_server_definition(&resolved)?;
             validation::validate(&resolved)?;
+            if crate::agents::codex::uses_assistant_tool_reviewer(request) {
+                resolved["default_tools_approval_mode"] = json!("prompt");
+                if let Some(tools) = resolved.get_mut("tools").and_then(Value::as_object_mut) {
+                    for tool in tools.values_mut() {
+                        tool["approval_mode"] = json!("prompt");
+                    }
+                }
+            }
             // A connector is a capability, never a prerequisite for the whole turn.
             resolved["required"] = json!(false);
             let mut staged = Map::new();

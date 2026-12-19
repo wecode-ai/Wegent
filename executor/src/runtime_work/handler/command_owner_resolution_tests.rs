@@ -23,6 +23,9 @@ fn fixture(label: &str) -> (RuntimeWorkRpcHandler, PathBuf, SpawnTurnRequest, Va
     let mut request = execution_request(&payload).unwrap();
     apply_runtime_payload_metadata(&mut request, &payload);
     let turn = SpawnTurnRequest {
+        claude_edit: None,
+        scoped_followup: None,
+        platform_command: None,
         task_kind: None,
         local_task_id: "task-1".into(),
         runtime: "codex".into(),

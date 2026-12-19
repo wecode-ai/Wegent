@@ -25,8 +25,9 @@ use super::{
     codex_notifications::{codex_notification, debug_ignored_codex_notification},
     codex_user_input::async_question_payload_from_item,
     notification_mapping::{
-        codex_stream_debug_enabled, log_agent_message_completion, log_dropped_notification,
-        map_text_chunk, map_tool_output_delta, notification_item_id, TextChunkMapping,
+        codex_stream_debug_enabled, is_assistant_text_item, log_agent_message_completion,
+        log_dropped_notification, map_text_chunk, map_tool_output_delta, notification_item_id,
+        TextChunkMapping,
     },
     transcript::{
         completed_workbench_block_from_notification, file_changes_block_from_patch_updated,
@@ -46,6 +47,7 @@ static LAST_RUNTIME_EVENT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[path = "retry_status.rs"]
 mod retry_status;
+pub(super) use retry_status::codex_retry_discarded_response;
 use retry_status::{codex_error_will_retry, codex_notification_resumes_turn};
 
 pub(super) fn next_runtime_event_sequence() -> u64 {
@@ -96,6 +98,31 @@ pub(crate) fn emit_response_event(
     request: &ExecutionRequest,
     data: Value,
 ) {
+    emit_shell_response_event(
+        event_tx,
+        device_id,
+        "codex",
+        event,
+        local_task_id,
+        request,
+        data,
+    );
+}
+
+pub(crate) fn emit_shell_response_event(
+    event_tx: &Option<broadcast::Sender<Value>>,
+    device_id: &str,
+    runtime: &str,
+    event: &str,
+    local_task_id: &str,
+    request: &ExecutionRequest,
+    data: Value,
+) {
+    let data = if event == "response.incomplete" && data["response"]["status"] == "cancelled" {
+        json!({"type":"cancelled","error":data["response"]["error"]})
+    } else {
+        data
+    };
     let terminal = is_terminal_response_event(event);
     let Some(event_tx) = event_tx else {
         if terminal {
@@ -146,7 +173,7 @@ pub(crate) fn emit_response_event(
             "subtaskId": request.subtask_id.to_string(),
             "data": data,
             "deviceId": device_id,
-            "runtime": "codex",
+            "runtime": runtime,
             "eventSeq": next_runtime_event_sequence(),
         },
     });
@@ -230,6 +257,23 @@ pub(crate) fn emit_runtime_work_changed(
     device_id: &str,
     local_task_id: &str,
 ) {
+    emit_runtime_work_changed_inner(event_tx, device_id, local_task_id, false);
+}
+
+pub(crate) fn emit_runtime_transcript_changed(
+    event_tx: &Option<broadcast::Sender<Value>>,
+    device_id: &str,
+    local_task_id: &str,
+) {
+    emit_runtime_work_changed_inner(event_tx, device_id, local_task_id, true);
+}
+
+fn emit_runtime_work_changed_inner(
+    event_tx: &Option<broadcast::Sender<Value>>,
+    device_id: &str,
+    local_task_id: &str,
+    transcript_changed: bool,
+) {
     let Some(event_tx) = event_tx else {
         return;
     };
@@ -241,6 +285,7 @@ pub(crate) fn emit_runtime_work_changed(
             "taskId": local_task_id,
             "data": {
                 "taskId": local_task_id,
+                "transcriptChanged": transcript_changed,
             },
             "deviceId": device_id,
             "runtime": "codex",
@@ -320,6 +365,7 @@ pub(crate) struct CodexNotificationEventMapper {
     subagent_thread_ids_by_path: BTreeMap<String, String>,
     root_thread_id: Option<String>,
     process_text: Option<ProcessTextStream>,
+    unfinished_process_reply: Option<(Option<String>, String)>,
     process_text_count: usize,
     plan_blocks: BTreeMap<String, String>,
     tool_output_deltas: BTreeMap<String, String>,
@@ -586,6 +632,15 @@ impl CodexNotificationEventMapper {
                     .params
                     .get("item")
                     .unwrap_or(notification.params);
+                if self
+                    .unfinished_process_reply
+                    .as_ref()
+                    .is_some_and(|(native_id, _)| {
+                        native_id == &item_id && is_assistant_text_item(item)
+                    })
+                {
+                    self.unfinished_process_reply = None;
+                }
                 let completed_phase =
                     codex_phase_name(item).or_else(|| codex_phase_name(notification.params));
                 let active_output_matches = item_id
@@ -680,6 +735,9 @@ impl CodexNotificationEventMapper {
                 self.emit_context_compaction_once(&emit_context, notification.params);
             }
             "thread/tokenUsage/updated" => {
+                if self.is_subagent_delta(notification.params) {
+                    return;
+                }
                 emit_response_event(
                     event_tx,
                     device_id,
@@ -745,6 +803,11 @@ impl CodexNotificationEventMapper {
                 );
             }
             "error" if codex_error_will_retry(notification.params) => {
+                if codex_retry_discarded_response(notification.params)
+                    && !self.is_subagent_delta(notification.params)
+                {
+                    self.discard_unfinished_response(&emit_context);
+                }
                 let thread_id = stream_thread_id(notification.params).unwrap_or_default();
                 self.native_retry_waits
                     .insert(thread_id, notification.params.clone());
@@ -1207,6 +1270,10 @@ impl CodexNotificationEventMapper {
                 self.process_text_count
             )
         });
+        // A plan can close the display block before this reply completes natively.
+        if process_kind == "assistant_message" {
+            self.unfinished_process_reply = Some((item_id.clone(), id.clone()));
+        }
         self.process_text = Some(ProcessTextStream {
             id: id.clone(),
             block_type: block_type.to_owned(),
@@ -1610,6 +1677,34 @@ impl CodexNotificationEventMapper {
                 json!({"block": block}),
             );
         }
+    }
+
+    fn discard_unfinished_response(&mut self, context: &EventEmitContext<'_>) {
+        let output_id = self.active_output_item_id.take();
+        let process_id = self.unfinished_process_reply.take().map(|(_, id)| id);
+        if self
+            .process_text
+            .as_ref()
+            .is_some_and(|text| Some(&text.id) == process_id.as_ref())
+        {
+            self.reset_process_text();
+        }
+        let process_id = process_id.filter(|id| Some(id) != output_id.as_ref());
+        if output_id.is_none() && process_id.is_none() {
+            return;
+        }
+        let item_ids = [output_id, process_id]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        emit_response_event(
+            context.event_tx,
+            context.device_id,
+            "response.output_text.discarded",
+            context.local_task_id,
+            context.request,
+            json!({ "item_ids": item_ids }),
+        );
     }
 
     fn reset_process_text(&mut self) {
@@ -2113,7 +2208,7 @@ fn emit_codex_approval_request(
     );
 }
 
-pub(super) fn codex_approval_render_payload(
+pub(crate) fn codex_approval_render_payload(
     method: &str,
     params: &Value,
     message_request_id: Option<&Value>,
@@ -2161,6 +2256,9 @@ pub(super) fn codex_approval_render_payload(
         );
         if let Some(request_id) = request_id {
             object.insert("requestId".to_owned(), request_id.clone());
+        }
+        if let Some(turn_id) = params.get("turnId") {
+            object.insert("interactionScope".to_owned(), turn_id.clone());
         }
     }
     Some((block_id, render_payload))
@@ -3128,8 +3226,29 @@ mod tests {
             ..ExecutionRequest::default()
         };
 
-        map_codex_notification(
-            &Some(event_tx),
+        let mut mapper = CodexNotificationEventMapper::default();
+        mapper.observe_root_thread_id("thread-1");
+        let event_tx = Some(event_tx);
+        for (thread, path) in [("thread-2", None), ("thread-1", Some("/root/worker"))] {
+            mapper.map(
+                &event_tx,
+                "device-1",
+                "local-1",
+                &request,
+                json!({
+                    "method": "thread/tokenUsage/updated",
+                    "params": {
+                        "threadId": thread,
+                        "agentPath": path,
+                        "tokenUsage": { "last": { "totalTokens": 500 } }
+                    }
+                }),
+            );
+        }
+        assert!(event_rx.is_empty());
+
+        mapper.map(
+            &event_tx,
             "device-1",
             "local-1",
             &request,
@@ -4149,6 +4268,7 @@ mod tests {
         assert_eq!(block["tool_name"], "request_user_input");
         assert_eq!(block["render_payload"]["interactionKind"], "approval");
         assert_eq!(block["render_payload"]["approvalKind"], "command");
+        assert_eq!(block["render_payload"]["interactionScope"], "turn-1");
         assert_eq!(
             block["render_payload"]["questions"][0]["id"],
             "__codex_approval"

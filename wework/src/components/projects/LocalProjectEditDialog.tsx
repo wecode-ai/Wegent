@@ -1,5 +1,4 @@
-import type { ProjectDevicePluginApi } from '@/api/projectDevicePlugins'
-import { ProjectPluginsUnsupportedError } from '@/api/projectDevicePlugins'
+import { ProjectPluginsUnsupportedError, type ProjectDevicePluginApi } from '@/providers'
 import { DialogForm } from '@/components/common/DialogForm'
 import { shouldUseNativeProjectDirectoryPicker } from '@/e2e/automation'
 import { useExperimentalFeaturesEnabled } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
@@ -66,9 +65,10 @@ import {
   marketplacePluginLockLabel,
   resolveMarketplacePluginLock,
 } from '../plugins/marketplacePluginLock'
-import { QuickPhrasesEditor } from '../settings/QuickPhrasesEditor'
+import { QuickPhrasesEditor } from '@/components/settings/QuickPhrasesEditor'
 import { DeviceFolderPicker } from './DeviceFolderPicker'
 import { ProjectPluginSettingsPanel } from './ProjectPluginSettingsPanel'
+import { Tooltip } from '@/components/ui/tooltip'
 
 const EMPTY_PLUGIN_ITEMS: PluginMarketplaceItem[] = []
 
@@ -525,7 +525,7 @@ function LocalProjectEditDialogContent({
                 value={name}
                 disabled={mutationDisabled}
                 onChange={event => setName(event.target.value)}
-                className="min-w-0 flex-1 text-base"
+                className="min-w-0 flex-1 px-3 text-base"
               />
             </label>
 
@@ -552,9 +552,9 @@ function LocalProjectEditDialogContent({
                   className="flex min-h-12 items-center gap-3 border-b border-border px-3 last:border-b-0"
                 >
                   <Folder className="h-4 w-4 shrink-0 text-text-secondary" />
-                  <span className="min-w-0 flex-1 truncate text-base" title={root}>
-                    {folderName(root)}
-                  </span>
+                  <Tooltip label={root ?? ''} onlyWhenTruncated="not-full">
+                    <span className="min-w-0 flex-1 truncate text-base">{folderName(root)}</span>
+                  </Tooltip>
                   {index === 0 ? (
                     <span className="rounded-lg border border-border px-2 py-1 text-sm text-text-secondary">
                       {t('workbench.primary_folder', '主目录')}
@@ -660,7 +660,7 @@ function LocalProjectEditDialogContent({
                       appearance="plain"
                       data-testid="local-project-auto-join-space-select"
                       aria-label={t('workbench.project_auto_join_space', '自动加入项目空间')}
-                      className="min-w-0 flex-1 text-base"
+                      className="min-w-0 flex-1 px-3 text-base"
                     />
                     <SelectContent>
                       <SelectItem value="">
@@ -758,7 +758,7 @@ function LocalProjectEditDialogContent({
                     appearance="plain"
                     id="local-project-model"
                     data-testid="local-project-model-select"
-                    className="min-w-0 flex-1 text-base"
+                    className="min-w-0 flex-1 px-3 text-base"
                   />
                   <SelectContent>
                     <SelectItem value="">
@@ -860,7 +860,7 @@ function LocalProjectEditDialogContent({
               phrases={quickPhrases}
               disabled={aiDisabled}
               testIdPrefix="local-project-"
-              onChange={next => setQuickPhrases(next)}
+              onChange={next => setQuickPhrases(next.filter(phrase => !phrase.steps))}
             />
           </div>
         ) : (

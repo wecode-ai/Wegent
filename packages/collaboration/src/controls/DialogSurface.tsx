@@ -4,17 +4,25 @@ import {
   DialogContent,
   type DialogFinalFocus,
   type DialogInitialFocus,
+  type DialogOpenChangeDetails,
+  type DialogProps,
 } from '@ui-sdk/react/dialog'
 import { cloneElement, useRef, type ReactElement, type ReactNode } from 'react'
+import { createBodyFlagRef } from '../domFlagRefs'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
+import { isModalPopoverDismissal } from './Popover'
 
-interface DialogSurfaceProps {
+const markModalDialogOpen = createBodyFlagRef('data-collaboration-modal-open')
+
+export interface DialogSurfaceProps {
   children: ReactNode
   render: ReactElement<{ children?: ReactNode; className?: string }>
   onClose?(): void
+  onOutsidePress?(): void
   active?: boolean
   /** Keep the content mounted while relinquishing the overlay and its focus ownership. */
   suspended?: boolean
+  persistentElements?: DialogProps['persistentElements']
   modal?: boolean
   inline?: boolean
   kind?: 'dialog' | 'alertdialog'
@@ -26,8 +34,10 @@ export function DialogSurface({
   children,
   render,
   onClose,
+  onOutsidePress,
   active = true,
   suspended,
+  persistentElements,
   modal = true,
   inline = true,
   kind = 'dialog',
@@ -40,14 +50,21 @@ export function DialogSurface({
   // Embedded panels keep their parent layer's focus ownership.
   if (!active) return cloneElement(render, {}, children)
   const Content = kind === 'alertdialog' ? AlertDialogContent : DialogContent
-  const onOpenChange = (open: boolean, details: { cancel(): void }) => {
+  const onOpenChange = (
+    open: boolean,
+    details: Pick<DialogOpenChangeDetails, 'cancel' | 'reason' | 'event'>
+  ) => {
     if (!open && !suspended) {
       details.cancel()
-      onClose?.()
+      if (details.reason === 'outside-press') {
+        if (!isModalPopoverDismissal(details.event)) onOutsidePress?.()
+      } else onClose?.()
     }
   }
+  const tracksModalFlag = !suspended && (kind === 'alertdialog' || modal)
   const content = (
     <Content
+      ref={tracksModalFlag ? markModalDialogOpen : undefined}
       inline={inline}
       keepMounted={suspended !== undefined}
       render={
@@ -77,9 +94,10 @@ export function DialogSurface({
   ) : (
     <Dialog
       open={!suspended}
-      dismissible={Boolean(onClose)}
+      dismissible={Boolean(onClose || onOutsidePress)}
       modal={modal}
-      closeOnOutsidePress={false}
+      persistentElements={persistentElements}
+      closeOnOutsidePress={Boolean(onOutsidePress)}
       onOpenChange={onOpenChange}
     >
       {content}

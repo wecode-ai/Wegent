@@ -1,0 +1,77 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import { createContext, useState, type ReactNode } from 'react'
+import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
+import type { CollaborationLocale } from '../i18n'
+import type { CollaborationAgent, CollaborationWorkspace } from '../types'
+import type { CollaborationPlatformHostAdapter } from './types'
+import { platformMessages } from './platformMessages'
+import {
+  createRootAgent,
+  editRootAgent,
+  PlatformAgentForm,
+  type RootAgentForm,
+} from './PlatformAgentForm'
+import styles from '../agent-form/AgentManagementPage.module.css'
+
+interface PageHost {
+  api: SharedWorkspaceApi
+  host: CollaborationPlatformHostAdapter
+  locale: CollaborationLocale
+  workspaces: CollaborationWorkspace[]
+  isCurrent(): boolean
+}
+
+export const ProjectAgentPageContext = createContext<
+  (PageHost & { target: HTMLDivElement | null }) | null
+>(null)
+
+// Keep the settings controller and its permission scope mounted during the subpage.
+export function ProjectAgentPages({ children, ...context }: PageHost & { children: ReactNode }) {
+  const [target, setTarget] = useState<HTMLDivElement | null>(null)
+  return (
+    <ProjectAgentPageContext.Provider value={{ ...context, target }}>
+      <div className={styles.origin}>{children}</div>
+      <div className={styles.subpage} ref={setTarget} />
+    </ProjectAgentPageContext.Provider>
+  )
+}
+
+export type AgentProject = {
+  id: string
+  name: string
+  local: boolean
+  agents: CollaborationAgent[]
+  editor?: { id: string; content: ReactNode; backLabel: string }
+  bind?(agent: { name: string; teamId: number }): Promise<string | false>
+  refresh(): Promise<void>
+}
+
+export function ProjectAgentPage({
+  context,
+  project,
+  onClose,
+  onSaved,
+  onRefresh,
+}: {
+  context: PageHost
+  project: AgentProject
+  onClose(): void
+  onSaved(): Promise<void>
+  onRefresh(): Promise<void>
+}) {
+  const { host, locale } = context
+  const [form, setForm] = useState<RootAgentForm>(() => createRootAgent(platformMessages[locale]))
+  return (
+    <PlatformAgentForm
+      {...context}
+      form={form}
+      project={project}
+      onClose={onClose}
+      onSaved={onSaved}
+      onEdit={agent => setForm(editRootAgent(agent, host))}
+      onRefresh={onRefresh}
+    />
+  )
+}

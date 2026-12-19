@@ -1,26 +1,103 @@
 ;(() => {
+  __WEWORK_VISIBILITY_HELPER__
   const input = __WEWORK_ACTION_INPUT__
   const startedAt = performance.now()
   const warnings = []
   const agent = ensureAgentRuntime()
   const action = input.action
+  const approvedTarget =
+    typeof __WEWORK_APPROVED_DOM_TARGET__ === 'undefined' ? null : __WEWORK_APPROVED_DOM_TARGET__
+  const deadlineEpochMs =
+    typeof input.deadlineEpochMs === 'number' && Number.isFinite(input.deadlineEpochMs)
+      ? input.deadlineEpochMs
+      : null
+  const expiredFailure = () =>
+    failure(
+      action,
+      {
+        ok: false,
+        error: errorObject(
+          'action_expired',
+          'Browser action deadline elapsed before execution.',
+          'inspect'
+        ),
+      },
+      startedAt,
+      warnings
+    )
+  const isExpired = () => deadlineEpochMs !== null && Date.now() > deadlineEpochMs
 
   try {
+    if (isExpired()) return expiredFailure()
     const target = resolveTarget(input)
-    if (!target.ok) return failure(action, target, startedAt, warnings)
-
-    const before = observePage(target.element)
-    if (!target.summary?.coordinateTarget) {
-      target.element.scrollIntoView?.({ block: 'center', inline: 'center', behavior: 'instant' })
+    if (!target.ok) {
+      return approvedTarget
+        ? approvalTargetChangedFailure()
+        : failure(action, target, startedAt, warnings)
     }
 
-    const preflight = inspectPreflight(target.element, action)
-    warnings.push(...preflight.warnings)
-    if (!preflight.ok) return failure(action, preflight, startedAt, warnings, target, before)
+    const requestedElement = target.element
+    const textAction = action === 'fill' || action === 'type'
+    const edit = textAction ? resolveTextEdit(requestedElement) : null
+    if (edit) target.element = edit.input
+    const surface = edit?.surface ?? requestedElement
+    let selection
+    const approvedTargetIsCurrent = () => {
+      if (!approvedTarget) return true
+      if (action === 'select' && domTagName(target.element) === 'select') {
+        selection = resolveSelection(target.element, input.options || {}, input.text)
+      }
+      return sameApprovalTarget(
+        approvedTarget,
+        requestedElement,
+        target.element,
+        surface,
+        selection
+      )
+    }
+    if (!approvedTargetIsCurrent()) {
+      return approvalTargetChangedFailure()
+    }
+    if (!target.summary?.coordinateTarget) {
+      const scrollTarget = target.element.isContentEditable ? target.element : surface
+      const blocker = elementVisibilityBlocker(scrollTarget, domRect(scrollTarget))
+      if (blocker) {
+        const result = errorResult(
+          'element_not_visible',
+          `Target element is not visible (${blocker}).`,
+          'inspect'
+        )
+        return failure(action, result, startedAt, warnings, target, observePage(target.element))
+      }
+      scrollTarget.scrollIntoView?.({ block: 'center', inline: 'center', behavior: 'instant' })
+    }
 
-    const risk = classifyActionRisk(action, target.element, input.text || '', preflight.summary)
+    const preflight = inspectPreflight(target.element, action, surface)
+    warnings.push(...preflight.warnings)
+    if (!preflight.ok) {
+      return failure(action, preflight, startedAt, warnings, target, observePage(target.element))
+    }
+
+    let risk = classifyActionRisk(action, target.element, input.text || '', preflight.summary)
+    if (target.element !== requestedElement && risk.risk !== 'high') {
+      risk = classifyActionRisk(action, requestedElement, input.text || '', preflight.summary)
+    }
+    if (action === 'click' && !input.options?.riskApproved && risk.risk !== 'high') {
+      const control = labelControlFor(activationLabelFor(target.element))
+      if (control) risk = classifyActionRisk(action, control, '', preflight.summary)
+    }
     if (risk.risk === 'high' && !input.options?.riskApproved) {
-      return approvalRequired(action, risk, startedAt, warnings, target, before, preflight)
+      return approvalRequired(
+        action,
+        risk,
+        startedAt,
+        warnings,
+        target,
+        observePage(target.element),
+        preflight,
+        requestedElement,
+        surface
+      )
     }
 
     if (input.previewOnly) {
@@ -38,7 +115,21 @@
       }
     }
 
-    const execution = executeAction(action, target.element, input.text || '')
+    const before = observePage(target.element)
+    if (isExpired()) return expiredFailure()
+    if (!approvedTargetIsCurrent()) {
+      return approvalTargetChangedFailure()
+    }
+
+    const execution = executeAction(
+      action,
+      target.element,
+      input.text || '',
+      edit,
+      approvedTargetIsCurrent,
+      selection
+    )
+    agent.lastActionAt = performance.now()
     warnings.push(...execution.warnings)
     if (!execution.ok) return failure(action, execution, startedAt, warnings, target, before)
 
@@ -91,6 +182,131 @@
         suggestedNextAction: 'inspect',
       },
     }
+  }
+
+  function approvalTargetChangedFailure() {
+    return failure(action, approvalTargetChangedResult(), startedAt, warnings)
+  }
+
+  function approvalTargetChangedResult() {
+    return {
+      ok: false,
+      error: errorObject(
+        'approval_target_changed',
+        'The approved browser document or target changed.',
+        'inspect'
+      ),
+      warnings: [],
+    }
+  }
+
+  function activationLabelFor(element) {
+    const label = element.closest?.('label')
+    if (label?.namespaceURI !== 'http://www.w3.org/1999/xhtml') return null
+    // Native label activation ignores interactive descendants and their children.
+    const interactive = element.closest?.(
+      'a[href], audio[controls], button, details, embed, iframe, img[usemap], input:not([type="hidden" i]), select, textarea, video[controls]'
+    )
+    return interactive && label.contains(interactive) ? null : label
+  }
+
+  function labelControlFor(label) {
+    if (!label) return null
+    return nativeDomGetter(window.HTMLLabelElement.prototype, 'control')(label)
+  }
+
+  function approvalFormFor(node) {
+    const interfaceName = {
+      button: 'HTMLButtonElement',
+      fieldset: 'HTMLFieldSetElement',
+      input: 'HTMLInputElement',
+      label: 'HTMLLabelElement',
+      object: 'HTMLObjectElement',
+      output: 'HTMLOutputElement',
+      select: 'HTMLSelectElement',
+      textarea: 'HTMLTextAreaElement',
+    }[domTagName(node)]
+    const prototype = interfaceName && window[interfaceName]?.prototype
+    const getter = prototype && Object.getOwnPropertyDescriptor(prototype, 'form')?.get
+    const candidate =
+      getter && node.namespaceURI === 'http://www.w3.org/1999/xhtml'
+        ? getter.call(node)
+        : node.closest?.('form')
+    return isVisibilityElement(candidate) ? candidate : null
+  }
+
+  function approvalTargetSnapshot(requested, element, surface, selection) {
+    const label = action === 'click' ? activationLabelFor(element) : null
+    const control = labelControlFor(label)
+    return {
+      document,
+      url: location.href,
+      label,
+      control,
+      selection:
+        action === 'select' && domTagName(element) === 'select'
+          ? selectionSnapshot(
+              selection ?? resolveSelection(element, input.options || {}, input.text)
+            )
+          : null,
+      nodes: Array.from(new Set([requested, element, surface, label, control].filter(Boolean))).map(
+        node => {
+          const doc = domOwnerDocument(node)
+          const form = approvalFormFor(node)
+          const role = inferRole(node)
+          return {
+            node,
+            document: doc,
+            form,
+            fingerprint: JSON.stringify([
+              doc.location?.href,
+              doc.baseURI,
+              domTagName(node),
+              role,
+              accessibleName(node, role),
+              ...[
+                'id',
+                'name',
+                'type',
+                'href',
+                'target',
+                'contenteditable',
+                'for',
+                'form',
+                'formaction',
+                'formmethod',
+                'formtarget',
+                'formenctype',
+                'value',
+              ].map(name => domAttribute(node, name)),
+              ...['action', 'method', 'target', 'enctype'].map(name => domAttribute(form, name)),
+            ]),
+          }
+        }
+      ),
+    }
+  }
+
+  function sameApprovalTarget(expected, requested, element, surface, selection) {
+    const current = approvalTargetSnapshot(requested, element, surface, selection)
+    return (
+      expected.document === current.document &&
+      expected.url === current.url &&
+      expected.label === current.label &&
+      expected.control === current.control &&
+      sameSelection(expected.selection, current.selection) &&
+      expected.nodes.length === current.nodes.length &&
+      current.nodes.every((entry, index) => {
+        const previous = expected.nodes[index]
+        return (
+          entry.node.isConnected &&
+          previous.node === entry.node &&
+          previous.document === entry.document &&
+          previous.form === entry.form &&
+          previous.fingerprint === entry.fingerprint
+        )
+      })
+    )
   }
 
   function ensureAgentRuntime() {
@@ -194,16 +410,33 @@
           'inspect'
         )
       }
+      let selected = matches[0]
       if (matches.length > 1) {
+        const visibleMatch = firstVisibleElement(matches, createAncestorVisibilityCache())
+        if (visibleMatch) selected = visibleMatch
         warnings.push(
-          warning('ambiguous_selector', `Selector matched ${matches.length} elements; using first.`)
+          warning(
+            'ambiguous_selector',
+            visibleMatch && visibleMatch !== matches[0]
+              ? `Selector matched ${matches.length} elements; using first visible.`
+              : `Selector matched ${matches.length} elements; using first.`
+          )
         )
       }
       return {
         ok: true,
-        element: matches[0],
+        element: selected,
         summary: { selector },
       }
+    }
+
+    const semanticRole = typeof request.role === 'string' ? request.role.trim() : ''
+    const semanticName = typeof request.name === 'string' ? normalizeWhitespace(request.name) : ''
+    const exactMatch = request.exact === true
+    const hasWantedName =
+      typeof request.name === 'string' && (exactMatch || semanticName.length > 0)
+    if (semanticRole || semanticName) {
+      return resolveSemanticTarget(semanticRole, semanticName, exactMatch, hasWantedName)
     }
 
     if (Number.isFinite(Number(request.x)) && Number.isFinite(Number(request.y))) {
@@ -320,14 +553,17 @@
     }
   }
 
-  function inspectPreflight(element, actionName) {
+  function inspectPreflight(element, actionName, surface) {
     if (!element || !element.isConnected) {
       return errorResult('stale_ref', 'Target element is detached.', 'inspect')
     }
     const summary = summarizeElement(element)
-    const geometry = geometryFor(element)
-    const visibility = visibilityFor(element, geometry)
+    const hitElement = element.isContentEditable ? element : surface
+    const clip = hitElement !== surface ? domRect(surface) : null
+    const geometry = geometryFor(hitElement, clip)
+    const visibility = visibilityFor(hitElement, geometry, clip)
     const states = statesFor(element)
+    if (surface !== element) states.push(...statesFor(surface))
     const preflightWarnings = []
     if (geometry.approximate) {
       preflightWarnings.push(
@@ -339,7 +575,11 @@
     }
 
     if (!visibility.visible) {
-      return errorResult('element_not_visible', 'Target element is not visible.', 'inspect')
+      return errorResult(
+        'element_not_visible',
+        `Target element is not visible (${visibility.blocker}).`,
+        'inspect'
+      )
     }
     if (!visibility.inViewport) {
       return errorResult(
@@ -367,7 +607,11 @@
         'user_control'
       )
     }
-    if ((actionName === 'type' || actionName === 'fill') && !isEditable(element)) {
+    if (
+      (actionName === 'type' || actionName === 'fill') &&
+      (!isEditable(element) ||
+        [element, surface].some(node => domAttribute(node, 'aria-readonly') === 'true'))
+    ) {
       return errorResult('element_not_editable', 'Target element is not editable.', 'inspect')
     }
     if (actionName === 'click' && !isClickActionable(element)) {
@@ -375,7 +619,7 @@
         warning('actionability_heuristic', 'Click target actionability is heuristic.')
       )
     }
-    if (actionName === 'select' && element.tagName?.toLowerCase() !== 'select') {
+    if (actionName === 'select' && domTagName(element) !== 'select') {
       return errorResult(
         'unsupported_select_target',
         'Select action requires a native select element.',
@@ -409,14 +653,15 @@
     }
   }
 
-  function executeAction(actionName, element, text) {
+  function executeAction(actionName, element, text, edit, approvedTargetIsCurrent, selection) {
     if (actionName === 'click') {
       element.focus?.({ preventScroll: true })
+      if (!approvedTargetIsCurrent()) return approvalTargetChangedResult()
       const rect = rectFor(element)
       const clientX = rect.x + rect.width / 2
       const clientY = rect.y + rect.height / 2
       const mouseInit = { bubbles: true, cancelable: true, composed: true, clientX, clientY }
-      const view = element.ownerDocument.defaultView || window
+      const view = domOwnerDocument(element).defaultView || window
       const PointerEventCtor = view.PointerEvent
       const MouseEventCtor = view.MouseEvent || MouseEvent
       if (typeof PointerEventCtor === 'function') {
@@ -472,7 +717,13 @@
         )
       }
       element.dispatchEvent(new MouseEventCtor('mouseup', mouseInit))
-      element.click()
+      // Focus and pointer listeners can synchronously change the target.
+      if (!approvedTargetIsCurrent()) return approvalTargetChangedResult()
+      if (typeof element.click === 'function') {
+        element.click()
+      } else {
+        element.dispatchEvent(new MouseEventCtor('click', mouseInit))
+      }
       return {
         ok: true,
         warnings: [
@@ -511,7 +762,7 @@
 
     if (actionName === 'focus') {
       element.focus?.({ preventScroll: true })
-      const activeElement = element.ownerDocument.activeElement
+      const activeElement = domOwnerDocument(element).activeElement
       if (activeElement !== element && !element.contains(activeElement)) {
         return {
           ok: false,
@@ -527,11 +778,14 @@
     }
 
     if (actionName === 'select') {
-      return selectOption(element, input.options || {}, text)
+      return selectOption(
+        element,
+        selection ?? resolveSelection(element, input.options || {}, text)
+      )
     }
 
     if (actionName === 'setChecked') {
-      return setChecked(element, input.options || {})
+      return setChecked(element, input.options || {}, approvedTargetIsCurrent)
     }
 
     if (actionName === 'scrollIntoView') {
@@ -550,7 +804,9 @@
     }
 
     const fill = actionName === 'fill'
-    const written = writeText(element, text, fill)
+    const written = edit
+      ? writeEditorText(element, String(text), fill, approvedTargetIsCurrent)
+      : writeText(element, text, fill, approvedTargetIsCurrent)
     return {
       ok: written.ok,
       error: written.error,
@@ -592,7 +848,7 @@
     }
   }
 
-  function selectOption(element, options, fallbackText) {
+  function resolveSelection(element, options, fallbackText) {
     const rawValues = Array.isArray(options.values)
       ? options.values
       : options.value !== undefined
@@ -601,8 +857,64 @@
           ? [fallbackText]
           : []
     const by = options.by || 'value'
-    const values = rawValues.map(value => String(value))
-    if (values.length === 0) {
+    const values = new Set(rawValues.map(value => String(value)))
+    const available = element.options || []
+    const multiple = element.multiple
+    const selected = []
+    if (by === 'index') {
+      for (const value of values) {
+        const index = Number(value)
+        if (
+          Number.isSafeInteger(index) &&
+          index >= 0 &&
+          index < available.length &&
+          String(index) === value
+        ) {
+          selected.push(available[index])
+        }
+      }
+      selected.sort((a, b) => a.index - b.index)
+      if (!multiple && selected.length > 1) selected.length = 1
+    } else {
+      for (const option of available) {
+        const candidate =
+          by === 'label'
+            ? normalizeWhitespace(option.label || option.textContent)
+            : String(option.value)
+        if (values.has(candidate)) {
+          selected.push(option)
+          if (!multiple) break
+        }
+      }
+    }
+    return { available, selected, multiple, hasValues: values.size > 0 }
+  }
+
+  function selectionSnapshot({ multiple, selected }) {
+    return {
+      multiple,
+      options: selected.map(node => ({ node, value: node.value, label: node.label })),
+    }
+  }
+
+  function sameSelection(expected, current) {
+    if (!expected || !current) return expected === current
+    return (
+      expected.multiple === current.multiple &&
+      expected.options.length === current.options.length &&
+      current.options.every((option, index) => {
+        const previous = expected.options[index]
+        return (
+          option.node === previous.node &&
+          option.value === previous.value &&
+          option.label === previous.label
+        )
+      })
+    )
+  }
+
+  function selectOption(element, { available, selected, hasValues }) {
+    if (!hasValues) {
       return {
         ok: false,
         error: errorObject(
@@ -613,19 +925,7 @@
         warnings: [],
       }
     }
-    const matched = []
-    for (const option of Array.from(element.options || [])) {
-      const candidate =
-        by === 'label'
-          ? normalizeWhitespace(option.label || option.textContent)
-          : by === 'index'
-            ? String(option.index)
-            : String(option.value)
-      const selected = values.includes(candidate)
-      option.selected = element.multiple ? selected : selected && matched.length === 0
-      if (selected) matched.push(candidate)
-    }
-    if (matched.length === 0) {
+    if (selected.length === 0) {
       return {
         ok: false,
         error: errorObject(
@@ -636,6 +936,8 @@
         warnings: [],
       }
     }
+    const matched = new Set(selected)
+    for (const option of available) option.selected = matched.has(option)
     element.dispatchEvent(new Event('input', { bubbles: true }))
     element.dispatchEvent(new Event('change', { bubbles: true }))
     return {
@@ -644,10 +946,11 @@
     }
   }
 
-  function setChecked(element, options) {
+  function setChecked(element, options, approvedTargetIsCurrent) {
     const desired = options.checked !== undefined ? Boolean(options.checked) : true
     if (element.checked !== desired) {
       element.focus?.({ preventScroll: true })
+      if (!approvedTargetIsCurrent()) return approvalTargetChangedResult()
       element.click()
     }
     if (element.checked !== desired) {
@@ -704,86 +1007,139 @@
     }
   }
 
-  function writeText(element, text, replace) {
-    if (inputType(element) === 'file') {
+  function resolveTextEdit(surface) {
+    let input = surface
+    if (surface.isContentEditable) {
+      input = surface.closest('[contenteditable]') || surface
+      const doc = domOwnerDocument(input)
+      const scrollport = nearestScrollContainer(input)
+      return {
+        input,
+        surface: scrollport === (doc.scrollingElement || doc.documentElement) ? input : scrollport,
+      }
+    }
+
+    if (surface.matches?.('div, [role="textbox"]')) {
+      const fields = surface.querySelectorAll(
+        ':scope > :is(input, textarea, [contenteditable]), :scope > * > [contenteditable]'
+      )
+      if (fields.length !== 1) return null
+      input = fields[0]
+      if (input.isContentEditable) return { input, surface }
+    }
+
+    // A visual editor can delegate keyboard input to a transparent textarea.
+    const parent = domParentElement(input)
+    if (domTagName(input) !== 'textarea' || !parent?.matches('div, [role="textbox"]')) {
+      return null
+    }
+    const style = domOwnerDocument(input).defaultView.getComputedStyle(input)
+    return !domHasAttribute(input, 'hidden') &&
+      style.display !== 'none' &&
+      style.visibility === 'visible' &&
+      style.opacity === '0'
+      ? { input, surface: parent }
+      : null
+  }
+
+  function writeEditorText(element, text, replace, approvedTargetIsCurrent) {
+    const doc = domOwnerDocument(element)
+    const view = doc.defaultView
+    const rejected = {
+      ok: false,
+      error: errorObject('value_rejected', 'The editor did not handle the text edit.', 'inspect'),
+      warnings: [],
+    }
+    // A background guest can have an active element without matching :focus.
+    const isActive = () => element.getRootNode().activeElement === element
+    element.focus()
+    if (!approvedTargetIsCurrent()) return approvalTargetChangedResult()
+    if (!isActive()) return rejected
+
+    if (replace) {
+      const modifier = /Mac|iPhone|iPad/.test(view.navigator.platform) ? 'Meta' : 'Control'
+      if (!dispatchEditorKey(element, modifier + '+a', 65)) {
+        if (!element.isContentEditable) return rejected
+        const selection = view.getSelection()
+        if (!selection) return rejected
+        selection.selectAllChildren(element)
+      }
+    }
+
+    if (!approvedTargetIsCurrent()) return approvalTargetChangedResult()
+    if (!isActive()) return rejected
+    if (!text && !replace) return { ok: true, warnings: [] }
+
+    if (text) {
+      const clipboardData = new view.DataTransfer()
+      clipboardData.setData('text/plain', text)
+      const paste = new view.ClipboardEvent('paste', {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        clipboardData,
+      })
+      if (!element.dispatchEvent(paste)) return { ok: true, warnings: [] }
+    } else if (dispatchEditorKey(element, 'Backspace', 8)) {
+      return { ok: true, warnings: [] }
+    }
+
+    if (!approvedTargetIsCurrent()) return approvalTargetChangedResult()
+    if (!element.isContentEditable || !isActive()) return rejected
+    const inserted = text ? doc.execCommand('insertText', false, text) : doc.execCommand('delete')
+    return inserted ? { ok: true, warnings: [] } : rejected
+  }
+
+  function dispatchEditorKey(element, key, keyCode) {
+    const view = domOwnerDocument(element).defaultView
+    const init = { ...keyboardEventInit(key), keyCode }
+    const handled = !element.dispatchEvent(new view.KeyboardEvent('keydown', init))
+    element.dispatchEvent(new view.KeyboardEvent('keyup', init))
+    return handled
+  }
+
+  function writeText(element, text, replace, approvedTargetIsCurrent) {
+    element.focus()
+    if (!approvedTargetIsCurrent()) return approvalTargetChangedResult()
+    const oldValue = String(element.value || '')
+    const nextValue = replace ? String(text) : `${oldValue}${text}`
+    setNativeValue(element, nextValue)
+    element.dispatchEvent(
+      new InputEvent('beforeinput', {
+        bubbles: true,
+        cancelable: true,
+        inputType: replace ? 'insertReplacementText' : 'insertText',
+        data: String(text),
+      })
+    )
+    element.dispatchEvent(
+      new InputEvent('input', {
+        bubbles: true,
+        inputType: replace ? 'insertReplacementText' : 'insertText',
+        data: String(text),
+      })
+    )
+    const actualValue = String(element.value || '')
+    if (actualValue === oldValue && nextValue !== oldValue) {
       return {
         ok: false,
-        error: errorObject(
-          'unsupported_file_input',
-          'File input cannot be filled with text.',
-          'user_control'
-        ),
+        error: errorObject('value_rejected', 'Element value did not change.', 'inspect'),
         warnings: [],
       }
     }
-    element.focus()
-    if (isValueElement(element)) {
-      const oldValue = String(element.value || '')
-      const nextValue = replace ? String(text) : `${oldValue}${text}`
-      setNativeValue(element, nextValue)
-      element.dispatchEvent(
-        new InputEvent('beforeinput', {
-          bubbles: true,
-          cancelable: true,
-          inputType: replace ? 'insertReplacementText' : 'insertText',
-          data: String(text),
-        })
-      )
-      element.dispatchEvent(
-        new InputEvent('input', {
-          bubbles: true,
-          inputType: replace ? 'insertReplacementText' : 'insertText',
-          data: String(text),
-        })
-      )
-      const actualValue = String(element.value || '')
-      if (actualValue === oldValue && nextValue !== oldValue) {
-        return {
-          ok: false,
-          error: errorObject('value_rejected', 'Element value did not change.', 'inspect'),
-          warnings: [],
-        }
-      }
-      const actionWarnings =
-        actualValue !== nextValue
-          ? [warning('value_formatted', 'Element value was changed by page logic after input.')]
-          : []
-      return { ok: true, warnings: actionWarnings }
-    }
-
-    if (element.isContentEditable) {
-      if (replace) element.textContent = ''
-      const ok = element.ownerDocument.execCommand?.('insertText', false, String(text))
-      if (!ok) {
-        element.textContent = replace ? String(text) : `${element.textContent || ''}${text}`
-      }
-      element.dispatchEvent(
-        new InputEvent('input', { bubbles: true, inputType: 'insertText', data: String(text) })
-      )
-      return {
-        ok: true,
-        warnings: [
-          warning(
-            'contenteditable_synthetic_input',
-            'contenteditable input used synthetic DOM insertion.'
-          ),
-        ],
-      }
-    }
-
-    return {
-      ok: false,
-      error: errorObject('element_not_editable', 'Target element is not editable.', 'inspect'),
-      warnings: [],
-    }
+    const actionWarnings =
+      actualValue !== nextValue
+        ? [warning('value_formatted', 'Element value was changed by page logic after input.')]
+        : []
+    return { ok: true, warnings: actionWarnings }
   }
 
   function setNativeValue(element, value) {
-    const view = element.ownerDocument.defaultView
+    const view = domOwnerDocument(element).defaultView
     const prototype =
-      element.tagName?.toLowerCase() === 'textarea'
+      domTagName(element) === 'textarea'
         ? view.HTMLTextAreaElement.prototype
-        : element.tagName?.toLowerCase() === 'select'
+        : domTagName(element) === 'select'
           ? view.HTMLSelectElement.prototype
           : view.HTMLInputElement.prototype
     const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set
@@ -792,8 +1148,11 @@
   }
 
   function observePage(element) {
-    const doc = element?.ownerDocument || document
+    const doc = domOwnerDocument(element) || document
     const active = doc.activeElement
+    const bodyTextHash = hashText(doc.body?.innerText || '')
+    const pageBodyTextHash =
+      doc === document ? bodyTextHash : hashText(document.body?.innerText || '')
     return {
       url: location.href,
       title: doc.title || '',
@@ -801,8 +1160,8 @@
       documentToken: documentTokenFor(doc),
       domRevision: Number(agent.domRevision || 0),
       viewportRevision: Number(agent.viewportRevision || 0),
-      bodyTextHash: hashText(doc.body?.innerText || ''),
-      pageBodyTextHash: hashText(document.body?.innerText || ''),
+      bodyTextHash,
+      pageBodyTextHash,
       focused: active ? summarizeElement(active) : undefined,
       targetValue: element && element.isConnected ? valueFor(element) : undefined,
       targetChecked:
@@ -810,7 +1169,11 @@
           ? Boolean(element.checked)
           : undefined,
       targetSelectedText:
-        element && element.isConnected && 'selectionStart' in element && 'selectionEnd' in element
+        element &&
+        element.isConnected &&
+        inputType(element) !== 'password' &&
+        'selectionStart' in element &&
+        'selectionEnd' in element
           ? String(element.value || '').slice(
               element.selectionStart || 0,
               element.selectionEnd || 0
@@ -818,7 +1181,7 @@
           : undefined,
       targetStillConnected: Boolean(element?.isConnected),
       targetRect: element && element.isConnected ? rectFor(element) : undefined,
-      dialogCount: visibleDialogs(doc).length,
+      dialogCount: visibleDialogCount(doc),
     }
   }
 
@@ -881,12 +1244,23 @@
     }
   }
 
-  function approvalRequired(actionName, risk, start, actionWarnings, target, before, preflight) {
+  function approvalRequired(
+    actionName,
+    risk,
+    start,
+    actionWarnings,
+    target,
+    before,
+    preflight,
+    requested,
+    surface
+  ) {
     const targetSummary = {
       ...(target?.summary || {}),
       ...(preflight?.summary || {}),
     }
     const beforeObservation = before || observePage(target?.element || null)
+    const targetDocument = domOwnerDocument(target.element)
     return {
       ok: false,
       action: actionName,
@@ -903,6 +1277,8 @@
         risk: risk.risk,
         actionKind: actionName,
         reason: risk.reason,
+        pageUrl: targetDocument.location?.href || location.href,
+        pageTitle: targetDocument.title || '',
         target: {
           role: targetSummary.role,
           name: targetSummary.name,
@@ -910,6 +1286,9 @@
           ref: targetSummary.ref,
         },
       },
+      ...(input.captureDomApproval
+        ? { approvalTarget: approvalTargetSnapshot(requested, target.element, surface) }
+        : {}),
       error: errorObject('approval_required', risk.reason, 'ask_user_to_confirm'),
     }
   }
@@ -922,11 +1301,11 @@
       actionName,
       role,
       name,
-      element.getAttribute?.('type'),
-      element.getAttribute?.('aria-label'),
-      element.getAttribute?.('title'),
-      element.getAttribute?.('href'),
-      element.closest?.('form')?.getAttribute('action'),
+      domAttribute(element, 'type'),
+      domAttribute(element, 'aria-label'),
+      domAttribute(element, 'title'),
+      domAttribute(element, 'href'),
+      domAttribute(element.closest?.('form'), 'action'),
     ]
       .filter(Boolean)
       .join(' ')
@@ -976,10 +1355,10 @@
   function isSearchLikeSubmission(element, combined) {
     const form = element.closest?.('form')
     const formText = [
-      form?.getAttribute('role'),
-      form?.getAttribute('aria-label'),
-      form?.getAttribute('action'),
-      form?.getAttribute('name'),
+      domAttribute(form, 'role'),
+      domAttribute(form, 'aria-label'),
+      domAttribute(form, 'action'),
+      domAttribute(form, 'name'),
       form?.id,
       form?.className,
     ]
@@ -998,7 +1377,7 @@
   }
 
   function isSensitiveInput(element, text) {
-    if (!['input', 'textarea'].includes(element.tagName?.toLowerCase())) {
+    if (!['input', 'textarea'].includes(domTagName(element))) {
       return false
     }
     const type = inputType(element)
@@ -1008,7 +1387,7 @@
       element.id,
       element.autocomplete,
       element.placeholder,
-      element.getAttribute('aria-label'),
+      domAttribute(element, 'aria-label'),
     ]
       .filter(Boolean)
       .join(' ')
@@ -1051,6 +1430,9 @@
       request: {
         action,
         selector: input.selector || undefined,
+        role: input.role || undefined,
+        name: input.name || undefined,
+        exact: input.exact === true ? true : undefined,
         index,
         ref: input.ref || undefined,
         inspectId: input.inspectId || undefined,
@@ -1125,33 +1507,40 @@
   }
 
   function isValueElement(element) {
-    return ['input', 'textarea'].includes(element.tagName?.toLowerCase())
+    return ['input', 'textarea'].includes(domTagName(element))
   }
 
   function isClickActionable(element) {
     const role = inferRole(element)
-    if (['button', 'link', 'checkbox', 'radio', 'combobox', 'menuitem', 'tab'].includes(role)) {
+    if (
+      [
+        'button',
+        'link',
+        'checkbox',
+        'radio',
+        'switch',
+        'combobox',
+        'menuitem',
+        'menuitemcheckbox',
+        'menuitemradio',
+        'option',
+        'tab',
+        'treeitem',
+      ].includes(role)
+    ) {
       return true
     }
-    const style = element.ownerDocument.defaultView.getComputedStyle(element)
+    const style = domOwnerDocument(element).defaultView.getComputedStyle(element)
     return Boolean(element.onclick || element.tabIndex >= 0 || style.cursor === 'pointer')
   }
 
   function closestActionable(element) {
     let current = element
-    while (current) {
+    const visited = new Set()
+    while (current && !visited.has(current)) {
+      visited.add(current)
       if (isClickActionable(current) || isEditable(current)) return current
-      if (current.parentElement) {
-        current = current.parentElement
-        continue
-      }
-      const root = current.getRootNode?.()
-      if (root?.host) {
-        current = root.host
-        continue
-      }
-      const frame = safeFrameElement(current.ownerDocument?.defaultView)
-      current = frame || null
+      current = visibilityParent(current)
     }
     return null
   }
@@ -1166,11 +1555,11 @@
   }
 
   function nearestScrollContainer(element, axis = 'y') {
-    const doc = element?.ownerDocument || document
+    const doc = domOwnerDocument(element) || document
     let current = element
     while (current && current !== doc.documentElement) {
       if (isScrollable(current, axis)) return current
-      current = current.parentElement || current.getRootNode?.().host
+      current = domParentElement(current) || visibilityShadowHost(domParentNode(current))
     }
     return doc.scrollingElement || doc.documentElement
   }
@@ -1178,7 +1567,7 @@
   function deepestElementFromPoint(doc, x, y, depth = 0) {
     if (!doc || depth > 20) return null
     const element = deepestElementInDocument(doc, x, y)
-    if (element?.tagName?.toLowerCase() === 'iframe') {
+    if (domTagName(element) === 'iframe') {
       const childPoint = pointInFrameContent(element, x, y)
       const childDoc = safeContentDocument(element)
       if (childPoint && childDoc) {
@@ -1191,8 +1580,9 @@
 
   function deepestElementInDocument(doc, x, y) {
     let element = doc.elementFromPoint(x, y)
-    while (element?.shadowRoot) {
-      const nested = element.shadowRoot.elementFromPoint(x, y)
+    let shadow
+    while ((shadow = domShadowRoot(element))) {
+      const nested = shadow.elementFromPoint(x, y)
       if (!nested || nested === element) break
       element = nested
     }
@@ -1200,7 +1590,7 @@
   }
 
   function isScrollable(element, axis) {
-    const doc = element?.ownerDocument
+    const doc = domOwnerDocument(element)
     if (!element || element === doc?.body || element === doc?.documentElement) return false
     const style = doc.defaultView.getComputedStyle(element)
     const overflow = axis === 'x' ? style.overflowX : style.overflowY
@@ -1213,9 +1603,9 @@
   }
 
   function scrollStateFor(element) {
-    const doc = element?.ownerDocument || document
+    const doc = domOwnerDocument(element) || document
     return {
-      tagName: element?.tagName?.toLowerCase() || 'document',
+      tagName: domTagName(element) || 'document',
       id: element?.id || undefined,
       top: round(element?.scrollTop || 0),
       left: round(element?.scrollLeft || 0),
@@ -1228,7 +1618,7 @@
 
   function scrollWarnings(container, before, after) {
     const result = []
-    const doc = container?.ownerDocument || document
+    const doc = domOwnerDocument(container) || document
     if (container === doc.scrollingElement || container === doc.documentElement) {
       result.push(warning('body_scroll_fallback', 'Scroll used the document scrolling element.'))
     } else {
@@ -1258,15 +1648,15 @@
     if (!element) return false
     const marker = `${element.id || ''} ${element.className || ''}`.toLowerCase()
     if (/virtual|infinite|react-window|virtualized/.test(marker)) return true
-    if (element.getAttribute?.('aria-rowcount')) return true
-    const children = Array.from(element.children || [])
+    if (domAttribute(element, 'aria-rowcount')) return true
+    const children = Array.from(domChildren(element))
     return (
       element.scrollHeight > element.clientHeight * 4 &&
       children.length > 0 &&
       children.length < 40 &&
       children.some(child =>
         /translate(?:3d|y)?\(/i.test(
-          child.ownerDocument.defaultView.getComputedStyle(child).transform || ''
+          domOwnerDocument(child).defaultView.getComputedStyle(child).transform || ''
         )
       )
     )
@@ -1274,8 +1664,8 @@
 
   function isCheckable(element) {
     return (
-      element.tagName?.toLowerCase() === 'input' &&
-      ['checkbox', 'radio'].includes((element.getAttribute('type') || '').toLowerCase())
+      domTagName(element) === 'input' &&
+      ['checkbox', 'radio'].includes((domAttribute(element, 'type') || '').toLowerCase())
     )
   }
 
@@ -1309,36 +1699,28 @@
     return aliases[key] || key
   }
 
-  function visibilityFor(element, geometry) {
-    const view = element.ownerDocument.defaultView || window
-    const style = view.getComputedStyle(element)
-    const hasBox = geometry.rect.width > 0 && geometry.rect.height > 0
-    const visible =
-      hasBox &&
-      style.display !== 'none' &&
-      style.visibility !== 'hidden' &&
-      style.visibility !== 'collapse' &&
-      Number(style.opacity || '1') > 0.01 &&
-      !element.hidden
+  function visibilityFor(element, geometry, clip) {
+    const blocker = elementVisibilityBlocker(element, geometry.rect)
+    const visible = !blocker
     const rect = geometry.viewportRect
     const inViewport =
       rect.x + rect.width >= 0 &&
       rect.y + rect.height >= 0 &&
       rect.x <= window.innerWidth &&
       rect.y <= window.innerHeight
-    const hitTest = hitTestTarget(element)
+    const hitTest = hitTestTarget(element, clip ? geometry.rect : undefined)
     const occluded = visible && inViewport && !hitTest.ok
     return {
       visible,
+      blocker,
       inViewport,
       occluded,
       occlusionStage: occluded ? hitTest.stage : undefined,
     }
   }
 
-  function hitTestTarget(element) {
-    const doc = element.ownerDocument
-    const rect = element.getBoundingClientRect()
+  function hitTestTarget(element, rect = domRect(element)) {
+    const doc = domOwnerDocument(element)
     if (rect.width <= 0 || rect.height <= 0) {
       return { ok: false, stage: 'target' }
     }
@@ -1353,7 +1735,7 @@
     for (let index = frames.length - 1; index >= 0; index--) {
       const frame = frames[index]
       point = pointInParentFrame(frame, point)
-      const frameHit = deepestElementInDocument(frame.ownerDocument, point.x, point.y)
+      const frameHit = deepestElementInDocument(domOwnerDocument(frame), point.x, point.y)
       if (!isHitAccepted(frame, frameHit)) {
         return {
           ok: false,
@@ -1367,7 +1749,7 @@
   }
 
   function rectFor(element) {
-    const rect = element.getBoundingClientRect()
+    const rect = domRect(element)
     return {
       x: round(rect.x),
       y: round(rect.y),
@@ -1376,8 +1758,18 @@
     }
   }
 
-  function geometryFor(element) {
-    const localRect = element.getBoundingClientRect()
+  function geometryFor(element, clip) {
+    const bounds = domRect(element)
+    const x = clip ? Math.max(bounds.x, clip.x) : bounds.x
+    const y = clip ? Math.max(bounds.y, clip.y) : bounds.y
+    const localRect = clip
+      ? {
+          x,
+          y,
+          width: Math.max(0, Math.min(bounds.x + bounds.width, clip.x + clip.width) - x),
+          height: Math.max(0, Math.min(bounds.y + bounds.height, clip.y + clip.height) - y),
+        }
+      : bounds
     const frames = frameChainFor(element)
     const framePath = []
     let originX = 0
@@ -1386,12 +1778,12 @@
     let scaleY = 1
     let approximate = false
     for (const frame of frames) {
-      const frameRect = frame.getBoundingClientRect()
+      const frameRect = domRect(frame)
       const metrics = frameContentMetrics(frame, frameRect)
       approximate = approximate || !isAxisAlignedTransform(frame)
       framePath.push({
         id: frame.id || undefined,
-        name: frame.title || frame.getAttribute?.('aria-label') || undefined,
+        name: frame.title || domAttribute(frame, 'aria-label') || undefined,
         rect: {
           x: round(frameRect.x),
           y: round(frameRect.y),
@@ -1432,36 +1824,18 @@
 
   function frameChainFor(element) {
     const frames = []
-    let doc = element?.ownerDocument
+    let doc = domOwnerDocument(element)
     for (let depth = 0; doc && depth < 20; depth++) {
       const frame = safeFrameElement(doc.defaultView)
       if (!frame) break
       frames.unshift(frame)
-      doc = frame.ownerDocument
+      doc = domOwnerDocument(frame)
     }
     return frames
   }
 
-  function frameContentMetrics(frame, rect) {
-    const style = frame.ownerDocument.defaultView.getComputedStyle(frame)
-    const paddingLeft = Number.parseFloat(style.paddingLeft) || 0
-    const paddingRight = Number.parseFloat(style.paddingRight) || 0
-    const paddingTop = Number.parseFloat(style.paddingTop) || 0
-    const paddingBottom = Number.parseFloat(style.paddingBottom) || 0
-    const layoutWidth = Number(frame.offsetWidth) || rect.width
-    const layoutHeight = Number(frame.offsetHeight) || rect.height
-    return {
-      scaleX: layoutWidth > 0 && rect.width > 0 ? rect.width / layoutWidth : 1,
-      scaleY: layoutHeight > 0 && rect.height > 0 ? rect.height / layoutHeight : 1,
-      left: frame.clientLeft + paddingLeft,
-      top: frame.clientTop + paddingTop,
-      width: Math.max(0, frame.clientWidth - paddingLeft - paddingRight),
-      height: Math.max(0, frame.clientHeight - paddingTop - paddingBottom),
-    }
-  }
-
   function pointInFrameContent(frame, x, y) {
-    const rect = frame.getBoundingClientRect()
+    const rect = domRect(frame)
     const metrics = frameContentMetrics(frame, rect)
     const localX = (x - rect.x) / metrics.scaleX - metrics.left
     const localY = (y - rect.y) / metrics.scaleY - metrics.top
@@ -1472,7 +1846,7 @@
   }
 
   function pointInParentFrame(frame, point) {
-    const rect = frame.getBoundingClientRect()
+    const rect = domRect(frame)
     const metrics = frameContentMetrics(frame, rect)
     return {
       x: rect.x + metrics.scaleX * (metrics.left + point.x),
@@ -1497,7 +1871,7 @@
   }
 
   function isAxisAlignedTransform(element) {
-    const view = element.ownerDocument?.defaultView
+    const view = domOwnerDocument(element)?.defaultView
     const transform = view?.getComputedStyle(element).transform
     if (!transform || transform === 'none') return true
     const values = transform.match(/matrix(3d)?\(([^)]+)\)/i)
@@ -1512,8 +1886,8 @@
   function isHitAccepted(element, hit) {
     if (!hit) return false
     if (hit === element || element.contains(hit)) return true
-    if (hit.tagName?.toLowerCase() === 'label' && hit.control === element) return true
-    if (element.tagName?.toLowerCase() === 'label' && element.contains(hit)) return true
+    if (domTagName(hit) === 'label' && hit.control === element) return true
+    if (domTagName(element) === 'label' && element.contains(hit)) return true
     const root = hit.getRootNode?.()
     return Boolean(root?.host && (root.host === element || element.contains(root.host)))
   }
@@ -1524,7 +1898,7 @@
     return {
       role,
       name: trimText(accessibleName(element, role), 120),
-      tagName: element.tagName?.toLowerCase() || '',
+      tagName: domTagName(element) || '',
       inputType: inputType(element) || undefined,
     }
   }
@@ -1533,19 +1907,24 @@
     const states = []
     if (element.disabled || element.closest?.('fieldset[disabled]')) states.push('disabled')
     if (element.readOnly) states.push('readonly')
-    if (element.getAttribute?.('aria-disabled') === 'true') states.push('aria-disabled')
+    if (domAttribute(element, 'aria-disabled') === 'true') states.push('aria-disabled')
     if (element.checked) states.push('checked')
     if (element.selected) states.push('selected')
-    if (element.ownerDocument.activeElement === element) states.push('focused')
+    if (domOwnerDocument(element).activeElement === element) states.push('focused')
     return states
   }
 
   function inferRole(element) {
-    const explicit = element.getAttribute?.('role')
+    const explicit = domAttribute(element, 'role')
     if (explicit) return explicit.trim().split(/\s+/)[0]
-    const tag = element.tagName?.toLowerCase()
+    const tag = domTagName(element)
     const type = inputType(element)
-    if (tag === 'a' && element.hasAttribute('href')) return 'link'
+    if (
+      tag === 'a' &&
+      (domHasAttribute(element, 'href') || domHasAttribute(element, 'xlink:href'))
+    ) {
+      return 'link'
+    }
     if (tag === 'button') return 'button'
     if (tag === 'textarea') return 'textbox'
     if (tag === 'select') return 'combobox'
@@ -1553,6 +1932,8 @@
       if (['button', 'submit', 'reset', 'image'].includes(type)) return 'button'
       if (type === 'checkbox') return 'checkbox'
       if (type === 'radio') return 'radio'
+      if (type === 'range') return 'slider'
+      if (type === 'search' && !domHasAttribute(element, 'list')) return 'searchbox'
       return 'textbox'
     }
     if (element.isContentEditable) return 'textbox'
@@ -1560,15 +1941,271 @@
     return 'generic'
   }
 
+  function isSemanticSkipTag(tag) {
+    return (
+      tag === 'script' ||
+      tag === 'style' ||
+      tag === 'noscript' ||
+      tag === 'template' ||
+      tag === 'head' ||
+      tag === 'meta' ||
+      tag === 'link' ||
+      tag === 'defs'
+    )
+  }
+
+  function matchesSemanticRole(actualRole, wantedRole) {
+    const actual = actualRole.toLowerCase()
+    if (actual === wantedRole) return true
+    if (wantedRole === 'textbox' && actual === 'searchbox') return true
+    return false
+  }
+
+  function isActionSuitableForSemantic(element, role) {
+    if (action === 'fill' || action === 'type') return isEditable(element)
+    if (action === 'select') {
+      return domTagName(element) === 'select' || role === 'combobox'
+    }
+    if (action === 'setChecked') {
+      return (
+        ['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'].includes(role) ||
+        domTagName(element) === 'input'
+      )
+    }
+    return isClickActionable(element) || isEditable(element)
+  }
+
+  function semanticNameScore(candidateName, wantedNameLower, exact, hasWantedName) {
+    if (!hasWantedName) return 0
+    const normalized = candidateName.toLowerCase()
+    if (normalized === wantedNameLower) return 0
+    if (exact) return -1
+    if (!wantedNameLower) return 0
+    if (!normalized) return -1
+    if (normalized.startsWith(wantedNameLower)) return 1
+    if (normalized.includes(wantedNameLower)) return 2
+    return -1
+  }
+
+  function isBetterSemanticCandidate(candidate, best) {
+    if (!best) return true
+    if (candidate.tier !== best.tier) return candidate.tier < best.tier
+    const prioritizeActionable = action === 'fill' || action === 'type'
+    if (prioritizeActionable && candidate.nonActionable !== best.nonActionable) {
+      return candidate.nonActionable < best.nonActionable
+    }
+    if (candidate.offscreen !== best.offscreen) return candidate.offscreen < best.offscreen
+    if (!prioritizeActionable && candidate.nonActionable !== best.nonActionable) {
+      return candidate.nonActionable < best.nonActionable
+    }
+    if (best.element.contains?.(candidate.element) && best.element !== candidate.element) {
+      return true
+    }
+    return candidate.nameLength < best.nameLength
+  }
+
+  function sameSemanticRank(candidate, best) {
+    return (
+      candidate.tier === best.tier &&
+      candidate.offscreen === best.offscreen &&
+      candidate.nonActionable === best.nonActionable
+    )
+  }
+
+  function isInViewportWithFrameClipping(node, localRect) {
+    if (domOwnerDocument(node) === document) {
+      return (
+        localRect.x + localRect.width >= 0 &&
+        localRect.y + localRect.height >= 0 &&
+        localRect.x <= window.innerWidth &&
+        localRect.y <= window.innerHeight
+      )
+    }
+    let left = localRect.x
+    let top = localRect.y
+    let right = localRect.x + localRect.width
+    let bottom = localRect.y + localRect.height
+    const frames = frameChainFor(node)
+    for (let i = frames.length - 1; i >= 0; i -= 1) {
+      const frame = frames[i]
+      const frameRect = domRect(frame)
+      const metrics = frameContentMetrics(frame, frameRect)
+      const contentWidth = metrics.width
+      const contentHeight = metrics.height
+      if (contentWidth <= 0 || contentHeight <= 0) return false
+      left = Math.max(left, 0)
+      top = Math.max(top, 0)
+      right = Math.min(right, contentWidth)
+      bottom = Math.min(bottom, contentHeight)
+      if (right < left || bottom < top) return false
+      left = frameRect.x + metrics.scaleX * (metrics.left + left)
+      top = frameRect.y + metrics.scaleY * (metrics.top + top)
+      right = frameRect.x + metrics.scaleX * (metrics.left + right)
+      bottom = frameRect.y + metrics.scaleY * (metrics.top + bottom)
+    }
+    return right >= 0 && bottom >= 0 && left <= window.innerWidth && top <= window.innerHeight
+  }
+
+  function resolveSemanticTarget(wantedRoleRaw, wantedName, exact, hasWantedName) {
+    const wantedRole = wantedRoleRaw.toLowerCase()
+    const wantedNameLower = wantedName.toLowerCase()
+    const stack = [document.body || document.documentElement].filter(Boolean)
+    let best = null
+    let bestTieCount = 0
+    let tiedNames = []
+    let hiddenMatches = 0
+    let firstVisibilityBlocker = null
+    const ancestorCache = createAncestorVisibilityCache()
+
+    while (stack.length > 0) {
+      const node = stack.pop()
+      if (!isVisibilityElement(node)) continue
+      const tag = domTagName(node) || ''
+      if (isSemanticSkipTag(tag)) continue
+
+      const shadowChildren = domShadowRoot(node)?.children
+      if (shadowChildren) {
+        for (let i = shadowChildren.length - 1; i >= 0; i -= 1) {
+          stack.push(shadowChildren[i])
+        }
+      }
+      if (tag === 'iframe' || tag === 'frame') {
+        try {
+          const frameRoot = node.contentDocument?.body || node.contentDocument?.documentElement
+          if (frameRoot) stack.push(frameRoot)
+        } catch {
+          // Cross-origin frame cannot be traversed.
+        }
+      }
+      const children = domChildren(node)
+      for (let i = children.length - 1; i >= 0; i -= 1) {
+        stack.push(children[i])
+      }
+
+      const role = inferRole(node)
+      if (wantedRole && !matchesSemanticRole(role, wantedRole)) continue
+      const actionable = isActionSuitableForSemantic(node, role)
+      if (!wantedRole && !actionable) {
+        const isLeafLike = children.length === 0
+        if (!isLeafLike || !wantedNameLower) continue
+      }
+
+      const candidateName = normalizeWhitespace(accessibleName(node, role))
+      const tier = semanticNameScore(candidateName, wantedNameLower, exact, hasWantedName)
+      if (tier < 0) continue
+
+      const rect = domRect(node)
+      const blocker = elementVisibilityBlocker(node, rect, null, ancestorCache)
+      if (blocker) {
+        hiddenMatches += 1
+        firstVisibilityBlocker ??= blocker
+        continue
+      }
+      const inViewport = isInViewportWithFrameClipping(node, rect)
+      const candidate = {
+        element: node,
+        role,
+        name: candidateName,
+        tier,
+        offscreen: inViewport ? 0 : 1,
+        nonActionable: actionable ? 0 : 1,
+        nameLength: candidateName.length,
+      }
+      if (best && sameSemanticRank(candidate, best)) {
+        if (best.element.contains?.(candidate.element) && best.element !== candidate.element) {
+          best = candidate
+          if (bestTieCount === 1) tiedNames = [candidate.name]
+          continue
+        }
+        bestTieCount += 1
+        if (tiedNames.length < 3) tiedNames.push(candidate.name)
+      } else if (isBetterSemanticCandidate(candidate, best)) {
+        best = candidate
+        bestTieCount = 1
+        tiedNames = [candidate.name]
+      }
+    }
+
+    const descriptor = [
+      wantedRoleRaw ? `role="${wantedRoleRaw}"` : '',
+      hasWantedName ? `name="${wantedName}"` : '',
+      exact ? 'exact=true' : '',
+    ]
+      .filter(Boolean)
+      .join(' ')
+
+    if (!best) {
+      if (hiddenMatches > 0) {
+        return errorResult(
+          'element_not_visible',
+          `Matched ${hiddenMatches} hidden element(s) for ${descriptor}, but none were visible. First blocked match: ${firstVisibilityBlocker}.`,
+          'inspect'
+        )
+      }
+      return errorResult(
+        'element_not_found',
+        `No visible element matched ${descriptor}.`,
+        'inspect'
+      )
+    }
+
+    if (bestTieCount > 1) {
+      const sampleNames = tiedNames.map(value => JSON.stringify(value)).join(', ')
+      return errorResult(
+        'ambiguous_target',
+        `Matched ${bestTieCount} visible elements for ${descriptor} (${sampleNames}). Provide a unique target or run browser_inspect.`,
+        'inspect'
+      )
+    }
+
+    return {
+      ok: true,
+      element: best.element,
+      summary: {
+        role: best.role,
+        name: best.name,
+        semanticTarget: {
+          role: wantedRoleRaw || undefined,
+          name: hasWantedName ? wantedName : undefined,
+          exact: exact || undefined,
+        },
+      },
+    }
+  }
+
   function accessibleName(element, role) {
-    for (const attr of ['aria-label', 'alt', 'title', 'placeholder']) {
-      const value = element.getAttribute?.(attr)
+    const labelledBy = domAttribute(element, 'aria-labelledby')
+    if (labelledBy) {
+      const root = element.getRootNode?.()
+      const doc = domOwnerDocument(element)
+      const labelText = labelledBy
+        .split(/\s+/)
+        .map(id => {
+          const labelled = root?.getElementById?.(id) ?? doc?.getElementById?.(id)
+          return labelled?.innerText || labelled?.textContent || ''
+        })
+        .join(' ')
+      if (normalizeWhitespace(labelText)) return normalizeWhitespace(labelText)
+    }
+    for (const attr of ['aria-label', 'alt', 'title']) {
+      const value = domAttribute(element, attr)
       if (normalizeWhitespace(value)) return normalizeWhitespace(value)
     }
-    if (['textbox', 'checkbox', 'radio', 'combobox'].includes(role)) {
+    if (
+      [
+        'textbox',
+        'searchbox',
+        'spinbutton',
+        'slider',
+        'checkbox',
+        'radio',
+        'switch',
+        'combobox',
+      ].includes(role)
+    ) {
       const id = element.id
       if (id) {
-        const label = element.ownerDocument.querySelector(`label[for="${cssEscape(id)}"]`)
+        const label = domOwnerDocument(element).querySelector(`label[for="${cssEscape(id)}"]`)
         if (label && normalizeWhitespace(label.innerText || label.textContent)) {
           return normalizeWhitespace(label.innerText || label.textContent)
         }
@@ -1580,13 +2217,15 @@
       ) {
         return normalizeWhitespace(wrappingLabel.innerText || wrappingLabel.textContent)
       }
+      const placeholder = domAttribute(element, 'placeholder')
+      if (normalizeWhitespace(placeholder)) return normalizeWhitespace(placeholder)
     }
-    return normalizeWhitespace(element.innerText || element.textContent || '')
+    return normalizeWhitespace(domInnerText(element) || domTextContent(element) || '')
   }
 
   function valueFor(element) {
     if (!element || !element.isConnected) return undefined
-    if (element.tagName?.toLowerCase() === 'select') {
+    if (domTagName(element) === 'select') {
       return Array.from(element.selectedOptions || [])
         .map(option => option.value)
         .join(',')
@@ -1596,23 +2235,25 @@
       return trimText(String(element.value || ''), 120)
     }
     if (element.isContentEditable)
-      return trimText(element.innerText || element.textContent || '', 120)
+      return trimText(domInnerText(element) || domTextContent(element) || '', 120)
     return undefined
   }
 
-  function visibleDialogs(doc) {
-    const docs = []
+  function visibleDialogCount(doc) {
+    const ancestorCache = createAncestorVisibilityCache()
+    let count = 0
     let current = doc
     for (let depth = 0; current && depth < 20; depth++) {
-      docs.push(current)
+      for (const element of current.querySelectorAll(
+        'dialog[open], [role="dialog"], [role="alertdialog"]'
+      )) {
+        if (cachedSubtreeVisibilityBlocker(element, ancestorCache)) continue
+        if (!elementVisibilityBlocker(element, rectFor(element), null, ancestorCache)) count++
+      }
       const frame = safeFrameElement(current.defaultView)
-      current = frame?.ownerDocument || null
+      current = domOwnerDocument(frame) || null
     }
-    return docs.flatMap(candidate => {
-      return Array.from(
-        candidate.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"]')
-      ).filter(element => visibilityFor(element, geometryFor(element)).visible)
-    })
+    return count
   }
 
   function documentTokenFor(doc) {
@@ -1627,8 +2268,8 @@
   }
 
   function inputType(element) {
-    return element.tagName?.toLowerCase() === 'input'
-      ? (element.getAttribute('type') || 'text').toLowerCase()
+    return domTagName(element) === 'input'
+      ? (domAttribute(element, 'type') || 'text').toLowerCase()
       : ''
   }
 

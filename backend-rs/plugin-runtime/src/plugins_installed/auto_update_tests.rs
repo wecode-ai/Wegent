@@ -207,18 +207,6 @@ fn kind_name_matches_source_digest() {
 }
 
 #[test]
-fn component_states_uses_source_prefixes() {
-    let components = serde_json::json!({
-        "skills": [{"name": "demo"}, {"name": ""}, {}],
-        "mcps": [{"name": "srv"}],
-    });
-    let states = component_states(&components);
-    assert_eq!(states["skill:demo"], Value::Bool(true));
-    assert_eq!(states["mcp:srv"], Value::Bool(true));
-    assert!(states.get("skill:").is_none());
-}
-
-#[test]
 fn empty_batch_serializes_source_shape() {
     let body = serde_json::to_string(&PluginAutoUpdateBatchResponse::empty()).unwrap();
     assert_eq!(
@@ -266,7 +254,28 @@ fn eligible_rows_require_marketplace_auto_and_integer_ids() {
         "pluginId": "17",
         "releaseId": 129,
     }));
-    let rows = vec![eligible, manual, upload, string_id];
+    let confirmed = make(serde_json::json!({
+        "source": {"type": "marketplace"},
+        "sourcePayload": {"confirmedRelease": {"version": "1.0.0", "sha256": "abc"}},
+        "updatePolicy": "auto",
+        "pluginId": 17,
+        "releaseId": 129,
+    }));
+    let builtin_cloud = make(serde_json::json!({
+        "source": {"type": "marketplace"},
+        "sourcePayload": {"builtinCloud": true},
+        "updatePolicy": "auto",
+        "pluginId": 17,
+        "releaseId": 129,
+    }));
+    let rows = vec![
+        eligible,
+        manual,
+        upload,
+        string_id,
+        confirmed,
+        builtin_cloud,
+    ];
     let selected = eligible_rows(&rows);
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0].plugin_id, 17);
@@ -290,7 +299,7 @@ async fn missing_redis_rejects_before_reading_or_writing_installations() {
     assert!(mysql.writes().is_empty());
 }
 
-fn auto_installation(plugin_id: i64) -> InstalledKindRow {
+pub(crate) fn auto_installation(plugin_id: i64) -> InstalledKindRow {
     let mut row = installed_with_revision(Some(Value::from(0)));
     row.id = 100 + plugin_id;
     row.name = format!("plugin-{plugin_id}");
@@ -308,7 +317,7 @@ fn auto_installation(plugin_id: i64) -> InstalledKindRow {
     row
 }
 
-fn plugin_row(id: i64) -> PluginRow {
+pub(crate) fn plugin_row(id: i64) -> PluginRow {
     PluginRow {
         id,
         catalog_namespace: "enterprise".into(),
@@ -336,7 +345,7 @@ fn plugin_row(id: i64) -> PluginRow {
     }
 }
 
-fn release_row(id: i64, plugin_id: i64) -> PluginReleaseRow {
+pub(crate) fn release_row(id: i64, plugin_id: i64) -> PluginReleaseRow {
     PluginReleaseRow {
         id,
         plugin_id,
@@ -396,6 +405,7 @@ fn candidate_selection_requires_access_and_a_valid_new_release() {
         ("latest_release_wrong_plugin", false),
         ("latest_release_not_ready", false),
         ("latest_release_not_scanned", false),
+        ("latest_release_requires_confirmation", false),
     ] {
         let installed = [auto_installation(1)];
         let eligible = eligible_rows(&installed);
@@ -428,6 +438,15 @@ fn candidate_selection_requires_access_and_a_valid_new_release() {
             }
             "latest_release_not_scanned" => {
                 catalog.releases_by_id.get_mut(&12).unwrap().scan_status = "failed".into();
+            }
+            "latest_release_requires_confirmation" => {
+                catalog
+                    .releases_by_id
+                    .get_mut(&12)
+                    .unwrap()
+                    .scan_report_json = Json(OpaqueJson::from_serializable(
+                    serde_json::json!({"connectionBundle": true}),
+                ));
             }
             "ready" => {}
             _ => unreachable!(),

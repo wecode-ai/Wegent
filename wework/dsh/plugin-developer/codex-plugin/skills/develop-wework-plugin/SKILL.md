@@ -40,13 +40,15 @@ The catalog covers all public host slots:
 - Navigation and apps: `wework.action`, `wework.app`, `wework.route`,
   `wework.sidebar.navigation`, `wework.settings.page`, and
   `wework.settings.section`.
+- Browser panel: `wework.browser.page` covers a matching HTTPS page. Return null
+  to reveal the underlying browser content.
 - Project and workspace: `wework.plugins.action`,
   `wework.project.create.section`, `wework.project.work.section`,
   `wework.workspace.menu.section`, `wework.workspace.tab`,
   `wework.workspace.sidebar.tab`, `wework.workspace.toolbar.action`,
   `wework.workspace.bottom-panel.tab`, and
   `wework.runtime-profile.workspace-policy`.
-- Composer: `wework.composer.action`.
+- Composer: `wework.composer.action` and `wework.composer.prediction`.
 - Home and context: `wework.home`, `wework.task.status`,
   `wework.conversation.summary`, and `wework.board.card.status`.
 - Shell: `wework.shell.before`, `wework.shell.after`, and

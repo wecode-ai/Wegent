@@ -13,10 +13,12 @@ import { join } from "node:path";
 import {
   deliveryImageRequired,
   assertHealthy,
+  assertLegacyTraffic,
   assertStopped,
   assertRouteOwnership,
   collectAndCleanup,
   collectRustLogs,
+  containerLogs,
 } from "./verify-backend-delivery-image.mjs";
 
 test("stopped-container Rust logs are retained and secrets redacted before publication", (t) => {
@@ -143,19 +145,35 @@ test("delivery inputs select the real image without selecting unrelated UI chang
     "docker/backend/Dockerfile",
     "backend/app/main.py",
     "backend-rs/config/routes.toml",
+    "backend-rs/scripts/start-hybrid-backend.sh",
+    "backend-rs/execution-completion/Cargo.toml",
     "shared/setup.py",
     "chat_shell/pyproject.toml",
     "knowledge_engine/pyproject.toml",
     ".dockerignore",
+    ".github/ci/rust-toolchain",
     ".github/scripts/verify-backend-delivery-image.mjs",
     ".github/workflows/e2e-tests.yml",
+    "scripts/stage-cloud-builtin-plugins.mjs",
+    "wework/scripts/lib/bundled-plugin-resources.mjs",
+    "wework/scripts/lib/component-content-hash.mjs",
+    "wework/electron/src/runtime/component-content-hash-runtime.mjs",
+    "wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json",
+    "packages/smart-app-sdk/wegent.js",
+    "wework/dsh/dws/package.json",
+    "docs/zh/wework/plugins-and-skills.md",
+    "docs/en/wework/plugins-and-skills.md",
   ]) {
     assert.equal(deliveryImageRequired([file]), true, file);
   }
-  assert.equal(
-    deliveryImageRequired(["frontend/src/app/page.tsx", "docs/zh/index.md"]),
-    false,
-  );
+  for (const file of [
+    "frontend/src/app/page.tsx",
+    "docs/zh/index.md",
+    "backend/tests/services/execution/test_stalled_tasks.py",
+    "backend-rs/execution-completion/src/persist.rs",
+  ]) {
+    assert.equal(deliveryImageRequired([file]), false, file);
+  }
   assert.equal(deliveryImageRequired([]), false);
 });
 
@@ -225,6 +243,56 @@ test("probes fail if route selection no longer covers both real implementations"
   );
 });
 
+test("both Legacy probes must reach Python through the gateway", () => {
+  const rust = { methods: ["GET"], path: "/api/users/me" };
+  for (const route of [
+    { methods: ["GET"], path: "/api/legacy-delivery/*path" },
+    { methods: ["POST"], path: "/api/knowledge-bases/:id" },
+  ]) {
+    assert.throws(() => assertRouteOwnership([rust, route]));
+  }
+});
+
+test("delivery logs retain requests on both Docker output streams", () => {
+  const logs = containerLogs("hybrid", (command, args) => {
+    assert.equal(command, "docker");
+    assert.deepEqual(args, ["logs", "hybrid"]);
+    return {
+      status: 0,
+      stdout: "startup\n",
+      stderr: "request : GET /api/ready  probe\n",
+    };
+  });
+  assert.equal(logs, "startup\nrequest : GET /api/ready  probe\n");
+});
+
+test("incomplete Docker logs cannot prove routing even when markers are present", () => {
+  const stdout =
+    "request : GET /api/legacy-delivery/knowledge-bases/all-grouped  probe\n";
+  for (const result of [
+    { status: 1 },
+    { status: null, signal: "SIGTERM" },
+    { status: 0, error: new Error("ENOBUFS") },
+  ]) {
+    assert.throws(() => containerLogs("legacy", () => ({ ...result, stdout })));
+  }
+});
+
+test("Legacy evidence rejects bypasses, duplicate requests and local GET leakage", () => {
+  const local = "request : GET /api/knowledge-bases/all-grouped  local\n";
+  const get =
+    "request : GET /api/legacy-delivery/knowledge-bases/all-grouped  get\n";
+  const post = "request : POST /api/knowledge-bases/all-grouped  post\n";
+  const current = local + get + post;
+  const legacy = get + post;
+  assert.doesNotThrow(() => assertLegacyTraffic(current, legacy));
+  assert.throws(() => assertLegacyTraffic(local, legacy));
+  assert.throws(() => assertLegacyTraffic(current, get));
+  assert.throws(() => assertLegacyTraffic(current, post));
+  assert.throws(() => assertLegacyTraffic(current, legacy + get));
+  assert.throws(() => assertLegacyTraffic(current, legacy + local));
+});
+
 test("independent runtime and delivery jobs retain their deadlines and required summary gates", () => {
   const workflow = JSON.parse(
     execFileSync(
@@ -250,11 +318,20 @@ test("independent runtime and delivery jobs retain their deadlines and required 
   assert.equal(delivery.needs, "changes");
   assert.match(delivery.if, /backend_delivery_image/);
   assert.ok(!backend.if.includes("backend_delivery_image"));
-  assert.deepEqual(delivery.permissions, { contents: "read", packages: "write" });
+  assert.deepEqual(delivery.permissions, {
+    contents: "read",
+    packages: "write",
+  });
   const prCache = delivery.env.DELIVERY_PR_CACHE;
   assert.match(prCache, /github.event_name == 'pull_request'/);
-  assert.ok(prCache.includes("github.event.pull_request.head.repo.full_name == github.repository"));
-  assert.ok(prCache.includes("wegent-backend-delivery-ci:buildcache-amd64-pr-{1}"));
+  assert.ok(
+    prCache.includes(
+      "github.event.pull_request.head.repo.full_name == github.repository",
+    ),
+  );
+  assert.ok(
+    prCache.includes("wegent-backend-delivery-ci:buildcache-amd64-pr-{1}"),
+  );
   assert.match(prCache, /github.event.pull_request.number/);
   const login = delivery.steps.find((step) => step.name.startsWith("Log in"));
   assert.equal(login.if, "env.DELIVERY_PR_CACHE != ''");
@@ -274,10 +351,14 @@ test("independent runtime and delivery jobs retain their deadlines and required 
     builds[0].with["cache-from"].trim().split("\n")[0],
     "type=registry,ref=ghcr.io/${{ github.repository_owner }}/wegent-backend:buildcache-amd64",
   );
-  assert.ok(builds[0].with["cache-from"].includes("format('type=registry,ref={0}', env.DELIVERY_PR_CACHE)"));
+  assert.ok(
+    builds[0].with["cache-from"].includes(
+      "format('type=registry,ref={0}', env.DELIVERY_PR_CACHE)",
+    ),
+  );
   assert.equal(
     builds[0].with["cache-to"],
-    "${{ env.DELIVERY_PR_CACHE != '' && format('type=registry,ref={0},mode=max,ignore-error=true', env.DELIVERY_PR_CACHE) || '' }}",
+    "${{ env.DELIVERY_PR_CACHE != '' && format('type=registry,ref={0},mode=max,compression=zstd,compression-level=1,ignore-error=true', env.DELIVERY_PR_CACHE) || '' }}",
   );
   const verify = delivery.steps.find(
     (step) => step.name === "Verify Backend delivery image",

@@ -1,8 +1,9 @@
 import type { InstalledPlugin, PluginMarketplaceItem } from '@/types/api'
-import { applyInstalledPluginsToMarketplaceItems } from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { isPersonalMarketplaceId } from '@/features/plugins/builtinPlugins'
 import { isBuiltInMarketplaceId } from '@/features/plugins/marketplaceIdentity'
 import { marketplaceItemMarketplaceId } from './pluginDistribution'
+import { isBundledMarketplacePlugin } from './pluginSourcePresentation'
 import {
   hasLocalCodexMaterialization,
   isWegentManagedStorePlugin,
@@ -110,10 +111,21 @@ export function mergeMarketplaceCatalog(
   }
 
   const merged = new Map<string, PluginMarketplaceItem>()
+  const localBuiltinNames = new Set(
+    localItems.filter(isBundledMarketplacePlugin).map(item => item.name)
+  )
   const cloudNames = new Set<string>()
   const cloudKeysByCatalogId = new Map<string, string>()
   const ownedPersonalCloudKeysByName = new Map<string, string>()
   for (const item of cloudItems) {
+    // A desktop's bundled source owns this capability; cloud delivery has its own version.
+    if (
+      item.ownerUserId === 0 &&
+      item.visibility === 'public' &&
+      item.manifest.weworkBuiltin === true &&
+      localBuiltinNames.has(item.name)
+    )
+      continue
     const localInstall = localPublishedInstalls.get(String(item.id))
     const cloudInstall = localInstall ? undefined : cloudManagedInstalls.get(String(item.id))
     const matchedInstall = localInstall ?? cloudInstall
@@ -168,6 +180,12 @@ export function mergeMarketplaceCatalog(
     const marketplaceId = marketplaceItemMarketplaceId(item)
     if (marketplaceId && !isBuiltInMarketplaceId(marketplaceId)) {
       const key = `local:${marketplaceId.toLowerCase()}:${item.name.toLowerCase()}`
+      const existing = merged.get(key)
+      merged.set(key, existing ? preferLocalMarketplaceItem(existing, item) : item)
+      continue
+    }
+    if (isBundledMarketplacePlugin(item)) {
+      const key = `local-builtin:${marketplaceId}:${item.name.toLowerCase()}`
       const existing = merged.get(key)
       merged.set(key, existing ? preferLocalMarketplaceItem(existing, item) : item)
       continue
@@ -229,5 +247,8 @@ export function mergeMarketplaceCatalog(
   // Local Codex catalogs (e.g. openai-curated-remote) can lag behind the installed
   // list after plugin/install. Overlay by name@marketplace so cards flip off
   // "安装" as soon as the strip shows the plugin.
-  return applyInstalledPluginsToMarketplaceItems(Array.from(merged.values()), installedPlugins)
+  return resolveRuntimeProviderExtension('plugins').applyInstalledPluginsToMarketplaceItems(
+    Array.from(merged.values()),
+    installedPlugins
+  )
 }

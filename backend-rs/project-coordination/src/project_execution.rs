@@ -1,10 +1,10 @@
 //! Durable execution facts. Queue maintenance never invents Runtime completion.
 
-use brz_mysql::FromMysqlRow;
+use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction};
 use chrono::NaiveDateTime;
 use serde_json::{Value, json};
 
-pub const COLUMNS: &str = "id,COALESCE(loop_item_id,'') AS loop_item_id,COALESCE(cloud_project_id,'') AS cloud_project_id,COALESCE(executor_owner_user_id,0) AS executor_owner_user_id,COALESCE(assigner_user_id,0) AS assigner_user_id,COALESCE(agent_id,'') AS agent_id,COALESCE(team_id,0) AS team_id,COALESCE(automation_run_id,'') AS automation_run_id,COALESCE(execution_environment,'') AS execution_environment,COALESCE(execution_device_id,'') AS execution_device_id,COALESCE(runtime_device_id,'') AS runtime_device_id,COALESCE(runtime_task_id,'') AS runtime_task_id,COALESCE(status,'') AS status,COALESCE(approval_status,'') AS approval_status,COALESCE(execution_payload,'') AS execution_payload,COALESCE(error_message,'') AS error_message,COALESCE(execution_note,'') AS execution_note,COALESCE(version,0) AS version,lease_expires_at,start_requested_at,started_at,completed_at";
+pub const COLUMNS: &str = "id,COALESCE(loop_item_id,'') AS loop_item_id,COALESCE(cloud_project_id,'') AS cloud_project_id,COALESCE(executor_owner_user_id,0) AS executor_owner_user_id,COALESCE(assigner_user_id,0) AS assigner_user_id,COALESCE(agent_id,'') AS agent_id,COALESCE(team_id,0) AS team_id,COALESCE(automation_run_id,'') AS automation_run_id,COALESCE(execution_environment,'') AS execution_environment,COALESCE(execution_device_id,'') AS execution_device_id,COALESCE(runtime_device_id,'') AS runtime_device_id,COALESCE(runtime_task_id,'') AS runtime_task_id,COALESCE(status,'') AS status,observed_state,COALESCE(approval_status,'') AS approval_status,COALESCE(execution_payload,'') AS execution_payload,COALESCE(error_message,'') AS error_message,COALESCE(execution_note,'') AS execution_note,COALESCE(version,0) AS version,lease_expires_at,start_requested_at,started_at,completed_at";
 
 #[derive(Clone, Debug, FromMysqlRow)]
 pub struct Execution {
@@ -21,6 +21,7 @@ pub struct Execution {
     pub runtime_device_id: String,
     pub runtime_task_id: String,
     pub status: String,
+    pub observed_state: Option<String>,
     pub approval_status: String,
     pub execution_payload: String,
     pub error_message: String,
@@ -28,6 +29,43 @@ pub struct Execution {
     pub version: i64,
     pub start_requested_at: Option<NaiveDateTime>,
     pub completed_at: Option<NaiveDateTime>,
+}
+
+/// Both group protocols persist this origin when admitting the manager and members.
+pub fn is_group_execution(context: &Value) -> bool {
+    context["dispatch_kind"] == "collaboration_group"
+        || crate::project_authority::integer(&context["collaboration_dispatch_execution_id"])
+            .is_some_and(|id| id > 0)
+}
+
+/// Lock affected Issues in database key order before any execution or activity writes.
+pub async fn lock_execution_issues<'a>(
+    tx: &mut impl MysqlTransaction,
+    ids: impl Iterator<Item = &'a str>,
+) -> MysqlResult<()> {
+    let issues = ids
+        .filter(|id| !id.is_empty())
+        .collect::<std::collections::BTreeSet<_>>();
+    if issues.is_empty() {
+        return Ok(());
+    }
+    let placeholders = crate::sql_support::placeholders(issues.len());
+    let args = issues
+        .into_iter()
+        .map(|id| crate::sql_support::StatementArg::Str(id.to_owned()))
+        .collect::<Vec<_>>();
+    let _: Vec<String> = tx.fetch_all(
+        format!("SELECT id FROM loop_items WHERE id IN ({placeholders}) AND resource_type='task' ORDER BY id FOR UPDATE"),
+        args,
+    ).await?;
+    Ok(())
+}
+
+pub const AUTHORIZATION_REVOKED: &str = "authorization_revoked";
+
+pub fn revoked_cancellation(status: &str, note: &str) -> bool {
+    matches!(status, "cancel_requested" | "cancelled")
+        && note.starts_with(crate::loop_item_executions::REVOCATION_NOTE_PREFIX)
 }
 
 impl Execution {
@@ -90,14 +128,59 @@ impl Execution {
         }
     }
 
+    /// Apply a stop to this exact version. Only revocation can upgrade an
+    /// existing stop, retaining the original time at which it was requested.
+    pub async fn request_cancellation(
+        &self,
+        tx: &mut impl MysqlTransaction,
+        note: &str,
+        now: NaiveDateTime,
+    ) -> MysqlResult<bool> {
+        use crate::loop_item_executions::REVOCATION_NOTE_PREFIX;
+
+        let note: String = note.chars().take(500).collect();
+        let updated = if self.can_cancel_without_runtime() {
+            tx.execute(
+                "UPDATE loop_item_executions SET status='cancelled', completed_at=?,
+                 lease_expires_at='1970-01-01 00:00:01', observed_state='cancelled',
+                 observed_at=?, sync_state='in_sync', termination_reason='cancelled_before_start',
+                 error_message='', execution_note=?, version=version+1, updated_at=UTC_TIMESTAMP(6)
+                 WHERE id=? AND status=? AND version=?",
+                (now, now, note, self.id, self.status.as_str(), self.version),
+            )
+            .await?
+        } else if matches!(self.status.as_str(), "claimed" | "running") {
+            tx.execute(
+                "UPDATE loop_item_executions SET status='cancel_requested', cancel_requested_at=?,
+                 sync_state='pending', execution_note=?, version=version+1, updated_at=UTC_TIMESTAMP(6)
+                 WHERE id=? AND status=? AND version=?",
+                (now, note, self.id, self.status.as_str(), self.version),
+            ).await?
+        } else if self.status == "cancel_requested"
+            && note.starts_with(REVOCATION_NOTE_PREFIX)
+            && !self.execution_note.starts_with(REVOCATION_NOTE_PREFIX)
+        {
+            tx.execute(
+                "UPDATE loop_item_executions SET execution_note=?, version=version+1, updated_at=UTC_TIMESTAMP(6)
+                 WHERE id=? AND status='cancel_requested' AND version=?",
+                (note, self.id, self.version),
+            ).await?
+        } else {
+            return Ok(false);
+        };
+        Ok(updated.rows_affected == 1)
+    }
+
     pub fn can_cancel_without_runtime(&self) -> bool {
-        if self.execution_environment == "wegent" && !self.runtime_task_id.is_empty() {
-            return false;
+        // Managed claims already own a Task before the first Runtime observation.
+        match self.status.as_str() {
+            "waiting_runtime" | "pending_approval" | "queued" => true,
+            "claimed" => {
+                unset(self.start_requested_at)
+                    && !(self.execution_environment == "wegent" && !self.runtime_task_id.is_empty())
+            }
+            _ => false,
         }
-        matches!(
-            self.status.as_str(),
-            "waiting_runtime" | "pending_approval" | "queued"
-        ) || (self.status == "claimed" && unset(self.start_requested_at))
     }
 }
 
@@ -126,6 +209,24 @@ pub fn terminal(status: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_group_execution_follows_the_dispatch_and_its_continuations() {
+        for role in ["manager", "member"] {
+            assert!(is_group_execution(
+                &json!({"dispatch_kind":"collaboration_group", "dispatch_role":role})
+            ));
+            assert!(is_group_execution(
+                &json!({"collaboration_dispatch_execution_id":17, "dispatch_role":role, "comment_continue_task_id":"task"})
+            ));
+        }
+        assert!(!is_group_execution(
+            &json!({"dispatch_role":"executor","dispatch_kind":"human_assignment"})
+        ));
+        assert!(!is_group_execution(
+            &json!({"dispatch_role":"member","collaboration_dispatch_execution_id":0})
+        ));
+    }
 
     #[test]
     fn automation_cannot_reuse_a_manual_owners_routing_snapshot() {
@@ -159,8 +260,15 @@ mod tests {
     #[test]
     fn only_undelivered_claims_can_release_capacity_without_runtime_truth() {
         for (status, start, expected) in [
+            ("waiting_runtime", None, true),
+            ("pending_approval", None, true),
             ("queued", None, true),
             ("claimed", None, true),
+            (
+                "claimed",
+                Some(chrono::DateTime::UNIX_EPOCH.naive_utc()),
+                true,
+            ),
             ("claimed", Some(chrono::Utc::now().naive_utc()), false),
             ("running", None, false),
             ("cancel_requested", None, false),
@@ -172,6 +280,8 @@ mod tests {
         managed.execution_environment = "wegent".into();
         managed.runtime_task_id = "123".into();
         assert!(!managed.can_cancel_without_runtime());
+        managed.status = "queued".into();
+        assert!(managed.can_cancel_without_runtime());
     }
 
     #[test]
@@ -201,6 +311,7 @@ mod tests {
             runtime_device_id: String::new(),
             runtime_task_id: String::new(),
             status: status.into(),
+            observed_state: None,
             approval_status: String::new(),
             execution_payload: String::new(),
             error_message: String::new(),

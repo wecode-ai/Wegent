@@ -70,7 +70,7 @@ function createApi(options?: {
   const list = vi.fn(async () => rows);
   const create = vi.fn(async (_projectId, input: Record<string, unknown>) =>
     projectAgent({
-      id: input.runtime === "wegent" ? "created-wegent" : "created-codex",
+      id: `created-${input.runtime}`,
       name: String(input.name),
       ...input,
     }),
@@ -161,7 +161,7 @@ const hostedCreationHost: ProjectAgentConfigurationHost = {
       <button
         data-project-id={projectId}
         data-testid="hosted-local-agent-create"
-        onClick={() => void onCreated()}
+        onClick={() => void onCreated("local-agent")}
         type="button"
       >
         创建本地智能体
@@ -270,7 +270,7 @@ describe("ProjectAgentConfiguration", () => {
     await render(api);
     await click("project-agent-delete-project-agent-1");
     await click("project-agent-delete-confirm");
-    expect(container.textContent).toContain("请先在小组中替换或移除");
+    expect(container.textContent).toContain("请先在对应智能体下替换或移除该协作成员");
     expect(
       container.querySelector(
         '[data-testid="project-agent-delete-project-agent-1"]',
@@ -346,6 +346,7 @@ describe("ProjectAgentConfiguration", () => {
     api: SharedWorkspaceApi,
     options: {
       onAgentsChange?(): void;
+      host?: ProjectAgentConfigurationHost;
       scope?: "project" | "workspace";
       target?: CollaborationProject;
     } = {},
@@ -354,7 +355,7 @@ describe("ProjectAgentConfiguration", () => {
       root.render(
         <ProjectAgentConfiguration
           api={api}
-          host={hostedCreationHost}
+          host={options.host ?? hostedCreationHost}
           project={options.target ?? project}
           resourceContext={{
             name: "研发空间",
@@ -416,6 +417,21 @@ describe("ProjectAgentConfiguration", () => {
     ).toBeNull();
   });
 
+  it('limits project managers with Viewer workspace access to already shared agents', async () => {
+    const { api } = createApi({
+      agents: [],
+      resourceAgents: [{ ...workspaceAgent, team_id: 91, owner_type: 'user', name: '私人助手' }],
+    })
+    await renderHosted(api, {
+      host: { ...hostedCreationHost, supportsExistingAgentSelection: true },
+      target: { ...project, access_role: 'Maintainer', workspace_access_role: 'Viewer' },
+    })
+    await click('project-agent-add')
+    expect(element('project-agent-wegent-team').textContent).toContain(workspaceAgent.name)
+    expect(container.textContent).not.toContain('私人助手')
+    expect(container.querySelector('[data-testid="project-agent-mode-create"]')).toBeNull()
+  })
+
   it("checks actual space membership when v1 project responses omit permission sources", async () => {
     const { api } = createApi();
     api.workspaces!.list = vi.fn(
@@ -443,17 +459,24 @@ describe("ProjectAgentConfiguration", () => {
   });
 
   it("adds an existing Agent without exposing a duplicate inline creator", async () => {
-    const { api, create } = createApi({ agents: [] });
+    const { api, create } = createApi({
+      agents: [],
+      resourceAgents: [
+        { ...workspaceAgent, team_id: 13, shared: true, canDelegate: true, workspaceIds: ['other'] },
+      ],
+    })
     await render(api);
 
     await click("project-agent-add");
+    expect(document.querySelector('[data-testid="project-agent-option-13"]')).toBeNull()
     await click("project-agent-option-12");
     await click("project-agent-wegent-create");
     expect(create).toHaveBeenNthCalledWith(1, project.id, {
       name: "研发团队",
       runtime: "wegent",
       wegentTeamId: 12,
-      shareWithWorkspace: true,
+      shareWithWorkspace: false,
+      shareWithProject: true,
     });
     expect(element("project-agent-row-created-wegent")).toBeTruthy();
 
@@ -570,18 +593,29 @@ describe("ProjectAgentConfiguration", () => {
     ).toBeNull();
   });
 
-  it("reuses the current-device Agent without inventing a Team binding", async () => {
+  it.each([
+    ['codex', 'Codex'],
+    ['acp', 'ACP'],
+  ])('reuses the current-device %s Agent with its executor label and no Team binding', async (runtime, label) => {
     const binding = {
       name: "current-device-agent",
       displayName: "当前设备智能体",
-      runtime: "codex",
+      runtime,
       executionPolicy: { mode: "project_pool" },
       modelPolicy: { mode: "user_select" },
       capabilityMode: "follow_device",
       model: null,
     };
     const { api, create } = createApi({
+      agents: [projectAgent({ teamRef: 'bound-local-team', wegent_team_id: null })],
       resourceAgents: [
+        {
+          ...workspaceAgent,
+          id: 'existing',
+          location: 'local',
+          team_id: undefined,
+          project_binding_input: { team_ref: 'bound-local-team' },
+        },
         {
           ...workspaceAgent,
           id: "current-device-resource",
@@ -606,14 +640,16 @@ describe("ProjectAgentConfiguration", () => {
     });
 
     await click("project-agent-add");
+    expect(document.querySelector('[data-testid="project-agent-option-existing"]')).toBeNull()
     await click("project-agent-option-current-device-resource");
     await click("project-agent-wegent-create");
 
     expect(create).toHaveBeenCalledWith(project.id, binding);
     expect(create.mock.calls[0][1]).not.toHaveProperty("wegentTeamId");
-    expect(element("project-agent-row-created-codex").textContent).toContain(
-      "当前设备智能体",
-    );
+    const row = element(`project-agent-row-created-${runtime}`);
+    expect(row.textContent).toContain('当前设备智能体');
+    expect(row.textContent).toContain(label);
+    if (runtime === 'acp') expect(row.textContent).not.toContain('Codex');
   });
 
   it("creates a project Agent through the resource-library host and binds it to the project", async () => {
@@ -643,10 +679,30 @@ describe("ProjectAgentConfiguration", () => {
       name: "空间新智能体",
       runtime: "wegent",
       wegentTeamId: 91,
-      shareWithWorkspace: true,
+      shareWithWorkspace: false,
+      shareWithProject: true,
     });
     expect(element("project-agent-row-created-wegent")).toBeTruthy();
   });
+
+  it('retries only the invitation when creation succeeded but project binding failed', async () => {
+    const resources: CollaborationOwnedAgent[] = []
+    const { api, create } = createApi({ workspaceAgents: [], resourceAgents: resources })
+    const host = { ...hostedCreationHost, supportsExistingAgentSelection: true }
+    await renderHosted(api, { host })
+    await click('project-agent-add')
+    await click('project-agent-mode-create')
+    resources.push({ ...workspaceAgent, name: '空间新智能体', team_id: 91, owner_type: 'user' })
+    create.mockRejectedValueOnce(new Error('Project unavailable'))
+    await click('hosted-agent-create')
+    expect(element('project-agent-dialog-error').textContent).toContain('智能体已创建')
+    expect(container.querySelector('[data-testid="hosted-agent-create"]')).toBeNull()
+    const selected = element('project-agent-wegent-team').querySelector('[aria-checked="true"]')
+    expect(selected?.getAttribute('aria-label')).toBe('空间新智能体')
+    await click('project-agent-wegent-create')
+    expect(element('project-agent-row-created-wegent').textContent).toContain('空间新智能体')
+    expect(container.querySelector('[data-testid="project-agent-dialog"]')).toBeNull()
+  })
 
   it("reuses the root local-Agent creator in local workspace settings", async () => {
     const onAgentsChange = vi.fn();
@@ -1095,6 +1151,27 @@ describe("ProjectAgentConfiguration", () => {
     ).toBeNull();
     expect(element("project-agent-list")).toBeTruthy();
   });
+  it("only renews the project grant when reactivating a project-scoped Agent", async () => {
+    const { api, update } = createApi({
+      agents: [
+        projectAgent({
+          authorizationVersion: 3,
+          status: "archived",
+          canUse: false,
+          unavailableReason: "resource_sharing_required",
+        }),
+      ],
+    });
+    await render(api);
+    await click("project-agent-reactivate-project-agent-1");
+    expect(update).toHaveBeenCalledWith(project.id, "project-agent-1", {
+      version: 1,
+      status: "active",
+      shareWithProject: true,
+      shareWithWorkspace: false,
+    });
+  });
+
   it("CP09 exposes revoked bindings and allows administrators to share and re-enable them", async () => {
     const { api, update } = createApi({
       agents: [

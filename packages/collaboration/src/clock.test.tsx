@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useLayoutEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { useClock, useDeadlineExpired } from './clock'
@@ -56,6 +56,21 @@ test('inactive consumers allocate no timer and receive current time when activat
     root.render(<Clock />)
   })
   expect(container.textContent).toBe('30000')
+})
+
+test('inactive clocks keep their rendered time through passive subscription', () => {
+  const renders = vi.fn()
+  function InactiveClock() {
+    const now = useClock(false)
+    renders(now)
+    useLayoutEffect(() => {
+      vi.setSystemTime(10_001)
+    }, [])
+    return <span>{now}</span>
+  }
+  act(() => root.render(<InactiveClock />))
+  expect(renders.mock.calls).toEqual([[10_000]])
+  expect(vi.getTimerCount()).toBe(0)
 })
 
 test('deadline subscriptions stop ticking on expiration and reset when a new deadline arrives', () => {

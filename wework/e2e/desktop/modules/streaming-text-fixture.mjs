@@ -14,6 +14,8 @@ import {
 import { waitForWorkbenchDebugState } from './workspace-flows.mjs'
 import assert from 'node:assert/strict'
 
+export { sse, writeSseEvents } from './model-sse.mjs'
+
 export const ACTIVE_WORKBENCH_SELECTOR =
   '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
 export const COMPOSER_SELECTOR = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="chat-message-input"][contenteditable="true"]`
@@ -122,26 +124,22 @@ export async function openNewChatWithE2EModel(control, timeoutMs) {
 }
 export const COMPLETION_TEXT = `${PARTIAL_TEXT}${APPENDED_TEXT}${SCROLL_BUTTON_APPENDED_TEXT}\n\nCOMPLETE`
 
-export function sse(events) {
-  return events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
-}
-
 export function responseCreated(id) {
   return { type: 'response.created', response: { id } }
 }
 
-export function responseCompleted(id, output) {
+export function responseCompleted(id, output, inputTokens = 0) {
   return {
     type: 'response.completed',
     response: {
       id,
       ...(output ? { output } : {}),
       usage: {
-        input_tokens: 0,
+        input_tokens: inputTokens,
         input_tokens_details: null,
         output_tokens: 0,
         output_tokens_details: null,
-        total_tokens: 0,
+        total_tokens: inputTokens,
       },
     },
   }
@@ -360,14 +358,6 @@ export function textDeltaEvents(itemId, text, initialOffset = 0, outputIndex = 0
       offset: initialOffset,
     },
   ]
-}
-
-export async function writeSseEvents(response, events) {
-  for (const event of events) {
-    response.write(sse([event]))
-    response.flush?.()
-    await new Promise(resolve => setTimeout(resolve, 5))
-  }
 }
 
 export function requestContainsPrompt(body) {

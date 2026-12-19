@@ -11,6 +11,7 @@ use crate::AppState;
 pub(crate) fn transport(app: &AppState) -> RuntimeRpcServices<'_> {
     RuntimeRpcServices {
         redis: app.redis.as_ref(),
+        publish_redis: app.socketio_redis.as_ref().or(app.redis.as_ref()),
         socketio_rpc: app.socketio_rpc.as_deref(),
     }
 }
@@ -24,7 +25,7 @@ pub(crate) fn request_services(app: &AppState) -> RuntimeRequestServices<'_> {
     }
 }
 
-struct AccountProxy;
+pub(crate) struct AccountProxy;
 
 #[async_trait::async_trait]
 impl RuntimeExecutionProxy for AccountProxy {
@@ -53,13 +54,22 @@ fn runtime_work_route_registration_preserves_gateway_ownership() {
     const PUT: u16 = 1 << 6;
     for (method, bit, path, selected) in [
         (Method::GET, GET, "/api/runtime-work", false),
-        (Method::POST, POST, "/api/runtime-work/transcript", false),
+        (Method::POST, POST, "/api/runtime-work/transcript", true),
         (
             Method::POST,
             POST,
             "/api/runtime-work/transcript/search",
             true,
         ),
+        (
+            Method::POST,
+            POST,
+            "/api/runtime-work/project-task-snapshot",
+            true,
+        ),
+        (Method::POST, POST, "/api/runtime-work/goal/get", true),
+        (Method::POST, POST, "/api/runtime-work/goal/set", true),
+        (Method::POST, POST, "/api/runtime-work/goal/clear", true),
         (Method::GET, GET, "/api/runtime-work/im-notifications", true),
         (
             Method::PUT,

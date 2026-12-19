@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createRemoteManagerCancellation } from '../modules/remote-manager-cancellation.mjs'
 
 import {
   assistantMessage,
@@ -9,24 +10,37 @@ import {
   readRequestBody,
   responseCompleted,
   responseCreated,
+  requestAdvertisesProgrammaticExec,
   requestContainsToolOutput,
+  selectToolSearch,
+  toolSearchResponseEvents,
   toolOutputText,
 } from '../modules/response-protocol.mjs'
+import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   openDirectProjectCreation,
   openProjectAgentCreator,
   configureFirstProjectExecutionEnvironment,
   selectCollaborationDomain,
-  selectCloudAgentModel,
   waitForTestIdByText,
 } from '../modules/workspace-flows.mjs'
+import {
+  checkCloudDefinition,
+  openSavedCloudDefinition,
+  saveCloudAgentEdit,
+  selectCloudAgentModel,
+} from '../modules/workspace-agent-setup.mjs'
 import { REMOTE_DOCKER_DEVICE_ID } from '../modules/shared.mjs'
-import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
+import {
+  openProjectTeamRoles,
+  returnFromProjectTeams,
+  selectCollaborationProjectView,
+} from '../modules/collaboration-project-navigation.mjs'
 import { createGuidedReplies } from '../modules/collaboration-guided-replies.mjs'
 import {
   assertManagerComment,
-  verifyRecordedMemberTranscript,
+  verifyRecordedMemberAccess,
   assignStoryGroup,
   issueExecution,
   runtimeDeviceId,
@@ -91,10 +105,23 @@ function writeEvents(response, responseId, events) {
 }
 
 function managerToolEvents(body, toolName, toolCallId, argumentsValue) {
+  const searchCallId = `${toolCallId}-search`
+  if (
+    toolCallId === CALLS.firstPlan &&
+    requestAdvertisesProgrammaticExec(body) &&
+    !requestContainsToolOutput(body, searchCallId)
+  ) {
+    const selection = selectToolSearch(body, toolName)
+    selection.codeMode.input = [
+      'if (ALL_TOOLS.some(tool => /(^|__)wework_control__/.test(tool.name))) throw new Error("Project manager exposed personal event subscriptions through wework_control")',
+      selection.codeMode.input,
+    ].join('\n')
+    return { mode: 'search', events: toolSearchResponseEvents(searchCallId, selection) }
+  }
   return mcpToolRequestEvents(body, {
     toolName,
     argumentsValue,
-    searchCallId: `${toolCallId}-search`,
+    searchCallId,
     toolCallId,
   })
 }
@@ -146,7 +173,16 @@ async function createWorkspaceAndProject(control, request, timeoutMs) {
   )
 }
 
-async function addAgent(control, request, projectId, name, prompt, timeoutMs, environmentId) {
+async function addAgent(
+  control,
+  request,
+  projectId,
+  name,
+  prompt,
+  timeoutMs,
+  environmentId,
+  routing
+) {
   // Native catalog initialization is a network prerequisite, not a UI step.
   // Establish it before the form starts its own catalog refresh and 10-second waits.
   const environments = await request(
@@ -156,7 +192,7 @@ async function addAgent(control, request, projectId, name, prompt, timeoutMs, en
     environments.some(environment => environment.id === String(environmentId)),
     'The remote execution environment must be authorized before creating its Agent'
   )
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-agents"]'))
+  await control.command('click', scoped('[data-testid="collaboration-project-settings-members"]'))
   await openProjectAgentCreator(
     control,
     scoped('[data-testid="project-agent-add"]'),
@@ -166,7 +202,7 @@ async function addAgent(control, request, projectId, name, prompt, timeoutMs, en
   await control.command('fill', '[data-testid="wework-agent-display-name"]', {
     value: name,
   })
-  await selectCloudAgentModel(control, request, MODEL, timeoutMs, environmentId)
+  await checkCloudDefinition(control, timeoutMs)
   await control.command('fill', '[data-testid="wework-agent-system-prompt"]', {
     value: prompt,
   })
@@ -187,15 +223,33 @@ async function addAgent(control, request, projectId, name, prompt, timeoutMs, en
     `Wework UI did not persist agent ${name}`,
     timeoutMs
   )
-  await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', {
-    visible: false,
+  // Leave one member exactly as created. Its first assignment must inherit the
+  // claimed manager environment and model without a second selection dialog.
+  if (routing === 'deferred') {
+    await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', {
+      visible: false,
+      timeoutMs,
+    })
+    const team = await request('/api/teams/' + (agent.wegentTeamId ?? agent.team_id))
+    const bot = team.bots.find(entry => entry.role === 'leader')?.bot ?? team.bots[0]?.bot
+    assert.equal(bot.execution_policy.mode, 'user_select')
+    assert.equal(bot.model_policy.mode, 'user_select')
+    return agent
+  }
+  await openSavedCloudDefinition(control, request, CONTENT, agent, timeoutMs)
+  await selectCloudAgentModel(
+    control,
+    request,
+    MODEL,
     timeoutMs,
-  })
+    routing === 'model-only' ? 'policy:user_select' : environmentId
+  )
+  await saveCloudAgentEdit(control, timeoutMs)
   return agent
 }
 
 async function createCoordinateGroup(control, request, projectId, timeoutMs) {
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-groups"]'))
+  await openProjectTeamRoles(control, CONTENT)
   await control.command('click', scoped('[data-testid="collaboration-group-open-create"]'))
   await control.command('waitFor', scoped('[data-testid="collaboration-group-form"]'), {
     timeoutMs,
@@ -228,11 +282,12 @@ async function createCoordinateGroup(control, request, projectId, timeoutMs) {
     REVIEWER,
     timeoutMs
   )
-  await control.command('click', `[data-testid="${leaderMemberTestId}"]`)
-  await control.command('click', `[data-testid="${collectorTestId}"]`)
-  await control.command('click', `[data-testid="${reviewerTestId}"]`)
-  await control.command('click', scoped('[data-testid="collaboration-group-create-add-members"]'))
-  await control.command('click', scoped('[data-testid="collaboration-group-leader"]'))
+  const members = scoped('[data-testid="collaboration-group-create-add-members"]')
+  for (const id of [collectorTestId, leaderMemberTestId, reviewerTestId]) {
+    await control.command('setExpanded', members, { value: 'true', timeoutMs })
+    await control.command('clickWhenEnabled', `[data-testid="${id}"]`, { timeoutMs })
+  }
+  await control.command('setExpanded', members, { value: 'false', timeoutMs })
   const leaderId = leaderMemberTestId.slice('collaboration-group-create-member-agent-'.length)
   await control.command('click', `[data-testid="collaboration-group-leader-agent-${leaderId}"]`)
   await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-group-create"]'), {
@@ -276,11 +331,10 @@ async function createCoordinateGroup(control, request, projectId, timeoutMs) {
   }
 }
 
-async function createIssue(control, request, projectId, timeoutMs) {
-  await selectCollaborationProjectView(control, CONTENT, 'board')
+async function createIssue(control, request, projectId, timeoutMs, title = ISSUE) {
   await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-issue-create"]'))
   await control.command('fill', scoped('[data-testid="cloud-todo-title"]'), {
-    value: ISSUE,
+    value: title,
   })
   await control.command('fill', scoped('[data-testid="cloud-todo-detail-description"]'), {
     value: `${MARKER}。给用户隐私设置增加一个开关。请整理可验收的隐私规则和证据，独立复核风险，并随 Issue 提交交付。`,
@@ -289,12 +343,12 @@ async function createIssue(control, request, projectId, timeoutMs) {
     timeoutMs,
   })
   await control.command('waitFor', scoped('[data-testid="collaboration-issue-detail"]'), {
-    text: ISSUE,
+    text: title,
     timeoutMs,
   })
   return waitForValue(
     async () => (await request(`/api/v1/cloud-projects/${projectId}/loop-items`)).items,
-    items => items.find(item => item.title === ISSUE),
+    items => items.find(item => item.title === title),
     'Wework UI did not persist the collaboration Issue',
     timeoutMs
   )
@@ -332,6 +386,7 @@ export async function createDesktopScenario({
   let managerRuns = 0
   let managerReplyRequests = 0
   let managerRootCommentPosted = false
+  const cancellation = createRemoteManagerCancellation()
   const guidedReplies = createGuidedReplies({
     marker: MARKER,
     firstQuestion: MEMBER_REPLY,
@@ -403,6 +458,10 @@ export async function createDesktopScenario({
 
       const requestRole = collaborationRequestRole(body)
       assert.ok(requestRole, '协作调度请求没有携带明确的 manager/member 请求上下文')
+      if (requestRole === 'manager' && requestText.includes(cancellation.title)) {
+        cancellation.hold(request, response)
+        return true
+      }
       if (requestRole === 'member') {
         if (requestText.includes(MEMBER_REPLY)) {
           assert.ok(requestText.includes(FIRST_TASK), '成员回复丢失了原分配任务上下文')
@@ -614,7 +673,8 @@ export async function createDesktopScenario({
         LEADER,
         `${MARKER}。你是负责人，通过 wework_space.submit_workflow_plan 分配独立任务，Executor 在本轮结果到齐后启动新的负责人运行，最终由你显式调用 update_issue_status。`,
         uiTimeoutMs,
-        remoteDevice.id
+        remoteDevice.id,
+        'model-only'
       )
       const collector = await addAgent(
         control,
@@ -623,7 +683,8 @@ export async function createDesktopScenario({
         COLLECTOR,
         `${MARKER}。你是执行成员，只完成负责人分配的采集任务并返回证据。`,
         uiTimeoutMs,
-        remoteDevice.id
+        remoteDevice.id,
+        'deferred'
       )
       const reviewer = await addAgent(
         control,
@@ -632,7 +693,8 @@ export async function createDesktopScenario({
         REVIEWER,
         `${MARKER}。你是执行成员，只完成负责人分配的复核任务并返回证据。`,
         uiTimeoutMs,
-        remoteDevice.id
+        remoteDevice.id,
+        'fixed'
       )
       const group = await createCoordinateGroup(control, request, project.id, uiTimeoutMs)
       assert.equal(String(group.leaderId), String(collaborationGroupAgentId(leader)))
@@ -641,8 +703,9 @@ export async function createDesktopScenario({
       collectorAgentId = group.collectorId
       reviewerAgentId = group.reviewerId
       const creationStartedAt = Date.now()
+      await returnFromProjectTeams(control, CONTENT, 'board', uiTimeoutMs)
       rootIssue = await createIssue(control, request, project.id, uiTimeoutMs)
-      await assignStoryGroup(control, scoped, group.id, GROUP, uiTimeoutMs)
+      await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
 
       if (verifyManagerPlanning) {
         await waitForPromise(
@@ -669,10 +732,16 @@ export async function createDesktopScenario({
           const related = response.items.filter(candidate =>
             issueExecution(candidate, rootIssue.id)
           )
-          return related.length === 1 &&
-            ['claimed', 'running'].includes(related[0].status) &&
-            related[0].runtimeTaskId
-            ? related[0]
+          const managers = related.filter(
+            row => row.executorType === 'collaboration_group_dispatch'
+          )
+          const members = related.filter(row => row.executorType === 'project_robot')
+          return managers.length === 1 &&
+            ['claimed', 'running'].includes(managers[0].status) &&
+            managers[0].runtimeTaskId &&
+            members.length === 2 &&
+            members.every(row => row.status === 'running' && row.runtimeTaskId)
+            ? managers[0]
             : null
         },
         'The real remote Executor did not claim the single root group dispatch',
@@ -823,6 +892,29 @@ export async function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
       await replyToActivity(control, decisionCard, MANAGER_DECISION)
+      const executionResponse = await waitForValue(
+        () => request(`/api/v1/cloud-projects/${project.id}/executions?include_terminal=true`),
+        response => {
+          const related = response.items.filter(candidate =>
+            issueExecution(candidate, rootIssue.id)
+          )
+          const groupDispatches = related.filter(
+            candidate => candidate.executorType === 'collaboration_group_dispatch'
+          )
+          const failed = related.find(row => row.status === 'failed')
+          if (failed) {
+            const reason = failed.errorMessage?.match(/^(?:RUNNER|ISSUE)_[A-Z_]+/)?.[0]
+            assert.fail(`Group execution failed: ${reason ?? failed.executionNote ?? 'unknown'}`)
+          }
+          return groupDispatches.length === 1 &&
+            related.length >= 4 &&
+            related.every(terminalExecution)
+            ? related
+            : null
+        },
+        'The real remote Executor did not finish the single root group dispatch',
+        modelResponseTimeoutMs
+      )
       await waitForIssueStatus(control, scoped, 'in_review', modelResponseTimeoutMs)
       await waitForActivityText(control, '待确认', modelResponseTimeoutMs)
       await waitForCondition(
@@ -849,23 +941,36 @@ export async function createDesktopScenario({
         CONTENT
       )
 
-      const executionResponse = await waitForValue(
-        () => request(`/api/v1/cloud-projects/${project.id}/executions?include_terminal=true`),
-        response => {
-          const related = response.items.filter(candidate =>
-            issueExecution(candidate, rootIssue.id)
-          )
-          const groupDispatches = related.filter(
-            candidate => candidate.executorType === 'collaboration_group_dispatch'
-          )
-          return groupDispatches.length === 1 && related.every(terminalExecution)
-            ? groupDispatches
-            : null
-        },
-        'The real remote Executor did not finish the single root group dispatch',
-        modelResponseTimeoutMs
+      const dispatch = executionResponse.find(row => row.id === runningDispatch.id)
+      assert.ok(dispatch, 'The original manager execution must complete')
+      const leaderRoute = dispatch.runnerRouting.runner_routing
+      assert.deepEqual(leaderRoute.execution_policy, {
+        mode: 'project_pool',
+        environment_id: null,
+      })
+      assert.equal(leaderRoute.source, 'project_pool')
+      const initialManagerTaskId = `${dispatch.runtimeTaskId}-manager-initial`
+      const followups = executionResponse.filter(row => row.id !== dispatch.id)
+      const managerReplies = followups.filter(row => row.runtimeTaskId === initialManagerTaskId)
+      assert.equal(managerReplies.length, 1, '负责人应在原会话中处理一次决策回复')
+      assert.equal(managerReplies[0].status, 'completed')
+      const memberExecutions = followups.filter(row => row.runtimeTaskId !== initialManagerTaskId)
+      assert.equal(memberExecutions.length, 2)
+      const delegated = memberExecutions.find(row => String(row.agentId) === String(collector.id))
+      assert.deepEqual(delegated.runnerRouting.runner_routing.model, leaderRoute.model)
+      assert.equal(
+        delegated.runnerRouting.resolved_environment_id,
+        dispatch.runnerRouting.resolved_environment_id
       )
-      const [dispatch] = executionResponse
+      assert.ok(memberExecutions.every(row => row.status === 'completed'))
+      for (const row of followups) {
+        assert.equal(runtimeDeviceId(row), REMOTE_DOCKER_DEVICE_ID)
+        assert.ok(row.runtimeTaskId, 'The delegated execution did not bind a runtime task')
+      }
+      assert.deepEqual(
+        memberExecutions.map(row => String(row.agentId)).sort(),
+        [String(collector.id), String(reviewer.id)].sort()
+      )
       assert.equal(
         dispatch.executorType,
         'collaboration_group_dispatch',
@@ -877,7 +982,6 @@ export async function createDesktopScenario({
         '协作小组 execution 被当前 App 本地 Executor 冒领'
       )
       assert.ok(dispatch.runtimeTaskId, '远程协作根 execution 缺少 Runtime Task')
-      const initialManagerTaskId = `${dispatch.runtimeTaskId}-manager-initial`
       const runtimeTask = await cloudEnvironment.runtimeTask(initialManagerTaskId)
       const transcript = await request('/api/runtime-work/transcript', {
         method: 'POST',
@@ -895,6 +999,16 @@ export async function createDesktopScenario({
       assert.equal(transcript.runtime, 'codex')
       assert.ok(Array.isArray(transcript.turns), 'Planning details must contain canonical turns')
       assert.ok(runtimeTask, `Runtime Task ${initialManagerTaskId} 未由真实 Executor 持久化`)
+      await withCloudRuntimeRequest(cloudEnvironment, async (_request, requestAck) => {
+        const denied = await requestAck(
+          'runtime.connections.subscriptions.cancel',
+          { taskId: initialManagerTaskId, subscriptionKey: `${MARKER}_cancel` },
+          REMOTE_DOCKER_DEVICE_ID
+        )
+        assert.equal(denied.ok, false, 'Project manager accepted personal event control')
+        assert.equal(denied.error?.code, 'invalid_event_subscription')
+        assert.equal(denied.error?.message, 'Conversation no longer permits personal control')
+      })
 
       await captureScreenshot(
         control,
@@ -964,15 +1078,19 @@ export async function createDesktopScenario({
       )
       const memberMessageId = memberTitle.slice('cloud-task-activity-task-title-'.length)
       const memberCard = `cloud-task-activity-card-${memberMessageId}`
-      const memberTaskId = `${dispatch.runtimeTaskId}-member-${MARKER}-round-1-${MARKER}-assignment-1`
+      const memberTaskId = memberExecutions.find(
+        row => String(row.agentId) === String(collector.id)
+      ).runtimeTaskId
       const memberBinding = bindingsAfterReply.find(binding => binding.task_id === memberTaskId)
       assert.ok(memberBinding, '成员动态没有绑定实际成员会话')
-      await verifyRecordedMemberTranscript({
+      await verifyRecordedMemberAccess({
         request,
         backendUrl,
         projectId: project.id,
         issueId: rootIssue.id,
+        memberMessageId,
         memberBinding,
+        memberResult: `${FIRST_TASK} 已完成：证据完整。`,
         timeoutMs: uiTimeoutMs,
       })
       const memberLink = scoped(`[data-testid="cloud-task-activity-open-task-${memberMessageId}"]`)
@@ -1043,9 +1161,30 @@ export async function createDesktopScenario({
         uiTimeoutMs
       )
       await captureScreenshot(control, 'remote-group-coordinate-06-member-reply.png', 'body')
+
+      await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
+      await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)
+      const stopIssue = await createIssue(
+        control,
+        request,
+        project.id,
+        uiTimeoutMs,
+        cancellation.title
+      )
+      await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
+      await cancellation.verify({
+        control,
+        scoped,
+        request,
+        projectId: project.id,
+        issueId: stopIssue.id,
+        deviceId: REMOTE_DOCKER_DEVICE_ID,
+        timeoutMs: modelResponseTimeoutMs,
+      })
     },
 
     async cleanup() {
+      cancellation.cleanup()
       releaseManagerPlanning()
       releaseFirstChild()
       releaseSecondChild()

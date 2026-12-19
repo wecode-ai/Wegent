@@ -2719,6 +2719,7 @@ async fn ordinary_answer_keeps_another_pending_manual_mcp_form() {
 
 async fn assert_concurrent_user_input_status(action: &str, ordinary_first: bool) {
     let _lock = env_lock().await;
+    let _schema = EnvGuard::set("WEWORK_DESKTOP_DATA_SCHEMA", "3");
     let root = tempfile::tempdir().unwrap();
     let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
     let _codex_home = EnvGuard::set("CODEX_HOME", root.path().join("codex").to_str().unwrap());
@@ -2933,11 +2934,21 @@ async fn assert_listed_and_persisted_interaction(
         task["interactionStatus"], expected,
         "task list must reflect all pending questions"
     );
-    let persisted: Value =
-        serde_json::from_slice(&fs::read(executor_home.join("runtime-work/index.json")).unwrap())
-            .unwrap();
+    let db = Connection::open_with_flags(
+        executor_home.join("data/tasks.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let metadata: Vec<u8> = db
+        .query_row(
+            "SELECT metadata FROM runtime_work_tasks WHERE task_id = ?1",
+            [task_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let persisted: Value = serde_json::from_slice(&metadata).unwrap();
     assert_eq!(
-        persisted["tasks"][task_id]["interaction_status"], expected,
+        persisted["interaction_status"], expected,
         "the persisted task must agree with the broadcast state"
     );
 }
@@ -3769,6 +3780,8 @@ async fn runtime_tasks_guidance_steers_running_codex_turn() {
             .to_string(),
     );
     let log_path = temp_path("runtime-guidance-log", "jsonl");
+    let attachment_path = temp_path("runtime-guidance-notes", "txt");
+    std::fs::write(&attachment_path, "guidance attachment contents").unwrap();
     let fake_codex = write_fake_codex_hanging_turn(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
@@ -3788,13 +3801,32 @@ async fn runtime_tasks_guidance_steers_running_codex_turn() {
     wait_for_method_count(&log_path, "turn/start", 1).await;
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
+    let unavailable = handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.tasks.guidance",
+            "payload": {
+                "taskId": "local-task-guide",
+                "message": "do not send this partial message",
+                "attachments": [{"id": -2, "filename": "missing.txt"}]
+            }
+        }))
+        .await
+        .expect_err("a missing file should reject the entire guidance");
+    assert_eq!(unavailable.code, "guidance_attachment_unavailable");
+    assert!(unavailable.message.contains("missing.txt"));
+
     let guided = handler
         .handle_runtime_rpc(json!({
             "method": "runtime.tasks.guidance",
             "payload": {
                 "workspacePath": "/tmp/project",
                 "taskId": "local-task-guide",
-                "message": "use this steering input",
+                "attachments": [{
+                    "id": "-1",
+                    "filename": "notes.txt",
+                    "mime_type": "text/plain",
+                    "local_path": attachment_path,
+                }],
                 "clientGuidanceId": "guide-1",
                 "additionalContext": {
                     "wework.terminal.current": {
@@ -3829,6 +3861,16 @@ async fn runtime_tasks_guidance_steers_running_codex_turn() {
         steer["params"]["additionalContext"]["wework.terminal.current"]["value"],
         "terminal output"
     );
+    assert!(steer["params"]["input"][0]["text"]
+        .as_str()
+        .is_some_and(|text| text.contains("guidance attachment contents")));
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call["method"] == "turn/steer")
+            .count(),
+        1
+    );
     assert_eq!(
         calls
             .iter()
@@ -3836,6 +3878,7 @@ async fn runtime_tasks_guidance_steers_running_codex_turn() {
             .count(),
         0
     );
+    std::fs::remove_file(attachment_path).unwrap();
 }
 
 #[tokio::test]
@@ -5536,11 +5579,19 @@ async fn runtime_tasks_rollback_does_not_send_after_a_failed_revert() {
 }
 
 fn write_fake_codex(log_path: &Path) -> PathBuf {
+    // Share one executable across the suite while keeping per-case process identities and logs.
+    static BINARY: OnceLock<PathBuf> = OnceLock::new();
+    let path = log_path.with_extension("sh");
+    assert_eq!(log_path.extension().unwrap(), "jsonl");
+    fs::hard_link(BINARY.get_or_init(create_fake_codex), &path).unwrap();
+    path
+}
+
+fn create_fake_codex() -> PathBuf {
     let path = temp_path("fake-codex-send", "sh");
-    let _ = fs::remove_file(log_path);
     let content = format!(
         r#"#!/bin/sh
-LOG_PATH='{}'
+LOG_PATH="${{0%.sh}}.{}"
 turn_count=0
 active_thread_id=thread-1
 reverted=0
@@ -5694,7 +5745,7 @@ while IFS= read -r line; do
   esac
 done
 "#,
-        log_path.display()
+        "jsonl"
     );
     write_executable(
         &path,
@@ -6814,8 +6865,22 @@ fn call_index(calls: &[Value], method: &str) -> usize {
         .unwrap_or_else(|| panic!("expected {method} call in {calls:?}"))
 }
 
+// The first launch exports the bundled model catalog before starting the RPC server.
+// Start the per-call budget only once the fake server has recorded activity.
+async fn codex_call_deadline(log: &Path) -> tokio::time::Instant {
+    let startup = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !fs::metadata(log).is_ok_and(|file| file.len() > 0) {
+        assert!(
+            tokio::time::Instant::now() < startup,
+            "fake Codex did not start logging to {log:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tokio::time::Instant::now() + std::time::Duration::from_secs(5)
+}
+
 async fn wait_for_codex_call(path: &Path, method: &str) {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = codex_call_deadline(path).await;
     loop {
         if read_json_lines(path)
             .iter()
@@ -6873,7 +6938,7 @@ async fn wait_for_method_count(log_path: &Path, method: &str, expected: usize) {
 }
 
 async fn wait_for_logged_pid(log_path: &Path, prefix: &str) -> u32 {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = codex_call_deadline(log_path).await;
     loop {
         let content = fs::read_to_string(log_path).unwrap_or_default();
         if let Some(pid) = content.lines().find_map(|line| {
@@ -7002,7 +7067,7 @@ async fn wait_for_text_occurrence_count(log_path: &Path, pattern: &str, expected
 }
 
 async fn wait_for_turn_count(log_path: &Path, expected_turns: usize) {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = codex_call_deadline(log_path).await;
     loop {
         let count = read_json_lines(log_path)
             .iter()

@@ -70,6 +70,15 @@ pub(crate) fn backend_http_client() -> Result<reqwest::Client, String> {
         .map_err(|error| format!("failed to configure the backend HTTP client: {error}"))
 }
 
+/// Account lookup relative to the Backend's /api root.
+pub(crate) fn backend_identity_path(token: &str) -> &'static str {
+    if token.trim().starts_with("wg-") {
+        "/devices/runtime-owner"
+    } else {
+        "/users/me"
+    }
+}
+
 pub(crate) fn is_local_mode() -> bool {
     env::var("EXECUTOR_MODE")
         .ok()

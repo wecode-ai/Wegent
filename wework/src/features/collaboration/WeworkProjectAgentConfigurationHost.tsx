@@ -5,10 +5,16 @@ import {
   type SharedWorkspaceApi,
 } from '@wegent/collaboration'
 
-import type { createAgentResourceApi } from '@/api/agentResources'
+import {
+  agentRuntimeByShell,
+  agentShellByRuntime,
+  type createAgentResourceApi,
+} from '@/api/agentResources'
 import type { createLocalProjectChatAgentApi } from '@/api/local/localDelivery'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { ProjectChatAgentEditor } from '@/features/todo/ProjectChatAgentEditor'
+import { PersonalTeamAdoption } from './PersonalTeamAdoption'
+import { ExternalProjectAgentForm } from './ExternalProjectAgentForm'
 import { WeworkAgentPickerDialog } from './WeworkAgentPickerDialog'
 import { WeworkAgentResourceForm } from './WeworkAgentResourceForm'
 import { createProjectAgentEditorApi } from './projectAgentEditorApi'
@@ -31,20 +37,48 @@ export function createWeworkProjectAgentConfigurationHost(
     agents: SharedWorkspaceApi['agents']
     modelApi: WorkbenchServices['modelApi']
     name: string
+  },
+  personal?: Pick<
+    WorkbenchServices,
+    'standInApi' | 'getLocalRuntimeSidebarIdentity' | 'personalAssistantAccountApi'
+  > & {
+    userId: number
+    devices?: import('@/types/api').DeviceInfo[]
   }
 ): ProjectAgentConfigurationHost {
   const editor =
     projectDefinition && agentResourceApi
       ? {
           api: createProjectAgentEditorApi(projectDefinition.agents, agentResourceApi),
+          local: false,
           modelApi: projectDefinition.modelApi,
           ownerLabel: projectDefinition.name,
         }
       : localAgentApi && localModelApi
-        ? { api: localAgentApi, modelApi: localModelApi, ownerLabel: undefined }
+        ? { api: localAgentApi, local: true, modelApi: localModelApi, ownerLabel: undefined }
         : undefined
   return {
     ...weworkProjectAgentConfigurationHost,
+    ...(personal?.standInApi
+      ? {
+          renderPersonalTeamAdoption: (
+            props: Parameters<
+              NonNullable<ProjectAgentConfigurationHost['renderPersonalTeamAdoption']>
+            >[0]
+          ) => (
+            <PersonalTeamAdoption
+              key={JSON.stringify([personal.userId, props.projectId])}
+              {...props}
+              userId={personal.userId}
+              devices={personal.devices ?? []}
+              api={personal.standInApi!}
+              accountApi={personal.personalAssistantAccountApi}
+              agentApi={agentResourceApi}
+              identity={personal.getLocalRuntimeSidebarIdentity}
+            />
+          ),
+        }
+      : {}),
     ...(localAgentApi
       ? {
           async listTemplateAgentEnvironments(projectId, location) {
@@ -71,9 +105,25 @@ export function createWeworkProjectAgentConfigurationHost(
           async listTemplateAgentModels(runtime, context) {
             if (context?.environmentId) {
               const source = context.location === 'cloud' ? agentResourceApi! : localAgentApi
-              const environments = await source.listEnvironments(context.projectId)
-              const selected = environments.find(item => item.id === context.environmentId)
-              if (!selected || (context.location === 'cloud' && !selected.project_authorized))
+              const workspaceEnvironment = context.workspaceEnvironment
+              const selected = workspaceEnvironment
+                ? {
+                    id: workspaceEnvironment.id,
+                    device_key: workspaceEnvironment.device_key ?? workspaceEnvironment.id,
+                    name: workspaceEnvironment.name,
+                    owner_type: workspaceEnvironment.owner_type,
+                    owner_id: workspaceEnvironment.owner_id,
+                    status: 'online' as const,
+                    project_authorized: false,
+                    models: [],
+                  }
+                : (await source.listEnvironments(context.projectId)).find(
+                    item => item.id === context.environmentId
+                  )
+              if (
+                !selected ||
+                (context.location === 'cloud' && context.projectId && !selected.project_authorized)
+              )
                 throw new Error('RUNNER_ENVIRONMENT_UNAVAILABLE')
               const catalog = await source.listNativeModels(selected, context.projectId)
               if (catalog.catalog_error) throw new Error(catalog.catalog_error)
@@ -84,7 +134,12 @@ export function createWeworkProjectAgentConfigurationHost(
             if (!current) throw new Error('template_environment_unavailable')
             return { models: current.models.filter(model => model.runtime === runtime) }
           },
-          async listTemplateCloudAgentModels(runtime) {
+          async listTemplateCloudAgentModels(runtime, projectId, location) {
+            if (location === 'cloud' && projectId && agentResourceApi) {
+              return cloudRunnerModels(await agentResourceApi.listModels()).filter(
+                model => model.runtime === runtime
+              )
+            }
             const [environments, models] = await Promise.all([
               localAgentApi.listRunnerEnvironments(),
               localAgentApi.listModels(),
@@ -100,13 +155,25 @@ export function createWeworkProjectAgentConfigurationHost(
     ...(agentResourceApi
       ? {
           supportsExistingAgentSelection: true,
+          renderExternalAgentCreator({ projectId, onBack, onCreated }) {
+            return (
+              <ExternalProjectAgentForm
+                create={input => agentResourceApi.createExternalAgent(projectId, input)}
+                checkConnection={agentId =>
+                  agentResourceApi.checkExternalAgentConnection(projectId, agentId)
+                }
+                onBack={onBack}
+                onCreated={onCreated}
+              />
+            )
+          },
           async createTemplateAgent(agent, namespace, routing) {
             const created = await agentResourceApi.createAgent({
               ...routing,
               name: `template-${crypto.randomUUID()}`,
               displayName: agent.name,
               namespace,
-              runtime: agent.runtime === 'codex' ? 'Codex' : 'ClaudeCode',
+              runtime: agentShellByRuntime[agent.runtime],
               systemPrompt: agent.systemPrompt,
               capabilityMode: 'follow_device',
               model: { name: '' },
@@ -125,7 +192,7 @@ export function createWeworkProjectAgentConfigurationHost(
             if (!agent.runtime) throw new Error('template_agent_runtime_unsupported')
             return {
               name: agent.displayName || agent.name,
-              runtime: agent.runtime === 'Codex' ? 'codex' : 'claude_code',
+              runtime: agentRuntimeByShell[agent.runtime],
               systemPrompt: agent.systemPrompt,
               capabilityDescription: '',
             }
@@ -176,6 +243,7 @@ export function createWeworkProjectAgentConfigurationHost(
             return (
               <ProjectChatAgentEditor
                 api={localAgentApi}
+                local
                 deviceApi={deviceApi}
                 modelApi={localModelApi}
                 pluginApi={pluginApi}
@@ -194,6 +262,7 @@ export function createWeworkProjectAgentConfigurationHost(
             return (
               <ProjectChatAgentEditor
                 api={editor.api}
+                local={editor.local}
                 deviceApi={deviceApi}
                 editingAgentId={resourceId}
                 key={resourceId}

@@ -1,15 +1,18 @@
+import { isRuntimeChatStreamDebugEnabled } from '@/stream/runtimeStreamDiagnostics'
+import { isCreatingRuntimeTask } from '@/features/workbench/runtimePaneStatus'
 import { createWorkbenchDeviceReconnect } from '@/features/workbench/workbenchDeviceReconnect'
 import {
   subscribeWorkbenchWindowActivity,
   type WorkbenchWindowActivity,
 } from '@/desktop/workbenchWindowActivity'
 import { createPaneSessionDiagnostics } from './workbenchPaneSessionDiagnostics'
+import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type { SetStateAction } from 'react'
 import type { RuntimeTranscriptLoader } from '@/types/workbench'
-import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
 import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskMachine'
 import {
   getRuntimeConversationMessages,
+  getRuntimeConversationMetadata,
   getRuntimeConversationSnapshot,
   isRuntimeConversationArchived,
   runtimeConversationKey,
@@ -27,11 +30,12 @@ import {
 import {
   createPaneSessionFrame,
   type PaneSessionExternal,
-  type PaneSessionFrame,
+  type PaneTranscriptReader,
 } from './workbenchPaneSessionFrame'
-import { createPaneSessionView } from './workbenchPaneSessionView'
+import { createPaneSessionView, isSamePaneSessionView } from './workbenchPaneSessionView'
 import {
   deferHiddenConversationText,
+  isTranscriptOnlyCommandUpdate,
   isTranscriptOnlyStreamingUpdate,
   type PaneTranscript,
 } from './workbenchPaneConversationPresentation'
@@ -134,10 +138,7 @@ export function createWorkbenchPaneSessionSource(
   let reconciling = false
 
   const isActive = () => listeners.size > 0
-  const currentInputScope = () =>
-    external.currentRuntimeTask
-      ? getRuntimeTaskChatScopeKey(external.currentRuntimeTask)
-      : external.workbench.projectChat.scopeKey
+  const currentInputScope = () => external.inputScopeKey
   const target = () => {
     const current = external.currentRuntimeTask
       ? runtimeTaskLoadTargetFromAddress(external.currentRuntimeTask)
@@ -146,9 +147,18 @@ export function createWorkbenchPaneSessionSource(
     const candidate = current ?? retained
     return candidate && !isRuntimeConversationArchived(candidate.address) ? candidate : null
   }
+  let transcriptReader:
+    | {
+        controller: AbortController
+        read: PaneSessionExternal['workbench']['loadRuntimeTranscriptForPane']
+        port: PaneTranscriptReader
+      }
+    | undefined
   const readPort = () => {
     const controller = readerController
     const read = external.workbench.loadRuntimeTranscriptForPane
+    if (transcriptReader?.controller === controller && transcriptReader.read === read)
+      return transcriptReader.port
     const isCurrent = () =>
       isActive() && readerController === controller && !controller.signal.aborted
     const readTranscript: RuntimeTranscriptLoader = (address, options = {}) => {
@@ -159,11 +169,13 @@ export function createWorkbenchPaneSessionSource(
       if (signal.aborted) return Promise.reject(cancelledRuntimeRead())
       return abortableRuntimeRead(read(address, { ...options, signal }), signal)
     }
-    return { read: readTranscript, isCurrent }
+    const port = { read: readTranscript, isCurrent }
+    transcriptReader = { controller, read, port }
+    return port
   }
   const frame = (readConversation = getRuntimeConversationSnapshot) =>
     createPaneSessionFrame(external, state, readPort(), readConversation)
-  const diagnostics = createPaneSessionDiagnostics({ readFrame: frame, isActive })
+  const diagnostics = createPaneSessionDiagnostics()
   const live: PaneTransactionState = {
     browserAnnotationCommandSequence: 0,
     draftEditVersions: initial.draftEditVersions,
@@ -299,6 +311,10 @@ export function createWorkbenchPaneSessionSource(
     loadMoreTranscriptBefore: (...args: Parameters<PaneCommands['loadMoreTranscriptBefore']>) => {
       if (!isActive()) return Promise.resolve(undefined)
       return bind().commands.loadMoreTranscriptBefore(...args)
+    },
+    loadTurnNavigation: () => {
+      if (!isActive()) return Promise.resolve(undefined)
+      return bind().commands.loadTurnNavigation()
     },
     loadTranscriptTurnNavigationItem: (
       ...args: Parameters<PaneCommands['loadTranscriptTurnNavigationItem']>
@@ -474,15 +490,15 @@ export function createWorkbenchPaneSessionSource(
       return bind().commands.setInput(...args)
     },
   }
-  let snapshot = createPaneSessionView(
-    frame(readPresentedConversation),
-    commands,
-    search,
-    attachmentCommands
-  )
+  let lastFrame = frame(readPresentedConversation)
+  let lastExternal = external
+  let lastState = state
+  let snapshot = createPaneSessionView(lastFrame, commands, search, attachmentCommands)
   let transcriptSnapshot = { messages: snapshot.messages, turns: snapshot.turns }
+  let terminalMessages = snapshot.messages
   const transcript: PaneTranscript = {
     getSnapshot: () => transcriptSnapshot,
+    getTerminalMessages: () => terminalMessages,
     subscribe(listener) {
       transcriptListeners.add(listener)
       return () => {
@@ -492,6 +508,43 @@ export function createWorkbenchPaneSessionSource(
   }
   const differs = (previous: readonly unknown[] | undefined, next: readonly unknown[]) =>
     !previous || next.some((value, index) => !Object.is(value, previous[index]))
+  function liveTranscriptCandidate() {
+    const current = target()
+    if (
+      !current ||
+      current.key !== lastFrame.runtimeTaskLoadTarget?.key ||
+      lastExternal !== external ||
+      lastState !== state ||
+      // Goal projection and its seed reconciliation depend on the current transcript.
+      lastFrame.goal ||
+      lastFrame.threadGoal ||
+      lifecycleStore.getTask(lastFrame.lifecycleAddress) !== lastFrame.taskLifecycle
+    ) {
+      return null
+    }
+    const metadata = getRuntimeConversationMetadata(current.address)
+    if (
+      metadata.goal !== lastFrame.threadGoal ||
+      metadata.taskPlan !== lastFrame.taskPlan ||
+      metadata.subagentStatuses !== lastFrame.subagentStatuses
+    ) {
+      return null
+    }
+    const next = readPresentedConversation(current.address)
+    const before = transcriptSnapshot.messages.at(-1)
+    const after = next.messages.at(-1)
+    return (next.messages !== transcriptSnapshot.messages ||
+      next.turns !== transcriptSnapshot.turns) &&
+      before &&
+      after &&
+      before.id === after.id &&
+      before.status === after.status &&
+      Boolean(before.content) === Boolean(after.content) &&
+      Boolean(before.blocks?.length) === Boolean(after.blocks?.length) &&
+      next.messages.length === transcriptSnapshot.messages.length
+      ? next
+      : null
+  }
   function publish(streaming = false) {
     if (publishing) {
       publishAgain = true
@@ -501,7 +554,22 @@ export function createWorkbenchPaneSessionSource(
     try {
       do {
         publishAgain = false
+        const streamingTranscript =
+          separateTranscript && streaming ? liveTranscriptCandidate() : null
+        if (
+          streamingTranscript &&
+          isTranscriptOnlyStreamingUpdate(transcriptSnapshot, streamingTranscript)
+        ) {
+          transcriptSnapshot = streamingTranscript
+          if (isActive()) diagnostics.updateMessages(streamingTranscript.messages)
+          for (const listener of transcriptListeners) listener()
+          streaming = false
+          continue
+        }
         const current = frame(readPresentedConversation)
+        lastFrame = current
+        lastExternal = external
+        lastState = state
         if (
           current.runtimeTaskLoadTarget &&
           current.threadGoal &&
@@ -525,16 +593,53 @@ export function createWorkbenchPaneSessionSource(
         const transcriptChanged =
           messages !== transcriptSnapshot.messages || turns !== transcriptSnapshot.turns
         const nextTranscript = transcriptChanged ? { messages, turns } : transcriptSnapshot
+        const textOnly =
+          separateTranscript &&
+          transcriptChanged &&
+          streaming &&
+          (streamingTranscript?.messages !== messages || streamingTranscript.turns !== turns) &&
+          isTranscriptOnlyStreamingUpdate(transcriptSnapshot, nextTranscript)
+        // A later notification must not replay a delta already published to the transcript.
         const transcriptOnly =
           separateTranscript &&
-          streaming &&
-          transcriptChanged &&
-          isTranscriptOnlyStreamingUpdate(transcriptSnapshot, nextTranscript)
+          (!transcriptChanged ||
+            textOnly ||
+            isTranscriptOnlyCommandUpdate(transcriptSnapshot, nextTranscript))
+        if (transcriptChanged) {
+          if (!textOnly) terminalMessages = messages
+          const tail = messages.at(-1)
+          const previousTail = transcriptSnapshot.messages.at(-1)
+          if (
+            tail?.role === 'assistant' &&
+            (previousTail?.id !== tail.id ||
+              previousTail.status !== tail.status ||
+              Boolean(previousTail.content) !== Boolean(tail.content) ||
+              Boolean(previousTail.blocks?.length) !== Boolean(tail.blocks?.length)) &&
+            isRuntimeChatStreamDebugEnabled()
+          ) {
+            logRuntimeTaskCreateStage('pane-assistant-published', {
+              taskId: current.lifecycleAddress?.taskId ?? null,
+              deviceId: current.lifecycleAddress?.deviceId ?? null,
+              turnId: tail.turnId ?? tail.subtaskId ?? null,
+              status: tail.status,
+              hasContent: Boolean(tail.content),
+              blockCount: tail.blocks?.length ?? 0,
+              windowActivity: presentationActivity(),
+            })
+          }
+        }
         transcriptSnapshot = nextTranscript
-        if (!transcriptOnly)
-          snapshot = createPaneSessionView(current, commands, search, attachmentCommands)
-        diagnostics.observe(current)
-        if (!transcriptOnly) for (const listener of listeners) listener()
+        const next = createPaneSessionView(
+          current,
+          commands,
+          search,
+          attachmentCommands,
+          snapshot.persistentTiming
+        )
+        const paneChanged = !isSamePaneSessionView(snapshot, next, transcriptOnly)
+        if (paneChanged) snapshot = next
+        if (isActive()) diagnostics.observe(current)
+        if (paneChanged) for (const listener of listeners) listener()
         if (transcriptChanged) for (const listener of transcriptListeners) listener()
         streaming = false
       } while (publishAgain)
@@ -542,18 +647,14 @@ export function createWorkbenchPaneSessionSource(
       publishing = false
     }
   }
-  function reconcileGoal(current: PaneSessionFrame) {
+  function reconcileGoal(runtimeTarget: ReturnType<typeof target>, creating: boolean) {
     if (!isActive()) return
-    const nextScope = [
-      current.runtimeTaskLoadTarget?.key,
-      current.getRuntimeGoal,
-      current.paneStatus.isCreatingTask,
-    ]
+    const nextScope = [runtimeTarget?.key, external.workbench.getRuntimeGoal, creating]
     if (!differs(goalReadScope, nextScope)) return
     goalReadScope = nextScope
     goalReaderController.abort()
     goalReaderController = new AbortController()
-    if (current.runtimeTaskLoadTarget) hydrateRuntimePaneGoal(bind(), goalReaderController.signal)
+    if (runtimeTarget) hydrateRuntimePaneGoal(bind(), goalReaderController.signal)
   }
   function reconcile() {
     if (!isActive() || reconciling) return
@@ -580,8 +681,11 @@ export function createWorkbenchPaneSessionSource(
         unsubscribeLifecycle = address
           ? lifecycleStore.subscribeTask(address, () => {
               if (!isActive()) return
-              reconcileGoal(frame())
-              publish()
+              reconcileGoal(target(), isCreatingRuntimeTask(lifecycleStore.getTask(address)))
+              // Publish lifecycle and transcript changes from the same turn together.
+              if (external.presentationActive && presentationActivity() === 'foreground')
+                publishConversation()
+              else publish()
             })
           : undefined
       }
@@ -621,7 +725,7 @@ export function createWorkbenchPaneSessionSource(
             )
           : undefined
       }
-      reconcileGoal(current)
+      reconcileGoal(current.runtimeTaskLoadTarget, current.paneStatus.isCreatingTask)
       const nextReadScope = [current.runtimeTaskLoadTarget?.key, state.transcriptReloadVersion]
       const readScopeChanged = differs(readScope, nextReadScope)
       if (readScopeChanged) {
@@ -673,7 +777,12 @@ export function createWorkbenchPaneSessionSource(
       external = next
       accountId ??= next.workbench.state.user?.id
       listeners.add(listener)
-      if (previousInputScope !== currentInputScope()) live.inputRevision += 1
+      if (previousInputScope !== currentInputScope()) {
+        live.inputRevision += 1
+        if (state.draftMessages.length > 0) {
+          state = { ...state, draftMessages: [] }
+        }
+      }
       const chat = next.workbench.projectChat
       const inputScope = currentInputScope()
       const signature = [
@@ -683,6 +792,7 @@ export function createWorkbenchPaneSessionSource(
         next.currentRuntimeTask?.workspacePath,
         next.workbench.state.runtimeWork,
         inputScope,
+        next.projectId,
         chat.draftStore,
         chat.setInputForScope,
         chat.composerErrorByScope?.[inputScope],

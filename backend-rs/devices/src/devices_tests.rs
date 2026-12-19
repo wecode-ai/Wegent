@@ -73,7 +73,7 @@ fn update_available_matches_source_semantics() {
 
 #[test]
 fn item_json_matches_device_info_shape() {
-    let item = DeviceItem {
+    let mut item = DeviceItem {
         id: 268602,
         execution_target_id: None,
         device_id: "local-device".to_string(),
@@ -91,6 +91,7 @@ fn item_json_matches_device_info_shape() {
         executor_version: Some("1.8.5".to_string()),
         latest_version: Some("2.0.16".to_string()),
         update_available: true,
+        cloud_upgrade_reminder: None,
         client_ip: Some(raw_json(&json!("127.0.0.1"))),
         runtime_transfer_host: None,
         runtime_instance_id: None,
@@ -101,7 +102,7 @@ fn item_json_matches_device_info_shape() {
         remote_config: None,
         bind_shell: "claudecode".to_string(),
     };
-    let value = wegent_backend_test_support::serialized(item).unwrap();
+    let value = wegent_backend_test_support::serialized(&item).unwrap();
     wegent_backend_test_support::assert_fixture("device", &value);
     assert_eq!(value["device_type"], "app");
     assert_eq!(value["running_tasks"], json!([]));
@@ -109,6 +110,17 @@ fn item_json_matches_device_info_shape() {
     assert_eq!(value["cloud_config"], Value::Null);
     assert_eq!(value["remote_config"], Value::Null);
     assert_eq!(value["bind_shell"], "claudecode");
+    assert!(value.get("cloud_upgrade_reminder").is_none());
+
+    item.device_type = DeviceType::Cloud;
+    item.cloud_upgrade_reminder = Some(CloudUpgradeReminder {
+        target_version: "2.0.4".to_string(),
+    });
+    let cloud = wegent_backend_test_support::serialized(item).unwrap();
+    assert_eq!(
+        cloud["cloud_upgrade_reminder"],
+        json!({"target_version": "2.0.4"})
+    );
 }
 
 #[test]
@@ -208,6 +220,28 @@ fn remote_task_creation_capability_survives_device_projection() {
     let projected =
         wegent_backend_test_support::serialized(runtime_features(&info).unwrap()).unwrap();
     assert_eq!(projected["remoteTaskAccess"], access);
+}
+
+#[test]
+fn project_task_close_capability_matches_the_wire_contract() {
+    for (reported, expected) in [
+        (json!(true), Some(json!(true))),
+        (json!(false), Some(json!(false))),
+        (json!("true"), None),
+        (Value::Null, None),
+    ] {
+        let features = super::super::runtime_features::normalize(&json!({
+            "schemaVersion": 4,
+            "project_task_close": reported,
+        }))
+        .unwrap();
+        assert_eq!(features.get("projectTaskClose"), expected.as_ref());
+        let projected = wegent_backend_test_support::serialized(
+            runtime_features(&json!({"runtime_features": features})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(projected.get("projectTaskClose"), expected.as_ref());
+    }
 }
 
 #[test]
@@ -317,6 +351,7 @@ fn runtime_features_extensions_follow_the_known_members() {
         project_editing: None,
         plugin_sync: None,
         connection_events: None,
+        project_task_close: None,
         remote_task_access: None,
         extensions: std::iter::once((
             "desktop".to_string(),
@@ -369,4 +404,211 @@ fn connection_event_protocol_projection_is_explicit_and_preserves_denials() {
     )
     .unwrap();
     assert!(old.get("connectionEvents").is_none());
+}
+
+#[test]
+fn deleted_remote_device_ids_collect_inactive_remote_aliases_and_exclude_active_or_local() {
+    let active_item = DeviceItem {
+        id: 10,
+        execution_target_id: Some("app-record-10".to_string()),
+        device_id: "active-cloud".to_string(),
+        name: "Active Cloud".to_string(),
+        status: "online".to_string(),
+        is_default: false,
+        last_heartbeat: None,
+        last_seen_at: None,
+        device_type: DeviceType::Cloud,
+        connection_mode: "websocket".to_string(),
+        capabilities: None,
+        slot_used: 0,
+        slot_max: 0,
+        running_tasks: Vec::new(),
+        executor_version: None,
+        latest_version: None,
+        update_available: false,
+        cloud_upgrade_reminder: None,
+        client_ip: None,
+        runtime_transfer_host: None,
+        runtime_instance_id: Some(raw_json(&json!("shared-runtime-id"))),
+        app_device_id: Some(raw_json(&json!("active-app-id"))),
+        socket_device_id: Some("active-socket-id".to_string()),
+        runtime_features: None,
+        cloud_config: None,
+        remote_config: None,
+        bind_shell: "claudecode".to_string(),
+    };
+    let deleted_rows = vec![
+        DeletedDeviceKindRow {
+            id: 21,
+            name: "deleted-cloud-1".to_string(),
+            json: brz_mysql::Json(JsonProjection::from(json!({
+                "spec": {
+                    "deviceType": "cloud",
+                    "deviceId": "deleted-cloud-alias",
+                    "runtimeInstanceId": "deleted-cloud-runtime",
+                }
+            }))),
+        },
+        DeletedDeviceKindRow {
+            id: 22,
+            name: "deleted-app-logical".to_string(),
+            json: brz_mysql::Json(JsonProjection::from(json!({
+                "spec": {
+                    "deviceType": "app",
+                    "appDeviceId": "deleted-app-device-id",
+                    "runtimeInstanceId": "shared-runtime-id",
+                }
+            }))),
+        },
+        DeletedDeviceKindRow {
+            id: 23,
+            name: "active-cloud".to_string(),
+            json: brz_mysql::Json(JsonProjection::from(json!({
+                "spec": {
+                    "deviceType": "remote",
+                    "deviceId": "active-socket-id",
+                }
+            }))),
+        },
+        DeletedDeviceKindRow {
+            id: 24,
+            name: "deleted-local-cli".to_string(),
+            json: brz_mysql::Json(JsonProjection::from(json!({
+                "spec": {
+                    "deviceType": "local",
+                }
+            }))),
+        },
+    ];
+
+    let deleted_ids = collect_deleted_remote_device_ids(&deleted_rows, &[active_item]);
+    assert_eq!(
+        deleted_ids,
+        vec![
+            "app-record-22".to_string(),
+            "deleted-app-device-id".to_string(),
+            "deleted-app-logical".to_string(),
+            "deleted-cloud-1".to_string(),
+            "deleted-cloud-alias".to_string(),
+            "deleted-cloud-runtime".to_string(),
+        ]
+    );
+
+    let default_response = wegent_backend_test_support::serialized(DeviceListResponse {
+        items: Vec::new(),
+        total: 0,
+        deleted_device_ids: None,
+    })
+    .unwrap();
+    assert!(default_response.get("deleted_device_ids").is_none());
+
+    let extended_response = wegent_backend_test_support::serialized(DeviceListResponse {
+        items: Vec::new(),
+        total: 0,
+        deleted_device_ids: Some(vec!["deleted-cloud-1".to_string()]),
+    })
+    .unwrap();
+    assert_eq!(
+        extended_response["deleted_device_ids"],
+        json!(["deleted-cloud-1"])
+    );
+}
+
+#[tokio::test]
+async fn deleted_device_lookup_uses_indexed_targeted_batches_without_history_limit() {
+    assert_eq!(
+        parse_candidate_deleted_device_ids(Some(" cloud-b, ,cloud-a, cloud-b , app-record-42 "))
+            .unwrap(),
+        vec![
+            "app-record-42".to_string(),
+            "cloud-a".to_string(),
+            "cloud-b".to_string(),
+        ]
+    );
+    assert_eq!(
+        parse_candidate_deleted_device_ids(None).unwrap(),
+        Vec::<String>::new()
+    );
+    let oversized_query = (0..=MAX_DELETED_DEVICE_IDS_PER_REQUEST)
+        .map(|idx| format!("id-{idx}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert!(parse_candidate_deleted_device_ids(Some(&oversized_query)).is_err());
+
+    let default_query: DevicesQuery = serde_json::from_value(json!({})).unwrap();
+    assert!(!default_query.deleted_only);
+    assert!(default_query.deleted_device_ids.is_none());
+
+    let deleted_only_query: DevicesQuery = serde_json::from_value(json!({
+        "deleted_device_ids": "cloud-a,app-record-42",
+        "deleted_only": true,
+    }))
+    .unwrap();
+    assert!(deleted_only_query.deleted_only);
+    assert_eq!(
+        deleted_only_query.deleted_device_ids.as_deref(),
+        Some("cloud-a,app-record-42")
+    );
+    assert_eq!(parse_app_record_id("app-record-42"), Some(42));
+    assert_eq!(parse_app_record_id("app-record-0"), None);
+    assert_eq!(parse_app_record_id("app-record--5"), None);
+    assert_eq!(parse_app_record_id("app-record-abc"), None);
+    assert_eq!(parse_app_record_id("cloud-42"), None);
+
+    // Empty candidate list issues zero MySQL queries.
+    let empty_capture = wegent_backend_test_support::KindQueryCapture::default();
+    let empty_rows = fetch_deleted_device_kind_rows(&empty_capture, 7, &[])
+        .await
+        .unwrap();
+    assert!(empty_rows.is_empty());
+    assert!(empty_capture.queries().is_empty());
+
+    // Mixed candidate set exceeding the legacy 512 cap chunks into bounded
+    // indexed lookups on kinds.name and kinds.id with no LIMIT/ORDER BY/JSON_EXTRACT.
+    let mut candidates: Vec<String> = (0..550).map(|idx| format!("legacy-cloud-{idx}")).collect();
+    candidates.push("app-record-901".to_string());
+    candidates.push("app-record-902".to_string());
+
+    let capture = wegent_backend_test_support::KindQueryCapture::default();
+    let _ = fetch_deleted_device_kind_rows(&capture, 42, &candidates)
+        .await
+        .unwrap();
+    let queries = capture.queries();
+    assert_eq!(queries.len(), 7);
+    for (idx, query) in queries.iter().enumerate() {
+        assert!(
+            !query.sql.contains("LIMIT"),
+            "unexpected LIMIT: {}",
+            query.sql
+        );
+        assert!(
+            !query.sql.contains("ORDER BY"),
+            "unexpected ORDER BY: {}",
+            query.sql
+        );
+        assert!(
+            !query.sql.contains("JSON_EXTRACT"),
+            "unexpected JSON_EXTRACT: {}",
+            query.sql
+        );
+        if idx < 6 {
+            assert!(
+                query.sql.contains("WHERE kinds.name IN (")
+                    && query
+                        .sql
+                        .contains("AND kinds.kind = 'Device' AND kinds.namespace = 'default' AND kinds.is_active = false AND kinds.user_id = ?"),
+                "expected idx_kinds_name_kind_ns_active lookup: {}",
+                query.sql
+            );
+            let expected_batch = if idx < 5 { 100 } else { 50 };
+            assert_eq!(query.args, expected_batch + 1);
+        } else {
+            assert!(
+                query.sql.contains("WHERE kinds.id IN (?, ?) AND kinds.user_id = ? AND kinds.kind = 'Device' AND kinds.namespace = 'default' AND kinds.is_active = false"),
+                "expected PRIMARY KEY lookup for app-record IDs: {}",
+                query.sql
+            );
+            assert_eq!(query.args, 3);
+        }
+    }
 }

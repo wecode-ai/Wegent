@@ -313,13 +313,78 @@ Wework 浏览器和桌面 E2E，以及 Wework macOS 内存门禁，适合路径�
 改动路径决定测试范围。Wework macOS 内存门禁仅在带有 `ci:all` 标签的非 Draft PR 中运行；
 普通 PR、定时任务和手动任务均不触发内存 E2E。
 
-Linux 桌面 E2E 分片从共享镜像获取原生测试工具。平台 E2E 在 Rust 后端构建期间准备依赖和服务，
-使用前等待同一次 CI 运行的后端产物。同仓库 PR 可复用该 PR 中构建输入完全匹配的 Linux 桌面包。普通 PR 的 macOS 桌面检查构建本地应用和 Executor。
+平台 E2E 在 PR 和 merge queue 上按改动路径运行，定时和手动运行保留全量覆盖。
+仅改动任务执行 Rust crate 的源码时，由平台 E2E 和 Rust 测试验证执行行为。交付镜像
+继续在打包、启动和其余后端输入变动时验证，也会参加全量回归。
+普通 PR 的交付镜像使用相同的 CentOS 镜像和 Rust release profile，以优化级别 0 编译
+Rust 依赖和网关入口 crate。探针覆盖真实进程启动、健康检查和关闭。
+发布和全量回归使用默认优化级别。
+Executor E2E 的设备用例和独立沙箱用例在不同 runner 上并行执行，各自使用独立的服务和数据库。
+设备用例保留单 worker，沙箱用例保留双 worker。Rust Backend 的 Clippy 与测试并行运行，
+`Test Summary` 要求两项都通过。
+macOS 渲染性能门禁按受影响的源码和性能测试输入触发，全量回归也会运行。失败时上传首次测量报告。需要进一步定位时，可在 macOS 上手动执行
+`pnpm --filter wework profile:renderer --capture` 采集 trace。
+
+Linux 桌面 E2E 分片从共享镜像获取原生测试工具。
+Linux Core 在运行同分片的并行检查点之前独占运行 `core-task-flow` 和
+`human-interactions-hidden`。后者保留在 Core 分片 9。需要原生启动探针的分片直接运行
+已锁定的 Electron 安装脚本，避免启动包脚本时额外安装根工作区依赖。
+平台浏览器分片在前端与 Executor 构建完成后启动，在 Rust 后端构建期间准备服务，
+使用前等待同一次运行、同一提交的后端产物。浏览器分片构建工作区镜像、设备和沙箱
+任务拉取镜像时，同步安装各自的依赖，使用镜像前检查所有后台命令的退出状态。
+Linux 功能测试以优化级别 0 编译 Executor 工作区，保留已优化的第三方依赖。
+若仅修改 Dockerfile 的最终构建阶段，
+且依赖阶段逐字节相同，则使用基线配方和当前依赖清单计算依赖镜像缓存键。
+八个浏览器分片各执行一组 Provider 测试。第 2 个分片还运行钉钉私聊和知识库、团队网关检查，
+第 8 个分片运行六项 MySQL 契约检查。
+独立设备的 Goal 恢复和令牌刷新检查复用沙箱任务，在重启 Backend 前执行。
+同仓库 PR 可复用该 PR 中构建输入完全匹配的 Linux 桌面包。跨模块 PR 构建平台镜像时，
+先把 Executor 二进制文件交给桌面构建，再用同一份文件生成运行时镜像。同仓库的纯桌面
+PR 直接从 OCI 读取运行时。
+
+macOS 平台回归和桌面性能检查仅在 GitHub 托管的临时虚拟机上关闭 Spotlight 索引。
+macOS 和 Windows 平台回归只检出原生测试所需的目录，每个作业内共用一组 Cargo 测试目标。
+Linux 运行完整的 Executor 工作区测试。macOS 回归保留原生目录、插件恢复、子进程、
+Git、工作区和文件系统检查。改动涉及 Codex、连接器授权、原生目录、子进程或共享
+Rust 文件系统时，macOS 还会运行 `wegent-executor` 主 crate 的平台测试，验证
+进程退出后才能释放认证租约。其他 PR 省去这次重复编译，可通过 `ci:all` 运行全部平台检查。
+Windows 始终运行主 crate 的平台回归，包括命名管道、PowerShell 和长路径检查。
+macOS 的预热任务编译 release 产物，平台测试只向 sccache 查询可复用的 C/C++ 和汇编对象。
+桌面构建复用主分支预热的 Harness 归档，在解包前校验输入指纹和 SHA-256。
+桌面包需要重新打包且运行时均已命中缓存时，仅安装锁定的 Rust 工具链来编译启动器。
+macOS 优先复用输入完全匹配的完整桌面包或 release 版 Executor。未命中时，
+普通 PR 在安装前端依赖期间构建 Executor，主分支刚更新、缓存尚未预热时也走这条路径。
+性能检查以级别 1 优化入口 crate，依赖保留级别 3。仅做功能检查时可使用级别 0。
+这两种构建都只在同一 PR 中复用。完整 macOS 构建始终要求级别 3。
 需要从 PR 提取完整 macOS 构建或原生后端产物时，使用 `ci:all` 运行。
 
 Rust 后端 E2E 先查找精确匹配的最终运行时，再按需构建。构建可复用依赖镜像和由主分支写入的
 GHCR BuildKit 层。缺少依赖镜像时，直接用真实源码编译，依赖预热任务才编译占位目标。
-Linux Core 的两个延迟基准保留专用分片，其余检查点在现有分片间均衡。
+依赖镜像解析脚本也参与运行时缓存键，修改该脚本会触发实际构建。
+当前依赖镜像缺失时，从基础提交最近八个第一父提交中查找工具链和依赖构建阶段
+一致的镜像。Cargo 按当前锁文件验证依赖并重编受影响目标。
+构建按文件内容同步当前提交的工作区源码，删除已移除的文件，并保留未变文件的时间戳，
+由 Cargo 判断需要重新编译的 crate。
+功能 E2E 的网关包以优化级别 0 编译，复用原有依赖编译产物。Linux Core 为两个
+延迟基准和运行中会话历史分别保留专用分片，其余检查点在现有分片间均衡。
+耗时较长的检查点优先分到不同 runner，降低并发 Electron 会话的 CPU 争用。
+CI 调度、分类或 Rust E2E 构建编排改动触发桌面打包启动、原生生命周期和插件路由冒烟检查。
+普通 PR 以 15 分钟为目标。跨模块改动合并每条路径命中的场景，按检查点去重。
+共享路径还会触发核心任务、项目权限、远程访问、工具审批和云端鉴权检查，
+并按改动模块补充场景。合并队列保留共享路径的全量回归，定时、手动和 `ci:all`
+运行完整桌面套件。复核时从首个工作流创建计时到最后一个必需检查完成，
+另按操作系统累计任务的实际执行时间，检查计算用量。
+仅修改桌面 E2E 的共享辅助模块时，PR 运行原生生命周期、设备文件交付、内嵌浏览器和插件路由，
+覆盖项目创建、文件和窗口操作，完整套件继续验证其他调用方。
+
+Backend Rust 作业将 MySQL 服务的临时数据目录挂载到同一台 runner 上的 `tmpfs`，
+按需占用内存，上限 4 GiB。每项迁移测试仍创建和删除独立数据库，保留事务和回滚检查。
+容器退出后数据即丢弃，这组测试不验证主机重启后的磁盘持久性。
+
+`run-rust-ignored-test.sh` 为部分 Backend Rust 的 MySQL 和 Redis 回归，以及 Executor
+原生 Goal 和个人协作检查复用工作区测试二进制，保留各自的服务配置和日志。
+该脚本在筛选不到测试时会失败。直接调用 `cargo test` 的检查沿用 Cargo 的筛选行为。
+Linux Executor 的测试和低优先级 Clippy 在同一 runner 上执行，两项都必须通过。
 
 Windows 桌面构建由 `build-wework-windows-e2e` 共享 action 负责，主分支缓存预热与
 PR 使用同一路径。只有 `main` 可以写入共享缓存；完整桌面包按源码输入、Node、
@@ -414,6 +479,9 @@ CI 稳定性依赖以下约束：
 已经由 merge queue 验证过的测试。不要在 PR/merge-group 上新增大型自动保存缓存；需要增加缓存时，应采用
 `actions/cache/restore` 和仅限 `main` 的 `actions/cache/save`，或使用已有共享
 action。
+
+连续推送会取消旧预热。新的主分支预热从最近一次成功的主分支推送运行计算改动，
+覆盖被取消运行中的输入。找不到可用祖先时执行全量预热。
 
 ### 写入 GitHub Actions 输出
 
@@ -696,15 +764,17 @@ pnpm --filter wecode-ai-assistant test -- src/__tests__/utils/test_example.test.
 
 平台 E2E 先查询按内容哈希命名的 GHCR 镜像，只在镜像不存在时启动 Buildx 构建器并发布镜像。命中镜像时不下载 BuildKit，避免不必要的 Docker Hub 网络依赖。知识库测试使用 `gcr.io/etcd-development/etcd:v3.5.16` 官方镜像，以避开原 Quay 下载链路出现的 502。
 
-Milvus 和 etcd 由 shard 4 的知识库测试入口按需启动，复用现有容器网络与 MinIO；其他分片不启动这两个服务。启动顺序显式检查 etcd `/health` 和 MinIO `/minio/health/ready`，再启动 Milvus 并等待真实 `/healthz` 响应，总启动预算保持 180 秒。容器退出立即失败，测试失败保留原退出码；所有路径都保存容器状态、健康检查配置与历史、完整日志并清理容器。诊断制品为 `knowledge-provider-lifecycle-e2e`。这避免了 [40609610685](https://github.com/wecode-ai/Wegent/actions/runs/40609610685) 中服务在 checkout 前失败、后续步骤无法保存健康检查详情的问题；四个 runner 与两个知识库测试入口保持不变。
+Milvus 和 etcd 由 shard 4 的知识库测试入口按需启动，复用现有容器网络与 MinIO；其他分片不启动这两个服务。启动顺序显式检查 etcd `/health` 和 MinIO `/minio/health/ready`，再启动 Milvus 并等待真实 `/healthz` 响应，总启动预算保持 180 秒。容器退出立即失败，测试失败保留原退出码；所有路径都保存容器状态、健康检查配置与历史、完整日志并清理容器。诊断制品为 `knowledge-provider-lifecycle-e2e`。这避免了 [40609610685](https://github.com/wecode-ai/Wegent/actions/runs/40609610685) 中服务在 checkout 前失败、后续步骤无法保存健康检查详情的问题。保留两个知识库测试入口。
 
-平台 E2E 保持四个既有分片，S3 上传测试复用 shard 2 的 MySQL、Redis 和 MinIO，媒体托管测试复用 shard 3 的相同服务。测试入口、断言和证据制品保持不变；Redis 使用独立逻辑库，媒体校验工具预装在共享镜像中。复制测试在 shard 3 按需启动专用副本和 broker，结束或失败时保存日志并删除容器，不在其他分片常驻。副本的健康探针通过 TCP 认证执行 `SELECT 1`，避免把初始化期间仅监听 Unix socket 的临时实例误判为就绪。知识远程索引测试移至 shard 4。
+平台 E2E 使用八个分片。S3 上传测试复用 shard 2 的 MySQL、Redis 和 MinIO，媒体托管测试复用 shard 3 的相同服务。测试入口、断言和证据制品保持不变；Redis 使用独立逻辑库，媒体校验工具预装在共享镜像中。复制测试在 shard 3 按需启动专用副本和 broker，结束或失败时保存日志并删除容器，不在其他分片常驻。副本的健康探针通过 TCP 认证执行 `SELECT 1`，避免把初始化期间仅监听 Unix socket 的临时实例误判为就绪。知识远程索引测试移至 shard 4。
 
 该分配参考成功运行 [40548056927](https://github.com/wecode-ai/Wegent/actions/runs/40548056927) 和 [40547828678](https://github.com/wecode-ai/Wegent/actions/runs/40547828678)：shard 1 的知识索引步骤耗时 149–164 秒，复制步骤耗时 20–26 秒，媒体测试耗时 24–26 秒，S3 测试约 6 秒。移走 shard 1 的额外步骤，并在现有较轻分片承载附件测试；不增加机器，不以增加并行 job 缩短墙钟时间。后续按实际测试步骤耗时与累计 runner 时间复核分配，不计排队时间。
 
-平台 E2E 的普通标签事件不运行测试分类，仅 `ci:all` 标签触发完整回归。桌面 Plugins 的选中场景在一个 job 内依次运行，保留每个场景的独立初始化与失败结果。macOS 共享 job 显示为 `Wework Desktop macOS E2E`：Inspector 按受影响路径自动运行，memory 步骤仍仅对带 `ci:all` 的 PR 执行；定时运行和手动运行不会自动执行 memory 步骤。
+平台 E2E 的普通标签事件不运行测试分类，仅 `ci:all` 标签触发完整回归。桌面 Plugins 直接使用共享包中的客户端和 Codex。选中的场景在同一个作业内依次运行，各自独立初始化并报告失败。macOS 共享 job 显示为 `Wework Desktop macOS E2E`：Inspector 按受影响路径自动运行，memory 步骤仍仅对带 `ci:all` 的 PR 执行；定时运行和手动运行不会自动执行 memory 步骤。
 
-首次集成运行 [40558717377](https://github.com/wecode-ai/Wegent/actions/runs/40558717377) 中，五个测试 job 的累计 runner 执行时间为 44 分 20 秒，两次七个 job 的基线分别为 48 分 18 秒与 51 分 53 秒，均从 job 首个步骤开始计时、排除排队。该轮 Provider-native 的逻辑分片 1 用时 120 秒，逻辑分片 3 基本为空，因此将它们分别交给物理 shard 3 与 shard 1；其他 Provider-native 分片不变，普通浏览器分片和各机器的用户身份也不变。矩阵契约检查保证仍只有四个物理分片，所有四个 Provider-native 逻辑分片恰好执行一次。
+首次集成运行 [40558717377](https://github.com/wecode-ai/Wegent/actions/runs/40558717377) 中，五个测试 job 的累计 runner 执行时间为 44 分 20 秒，两次七个 job 的基线分别为 48 分 18 秒与 51 分 53 秒，均从 job 首个步骤开始计时、排除排队。当时使用四个物理分片。
+
+目前的矩阵检查确保八个浏览器分片和八个 Provider-native 分片各运行一次。[50322376112](https://github.com/wecode-ai/Wegent/actions/runs/50322376112) 和 [50330912617](https://github.com/wecode-ai/Wegent/actions/runs/50330912617) 中，远程索引耗时 273–275 秒。为平衡用时，物理分片 4 运行索引和较短的浏览器分片 8，物理分片 8 运行浏览器分片 4。用户、设备和服务仍按物理分片隔离。
 
 插件安装或卸载尚未结束时，后台设备补同步与显式刷新对账共用前台操作的 busy 状态，不能把过程中可见的 pending 记录当成缺包而触发第二次全量下发。前台操作结束后，真正未完成的设备同步仍会恢复。组件回归覆盖“安装请求挂起时收到 pending 目录”和“请求结束后恢复补同步”；原多 Runtime 隔离 E2E 的逐设备一次下发断言保持不变。
 

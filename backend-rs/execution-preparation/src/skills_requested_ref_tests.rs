@@ -9,6 +9,7 @@
 //! parameter binds.
 
 use super::*;
+use crate::sql_test_support::mysql_rows::{MysqlRows, Value as MysqlValue};
 use serde_json::json;
 
 /// `request_builder.py:366-383`: a bare name from the request's
@@ -133,6 +134,71 @@ impl UserMcpAccessTokens for StubTokens {
     async fn ensure_access_token(&self, _: &str, _: &str, _: &str) -> Result<String, FastApiError> {
         Ok("stub-token".to_string())
     }
+}
+
+#[tokio::test]
+async fn a_selected_skill_replaces_same_named_ghost_config_and_reference() {
+    let fixture = MysqlRows::start(|_| {
+        vec![
+            ("kinds_id", MysqlValue::I64(42)),
+            ("kinds_user_id", MysqlValue::I64(17)),
+            ("kinds_kind", MysqlValue::Text("Skill".to_owned())),
+            ("kinds_name", MysqlValue::Text("report-export".to_owned())),
+            ("kinds_namespace", MysqlValue::Text("default".to_owned())),
+            (
+                "kinds_json",
+                MysqlValue::Text(r#"{"spec":{"prompt":"Selected instructions"}}"#.to_owned()),
+            ),
+            ("kinds_is_active", MysqlValue::I8(1)),
+            ("kinds_created_at", MysqlValue::DateTime),
+            ("kinds_updated_at", MysqlValue::DateTime),
+        ]
+    })
+    .await;
+    let bot = || BotSkills {
+        existing_skill_names: vec!["report-export".to_owned()],
+        skills: vec![json!({
+            "name": "report-export", "skill_id": 6, "prompt": "Ghost instructions"
+        })],
+        preload_insert_at: 1,
+        ..Default::default()
+    };
+
+    let mut result = bot();
+    append_requested_skills(
+        &fixture.mysql,
+        &mut result,
+        &[json!({"name": "report-export", "namespace": "another-group", "skill_id": 42})],
+        17,
+        None,
+        &StubTokens,
+        "default",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.skills[0]["skill_id"], 6);
+    assert!(result.user_selected_skills.is_empty());
+    assert_eq!(preload_skill_refs(&result), json!({}));
+
+    let mut result = bot();
+    append_requested_skills(
+        &fixture.mysql,
+        &mut result,
+        &[json!({"name": "report-export", "namespace": "default", "skill_id": 42})],
+        17,
+        None,
+        &StubTokens,
+        "default",
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.skills.len(), 1);
+    assert_eq!(result.skills[0]["skill_id"], 42);
+    assert_eq!(result.skills[0]["prompt"], "Selected instructions");
+    assert_eq!(preload_skill_refs(&result)["report-export"]["skill_id"], 42);
 }
 
 /// `_get_bot_skills`' requested stage (`request_builder.py:1782-1810`) for a
@@ -282,8 +348,9 @@ fn force_preload_binding_refs_route_into_the_requested_stage() {
         json!({"name": "a", "skill_id": 1, "force_preload": true}),
         json!({"name": "b", "skill_id": 2}),
         json!({"name": "c", "skill_id": 3, "force_preload": true}),
+        json!({"name": "explicit", "skill_id": 4, "force_preload": true}),
     ];
-    let mut requested = vec![json!("explicit")];
+    let mut requested = vec![json!({"name": "explicit", "skill_id": 42})];
     let mut available = vec![json!({"name": "subscription-manager", "is_public": true})];
 
     route_binding_refs(bindings, &mut requested, &mut available);
@@ -300,6 +367,7 @@ fn force_preload_binding_refs_route_into_the_requested_stage() {
             .collect::<Vec<_>>()
     };
     assert_eq!(names(&requested), vec!["explicit", "a", "c"]);
+    assert_eq!(requested[0]["skill_id"], 42);
     assert_eq!(names(&available), vec!["subscription-manager", "b"]);
 }
 

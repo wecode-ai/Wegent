@@ -41,6 +41,37 @@ fn context_user(payload: &Value) -> Result<i64, AppIpcError> {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(in crate::runtime_work::handler) async fn personal_coordination_rpc(
+        &self,
+        owner: i64,
+        method: &str,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
+        let connection = self.require_runtime_connection()?;
+        if Self::local_connection_user(&connection)? != owner {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "The coordination worker belongs to another account",
+            ));
+        }
+        if method == "runtime.coordination.contexts" {
+            let store =
+                LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+            let settings = store
+                .personal_stand_in(owner, &self.device_id)
+                .map_err(settings_error)?;
+            let context = self.personal_coordination_context(&store, owner, &settings)?;
+            return Ok(json!({"contexts":[context]}));
+        }
+        if payload["contextId"] != format!("personal:{owner}") {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "The coordination worker can only process its owner's personal context",
+            ));
+        }
+        self.coordination_rpc(method, payload).await
+    }
+
     pub(in crate::runtime_work::handler) async fn coordination_rpc(
         &self,
         method: &str,
@@ -110,8 +141,10 @@ impl RuntimeWorkRpcHandler {
                 Ok(json!({"accepted":true}))
             }
             "runtime.coordination.snapshot" => {
-                self.coordination_snapshot(&store, user, &settings, &payload)
-                    .await
+                super::dispatch::boxed_rpc(|| {
+                    self.coordination_snapshot(&store, user, &settings, &payload)
+                })
+                .await
             }
             "runtime.coordination.commit" => {
                 self.coordination_commit(&store, user, &settings, &payload)
@@ -136,13 +169,22 @@ impl RuntimeWorkRpcHandler {
                 let user = settings["userId"]
                     .as_i64()
                     .ok_or_else(|| AppIpcError::new("bad_request", "Invalid stand-in owner"))?;
-                let enabled = enabled(&settings);
-                let needs_processing = enabled && self.personal_coordination_due(store, user)?;
-                Ok(json!({"id":format!("personal:{user}"),
-                    "revision":LocalTaskStore::coordination_configuration_version(&settings),
-                    "enabled":enabled,"needsProcessing":needs_processing}))
+                self.personal_coordination_context(store, user, &settings)
             })
             .collect()
+    }
+
+    fn personal_coordination_context(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+        settings: &Value,
+    ) -> Result<Value, AppIpcError> {
+        let enabled = enabled(settings);
+        let needs_processing = enabled && self.personal_coordination_due(store, user)?;
+        Ok(json!({"id":format!("personal:{user}"),
+            "revision":LocalTaskStore::coordination_configuration_version(settings),
+            "enabled":enabled,"needsProcessing":needs_processing}))
     }
 
     fn personal_coordination_due(
@@ -173,9 +215,12 @@ impl RuntimeWorkRpcHandler {
                 "Coordination settings changed or are paused",
             ));
         }
-        store
-            .retry_failed_stand_in_routing(user)
-            .map_err(settings_error)?;
+        {
+            let _stage = CoordinationStage::start(user, "retry_failed_stand_in_routing");
+            store
+                .retry_failed_stand_in_routing(user)
+                .map_err(settings_error)?;
+        }
         self.execute_coordinator_actions(store, user, settings)
             .await?;
         let assessment_pending = store
@@ -197,29 +242,26 @@ impl RuntimeWorkRpcHandler {
             || (state["snapshot"].is_object()
                 && !state["error"].is_null()
                 && state["force"] != true);
-        self.observe_stand_in_work(store, user, &mut state)?;
+        let mut changed = self.observe_stand_in_work(store, user, &mut state)?;
         // Native routing is independent; never revoke a live or failed assessment batch.
         if !assessment_blocked {
+            changed |= !state["batchId"].is_null() || !state["snapshot"].is_null();
             state["batchId"] = Value::Null;
             state["snapshot"] = Value::Null;
         }
-        store
-            .split_stand_in_connection_intake(user)
-            .map_err(settings_error)?;
+        {
+            let _stage = CoordinationStage::start(user, "split_stand_in_connection_intake");
+            store
+                .split_stand_in_connection_intake(user)
+                .map_err(settings_error)?;
+        }
         let events = self
             .authorized_coordination_events(store, user, settings)
             .await?;
-        if events.is_empty() {
-            state["routerSnapshot"] = Value::Null;
-            store
-                .save_stand_in_processing_state(user, &state)
-                .map_err(settings_error)?;
-            return Ok(json!({"skip":true,"events":[]}));
-        }
         let mut versions = serde_json::Map::new();
         let mut routed = Vec::new();
         let mut intake = Vec::new();
-        let roles = stand_in_identities(settings);
+        let roles = std::cell::LazyCell::new(|| stand_in_identities(settings));
         for event in &events {
             let id = required(event, "id")?;
             let raw = store.stand_in_event(user, id).map_err(settings_error)?;
@@ -262,10 +304,13 @@ impl RuntimeWorkRpcHandler {
                 "requiresAction":event["kind"]=="work_state" && (event["state"][0]=="failed" || event["state"][3]=="failed")}));
         }
         if routed.is_empty() {
-            state["routerSnapshot"] = Value::Null;
-            store
-                .save_stand_in_processing_state(user, &state)
-                .map_err(settings_error)?;
+            if changed || !state["routerSnapshot"].is_null() {
+                let _stage = CoordinationStage::start(user, "save_idle_snapshot");
+                state["routerSnapshot"] = Value::Null;
+                store
+                    .save_stand_in_processing_state(user, &state)
+                    .map_err(settings_error)?;
+            }
             return Ok(json!({"skip":true,"events":[]}));
         }
         let id = uuid::Uuid::new_v4().to_string();
@@ -545,7 +590,7 @@ impl RuntimeWorkRpcHandler {
             } else if receipt["state"] == "awaiting_user" {
                 let link = self.local_task_link(&task_id(user));
                 if self.is_busy_local_task(&task_id(user))
-                    || link.as_ref().map_or(true, waits_for_user)
+                    || link.as_ref().is_none_or(waits_for_user)
                 {
                     return Err(AppIpcError::new("work_awaiting_user", "Answer the question or approval in the original coordinator task before checking again"));
                 }
@@ -652,8 +697,9 @@ impl RuntimeWorkRpcHandler {
             .as_str()
             .unwrap_or_default();
         payload["executionRequest"]["system_prompt"] = json!(format!(
-            "{system}\n\n{BACKGROUND_SUGGESTION_INSTRUCTIONS}\n\n{}",
-            crate::task_runtime::mcp::connection_context::NOTIFICATION_INSTRUCTIONS
+            "{system}\n\n{BACKGROUND_SUGGESTION_INSTRUCTIONS}\n\n{}\n\n{}",
+            crate::task_runtime::mcp::connection_context::NOTIFICATION_INSTRUCTIONS,
+            crate::task_runtime::mcp::connection_context::COLLECTION_GAP_INSTRUCTIONS
         ));
         let result = if self.local_task_link(&id).is_some() {
             self.send_coordination_assessment(payload).await?

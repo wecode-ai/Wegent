@@ -1,6 +1,7 @@
 import { parsePluginMentionReference } from "@wegent/chat-core/plugin-reference";
 import { encodeUriComponentStrict } from "@wegent/chat-core/uri-component";
 import { COMPOSER_SKILL_ICON_PATHS } from "./composerSkillIconPaths";
+import { serializeComposerLink } from "./composerLinks";
 import {
   fileReferenceIconPaths,
   PENCIL_SKILL_ICON_PATHS,
@@ -25,6 +26,9 @@ const composerMentionIcons = new Map<
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const COMPOSER_CONVERSATION_ICON_PATHS = [
   "M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z",
+];
+const COMPOSER_DEVICE_ICON_PATHS = [
+  "M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9M2 16h20l-1 3H3z",
 ];
 const COMPOSER_MEMBER_ICON_PATHS = [
   "M20 21v-2a7 7 0 0 0-14 0v2",
@@ -130,6 +134,8 @@ export function parseComposerMentions(value: string): ParsedComposerMention[] {
       "agent",
       "group",
       "issue",
+      "device",
+      "project",
     ].includes(kind);
     return [
       {
@@ -199,7 +205,11 @@ export function createComposerPathReference(
   const normalized = path.replaceAll("\\", "/");
   const name = normalized.split("/").filter(Boolean).at(-1) ?? normalized;
   const encodedPath = encodeUriComponentStrict(path);
-  return `[$${name}](${directory ? "folder" : "file"}://${encodedPath})`;
+  const label = "$" + name.replace(/[\r\n]+/g, " ").replaceAll("\uFFFC", "\uFFFD");
+  return serializeComposerLink(
+    { label, url: `${directory ? "folder" : "file"}://${encodedPath}` },
+    { inCell: true },
+  ).replaceAll("\\](", "\\]\\(");
 }
 
 export function replaceComposerMentionTrigger(
@@ -255,6 +265,12 @@ export function createComposerMentionElement(
   element.className = "composer-mention-node composer-mention-link";
   const pathReference = composerPathReference(payload.reference);
   const pluginReference = parsePluginMentionReference(payload.reference);
+  const mentionHref = parseComposerReference(payload.reference)?.href;
+  const referenceKind = classifyComposerReference(payload.label, mentionHref ?? "");
+  const executionKind =
+    referenceKind === "device" || referenceKind === "project"
+      ? referenceKind
+      : null;
   const conversationReference = payload.reference.includes(
     "](wework-conversation://",
   );
@@ -274,6 +290,9 @@ export function createComposerMentionElement(
             : "issue",
     );
   }
+  if (executionKind) {
+    element.setAttribute("data-composer-reference-kind", executionKind);
+  }
   const displayLabel =
     memberReference || agentReference || groupReference || issueReference
       ? payload.label.replace(issueReference ? /^#/ : /^@/, "")
@@ -286,7 +305,9 @@ export function createComposerMentionElement(
         ? `composer-plugin-chip-${localSkillTestId(pluginReference.pluginName)}`
         : conversationReference
           ? `conversation-chip-${localSkillTestId(payload.name)}`
-          : `local-skill-chip-${localSkillTestId(payload.name)}`,
+          : executionKind
+            ? `${executionKind}-chip-${localSkillTestId(payload.name)}`
+            : `local-skill-chip-${localSkillTestId(payload.name)}`,
   );
   element.setAttribute("data-composer-skill-reference", payload.reference);
   element.setAttribute("data-composer-skill-name", payload.name);
@@ -320,7 +341,6 @@ export function createComposerMentionElement(
   const iconSlot = document.createElement("span");
   iconSlot.className = "composer-mention-icon-slot";
   iconSlot.setAttribute("aria-hidden", "true");
-  const mentionHref = parseComposerReference(payload.reference)?.href;
   const brandIcon = mentionHref
     ? resolveComposerMentionBrandIcon(mentionHref, resolveIcon)
     : null;
@@ -328,7 +348,9 @@ export function createComposerMentionElement(
     iconSlot.classList.add("composer-mention-icon-slot--contrast-pad");
   }
   iconSlot.append(
-    pathReference?.directory
+    executionKind === "device"
+      ? createComposerMentionIcon(COMPOSER_DEVICE_ICON_PATHS)
+      : pathReference?.directory || executionKind === "project"
       ? createComposerFolderIcon()
       : conversationReference
         ? createComposerConversationIcon()

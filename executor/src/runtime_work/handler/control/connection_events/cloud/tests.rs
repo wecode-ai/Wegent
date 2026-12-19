@@ -567,3 +567,21 @@ fn goal_pause_recovers_cloud_cancellation_after_a_lost_attach_response_and_resta
         server.abort(); let _ = server.await;
     });
 }
+
+#[test]
+fn timeout_needs_the_original_deadline_and_exact_subscription() {
+    let (record, mut snapshot, signal) = fixture();
+    let deadline = subscription_deadline(&record).unwrap();
+    let event = timeout_event(signal["subscriptionId"].as_str().unwrap(), deadline);
+    snapshot["delivery"]["lease"]["expiresAt"] = json!(deadline + 10_000);
+    snapshot["delivery"]["wakeReason"] = json!("timeout");
+    snapshot["delivery"]["eventKeys"] =
+        json!([format!("{:x}", Sha256::digest(canonical_json(&event)))]);
+    snapshot["delivery"]["events"] = json!([event]);
+    assert!(merge_snapshot(&record, &snapshot, &signal, deadline - 1).is_err());
+    let pending = merge_snapshot(&record, &snapshot, &signal, deadline).unwrap();
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(pending["wake_reason"], "timeout");
+    snapshot["delivery"]["events"][0]["subscriptionId"] = json!("another");
+    assert!(merge_snapshot(&record, &snapshot, &signal, deadline).is_err());
+}

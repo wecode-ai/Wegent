@@ -1011,6 +1011,108 @@ def test_manual_release_update_preserves_manual_policy(test_db, test_user):
     assert updated.spec.updatePolicy == "manual"
 
 
+def test_builtin_cloud_manual_update_and_reinstall_preserve_delivery_settings(
+    test_db, test_user
+):
+    service = PluginMarketplaceService()
+    installed, plugin, _, latest = _create_marketplace_update_install(
+        test_db, user_id=test_user.id, index=1
+    )
+    installed.json["spec"]["updatePolicy"] = "manual"
+    installed.json["spec"]["sourcePayload"] = {
+        "builtinCloud": True,
+        "staleMetadata": "must-not-override-new-release",
+    }
+    flag_modified(installed, "json")
+    test_db.commit()
+
+    service.update_release(
+        test_db, user_id=test_user.id, installed_id=installed.id, release_id=latest.id
+    )
+    installed_plugin_service.uninstall_installed_plugin(
+        db=test_db, user_id=test_user.id, installed_id=installed.id
+    )
+    reinstalled = service.install(test_db, user_id=test_user.id, plugin_id=plugin.id)
+
+    assert int(reinstalled.metadata["labels"]["id"]) == installed.id
+    assert reinstalled.spec.sourcePayload["builtinCloud"] is True
+    assert "staleMetadata" not in reinstalled.spec.sourcePayload
+    assert reinstalled.spec.releaseId == latest.id
+    assert reinstalled.spec.enabled is False
+    assert reinstalled.spec.componentStates == {"skills:review": False}
+    assert reinstalled.spec.updatePolicy == "manual"
+
+
+@pytest.mark.parametrize(
+    "namespace,owner,builtin,expected",
+    [
+        ("wework-official", 0, True, True),
+        ("wework-official", 42, True, False),
+        ("enterprise", 0, True, False),
+        ("wework-official", 0, "true", False),
+        ("wework-official", 0, False, False),
+    ],
+)
+def test_only_official_platform_builtin_releases_use_cloud_delivery(
+    test_db, test_user, namespace, owner, builtin, expected
+):
+    _, plugin, _, latest = _create_marketplace_update_install(
+        test_db, user_id=test_user.id, index=1
+    )
+    plugin.catalog_namespace = namespace
+    plugin.owner_user_id = owner
+    latest.manifest_json = {**latest.manifest_json, "weworkBuiltin": builtin}
+
+    payload = PluginMarketplaceService()._installed_payload(plugin, latest)
+
+    assert (payload["spec"]["sourcePayload"].get("builtinCloud") is True) is expected
+
+
+def test_account_release_confirmation_pins_version_and_digest(test_db, test_user):
+    from app.schemas.installed_plugin import PluginReleaseConfirmation
+
+    service = PluginMarketplaceService()
+    installed, plugin, current, latest = _create_marketplace_update_install(
+        test_db, user_id=test_user.id, index=1
+    )
+    test_db.commit()
+
+    def update(release, confirmation=None):
+        return service.update_release(
+            test_db,
+            user_id=test_user.id,
+            installed_id=installed.id,
+            release_id=release.id,
+            confirmed_release=confirmation,
+        )
+
+    accepted = PluginReleaseConfirmation(version=current.version, sha256=current.sha256)
+    assert update(current, accepted).spec.updatePolicy == "manual"
+    with pytest.raises(HTTPException, match="PLUGIN_RELEASE_CONFIRMATION_REQUIRED"):
+        update(latest)
+    test_db.rollback()
+    with pytest.raises(HTTPException, match="PLUGIN_RELEASE_CONFIRMATION_REQUIRED"):
+        service.install(test_db, user_id=test_user.id, plugin_id=plugin.id)
+    test_db.rollback()
+    with pytest.raises(HTTPException, match="PLUGIN_RELEASE_CONFIRMATION_CHANGED"):
+        update(latest, accepted)
+    test_db.rollback()
+    assert (
+        installed.json["spec"]["packageRef"]["checksum"] == f"sha256:{current.sha256}"
+    )
+
+    new_confirmation = PluginReleaseConfirmation(
+        version=latest.version, sha256=latest.sha256
+    )
+    assert (
+        update(latest, new_confirmation).spec.packageRef.checksum
+        == f"sha256:{latest.sha256}"
+    )
+    assert installed.json["spec"]["sourcePayload"]["confirmedRelease"] == (
+        new_confirmation.model_dump()
+    )
+
+
 def test_marketplace_update_rejects_stale_confirmation(test_db, test_user):
     service = PluginMarketplaceService()
     installed, _, current, latest = _create_marketplace_update_install(

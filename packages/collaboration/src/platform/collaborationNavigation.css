@@ -1,0 +1,203 @@
+/* SPDX-FileCopyrightText: 2026 Weibo, Inc.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+.collaboration-platform-sidebar.collaboration-platform-sidebar-full {
+  .collaboration-platform-brand {
+    padding: 0 10px 12px;
+    font-size: var(--text-lg);
+    font-weight: 500;
+  }
+
+  .collaboration-primary-navigation {
+    gap: 3px;
+    padding: 0 4px 12px;
+  }
+
+  .collaboration-primary-navigation button {
+    gap: 8px;
+    border-radius: 8px;
+    color: rgb(var(--color-text-primary));
+  }
+
+  .collaboration-primary-navigation button.active,
+  .collaboration-my-work-row:has(> button.active),
+  .collaboration-workspace-project-list button.active {
+    background: rgb(var(--color-sidebar-active));
+    font-weight: 600;
+  }
+
+  .collaboration-primary-navigation .collaboration-create-issue {
+    min-height: 34px;
+    margin-bottom: 8px;
+    justify-content: center;
+    gap: 6px;
+    background: rgb(var(--color-text-primary));
+    color: rgb(var(--color-bg-base));
+    font-weight: 500;
+  }
+
+  .collaboration-primary-navigation .collaboration-create-issue:hover {
+    background: rgb(var(--color-text-primary) / 85%);
+  }
+
+  .collaboration-workspace-section-heading {
+    margin: 0 4px 2px;
+  }
+
+  .collaboration-workspace-section-title {
+    font-size: var(--text-xs);
+  }
+
+  .collaboration-workspace-tree,
+  .collaboration-ungrouped-projects {
+    padding-inline: 4px;
+  }
+
+  .collaboration-pinned-projects {
+    margin-bottom: 12px;
+  }
+
+  .collaboration-workspace-project-list {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+  }
+
+  .collaboration-workspace-project-list .collaboration-workspace-project {
+    gap: 8px;
+    border-radius: 10px;
+    padding-left: 34px;
+    color: rgb(var(--color-text-primary));
+  }
+
+  .collaboration-workspace-project-list.collaboration-ungrouped-projects
+    .collaboration-workspace-project {
+    padding-left: 10px;
+  }
+
+  .collaboration-workspace-project.active::before {
+    content: none;
+  }
+
+  .collaboration-workspace-project > .collaboration-project-sidebar-badge {
+    position: static;
+    flex: none;
+  }
+
+  .collaboration-workspace-project > svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    stroke-width: 1.75;
+    color: rgb(var(--color-text-secondary));
+  }
+
+  .collaboration-my-work-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 34px;
+    border-radius: 8px;
+
+    &:hover {
+      background: rgb(var(--color-bg-hover));
+    }
+
+    > button {
+      background: transparent;
+    }
+  }
+
+  .collaboration-my-work-row .collaboration-my-work-toggle {
+    padding: 0;
+    justify-content: center;
+    color: rgb(var(--color-text-secondary));
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .collaboration-my-work-panel {
+      overflow: clip;
+      height: var(--collapsible-panel-height);
+      transition:
+        height 150ms cubic-bezier(0.4, 0, 0.2, 1),
+        opacity 150ms ease-out;
+
+      &[data-starting-style],
+      &[data-ending-style] {
+        height: 0;
+        opacity: 0;
+      }
+    }
+  }
+
+  .collaboration-my-work-links {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-block-start: 3px;
+    padding-inline-start: 24px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .collaboration-my-work-toggle .collapsible-chevron {
+      transition: none;
+    }
+  }
+
+  @media (min-width: 768px) and (hover: hover) {
+    .collaboration-primary-navigation > button,
+    .collaboration-my-work-row > button {
+      min-height: 34px;
+    }
+
+    .collaboration-workspace-row,
+    .collaboration-workspace-identity {
+      height: 34px;
+      min-height: 34px;
+      border-radius: 10px;
+      gap: 8px;
+    }
+
+    .collaboration-workspace-toggle {
+      top: 3px;
+    }
+
+    .collaboration-workspace-project-row:not(.has-offline-project)
+      .collaboration-workspace-project {
+      padding-right: 36px;
+    }
+  }
+
+  @media (max-width: 767px), (hover: none) {
+    .collaboration-primary-navigation button {
+      height: 44px;
+    }
+
+    .collaboration-my-work-row {
+      grid-template-columns: minmax(0, 1fr) 44px;
+    }
+
+    .collaboration-project-offline {
+      min-width: 44px;
+      min-height: 44px;
+    }
+
+    .collaboration-project-row-actions,
+    .collaboration-project-offline {
+      top: 0;
+    }
+
+    .has-offline-project .collaboration-project-row-actions {
+      right: 48px;
+    }
+  }
+
+  @media (min-width: 768px) and (max-height: 520px) {
+    & {
+      overflow-y: auto;
+    }
+
+    & > .collaboration-navigation-content > .collaboration-projects-scroll {
+      flex: none;
+      overflow: visible;
+    }
+  }
+}

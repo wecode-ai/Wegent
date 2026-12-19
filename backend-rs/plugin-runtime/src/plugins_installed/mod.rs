@@ -15,6 +15,10 @@
 
 pub mod auth;
 mod auto_update;
+mod builtin_cloud;
+pub use builtin_cloud::{
+    builtin_plugin_names, reconcile_builtin_for_device, refresh_builtin_history,
+};
 mod catalog_reconcile;
 mod catalog_write;
 mod desired_capabilities;
@@ -22,6 +26,7 @@ mod download;
 mod handler;
 mod item;
 mod list;
+mod marketplace_install;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub use list::enrich_installed_list;
@@ -31,11 +36,13 @@ pub fn local_sync_enabled() -> bool {
     local_sync::enabled()
 }
 mod online_route;
+mod personal_source;
 pub(crate) mod plugin_sync_protocol;
 pub(crate) mod record_sync_result;
 pub(crate) mod registration_sync;
 pub(crate) mod removal_sync;
 mod report;
+mod sql_text;
 mod sync_device;
 // Shared with `plugin_account_auth`, which drives the same owner lease and
 // policy-revision CAS for plugin-auth exchanges.
@@ -47,8 +54,10 @@ use serde_json::{Map, Value};
 
 pub use registration_sync::{
     CapabilityDispatch, DispatchOutcome, PluginPreparation, prepare_plugins_for_registered_device,
-    record_registration_sync_result, sync_registration_capabilities,
+    prepare_plugins_for_registered_device_bound, record_registration_sync_result,
+    sync_registration_capabilities, sync_registration_capabilities_bound,
 };
+pub use write_coordination::PluginWriteTracker;
 
 use wegent_plugin_store::DeviceRow;
 

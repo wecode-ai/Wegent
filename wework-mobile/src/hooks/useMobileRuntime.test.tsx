@@ -16,12 +16,19 @@ import {
 import type { MobileRuntimeState } from './useMobileRuntime'
 import { useMobileRuntime } from './useMobileRuntime'
 import type { RuntimeSessionConfig } from '@/services/backendConfig'
+import { takeMobileTaskOutcome } from '@/telemetry/taskOutcome'
 import type { Attachment, DeviceInfo, RuntimeWorkListResponse } from '@/types/runtime'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 describe('creating a conversation on the only computer', () => {
   let renderer: ReactTestRenderer
   let state: MobileRuntimeState
+  const socketDevice: DeviceInfo = {
+    ...computer,
+    device_type: 'cloud',
+    device_id: 'cloud',
+    execution_target_id: null,
+  }
   function Harness({ session = config }: { session?: RuntimeSessionConfig }) {
     state = useMobileRuntime(session, 7)
     return null
@@ -521,13 +528,63 @@ describe('creating a conversation on the only computer', () => {
     expect(mocks.preflight).not.toHaveBeenCalled()
   })
 
-  it('finishes loading an uncached conversation when its subscription fails and recovers', async () => {
+  it('shows an App conversation from history while its realtime connection is unavailable', async () => {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     await mount()
+    const item = state.conversations[0]!
+    const messages = [
+      { id: 'reply', role: 'assistant', content: 'Latest page', status: 'completed' },
+    ]
+    mocks.transcript.mockResolvedValue({ taskId: item.address.taskId, messages })
+    await act(() => {
+      mocks.cloudConnection = { connected: false, error: new Error('Socket unavailable') }
+      mocks.cloudListeners.forEach(listener => listener())
+    })
+    mocks.subscribeReady.mockRejectedValueOnce(new Error('Realtime unavailable'))
+    await act(() => state.openConversation(item))
+    expect(mocks.subscribeReady).not.toHaveBeenCalled()
+    expect(mocks.transcript).toHaveBeenCalledExactlyOnceWith(item.address)
+    expect(state.historyLoaded).toBe(true)
+    expect(state.messages.map(message => message.content)).toEqual(['Latest page'])
+    expect(state.conversationLoading).toBe(false)
+    expect(state.connectionError).toBe('Socket unavailable')
+  })
+
+  it('catches up after an App history request that started before the socket connected', async () => {
+    mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+    await mount()
+    const item = state.conversations[0]!
+    const page = (content: string) => ({
+      taskId: item.address.taskId,
+      messages: [{ id: content, role: 'assistant', content, status: 'completed' }],
+    })
+    const pending = deferred<ReturnType<typeof page>>()
+    mocks.transcript
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(page('After reconnect'))
+    let opened!: Promise<void>
+    await act(() => {
+      opened = state.openConversation(item)
+    })
+    const [, , onReconnect] = mocks.conversationSubscribe.mock.lastCall!
+    await act(() => onReconnect())
+    expect(mocks.transcript).toHaveBeenCalledOnce()
+    await act(async () => {
+      pending.resolve(page('Before reconnect'))
+      await opened
+    })
+    expect(mocks.transcript.mock.calls).toEqual([[item.address], [item.address]])
+    expect(state.messages.map(message => message.content)).toEqual(['After reconnect'])
+  })
+
+  it('waits for the socket before reading a conversation whose history uses socket RPC', async () => {
+    mocks.devices.mockResolvedValue({ items: [socketDevice] })
+    mocks.listWork.mockResolvedValue(workFor(socketDevice.device_id))
+    await act(() => {
+      renderer = create(<Harness />)
+    })
     mocks.subscribeReady.mockRejectedValueOnce(new Error('Realtime unavailable'))
     await act(() => state.openConversation(state.conversations[0]!))
-    expect(state.conversationLoading).toBe(false)
-    expect(state.error).toBeNull()
     expect(state.connectionError).toBe('Realtime unavailable')
     expect(mocks.transcript).not.toHaveBeenCalled()
     await act(() => state.openConversation(state.conversations[0]!))
@@ -537,8 +594,11 @@ describe('creating a conversation on the only computer', () => {
   })
 
   it('does not end another conversation loading when an old subscription fails', async () => {
-    mocks.listWork.mockResolvedValue(workFor('app-record-11'))
-    await mount()
+    mocks.devices.mockResolvedValue({ items: [socketDevice] })
+    mocks.listWork.mockResolvedValue(workFor(socketDevice.device_id))
+    await act(() => {
+      renderer = create(<Harness />)
+    })
     const old = deferred<void>()
     const current = deferred<void>()
     mocks.subscribeReady.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
@@ -898,6 +958,68 @@ describe('creating a conversation on the only computer', () => {
       expect(state.messages.map(message => message.content)).toEqual(['你好', '你好'])
     }
   )
+
+  it('records a failed send against its original task after switching conversations', async () => {
+    const listedWork = workFor('app-record-11')
+    const workspace = listedWork.chats[0]!
+    mocks.listWork.mockResolvedValue({
+      ...listedWork,
+      totalTasks: 2,
+      chats: [
+        {
+          ...workspace,
+          tasks: [
+            workspace.tasks[0]!,
+            { ...workspace.tasks[0]!, taskId: 'other-task', title: 'Other task' },
+          ],
+        },
+      ],
+    })
+    await mount()
+    const original = state.conversations.find(item => item.address.taskId === 'task')!
+    const other = state.conversations.find(item => item.address.taskId === 'other-task')!
+    await act(() => state.openConversation(original))
+    const response = deferred<{ accepted: boolean }>()
+    mocks.sendMessage.mockReturnValue(response.promise)
+    let send!: Promise<boolean>
+    await act(() => {
+      send = state.send('原会话消息')
+    })
+
+    await act(() => state.openConversation(other))
+    await act(async () => {
+      response.reject(new Error('send failed'))
+      expect(await send).toBe(false)
+    })
+
+    expect(takeMobileTaskOutcome(original.address)).toBe('failure')
+    expect(takeMobileTaskOutcome(other.address)).toBeNull()
+    expect(state.error).toBeNull()
+  })
+
+  it('preserves a background execution when a later goal send is rejected', async () => {
+    mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+    await mount()
+    await act(() => state.openConversation(state.conversations[0]!))
+    const address = state.currentAddress!
+    const key = JSON.stringify([address.deviceId, address.taskId])
+    const goal = deferred<{ accepted: boolean }>()
+    mocks.setGoal.mockReturnValue(goal.promise)
+    mocks.sendMessage.mockRejectedValue(new Error('send failed'))
+    let send!: Promise<boolean>
+    await act(() => {
+      send = state.send('继续', { pursueGoal: true })
+    })
+    const [lifecycleListener] = mocks.lifecycleSubscribe.mock.calls.at(-1)!
+    await act(() => lifecycleListener(address, { name: 'runtime.task.status', payload: {} }))
+    await act(async () => {
+      goal.resolve({ accepted: true })
+      expect(await send).toBe(false)
+    })
+
+    expect(state.taskRunningByKey.get(key)).toBe(true)
+    expect(takeMobileTaskOutcome(address)).toBeNull()
+  })
 
   it('surfaces locally revoked consent from the existing task creation interface', async () => {
     mocks.create.mockRejectedValue(new Error('Local switch is off'))

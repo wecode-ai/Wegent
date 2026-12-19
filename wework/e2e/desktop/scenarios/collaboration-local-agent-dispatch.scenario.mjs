@@ -11,7 +11,13 @@ import {
   responseCreated,
 } from '../modules/response-protocol.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
-import { verifyExecutionActivityOrder } from '../modules/issue-execution-activity-order.mjs'
+import {
+  verifyExecutionActivityOrder,
+  readIssueExecutionCardId,
+  verifyQueuedIssueReplies,
+  verifyRunningIssueDispatch,
+  waitForIssueDispatchResult,
+} from '../modules/issue-execution-activity-order.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { verifyLocalIssueAssigneeRecovery } from '../modules/local-issue-assignee-recovery.mjs'
 import {
@@ -64,6 +70,30 @@ function advertisedToolNames(body) {
     .filter(name => typeof name === 'string' && name)
 }
 
+async function verifyProjectAgentPicker(control) {
+  // The current-device Agent belongs to the workspace and can be invited into a new project.
+  await control.command(
+    'clickWhenEnabled',
+    scoped('[data-testid="collaboration-project-settings-members"]')
+  )
+  await control.command('clickWhenEnabled', scoped('[data-testid="project-agent-add"]'))
+  const deviceOption =
+    '[data-testid="project-agent-wegent-team"] [role="radio"][aria-label="当前设备智能体"]'
+  await control.command('waitFor', deviceOption, { visible: true })
+  await control.command('fill', '[data-testid="project-agent-search"]', {
+    value: 'no-such-agent-e2e',
+  })
+  await control.command('clickWhenEnabled', '[data-testid="project-agent-search-clear"]', {
+    visible: true,
+  })
+  await control.command('clickWhenEnabled', deviceOption, { visible: true })
+  await control.command('waitFor', '[data-testid="project-agent-selection-summary"]', {
+    text: '当前设备智能体',
+  })
+  await control.command('click', '[data-testid="project-agent-dialog-cancel"]')
+  await control.command('waitFor', '[data-testid="project-agent-dialog"]', { visible: false })
+}
+
 async function addLocalAgent(control, timeoutMs) {
   const projectNavId = await waitForTestIdByText(
     control,
@@ -73,24 +103,13 @@ async function addLocalAgent(control, timeoutMs) {
     timeoutMs
   )
   await openWorkspaceAgentConfiguration(control, CONTENT, 'wework-local-workspace')
+  await control.command('waitFor', scoped('[data-testid="project-agent-list"]'), {
+    text: '当前设备智能体',
+  })
   await control.command('clickWhenEnabled', scoped('[data-testid="project-agent-add"]'), {
     timeoutMs,
   })
-  await control.command('waitFor', '[data-testid="project-agent-wegent-team"]', { timeoutMs })
-  const existingAgents = await control.command(
-    'getText',
-    '[data-testid="project-agent-wegent-team"]'
-  )
-  assert.ok(
-    existingAgents.includes('当前设备智能体'),
-    'The current-device Agent must remain selectable'
-  )
-  await control.command('fill', '[data-testid="project-agent-search"]', {
-    value: 'no-such-agent-e2e',
-  })
-  await control.command('waitFor', '[data-testid="project-agent-search-clear"]')
-  await control.command('click', '[data-testid="project-agent-search-clear"]')
-  await control.command('waitFor', '[data-testid="project-agent-wegent-team"]')
+  await control.command('waitFor', '[data-testid="project-agent-wegent-empty"]', { visible: true })
   await control.command('click', '[data-testid="project-agent-mode-create"]')
   await control.command('waitFor', '[data-testid="cloud-project-chat-agent-editor"]', { timeoutMs })
   await control.command('fill', '[data-testid="cloud-project-chat-agent-display-name"]', {
@@ -145,8 +164,9 @@ async function createIssueAndAssignAgent(control, agentId, timeoutMs) {
     text: ASSIGNED_TASK,
     timeoutMs,
   })
-  const availability = scoped('[data-testid="issue-collaborators-unavailable"]')
-  const addParticipant = scoped('[data-testid="cloud-todo-add-collaborator"]')
+  await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-collaborators"]'))
+  const availability = '[data-testid="issue-collaborators-unavailable"]'
+  const addParticipant = '[data-testid="cloud-todo-add-collaborator"]'
   await control.command('waitFor', availability, {
     text: '此项目暂不支持编辑参与者',
     visible: true,
@@ -160,6 +180,7 @@ async function createIssueAndAssignAgent(control, agentId, timeoutMs) {
   await control.command('waitFor', scoped('[data-testid="cloud-todo-collaborator-select"]'), {
     visible: false,
   })
+  await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-collaborators"]'))
   await control.command('waitFor', scoped('[data-testid="cloud-todo-save"]'), {
     visible: false,
   })
@@ -180,10 +201,10 @@ async function createIssueAndAssignAgent(control, agentId, timeoutMs) {
     scoped('[data-testid="cloud-todo-detail-assignee"]'),
     { value: 'data-value' }
   )
-  assert.notEqual(
+  assert.equal(
     target,
     `agent:${agentId}`,
-    'Assignment must persist a project binding distinct from the workspace source'
+    'Assignment must bind the workspace Team by its stable identity'
   )
   const rpc = (method, params) => requestExecutor(control, method, params, timeoutMs)
   const project = (await rpc('projects.list', {})).find(candidate => candidate.name === PROJECT)
@@ -209,7 +230,7 @@ async function createIssueAndAssignAgent(control, agentId, timeoutMs) {
   )
   assert.equal(runs.filter(candidate => candidate.loop_item_id === issue.id).length, 1)
   assert.equal(runs.find(candidate => candidate.loop_item_id === issue.id).agent_id, bindings[0].id)
-  return { project, source }
+  return { project, source, issue }
 }
 
 async function waitForIssueStatus(control, expected, timeoutMs) {
@@ -240,19 +261,6 @@ async function waitForModelRequest(started, timeoutMs) {
   }
 }
 
-async function waitForModelRequestCount(requests, expected, timeoutMs) {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (requests.length >= expected) return
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  assert.fail(
-    `Direct local Agent did not start ${expected} model requests. Requests: ${JSON.stringify(
-      requests
-    )}`
-  )
-}
-
 async function renameIssueWhileRunning(control, timeoutMs) {
   await control.command('click', scoped('[data-testid="cloud-todo-detail-title"]'))
   await control.command('fill', scoped('[data-testid="cloud-todo-detail-title"]'), {
@@ -278,36 +286,6 @@ async function waitForTestIdPrefix(control, prefix, timeoutMs) {
     await new Promise(resolve => setTimeout(resolve, 200))
   }
   assert.fail(`Unable to find activity element with test id prefix ${prefix}`)
-}
-
-async function ensureReplyComposer(control, activityId, timeoutMs) {
-  const composer = scoped(
-    '[data-testid="issue-reply-composer"] [data-testid="cloud-task-activity-composer"]'
-  )
-  const replyToggle = scoped(`[data-testid="cloud-task-activity-reply-toggle-${activityId}"]`)
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (Number(await control.command('getElementCount', composer)) > 0) {
-      await control.command('waitFor', composer, { visible: true, timeoutMs })
-      return composer
-    }
-    if ((await control.command('clickIfPresent', replyToggle)) === 'clicked') {
-      await control.command('waitFor', composer, { visible: true, timeoutMs })
-      return composer
-    }
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  assert.fail(`Unable to find the Issue reply composer or reply action for activity ${activityId}`)
-}
-
-async function sendIssueReply(control, activityId, content, timeoutMs) {
-  const composer = await ensureReplyComposer(control, activityId, timeoutMs)
-  await control.command('fill', composer, { value: content })
-  await control.command('press', composer, { key: 'Enter' })
-  await control.command('waitFor', scoped('[data-testid="cloud-task-activity-list"]'), {
-    text: content,
-    timeoutMs,
-  })
 }
 
 export async function createDesktopScenario({
@@ -422,21 +400,28 @@ export async function createDesktopScenario({
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await createLocalCollaborationProject(control, CONTENT, PROJECT)
       await configureFirstProjectExecutionEnvironment(control, CONTENT, uiTimeoutMs)
+      await verifyProjectAgentPicker(control)
       const agentId = await addLocalAgent(control, uiTimeoutMs)
       const fixture = await createIssueAndAssignAgent(control, agentId, uiTimeoutMs)
 
-      await waitForModelRequest(modelStarted, modelResponseTimeoutMs)
-      await waitForIssueStatus(control, 'in_progress', modelResponseTimeoutMs)
-      await verifyExecutionActivityOrder(control, scoped, 'running', uiTimeoutMs)
+      const waitForStatus = expected =>
+        waitForIssueStatus(control, expected, modelResponseTimeoutMs)
+      await verifyRunningIssueDispatch(control, scoped, {
+        waitForExecutionStart: () => waitForModelRequest(modelStarted, modelResponseTimeoutMs),
+        waitForStatus,
+        timeoutMs: uiTimeoutMs,
+      })
       await renameIssueWhileRunning(control, uiTimeoutMs)
       await captureScreenshot(control, 'local-agent-dispatch-01-running.png', CONTENT)
 
       releaseRequests.get('initial')?.()
-      await waitForIssueStatus(control, 'in_review', modelResponseTimeoutMs)
-      await control.command('waitFor', scoped('[data-testid="cloud-task-activity-list"]'), {
-        text: RESULT,
-        timeoutMs: modelResponseTimeoutMs,
-      })
+      await waitForIssueDispatchResult(
+        control,
+        scoped,
+        RESULT,
+        modelResponseTimeoutMs,
+        waitForStatus
+      )
 
       const taskSummaryTestId = await waitForTestIdPrefix(
         control,
@@ -578,47 +563,74 @@ export async function createDesktopScenario({
         'Returning to the Issue did not retain its saved title'
       )
 
-      await sendIssueReply(control, activityId, FOLLOW_UP_ONE, uiTimeoutMs)
-      await waitForModelRequestCount(modelRequests, 2, modelResponseTimeoutMs)
-      assert.deepEqual(
-        modelRequests,
-        ['initial', 'follow-up-one'],
-        'The first Issue follow-up did not reuse the existing execution'
-      )
-      await waitForIssueStatus(control, 'in_progress', modelResponseTimeoutMs)
-
-      await sendIssueReply(control, activityId, FOLLOW_UP_TWO, uiTimeoutMs)
-      await new Promise(resolve => setTimeout(resolve, 500))
-      assert.deepEqual(
-        modelRequests,
-        ['initial', 'follow-up-one'],
-        'The second Issue follow-up started concurrently instead of waiting in the task queue'
-      )
-      assert.equal(
-        (
-          await control.command('getText', scoped('[data-testid="cloud-task-activity-list"]'))
-        ).includes('runtime task is already running'),
-        false,
-        'The queued Issue follow-up was exposed as a Runtime busy failure'
-      )
-      await waitForIssueStatus(control, 'in_progress', modelResponseTimeoutMs)
-      await captureScreenshot(control, 'local-agent-dispatch-05-follow-up-queued.png', CONTENT)
-
-      releaseRequests.get('follow-up-one')?.()
-      await waitForModelRequestCount(modelRequests, 3, modelResponseTimeoutMs)
-      assert.deepEqual(
-        modelRequests,
-        ['initial', 'follow-up-one', 'follow-up-two'],
-        'Queued Issue follow-ups did not execute in submission order'
-      )
-      await waitForIssueStatus(control, 'in_progress', modelResponseTimeoutMs)
-      releaseRequests.get('follow-up-two')?.()
-      await waitForIssueStatus(control, 'in_review', modelResponseTimeoutMs)
-      await control.command('waitFor', scoped('[data-testid="cloud-task-activity-list"]'), {
-        text: FOLLOW_UP_TWO_RESULT,
-        timeoutMs: modelResponseTimeoutMs,
+      const rpc = (method, params) =>
+        requestExecutor(control, method, params, modelResponseTimeoutMs)
+      const executions = await rpc('executions.list', {
+        project_id: fixture.project.id,
+        include_terminal: true,
       })
-      await captureScreenshot(control, 'local-agent-dispatch-06-follow-ups-completed.png', CONTENT)
+      const taskId = executions.find(run => run.loop_item_id === fixture.issue.id)?.runtime_task_id
+      assert.ok(taskId, 'The local Issue execution did not persist its Runtime task')
+      const executionCardId = await readIssueExecutionCardId(
+        control,
+        scoped,
+        `[data-testid="${taskSummaryTestId}"]`,
+        uiTimeoutMs
+      )
+      await verifyQueuedIssueReplies(control, scoped, {
+        activityId: executionCardId,
+        taskId,
+        replies: [
+          { prompt: FOLLOW_UP_ONE, result: FOLLOW_UP_ONE_RESULT, timeoutMs: uiTimeoutMs },
+          { prompt: FOLLOW_UP_TWO, result: FOLLOW_UP_TWO_RESULT, timeoutMs: uiTimeoutMs },
+        ],
+        timeoutMs: modelResponseTimeoutMs,
+        model: {
+          turns: () =>
+            modelRequests.slice(1).map(
+              kind =>
+                ({
+                  'follow-up-one': FOLLOW_UP_ONE,
+                  'follow-up-two': FOLLOW_UP_TWO,
+                })[kind]
+            ),
+          releaseFirst: () => releaseRequests.get('follow-up-one')?.(),
+          releaseSecond: () => releaseRequests.get('follow-up-two')?.(),
+        },
+        readTask: async () => (await rpc('runtime.tasks.get', { taskId })).task,
+        readTranscript: () => rpc('runtime.tasks.transcript', { taskId, refresh: true, limit: 20 }),
+        observe: {
+          firstRunning: () => waitForStatus('in_progress'),
+          async queued() {
+            await new Promise(resolve => setTimeout(resolve, 500))
+            assert.equal(
+              (
+                await control.command('getText', scoped('[data-testid="cloud-task-activity-list"]'))
+              ).includes('runtime task is already running'),
+              false,
+              'The queued Issue follow-up was exposed as a Runtime busy failure'
+            )
+            await waitForStatus('in_progress')
+          },
+          beforeFirstRelease: () =>
+            captureScreenshot(control, 'local-agent-dispatch-05-follow-up-queued.png', CONTENT),
+          secondRunning: () => waitForStatus('in_progress'),
+          async completed() {
+            await waitForIssueDispatchResult(
+              control,
+              scoped,
+              FOLLOW_UP_TWO_RESULT,
+              modelResponseTimeoutMs,
+              waitForStatus
+            )
+            await captureScreenshot(
+              control,
+              'local-agent-dispatch-06-follow-ups-completed.png',
+              CONTENT
+            )
+          },
+        },
+      })
       for (const mode of ['create', 'edit']) {
         // Retain the native providers, then hide the interactions Activity.
         // A tab-owned singleton handler would be cleared on that transition.

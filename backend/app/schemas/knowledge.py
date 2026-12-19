@@ -20,7 +20,7 @@ from pydantic import (
     model_validator,
 )
 
-from app.models.knowledge import ContentOrigin
+from app.models.knowledge import INDEX_SUBMISSION_KEY, ContentOrigin
 from app.schemas.base_role import BaseRole
 
 # Import shared types from kind.py to avoid duplication
@@ -45,7 +45,7 @@ from app.schemas.rag import SplitterConfig
 from app.services.knowledge.retrieval_capabilities import derive_retrieval_capabilities
 from app.services.knowledge.splitter_config import normalize_splitter_config
 from shared.knowledge_cleanup import ContentDeletionOutcome
-from shared.knowledge_module import VALID_RETRIEVAL_MODES
+from shared.knowledge_module import MAX_TOP_K, VALID_RETRIEVAL_MODES
 
 logger = logging.getLogger(__name__)
 
@@ -199,7 +199,7 @@ class RetrievalConfigCreate(BaseModel):
     retrieval_mode: str = Field(
         "vector", description="Retrieval mode: 'vector', 'keyword', or 'hybrid'"
     )
-    top_k: int = Field(5, ge=1, le=10, description="Number of results to return")
+    top_k: int = Field(5, ge=1, le=MAX_TOP_K, description="Number of results to return")
     score_threshold: float = Field(
         0.5, ge=0.0, le=1.0, description="Minimum score threshold"
     )
@@ -414,7 +414,7 @@ class RetrievalConfigUpdate(BaseModel):
         None, description="Retrieval mode: 'vector', 'keyword', or 'hybrid'"
     )
     top_k: Optional[int] = Field(
-        None, ge=1, le=10, description="Number of results to return"
+        None, ge=1, le=MAX_TOP_K, description="Number of results to return"
     )
     score_threshold: Optional[float] = Field(
         None, ge=0.0, le=1.0, description="Minimum score threshold"
@@ -1301,6 +1301,7 @@ class KnowledgeDocumentResponse(BaseModel):
     def derive_processing_error(self):
         """Expose a validated error without leaking its storage location."""
         source_config = dict(self.source_config or {})
+        source_config.pop(INDEX_SUBMISSION_KEY, None)
         raw_error = source_config.pop("processing_error", None)
         self.source_config = source_config
         if self.index_status != DocumentIndexStatus.FAILED:
@@ -1565,6 +1566,15 @@ class AccessibleKnowledgeResponse(BaseModel):
 # ============== All Grouped Knowledge Schemas ==============
 
 
+class KnowledgeShareSource(BaseModel):
+    """Typed share label preserving person identities and non-person sources."""
+
+    source_type: Literal["user", "entity"]
+    user_id: Optional[int] = None
+    name: str
+    display_name: Optional[str] = None
+
+
 class KnowledgeBaseWithGroupInfo(BaseModel):
     """Schema for knowledge base with group info for all-grouped response."""
 
@@ -1573,6 +1583,8 @@ class KnowledgeBaseWithGroupInfo(BaseModel):
     description: Optional[str] = None
     kb_type: Optional[str] = "notebook"
     namespace: str
+    knowledge_level: Literal["personal", "organization", "company"] | None = None
+    organization_name: str | None = None
     document_count: int = 0
     updated_at: datetime
     created_at: datetime
@@ -1601,16 +1613,18 @@ class KnowledgeBaseWithGroupInfo(BaseModel):
         None,
         description="Multiple share source user names for multi-source shared KBs in All mode",
     )
+    shared_from_sources: list[KnowledgeShareSource] = Field(default_factory=list)
     # Share via entity type: 'user', 'namespace', or other registered entity types
     shared_via: Optional[str] = Field(
         None,
         description="Share via entity type: 'user', 'namespace', or other registered entity types",
     )
-    # Knowledge base creator name for display fallback
+    # Knowledge base creator account and optional display name
     owner_name: Optional[str] = Field(
         None,
         description="Knowledge base creator's user name",
     )
+    owner_display_name: str | None = None
 
 
 class AllGroupedPersonal(BaseModel):

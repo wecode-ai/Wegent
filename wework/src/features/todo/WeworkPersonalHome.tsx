@@ -1,5 +1,11 @@
 import { IndependentIssueDialog } from './IndependentIssueDialog'
 import { revealWorkspaceTab } from '@/components/layout/workspace-panels/revealWorkspaceTab'
+import { RightPanelResizeHandle } from '@/components/layout/workspace-panels/RightPanelResizeHandle'
+import {
+  RIGHT_SPLIT_MAIN_MIN_WIDTH,
+  RIGHT_SPLIT_PANEL_MIN_WIDTH,
+  useResizableRightPanel,
+} from '@/components/layout/workspace-panels/useResizableWorkspacePanel'
 import { WorkspaceTitleTab } from '@/components/layout/workspace-panels/WorkspaceTitleTab'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -16,17 +22,10 @@ import {
   issueNeedsUser,
   pendingIssueHumanRequests,
 } from '@wegent/collaboration'
-import {
-  SelectContent,
-  SelectItem,
-  SelectRoot,
-  SelectTrigger,
-} from '@wegent/collaboration/controls/SelectParts'
-import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
 import { TabsList, TabsRoot } from '@wegent/collaboration/controls/Tabs'
-import { useFocusRequest } from '@wegent/collaboration/dom-events'
+import { useElementWidth, useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { ArrowLeft, Circle, PanelRightClose, PanelRightOpen, UserRound } from 'lucide-react'
+import { ArrowLeft, PanelRightClose, PanelRightOpen, UserRound } from 'lucide-react'
 import {
   useCallback,
   useId,
@@ -34,13 +33,23 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
+  type UIEvent,
 } from 'react'
-import { PersonalIssueErrors } from './PersonalIssueErrors'
-import { PersonalIssueList } from './PersonalIssueList'
-import { usePersonalIssueSources } from '@wegent/collaboration/platform'
+import { PersonalHomeIssueActivity } from './PersonalHomeIssueActivity'
+import {
+  PersonalHome,
+  PersonalIssueStatusIcon,
+  isPersonalHomeProgrammaticScroll,
+  setPersonalHomeScrollTop,
+  usePersonalHomeIssues,
+  usePersonalIssueSources,
+  type PersonalHomeIssueOrder,
+  type PersonalHomePendingItemList,
+} from '@wegent/collaboration/platform'
 import { useIndependentIssues } from './independentIssuesContext'
-import { usePersonalHomeIssues, type PersonalHomeIssueOrder } from './usePersonalHomeIssues'
+import { subscribePersonalIssueChanges } from './personalIssueChanges'
 
 export interface PersonalHomeIssueDetailContext {
   presentation?: 'drawer'
@@ -62,9 +71,16 @@ export interface PersonalHomeIssueDetailContext {
 }
 
 export interface PersonalHomeCollaborationWork {
-  pendingIssues: WorkspaceMyWorkItem[]
+  pendingIssues: PersonalHomePendingItemList
   onOpenIssue(issue: WorkspaceMyWorkItem): void
 }
+
+const PERSONAL_HOME_SIDEBAR_WIDTH_RATIO_STORAGE_KEY =
+  'wework.desktop.personal-home.sidebar-width-ratio'
+const PERSONAL_HOME_SIDEBAR_WIDTH_RATIO_EVENT = 'wework:personal-home-sidebar-width-ratio'
+const PERSONAL_HOME_SIDEBAR_COLLAPSE_WIDTH = RIGHT_SPLIT_PANEL_MIN_WIDTH - 80
+const PERSONAL_HOME_SIDEBAR_WIDTH_CSS_VAR = '--personal-home-sidebar-width'
+const PERSONAL_HOME_SIDEBAR_DRAG_WIDTH_CSS_VAR = '--personal-home-sidebar-drag-width'
 
 const issueTabId = (project: CollaborationProject, issue: WorkspaceMyWorkItem) =>
   `${project.project_store}:${project.id}:${issue.id}`
@@ -73,6 +89,7 @@ export function WeworkPersonalHome({
   active = true,
   entryRequestKey,
   userId,
+  currentUserName,
   localUserIds,
   projects,
   sources,
@@ -80,6 +97,7 @@ export function WeworkPersonalHome({
   createIssue,
   renderIssueDetail,
   onOpenProjectIssue,
+  onSearchIssues,
   conversation,
   createdIssue,
   onCreatedIssueHandled,
@@ -87,6 +105,7 @@ export function WeworkPersonalHome({
   active?: boolean
   entryRequestKey?: number
   userId: number
+  currentUserName?: string
   localUserIds?: readonly (string | number)[]
   projects: CollaborationProject[]
   sources: SharedWorkspaceApi[]
@@ -101,11 +120,14 @@ export function WeworkPersonalHome({
   onCreatedIssueHandled?(key: string): void
   renderIssueDetail(context: PersonalHomeIssueDetailContext): ReactNode
   onOpenProjectIssue?(projectId: string, issueId: string): void
+  onSearchIssues?(): void
   conversation(active: boolean, work: PersonalHomeCollaborationWork): ReactNode
 }) {
-  const { t } = useTranslation('common')
+  const { t, i18n } = useTranslation('common')
   const isDesktop = useIsDesktop(1024)
   const panelId = useId()
+  // Mount the project editor on demand, then keep local drafts and attachments across toggles.
+  const [composerOpen, setComposerOpen] = useState<boolean>()
   const composerRegion = useRef<HTMLDivElement>(null)
   const composerFocusTarget = useMemo(
     () => ({
@@ -119,7 +141,9 @@ export function WeworkPersonalHome({
             taskMode
               ? '[data-testid="personal-home-task-content"]'
               : '[data-testid="collaboration-home-issue-content"]'
-          ) ?? null
+          ) ??
+          region?.querySelector<HTMLElement>('[data-testid="collaboration-first-issue-create"]') ??
+          null
         )
       },
     }),
@@ -129,7 +153,7 @@ export function WeworkPersonalHome({
     () => composerFocusTarget.current?.focus(),
     [composerFocusTarget]
   )
-  useFocusRequest(composerFocusTarget, entryRequestKey, { enabled: Boolean(entryRequestKey) })
+  useFocusRequest(composerFocusTarget, entryRequestKey, { enabled: composerOpen === true })
   const [showCompleted, setShowCompleted] = useState(false)
   const [assignedOnly, setAssignedOnly] = useState(true)
   const [order, setOrder] = useState<PersonalHomeIssueOrder>('attention')
@@ -149,6 +173,18 @@ export function WeworkPersonalHome({
   const [activeTab, setActiveTab] = useState('stand-in')
   const viewport = useRef<HTMLDivElement>(null)
   const sidebar = useRef<HTMLElement>(null)
+  const [viewportWidth, measureViewportWidth] = useElementWidth<HTMLDivElement>(isDesktop)
+  const setViewportRef = useCallback(
+    (element: HTMLDivElement | null) => {
+      viewport.current = element
+      const stopMeasuring = measureViewportWidth(element)
+      return () => {
+        stopMeasuring?.()
+        viewport.current = null
+      }
+    },
+    [measureViewportWidth]
+  )
   const [workspaceFocus, setWorkspaceFocus] = useState<{
     target: 'detail' | 'list'
     captureList?: boolean
@@ -158,6 +194,49 @@ export function WeworkPersonalHome({
   const returnFocus = useRef<HTMLElement | null>(null)
   const [detailExpanded, setDetailExpanded] = useState(false)
   const [expandedTabs, setExpandedTabs] = useState<ReadonlySet<string>>(new Set())
+  const sidebarExpanded = detailExpanded || expandedTabs.has(activeTab)
+  const {
+    width: sidebarWidth,
+    resizing: sidebarResizing,
+    minWidth: sidebarMinWidth,
+    maxWidth: sidebarMaxWidth,
+    handleResizeStart: handleSidebarResizeStart,
+    handleKeyDown: handleSidebarResizeKeyDown,
+    handleReset: handleSidebarResizeReset,
+  } = useResizableRightPanel({
+    containerRef: viewport,
+    panelRef: sidebar,
+    containerWidth: viewportWidth,
+    dragCssVarName: PERSONAL_HOME_SIDEBAR_DRAG_WIDTH_CSS_VAR,
+    minPanelWidth: RIGHT_SPLIT_PANEL_MIN_WIDTH,
+    minMainWidth: RIGHT_SPLIT_MAIN_MIN_WIDTH,
+    collapsePanelWidth: PERSONAL_HOME_SIDEBAR_COLLAPSE_WIDTH,
+    storageKey: PERSONAL_HOME_SIDEBAR_WIDTH_RATIO_STORAGE_KEY,
+    syncEventName: PERSONAL_HOME_SIDEBAR_WIDTH_RATIO_EVENT,
+    expanded: sidebarExpanded,
+    enabled: active && isDesktop && !sidebarCollapsed,
+    onCollapse: () => setSidebarCollapsed(true),
+  })
+  const isXlViewport = (typeof window !== 'undefined' ? window.innerWidth : viewportWidth) >= 1280
+  const defaultSidebarAriaWidth =
+    sidebarMinWidth !== undefined && sidebarMaxWidth !== undefined
+      ? Math.min(
+          sidebarMaxWidth,
+          Math.max(
+            sidebarMinWidth,
+            sidebarExpanded
+              ? Math.round(Math.min(viewportWidth * 0.75, 1152))
+              : activeTab === 'stand-in'
+                ? isXlViewport
+                  ? 384
+                  : 320
+                : isXlViewport
+                  ? 448
+                  : 384
+          )
+        )
+      : undefined
+  const sidebarAriaWidth = sidebarWidth ?? defaultSidebarAriaWidth
   const tabsViewport = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     revealWorkspaceTab(tabsViewport.current)
@@ -173,13 +252,19 @@ export function WeworkPersonalHome({
         listPosition.current = root.scrollTop
         returnFocus.current = root.querySelector<HTMLElement>('[aria-current="true"] button')
       }
-      root.scrollTop += panel.getBoundingClientRect().top - root.getBoundingClientRect().top
+      setPersonalHomeScrollTop(
+        root,
+        Math.max(
+          0,
+          root.scrollTop + panel.getBoundingClientRect().top - root.getBoundingClientRect().top
+        )
+      )
       panel
         .querySelector<HTMLElement>('[role="tabpanel"]:not([inert])')
         ?.focus({ preventScroll: true })
     } else {
-      root.scrollTop = listPosition.current
-      const list = composerRegion.current?.closest('main')
+      setPersonalHomeScrollTop(root, listPosition.current)
+      const list = composerRegion.current?.closest('section')
       const target = returnFocus.current?.isConnected ? returnFocus.current : list
       target?.focus({ preventScroll: true })
     }
@@ -195,6 +280,25 @@ export function WeworkPersonalHome({
       else next.delete(id)
       return next
     })
+  const projectsById = useMemo(
+    () => new Map(projects.map(project => [project.id, project])),
+    [projects]
+  )
+  const selectPendingIssue = useMemo(() => {
+    return (item: WorkspaceMyWorkItem) => {
+      const project = projectsById.get(item.cloud_project_id)
+      if (!project || item.archived_at || ['completed', 'cancelled'].includes(item.status))
+        return null
+      const viewer =
+        project.project_store === 'local'
+          ? (localUserIds ?? [userId])
+          : (project.current_user_id ?? userId)
+      const requests = pendingIssueHumanRequests(item).filter(request =>
+        issueNeedsUser({ ...item, human_requests: [request] }, viewer)
+      )
+      return requests.length ? { ...item, human_requests: requests } : null
+    }
+  }, [projectsById, localUserIds, userId])
   const state = usePersonalHomeIssues(
     workSources,
     active,
@@ -203,15 +307,21 @@ export function WeworkPersonalHome({
     localUserIds ?? [userId],
     order,
     undefined,
-    createdIssue ? { key: createdIssue.key, onHandled: onCreatedIssueHandled } : undefined
+    createdIssue ? { key: createdIssue.key, onHandled: onCreatedIssueHandled } : undefined,
+    subscribePersonalIssueChanges,
+    selectPendingIssue
   )
   const openIssue = (
     issue: CollaborationIssue,
     taskRequest?: PersonalHomeIssueDetailContext['taskRequest'],
     captureList = false
   ) => {
-    const project = projects.find(project => project.id === issue.cloud_project_id)
-    if (!project && issue.cloud_project_id) return
+    const project = projectsById.get(issue.cloud_project_id)
+    if (issue.can_view_detail === false) return
+    if (!project && issue.cloud_project_id) {
+      if (issue.invited_only) onOpenProjectIssue?.(String(issue.cloud_project_id), issue.id)
+      return
+    }
     const summary: WorkspaceMyWorkItem = {
       project_name: project?.name ?? '',
       project_key: project?.project_key ?? '',
@@ -261,9 +371,9 @@ export function WeworkPersonalHome({
       createdIssue.project.project_store === 'local'
         ? (localUserIds ?? [userId])
         : [createdIssue.project.current_user_id ?? userId]
-    const scope =
-      assignedOnly && ownIds.some(id => String(id) === String(createdIssue.issue.assignee_user_id))
+    const scope = ownIds.some(id => String(id) === String(createdIssue.issue.assignee_user_id))
     setAssignedOnly(scope)
+    setShowCompleted(false)
     setRecentCreation({
       issueId: createdIssue.issue.id,
       projectId: createdIssue.issue.cloud_project_id,
@@ -294,204 +404,130 @@ export function WeworkPersonalHome({
       setWorkspaceFocus({ target: next === 'stand-in' ? 'list' : 'detail' })
     }
   }
-  const firstUse = !projects.length && !independent?.api
+  const handleViewportScroll = (event: UIEvent<HTMLDivElement>) => {
+    const el = event.currentTarget
+    if (isPersonalHomeProgrammaticScroll(el)) return
+    if (!state.hasMore || !state.canAutoLoadMore) return
+    if (el.scrollHeight <= el.clientHeight) return
+    const itemsRegion = el.querySelector<HTMLElement>('[data-testid="personal-home-items-region"]')
+    const regionRect = itemsRegion?.getBoundingClientRect()
+    const viewportRect = el.getBoundingClientRect()
+    const nearRegionBottom =
+      regionRect && viewportRect.height > 0 && regionRect.height > 0
+        ? regionRect.bottom > viewportRect.top && regionRect.bottom - viewportRect.bottom <= 120
+        : el.scrollHeight - el.scrollTop - el.clientHeight <= 120
+    if (nearRegionBottom) {
+      void state.loadMore({ retryFailed: false })
+    }
+  }
   return (
     <IssueDetailDraftProvider key={userId} scope={draftScope}>
       <div
-        ref={viewport}
+        ref={setViewportRef}
+        onScroll={handleViewportScroll}
         className="isolate flex h-full min-h-0 flex-col overflow-auto lg:flex-row lg:overflow-hidden"
         data-testid="personal-home"
       >
-        <main
-          tabIndex={-1}
-          aria-busy={state.loading}
-          data-testid="personal-home-items-region"
-          className="flex min-w-0 flex-1 flex-col p-5 lg:overflow-auto"
-        >
-          <div className="w-full max-w-6xl">
-            <header className="mb-5 flex items-start justify-between gap-4">
-              <div>
-                <h1 className="text-heading-md font-medium">{t('personalHome.title')}</h1>
-                <p className="mt-2 text-base text-text-secondary">{t('personalHome.subtitle')}</p>
-              </div>
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid="personal-home-toggle-sidebar"
-                aria-expanded={!sidebarCollapsed}
-                aria-controls={`${panelId}-sidebar`}
-                onClick={() => setSidebarCollapsed(value => !value)}
-                className="hidden h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm text-text-secondary hover:bg-muted keyboard:focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-[color-mix(in_srgb,rgb(var(--color-focus-ring))_80%,rgb(var(--color-text-primary))_20%)] lg:inline-flex"
-              >
-                {sidebarCollapsed ? (
-                  <PanelRightOpen aria-hidden="true" className="h-4 w-4" />
-                ) : (
-                  <PanelRightClose aria-hidden="true" className="h-4 w-4" />
-                )}
-                {t(sidebarCollapsed ? 'personalHome.showSidebar' : 'personalHome.hideSidebar')}
-              </ControlButton>
-            </header>
-            <div ref={composerRegion} className="mb-5" data-testid="personal-home-create">
-              {createIssue}
-            </div>
-            <div
-              hidden={firstUse}
-              className={
-                firstUse ? 'hidden' : 'mb-3 flex flex-wrap items-center justify-between gap-3'
-              }
+        <PersonalHome
+          workbench
+          onSearchIssues={onSearchIssues}
+          composerRegion={composerRegion}
+          composerOpen={composerOpen}
+          onToggleComposer={() => setComposerOpen(open => !open)}
+          focusComposer={focusComposer}
+          createIssue={createIssue}
+          setAssignedOnly={setAssignedOnly}
+          setShowCompleted={setShowCompleted}
+          setOrder={setOrder}
+          headerAction={
+            <ControlButton
+              variant="ghost"
+              size="icon"
+              type="button"
+              data-testid="personal-home-toggle-sidebar"
+              aria-label={t(
+                sidebarCollapsed ? 'personalHome.showSidebar' : 'personalHome.hideSidebar'
+              )}
+              aria-expanded={!sidebarCollapsed}
+              aria-controls={`${panelId}-sidebar`}
+              onClick={() => setSidebarCollapsed(value => !value)}
+              className="hidden shrink-0 text-text-secondary lg:inline-flex"
             >
-              <div
-                role="group"
-                aria-label={t('personalHome.issueScope')}
-                className="flex min-w-0 flex-wrap items-center gap-1"
-              >
-                {[
-                  { value: true, label: 'assigned' },
-                  { value: false, label: 'participating' },
-                ].map(option => (
-                  <ControlButton
-                    variant="unstyled"
-                    type="button"
-                    key={option.label}
-                    data-testid={`personal-home-scope-${option.label}`}
-                    aria-pressed={assignedOnly === option.value}
-                    onClick={() => setAssignedOnly(option.value)}
-                    className={`min-h-11 rounded-md px-3 text-base md:min-h-8 ${assignedOnly === option.value ? 'bg-muted font-medium text-text-primary' : 'text-text-secondary hover:bg-muted'}`}
-                  >
-                    {t(`personalHome.${option.label}`)}
-                  </ControlButton>
-                ))}
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <SelectRoot
-                  value={normalizeSelectValue(order)}
-                  onValueChange={selectedValue => {
-                    if (selectedValue !== null)
-                      return setOrder(selectedValue as PersonalHomeIssueOrder)
-                  }}
-                >
-                  <SelectTrigger
-                    density="compact"
-                    appearance="plain"
-                    aria-label={t('personalHome.sort')}
-                    data-testid="personal-home-sort"
-                    className="wework-native-select"
-                  />
-                  <SelectContent>
-                    {(['attention', 'assignment', 'activity', 'priority'] as const).map(value => (
-                      <SelectItem key={value} value={String(value)}>
-                        {t(`personalHome.sort_${value}`)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </SelectRoot>
-                <SelectRoot
-                  value={normalizeSelectValue(showCompleted ? 'all' : 'open')}
-                  onValueChange={selectedValue => {
-                    if (selectedValue !== null) return setShowCompleted(selectedValue === 'all')
-                  }}
-                >
-                  <SelectTrigger
-                    density="compact"
-                    appearance="plain"
-                    aria-label={t('personalHome.filter')}
-                    data-testid="personal-home-filter"
-                    className="wework-native-select"
-                  />
-                  <SelectContent>
-                    <SelectItem value="open">{t('personalHome.open')}</SelectItem>
-                    <SelectItem value="all">{t('personalHome.all')}</SelectItem>
-                  </SelectContent>
-                </SelectRoot>
-              </div>
-            </div>
-            <PersonalIssueErrors state={state} />
-            <PersonalIssueList
-              hideEmpty={firstUse}
-              unassignedUserId={independent?.userId}
-              emptyState={
-                <div data-testid="personal-home-empty" className="py-6">
-                  <p className="text-base text-text-secondary">
-                    {t(
-                      assignedOnly
-                        ? 'personalHome.emptyAssigned'
-                        : showCompleted
-                          ? 'personalHome.emptyParticipation'
-                          : 'personalHome.emptyUnfinished'
-                    )}
-                  </p>
-                  <ControlButton
-                    variant="unstyled"
-                    type="button"
-                    data-testid="personal-home-empty-action"
-                    className="mt-2 min-h-11 rounded-md px-2 text-sm text-text-primary hover:bg-muted md:min-h-8"
-                    onClick={() => {
-                      if (assignedOnly || !showCompleted) {
-                        setAssignedOnly(false)
-                        setShowCompleted(true)
-                      } else {
-                        focusComposer()
-                      }
-                    }}
-                  >
-                    {t(
-                      assignedOnly || !showCompleted
-                        ? 'personalHome.viewAllParticipation'
-                        : 'personalHome.startWriting'
-                    )}
-                  </ControlButton>
-                </div>
-              }
-              recentIssue={
-                recentCreation &&
-                recentCreation.assignedOnly === assignedOnly &&
-                recentCreation.order === order
-                  ? issueTabs.find(
-                      (
-                        tab
-                      ): tab is Extract<
-                        (typeof issueTabs)[number],
-                        { project: CollaborationProject }
-                      > =>
-                        tab.project !== null &&
-                        tab.issue.id === recentCreation.issueId &&
-                        tab.issue.cloud_project_id === recentCreation.projectId
-                    )?.issue
-                  : undefined
-              }
-              order={order}
-              userId={userId}
-              localUserIds={localUserIds}
-              state={state}
-              projects={projects}
-              showCompleted={showCompleted}
-              assignedOnly={assignedOnly}
-              onOpenIssue={issue => openIssue(issue, undefined, true)}
-              selectedIssue={activeIssueTab?.issue}
-              active={active}
-              onOpenTask={(issue, binding) =>
-                openIssue(issue, { key: crypto.randomUUID(), binding }, true)
-              }
-            />
-            {state.hasMore && (
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid="personal-home-load-more"
-                disabled={!state.canLoadMore}
-                onClick={() => void state.loadMore()}
-                className="min-h-11 rounded-md px-3 text-sm text-text-secondary hover:bg-muted md:min-h-8"
-              >
-                {t('personalHome.loadMore')}
-              </ControlButton>
-            )}
-          </div>
-        </main>
+              {sidebarCollapsed ? (
+                <PanelRightOpen aria-hidden="true" className="h-4 w-4" />
+              ) : (
+                <PanelRightClose aria-hidden="true" className="h-4 w-4" />
+              )}
+            </ControlButton>
+          }
+          list={{
+            userId,
+            currentUserName,
+            localUserIds,
+            projects,
+            state,
+            showCompleted,
+            assignedOnly,
+            order,
+            active,
+            unassignedUserId: independent?.userId,
+            selectedIssue: activeIssueTab?.issue,
+            onOpenIssue: issue => openIssue(issue, undefined, true),
+            onOpenTask: (issue, binding) =>
+              openIssue(issue, { key: crypto.randomUUID(), binding }, true),
+            renderActivity: props => <PersonalHomeIssueActivity {...props} />,
+            translate: t,
+            language: i18n.language,
+            revealRecentIssueInList: isDesktop,
+            recentIssue:
+              recentCreation &&
+              recentCreation.assignedOnly === assignedOnly &&
+              recentCreation.order === order
+                ? issueTabs.find(
+                    (
+                      tab
+                    ): tab is Extract<
+                      (typeof issueTabs)[number],
+                      { project: CollaborationProject }
+                    > =>
+                      tab.project !== null &&
+                      tab.issue.id === recentCreation.issueId &&
+                      tab.issue.cloud_project_id === recentCreation.projectId
+                  )?.issue
+                : undefined,
+          }}
+        />
+        {isDesktop && !sidebarCollapsed && (
+          <RightPanelResizeHandle
+            testId="personal-home-resize-handle"
+            ariaLabel={t('workbench.resize_right_workspace_panel')}
+            controlsId={`${panelId}-sidebar`}
+            resizing={sidebarResizing}
+            width={sidebarAriaWidth}
+            minWidth={sidebarMinWidth}
+            maxWidth={sidebarMaxWidth}
+            valueText={
+              sidebarAriaWidth !== undefined
+                ? t('workbench.sidebar_width_pixels', { width: sidebarAriaWidth })
+                : undefined
+            }
+            className="hidden lg:block"
+            onPointerDown={handleSidebarResizeStart}
+            onKeyDown={handleSidebarResizeKeyDown}
+            onDoubleClick={handleSidebarResizeReset}
+          />
+        )}
         <aside
           ref={sidebar}
           id={`${panelId}-sidebar`}
           aria-label={t('personalHome.standIn')}
-          className={`flex ${!isDesktop && activeTab !== 'stand-in' ? 'min-h-full' : 'min-h-96'} min-w-0 flex-col border-t border-border lg:h-full lg:shrink-0 lg:border-l lg:border-t-0 ${sidebarCollapsed ? 'lg:hidden' : ''} ${detailExpanded || expandedTabs.has(activeTab) ? 'lg:w-[min(75%,72rem)]' : activeTab === 'stand-in' ? 'lg:w-80 xl:w-96' : 'lg:w-96 xl:w-[28rem]'}`}
+          data-layout-resizing={sidebarResizing ? 'true' : undefined}
+          className={`flex ${!isDesktop && activeTab !== 'stand-in' ? 'min-h-full' : 'min-h-96'} min-w-0 flex-col border-t border-border lg:h-full lg:shrink-0 lg:border-l lg:border-t-0 ${sidebarCollapsed ? 'lg:hidden' : ''} ${sidebarResizing || sidebarWidth !== null ? 'lg:w-[var(--personal-home-sidebar-drag-width,var(--personal-home-sidebar-width))]' : sidebarExpanded ? 'lg:w-[max(260px,min(75%,calc(100%-360px),72rem))]' : activeTab === 'stand-in' ? 'lg:w-80 xl:w-96' : 'lg:w-96 xl:w-[28rem]'}`}
+          style={
+            sidebarWidth !== null
+              ? ({ [PERSONAL_HOME_SIDEBAR_WIDTH_CSS_VAR]: `${sidebarWidth}px` } as CSSProperties)
+              : undefined
+          }
           data-testid="personal-home-stand-in"
         >
           {!isDesktop && activeTab !== 'stand-in' && (
@@ -557,7 +593,7 @@ export function WeworkPersonalHome({
                       ? `${tab.project.name} · #${tab.issue.sequence_number} ${tab.issue.title}`
                       : tab.issue.title
                   }
-                  icon={<Circle aria-hidden="true" className="h-4 w-4" />}
+                  icon={<PersonalIssueStatusIcon status={tab.issue.status} />}
                   onSelect={() => {
                     setWorkspaceFocus(null)
                     setActiveTab(tab.id)
@@ -576,23 +612,7 @@ export function WeworkPersonalHome({
             inert={activeTab !== 'stand-in'}
           >
             {conversation(active && sidebarVisible && activeTab === 'stand-in', {
-              pendingIssues: state.items.flatMap(item => {
-                const project = projects.find(project => project.id === item.cloud_project_id)
-                if (
-                  !project ||
-                  item.archived_at ||
-                  ['completed', 'cancelled'].includes(item.status)
-                )
-                  return []
-                const viewer =
-                  project.project_store === 'local'
-                    ? (localUserIds ?? [userId])
-                    : (project.current_user_id ?? userId)
-                const requests = pendingIssueHumanRequests(item).filter(request =>
-                  issueNeedsUser({ ...item, human_requests: [request] }, viewer)
-                )
-                return requests.length ? [{ ...item, human_requests: requests }] : []
-              }),
+              pendingIssues: state.pendingItems,
               onOpenIssue: openIssue,
             })}
           </div>

@@ -47,18 +47,24 @@ function assertScrollIsInterior(metrics) {
   )
 }
 
-export async function verifyConversationDiagrams(control, composerSelector, restoreTaskRow) {
+export async function verifyConversationDiagrams(
+  control,
+  composerSelector,
+  restoreTaskRow,
+  { newChatSelector, verifySubmittedTask }
+) {
   const selector = id => `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="${id}"]`
   const scroller = selector('desktop-workbench-content')
   const preview = selector('assistant-diagram-preview')
   const image = selector('diagram-image')
-  await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
+  await control.command('clickWhenEnabled', newChatSelector)
   try {
     await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL)
     await sendPrompt(control, composerSelector, `${FRESH_CHAT_PROMPT} ${DIAGRAM_REGRESSION_MARKER}`)
     await control.command('waitFor', selector('message-assistant'), {
       text: `Diagram regression section ${DIAGRAM_REGRESSION_LAST_SECTION}`,
     })
+    await verifySubmittedTask?.()
     await waitForStableScrollGeometry(control, scroller)
     await control.command('scrollToRatioAsUser', scroller, { value: '0.5' })
     assertScrollIsInterior(await waitForStableScrollGeometry(control, scroller))

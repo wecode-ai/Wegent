@@ -20,8 +20,10 @@ use std::{
 use tokio::{sync::Semaphore, task::JoinSet};
 
 mod pending_logins;
+pub(super) use pending_logins::{
+    ActionGate, ActionGuard, LocalProbe, PendingLoginBatch, PendingLogins,
+};
 use pending_logins::{LoginOutcome, Target};
-pub(super) use pending_logins::{PendingLoginBatch, PendingLogins};
 
 const DISCOVERY_BATCH_SIZE: usize = 16;
 const ORDINARY_CONCURRENCY: usize = 4;
@@ -35,43 +37,92 @@ struct Intent {
 }
 
 pub(super) struct Reconciler {
-    retries: HashMap<(u64, String), Instant>,
-    failures: HashMap<(u64, String), (u32, Instant)>,
+    retries: BTreeMap<(u64, String), Instant>,
+    failures: BTreeMap<(u64, String), (u32, Instant)>,
     owner_revision: u64,
     pending_logins: Arc<PendingLogins>,
-    inventory: HashMap<u64, Value>,
+    cloud: bool,
+    inventory: super::inventory::InventoryEntries,
+    inventory_revision: u64,
+    inventory_initialized: bool,
+    projected_inventory: bool,
+    inventory_updates: Option<tokio::sync::watch::Sender<super::recovery::Inventory>>,
     retry_signal: Option<PathBuf>,
     retry_signal_value: Option<Vec<u8>>,
 }
 
 impl Default for Reconciler {
     fn default() -> Self {
-        Self::new(Arc::default())
+        Self::new(Arc::default(), false)
     }
 }
 
 impl Reconciler {
-    pub(super) fn new(pending_logins: Arc<PendingLogins>) -> Self {
+    pub(super) fn new(pending_logins: Arc<PendingLogins>, cloud: bool) -> Self {
         Self {
-            retries: HashMap::new(),
-            failures: HashMap::new(),
+            retries: BTreeMap::new(),
+            failures: BTreeMap::new(),
             owner_revision: pending_logins.revision(),
             pending_logins,
-            inventory: HashMap::new(),
+            cloud,
+            inventory: Default::default(),
+            inventory_revision: 0,
+            inventory_initialized: false,
+            projected_inventory: false,
+            inventory_updates: None,
             retry_signal: super::e2e_retry_signal(),
             retry_signal_value: None,
         }
     }
+    pub(super) fn with_inventory_updates(
+        mut self,
+        updates: tokio::sync::watch::Sender<super::recovery::Inventory>,
+    ) -> Self {
+        self.inventory_updates = Some(updates);
+        self
+    }
+
+    fn publish_inventory(&self) {
+        if let Some(updates) = &self.inventory_updates {
+            updates.send_replace(Some((
+                self.owner_revision,
+                self.inventory_revision,
+                self.inventory.clone(),
+            )));
+        }
+    }
+
     pub async fn reconcile<T: super::PluginAuthTransport>(
         &mut self,
         transport: T,
         home: &Path,
     ) -> Result<(), AuthError> {
         self.sync_owner();
+        let activation = crate::services::capability_activation::inventory_revision();
         let inventory = installed_inventory(home)?;
+        if activation != crate::services::capability_activation::inventory_revision() {
+            return Err(AuthError("plugin_auth_package_sync_required"));
+        }
+        self.inventory_revision = activation;
+        let inventory = self
+            .project_changed_roots(home, transport.account_scope(), inventory)
+            .await?;
         let mut ids: Vec<_> = inventory.keys().copied().collect();
         ids.sort_unstable();
-        self.inventory = inventory;
+        self.inventory = inventory.into();
+        self.inventory_initialized = true;
+        self.publish_inventory();
+        if self.cloud && ids.is_empty() {
+            self.retries.clear();
+            self.failures.clear();
+            NativeAuthGateway::new(transport.clone())
+                .call(
+                    "plugin.auth.automatic",
+                    json!({"installed_plugin_ids": [], "prepare_only": true}),
+                )
+                .await?;
+            return Ok(());
+        }
         self.reconcile_selected(transport, home, &ids).await
     }
 
@@ -81,12 +132,26 @@ impl Reconciler {
         home: &Path,
     ) -> Result<(), AuthError> {
         self.sync_owner();
+        let activation = crate::services::capability_activation::inventory_revision();
         let inventory = installed_inventory(home)?;
+        if activation != crate::services::capability_activation::inventory_revision() {
+            return Err(AuthError("plugin_auth_package_sync_required"));
+        }
+        self.inventory_revision = activation;
+        // Unknown notifications may change author cache roots without changing the manifest.
+        self.projected_inventory = false;
+        let inventory = self
+            .project_changed_roots(home, transport.account_scope(), inventory)
+            .await?;
         let ids: Vec<_> = inventory
             .iter()
-            .filter_map(|(id, entry)| (self.inventory.get(id) != Some(entry)).then_some(*id))
+            .filter_map(|(id, entry)| {
+                (self.inventory.get(id).as_ref() != Some(entry)).then_some(*id)
+            })
             .collect();
-        self.inventory = inventory;
+        self.inventory = inventory.into();
+        self.inventory_initialized = true;
+        self.publish_inventory();
         for id in &ids {
             self.invalidate(*id);
         }
@@ -95,10 +160,42 @@ impl Reconciler {
 
     pub fn invalidate(&mut self, id: u64) {
         self.sync_owner();
-        self.retries.retain(|(target, _), _| *target != id);
-        self.failures.retain(|(target, _), _| *target != id);
+        super::inventory::remove_installation(&mut self.retries, id);
+        super::inventory::remove_installation(&mut self.failures, id);
         self.pending_logins
             .invalidate_registrations(self.owner_revision, Some(id));
+    }
+
+    async fn project_changed_roots(
+        &mut self,
+        home: &Path,
+        scope: Option<Value>,
+        inventory: HashMap<u64, Value>,
+    ) -> Result<HashMap<u64, Value>, AuthError> {
+        if self.projected_inventory && self.inventory.matches(&inventory) {
+            return Ok(inventory);
+        }
+        self.projected_inventory = false;
+        let home = home.to_owned();
+        let owner = self.owner_revision;
+        let activation = self.inventory_revision;
+        let logins = self.pending_logins.clone();
+        let (inventory, projection) = tokio::task::spawn_blocking(move || {
+            let current = || ensure_projection_current(&logins, owner, activation);
+            let projection =
+                super::authorization::project_inventory(&home, scope, &inventory, Some(&current));
+            (inventory, projection)
+        })
+        .await
+        .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
+        match projection {
+            Err(error) => crate::logging::log_executor_event(
+                "plugin auth routing projection deferred",
+                &[("code", error.0.to_owned())],
+            ),
+            Ok(complete) => self.projected_inventory = complete,
+        }
+        Ok(inventory)
     }
 
     pub fn next_retry(&mut self) -> Option<Instant> {
@@ -132,9 +229,21 @@ impl Reconciler {
         requested: &[u64],
     ) -> Result<(), AuthError> {
         let ids = self.select_targets(home, requested)?;
+        self.reconcile_indexed(transport, home, &ids).await
+    }
+
+    async fn reconcile_indexed<T: super::PluginAuthTransport>(
+        &mut self,
+        transport: T,
+        home: &Path,
+        ids: &[u64],
+    ) -> Result<(), AuthError> {
         let lane = RegistrationLane {
             actions: Arc::new(Semaphore::new(ORDINARY_CONCURRENCY)),
             foreground: false,
+            indexed: self
+                .inventory_initialized
+                .then(|| (self.inventory_revision, self.inventory.clone())),
             pending_logins: self.pending_logins.clone(),
             revision: self.owner_revision,
         };
@@ -169,6 +278,7 @@ impl Reconciler {
             let lane = RegistrationLane {
                 actions,
                 foreground: true,
+                indexed: None,
                 pending_logins: self.pending_logins.clone(),
                 revision: batch.revision,
             };
@@ -189,7 +299,9 @@ impl Reconciler {
         if self.owner_revision != revision {
             self.retries.clear();
             self.failures.clear();
-            self.inventory.clear();
+            self.inventory = Default::default();
+            self.inventory_initialized = false;
+            self.projected_inventory = false;
             self.owner_revision = revision;
         }
     }
@@ -245,13 +357,25 @@ impl Reconciler {
                 ],
             );
         }
-        let still_eligible = |key: &(u64, String)| {
-            !selected.contains(&key.0)
-                || packages.iter().any(|package| {
-                    package.installed_plugin_id == key.0 && package.connector_slug == key.1
-                })
-        };
-        self.failures.retain(|key, _| still_eligible(key));
+        let selected_ids: HashSet<_> = selected.iter().copied().collect();
+        let eligible: HashSet<_> = packages
+            .iter()
+            .map(|package| (package.installed_plugin_id, package.connector_slug.clone()))
+            .collect();
+        let still_eligible =
+            |key: &(u64, String)| !selected_ids.contains(&key.0) || eligible.contains(key);
+        for id in selected {
+            let obsolete: Vec<_> = self
+                .failures
+                .range((*id, String::new())..)
+                .take_while(|((target, _), _)| target == id)
+                .filter(|(key, _)| !still_eligible(key))
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in obsolete {
+                self.failures.remove(&key);
+            }
+        }
         if let Some(batch) = &mut logins {
             let obsolete: Vec<_> = batch
                 .targets()
@@ -361,6 +485,7 @@ impl Reconciler {
             return;
         }
         self.retry_signal_value = Some(value);
+        self.pending_logins.retry_local.send_replace(());
         self.retries.clear();
         self.failures.clear();
         self.pending_logins
@@ -379,7 +504,7 @@ fn select_installed_targets(owned: &[u64], requested: &[u64]) -> Vec<u64> {
     ids
 }
 
-fn retry_delay(attempt: u32) -> Duration {
+pub(super) fn retry_delay(attempt: u32) -> Duration {
     Duration::from_secs(match attempt {
         1 => 30,
         2 => 60,
@@ -403,6 +528,7 @@ fn retry_login(error: AuthError) -> bool {
 struct RegistrationLane {
     actions: Arc<Semaphore>,
     foreground: bool,
+    indexed: Option<(u64, super::inventory::InventoryEntries)>,
     pending_logins: Arc<PendingLogins>,
     revision: u64,
 }
@@ -412,6 +538,11 @@ impl RegistrationLane {
         if self.pending_logins.revision() != self.revision {
             return Err(AuthError("plugin_auth_backend_unavailable"));
         }
+        if self.indexed.as_ref().is_some_and(|(activation, _)| {
+            *activation != crate::services::capability_activation::inventory_revision()
+        }) {
+            return Err(AuthError("plugin_auth_package_sync_required"));
+        }
         if !self.foreground && self.pending_logins.contains_installation(id) {
             return Err(AuthError("plugin_auth_background_deferred"));
         }
@@ -420,7 +551,38 @@ impl RegistrationLane {
 
     async fn prepare(&self, home: &Path, package: &PreparedPackage) -> Result<(), AuthError> {
         self.check(package.installed_plugin_id)?;
-        prepare_package_python(home, package).await
+        let Some((_, entries)) = &self.indexed else {
+            return prepare_package_python(home, package).await;
+        };
+        let entry = entries
+            .get(&package.installed_plugin_id)
+            .ok_or(AuthError("plugin_auth_package_sync_required"))?;
+        let home = home.to_owned();
+        let package_id = package.installed_plugin_id;
+        let package = package.clone();
+        let scope = super::broker::account_scope();
+        let uses_python = tokio::task::spawn_blocking(move || {
+            let root =
+                super::migration::resolve_managed_entry(&home, &package, &entry, scope.as_ref())?;
+            let adapter = super::NativeAdapter::load(
+                &root,
+                &package.connector_slug,
+                &package.auth_definition,
+            )?;
+            super::migration::interpreter_for(&package.auth_definition)?;
+            Ok::<_, AuthError>(super::process::adapter_uses_python(&adapter))
+        })
+        .await
+        .map_err(|_| AuthError("plugin_auth_source_unavailable"))??;
+        self.check(package_id)?;
+        if uses_python
+            && !crate::python_runtime::managed_python_ready()
+                .await
+                .map_err(|_| AuthError("python_runtime_unavailable"))?
+        {
+            return Err(AuthError("python_runtime_unavailable"));
+        }
+        Ok(())
     }
 
     async fn register<T: super::PluginAuthTransport>(
@@ -457,6 +619,13 @@ impl RegistrationLane {
             (permit, installation)
         };
         self.check(id)?;
+        if self.foreground
+            && self
+                .pending_logins
+                .registration_cancelled(&(id, package.connector_slug.clone()))
+        {
+            return Err(AuthError("plugin_auth_execution_cancelled"));
+        }
         if !self.foreground
             && self
                 .pending_logins
@@ -464,7 +633,32 @@ impl RegistrationLane {
         {
             return Ok(());
         }
-        reconcile_prepared_target(transport.for_plugin(id, self.foreground), home, package).await
+        let entry = self
+            .indexed
+            .as_ref()
+            .map(|(_, entries)| {
+                entries
+                    .get(&id)
+                    .ok_or(AuthError("plugin_auth_package_sync_required"))
+            })
+            .transpose()?;
+        let mut changed = crate::services::capability_activation::subscribe_changes();
+        self.check(id)?;
+        let work = reconcile_prepared_target(
+            transport.for_plugin(id, self.foreground),
+            home,
+            package,
+            entry.as_ref(),
+            (!self.foreground).then_some(&gate),
+        );
+        if self.indexed.is_some() {
+            tokio::select! {
+                _ = changed.changed() => Err(AuthError("plugin_auth_package_sync_required")),
+                result = work => result,
+            }
+        } else {
+            work.await
+        }
     }
 }
 
@@ -535,6 +729,8 @@ async fn reconcile_prepared_target<T: super::PluginAuthTransport>(
     transport: T,
     home: &Path,
     package: &PreparedPackage,
+    indexed: Option<&Value>,
+    export_gate: Option<&ActionGate>,
 ) -> Result<(), AuthError> {
     let response = NativeAuthGateway::new(transport.clone())
         .call(
@@ -556,7 +752,19 @@ async fn reconcile_prepared_target<T: super::PluginAuthTransport>(
         {
             return Err(AuthError("plugin_auth_invalid_response"));
         }
-        migrate_prepared(transport, home, &intent.id, package).await?;
+        if let Some(gate) = export_gate {
+            super::migration::migrate_prepared_export_preemptible(
+                transport, home, &intent.id, package, indexed, gate,
+            )
+            .await?;
+        } else if let Some(entry) = indexed {
+            super::migration::migrate_prepared_from_entry(
+                transport, home, &intent.id, package, entry, None,
+            )
+            .await?;
+        } else {
+            migrate_prepared(transport, home, &intent.id, package).await?;
+        }
     }
     Ok(())
 }
@@ -596,7 +804,9 @@ fn installed_inventory_at(path: &Path) -> Result<HashMap<u64, Value>, AuthError>
         .filter_map(|entry| {
             entry["installed_plugin_id"]
                 .as_u64()
-                .filter(|id| *id > 0)
+                .filter(|id| {
+                    *id > 0 && manifest["plugin_sync"]["removals"][id.to_string()].is_null()
+                })
                 .map(|id| (id, entry.clone()))
         })
         .collect())
@@ -604,3 +814,16 @@ fn installed_inventory_at(path: &Path) -> Result<HashMap<u64, Value>, AuthError>
 
 #[cfg(test)]
 mod tests;
+
+fn ensure_projection_current(
+    logins: &PendingLogins,
+    owner: u64,
+    activation: u64,
+) -> Result<(), AuthError> {
+    if logins.revision() != owner
+        || crate::services::capability_activation::inventory_revision() != activation
+    {
+        return Err(AuthError("plugin_auth_execution_cancelled"));
+    }
+    Ok(())
+}

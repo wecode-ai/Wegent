@@ -2,14 +2,17 @@ import { X, type LucideIcon } from 'lucide-react'
 import { SearchableSelect, type SearchableSelectOption } from '../controls/SearchableSelect'
 import { ComposerContextButton } from '../composer/ComposerContextButton'
 import { composerIconActionDensity } from '../controls/recipes'
+import { Tooltip } from '../controls/Tooltip'
 
 /** Selected chips describe pending changes; selection never persists an Issue. */
 export function IssueCommentActionPicker({
   testId,
   label,
+  valuePrefix,
   placeholder = label,
   icon: Icon,
   currentLabel,
+  unavailableLabel,
   value,
   options,
   disabled,
@@ -20,9 +23,11 @@ export function IssueCommentActionPicker({
 }: {
   testId: string
   label: string
+  valuePrefix?: string
   placeholder?: string
   icon?: LucideIcon
   currentLabel?: string
+  unavailableLabel?: string
   value: string
   options: SearchableSelectOption[]
   disabled: boolean
@@ -32,7 +37,7 @@ export function IssueCommentActionPicker({
   onChange(value: string): void
 }) {
   const selected = options.find(option => option.value === value)
-  const name = value ? (selected?.label ?? value) : currentLabel
+  const name = value ? (unavailableLabel ?? selected?.label ?? value) : currentLabel
   return (
     <span
       className={`task-detail-comment-action-chip${value ? ' is-selected' : ''}${name ? ' has-action-value' : ''}`}
@@ -40,7 +45,9 @@ export function IssueCommentActionPicker({
       <SearchableSelect
         testId={testId}
         accessibleLabel={name ? `${label}: ${name}` : placeholder}
+        triggerTitle={unavailableLabel}
         value={value}
+        activateSelected={Boolean(unavailableLabel)}
         onChange={onChange}
         disabled={disabled}
         searchPlaceholder={searchLabel}
@@ -56,9 +63,22 @@ export function IssueCommentActionPicker({
               />
             ) : null}
             {name ? (
-              <span className="task-detail-comment-action-value min-w-0 truncate" title={name}>
-                {name}
-              </span>
+              <>
+                {valuePrefix ? (
+                  <span
+                    aria-hidden="true"
+                    className="task-detail-comment-action-prefix shrink-0 text-text-muted"
+                  >
+                    {valuePrefix}
+                  </span>
+                ) : null}
+                <Tooltip
+                  label={(valuePrefix ? `${valuePrefix}${name}` : name) ?? ''}
+                  onlyWhenTruncated
+                >
+                  <span className="task-detail-comment-action-value min-w-0 truncate">{name}</span>
+                </Tooltip>
+              </>
             ) : (
               <span className="task-detail-comment-action-label min-w-0 truncate">
                 {placeholder}
@@ -73,7 +93,6 @@ export function IssueCommentActionPicker({
           className={`${composerIconActionDensity} justify-center`}
           data-testid={`${testId}-clear`}
           aria-label={clearLabel}
-          title={clearLabel}
           disabled={disabled}
           onClick={() => onChange('')}
         >

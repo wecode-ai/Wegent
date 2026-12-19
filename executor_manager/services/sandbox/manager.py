@@ -14,12 +14,26 @@ This service handles:
 import asyncio
 import os
 import time
-from contextlib import suppress
-from dataclasses import dataclass, field
+import uuid
+from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from enum import Enum, auto
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Tuple,
+    TypeVar,
+)
 
 import httpx
+from redis.exceptions import RedisError
 
 from executor_manager.common.config import get_config
 from executor_manager.common.distributed_lock import (
@@ -30,7 +44,9 @@ from executor_manager.common.distributed_lock import (
 from executor_manager.common.singleton import SingletonMeta
 from executor_manager.config.config import EXECUTOR_DISPATCHER_MODE, TASK_API_DOMAIN
 from executor_manager.executors.dispatcher import ExecutorDispatcher
+from executor_manager.executors.docker.executor import DockerExecutor
 from executor_manager.models.sandbox import (
+    WORKSPACE_RESTORE_PENDING,
     Execution,
     ExecutionStatus,
     Sandbox,
@@ -41,7 +57,10 @@ from executor_manager.services.sandbox.execution_runner import get_execution_run
 from executor_manager.services.sandbox.health_checker import (
     get_container_health_checker,
 )
-from executor_manager.services.sandbox.repository import get_sandbox_repository
+from executor_manager.services.sandbox.repository import (
+    ExecutionStorageUnavailable,
+    get_sandbox_repository,
+)
 from executor_manager.services.sandbox.runtime_binding import get_sandbox_runtime_binder
 from executor_manager.services.sandbox.skill_sync import (
     ResolvedTaskSkills,
@@ -68,6 +87,7 @@ SANDBOX_TASK_LOCK_WAIT_TIMEOUT = float(
 SANDBOX_TASK_LOCK_RETRY_INTERVAL = float(
     os.getenv("SANDBOX_TASK_LOCK_RETRY_INTERVAL", "0.2")
 )
+EXECUTION_ADMISSION_TIMEOUT_SECONDS = 60
 
 
 @dataclass
@@ -78,6 +98,40 @@ class _TaskLifecycleLease:
     owner_token: str
     lost: asyncio.Event = field(default_factory=asyncio.Event)
     renew_task: Optional[asyncio.Task[None]] = None
+    storage_unavailable: bool = False
+
+
+class _SandboxArchiveOutcome(Enum):
+    ARCHIVED = auto()
+    EMPTY = auto()
+    FAILED = auto()
+
+
+class SandboxLifecycleUnavailable(str):
+    """A retryable sandbox coordination failure returned to API callers."""
+
+
+class SandboxRuntimeNotFound(str):
+    """The runtime selected by the caller is no longer present."""
+
+
+class SandboxWorkspaceWriteUnavailable(RuntimeError):
+    """The selected runtime cannot safely accept a proxied workspace write."""
+
+
+class SandboxExecutionStorageError(RuntimeError):
+    """A sandbox execution could not be saved."""
+
+
+class SandboxTerminationError(RuntimeError):
+    """Sandbox termination could not be completed."""
+
+
+SANDBOX_LIFECYCLE_LOCK_LOST = SandboxLifecycleUnavailable(
+    "Lost the distributed sandbox lifecycle lock; retry the request"
+)
+
+_LifecycleResult = TypeVar("_LifecycleResult")
 
 
 class SandboxManager(metaclass=SingletonMeta):
@@ -105,6 +159,7 @@ class SandboxManager(metaclass=SingletonMeta):
         self._scheduler: Optional["SandboxScheduler"] = None
         self._shutting_down = False
         self._create_locks: Dict[str, asyncio.Lock] = {}
+        self._restoring_tasks: set[str] = set()
 
     # =========================================================================
     # Sandbox Lifecycle
@@ -143,34 +198,63 @@ class SandboxManager(metaclass=SingletonMeta):
         )
 
         # Check if sandbox already exists for this task
-        sandbox_metadata = metadata or {}
+        sandbox_metadata = dict(metadata or {})
         task_id = sandbox_metadata.get("task_id")
 
         if task_id is not None:
+            try:
+                task_id = int(str(task_id))
+            except ValueError:
+                return None, "Invalid sandbox task ID"
+            sandbox_metadata["task_id"] = task_id
             task_key = str(task_id)
             task_lock = self._create_locks.setdefault(task_key, asyncio.Lock())
-            async with task_lock:
-                lease, lock_error = await self._acquire_task_lifecycle_lease(task_key)
+            if not await self._acquire_local_activation(task_key, task_lock):
+                return None, self._restore_in_progress_error(task_key)
+            try:
+                lease, lock_error = await self._acquire_task_lifecycle_lease(
+                    task_key, activation=True
+                )
                 if lease is None:
-                    return self._repository.load_sandbox(task_key), lock_error
-                try:
-                    result = await self._create_sandbox_locked(
-                        shell_type=shell_type,
-                        user_id=user_id,
-                        user_name=user_name,
-                        timeout=timeout,
-                        workspace_ref=workspace_ref,
-                        bot_config=bot_config,
-                        metadata=sandbox_metadata,
+                    return (
+                        await self._repository.load_sandbox_async(task_key),
+                        lock_error,
                     )
+                try:
+                    creation = asyncio.create_task(
+                        self._create_sandbox_locked(
+                            shell_type=shell_type,
+                            user_id=user_id,
+                            user_name=user_name,
+                            timeout=timeout,
+                            workspace_ref=workspace_ref,
+                            bot_config=bot_config,
+                            metadata=sandbox_metadata,
+                            lease=lease,
+                        )
+                    )
+                    try:
+                        result = await self._await_lifecycle_operation(creation)
+                    except asyncio.CancelledError:
+                        # Docker startup can outlive the request. Keep its lease
+                        # until the sandbox session records the outcome.
+                        while not creation.done():
+                            with suppress(asyncio.CancelledError):
+                                await asyncio.shield(creation)
+                        raise
                     if lease.lost.is_set():
                         return (
                             result[0],
-                            "Lost the distributed sandbox lifecycle lock; retry the request",
+                            SandboxLifecycleUnavailable(
+                                "Lost the distributed sandbox lifecycle lock; retry the request"
+                            ),
                         )
                     return result
                 finally:
                     await self._release_task_lifecycle_lease(lease)
+            finally:
+                self._restoring_tasks.discard(task_key)
+                task_lock.release()
 
         return await self._create_sandbox_locked(
             shell_type=shell_type,
@@ -182,19 +266,54 @@ class SandboxManager(metaclass=SingletonMeta):
             metadata=sandbox_metadata,
         )
 
+    async def _acquire_local_activation(
+        self, task_key: str, task_lock: asyncio.Lock
+    ) -> bool:
+        """Wait in order unless an earlier activation is restoring the workspace."""
+        if task_key in self._restoring_tasks:
+            return False
+
+        waiter = asyncio.create_task(task_lock.acquire())
+        acquired = False
+        try:
+            while not waiter.done():
+                if task_key in self._restoring_tasks:
+                    return False
+                await asyncio.wait((waiter,), timeout=1)
+            acquired = waiter.result()
+            return acquired
+        finally:
+            if not acquired and not waiter.cancel() and not waiter.cancelled():
+                # Cancellation can arrive after the waiter acquired the lock.
+                if waiter.result():
+                    task_lock.release()
+
+    async def _sandbox_restore_in_progress(self, task_key: str) -> Sandbox | None:
+        sandbox = await self._repository.load_sandbox_async(task_key)
+        if (
+            sandbox
+            and sandbox.status is SandboxStatus.PENDING
+            and sandbox.metadata.get(WORKSPACE_RESTORE_PENDING)
+        ):
+            return sandbox
+        return None
+
+    @staticmethod
+    def _restore_in_progress_error(task_key: str) -> SandboxLifecycleUnavailable:
+        return SandboxLifecycleUnavailable(
+            f"Sandbox workspace restore is in progress for task {task_key}; retry the request"
+        )
+
     async def _acquire_task_lifecycle_lease(
-        self, task_key: str
+        self, task_key: str, *, activation: bool = False
     ) -> Tuple[Optional[_TaskLifecycleLease], Optional[str]]:
         """Acquire the cross-replica lifecycle lease for a task."""
-        lock_name = f"task-lifecycle:{task_key}"
+        lock_name = self._task_lifecycle_lock_name(task_key)
         deadline = time.monotonic() + SANDBOX_TASK_LOCK_WAIT_TIMEOUT
+        next_restore_check = 0.0
         while True:
             try:
-                owner_token = await asyncio.to_thread(
-                    self._lifecycle_lock.acquire_owned,
-                    lock_name,
-                    SANDBOX_TASK_LOCK_TTL,
-                )
+                owner_token = await self._acquire_lifecycle_owner(lock_name)
             except DistributedLockUnavailableError as exc:
                 logger.error(
                     "[SandboxManager] Distributed task lock unavailable "
@@ -202,7 +321,9 @@ class SandboxManager(metaclass=SingletonMeta):
                     task_key,
                     exc,
                 )
-                return None, f"Sandbox lifecycle lock unavailable: {exc}"
+                return None, SandboxLifecycleUnavailable(
+                    "Sandbox lifecycle coordination is unavailable"
+                )
 
             if owner_token:
                 lease = _TaskLifecycleLease(
@@ -214,29 +335,33 @@ class SandboxManager(metaclass=SingletonMeta):
                 )
                 return lease, None
 
-            remaining = deadline - time.monotonic()
+            now = time.monotonic()
+            if activation and now >= next_restore_check:
+                if await self._sandbox_restore_in_progress(task_key) is not None:
+                    return None, self._restore_in_progress_error(task_key)
+                next_restore_check = now + 1
+            remaining = deadline - now
             if remaining <= 0:
                 return (
                     None,
-                    f"Timed out waiting for sandbox lifecycle lock for task {task_key}",
+                    SandboxLifecycleUnavailable(
+                        f"Timed out waiting for sandbox lifecycle lock for task {task_key}"
+                    ),
                 )
             await asyncio.sleep(min(SANDBOX_TASK_LOCK_RETRY_INTERVAL, remaining))
 
     async def _try_acquire_task_lifecycle_lease(
-        self, task_key: str
+        self, task_key: str, *, require_definitive_result: bool = False
     ) -> Optional[_TaskLifecycleLease]:
         """Acquire a lifecycle lease without waiting for another owner."""
-        lock_name = f"task-lifecycle:{task_key}"
+        lock_name = self._task_lifecycle_lock_name(task_key)
         try:
-            owner_token = await asyncio.to_thread(
-                self._lifecycle_lock.acquire_owned,
-                lock_name,
-                SANDBOX_TASK_LOCK_TTL,
-            )
+            owner_token = await self._acquire_lifecycle_owner(lock_name)
         except DistributedLockUnavailableError as exc:
+            if require_definitive_result:
+                raise
             logger.error(
-                "[SandboxManager] Lifecycle lock unavailable during heartbeat "
-                "check task_id=%s error=%s",
+                "[SandboxManager] Lifecycle lock unavailable task_id=%s error=%s",
                 task_key,
                 exc,
             )
@@ -247,6 +372,37 @@ class SandboxManager(metaclass=SingletonMeta):
         lease = _TaskLifecycleLease(lock_name=lock_name, owner_token=owner_token)
         lease.renew_task = asyncio.create_task(self._renew_task_lifecycle_lease(lease))
         return lease
+
+    @staticmethod
+    def _task_lifecycle_lock_name(task_key: str) -> str:
+        """Use the same numeric task identity as the sandbox session hash."""
+        try:
+            task_key = str(int(task_key))
+        except ValueError:
+            pass
+        return f"task-lifecycle:{task_key}"
+
+    async def _acquire_lifecycle_owner(self, lock_name: str) -> str | None:
+        worker = asyncio.create_task(
+            asyncio.to_thread(
+                self._lifecycle_lock.acquire_owned, lock_name, SANDBOX_TASK_LOCK_TTL
+            )
+        )
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            try:
+                while not worker.done():
+                    with suppress(asyncio.CancelledError):
+                        await asyncio.shield(worker)
+                owner = worker.result()
+                if owner is not None:
+                    await self._await_sandbox_deletion(
+                        lambda: self._lifecycle_lock.release_owned(lock_name, owner)
+                    )
+            except DistributedLockUnavailableError:
+                logger.exception("Could not clean up cancelled lifecycle acquisition")
+            raise
 
     async def _renew_task_lifecycle_lease(self, lease: _TaskLifecycleLease) -> None:
         """Renew a lifecycle lease until its owner finishes the operation."""
@@ -267,6 +423,7 @@ class SandboxManager(metaclass=SingletonMeta):
                     lease.lock_name,
                     exc,
                 )
+                lease.storage_unavailable = True
                 lease.lost.set()
                 return
             if not renewed:
@@ -284,10 +441,10 @@ class SandboxManager(metaclass=SingletonMeta):
             with suppress(asyncio.CancelledError):
                 await lease.renew_task
         try:
-            await asyncio.to_thread(
-                self._lifecycle_lock.release_owned,
-                lease.lock_name,
-                lease.owner_token,
+            await self._await_sandbox_deletion(
+                lambda: self._lifecycle_lock.release_owned(
+                    lease.lock_name, lease.owner_token
+                )
             )
         except DistributedLockUnavailableError as exc:
             logger.error(
@@ -305,55 +462,73 @@ class SandboxManager(metaclass=SingletonMeta):
         workspace_ref: Optional[str],
         bot_config: Optional[Dict[str, Any]],
         metadata: Dict[str, Any],
+        lease: _TaskLifecycleLease | None = None,
     ) -> Tuple[Sandbox, Optional[str]]:
         """Create a sandbox while holding the task-specific create lock."""
         sandbox_metadata = metadata
+        sandbox_metadata.pop(WORKSPACE_RESTORE_PENDING, None)
         task_id = sandbox_metadata.get("task_id")
+        existing_sandbox = None
 
         if task_id is not None:
+            assert lease is not None
             # Check by task_id only (not subtask_id) to reuse sandbox across subtasks
-            existing_sandbox = self._repository.load_sandbox(str(task_id))
-            if existing_sandbox and existing_sandbox.status == SandboxStatus.RUNNING:
+            try:
+                existing_sandbox = self._repository.load_sandbox(
+                    str(task_id), require_definitive_result=True
+                )
+            except Exception:
+                return None, SandboxLifecycleUnavailable(
+                    "Sandbox storage is unavailable"
+                )
+            if existing_sandbox and existing_sandbox.metadata.get(
+                WORKSPACE_RESTORE_PENDING
+            ):
+                sandbox_metadata[WORKSPACE_RESTORE_PENDING] = True
+            retry_restore = sandbox_metadata.get(WORKSPACE_RESTORE_PENDING, False)
+            if existing_sandbox and retry_restore:
+                success, error = await self._terminate_sandbox_locked(
+                    str(task_id), lease, existing_sandbox, retain_session=True
+                )
+                if not success:
+                    return existing_sandbox, error
+            elif (
+                existing_sandbox
+                and existing_sandbox.status is SandboxStatus.TERMINATING
+            ):
+                success, error = await self._terminate_sandbox_locked(
+                    str(task_id), lease, existing_sandbox
+                )
+                if not success:
+                    return existing_sandbox, error
+                existing_sandbox = None
+            elif existing_sandbox and existing_sandbox.status == SandboxStatus.RUNNING:
                 # Verify container is actually alive via health check
                 if existing_sandbox.base_url:
-                    is_healthy = self._health_checker.check_health_sync(
-                        existing_sandbox.base_url
+                    is_healthy = await asyncio.to_thread(
+                        self._health_checker.check_health_sync,
+                        existing_sandbox.base_url,
                     )
                     if is_healthy:
-                        workspace_error = await self._ensure_sandbox_workspace(
-                            existing_sandbox
+                        return await self._reuse_healthy_sandbox(
+                            existing_sandbox,
+                            existing_sandbox.base_url,
+                            lease,
+                            timeout,
+                            sandbox_metadata,
+                            bot_config,
                         )
-                        if workspace_error:
-                            existing_sandbox.set_failed(workspace_error)
-                            self._repository.save_sandbox(existing_sandbox)
-                            return existing_sandbox, workspace_error
-
-                        logger.info(
-                            f"[SandboxManager] Reusing existing sandbox {existing_sandbox.sandbox_id} "
-                            f"for task {task_id} (health check passed)"
-                        )
-                        # Renew the healthy runtime before optional Skill preparation.
-                        # A Skill transport failure must not leave the physical
-                        # sandbox logically expired for other execution paths.
-                        existing_sandbox.extend_timeout(timeout)
-                        self._merge_activation_metadata(
-                            existing_sandbox, sandbox_metadata, bot_config
-                        )
-                        skill_error = await self._prepare_sandbox_skills(
-                            existing_sandbox, existing_sandbox.base_url
-                        )
-                        if skill_error:
-                            self._repository.save_sandbox(existing_sandbox)
-                            return existing_sandbox, skill_error
-                        self._repository.save_sandbox(existing_sandbox)
-                        return existing_sandbox, None
-                    else:
-                        # Container is dead, clean up and create new one
-                        logger.warning(
-                            f"[SandboxManager] Existing sandbox {existing_sandbox.sandbox_id} "
-                            f"failed health check, will create new sandbox"
-                        )
-                        await self._cleanup_dead_sandbox(existing_sandbox)
+                    logger.warning(
+                        "[SandboxManager] Existing sandbox %s failed health check, "
+                        "will create new sandbox",
+                        existing_sandbox.sandbox_id,
+                    )
+                    success, error = await self._terminate_sandbox_locked(
+                        str(task_id), lease, existing_sandbox
+                    )
+                    if not success:
+                        return existing_sandbox, error
+                    existing_sandbox = None
 
         # Create new sandbox
         if workspace_ref:
@@ -368,32 +543,71 @@ class SandboxManager(metaclass=SingletonMeta):
             timeout=timeout,
             metadata=sandbox_metadata,
         )
+        if sandbox_metadata.get(WORKSPACE_RESTORE_PENDING):
+            # A delayed restore for the previous runtime must never resolve this one.
+            sandbox.container_name = generate_executor_name(
+                sandbox.sandbox_id, uuid.uuid4().hex, sandbox.user_name
+            )
 
-        # Save initial state to Redis
-        self._repository.save_sandbox(sandbox)
+        assert lease is not None
+        owner = (lease.lock_name, lease.owner_token)
+        unavailable = SandboxLifecycleUnavailable(
+            f"Could not publish sandbox {sandbox.sandbox_id} under its lifecycle lease"
+        )
+        if lease.lost.is_set() or not self._repository.save_sandbox(
+            sandbox, lease_owner=owner, reserve=True, previous_runtime=existing_sandbox
+        ):
+            return sandbox, unavailable
+        reservation = replace(sandbox)
 
-        # Start container in background
         try:
-            error = await self._start_sandbox_container(sandbox)
-            if error:
-                if sandbox.status != SandboxStatus.RUNNING:
-                    sandbox.set_failed(error)
-                self._repository.save_sandbox(sandbox)
-                return sandbox, error
+            error = await self._start_sandbox_container(sandbox, lease=lease)
         except Exception as e:
-            error_msg = f"Failed to start container: {str(e)}"
-            logger.error(f"[SandboxManager] {error_msg}", exc_info=True)
-            sandbox.set_failed(error_msg)
-            self._repository.save_sandbox(sandbox)
-            return sandbox, error_msg
+            error = f"Failed to start container: {e}"
+            logger.exception("[SandboxManager] %s", error)
 
-        workspace_error = await self._ensure_sandbox_workspace(sandbox)
-        if workspace_error:
-            sandbox.set_failed(workspace_error)
-            self._repository.save_sandbox(sandbox)
-            return sandbox, workspace_error
+        if lease.lost.is_set():
+            return sandbox, unavailable
+        if error and sandbox.status is not SandboxStatus.RUNNING:
+            sandbox.set_failed(error)
+        else:
+            if error or sandbox.metadata.get(WORKSPACE_RESTORE_PENDING):
+                # Persist the actual runtime identity before crossing the restore boundary.
+                pending = replace(
+                    sandbox,
+                    status=SandboxStatus.PENDING,
+                    base_url=None,
+                    metadata={**sandbox.metadata, WORKSPACE_RESTORE_PENDING: True},
+                )
+                if not self._repository.save_sandbox(
+                    pending, lease_owner=owner, previous_runtime=reservation
+                ):
+                    return sandbox, unavailable
+                reservation = pending
+                sandbox.metadata[WORKSPACE_RESTORE_PENDING] = True
+                self._restoring_tasks.add(sandbox.sandbox_id)
 
-        await self._restore_sandbox_after_create(sandbox)
+            workspace_error = await self._ensure_sandbox_workspace(sandbox)
+            if workspace_error:
+                error = workspace_error
+                sandbox.set_failed(error)
+                sandbox.base_url = None
+            elif not lease.lost.is_set():
+                restored = await self._restore_sandbox_after_create(sandbox)
+                if restored:
+                    sandbox.metadata.pop(WORKSPACE_RESTORE_PENDING, None)
+                elif sandbox.metadata.get(WORKSPACE_RESTORE_PENDING):
+                    error = error or "Workspace archive could not be restored"
+                    sandbox.set_failed(error)
+                    sandbox.base_url = None
+
+        if lease.lost.is_set() or not self._repository.save_sandbox(
+            sandbox, lease_owner=owner, previous_runtime=reservation
+        ):
+            return sandbox, unavailable
+
+        if error:
+            return sandbox, error
 
         logger.info(
             f"[SandboxManager] Sandbox created: sandbox_id={sandbox.sandbox_id}, "
@@ -402,7 +616,40 @@ class SandboxManager(metaclass=SingletonMeta):
 
         return sandbox, None
 
-    async def _start_sandbox_container(self, sandbox: Sandbox) -> Optional[str]:
+    async def _reuse_healthy_sandbox(
+        self,
+        sandbox: Sandbox,
+        base_url: str,
+        lease: _TaskLifecycleLease,
+        timeout: int,
+        metadata: Dict[str, Any],
+        bot_config: Optional[Dict[str, Any]],
+    ) -> Tuple[Sandbox, Optional[str]]:
+        error = await self._ensure_sandbox_workspace(sandbox)
+        if lease.lost.is_set():
+            return sandbox, SANDBOX_LIFECYCLE_LOCK_LOST
+        if error:
+            sandbox.set_failed(error)
+            sandbox.base_url = None
+        else:
+            # A Skill transport failure must not leave a healthy runtime expired.
+            sandbox.extend_timeout(timeout)
+            self._merge_activation_metadata(sandbox, metadata, bot_config)
+            error = await self._prepare_sandbox_skills(sandbox, base_url, metadata)
+
+        # Workspace or skill preparation can outlive the lease while a new owner
+        # creates a replacement. Persist only if both ownership and identity hold.
+        if lease.lost.is_set() or not self._repository.save_sandbox(
+            sandbox, lease_owner=(lease.lock_name, lease.owner_token)
+        ):
+            return sandbox, SandboxLifecycleUnavailable(
+                f"Could not update sandbox {sandbox.sandbox_id} under its lifecycle lease; retry the request"
+            )
+        return sandbox, error
+
+    async def _start_sandbox_container(
+        self, sandbox: Sandbox, *, lease: _TaskLifecycleLease | None = None
+    ) -> Optional[str]:
         """Start the container for a sandbox.
 
         Args:
@@ -418,19 +665,33 @@ class SandboxManager(metaclass=SingletonMeta):
 
         # Build task data for executor
         task_data = self._build_sandbox_task(sandbox, resolved_skills)
+        if sandbox.metadata.get(WORKSPACE_RESTORE_PENDING):
+            task_data.update(executor_name=sandbox.container_name, prepare_only=True)
 
         # Get executor and create container
         executor = ExecutorDispatcher.get_executor(EXECUTOR_DISPATCHER_MODE)
 
-        # Run synchronous executor in thread pool
-        result = await asyncio.to_thread(
-            executor.submit_executor,
-            task_data,
-            None,  # No callback for sandbox creation
-        )
+        if lease is None:
+            result = await asyncio.to_thread(executor.submit_executor, task_data, None)
+        else:
+
+            def submit_if_owned():
+                if lease.lost.is_set() or not self._lifecycle_lock.renew_owned(
+                    lease.lock_name, lease.owner_token, SANDBOX_TASK_LOCK_TTL
+                ):
+                    return None
+                return executor.submit_executor(task_data, None)
+
+            result = await asyncio.to_thread(submit_if_owned)
+            if result is None or lease.lost.is_set():
+                lease.lost.set()
+                return SANDBOX_LIFECYCLE_LOCK_LOST
 
         if result.get("status") != "success":
-            return result.get("error_msg", "Unknown error creating container")
+            error = result.get("error_msg", "Unknown error creating container")
+            if result.get("retryable"):
+                return SandboxLifecycleUnavailable(error)
+            return error
 
         # Get container name
         container_name = result.get("executor_name", sandbox.container_name)
@@ -444,6 +705,8 @@ class SandboxManager(metaclass=SingletonMeta):
 
         # Wait for container to be ready and get base_url
         base_url = await self._wait_for_container_ready(executor, container_name)
+        if lease is not None and lease.lost.is_set():
+            return SANDBOX_LIFECYCLE_LOCK_LOST
         if base_url is None:
             return f"Container {container_name} failed to become ready"
 
@@ -460,27 +723,32 @@ class SandboxManager(metaclass=SingletonMeta):
                 exc_info=True,
             )
 
+        if lease is not None and lease.lost.is_set():
+            return SANDBOX_LIFECYCLE_LOCK_LOST
         sandbox.set_running(base_url)
-        self._repository.save_sandbox(sandbox)
 
         try:
             await self._skill_synchronizer.sync(base_url, task_data, resolved_skills)
         except SandboxSkillSyncError as exc:
+            if lease is not None and lease.lost.is_set():
+                return SANDBOX_LIFECYCLE_LOCK_LOST
             self._record_skill_sync_failure(sandbox, str(exc))
-            self._repository.save_sandbox(sandbox)
             return str(exc)
 
+        if lease is not None and lease.lost.is_set():
+            return SANDBOX_LIFECYCLE_LOCK_LOST
         self._record_skill_sync_success(sandbox, resolved_skills)
-        self._repository.save_sandbox(sandbox)
 
         return None
 
     async def _prepare_sandbox_skills(
-        self, sandbox: Sandbox, base_url: str
+        self, sandbox: Sandbox, base_url: str, activation_metadata: Dict[str, Any]
     ) -> Optional[str]:
         """Synchronize newly active Skills before reusing a running sandbox."""
         try:
-            resolved = await self._skill_synchronizer.resolve(sandbox)
+            resolved = await self._skill_synchronizer.resolve(
+                sandbox, activation_metadata=activation_metadata
+            )
             desired_fingerprint = resolved.fingerprint
             if sandbox.metadata.get("synced_skill_fingerprint") == desired_fingerprint:
                 self._record_skill_sync_success(sandbox, resolved)
@@ -693,7 +961,11 @@ class SandboxManager(metaclass=SingletonMeta):
         return task
 
     async def get_sandbox(
-        self, sandbox_id: str, check_health: bool = True
+        self,
+        sandbox_id: str,
+        check_health: bool = True,
+        *,
+        expected_runtime: Sandbox | None = None,
     ) -> Optional[Sandbox]:
         """Get sandbox by sandbox_id.
 
@@ -707,13 +979,32 @@ class SandboxManager(metaclass=SingletonMeta):
         Returns:
             Sandbox if found, None otherwise
         """
-        sandbox = self._repository.load_sandbox(sandbox_id)
-        if sandbox is None:
+        try:
+            sandbox = self._repository.load_sandbox(
+                sandbox_id, require_definitive_result=True
+            )
+        except Exception as exc:
+            logger.warning(
+                "Could not load sandbox %s: %s", sandbox_id, type(exc).__name__
+            )
             return None
+        if (
+            sandbox is None
+            or sandbox.is_restore_only_record
+            or (
+                expected_runtime is not None
+                and not self._same_sandbox_runtime(expected_runtime, sandbox)
+            )
+        ):
+            return None
+        if sandbox.status in (SandboxStatus.TERMINATING, SandboxStatus.TERMINATED):
+            return sandbox
 
         # Optionally check health via HTTP
         if check_health and sandbox.base_url:
-            is_healthy = self._health_checker.check_health_sync(sandbox.base_url)
+            is_healthy = await asyncio.to_thread(
+                self._health_checker.check_health_sync, sandbox.base_url
+            )
             if not is_healthy:
                 logger.info(
                     "[SandboxManager] Sandbox health check failed; cleaning stale "
@@ -722,89 +1013,315 @@ class SandboxManager(metaclass=SingletonMeta):
                     sandbox.container_name,
                     sandbox.base_url,
                 )
-                await self._cleanup_dead_sandbox(sandbox)
+                return await self._recheck_unhealthy_sandbox(sandbox, expected_runtime)
+            current = self._repository.load_sandbox(sandbox_id)
+            if (
+                current is None
+                or current.is_restore_only_record
+                or not self._same_sandbox_runtime(sandbox, current)
+            ):
                 return None
+            return current
 
         return sandbox
 
-    async def _cleanup_dead_sandbox(self, sandbox: Sandbox) -> None:
-        """Clean up a sandbox whose container is no longer alive.
-
-        This is called when health check fails for an existing sandbox.
-        It removes the sandbox from Redis so a new one can be created.
-
-        Args:
-            sandbox: Sandbox to clean up
-        """
+    async def _recheck_unhealthy_sandbox(
+        self, sandbox: Sandbox, expected_runtime: Sandbox | None
+    ) -> Sandbox | None:
+        """Recheck the selected runtime under the same lease used by uploads."""
+        sandbox_id = sandbox.sandbox_id
+        lease = await self._try_acquire_task_lifecycle_lease(sandbox_id)
+        if lease is None:
+            return None
         try:
-            sandbox_id = sandbox.sandbox_id
-
-            # Try to delete container (might already be gone)
-            try:
-                executor = ExecutorDispatcher.get_executor(EXECUTOR_DISPATCHER_MODE)
-                executor.delete_executor(sandbox.container_name)
-            except Exception:
-                pass  # Container might already be deleted
-
-            # Remove from Redis
-            self._repository.delete_sandbox(sandbox_id)
-
-            logger.info(
-                f"[SandboxManager] Cleaned up dead sandbox: sandbox_id={sandbox_id}"
+            current = self._repository.load_sandbox(sandbox_id)
+            if current is None or current.is_restore_only_record:
+                return None
+            if not self._same_sandbox_runtime(sandbox, current):
+                if expected_runtime is not None:
+                    return None
+                return (
+                    await self.get_sandbox(
+                        sandbox_id, check_health=False, expected_runtime=current
+                    )
+                    if current.base_url
+                    and await asyncio.to_thread(
+                        self._health_checker.check_health_sync, current.base_url
+                    )
+                    else None
+                )
+            if current.base_url and await asyncio.to_thread(
+                self._health_checker.check_health_sync, current.base_url
+            ):
+                return await self.get_sandbox(
+                    sandbox_id, check_health=False, expected_runtime=current
+                )
+            success, reason = await self._terminate_sandbox_locked(
+                sandbox_id, lease, current
             )
-        except Exception as e:
-            logger.error(f"[SandboxManager] Error cleaning up dead sandbox: {e}")
+            if not success:
+                logger.warning(
+                    "Could not clean up unhealthy sandbox %s: %s", sandbox_id, reason
+                )
+            return None
+        finally:
+            await self._release_task_lifecycle_lease(lease)
 
-    async def terminate_sandbox(self, sandbox_id: str) -> Tuple[bool, str]:
-        """Terminate a sandbox.
+    async def terminate_sandbox(
+        self, sandbox_id: str, *, expected_runtime: Sandbox | None = None
+    ) -> Tuple[bool, str]:
+        """Terminate the selected runtime while holding its lifecycle lease."""
+        try:
+            sandbox_id = str(int(sandbox_id))
+        except ValueError:
+            return False, SandboxRuntimeNotFound(f"Sandbox {sandbox_id} not found")
+        lease, error = await self._acquire_task_lifecycle_lease(sandbox_id)
+        if lease is None:
+            return False, error or SandboxLifecycleUnavailable(
+                "Sandbox lifecycle coordination is unavailable"
+            )
+        try:
+            return await self._terminate_sandbox_locked(
+                sandbox_id, lease, expected_runtime
+            )
+        finally:
+            await self._release_task_lifecycle_lease(lease)
 
-        Args:
-            sandbox_id: Sandbox ID (which is task_id as string)
+    async def _terminate_sandbox_locked(
+        self,
+        sandbox_id: str,
+        lease: _TaskLifecycleLease,
+        expected_runtime: Sandbox | None = None,
+        archive: _SandboxArchiveOutcome | None = None,
+        *,
+        retain_session: bool = False,
+    ) -> Tuple[bool, str]:
+        try:
+            sandbox = self._repository.load_sandbox(
+                sandbox_id, require_definitive_result=True
+            )
+        except Exception as exc:
+            logger.warning(
+                "Could not verify sandbox %s for termination: %s",
+                sandbox_id,
+                type(exc).__name__,
+            )
+            return False, SandboxLifecycleUnavailable("Sandbox storage is unavailable")
+        if sandbox is None or (
+            expected_runtime is not None
+            and not self._same_sandbox_runtime(expected_runtime, sandbox)
+        ):
+            return False, SandboxRuntimeNotFound(f"Sandbox {sandbox_id} not found")
 
-        Returns:
-            Tuple of (success, message)
-        """
-        sandbox = self._repository.load_sandbox(sandbox_id)
-        if sandbox is None:
-            return False, f"Sandbox {sandbox_id} not found"
-
-        if sandbox.status in [SandboxStatus.TERMINATED, SandboxStatus.TERMINATING]:
+        if sandbox.status is SandboxStatus.TERMINATED:
+            if sandbox.is_restore_only_record and not retain_session:
+                return False, SandboxRuntimeNotFound(f"Sandbox {sandbox_id} not found")
             return True, f"Sandbox {sandbox_id} already terminated"
 
         logger.info(f"[SandboxManager] Terminating sandbox: {sandbox_id}")
 
-        # Mark as terminating
-        sandbox.set_terminating()
-        self._repository.save_sandbox(sandbox)
+        if not self._prepare_sandbox_termination(sandbox, lease, archive):
+            return False, SandboxLifecycleUnavailable(
+                f"Could not mark sandbox {sandbox_id} as terminating"
+            )
 
-        # Delete container
+        def delete() -> Tuple[bool, str]:
+            if not sandbox.cleanup_container_removed and (
+                not self._delete_sandbox_container(sandbox, lease)
+                or not self._record_container_removal(sandbox, lease)
+            ):
+                return False, SandboxLifecycleUnavailable(
+                    f"Could not delete sandbox {sandbox_id}"
+                )
+            if retain_session:
+                # Reserve the replacement without losing the restore obligation.
+                return True, f"Sandbox {sandbox_id} runtime removed"
+            if not self._repository.delete_sandbox_if_current(
+                sandbox_id, sandbox, lease_owner=(lease.lock_name, lease.owner_token)
+            ):
+                return False, SandboxLifecycleUnavailable(
+                    f"Could not clear sandbox {sandbox_id} metadata"
+                )
+            return True, f"Sandbox {sandbox_id} terminated successfully"
+
+        return await self._await_sandbox_deletion(delete)
+
+    def _prepare_sandbox_termination(
+        self,
+        sandbox: Sandbox,
+        lease: _TaskLifecycleLease,
+        archive: _SandboxArchiveOutcome | None = None,
+        *,
+        require_definitive_result: bool = False,
+    ) -> bool:
+        archive_name = (
+            archive.name
+            if archive
+            in (_SandboxArchiveOutcome.ARCHIVED, _SandboxArchiveOutcome.EMPTY)
+            else sandbox.cleanup_archive
+        )
+        if (
+            sandbox.status is SandboxStatus.TERMINATING
+            and sandbox.cleanup_archive == archive_name
+        ):
+            return True
+        sandbox.set_terminating()
+        sandbox.cleanup_archive = archive_name
+        return self._repository.save_sandbox(
+            sandbox,
+            lease_owner=(lease.lock_name, lease.owner_token),
+            require_definitive_result=require_definitive_result,
+        )
+
+    def _record_container_removal(
+        self,
+        sandbox: Sandbox,
+        lease: _TaskLifecycleLease,
+        *,
+        require_definitive_result: bool = False,
+    ) -> bool:
+        """Record removal after the old runtime's callback binding was revoked."""
+        sandbox.cleanup_container_removed = True
+        return self._repository.save_sandbox(
+            sandbox,
+            lease_owner=(lease.lock_name, lease.owner_token),
+            require_definitive_result=require_definitive_result,
+        )
+
+    @staticmethod
+    async def _await_sandbox_deletion(
+        delete: Callable[[], _LifecycleResult],
+    ) -> _LifecycleResult:
+        return await SandboxManager._await_lifecycle_operation(
+            asyncio.to_thread(delete)
+        )
+
+    @staticmethod
+    async def _await_lifecycle_operation(
+        operation: Awaitable[_LifecycleResult],
+    ) -> _LifecycleResult:
+        """Keep the caller's lease until the worker finishes, even if cancelled twice."""
+        worker = asyncio.ensure_future(operation)
+        cancelled = False
+        while not worker.done():
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                cancelled = True
+        result = worker.result()
+        if cancelled:
+            raise asyncio.CancelledError
+        return result
+
+    def _delete_sandbox_container(
+        self, sandbox: Sandbox, lease: _TaskLifecycleLease
+    ) -> bool:
         try:
+            if not self._renew_deletion_lease(lease):
+                return False
+            task_id = int(sandbox.sandbox_id)
+            binding = self._sandbox_cleanup_binding(task_id)
             executor = ExecutorDispatcher.get_executor(EXECUTOR_DISPATCHER_MODE)
-            result = executor.delete_executor(sandbox.container_name)
+            target = self._docker_sandbox_deletion_target(
+                executor, sandbox.container_name, binding
+            )
+            result = executor.delete_executor(
+                sandbox.container_name,
+                can_delete=lambda: self._renew_deletion_lease(lease),
+                **target,
+            )
 
             # Fallback: if pod not found by name, try to delete by task_id label
-            if result.get("status") == "not_found":
+            if not target and result.get("status") == "not_found":
+                if not self._renew_deletion_lease(lease):
+                    return False
                 logger.info(
                     f"[SandboxManager] Pod not found by name '{sandbox.container_name}', "
-                    f"trying to delete by task_id: {sandbox_id}"
+                    f"trying to delete by task_id: {sandbox.sandbox_id}"
                 )
-                result = executor.delete_executor_by_task_id(sandbox_id)
+                result = executor.delete_executor_by_task_id(
+                    str(int(sandbox.sandbox_id)),
+                    sandbox_only=True,
+                    can_delete=lambda: self._renew_deletion_lease(lease),
+                )
 
             if result.get("status") not in ("success", "not_found"):
                 logger.warning(
                     f"[SandboxManager] Failed to delete container: {result.get('error_msg')}"
                 )
+                return False
+            return self._revoke_sandbox_cleanup_binding(
+                task_id, binding, lease, result, sandbox.container_name
+            )
         except Exception as e:
             logger.warning(f"[SandboxManager] Error deleting container: {e}")
+            return False
 
-        # Mark as terminated
-        sandbox.set_terminated()
+    @staticmethod
+    def _docker_sandbox_deletion_target(
+        executor: Any, container_name: str, binding: dict[str, Any]
+    ) -> dict[str, str]:
+        container_id = binding.get("container_id")
+        if (
+            isinstance(executor, DockerExecutor)
+            and container_id
+            and binding.get("executor_name") == container_name
+        ):
+            return {"expected_container_id": container_id}
+        return {}
 
-        # Clean up Redis storage via repository
-        self._repository.delete_sandbox(sandbox_id)
+    def _sandbox_cleanup_binding(self, task_id: int) -> dict[str, Any]:
+        return (
+            self._repository.load_executor_binding_full(
+                task_id, sandbox=True, include_expired_owner=True
+            )
+            or {}
+        )
 
-        logger.info(f"[SandboxManager] Sandbox terminated: {sandbox_id}")
-        return True, f"Sandbox {sandbox_id} terminated successfully"
+    def _revoke_sandbox_cleanup_binding(
+        self,
+        task_id: int,
+        binding: dict[str, Any],
+        lease: _TaskLifecycleLease,
+        removal: Dict[str, Any] | None = None,
+        container_name: str | None = None,
+        *,
+        require_definitive_result: bool = False,
+    ) -> bool:
+        if lease.lost.is_set():
+            return False
+        if binding and removal:
+            binding_name = binding.get("executor_name")
+            confirmed = removal.get("confirmed_container_ids")
+            if confirmed:
+                removed_id = confirmed.get(binding_name)
+                if not removed_id:
+                    return False
+            else:
+                removed_id = removal.get("container_id")
+                if removed_id and container_name and binding_name != container_name:
+                    return False
+            if removed_id and binding.get("container_id") not in (None, removed_id):
+                return False
+        revoked = self._repository.revoke_executor_binding(
+            task_id,
+            expected_executor_name=binding.get("executor_name") or "",
+            expected_callback_token=binding.get("callback_token") or "",
+            expected_container_id=binding.get("container_id") or "",
+            expect_missing=not binding,
+            sandbox=True,
+            lease_owner=(lease.lock_name, lease.owner_token),
+        )
+        if revoked is None and require_definitive_result:
+            raise ExecutionStorageUnavailable(
+                "Could not revoke sandbox executor binding"
+            )
+        return revoked is True
+
+    def _renew_deletion_lease(self, lease: _TaskLifecycleLease) -> bool:
+        return not lease.lost.is_set() and self._lifecycle_lock.renew_owned(
+            lease.lock_name, lease.owner_token, SANDBOX_TASK_LOCK_TTL
+        )
 
     async def cleanup_stale_sandboxes(
         self,
@@ -813,8 +1330,8 @@ class SandboxManager(metaclass=SingletonMeta):
         dry_run: bool = False,
     ) -> Dict[str, Any]:
         """Clean up sandboxes inactive longer than inactive_hours."""
-        now = time.time()
         max_age_seconds = inactive_hours * 3600
+        cutoff = time.time() - max_age_seconds
         result: Dict[str, Any] = {
             "target": "sandboxes",
             "inactive_hours": inactive_hours,
@@ -833,18 +1350,9 @@ class SandboxManager(metaclass=SingletonMeta):
                 )
                 continue
 
-            inactive_seconds = now - sandbox.last_activity_at
-            if inactive_seconds < max_age_seconds:
-                eligible_at = sandbox.last_activity_at + max_age_seconds
+            if sandbox.last_activity_at > cutoff:
                 result["skipped"].append(
-                    {
-                        "sandbox_id": sandbox.sandbox_id,
-                        "reason": "not_stale",
-                        "last_activity_at": self._format_timestamp(
-                            sandbox.last_activity_at
-                        ),
-                        "eligible_after": self._format_timestamp(eligible_at),
-                    }
+                    self._recent_sandbox_cleanup_result(sandbox, max_age_seconds)
                 )
                 continue
 
@@ -854,12 +1362,48 @@ class SandboxManager(metaclass=SingletonMeta):
                 )
                 continue
 
-            if not await self._archive_sandbox_before_cleanup(sandbox):
+            archive = (
+                await self._archive_sandbox_before_cleanup(sandbox)
+                if not sandbox.cleanup_container_removed or sandbox.cleanup_archive
+                else None
+            )
+            if archive is _SandboxArchiveOutcome.FAILED:
                 result["failed"].append(
                     {"sandbox_id": sandbox.sandbox_id, "reason": "archive_failed"}
                 )
                 continue
-            success, message = await self.terminate_sandbox(sandbox.sandbox_id)
+
+            lease = await self._try_acquire_task_lifecycle_lease(sandbox_id)
+            if lease is None:
+                result["skipped"].append(
+                    {"sandbox_id": sandbox_id, "reason": "lifecycle_busy"}
+                )
+                continue
+
+            try:
+                # The archive does not hold the lease. Validate again before deletion.
+                refreshed = self._repository.load_sandbox(sandbox_id)
+                if refreshed is None:
+                    result["skipped"].append(
+                        {"sandbox_id": sandbox_id, "reason": "sandbox_not_found"}
+                    )
+                    continue
+                if not self._same_sandbox_runtime(sandbox, refreshed):
+                    result["skipped"].append(
+                        {"sandbox_id": sandbox_id, "reason": "sandbox_replaced"}
+                    )
+                    continue
+                if refreshed.last_activity_at > cutoff:
+                    result["skipped"].append(
+                        self._recent_sandbox_cleanup_result(refreshed, max_age_seconds)
+                    )
+                    continue
+                success, message = await self._terminate_sandbox_locked(
+                    sandbox_id, lease, refreshed, archive
+                )
+            finally:
+                await self._release_task_lifecycle_lease(lease)
+
             if success:
                 result["deleted"].append(
                     {
@@ -878,6 +1422,25 @@ class SandboxManager(metaclass=SingletonMeta):
 
         return result
 
+    def _recent_sandbox_cleanup_result(
+        self, sandbox: Sandbox, max_age_seconds: float
+    ) -> Dict[str, str]:
+        return {
+            "sandbox_id": sandbox.sandbox_id,
+            "reason": "not_stale",
+            "last_activity_at": self._format_timestamp(sandbox.last_activity_at),
+            "eligible_after": self._format_timestamp(
+                sandbox.last_activity_at + max_age_seconds
+            ),
+        }
+
+    @staticmethod
+    def _same_sandbox_runtime(previous: Sandbox, current: Sandbox) -> bool:
+        return (
+            previous.created_at == current.created_at
+            and previous.container_name == current.container_name
+        )
+
     async def cleanup_sandbox_by_task_id(
         self,
         *,
@@ -888,7 +1451,6 @@ class SandboxManager(metaclass=SingletonMeta):
     ) -> Dict[str, Any]:
         """Clean up one sandbox runtime by task ID without an age threshold."""
         sandbox_id = str(task_id)
-        sandbox = self._repository.load_sandbox(sandbox_id)
         result: Dict[str, Any] = {
             "target": "sandbox",
             "task_id": task_id,
@@ -896,66 +1458,234 @@ class SandboxManager(metaclass=SingletonMeta):
             "dry_run": dry_run,
             "archive_before_delete": archive_before_delete,
             "delete_on_archive_failure": delete_on_archive_failure,
-            "sandbox_found": sandbox is not None,
+            "sandbox_found": False,
             "deleted": False,
             "redis_cleared": False,
             "archived": False,
             "delete_attempts": [],
         }
+        try:
+            sandbox = self._repository.load_sandbox(
+                sandbox_id, require_definitive_result=True
+            )
+        except Exception as error:
+            logger.warning(
+                "Could not verify sandbox %s for cleanup: %s",
+                sandbox_id,
+                type(error).__name__,
+            )
+            return {**result, "skipped": True, "reason": "sandbox_lookup_failed"}
 
         if sandbox is not None:
+            result["sandbox_found"] = True
             result["container_name"] = sandbox.container_name
             result["status"] = sandbox.status.value
 
         if dry_run:
             return {**result, "skipped": True, "reason": "dry_run"}
 
-        if sandbox is not None and archive_before_delete:
-            result["archived"] = await self._archive_sandbox_before_cleanup(sandbox)
-            if not result["archived"] and not delete_on_archive_failure:
-                logger.warning(
-                    "[SandboxManager] Skipping sandbox deletion after archive "
-                    "failure: task_id=%s",
-                    task_id,
-                )
-                return {**result, "skipped": True, "reason": "archive_failed"}
-
         try:
+            lease = await self._try_acquire_task_lifecycle_lease(
+                sandbox_id, require_definitive_result=True
+            )
+        except DistributedLockUnavailableError:
+            return {**result, "skipped": True, "reason": "sandbox_storage_unavailable"}
+        if lease is None:
+            return {**result, "skipped": True, "reason": "lifecycle_busy"}
+        try:
+            try:
+                current = self._repository.load_sandbox(
+                    sandbox_id, require_definitive_result=True
+                )
+            except Exception as error:
+                logger.warning(
+                    "Could not recheck sandbox %s for cleanup: %s",
+                    sandbox_id,
+                    type(error).__name__,
+                )
+                return {**result, "skipped": True, "reason": "sandbox_lookup_failed"}
+            if (sandbox is None) != (current is None) or (
+                sandbox is not None
+                and current is not None
+                and not self._same_sandbox_runtime(sandbox, current)
+            ):
+                return {**result, "skipped": True, "reason": "sandbox_replaced"}
+            if current is not None:
+                if current.status is SandboxStatus.TERMINATED:
+                    return {**result, "deleted": True, "reason": "already_terminated"}
+                archive = None
+                if archive_before_delete and (
+                    not current.cleanup_container_removed or current.cleanup_archive
+                ):
+                    archive = await self._archive_sandbox_before_cleanup(current)
+                    result["archived"] = archive is _SandboxArchiveOutcome.ARCHIVED
+                    if (
+                        archive is _SandboxArchiveOutcome.FAILED
+                        and not delete_on_archive_failure
+                    ):
+                        return {**result, "skipped": True, "reason": "archive_failed"}
+                    refreshed = self._repository.load_sandbox(sandbox_id)
+                    if refreshed is None or not self._same_sandbox_runtime(
+                        current, refreshed
+                    ):
+                        return {**result, "skipped": True, "reason": "sandbox_replaced"}
+                    if refreshed.last_activity_at != current.last_activity_at:
+                        return {
+                            **result,
+                            "skipped": True,
+                            "reason": "sandbox_became_active",
+                        }
+                    current = refreshed
+                if not self._prepare_sandbox_termination(
+                    current, lease, archive, require_definitive_result=True
+                ):
+                    reason = (
+                        "sandbox_storage_unavailable"
+                        if lease.storage_unavailable
+                        else "delete_failed"
+                    )
+                    return {**result, "skipped": True, "reason": reason}
+            cleanup = await self._await_sandbox_deletion(
+                lambda: self._delete_task_sandbox(sandbox_id, current, lease, result)
+            )
+            if lease.storage_unavailable and not cleanup["redis_cleared"]:
+                return {
+                    **cleanup,
+                    "skipped": True,
+                    "reason": "sandbox_storage_unavailable",
+                }
+            return cleanup
+        except ExecutionStorageUnavailable:
+            return {**result, "skipped": True, "reason": "sandbox_storage_unavailable"}
+        finally:
+            await self._release_task_lifecycle_lease(lease)
+
+    def _delete_task_sandbox(
+        self,
+        sandbox_id: str,
+        sandbox: Sandbox | None,
+        lease: _TaskLifecycleLease,
+        result: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        try:
+            if sandbox is not None and sandbox.cleanup_container_removed:
+                result["redis_cleared"] = self._repository.delete_sandbox_if_current(
+                    sandbox_id,
+                    sandbox,
+                    lease_owner=(lease.lock_name, lease.owner_token),
+                    require_definitive_result=True,
+                )
+                return {
+                    **result,
+                    "skipped": not result["redis_cleared"],
+                    "reason": (
+                        "sandbox_metadata_cleared"
+                        if result["redis_cleared"]
+                        else "delete_failed"
+                    ),
+                }
+            if not self._renew_deletion_lease(lease):
+                return {**result, "skipped": True, "reason": "lifecycle_busy"}
+            task_id = int(sandbox_id)
+            tracked = (
+                sandbox is not None
+                or self._repository.get_sandbox_activity_score(sandbox_id) is not None
+            )
+            binding = self._sandbox_cleanup_binding(task_id) if tracked else {}
             executor = ExecutorDispatcher.get_executor(EXECUTOR_DISPATCHER_MODE)
-            direct_delete_status = None
+            container_name = sandbox.container_name if sandbox is not None else None
+            delete_status = None
+            target = {}
             if sandbox is not None and sandbox.container_name:
-                direct_delete_status = executor.delete_executor(sandbox.container_name)
+                target = self._docker_sandbox_deletion_target(
+                    executor, sandbox.container_name, binding
+                )
+                delete_status = executor.delete_executor(
+                    sandbox.container_name,
+                    can_delete=lambda: self._renew_deletion_lease(lease),
+                    **target,
+                )
                 result["delete_attempts"].append(
                     {
                         "mode": "container_name",
-                        "container_name": sandbox.container_name,
-                        "result": direct_delete_status,
+                        "container_name": container_name,
+                        "result": delete_status,
                     }
                 )
 
             if (
-                not direct_delete_status
-                or direct_delete_status.get("status") != "success"
+                not target
+                and not lease.lost.is_set()
+                and (not delete_status or delete_status.get("status") != "success")
             ):
-                fallback_delete_status = executor.delete_executor_by_task_id(sandbox_id)
+                if not self._renew_deletion_lease(lease):
+                    return {**result, "skipped": True, "reason": "lifecycle_busy"}
+                fallback = executor.delete_executor_by_task_id(
+                    sandbox_id,
+                    sandbox_only=True,
+                    can_delete=lambda: self._renew_deletion_lease(lease),
+                )
                 result["delete_attempts"].append(
                     {
                         "mode": "task_id",
                         "task_id": sandbox_id,
-                        "result": fallback_delete_status,
+                        "result": fallback,
                     }
                 )
-                delete_status = fallback_delete_status
-            else:
-                delete_status = direct_delete_status
-
+                # Confirm the exact target when label-based cleanup follows a
+                # failed named deletion.
+                named_status = (delete_status or {}).get("status")
+                fallback_status = (fallback or {}).get("status")
+                if (
+                    named_status in {None, "not_found"}
+                    or (named_status == "unauthorized" and fallback_status == "success")
+                    or (
+                        fallback_status in {"success", "not_found"}
+                        and (
+                            container_name in fallback.get("deleted_containers", [])
+                            or container_name in fallback.get("absent_containers", [])
+                        )
+                    )
+                ):
+                    delete_status = fallback
             result["delete_result"] = delete_status
-            result["deleted"] = delete_status.get("status") == "success"
+            status = (delete_status or {}).get("status")
+            result["deleted"] = status == "success"
+            if status in ("success", "not_found"):
+                result["redis_cleared"] = (
+                    (
+                        not tracked
+                        or self._revoke_sandbox_cleanup_binding(
+                            task_id,
+                            binding,
+                            lease,
+                            delete_status,
+                            container_name,
+                            require_definitive_result=True,
+                        )
+                    )
+                    and (
+                        sandbox is None
+                        or self._record_container_removal(
+                            sandbox, lease, require_definitive_result=True
+                        )
+                    )
+                ) and self._repository.delete_sandbox_if_current(
+                    sandbox_id,
+                    sandbox,
+                    lease_owner=(lease.lock_name, lease.owner_token),
+                    require_definitive_result=True,
+                )
+        except (
+            ExecutionStorageUnavailable,
+            RedisError,
+            DistributedLockUnavailableError,
+        ):
+            return {**result, "skipped": True, "reason": "sandbox_storage_unavailable"}
         except Exception as e:
             result["delete_result"] = {"status": "failed", "error_msg": str(e)}
 
-        result["redis_cleared"] = self._repository.delete_sandbox(sandbox_id)
-        if result["deleted"]:
+        if result["deleted"] and result["redis_cleared"]:
             result["skipped"] = False
             result["reason"] = "sandbox_deleted"
         elif result["redis_cleared"]:
@@ -965,29 +1695,74 @@ class SandboxManager(metaclass=SingletonMeta):
             result["skipped"] = True
             result["reason"] = "delete_failed"
 
+        delete_result = result.get("delete_result") or {}
+        runtime_status = delete_result.get("status")
+        if runtime_status not in {"success", "not_found"}:
+            return {**result, "skipped": False, "reason": "delete_failed"}
+
+        # Reuse the fenced cleanup outcome, including storage failures.
+        # A second unconditional delete here could remove a replacement session.
+        if not result["redis_cleared"]:
+            return {
+                **result,
+                "skipped": True,
+                "reason": (
+                    "sandbox_metadata_cleanup_failed"
+                    if sandbox is None
+                    else "delete_failed"
+                ),
+            }
+
+        if result["deleted"]:
+            result["reason"] = "sandbox_deleted"
+        else:
+            result["reason"] = "sandbox_metadata_cleared"
+        result["skipped"] = False
         return result
 
-    async def _archive_sandbox_before_cleanup(self, sandbox: Sandbox) -> bool:
-        """Request backend to archive a sandbox runtime before deletion."""
+    async def _archive_sandbox_before_cleanup(
+        self, sandbox: Sandbox
+    ) -> _SandboxArchiveOutcome:
+        """Request a backup and distinguish an empty sandbox from a failure."""
+        if sandbox.metadata.get(WORKSPACE_RESTORE_PENDING):
+            # Cleanup must preserve the prior archive over any partial restore.
+            return _SandboxArchiveOutcome.EMPTY
+        if sandbox.cleanup_archive == _SandboxArchiveOutcome.ARCHIVED.name:
+            return _SandboxArchiveOutcome.ARCHIVED
+        if sandbox.cleanup_archive == _SandboxArchiveOutcome.EMPTY.name:
+            return _SandboxArchiveOutcome.EMPTY
         task_id = sandbox.metadata.get("task_id")
         if task_id is None:
             logger.info(
                 "[SandboxManager] Skipping sandbox archive without task_id: %s",
                 sandbox.sandbox_id,
             )
-            return False
+            return _SandboxArchiveOutcome.FAILED
 
         url = (
             f"{TASK_API_DOMAIN.rstrip('/')}/api/internal/workspace-archives/"
             f"{task_id}/archive-sandbox"
         )
         payload = self._build_sandbox_archive_payload(sandbox)
-        return await self._post_workspace_archive_callback(
+        data = await self._post_workspace_archive_callback(
             url=url,
             payload=payload,
             action="archive",
             sandbox=sandbox,
         )
+        if data is None or data.get("success") is not True:
+            return _SandboxArchiveOutcome.FAILED
+        archive = data.get("archive")
+        if "archive" in data and archive is None:
+            return _SandboxArchiveOutcome.EMPTY
+        storage_key = archive.get("storageKey") if isinstance(archive, dict) else None
+        if isinstance(storage_key, str) and storage_key.strip():
+            return _SandboxArchiveOutcome.ARCHIVED
+        logger.warning(
+            "[SandboxManager] Invalid archive result for sandbox %s",
+            sandbox.sandbox_id,
+        )
+        return _SandboxArchiveOutcome.FAILED
 
     async def _restore_sandbox_after_create(self, sandbox: Sandbox) -> bool:
         """Request backend to restore a sandbox runtime after creation."""
@@ -1000,12 +1775,13 @@ class SandboxManager(metaclass=SingletonMeta):
             f"{task_id}/restore-sandbox"
         )
         payload = self._build_sandbox_archive_payload(sandbox)
-        return await self._post_workspace_archive_callback(
+        data = await self._post_workspace_archive_callback(
             url=url,
             payload=payload,
             action="restore",
             sandbox=sandbox,
         )
+        return data is not None and data.get("success") is True
 
     @trace_async(
         span_name="sandbox.ensure_workspace",
@@ -1081,7 +1857,7 @@ class SandboxManager(metaclass=SingletonMeta):
         payload: Dict[str, str],
         action: str,
         sandbox: Sandbox,
-    ) -> bool:
+    ) -> Dict[str, Any] | None:
         """Post a sandbox archive/restore request to backend without raising."""
         try:
             async with httpx.AsyncClient(timeout=130.0) as client:
@@ -1101,7 +1877,7 @@ class SandboxManager(metaclass=SingletonMeta):
                         sandbox.sandbox_id,
                         data,
                     )
-                return success
+                return data if success else None
         except httpx.HTTPStatusError as exc:
             logger.warning(
                 "[SandboxManager] Sandbox %s callback failed sandbox_id=%s "
@@ -1111,7 +1887,7 @@ class SandboxManager(metaclass=SingletonMeta):
                 exc.response.status_code,
                 exc.response.text[:500],
             )
-            return False
+            return None
         except Exception as exc:
             logger.warning(
                 "[SandboxManager] Sandbox %s callback error sandbox_id=%s error=%s",
@@ -1119,7 +1895,7 @@ class SandboxManager(metaclass=SingletonMeta):
                 sandbox.sandbox_id,
                 exc,
             )
-            return False
+            return None
 
     def _normalize_sandbox_id(self, sandbox_id: Any) -> str:
         """Normalize Redis sandbox IDs to strings."""
@@ -1132,7 +1908,11 @@ class SandboxManager(metaclass=SingletonMeta):
         return datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
 
     async def keep_alive(
-        self, sandbox_id: str, additional_timeout: Optional[int] = None
+        self,
+        sandbox_id: str,
+        additional_timeout: Optional[int] = None,
+        *,
+        expected_runtime: Sandbox | None = None,
     ) -> Tuple[Optional[Sandbox], Optional[str]]:
         """Extend sandbox timeout.
 
@@ -1145,25 +1925,122 @@ class SandboxManager(metaclass=SingletonMeta):
         """
         if additional_timeout is None:
             additional_timeout = self._config.timeout.sandbox_default
+        if expected_runtime is None:
+            try:
+                sandbox_id = str(int(sandbox_id))
+            except ValueError:
+                return None, SandboxRuntimeNotFound(f"Sandbox {sandbox_id} not found")
+            try:
+                expected_runtime = self._repository.load_sandbox(
+                    sandbox_id, require_definitive_result=True
+                )
+            except Exception:
+                return None, SandboxLifecycleUnavailable(
+                    "Sandbox storage is unavailable"
+                )
+            if expected_runtime is None or expected_runtime.is_restore_only_record:
+                return None, SandboxRuntimeNotFound(f"Sandbox {sandbox_id} not found")
+        sandbox, error = await self.refresh_sandbox_activity(
+            sandbox_id,
+            expected_runtime=expected_runtime,
+            additional_timeout=additional_timeout,
+            require_active=True,
+        )
+        if sandbox is not None:
+            logger.info(
+                "[SandboxManager] Sandbox keep-alive: %s, new expiry=%s",
+                sandbox_id,
+                sandbox.expires_at,
+            )
+        return sandbox, error
 
-        sandbox = self._repository.load_sandbox(sandbox_id)
-        if sandbox is None:
-            return None, f"Sandbox {sandbox_id} not found"
+    async def refresh_sandbox_activity(
+        self,
+        sandbox_id: str,
+        *,
+        expected_runtime: Sandbox | None = None,
+        additional_timeout: int | None = None,
+        require_active: bool = False,
+    ) -> Tuple[Optional[Sandbox], Optional[str]]:
+        """Persist activity only while the current runtime is protected from cleanup."""
+        lease, error = await self._acquire_task_lifecycle_lease(sandbox_id)
+        if lease is None:
+            return None, error
+        try:
+            return self._refresh_sandbox_activity_locked(
+                sandbox_id,
+                lease=lease,
+                expected_runtime=expected_runtime,
+                additional_timeout=additional_timeout,
+                require_active=require_active,
+            )
+        finally:
+            await self._release_task_lifecycle_lease(lease)
 
-        if not sandbox.is_active():
+    @asynccontextmanager
+    async def sandbox_workspace_write(self, sandbox: Sandbox) -> AsyncIterator[None]:
+        """Keep a proxied workspace write ordered with cleanup snapshots."""
+        sandbox_id = sandbox.sandbox_id
+        lease, error = await self._acquire_task_lifecycle_lease(sandbox_id)
+        if lease is None:
+            raise SandboxWorkspaceWriteUnavailable(error)
+        try:
+            active, error = self._refresh_sandbox_activity_locked(
+                sandbox_id, lease=lease, expected_runtime=sandbox, require_active=False
+            )
+            if active is None:
+                raise SandboxWorkspaceWriteUnavailable(error)
+            yield
+            active, error = self._refresh_sandbox_activity_locked(
+                sandbox_id, lease=lease, expected_runtime=sandbox, require_active=False
+            )
+            if active is None:
+                raise SandboxWorkspaceWriteUnavailable(error)
+        finally:
+            await self._release_task_lifecycle_lease(lease)
+
+    def _refresh_sandbox_activity_locked(
+        self,
+        sandbox_id: str,
+        *,
+        lease: _TaskLifecycleLease,
+        expected_runtime: Sandbox | None,
+        additional_timeout: int | None = None,
+        require_active: bool,
+    ) -> Tuple[Optional[Sandbox], Optional[str]]:
+        try:
+            sandbox = self._repository.load_sandbox(
+                sandbox_id, require_definitive_result=True
+            )
+        except Exception:
+            return None, SandboxLifecycleUnavailable("Sandbox storage is unavailable")
+        if lease.lost.is_set():
+            return None, SANDBOX_LIFECYCLE_LOCK_LOST
+        if sandbox is None or sandbox.is_restore_only_record:
+            return None, SandboxRuntimeNotFound(f"Sandbox {sandbox_id} not found")
+        if expected_runtime is not None and not self._same_sandbox_runtime(
+            expected_runtime, sandbox
+        ):
+            return None, SandboxRuntimeNotFound(f"Sandbox {sandbox_id} was replaced")
+        if sandbox.status in (
+            SandboxStatus.TERMINATING,
+            SandboxStatus.TERMINATED,
+        ) or (require_active and not sandbox.is_active()):
             return (
                 None,
                 f"Sandbox {sandbox_id} is not active (status: {sandbox.status.value})",
             )
 
-        sandbox.extend_timeout(additional_timeout)
-        self._repository.save_sandbox(sandbox)
-
-        logger.info(
-            f"[SandboxManager] Sandbox keep-alive: {sandbox_id}, "
-            f"new expiry={sandbox.expires_at}"
-        )
-
+        if additional_timeout is None:
+            sandbox.touch()
+        else:
+            sandbox.extend_timeout(additional_timeout)
+        if not self._repository.save_sandbox(
+            sandbox, lease_owner=(lease.lock_name, lease.owner_token)
+        ):
+            return None, SandboxLifecycleUnavailable(
+                f"Could not update sandbox {sandbox_id} activity"
+            )
         return sandbox, None
 
     async def pause_sandbox(self, sandbox_id: str) -> Tuple[bool, str]:
@@ -1263,6 +2140,8 @@ class SandboxManager(metaclass=SingletonMeta):
         prompt: str,
         timeout: Optional[int] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        *,
+        expected_runtime: Sandbox | None = None,
     ) -> Tuple[Optional[Execution], Optional[str]]:
         """Create and start an execution in a sandbox.
 
@@ -1279,7 +2158,9 @@ class SandboxManager(metaclass=SingletonMeta):
             timeout = self._config.timeout.execution_default
 
         # Load sandbox with health check
-        sandbox = await self.get_sandbox(sandbox_id, check_health=True)
+        sandbox = expected_runtime
+        if sandbox is None:
+            sandbox = await self.get_sandbox(sandbox_id, check_health=True)
         if sandbox is None:
             return None, f"Sandbox {sandbox_id} not found"
 
@@ -1290,28 +2171,51 @@ class SandboxManager(metaclass=SingletonMeta):
             )
 
         # Create execution
-        exec_metadata = metadata or {}
+        exec_metadata = dict(metadata or {})
         exec_metadata["timeout"] = timeout
         # Extract task_id from sandbox_id for metadata
         task_id = int(sandbox_id)
         exec_metadata["task_id"] = task_id
-        exec_metadata["sandbox_id"] = sandbox.sandbox_id  # Store for reference
 
         # Get subtask_id from metadata (required)
         subtask_id = exec_metadata.get("subtask_id")
         if subtask_id is None:
             return None, "subtask_id is required in metadata"
 
-        execution = Execution.create(
-            sandbox_id=sandbox.sandbox_id,
-            prompt=prompt,
-            metadata=exec_metadata,
-        )
-
-        # Add to sandbox and save
-        sandbox.add_execution(execution)
-        self._repository.save_sandbox(sandbox)
-        save_result = self._repository.save_execution(execution, update_activity=True)
+        lease, error = await self._acquire_task_lifecycle_lease(sandbox_id)
+        if lease is None:
+            return None, error
+        try:
+            sandbox, error = self._refresh_sandbox_activity_locked(
+                str(task_id), lease=lease, expected_runtime=sandbox, require_active=True
+            )
+            if sandbox is None:
+                return None, error
+            exec_metadata["sandbox_id"] = sandbox.sandbox_id
+            exec_metadata["admitted_runtime_created_at"] = sandbox.created_at
+            exec_metadata["admitted_runtime_container"] = sandbox.container_name
+            exec_metadata["admission_deadline"] = (
+                time.time() + EXECUTION_ADMISSION_TIMEOUT_SECONDS
+            )
+            execution = Execution.create(
+                sandbox_id=sandbox.sandbox_id,
+                prompt=prompt,
+                metadata=exec_metadata,
+            )
+            sandbox.add_execution(execution)
+            save_result = self._repository.save_execution(
+                execution,
+                expected_runtime=sandbox,
+                lease_owner=(lease.lock_name, lease.owner_token),
+            )
+            if not save_result:
+                return None, SandboxLifecycleUnavailable(
+                    f"Could not persist sandbox {sandbox_id} execution"
+                )
+            # Once admission is durable, cancellation of the request cannot strand it.
+            asyncio.create_task(self._run_execution(sandbox, execution, timeout))
+        finally:
+            await self._release_task_lifecycle_lease(lease)
 
         logger.info(
             f"[SandboxManager] Created execution: execution_id={execution.execution_id}, "
@@ -1325,9 +2229,6 @@ class SandboxManager(metaclass=SingletonMeta):
             f"[SandboxManager] Verification: loaded execution = {verify_execution is not None}, "
             f"execution_id={verify_execution.execution_id if verify_execution else 'None'}"
         )
-
-        # Start execution asynchronously using ExecutionRunner
-        asyncio.create_task(self._run_execution(sandbox, execution, timeout))
 
         return execution, None
 
@@ -1345,27 +2246,46 @@ class SandboxManager(metaclass=SingletonMeta):
             timeout: Timeout in seconds
         """
 
-        def on_running(exec: Execution):
-            self._repository.save_execution(exec)
+        async def persist_status(exec: Execution) -> bool:
+            for delay in (0.0, 0.2, 1.0):
+                if delay:
+                    await asyncio.sleep(delay)
+                try:
+                    return self._repository.save_execution(
+                        exec, expected_runtime=sandbox, raise_on_storage_error=True
+                    )
+                except ExecutionStorageUnavailable:
+                    continue
+            raise ExecutionStorageUnavailable("Could not persist execution status")
 
-        def on_error(exec: Execution):
-            self._repository.save_execution(exec)
+        async def on_running(exec: Execution) -> bool:
+            try:
+                return await persist_status(exec)
+            except ExecutionStorageUnavailable:
+                exec.set_failed("Could not persist execution start")
+                await on_error(exec)
+                return False
 
-        def on_complete(exec: Execution):
-            # Update sandbox touch time
-            sandbox.touch()
-            self._repository.save_sandbox(sandbox)
+        async def on_error(exec: Execution) -> None:
+            try:
+                await persist_status(exec)
+            except ExecutionStorageUnavailable:
+                logger.exception(
+                    "Could not persist failed execution %s", exec.execution_id
+                )
 
         success = await self._execution_runner.run_with_timeout(
             sandbox=sandbox,
             execution=execution,
             timeout=timeout,
             on_running=on_running,
-            on_complete=on_complete,
             on_error=on_error,
         )
 
         if success:
+            await self.refresh_sandbox_activity(
+                sandbox.sandbox_id, expected_runtime=sandbox
+            )
             logger.info(
                 f"[SandboxManager] Execution accepted: execution_id={execution.execution_id}"
             )
@@ -1398,7 +2318,7 @@ class SandboxManager(metaclass=SingletonMeta):
             execution = self._repository.load_execution(task_id, subtask_id)
             if execution:
                 logger.info(f"[SandboxManager] Found execution by task_id={task_id}")
-                return execution
+                return self._reconcile_pending_admission(execution)
             logger.info(
                 f"[SandboxManager] No execution found for task_id={task_id}, subtask_id={subtask_id}"
             )
@@ -1428,12 +2348,56 @@ class SandboxManager(metaclass=SingletonMeta):
                         f"[SandboxManager] Found matching sandbox, task_id={task_id}"
                     )
                     if task_id:
-                        return self._repository.load_execution(int(task_id), subtask_id)
+                        execution = self._repository.load_execution(
+                            int(task_id), subtask_id
+                        )
+                        return (
+                            self._reconcile_pending_admission(execution, sandbox)
+                            if execution
+                            else None
+                        )
 
         logger.info(
             f"[SandboxManager] No matching sandbox found for sandbox_id={sandbox_id}"
         )
         return None
+
+    def _reconcile_pending_admission(
+        self, execution: Execution, sandbox: Sandbox | None = None
+    ) -> Execution:
+        deadline = execution.metadata.get("admission_deadline")
+        if (
+            execution.status is not ExecutionStatus.PENDING
+            or not isinstance(deadline, (int, float))
+            or time.time() < deadline
+        ):
+            return execution
+
+        if sandbox is None:
+            sandbox = self._repository.load_sandbox(execution.sandbox_id)
+        if (
+            sandbox is None
+            or sandbox.created_at
+            != execution.metadata.get("admitted_runtime_created_at")
+            or sandbox.container_name
+            != execution.metadata.get("admitted_runtime_container")
+        ):
+            return execution
+
+        failed = replace(execution)
+        failed.set_failed(
+            "Sandbox execution did not start before its admission deadline"
+        )
+        if self._repository.save_execution(
+            failed, expected_runtime=sandbox, expected_status=ExecutionStatus.PENDING
+        ):
+            return failed
+        return (
+            self._repository.load_execution(
+                execution.metadata["task_id"], execution.metadata["subtask_id"]
+            )
+            or execution
+        )
 
     async def list_executions(
         self, sandbox_id: str
@@ -1446,15 +2410,15 @@ class SandboxManager(metaclass=SingletonMeta):
         Returns:
             Tuple of (list of Executions, error_message or None)
         """
-        # First try direct lookup assuming sandbox_id is task_id
         try:
-            int(sandbox_id)  # Validate it's numeric
-            executions, error = self._repository.list_executions(sandbox_id)
-            # If found data or explicit error, return it
-            if executions or error != f"Sandbox {sandbox_id} not found":
-                return executions, error
+            int(sandbox_id)
         except ValueError:
             pass
+        else:
+            executions, error = self._repository.list_executions(sandbox_id)
+            return [
+                self._reconcile_pending_admission(item) for item in executions
+            ], error
 
         # Fallback: search by e2b_sandbox_id in metadata
         sandbox_ids = self._repository.get_active_sandbox_ids()
@@ -1464,7 +2428,11 @@ class SandboxManager(metaclass=SingletonMeta):
                 # Found matching sandbox, list executions by its task_id
                 task_id = sandbox.metadata.get("task_id")
                 if task_id:
-                    return self._repository.list_executions(str(task_id))
+                    executions, error = self._repository.list_executions(str(task_id))
+                    return [
+                        self._reconcile_pending_admission(item, sandbox)
+                        for item in executions
+                    ], error
 
         return [], f"Sandbox {sandbox_id} not found"
 
@@ -1593,74 +2561,59 @@ class SandboxManager(metaclass=SingletonMeta):
                 sandbox_age,
                 last_heartbeat,
             )
-            await self._handle_executor_dead(
-                sandbox_id,
-                last_heartbeat or sandbox.last_activity_at,
-            )
+            await self._handle_executor_dead(sandbox, lease)
         finally:
             await self._release_task_lifecycle_lease(lease)
 
     async def _handle_executor_dead(
-        self, sandbox_id: str, last_heartbeat: float
+        self, sandbox: Sandbox, lease: _TaskLifecycleLease
     ) -> None:
-        """Handle executor container death.
+        """Preserve the failed runtime's status for polling and later GC."""
+        failed = replace(sandbox)
+        failed.set_failed("Sandbox crashed")
+        owner = (lease.lock_name, lease.owner_token)
+        if lease.lost.is_set() or not self._repository.save_sandbox(
+            failed, lease_owner=owner
+        ):
+            return
 
-        Marks the sandbox as failed and all running executions as failed.
-        Does NOT delete sandbox data immediately - lets GC handle cleanup later
-        so clients can still poll for execution status.
-
-        Args:
-            sandbox_id: Sandbox ID (task_id as string)
-            last_heartbeat: Last heartbeat timestamp
-        """
-        logger.warning(
-            f"[SandboxManager] Handling executor death: sandbox_id={sandbox_id}"
+        executions, error = self._repository.list_executions(sandbox.sandbox_id)
+        if error:
+            logger.warning(
+                "Deferring dead sandbox cleanup until executions can be read"
+            )
+            return
+        for execution in executions:
+            status = execution.status
+            if status not in (ExecutionStatus.PENDING, ExecutionStatus.RUNNING):
+                continue
+            admitted_at = execution.metadata.get("admitted_runtime_created_at")
+            if admitted_at is not None and (
+                admitted_at != sandbox.created_at
+                or execution.metadata.get("admitted_runtime_container")
+                != sandbox.container_name
+            ):
+                continue
+            execution.set_failed("Sandbox crashed")
+            if not self._repository.save_execution(
+                execution,
+                expected_runtime=sandbox,
+                lease_owner=owner,
+                expected_status=status,
+            ):
+                logger.warning(
+                    "Deferring sandbox cleanup after an execution status write failed"
+                )
+                return
+        logger.info(
+            f"[SandboxManager] Marked sandbox {sandbox.sandbox_id} as failed, "
+            "data preserved for client polling"
         )
 
-        heartbeat_mgr = get_heartbeat_manager()
-
-        # Mark all running executions as failed
-        try:
-            executions, _ = await self.list_executions(sandbox_id)
-            for execution in executions:
-                if execution.status == ExecutionStatus.RUNNING:
-                    execution.set_failed("Sandbox crashed")
-                    self._repository.save_execution(execution)
-                    logger.info(
-                        f"[SandboxManager] Marked execution {execution.execution_id} as failed "
-                        f"due to executor death"
-                    )
-        except Exception as e:
-            logger.error(f"[SandboxManager] Error marking executions as failed: {e}")
-
-        # Clean up heartbeat key
-        await heartbeat_mgr.delete_heartbeat(sandbox_id)
-
-        # Mark sandbox as failed but don't delete data yet
-        # This allows clients to poll for execution status
-        # GC will clean up the data later
-        sandbox = self._repository.load_sandbox(sandbox_id)
-        if sandbox:
-            sandbox.set_failed("Sandbox crashed")
-            self._repository.save_sandbox(sandbox)
-            # Remove from active set to prevent repeated heartbeat checks
-            self._repository.remove_from_active_set(sandbox_id)
-            logger.info(
-                f"[SandboxManager] Marked sandbox {sandbox_id} as failed, "
-                "data preserved for client polling"
-            )
-
-            # Try to delete container (but don't delete Redis data)
-            try:
-                executor = ExecutorDispatcher.get_executor(EXECUTOR_DISPATCHER_MODE)
-                result = executor.delete_executor(sandbox.container_name)
-
-                if result.get("status") not in ("success", "not_found"):
-                    logger.warning(
-                        f"[SandboxManager] Failed to delete container: {result.get('error_msg')}"
-                    )
-            except Exception as e:
-                logger.warning(f"[SandboxManager] Error deleting container: {e}")
+        # Keep the session available for polling and later GC.
+        await self._await_sandbox_deletion(
+            lambda: self._delete_sandbox_container(sandbox, lease)
+        )
 
     async def _terminate_expired_sandbox(self, task_id_str: str) -> None:
         """Terminate a single expired sandbox.
@@ -1668,23 +2621,45 @@ class SandboxManager(metaclass=SingletonMeta):
         Args:
             task_id_str: Task ID as string
         """
+        idle_before = time.time() - self._config.timeout.redis_ttl
         sandbox = self._repository.load_sandbox(task_id_str)
         if sandbox is None:
             # The session hash may have expired before GC reached this entry
             # (Redis restart or a failed TTL extension). Delete by task-id
             # label so the Pod does not become an orphan.
-            if await self._delete_orphaned_executor(task_id_str):
-                self._repository.remove_from_active_set(task_id_str)
-                logger.debug(
-                    f"[SandboxManager] Cleaned orphaned ZSet entry: {task_id_str}"
+            lease = await self._try_acquire_task_lifecycle_lease(task_id_str)
+            if lease is None:
+                return
+            try:
+                if (
+                    self._repository.load_sandbox(
+                        task_id_str, require_definitive_result=True
+                    )
+                    is None
+                ):
+                    await self._await_sandbox_deletion(
+                        lambda: self._delete_orphaned_executor(
+                            task_id_str, lease, idle_before
+                        )
+                    )
+            except Exception as error:
+                logger.warning(
+                    "Could not verify expired sandbox %s: %s",
+                    task_id_str,
+                    type(error).__name__,
                 )
+            finally:
+                await self._release_task_lifecycle_lease(lease)
             return
 
         logger.info(
             f"[SandboxManager] Terminating expired sandbox: {sandbox.sandbox_id}, "
             f"last_activity={sandbox.last_activity_at}"
         )
-        if not await self._archive_before_terminate(sandbox):
+        if (
+            not sandbox.cleanup_container_removed
+            and not await self._archive_before_terminate(sandbox)
+        ):
             logger.warning(
                 "[SandboxManager] Deferring termination of sandbox %s because "
                 "workspace archiving failed",
@@ -1692,33 +2667,67 @@ class SandboxManager(metaclass=SingletonMeta):
             )
             return
 
-        # Archiving can take minutes; a new execution may have renewed the
-        # sandbox in the meantime. Re-read the record before deleting it.
-        refreshed = self._repository.load_sandbox(task_id_str)
-        if refreshed is None:
-            self._repository.remove_from_active_set(task_id_str)
+        lease = await self._try_acquire_task_lifecycle_lease(task_id_str)
+        if lease is None:
             return
-        idle_seconds = time.time() - (refreshed.last_activity_at or 0)
-        if idle_seconds < self._config.timeout.redis_ttl:
-            logger.info(
-                "[SandboxManager] Sandbox %s became active during archiving; "
-                "skipping termination",
-                task_id_str,
+        try:
+            # Archiving can take minutes. Re-check activity before deleting.
+            try:
+                refreshed = self._repository.load_sandbox(
+                    task_id_str, require_definitive_result=True
+                )
+                activity = self._repository.get_sandbox_activity_score(task_id_str)
+            except Exception as error:
+                logger.warning(
+                    "Could not recheck expired sandbox %s: %s",
+                    task_id_str,
+                    type(error).__name__,
+                )
+                return
+            if refreshed is None:
+                # The next sweep can still find and remove the orphaned runtime.
+                return
+            idle_seconds = time.time() - (refreshed.last_activity_at or 0)
+            if not self._same_sandbox_runtime(sandbox, refreshed):
+                return
+            if (
+                refreshed.last_activity_at != sandbox.last_activity_at
+                or idle_seconds < self._config.timeout.redis_ttl
+                or (activity is not None and activity > idle_before)
+            ):
+                logger.info(
+                    "[SandboxManager] Sandbox %s became active during archiving; "
+                    "skipping termination",
+                    task_id_str,
+                )
+                return
+            archive = _SandboxArchiveOutcome.__members__.get(
+                sandbox.cleanup_archive or ""
             )
-            return
-        await self.terminate_sandbox(task_id_str)
+            await self._terminate_sandbox_locked(task_id_str, lease, refreshed, archive)
+        finally:
+            await self._release_task_lifecycle_lease(lease)
 
-    async def _delete_orphaned_executor(self, task_id: str) -> bool:
+    def _delete_orphaned_executor(
+        self, task_id: str, lease: _TaskLifecycleLease, idle_before: float
+    ) -> None:
         """Delete a Pod whose sandbox record is gone but is still tracked.
 
-        Returns True when the executor is removed (or already absent), so the
-        active-set entry can be dropped; False keeps the entry for the next GC
-        run to retry.
+        Keep the active-set entry on failure so the next sweep can retry.
         """
+
         try:
+            activity = self._repository.get_sandbox_activity_score(task_id)
+            if activity is None or activity > idle_before:
+                return
+            binding = self._sandbox_cleanup_binding(int(task_id))
             executor = ExecutorDispatcher.get_executor(EXECUTOR_DISPATCHER_MODE)
-            result = await asyncio.to_thread(
-                executor.delete_executor_by_task_id, task_id
+            if not self._renew_deletion_lease(lease):
+                return
+            result = executor.delete_executor_by_task_id(
+                task_id,
+                sandbox_only=True,
+                can_delete=lambda: self._renew_deletion_lease(lease),
             )
         except Exception as exc:
             logger.warning(
@@ -1726,23 +2735,38 @@ class SandboxManager(metaclass=SingletonMeta):
                 task_id,
                 exc,
             )
-            return False
+            return
 
-        status = str((result or {}).get("status", "")).lower()
-        if status in {"success", "not_found"}:
-            logger.info(
-                "[SandboxManager] Removed orphaned executor task_id=%s status=%s",
-                task_id,
-                status,
+        if result is None:
+            logger.warning(
+                "Orphaned sandbox %s cleanup returned no runtime status", task_id
             )
-            return True
+            return
+        status = str(result.get("status", "")).lower()
+        if status in {"success", "not_found"}:
+            if not self._revoke_sandbox_cleanup_binding(
+                int(task_id), binding, lease, result
+            ):
+                logger.warning(
+                    "Deferring orphan sandbox %s cleanup until credential revocation",
+                    task_id,
+                )
+                return
+            if self._repository.delete_sandbox_if_current(
+                task_id, None, lease_owner=(lease.lock_name, lease.owner_token)
+            ):
+                logger.info(
+                    "[SandboxManager] Removed orphaned executor task_id=%s status=%s",
+                    task_id,
+                    status,
+                )
+            return
         logger.warning(
             "[SandboxManager] Could not delete orphaned executor task_id=%s "
             "result=%s",
             task_id,
             result,
         )
-        return False
 
     async def _archive_before_terminate(self, sandbox: Sandbox) -> bool:
         """Archive the sandbox workspace so the task stays resumable.
@@ -1763,9 +2787,17 @@ class SandboxManager(metaclass=SingletonMeta):
                 sandbox.sandbox_id,
             )
             return True
-        archived = await self._archive_sandbox_before_cleanup(sandbox)
+        archive = await self._archive_sandbox_before_cleanup(sandbox)
 
-        if archived:
+        if archive is _SandboxArchiveOutcome.EMPTY:
+            sandbox.cleanup_archive = archive.name
+            logger.info(
+                "[SandboxManager] No workspace data to archive before terminating sandbox %s",
+                sandbox.sandbox_id,
+            )
+            return True
+        if archive is _SandboxArchiveOutcome.ARCHIVED:
+            sandbox.cleanup_archive = archive.name
             logger.info(
                 "[SandboxManager] Archived workspace before terminating sandbox %s",
                 sandbox.sandbox_id,
@@ -1785,7 +2817,7 @@ class SandboxManager(metaclass=SingletonMeta):
         # the container name needed to retry the archive or delete the Pod.
         session_ttl = self._config.timeout.session_hash_ttl
         self._repository.extend_session_hash_ttl(
-            sandbox.sandbox_id,
+            sandbox,
             int(grace_seconds + session_ttl),
         )
         return False

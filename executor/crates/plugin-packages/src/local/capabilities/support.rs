@@ -98,12 +98,10 @@ pub(super) fn extract_plugin_zip(
     }
 
     let mut entries = Vec::new();
+    let mut directories = Vec::new();
     let mut executable_modes = BTreeMap::new();
     for index in 0..archive.len() {
         let mut file = archive.by_index(index)?;
-        if file.is_dir() {
-            continue;
-        }
         let Some(path) = file.enclosed_name().map(Path::to_path_buf) else {
             return Err(CapabilitySyncError::invalid_payload(format!(
                 "Unsafe path in plugin ZIP: {}",
@@ -111,6 +109,10 @@ pub(super) fn extract_plugin_zip(
             )));
         };
         if is_macos_metadata_path(&path) {
+            continue;
+        }
+        if file.is_dir() {
+            directories.push(path);
             continue;
         }
         let mut bytes = Vec::new();
@@ -129,7 +131,12 @@ pub(super) fn extract_plugin_zip(
     remove_existing_path(&temp_path)?;
     fs::create_dir_all(&temp_path)?;
     let extraction_result = (|| -> Result<(), CapabilitySyncError> {
-        for (path, bytes) in &entries {
+        let paths = directories
+            .iter()
+            .filter(|path| !executable_modes.contains_key(*path))
+            .map(|path| (path, None))
+            .chain(entries.iter().map(|(path, bytes)| (path, Some(bytes))));
+        for (path, bytes) in paths {
             if !manifest_prefix.as_os_str().is_empty() && !path.starts_with(&manifest_prefix) {
                 continue;
             }
@@ -138,6 +145,16 @@ pub(super) fn extract_plugin_zip(
                 continue;
             }
             let target = temp_path.join(relative);
+            let Some(bytes) = bytes else {
+                // These paths are reserved for real or synthesized manifest files.
+                if !PLUGIN_MANIFEST_PATHS
+                    .iter()
+                    .any(|path| relative == Path::new(path))
+                {
+                    fs::create_dir_all(&target)?;
+                }
+                continue;
+            };
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -215,25 +232,9 @@ pub(super) fn ensure_dual_plugin_manifests(
     let claude_path = plugin_path.join(CLAUDE_PLUGIN_MANIFEST_PATH);
     let codex_manifest = read_plugin_manifest(&codex_path)?;
     let claude_manifest = read_plugin_manifest(&claude_path)?;
-    validate_plugin_manifest_names(codex_manifest.as_ref(), claude_manifest.as_ref())?;
-    if codex_manifest.is_none() && claude_manifest.is_none() {
-        return Err(CapabilitySyncError::invalid_payload(
-            "Plugin package is missing .codex-plugin/plugin.json or \
-             .claude-plugin/plugin.json",
-        ));
-    }
-
     let codex_missing = codex_manifest.is_none();
-    let codex_manifest = codex_manifest.unwrap_or_else(|| {
-        convert_plugin_manifest(
-            claude_manifest
-                .as_ref()
-                .expect("Claude manifest exists when Codex manifest is missing"),
-            false,
-        )
-    });
-    let claude_source = claude_manifest.as_ref().unwrap_or(&codex_manifest);
-    let normalized_claude_manifest = convert_plugin_manifest(claude_source, true);
+    let [codex_manifest, normalized_claude_manifest] =
+        normalized_plugin_manifests(codex_manifest.as_ref(), claude_manifest.as_ref())?;
     let claude_changed = claude_manifest.as_ref() != Some(&normalized_claude_manifest);
     if codex_missing {
         write_json(&codex_path, &codex_manifest)?;
@@ -244,7 +245,25 @@ pub(super) fn ensure_dual_plugin_manifests(
     Ok(codex_missing || claude_changed)
 }
 
-fn read_plugin_manifest(path: &Path) -> Result<Option<Value>, CapabilitySyncError> {
+pub(super) fn normalized_plugin_manifests(
+    codex: Option<&Value>,
+    claude: Option<&Value>,
+) -> Result<[Value; 2], CapabilitySyncError> {
+    validate_plugin_manifest_names(codex, claude)?;
+    let codex = codex
+        .cloned()
+        .or_else(|| claude.map(|manifest| convert_plugin_manifest(manifest, false)))
+        .ok_or_else(|| {
+            CapabilitySyncError::invalid_payload(
+                "Plugin package is missing .codex-plugin/plugin.json or \
+                 .claude-plugin/plugin.json",
+            )
+        })?;
+    let claude = convert_plugin_manifest(claude.unwrap_or(&codex), true);
+    Ok([codex, claude])
+}
+
+pub(super) fn read_plugin_manifest(path: &Path) -> Result<Option<Value>, CapabilitySyncError> {
     if !path.is_file() {
         return Ok(None);
     }
@@ -535,6 +554,9 @@ pub(super) fn plugin_manifest_entry(
     entry.insert("managed".to_owned(), json!(true));
     entry.insert("name".to_owned(), json!(spec.name));
     entry.insert("key".to_owned(), json!(spec.key));
+    if spec.personal_source_owner {
+        entry.insert("personal_source_owner".to_owned(), json!(true));
+    }
     if let Some(id) = spec.installed_plugin_id {
         entry.insert("installed_plugin_id".to_owned(), json!(id));
     }
@@ -865,6 +887,44 @@ pub(super) fn now_rfc3339_like() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extraction_preserves_empty_directories_within_selected_plugin_root() {
+        use std::io::Write;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let installed = temporary.path().join("installed");
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::FileOptions::default();
+        for directory in [
+            "package/skills/",
+            "package/assets/empty/",
+            "package/.codex-plugin/plugin.json/",
+            "package/.claude-plugin/plugin.json/",
+            "outside/",
+            "package/__MACOSX/empty/",
+        ] {
+            archive.add_directory(directory, options).unwrap();
+        }
+        archive
+            .start_file("package/.codex-plugin/plugin.json", options)
+            .unwrap();
+        archive.write_all(b"{\"name\":\"example\"}").unwrap();
+        archive
+            .start_file("package/.claude-plugin/plugin.json", options)
+            .unwrap();
+        archive.write_all(b"{\"name\":\"example\"}").unwrap();
+        let bytes = archive.finish().unwrap().into_inner();
+
+        extract_plugin_zip(&bytes, &installed).unwrap();
+
+        assert!(installed.join("skills").is_dir());
+        assert!(installed.join("assets/empty").is_dir());
+        assert!(installed.join(CODEX_PLUGIN_MANIFEST_PATH).is_file());
+        assert!(installed.join(CLAUDE_PLUGIN_MANIFEST_PATH).is_file());
+        assert!(!installed.join("outside").exists());
+        assert!(!installed.join("__MACOSX").exists());
+    }
 
     #[cfg(unix)]
     #[test]

@@ -17,6 +17,7 @@ pub use wegent_video_jobs::{
 };
 
 fn services(app: &AppState) -> VideoJobs {
+    let recovery_mode = app.recovery_mode;
     VideoJobs {
         mysql: app.mysql.clone(),
         redis: app.redis.clone(),
@@ -28,6 +29,12 @@ fn services(app: &AppState) -> VideoJobs {
         attachment_upload: Arc::clone(&app.attachment_upload),
         video_extensions: Arc::clone(&app.video_extensions),
         model_config: super::execution::model_config,
+        index_poll_completion: Box::new(move |redis, task_id, subtask_id| {
+            Box::pin(async move {
+                internal_callback::recovery::track(recovery_mode, &redis, task_id, subtask_id, None)
+                    .await
+            })
+        }),
     }
 }
 

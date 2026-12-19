@@ -16,6 +16,7 @@ import {
 } from './composerMarkdownSerializer'
 import { parseComposerMentions } from './composerMentions'
 export const EXTERNAL_VALUE_META = 'composer-external-value'
+export const REPLACE_VALUE_META = 'composer-replace-value'
 export function editorAttributes(props: ComposerProseMirrorEditorProps): Record<string, string> {
   return {
     'data-testid': props.testId,
@@ -125,7 +126,9 @@ export function replaceComposerValue(
   }
 
   const nextDoc = createComposerDocument(value)
-  let transaction = view.state.tr.replaceWith(0, view.state.doc.content.size, nextDoc.content)
+  let transaction = view.state.tr
+    .replaceWith(0, view.state.doc.content.size, nextDoc.content)
+    .setMeta(REPLACE_VALUE_META, true)
   if (selectionOffset !== undefined) {
     transaction = transaction.setSelection(
       TextSelection.create(

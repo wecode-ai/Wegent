@@ -11,7 +11,15 @@ import {
   localHarnessCliVersion,
 } from '../modules/local-harness-cli.mjs'
 import { createSharedSkillRuntime } from '../modules/shared-skill-runtime.mjs'
+import {
+  CLOUD_DEVICE_ID,
+  CLOUD_PUBLIC_MODEL_NAME,
+  WORKBENCH_READY_TIMEOUT_MS,
+} from '../modules/shared.mjs'
+import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
 import { createConcurrentClaudeHomes } from '../modules/concurrent-claude-homes.mjs'
+import { createRemoteIssueDispatch } from '../modules/remote-issue-dispatch.mjs'
+import { createRemoteOpenCodeIssue } from './remote-opencode-issue.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   responseCompleted,
@@ -41,6 +49,8 @@ const LOCAL_FOLLOW_UP_COMPLETION = 'WEWORK_CLAUDE_LOCAL_FOLLOW_UP_COMPLETE'
 const LOCAL_CANCELLATION_PROMPT =
   'WEWORK_CLAUDE_LOCAL_CANCELLATION: wait until this response is stopped.'
 const LOCAL_CANCELLATION_COMPLETION = 'WEWORK_CLAUDE_LOCAL_CANCELLATION_LATE_COMPLETE'
+const REMOTE_CANCELLATION_PROMPT = 'WEWORK_CLAUDE_REMOTE_CANCELLATION: wait until stopped.'
+const REMOTE_CANCELLATION_COMPLETION = 'WEWORK_CLAUDE_REMOTE_CANCELLATION_LATE_COMPLETE'
 const REMOTE_INITIAL_PROMPT =
   'WEWORK_CLAUDE_REMOTE_INITIAL: create the requested remote verification file.'
 const REMOTE_INITIAL_COMPLETION = 'WEWORK_CLAUDE_REMOTE_INITIAL_COMPLETE'
@@ -339,12 +349,10 @@ async function sendNewClaudeTask(control, prompt, completion, runtimeTimeoutMs) 
   return taskRow
 }
 
-export async function createDesktopScenario({
-  captureScreenshot,
-  resultDir,
-  uiTimeoutMs,
-  workspacePath,
-}) {
+export async function createDesktopScenario(
+  { captureScreenshot, resultDir, uiTimeoutMs, workspacePath },
+  { includeCodexComparison = true } = {}
+) {
   await access(CLAUDE_BINARY, constants.X_OK)
   const claudeVersion = await localHarnessCliVersion(CLAUDE_BINARY)
   const localClaudeAlias = await createClaudeCliAlias(dirname(CLAUDE_BINARY), resultDir)
@@ -353,6 +361,21 @@ export async function createDesktopScenario({
   await writeFile(join(remoteWorkspacePath, 'README.md'), '# Claude remote E2E\n', 'utf8')
 
   const requests = []
+  const claudeRemoteIssue = createRemoteIssueDispatch({
+    label: 'Claude Code',
+    runtime: 'claude_code',
+    model: CLOUD_PUBLIC_MODEL_NAME,
+    marker: 'WEWORK_CLAUDE_REMOTE_ISSUE',
+    completion: 'Claude Code completed the remote Issue verification.',
+    checkpoint: 'claude-remote-issue',
+    writeText,
+    captureScreenshot,
+  })
+  const openCodeRemoteIssue = await createRemoteOpenCodeIssue({
+    executable: localHarnessCliPath(dirname(CLAUDE_BINARY), 'opencode'),
+    captureScreenshot,
+    resultDir,
+  })
   const concurrentHomes = createConcurrentClaudeHomes({
     resultDir,
     workspacePath: remoteWorkspacePath,
@@ -366,41 +389,104 @@ export async function createDesktopScenario({
     writeToolCall,
     writeText,
   })
-  const codexSkills = createSharedSkillRuntime({
-    resultDir,
-    workspacePath: remoteWorkspacePath,
-    writeText,
-    runtime: 'codex',
-  })
+  const codexSkills = includeCodexComparison
+    ? createSharedSkillRuntime({
+        resultDir,
+        workspacePath: remoteWorkspacePath,
+        writeText,
+        runtime: 'codex',
+      })
+    : null
   let active = false
   let cloudEnvironment = null
-  let cancellationConnectionClosed = false
-  let lateCancellationCompleted = false
-  let releaseCancellation
-  const cancellationRelease = new Promise(resolvePromise => {
-    releaseCancellation = resolvePromise
-  })
+  const cancellations = new Map(
+    [
+      [LOCAL_CANCELLATION_PROMPT, LOCAL_CANCELLATION_COMPLETION],
+      [REMOTE_CANCELLATION_PROMPT, REMOTE_CANCELLATION_COMPLETION],
+    ].map(([prompt, completion]) => [
+      prompt,
+      {
+        completion,
+        release: Promise.withResolvers(),
+        closed: false,
+        finished: false,
+      },
+    ])
+  )
+
+  async function verifyRemoteIssues(control) {
+    if (!includeCodexComparison) {
+      await claudeRemoteIssue.verify(control, cloudEnvironment, uiTimeoutMs)
+    }
+    await openCodeRemoteIssue.verify(control, cloudEnvironment, uiTimeoutMs)
+  }
+
+  async function verifyCancellation(control, prompt, runtimeTimeoutMs) {
+    const state = cancellations.get(prompt)
+    await control.command('fill', COMPOSER_SELECTOR, { value: prompt })
+    await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
+    await waitFor(
+      () => requests.some(item => item.prompt === prompt),
+      'The real Claude Code CLI did not send the cancellation request',
+      runtimeTimeoutMs
+    )
+    await control.command('waitFor', '[data-testid="pause-response-button"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('click', '[data-testid="pause-response-button"]')
+    await control.command('waitFor', '[data-testid="assistant-stopped-notice"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    await waitFor(
+      () => state.closed,
+      'The cancelled Claude Code request connection did not close',
+      runtimeTimeoutMs
+    )
+    state.release.resolve()
+    await waitFor(
+      () => state.finished,
+      'The mock did not complete the post-cancellation stream attempt',
+      runtimeTimeoutMs
+    )
+    await control.command('waitFor', '[data-testid="assistant-stopped-notice"]', {
+      stableMs: 500,
+      timeoutMs: uiTimeoutMs,
+    })
+    assert.equal(
+      (await control.command('getText', 'body')).includes(state.completion),
+      false,
+      'The Claude Code task rendered content emitted after cancellation'
+    )
+  }
 
   return {
     claudeBinary: CLAUDE_BINARY,
     remoteWorkspacePath,
     requiresCloudEnvironment: true,
+    supportsWithoutCodex: !includeCodexComparison,
+
+    prepareCloud: claudeRemoteIssue.prepareCloud,
+    prepareRemoteEnvironment: openCodeRemoteIssue.prepareRemoteEnvironment,
+    setExecutorBinary: openCodeRemoteIssue.setExecutorBinary,
 
     setCloudEnvironment(value) {
       cloudEnvironment = value
     },
 
     async handleHttp(request, response, url) {
+      if (await openCodeRemoteIssue.handleHttp(request, response, url)) return true
       if (!active || request.method !== 'POST') return false
       if (!['/v1/responses', '/responses'].includes(url.pathname)) return false
 
       const body = await readJson(request)
       if (concurrentHomes.handleModel(body, response)) return true
       if (sharedSkills.handleModel(body, response)) return true
-      if (codexSkills.handleModel(body, response)) return true
+      if (codexSkills?.handleModel(body, response)) return true
+      if (!includeCodexComparison && claudeRemoteIssue.handleModel(body, response)) return true
       const serialized = JSON.stringify(body)
       const prompt = [
         LOCAL_CANCELLATION_PROMPT,
+        REMOTE_CANCELLATION_PROMPT,
         LOCAL_FOLLOW_UP_PROMPT,
         REMOTE_FOLLOW_UP_PROMPT,
         LOCAL_INITIAL_PROMPT,
@@ -412,23 +498,24 @@ export async function createDesktopScenario({
       }
       requests.push({ body, prompt })
 
-      if (prompt === LOCAL_CANCELLATION_PROMPT) {
+      const cancellation = cancellations.get(prompt)
+      if (cancellation) {
         response.writeHead(200, {
           'cache-control': 'no-cache',
           connection: 'keep-alive',
           'content-type': 'text/event-stream; charset=utf-8',
         })
         response.once('close', () => {
-          cancellationConnectionClosed = true
+          cancellation.closed = true
         })
         response.flushHeaders()
-        const stream = streamingTextEvents('claude-cancel-late', LOCAL_CANCELLATION_COMPLETION)
+        const stream = streamingTextEvents('claude-cancel-late', cancellation.completion)
         response.write(
           stream.start
             .map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
             .join('')
         )
-        await cancellationRelease
+        await cancellation.release.promise
         if (!response.destroyed) {
           response.end(
             [
@@ -445,7 +532,7 @@ export async function createDesktopScenario({
               .join('')
           )
         }
-        lateCancellationCompleted = true
+        cancellation.finished = true
         return true
       }
 
@@ -497,6 +584,26 @@ export async function createDesktopScenario({
       assert.ok(cloudEnvironment, 'Claude runtime E2E did not receive its cloud environment')
       const runtimeTimeoutMs = 60_000
 
+      try {
+        await control.command('ensureLocalModelCatalogReady', 'body', {
+          ...(includeCodexComparison ? {} : { value: 'claude_code' }),
+          timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+        })
+      } catch (localError) {
+        if (!includeCodexComparison) {
+          // Remote Issue dispatch has its own model and Executor. Cover it even when
+          // desktop model preparation fails, then report the local checkpoint failure.
+          try {
+            await verifyRemoteIssues(control)
+          } catch (remoteError) {
+            throw new AggregateError(
+              [localError, remoteError],
+              `Local model setup and remote Issue verification failed: ${localError}; ${remoteError}`
+            )
+          }
+        }
+        throw localError
+      }
       await createLocalProject(control, workspacePath, uiTimeoutMs)
       await configureClaude(control, localClaudeAlias, claudeVersion, uiTimeoutMs)
       await selectClaudeRuntime(control, MODEL_LABEL, uiTimeoutMs)
@@ -526,42 +633,37 @@ export async function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
 
-      await control.command('fill', COMPOSER_SELECTOR, { value: LOCAL_CANCELLATION_PROMPT })
-      await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
-      await waitFor(
-        () => requests.some(item => item.prompt === LOCAL_CANCELLATION_PROMPT),
-        'The real Claude Code CLI did not send the cancellation request',
-        runtimeTimeoutMs
-      )
-      await control.command('waitFor', '[data-testid="pause-response-button"]', {
-        timeoutMs: uiTimeoutMs,
-      })
-      await control.command('click', '[data-testid="pause-response-button"]')
-      await control.command('waitFor', '[data-testid="assistant-stopped-notice"]', {
-        timeoutMs: uiTimeoutMs,
-      })
-      await waitFor(
-        () => cancellationConnectionClosed,
-        'The cancelled Claude Code request connection did not close',
-        runtimeTimeoutMs
-      )
-      releaseCancellation()
-      await waitFor(
-        () => lateCancellationCompleted,
-        'The mock did not complete the post-cancellation stream attempt',
-        runtimeTimeoutMs
-      )
-      await control.command('waitFor', '[data-testid="assistant-stopped-notice"]', {
-        stableMs: 500,
-        timeoutMs: uiTimeoutMs,
-      })
-      assert.equal(
-        (await control.command('getText', 'body')).includes(LOCAL_CANCELLATION_COMPLETION),
-        false,
-        'The local Claude Code task rendered content emitted after cancellation'
-      )
+      await verifyCancellation(control, LOCAL_CANCELLATION_PROMPT, runtimeTimeoutMs)
 
       await createRemoteProject(control, remoteWorkspacePath, uiTimeoutMs, captureScreenshot)
+      if (!includeCodexComparison) {
+        const catalog = await withCloudRuntimeRequest(cloudEnvironment, request =>
+          request('runtime.runner.catalog', { inventoryOnly: true }, CLOUD_DEVICE_ID)
+        )
+        const instances = catalog.provider_instances
+        const codex = instances.find(instance => instance.runtime === 'codex')
+        const claude = instances.find(instance => instance.runtime === 'claude_code')
+        assert.equal(codex?.available, false, 'The remote fixture must not advertise usable Codex')
+        assert.equal(
+          claude?.available,
+          true,
+          'The remote fixture must advertise usable Claude Code'
+        )
+        const selector = `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} [data-testid="workbench-harness-selector"]`
+        let displayedTool = ''
+        await waitFor(
+          async () => {
+            displayedTool = (await control.command('getText', selector)).trim()
+            return displayedTool !== '' && displayedTool !== 'Codex'
+          },
+          'The remote conversation must not preselect unavailable Codex',
+          uiTimeoutMs
+        )
+        console.log(
+          '[desktop-e2e] Claude-only remote inventory',
+          JSON.stringify({ codex: codex.available, claudeCode: claude.available, displayedTool })
+        )
+      }
       await selectClaudeRuntime(control, REMOTE_MODEL_LABEL, uiTimeoutMs)
       const remoteTaskRow = await sendNewClaudeTask(
         control,
@@ -611,10 +713,13 @@ export async function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
 
+      await verifyCancellation(control, REMOTE_CANCELLATION_PROMPT, runtimeTimeoutMs)
+
       for (const prompt of [
         LOCAL_INITIAL_PROMPT,
         LOCAL_FOLLOW_UP_PROMPT,
         LOCAL_CANCELLATION_PROMPT,
+        REMOTE_CANCELLATION_PROMPT,
         REMOTE_INITIAL_PROMPT,
         REMOTE_FOLLOW_UP_PROMPT,
       ]) {
@@ -624,11 +729,13 @@ export async function createDesktopScenario({
         )
       }
       await sharedSkills.verify(cloudEnvironment)
-      await codexSkills.verify(cloudEnvironment)
+      await codexSkills?.verify(cloudEnvironment)
       await concurrentHomes.verify(cloudEnvironment)
+      await verifyRemoteIssues(control)
     },
 
     async cleanup() {
+      for (const state of cancellations.values()) state.release.resolve()
       concurrentHomes.cleanup()
       await sharedSkills.cleanup()
       await rm(localClaudeAlias, {
@@ -639,3 +746,5 @@ export async function createDesktopScenario({
     },
   }
 }
+
+export { CLAUDE_BINARY, writeText, writeToolCall }

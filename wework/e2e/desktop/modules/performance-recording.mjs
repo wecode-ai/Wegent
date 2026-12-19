@@ -116,6 +116,7 @@ export async function verifyPerformanceRecording(
   await control.command('navigate', 'body', { value: '/' })
   await control.command('waitFor', '[data-testid="topnav-feedback-button"]')
   await control.command('click', '[data-testid="topnav-feedback-button"]')
+  await control.command('clickWhenEnabled', '[data-testid="task-feedback-manual-button"]')
   await control.command('fill', '[data-testid="task-feedback-note"]', {
     value: 'Performance recording E2E: inspect the resources recorded before restart.',
   })

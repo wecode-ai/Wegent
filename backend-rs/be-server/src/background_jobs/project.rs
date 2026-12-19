@@ -19,6 +19,8 @@ pub(crate) mod queue;
 pub(crate) mod routing;
 use wegent_project_coordination::project_routing_diagnostics as routing_diagnostics;
 pub(crate) use wegent_project_coordination::project_runner_recovery as runner_recovery;
+#[path = "project_runner_failover.rs"]
+pub(crate) mod runner_failover;
 #[path = "project_runtime_rpc.rs"]
 pub(crate) mod runtime_rpc;
 
@@ -46,6 +48,10 @@ use wegent_project_scheduler::{
 };
 
 impl AppState {
+    pub(crate) async fn process_issue_automation(&self, id: &str) -> Result<usize> {
+        scheduler::process(&AutomationGateway(self).scheduler(), id).await
+    }
+
     pub(crate) fn project_issues(&self) -> issues::IssueStore<'_> {
         issues::IssueStore {
             mysql: &self.mysql,
@@ -119,10 +125,6 @@ impl AutomationHost for AutomationGateway<'_> {
     ) -> Result<()> {
         runtime_rpc::continue_task(self.0, binding, prompt, selection).await
     }
-
-    async fn wake_robot(&self) -> Result<()> {
-        super::robot::prepare_and_wake(self.0).await
-    }
 }
 
 #[async_trait::async_trait]
@@ -132,11 +134,51 @@ impl PendingEvents for AutomationGateway<'_> {
     }
 }
 
+// -1 distinguishes an empty queue from an action younger than one second.
+static WORKBENCH_BACKLOG_AGE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(-1);
+
+pub(crate) fn workbench_prometheus() -> String {
+    let age = WORKBENCH_BACKLOG_AGE.load(std::sync::atomic::Ordering::Relaxed);
+    format!(
+        "# HELP wegent_workbench_actions_backlog Pending work remained after the last successful drain.\n\
+         # TYPE wegent_workbench_actions_backlog gauge\n\
+         wegent_workbench_actions_backlog {}\n\
+         # HELP wegent_workbench_actions_oldest_pending_seconds Oldest pending action age sampled after the last successful drain.\n\
+         # TYPE wegent_workbench_actions_oldest_pending_seconds gauge\n\
+         wegent_workbench_actions_oldest_pending_seconds {}\n",
+        u8::from(age >= 0),
+        age.max(0)
+    )
+}
+
+pub(super) const WORKBENCH_ACTIONS: &str = "project_workbench_actions";
+
 pub(crate) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState>) -> Result<()> {
     let interval = crate::config::env_or_dotenv("FLOW_SCHEDULER_INTERVAL_SECONDS")
         .and_then(|value| value.parse::<f64>().ok())
         .filter(|value| value.is_finite() && *value > 0.0)
         .unwrap_or(60.0);
+    let workbench_state = Arc::clone(&state);
+    registry.register(WORKBENCH_ACTIONS, move |_, _| {
+        let state = Arc::clone(&workbench_state);
+        async move {
+            let publisher =
+                crate::socketio::handlers::WorkbenchEvents(state.socketio_redis.clone());
+            let (processed, age) =
+                wegent_project_coordination::cloud_projects::process_pending_actions(
+                    &state.mysql,
+                    &publisher,
+                )
+                .await?;
+            WORKBENCH_BACKLOG_AGE.store(age.unwrap_or(-1), std::sync::atomic::Ordering::Relaxed);
+            Ok(serde_json::json!(processed))
+        }
+    })?;
+    registry.fixed_rate(
+        WORKBENCH_ACTIONS,
+        std::time::Duration::from_secs_f64(interval),
+        false,
+    )?;
     for (kind, name) in [
         (
             0,

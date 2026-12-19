@@ -27,8 +27,26 @@ impl CodexTurnRequestContext {
         params: Value,
         launch_config: &CodexLaunchConfig,
     ) -> Result<Value, String> {
+        self.request_with_admission(client, method, params, launch_config, None)
+            .await
+    }
+
+    pub(super) async fn request_with_admission(
+        &mut self,
+        client: &CodexAppServerClient,
+        method: &str,
+        params: Value,
+        launch_config: &CodexLaunchConfig,
+        admission: Option<&CodexScopedInputAdmission>,
+    ) -> Result<Value, String> {
         client
-            .request_for_launch_config_with_recovery(method, params, launch_config, Some(self))
+            .request_for_launch_config_with_recovery(
+                method,
+                params,
+                launch_config,
+                Some(self),
+                admission,
+            )
             .await
     }
 
@@ -37,6 +55,7 @@ impl CodexTurnRequestContext {
         client: &CodexAppServerClient,
         method: &str,
         launch_config: &CodexLaunchConfig,
+        admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<(), String> {
         let thread_id = self.resume_params["threadId"]
             .as_str()
@@ -48,10 +67,11 @@ impl CodexTurnRequestContext {
             .await?;
         if method != "thread/resume" {
             let response = client
-                .request_for_launch_config_once(
+                .request_with_thread_admission(
                     "thread/resume",
                     self.resume_params.clone(),
-                    launch_config,
+                    Some(launch_config),
+                    admission,
                 )
                 .await?;
             validate_restored_permissions(&self.resume_params, &response)?;
@@ -87,7 +107,7 @@ fn validate_restored_permissions(params: &Value, response: &Value) -> Result<(),
         || response["activePermissionProfile"]["id"] != params["permissions"]
     {
         return Err(
-            "Codex recovery did not apply the required source permissions and reviewer".to_owned(),
+            "Codex recovery did not apply the required permissions and reviewer".to_owned(),
         );
     }
     Ok(())
@@ -100,12 +120,70 @@ impl CodexAppServerClient {
         params: Value,
         launch_config: &CodexLaunchConfig,
         recovery: Option<&mut CodexTurnRequestContext>,
+        admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<Value, String> {
+        self.request_for_launch_config_with_recovery_decision(
+            method,
+            params,
+            launch_config,
+            recovery,
+            admission,
+        )
+        .await
+        .map(|(response, _)| response)
+    }
+
+    pub(super) async fn request_for_launch_config_with_recovery_decision(
+        &self,
+        method: &str,
+        params: Value,
+        launch_config: &CodexLaunchConfig,
+        recovery: Option<&mut CodexTurnRequestContext>,
+        admission: Option<&CodexScopedInputAdmission>,
+    ) -> Result<(Value, bool), String> {
+        self.request_for_launch_config_with_recovery_mode(
+            method,
+            params,
+            launch_config,
+            recovery,
+            admission,
+            false,
+        )
+        .await
+    }
+
+    pub(super) async fn request_for_model_action_launch_config(
+        &self,
+        method: &str,
+        params: Value,
+        launch_config: &CodexLaunchConfig,
+        admission: Option<&CodexScopedInputAdmission>,
+    ) -> Result<(Value, bool), String> {
+        self.request_for_launch_config_with_recovery_mode(
+            method,
+            params,
+            launch_config,
+            None,
+            admission,
+            true,
+        )
+        .await
+    }
+
+    async fn request_for_launch_config_with_recovery_mode(
+        &self,
+        method: &str,
+        params: Value,
+        launch_config: &CodexLaunchConfig,
+        recovery: Option<&mut CodexTurnRequestContext>,
+        admission: Option<&CodexScopedInputAdmission>,
+        allow_active_thread_restart: bool,
+    ) -> Result<(Value, bool), String> {
         let result = self
-            .request_for_launch_config_once(method, params.clone(), launch_config)
+            .request_with_thread_admission(method, params.clone(), Some(launch_config), admission)
             .await;
         let Err(error) = &result else {
-            return result;
+            return result.map(|response| (response, false));
         };
         if !is_codex_cloud_config_error(error)
             || !self
@@ -114,17 +192,20 @@ impl CodexAppServerClient {
                     error,
                     params.get("threadId").and_then(Value::as_str),
                     Some(launch_config),
-                    recovery.is_some(),
+                    allow_active_thread_restart || recovery.is_some(),
                 )
                 .await?
         {
-            return result;
+            return result.map(|response| (response, false));
         }
         if let Some(recovery) = recovery {
-            recovery.restore(self, method, launch_config).await?;
+            recovery
+                .restore(self, method, launch_config, admission)
+                .await?;
         }
-        self.request_for_launch_config_once(method, params, launch_config)
+        self.request_with_thread_admission(method, params, Some(launch_config), admission)
             .await
+            .map(|response| (response, true))
     }
 }
 
@@ -135,10 +216,10 @@ mod tests {
     #[tokio::test]
     async fn contextless_fork_cannot_restart_its_active_source_thread() {
         let mut client = CodexAppServerClient::new("contextless-fork-recovery");
-        client.state = Arc::new(Mutex::new(CodexAppServerSharedState {
+        client.state = SharedCodexState::new(CodexAppServerSharedState {
             auth_mode: CodexAuthMode::LocalSubscription,
             ..CodexAppServerSharedState::default()
-        }));
+        });
         client.mark_thread_active("source-thread").await;
         let degraded = client
             .degrade_auth_after_cloud_config_failure(
@@ -155,6 +236,31 @@ mod tests {
             CodexAuthMode::LocalSubscription
         );
         client.finish_thread_activity("source-thread", false).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn model_action_cloud_failure_may_restart_its_own_active_thread() {
+        let mut client = CodexAppServerClient::new("/bin/false");
+        client.state = SharedCodexState::new(CodexAppServerSharedState {
+            auth_mode: CodexAuthMode::LocalSubscription,
+            ..CodexAppServerSharedState::default()
+        });
+        client.mark_thread_active("thread-1").await;
+
+        let error = client
+            .degrade_auth_after_cloud_config_failure(
+                "thread/resume",
+                "failed to load configuration: timed out refreshing cloud config bundle",
+                Some("thread-1"),
+                Some(&CodexLaunchConfig::default()),
+                true,
+            )
+            .await
+            .expect_err("the active model action should attempt the auth restart");
+
+        assert!(error.contains("failed to restart Codex without local subscription auth"));
+        client.finish_thread_activity("thread-1", false).await;
     }
 
     #[test]

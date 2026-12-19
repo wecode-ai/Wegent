@@ -35,18 +35,13 @@ pub(super) fn tool_block(item: &Value, timestamp: i64, options: TranscriptBuildO
 }
 
 pub(super) fn merge_tool_output(
-    blocks: &mut Vec<Value>,
+    assistant: &mut AssistantTurnAccumulation,
     item: &Value,
     timestamp: i64,
     options: TranscriptBuildOptions,
 ) {
     let call_id = tool_call_id(item);
-    if let Some(block) = blocks.iter_mut().rev().find(|block| {
-        block
-            .get("tool_use_id")
-            .and_then(Value::as_str)
-            .is_some_and(|value| value == call_id)
-    }) {
+    if let Some(block) = assistant.tool_block_mut(&call_id) {
         if let Some(object) = block.as_object_mut() {
             merge_tool_input(object, command_input_from_output(item));
             merge_tool_timing(object, item);
@@ -55,7 +50,9 @@ pub(super) fn merge_tool_output(
         return;
     }
     if item_type(item) == "commandexecution" {
-        blocks.push(command_block(item, timestamp, options));
+        assistant
+            .blocks
+            .push(command_block(item, timestamp, options));
         return;
     }
     let mut block = new_tool_block(
@@ -65,7 +62,7 @@ pub(super) fn merge_tool_output(
         command_input_from_output(item),
     );
     enrich_tool_block(&mut block, item, options, true);
-    blocks.push(block);
+    assistant.blocks.push(block);
 }
 
 fn merge_tool_timing(object: &mut Map<String, Value>, item: &Value) {

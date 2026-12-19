@@ -60,7 +60,7 @@ export function AppUpdateErrorDetailsDialog({
   if (!open) return null
 
   const retryLabel =
-    error.kind === 'network'
+    error.kind === 'network' && error.stage !== 'prepare'
       ? t('workbench.app_update_error_reconnect', '重新连接')
       : t('common.retry', '重试')
   const copyLabel = {
@@ -73,10 +73,7 @@ export function AppUpdateErrorDetailsDialog({
   return createPortal(
     <div
       data-testid="app-update-error-dialog-overlay"
-      className="fixed inset-0 z-modal flex items-center justify-center bg-black/35 px-4"
-      // Keep the owning menu mounted until portaled dialog actions receive their click.
-      onPointerDown={event => event.stopPropagation()}
-      onMouseDown={event => event.stopPropagation()}
+      className="fixed inset-0 z-modal flex items-center justify-center bg-black/35 p-4"
       onClick={event => {
         if (event.target === event.currentTarget && !retrying) onClose()
       }}
@@ -92,7 +89,7 @@ export function AppUpdateErrorDetailsDialog({
             data-testid="app-update-error-dialog"
             aria-labelledby="app-update-error-dialog-title"
             tabIndex={-1}
-            className="relative w-full max-w-[420px] rounded-[20px] border border-border bg-popover p-5 text-text-primary shadow-lg"
+            className="relative flex max-h-[calc(100dvh-2rem)] w-full max-w-[420px] flex-col rounded-[20px] border border-border bg-popover p-5 text-text-primary shadow-lg"
           />
         }
       >
@@ -109,7 +106,7 @@ export function AppUpdateErrorDetailsDialog({
           <X className="h-4 w-4" aria-hidden="true" />
         </ControlButton>
 
-        <div className="flex items-start gap-3 pr-10">
+        <div className="flex shrink-0 items-start gap-3 pr-10">
           <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-warning/10 text-warning wework:bg-orange-500/10 wework:text-orange-600 wework:dark:text-orange-400">
             <TriangleAlert className="h-4 w-4" aria-hidden="true" />
           </span>
@@ -118,10 +115,15 @@ export function AppUpdateErrorDetailsDialog({
               {t('workbench.app_update_error_dialog_title', '应用更新失败')}
             </h2>
             <p className="mt-1 text-sm leading-5 text-text-secondary">{summary}</p>
+            {['extract', 'verify', 'prepare'].includes(error.stage) ? (
+              <p className="mt-1 text-sm leading-5 text-text-secondary">
+                {t('workbench.app_update_keep_current_version')}
+              </p>
+            ) : null}
           </div>
         </div>
 
-        <dl className="mt-5 space-y-3 rounded-lg bg-muted/60 p-3 text-sm">
+        <dl className="mt-5 min-h-0 space-y-3 overflow-y-auto rounded-lg bg-muted/60 p-3 text-sm">
           <ErrorDetailRow
             label={t('workbench.app_update_error_type', '错误类型')}
             value={errorType}
@@ -148,7 +150,7 @@ export function AppUpdateErrorDetailsDialog({
           ) : null}
         </dl>
 
-        <div className="mt-5 flex flex-wrap justify-end gap-2">
+        <div className="mt-5 flex shrink-0 flex-wrap justify-end gap-2">
           <ControlButton
             variant="outline"
             size="sm"

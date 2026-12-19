@@ -1,5 +1,8 @@
 import { standInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import assert from 'node:assert/strict'
+import { assignmentFixtureOwner } from '../modules/stand-in-onboarding-fixture.mjs'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { issueCommentFormSelector } from '../modules/issue-comment-selectors.mjs'
 import { setTimeout as poll } from 'node:timers/promises'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
@@ -9,13 +12,21 @@ import {
   nativeSubagentCompletionPayload,
 } from '../modules/subagent-request.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
-import { verifyStandInRoleDeviceChange } from '../modules/stand-in-role-device-change.mjs'
+import { createNativeSubagentResumeStory } from '../modules/stand-in-native-subagent-resume.mjs'
+import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
+import {
+  updateIssueAssistantDefinitions,
+  verifyStandInRoleDeviceChange,
+} from '../modules/stand-in-role-device-change.mjs'
 import { stopProcessGroup } from '../process-lifecycle.mjs'
+import { createIssueDelegationStory } from '../modules/stand-in-issue-delegation-story.mjs'
 import {
   assistantMessage,
   createSse,
+  delegatedTaskResultEvents,
   handleModelMaintenanceRequest,
   isReplyPredictionRequest,
+  modelMessageText,
   readRequestBody,
   responseCompleted,
   responseCreated,
@@ -29,33 +40,68 @@ const RESULT = '检查已完成，结果已核实。'
 const FOLLOWUP = '补充解释已完成，仍在同一个助理会话中。'
 const REOPENED = '已重新开始处理此 Issue。'
 const SUPPLEMENT = '补充信息已收到，会话历史保持连续。'
+const ORDINARY_COMMENT = `${MARKER} 普通反馈，无引用也无提及。`
+const SECOND_ORDINARY_COMMENT = `${MARKER} 补充普通反馈，无引用也无提及。`
+const ORDINARY_RESULT = '普通 Issue 评论已接收。'
+const INDEPENDENT_COMMENT = `${MARKER} 独立事项普通反馈。`
+const INDEPENDENT_RESULT = '已收到独立事项普通反馈。'
 const RAW_CHILD = 'ISSUE_ROOM_PRIVATE_CHILD_TRACE'
+const ASSIGNMENT_RESULT = '已完成本次指派。'
 const ROLE = 'issue-room-reviewer'
+const ROLE_NAME = '项目检查助理'
+const DEV_ROLE = 'issue-room-dev'
+const TEST_ROLE = 'issue-room-test'
+const REMOTE_DEV_ROLE = 'issue-room-remote-dev'
+const LOCAL_ROLES = [ROLE, DEV_ROLE, TEST_ROLE]
 const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
 
 /** Real comments, inbox, Runtime and native subagents; only the model is scripted. */
-export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, captureScreenshot }) {
+export function createDesktopScenario({
+  uiTimeoutMs,
+  modelResponseTimeoutMs,
+  captureScreenshot,
+  resultDir,
+  executorHome,
+  workspacePath,
+}) {
   let cloud, user, project, settings, environment, heldChild
   let duplicateExecutor, duplicateDeviceId
+  let cloudRolesSaved = false
   let spawned = false
   let waited = false
   let delivered = false
   let childReleased = false
   let supplementHandled = false
+  let ordinaryReceived = 0
+  let ordinaryInput = ''
+  let independentReceived = 0
+  const readReports = new Map()
   let waitCount = 0
   let waitCallId
   let childName
+  let taskId
+  const delegation = createIssueDelegationStory({
+    localRoleId: DEV_ROLE,
+    testRoleId: TEST_ROLE,
+    remoteRoleId: REMOTE_DEV_ROLE,
+  })
   const waitOutputs = []
   const messageVisibility = []
+  const nativeSubagentResume = createNativeSubagentResumeStory()
   const reply = (response, events) => {
     const id = `${MARKER}-${Date.now()}`
     response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
     response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
   }
-  async function request(path, body) {
+  async function request(
+    path,
+    body,
+    token = cloud.authToken,
+    method = body === undefined ? 'GET' : 'POST'
+  ) {
     const response = await fetch(`${cloud.backendUrl}/api${path}`, {
-      method: body === undefined ? 'GET' : 'POST',
-      headers: { Authorization: `Bearer ${cloud.authToken}`, 'content-type': 'application/json' },
+      method,
+      headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(uiTimeoutMs),
     })
@@ -76,6 +122,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
   const comments = issue =>
     request(`/v1/cloud-projects/${project.id}/loop-items/${issue.id}/activity-comments`)
   const mention = () => [{ type: 'user', id: String(user.id), label: user.user_name }]
+
   async function revealMessage(control, activity, id) {
     const selector = `${activity} [data-testid="cloud-task-activity-message-${id}"]`
     await control.command('scrollIntoViewAsUser', selector)
@@ -86,6 +133,10 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
       'The public message must actually be visible before evidence capture',
       uiTimeoutMs
     )
+    await control.command('waitFor', `${selector} .task-detail-thread-message-author`, {
+      text: `${user.user_name} (${ROLE_NAME})`,
+      timeoutMs: uiTimeoutMs,
+    })
     messageVisibility.push(metrics[0])
   }
 
@@ -93,8 +144,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
     requiresCloudEnvironment: true,
     async prepareCloud(value) {
       cloud = value
-      await request('/admin/setup-complete', {})
-      user = await request('/users/me')
+      user = await assignmentFixtureOwner(cloud, uiTimeoutMs)
       const workspace = await request('/v1/workspaces', { name: MARKER })
       project = await request('/v1/cloud-projects', {
         workspace_id: workspace.id,
@@ -111,16 +161,55 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
       const body = await readRequestBody(req)
       if (handleModelMaintenanceRequest(body, response)) return true
       if (isReplyPredictionRequest(body)) return false
+      if (nativeSubagentResume.handle(body, req.headers, response, reply)) return true
       if (isCollaborationSubagentRequest(req.headers)) {
         heldChild = response
         return true
       }
       const input = JSON.stringify(body.input)
+      const isRecallMessage = item => {
+        const text = modelMessageText(item).trim()
+        return (
+          text.startsWith('<external_wework.stand-in.recall>') &&
+          text.endsWith('</external_wework.stand-in.recall>')
+        )
+      }
+      const userMessages = (Array.isArray(body.input) ? body.input : []).filter(
+        item => item.role === 'user' && !isRecallMessage(item)
+      )
+      const latestUserMessage = userMessages.at(-1)
+      const latestUserText = modelMessageText(latestUserMessage)
+      if (
+        await delegation.handleModel({ body, response, reply, input, userMessages, latestUserText })
+      )
+        return true
+      const genericResultEvents = delegatedTaskResultEvents(body, {
+        matchCompletedTurn: Boolean(taskId && latestUserText.includes(`taskId=${taskId},`)),
+        onReadResult({ taskId, status, answer }) {
+          if (status === 'done' && (answer === ORDINARY_RESULT || answer === ASSIGNMENT_RESULT))
+            readReports.set(taskId, answer)
+        },
+      })
+      if (genericResultEvents) {
+        reply(response, genericResultEvents)
+        return true
+      }
       if (!input.includes(MARKER)) return false
-      if (input.includes('删除会话后请继续处理')) {
+      const userInput = latestUserText
+      if (userInput.includes(INDEPENDENT_COMMENT)) {
+        independentReceived++
+        reply(response, [assistantMessage(INDEPENDENT_RESULT)])
+      } else if (
+        userInput.includes(ORDINARY_COMMENT) ||
+        userInput.includes(SECOND_ORDINARY_COMMENT)
+      ) {
+        ordinaryReceived++
+        ordinaryInput = userInput
+        reply(response, [assistantMessage(ORDINARY_RESULT)])
+      } else if (input.includes('删除会话后请继续处理')) {
         reply(response, [assistantMessage(REOPENED)])
       } else if (input.includes('automatic role flags')) {
-        reply(response, [assistantMessage('已完成本次指派。')])
+        reply(response, [assistantMessage(ASSIGNMENT_RESULT)])
       } else if (!spawned) {
         spawned = true
         const acknowledgment = assistantMessage(ACK)
@@ -263,6 +352,11 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
       // Keep the active registration record, which remains an ambiguous alias,
       // without retaining an extra idle Executor during the scenario.
       await stopProcessGroup(duplicateExecutor)
+      const developmentWorkspace = await delegation.prepareRepositories({
+        control,
+        workspacePath,
+        project,
+      })
       const initial = await rpc('runtime.stand_in.personal.get', { userId: user.id })
       settings = await rpc('runtime.stand_in.personal.save', {
         userId: user.id,
@@ -272,24 +366,35 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
             ...initial.roles,
             {
               ...standInRoleFixture(initial.executionDeviceId, ROLE),
-              name: '项目检查助理',
+              workspace: {
+                projectKey: developmentWorkspace.projectKey,
+                executionMode: 'current_workspace',
+              },
+              name: ROLE_NAME,
               enabled: true,
               manual: true,
               intakeRouted: true,
               triggerCommentId: 'saved-role-is-not-a-trigger',
               prompt: MARKER,
+              taskPermissions: { permissionMode: 'full-access', commandApproval: 'ai' },
               collaboration: {
                 enabled: true,
                 allProjects: false,
                 projects: [{ id: String(project.id), store: 'cloud' }],
                 excludedProjects: [],
                 tags: ['room'],
-                policy: { automatic: true, askBeforeAct: false, immediate: true },
+                policy: { automatic: true, askBeforeAct: true, immediate: true },
               },
             },
+            ...delegation.localSpecialists(initial.executionDeviceId, developmentWorkspace),
           ],
         },
       })
+      await updateIssueAssistantDefinitions(
+        request,
+        settings.roles.filter(role => LOCAL_ROLES.includes(role.id))
+      )
+      cloudRolesSaved = true
       const issue = await create(`${MARKER}：同一事项持续协作`)
       const savedRole = settings.roles.find(role => role.id === ROLE)
       console.info(
@@ -419,7 +524,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
       const bindings = await request(`/v1/loop-items/${issue.id}/tasks`)
       assert.equal(bindings.length, 1)
       assert.equal(bindings[0].device_id, appDevice.execution_target_id)
-      const taskId = bindings[0].task_id
+      taskId = bindings[0].task_id
       const first = await until(
         () => rpc('runtime.tasks.get', { taskId }),
         value => value.task?.status === 'done' && value.task.running !== true,
@@ -436,6 +541,19 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
         'The follow-up did not settle'
       )
       assert.ok(first.task.threadId, 'The first conversation must have a real native thread')
+      const permissionLog = await readFile(join(resultDir, 'executor.log'), 'utf8')
+      assert.ok(
+        permissionLog
+          .split('\n')
+          .some(
+            line =>
+              line.includes('codex source sandbox applied ') &&
+              line.includes(` thread_id=${first.task.threadId} `) &&
+              line.includes(String.raw`\"id\":\":danger-full-access\"`) &&
+              line.includes(String.raw`reviewer="\"auto_review\""`)
+          ),
+        'The actual Issue thread must follow the assistant taskPermissions even when board askBeforeAct is true'
+      )
       await control.command(
         'click',
         `${activity} [data-testid="cloud-task-activity-reply-toggle-${completed.find(row => row.body === RESULT).id}"]`
@@ -462,6 +580,171 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
         'A follow-up must retain native history'
       )
       assert.equal((await request(`/v1/loop-items/${issue.id}/tasks`)).length, 1)
+
+      // Switch on ordinary comment intake through the real persisted role configuration.
+      // Publish immediately after enabling to exercise activation and consumer catch-up.
+      const participant = await request('/admin/users', {
+        user_name: `issue-feedback-participant-${process.pid}`,
+        password: 'issue-feedback-e2e-only',
+        role: 'user',
+        auth_source: 'password',
+      })
+      const participantSession = await request('/auth/login', {
+        user_name: participant.user_name,
+        password: 'issue-feedback-e2e-only',
+      })
+      assert.ok(participantSession.access_token)
+      const independent = await request('/v1/personal-issues', {
+        title: `${MARKER} 独立事项反馈`,
+        participants: [participant.id],
+      })
+      assert.equal(independent.assignee_id, null)
+      const beforeComments = await rpc('runtime.stand_in.personal.get', { userId: user.id })
+      const mode = await rpc('runtime.stand_in.personal.save', {
+        userId: user.id,
+        settings: {
+          ...beforeComments,
+          roles: beforeComments.roles.map(role =>
+            role.id === ROLE
+              ? {
+                  ...role,
+                  collaboration: {
+                    ...role.collaboration,
+                    projectCommentMode: 'all',
+                    includeIndependentIssues: true,
+                    independentTrigger: 'mention',
+                    independentCommentMode: 'all',
+                    tagFilters: { ...role.collaboration.tagFilters, independent: [] },
+                    policy: { ...role.collaboration.policy, immediate: false },
+                  },
+                }
+              : role
+          ),
+        },
+      })
+      assert.equal(
+        mode.roles.find(role => role.id === ROLE).collaboration.projectCommentMode,
+        'all'
+      )
+      assert.equal(mode.roles.find(role => role.id === ROLE).collaboration.policy.immediate, false)
+      assert.equal(
+        mode.roles.find(role => role.id === ROLE).collaboration.independentTrigger,
+        'mention'
+      )
+      assert.equal(
+        mode.roles.find(role => role.id === ROLE).collaboration.independentCommentMode,
+        'all'
+      )
+      const independentPath = `/v1/personal-issues/${independent.id}/comments`
+      const independentComment = await request(
+        independentPath,
+        { body: INDEPENDENT_COMMENT },
+        participantSession.access_token
+      )
+      assert.ok(independentComment.id)
+      const independentComments = await request(independentPath)
+      assert.equal(
+        independentComments.find(comment => comment.id === independentComment.id)?.author_id,
+        participant.id
+      )
+      const ordinaryComments = await Promise.all(
+        [ORDINARY_COMMENT, SECOND_ORDINARY_COMMENT].map(body =>
+          request(`/v1/cloud-projects/${project.id}/loop-items/${issue.id}/activity-comments`, {
+            body,
+          })
+        )
+      )
+      for (const ordinary of ordinaryComments) {
+        assert.equal(ordinary.mentions?.length ?? 0, 0)
+        assert.ok(
+          !ordinary.reply_to_comment_id,
+          'Ordinary intake must not rely on a reply or mention'
+        )
+      }
+      await until(
+        () => comments(issue),
+        rows => rows.some(row => row.body === ORDINARY_RESULT),
+        'The subscribed ordinary comment did not reach the assistant'
+      )
+      const followed = await until(
+        () => rpc('runtime.tasks.get', { taskId }),
+        value => value.task?.status === 'done' && value.task.running !== true,
+        'The ordinary comment did not finish in the existing conversation'
+      )
+      assert.equal(followed.task.threadId, first.task.threadId)
+      assert.equal(ordinaryReceived, 1)
+      assert.ok(ordinaryInput.includes(ORDINARY_COMMENT))
+      assert.ok(
+        ordinaryInput.includes(SECOND_ORDINARY_COMMENT),
+        'The same turn must contain both ordinary comments'
+      )
+      assert.equal((await request(`/v1/loop-items/${issue.id}/tasks`)).length, 1)
+      const independentTaskFor = async () => {
+        const result = await rpc('runtime.tasks.list', { preferCached: true })
+        return result.workspaces
+          .flatMap(workspace => workspace.tasks)
+          .find(task => task.runtimeHandle?.origin?.loopItemId === independent.id)
+      }
+      const independentTask = await until(
+        independentTaskFor,
+        task => {
+          assert.notEqual(task?.status, 'failed', 'Independent comment must reach native execution')
+          return independentReceived === 1 && task?.status === 'done' && task.running !== true
+        },
+        'The invited participant ordinary comment must complete a private native conversation'
+      )
+      assert.ok(independentTask.threadId)
+      const independentOrigin = independentTask.runtimeHandle.origin
+      assert.equal(independentOrigin.standInId, ROLE)
+      assert.equal(independentOrigin.projectStore, 'independent')
+      assert.equal(independentOrigin.feedbackScope, 'independent_all')
+      assert.equal(independentOrigin.trigger, 'comment')
+      assert.equal(independentOrigin.triggerCommentId, independentComment.id)
+      assert.equal(independentOrigin.publicConversation, false)
+      assert.equal(independentOrigin.assignmentId, null)
+      assert.equal(independentOrigin.cloudProjectId, null)
+      assert.deepEqual(
+        (await request(independentPath)).map(comment => comment.id),
+        [independentComment.id]
+      )
+      // Settle this turn’s completion report before changing its role or deleting the Issue history.
+      const waitForIssueReport = (childId, answer, description) =>
+        until(
+          async () => {
+            if (readReports.get(childId) !== answer) return false
+            const { task } = await rpc('runtime.tasks.get', {
+              taskId: `stand-in-chat-${user.id}-role-${ROLE}`,
+              resolveIdentityConversation: true,
+            })
+            if (task?.status !== 'done' || task.running) return false
+            const { messages } = await rpc('runtime.tasks.transcript', {
+              taskId: task.taskId,
+              limit: 30,
+            })
+            return messages?.some(
+              message =>
+                message.role === 'assistant' &&
+                message.content === `任务 ${childId}（done）：${answer}`
+            )
+          },
+          Boolean,
+          description
+        )
+      await waitForIssueReport(
+        taskId,
+        ORDINARY_RESULT,
+        'The assistant must finish publishing the ordinary Issue result before archive and deletion'
+      )
+      const currentComments = await rpc('runtime.stand_in.personal.get', { userId: user.id })
+      await rpc('runtime.stand_in.personal.save', {
+        userId: user.id,
+        settings: {
+          ...currentComments,
+          roles: currentComments.roles.map(role =>
+            role.id === ROLE ? beforeComments.roles.find(row => row.id === ROLE) : role
+          ),
+        },
+      })
       assert.equal((await rpc('runtime.tasks.archive', { taskId })).accepted, true)
       const deleted = await rpc('runtime.archived_conversations.delete', { taskId })
       assert.equal(deleted.deleted, true)
@@ -521,6 +804,55 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
         'Saved manual flags must not mint manual authority'
       )
       assert.equal(transcript.origin.triggerCommentId, null)
+
+      await waitForIssueReport(
+        assignmentTask,
+        ASSIGNMENT_RESULT,
+        'The parent must finish reporting the automatic assignment before cross-batch delegation'
+      )
+
+      // Leave the role mounted in the background before its next report arrives.
+      const roleButton = `[data-testid="stand-in-overview-role-${ROLE}"]`
+      const roleBadge = `${roleButton} [data-testid="stand-in-role-unread-count"]`
+      const assistantReply =
+        '[data-testid="stand-in-conversation"] [data-testid="message-assistant"]'
+      await control.command('focusMainWindow', 'body')
+      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+      await control.command('clickWhenEnabled', roleButton)
+      await control.command('waitFor', `${roleButton}[aria-current="page"]`, {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', assistantReply, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', roleBadge, { visible: false, timeoutMs: uiTimeoutMs })
+      await control.command('click', '[data-testid="new-chat-button"]')
+      await control.command('waitFor', '[data-testid="stand-in-overview"]', {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+
+      await delegation.verifyOnDevice({
+        environment,
+        executorHome,
+        resultDir,
+        device: otherDevice,
+        localDevice: settings.executionDeviceId,
+        control,
+        reply,
+        rpc,
+        request,
+        until,
+        comments,
+        mention,
+        user,
+        project,
+        marker: MARKER,
+        roleId: ROLE,
+        roleName: ROLE_NAME,
+        appDevice: appDevice.execution_target_id,
+        uiTimeoutMs,
+      })
+      console.info('[stand-in-issue-delegation] verified: original conversation and device handoff')
       const beforeIndependence = await rpc('runtime.stand_in.personal.get', { userId: user.id })
       await verifyStandInConversationAssignmentIndependence({
         control,
@@ -547,6 +879,61 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
           ),
         },
       })
+      const beforeResume = await rpc('runtime.stand_in.personal.get', { userId: user.id })
+      await rpc('runtime.stand_in.personal.save', {
+        userId: user.id,
+        settings: {
+          ...beforeResume,
+          roles: beforeResume.roles.map(role =>
+            role.id === ROLE
+              ? {
+                  ...role,
+                  collaboration: {
+                    ...role.collaboration,
+                    projectCommentMode: 'off',
+                    policy: {
+                      ...role.collaboration.policy,
+                      askBeforeAct: false,
+                    },
+                  },
+                }
+              : role
+          ),
+        },
+      })
+      await nativeSubagentResume.verify({
+        rpc,
+        request,
+        until,
+        user,
+        project,
+        roleId: ROLE,
+        participant,
+        participantToken: participantSession.access_token,
+      })
+      const afterResume = await rpc('runtime.stand_in.personal.get', { userId: user.id })
+      const previous = beforeResume.roles.find(role => role.id === ROLE).collaboration
+      await rpc('runtime.stand_in.personal.save', {
+        userId: user.id,
+        settings: {
+          ...afterResume,
+          roles: afterResume.roles.map(role =>
+            role.id === ROLE
+              ? {
+                  ...role,
+                  collaboration: {
+                    ...role.collaboration,
+                    projectCommentMode: previous.projectCommentMode,
+                    policy: {
+                      ...role.collaboration.policy,
+                      askBeforeAct: previous.policy.askBeforeAct,
+                    },
+                  },
+                }
+              : role
+          ),
+        },
+      })
       await verifyStandInRoleDeviceChange({
         control,
         environment,
@@ -561,37 +948,68 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, cap
         existingTask: assignmentTask,
         resultText: FOLLOWUP,
         existingResultText: '已完成本次指派。',
+        executorLogPath: join(resultDir, 'executor.log'),
+        uiTimeoutMs,
       })
+      settings = await rpc('runtime.stand_in.personal.get', { userId: user.id })
+      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
+      await openStandInSettings(control)
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-execution-toggle"]')
+      assert.equal(
+        Number(
+          await control.command('getElementCount', `[data-testid="stand-in-routine-delegation"]`)
+        ),
+        0,
+        'Obsolete routine issue delegation whitelist UI must not render'
+      )
+      await until(
+        () => rpc('runtime.tasks.running_count', {}),
+        value => value.runningCount === 0,
+        'All issue-conversation tasks must settle before deleting temporary roles'
+      )
       settings = await rpc('runtime.stand_in.personal.get', { userId: user.id })
       await rpc('runtime.stand_in.personal.save', {
         userId: user.id,
-        settings: { ...settings, roles: settings.roles.filter(role => role.id !== ROLE) },
+        settings: {
+          ...settings,
+          roles: settings.roles.filter(role => !LOCAL_ROLES.includes(role.id)),
+        },
       })
     },
     async cleanup() {
       heldChild?.destroy()
       heldChild = null
-      if (duplicateExecutor) await stopProcessGroup(duplicateExecutor)
-      if (duplicateDeviceId) {
-        const response = await fetch(
-          `${cloud.backendUrl}/api/devices/records/${duplicateDeviceId}`,
-          {
-            method: 'DELETE',
-            headers: { Authorization: `Bearer ${cloud.authToken}` },
-            signal: AbortSignal.timeout(uiTimeoutMs),
-          }
-        )
-        assert.equal(response.ok, true, 'The isolated duplicate device fixture must be removed')
-        duplicateDeviceId = undefined
+      delegation.cleanup()
+      try {
+        if (duplicateExecutor) await stopProcessGroup(duplicateExecutor)
+        if (duplicateDeviceId) {
+          const response = await fetch(
+            `${cloud.backendUrl}/api/devices/records/${duplicateDeviceId}`,
+            {
+              method: 'DELETE',
+              headers: { Authorization: `Bearer ${cloud.authToken}` },
+              signal: AbortSignal.timeout(uiTimeoutMs),
+            }
+          )
+          assert.equal(response.ok, true, 'The isolated duplicate device fixture must be removed')
+          duplicateDeviceId = undefined
+        }
+      } finally {
+        if (cloudRolesSaved)
+          await updateIssueAssistantDefinitions(request, [], [...LOCAL_ROLES, REMOTE_DEV_ROLE])
       }
     },
     diagnostics() {
       return {
         projectId: project?.id,
+        delegation: delegation.diagnostics(),
         spawned,
         waited,
         delivered,
         childReleased,
+        independentReceived,
         waitOutputs,
         messageVisibility,
       }

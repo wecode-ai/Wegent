@@ -6,6 +6,7 @@ import type {
 } from "./runtime-conversation-client";
 import type {
   RuntimeContextUsage,
+  RuntimeTaskAddress,
   RuntimeTranscriptResponse,
   RuntimeTranscriptTurn,
 } from "./runtime";
@@ -64,7 +65,7 @@ function deferred<T>() {
   });
   return { promise, resolve, reject };
 }
-function setup() {
+function setup(execution: RuntimeTaskAddress = address) {
   let handlers!: RuntimeConversationHandlers;
   const unsubscribe = vi.fn();
   const client: RuntimeConversationClient = {
@@ -76,7 +77,7 @@ function setup() {
     cancel: vi.fn().mockResolvedValue(undefined),
     dispose: vi.fn(),
   };
-  const session = createRuntimeConversationSession(client, address);
+  const session = createRuntimeConversationSession(client, execution);
   return { session, client, unsubscribe, handlers: () => handlers };
 }
 
@@ -171,6 +172,35 @@ describe("shared runtime execution session", () => {
     handlers().onContextUsageUpdated?.(usage(900));
     expect(session.getSnapshot().contextUsage).toEqual(usage(700));
   });
+  it("refreshes a Claude session after commit and scopes ordinary pagination to cached turns", async () => {
+    const { session, client, handlers } = setup({ ...address, runtime: "claude_code" });
+    session.start();
+    await session.reload();
+    vi.mocked(client.getTranscript).mockResolvedValueOnce({
+      ...page(0, 50),
+      runtime: "claude_code",
+    });
+    await session.loadMoreBefore();
+    expect(client.getTranscript).toHaveBeenLastCalledWith(expect.objectContaining({
+      beforeCursor: "offset:50",
+      reconcileSupersededTurnIds: ["50"],
+    }));
+
+    vi.mocked(client.getTranscript).mockResolvedValueOnce({
+      ...page(),
+      runtime: "claude_code",
+      turns: [turn("edit:replacement", 50)],
+      supersededTurnIds: ["50"],
+    });
+    handlers().onAssistantSettled?.("edit:replacement", "succeeded");
+    await session.reload();
+    expect(client.getTranscript).toHaveBeenLastCalledWith(expect.not.objectContaining({
+      reconcileSupersededTurnIds: expect.anything(),
+    }));
+    expect(session.getSnapshot().turns.map(item => item.id)).toEqual(["0", "edit:replacement"]);
+    session.stop();
+  });
+
   it("hydrates usage from the latest transcript while older history cannot replace it", async () => {
     const { session, client } = setup();
     vi.mocked(client.getTranscript).mockResolvedValueOnce({

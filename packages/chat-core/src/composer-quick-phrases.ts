@@ -1,12 +1,47 @@
 export type QuickPhraseMode = 'normal' | 'plan' | 'goal'
 
-export interface QuickPhrase {
-  id: string
-  title: string
+export interface QuickPhraseStep {
   content: string
   mode: QuickPhraseMode
   attachmentPaths?: string[]
+}
+
+interface QuickPhraseIdentity {
+  id: string
+  title: string
   createdAt?: number
+}
+
+export interface QuickPhrase extends QuickPhraseIdentity, QuickPhraseStep {
+  steps?: never
+}
+
+export interface QuickPhraseGroup extends QuickPhraseIdentity {
+  steps: [QuickPhraseStep, ...QuickPhraseStep[]]
+  content?: never
+  mode?: never
+  attachmentPaths?: never
+}
+
+export type QuickPhraseEntry = QuickPhrase | QuickPhraseGroup
+
+export function normalizeQuickPhraseStep(value: unknown): QuickPhraseStep | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Partial<QuickPhraseStep>
+  const content = typeof record.content === 'string' ? record.content.trim() : ''
+  const mode = record.mode
+  if (mode !== 'normal' && mode !== 'plan' && mode !== 'goal') return null
+  const attachmentPaths = Array.isArray(record.attachmentPaths)
+    ? record.attachmentPaths.flatMap(path =>
+        typeof path === 'string' && path.trim() ? [path.trim()] : []
+      )
+    : []
+  if (!content && attachmentPaths.length === 0) return null
+  return {
+    content,
+    mode,
+    ...(attachmentPaths.length > 0 && { attachmentPaths }),
+  }
 }
 
 export const defaultQuickPhrases: QuickPhrase[] = [
@@ -60,7 +95,9 @@ export function createQuickPhrasePreferencesStore(port: QuickPhrasePreferencesPo
         publish({ phrases, loaded: true })
       })
       .catch(cause => {
-        publish({ error: cause instanceof Error ? cause.message : String(cause) })
+        publish({
+          error: cause instanceof Error ? cause.message : String(cause),
+        })
         if (rejectFailure) throw cause
       })
       .finally(() => {

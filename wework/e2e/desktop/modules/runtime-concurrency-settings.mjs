@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict'
 import { requestExecutor } from './executor-rpc.mjs'
 
+export const independentLimits = {
+  maxConcurrentTasks: 1,
+  maxConcurrentStandInTasks: 3,
+  maxConcurrentAgentTasks: 4,
+}
+
+export function assertIndependentConcurrencyLimits(settings, capacity) {
+  assert.deepEqual(settings, independentLimits)
+  assert.equal(capacity.categories.personal.limit, independentLimits.maxConcurrentTasks)
+  assert.equal(capacity.categories.standIn.limit, independentLimits.maxConcurrentStandInTasks)
+  assert.equal(capacity.categories.agent.limit, independentLimits.maxConcurrentAgentTasks)
+}
+
 // Extends the CI-covered runtime-task-queue checkpoint with real UI/Runtime persistence.
 export async function verifyIndependentConcurrencySettings(control, timeoutMs, captureScreenshot) {
   const personal = '[data-testid="general-max-concurrent-tasks-select"]'
@@ -16,11 +29,7 @@ export async function verifyIndependentConcurrencySettings(control, timeoutMs, c
   try {
     await setLimit(standIn, 3)
     await setLimit(agent, 4)
-    assert.deepEqual(await read(), {
-      maxConcurrentTasks: 1,
-      maxConcurrentStandInTasks: 3,
-      maxConcurrentAgentTasks: 4,
-    })
+    assert.deepEqual(await read(), independentLimits)
     await control.command('click', '[data-testid="settings-back-button"]')
     await control.command('click', '[data-testid="settings-button"]')
     await control.command('click', '[data-testid="settings-menu-button"]')
@@ -33,9 +42,7 @@ export async function verifyIndependentConcurrencySettings(control, timeoutMs, c
       assert.equal(await control.command('getValue', selector), value)
     }
     const capacity = await requestExecutor(control, 'runtime.capacity.get', {}, timeoutMs)
-    assert.equal(capacity.categories.personal.limit, 1)
-    assert.equal(capacity.categories.standIn.limit, 3)
-    assert.equal(capacity.categories.agent.limit, 4)
+    assertIndependentConcurrencyLimits(await read(), capacity)
     await control.command('scrollIntoView', '[data-testid="general-settings-runtime-section"]')
     await captureScreenshot(control, 'runtime-concurrency-settings-three-owners.png', 'body')
   } finally {

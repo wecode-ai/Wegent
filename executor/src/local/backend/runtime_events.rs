@@ -34,6 +34,7 @@ where
                         .await
                     {
                         Ok(()) => {
+                            log_terminal_relay(&event);
                             delivered_sequence =
                                 event_sequence(&event).unwrap_or(delivered_sequence);
                             cursor.fetch_max(delivered_sequence, Ordering::AcqRel);
@@ -75,6 +76,7 @@ where
                                 .await
                             {
                                 Ok(()) => {
+                                    log_terminal_relay(&event);
                                     delivered_sequence = sequence;
                                     cursor.fetch_max(delivered_sequence, Ordering::AcqRel);
                                 }
@@ -95,4 +97,33 @@ where
             }
         }));
     }
+}
+
+fn log_terminal_relay(envelope: &Value) {
+    if !crate::runtime_work::codex_stream_debug_enabled() {
+        return;
+    }
+    let payload = &envelope["payload"];
+    let name = envelope["event"].as_str().unwrap_or_default();
+    let original = payload["originalEvent"].as_str().unwrap_or(name);
+    if !matches!(
+        original,
+        "response.completed" | "response.failed" | "response.incomplete"
+    ) {
+        return;
+    }
+    let identity = |field: &str| payload[field].as_str().unwrap_or_default().to_owned();
+    log_executor_event(
+        "runtime terminal event sent to backend socket",
+        &[
+            ("event", name.to_owned()),
+            ("original_event", original.to_owned()),
+            ("task_id", identity("taskId")),
+            ("subtask_id", identity("subtaskId")),
+            (
+                "sequence",
+                event_sequence(envelope).unwrap_or_default().to_string(),
+            ),
+        ],
+    );
 }

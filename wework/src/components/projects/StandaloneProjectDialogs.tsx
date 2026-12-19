@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { AddDevicePanel } from '@/components/devices/AddDevicePanel'
 import { deviceOnboardingScope } from '@/components/devices/useDeviceOnboarding'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
@@ -246,9 +247,7 @@ function StandaloneFolderProjectDialogContent({
     : selectedLocalDeviceId
   const nativePickerError =
     nativeSelection.status === 'error'
-      ? nativeSelection.error instanceof Error
-        ? nativeSelection.error.message
-        : t('workbench.project_directory_select_failed', '项目打开失败')
+      ? formatOperationError(nativeSelection.error, t('workbench.project_directory_select_failed'))
       : null
 
   if (!open) return null
@@ -618,10 +617,10 @@ function StandaloneFolderProjectDialogContent({
                     if (activeDevice) setActiveDeviceId(activeDevice.device_id)
                     setRemoteProjectSource(option.source)
                   }}
-                  className="flex w-full items-start gap-3 rounded-xl border border-border bg-background p-3 text-left hover:bg-muted focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/30"
+                  className="flex w-full items-start justify-start gap-3 rounded-xl border border-border bg-background p-3 text-left whitespace-normal hover:bg-muted focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/30"
                 >
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted text-text-primary">
-                    <Icon className="h-4 w-4" />
+                  <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-text-primary">
+                    <Icon aria-hidden="true" />
                   </span>
                   <span className="min-w-0">
                     <span className="block text-sm font-medium text-text-primary">

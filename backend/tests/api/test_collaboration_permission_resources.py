@@ -9,20 +9,30 @@ from fastapi import HTTPException
 from app.models.delivery import CloudProject, LoopItem, ProjectChatAgent
 from app.models.kind import Kind
 from app.models.loop_item_execution import LoopItemExecution
+from app.models.namespace import Namespace
 from app.models.resource_member import ResourceMember
 from app.schemas.cloud_project import CloudProjectMemberResponse
+from app.services.api_key_service import create_api_key_for_remote_device
 from app.services.cloud_projects.service import cloud_project_service
 from app.services.collaboration_permissions import collaboration_permission_service
 from app.services.collaboration_revocation import (
     execution_authorized,
-    sweep_revoked_work,
+    iter_revoked_work,
 )
 from app.services.loop_item_executions.service import loop_item_execution_service
 from tests.api.test_collaboration_permission_contract import invite
 from tests.api.test_collaboration_permission_contract import scope as scope
-from tests.api.test_workspace_shared_agents import _native_team
+from tests.api.test_workspace_shared_agents import (
+    _agent_grant,
+    _native_team,
+    _source_bot,
+    _source_component,
+)
 from tests.service_results import service_result
 from tests.utils.collaboration import authorize_project_agent, authorize_resource
+from tests.utils.namespace_members import add_group_member
+
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
 
 
 def test_cp09_cp10_private_agent_remains_creator_only_for_project_admins(
@@ -211,6 +221,27 @@ def test_cp10_cp11_cp13_resource_use_requires_space_share_and_project_binding(
     invite(test_client, scope, "Developer")
     team = _native_team(test_db, test_user)
     pid, wid = scope["project"]["id"], scope["space"]["id"]
+    # A workspace grant cannot become a personal grant to a Group with the same ID.
+    group = Namespace(id=int(wid), name="contract-group", owner_user_id=test_user.id)
+    test_db.add(group)
+    add_group_member(test_db, group, scope["user"])
+    test_db.add_all(
+        [
+            _agent_grant(team, "workspace", wid, "Maintainer"),
+            _agent_grant(team, "namespace", f"0{group.id}", "Maintainer"),
+            _agent_grant(team, "user", scope["user"].id, "Viewer"),
+        ]
+    )
+    test_db.commit()
+    market = test_client.get(
+        "/api/v1/resources?catalog=agents", headers=scope["member"]
+    )
+    assert market.status_code == 200, market.text
+    assert all(row["team_id"] != team.id for row in market.json()["agents"])
+
+    # Personal delegation and the Team's project binding remain independent.
+    test_db.add(_agent_grant(team, "namespace", group.id, "Maintainer"))
+    test_db.commit()
     body = {"name": "Scoped agent", "runtime": "wegent", "wegent_team_id": team.id}
     denied = test_client.post(
         f"/api/v1/cloud-projects/{pid}/chat-agents", headers=scope["owner"], json=body
@@ -263,6 +294,13 @@ def test_cp10_cp11_cp13_resource_use_requires_space_share_and_project_binding(
         ).status_code
         == 204
     )
+    market = test_client.get(
+        "/api/v1/resources?catalog=agents", headers=scope["member"]
+    )
+    assert market.status_code == 200, market.text
+    personal = next(row for row in market.json()["agents"] if row["team_id"] == team.id)
+    assert personal["can_delegate"] and personal["can_maintain"]
+    assert personal["workspace_ids"] == []
     visible = test_client.get(
         f"/api/v1/cloud-projects/{pid}/chat-agents", headers=scope["member"]
     ).json()
@@ -300,6 +338,67 @@ def test_cp10_cp11_cp13_resource_use_requires_space_share_and_project_binding(
             ).status_code
             == 422
         )
+
+
+def test_cp04_cp11_project_team_binding_cannot_inherit_workspace_authority(
+    test_db, scope, test_user
+):
+    pid = str(scope["project"]["id"])
+    team = _native_team(test_db, test_user)
+    binding = ProjectChatAgent(
+        cloud_project_id=pid,
+        name="project-only",
+        created_by_user_id=test_user.id,
+        metadata_json={"authorization_version": 3, "wegent_team_id": team.id},
+    )
+    grant = ResourceMember.create(
+        resource_type="Team",
+        resource_id=team.id,
+        entity_type="project",
+        entity_id=pid,
+        role="Developer",
+        status="approved",
+        invited_by_user_id=test_user.id,
+    )
+    test_db.add_all([binding, grant])
+    test_db.flush()
+    service = collaboration_permission_service
+    assert service.require_project_agent(test_db, pid, binding.id) == binding
+    assert team.id in service.project_issue_teams(test_db, pid, test_user.id)
+    with pytest.raises(HTTPException):
+        service.require_project_team(test_db, pid, team.id, require_binding=False)
+    authorize_resource(test_db, test_db.get(CloudProject, pid), team)
+    for target, status in [(pid + "1", "approved"), (pid, "rejected")]:
+        grant.entity_id, grant.status = target, status
+        test_db.flush()
+        assert team.id not in service.project_issue_teams(test_db, pid, test_user.id)
+        with pytest.raises(HTTPException):
+            service.require_project_team(test_db, pid, team.id)
+    legacy = ProjectChatAgent(
+        cloud_project_id=pid,
+        name="private v2",
+        created_by_user_id=scope["user"].id,
+        metadata_json={
+            "authorization_version": 2,
+            "wegent_team_id": team.id,
+            "visibility": "private",
+        },
+    )
+    test_db.add(legacy)
+    test_db.flush()
+    assert service.require_project_agent(test_db, pid, legacy.id) == legacy
+    assert team.id not in service.project_issue_teams(test_db, pid, test_user.id)
+    with pytest.raises(HTTPException):
+        service.require_project_agent(test_db, pid, binding.id)
+
+    # An existing grant cannot make an unsupported runtime executable.
+    bot = _source_bot(test_db, team)
+    shell = _source_component(test_db, team, "Shell", bot.json["spec"]["shellRef"])
+    shell.json = {**shell.json, "spec": {**shell.json["spec"], "shellType": "Dify"}}
+    test_db.flush()
+    with pytest.raises(HTTPException) as denied:
+        service.require_project_agent(test_db, pid, legacy.id)
+    assert denied.value.status_code == 422
 
 
 def test_cp14_issue_read_requires_project_then_relation(test_client, scope):
@@ -397,7 +496,8 @@ def make_execution(test_db, scope, status):
 
 
 @pytest.mark.parametrize(
-    "initial", ["pending_approval", "waiting_runtime", "queued", "claimed", "running"]
+    "initial",
+    ["pending_approval", "waiting_runtime", "queued", "claimed", "running", "stopping"],
 )
 def test_cp15_cp16_cp17_revocation_cancels_work_and_waits_for_runtime(
     test_client, test_db, scope, monkeypatch, initial
@@ -409,7 +509,13 @@ def test_cp15_cp16_cp17_revocation_cancels_work_and_waits_for_runtime(
         "app.services.loop_item_executions.cancellation.request_execution_cancellations",
         publisher,
     )
-    run, _, _ = make_execution(test_db, scope, initial)
+    run, _, _ = make_execution(
+        test_db, scope, "running" if initial == "stopping" else initial
+    )
+    if initial == "stopping":
+        loop_item_execution_service.cancel(
+            test_db, execution_id=run.id, note="User stop"
+        )
     assert execution_authorized(test_db, run)
     response = test_client.delete(
         f"/api/v1/workspaces/{scope['space']['id']}/members/{scope['user'].id}",
@@ -418,7 +524,9 @@ def test_cp15_cp16_cp17_revocation_cancels_work_and_waits_for_runtime(
     assert response.status_code == 204, response.text
     test_db.refresh(run)
     assert not execution_authorized(test_db, run)
-    assert run.status == ("cancel_requested" if initial == "running" else "cancelled")
+    delivered = initial in {"running", "stopping"}
+    assert run.status == ("cancel_requested" if delivered else "cancelled")
+    assert run.execution_note.startswith("Collaboration authorization revoked: ")
     assert (
         not test_db.query(ResourceMember.id)
         .filter_by(
@@ -428,7 +536,7 @@ def test_cp15_cp16_cp17_revocation_cancels_work_and_waits_for_runtime(
         )
         .all()
     )
-    if initial == "running":
+    if delivered:
         publisher.assert_called_once()
         reconciled = loop_item_execution_service.reconcile_runtime_snapshot(
             test_db, execution_id=run.id, runtime_status="cancelled", running=False
@@ -452,7 +560,7 @@ async def test_cp15_cp18_resource_revocation_and_periodic_sweep(
     test_db.delete(parent_grant)
     test_db.flush()
     assert not execution_authorized(test_db, run)
-    sweep_revoked_work(test_db)
+    assert list(iter_revoked_work(test_db)) == []
     test_db.refresh(run)
     assert run.status == "cancelled"
     from app.services.cloud_projects.service import cloud_project_service
@@ -474,11 +582,29 @@ def test_cp15_cross_project_agent_and_issue_injection_is_rejected(
         headers=scope["owner"],
         json={"name": "Other"},
     ).json()
-    agent.cloud_project_id = other["id"]
+    foreign_agent = ProjectChatAgent(
+        cloud_project_id=other["id"],
+        name="Other agent",
+        status="active",
+        created_by_user_id=agent.created_by_user_id,
+        metadata_json={"runtime": "codex"},
+    )
+    authorize_project_agent(test_db, foreign_agent)
+    assert execution_authorized(test_db, run)
+    run.agent_id = foreign_agent.id
     test_db.flush()
     assert not execution_authorized(test_db, run)
-    agent.cloud_project_id = scope["project"]["id"]
-    run.cloud_project_id = other["id"]
+    foreign_issue = LoopItem(
+        cloud_project_id=other["id"],
+        title="Other issue",
+        status="inbox",
+        created_by_user_id=agent.created_by_user_id,
+        metadata_json={},
+    )
+    test_db.add(foreign_issue)
+    test_db.flush()
+    run.agent_id = agent.id
+    run.loop_item_id = foreign_issue.id
     test_db.flush()
     assert not execution_authorized(test_db, run)
 
@@ -576,7 +702,7 @@ def test_cp15_cp16_group_snapshots_do_not_preserve_revoked_authority(
         member.status = "archived"
     test_db.flush()
     assert not execution_authorized(test_db, run)
-    sweep_revoked_work(test_db)
+    assert list(iter_revoked_work(test_db)) == []
     test_db.refresh(run)
     assert run.status == "cancelled"
 
@@ -649,7 +775,7 @@ def test_cp05_inactive_initiator_cannot_keep_queued_execution_authority(
     assert not collaboration_permission_service.check(
         test_db, scope["user"].id, "execute", run.cloud_project_id
     ).allowed
-    sweep_revoked_work(test_db)
+    assert list(iter_revoked_work(test_db)) == []
     test_db.refresh(run)
     assert run.status == "cancelled"
 
@@ -754,7 +880,7 @@ def test_cp15_runtime_profile_snapshot_requires_current_configuration(
         test_db.delete(profile)
     test_db.commit()
     assert not execution_authorized(test_db, run)
-    sweep_revoked_work(test_db)
+    assert list(iter_revoked_work(test_db)) == []
     test_db.refresh(run)
     assert run.status == "cancelled"
 
@@ -853,8 +979,9 @@ def test_cp05_runner_catalog_uses_valid_space_membership(
 
 
 @pytest.mark.parametrize("role,expected", [("Developer", 201), ("Viewer", 403)])
+@pytest.mark.parametrize("credential", ["jwt", "device_api_key"])
 def test_cp11_cp12_cp15_personal_issue_task_needs_no_project_device_binding(
-    test_client, scope, role, expected
+    test_client, test_db, scope, role, expected, credential
 ):
     invite(test_client, scope, role)
     pid = scope["project"]["id"]
@@ -864,9 +991,38 @@ def test_cp11_cp12_cp15_personal_issue_task_needs_no_project_device_binding(
         json={"title": "Personal execution without project preparation"},
     )
     assert created.status_code == 201, created.text
+    headers = scope["member"]
+    device_id = "personal-executor"
+    task_id = "personal-task"
+    payload: dict[str, str | bool] = {"deviceId": device_id, "taskId": task_id}
+    if credential == "device_api_key":
+        user = scope["user"]
+        test_db.add(
+            Kind(
+                kind="Device",
+                name=device_id,
+                namespace="default",
+                user_id=user.id,
+                is_active=True,
+                json={"spec": {"deviceType": "remote"}},
+            )
+        )
+        _, key = create_api_key_for_remote_device(test_db, user.id, user.user_name)
+        headers = {"Authorization": f"Bearer {key}"}
+        payload.update(standInConversationId=task_id, standInPending=True)
+
     response = test_client.post(
         f"/api/v1/loop-items/{created.json()['id']}/tasks",
-        headers=scope["member"],
-        json={"deviceId": "personal-executor", "taskId": "personal-task"},
+        headers=headers,
+        json=payload,
     )
     assert response.status_code == expected, response.text
+    if expected == 201 and credential == "device_api_key":
+        assert response.json()["task_user_id"] == scope["user"].id
+        assert response.json()["stand_in_pending"] is True
+        collaborators = test_client.get(
+            f"/api/v1/loop-items/{created.json()['id']}/collaborators",
+            headers=headers,
+        )
+        assert collaborators.status_code == 200, collaborators.text
+        assert any(row["user_id"] == scope["user"].id for row in collaborators.json())

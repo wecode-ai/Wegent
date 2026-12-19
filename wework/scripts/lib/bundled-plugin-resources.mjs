@@ -1,14 +1,30 @@
 import { cp, readFile, readdir, rm } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 
-/** Materialize bundled plugins with Wework documentation from the same source tree. */
+import { stageImageMcpBinary } from './image-mcp-binary.mjs'
+
 export async function materializeBundledPluginResources(weworkRoot, destination) {
+  const pluginNames = await copyBundledPluginResources(weworkRoot, destination)
+  if (pluginNames.has('wework-image-generation-builtin')) {
+    await stageImageMcpBinary(weworkRoot, destination)
+  }
+}
+
+/** Copy the marketplace, including documentation and DSH plugins from the same revision. */
+export async function copyBundledPluginResources(weworkRoot, destination) {
   const source = join(weworkRoot, 'resources', 'bundled-plugins')
   await rm(destination, { recursive: true, force: true })
   await cp(source, destination, { recursive: true })
 
   const marketplaceRoot = join(destination, 'wework-personal')
   const pluginNames = await marketplacePluginNames(marketplaceRoot)
+  if (pluginNames.has('smart-app-builder')) {
+    const sdk = join(weworkRoot, '..', 'packages', 'smart-app-sdk')
+    const tools = join(marketplaceRoot, 'plugins/smart-app-builder/scripts/project-sdk')
+    for (const file of ['README.md', 'build.mjs', 'scaffold.mjs', 'wegent.js', 'wegent.d.ts']) {
+      await cp(join(sdk, file), join(tools, file))
+    }
+  }
   if (pluginNames.has('wework-docs')) {
     const manualRoot = join(marketplaceRoot, 'plugins/wework-docs/skills/wework-docs/references')
     for (const language of ['zh', 'en']) {
@@ -45,6 +61,7 @@ export async function materializeBundledPluginResources(weworkRoot, destination)
     await rm(target, { recursive: true, force: true })
     await cp(codexPluginRoot, target, { recursive: true })
   }
+  return pluginNames
 }
 
 async function marketplacePluginNames(marketplaceRoot) {

@@ -151,9 +151,7 @@ export function createWorkbenchRuntimeOperations({
       const expectedLifecycle = lifecycleStore.getTask(address)
       void refreshRuntimeTask(address)
         .then(task => {
-          if (task && lifecycleStore.syncRuntimeTask(address, task, expectedLifecycle)) {
-            updateLocalRuntimeTaskSnapshot(address, task)
-          }
+          if (task) updateLocalRuntimeTaskSnapshot(address, task, expectedLifecycle)
         })
         .catch(error => {
           console.warn('[Wework] Runtime task snapshot sync failed', {
@@ -163,7 +161,7 @@ export function createWorkbenchRuntimeOperations({
           })
         })
     },
-    syncRuntimeTaskUntilExecutorSettles: async (address: RuntimeTaskAddress) => {
+    syncRuntimeTaskUntilExecutorSettles: async (address, turnId) => {
       if (!runtimeTaskSettleSyncActiveRef.current) return
       const key = runtimeConversationKey(address)
       const generation = ++runtimeTaskSettleSyncGenerationCounterRef.current
@@ -171,10 +169,10 @@ export function createWorkbenchRuntimeOperations({
 
       try {
         for (const delayMs of RUNTIME_TASK_SETTLE_SYNC_DELAYS_MS) {
-          if (delayMs > 0) {
+          // Let native lifecycle events publish their task snapshot before reconciliation.
+          if (delayMs > 0 || lifecycleStore.getTask(address)?.task?.executionState) {
             await new Promise(resolve => globalThis.setTimeout(resolve, delayMs))
           }
-          if (!runtimeTaskSettleSyncActiveRef.current) return
           if (
             !runtimeTaskSettleSyncActiveRef.current ||
             runtimeTaskSettleSyncGenerationRef.current.get(key) !== generation
@@ -185,7 +183,7 @@ export function createWorkbenchRuntimeOperations({
           if (expectedLifecycle?.turn.phase === 'streaming') return
 
           try {
-            const task = await refreshRuntimeTask(address)
+            const task = await refreshRuntimeTask(address, turnId)
             if (
               !runtimeTaskSettleSyncActiveRef.current ||
               runtimeTaskSettleSyncGenerationRef.current.get(key) !== generation
@@ -205,8 +203,7 @@ export function createWorkbenchRuntimeOperations({
               if (lifecycleStore.getTask(address)?.execution.phase === 'idle') return
               continue
             }
-            const applied = lifecycleStore.syncRuntimeTask(address, task, expectedLifecycle)
-            if (applied) updateLocalRuntimeTaskSnapshot(address, task)
+            updateLocalRuntimeTaskSnapshot(address, task, expectedLifecycle)
 
             const currentLifecycle = lifecycleStore.getTask(address)
             if (
@@ -329,7 +326,9 @@ export function createWorkbenchRuntimeOperations({
     ) => {
       const submittedInput = inputOverride ?? draftStore.read(projectChatScopeKey).value
       const sent = await runtimeMessaging.sendCurrentInput(submittedInput, options)
-      if (sent) {
+      const batch = options?.launchBatch
+      if (sent && !batch?.pluginUsageRecorded) {
+        if (batch) batch.pluginUsageRecorded = true
         recordPluginUsageFromInput(submittedInput)
       }
       return sent

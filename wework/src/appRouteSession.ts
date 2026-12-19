@@ -21,49 +21,12 @@ import {
   registerRuntimeTaskLifecycleAutomation,
   type RuntimeTaskLifecycleStore,
 } from '@/features/workbench/runtimeTaskLifecycle'
-import { listenHarnessAppLaunchProgress } from '@/api/local/harnessApps'
-import { updateHarnessAppLaunchPhase } from '@/features/harness-apps/harnessAppLaunchState'
 import { setActiveWorkspaceTabPortalOwner } from '@/components/topnav/workspaceTabPortalOwnership'
-import { isElectronRuntime } from '@/lib/runtime-environment'
 import { resolveTelemetryRoute } from '@/telemetry/routeRegistry'
 import { telemetryFeatureForLocation } from '@/telemetry/routes'
 import { track } from '@/telemetry/client'
 
 type AppRouteConnections = Pick<WorkbenchServices, 'socketClient' | 'projectChatClient'>
-
-let launchOwners = 0
-let releaseLaunchProgress: (() => void) | undefined
-let launchGeneration = 0
-let launchListening = false
-function retainLaunchProgress() {
-  launchOwners += 1
-  if (!launchListening && isElectronRuntime()) {
-    launchListening = true
-    const generation = ++launchGeneration
-    void listenHarnessAppLaunchProgress(progress => {
-      if (generation === launchGeneration && launchOwners > 0)
-        updateHarnessAppLaunchPhase(progress.installationId, progress.phase)
-    })
-      .then(release => {
-        if (generation !== launchGeneration || !launchOwners) release()
-        else releaseLaunchProgress = release
-      })
-      .catch(error => {
-        if (generation === launchGeneration) launchListening = false
-        console.error('[Wework] failed to listen for Smart app launch progress', error)
-      })
-  }
-  return () => {
-    launchOwners -= 1
-    queueMicrotask(() => {
-      if (launchOwners) return
-      launchListening = false
-      launchGeneration += 1
-      releaseLaunchProgress?.()
-      releaseLaunchProgress = undefined
-    })
-  }
-}
 
 interface MountedTabsSnapshot {
   ids: Set<string>
@@ -136,7 +99,6 @@ export function createAppRouteSession({
       if (!release) {
         const unregister = registerRuntimeTaskLifecycleAutomation(lifecycleStore)
 
-        const stopProgress = retainLaunchProgress()
         const unsubscribe = tabs?.subscribeSession(synchronize)
         release = () => {
           lifecycleStream.disconnect()
@@ -147,7 +109,6 @@ export function createAppRouteSession({
           unsubscribe?.()
           releaseTaskActivity?.()
           releaseTaskActivity = undefined
-          stopProgress()
           releaseConnections?.()
           releaseConnections = undefined
           serviceOwner = undefined

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from importlib.resources import files
 from types import SimpleNamespace
@@ -27,6 +28,7 @@ from app.services.connector_apps import (
     CONNECTOR_APP_KIND,
     CONNECTOR_APP_NAMESPACE,
     CONNECTOR_APP_USER_ID,
+    ConnectorApp,
     ConnectorAppService,
 )
 
@@ -54,13 +56,56 @@ BUILTIN_CONNECTOR_APPS: tuple[BuiltinConnectorApp, ...] = tuple(
 )
 
 
+def mcp_endpoint_key(endpoint: str) -> str:
+    """Compare endpoints without folding the case-sensitive path or query."""
+    scheme, separator, rest = endpoint.partition("://")
+    if not separator:
+        return endpoint.rstrip("/")
+    authority_end = next((i for i, char in enumerate(rest) if char in "/?#"), len(rest))
+    authority, tail = rest[:authority_end], rest[authority_end:]
+    path_end = next((i for i, char in enumerate(tail) if char in "?#"), len(tail))
+    path, suffix = tail[:path_end].rstrip("/"), tail[path_end:]
+    return f"{scheme.lower()}://{authority.lower()}{path}{suffix}"
+
+
+_BUILTIN_ENDPOINTS = {
+    app.slug: mcp_endpoint_key(app.mcp_url) for app in BUILTIN_CONNECTOR_APPS
+}
+
+
+def uses_builtin_connector_endpoint(app: ConnectorApp, slug: str) -> bool:
+    return _BUILTIN_ENDPOINTS.get(slug) == mcp_endpoint_key(app.mcp_url)
+
+
+def resolve_builtin_connector_slug(
+    db: Session, slug: str, visible_apps: Sequence[ConnectorApp]
+) -> str:
+    """Choose the same published app as conversation authorization."""
+    if slug not in _BUILTIN_ENDPOINTS or any(app.slug == slug for app in visible_apps):
+        return slug
+    alias = min(
+        (
+            app.slug
+            for app in visible_apps
+            if app.auth_type == "oauth2" and uses_builtin_connector_endpoint(app, slug)
+        ),
+        default=None,
+    )
+    if (
+        alias
+        and ConnectorAppService.get_app_by_slug(db, slug, include_inactive=True) is None
+    ):
+        return alias
+    return slug
+
+
 def _endpoint_taken(db: Session, mcp_url: str) -> bool:
     """Whether an enabled system app already points at this upstream.
 
     Only owner ``CONNECTOR_APP_USER_ID`` is published in the system catalog, so
     another owner's app at the same URL must not hide the built-in one.
     """
-    normalized = mcp_url.rstrip("/").casefold()
+    normalized = mcp_endpoint_key(mcp_url)
     rows = (
         db.query(Kind)
         .filter(
@@ -72,7 +117,7 @@ def _endpoint_taken(db: Session, mcp_url: str) -> bool:
         .all()
     )
     return any(
-        str((row.json or {}).get("spec", {}).get("mcpUrl") or "").rstrip("/").casefold()
+        mcp_endpoint_key(str((row.json or {}).get("spec", {}).get("mcpUrl") or ""))
         == normalized
         for row in rows
     )

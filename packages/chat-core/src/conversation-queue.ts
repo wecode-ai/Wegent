@@ -15,6 +15,8 @@ export interface QueuedWorkbenchMessage {
   content: string
   status: QueuedMessageStatus
   runtimeQueued?: boolean
+  sequenceTransfer?: boolean
+  sequenceTransferRevision?: number
   runtimeQueuePosition?: number | null
   runtimeTurnIdsBeforeStart?: string[]
   deliveryMode?: 'message' | 'guidance'
@@ -26,12 +28,15 @@ export interface QueuedWorkbenchMessage {
 }
 
 export interface RuntimePaneQueuedMessage extends QueuedWorkbenchMessage {
+  sequenceFollower?: boolean
   interactionId?: string
   attachments?: Attachment[]
   mentions?: ProjectChatMention[]
   displayContent?: string
   imageMarkupDraftText?: string
   codeComments?: CodeCommentContext[]
+  appendAcceptedMessage?: boolean
+  guidanceCorrection?: RuntimeSendRequest['guidanceCorrection']
   modelId?: string
   modelType?: RuntimeSendRequest['modelType']
   modelOptions?: ModelOptions
@@ -43,6 +48,7 @@ export interface RuntimePaneQueuedMessage extends QueuedWorkbenchMessage {
   cloudProjectId?: RuntimeSendRequest['cloudProjectId']
   origin?: RuntimeSendRequest['origin']
   conversationContext?: RuntimeSendRequest['conversationContext']
+  assistantPrompt?: RuntimeSendRequest['assistantPrompt']
   requestUserInputResponse?: RuntimeSendRequest['requestUserInputResponse']
 }
 

@@ -22,12 +22,16 @@ import { type EmbeddedBrowserOpenRequest } from '@/lib/embedded-browser'
 
 import type { DeviceInfo, ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
 import type { GitPatchAction } from '@/api/environment'
-import type { DesktopReviewMode } from '../desktopWorkbenchPaneTypes'
+import type { DesktopReviewState } from '../desktopWorkbenchPaneTypes'
 import {
   type FileWorkspacePanelHandle,
   type FileWorkspacePanelSelection,
 } from './FileWorkspacePanel'
-import { type WorkspaceFileTabId, type WorkspaceFileTabs } from './workspaceFileTabs'
+import {
+  type OpenWorkspaceFileTab,
+  type WorkspaceFileTabId,
+  type WorkspaceFileTabs,
+} from './workspaceFileTabs'
 import { type WorkspaceAddMenuItem } from './WorkspaceAddMenu'
 
 import type { BackgroundTerminal } from '../backgroundTerminals'
@@ -83,17 +87,7 @@ export interface RightWorkspaceBrowserState {
   }
 }
 
-export interface RightWorkspaceReviewState {
-  loading: boolean
-  diff: string
-  error?: string
-  reviewTitle?: string
-  defaultFileTreeVisible?: boolean
-  branchName?: string
-  targetBranchName?: string
-  focusFilePath?: string
-  reviewMode?: DesktopReviewMode
-}
+export type RightWorkspaceReviewState = Omit<DesktopReviewState, 'reloadDiff' | 'sourceSubtaskId'>
 
 export type RightWorkspacePanelHandle = FileWorkspacePanelHandle
 
@@ -122,7 +116,8 @@ export interface RightWorkspacePanelProps {
   openFileRequest?: WorkspaceFileOpenRequest | null
   initialFileSelection?: FileWorkspacePanelSelection | null
   fileTabs?: WorkspaceFileTabs
-  onOpenFileTab?: (target: WorkspaceTarget, path: string) => void
+  onOpenFileTab?: OpenWorkspaceFileTab
+  onRetargetFileTab?: (tab: WorkspaceFileTabId, path: string) => void
   workspaceTargetError?: string | null
   review: RightWorkspaceReviewState
   planContent?: string | null
@@ -166,14 +161,14 @@ export interface RightWorkspacePanelProps {
   onSelectFileWorkspaceTarget?: (target: WorkspaceTarget) => void
   onSelectReview: () => void
   onSelectTerminal: () => void
-  onSelectBrowser: () => void
+  onSelectBrowser: (url?: string) => void
   onSelectFiles: () => void
   onSelectChat: () => void
   onSelectPlan: () => void
   onSelectTab: (tab: RightWorkspacePanelTab) => void
   onCloseTab: (tab: RightWorkspacePanelTab) => void
   onHarnessSessionExit?: (sessionId: string) => void
-  onRefreshReview?: () => void
+  onRefreshReview?: () => Promise<void>
   onOpenWorkspaceFile?: (path: string, options?: WorkspaceFileOpenOptions) => void
   onOpenReviewSourceFile?: (path: string, lineStart?: number, lineEnd?: number) => void
   onApplyReviewPatch?: (action: GitPatchAction, patch: string) => Promise<void>
@@ -186,6 +181,7 @@ export interface RightWorkspacePanelProps {
 export interface RightWorkspaceBrowserPanelSlotProps {
   tab: RightWorkspaceBrowserTab
   active: boolean
+  expanded?: boolean
   state: RightWorkspaceBrowserState
   transferFromLabel?: string
   codeCommentCount: number

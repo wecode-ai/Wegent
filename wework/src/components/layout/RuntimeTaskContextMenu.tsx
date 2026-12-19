@@ -5,6 +5,7 @@ import { executeDshCommand } from '@/features/dsh-runtime/dshExtensions'
 import { useDshMenuCommands } from '@/features/dsh-runtime/useDshMenuCommands'
 import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
 import { useTranslation } from '@/hooks/useTranslation'
+import { getRuntimeProjectOwner } from '@/lib/runtime-project-state'
 import type { RuntimeDeviceWorkspace, RuntimeTaskAddress, RuntimeTaskSummary } from '@/types/api'
 import { dshMenuItemIcon } from './desktopSidebarHelpers'
 
@@ -72,35 +73,45 @@ export function RuntimeTaskContextMenu({
       !workbench ||
       movePending ||
       targets.length === 0,
-    children: targets.map(({ project }) => ({
-      label: project.name,
-      testId: `runtime-local-task-move-${task.taskId}-${project.key}`,
-      onSelect: async () => {
-        if (
-          !workbench ||
-          !workspace.available ||
-          !hasSession ||
-          !threadId ||
-          movePendingRef.current
-        )
-          return
-        movePendingRef.current = true
-        setMovePending(true)
-        try {
-          await workbench.reorderRuntimeProjectTasks({
-            deviceId,
-            projectKey: project.key,
-            threadId,
-            insertAtEnd: true,
-          })
-        } catch {
-          workbench.setWorkbenchError(t('workbench.move_task_to_project_failed'))
-        } finally {
-          movePendingRef.current = false
-          setMovePending(false)
-        }
-      },
-    })),
+    children: targets.map(target => {
+      const { project } = target
+      const owner =
+        project.source === 'remote_project'
+          ? getRuntimeProjectOwner(target)
+          : { deviceId, projectKey: project.key }
+      const resolvedOwner = Boolean(owner.deviceId && owner.projectKey)
+      return {
+        label: project.name,
+        testId: `runtime-local-task-move-${task.taskId}-${project.key}`,
+        disabled: !resolvedOwner,
+        onSelect: async () => {
+          if (
+            !workbench ||
+            !resolvedOwner ||
+            !workspace.available ||
+            !hasSession ||
+            !threadId ||
+            movePendingRef.current
+          )
+            return
+          movePendingRef.current = true
+          setMovePending(true)
+          try {
+            await workbench.reorderRuntimeProjectTasks({
+              deviceId: owner.deviceId,
+              projectKey: owner.projectKey,
+              threadId,
+              insertAtEnd: true,
+            })
+          } catch {
+            workbench.setWorkbenchError(t('workbench.move_task_to_project_failed'))
+          } finally {
+            movePendingRef.current = false
+            setMovePending(false)
+          }
+        },
+      }
+    }),
   }
   return (
     <ActionMenu

@@ -31,8 +31,8 @@ export function IssueArchiveDialog({
   const cancelRef = useRef<HTMLButtonElement>(null)
 
   const dialogTitle = translate(
-    count > 1 ? 'todo.archive_completed_tasks_title' : 'todo.archive_issue_title',
-    count > 1 ? '归档已完成任务？' : '归档任务？'
+    count > 1 ? 'todo.archive_selected_issues_title' : 'todo.archive_issue_title',
+    count > 1 ? '归档所选任务？' : '归档任务？'
   )
 
   return (
@@ -61,8 +61,8 @@ export function IssueArchiveDialog({
           <p className="text-sm leading-5 text-text-secondary">
             {count > 1
               ? translate(
-                  'todo.archive_completed_tasks_description',
-                  '将从看板中归档 {{count}} 个已完成任务。',
+                  'todo.archive_selected_issues_description',
+                  '将归档 {{count}} 个任务及其子任务。',
                   { count }
                 )
               : translate(

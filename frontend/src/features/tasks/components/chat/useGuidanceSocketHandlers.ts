@@ -9,7 +9,7 @@ interface UseGuidanceSocketHandlersOptions {
   taskId?: number | null
   registerChatHandlers: (handlers: ChatEventHandlers) => () => void
   markGuidanceApplied: (guidanceId: string) => void
-  markGuidanceExpired: (guidanceId: string, error?: string) => void
+  markGuidanceExpired: (guidanceId: string, error?: string, requiresManualSend?: boolean) => void
   expiredMessage: string
 }
 
@@ -24,6 +24,11 @@ export function useGuidanceSocketHandlers({
     if (!taskId) return
 
     return registerChatHandlers({
+      onBlockCreated: ({ task_id, block }) => {
+        if (task_id === taskId && block.type === 'guidance' && block.guidance_id) {
+          markGuidanceApplied(block.guidance_id)
+        }
+      },
       onGuidanceApplied: payload => {
         if (payload.task_id === taskId) {
           markGuidanceApplied(payload.guidance_id)
@@ -31,7 +36,9 @@ export function useGuidanceSocketHandlers({
       },
       onGuidanceExpired: payload => {
         if (payload.task_id === taskId) {
-          payload.guidance_ids.forEach(id => markGuidanceExpired(id, expiredMessage))
+          payload.guidance_ids.forEach(id =>
+            markGuidanceExpired(id, expiredMessage, payload.cancelled)
+          )
         }
       },
     })

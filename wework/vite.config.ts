@@ -170,11 +170,39 @@ export default defineConfig({
           'dsh/plugin-developer/src/debug-panel.js'
         ),
         'wework-ui-applications': path.resolve(__dirname, 'dsh/ui-applications/src/route.tsx'),
+        'wework-ui-collaboration-exp': path.resolve(
+          __dirname,
+          'dsh/ui-collaboration-exp/src/route.ts'
+        ),
         'wework-ui-automations': path.resolve(__dirname, 'dsh/ui-automations/src/route.tsx'),
+        'wework-ui-reply-predictions': path.resolve(
+          __dirname,
+          'dsh/ui-reply-predictions/src/surface.tsx'
+        ),
+        'wework-ui-process-explorer': path.resolve(
+          __dirname,
+          'dsh/ui-process-explorer/src/ProcessExplorerPage.tsx'
+        ),
         'wework-ui-cloud-work': path.resolve(__dirname, 'dsh/ui-cloud-work/src/route.tsx'),
         'wework-ui-cloud-work-sidebar': path.resolve(
           __dirname,
           'dsh/ui-cloud-work/src/sidebar-navigation.tsx'
+        ),
+        'wework-ui-browser-settings': path.resolve(
+          __dirname,
+          'dsh/browser-runtime/src/BrowserSettingsPage.tsx'
+        ),
+        'wework-ui-plugins-settings': path.resolve(
+          __dirname,
+          'dsh/ui-plugin-center/src/PluginSettingsPage.tsx'
+        ),
+        'wework-ui-external-systems': path.resolve(
+          __dirname,
+          'dsh/ui-cloud-work/src/ExternalSystemsSettingsPage.tsx'
+        ),
+        'wework-ui-connections-settings': path.resolve(
+          __dirname,
+          'dsh/ui-cloud-work/src/ConnectionsDeviceSettingsPage.tsx'
         ),
         'wework-ui-core-settings': path.resolve(
           __dirname,
@@ -184,9 +212,14 @@ export default defineConfig({
           __dirname,
           'dsh/transcript-sync/src/settings-section.tsx'
         ),
+        'wework-ui-portable-history': path.resolve(
+          __dirname,
+          'dsh/transcript-sync/src/portable-history-page.tsx'
+        ),
         'wework-ui-core-apps': path.resolve(__dirname, 'dsh/ui-core-apps/src/app-surface.tsx'),
         'wework-ui-home-developer': path.resolve(__dirname, 'dsh/ui-home-developer/src/home.tsx'),
         'wework-ui-home-focus': path.resolve(__dirname, 'dsh/ui-home-focus/src/home.tsx'),
+        'wework-ui-feedback': path.resolve(__dirname, 'dsh/ui-feedback/src/FeedbackDialogHost.tsx'),
         'wework-ui-conversation-export': path.resolve(
           __dirname,
           'dsh/conversation-export/src/dialog.tsx'

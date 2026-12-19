@@ -21,7 +21,9 @@ import {
   atomicReleaseWrite,
   optionalText,
   ReleaseStore,
+  sameReleasePath,
   type DesktopRelease,
+  type ReleasePruneFailure,
 } from '../runtime/release-store.js'
 import {
   currentCoreProfile,
@@ -48,6 +50,7 @@ export type AppUpdateController = Pick<
 export interface AppUpdateServiceOptions {
   store: ReleaseStore
   dataDirectory: string
+  executorHome: string
   currentVersion: string
   executable: string
   resources: string
@@ -59,6 +62,8 @@ export interface AppUpdateServiceOptions {
   updateBaseUrl: string
   isPackaged: boolean
   shutdown: () => Promise<void>
+  preferencesUnreadable?: () => boolean
+  installerTakeoverPending?: () => boolean
   restart: () => void
   fetch?: typeof fetch
   log?: (event: Record<string, unknown>) => void
@@ -84,6 +89,7 @@ export class AppUpdateService {
     promise: Promise<void>
   } | null = null
   private installPromise: Promise<void> | null = null
+  private snapshotMaintenance: Promise<void> | null = null
   private stopping = false
   private failureStage: WeworkUpdateFailureStage = 'check'
   private preparedRetryToken: string | undefined
@@ -91,6 +97,30 @@ export class AppUpdateService {
 
   constructor(private readonly options: AppUpdateServiceOptions) {
     this.fetch = options.fetch ?? cloudFetch
+  }
+
+  maintainRollbackSnapshots(): Promise<void> {
+    if (this.snapshotMaintenance) return this.snapshotMaintenance
+    if (!this.options.isPackaged || this.installPromise || this.stopping) return Promise.resolve()
+    this.snapshotMaintenance = this.options.store
+      .pruneSnapshots()
+      .then(result => {
+        if (result.status === 'skipped')
+          this.log({ event: 'release-snapshot-prune-skipped', reason: result.reason })
+        else if (result.status === 'partial')
+          this.log({
+            event: 'release-snapshot-prune-partial',
+            failureCount: result.failures.length,
+            failures: summarizePruneFailures(result.failures),
+          })
+      })
+      .catch(error => {
+        this.log({ event: 'release-snapshot-prune-failed', reason: String(error) })
+      })
+      .finally(() => {
+        this.snapshotMaintenance = null
+      })
+    return this.snapshotMaintenance
   }
 
   private async readCatalog(channel: WeworkUpdateChannel): Promise<UpgradeCatalog> {
@@ -295,6 +325,9 @@ export class AppUpdateService {
   }
 
   private async prepare(pending: UpgradeRelease): Promise<void> {
+    this.failureStage = 'prepare'
+    if (this.options.installerTakeoverPending?.())
+      throw new Error('The installed version is still being registered')
     const started = performance.now()
     this.log({ event: 'release-preparation-started', version: pending.version })
     this.progress = {
@@ -327,6 +360,12 @@ export class AppUpdateService {
     const cleanup = await step('prune', () => store.prune())
     if (cleanup?.status === 'skipped')
       this.log({ event: 'release-prune-skipped', reason: cleanup.reason })
+    else if (cleanup?.status === 'partial')
+      this.log({
+        event: 'release-prune-partial',
+        failureCount: cleanup.failures.length,
+        failures: summarizePruneFailures(cleanup.failures),
+      })
     const slot = store.slot(id)
     await mkdir(slot, { recursive: true, mode: 0o700 })
     try {
@@ -392,7 +431,18 @@ export class AppUpdateService {
         durationMs: Math.round(performance.now() - started),
       })
     } catch (error) {
-      await removePhysicalRelease(slot)
+      try {
+        await removePhysicalRelease(slot, { timeoutMs: 15_000 })
+      } catch (cleanupError) {
+        this.log({
+          event: 'release-slot-cleanup-failed',
+          slotId: id,
+          reason:
+            cleanupError instanceof Error
+              ? cleanupError.message.replace(/https?:\/\/[^\s]+/g, '[URL removed]').slice(0, 500)
+              : String(cleanupError),
+        })
+      }
       throw error
     }
   }
@@ -400,7 +450,12 @@ export class AppUpdateService {
   async reconcileInstalledRelease(
     components: ComponentPaths | null
   ): Promise<DesktopRelease | null> {
-    if (!this.options.isPackaged || process.platform !== 'win32') return null
+    if (
+      !this.options.isPackaged ||
+      process.platform !== 'win32' ||
+      this.options.installerTakeoverPending?.()
+    )
+      return null
     const store = this.options.store
     const current = await store.active()
     if (
@@ -410,22 +465,35 @@ export class AppUpdateService {
       (await store.activation())
     )
       return null
-    await this.registerInstalledRelease(components)
+    await this.registerInstalledRelease(undefined, components)
     return store.active()
   }
 
-  private async registerInstalledRelease(runningComponents?: ComponentPaths | null): Promise<void> {
+  async registerInstalledRelease(
+    installationId?: string,
+    runningComponents?: ComponentPaths | null
+  ): Promise<void> {
     const store = this.options.store
-    const current = await store.active()
-    const runningRelease = current?.version === this.options.currentVersion
-    if (runningRelease && !current.id.startsWith('installed-')) return
+    const current = await store.active().catch(missingRelease)
+    const runningRelease = current && (await this.matchesRunningHost(current)) ? current : null
+    if (!installationId && runningRelease && !runningRelease.id.startsWith('installed-')) return
+    if (
+      (await store.activation()) ||
+      (process.platform === 'darwin' && (await optionalText(join(store.root, 'macos-rollback'))))
+    )
+      throw new Error('A release activation or rollback is still in progress')
     const components =
       runningComponents === undefined ? await this.options.runningComponents?.() : runningComponents
     if (!components) throw new Error('The running release component composition is unavailable')
-    const id = runningRelease
-      ? current.id
-      : `installed-${this.options.currentVersion}-${randomUUID()}`
-    const retainedRelease = runningRelease ? current.retainedRelease : current?.id
+    const id =
+      installationId ??
+      runningRelease?.id ??
+      `installed-${this.options.currentVersion}-${randomUUID()}`
+    const retainedRelease = installationId
+      ? undefined
+      : runningRelease
+        ? runningRelease.retainedRelease
+        : current?.id
     const release: DesktopRelease = {
       schemaVersion: 1,
       id,
@@ -442,10 +510,19 @@ export class AppUpdateService {
     await store.save(release)
     await atomicReleaseWrite(join(store.slot(id), 'prepared.json'), JSON.stringify({ components }))
     await atomicReleaseWrite(join(store.root, 'bridge'), this.options.executable)
-    if (current && !runningRelease) {
+    if (id !== current?.id) {
       await rm(join(store.root, 'previousHealthy'), { force: true })
     }
     await atomicReleaseWrite(join(store.root, 'active'), id)
+    if (id !== current?.id)
+      this.log({ event: 'installed-release-registered', id, version: release.version })
+  }
+
+  private async matchesRunningHost(release: DesktopRelease): Promise<boolean> {
+    return (
+      release.version === this.options.currentVersion &&
+      (await sameReleasePath(release.executable, this.options.executable))
+    )
   }
 
   private async profileStillCurrent(): Promise<boolean> {
@@ -554,6 +631,8 @@ export class AppUpdateService {
       throw new Error(
         'Plugins changed after preparation. Prepare the update again before restarting.'
       )
+    // No new recovery snapshot may be staged while startup maintenance scans.
+    await this.snapshotMaintenance
     this.stopping = true
     await this.options.shutdown()
     if (!(await this.profileStillCurrent()))
@@ -564,7 +643,9 @@ export class AppUpdateService {
     const snapshot = await snapshotReleaseData(
       this.options.dataDirectory,
       store.root,
-      process.env.WEGENT_EXECUTOR_HOME?.trim() || this.options.dataDirectory
+      this.options.executorHome,
+      current.readableDataSchemas.includes(release.dataSchema) &&
+        this.options.preferencesUnreadable?.()
     )
     if (current.id.startsWith('installed-')) {
       const profileRoot = join(store.slot(current.id), `retained-profile-${randomUUID()}`)
@@ -577,10 +658,13 @@ export class AppUpdateService {
   }
 
   async previousRelease(): Promise<{ version: string; restoreRequired: boolean } | null> {
-    const previousId = await optionalText(join(this.options.store.root, 'previousHealthy'))
-    const current = await this.options.store.active()
-    if (!previousId || !current || current.version !== this.options.currentVersion) return null
-    const previous = await this.options.store.read(previousId)
+    const store = this.options.store
+    const previousId = await optionalText(join(store.root, 'previousHealthy'))
+    if (!previousId) return null
+    const current = await store.active().catch(missingRelease)
+    if (!current || !(await this.matchesRunningHost(current))) return null
+    const previous = await store.read(previousId).catch(missingRelease)
+    if (!previous) return null
     return {
       version: previous.version,
       restoreRequired: !previous.readableDataSchemas.includes(current.dataSchema),
@@ -599,6 +683,7 @@ export class AppUpdateService {
         if (previous.restoreRequired && !restoreConfirmed)
           throw new Error('Restoring pre-update data requires confirmation')
         const store = this.options.store
+        await this.snapshotMaintenance
         this.stopping = true
         await this.options.shutdown()
         const activation = await store.requestRollback()
@@ -648,6 +733,19 @@ export class AppUpdateService {
       console.error('[app-update] failed to persist release operation log')
     }
   }
+}
+
+function summarizePruneFailures(failures: ReleasePruneFailure[]) {
+  return failures.slice(0, 10).map(failure => ({
+    kind: failure.kind,
+    path: failure.path,
+    reason: failure.reason.replace(/https?:\/\/[^\s]+/g, '[URL removed]').slice(0, 500),
+  }))
+}
+
+function missingRelease(error: unknown): null {
+  if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  return null
 }
 
 function matchesRelease(left: UpgradeRelease | null, right: UpgradeRelease): boolean {

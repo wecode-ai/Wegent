@@ -212,40 +212,27 @@ def convert_document_task(
                     exc=RuntimeError(f"conversion_lock_held:{document_id}"),
                     countdown=settings.KNOWLEDGE_CONVERSION_LOCK_RETRY_DELAY_SECONDS,
                 )
-            # All retries exhausted - notify backend
+            # A delivery that never held the lock cannot finalize the document.
             record_lock_exhausted()
             record_conversion_skipped("lock_retry_exhausted")
-            try:
-                callback_client.notify_failed(
-                    path=callback_status_path,
-                    document_id=document_id,
-                    generation=index_generation,
-                    error_message="conversion_lock_timeout",
-                    error_code="conversion_lock_timeout",
-                    user_message=(
-                        "The document conversion task waited too long. " "Please retry."
-                    ),
-                    retryable=True,
-                )
-            except Exception as callback_err:
-                logger.error(
-                    f"[Conversion] Failed to notify lock retry exhaustion: "
-                    f"{callback_err}"
-                )
-            logger.error(
-                f"[Conversion] Lock retry exhausted: document_id={document_id}"
+            logger.warning(
+                "[Conversion] Lock retry exhausted, skipping delivery: "
+                "task_id=%s document_id=%s generation=%s",
+                task_id,
+                document_id,
+                index_generation,
             )
             _emit_attempt(
                 kb_id=knowledge_base_id,
                 document_id=document_id,
                 attempt_id=attempt_id,
-                status="failure",
+                status="cancelled",
                 file_extension=file_extension,
                 generation=index_generation,
                 started_at=start_time,
                 error_code="conversion_lock_timeout",
-                task_state="failed",
-                result_status="failed",
+                task_state="skipped",
+                result_status="skipped",
             )
             return {
                 "status": "skipped",

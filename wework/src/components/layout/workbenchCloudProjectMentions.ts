@@ -15,6 +15,17 @@ export async function loadWorkbenchCloudMentions(
     api.listLoopItems(projectId),
     composerTodoItem ? api.listDeliveries(composerTodoItem.id) : Promise.resolve({ items: [] }),
   ])
+  const spaceLabel = t('workbench.mention_cloud_space', '云空间')
+  const wholeSpace = t('workbench.mention_cloud_whole_space', '整个空间')
+  const todoLabel = t('workbench.mention_cloud_todo_chip', '任务')
+  const statuses = new Map<CloudLoopItem['status'], string>()
+  const statusLabelFor = (status: CloudLoopItem['status']) => {
+    const cached = statuses.get(status)
+    if (cached !== undefined) return cached
+    const label = cloudLoopItemStatusLabel(status, t)
+    statuses.set(status, label)
+    return label
+  }
   const candidate = (
     key: string,
     title: string,
@@ -27,7 +38,7 @@ export async function loadWorkbenchCloudMentions(
     key,
     title,
     description,
-    metaLabel: t('workbench.mention_cloud_space', '云空间'),
+    metaLabel: spaceLabel,
     testId: key.replace(/[^a-zA-Z0-9_-]/g, '-'),
     enabled: true,
     reference,
@@ -37,9 +48,9 @@ export async function loadWorkbenchCloudMentions(
   return [
     candidate(
       `cloud-project:${projectId}`,
-      t('workbench.mention_cloud_whole_space', '整个空间'),
+      wholeSpace,
       t('workbench.mention_cloud_whole_space_description', '共享文件 + 看板全部内容'),
-      `[$${t('workbench.mention_cloud_whole_space', '整个空间')}](cloud://projects/${projectId})`,
+      `[$${wholeSpace}](cloud://projects/${projectId})`,
       ['云项目', 'cloud', 'workspace']
     ),
     ...items.items.map(item =>
@@ -47,9 +58,9 @@ export async function loadWorkbenchCloudMentions(
         `cloud-todo:${item.id}`,
         item.id,
         item.title,
-        `[$${t('workbench.mention_cloud_todo_chip', '任务')}:${item.id}](cloud://projects/${projectId}/todos/${item.id})`,
+        `[$${todoLabel}:${item.id}](cloud://projects/${projectId}/todos/${item.id})`,
         [item.title, item.status, 'TODO', '任务'],
-        cloudLoopItemStatusLabel(item.status, t)
+        statusLabelFor(item.status)
       )
     ),
     ...files.items.map(file =>

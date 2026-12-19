@@ -376,6 +376,8 @@ EXECUTOR_IMAGE: wegent-executor:latest # Executor image
 
 Codex and Claude Code MCP transport configuration honors an explicit `type`: `stdio` starts a local command, while `http`, `streamable-http`, and `sse` use a remote URL. Without a type, only a nonblank string `command` selects stdio. Remote configurations with a URL and an empty, whitespace-only, or null command are normalized as HTTP and have their stdio fields removed. Explicit stdio configurations without a valid command still fail. Remote configurations do not inject stdio environment variables; continuation refreshes task context in their request headers.
 
+For personal Wework tasks running Antigravity, the executor binds authorized desktop tools and compatible global MCP servers when it opens or resumes each ACP turn. The executor reuses the Codex full-access and command-approval checks through the ACP protocol adapter to select the session mode for the turn: AI review enables Antigravity’s `auto` mode (falling back to `accept-edits` when `auto` is unavailable on the device), while manual confirmation and automatic execution use `accept-edits`. It answers remaining native file requests with `allow_once` under that same grant, including reads and edits of attachments outside the workspace. ACP can label both terminal commands and MCP calls as `execute`, so the executor distinguishes them through a provider tool classifier. Only `run_command` uses the risky command setting. For `call_mcp_tool`, the executor checks the server grant for the current turn. Restricted tasks keep their own permission scopes.
+
 **Agent Types**:
 
 | Agent              | Type         | Description                                          |
@@ -745,6 +747,8 @@ Core invariants:
 | **Executor ↔ Agent**            | Process invocation                | Task execution                      |
 
 ### WebSocket Architecture (Socket.IO)
+
+The Executor registers in the `/local-executor` namespace and waits for the server to acknowledge each heartbeat. After two consecutive timeouts or rejections, it reconnects and registers again. Task polling and terminal event forwarding continue while it waits for an acknowledgement.
 
 The chat system uses Socket.IO for bidirectional real-time communication:
 

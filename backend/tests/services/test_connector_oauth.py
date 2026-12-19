@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -9,8 +9,9 @@ from sqlalchemy.orm import Session
 
 from app.core.cache import cache_manager
 from app.core.config import settings
+from app.core.distributed_lock import distributed_lock
 from app.models.user import User
-from app.schemas.connector import ConnectorAppWrite
+from app.schemas.connector import ConnectorAppUpdate, ConnectorAppWrite
 from app.services.connector_apps import connector_app_service
 from app.services.connector_connections import connector_connection_service
 from app.services.connector_oauth import ConnectorOAuthService
@@ -92,7 +93,7 @@ async def test_github_oauth_session_persists_encrypted_user_connection(
         user_id=test_user.id,
     )
     state = parse_qs(urlsplit(session.authorize_url).query)["state"][0]
-    message = await ConnectorOAuthService.complete_callback(
+    outcome = await ConnectorOAuthService.complete_callback(
         test_db,
         code="provider-code",
         state_token=state,
@@ -104,7 +105,7 @@ async def test_github_oauth_session_persists_encrypted_user_connection(
         user_id=test_user.id,
     )
 
-    assert message.startswith("Connector is connected")
+    assert outcome == "success"
     assert result.status == "success"
     assert result.connection
     assert result.connection.external_account_name == "octocat"
@@ -230,6 +231,7 @@ async def test_rejected_refresh_drops_the_refresh_token(
     test_db: Session,
     test_user: User,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A rejected grant must stop looking refreshable and ask for authorization."""
     connection = connector_connection_service.save_oauth_connection(
@@ -252,7 +254,13 @@ async def test_rejected_refresh_drops_the_refresh_token(
                 "400 Bad Request",
                 request=request,
                 response=httpx.Response(
-                    400, request=request, json={"error": "bad_refresh_token"}
+                    400,
+                    request=request,
+                    headers={"x-acs-request-id": "upstream-42"},
+                    json={
+                        "error": "bad_refresh_token",
+                        "error_description": "sensitive-provider-response",
+                    },
                 ),
             )
 
@@ -282,13 +290,32 @@ async def test_rejected_refresh_drops_the_refresh_token(
     assert stored is not None
     assert stored.refresh_token() is None
     assert connector_connection_service.is_usable(stored) is False
+    assert "connector=github upstream_http_status=400" in caplog.text
+    assert "oauth_error_code=bad_refresh_token upstream_request_id=upstream-42" in (
+        caplog.text
+    )
+    assert "revoked-refresh-token" not in caplog.text
+    assert "sensitive-provider-response" not in caplog.text
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("wework_desktop", "orphaned_registration", "scope_change_timing"),
+    [
+        (False, False, None),
+        (True, False, None),
+        (False, True, None),
+        (False, False, "discovery"),
+        (False, False, "callback"),
+    ],
+)
 async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
     test_db: Session,
     test_user: User,
     monkeypatch: pytest.MonkeyPatch,
+    wework_desktop: bool,
+    orphaned_registration: bool,
+    scope_change_timing: str | None,
 ) -> None:
     """A standards-compliant MCP OAuth server can be connected without pre-registration."""
     app = connector_app_service.create_app(
@@ -307,6 +334,8 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
     sessions: dict[str, dict] = {}
 
     async def cache_set(key: str, value: dict, expire: int) -> bool:
+        if value["status"] == "pending":
+            assert not test_db.in_transaction()
         sessions[key] = dict(value)
         return True
 
@@ -321,19 +350,32 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
     )
     monkeypatch.setattr(cache_manager, "set", cache_set)
     monkeypatch.setattr(cache_manager, "get", cache_get)
+    metadata = {
+        "resource": "https://fig.example.test/mcp",
+        "issuer": "https://fig.example.test",
+        "authorization_endpoint": "https://fig.example.test/authorize",
+        "token_endpoint": "https://fig.example.test/token",
+        "registration_endpoint": "https://fig.example.test/register",
+        "scope": "figma:mcp figma:rest",
+    }
+    lock = AsyncMock()
+    lock_redis = Mock(lock=Mock(return_value=lock))
+    lock.acquire.return_value = True
+    monkeypatch.setattr(distributed_lock, "_async_redis_client", lock_redis)
+    expected_scope = "figma:read" if scope_change_timing == "discovery" else "figma:mcp"
+
+    async def discover(_resource):
+        assert not test_db.in_transaction()
+        if scope_change_timing == "discovery":
+            connector_app_service.update_app(
+                test_db, app, ConnectorAppUpdate(oauth_scope=expected_scope)
+            )
+        return metadata
+
     monkeypatch.setattr(
-        "app.services.connector_oauth.discover_connector_oauth",
-        AsyncMock(
-            return_value={
-                "resource": "https://fig.example.test/mcp",
-                "issuer": "https://fig.example.test",
-                "authorization_endpoint": "https://fig.example.test/authorize",
-                "token_endpoint": "https://fig.example.test/token",
-                "registration_endpoint": "https://fig.example.test/register",
-                "scope": "figma:mcp figma:rest",
-            }
-        ),
+        "app.services.connector_oauth.discover_connector_oauth", discover
     )
+    expected_redirect = settings.CONNECTOR_OAUTH_REDIRECT_URI
 
     class RegistrationResponse:
         status_code = 201
@@ -351,7 +393,8 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
         async def __aexit__(self, *_args):
             return None
 
-        async def post(self, *_args, **_kwargs):
+        async def post(self, *_args, **kwargs):
+            assert kwargs["json"]["scope"] == expected_scope
             return RegistrationResponse()
 
     monkeypatch.setattr(
@@ -359,18 +402,54 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
         lambda **_kwargs: RegistrationClient(),
     )
 
+    ticket = None
+    if orphaned_registration:
+        connector_connection_service.save_oauth_connection(
+            test_db,
+            slug=app.slug,
+            user_id=test_user.id,
+            access_token="old-access",
+            refresh_token="old-refresh",
+            token_type="bearer",
+            granted_scopes=[],
+            external_account_name=None,
+            expires_at=datetime.now(timezone.utc).replace(tzinfo=None)
+            - timedelta(seconds=1),
+            oauth_registration_id=999999,
+        )
+        monkeypatch.setattr(
+            "app.services.connector_oauth._validate_external_authorization_ticket",
+            lambda *args, **kwargs: None,
+        )
+        ticket = "task-authorization-ticket"
+
     session = await ConnectorOAuthService.create_session(
         test_db,
         slug="weibo-design",
         user_id=test_user.id,
+        authorization_ticket=ticket,
+        wework_desktop=wework_desktop,
     )
     query = parse_qs(urlsplit(session.authorize_url).query)
     assert query["resource"] == ["https://fig.example.test/mcp"]
-    assert query["scope"] == ["figma:mcp"]
+    assert query["scope"] == [expected_scope]
     assert query["code_challenge_method"] == ["S256"]
+    assert query["redirect_uri"] == [expected_redirect]
+
+    if scope_change_timing is None and not orphaned_registration:
+        reused = await ConnectorOAuthService.create_session(
+            test_db, slug=app.slug, user_id=test_user.id
+        )
+        reuse_query = parse_qs(urlsplit(reused.authorize_url).query)
+        assert reuse_query["client_id"] == query["client_id"]
 
     async def exchange_dynamic_code(*, session: dict, code: str) -> dict:
         assert session["client_id"] == "fig-client"
+        assert session["redirect_uri"] == expected_redirect
+        if scope_change_timing == "callback":
+            connector_app_service.update_app(
+                test_db, app, ConnectorAppUpdate(oauth_scope="figma:read")
+            )
         return {
             "access_token": "fig-access-token",
             "refresh_token": "fig-refresh-token",
@@ -389,14 +468,33 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
         "_cache_authorized_tools",
         AsyncMock(),
     )
-    message = await ConnectorOAuthService.complete_callback(
+    if scope_change_timing == "callback":
+        with pytest.raises(HTTPException, match="OAuth registration changed") as exc:
+            await ConnectorOAuthService.complete_callback(
+                test_db, code="provider-code", state_token=query["state"][0]
+            )
+        assert exc.value.status_code == 409
+        assert (
+            connector_connection_service.get(
+                test_db, slug=app.slug, user_id=test_user.id
+            )
+            is None
+        )
+        return
+
+    outcome = await ConnectorOAuthService.complete_callback(
         test_db,
         code="provider-code",
         state_token=query["state"][0],
     )
-    assert message.startswith("Connector is connected")
+    assert outcome == ("wework_desktop_success" if wework_desktop else "success")
 
     refreshed = connector_app_service.get_app_by_slug(test_db, "weibo-design")
     assert refreshed is not None
-    assert refreshed.oauth_client_encrypted
-    assert refreshed.oauth_client_encrypted
+    assert refreshed.row.json["spec"]["oauthClientRegistered"] is True
+    grant = connector_connection_service.get(
+        test_db, slug=app.slug, user_id=test_user.id
+    )
+    assert grant.oauth_registration_id is not None
+    assert grant.oauth_registration_id != 999999
+    assert grant.access_token() == "fig-access-token"

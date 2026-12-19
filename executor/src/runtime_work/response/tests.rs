@@ -7,6 +7,96 @@ use serde_json::json;
 use super::*;
 
 #[test]
+fn git_origin_url_excludes_http_userinfo() {
+    let workspace = tempfile::tempdir().unwrap();
+    let git_dir = workspace.path().join(".git");
+    fs::create_dir(&git_dir).unwrap();
+    fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    let workspace_path = workspace.path().to_str().unwrap();
+
+    for (configured, expected) in [
+        (
+            "https://fixture:synthetic@github.com/owner/repo.git\n",
+            Some("https://github.com/owner/repo.git"),
+        ),
+        (
+            "https://fixture:synthetic\\\n@github.com/owner/repo.git\n",
+            Some("https://github.com/owner/repo.git"),
+        ),
+        (
+            "\"https://fixture:synthetic\\\r\n  @github.com:8443/owner/repo.git\" # comment\\\n",
+            Some("https://github.com:8443/owner/repo.git"),
+        ),
+        (
+            "ht\"tps\"://fixture:synthetic\\\n\\\n@github.com/owner/repo.git\n",
+            Some("https://github.com/owner/repo.git"),
+        ),
+        (
+            "https:////fixture:synthetic@GITHUB.COM:443/owner/repo.git\n",
+            Some("https://github.com/owner/repo.git"),
+        ),
+        (
+            "git@github.com:owner/repo.git\n",
+            Some("git@github.com:owner/repo.git"),
+        ),
+        ("\"../repo with spaces\"\n", Some("../repo with spaces")),
+        ("https://fixture:synthetic\\\n", None),
+        ("https://fixture:synthetic # comment\n", None),
+        (
+            "\"https://fixture:synthetic\\n@github.com/owner/repo.git\"\n",
+            None,
+        ),
+    ] {
+        fs::write(
+            git_dir.join("config"),
+            format!("[remote \"origin\"]\n url = {configured}"),
+        )
+        .unwrap();
+        let info = git_info_for_workspace(None, workspace_path).unwrap();
+        assert_eq!(info["currentBranch"], "main");
+        assert_eq!(info["originUrl"].as_str(), expected);
+    }
+
+    for (config, expected) in [
+        (
+            "[remote \"Origin\"]\nurl = https://example.invalid/other.git\n",
+            None,
+        ),
+        (
+            "[core]\nstate = continued\\\n[remote \"origin\"]\nurl = https://example.invalid/other.git\n[remote \"Origin\"]\nurl = https://example.invalid/capitalized.git\n[REMOTE\t\"origin\"] # comment\nurl = https://example.invalid/repo.git\n",
+            Some("https://example.invalid/repo.git"),
+        ),
+        (
+            "[remote.ORIGIN]\nurl = https://example.invalid/repo.git\n",
+            Some("https://example.invalid/repo.git"),
+        ),
+        (
+            "\u{feff}[remote \"ori\\gin\"] url = https://example.invalid/repo.git\n",
+            Some("https://example.invalid/repo.git"),
+        ),
+    ] {
+        fs::write(git_dir.join("config"), config).unwrap();
+        let info = git_info_for_workspace(None, workspace_path).unwrap();
+        assert_eq!(info["originUrl"].as_str(), expected);
+    }
+
+    let metadata = json!({
+        "originUrl": "https:////fixture:synthetic@GITHUB.COM/owner/repo.git",
+        "origin_url": "https://fixture:synthetic",
+        "repoUrl": "git@github.com:owner/repo.git",
+        "repo_url": "../repo with spaces",
+        "sha": "head",
+    });
+    let missing_workspace = workspace.path().join("missing");
+    let info = git_info_for_workspace(Some(metadata), missing_workspace.to_str().unwrap()).unwrap();
+    assert_eq!(info["originUrl"], "https://github.com/owner/repo.git");
+    assert!(info.get("origin_url").is_none());
+    assert_eq!(info["repoUrl"], "git@github.com:owner/repo.git");
+    assert_eq!(info["repo_url"], "../repo with spaces");
+    assert_eq!(info["sha"], "head");
+}
+
+#[test]
 fn task_projection_reports_thread_routing_from_runtime_capability_not_saved_input() {
     let mut link = RuntimeTaskLink::new_pending(
         "routing-capability".into(),
@@ -55,6 +145,40 @@ fn lifecycle_snapshot_carries_the_selected_model_without_client_enrichment() {
     assert_eq!(
         local_task_json(task.list_summary())["modelSelection"],
         selection
+    );
+}
+
+#[test]
+fn shell_execution_snapshot_keeps_the_native_binding_and_execution_context() {
+    let context = json!({
+        "providerInstanceId": "acp-device",
+        "providerRevision": "installed-revision",
+        "executorSession": {"sessionId": "acp-session", "modelId": "native-model"},
+        "origin": {"type": "stand_in_identity", "userId": 7},
+        "executionRequest": {"runtime_permission_profile": "read-only"},
+    });
+    let mut task = RuntimeTaskLink::new_pending_with_runtime(
+        "task-acp".into(),
+        "/tmp/project".into(),
+        "Task".into(),
+        "acp",
+    );
+    task.runtime_handle = context.clone();
+    for field in [
+        "messages",
+        "completedTranscriptMessages",
+        "transcriptSnapshotMessages",
+        "userMessagePresentations",
+    ] {
+        task.runtime_handle[field] = json!([{"content": "previous turn"}]);
+    }
+
+    let snapshot = task.shell_execution_snapshot();
+    assert_eq!(snapshot.runtime_handle, context);
+    assert_eq!(snapshot.runtime, "acp");
+    assert_eq!(
+        task.runtime_handle["messages"][0]["content"],
+        "previous turn"
     );
 }
 
@@ -530,4 +654,52 @@ fn local_cancellation_uses_runtime_summary_status_vocabulary() {
     assert_eq!(link.status, "cancelled");
     assert_eq!(link.thread_status, "idle");
     assert_eq!(link.turn_status.as_deref(), Some("interrupted"));
+}
+
+#[test]
+fn task_list_overlay_uses_the_same_compact_subscriptions_as_the_task_response() {
+    let armed = json!({"status":"armed","resource_events":[{"id":"active"}]});
+    let source = json!({
+        "providerId":"@wegent/dsh-connection-git/github",
+        "profile":"[\"https://github.com\",\"1\"]",
+        "kind":"repository",
+        "name":"owner/repo",
+        "monitoredObjects":[{"entityKind":"change_request","number":1}],
+    });
+    let failure = json!({
+        "topicId":"https://github.com/owner/repo/pull/1",
+        "external":{"objectKind":"check_run","headSha":"failed-head","conclusion":"failure"}
+    });
+    let link = RuntimeTaskLink {
+        runtime_handle: json!({"connectionEventSubscriptions":[
+            armed,
+            {"subscription_key":"done","status":"delivered","source":source,
+             "handled_events":[failure],"resource_events":[{"id":"historical-only"}]},
+            {"subscription_key":"unused","status":"delivered"}
+        ]}),
+        ..Default::default()
+    };
+    let expected = json!([armed, {
+        "subscription_key":"done","status":"delivered","source":source,
+        "handled_events":[failure]
+    }]);
+    let direct = local_task_json(link.clone());
+    let ordinary = local_task_json(link.list_summary());
+    let mut ipc = link.task_list_summary();
+    assert_eq!(
+        direct["runtimeHandle"][CONNECTION_EVENT_SUBSCRIPTIONS],
+        expected
+    );
+    assert_eq!(
+        ordinary["runtimeHandle"][CONNECTION_EVENT_SUBSCRIPTIONS],
+        expected
+    );
+    assert!(ipc
+        .runtime_handle
+        .get(CONNECTION_EVENT_SUBSCRIPTIONS)
+        .is_none());
+    assert_eq!(
+        ipc.task_list_connection_events.take_projection().as_deref(),
+        Some(&expected)
+    );
 }

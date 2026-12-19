@@ -20,8 +20,11 @@ import {
 } from '../../../packages/collaboration/src/markdown/assistantMarkdownWindowing'
 import { useBufferedStreamingText } from '../../../packages/collaboration/src/markdown/useBufferedStreamingText'
 
+import type { RecordOutputCopy } from '@/telemetry/outputCopyContext'
+
 interface AssistantMarkdownProps {
   children: string
+  onOutputCopied?: RecordOutputCopy
   muted?: boolean
   streaming?: boolean
 }
@@ -51,6 +54,7 @@ const SELECTION_MENU: TextSelectionMenuConfig = {
 
 export const AssistantMarkdown = memo(function AssistantMarkdown({
   children,
+  onOutputCopied,
   muted = false,
   streaming = false,
 }: AssistantMarkdownProps) {
@@ -68,10 +72,15 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     [content]
   )
   const copyMessage = useCallback(() => {
-    void Clipboard.setStringAsync(latestContent.current).catch(error =>
-      showErrorAlert(error, { title: '无法复制消息' })
+    const text = latestContent.current
+    void Clipboard.setStringAsync(text).then(
+      copied => {
+        if (copied && text.trim()) onOutputCopied?.('assistant_message')
+      },
+      error => showErrorAlert(error, { title: '无法复制消息' })
     )
-  }, [])
+  }, [onOutputCopied])
+  const copyCode = useCallback(() => onOutputCopied?.('code_block'), [onOutputCopied])
   const imageFileLinks = useMemo(() => {
     const images = new Map<string, { href: string; title: string }>()
     for (const link of extractMarkdownLinks(content)) {
@@ -243,6 +252,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
           streaming={streaming && index === chunks.length - 1}
           trailingMargin={index < chunks.length - 1}
           onCopyMessage={copyMessage}
+          onCodeCopied={onOutputCopied && copyCode}
         />
       ))}
       {imageFileLinks.length ? <ImageFileLinks links={imageFileLinks} /> : null}
@@ -256,11 +266,13 @@ const MarkdownChunk = memo(function MarkdownChunk({
   streaming,
   trailingMargin,
   onCopyMessage,
+  onCodeCopied,
 }: {
   content: string
   markdownStyle: MarkdownStyle
   streaming: boolean
   trailingMargin: boolean
+  onCodeCopied?: () => void
   onCopyMessage: () => void
 }) {
   const filePreview = useMobileFilePreview()
@@ -292,6 +304,7 @@ const MarkdownChunk = memo(function MarkdownChunk({
       markdown={content}
       markdownStyle={markdownStyle}
       md4cFlags={MARKDOWN_FLAGS}
+      onCopyPress={onCodeCopied}
       onLinkPress={openLink}
       selectable
       selectionMenuConfig={SELECTION_MENU}

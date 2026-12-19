@@ -10,6 +10,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { IssueDetail } from '../IssueDetail'
+import { AgentStudioContext } from '../agent-form/AgentManagementPage'
 import { ResourceDestinationDialog } from './ResourceDestinationDialog'
 import { collaborationMessages, type CollaborationLocale } from '../i18n'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
@@ -675,9 +676,7 @@ async function click(element: Element) {
 async function chooseBlankProjectCreation(triggerTestId = 'collaboration-first-project-create') {
   const trigger = byTestId(triggerTestId)
   await click(trigger)
-  if (trigger.getAttribute('aria-haspopup') === 'menu') {
-    await click(portalByTestId(`${triggerTestId}-blank`))
-  }
+  expect(trigger.getAttribute('aria-haspopup')).toBeNull()
 }
 
 async function createPersonalProject() {
@@ -751,6 +750,7 @@ async function change(
 }
 
 function PlatformHarness({
+  onInvitedIssueViewed,
   accountScope = 'backend:account-7',
   templateStore,
   projectTemplateRequest,
@@ -764,7 +764,6 @@ function PlatformHarness({
   notify,
   manageResource,
   renderDeviceCreator,
-  renderProjectImporter,
   projectAgentConfiguration,
   renderProject,
   renderIssueComposer,
@@ -780,6 +779,7 @@ function PlatformHarness({
   loadProjectCollaborationGroupGenerationModels,
   capabilities = { automation: false, dingtalkAitable: false },
 }: {
+  onInvitedIssueViewed?(): void
   accountScope?: string
   templateStore?: CollaborationPlatformHostAdapter['templateStore']
   projectTemplateRequest?: CollaborationPlatformHostAdapter['projectTemplateRequest']
@@ -800,7 +800,6 @@ function PlatformHarness({
   notify?: CollaborationPlatformHostAdapter['notify']
   manageResource?: CollaborationPlatformHostAdapter['manageResource']
   renderDeviceCreator?: CollaborationPlatformHostAdapter['renderDeviceCreator']
-  renderProjectImporter?: CollaborationPlatformHostAdapter['renderProjectImporter']
   projectAgentConfiguration?: CollaborationPlatformHostAdapter['projectAgentConfiguration']
   renderProject?(context: CollaborationProjectRendererContext): ReactNode
   workspaceOwnerOptions?: CollaborationPlatformHostAdapter['workspaceOwnerOptions']
@@ -811,6 +810,7 @@ function PlatformHarness({
 }) {
   const [location, setLocation] = useState(start)
   const host: CollaborationPlatformHostAdapter = {
+    onInvitedIssueViewed,
     accountScope,
     templateStore,
     projectTemplateRequest,
@@ -827,7 +827,6 @@ function PlatformHarness({
     navigate: setLocation,
     manageResource,
     renderDeviceCreator,
-    renderProjectImporter,
     projectAgentConfiguration,
     notify,
     workspaceOwnerOptions,
@@ -1321,6 +1320,28 @@ describe('CollaborationPlatformApp real component flow', () => {
     }
   )
 
+  it('requests login for cloud creation when only the local personal group is loaded', async () => {
+    const { api } = createApi({ initialWorkspaces: [localWorkspace], initialProjects: [] })
+    const requestLogin = vi.fn()
+    await render(
+      <PlatformHarness
+        api={api}
+        cloudAccess={{ authenticated: false, requestLogin }}
+        capabilities={{
+          automation: false,
+          dingtalkAitable: false,
+          projectNavigation: 'projects',
+          projectLocation: 'cloud',
+          workspaceLocations: ['local', 'cloud'],
+        }}
+      />
+    )
+    await createPersonalProject()
+    expect(requestLogin).toHaveBeenCalledOnce()
+    expect(document.querySelector('[data-testid="collaboration-project-create-dialog"]')).toBeNull()
+    expect(api.projects.create).not.toHaveBeenCalled()
+  })
+
   it('creates an offline project in the existing local storage scope', async () => {
     const { api } = createApi({
       initialWorkspaces: [localWorkspace],
@@ -1359,33 +1380,6 @@ describe('CollaborationPlatformApp real component flow', () => {
       })
     )
     expect(api.workspaces!.create).not.toHaveBeenCalled()
-  })
-
-  it('keeps folder import available from the project creation action', async () => {
-    const { api } = createApi({
-      initialWorkspaces: [localWorkspace],
-      initialProjects: [],
-    })
-    await render(
-      <PlatformHarness
-        api={api}
-        capabilities={{
-          automation: false,
-          dingtalkAitable: false,
-          projectNavigation: 'projects',
-        }}
-        renderProjectImporter={({ workspace, mode }) => (
-          <div data-testid="flat-local-importer">
-            {workspace.id}:{mode}
-          </div>
-        )}
-      />
-    )
-    await click(byTestId('collaboration-first-project-create'))
-    await click(portalByTestId('collaboration-first-project-create-folder'))
-    expect(byTestId('flat-local-importer').textContent).toBe(`${localWorkspace.id}:folder`)
-    expect(api.projects.create).not.toHaveBeenCalled()
-    expect(byTestId('collaboration-project-tree').textContent).not.toContain('本地空间')
   })
 
   it('selects the existing personal default once without exposing an unassigned option', async () => {
@@ -1537,49 +1531,60 @@ describe('CollaborationPlatformApp real component flow', () => {
       container.querySelector(`[data-testid="collaboration-project-menu-${project.id}"]`)
     ).toBeNull()
   })
-  it.each(['agents', 'devices'] as const)(
-    'uses a real accessible settings icon in the %s catalog',
-    async kind => {
-      const { api } = createApi()
-      const manageResource = vi.fn()
-      await render(<PlatformHarness api={api} manageResource={manageResource} />)
-      await click(byTestId(`collaboration-primary-${kind}`))
-      const button = byTestId(`collaboration-${kind}-page`).querySelector<HTMLButtonElement>(
-        '.collaboration-resource-settings-button'
-      )!
-      expect(button).not.toBeNull()
-      expect(button.textContent).toBe('')
-      expect(button.getAttribute('aria-label')).toBe('设置')
-      expect(button.getAttribute('title')).toBe('设置')
-      expect(button.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
-      await click(button)
-      expect(manageResource).toHaveBeenCalledOnce()
-    }
-  )
-  it('shows catalog Agents as selectable without claiming execution readiness', async () => {
+  it('uses a real accessible settings icon in the device catalog', async () => {
+    const kind = 'devices'
+    const { api } = createApi()
+    const manageResource = vi.fn()
+    await render(<PlatformHarness api={api} manageResource={manageResource} />)
+    await click(byTestId(`collaboration-primary-${kind}`))
+    const button = byTestId(`collaboration-${kind}-page`).querySelector<HTMLButtonElement>(
+      '.collaboration-resource-settings-button'
+    )!
+    expect(button).not.toBeNull()
+    expect(button.textContent).toBe('')
+    expect(button.getAttribute('aria-label')).toBe('设置')
+    expect(button.getAttribute('data-tooltip-label')).toBe('设置')
+    expect(button.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
+    await click(button)
+    expect(manageResource).toHaveBeenCalledOnce()
+  })
+  it('shows readiness and management in the profile, keeping the card focused on delegation', async () => {
     const { api } = createApi({
       initialResources: {
         agents: [{ ...agent, status: 'unchecked' }],
         execution_environments: [],
       },
     })
-    await render(<PlatformHarness api={api} />)
+    const manageResource = vi.fn()
+    await render(<PlatformHarness api={api} manageResource={manageResource} />)
     await click(byTestId('collaboration-primary-agents'))
 
-    const status = byTestId(`collaboration-agents-row-${agent.id}`).querySelector(
+    const row = byTestId(`collaboration-agents-row-${agent.id}`)
+    expect(row.querySelector('.collaboration-resource-settings-button')).toBeNull()
+    await click(byTestId(`collaboration-agents-profile-${agent.id}`))
+    const status = byTestId('collaboration-agent-profile').querySelector(
       '.collaboration-resource-row-status'
     )
     expect(status?.textContent).toBe('可选择')
     expect(status?.getAttribute('data-tone')).toBe('unchecked')
-    expect(status?.getAttribute('title')).toBe('执行时会检查智能体配置及当前权限。')
+    expect(status?.getAttribute('data-tooltip-label')).toBe('执行时会检查智能体配置及当前权限。')
+    await click(byTestId(`collaboration-agent-profile-manage-${agent.id}`))
+    expect(manageResource).toHaveBeenCalledOnce()
   })
 
   it('deletes an agent resource after confirmation', async () => {
     const { api } = createApi()
     await render(<PlatformHarness api={api} />)
     await click(byTestId('collaboration-primary-agents'))
+    await click(byTestId(`collaboration-agents-profile-${agent.id}`))
     await click(byTestId(`collaboration-agents-delete-${agent.id}`))
     expect(byTestId('collaboration-delete-agent-dialog').textContent).toContain(agent.name)
+    vi.mocked(api.resources!.removeAgent!).mockResolvedValueOnce(undefined)
+    vi.mocked(api.resources!.list).mockResolvedValueOnce({
+      agents: [],
+      execution_environments: [],
+      unavailableSource: 'cloud',
+    })
     await click(byTestId('collaboration-delete-agent-confirm'))
 
     expect(api.resources?.removeAgent).toHaveBeenCalledWith(agent)
@@ -1603,6 +1608,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     await render(<PlatformHarness api={api} />)
     await click(byTestId('collaboration-primary-agents'))
 
+    await click(byTestId(`collaboration-agents-profile-${protectedAgent.id}`))
     expect(
       container.querySelector(`[data-testid="collaboration-agents-delete-${protectedAgent.id}"]`)
     ).toBeNull()
@@ -1655,6 +1661,78 @@ describe('CollaborationPlatformApp real component flow', () => {
         .querySelector('.collaboration-workspace-identity')
         ?.hasAttribute('aria-current')
     ).toBe(false)
+  })
+  it('creates cloud agents from the local domain independently of workspace navigation', async () => {
+    const local = { ...agent, location: 'local' as const }
+    const cloud = {
+      ...availableAgent,
+      owner_type: 'user' as const,
+      owner_id: '7',
+    }
+    const { api } = createApi({
+      initialResources: { agents: [local], execution_environments: [] },
+    })
+    const spaces = deferred<CollaborationWorkspace[]>()
+    api.workspaces!.list = () => spaces.promise
+    api.resources!.agentAccess = {
+      listGroups: vi.fn(async () => ({ items: [] })),
+      list: vi.fn(),
+      change: vi.fn(),
+      profile: vi.fn(),
+      saveProfile: vi.fn(),
+    }
+    const requestLogin = vi.fn()
+    const accessPanel = (
+      <AgentStudioContext.Consumer>{studio => studio?.access?.(false)}</AgentStudioContext.Consumer>
+    )
+    const showMarket = (authenticated: boolean) =>
+      render(
+        <PlatformHarness
+          api={api}
+          start={{
+            ...initialLocation,
+            rootView: 'agents',
+            collaborationDomain: 'local',
+          }}
+          cloudAccess={{ authenticated, requestLogin }}
+          currentUser={{ id: 7, name: 'Alice' }}
+          projectAgentConfiguration={{
+            renderDialog: ({ children }) => children,
+            renderProjectAgentEditor: () => accessPanel,
+            renderAgentCreator: ({ namespace, onCreated }) => (
+              <>
+                {accessPanel}
+                <button
+                  data-testid="save-cloud-agent"
+                  onClick={() => onCreated({ name: cloud.name, teamId: cloud.team_id! })}
+                >
+                  {namespace}
+                </button>
+              </>
+            ),
+          }}
+        />
+      )
+    await showMarket(false)
+    await click(byTestId('collaboration-agents-create'))
+    expect(requestLogin).toHaveBeenCalledOnce()
+    expect(container.querySelector('[data-testid="resource-destination-dialog"]')).toBeNull()
+
+    spaces.resolve([localWorkspace, groupWorkspace])
+    await showMarket(true)
+    await click(byTestId('collaboration-agents-create'))
+    expect(byTestId('agent-access-owner').textContent).toContain('Alice')
+    expect(byTestId('save-cloud-agent').textContent).toBe('default')
+    vi.mocked(api.resources!.list).mockResolvedValueOnce({
+      agents: [local, cloud],
+      execution_environments: [],
+    })
+    await click(byTestId('save-cloud-agent'))
+    expect(byTestId(`collaboration-agents-row-${cloud.id}`)).toBeTruthy()
+    expect(container.querySelector(`[data-testid="collaboration-agents-row-${local.id}"]`)).toBeNull()
+    await click(byTestId('collaboration-agents-scope-mine'))
+    await click(byTestId(`collaboration-agents-manage-${local.id}`))
+    expect(byTestId('agent-studio-local-access')).toBeTruthy()
   })
   it.each(['teams', 'devices'] as const)('requires cloud login before creating %s', async kind => {
     const { api } = createApi({
@@ -1951,6 +2029,62 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(api.workspaces!.list).toHaveBeenCalledTimes(2)
     expect(api.projects.list).toHaveBeenCalledTimes(2)
   })
+
+  it.each(['Owner', 'project-only'])(
+    'keeps the resolved project workspace scope while navigation results arrive separately (%s)',
+    async role => {
+      const sharedProject = {
+        ...project,
+        workspace_context: {
+          id: workspace.id,
+          public_id: 'workspace-public',
+          name: workspace.name,
+        },
+      }
+      const { api } = createApi({
+        initialProjects: [sharedProject],
+        initialWorkspaces: role === 'Owner' ? [workspace] : [],
+      })
+      const start = {
+        ...initialLocation,
+        workspaceId: workspace.id,
+        projectId: project.id,
+      }
+      const renderProject = ({ workspace: context }: CollaborationProjectRendererContext) => (
+        <output data-testid="project-workspace-role">
+          {context && 'access_role' in context ? context.access_role : 'project-only'}
+        </output>
+      )
+      const page = (refreshKey: string) => (
+        <PlatformHarness
+          api={api}
+          start={start}
+          renderProject={renderProject}
+          refreshKey={refreshKey}
+        />
+      )
+      await render(page('initial'))
+      const renderedProject = byTestId('project-workspace-role')
+      expect(renderedProject.textContent).toBe(role)
+
+      let finishProjectLoad!: (value: CollaborationProject[]) => void
+      vi.mocked(api.projects.list).mockImplementationOnce(
+        () => new Promise(resolve => (finishProjectLoad = resolve))
+      )
+      let finishWorkspaceLoad!: (value: CollaborationWorkspace[]) => void
+      vi.mocked(api.workspaces!.list).mockImplementationOnce(
+        () => new Promise(resolve => (finishWorkspaceLoad = resolve))
+      )
+      await render(page('refresh'))
+      expect(byTestId('project-workspace-role')).toBe(renderedProject)
+
+      await act(async () => finishProjectLoad([sharedProject]))
+      expect(byTestId('project-workspace-role').textContent).toBe(role)
+
+      await act(async () => finishWorkspaceLoad([]))
+      expect(byTestId('project-workspace-role').textContent).toBe('project-only')
+    }
+  )
 
   it('closes compact navigation after selecting a destination or pressing Escape', async () => {
     const { api } = createApi()
@@ -2404,7 +2538,6 @@ describe('CollaborationPlatformApp real component flow', () => {
     await click(byTestId('collaboration-project-create-add-collaborator'))
     await click(portalByTestId('collaboration-project-create-member-' + member.user_id))
     expect(container.querySelector('[aria-label="取消 ' + member.user_name + '"]')).toBeTruthy()
-    await click(byTestId('collaboration-project-create-add-collaborator'))
     expect(
       document.body.querySelector(
         '[data-testid="collaboration-project-create-member-' + member.user_id + '"]'
@@ -2470,7 +2603,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     await click(byTestId('collaboration-project-create-add-collaborator'))
     await click(portalByTestId('collaboration-project-create-member-' + member.user_id))
     await change(byTestId('collaboration-project-name-input') as HTMLInputElement, project.name)
-    await click(byTestId('collaboration-project-create-add-collaborator'))
+    expect(portalByTestId('collaboration-project-create-collaborator-menu')).toBeTruthy()
     await click(byTestId('collaboration-project-create-confirm'))
     expect(api.projects.create).toHaveBeenCalledOnce()
     expect(byTestId('collaboration-project-create-add-collaborator').matches(':disabled')).toBe(
@@ -2825,7 +2958,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     }
 
     expect(byTestId('collaboration-project-create-group-recommendation').textContent).toContain(
-      '建议组织成协作小组'
+      '建议由一个智能体带队'
     )
     await click(byTestId('collaboration-project-create-organize-group'))
     expect(
@@ -2835,7 +2968,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       portalByTestId('collaboration-project-create-model-picker')
         .closest('[role="dialog"]')
         ?.querySelector('h2')?.textContent
-    ).toBe('组织协作小组')
+    ).toBe('安排智能体分工')
     expect(document.querySelectorAll('[role="dialog"][aria-modal="true"]')).toHaveLength(1)
     expect(byTestId('collaboration-project-name-input').closest('form')?.hidden).toBe(true)
     expect(
@@ -2868,7 +3001,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       'AI 正在自动安排'
     )
     expect(portalByTestId('collaboration-project-create-assignment-queue').textContent).toContain(
-      '完成后会加入下方小组'
+      '完成后会显示在下方'
     )
     expect(
       portalByTestId('collaboration-project-create-generation-workflow').textContent
@@ -2903,14 +3036,14 @@ describe('CollaborationPlatformApp real component flow', () => {
     ).toBeNull()
     expect(
       document.body
-        .querySelector('[aria-label="编辑分工 小组名称"]')
+        .querySelector('[aria-label="编辑分工 分工名称"]')
         ?.closest('.collaboration-project-create-hover-editable')
         ?.classList.contains('is-edit-affordance-visible')
     ).toBe(true)
     await click(portalByTestId('collaboration-project-create-group-name'))
-    expect(document.body.querySelector('input[aria-label="编辑分工 小组名称"]')).not.toBeNull()
+    expect(document.body.querySelector('input[aria-label="编辑分工 分工名称"]')).not.toBeNull()
     expect(portalByTestId('collaboration-project-create-model-picker').textContent).toContain(
-      '保存后仍可在项目设置中更新'
+      '负责人按分配原则安排协作成员的工作'
     )
     expect(document.body.querySelector('.is-result')).toBeNull()
     expect(document.body.querySelector('[aria-label="Codex 产品工程师 编辑分工"]')).toBeNull()
@@ -3692,19 +3825,29 @@ describe('CollaborationPlatformApp real component flow', () => {
     }
   )
 
-  it('saves a selected project team as the Issue owner, not as a numeric agent team', async () => {
+  it('shows the project leader once and preserves its coordinated dispatch target', async () => {
     const { api } = createApi()
-    api.projects.listCollaborationGroups = vi.fn(
-      async () => [{ id: 'squad-1', name: '交付小队' }] as import('../types').CollaborationGroup[]
-    )
+    api.projects.listCollaborationGroups = vi.fn(async () => [
+      {
+        ...collaborationGroup,
+        id: 'squad-1',
+        owner_type: 'project' as const,
+        owner_id: project.id,
+        name: '交付小队',
+        leader: {
+          kind: 'agent' as const,
+          id: agent.id,
+          responsibility: 'Review',
+        },
+      },
+    ])
     await render(<PlatformHarness api={api} />)
     await click(byTestId('collaboration-issue-owner'))
-    await click(
-      document.querySelector<HTMLElement>(
-        '[data-testid="collaboration-issue-owner-group:squad-1"]'
-      )!
-    )
-    expect(byTestId('collaboration-issue-owner').textContent).toContain('交付小队')
+    expect(
+      document.querySelector(`[data-testid="collaboration-issue-owner-agent:${agent.id}"]`)
+    ).toBeNull()
+    await click(portalByTestId('collaboration-issue-owner-group:squad-1'))
+    expect(byTestId('collaboration-issue-owner').textContent).toContain(agent.name)
     await click(byTestId('collaboration-issue-guide-2'))
     await click(byTestId('collaboration-home-create-issue'))
     expect(api.issues.create).toHaveBeenCalledWith(
@@ -3799,7 +3942,6 @@ describe('CollaborationPlatformApp real component flow', () => {
           projectNavigation: 'projects',
           projectLocation: 'local',
         }}
-        renderProjectImporter={() => <div data-testid="test-pending-importer" />}
       />
     )
     await createPersonalProject()
@@ -3817,118 +3959,78 @@ describe('CollaborationPlatformApp real component flow', () => {
     await click(portalByTestId('collaboration-project-create-confirm'))
     expect(api.projects.create).toHaveBeenCalledOnce()
     expectNoDialogImports()
-    expect(document.querySelector('[data-testid="test-pending-importer"]')).toBeNull()
     await act(async () => pending.reject(new Error('creation failed')))
     await flush()
     expectNoDialogImports()
     expect(portalByTestId('collaboration-project-name-input').getAttribute('value')).toBe(
       'Pending project'
     )
-    expect(document.body.textContent).toContain('creation failed')
+    expect(document.body.textContent).toContain('项目未能创建，请检查项目列表后再试')
   })
 
-  it('uses the host importer for local projects and opens existing projects from the add menu', async () => {
-    const localProject: CollaborationProject = {
-      ...project,
-      id: 'local-project',
-      workspace_id: localWorkspace.id,
-      project_store: 'local',
-      name: '本地项目',
-      metadata: { code_project_key: 'runtime-project' },
-    }
-    const importedProject: CollaborationProject = {
-      ...localProject,
-      id: 'imported-local-project',
-      name: '后续导入项目',
-      metadata: { code_project_key: 'imported-runtime-project' },
-    }
-    const { api, projects } = createApi({
-      initialWorkspaces: [{ ...localWorkspace, project_count: 1 }],
-      initialProjects: [localProject],
-      initialIssues: [],
+  it('creates a cloud project from an existing local workspace without importing directories', async () => {
+    const { api } = createApi({
+      initialWorkspaces: [localWorkspace, { ...workspace, is_system_default: true }],
+      initialProjects: [],
     })
     await render(
       <PlatformHarness
         api={api}
-        start={{
-          ...initialLocation,
-          collaborationDomain: 'local',
-          workspaceId: localWorkspace.id,
-        }}
+        start={{ ...initialLocation, workspaceId: localWorkspace.id, collaborationDomain: 'local' }}
         capabilities={{
           automation: false,
           dingtalkAitable: false,
+          projectNavigation: 'projects',
+          projectLocation: 'cloud',
           workspaceLocations: ['local', 'cloud'],
         }}
-        renderProjectImporter={({ workspace, mode, onClose, onImported }) => (
-          <div data-testid="test-local-project-importer">
-            <span>{workspace.name}</span>
-            <span data-testid="test-local-project-importer-mode">{mode}</span>
-            <button type="button" onClick={onClose}>
-              取消
-            </button>
-            <button
-              type="button"
-              data-testid="test-local-project-import-complete"
-              onClick={() => {
-                projects.push(importedProject)
-                void onImported(importedProject)
-              }}
-            >
-              完成导入
-            </button>
-          </div>
-        )}
+        cloudAccess={{ authenticated: true, requestLogin: vi.fn() }}
       />
     )
-
-    await click(byTestId('collaboration-workspace-actions'))
-    expect(portalByTestId('collaboration-workspace-nav-create-project').textContent).toContain(
-      '新建项目'
-    )
-    await click(portalByTestId('collaboration-workspace-nav-create-project'))
-    expect(
-      portalByTestId('collaboration-workspace-nav-import-existing-project').textContent
-    ).toContain('导入已有项目')
-    expect(portalByTestId('collaboration-workspace-nav-add-folder').textContent).toContain(
-      '从本地文件夹创建'
-    )
-    await click(portalByTestId('collaboration-workspace-nav-import-existing-project'))
-    expect(byTestId('test-local-project-importer').textContent).toContain(localWorkspace.name)
-    expect(byTestId('test-local-project-importer-mode').textContent).toBe('existing')
-    await click(buttonWithText('取消'))
-    await click(byTestId('collaboration-workspace-actions'))
-    await click(portalByTestId('collaboration-workspace-nav-create-project'))
-    await click(portalByTestId('collaboration-workspace-nav-add-folder'))
-    expect(byTestId('test-local-project-importer-mode').textContent).toBe('folder')
-    await click(buttonWithText('取消'))
-
-    expect(byTestId('collaboration-workspace-project-create').textContent).toContain('新建项目')
     await click(byTestId('collaboration-workspace-project-create'))
-    await click(portalByTestId('collaboration-workspace-project-open-existing'))
-    expect(byTestId('test-local-project-importer-mode').textContent).toBe('existing')
-    await click(buttonWithText('取消'))
-
-    await click(byTestId('collaboration-workspace-project-create'))
-    await click(portalByTestId('collaboration-workspace-project-import-folder'))
-    expect(byTestId('test-local-project-importer').textContent).toContain(localWorkspace.name)
-    expect(byTestId('test-local-project-importer-mode').textContent).toBe('folder')
-    await click(byTestId('test-local-project-import-complete'))
-    expect(byTestId('test-location').textContent).toContain('"projectId":"imported-local-project"')
-    expect(byTestId(`collaboration-workspace-project-${importedProject.id}`).textContent).toContain(
-      importedProject.name
-    )
-    expect(api.projects.list).toHaveBeenCalledTimes(1)
-    expect(api.workspaces?.list).toHaveBeenCalledTimes(1)
-    expect(
-      byTestId(`collaboration-workspace-toggle-${localWorkspace.id}`).getAttribute('aria-expanded')
-    ).toBe('true')
-    expect(byTestId('test-location').textContent).toContain(
-      '"workspaceId":"wework-local-workspace"'
+    await change(portalByTestId('collaboration-project-name-input') as HTMLInputElement, 'Solo')
+    await click(portalByTestId('collaboration-project-create-confirm'))
+    expect(api.projects.create).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'Solo', workspaceId: workspace.id, visibility: 'private' })
     )
   })
 
-  it('uses the unified project creation menu when the local workspace is empty', async () => {
+  it.each([
+    ['collaboration-workspace-project-create', 'collaboration-workspace-starter-create-project'],
+    ['collaboration-workspace-starter-create-project', 'collaboration-workspace-project-create'],
+  ])(
+    'restores focus to the project creation button used to open it (%s)',
+    async (triggerId, otherId) => {
+      const { api } = createApi({
+        initialWorkspaces: [{ ...workspace, project_count: 0 }],
+        initialProjects: [],
+        initialIssues: [],
+      })
+      await render(
+        <PlatformHarness api={api} start={{ ...initialLocation, workspaceId: workspace.id }} />
+      )
+
+      const trigger = byTestId(triggerId)
+      const other = byTestId(otherId)
+      other.focus()
+      expect(document.activeElement).toBe(other)
+
+      // Activating a button need not move document.activeElement before its click handler.
+      await click(trigger)
+      const name = portalByTestId('collaboration-project-name-input')
+      expect(document.activeElement).toBe(name)
+      await act(async () => {
+        name.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      })
+      await flush()
+      expect(
+        document.body.querySelector('[data-testid="collaboration-project-create-dialog"]')
+      ).toBeNull()
+      expect(document.activeElement).toBe(trigger)
+    }
+  )
+
+  it('opens project creation directly when the local workspace is empty', async () => {
     const { api } = createApi({
       initialWorkspaces: [localWorkspace],
       initialProjects: [],
@@ -3938,7 +4040,6 @@ describe('CollaborationPlatformApp real component flow', () => {
       <PlatformHarness
         api={api}
         start={{ ...initialLocation, workspaceId: localWorkspace.id }}
-        renderProjectImporter={() => <div data-testid="test-empty-local-project-importer" />}
       />
     )
 
@@ -3948,25 +4049,20 @@ describe('CollaborationPlatformApp real component flow', () => {
       '新建项目'
     )
     await click(byTestId('collaboration-workspace-starter-create-project'))
-    expect(
-      portalByTestId('collaboration-workspace-starter-create-project-blank').textContent
-    ).toContain('空白项目')
-    expect(
-      portalByTestId('collaboration-workspace-starter-create-project-folder').textContent
-    ).toContain('从本地文件夹创建')
-    await click(portalByTestId('collaboration-workspace-starter-create-project-folder'))
-    expect(byTestId('test-empty-local-project-importer')).toBeTruthy()
+    expect(portalByTestId('collaboration-project-name-input')).toBeTruthy()
   })
 
-  it.each(['local', 'backend'] as const)(
+  it.each(['local', 'backend', 'invited'] as const)(
     'opens personal-home issues in their %s store without requiring workspace membership',
     async store => {
       const linkedProject = {
         ...project,
-        project_store: store,
+        project_store: store === 'invited' ? ('backend' as const) : store,
         workspace_id: null,
       }
-      const { api } = createApi({ initialProjects: [linkedProject] })
+      const { api } = createApi({
+        initialProjects: store === 'invited' ? [] : [linkedProject],
+      })
       await render(
         <PlatformHarness
           api={api}
@@ -3977,6 +4073,7 @@ describe('CollaborationPlatformApp real component flow', () => {
               onClick={() =>
                 onOpenIssue({
                   ...issue,
+                  invited_only: store === 'invited',
                   project_key: project.project_key,
                   project_name: project.name,
                   has_active_task: false,
@@ -4022,9 +4119,9 @@ describe('CollaborationPlatformApp real component flow', () => {
     const spacesTitle = byTestId('collaboration-workspaces-section-title')
 
     expect(brand?.textContent).toBe('协作')
-    expect(byTestId('collaboration-primary-home').textContent).toContain('新建 Issue')
+    expect(byTestId('collaboration-primary-home').textContent).toContain('新建事项')
     expect(byTestId('collaboration-primary-agents').textContent).toContain('智能体')
-    expect(byTestId('collaboration-primary-teams').textContent).toContain('协作小组')
+    expect(byTestId('collaboration-primary-teams').textContent).toContain('团队与分工')
     expect(byTestId('collaboration-primary-devices').textContent).toContain('设备')
     expect(spacesTitle.textContent).toBe('协作分组')
     expect(
@@ -4315,6 +4412,7 @@ describe('CollaborationPlatformApp real component flow', () => {
             ...Array.from({ length: count - 1 }, (_, index) => ({
               kind: 'agent' as const,
               id: index === 0 ? leader.id : `agent-${index}`,
+              name: 'Newly created Agent',
               responsibility: '',
             })),
           ],
@@ -4337,6 +4435,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       const avatars = page.querySelector('.collaboration-resource-row-members')!
       expect(avatars.querySelectorAll(':scope > span')).toHaveLength(Math.min(count, 3))
       expect(avatars.querySelectorAll('svg')).toHaveLength(Math.min(count, 3))
+      expect(avatars.querySelector('[aria-label="Newly created Agent"]')).toBeTruthy()
       expect(avatars.querySelector('em')?.textContent ?? '').toBe(count > 3 ? '+1' : '')
       expect(page.querySelector('.collaboration-resource-row-leader')?.textContent).toBe(
         member.user_name
@@ -4418,6 +4517,12 @@ describe('CollaborationPlatformApp real component flow', () => {
   it('localizes the team leader column and never exposes unresolved participant ids', async () => {
     const unresolvedAgentId = 'LA-8e9651421d3c4d038f73339515c96f1a'
     const { api } = createApi()
+    let failDirectory!: () => void
+    vi.mocked(api.resources!.list).mockReturnValueOnce(
+      new Promise((_, reject) => {
+        failDirectory = () => reject(new Error('offline'))
+      })
+    )
     vi.mocked(api.workspaces!.listCollaborationGroups).mockResolvedValue([
       {
         ...collaborationGroup,
@@ -4453,7 +4558,24 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(header?.textContent).not.toContain('Leader')
     expect(leader?.textContent).toBe('智能体')
     expect(leader?.textContent).not.toContain(unresolvedAgentId)
-    expect(leader?.querySelector('span')?.getAttribute('title')).toBe('智能体')
+    expect(leader?.querySelector('span')?.getAttribute('data-tooltip-label')).toBe('智能体')
+
+    await act(async () => failDirectory())
+    expect(byTestId('collaboration-teams-settings-group-unresolved-agent')).toBeTruthy()
+    vi.mocked(api.resources!.list).mockResolvedValueOnce({
+      agents: [],
+      execution_environments: [],
+      unavailableSource: 'cloud',
+    })
+    await click(byTestId('collaboration-teams-agents-retry'))
+    expect(byTestId('collaboration-teams-settings-group-unresolved-agent')).toBeTruthy()
+    vi.mocked(api.resources!.list).mockResolvedValueOnce({
+      agents: [{ ...agent, id: unresolvedAgentId }],
+      execution_environments: [],
+    })
+    await click(byTestId('collaboration-teams-agents-retry'))
+    expect(container.querySelector('[data-testid="collaboration-teams-agents-error"]')).toBeNull()
+    expect(page.querySelector('.collaboration-resource-row-leader')?.textContent).toBe(agent.name)
   })
 
   it('lists project-owned teams with an explicit ownership column', async () => {
@@ -4462,7 +4584,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       id: 'project-group-1',
       owner_type: 'project',
       owner_id: project.id,
-      name: '新产品研发协作小组',
+      name: '新产品研发团队',
     }
     const { api } = createApi({ initialGroups: [collaborationGroup] })
     api.projects.listCollaborationGroups = vi.fn(async () => [projectGroup])
@@ -4626,6 +4748,9 @@ describe('CollaborationPlatformApp real component flow', () => {
       team_id: undefined,
       name: input.name,
     }))
+    api.agents.list = vi.fn(async () =>
+      Promise.all(vi.mocked(api.agents.create).mock.results.map(result => result.value))
+    )
     const templateStore = new CollaborationTemplateStore({
       scope: 'local-template',
       ownerId: 7,
@@ -4722,7 +4847,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     await click(byTestId('collaboration-project-create-confirm'))
     expect(api.projects.create).toHaveBeenCalledTimes(1)
     expect(container.textContent).toContain('项目已创建')
-    expect(container.textContent).toContain('Configuration unavailable')
+    expect(container.textContent).toContain('检查项目设置和当前账号的配置权限')
     expect(
       container.querySelector('[role="alert"]')!.closest('.collaboration-project-create-footer')
     ).not.toBeNull()
@@ -4906,7 +5031,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       if (failLater) {
         expect(listWorkspaces).toHaveBeenCalledTimes(navigationReads)
         expect(byTestId('collaboration-template-dialog').textContent).toContain(
-          '部分智能体或小组已添加'
+          '部分智能体或分工已添加'
         )
         expect((byTestId('template-bindings-apply') as HTMLButtonElement).disabled).toBe(true)
         await click(byTestId('template-bindings-cancel'))
@@ -5064,9 +5189,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(
       container.querySelector(`[data-testid="collaboration-devices-row-${environment.id}"]`)
     ).toBeNull()
-    expect(byTestId('collaboration-devices-error-cloud').textContent).toContain(
-      'Cloud connection lost'
-    )
+    expect(byTestId('collaboration-devices-error-cloud').textContent).toContain('云端设备加载失败')
     cloud.mockResolvedValue([])
     await click(byTestId('collaboration-devices-retry-cloud'))
     expect(
@@ -5082,7 +5205,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     const { api } = createApi()
     api.resources!.devices.cloud = vi.fn().mockRejectedValue(new Error('Access denied'))
     await render(<PlatformHarness api={api} start={{ ...initialLocation, rootView: 'devices' }} />)
-    expect(byTestId('collaboration-devices-error-cloud').textContent).toContain('Access denied')
+    expect(byTestId('collaboration-devices-error-cloud').textContent).toContain('云端设备加载失败')
     expect(container.textContent).not.toContain('尚未添加设备')
     expect(
       container.querySelector('.collaboration-resource-collection-header')?.textContent
@@ -5369,7 +5492,8 @@ describe('CollaborationPlatformApp real component flow', () => {
     await click(byTestId('collaboration-workspace-starter-invite-members'))
     expect(container.textContent).toContain(member.user_name)
     await click(byTestId('collaboration-workspace-participants-tab-groups'))
-    expect(byTestId('collaboration-group-open-create')).toBeTruthy()
+    expect(byTestId('project-leader-configure-agent:' + agent.team_id)).toBeTruthy()
+    expect(container.querySelector('[data-testid="collaboration-group-open-create"]')).toBeNull()
     await click(byTestId('collaboration-workspace-nav-execution-environments'))
     expect(container.textContent).toContain(environment.name)
     await click(byTestId('collaboration-workspace-actions'))
@@ -5677,6 +5801,22 @@ describe('CollaborationPlatformApp real component flow', () => {
   it.each(['pending', 'denied'])(
     'opens an invited Issue while project navigation is %s',
     async mode => {
+      const onInvitedIssueViewed = vi.fn()
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+      const intersections = new Map<Element, IntersectionObserverCallback>()
+      vi.stubGlobal(
+        'IntersectionObserver',
+        class {
+          constructor(private callback: IntersectionObserverCallback) {}
+          observe(element: Element) {
+            intersections.set(element, this.callback)
+          }
+          unobserve(element: Element) {
+            intersections.delete(element)
+          }
+          disconnect() {}
+        }
+      )
       const invited = { ...issue, invited_only: true, can_edit: true }
       const { api } = createApi({
         initialWorkspaces: [],
@@ -5694,6 +5834,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       await render(
         <PlatformHarness
           api={api}
+          onInvitedIssueViewed={onInvitedIssueViewed}
           start={{
             ...initialLocation,
             workspaceId: workspace.id,
@@ -5702,9 +5843,22 @@ describe('CollaborationPlatformApp real component flow', () => {
           }}
         />
       )
-      expect(byTestId('cloud-todo-add-collaborator').hasAttribute('disabled')).toBe(false)
+      await click(byTestId('cloud-todo-collaborators'))
+      expect(portalByTestId('cloud-todo-add-collaborator').hasAttribute('disabled')).toBe(false)
       expect(byTestId('collaboration-issue-comment')).toBeTruthy()
       expect(api.issues.get).toHaveBeenCalledWith(issue.id)
+      const panel = byTestId('collaboration-root')
+      const intersect = intersections.get(panel)
+      expect(intersect).toBeDefined()
+      expect(onInvitedIssueViewed).not.toHaveBeenCalled()
+      const entry = {
+        isIntersecting: true,
+        intersectionRatio: 1,
+      } as IntersectionObserverEntry
+      intersect!([entry], {} as IntersectionObserver)
+      intersect!([entry], {} as IntersectionObserver)
+      expect(onInvitedIssueViewed).toHaveBeenCalledExactlyOnceWith()
+      visibility.mockRestore()
       expect(api.executions.list).not.toHaveBeenCalled()
     }
   )
@@ -6104,7 +6258,8 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(api.workspaces?.removeAgent).toHaveBeenCalledWith(workspace.id, 12)
 
     await click(byTestId('collaboration-workspace-participants-tab-groups'))
-    expect(byTestId('collaboration-group-open-create')).toBeTruthy()
+    expect(byTestId('project-leader-configure-agent:' + agent.team_id)).toBeTruthy()
+    expect(container.querySelector('[data-testid="collaboration-group-open-create"]')).toBeNull()
 
     await click(byTestId('collaboration-workspace-nav-execution-environments'))
     await click(byTestId('collaboration-workspace-execution-environment-add'))
@@ -6157,7 +6312,6 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(
       byTestId('collaboration-workspace-participants-tab-agents').getAttribute('aria-selected')
     ).toBe('true')
-    expect(byTestId('collaboration-workspace-participants-tab-groups')).toBeTruthy()
     expect(
       container.querySelector('[data-testid="collaboration-workspace-participants-tab-members"]')
     ).toBeNull()
@@ -6168,6 +6322,12 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(
       container.querySelector(`[data-testid="project-agent-archive-${localAgent.id}"]`)
     ).toBeNull()
+
+    await click(byTestId('collaboration-workspace-participants-tab-groups'))
+    expect(byTestId(`project-leader-agent:${localAgent.id}`).textContent).toContain(localAgent.name)
+    expect(container.querySelector('[data-testid="collaboration-group-open-create"]')).toBeNull()
+    await click(byTestId(`project-leader-configure-agent:${localAgent.id}`))
+    expect(byTestId('collaboration-group-form').textContent).toContain(localAgent.name)
   })
 
   it('creates and re-enters a project, then switches between board, table, and issue activity', async () => {
@@ -6196,7 +6356,9 @@ describe('CollaborationPlatformApp real component flow', () => {
     await click(byTestId('collaboration-tab-table'))
     expect(byTestId('collaboration-issue-table')).toBeTruthy()
     await click(
-      byTestId(`collaboration-issue-table-row-${issue.id}`).querySelector('button[title]')!
+      byTestId(`collaboration-issue-table-row-${issue.id}`).querySelector(
+        'button[data-tooltip-label]'
+      )!
     )
     expect(byTestId('collaboration-issue-activity')).toBeTruthy()
 
@@ -6248,6 +6410,380 @@ describe('CollaborationPlatformApp real component flow', () => {
     await click(portalByTestId(`cloud-todo-detail-assignee-option-user:${member.user_id}`))
     expect(container.querySelector('[data-testid="cloud-todo-save"]')).toBeNull()
   })
+
+  it.each(['property', 'comment'])(
+    'refreshes stale assignees before letting the user reselect a redelivery from %s',
+    async entry => {
+      const assignee = { ...member, user_name: 'User 7', email: null }
+      const assigned = {
+        ...issue,
+        assignee_user_id: assignee.user_id,
+        assignee_name: assignee.user_name,
+      }
+      const moved = {
+        ...assigned,
+        assignee_user_id: null,
+        assignee_name: null,
+        version: assigned.version + 1,
+      }
+      const { api } = createApi({ initialIssues: [assigned] })
+      vi.mocked(api.members.list).mockResolvedValue([assignee])
+      vi.mocked(api.issues.get).mockResolvedValue(assigned)
+      await render(
+        <PlatformHarness
+          api={api}
+          start={{
+            ...initialLocation,
+            workspaceId: workspace.id,
+            workspaceView: 'projects',
+            projectId: project.id,
+            issueId: issue.id,
+          }}
+        />
+      )
+      const picker =
+        entry === 'property'
+          ? 'cloud-todo-detail-assignee'
+          : 'collaboration-issue-comment-form-assignee'
+      await click(byTestId(picker))
+      const redeliver = portalByTestId(`${picker}-redeliver`)
+      vi.mocked(api.issues.get).mockClear().mockResolvedValue(moved)
+      if (entry === 'property') {
+        vi.mocked(api.issues.update).mockRejectedValueOnce(
+          Object.assign(new Error('TODO changed'), { status: 409 })
+        )
+        await click(redeliver)
+        expect(api.issues.update).toHaveBeenCalledExactlyOnceWith(issue.id, {
+          version: issue.version,
+          assigneeUserId: assignee.user_id,
+          notifyAssignee: true,
+          redeliver: true,
+        })
+        expect(byTestId('cloud-todo-save-error').textContent).toContain(
+          '事项已更新，请重新选择负责人'
+        )
+        expect(container.querySelector('[data-testid="cloud-todo-field-retry"]')).toBeNull()
+      } else {
+        await click(redeliver)
+        await click(byTestId('collaboration-issue-comment-submit'))
+        expect(api.issues.update).not.toHaveBeenCalled()
+        expect(container.textContent).toContain('负责人已变化，请重新选择')
+      }
+      expect(api.issues.get).toHaveBeenCalledExactlyOnceWith(issue.id)
+      expect(byTestId('cloud-todo-state-assignee').textContent).toBe('负责人')
+      expect(byTestId('cloud-todo-state-assignee').textContent).not.toContain(assignee.user_name)
+      await click(byTestId(picker))
+      expect(document.body.querySelector(`[data-testid="${picker}-redeliver"]`)).toBeNull()
+    }
+  )
+
+  it('keeps a failed field edit retryable after a redelivery failure', async () => {
+    const assignee = { ...member, user_name: 'User 7', email: null }
+    const assigned = {
+      ...issue,
+      can_edit: true,
+      assignee_user_id: assignee.user_id,
+      assignee_name: assignee.user_name,
+    }
+    const { api } = createApi({ initialIssues: [assigned] })
+    vi.mocked(api.members.list).mockResolvedValue([assignee])
+    vi.mocked(api.issues.get).mockResolvedValue(assigned)
+    vi.mocked(api.issues.update)
+      .mockRejectedValueOnce(new Error('Field save failed'))
+      .mockRejectedValueOnce(new Error('Redelivery failed'))
+      .mockResolvedValueOnce({
+        ...assigned,
+        priority: 'urgent',
+        version: assigned.version + 1,
+      })
+    await render(
+      <PlatformHarness
+        api={api}
+        start={{
+          ...initialLocation,
+          workspaceId: workspace.id,
+          workspaceView: 'projects',
+          projectId: project.id,
+          issueId: issue.id,
+        }}
+      />
+    )
+    const priorityPicker = byTestId('cloud-todo-detail-priority')
+    expect(byTestId('issue-property-grid').contains(priorityPicker)).toBe(true)
+    expect(priorityPicker.closest('[hidden]')).toBeNull()
+    await sdkSelectValue(priorityPicker, 'urgent')
+    await flush()
+    expect(byTestId('cloud-todo-save-error').textContent).toContain('保存任务失败')
+    expect(byTestId('cloud-todo-field-retry')).toBeTruthy()
+
+    await click(byTestId('cloud-todo-detail-assignee'))
+    await click(portalByTestId('cloud-todo-detail-assignee-redeliver'))
+    expect(byTestId('cloud-todo-save-error').textContent).toContain('重新投递未完成')
+    await click(byTestId('cloud-todo-field-retry'))
+
+    expect(api.issues.update).toHaveBeenCalledTimes(3)
+    expect(api.issues.update).toHaveBeenLastCalledWith(issue.id, {
+      version: assigned.version,
+      priority: 'urgent',
+    })
+    expect(byTestId('cloud-todo-save-error').textContent).toContain('重新投递未完成')
+    expect(container.querySelector('[data-testid="cloud-todo-field-retry"]')).toBeNull()
+  })
+
+  it.each([
+    { store: 'backend' as const, marked: true, confirmed: true },
+    { store: 'backend' as const, marked: false, confirmed: false },
+    { store: 'local' as const, marked: false, confirmed: true },
+  ])('confirms redelivery for $store with marker=$marked', async ({ store, marked, confirmed }) => {
+    const assignee = { ...member, user_name: 'User 7', email: null }
+    const selectedWorkspace = store === 'local' ? localWorkspace : workspace
+    const selectedProject = {
+      ...project,
+      project_store: store,
+      workspace_id: selectedWorkspace.id,
+    }
+    const assigned: CollaborationIssue = {
+      ...issue,
+      assignee_user_id: assignee.user_id,
+      assignee_name: assignee.user_name,
+      assignment_history: [
+        {
+          by_user_id: assignee.user_id,
+          to_type: 'user',
+          to_id: String(assignee.user_id),
+          action: 'assign',
+          at: '2026-09-12T01:00:00Z',
+        },
+      ],
+    }
+    const updated: CollaborationIssue = {
+      ...assigned,
+      version: assigned.version + 1,
+      assignment_history: [
+        ...assigned.assignment_history!,
+        {
+          ...assigned.assignment_history![0],
+          action: 'reassign',
+          ...(marked ? { redeliver: true } : {}),
+          at: '2026-09-12T02:00:00Z',
+        },
+      ],
+    }
+    const { api } = createApi({
+      initialWorkspaces: [selectedWorkspace],
+      initialProjects: [selectedProject],
+      initialIssues: [assigned],
+    })
+    vi.mocked(api.members.list).mockResolvedValue([assignee])
+    vi.mocked(api.issues.get).mockResolvedValue(assigned)
+    vi.mocked(api.issues.update).mockResolvedValueOnce(updated)
+    await render(
+      <PlatformHarness
+        api={api}
+        start={{
+          ...initialLocation,
+          collaborationDomain: store === 'local' ? 'local' : 'cloud',
+          workspaceId: selectedWorkspace.id,
+          workspaceView: 'projects',
+          projectId: selectedProject.id,
+          issueId: issue.id,
+        }}
+      />
+    )
+    vi.mocked(api.issues.get).mockClear()
+    const picker = 'cloud-todo-detail-assignee'
+    await click(byTestId(picker))
+    await click(portalByTestId(`${picker}-redeliver`))
+    expect(api.issues.update).toHaveBeenCalledExactlyOnceWith(issue.id, {
+      version: assigned.version,
+      assigneeUserId: assignee.user_id,
+      notifyAssignee: true,
+      redeliver: true,
+    })
+    expect(api.issues.get).not.toHaveBeenCalled()
+    if (confirmed) {
+      expect(container.querySelector('[data-testid="cloud-todo-save-error"]')).toBeNull()
+    } else {
+      expect(byTestId('cloud-todo-save-error').textContent).toContain('未能确认重新投递')
+      expect(container.querySelector('[data-testid="cloud-todo-field-retry"]')).toBeNull()
+      await click(byTestId(picker))
+      await click(portalByTestId(`${picker}-option-empty`))
+      expect(api.issues.update).toHaveBeenLastCalledWith(issue.id, {
+        version: updated.version,
+        assigneeUserId: null,
+        assigneeAgentId: null,
+        assigneeTeamId: null,
+      })
+    }
+  })
+
+  it.each([
+    {
+      label: 'transferred to another member',
+      nextAssigneeId: 9,
+      nextAssigneeName: 'User 9',
+      extraHistory: [
+        {
+          by_user_id: 8,
+          to_type: 'user' as const,
+          to_id: '9',
+          to_name: 'User 9',
+          action: 'reassign',
+          at: '2026-09-12T02:00:00Z',
+        },
+      ],
+      expectedNextReturn: 'User 8',
+      expectedNextReturnId: 8,
+    },
+    {
+      label: 'transferred to a third member and back to current assignee',
+      nextAssigneeId: 8,
+      nextAssigneeName: 'User 8',
+      extraHistory: [
+        {
+          by_user_id: 8,
+          to_type: 'user' as const,
+          to_id: '9',
+          to_name: 'User 9',
+          action: 'reassign',
+          at: '2026-09-12T02:00:00Z',
+        },
+        {
+          by_user_id: 9,
+          to_type: 'user' as const,
+          to_id: '8',
+          to_name: 'User 8',
+          action: 'reassign',
+          at: '2026-09-12T02:05:00Z',
+        },
+      ],
+      expectedNextReturn: 'User 9',
+      expectedNextReturnId: 9,
+    },
+    {
+      label: 'round-tripped back through the same previous assignee',
+      nextAssigneeId: 8,
+      nextAssigneeName: 'User 8',
+      extraHistory: [
+        {
+          by_user_id: 8,
+          to_type: 'user' as const,
+          to_id: '7',
+          to_name: 'User 7',
+          action: 'reassign',
+          at: '2026-09-12T02:00:00Z',
+        },
+        {
+          by_user_id: 7,
+          to_type: 'user' as const,
+          to_id: '8',
+          to_name: 'User 8',
+          action: 'reassign',
+          at: '2026-09-12T02:05:00Z',
+        },
+      ],
+      expectedNextReturn: 'User 7',
+      expectedNextReturnId: 7,
+    },
+  ])(
+    'blocks returning to a stale previous assignee when the Issue was $label',
+    async ({
+      nextAssigneeId,
+      nextAssigneeName,
+      extraHistory,
+      expectedNextReturn,
+      expectedNextReturnId,
+    }) => {
+      const previous = { ...member, user_name: 'User 7', email: null }
+      const reviewer: CollaborationMember = {
+        id: 2,
+        user_id: 8,
+        user_name: 'User 8',
+        email: null,
+        role: 'Developer',
+      }
+      const third: CollaborationMember = {
+        id: 3,
+        user_id: 9,
+        user_name: 'User 9',
+        email: null,
+        role: 'Developer',
+      }
+      const initial: CollaborationIssue = {
+        ...issue,
+        assignee_user_id: reviewer.user_id,
+        assignee_name: reviewer.user_name,
+        version: 2,
+        assignment_history: [
+          {
+            by_user_id: previous.user_id,
+            to_type: 'user',
+            to_id: String(previous.user_id),
+            to_name: previous.user_name,
+            action: 'assign',
+            at: '2026-09-12T01:00:00Z',
+          },
+          {
+            by_user_id: previous.user_id,
+            to_type: 'user',
+            to_id: String(reviewer.user_id),
+            to_name: reviewer.user_name,
+            action: 'reassign',
+            at: '2026-09-12T01:30:00Z',
+          },
+        ],
+      }
+      const updatedOnServer: CollaborationIssue = {
+        ...initial,
+        assignee_user_id: nextAssigneeId,
+        assignee_name: nextAssigneeName,
+        version: initial.version + extraHistory.length,
+        assignment_history: [...(initial.assignment_history ?? []), ...extraHistory],
+      }
+      const { api } = createApi({ initialIssues: [initial] })
+      vi.mocked(api.members.list).mockResolvedValue([previous, reviewer, third])
+      vi.mocked(api.issues.get).mockResolvedValue(initial)
+      await render(
+        <PlatformHarness
+          api={api}
+          start={{
+            ...initialLocation,
+            workspaceId: workspace.id,
+            workspaceView: 'projects',
+            projectId: project.id,
+            issueId: issue.id,
+          }}
+        />
+      )
+      const picker = 'collaboration-issue-comment-form-assignee'
+      await click(byTestId(picker))
+      const returnOption = portalByTestId(`${picker}-return`)
+      expect(returnOption.textContent).toContain(previous.user_name)
+      await click(returnOption)
+
+      vi.mocked(api.issues.get).mockClear().mockResolvedValue(updatedOnServer)
+      await click(byTestId('collaboration-issue-comment-submit'))
+
+      expect(api.issues.update).not.toHaveBeenCalled()
+      expect(container.textContent).toContain('负责人已变化，请重新选择')
+      expect((byTestId('collaboration-issue-comment-submit') as HTMLButtonElement).disabled).toBe(
+        true
+      )
+      await click(byTestId(picker))
+      const refreshedReturn = portalByTestId(`${picker}-return`)
+      expect(refreshedReturn.textContent).toContain(expectedNextReturn)
+      await click(refreshedReturn)
+      expect((byTestId('collaboration-issue-comment-submit') as HTMLButtonElement).disabled).toBe(
+        false
+      )
+      await click(byTestId('collaboration-issue-comment-submit'))
+      expect(api.issues.update).toHaveBeenCalledExactlyOnceWith(issue.id, {
+        version: updatedOnServer.version,
+        assigneeUserId: expectedNextReturnId,
+        notifyAssignee: true,
+      })
+    }
+  )
 
   it('mentions and assigns a project agent', async () => {
     const api = await renderIssueWithCollaborationGroup()
@@ -6329,7 +6865,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     await chooseBlankProjectCreation('collaboration-workspace-project-create')
     await change(byTestId('collaboration-project-name-input') as HTMLInputElement, project.name)
     await click(byTestId('collaboration-project-create-add-collaborator'))
-    await click(portalByTestId('collaboration-project-create-collaborator-tab-groups'))
+    await click(portalByTestId('collaboration-project-create-collaborator-tab-members'))
     await click(portalByTestId(`collaboration-project-create-group-${collaborationGroup.id}`))
     expect(container.textContent).toContain(member.user_name)
     expect(container.textContent).toContain(agent.name)
@@ -6374,7 +6910,7 @@ describe('CollaborationPlatformApp real component flow', () => {
 
     await chooseBlankProjectCreation('collaboration-workspace-project-create')
     await click(byTestId('collaboration-project-create-add-collaborator'))
-    await click(portalByTestId('collaboration-project-create-collaborator-tab-groups'))
+    await click(portalByTestId('collaboration-project-create-collaborator-tab-members'))
     await click(portalByTestId(`collaboration-project-create-group-${collaborationGroup.id}`))
     await click(
       Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
@@ -6452,7 +6988,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(api.projects.addExecutionEnvironment).not.toHaveBeenCalled()
     expect(api.agents.create).not.toHaveBeenCalled()
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      'Insufficient permission'
+      '检查项目设置和当前账号的配置权限'
     )
   })
 
@@ -6480,7 +7016,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     await chooseBlankProjectCreation('collaboration-workspace-project-create')
     await change(byTestId('collaboration-project-name-input') as HTMLInputElement, project.name)
     await click(byTestId('collaboration-project-create-add-collaborator'))
-    await click(portalByTestId('collaboration-project-create-collaborator-tab-groups'))
+    await click(portalByTestId('collaboration-project-create-collaborator-tab-members'))
     await click(portalByTestId(`collaboration-project-create-group-${collaborationGroup.id}`))
     await click(byTestId('collaboration-project-create-confirm'))
 
@@ -6509,7 +7045,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     await chooseBlankProjectCreation('collaboration-workspace-project-create')
     await change(byTestId('collaboration-project-name-input') as HTMLInputElement, project.name)
     await click(byTestId('collaboration-project-create-add-collaborator'))
-    await click(portalByTestId('collaboration-project-create-collaborator-tab-groups'))
+    await click(portalByTestId('collaboration-project-create-collaborator-tab-members'))
     await click(portalByTestId(`collaboration-project-create-group-${collaborationGroup.id}`))
     await click(byTestId('collaboration-project-create-confirm'))
 
@@ -6640,6 +7176,7 @@ describe('Issue permission separation in the real shared editor', () => {
     expect((byTestId('cloud-todo-detail-title') as HTMLTextAreaElement).style.height).toBe('96px')
     expect(byTestId('collaboration-issue-comment').getAttribute('contenteditable')).toBe('true')
     expect(container.querySelector('[data-testid="collaboration-assignment-target"]')).toBeNull()
+    await click(byTestId('cloud-todo-toggle-tasks'))
     expect(container.querySelectorAll('[data-testid="cloud-todo-create-task"]')).toHaveLength(1)
     expect(byTestId('cloud-todo-tasks').contains(byTestId('cloud-todo-create-task'))).toBe(true)
     await click(byTestId('cloud-todo-create-task'))
@@ -6779,5 +7316,39 @@ describe('Issue permission separation in the real shared editor', () => {
     expect((byTestId('host-home-draft') as HTMLInputElement).value).toBe(
       'Keep the unfinished issue'
     )
+  })
+
+  it('keeps the Issue drawer open when the same board card is clicked during dismissal', async () => {
+    const { api } = createApi()
+    await render(
+      <PlatformHarness
+        api={api}
+        start={{
+          ...initialLocation,
+          platformView: 'spaces',
+          projectId: project.id,
+          projectView: 'board',
+          issueId: issue.id,
+        }}
+      />
+    )
+    expect(byTestId('collaboration-issue-detail')).not.toBeNull()
+
+    const exit = Promise.withResolvers<void>()
+    const animation = { playState: 'running', finished: exit.promise }
+    Element.prototype.getAnimations = vi.fn(() => [animation] as unknown as Animation[])
+
+    await click(byTestId('cloud-todo-detail-close'))
+    expect(byTestId('issue-conversation-drawers').getAttribute('data-dismissing')).toBe('true')
+
+    await click(byTestId(`cloud-todo-card-${issue.id}`))
+    expect(byTestId('issue-conversation-drawers').getAttribute('data-dismissing')).toBe('false')
+
+    await act(async () => {
+      animation.playState = 'finished'
+      exit.resolve()
+      await Promise.resolve()
+    })
+    expect(container.querySelector('[data-testid="collaboration-issue-detail"]')).not.toBeNull()
   })
 })

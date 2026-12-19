@@ -82,12 +82,18 @@ GIT_TOKEN_AES_IV="$(openssl rand -base64 12 | head -c 16)"
 - Connector App 定义存储在 `kinds` 表中，`kind = "ConnectorApp"`，`namespace = "system"`，`user_id = 0`，`metadata.name` 对应 app `slug`。所有目录入口只读取该系统 owner 的有效应用，其他 owner 或 namespace 的同名资源不能进入目录。
 - App 可声明为 MCP 上游或 HTTP API 上游；主要配置位于 `Kind.json.spec`。
 - 管理员固定请求头加密后存储在 `Kind.json.spec.providerHeadersEncrypted`。
-- Connector App、用户连接和 OAuth 临时会话复用 `kinds` 表，分别使用 `ConnectorApp`、`ConnectorConnection` 和缓存中的短时会话，不引入新的物理表。
-- 动态注册的 OAuth 客户端保存在 `Kind.json.spec.oauthClientEncrypted`。管理员在应用卡片上删除应用是物理删除：`ConnectorApp` 记录、该应用缓存的 OAuth 客户端以及所有用户的 `ConnectorConnection` 会一并移除，因此删除需要两次确认，且不可恢复。内置应用只在首次成功 bootstrap 时补齐；bootstrap 完成后删除内置应用不会在下一次启动时自动补回。重新添加应用后，下一次授权会重新注册客户端。
+- `kinds` 表保存 `ConnectorApp`、`ConnectorConnection` 和 `ConnectorOAuthRegistration`。OAuth 短时会话使用缓存。
+- 动态客户端在每个连接器和回调地址首次授权时注册，后续授权复用匹配的注册。用户连接在授权完成时保存 `oauthRegistrationId`，续期使用该 ID 对应的客户端。升级后，缺少绑定的旧动态连接即使 access token 尚未过期，也需要重新授权。
+- 共用数据库的环境滚动升级时，先将测试账号和连接器的手动刷新、任务自动刷新都路由到新版实例，并排空旧实例的相关请求，再为该账号重新授权。旧实例不会读取刷新租约，仍可能消费同一份 refresh token。若无法隔离两类请求，等旧实例排空后再测试共享库。待处理两类请求的实例全部升级且旧请求排空后，用同一份授权同时触发两类刷新，确认上游只收到一次令牌交换，再开放其他账号重新授权。
+- 如果需要回滚，先暂停新版签发的授权的刷新请求，等处理这些请求的实例恢复读取注册绑定后再开放。
+- 管理员从应用卡片删除应用时，会永久移除应用和用户连接。因此删除需要两次确认，且不可恢复。内置应用只在首次成功初始化时创建。重新添加应用后，下一次授权会注册客户端。
+- 同一连接器和回调地址在 OAuth 配置和 epoch 稳定时复用一条注册。清除客户端会使旧注册失效，记录保留至应用删除。删除应用时，同一个数据库事务会移除这个应用的全部本地注册，包括历史 epoch 和不同回调地址的注册。
+- 如果环境已部署过仍以哈希命名注册的试用版本，先排空该版本的授权写入，再运行注册名称迁移。迁移保留数据库行 ID，现有授权的注册绑定继续有效。
 - 最近一次成功发现的工具摘要按用户缓存在 `ConnectorConnection` 的 `toolSummaries` 中；多实例部署共享同一数据库，因此不存在实例本地缓存不一致。动态客户端注册使用共享分布式锁，避免多个实例并发重复注册。
 - 完整重新授权清空旧账号工具摘要；普通 token 刷新保留摘要。发现结果和错误按实际请求使用的凭据条件写入，旧账号的延迟响应不能覆盖新账号状态。
 - OAuth 回调只允许处理一次，成功会话的轮询保持幂等。落库前重新确认应用身份、可见权限及资源地址；授权期间删除、同名重建、停用或改址的应用不能接收旧会话的授权。
-- 修改 MCP 地址或认证方式会清除缓存的 OAuth 客户端，并物理删除该应用原有用户连接，防止旧凭据被发送到新资源。
+- 修改 MCP 地址或认证方式会使历史注册失效，并删除该应用的旧用户连接，防止旧凭据被发送到新资源。
+- 清除 OAuth 客户端后，其注册立即失效。需要重新授权的连接仍会显示，用户重新授权后方可调用工具。
 - Connector 的出站请求忽略进程级代理设置。建立连接失败时会在连接层重试 2 次，只覆盖 DNS/TCP/TLS 握手，不会重放已经发出的请求；上游网关某个出口短暂返回无效证书时，重试会重新解析并连接其他出口。重试仍失败时，502 响应会区分为 TLS 证书校验失败、连接失败或超时，便于定位问题，其中鉴权类失败仍按未授权处理。
 - App 停用后会立即从用户目录和 Runtime 中消失。
 - 管理员可以替换或显式清除固定请求头；留空编辑框默认保留已加密的现值。
@@ -106,6 +112,23 @@ GIT_TOKEN_AES_IV="$(openssl rand -base64 12 | head -c 16)"
 - `/api/connector-runtime/token`：用普通云端会话签发最小权限短凭证。
 - `/api/connector-runtime/tools`、`/call`：仅接受 Connector 专用 JWT，供 Executor MCP 代理调用。
 - `/api/mcp/connectors/sse`：面向 Chat 和云端编码类 Shell 的动态 MCP 端点，按 task token 解析调用者，列表与调用均检查可见性、授权和白名单。默认不带 `X-Connector-App` 时只暴露 `static` App；`X-Connector-Loading: lazy` 请求当前用户已授权的 lazy 轻量入口。带 App scope 时进一步限定为指定 App。桌面编码任务使用设备本地 `wegent_apps` 代理，不重复挂载云端端点。
+
+## 外部服务预检与授权
+
+外部服务可在调用 Wegent 内容 API 前，用 Connector App 的 slug 检查目标用户的 OAuth 授权。例如，钉钉文档使用 `dingtalk_docs`，管理员发布的 OAuth Connector 使用其配置的 slug。
+
+- `GET /api/external/connector-apps/{slug}/authorization` 返回 `slug` 和 `status`。预检只读 Wegent 保存的授权，不联系上游。
+- `POST /api/external/connector-apps/{slug}/oauth/start` 返回相同字段。当状态为 `authorization_required` 时，响应还包含 `authorize_url` 和 `expires_at`（Unix 秒）。链接有效期为 10 分钟，使用部署的 `FRONTEND_URL`，如有 Web 子路径也应包含在该配置中。
+
+| `status` | 外部服务行为 |
+| --- | --- |
+| `authorized` | 可以继续调用内容 API。包括仍可用 refresh token 续期的连接。 |
+| `authorization_required` | 调用授权接口，将链接展示给目标用户。 |
+| `not_required` | Connector 无需用户 OAuth，可以继续调用内容 API。 |
+
+调用方使用 `X-API-Key`。服务 API Key 通过 `wegent-username` 指定目标用户，个人 API Key 则绑定其所有者。外部应用的后端应从自己的登录身份确定目标用户名。不存在、停用或对用户不可见的 Connector 返回 `404`。使用 Bearer 等非 OAuth 凭据的 Connector 在两个接口均返回 `422`。
+
+用户打开链接后，使用绑定的 Wegent 账号登录并确认授权，再完成上游 OAuth。凭据保存在 Wegent。用户返回后，外部服务重新调用预检，确认 `authorized` 后再请求内容。预检只覆盖 Connector App 的 OAuth 授权，历史个人 MCP URL 和具体文档的访问权限由各自的流程处理。
 
 ## 内置钉钉 Connector Apps
 

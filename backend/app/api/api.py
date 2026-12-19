@@ -103,6 +103,7 @@ from app.api.endpoints.internal import (
     callback_router,
     chat_storage_router,
     conversion_callback_router,
+    index_callback,
     knowledge_router,
 )
 from app.api.endpoints.internal import (
@@ -174,6 +175,9 @@ api_router.include_router(
 )
 api_router.include_router(
     cloud_projects.router, prefix="/v1/projects", tags=["projects"]
+)
+api_router.include_router(
+    cloud_projects.reference_router, prefix="/v1/projects", tags=["projects"]
 )
 api_router.include_router(
     cloud_projects.legacy_router, prefix="/v1/projects", tags=["projects"]
@@ -453,6 +457,9 @@ api_router.include_router(
     conversion_callback_router,
     prefix="/internal",
     tags=["internal-conversion-callback"],
+)
+api_router.include_router(
+    index_callback.router, prefix="/internal", tags=["internal-index-callback"]
 )
 api_router.include_router(
     internal_model_config_router,

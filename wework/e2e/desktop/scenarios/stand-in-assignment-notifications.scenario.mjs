@@ -1,20 +1,26 @@
 import assert from 'node:assert/strict'
+import { assignmentFixtureOwner } from '../modules/stand-in-onboarding-fixture.mjs'
 import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 import { verifyArchivedStandInNotification } from '../modules/stand-in-archived-notification.mjs'
 import { setAssignmentNotification } from '../modules/issue-save-notification-flows.mjs'
-import { waitForStandInSchedulerCycle } from '../modules/stand-in-flows.mjs'
+import {
+  openCollaborationNotifications,
+  waitForStandInSchedulerCycle,
+} from '../modules/stand-in-flows.mjs'
 import {
   assistantMessage,
   codexRequestKind,
   createSse,
+  delegatedTaskResultEvents,
   readRequestBody,
   responseCompleted,
   responseCreated,
 } from '../modules/response-protocol.mjs'
 
+const INBOX_BUTTON = '[data-testid="wework-notifications-button"]'
 const MARKER = `STAND_IN_NOTIFICATION_${process.pid}`
 
 export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
@@ -65,7 +71,10 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
   }
 
   async function refreshInbox(control) {
-    await control.command('click', '[data-testid="wework-notifications-refresh"]')
+    // Assignment completion can outlive the popover opened by an earlier step.
+    const expanded = await control.command('getAttribute', INBOX_BUTTON, { value: 'aria-expanded' })
+    if (expanded === 'false') await openCollaborationNotifications(control)
+    await control.command('clickWhenEnabled', '[data-testid="wework-notifications-refresh"]')
     await control.command('waitFor', '[data-testid="wework-notifications-refresh"]:not([disabled])')
   }
 
@@ -77,20 +86,23 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       notify_assignee: false,
     })
     const tasksPath = `/v1/loop-items/${issue.id}/tasks`
-    const detail =
-      '[data-workspace-tab-content][aria-hidden="false"] [data-testid="collaboration-issue-detail"]'
+    const content = '[data-workspace-tab-content][aria-hidden="false"]'
+    const card = `${content} [data-testid="cloud-todo-card-${issue.id}"]`
+    const detail = `${content} [data-testid="collaboration-issue-detail"]`
     const picker = `${detail} [data-testid="cloud-todo-detail-assignee"]`
-    const activity = `${detail} [data-testid="cloud-task-activity-${issue.id}"]`
-    await control.command('click', '[data-testid="wework-notifications-button"]')
-    await control.command('openWeworkScheme', 'body', {
-      value: `wework://boards/${project.id}/issues/${issue.id}`,
-    })
+    const history = `${detail} [data-testid="issue-history"]`
+    await control.command('click', INBOX_BUTTON)
+    await control.command('openWeworkScheme', 'body', { value: `wework://boards/${project.id}` })
+    // Finish native window activation before opening the Issue and its blur-sensitive picker.
+    await control.command('waitFor', card, { visible: true })
+    if (process.platform === 'darwin') await control.command('blurMainWindow', 'body')
+    await control.command('clickWhenEnabled', card)
     await control.command('clickWhenEnabled', `${picker}[data-value="user:${user.id}"]`)
     await control.command(
       'clickWhenEnabled',
       '[data-testid="cloud-todo-detail-assignee-option-empty"]'
     )
-    await control.command('waitFor', `${activity} [data-testid="cloud-task-assignment-event-1"]`)
+    await control.command('waitFor', `${history} [data-testid="cloud-task-assignment-event-1"]`)
     assert.equal((await request(`/v1/loop-items/${issue.id}`)).assignee_user_id, null)
     assert.deepEqual(
       await request(tasksPath),
@@ -104,7 +116,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       'clickWhenEnabled',
       `[data-testid="cloud-todo-detail-assignee-option-user:${user.id}"]`
     )
-    await control.command('waitFor', `${activity} [data-testid="cloud-task-assignment-event-2"]`)
+    await control.command('waitFor', `${history} [data-testid="cloud-task-assignment-event-2"]`)
     const reassigned = await request(`/v1/loop-items/${issue.id}`)
     assert.equal(String(reassigned.assignee_user_id), String(user.id))
     const rows = await until(
@@ -131,8 +143,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     requiresCloudEnvironment: true,
     async prepareCloud(value) {
       cloud = value
-      await request('/admin/setup-complete', {})
-      user = await request('/users/me')
+      user = await assignmentFixtureOwner(cloud, uiTimeoutMs)
       const workspace = await request('/v1/workspaces', { name: MARKER })
       project = await request('/v1/cloud-projects', {
         workspace_id: workspace.id,
@@ -147,6 +158,15 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const resultId = `${MARKER}-result-${Date.now()}`
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(
+          createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
+        )
+        return true
+      }
       if (
         JSON.stringify(body).includes(MARKER) &&
         !['prewarm', 'compaction'].includes(codexRequestKind(body))
@@ -180,8 +200,6 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         assignee_user_id: user.id,
         tags: ['other'],
       })
-      await control.command('click', '[data-testid="wework-notifications-button"]')
-      await control.command('click', '[data-testid="wework-notifications-category-collaboration"]')
       await refreshInbox(control)
       const inbox = await request('/v1/wework-notifications?category=collaboration')
       const notice = inbox.items.find(row => row.payload.itemId === unmatched.id)
@@ -234,11 +252,9 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       assert.equal(modelRequests, 1, 'Inbox refresh duplicated stand-in execution')
       assert.deepEqual(await request(`/v1/loop-items/${matching.id}/tasks`), expectedRows)
 
-      await control.command('click', '[data-testid="wework-notifications-button"]')
+      await control.command('click', INBOX_BUTTON)
       await reloadMainWindow(control, 'Notification replay did not recover after reload')
-      await control.command('waitFor', '[data-testid="wework-notifications-button"]')
-      await control.command('click', '[data-testid="wework-notifications-button"]')
-      await control.command('click', '[data-testid="wework-notifications-category-collaboration"]')
+      await control.command('waitFor', INBOX_BUTTON)
       await refreshInbox(control)
       await waitForStandInSchedulerCycle()
       assert.equal(await countAssignments(matching), 1, 'Reload must reuse the existing task')
@@ -290,7 +306,10 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
                 enabled: true,
                 prompt: `${MARKER} ${id}`,
                 version: 0,
-                collaboration: { ...template.collaboration, tags: ['fanout'] },
+                collaboration: {
+                  ...template.collaboration,
+                  projectTagFilters: [{ id: String(project.id), store: 'cloud', tags: ['fanout'] }],
+                },
               })),
             ],
           },

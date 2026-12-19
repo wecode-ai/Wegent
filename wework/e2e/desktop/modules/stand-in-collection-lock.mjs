@@ -3,22 +3,49 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { storyUntil } from './stand-in-source-story-evidence.mjs'
 
-/** Reproduce the persisted SQLite failure observed on an all-contact subscription. */
-export async function verifyCollectionLockRecovery({ database, rpc, root, userId, timeoutMs }) {
+/** Reproduce the persisted SQLite failure on an added assistant's all-contact subscription. */
+export async function verifyCollectionLockRecovery({
+  database,
+  rpc,
+  root,
+  userId,
+  outcome,
+  timeoutMs,
+}) {
   const providerId = '@wegent/dsh-connection-dingtalk/dingtalk'
+  const roleId = 'collection-lock-recovery'
   const originalSettings = await rpc('runtime.stand_in.personal.get', { userId })
   const settings = structuredClone(originalSettings)
-  settings.primary.connections = [
-    {
-      providerId,
-      profile: 'connection-test-account',
-      kind: 'direct',
-      id: '*',
-      scope: 'all',
-      name: 'All direct messages',
+  const role = {
+    ...settings.primary,
+    id: roleId,
+    name: 'Collection lock recovery',
+    enabled: true,
+    tags: [],
+    executionDeviceId: settings.executionDeviceId,
+    version: 0,
+    collaboration: {
+      enabled: false,
+      allProjects: false,
+      projects: [],
+      excludedProjects: [],
+      tags: [],
       policy: { automatic: true, askBeforeAct: true, immediate: true },
     },
-  ]
+    connections: [
+      {
+        providerId,
+        profile: 'connection-test-account',
+        kind: 'direct',
+        id: '*',
+        scope: 'all',
+        name: 'All direct messages',
+        policy: { automatic: true, askBeforeAct: true, immediate: true },
+      },
+    ],
+  }
+  delete role.delegation
+  settings.roles = [...(settings.roles ?? []).filter(existing => existing.id !== roleId), role]
   const saved = await rpc('runtime.stand_in.personal.save', { userId, settings })
   const sourceRow = () =>
     database
@@ -80,6 +107,7 @@ export async function verifyCollectionLockRecovery({ database, rpc, root, userId
     'A transient database lock must not permanently stop all-contact direct message intake'
   )
   const work = works.items.find(item => item.source?.id === 'collection-lock-peer')
+  assert.equal(work.roleId, roleId, 'All-contact intake belongs to an added assistant')
   await storyUntil(
     () => rpc('runtime.tasks.get', { taskId: work.taskId }),
     value => value.task?.status === 'done',
@@ -101,6 +129,21 @@ export async function verifyCollectionLockRecovery({ database, rpc, root, userId
     )
     .get(userId, messageId)
   assert.equal(messages.count, 1, 'Recovered collection must deduplicate the source message')
+  await storyUntil(
+    () =>
+      rpc('runtime.tasks.transcript', {
+        taskId: `stand-in-chat-${userId}-role-${roleId}`,
+        limit: 20,
+      }),
+    value =>
+      value.messages?.some(
+        message =>
+          message.role === 'assistant' &&
+          message.content?.includes(`任务 ${work.taskId}（done）：${outcome}`)
+      ),
+    timeoutMs,
+    'Recovered intake must report its completed task before removing the assistant'
+  )
   await rpc('runtime.stand_in.personal.save', {
     userId,
     settings: { ...originalSettings, version: saved.version },

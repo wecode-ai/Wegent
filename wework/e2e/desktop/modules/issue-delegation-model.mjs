@@ -7,6 +7,7 @@ import { selectedToolCall } from './model-tool-calls.mjs'
 import {
   assistantMessage,
   createSse,
+  delegatedTaskResultEvents,
   handleModelMaintenanceRequest,
   isReplyPredictionRequest,
   readRequestBody,
@@ -24,6 +25,7 @@ export function createIssueDelegationModel({
   simple,
   answer,
   holdChild = false,
+  runWorker,
 }) {
   const state = { spawned: false, childRan: false, completed: false }
   let waitId, childName
@@ -51,9 +53,19 @@ export function createIssueDelegationModel({
       const body = await readRequestBody(req)
       if (handleModelMaintenanceRequest(body, response)) return true
       if (isReplyPredictionRequest(body)) return false
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        reply(response, resultEvents)
+        return true
+      }
       const input = JSON.stringify(body.input)
       if (!input.includes(marker)) return false
       if (isCollaborationSubagentRequest(req.headers)) {
+        const workerEvents = runWorker?.(body)
+        if (workerEvents) {
+          reply(response, workerEvents)
+          return true
+        }
         assert.equal(state.childRan, false, 'Run one real native worker')
         state.childRan = true
         if (holdChild) childResponse = response

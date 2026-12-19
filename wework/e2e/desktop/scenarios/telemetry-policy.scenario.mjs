@@ -64,6 +64,10 @@ export function createDesktopScenario(options) {
       assert.ok(!JSON.stringify(request.payload).includes(connection.user.email))
 
       const toggle = '[data-testid="general-telemetry-toggle"]'
+      await control.command('waitFor', '[data-testid="settings-button"]', {
+        visible: true,
+        timeoutMs: options.uiTimeoutMs,
+      })
       await control.command('click', '[data-testid="settings-button"]')
       await control.command('click', '[data-testid="settings-menu-button"]')
       await control.command('waitFor', toggle)

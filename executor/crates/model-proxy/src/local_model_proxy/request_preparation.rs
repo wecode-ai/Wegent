@@ -48,15 +48,10 @@ pub(super) async fn prepare_request_with_history(
     tool_capabilities: ResponsesToolCapabilities,
     max_output_tokens: Option<u64>,
     model_hint: Option<&str>,
-    body: &[u8],
+    mut responses_body: Value,
     history: &history::CodexToolHistory,
 ) -> Result<(Vec<u8>, Option<Conversion>, HashSet<String>), HttpError> {
     if api_format == "openai-responses" {
-        let mut responses_body =
-            serde_json::from_slice::<Value>(body).map_err(|error| HttpError {
-                status: StatusCode::BAD_REQUEST,
-                detail: format!("Invalid Codex Responses request: {error}"),
-            })?;
         let enhanced = history
             .enhance_native_apply_patch_errors(&mut responses_body)
             .await;
@@ -69,42 +64,24 @@ pub(super) async fn prepare_request_with_history(
                 ],
             );
         }
-        let body = serde_json::to_vec(&responses_body).map_err(|error| HttpError {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            detail: format!("Failed to serialize enriched Codex request: {error}"),
-        })?;
-        return prepare_request_with_model_hint(
-            api_format,
-            tool_capabilities,
-            max_output_tokens,
-            model_hint,
-            &body,
-        );
+    } else {
+        let restored = history.enrich_request(&mut responses_body).await;
+        if restored > 0 {
+            log_executor_event(
+                "local model proxy restored tool history",
+                &[
+                    ("api_format", api_format.to_owned()),
+                    ("restored_items", restored.to_string()),
+                ],
+            );
+        }
     }
-    let mut responses_body = serde_json::from_slice::<Value>(body).map_err(|error| HttpError {
-        status: StatusCode::BAD_REQUEST,
-        detail: format!("Invalid Codex Responses request: {error}"),
-    })?;
-    let restored = history.enrich_request(&mut responses_body).await;
-    if restored > 0 {
-        log_executor_event(
-            "local model proxy restored tool history",
-            &[
-                ("api_format", api_format.to_owned()),
-                ("restored_items", restored.to_string()),
-            ],
-        );
-    }
-    let enriched = serde_json::to_vec(&responses_body).map_err(|error| HttpError {
-        status: StatusCode::INTERNAL_SERVER_ERROR,
-        detail: format!("Failed to serialize enriched Codex request: {error}"),
-    })?;
     prepare_request_with_model_hint(
         api_format,
         tool_capabilities,
         max_output_tokens,
         model_hint,
-        &enriched,
+        responses_body,
     )
 }
 
@@ -127,8 +104,15 @@ pub(super) fn prepare_request(
         },
         max_output_tokens,
         None,
-        body,
+        parse_request(body)?,
     )
+}
+
+pub(super) fn parse_request(body: &[u8]) -> Result<Value, HttpError> {
+    serde_json::from_slice(body).map_err(|error| HttpError {
+        status: StatusCode::BAD_REQUEST,
+        detail: format!("Invalid Codex Responses request: {error}"),
+    })
 }
 
 #[allow(clippy::type_complexity)]
@@ -137,17 +121,21 @@ pub(super) fn prepare_request_with_model_hint(
     tool_capabilities: ResponsesToolCapabilities,
     max_output_tokens: Option<u64>,
     model_hint: Option<&str>,
-    body: &[u8],
+    mut responses_body: Value,
 ) -> Result<(Vec<u8>, Option<Conversion>, HashSet<String>), HttpError> {
-    let mut responses_body = serde_json::from_slice::<Value>(body).map_err(|error| HttpError {
-        status: StatusCode::BAD_REQUEST,
-        detail: format!("Invalid Codex Responses request: {error}"),
-    })?;
-    normalize_responses_request_input(&mut responses_body, api_format == "openai-responses");
-    group_responses_tool_history(&mut responses_body);
-    image_budget::limit_request_images(&mut responses_body);
-
+    let normalize = |body: &mut Value| {
+        normalize_responses_request_input(body, api_format == "openai-responses");
+        group_responses_tool_history(body);
+        image_budget::limit_request_images(body);
+    };
+    let encode = |body: &Value| {
+        serde_json::to_vec(body).map_err(|error| HttpError {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            detail: format!("Failed to serialize local model request: {error}"),
+        })
+    };
     if api_format == "openai-responses" {
+        normalize(&mut responses_body);
         apply_configured_max_output_tokens(&mut responses_body, max_output_tokens);
         let (converted, context) = chat::responses_to_responses(
             &responses_body,
@@ -160,37 +148,91 @@ pub(super) fn prepare_request_with_model_hint(
             detail: format!("Failed to convert local model request: {error}"),
         })?;
         responses_body = converted;
+        if let Some(items) = responses_body
+            .get_mut("input")
+            .and_then(Value::as_array_mut)
+        {
+            merge_tool_outputs(items);
+        }
         request_policy::strip_incompatible_responses_history_ids(&mut responses_body);
         if tool_capabilities.function_tools_only {
             request_policy::retain_function_tools(&mut responses_body)?;
         }
         let conversion = (!context.is_empty()).then_some(Conversion::Responses(context));
-        let expanded_browser_tools = HashSet::new();
-        let body = serde_json::to_vec(&responses_body).map_err(|error| HttpError {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            detail: format!("Failed to serialize local model request: {error}"),
-        })?;
-        return Ok((body, conversion, expanded_browser_tools));
+        return Ok((encode(&responses_body)?, conversion, HashSet::new()));
     }
+    if !matches!(api_format, "openai-chat-completions" | "anthropic-messages") {
+        return Ok((encode(&responses_body)?, None, HashSet::new()));
+    }
+    normalize(&mut responses_body);
     apply_default_max_output_tokens(&mut responses_body, max_output_tokens);
-    let (converted, context) = match api_format {
-        "openai-chat-completions" => {
-            chat::responses_to_chat_with_model_hint(&responses_body, model_hint)
-                .map(|(body, context)| (body, Conversion::Chat(context)))
-        }
-        "anthropic-messages" => anthropic::responses_to_anthropic(&responses_body)
-            .map(|(body, context)| (body, Conversion::Anthropic(context))),
-        _ => return Ok((body.to_vec(), None, HashSet::new())),
+    let (converted, context) = if api_format == "openai-chat-completions" {
+        chat::responses_to_chat_with_model_hint(&responses_body, model_hint)
+            .map(|(body, context)| (body, Conversion::Chat(context)))
+    } else {
+        anthropic::responses_to_anthropic(&responses_body)
+            .map(|(body, context)| (body, Conversion::Anthropic(context)))
     }
     .map_err(|error| HttpError {
         status: StatusCode::BAD_REQUEST,
         detail: format!("Failed to convert local model request: {error}"),
     })?;
-    let body = serde_json::to_vec(&converted).map_err(|error| HttpError {
-        status: StatusCode::INTERNAL_SERVER_ERROR,
-        detail: format!("Failed to serialize local model request: {error}"),
-    })?;
-    Ok((body, Some(context), HashSet::new()))
+    Ok((encode(&converted)?, Some(context), HashSet::new()))
+}
+
+// Code Mode can emit both the cell result and notify() updates for one call.
+fn merge_tool_outputs(items: &mut Vec<Value>) {
+    let mut first_by_call = std::collections::HashMap::new();
+    let mut removed = false;
+    for index in 0..items.len() {
+        let item = &items[index];
+        if matches!(
+            item["type"].as_str(),
+            Some("function_call" | "custom_tool_call")
+        ) {
+            // Forked history can contain an earlier invocation with the same provider ID.
+            if let Some(id) = item["call_id"].as_str() {
+                first_by_call.remove(id);
+            }
+            continue;
+        }
+        if !matches!(
+            item["type"].as_str(),
+            Some("function_call_output" | "custom_tool_call_output")
+        ) {
+            continue;
+        }
+        let Some(id) = item["call_id"].as_str().filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        let first = *first_by_call.entry(id.to_owned()).or_insert(index);
+        if first == index {
+            continue;
+        }
+        let extra = items[index]["output"].take();
+        let output = &mut items[first]["output"];
+        match (&mut *output, extra) {
+            (Value::String(original), Value::String(text)) => {
+                original.push('\n');
+                original.push_str(&text);
+            }
+            (output, extra) => {
+                if !output.is_array() {
+                    *output = json!([{"type":"input_text","text":output.take()}]);
+                }
+                let parts = output.as_array_mut().unwrap();
+                match extra {
+                    Value::Array(more) => parts.extend(more),
+                    text => parts.push(json!({"type":"input_text","text":text})),
+                }
+            }
+        }
+        items[index] = Value::Null;
+        removed = true;
+    }
+    if removed {
+        items.retain(|item| !item.is_null());
+    }
 }
 
 fn group_responses_tool_history(body: &mut Value) {

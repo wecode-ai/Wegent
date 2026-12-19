@@ -26,6 +26,7 @@ import {
   createQuestionAnswerEditorRegression,
 } from '../modules/question-answer-editor.mjs'
 import { waitForElementWidth } from '../modules/layout-metrics.mjs'
+import { waitForValue } from '../modules/wait.mjs'
 import {
   OTHER_TASK_PROMPT,
   OTHER_TASK_REPLY,
@@ -193,9 +194,32 @@ export function createDesktopScenario({
         '只发给项目成员，先讨论敏感事项。'
       )
       assert.equal(finalAnswers, 0, 'Folding and reopening cannot cancel or answer the question')
-      await control.command('click', `${CARD} [data-testid="request-user-input-discuss"]`)
+      const discussButton = `${CARD} [data-testid="request-user-input-discuss"]`
+      await control.command('nativePress', discussButton, { key: 'Enter' })
       const sideComposer = `${SIDE} [data-testid="chat-message-input"]`
       await control.command('waitFor', sideComposer, { visible: true })
+      await waitForValue(
+        () => control.command('getActiveElementTestId', 'body'),
+        activeId => activeId === 'question-discussion-dialog',
+        'Opening the discussion panel must move focus into the dialog once interactive',
+        DEFAULT_STEP_TIMEOUT_MS
+      )
+      await control.command('nativePress', `${DIALOG}:focus`, { key: 'Escape' })
+      await control.command('waitFor', DIALOG, { visible: false })
+      await waitForValue(
+        () => control.command('getActiveElementTestId', 'body'),
+        activeId => activeId === 'request-user-input-discuss',
+        'Closing the discussion panel with Escape must restore focus to the opener button',
+        DEFAULT_STEP_TIMEOUT_MS
+      )
+      await control.command('click', discussButton)
+      await control.command('waitFor', sideComposer, { visible: true })
+      await waitForValue(
+        () => control.command('getActiveElementTestId', 'body'),
+        activeId => activeId === 'question-discussion-dialog',
+        'Reopening the discussion panel must move focus into the dialog again',
+        DEFAULT_STEP_TIMEOUT_MS
+      )
       const prepared = await control.command('getValue', sideComposer)
       assert.ok(prepared.includes(QUESTION), 'Opening should prepare an editable question')
       assert.equal(discussionCalls, 0, 'Opening must not send a model request')

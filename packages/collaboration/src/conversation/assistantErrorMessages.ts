@@ -4,6 +4,9 @@ export const assistantErrorMessages: Record<
 > = {
   "zh-CN": {
     "conversation.assistant_error.details": "错误详情",
+    "conversation.assistant_error.edit_failed.title": "消息编辑失败",
+    "conversation.assistant_error.edit_failed.description": "原消息和回复已保留。",
+    "conversation.assistant_error.edit_failed.edit_again": "重新编辑",
     "conversation.assistant_error.git_access.title": "Git 仓库访问失败",
     "conversation.assistant_error.git_access.credentials-required":
       "{{domain}} 需要目标设备上的 Git 凭据。请在设置 → 集成 → Git 账户配置对应域；本机执行请配置本机 Git 或 SSH 后重试。",
@@ -23,6 +26,7 @@ export const assistantErrorMessages: Record<
       "仓库访问检查已通过，但克隆失败。请检查分支、目标目录、磁盘空间和设备权限。",
     "conversation.assistant_error.actions.switch_model_retry": "切换模型并重试",
     "conversation.assistant_error.actions.retry": "重试",
+    "conversation.assistant_error.actions.continue_in_new_conversation": "在新对话中继续",
     "conversation.assistant_error.actions.retry_after_change": "修复后重试",
     "conversation.assistant_error.types.context_length_exceeded.title":
       "对话内容超出当前模型的上下文长度限制",
@@ -102,18 +106,24 @@ export const assistantErrorMessages: Record<
       "当前模型不支持此请求格式。请切换兼容模型后重试。",
     "conversation.assistant_error.types.model_protocol_error.description_with_model":
       "{{model}} 不支持当前运行协议。请切换兼容模型后重试。",
+    "conversation.assistant_error.types.invalid_message_history.title":
+      "模型无法处理对话历史",
+    "conversation.assistant_error.types.invalid_message_history.description":
+      "可以在新对话中用 @ 引用原对话，再继续提问。",
+    "conversation.assistant_error.types.invalid_message_history.description_with_action":
+      "新对话会自动引用原对话。你可以补充要继续的内容，再发送。",
     "conversation.assistant_error.types.invalid_role.title":
       "模型参数异常：消息角色格式不兼容",
     "conversation.assistant_error.types.invalid_role.description":
-      "当前模型不支持此消息格式，建议切换模型后重试。",
+      "请新建对话，在输入框中输入 @ 并选择原对话，然后告诉模型要继续做什么。",
     "conversation.assistant_error.types.permission_denied.title":
       "无权限使用当前模型，请切换到有权限的模型",
     "conversation.assistant_error.types.permission_denied.description":
       "请确认模型访问权限，或切换到权限范围内的模型。",
     "conversation.assistant_error.types.authentication_expired.title":
-      "登录或凭据已失效",
+      '认证信息缺失或已失效',
     "conversation.assistant_error.types.authentication_expired.description":
-      "请查看错误详情，在对应账户或连接器中重新认证后重试。",
+      '请检查相关账户或连接器的登录状态。使用本地模型时，请在执行设备上登录模型服务或配置 API 密钥，然后重试。',
     "conversation.assistant_error.types.skills_unmanaged_entries.title":
       "Skills 目录与管理记录不一致",
     "conversation.assistant_error.types.skills_unmanaged_entries.description":
@@ -156,6 +166,10 @@ export const assistantErrorMessages: Record<
     "conversation.assistant_error.types.dispatch_error.title": "任务调度失败",
     "conversation.assistant_error.types.dispatch_error.description":
       "请稍后重试；反复失败时请检查执行资源状态并提供错误详情。",
+    "conversation.assistant_error.types.team_tool_permissions_conflict.title":
+      "团队工具权限无法隔离",
+    "conversation.assistant_error.types.team_tool_permissions_conflict.description":
+      "当前执行工具无法分别限制各成员可用的工具。请检查成员的工具配置，或调整团队协作方式后重新发起任务。",
     "conversation.assistant_error.types.generic_error.title": "消息生成失败",
     "conversation.assistant_error.types.generic_error.description":
       "请求未能完成。你可以稍后重试，或查看错误详情。",
@@ -163,6 +177,10 @@ export const assistantErrorMessages: Record<
       "请求未能完成。你可以稍后重试。",
   },
   en: {
+    "conversation.assistant_error.edit_failed.title": "Message edit failed",
+    "conversation.assistant_error.edit_failed.description":
+      "The original message and reply are still available.",
+    "conversation.assistant_error.edit_failed.edit_again": "Edit again",
     "conversation.assistant_error.details": "Error details",
     "conversation.assistant_error.git_access.title":
       "Git repository access failed",
@@ -185,6 +203,8 @@ export const assistantErrorMessages: Record<
     "conversation.assistant_error.actions.switch_model_retry":
       "Switch model and retry",
     "conversation.assistant_error.actions.retry": "Retry",
+    "conversation.assistant_error.actions.continue_in_new_conversation":
+      "Continue in a new conversation",
     "conversation.assistant_error.actions.retry_after_change":
       "Retry after fixing",
     "conversation.assistant_error.types.context_length_exceeded.title":
@@ -267,18 +287,24 @@ export const assistantErrorMessages: Record<
       "The current model does not support this request format. Switch to a compatible model and retry.",
     "conversation.assistant_error.types.model_protocol_error.description_with_model":
       "{{model}} does not support the current runtime protocol. Switch to a compatible model and retry.",
+    "conversation.assistant_error.types.invalid_message_history.title":
+      "The model could not process the conversation history",
+    "conversation.assistant_error.types.invalid_message_history.description":
+      "You can reference this conversation with @ in a new conversation and continue there.",
+    "conversation.assistant_error.types.invalid_message_history.description_with_action":
+      "The new conversation will reference this one. Add what you want to continue, then send.",
     "conversation.assistant_error.types.invalid_role.title":
       "Model parameter error: Message role format is incompatible",
     "conversation.assistant_error.types.invalid_role.description":
-      "The current model does not support this message format. Switch models and retry.",
+      "Start a new conversation, type @ and select the original conversation, then tell the model what to continue.",
     "conversation.assistant_error.types.permission_denied.title":
       "No permission to use the current model",
     "conversation.assistant_error.types.permission_denied.description":
       "Check model access permissions, or switch to a model within your permissions.",
     "conversation.assistant_error.types.authentication_expired.title":
-      "Login or credentials have expired",
+      'Credentials are missing or have expired',
     "conversation.assistant_error.types.authentication_expired.description":
-      "View the error details and authenticate again in the relevant account or connector before retrying.",
+      'Check the account or connector sign-in. For a local model, sign in to the model service or configure its API key on the execution device, then retry.',
     "conversation.assistant_error.types.skills_unmanaged_entries.title":
       "Skills directory does not match its managed records",
     "conversation.assistant_error.types.skills_unmanaged_entries.description":
@@ -323,6 +349,10 @@ export const assistantErrorMessages: Record<
       "Task dispatch failed",
     "conversation.assistant_error.types.dispatch_error.description":
       "Retry later. If it fails again, check the execution resources and provide the error details.",
+    "conversation.assistant_error.types.team_tool_permissions_conflict.title":
+      "Team tool permissions cannot be isolated",
+    "conversation.assistant_error.types.team_tool_permissions_conflict.description":
+      "The current execution tool cannot enforce each team member’s tool permissions separately. Review the members’ tool settings or change the team’s collaboration mode before starting again.",
     "conversation.assistant_error.types.generic_error.title":
       "Message generation failed",
     "conversation.assistant_error.types.generic_error.description":

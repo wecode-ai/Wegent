@@ -1,4 +1,5 @@
 import { useDialogRequests } from '@/components/common/useDialogRequests'
+import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import type { WorkbenchMessage } from '@/types/workbench'
 import type { DesktopWorkbenchPaneProps } from './desktopWorkbenchMainHelpers'
 import { useDesktopPaneBrowserActions } from './useDesktopPaneBrowserActions'
@@ -47,10 +48,7 @@ import {
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { TFunction } from 'i18next'
 import type { Dispatch, SetStateAction, RefObject } from 'react'
-import type {
-  DesktopPaneWorkspaceState,
-  DesktopPaneWorkspaceSnapshot,
-} from './desktopPaneWorkspaceState'
+import type { DesktopPaneWorkspaceState } from './desktopPaneWorkspaceState'
 import type { DesktopPaneWorkspaceSession } from './desktopPaneWorkspaceSession'
 interface Input {
   workbenchVisible: DesktopWorkbenchPaneProps['workbenchVisible']
@@ -75,9 +73,7 @@ interface Input {
   allocateChatTab: DesktopPaneWorkspaceSession['allocateChatTab']
   smartAppDevelopmentPreviewRequestsRef: DesktopPaneWorkspaceSession['resources']['smartAppDevelopmentPreviewRequestsRef']
   temporaryChatInitialInputsRef: DesktopPaneWorkspaceSession['resources']['temporaryChatInitialInputsRef']
-  rightPanelView: DesktopPaneWorkspaceSnapshot['rightPanelView']
-  rightPanelTabs: DesktopPaneWorkspaceSnapshot['rightPanelTabs']
-  browserStates: DesktopPaneWorkspaceSnapshot['browserStates']
+  removeRightPanelTab: DesktopPaneWorkspaceSession['removeRightPanelTab']
   setRightPanelOpen: DesktopPaneWorkspaceState['setRightPanelOpen']
   setRightPanelExpanded: DesktopPaneWorkspaceState['setRightPanelExpanded']
   setRightPanelView: DesktopPaneWorkspaceState['setRightPanelView']
@@ -97,6 +93,8 @@ interface Input {
   setEnvironmentInfoOpen: (open: boolean) => void
   effectiveRightPanelTabs: RightWorkspacePanelTab[]
   workspacePanelTarget: WorkspaceTarget | null
+  workspacePanelPrefersLocalTerminal: boolean
+  bottomPanelOpen: boolean
   bottomPanelWorkspaceKey: string
   rememberActiveBottomPanelContext: () => void
   paneMessages: WorkbenchMessage[]
@@ -104,7 +102,6 @@ interface Input {
   syncActiveEmbeddedBrowserLabel: ReturnType<
     typeof useDesktopPaneBrowserActions
   >['syncActiveEmbeddedBrowserLabel']
-  openBrowserTab: ReturnType<typeof useDesktopPaneBrowserActions>['openBrowserTab']
   closeSmartAppDevelopmentPreviewBrowser: ReturnType<
     typeof useDesktopPaneBrowserActions
   >['closeSmartAppDevelopmentPreviewBrowser']
@@ -135,9 +132,7 @@ export function useDesktopPanePanelActions({
   allocateChatTab,
   smartAppDevelopmentPreviewRequestsRef,
   temporaryChatInitialInputsRef,
-  rightPanelView,
-  rightPanelTabs,
-  browserStates,
+  removeRightPanelTab,
   setRightPanelOpen,
   setRightPanelExpanded,
   setRightPanelView,
@@ -157,15 +152,20 @@ export function useDesktopPanePanelActions({
   setEnvironmentInfoOpen,
   effectiveRightPanelTabs,
   workspacePanelTarget,
+  workspacePanelPrefersLocalTerminal,
+  bottomPanelOpen,
   bottomPanelWorkspaceKey,
   rememberActiveBottomPanelContext,
   paneMessages,
   updateBrowserState,
   syncActiveEmbeddedBrowserLabel,
-  openBrowserTab,
   closeSmartAppDevelopmentPreviewBrowser,
   loadSmartAppDevelopmentPreview,
 }: Input) {
+  const remindOnUse = useCloudDeviceUpgradeReminder()
+  const terminalDeviceId = workspacePanelPrefersLocalTerminal
+    ? null
+    : workspacePanelTarget?.deviceId
   const openRightPanelTab = useCallback(
     (tab: RightWorkspacePanelTab) => {
       setRightPanelOpen(true)
@@ -175,8 +175,13 @@ export function useDesktopPanePanelActions({
     [setRightPanelOpen, setRightPanelTabs, setRightPanelView]
   )
   const backgroundTerminals = useMemo(
-    () => conversationTerminals(paneMessages, currentRuntimeTask?.taskId ?? paneKey),
-    [paneMessages, currentRuntimeTask?.taskId, paneKey]
+    () =>
+      conversationTerminals(
+        paneMessages,
+        currentRuntimeTask?.taskId ?? paneKey,
+        effectiveRightPanelTabs
+      ),
+    [paneMessages, currentRuntimeTask?.taskId, paneKey, effectiveRightPanelTabs]
   )
   const runningBackgroundTerminals = backgroundTerminals.filter(terminal => terminal.background)
   const openBackgroundTerminal = useCallback(
@@ -410,14 +415,26 @@ export function useDesktopPanePanelActions({
     const extensionState = isRightWorkspaceExtensionTab(tab)
       ? rightPanelExtensionTabsRef.current[tab]
       : undefined
-    const browserState = isRightWorkspaceBrowserTab(tab) ? browserStates[tab] : null
-    if (
-      browserState?.hasActiveDownload &&
-      !(await confirmBrowserClose(t('workbench.browser_close_browser_with_download_confirm')))
-    ) {
-      return
+    const browserTab = isRightWorkspaceBrowserTab(tab) ? tab : null
+    let browserState = browserTab ? browserStatesRef.current[browserTab] : null
+    if (browserTab && browserState?.hasActiveDownload) {
+      if (!(await confirmBrowserClose(t('workbench.browser_close_browser_with_download_confirm'))))
+        return
+      const current = browserStatesRef.current[browserTab]
+      if (!current || current.browserSessionId !== browserState.browserSessionId) return
+      browserState = current
     }
-    track('workspace_panel_removed', { panel: rightPanelTabType(tab) })
+    const panel = removeRightPanelTab(tab)
+    if (!panel) return
+    track('workspace_panel_removed', {
+      panel: rightPanelTabType(tab),
+      source: 'close_action',
+      ...(tab === 'files'
+        ? { file_view: 'tree' as const }
+        : isWorkspaceFileTab(tab)
+          ? { file_view: 'document' as const }
+          : {}),
+    })
     if (tab.startsWith('chat:')) {
       temporaryChatInitialInputsRef.current.delete(tab as RightWorkspaceChatTab)
       setTemporaryChatAddresses(current => {
@@ -440,11 +457,10 @@ export function useDesktopPanePanelActions({
         return next
       })
     }
-    if (browserState?.developmentPreview) {
+    if (browserTab && browserState?.developmentPreview) {
       smartAppDevelopmentPreviewRequestsRef.current.set(
-        tab as RightWorkspaceBrowserTab,
-        (smartAppDevelopmentPreviewRequestsRef.current.get(tab as RightWorkspaceBrowserTab) ?? 0) +
-          1
+        browserTab,
+        (smartAppDevelopmentPreviewRequestsRef.current.get(browserTab) ?? 0) + 1
       )
       void stopHarnessAppDevelopmentRuntime(
         browserState.developmentPreview.installationId,
@@ -461,11 +477,11 @@ export function useDesktopPanePanelActions({
         }
       )
     }
-    if (isRightWorkspaceBrowserTab(tab)) {
+    if (browserTab) {
       setBrowserStates(current => {
-        if (!current[tab]) return current
+        if (!current[browserTab]) return current
         const next = { ...current }
-        delete next[tab]
+        delete next[browserTab]
         return next
       })
     }
@@ -477,29 +493,19 @@ export function useDesktopPanePanelActions({
         return next
       })
     }
-    const currentTabs = rightPanelTabs.includes(tab) ? rightPanelTabs : [...rightPanelTabs, tab]
-    const nextTabs = currentTabs.filter(openTab => openTab !== tab)
-    setRightPanelTabs(nextTabs)
-    if (nextTabs.length === 0) {
-      setRightPanelExpanded(false)
-      setRightPanelOpen(false)
-      setRightPanelView('launcher')
-      return
-    }
-    if (tab === 'subagents' && restoreEnvironmentInfoAfterSubagentsRef.current) {
+    if (
+      panel.rightPanelOpen &&
+      tab === 'subagents' &&
+      restoreEnvironmentInfoAfterSubagentsRef.current
+    ) {
       restoreEnvironmentInfoAfterSubagentsRef.current = false
       setEnvironmentInfoOpen(true)
     }
-    if (rightPanelView === tab) {
-      setRightPanelView(nextTabs[nextTabs.length - 1])
-    }
   }
-  const selectBrowserView = useCallback(() => {
-    openBrowserTab()
-  }, [openBrowserTab])
   const selectTerminalView = useCallback(() => {
     openRightPanelTab(allocateTerminalTab())
-  }, [allocateTerminalTab, openRightPanelTab])
+    remindOnUse?.(terminalDeviceId)
+  }, [allocateTerminalTab, openRightPanelTab, remindOnUse, terminalDeviceId])
   const selectChatView = useCallback(() => {
     openTemporaryChatTab()
   }, [openTemporaryChatTab])
@@ -530,15 +536,13 @@ export function useDesktopPanePanelActions({
     setRightPanelExpanded(expanded => !expanded)
   }
   const toggleBottomPanel = () => {
+    if (!bottomPanelOpen) remindOnUse?.(terminalDeviceId)
     rememberActiveBottomPanelContext()
     onPaneResourceRetained(paneKey, 'bottom-panel', true)
     setBottomPanelOpenByKey(current => {
       const open = current[bottomPanelWorkspaceKey] ?? false
       return { ...current, [bottomPanelWorkspaceKey]: !open }
     })
-  }
-  const openTerminalPanel = () => {
-    toggleBottomPanel()
   }
   const closeBottomPanelContext = useCallback(
     (key: string) => {
@@ -567,7 +571,6 @@ export function useDesktopPanePanelActions({
     focusComposerFromConversationClick,
     openAssistantPlan,
     closeRightPanelTab,
-    selectBrowserView,
     selectTerminalView,
     selectChatView,
     navigateRightWorkspace,
@@ -575,7 +578,6 @@ export function useDesktopPanePanelActions({
     toggleRightPanel,
     toggleRightPanelExpanded,
     toggleBottomPanel,
-    openTerminalPanel,
     closeBottomPanelContext,
     handleTerminalTabsEmpty,
   }

@@ -1,5 +1,7 @@
+import { loadedCompactionModelUrl } from './loaded-compaction-profile.mjs'
 import { conversationReferenceReadEvents } from '../modules/conversation-reference-model.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
+import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { readRequestBody as readJson } from '../modules/response-protocol.mjs'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
@@ -15,6 +17,7 @@ import { sendPrompt } from '../modules/conversation-navigation.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 import {
   ACTIVE_SEND_BUTTON_SELECTOR,
+  DEFAULT_STEP_TIMEOUT_MS,
   selectE2EModel,
   waitForLogPattern,
 } from '../modules/shared.mjs'
@@ -26,6 +29,72 @@ const SOURCE_PROMPT = 'WEWORK_CONVERSATION_REFERENCE_SOURCE: remember the launch
 const SOURCE_COMPLETION = 'SOURCE_CONVERSATION_COMPLETE: the launch code is ORBIT-42.'
 const TARGET_COMPLETION = 'REFERENCED_CONVERSATION_CONTEXT_RECEIVED'
 const CLOUD_ISSUE_TITLE = 'Conversation mention Issue fixture'
+const CLOUD_BOUND_ISSUE_TITLE = 'Task-bound Issue fixture'
+const RIGHT_PANEL = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="right-workspace-panel-shell"]`
+const CLOUD_ISSUE_PANEL = `${RIGHT_PANEL}[aria-hidden="false"] [data-testid="work-item-context-panel"]`
+
+function cloudIssueHref({ project, issue }) {
+  return `cloud://projects/${encodeURIComponent(project.id)}/todos/${encodeURIComponent(issue.id)}`
+}
+
+async function verifyCloudIssueLinks(control, href, taskTabTestId, timeoutMs) {
+  const links = [
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid^="sent-cloud-token-"][href="${href}"]`,
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="assistant-markdown-link"][href="${href}"]`,
+  ]
+  for (const link of links) {
+    await control.command('clickWhenEnabled', link, { timeoutMs })
+    await control.command('waitFor', CLOUD_ISSUE_PANEL, {
+      text: CLOUD_ISSUE_TITLE,
+      timeoutMs,
+    })
+    await control.command('waitFor', `[data-testid="${taskTabTestId}"][aria-selected="true"]`, {
+      timeoutMs,
+    })
+    await control.command(
+      'clickWhenEnabled',
+      '[data-testid="right-workspace-work-item-tab-close-button"]',
+      { timeoutMs }
+    )
+    await control.command('waitFor', CLOUD_ISSUE_PANEL, { visible: false, timeoutMs })
+  }
+}
+
+async function associateTaskWithIssue(control, { project, boundIssue }, timeoutMs) {
+  const picker = `${ACTIVE_WORKBENCH_SELECTOR} :is([data-testid="work-item-change-board"], [data-testid="project-space-context-pill"][aria-haspopup="dialog"])`
+  const option = `[data-testid="work-item-context-menu"] [data-project-space-key=${JSON.stringify(`backend:${project.id}`)}]`
+  const target = `[data-testid="task-board-association-item-${boundIssue.id}"]`
+  const confirm = '[data-testid="task-board-move-confirm"]'
+  const boundContext = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="project-space-context-pill"][data-tooltip-label^=${JSON.stringify(boundIssue.title)}]`
+  await control.command('clickWhenEnabled', picker, { timeoutMs })
+  await control.command('clickWhenEnabled', option, { timeoutMs })
+  await control.command('clickWhenEnabled', target, { timeoutMs })
+  await control.command('waitFor', `${confirm}, ${boundContext}`, { visible: true, timeoutMs })
+  if (Number(await control.command('getElementCount', confirm, { visible: true }))) {
+    await control.command('clickWhenEnabled', confirm, { timeoutMs })
+  }
+  await control.command('waitFor', boundContext, { visible: true, timeoutMs })
+  await control.command('waitFor', '[data-testid="task-board-association-dialog"]', {
+    visible: false,
+    timeoutMs,
+  })
+}
+
+async function verifyReferenceToBoundIssueToggle(control, href, boundTitle, timeoutMs) {
+  const details = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="work-item-open-details"]`
+  const link = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="assistant-markdown-link"][href="${href}"]`
+  await control.command('clickWhenEnabled', link, { timeoutMs })
+  await control.command('waitFor', CLOUD_ISSUE_PANEL, { text: CLOUD_ISSUE_TITLE, timeoutMs })
+  await control.command('clickWhenEnabled', `${details}[aria-expanded="false"]`, { timeoutMs })
+  await control.command('waitFor', CLOUD_ISSUE_PANEL, { text: boundTitle, timeoutMs })
+  await control.command('clickWhenEnabled', `${details}[aria-expanded="true"]`, { timeoutMs })
+  await control.command('waitFor', `${RIGHT_PANEL}[data-panel-present="false"]`, { timeoutMs })
+  await control.command('waitFor', `${details}[aria-expanded="false"]`, {
+    visible: true,
+    timeoutMs,
+  })
+}
+
 const LARGE_SOURCE_PROMPT =
   'WEWORK_CONVERSATION_REFERENCE_LARGE_SOURCE: preserve only this visible conversation.'
 const LARGE_SOURCE_COMPLETION = 'LARGE_SOURCE_CONVERSATION_COMPLETE'
@@ -238,6 +307,11 @@ export function createDesktopScenario({
   return {
     codexConfigToml: '\n[features]\nplugins = false\n',
     requiresCloudEnvironment: CLOUD_ONLY,
+    requiresNativeCloudAuthorization: CLOUD_ONLY,
+
+    prepareRemoteEnvironment({ appEnvironment, modelServerUrl }) {
+      appEnvironment.CODEX_OSS_BASE_URL = loadedCompactionModelUrl(modelServerUrl)
+    },
 
     async prepareCloud(environment) {
       cloud = environment
@@ -256,7 +330,12 @@ export function createDesktopScenario({
       const issue = await requestCloud(`/api/v1/cloud-projects/${project.id}/loop-items`, 'POST', {
         title: CLOUD_ISSUE_TITLE,
       })
-      issueFixture = { workspace, project, issue }
+      const boundIssue = await requestCloud(
+        `/api/v1/cloud-projects/${project.id}/loop-items`,
+        'POST',
+        { title: CLOUD_BOUND_ISSUE_TITLE }
+      )
+      issueFixture = { workspace, project, issue, boundIssue }
     },
 
     async handleHttp(request, response, url) {
@@ -282,7 +361,9 @@ export function createDesktopScenario({
         requestContainsToolOutput(body, 'read-reference')
       ) {
         targetRequest = body
-        completion = TARGET_COMPLETION
+        completion = issueFixture
+          ? `${TARGET_COMPLETION}\n\n[Open referenced cloud Issue](${cloudIssueHref(issueFixture)})`
+          : TARGET_COMPLETION
       } else if (serialized.includes('wework-conversation://')) {
         const isLarge = largeSourceToolRequested
         assert.equal(
@@ -295,10 +376,20 @@ export function createDesktopScenario({
           false,
           'Large referenced text must not be embedded before the tool read'
         )
-        output = conversationReferenceReadEvents(
-          body,
-          isLarge ? 'read-large-reference' : 'read-reference'
-        )
+        if (CLOUD_ONLY && !isLarge) {
+          const failedCall = 'read-mistyped-reference'
+          if (requestContainsToolOutput(body, failedCall)) {
+            assert.match(readMcpToolOutput(body, failedCall), /device_not_found/)
+            output = conversationReferenceReadEvents(body, 'read-reference')
+          } else {
+            output = conversationReferenceReadEvents(body, failedCall, { mistypeDevice: true })
+          }
+        } else {
+          output = conversationReferenceReadEvents(
+            body,
+            isLarge ? 'read-large-reference' : 'read-reference'
+          )
+        }
       } else if (requestContainsToolOutput(body, LARGE_TOOL_CALL_ID)) {
         completion = LARGE_SOURCE_COMPLETION
       } else if (serialized.includes(LARGE_SOURCE_PROMPT) && requestAdvertisesShellTool(body)) {
@@ -339,8 +430,10 @@ export function createDesktopScenario({
     async verify(control) {
       active = true
       let issueReference = null
+      let cloudIssueReference = null
       if (CLOUD_ONLY) {
         assert.ok(issueFixture, 'The conversation mention Issue fixture is missing')
+        cloudIssueReference = `[$任务:${issueFixture.issue.id}](${cloudIssueHref(issueFixture)})`
         issueReference = `[$#${issueFixture.issue.sequence_number ?? issueFixture.issue.id} ${CLOUD_ISSUE_TITLE}](wework-issue://${encodeURIComponent(issueFixture.project.id)}/${encodeURIComponent(issueFixture.issue.id)})`
       }
       await control.command('waitFor', ACTIVE_WORKBENCH_SELECTOR, { timeoutMs: uiTimeoutMs })
@@ -383,7 +476,7 @@ export function createDesktopScenario({
         control,
         '@WEWORK_CONVERSATION_REFERENCE_SOURCE',
         uiTimeoutMs,
-        issueReference ? `${issueReference} ` : ''
+        issueReference ? `${issueReference} ${cloudIssueReference} ` : ''
       )
       await control.command('waitFor', '[data-testid^="conversation-chip-"]', {
         timeoutMs: uiTimeoutMs,
@@ -485,6 +578,28 @@ export function createDesktopScenario({
 
       if (CLOUD_ONLY) {
         assert.ok(issueReference, 'The cloud conversation mention Issue reference is missing')
+        await verifyCloudIssueLinks(
+          control,
+          cloudIssueHref(issueFixture),
+          targetTaskTabTestId,
+          Math.min(uiTimeoutMs, 15_000)
+        )
+        await associateTaskWithIssue(control, issueFixture, DEFAULT_STEP_TIMEOUT_MS)
+        const bindings = await requestCloud(
+          `/api/v1/loop-items/${issueFixture.boundIssue.id}/tasks`
+        )
+        const targetTaskId = targetTaskUrl.searchParams.get('taskId')
+        assert.ok(targetTaskId, 'The target conversation must have a Runtime task ID')
+        assert.ok(
+          bindings.some(binding => binding.task_id === targetTaskId),
+          'The target conversation must be bound to the second Issue'
+        )
+        await verifyReferenceToBoundIssueToggle(
+          control,
+          cloudIssueHref(issueFixture),
+          issueFixture.boundIssue.title,
+          DEFAULT_STEP_TIMEOUT_MS
+        )
         await verifyComposerIssueReference(control, issueReference, targetTaskRoute, {
           issueFixture,
           issueTitle: CLOUD_ISSUE_TITLE,

@@ -61,6 +61,7 @@ function fixture(host?: ProjectAgentConfigurationHost) {
   }
   collaboration.groups = [group]
   const project = { id: 'project', access_role: 'Owner', tags: [], version: 1 }
+  const createdAgents: { id: string }[] = []
   const api = {
     projects: {
       get: vi.fn(async () => project),
@@ -76,8 +77,12 @@ function fixture(host?: ProjectAgentConfigurationHost) {
     },
     members: { list: vi.fn(async () => [{ user_id: 7, user_name: 'Owner' }]) },
     agents: {
-      list: vi.fn(async () => []),
-      create: vi.fn(async () => ({ id: crypto.randomUUID() })),
+      list: vi.fn(async () => createdAgents),
+      create: vi.fn(async () => {
+        const created = { id: crypto.randomUUID() }
+        createdAgents.push(created)
+        return created
+      }),
     },
     automations: { list: vi.fn(async () => []), create: vi.fn() },
   }
@@ -106,7 +111,7 @@ function fixture(host?: ProjectAgentConfigurationHost) {
     if (configure && runtime?.getAttribute('aria-expanded') !== 'true')
       await act(async () => runtime?.click())
   }
-  return { api, render, applied, project }
+  return { api, render, applied, project, template: document }
 }
 
 it('imports without loading runtime catalogs and leaves automatic execution disabled', async () => {
@@ -244,6 +249,60 @@ it('persists an optional visible model choice for every imported Agent without a
       model: runnerModelIdentity(selectableModel),
     })
   }
+})
+
+it('lets each ACP Agent select its own instance using one device catalog', async () => {
+  const nativeModel = (provider: string, label: string): RunnerModel => ({
+    ...selectableModel,
+    runtime: 'acp',
+    provider,
+    label,
+    account_label: '',
+  })
+  const antigravity = nativeModel('antigravity-configured', 'Antigravity')
+  const openCode = nativeModel('opencode-configured', 'OpenCode')
+  const list = vi.fn<NonNullable<ProjectAgentConfigurationHost['listTemplateAgentModels']>>(
+    async runtime => ({
+      models: runtime === 'acp' ? [antigravity, openCode] : [selectableModel],
+    })
+  )
+  const { template, render, api, applied } = fixture({
+    renderDialog: () => null,
+    listTemplateAgentModels: list,
+  })
+  const [first, second] = template.spec.resources.collaboration.agents!
+  first.runtime = 'acp'
+  second.runtime = 'acp'
+  await render()
+
+  const selector = (key: string) =>
+    container.querySelector<HTMLButtonElement>(
+      `[data-testid="template-model-template-agent:${key}"]`
+    )!
+  await sdkSelectValue(selector(first.key), runnerModelKey(antigravity))
+  await sdkSelectValue(selector(second.key), runnerModelKey(openCode))
+  expect(await sdkSelectValue(selector(first.key))).toBe(runnerModelKey(antigravity))
+  expect(list.mock.calls.filter(([runtime]) => runtime === 'acp')).toEqual([
+    ['acp', expect.objectContaining({ environmentId: 'fixture-device' })],
+  ])
+
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[data-testid="template-bindings-apply"]')!.click()
+  )
+  for (const [agent, model] of [
+    [first, antigravity],
+    [second, openCode],
+  ] as const) {
+    expect(api.agents.create).toHaveBeenCalledWith(
+      'project',
+      expect.objectContaining({
+        name: agent.name,
+        executionPolicy: { mode: 'fixed', environment_id: 'fixture-device' },
+        modelPolicy: { mode: 'fixed', model: runnerModelIdentity(model) },
+      })
+    )
+  }
+  expect(applied).toHaveBeenCalledOnce()
 })
 
 it('shows a recoverable catalog failure while allowing deferred configuration', async () => {
@@ -648,7 +707,10 @@ it('does not apply the previous host environment while the new host catalog is p
   const pending = new Promise<CollaborationExecutionEnvironment[]>(done => {
     resolve = done
   })
-  const second = { ...environmentHost(), listTemplateAgentEnvironments: vi.fn(() => pending) }
+  const second = {
+    ...environmentHost(),
+    listTemplateAgentEnvironments: vi.fn(() => pending),
+  }
   await render(second, false)
   expect(
     container.querySelector<HTMLSelectElement>(

@@ -28,6 +28,34 @@ async function openIssueProperties() {
   expect(await screen.findByTestId('cloud-todo-more-properties-popover')).toBeInTheDocument()
 }
 
+async function removeParticipantButton(name: string) {
+  const button = await screen.findByLabelText(`移除参与者 ${name}`)
+  expect(button).toHaveRole('button')
+  expect(button).toBeVisible()
+  expect(button).toBeEnabled()
+  return button
+}
+
+async function addParticipant(name: string, id: number) {
+  fireEvent.click(screen.getByTestId('cloud-todo-add-collaborator'))
+  fireEvent.input(screen.getByTestId('cloud-todo-collaborator-select'), { target: { value: name } })
+  fireEvent.click(await screen.findByTestId(`cloud-todo-collaborator-option-${id}`))
+  const confirm = screen.getByTestId('cloud-todo-confirm-collaborator')
+  await waitFor(() => expect(confirm).toBeEnabled())
+  fireEvent.click(confirm)
+}
+
+async function openParticipants() {
+  await userEvent.click(screen.getByTestId('cloud-todo-collaborators'))
+  expect(await screen.findByTestId('cloud-todo-add-collaborator')).toBeVisible()
+}
+
+function openTasks() {
+  const toggle = screen.getByTestId('cloud-todo-toggle-tasks')
+  fireEvent.click(toggle)
+  expect(toggle).toHaveAttribute('aria-expanded', 'true')
+}
+
 async function openIssueScheduleRange() {
   await userEvent.click(screen.getByRole('button', { name: '时间范围' }))
   expect(await screen.findByTestId('cloud-todo-detail-due-date')).toBeInTheDocument()
@@ -287,7 +315,8 @@ describe('shared IssueDetail', () => {
       issue.id,
       0,
       expect.any(Function),
-      expect.any(Function)
+      expect.any(Function),
+      { onVerifiedMessage: expect.any(Function) }
     )
     expect(screen.queryByTestId('collaboration-current-assignment')).not.toBeInTheDocument()
     writeComposer('collaboration-chat-reply-input-chat-root', 'Follow up')
@@ -682,7 +711,10 @@ describe('shared IssueDetail', () => {
     })
 
     expect(screen.getByTestId('cloud-todo-detail')).toBeInTheDocument()
-    expect(screen.queryByTestId('cloud-todo-tasks')).not.toBeInTheDocument()
+    expect(screen.getByTestId('cloud-todo-execution-task-count')).toHaveTextContent('0')
+    openTasks()
+    expect(screen.getByTestId('cloud-todo-task-list')).toBeEmptyDOMElement()
+    expect(screen.queryByTestId('cloud-todo-create-task')).not.toBeInTheDocument()
     expect(screen.getByTestId('cloud-todo-state-summary')).toHaveTextContent('待开始')
     expect(screen.getByTestId('cloud-todo-state-summary')).not.toHaveTextContent('执行任务')
     expect(screen.getByTestId('collaboration-comments')).toBeInTheDocument()
@@ -1170,10 +1202,14 @@ describe('shared IssueDetail', () => {
       'true'
     )
     expect(screen.queryByTestId('collaboration-assignment-target')).not.toBeInTheDocument()
+    openTasks()
     fireEvent.click(screen.getByTestId('cloud-todo-create-task'))
     expect(onCreateTask).toHaveBeenCalledWith()
+    await openParticipants()
     expect(screen.getByTestId('cloud-todo-add-collaborator')).toBeDisabled()
-    expect(screen.getByRole('button', { name: '移除参与者 张三' })).toBeDisabled()
+    expect(screen.getByRole('dialog', { name: '参与者' })).toHaveTextContent('张三')
+    expect(screen.queryByRole('button', { name: '移除参与者 张三' })).not.toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
     await userEvent.click(screen.getByTestId('cloud-todo-detail-title'))
     expect(await screen.findByText('readonly.txt')).toBeInTheDocument()
     expect(screen.queryByTestId('cloud-todo-attachment-input')).not.toBeInTheDocument()
@@ -1211,6 +1247,7 @@ describe('shared IssueDetail', () => {
 
     expect(screen.getByTestId('collaboration-issue-comment')).toBeEnabled()
     expect(screen.queryByTestId('collaboration-assignment-target')).not.toBeInTheDocument()
+    openTasks()
     fireEvent.click(screen.getByTestId('cloud-todo-create-task'))
     expect(onCreateTask).toHaveBeenCalledWith()
   })
@@ -1230,6 +1267,7 @@ describe('shared IssueDetail', () => {
       'false'
     )
     expect(screen.queryByTestId('collaboration-assignment-target')).not.toBeInTheDocument()
+    openTasks()
     expect(screen.queryByTestId('cloud-todo-create-task')).not.toBeInTheDocument()
     expect(onCreateTask).not.toHaveBeenCalled()
   })
@@ -1354,6 +1392,64 @@ describe('shared IssueDetail', () => {
     }
   })
 
+  it.each([
+    'participants',
+    'gitlab participants',
+    'github participants',
+    'dingtalk_aitable participants',
+    'assignee',
+  ] as const)(
+    'prioritizes project members and matches roster-only email in the %s search',
+    async picker => {
+      const outsider = { id: 7, user_name: '王五', email: 'directory-outsider@example.com' }
+      const searchUsers = jest.fn().mockResolvedValue([
+        outsider,
+        {
+          id: member.user_id,
+          user_name: member.user_name,
+          email: 'directory-member@example.com',
+        },
+      ])
+      const rosterMember = { ...member, email: 'roster-only@example.com' }
+      const api = createApi({
+        members: { list: jest.fn().mockResolvedValue([rosterMember]), searchUsers },
+      })
+      const provider = picker.includes(' ') ? picker.split(' ')[0] : project.task_provider
+      renderDetail(api, {
+        project: { ...project, task_provider: provider },
+        members: [rosterMember],
+      })
+      const participants = picker !== 'assignee'
+      if (participants) await openParticipants()
+      await userEvent.click(
+        screen.getByTestId(
+          participants ? 'cloud-todo-add-collaborator' : 'cloud-todo-detail-assignee'
+        )
+      )
+      const input = screen.getByTestId(
+        participants ? 'cloud-todo-collaborator-select' : 'cloud-todo-detail-assignee-search'
+      )
+      fireEvent.input(input, { target: { value: 'directory' } })
+
+      const prefix = participants
+        ? 'cloud-todo-collaborator-option-'
+        : 'cloud-todo-detail-assignee-option-user:'
+      const outsideOption = await screen.findByTestId(prefix + outsider.id)
+      const memberOption = screen.getByTestId(prefix + member.user_id)
+      expect(outsideOption).toHaveTextContent('非项目成员')
+      expect(memberOption.compareDocumentPosition(outsideOption)).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING
+      )
+      expect(searchUsers).toHaveBeenCalledWith('directory')
+
+      searchUsers.mockResolvedValue([])
+      fireEvent.input(input, { target: { value: 'ROSTER-ONLY' } })
+      await waitFor(() => expect(searchUsers).toHaveBeenCalledWith('ROSTER-ONLY'))
+      expect(screen.getByTestId(prefix + member.user_id)).toBeVisible()
+      expect(screen.queryByTestId(prefix + outsider.id)).not.toBeInTheDocument()
+    }
+  )
+
   it.each(['add', 'remove'] as const)(
     'ignores a collaborator %s completion after switching Issues',
     async operation => {
@@ -1378,27 +1474,18 @@ describe('shared IssueDetail', () => {
       const remove = jest.fn().mockReturnValue(pending)
       const api = createApi({ collaborators: { list, add, remove } })
       const view = renderDetail(api, { members: [member] })
-      await openIssueProperties()
+      await openParticipants()
       if (operation === 'add') {
-        fireEvent.click(screen.getByTestId('cloud-todo-add-collaborator'))
-        fireEvent.change(screen.getByTestId('cloud-todo-collaborator-select'), {
-          target: { value: '张三' },
-        })
-        fireEvent.click(await screen.findByTestId('cloud-todo-collaborator-option-5'))
-        fireEvent.click(screen.getByTestId('cloud-todo-confirm-collaborator'))
+        await addParticipant('张三', 5)
         await waitFor(() => expect(add).toHaveBeenCalledWith(issue.id, 5))
       } else {
-        fireEvent.click(await screen.findByRole('button', { name: '移除参与者 张三' }))
+        fireEvent.click(await removeParticipantButton('张三'))
         await waitFor(() => expect(remove).toHaveBeenCalledWith(issue.id, 5))
       }
       view.rerender(detailView(api, { issue: other, allIssues: [issue, other], members: [member] }))
       await waitFor(() => expect(list).toHaveBeenCalledWith(other.id))
-      fireEvent.click(screen.getByTestId('cloud-todo-add-collaborator'))
-      fireEvent.change(screen.getByTestId('cloud-todo-collaborator-select'), {
-        target: { value: '张三' },
-      })
-      fireEvent.click(await screen.findByTestId('cloud-todo-collaborator-option-5'))
-      fireEvent.click(screen.getByTestId('cloud-todo-confirm-collaborator'))
+      await openParticipants()
+      await addParticipant('张三', 5)
       await waitFor(() => expect(add).toHaveBeenCalledWith(other.id, 5))
       await act(async () => {
         finish(operation === 'add' ? collaborator : undefined)
@@ -1497,6 +1584,7 @@ describe('shared IssueDetail', () => {
 
     renderDetail(api)
 
+    openTasks()
     expect(await screen.findByText('实现任务')).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId('cloud-todo-attachment-open-attachment-1'))
@@ -1505,20 +1593,17 @@ describe('shared IssueDetail', () => {
     expect(open).not.toHaveBeenCalled()
     fireEvent.click(screen.getByTestId('browser-attachment-preview-close'))
 
-    await openIssueProperties()
-    expect(await screen.findByTitle('张三')).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId('cloud-todo-add-collaborator'))
-    fireEvent.change(screen.getByTestId('cloud-todo-collaborator-select'), {
-      target: { value: '李四' },
-    })
-    fireEvent.click(await screen.findByTestId('cloud-todo-collaborator-option-6'))
-    fireEvent.click(screen.getByTestId('cloud-todo-confirm-collaborator'))
+    await openParticipants()
+    await removeParticipantButton('张三')
+    await addParticipant('李四', 6)
     await waitFor(() => expect(api.collaborators.add).toHaveBeenCalledWith(issue.id, 6))
-    expect(await screen.findByTitle('李四')).toBeInTheDocument()
+    await removeParticipantButton('李四')
 
-    fireEvent.click(screen.getByRole('button', { name: '移除参与者 张三' }))
+    fireEvent.click(await removeParticipantButton('张三'))
     await waitFor(() => expect(api.collaborators.remove).toHaveBeenCalledWith(issue.id, 5))
 
+    await userEvent.keyboard('{Escape}')
+    await userEvent.click(screen.getByTestId('todo-detail-toggle-deliveries'))
     const deliveryRow = screen.getByTestId('todo-detail-open-delivery-delivery-1')
     expect(deliveryRow).toHaveTextContent('详情交付')
     expect(deliveryRow).toHaveTextContent('交付说明 · 1 个附件')

@@ -23,6 +23,7 @@ pub struct BotConfigInput<'a> {
     pub system_prompt: &'a str,
     pub mcp_servers: Vec<Value>,
     pub plugins: Vec<Value>,
+    pub exclusive_resources: &'a std::collections::BTreeSet<String>,
     pub skills: Vec<Value>,
     pub skill_refs: Value,
     /// `list(merged.preload_skills) if ghost_skills else []`: the merged
@@ -49,6 +50,12 @@ pub fn build_bot_config(input: &BotConfigInput<'_>) -> Value {
         Value::Array(input.mcp_servers.clone()),
     );
     bot.insert("plugins".into(), Value::Array(input.plugins.clone()));
+    if !input.exclusive_resources.is_empty() {
+        bot.insert(
+            "exclusive_resources".into(),
+            serde_json::json!(input.exclusive_resources),
+        );
+    }
     bot.insert("skills".into(), Value::Array(input.skills.clone()));
     bot.insert("skill_refs".into(), input.skill_refs.clone());
     bot.insert(
@@ -266,6 +273,7 @@ mod tests {
             system_prompt: "<base_prompt>\nx\n</base_prompt>",
             mcp_servers: vec![json!({"name": "wegent", "url": "http://x"})],
             plugins: Vec::new(),
+            exclusive_resources: &Default::default(),
             skills: vec![json!("wegent-knowledge")],
             skill_refs: json!({"wegent-knowledge": {"skill_id": 128913}}),
             preload_skills: vec!["sandbox".into()],
@@ -303,6 +311,12 @@ mod tests {
         assert_eq!(bot["capability_mode"], json!("manual"));
         assert_eq!(bot["role"], json!("leader"));
         assert_eq!(bot["base_image"], Value::Null);
+        let exclusive_resources = ["private-mcp".to_owned()].into_iter().collect();
+        let restricted = build_bot_config(&BotConfigInput {
+            exclusive_resources: &exclusive_resources,
+            ..input
+        });
+        assert_eq!(restricted["exclusive_resources"], json!(["private-mcp"]));
     }
 
     #[test]

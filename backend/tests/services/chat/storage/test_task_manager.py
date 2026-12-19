@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from app.core.constants import CLIENT_ORIGIN_FRONTEND
+from app.models.kind import Kind
 from app.models.project import Project
 from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
 from app.models.task import TaskResource
@@ -30,9 +31,10 @@ def _mock_db_session(db):
     yield db
 
 
-def test_database_handler_updates_subtask_status_through_store():
+@pytest.mark.parametrize("deletion_pending", [False, True])
+def test_database_handler_updates_subtask_status_through_store(deletion_pending):
     """Runtime executor callbacks should mutate subtasks through SubtaskStore."""
-    from app.services.chat.storage.db import DatabaseHandler
+    from app.services.chat.storage.db import DatabaseHandler, TerminalPersistenceError
 
     db = MagicMock()
     subtask = SimpleNamespace(
@@ -40,16 +42,19 @@ def test_database_handler_updates_subtask_status_through_store():
         task_id=1385,
         status=SubtaskStatus.PENDING,
         result=None,
-        executor_name="",
+        executor_name="device-workstation",
     )
     handler = DatabaseHandler()
     task = _build_existing_task(task_id=1385, user_id=7)
     task.is_active = TaskResource.STATE_ACTIVE
+    if deletion_pending:
+        task.is_active = TaskResource.STATE_PROJECT_DELETING
+        task.json["_project_deletion_claim"] = {"token": "pending"}
 
     with (
         patch(
             "app.services.chat.storage.db._db_session",
-            return_value=_mock_db_session(db),
+            side_effect=lambda: _mock_db_session(db),
         ),
         patch(
             "app.services.chat.storage.db.task_stores.subtask_store.get_basic_by_id",
@@ -68,13 +73,19 @@ def test_database_handler_updates_subtask_status_through_store():
         ),
         patch.object(handler, "_update_task_status_in_session") as update_task_mock,
     ):
+        if deletion_pending:
+            with pytest.raises(TerminalPersistenceError):
+                handler._update_subtask_sync(subtask_id=1861, status="COMPLETED")
+            update_mock.assert_not_called()
+            task.is_active = TaskResource.STATE_ACTIVE
+            del task.json["_project_deletion_claim"]
         handler._update_subtask_sync(
             subtask_id=1861,
             status="COMPLETED",
             result={"value": "done"},
         )
 
-    get_subtask_mock.assert_called_once_with(db, subtask_id=1861)
+    get_subtask_mock.assert_called_with(db, subtask_id=1861)
     update_task_mock.assert_called_once_with(db, task, 1861, terminal=True)
     update_kwargs = update_mock.call_args.kwargs
     assert update_kwargs["subtask"] is subtask
@@ -367,6 +378,7 @@ def test_create_new_task_uses_auto_delete_executor_label(
 ):
     """New task labels should honor auto_delete_executor from API headers."""
     team = SimpleNamespace(
+        json={"spec": {"collaborationModel": "solo"}},
         id=1256,
         user_id=test_user.id,
         name="quickstart",
@@ -392,6 +404,7 @@ def test_create_new_task_labels_omit_mcp_binary_output(
 ):
     """Responses API binary-output choice should be persisted on the task."""
     team = SimpleNamespace(
+        json={"spec": {"collaborationModel": "solo"}},
         id=1256,
         user_id=test_user.id,
         name="quickstart",
@@ -422,6 +435,7 @@ def test_create_new_task_writes_execution_workspace(
 ):
     """New worktree tasks should persist their execution workspace in Task spec."""
     team = SimpleNamespace(
+        json={"spec": {"collaborationModel": "solo"}},
         id=1256,
         user_id=test_user.id,
         name="quickstart",
@@ -562,6 +576,7 @@ def test_create_new_task_uses_real_task_row_without_placeholder(
 ):
     """New chat tasks should not reserve a Placeholder row for their ID."""
     team = SimpleNamespace(
+        json={"spec": {"collaborationModel": "solo"}},
         id=1256,
         user_id=test_user.id,
         name="quickstart",
@@ -616,7 +631,23 @@ async def test_create_task_and_subtasks_prepares_git_worktree_with_real_task_id(
     test_db.add(project)
     test_db.commit()
     test_db.refresh(project)
+    bot = Kind(
+        user_id=test_user.id,
+        kind="Bot",
+        name="worktree-bot",
+        namespace="default",
+        json={},
+    )
+    test_db.add(bot)
+    test_db.flush()
     team = SimpleNamespace(
+        json={
+            "metadata": {"name": "quickstart"},
+            "spec": {
+                "collaborationModel": "solo",
+                "members": [{"botRef": {"name": bot.name}}],
+            },
+        },
         id=1256,
         user_id=test_user.id,
         name="quickstart",
@@ -635,7 +666,7 @@ async def test_create_task_and_subtasks_prepares_git_worktree_with_real_task_id(
     with (
         patch(
             "app.services.chat.storage.task_manager.get_bot_ids_from_team",
-            return_value=[1255],
+            return_value=[bot.id],
         ),
         patch(
             "app.services.chat.storage.task_manager.build_initial_task_knowledge_base_refs",
@@ -795,6 +826,7 @@ def test_prepare_execution_session_uses_fork_history_next_message_id(monkeypatch
 
     calls = {}
     db = MagicMock()
+    db.get.return_value = None
     user = SimpleNamespace(id=7)
     team = SimpleNamespace(
         id=1256,
@@ -1000,7 +1032,7 @@ async def test_create_task_and_subtasks_resets_existing_task_status_to_pending(
 
     with (
         patch(
-            "app.services.chat.storage.task_manager.get_bot_ids_from_team",
+            "app.services.chat.trigger.lifecycle.get_bot_ids_from_team",
             return_value=[1255],
         ),
         patch(
@@ -1056,7 +1088,7 @@ async def test_create_task_and_subtasks_allows_pipeline_confirm_to_skip_status_c
 
     with (
         patch(
-            "app.services.chat.storage.task_manager.get_bot_ids_from_team",
+            "app.services.chat.trigger.lifecycle.get_bot_ids_from_team",
             return_value=[1255],
         ),
         patch(

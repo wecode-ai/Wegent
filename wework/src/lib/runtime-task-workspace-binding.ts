@@ -16,6 +16,11 @@ export type RuntimeTaskWorkspaceBinding = Pick<
   | 'runtimeWorkspaceRoots'
 >
 
+export interface RuntimeTaskWorkspaceSelection {
+  binding: RuntimeTaskWorkspaceBinding
+  deviceId: string
+}
+
 interface ResolveRuntimeTaskWorkspaceBindingInput {
   runtimeWork: RuntimeWorkListResponse | null | undefined
   projectUiId: number | null | undefined
@@ -55,11 +60,11 @@ function normalizedRuntimeWorkspaceRoots(roots: { path: string }[] | null | unde
   ]
 }
 
-export function resolveRuntimeTaskWorkspaceBinding({
+function resolveSelectedWorkspace({
   runtimeWork,
   projectUiId,
   deviceWorkspaceId,
-}: ResolveRuntimeTaskWorkspaceBindingInput): RuntimeTaskWorkspaceBinding | null {
+}: ResolveRuntimeTaskWorkspaceBindingInput) {
   if (projectUiId == null) return null
   const projectWork = runtimeWork?.projects.find(
     item => runtimeProjectUiId(item.project) === projectUiId
@@ -71,31 +76,58 @@ export function resolveRuntimeTaskWorkspaceBinding({
     deviceWorkspaceId,
     isDeviceRuntimeProject(projectWork.project) ? projectWork.project.roots?.[0]?.path : undefined
   )
-  if (!workspace) return null
+  return workspace ? { projectWork, workspace } : null
+}
+
+export function resolveRuntimeTaskWorkspaceSelection(
+  input: ResolveRuntimeTaskWorkspaceBindingInput
+): RuntimeTaskWorkspaceSelection | null {
+  const resolved = resolveSelectedWorkspace(input)
+  if (!resolved) return null
+  const { projectWork, workspace } = resolved
+  const deviceId = executionDeviceId(workspace)
 
   const isDeviceProject = isDeviceRuntimeProject(projectWork.project)
   const backendProjectId =
     workspace.projectId ?? (!isDeviceProject ? projectWork.project.id : undefined)
   if (backendProjectId != null) {
     return {
-      projectId: backendProjectId,
-      ...(workspace.id != null ? { deviceWorkspaceId: workspace.id } : {}),
+      binding: {
+        projectId: backendProjectId,
+        ...(workspace.id != null ? { deviceWorkspaceId: workspace.id } : {}),
+      },
+      deviceId,
     }
   }
 
   const runtimeProjectKey = getRuntimeProjectOwner(projectWork).projectKey
   if (!runtimeProjectKey) return null
   return {
-    deviceId: executionDeviceId(workspace),
-    runtimeProjectKey,
-    runtimeProjectName: projectWork.project.name,
-    runtimeWorkspaceRoots: normalizedRuntimeWorkspaceRoots(projectWork.project.roots),
+    binding: {
+      deviceId,
+      runtimeProjectKey,
+      runtimeProjectName: projectWork.project.name,
+      runtimeWorkspaceRoots: normalizedRuntimeWorkspaceRoots(projectWork.project.roots),
+    },
+    deviceId,
   }
+}
+
+export function resolveRuntimeTaskWorkspaceBinding(
+  input: ResolveRuntimeTaskWorkspaceBindingInput
+): RuntimeTaskWorkspaceBinding | null {
+  return resolveRuntimeTaskWorkspaceSelection(input)?.binding ?? null
 }
 
 export function runtimeTaskProjectUiId(
   runtimeWork: RuntimeWorkListResponse | null | undefined,
-  request: RuntimeTaskCreateRequest | null | undefined
+  request:
+    | Pick<
+        RuntimeTaskCreateRequest,
+        'deviceId' | 'deviceWorkspaceId' | 'projectId' | 'workspacePath' | 'runtimeProjectKey'
+      >
+    | null
+    | undefined
 ): number | null {
   if (!request) return null
 
@@ -134,9 +166,9 @@ export function runtimeTaskProjectUiId(
   return projectWork ? runtimeProjectUiId(projectWork.project) : null
 }
 
-export function withoutRuntimeTaskWorkspaceBinding(
-  request: RuntimeTaskCreateRequest
-): RuntimeTaskCreateRequest {
+export function withoutRuntimeTaskWorkspaceBinding<
+  Request extends Partial<RuntimeTaskCreateRequest>,
+>(request: Request): Request {
   const taskIntent = { ...request }
   delete taskIntent.projectId
   delete taskIntent.deviceWorkspaceId

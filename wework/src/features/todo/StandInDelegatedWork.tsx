@@ -22,13 +22,13 @@ import {
   activeStandInAncestors,
   standInBranchStatus,
   activeStatuses,
-  cancellingStatuses,
   type Branch,
 } from './standInDelegatedBranches'
 
 type Props = {
   branches: Branch[]
   inSidebar?: boolean
+  readOnly?: boolean
   expanded: boolean
   onExpandedChange(expanded: boolean): void
   taskId: string
@@ -40,6 +40,7 @@ type Props = {
 export function StandInDelegatedWork({
   branches: current,
   inSidebar,
+  readOnly = false,
   expanded,
   onExpandedChange,
   taskId,
@@ -73,6 +74,7 @@ export function StandInDelegatedWork({
         'running',
         'waitingForDevice',
         'waitingForParent',
+        'waitingChildren',
         'blockedByDependency',
         'waitingForDependencies',
         'cancelling',
@@ -106,14 +108,14 @@ export function StandInDelegatedWork({
     }
   }
   addBranch(taskId)
-  const canCancel = (branch: Branch) =>
-    actionableStatuses.includes(branch.status) || statusFor(branch) === 'waitingChildren'
+  const canCancel = (branch: Branch) => !readOnly && actionableStatuses.includes(statusFor(branch))
   const requestCancel = (branch?: Branch) => {
+    if (readOnly) return
     setCancelFailed(false)
     setCancellation({ root: current[0].root, branch })
   }
   const confirmCancel = async () => {
-    if (!cancellation || cancelPending) return
+    if (readOnly || !cancellation || cancelPending) return
     setCancelPending(true)
     try {
       await onCancel(cancellation.root, cancellation.branch)
@@ -125,6 +127,7 @@ export function StandInDelegatedWork({
     }
   }
   const retryBranch = async (branch: Branch) => {
+    if (readOnly) return
     setRetryFailed(undefined)
     setRetryPending(branch.taskId)
     try {
@@ -205,6 +208,7 @@ export function StandInDelegatedWork({
             return (
               <li
                 key={taskId}
+                data-testid={`stand-in-delegated-work-branch-${taskId}`}
                 className="py-1"
                 style={{ paddingInlineStart: Math.max(0, Math.min(ancestors.length - 1, 3)) * 12 }}
               >
@@ -250,7 +254,7 @@ export function StandInDelegatedWork({
                       {t('standIn.delegation.cancelBranch')}
                     </Button>
                   )}
-                  {status === 'failed' && row.retryAllowed && (
+                  {!readOnly && !groupCancelled && status === 'failed' && row.retryAllowed && (
                     <Button
                       variant="unstyled"
                       type="button"
@@ -282,22 +286,23 @@ export function StandInDelegatedWork({
                 {error && status === 'failed' && (
                   <p className="px-2 text-xs text-text-secondary">{error}</p>
                 )}
-                {question && !cancellingStatuses.includes(status) && status !== 'cancelled' && (
+                {question && actionableStatuses.includes(statusFor(row)) && (
                   <div className="space-y-2 px-2 pb-2">
                     <p className="text-sm">{question.question}</p>
-                    {replyId === question.id ? (
-                      <RuntimeInteractionReply item={question} equalOptions />
-                    ) : (
-                      <Button
-                        variant="unstyled"
-                        type="button"
-                        className="min-h-8 rounded-md px-2 font-medium hover:bg-muted"
-                        data-testid="stand-in-delegated-work-reply"
-                        onClick={() => setReplyId(question.id)}
-                      >
-                        {t('interactions.reply')}
-                      </Button>
-                    )}
+                    {!readOnly &&
+                      (replyId === question.id ? (
+                        <RuntimeInteractionReply item={question} equalOptions />
+                      ) : (
+                        <Button
+                          variant="unstyled"
+                          type="button"
+                          className="min-h-8 rounded-md px-2 font-medium hover:bg-muted"
+                          data-testid="stand-in-delegated-work-reply"
+                          onClick={() => setReplyId(question.id)}
+                        >
+                          {t('interactions.reply')}
+                        </Button>
+                      ))}
                   </div>
                 )}
               </li>
@@ -325,7 +330,7 @@ export function StandInDelegatedWork({
         )}
       </CollapsiblePanel>
       <ConfirmDialog
-        open={Boolean(cancellation)}
+        open={!readOnly && Boolean(cancellation)}
         title={t(
           cancellation?.branch ? 'standIn.delegation.cancelNamed' : 'standIn.delegation.cancelAll',
           {

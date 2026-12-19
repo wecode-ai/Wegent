@@ -48,6 +48,7 @@ def test_remote_index_request_accepts_backend_attachment_stream_content_ref() ->
             "knowledge_base_id": 11,
             "user_id": 33,
             "document_id": 22,
+            "attempt": {"generation": 3},
             "content_ref": {
                 "kind": "backend_attachment_stream",
                 "url": "http://backend:8000/api/internal/rag/content/22",
@@ -69,6 +70,8 @@ def test_remote_index_request_accepts_presigned_url_content_ref() -> None:
         {
             "knowledge_base_id": 11,
             "user_id": 33,
+            "document_id": 22,
+            "attempt": {"generation": 3},
             "content_ref": {
                 "kind": "presigned_url",
                 "url": "https://storage.example.com/file.pdf",
@@ -87,6 +90,8 @@ def test_remote_index_request_rejects_unknown_content_ref_kind() -> None:
             {
                 "knowledge_base_id": 11,
                 "user_id": 33,
+                "document_id": 22,
+                "attempt": {"generation": 3},
                 "content_ref": {
                     "kind": "unsupported_kind",
                     "url": "http://backend:8000/api/internal/rag/content/22",
@@ -102,6 +107,8 @@ def test_remote_index_request_rejects_missing_user_id() -> None:
         remote_index_request.model_validate(
             {
                 "knowledge_base_id": 11,
+                "document_id": 22,
+                "attempt": {"generation": 3},
                 "content_ref": {
                     "kind": "backend_attachment_stream",
                     "url": "http://backend:8000/api/internal/rag/content/22",

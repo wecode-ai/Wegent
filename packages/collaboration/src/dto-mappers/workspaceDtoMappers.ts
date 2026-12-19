@@ -134,8 +134,11 @@ export function mapWorkspaceDeliveryDto(
 ): WorkspaceDelivery {
   const row = asRecord(input);
   const markdown = row.markdown;
+  const hasNotes = row.has_notes ?? row.hasNotes;
   return {
     title: String(row.title ?? ""),
+    hasNotes: typeof hasNotes === "boolean" ? hasNotes : undefined,
+    messageCount: nullableNumber(row.message_count ?? row.messageCount) ?? undefined,
     version: Number(row.version ?? 1),
     sourceTaskSnapshot: (row.source_task_snapshot ??
       row.sourceTaskSnapshot ??
@@ -145,6 +148,9 @@ export function mapWorkspaceDeliveryDto(
       row.created_by_user_id == null && row.createdByUserId == null
         ? null
         : Number(row.created_by_user_id ?? row.createdByUserId),
+    deliveryCorrelationId: nullableString(
+      row.delivery_correlation_id ?? row.deliveryCorrelationId,
+    ),
     issueId: String(row.loop_item_id ?? row.issueId ?? ""),
     status: row.status === "delivered" ? "delivered" : "draft",
     ...(markdown === undefined ? {} : { markdown: String(markdown) }),
@@ -406,7 +412,19 @@ export function mapCollaborationOwnedAgentDto(
     (row.owner_type ?? row.ownerType) === "workspace" ? "workspace" : "user";
   return {
     id: String(resourceId ?? teamId ?? row.id),
+    ...(row.technical_name ? { technicalName: String(row.technical_name) } : {}),
     can_edit: (row.can_edit ?? row.canEdit) === true,
+    ...(row.capability_description ? { capabilityDescription: String(row.capability_description) } : {}),
+    ...(row.category ? { category: String(row.category) } : {}),
+    ...(typeof row.example === "string" ? { example: row.example } : {}),
+    ...(typeof row.runtime === "string" ? { runtime: row.runtime } : {}),
+    ...(typeof row.completed_tasks_30d === "number" ? { completedTasks30d: row.completed_tasks_30d } : {}),
+    ...(row.has_fixed_device === true ? { hasFixedDevice: true } : {}),
+    ...(row.has_fixed_model === true ? { hasFixedModel: true } : {}),
+    ...(row.can_delegate === true ? { canDelegate: true } : {}),
+    ...(row.can_maintain === true ? { canMaintain: true } : {}),
+    ...(typeof row.shared === "boolean" ? { shared: row.shared } : {}),
+    ...(Array.isArray(row.workspace_ids) ? { workspaceIds: row.workspace_ids.map(String) } : {}),
     name: String(row.name ?? ""),
     ...((row.agent_id ?? row.agentId)
       ? { agent_id: String(row.agent_id ?? row.agentId) }

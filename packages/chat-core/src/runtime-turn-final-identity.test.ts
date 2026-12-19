@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
 import type { RuntimeConversationTurn } from './runtime-conversation'
 import {
+  hasVisibleAssistantText,
   mergeRuntimeConversationTurns,
   projectRuntimeConversationTurns,
   reduceRuntimeConversationTurns,
@@ -8,6 +9,32 @@ import {
 
 const content = 'The complete answer'
 const nativeId = 'wework-e2e-response-2-message'
+
+test('tracks visible text across batched appends, offset corrections and replacement snapshots', () => {
+  let turns: RuntimeConversationTurn[] = [{ id: 'turn', status: 'streaming', items: [] }]
+  const emit = (content: string, offset?: number, contentMode: 'delta' | 'snapshot' = 'delta') => {
+    turns = reduceRuntimeConversationTurns(turns, {
+      type: 'assistant_chunk',
+      subtaskId: 'turn',
+      itemId: nativeId,
+      content,
+      offset,
+      contentMode,
+    })
+    return turns[0].items[0]
+  }
+  const blank = emit(' '.repeat(4096))
+  expect(hasVisibleAssistantText(blank)).toBe(false)
+  emit('\n\u3000')
+  emit('文', 8)
+  const visible = emit(' ')
+  expect(hasVisibleAssistantText(visible)).toBe(true)
+  expect(hasVisibleAssistantText(emit('\t', 8))).toBe(false)
+  expect(hasVisibleAssistantText(emit('答', undefined, 'snapshot'))).toBe(true)
+  expect(hasVisibleAssistantText(emit(' ', undefined, 'snapshot'))).toBe(false)
+  expect(hasVisibleAssistantText(blank)).toBe(false)
+  expect(hasVisibleAssistantText(visible)).toBe(true)
+})
 
 test('streaming text keeps the canonical prompt and preceding text turn projected once', () => {
   const prior: RuntimeConversationTurn = {
@@ -235,6 +262,54 @@ test('native history retains distinct output items with identical content', () =
   }
   expect(mergeRuntimeConversationTurns([turn], [turn])[0].items).toEqual(turn.items)
   expect(projectRuntimeConversationTurns([turn])[0].content).toBe(`${content}\n\n${content}`)
+})
+
+test('completion without an item ID extends the streamed reply under its existing identity', () => {
+  const streaming: RuntimeConversationTurn = {
+    id: 'turn-1',
+    status: 'streaming',
+    items: [
+      {
+        id: nativeId,
+        type: 'assistant_text',
+        position: 3,
+        content: 'The complete',
+        createdAt: '2026-11-02T23:38:33.000Z',
+      },
+    ],
+  }
+
+  const completed = reduceRuntimeConversationTurns([streaming], {
+    type: 'assistant_done',
+    subtaskId: 'turn-1',
+    content,
+  })
+
+  expect(completed[0].items).toEqual([{ ...streaming.items[0], content }])
+  expect(projectRuntimeConversationTurns(completed)[0].content).toBe(content)
+})
+
+test('completion without an item ID follows the tool that separated it from streamed prose', () => {
+  const turn: RuntimeConversationTurn = {
+    id: 'turn',
+    status: 'streaming',
+    items: [
+      { id: 'intro', type: 'assistant_text', content: 'Checking.', createdAt: '2026-11-02' },
+      {
+        id: 'tool',
+        type: 'block',
+        block: { id: 'tool', type: 'tool', toolName: 'bash', status: 'done', createdAt: 1 },
+      },
+    ],
+  }
+  const completion = { type: 'assistant_done', subtaskId: 'turn', content } as const
+  const completed = reduceRuntimeConversationTurns([turn], completion)
+  const repeated = reduceRuntimeConversationTurns(completed, completion)
+
+  expect(repeated[0].items).toMatchObject([
+    ...turn.items,
+    { type: 'assistant_text', content },
+  ])
 })
 
 test.each(['assistant_chunk', 'assistant_done'] as const)(

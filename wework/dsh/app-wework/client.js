@@ -37,7 +37,9 @@ window.__ModuleLoader__.load({
         'wework.shell.overlay': { kind: 'list', scope: 'root' },
       },
       'wework.internal.workspace': {
+        'wework.browser.page': { kind: 'list', scope: 'session-maybe' },
         'wework.board.card.status': { kind: 'list', scope: 'root' },
+        'wework.composer.prediction': { kind: 'list', scope: 'session-maybe' },
         'wework.composer.action': { kind: 'list', scope: 'session-maybe' },
         'wework.conversation.summary': { kind: 'list', scope: 'session-maybe' },
         'wework.project.work.section': { kind: 'list', scope: 'session-maybe' },

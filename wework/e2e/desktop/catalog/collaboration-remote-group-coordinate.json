@@ -1,7 +1,27 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 16207,
+      "max": 24311
+    },
+    "mysqlRowsExamined": {
+      "expected": 24581,
+      "max": 36872
+    },
+    "redisCommands": {
+      "expected": 21821,
+      "max": 32732
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 59000,
   "scenario": "./scenarios/collaboration-remote-group-coordinate.scenario.mjs",
   "scenarioOnly": true,
+  "paths": [
+    "wework/e2e/desktop/modules/issue-manager-cancellation.mjs",
+    "wework/e2e/desktop/modules/remote-manager-cancellation.mjs"
+  ],
   "ci": {
     "core": {
       "order": 52000,

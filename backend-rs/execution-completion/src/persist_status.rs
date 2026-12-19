@@ -73,6 +73,7 @@ pub(crate) async fn update_task_status_on<T: MysqlTransaction>(
         changed_subtask_id,
         None,
         false,
+        false,
         None,
         None,
     )
@@ -100,8 +101,9 @@ pub(super) async fn update_locked_task_status<T: MysqlTransaction>(
     task: MysqlRow,
     task_id: i64,
     changed_subtask_id: i64,
-    pending_delivery: Option<(Delivery, Option<&Value>)>,
+    pending_delivery: Option<(Delivery<'_>, Option<&Value>)>,
     terminal: bool,
+    advance_only: bool,
     required_status: Option<&str>,
     terminal_result: Option<&Value>,
 ) -> MysqlResult<Option<CollaborationStatus>> {
@@ -196,7 +198,13 @@ pub(super) async fn update_locked_task_status<T: MysqlTransaction>(
         ) {
             updated.insert("completedAt".into(), Value::String(now.clone()));
         }
-        if last_status == "FAILED" {
+        if last_status == "COMPLETED" && new_status == "FAILED" {
+            updated.insert("completedAt".into(), Value::String(now.clone()));
+            updated.insert(
+                "errorMessage".into(),
+                json!(wegent_task_store::task_store_pipeline::PIPELINE_UNAVAILABLE),
+            );
+        } else if last_status == "FAILED" {
             updated.insert(
                 "errorMessage".into(),
                 subtask_column::<String>(last, "error_message").map_or(Value::Null, Value::String),
@@ -221,7 +229,9 @@ pub(super) async fn update_locked_task_status<T: MysqlTransaction>(
     if terminal {
         wegent_task_store::settle_pipeline_handoff(&mut document, changed_subtask_id);
     }
-    if let Some((pending, payload)) = pending_delivery {
+    if let Some((pending, payload)) = pending_delivery
+        && (!advance_only || decision.auto_advance)
+    {
         let marker = if decision.auto_advance {
             "advance"
         } else {

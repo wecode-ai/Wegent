@@ -254,7 +254,7 @@ function AdminContent() {
   // Show access denied if not admin
   if (!isAdmin) {
     return (
-      <div className="flex smart-h-screen bg-base text-text-primary box-border">
+      <div className="web-workbench-layout flex smart-h-screen bg-base text-text-primary box-border">
         {/* Resizable sidebar with TaskSidebar */}
         <ResizableSidebar isCollapsed={isCollapsed} onToggleCollapsed={handleToggleCollapsed}>
           <TaskSidebar
@@ -267,7 +267,7 @@ function AdminContent() {
         </ResizableSidebar>
 
         {/* Main content area */}
-        <div className="flex-1 flex flex-col min-w-0">
+        <div className="web-workbench-main flex-1 flex flex-col min-w-0">
           <TopNavigation
             activePage="dashboard"
             variant="with-sidebar"
@@ -283,7 +283,7 @@ function AdminContent() {
   }
 
   return (
-    <div className="flex smart-h-screen bg-base text-text-primary box-border">
+    <div className="web-workbench-layout flex smart-h-screen bg-base text-text-primary box-border">
       {/* Admin Setup Wizard */}
       <GlobalAdminSetupWizard />
 
@@ -299,7 +299,7 @@ function AdminContent() {
       </ResizableSidebar>
 
       {/* Main content area */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="web-workbench-main flex-1 flex flex-col min-w-0">
         {/* Top navigation */}
         <TopNavigation
           activePage="dashboard"

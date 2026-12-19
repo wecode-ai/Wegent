@@ -4,6 +4,7 @@ import { verifyComposerLayout } from './issue-comment-workflow.mjs'
 import { setGoalDraftForTabTransfer } from './goal-draft-flows.mjs'
 import { waitForElementInsideScroller } from './conversation-layout.mjs'
 import { confirmProjectDraftDiscard } from './project-create-dialog-navigation.mjs'
+import { openPersonalHomeComposer } from './collaboration-personal-home.mjs'
 
 async function resizeHome(control, home, width, height, timeoutMs) {
   await control.command('setMainWindowSize', 'body', {
@@ -303,6 +304,7 @@ async function verifyRecordDraftNavigation(control, home) {
   await control.command('click', '[data-testid="settings-menu-button"]')
   await control.command('click', '[data-testid="settings-back-button"]')
   await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+  await openPersonalHomeComposer(control, home)
   await control.command('waitFor', record, { visible: true })
   if (participating === 'true') {
     await control.command('click', `${home} [data-testid="personal-home-scope-participating"]`)
@@ -368,7 +370,6 @@ async function verifyProjectDialogKeyboard(control, home, timeoutMs) {
     '[data-testid="collaboration-workspace-home-wework-local-workspace"]'
   )
   await control.command('click', trigger)
-  await control.command('click', '[data-testid="collaboration-workspace-project-create-blank"]')
   await control.command('waitFor', dialog, { visible: true })
   await resizeHome(control, dialog, 390, 900, timeoutMs)
   for (const testId of [
@@ -445,6 +446,7 @@ async function verifyProjectDialogKeyboard(control, home, timeoutMs) {
   await resizeHome(control, 'body', 1440, 900, timeoutMs)
   await control.command('click', '[data-testid="collaboration-primary-home"]')
   await control.command('waitFor', home, { visible: true })
+  await openPersonalHomeComposer(control, home)
   if (participating === 'true') {
     await control.command('click', `${home} [data-testid="personal-home-scope-participating"]`)
   }
@@ -484,6 +486,7 @@ async function verifyCompactNavigation(control, home, timeoutMs) {
   await control.command('click', toggle)
   await control.command('click', '[data-testid="collaboration-primary-home"]')
   await control.command('waitFor', home, { visible: true })
+  await openPersonalHomeComposer(control, home)
   assert.equal(await control.command('getValue', record), draft)
   assert.equal(
     await control.command(
@@ -570,6 +573,7 @@ export async function verifyCollaborationHomeUsability(
       draft,
       'Sidebar restoration must retain the draft'
     )
+    await openPersonalHomeComposer(control, home)
     await verifyRecordDraftNavigation(control, home)
     await verifyOwnerKeyboardFocus(control, home)
     await verifyTaskLabels(control, home)

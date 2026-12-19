@@ -35,7 +35,7 @@ function latestUserText(body) {
 }
 
 /** Script model decisions only; all tools, source reads, receipts and result wakes are native. */
-export function createSourceStoryModel({ marker, roleId, providerId, mode, expected }) {
+export function createSourceStoryModel({ marker, roleId, providerId, mode, expected, followup }) {
   const state = {
     marker,
     active: false,
@@ -44,6 +44,7 @@ export function createSourceStoryModel({ marker, roleId, providerId, mode, expec
     taskId: null,
     continuous: false,
     nativeCancellationRequested: false,
+    cancellationReported: false,
     reads: [],
     replies: [],
     continuations: [],
@@ -122,7 +123,7 @@ export function createSourceStoryModel({ marker, roleId, providerId, mode, expec
     })
   }
 
-  function worker(body) {
+  function worker(body, followupOutcome) {
     const phase = state.phase
     const value = expected(phase)
     const read = `${marker}-work-${phase}`,
@@ -140,7 +141,11 @@ export function createSourceStoryModel({ marker, roleId, providerId, mode, expec
           'The verifier must actually request native cancellation'
         )
         assert.ok(readMcpToolOutput(body, reply))
-        return [assistantMessage('本次回复已取消，未发送。')]
+        state.cancellationReported = true
+        const cancellation = '本次回复已取消，未发送。'
+        return [
+          assistantMessage(followupOutcome ? `${cancellation}\n${followupOutcome}` : cancellation),
+        ]
       }
       const receipt = storyToolOutput(body, reply)
       assert.equal(
@@ -255,13 +260,20 @@ export function createSourceStoryModel({ marker, roleId, providerId, mode, expec
       if (handleModelMaintenanceRequest(body, response)) return true
       if (isReplyPredictionRequest(body)) return false
       const latest = latestUserText(body)
-      let events = delegatedTaskResultEvents(body)
+      let events = delegatedTaskResultEvents(body, { matchCompletedTurn: Boolean(followup) })
       if (!events) {
         if (latest.startsWith('Review this silent intake batch')) events = coordinator(body)
         else if (latest.includes(`${marker}-CONTINUOUS`)) events = proposal(body)
         else if (latest.includes(`${marker}-OWNER`))
           events = [assistantMessage('我会关注已选来源的新变化，并把具体结果告诉你。')]
-        else if (JSON.stringify(body.input ?? []).includes(marker)) events = worker(body)
+        else if (followup && latest.includes(followup.text)) {
+          // Native guidance can arrive in the same turn as the approval result.
+          const cancellationInThisTurn =
+            state.phase === 2 && !state.cancellationReported && has(body, `${marker}-work-2-reply`)
+          events = cancellationInThisTurn
+            ? worker(body, followup.outcome)
+            : [assistantMessage(followup.outcome)]
+        } else if (JSON.stringify(body.input ?? []).includes(marker)) events = worker(body)
         else return false
       }
       const id = `${marker}-${Date.now()}`

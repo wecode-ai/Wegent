@@ -58,7 +58,9 @@ export interface ProjectComposerBodyProps {
   supervisorPending?: boolean
   onConfigureSupervisor?(): void
   inputLeadingContext?: ReactNode
+  hideDraftEditor?: boolean
   contextHeader?: ReactNode
+  allowContextHeaderCollapse?: boolean
   onDismissInputLeadingContext?(): void
   hasToolbarLeadingContext?: boolean
   planModeActive?: boolean
@@ -110,7 +112,9 @@ export const ProjectComposerBody = forwardRef<ComposerInputHandle, ProjectCompos
       supervisorPending,
       onConfigureSupervisor,
       inputLeadingContext,
+      hideDraftEditor = false,
       contextHeader,
+      allowContextHeaderCollapse,
       onDismissInputLeadingContext,
       hasToolbarLeadingContext,
       planModeActive,
@@ -175,7 +179,7 @@ export const ProjectComposerBody = forwardRef<ComposerInputHandle, ProjectCompos
       !disabledReason &&
       !supervisorPending &&
       !inputLeadingContext &&
-      !contextHeader &&
+      (!contextHeader || allowContextHeaderCollapse) &&
       !hasToolbarLeadingContext &&
       !planModeActive &&
       !goalDraftActive
@@ -197,7 +201,8 @@ export const ProjectComposerBody = forwardRef<ComposerInputHandle, ProjectCompos
     const submit = (options?: ComposerSubmitOptions) => submitValue(getLiveValue(), options)
     const hasFiles = (data: DataTransfer) =>
       Array.from(data.types).includes('Files') || transferServices.hasPathTransfer(data)
-    const acceptsDrop = (data: DataTransfer) => hasFiles(data) || hasSelectedTextDragData(data)
+    const acceptsDrop = (data: DataTransfer) =>
+      !hideDraftEditor && (hasFiles(data) || hasSelectedTextDragData(data))
     const handleDragOver = (event: DragEvent<HTMLFormElement>) => {
       if (!acceptsDrop(event.dataTransfer)) return
       event.preventDefault()

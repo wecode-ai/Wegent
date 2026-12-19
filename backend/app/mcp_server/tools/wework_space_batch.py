@@ -6,22 +6,49 @@ import asyncio
 from typing import Any
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from app.mcp_server.auth import MCPAuthInfo
+from app.mcp_server.context import get_mcp_context
 from app.mcp_server.tools.decorator import mcp_tool
-from app.services.board_tools import access, candidates, queries, reads, writes
-from app.services.board_tools.protocol import TOOLS, counts, error_result, validate
+from app.schemas.issue_activity_comment import AutomationPublicationSource
+from app.services.board_tools import access, candidates, members, queries, reads, writes
+from app.services.board_tools.protocol import (
+    TOOLS,
+    counts,
+    error_result,
+    failure,
+    validate,
+)
 from shared.telemetry.decorators import trace_sync
 
 
 @trace_sync("board_tools.dispatch", tracer_name="backend")
 def dispatch(
-    name: str, token: MCPAuthInfo, arguments: dict[str, Any]
+    name: str,
+    token: MCPAuthInfo,
+    arguments: dict[str, Any],
+    *,
+    automation_source: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
     from app.mcp_server.tools import wework_space as single
 
     validate(name, arguments)
+    source = None
+    if (
+        name == "batch_add_board_item_comments"
+        and not arguments.get("preview")
+        and automation_source is not None
+    ):
+        try:
+            source = AutomationPublicationSource.model_validate(automation_source)
+        except ValidationError as error:
+            raise failure(
+                "invalid_request", "Invalid automation publication source"
+            ) from error
     with single.SessionLocal() as db:
+        if name in members.TOOLS:
+            return members.call(db, token, name, arguments)
         if name == "search_board_items":
             return queries.search(db, token, arguments)
         if name == "aggregate_board_items":
@@ -33,7 +60,7 @@ def dispatch(
         if name == "list_spaces":
             rows = queries.discover(db, token, arguments)
             owner = access.identity(db, token)
-            from app.services.board_tools.protocol import digest, failure
+            from app.services.board_tools.protocol import digest
 
             offset = 0
             if arguments.get("cursor"):
@@ -88,7 +115,7 @@ def dispatch(
             "batch_add_board_item_comments",
             "batch_create_board_items",
         }:
-            return writes.execute(db, token, name, arguments)
+            return writes.execute(db, token, name, arguments, automation_source=source)
         results = []
         if name == "batch_get_assignment_candidates":
             for index, space in enumerate(arguments["spaces"]):
@@ -148,8 +175,15 @@ def register() -> None:
                 token_info: MCPAuthInfo, **arguments: Any
             ) -> dict[str, Any]:
                 try:
+                    context = get_mcp_context()
                     return await asyncio.to_thread(
-                        dispatch, tool_name, token_info, arguments
+                        dispatch,
+                        tool_name,
+                        token_info,
+                        arguments,
+                        automation_source=(
+                            context.automation_source if context else None
+                        ),
                     )
                 except HTTPException as error:
                     detail = (

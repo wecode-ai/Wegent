@@ -13,7 +13,7 @@ import logging
 import os
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.core.config import settings
 from app.models.subtask_context import (
@@ -1553,7 +1553,13 @@ class ContextService:
         Returns:
             List of SubtaskContextBrief objects
         """
-        contexts = self.get_by_subtask(db, subtask_id)
+        contexts = (
+            db.query(SubtaskContext)
+            .options(defer(SubtaskContext.binary_data))
+            .filter(SubtaskContext.subtask_id == subtask_id)
+            .order_by(SubtaskContext.created_at)
+            .all()
+        )
         return [SubtaskContextBrief.from_model(c) for c in contexts]
 
     def get_attachments_by_subtask(

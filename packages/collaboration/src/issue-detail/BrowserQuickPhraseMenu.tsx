@@ -86,7 +86,7 @@ export function BrowserQuickPhraseMenu({
               translate={t}
               phrases={snapshot.phrases}
               disabled={snapshot.pending}
-              onChange={next => store.save(next)}
+              onChange={next => store.save(next.filter(phrase => !phrase.steps))}
             />
           </DialogSurface>,
           document.body

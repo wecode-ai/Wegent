@@ -29,7 +29,7 @@
 use std::sync::Arc;
 
 #[path = "device_pull_workday.rs"]
-pub(super) mod workday;
+pub(crate) mod workday;
 
 use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction};
 use brz_redis::{Redis, SetExpiration, SetOptions};
@@ -37,10 +37,7 @@ use brz_socket_io::ClientError;
 use chrono::{NaiveDateTime, Utc};
 use serde_json::{Map, Value, json};
 
-use crate::device_identity::{
-    device_identity_ids, identity_from_device, resolve_owned_device_alias,
-    resolve_owned_device_alias_on,
-};
+use crate::device_identity::{DeviceKindRow, identity_from_device, resolve_owned_device_alias_on};
 use crate::json_compat::python_str;
 use crate::socketio::device::DeviceType;
 use crate::socketio::device_pull_claim as claim;
@@ -60,6 +57,7 @@ pub(super) struct PullCommand<'a> {
     pub(super) runtime_instance_id: &'a str,
     pub(super) environment: &'static str,
     runner_catalog: Option<&'a Value>,
+    dispatch_protocol_version: u64,
 }
 
 /// `on_runtime_tasks_pull`: validate the session, run `pull_execution`, and
@@ -110,6 +108,7 @@ fn pull_command<'a>(
         runtime_instance_id,
         environment,
         runner_catalog,
+        dispatch_protocol_version: data["dispatch_protocol_version"].as_u64().unwrap_or(1),
     })
 }
 
@@ -118,14 +117,7 @@ async fn pull_execution(app: &AppState, command: &PullCommand<'_>) -> anyhow::Re
         let Some(normalized) = runner_catalog::normalize(catalog) else {
             return Ok(json!({"success": false, "error": "Invalid runner capability report"}));
         };
-        match save_catalog(
-            app,
-            command.owner_user_id,
-            command.execution_target_id,
-            &normalized,
-        )
-        .await?
-        {
+        match save_catalog(app, command, &normalized).await? {
             CatalogOutcome::Saved => {}
             CatalogOutcome::NotAuthorized => {
                 return Ok(json!({"success": false, "error": "Runner is no longer authorized"}));
@@ -148,10 +140,19 @@ async fn pull_execution(app: &AppState, command: &PullCommand<'_>) -> anyhow::Re
     Ok(ack)
 }
 
+fn supports_dispatch(command: &PullCommand<'_>, row: &claim::QueueExecutionRow) -> bool {
+    row.execution().context()["dispatch_protocol_version"]
+        .as_u64()
+        .unwrap_or(1)
+        <= command.dispatch_protocol_version
+}
+
 /// `_claim_execution`: redeliver an unconfirmed claim, otherwise claim the
 /// next eligible queued run.
 async fn claim_execution(app: &AppState, command: &PullCommand<'_>) -> anyhow::Result<Value> {
-    if let Some(reserved) = unconfirmed_claim(app, command).await? {
+    if let Some(reserved) = unconfirmed_claim(app, command).await?
+        && supports_dispatch(command, &reserved)
+    {
         let Some(mut prepared) = claim::redelivery_preparation(&reserved) else {
             return Ok(json!({
                 "success": false, "task": null, "error": "Claimed execution has no Runtime task identity"
@@ -166,34 +167,88 @@ async fn claim_execution(app: &AppState, command: &PullCommand<'_>) -> anyhow::R
             return Ok(delivery(reserved.id, &prepared.runtime_task_id, payload));
         }
     }
-    crate::background_jobs::robot::prepare_queued_assignments(app).await?;
-    let runner = resolve_owned_device_alias(
-        &app.mysql,
-        command.owner_user_id,
-        command.execution_target_id,
-    )
-    .await?;
-    let identities = runner
-        .as_ref()
-        .map(device_identity_ids)
-        .unwrap_or_else(|| vec![command.execution_target_id.to_owned()]);
-    let queued =
-        claim::queue_rows(app, command.owner_user_id, &identities, command.environment).await?;
-    // `claim_next_for_device`'s post-queue filters: only a row whose current
-    // authority, device set, route/affinity and execution scope allow it may
-    // be claimed.
+    let redis = app.redis.as_ref();
+    let indexed_route = if let Some(id) =
+        crate::device_identity::record_id_from_route(command.execution_target_id)
+    {
+        let window = crate::background_jobs::robot::ready::window(
+            redis,
+            id,
+            command.environment,
+            command.dispatch_protocol_version,
+        )
+        .await?;
+        if window.is_empty() {
+            tracing::debug!(
+                device_id = id,
+                protocol = command.dispatch_protocol_version,
+                "Runtime pull found no ready executions"
+            );
+            return Ok(json!({"success": true, "task": null}));
+        }
+        Some(window)
+    } else {
+        None
+    };
+    let runner = session_runner(&mut &app.mysql, command).await?;
+    let Some((runner, group)) = runner.as_ref() else {
+        tracing::debug!("Runtime pull has no authorized runner");
+        return Ok(json!({"success": true, "task": null}));
+    };
+    let window = match indexed_route {
+        Some(window) => window,
+        None => {
+            crate::background_jobs::robot::ready::window(
+                redis,
+                runner.id,
+                command.environment,
+                command.dispatch_protocol_version,
+            )
+            .await?
+        }
+    };
+    let identities = crate::device_identity::device_identity_ids(runner);
+    let mut queued = claim::indexed_rows(app, &window).await?;
+    queued.retain(|row| {
+        let matches = (!*group
+            || row.execution().selection()["runner_routing"]["project_device_offer"].is_string())
+            && (row.executor_owner_user_id == command.owner_user_id || row.execution().routed())
+            && (row.execution_device_id.is_empty()
+                || (row.execution_environment == command.environment
+                    && identities.contains(&row.execution_device_id)))
+            && supports_dispatch(command, row);
+        if !matches {
+            tracing::debug!(
+                execution_id = row.id,
+                device_id = runner.id,
+                protocol = command.dispatch_protocol_version,
+                "Runtime pull target or protocol mismatch"
+            );
+        }
+        matches
+    });
     let candidate = claim::select_claimable(
         app,
         command.owner_user_id,
         command.execution_target_id,
-        runner.as_ref(),
+        Some(runner),
         queued,
+        claim::CandidateSource::ReadyIndex,
     )
     .await?;
-    if let Some(candidate) = candidate
-        && let Some(runner) = runner.as_ref()
-        && let Some(mut prepared) =
-            claim::prepare_candidate(app, &candidate, runner, command.runtime_device_id).await?
+    // Everything before the selected candidate was rejected or became stale.
+    // Retire those entries from this generation so later pulls make progress.
+    let rejected: Vec<_> = window
+        .executions()
+        .map(|(id, _)| id)
+        .take_while(|id| candidate.as_ref().is_none_or(|row| row.id != *id))
+        .collect();
+    window.discard(redis, &rejected).await;
+    let Some(candidate) = candidate else {
+        return Ok(json!({"success": true, "task": null}));
+    };
+    if let Some(mut prepared) =
+        claim::prepare_candidate(app, &candidate, runner, command.runtime_device_id).await?
     {
         let payload = match super::device_pull_payload::compile_request(
             app,
@@ -219,6 +274,7 @@ async fn claim_execution(app: &AppState, command: &PullCommand<'_>) -> anyhow::R
                     &detail,
                 )
                 .await?;
+                window.discard(redis, &[candidate.id]).await;
                 return Ok(json!({"success": false, "error": detail, "task": null}));
             }
         };
@@ -235,9 +291,17 @@ async fn claim_execution(app: &AppState, command: &PullCommand<'_>) -> anyhow::R
                 runtime_task_id = prepared.runtime_task_id,
                 "Queued Runtime execution claimed"
             );
+            window.discard(redis, &[candidate.id]).await;
             return Ok(delivery(candidate.id, &prepared.runtime_task_id, payload));
         }
+    } else {
+        tracing::info!(
+            execution_id = candidate.id,
+            device_id = runner.id,
+            "Runtime preparation skipped after offer or model change"
+        );
     }
+    window.discard(redis, &[candidate.id]).await;
     Ok(json!({"success": true, "task": null}))
 }
 
@@ -281,6 +345,50 @@ async fn unconfirmed_claim(
         .await
 }
 
+// A capability report identifies the connected Runtime, not an agent grant.
+// Only the registered owner and instance can report a group device. Execution
+// still requires the specific project offer at selection and under the claim lock.
+async fn session_runner(
+    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    command: &PullCommand<'_>,
+) -> MysqlResult<Option<(DeviceKindRow, bool)>> {
+    let target = command.execution_target_id;
+    let owner = command.owner_user_id;
+    if let Some(personal) = resolve_owned_device_alias_on(query, owner, target).await? {
+        return Ok(Some((personal, false)));
+    }
+    let id = crate::device_identity::record_id_from_route(target);
+    let key = if id.is_some() { "d.id=?" } else { "d.name=?" };
+    let rows: Vec<DeviceKindRow> = query
+        .fetch_all(
+            format!(
+                "SELECT d.id AS kinds_id,d.name AS kinds_name,d.json AS kinds_json
+        FROM kinds d JOIN namespace n ON n.name=d.namespace AND n.is_active=TRUE
+        AND BINARY n.name=BINARY d.namespace AND BINARY n.level='group'
+        WHERE {key} AND d.user_id=? AND d.kind='Device' AND d.is_active=TRUE
+        AND d.namespace<>'default' AND d.namespace NOT LIKE 'projects/%'
+        AND JSON_EXTRACT(d.json,'$.spec.workspaceOwnerId') IS NULL
+        AND BINARY JSON_UNQUOTE(JSON_EXTRACT(d.json,'$.spec.runtimeInstanceId'))=BINARY ?
+        LIMIT 2"
+            ),
+            (
+                id.map_or_else(|| target.to_owned(), |id| id.to_string()),
+                owner,
+                command.runtime_instance_id,
+            ),
+        )
+        .await?;
+    let [runner] = rows.as_slice() else {
+        return Ok(None);
+    };
+    Ok(identity_from_device(runner)
+        .filter(|route| {
+            route.logical_device_id == target
+                && route.runtime_device_id == command.runtime_device_id
+        })
+        .map(|_| (runner.clone(), true)))
+}
+
 enum CatalogOutcome {
     Saved,
     NotAuthorized,
@@ -297,15 +405,14 @@ struct KindsJsonRow {
 /// locking refresh share one transaction.
 async fn save_catalog(
     app: &AppState,
-    owner_user_id: i64,
-    execution_target_id: &str,
+    command: &PullCommand<'_>,
     normalized: &Value,
 ) -> MysqlResult<CatalogOutcome> {
     app.mysql
         .with_transaction(async |transaction| {
             let mut transaction = transaction;
-            let Some(device) =
-                resolve_owned_device_alias_on(&mut transaction, owner_user_id, execution_target_id)
+            let Some((device,_)) =
+                session_runner(&mut transaction, command)
                     .await?
             else {
                 return Ok(CatalogOutcome::NotAuthorized);
@@ -314,8 +421,9 @@ async fn save_catalog(
                 .fetch_optional(
                     "SELECT kinds.json \
                      FROM kinds \
-                     WHERE kinds.id = ? FOR UPDATE",
-                    (device.id,),
+                     WHERE kinds.id = ? AND kinds.user_id=? AND kinds.kind='Device' AND kinds.is_active=TRUE \
+                     AND (kinds.namespace='default' OR BINARY JSON_UNQUOTE(JSON_EXTRACT(kinds.json,'$.spec.runtimeInstanceId'))=BINARY ?) FOR UPDATE",
+                    (device.id,command.owner_user_id,command.runtime_instance_id),
                 )
                 .await?;
             let Some(refreshed) = refreshed else {

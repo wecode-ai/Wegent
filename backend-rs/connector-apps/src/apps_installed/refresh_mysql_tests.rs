@@ -9,12 +9,15 @@
 //! discovery result is written afterwards. Writing a document captured before
 //! the rotation would restore the previous access/refresh token.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use brz_mysql::MysqlService;
+use brz_mysql::{MysqlResult, MysqlRouteKey, MysqlRouteOutput, MysqlRouting, MysqlService};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use wegent_backend_persistence::task_routing::ByTaskId;
 
+use super::connection::ConnectorConnection;
 use super::db::{self, UserRow};
 use super::refresh::{self, DiscoveryState};
 use super::service::{self, ConnectorApp};
@@ -71,15 +74,165 @@ async fn old_account_discovery_cannot_update_a_reauthorized_connection() {
     result.unwrap();
 }
 
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; included by the existing Rust CI job"]
+async fn old_managed_group_tokens_cannot_resolve_personal_connector_grants() {
+    let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS").unwrap();
+    assert!(address.starts_with("127.0.0.1:"));
+    let (admin, mysql, name) = connect(&address).await;
+    let result = tokio::spawn(assert_legacy_connector_scope(mysql.clone())).await;
+    disconnect(admin, mysql, &name).await;
+    result.unwrap();
+}
+
+async fn assert_legacy_connector_scope(mysql: MysqlService) {
+    mysql
+        .execute(
+            "CREATE TABLE users (id BIGINT PRIMARY KEY, user_name VARCHAR(64),
+                password_hash TEXT, email TEXT, git_info JSON, is_active BOOL, `role` TEXT,
+                auth_source TEXT, preferences TEXT, created_at DATETIME, updated_at DATETIME)",
+            (),
+        )
+        .await
+        .unwrap();
+    mysql.execute("INSERT INTO users VALUES (?, 'owner', '', NULL, NULL, 1, 'user', 'local', '{}', NOW(), NOW())", (USER_ID,)).await.unwrap();
+    mysql.execute("CREATE TABLE managed_tasks (id BIGINT PRIMARY KEY, user_id BIGINT, kind VARCHAR(32), json JSON)", ()).await.unwrap();
+    let mut state = crate::ConnectorState {
+        redis: None,
+        tasks_table: "managed_tasks",
+        mysql,
+        auth: crate::config::AuthConfig {
+            jwt_key: "contract-key".into(),
+            algorithm: "HS256".into(),
+            legacy_jwt_keys: vec![],
+        },
+    };
+    for (id, labels, allowed) in [
+        (
+            11,
+            json!({"source":"project_automation","projectAutomationManagerSubtaskId":"111"}),
+            false,
+        ),
+        (
+            12,
+            json!({"source":"project_automation","dispatchRole":"executor"}),
+            false,
+        ),
+        (
+            13,
+            json!({"source":"project_automation","projectRobotExecutionId":"14"}),
+            true,
+        ),
+        (14, json!({}), true),
+        // Personal runtime Teams can also use transient IDs without a stored Task.
+        (15, Value::Null, true),
+        (0, Value::Null, true),
+    ] {
+        if !labels.is_null() {
+            state
+                .mysql
+                .execute(
+                    "INSERT INTO managed_tasks VALUES (?, ?, 'Task', CAST(? AS JSON))",
+                    (
+                        id,
+                        USER_ID,
+                        json!({"metadata":{"labels":labels}}).to_string(),
+                    ),
+                )
+                .await
+                .unwrap();
+        }
+        assert_personal_connector_scope(&state, id, allowed).await;
+    }
+
+    state
+        .mysql
+        .execute("CREATE TABLE managed_tasks_shard LIKE managed_tasks", ())
+        .await
+        .unwrap();
+    for (id, source) in [(SHARDED_GROUP_TASK_ID, 11), (SHARDED_PERSONAL_TASK_ID, 14)] {
+        state
+            .mysql
+            .execute(
+                "INSERT INTO managed_tasks_shard (id, user_id, kind, json)
+                 SELECT ?, user_id, kind, json FROM managed_tasks WHERE id = ?",
+                (id, source),
+            )
+            .await
+            .unwrap();
+    }
+    // Keep a different scope in the base table to prove the shard was read.
+    state
+        .mysql
+        .execute(
+            "INSERT INTO managed_tasks (id, user_id, kind, json)
+             SELECT ?, user_id, kind, json FROM managed_tasks WHERE id = 11",
+            (SHARDED_PERSONAL_TASK_ID,),
+        )
+        .await
+        .unwrap();
+    state.tasks_table = "{{tasks}}";
+    state.mysql = state.mysql.with_route(ConnectorScopeRouting);
+    assert_personal_connector_scope(&state, 11, false).await;
+    assert_personal_connector_scope(&state, 14, true).await;
+    assert_personal_connector_scope(&state, SHARDED_GROUP_TASK_ID, false).await;
+    assert_personal_connector_scope(&state, SHARDED_PERSONAL_TASK_ID, true).await;
+}
+
+const SHARDED_GROUP_TASK_ID: i64 = 137_438_953_473;
+const SHARDED_PERSONAL_TASK_ID: i64 = 137_438_953_474;
+
+struct ConnectorScopeRouting;
+
+impl MysqlRouting for ConnectorScopeRouting {
+    fn resolve<'a>(
+        &'a self,
+        _template: &'a str,
+        key: &'a dyn MysqlRouteKey,
+    ) -> MysqlResult<impl MysqlRouteOutput + 'a> {
+        let routed = key.downcast_ref::<ByTaskId>().is_some_and(|route| {
+            [
+                SHARDED_GROUP_TASK_ID as u64,
+                SHARDED_PERSONAL_TASK_ID as u64,
+            ]
+            .contains(&route.0)
+        });
+        Ok(if routed {
+            "managed_tasks_shard"
+        } else {
+            "managed_tasks"
+        })
+    }
+}
+
+async fn assert_personal_connector_scope(state: &crate::ConnectorState, id: i64, allowed: bool) {
+    let token = wegent_identity::wework_auth_tokens::create_token(
+        &state.auth.jwt_key,
+        &state.auth.algorithm,
+        json!({"type":"task_token","task_id":id,"subtask_id":id*10,"user_id":USER_ID,
+               "user_name":"owner","exp":chrono::Utc::now().timestamp()+3600}),
+    )
+    .unwrap();
+    let user = crate::mcp_server::resolve_user(state, Some(&format!("Bearer {token}"))).await;
+    assert_eq!(
+        user.map(|user| user.users_id),
+        allowed.then_some(USER_ID),
+        "Task {id}"
+    );
+}
+
 async fn connect(address: &str) -> (MysqlService, MysqlService, String) {
+    static NEXT_DATABASE: AtomicUsize = AtomicUsize::new(0);
     let url = |database: &str| format!("mysql://root@{address}/{database}?ssl-mode=disabled");
     let admin = MysqlService::connect(&url("mysql")).await.unwrap();
     let name = format!(
-        "connector_refresh_{}",
+        "connector_refresh_{}_{}_{}",
+        std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos(),
+        NEXT_DATABASE.fetch_add(1, Ordering::Relaxed),
     );
     admin
         .execute(format!("CREATE DATABASE {name}"), ())
@@ -123,6 +276,7 @@ async fn seed_expired_grant(mysql: &MysqlService, expires_at: &str) {
         "metadata": {"name": SLUG, "namespace": "system"},
         "spec": {
             "connectorAppSlug": SLUG,
+            "oauthRegistrationId": 9002,
             "status": "connected",
             "grantedScopes": ["mcp.read"],
             "expiresAt": expires_at,
@@ -156,6 +310,7 @@ async fn rotate_grant(mysql: &MysqlService, expires_at: &str) {
         "metadata": {"name": SLUG, "namespace": "system"},
         "spec": {
             "connectorAppSlug": SLUG,
+            "oauthRegistrationId": 9002,
             "status": "connected",
             "grantedScopes": ["mcp.read"],
             "expiresAt": expires_at,
@@ -213,6 +368,13 @@ fn oauth_app_at(url: &str) -> ConnectorApp {
     })
 }
 
+async fn bind_current_app(mysql: &MysqlService, url: &str) -> ConnectorApp {
+    let mut app = oauth_app_at(url);
+    app.id = 9001;
+    concurrency::bind_registration(mysql, &app, "https://provider.example.test/token").await;
+    app
+}
+
 fn user() -> UserRow {
     UserRow {
         users_id: USER_ID,
@@ -243,6 +405,9 @@ async fn seed_current_grant(mysql: &MysqlService) {
         .await
         .unwrap();
 }
+
+#[path = "refresh_concurrency_mysql_tests.rs"]
+mod concurrency;
 
 /// Reject the initial MCP handshake and hold the first request until the test
 /// has the exact access-token snapshot used by the directory entry.
@@ -487,6 +652,7 @@ async fn a_stale_renewal_keeps_a_newer_grant() {
                 &stale_document,
                 "old-refresh",
                 "",
+                None,
             )
             .await
             .unwrap();
@@ -578,9 +744,16 @@ async fn a_disconnect_during_refresh_is_not_revived() {
                 }
             });
             assert_eq!(
-                refresh::write_json_if_grant(&mysql, stale.kinds_id, &renewed, "old-refresh", "",)
-                    .await
-                    .unwrap(),
+                refresh::write_json_if_grant(
+                    &mysql,
+                    stale.kinds_id,
+                    &renewed,
+                    "old-refresh",
+                    "",
+                    None
+                )
+                .await
+                .unwrap(),
                 0
             );
             assert_eq!(
@@ -656,6 +829,7 @@ async fn a_rejection_committed_first_still_keeps_the_rotation() {
                     &rotated,
                     "old-refresh",
                     "old-access",
+                    None,
                 )
                 .await
                 .unwrap(),
@@ -713,6 +887,7 @@ async fn a_delayed_rotation_does_not_replace_a_reauthorized_grant() {
                     &rotated,
                     "old-refresh",
                     "old-access",
+                    None,
                 )
                 .await
                 .unwrap(),
@@ -756,8 +931,9 @@ async fn a_late_tool_rejection_does_not_expire_a_newer_grant() {
                 )
                 .await
                 .unwrap();
+            let app = bind_current_app(&mysql, &oauth_app().mcp_url).await;
             let (headers, attempted_access) =
-                service::session_headers(&mysql, &oauth_app(), &user())
+                service::session_headers(&mysql, &app, &user())
                     .await
                     .unwrap();
             assert!(headers.contains(&(

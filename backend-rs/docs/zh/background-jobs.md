@@ -12,10 +12,12 @@ sidebar_position: 20
 | --- | --- | --- |
 | `SCHEDULED_TASKS_ENABLED` | `true` | 在本 Rust 进程中生产 allowlist 允许的周期与启动任务 |
 | `EMBEDDED_CELERY_ENABLED` | `true` | 在本 Rust 进程中启用 worker，消费 allowlist 允许的原生持久化任务 |
-| `WEGENT_RS_JOB_ALLOWLIST` | 未配置时仅 `device_registration_retention` | 限制 Rust 执行范围的完整 kind 列表，以逗号分隔；不支持 `*`，拼写错误在启动时失败 |
+| `WEGENT_RS_JOB_ALLOWLIST` | 未配置时启用原生作业 | 限制 Rust 执行范围的完整 kind 列表，以逗号分隔；不支持 `*`，拼写错误在启动时失败 |
 | `WEGENT_RS_JOBS_SHUTDOWN_GRACE_SECONDS` | `30` | 停止取任务后允许协作退出的时间 |
 
-Rust 复用 Python 已有的两个开关名称与默认值。`EMBEDDED_CELERY_ENABLED` 在 Rust 中只控制本进程的原生 worker，不会启动 Celery。未配置 allowlist 时，应用仅启用原生的 `device_registration_retention`：启动一分钟后检查一次，此后每小时停用超过七天且离线空闲的注册记录。显式设置空 allowlist 可禁用全部 Rust 任务；显式列表须包含此名称才会启用清理。迁移中的 Python 任务族仍需逐项启用。只提供 API 的 Rust 进程可以设置 allowlist，并将两个运行开关设为 `false`。
+Rust 复用 Python 已有的两个开关名称与默认值。`EMBEDDED_CELERY_ENABLED` 在 Rust 中只控制本进程的原生 worker，不会启动 Celery。未配置 allowlist 时，应用启用设备注册清理、托管 Issue 执行和外部智能体投递。设备注册清理 `device_registration_retention` 启动一分钟后检查一次，此后每小时停用超过七天且离线空闲的注册记录。显式设置空 allowlist 可禁用全部 Rust 任务；显式列表须包含此名称才会启用清理。迁移中的 Python 任务族仍需逐项启用。只提供 API 的 Rust 进程可以设置 allowlist，并将两个运行开关设为 `false`。
+
+事项评论事件清理 `stand_in_comment_retention` 默认作为原生作业启用，每分钟有界清理超过 30 天的事件记录，保留原评论、流序号和过期位置。显式 allowlist 需包含该名称才能运行。
 
 allowlist 只限制 Rust 允许执行的任务，不表示独占任务类型。Python 保留全部 Celery 发布与消费行为，不读取这个 allowlist，也不会把任务转投 Rust。两个进程可分别配置同名开关；部署时应避免同一执行族由 Python 和 Rust 并行调度。
 
@@ -41,6 +43,12 @@ allowlist 只限制 Rust 允许执行的任务，不表示独占任务类型。P
 
 原 Python 的 managed Team queue 没有可达的服务端消费者；本迁移保留该边界，不额外构造消费路径。已有 Task 的 managed execution 仍按原任务入口执行。
 
+## 排查设备未认领的任务
+
+先检查启动日志 `Runtime queue refresh configuration`。设备从 Redis 就绪队列拉取任务。跨进程入队和重新派发需要调度器和工作进程运行 `robot_queue.refresh_ready`，或由已启用的 `app.tasks.robot_queue_tasks.scan_robot_queue` 执行刷新。显式配置作业列表时，请核对承担刷新职责的实例。
+
+按 `execution_id` 对照 `Runtime dispatch ready` 和 `Queued Runtime execution claimed`。前者在派发目标变化且写入就绪队列后记录。需要查看重复派发受阻或拉取跳过的原因时，对 `robot::wake` 和 `socketio::device_pull` 相关模块启用 DEBUG。空队列拉取只能按设备关联。
+
 ## 数据与失败语义
 
 业务表、Task/Subtask JSON、文档 generation、现有游标、取消标记和业务锁完整键保持兼容。Rust 原生任务存储使用独立命名空间 `wegent:rs:schedule:v1`。Python 任务继续进入原有 Celery 队列，Rust worker 不消费这些队列，也不解释 Celery 消息协议；Celery worker 不消费 Rust 原生任务存储。
@@ -63,3 +71,9 @@ allowlist 只限制 Rust 允许执行的任务，不表示独占任务类型。P
 通用库通过共享 provider 契约、内存 provider、真实 Redis、运行时并发/退出和 Cron 测试。Wegent 的纯业务测试可运行 `cargo test --lib background_jobs`；隔离 MySQL 事务测试由 CI 显式运行，验证竞争 claim、generation、回滚、快照与项目 run 投影。内部测试由 `backend-rs-intra` 的单元测试执行。
 
 这些检查覆盖调度和持久化契约；真实 SMTP、IM、视频 provider、知识运行时、Kubernetes 和内部设备服务仍需按上表使用测试账号手工验证。本次切换不自动启用任何生产任务。
+
+## 钉钉 Stream
+
+混合部署由 Rust 网关启动钉钉 Stream。设置 `WEGENT_DINGTALK_STREAM_ENABLED=false` 后重启网关即可停用，未设置或设为 `true` 时默认开启。Python 保留钉钉实现，启动和管理端重启都不会拉起消费者。关闭 Rust 后也不会回切 Python。此开关独立于调度任务白名单、定时通知和频道的 AI 卡片设置。
+
+启动前确认 Redis 和 MySQL 可用。网关只启动已启用的钉钉频道，每 30 秒检查频道配置，停用频道后应不再重连。验证时可发送一条私聊命令，检查只有一次回复，然后关闭开关并重启，确认两个进程均不再消费。其他 IM 渠道仍由 Python 管理。

@@ -24,6 +24,7 @@ from knowledge_remote_index_public import (
 from knowledge_remote_index_support import (
     EMBEDDING_MODEL_URL,
     INTERNAL_SERVICE_TOKEN,
+    KNOWLEDGE_RUNTIME_URL,
     UNREACHABLE_EMBEDDING_URL,
     _auth_headers,
     _check,
@@ -36,6 +37,7 @@ from knowledge_remote_index_support import (
     _delete_retrieval_resources,
     _delete_scenario_fixtures,
     _document_chunks,
+    _document_row,
     _internal_retrieve,
     _login,
     _upload_attachment,
@@ -304,6 +306,66 @@ def _assert_failed_events(
         _delete_document(client, token, failed_id)
 
 
+def _assert_async_index_contract(
+    client: httpx.Client,
+    token: str,
+    kb_id: int,
+    document: dict,
+) -> None:
+    headers = _auth_headers(INTERNAL_SERVICE_TOKEN)
+    document_id = document["id"]
+    rejected = client.post(
+        f"{KNOWLEDGE_RUNTIME_URL}/internal/rag/index",
+        headers=headers,
+        timeout=5,
+        json={
+            "knowledge_base_id": kb_id,
+            "user_id": 1,
+            "document_id": document_id,
+            "content_ref": {
+                "kind": "presigned_url",
+                "url": "https://example.invalid/index.md",
+            },
+        },
+    )
+    _check(
+        rejected.status_code == 422,
+        f"legacy index request was not rejected: {rejected.text}",
+    )
+    _check(
+        any(error["loc"] == ["body", "attempt"] for error in rejected.json()["detail"]),
+        f"legacy index request did not fail for missing attempt: {rejected.text}",
+    )
+    callback = client.post(
+        f"/api/internal/rag/index/{document_id}/state",
+        headers=headers,
+        timeout=5,
+        json={"event": "failure", "generation": document["index_generation"] - 1},
+    )
+    _check(
+        callback.status_code == 204,
+        f"stale terminal callback was not acknowledged: {callback.text}",
+    )
+    heartbeat = client.post(
+        f"/api/internal/rag/index/{document_id}/state",
+        headers=headers,
+        timeout=5,
+        json={"event": "heartbeat", "generation": document["index_generation"]},
+    )
+    _check(
+        heartbeat.status_code == 409
+        and heartbeat.json().get("detail") == "inactive_attempt",
+        f"heartbeat was accepted after indexing finished: {heartbeat.text}",
+    )
+    current = _document_row(client, token, kb_id, document_id)
+    _check(
+        current["index_status"] == "success"
+        and current["index_generation"] == document["index_generation"]
+        and current["updated_at"] == document["updated_at"],
+        f"stale callback changed the current index: {current}",
+    )
+
+
 def run() -> None:
     _check(
         EVENTS.is_file(), "the knowledge event probe was not registered in CI services"
@@ -328,7 +390,10 @@ def run() -> None:
                 client, token, kb_id, attachment_id, name="events.md"
             )
             document_id = int(document["id"])
-            _wait_for_index_status(client, token, kb_id, document_id, "success")
+            indexed = _wait_for_index_status(
+                client, token, kb_id, document_id, "success"
+            )
+            _assert_async_index_contract(client, token, kb_id, indexed)
             index_event = _wait_for_event(
                 offset,
                 "knowledge.index.execution.finished",

@@ -75,21 +75,37 @@ pub fn project_access_point_statement(user_id: i32, project_id: i64) -> String {
     )
 }
 
+/// Provider writes only need the board project, workspace and effective role.
+pub fn provider_access_statement(user_id: i32, project_id: i64) -> String {
+    permission_statement(
+        user_id,
+        project_id,
+        "anon_6.workspace_id AS workspace_id, anon_3.priority AS priority, \
+         loop_items.id AS loop_items_id, loop_items.public_id AS loop_items_public_id, \
+         loop_items.project_key AS loop_items_project_key, loop_items.name AS loop_items_name, \
+         loop_items.description AS loop_items_description, loop_items.created_by_user_id AS loop_items_created_by_user_id, \
+         loop_items.status AS loop_items_status, loop_items.version AS loop_items_version, \
+         loop_items.created_at AS loop_items_created_at, loop_items.updated_at AS loop_items_updated_at, \
+         loop_items.metadata AS loop_items_metadata",
+    )
+}
+
 pub fn project_permission_statement(user_id: i32, project_id: i64) -> String {
     permission_statement(
         user_id,
         project_id,
-        "anon_7.workspace_id AS workspace_id, anon_3.priority AS priority",
+        "anon_6.workspace_id AS workspace_id, anon_3.priority AS priority",
     )
 }
 
 fn permission_statement(user_id: i32, project_id: i64, projection: &str) -> String {
-    // Compare project identities as bytes across the grant union. Legacy
-    // tables and the connection can have different utf8mb4 collations.
-    // The inherited branch's effective role, rendered once per use: the
-    // `priority` column and the `authority` class (inherited-admin vs
-    // inherited-member) both embed it, exactly like the source's SQLAlchemy
-    // rendering.
+    // Project IDs are decimal strings. Use bytes in every UNION branch so
+    // the connection's collation for numeric grants cannot conflict with the
+    // column collation of loop_items.id. The inherited branch's effective role is
+    // rendered once per use: the `priority` column and the `authority` class
+    // (inherited-admin vs inherited-member) both embed it, exactly like the
+    // source's SQLAlchemy rendering. The parent workspace is resolved once
+    // for the requested project and shared by the inherited and outer joins.
     let inherited_role = format!(
         "CASE WHEN (kinds.user_id = {user_id} OR anon_5.`role` = 'Maintainer') THEN 1 \
          ELSE CASE anon_5.`role` WHEN 'Owner' THEN 0 WHEN 'Maintainer' THEN 1 \
@@ -97,7 +113,15 @@ fn permission_statement(user_id: i32, project_id: i64, projection: &str) -> Stri
          WHEN 'RestrictedAnalyst' THEN 5 END END"
     );
     format!(
-        "SELECT {projection} \n\
+        "WITH anon_6 AS \n\
+         (SELECT resource_members.resource_id AS project_id, \
+         CAST(min(resource_members.entity_id) AS SIGNED INTEGER) AS workspace_id \n\
+         FROM resource_members \n\
+         WHERE resource_members.resource_type = 'CloudProject' AND resource_members.entity_type = 'workspace' \
+         AND resource_members.status = 'approved' AND resource_members.resource_id = {project_id} \
+         GROUP BY resource_members.resource_id \n\
+         HAVING count(distinct(resource_members.entity_id)) = 1) \n\
+         SELECT {projection} \n\
          FROM loop_items INNER JOIN (SELECT anon_4.project_id AS project_id, \
          coalesce(min(CASE WHEN (anon_4.authority = 0) THEN anon_4.priority END), \
          min(CASE WHEN (anon_4.authority = 1) THEN anon_4.priority END), \
@@ -115,14 +139,8 @@ fn permission_statement(user_id: i32, project_id: i64, projection: &str) -> Stri
          AND resource_members.resource_id = {project_id} UNION ALL SELECT CAST(loop_items.id AS BINARY) AS project_id, \
          {inherited_role} AS priority, \
          CASE WHEN ({inherited_role} = 1) THEN 0 ELSE 2 END AS authority \n\
-         FROM loop_items INNER JOIN (SELECT resource_members.resource_id AS project_id, \
-         CAST(min(resource_members.entity_id) AS SIGNED INTEGER) AS workspace_id \n\
-         FROM resource_members \n\
-         WHERE resource_members.resource_type = 'CloudProject' AND resource_members.entity_type = 'workspace' \
-         AND resource_members.status = 'approved' AND resource_members.resource_id = {project_id} \
-         GROUP BY resource_members.resource_id \n\
-         HAVING count(distinct(resource_members.entity_id)) = 1) AS anon_6 \
-         ON anon_6.project_id = CAST(loop_items.id AS SIGNED INTEGER) INNER JOIN kinds ON kinds.id = anon_6.workspace_id \
+         FROM loop_items INNER JOIN anon_6 \
+         ON anon_6.project_id = CAST(loop_items.id AS SIGNED INTEGER) INNER JOIN kinds ON kinds.id = anon_6.workspace_id \n\
          LEFT OUTER JOIN (SELECT resource_members.resource_id AS resource_id, \
          CASE resource_members.`role` WHEN 'Owner' THEN 'Maintainer' WHEN 'Reporter' THEN 'Viewer' \
          ELSE resource_members.`role` END AS `role` \n\
@@ -143,15 +161,9 @@ fn permission_statement(user_id: i32, project_id: i64, projection: &str) -> Stri
          AND resource_members.entity_id = '*' AND resource_members.status = 'approved' \
          AND resource_members.`role` IN ('Viewer', 'Developer') \
          AND resource_members.resource_id = {project_id}) AS anon_4 GROUP BY anon_4.project_id) AS anon_3 \
-         ON loop_items.id = anon_3.project_id INNER JOIN (SELECT resource_members.resource_id AS project_id, \
-         CAST(min(resource_members.entity_id) AS SIGNED INTEGER) AS workspace_id \n\
-         FROM resource_members \n\
-         WHERE resource_members.resource_type = 'CloudProject' AND resource_members.entity_type = 'workspace' \
-         AND resource_members.status = 'approved' AND resource_members.resource_id = {project_id} \
-         GROUP BY resource_members.resource_id \n\
-         HAVING count(distinct(resource_members.entity_id)) = 1) AS anon_7 \
-         ON anon_7.project_id = CAST(loop_items.id AS SIGNED INTEGER) INNER JOIN kinds ON kinds.id = anon_7.workspace_id \n\
-         WHERE loop_items.id = '{project_id}' AND loop_items.status = 'active' \
+         ON loop_items.id = anon_3.project_id INNER JOIN anon_6 \
+         ON anon_6.project_id = CAST(loop_items.id AS SIGNED INTEGER) INNER JOIN kinds ON kinds.id = anon_6.workspace_id \n\
+         WHERE loop_items.status = 'active' \
          AND kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true \
          AND (EXISTS (SELECT users.id \n\
          FROM users \n\

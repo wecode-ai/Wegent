@@ -11,6 +11,10 @@ mod data;
 mod fixture;
 #[path = "support/assignments_http.rs"]
 mod http_e2e;
+#[path = "support/project_writes.rs"]
+mod project_writes;
+#[path = "support/runtime_backend_contract.rs"]
+mod runtime_backend_contract;
 
 use brz_mysql::{MysqlRow, MysqlService, MysqlTransaction};
 use serde_json::{Value, json};
@@ -42,6 +46,8 @@ async fn assignments_http_preserves_access_and_results_without_index_writes() {
     let lock_writer = writer.clone();
     let result = tokio::spawn(async move {
         assert_scenario(&base, &receipt_base, &mysql, &lock_writer).await;
+        runtime_backend_contract::verify(&receipt_base, &lock_writer).await;
+        project_writes::verify(&receipt_base, &lock_writer).await;
     })
     .await;
     server.close().await;

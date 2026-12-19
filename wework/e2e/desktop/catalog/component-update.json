@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 164000,
   "scenario": "./scenarios/component-update.scenario.mjs",
   "scenarioOnly": true,

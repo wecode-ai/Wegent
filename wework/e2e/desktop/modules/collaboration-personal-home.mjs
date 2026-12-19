@@ -1,6 +1,7 @@
 import { inCollaborationSidebar } from './workspace-flows.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
+import { openIssueLinkedTasks } from './issue-linked-tasks.mjs'
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
 import assert from 'node:assert/strict'
 import {
@@ -48,7 +49,12 @@ export async function verifyCollaborationPersonalHome(
     inCollaborationSidebar('[data-testid="collaboration-primary-home"]')
   )
   await control.command('waitFor', scoped('[data-testid="personal-home"]'))
-  await control.command('click', scoped('[data-testid="personal-home-scope-participating"]'))
+  // Assistance keeps the in-progress Issue assigned to the viewer, outside Following.
+  await control.command('click', scoped('[data-testid="personal-home-scope-assigned"]'))
+  await control.command(
+    'waitFor',
+    scoped('[data-testid="personal-home-scope-assigned"][aria-pressed="true"]')
+  )
   await control.command('waitFor', scoped(`[data-testid="personal-home-project-${project.id}"]`))
   await control.command('waitFor', scoped(`[data-testid="personal-home-issue-${issue.id}"]`), {
     text: issue.title,
@@ -84,6 +90,13 @@ export async function verifyCollaborationPersonalHome(
       'The local Issue remains available after every ordering request'
     )
   }
+  const home = scoped('[data-testid="personal-home"]')
+  await openPersonalHomeComposer(control, home)
+  await control.command(
+    'waitFor',
+    `${home} [data-testid="personal-home-create"] [data-testid="personal-home-record-mode"][aria-selected="true"]`,
+    { visible: true }
+  )
   assert.equal(
     Number(
       await control.command(
@@ -92,7 +105,7 @@ export async function verifyCollaborationPersonalHome(
       )
     ),
     1,
-    'My work keeps its recording composer inline by default'
+    'Opening creation on My work must show exactly one inline recording composer'
   )
   await control.command('click', scoped(`[data-testid="personal-home-issue-${issue.id}"]`))
   await control.command('waitFor', scoped('[data-testid="work-item-context-panel"]'))
@@ -101,24 +114,11 @@ export async function verifyCollaborationPersonalHome(
     'waitFor',
     scoped(`[data-testid="personal-home-tab-${issue.id}"][aria-selected="true"]`)
   )
-  assert.equal(
-    Number(
-      await control.command(
-        'getElementCount',
-        scoped('[data-testid="issue-persistent-task-action"]')
-      )
-    ),
-    0,
-    'The AI assistance bar must not appear before scrolling past linked tasks'
+  const start = scoped(
+    '[data-testid="issue-persistent-task-action"] [data-testid="cloud-todo-personal-task-start"]'
   )
-  await control.command(
-    'waitFor',
-    scoped('[data-testid="cloud-todo-tasks"] [data-testid="cloud-todo-create-task"]')
-  )
-  await control.command(
-    'click',
-    scoped('[data-testid="cloud-todo-tasks"] [data-testid="cloud-todo-create-task"]')
-  )
+  await control.command('waitFor', start, { visible: true, timeoutMs: 10_000 })
+  await control.command('clickWhenEnabled', start)
   await control.command(
     'waitFor',
     scoped('[data-testid="issue-conversation-drawers"][data-has-conversation="true"]')
@@ -140,18 +140,54 @@ export async function verifyCollaborationPersonalHome(
   )
 }
 
+/** Reopening the workbench can restore an expanded draft or mount a new, collapsed home. */
+export async function openPersonalHomeComposer(control, home) {
+  const toggle = `${home} [data-testid="personal-home-toggle-create"]`
+  await control.command('waitFor', toggle)
+  if ((await control.command('getAttribute', toggle, { value: 'aria-expanded' })) === 'false') {
+    await control.command('scrollIntoView', toggle)
+    await control.command('clickWhenEnabled', toggle, { visible: true })
+  }
+  await control.command('waitFor', `${toggle}[aria-expanded="true"]`)
+  await control.command('waitFor', `${home} [data-testid="personal-home-create"]:not([hidden])`, {
+    visible: true,
+  })
+}
+
+export async function verifyPersonalHomeComposerToggle(control, home) {
+  const toggle = `${home} [data-testid="personal-home-toggle-create"]`
+  const panel = `${home} [data-testid="personal-home-create"]`
+  await control.command('waitFor', `${toggle}[aria-expanded="false"]`, { visible: true })
+  await control.command('waitFor', `${panel}[hidden]`)
+  await control.command('waitFor', panel, { visible: false })
+  const target = await control.command('getAttribute', toggle, { value: 'aria-controls' })
+  assert.ok(target, 'The create control must identify its composer')
+  assert.equal(await control.command('getAttribute', panel, { value: 'id' }), target)
+  await openPersonalHomeComposer(control, home)
+  await control.command('waitFor', `${panel} [data-testid="personal-home-record-mode"]`, {
+    visible: true,
+  })
+  await control.command('clickWhenEnabled', toggle)
+  await control.command('waitFor', `${toggle}[aria-expanded="false"]`)
+  await control.command('waitFor', panel, { visible: false })
+}
+
 /** Recording stays inline on the personal collaboration home. */
 export async function openCollaborationIssueCreation(control, scoped) {
   await control.command(
     'click',
     inCollaborationSidebar('[data-testid="collaboration-primary-home"]')
   )
-  await control.command('waitFor', scoped('[data-testid="personal-home"]'))
-  const recordingMode = scoped('[data-testid="personal-home-record-mode"]')
+  const home = scoped('[data-testid="personal-home"]')
+  await openPersonalHomeComposer(control, home)
+  const recordingMode = `${home} [data-testid="personal-home-record-mode"]`
+  const firstIssue = `${home} [data-testid="collaboration-first-issue-starter"]`
+  await control.command('waitFor', `${recordingMode}, ${firstIssue}`, { visible: true })
   if (Number(await control.command('getElementCount', recordingMode)) > 0) {
-    await control.command('click', recordingMode)
+    await control.command('clickWhenEnabled', recordingMode)
+    await control.command('waitFor', `${recordingMode}[aria-selected="true"]`, { visible: true })
   } else {
-    await control.command('waitFor', scoped('[data-testid="collaboration-first-issue-starter"]'))
+    await control.command('waitFor', firstIssue, { visible: true })
   }
 }
 
@@ -266,6 +302,7 @@ async function verifyPersonalHomeStartWorkWithAssistants(control, { scoped, proj
     'waitFor',
     scoped('[data-testid="issue-conversation-drawers"][data-has-conversation="false"]')
   )
+  await openIssueLinkedTasks(control, scoped)
   const linkedTask = scoped(
     '[data-testid="cloud-todo-task-list"] [data-testid^="cloud-todo-open-task-conversation-"]'
   )

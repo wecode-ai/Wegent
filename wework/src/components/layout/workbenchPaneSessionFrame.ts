@@ -16,7 +16,6 @@ import {
 } from '@/features/workbench/runtimeTaskLifecycle'
 
 import { findRuntimeTask } from '@/features/workbench/workbenchRuntimeHelpers'
-import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
 
 import { projectRuntimeGoalContinuing, visibleRuntimeGoal } from '@/lib/runtime-goal'
 
@@ -52,6 +51,8 @@ export interface PaneSessionExternal {
   t: ReturnType<typeof useTranslation>['t']
   draftEditVersions: Map<string, number>
   currentRuntimeTask: RuntimeTaskAddress | null
+  inputScopeKey: string
+  projectId: number | null | undefined
   debugSnapshotEnabled: boolean
   presentationActive: boolean
   workbench: ReturnType<typeof useWorkbenchPaneContext>
@@ -93,24 +94,21 @@ export function createPaneSessionFrame(
   const queuedMessageScopeKey = currentRuntimeTask
     ? runtimeConversationKey(currentRuntimeTask)
     : null
-  const queueController = (() =>
-    currentRuntimeTask ? getRuntimeConversationQueueController(currentRuntimeTask) : null)()
-  const queuedMessageBusyBlocks = (() =>
-    queueController?.busyBlocks ?? new Map<string, RuntimeTaskLifecycleSnapshot | null>())()
-  const { messages: queuedMessages, paused: queuedMessagesPaused } = {
-    messages: currentRuntimeTask
-      ? getRuntimeConversationQueuedMessagesByKey(runtimeConversationKey(currentRuntimeTask))
-      : EMPTY_RUNTIME_QUEUED_MESSAGES,
-    paused: currentRuntimeTask
-      ? getRuntimeConversationQueuePausedByKey(runtimeConversationKey(currentRuntimeTask))
-      : false,
-  }
+  const queueController = currentRuntimeTask
+    ? getRuntimeConversationQueueController(currentRuntimeTask)
+    : null
+  const queuedMessageBusyBlocks =
+    queueController?.busyBlocks ?? new Map<string, RuntimeTaskLifecycleSnapshot | null>()
+  const queuedMessages = queuedMessageScopeKey
+    ? getRuntimeConversationQueuedMessagesByKey(queuedMessageScopeKey)
+    : EMPTY_RUNTIME_QUEUED_MESSAGES
+  const queuedMessagesPaused = queuedMessageScopeKey
+    ? getRuntimeConversationQueuePausedByKey(queuedMessageScopeKey)
+    : false
   const guidanceMessages = EMPTY_PANE_GUIDANCE_MESSAGES
   const codeCommentContexts = state.codeCommentContexts
   const browserAnnotationCommand = state.browserAnnotationCommand
-  const inputScopeKey = currentRuntimeTask
-    ? getRuntimeTaskChatScopeKey(currentRuntimeTask)
-    : projectChat.scopeKey
+  const { inputScopeKey, projectId } = external
   const attachmentState = external.attachmentState
   const addExistingAttachmentForScope = projectChat.addExistingAttachmentForScope
   const {
@@ -265,6 +263,7 @@ export function createPaneSessionFrame(
     codeCommentContexts,
     browserAnnotationCommand,
     inputScopeKey,
+    projectId,
     attachmentState,
     addExistingAttachmentForScope,
     addExistingAttachment,

@@ -29,7 +29,7 @@ pub async fn open_accepted_activity<T: MysqlTransaction>(
     let Some(execution) = reload_execution(transaction, execution_id).await? else {
         return Ok(None);
     };
-    if observed_start && execution.is_terminal() {
+    if execution.authorization_revoked() || (observed_start && execution.is_terminal()) {
         return Ok(None);
     }
     let project = execution.cloud_project_id.as_deref().unwrap_or_default();

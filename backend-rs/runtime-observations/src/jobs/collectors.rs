@@ -61,19 +61,32 @@ async fn collect_accounts(state: &ObservationJobState, context: &JobContext) -> 
 
 pub async fn collect_account(state: &ObservationJobState, owner: i64) -> Result<bool> {
     let mysql = &state.observations.mysql;
-    let claim = command(mysql, owner, &json!({"action":"claim"})).await?;
-    if claim["lease"].is_null() {
-        return Ok(false);
-    }
-    match collect_source(state, owner, &claim).await {
-        Ok(result) if result["accepted"] == true => Ok(result["collected"] != false),
-        _ => {
-            // The RPC may have committed before its acknowledgement was lost.
-            // A failed lease fence must not overwrite that successful commit.
-            let _ = command(mysql, owner, &json!({"action":"fail","observationId":claim["observation"]["id"],"leaseId":claim["lease"]["id"],"errorCode":"connection_host_unavailable","retryAfterMs":30_000})).await;
-            Ok(false)
+    let started = std::time::Instant::now();
+    let mut collected = false;
+    // Commit the fast status page before continuing a due, independently fenced detail page.
+    for _ in 0..8 {
+        let claim = command(mysql, owner, &json!({"action":"claim"})).await?;
+        if claim["lease"].is_null() {
+            break;
+        }
+        match collect_source(state, owner, &claim).await {
+            Ok(result) if result["accepted"] == true => {
+                collected |= result["collected"] != false;
+                if result["continueCollection"] != true
+                    || started.elapsed() >= Duration::from_secs(15)
+                {
+                    break;
+                }
+            }
+            _ => {
+                // The RPC may have committed before its acknowledgement was lost.
+                // A failed lease fence must not overwrite that successful commit.
+                let _ = command(mysql, owner, &json!({"action":"fail","observationId":claim["observation"]["id"],"leaseId":claim["lease"]["id"],"errorCode":"connection_host_unavailable","retryAfterMs":30_000})).await;
+                break;
+            }
         }
     }
+    Ok(collected)
 }
 
 async fn collect_source(state: &ObservationJobState, owner: i64, claim: &Value) -> Result<Value> {

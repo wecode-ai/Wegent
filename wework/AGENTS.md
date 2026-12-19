@@ -67,6 +67,7 @@ Wework and shared packages prohibit product-level React useEffect. Only the exac
 - Find reusable controls in the [component catalog](../docs/zh/wework/component-library.md) ([English](../docs/en/wework/component-library.md)). Run `pnpm --filter wework storybook` for examples; add stories for new public controls and keep the catalog current.
 
 - Before changing Wework UI or interaction behavior, read and follow [`DESIGN.md`](DESIGN.md). It is the source of truth for product-level visual, interaction, accessibility, and responsive-design decisions.
+- Before designing or changing a Wework frontend feature, consult the relevant [Apple Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/) topics and use them to resolve the design questions raised by the feature. Apply the guidance through the [principles and decision order in `DESIGN.md`](DESIGN.md#11-apple-human-interface-guidelines).
 - Follow the shared [page data loading and error isolation rules](../frontend/AGENTS.md#page-data-loading-and-error-isolation), including for `packages/collaboration/`: active pages own their requests; unrelated pages never share a blocking loading or failure boundary.
 - Mobile is `<=767px`, tablet `768px–1023px`, desktop `>=1024px`. Split mobile and desktop components when layout or interaction differs materially; otherwise use responsive classes. Mobile controls must be at least `44px × 44px`.
 - Follow the Codex-derived, neutral-first visual system in `DESIGN.md`: grayscale surfaces, `14px` default desktop UI text, sparse hairlines and shadows, inverse-neutral primary actions, and blue only for focus, links, or narrow selection accents. Green and teal are restricted to semantic success/addition states and must never define product chrome or default actions.
@@ -119,6 +120,7 @@ inside its own surface can stay without a menu entry.
 
 - Use the local `@/hooks/useTranslation` wrapper for new Wework code.
 - Add new copy to the appropriate Wework namespace in both `src/i18n/locales/en/` and `src/i18n/locales/zh-CN/`; register a new namespace in `src/i18n/index.ts`.
+- Translate application errors at the user-facing boundary. Prefer a stable error code or status and provide a localized, operation-specific message for an unknown failure. Describe what failed and what the user can do next. Keep diagnostic messages in the existing diagnostic views and logs.
 
 ## User-facing navigation documentation
 
@@ -179,6 +181,7 @@ E2E tests use real backend requests. Do not skip, silently fail, or replace a fa
 
 - Design verification cases as a QA test plan before running them. For every changed behavior, cover the preconditions, environment and test data, exact steps, expected results, negative and recovery paths, and cleanup. Record the actual result and retain reproducible evidence for failures and critical-path success.
 - Changes to a core user flow must add or update automated E2E regression coverage in the same change. Treat task creation and launch, agent interaction, local-runtime lifecycle, permissions, and failure recovery as core flows when they are affected.
+- Declare a resource budget for every executable desktop E2E checkpoint. Track MySQL statement counts and rows examined independently, including background synchronization. Estimate database work when authoring a case and calibrate it against CI evidence. See [desktop E2E database budgets](../docs/en/wework/developer-guide/wework-performance-diagnostics.md#desktop-e2e-database-budgets).
 - Add Wework E2E regression cases under `e2e/desktop/` and integrate them with the existing desktop runner so the GitHub desktop E2E jobs execute them. Do not place desktop regressions behind standalone local-only entry points.
 - Keep `no-undef` enabled for desktop E2E JavaScript. Declare supported Node/browser globals in the central ESLint configuration; do not suppress missing local references when refactoring checkpoint helpers.
 - Reuse the existing `e2e:desktop` command and its established CI variants. Do not add a package script or GitHub Actions command for each scenario; extend the desktop runner or its scenario discovery instead. Add a new command only when the test requires a genuinely different CI environment or job boundary.
@@ -215,34 +218,34 @@ E2E tests use real backend requests. Do not skip, silently fail, or replace a fa
 
 ## Real desktop verification
 
-Any Wework UI, Electron host command, local-runtime, IPC, or desktop integration behavior change requires isolated real-Electron verification in addition to unit and E2E tests. A browser-only or mocked run is not sufficient. Use `scripts/ai-verify.mjs`; do not drive a personal Wework window, external Chrome, or browser plug-ins.
+Any Wework UI, Electron host command, local-runtime, IPC, or desktop integration behavior change requires isolated real-Electron verification in addition to unit and E2E tests. A browser-only or mocked run is not sufficient. Use `wework:control` (also available as `ai:verify`) to control the isolated app via `scripts/ai-verify.mjs`. Do not drive a personal Wework window, external Chrome, or browser plug-ins.
 
 ```bash
-pnpm --filter wework ai:verify start
-pnpm --filter wework ai:verify start --packaged true
-pnpm --filter wework ai:verify snapshot --session <session-path>
-pnpm --filter wework ai:verify debug --session <session-path>
-pnpm --filter wework ai:verify active-element --session <session-path>
-pnpm --filter wework ai:verify click --session <session-path> --selector '[data-testid="..."]'
-pnpm --filter wework ai:verify click-at --session <session-path> --value '{"x":640,"y":360}'
-pnpm --filter wework ai:verify click-then-macrotask --session <session-path> --selector '[data-testid="..."]' --target '[data-testid="..."]'
-pnpm --filter wework ai:verify drag --session <session-path> --selector '[data-testid="..."]' --target '[data-testid="..."]'
-pnpm --filter wework ai:verify fill --session <session-path> --selector '[data-testid="..."]' --value '...'
-pnpm --filter wework ai:verify hover --session <session-path> --selector '[data-testid="..."]'
-pnpm --filter wework ai:verify pointer-move --session <session-path> --selector 'body'
-pnpm --filter wework ai:verify seed-local-project --session <session-path> --value '{"name":"AI Verify","path":"/absolute/workspace/path"}'
-pnpm --filter wework ai:verify reload --session <session-path>
-pnpm --filter wework ai:verify wait-for --session <session-path> --selector 'body' --text '<expected post-reload text>'
-pnpm --filter wework ai:verify wait-for --session <session-path> --selector '[data-testid="..."]' --text '...'
-pnpm --filter wework ai:verify capture --session <session-path> --output <png-path>
-pnpm --filter wework ai:verify request-close --session <session-path>
-pnpm --filter wework ai:verify close-to-tray --session <session-path>
-pnpm --filter wework ai:verify stop --session <session-path>
+pnpm --filter wework wework:control start
+pnpm --filter wework wework:control start --packaged true
+pnpm --filter wework wework:control snapshot --session <session-path>
+pnpm --filter wework wework:control debug --session <session-path>
+pnpm --filter wework wework:control active-element --session <session-path>
+pnpm --filter wework wework:control click --session <session-path> --selector '[data-testid="..."]'
+pnpm --filter wework wework:control click-at --session <session-path> --value '{"x":640,"y":360}'
+pnpm --filter wework wework:control click-then-macrotask --session <session-path> --selector '[data-testid="..."]' --target '[data-testid="..."]'
+pnpm --filter wework wework:control drag --session <session-path> --selector '[data-testid="..."]' --target '[data-testid="..."]'
+pnpm --filter wework wework:control fill --session <session-path> --selector '[data-testid="..."]' --value '...'
+pnpm --filter wework wework:control hover --session <session-path> --selector '[data-testid="..."]'
+pnpm --filter wework wework:control pointer-move --session <session-path> --selector 'body'
+pnpm --filter wework wework:control seed-local-project --session <session-path> --value '{"name":"AI Verify","path":"/absolute/workspace/path"}'
+pnpm --filter wework wework:control reload --session <session-path>
+pnpm --filter wework wework:control wait-for --session <session-path> --selector 'body' --text '<expected post-reload text>'
+pnpm --filter wework wework:control wait-for --session <session-path> --selector '[data-testid="..."]' --text '...'
+pnpm --filter wework wework:control capture --session <session-path> --output <png-path>
+pnpm --filter wework wework:control request-close --session <session-path>
+pnpm --filter wework wework:control close-to-tray --session <session-path>
+pnpm --filter wework wework:control stop --session <session-path>
 ```
 
-- `start` prepares and launches Electron directly from the source application directory, waits for the WebView, creates an isolated executor home, links local Codex authentication only for that session, and gives the app its own stdio-managed executor child. `start --packaged true` builds the app bundle before launching it; use that mode only when validating packaged resources or macOS application identity.
+- `start` prepares and launches Electron directly from the source application directory, waits for the WebView, creates an isolated executor home, and gives the app its own stdio-managed executor child. `start --packaged true` builds the app bundle before launching it; use that mode only when validating packaged resources or macOS application identity.
 - Use `start --codex-home-initialization true` to verify the first-run Codex migration flow with a session-local native Codex home and synthetic authentication; it does not read or modify personal Codex credentials.
-- Session files and credentials are secrets: never print their contents. Always stop the session; it removes the auth link and terminates the isolated process group.
+- Session files and credentials are secrets: never print their contents. Always stop the session; it cleans up the session and terminates the isolated process group.
 - Begin with `snapshot`, use existing `data-testid` selectors, and assert a visible text or stable element after each critical action.
 - Use `seed-local-project` only to establish an isolated local-project fixture when a native folder picker would block automation. `reload` waits for the new control client to reconnect; always follow it with `wait-for` so the expected post-reload UI state is asserted.
 - Prefer selector-based actions. Use `click-at` only for visible controls that cannot expose a stable selector, including controls inside open shadow roots, and retain a screenshot showing the target coordinates.

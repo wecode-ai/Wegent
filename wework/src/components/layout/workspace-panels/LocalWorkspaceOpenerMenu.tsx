@@ -1,11 +1,9 @@
 import { useTranslation } from '@/hooks/useTranslation'
-import { fileManagerAppLabel, terminalAppLabel } from '@/lib/file-manager'
 import {
-  prioritizeWorkspaceOpener,
-  visibleOpenersForPlatform,
-  type LocalWorkspaceOpenerDef,
+  localWorkspaceOpenerLabel,
   type LocalWorkspaceOpenerId,
 } from '@/lib/local-workspace-openers'
+import type { LocalWorkspaceOpenerAvailability } from '@/lib/local-terminal'
 import { getPlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import {
@@ -17,9 +15,18 @@ import {
 } from '@wegent/collaboration/controls/MenuParts'
 import { controlOption, controlPopup } from '@wegent/collaboration/controls/recipes'
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
-import type { TFunction } from 'i18next'
-import { ChevronDown, Code2, Folder, Monitor, Plus, SquareTerminal } from 'lucide-react'
+import {
+  Check,
+  ChevronDown,
+  Code2,
+  Folder,
+  Monitor,
+  Plus,
+  Settings2,
+  SquareTerminal,
+} from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
+import { Tooltip } from '@/components/ui/tooltip'
 
 interface LocalWorkspaceOpenerPickerProps {
   ariaLabel: string
@@ -30,10 +37,10 @@ interface LocalWorkspaceOpenerPickerProps {
   buttonClassName: string
   preferredPlacement?: 'above' | 'below'
   align?: 'start' | 'end'
-  availability: Record<LocalWorkspaceOpenerId, boolean | undefined>
-  preferredOpener: LocalWorkspaceOpenerId | null
-  labels?: Record<string, string | undefined>
+  catalog: readonly LocalWorkspaceOpenerAvailability[]
+  currentOpener: LocalWorkspaceOpenerId | null
   onChooseOther?: () => void | Promise<void>
+  onManage?: () => void
   onOpen?: () => void | Promise<void>
   onSelect: (opener: LocalWorkspaceOpenerId) => void | Promise<void>
 }
@@ -47,10 +54,10 @@ export function LocalWorkspaceOpenerPicker({
   buttonClassName,
   preferredPlacement = 'below',
   align = 'end',
-  availability,
-  preferredOpener,
-  labels,
+  catalog,
+  currentOpener,
   onChooseOther,
+  onManage,
   onOpen,
   onSelect,
 }: LocalWorkspaceOpenerPickerProps) {
@@ -76,10 +83,14 @@ export function LocalWorkspaceOpenerPicker({
     }
   }
 
-  const platform = getPlatform()
-  const openers = prioritizeWorkspaceOpener(visibleOpenersForPlatform(platform), preferredOpener)
-  const showChooseOther = platform === 'win' && onChooseOther != null
-
+  const openers = catalog
+    .filter(opener => opener.available)
+    .map(opener => ({
+      id: opener.id,
+      label: localWorkspaceOpenerLabel(opener, t),
+      iconDataUrl: opener.iconDataUrl,
+    }))
+  const showChooseOther = getPlatform() === 'win' && onChooseOther != null
   return (
     <>
       <Menu
@@ -114,26 +125,52 @@ export function LocalWorkspaceOpenerPicker({
           collisionPadding={8}
           className={cn(controlPopup, 'w-70')}
         >
-          {openers
-            .filter(opener => availability[opener.id] === true)
-            .map(opener => (
+          {openers.length > 0 && (
+            <div className="px-2.5 py-1 text-xs text-text-secondary">
+              {t('workbench.opener_preference_hint')}
+            </div>
+          )}
+          {openers.map(opener => (
+            <MenuItem
+              key={opener.id}
+              value={opener.id}
+              aria-current={opener.id === currentOpener || undefined}
+              render={<button type="button" />}
+              data-testid={optionTestIdPrefix ? optionTestIdPrefix + '-' + opener.id : undefined}
+              onSelect={() => {
+                setOpen(false)
+                return onSelect(opener.id)
+              }}
+              className={controlOption}
+            >
+              <LocalWorkspaceOpenerIcon
+                opener={opener.id}
+                iconDataUrl={opener.iconDataUrl}
+                className="h-4 w-4 shrink-0"
+              />
+              <Tooltip label={opener.label ?? ''} onlyWhenTruncated="not-full">
+                <span className="min-w-0 flex-1 truncate">{opener.label}</span>
+              </Tooltip>
+              {opener.id === currentOpener && (
+                <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+              )}
+            </MenuItem>
+          ))}
+          {onManage != null && (
+            <>
+              {openers.length > 0 && <MenuSeparator className="my-1 h-px bg-border" />}
               <MenuItem
-                key={opener.id}
-                value={opener.id}
+                value="manage-openers"
                 render={<button type="button" />}
-                data-testid={optionTestIdPrefix ? optionTestIdPrefix + '-' + opener.id : undefined}
-                onSelect={() => {
-                  setOpen(false)
-                  return onSelect(opener.id)
-                }}
+                data-testid="open-local-workspace-manage-button"
+                onSelect={onManage}
                 className={controlOption}
               >
-                <LocalWorkspaceOpenerIcon opener={opener.id} className="h-4 w-4 shrink-0" />
-                <span className="min-w-0 flex-1 truncate">
-                  {openerDisplayLabel(opener, t, labels)}
-                </span>
+                <Settings2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {t('workbench.opener_manage')}
               </MenuItem>
-            ))}
+            </>
+          )}
           {showChooseOther && (
             <>
               <MenuSeparator className="my-1 h-px bg-border" />
@@ -164,27 +201,27 @@ export function LocalWorkspaceOpenerPicker({
   )
 }
 
-function openerDisplayLabel(
-  opener: LocalWorkspaceOpenerDef,
-  t: TFunction,
-  labels?: Record<string, string | undefined>
-): string {
-  if (opener.id === 'file-manager') return fileManagerAppLabel(t)
-  if (opener.id === 'terminal') return terminalAppLabel(t)
-  return labels?.[opener.id] ?? opener.label
-}
-
 export function LocalWorkspaceOpenerIcon({
   opener,
+  iconDataUrl,
   className,
 }: {
   opener: LocalWorkspaceOpenerId
+  iconDataUrl?: string
   className?: string
 }) {
   const wrapperClassName = cn(
     'inline-flex items-center justify-center overflow-hidden rounded-md border border-border/50 shadow-sm wework:border-black/5',
     className
   )
+
+  if (iconDataUrl) {
+    return (
+      <span className={cn(wrapperClassName, 'bg-background')} aria-hidden="true">
+        <img src={iconDataUrl} alt="" className="h-full w-full object-contain" draggable={false} />
+      </span>
+    )
+  }
 
   if (opener === 'vscode' || opener === 'vscode-insiders') {
     const color = opener === 'vscode' ? '#1f7fbf' : '#4aa99d'
@@ -202,6 +239,14 @@ export function LocalWorkspaceOpenerIcon({
     )
   }
 
+  if (opener === 'vscodium') {
+    return (
+      <span className={cn(wrapperClassName, 'bg-[#f2f7fb]')} aria-hidden="true">
+        <Code2 className="h-3.5 w-3.5 text-[#0f76c7]" />
+      </span>
+    )
+  }
+
   return (
     <span className={cn(wrapperClassName, openerIconBackground(opener))} aria-hidden="true">
       {openerIconContent(opener)}
@@ -213,6 +258,16 @@ function openerIconBackground(opener: LocalWorkspaceOpenerId): string {
   switch (opener) {
     case 'cursor':
       return 'bg-[#505050] text-white'
+    case 'zed':
+      return 'bg-[#303641] text-white'
+    case 'neovide':
+      return 'bg-[#334155] text-white'
+    case 'rex':
+      return 'bg-[#111827] text-white'
+    case 'emacs':
+      return 'bg-[#6d4b9b] text-white'
+    case 'macvim':
+      return 'bg-[#2f7d4e] text-white'
     case 'sublime-text':
       return 'bg-[#5b5f64] text-[#ffb64a]'
     case 'windsurf':
@@ -234,7 +289,19 @@ function openerIconBackground(opener: LocalWorkspaceOpenerId): string {
     case 'android-studio':
       return 'bg-white text-[#3f82f8]'
     case 'intellij-idea':
+    case 'pycharm':
+    case 'webstorm':
+    case 'goland':
+    case 'clion':
+    case 'rider':
+    case 'phpstorm':
       return 'bg-gradient-to-br from-[#ff6b3d] via-[#d642e9] to-[#2f7df6] text-white'
+    case 'visual-studio':
+      return 'bg-[#6d3fb3] text-white'
+    case 'bbedit':
+      return 'bg-[#4f5c66] text-white'
+    case 'nova':
+      return 'bg-[#6f58c9] text-white'
     default:
       return 'bg-[#f2f7fb] text-[#007ACC]'
   }
@@ -244,6 +311,7 @@ function openerIconContent(opener: LocalWorkspaceOpenerId): ReactNode {
   switch (opener) {
     case 'file-manager':
       return <Folder className="h-3.5 w-3.5" />
+    case 'rex':
     case 'terminal':
     case 'cmd':
     case 'powershell':
@@ -254,6 +322,13 @@ function openerIconContent(opener: LocalWorkspaceOpenerId): ReactNode {
     case 'xcode':
     case 'android-studio':
     case 'intellij-idea':
+    case 'pycharm':
+    case 'webstorm':
+    case 'goland':
+    case 'clion':
+    case 'rider':
+    case 'phpstorm':
+    case 'visual-studio':
       return <Monitor className="h-3.5 w-3.5" />
     case 'cursor':
     case 'sublime-text':

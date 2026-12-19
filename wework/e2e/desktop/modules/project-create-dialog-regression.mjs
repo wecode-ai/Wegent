@@ -4,6 +4,7 @@ import {
   reloadMainWindow,
   revealCollaborationSidebarElement,
 } from './workspace-flows.mjs'
+import { collectCleanupErrors } from './cleanup.mjs'
 import { openProjectBoard } from './collaboration-board-personal-view.mjs'
 import { getSingleElementMetrics } from './conversation-layout.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
@@ -244,14 +245,7 @@ async function withProjectCreationAgents(request, workspace, verify) {
     }
     await verify(resources)
   } finally {
-    const failures = []
-    for (const cleanup of cleanups.reverse()) {
-      try {
-        await cleanup()
-      } catch (error) {
-        failures.push(error)
-      }
-    }
+    const failures = await collectCleanupErrors(cleanups.reverse())
     if (failures.length)
       throw new AggregateError(failures, 'Project creation agents cleanup failed')
   }
@@ -391,7 +385,6 @@ async function verifyGroupConfigurationDraft(control, scoped, workspace, agents)
   await revealCollaborationSidebarElement(control, actions)
   await control.command('click', actions)
   await control.command('click', testId('collaboration-workspace-nav-create-project'))
-  await control.command('click', testId('collaboration-workspace-nav-create-blank-project'))
   await control.command('waitFor', DIALOG, { visible: true })
   const nameInput = scoped(testId('collaboration-project-name-input'))
   const draftName = `Group configuration draft ${process.pid}`
@@ -462,7 +455,7 @@ async function verifyGroupConfigurationDraft(control, scoped, workspace, agents)
   await control.command('click', back)
   await assertDraftRetained()
   await control.command('click', scoped(testId('collaboration-project-create-add-collaborator')))
-  await control.command('click', testId('collaboration-project-create-collaborator-tab-groups'))
+  await control.command('click', testId('collaboration-project-create-collaborator-tab-agents'))
   const menuEntry = `${MENU} ${testId('collaboration-project-create-new-group')}`
   await control.command('waitFor', `${menuEntry}:not(:disabled)`, { visible: true })
   await control.command('nativePress', menuEntry, { key: 'Enter' })
@@ -521,7 +514,7 @@ export async function verifyProjectCreateDialogUi(control, scoped) {
       scoped(testId('collaboration-project-create-confirm'))
     )
     const advanced = scoped(testId('collaboration-project-create-advanced'))
-    assert.match(await control.command('getText', advanced), /说明、任务来源/)
+    assert.match(await control.command('getText', advanced), /说明、事项来源/)
     assert.equal(
       await control.command('getAttribute', advanced, { value: 'aria-expanded' }),
       'false'
@@ -604,13 +597,22 @@ export async function verifyProjectCreateDialogUi(control, scoped) {
     await control.command('waitFor', MENU, { visible: true })
     await assertCollaboratorMenuBounds(control)
     await assertCollaboratorAccessibilityIsolation('open', true)
-    await assertCollaboratorSearchLayout()
+    await assertCollaboratorSearchLayout(control)
     const collaboratorMenuSide = await control.command('getAttribute', MENU, { value: 'data-side' })
     assert.match(collaboratorMenuSide, /^(top|bottom)$/)
+    assert.equal(
+      Number(
+        await control.command(
+          'getElementCount',
+          testId('collaboration-project-create-collaborator-tab-groups')
+        )
+      ),
+      0,
+      'Project collaborators must expose leaders under agents without a separate team tab'
+    )
     for (const [category, emptyText] of [
       ['members', '当前分组暂无其他可添加人员。'],
       ['agents', '暂无其他可添加的智能体。'],
-      ['groups', '暂无其他可添加的小组。'],
     ]) {
       await control.command(
         'click',

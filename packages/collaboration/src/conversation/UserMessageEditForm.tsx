@@ -2,6 +2,7 @@ import { Button as ControlButton } from '../markdown/Button'
 import { useFocusRequest } from '../dom-events'
 import { useRef, useState } from 'react'
 import type { PluginReference } from '@wegent/chat-core/plugin-reference'
+import { ComposerSendButton } from '../composer/ComposerSendButton'
 import { ComposerTextInput } from '../composer/ComposerTextInput'
 import type { ComposerEditorServices } from '../composer/ComposerEditorServices'
 import type { ComposerTransferServices } from '../composer/useComposerTransfers'
@@ -12,6 +13,8 @@ export function UserMessageEditForm({
   transferServices,
   onOpenMentionPlugin,
   initialContent,
+  correction = false,
+  allowEmpty = false,
   submitting,
   onCancel,
   onSubmit,
@@ -20,6 +23,8 @@ export function UserMessageEditForm({
   transferServices?: ComposerTransferServices
   onOpenMentionPlugin?: (reference: PluginReference) => void
   initialContent: string
+  correction?: boolean
+  allowEmpty?: boolean
   submitting: boolean
   onCancel?: () => void
   onSubmit?: (content: string) => Promise<boolean | void> | boolean | void
@@ -28,18 +33,22 @@ export function UserMessageEditForm({
   const [draft, setDraft] = useState(initialContent)
   const textareaRef = useRef<HTMLElement | null>(null)
   const trimmedDraft = draft.trim()
-  const submitDisabled = submitting || trimmedDraft.length === 0
+  const submitDisabled = submitting || (!allowEmpty && trimmedDraft.length === 0)
 
   useFocusRequest(textareaRef)
 
-  const submit = () => {
-    if (submitDisabled) return
-    void onSubmit?.(trimmedDraft)
+  const submit = (value: string) => {
+    if (!submitting && (allowEmpty || value.trim())) void onSubmit?.(value)
   }
 
   return (
-    <div
+    <form
       data-testid="edit-user-message-form"
+      onSubmit={event => {
+        event.preventDefault()
+        event.stopPropagation()
+        submit(draft)
+      }}
       className="w-[min(560px,80vw)] max-w-full rounded-2xl bg-muted px-3 py-2 text-base leading-5 text-text-primary"
     >
       <ComposerTextInput
@@ -50,10 +59,8 @@ export function UserMessageEditForm({
         testId="edit-user-message-textarea"
         value={draft}
         onChange={setDraft}
-        onSubmit={value => {
-          if (!submitting && value.trim()) void onSubmit?.(value.trim())
-        }}
-        canSend={trimmedDraft.length > 0}
+        onSubmit={submit}
+        canSend={allowEmpty || trimmedDraft.length > 0}
         disabled={submitting}
         placeholder=""
         rows={2}
@@ -77,16 +84,12 @@ export function UserMessageEditForm({
         >
           {t('message_edit.cancel')}
         </ControlButton>
-        <ControlButton variant="primary" size="sm"
-          type="button"
-          data-testid="submit-edit-user-message-button"
+        <ComposerSendButton
+          testId="submit-edit-user-message-button"
+          label={t(correction ? 'message_edit.send_correction' : 'message_edit.send')}
           disabled={submitDisabled}
-          onClick={submit}
-          className="flex h-8 items-center justify-center rounded-md bg-primary px-3 text-base font-medium text-primary-contrast hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {t('message_edit.send')}
-        </ControlButton>
+        />
       </div>
-    </div>
+    </form>
   )
 }

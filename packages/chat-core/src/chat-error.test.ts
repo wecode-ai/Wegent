@@ -139,6 +139,37 @@ describe("parseChatError", () => {
     expect(parsed.type).toBe("model_service_connection_error");
   });
 
+  test.each([
+    [
+      'unexpected status 400 Bad Request: {"error":{"type":"invalid_request_error","message":"No tool output found for tool call call_1."}}',
+      "invalid_message_history",
+    ],
+    [
+      "Failed to deserialize the JSON body into the target type: input[3].content: invalid type",
+      "invalid_message_history",
+    ],
+    [
+      "Invalid 'input[0].id': 'fc_old'. Expected an ID that begins with 'ctc'.",
+      "invalid_message_history",
+    ],
+    [
+      "Failed to deserialize the JSON body into the target type: temperature: invalid type",
+      "model_unavailable",
+    ],
+    ["504 Gateway Timeout", "timeout_error"],
+  ])("classifies a model request failure by its cause", (error, type) => {
+    expect(parseChatError(error, "llm_error").type).toBe(type);
+  });
+
+  test.each([
+    ["model_unavailable", "invalid_message_history"],
+    ["provider_error", "invalid_message_history"],
+    ["timeout_error", "timeout_error"],
+  ])("handles history diagnostics inside structured %s", (code, type) => {
+    const error = "No tool output found for tool call call_1.";
+    expect(parseChatError(error, "llm_error", { code }).type).toBe(type);
+  });
+
   test.each([180, 30])(
     "classifies the %ss progress watchdog without blaming the provider",
     (seconds) => {
@@ -168,6 +199,15 @@ describe("parseChatError", () => {
     ["Executor failed: connection reset", "network_error"],
     ["Executor start failed", "executor_start_failed"],
     ["Executor not logged in", "authentication_expired"],
+    [
+      'unexpected status 401 Unauthorized: {"detail":"Missing authentication credentials"}',
+      'authentication_expired',
+    ],
+    ['401 Unauthorized', 'forbidden'],
+    [
+      'unexpected status 401 Unauthorized: {"detail":"Could not validate credentials"}',
+      "authentication_expired",
+    ],
     ["Internal server error from executor", "internal_error"],
     ["unknown error", "generic_error"],
     ["constructor", "generic_error"],
@@ -193,6 +233,16 @@ describe("parseChatError", () => {
       "model_unavailable",
     );
   });
+
+  test.each(['forbidden', 'model_unavailable', 'provider_error'])(
+    'keeps a missing credential diagnostic inside a %s response',
+    code => {
+      expect(
+        parseChatError('401 Unauthorized: Missing authentication credentials', 'llm_error', { code })
+      ).toMatchObject({ type: 'authentication_expired', category: 'access', retryPolicy: 'after_change' })
+      expect(parseChatError('403 Forbidden', code).type).toBe(code)
+    }
+  )
 
   test("lets a specific backend type outrank generic metadata", () => {
     expect(

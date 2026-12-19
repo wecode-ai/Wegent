@@ -11,7 +11,8 @@ fn normalize_user_message_presentation(payload: &mut Value) -> Result<(), AppIpc
         .get("content")
         .and_then(Value::as_str)
         .ok_or_else(invalid)?;
-    if content.trim().is_empty() && normalized_attachments(payload.get("attachments")).is_empty() {
+    if content.trim().is_empty() && normalized_attachments(payload.get("attachments"), 0).is_empty()
+    {
         return Err(invalid());
     }
     let client = ["clientUserMessageId", "client_user_message_id"]
@@ -50,10 +51,10 @@ fn user_message_presentation(payload: &Value) -> Option<Value> {
         .get("message")
         .or_else(|| payload.get("content"))
         .and_then(Value::as_str)
-        .map(str::trim)
         .unwrap_or_default();
-    let attachments = normalized_attachments(payload.get("attachments"));
-    if content.is_empty() && attachments.is_empty() {
+    let created_at = timestamp_ms_field(payload, "createdAt").unwrap_or_else(now_ms);
+    let attachments = normalized_attachments(payload.get("attachments"), created_at);
+    if content.trim().is_empty() && attachments.is_empty() {
         return None;
     }
     let references = local_presentation_reference_descriptors(content);
@@ -65,7 +66,7 @@ fn user_message_presentation(payload: &Value) -> Option<Value> {
         "clientUserMessageId": client_user_message_id,
         "content": content,
         "attachments": attachments,
-        "createdAt": timestamp_ms_field(payload, "createdAt").unwrap_or_else(now_ms),
+        "createdAt": created_at,
         "ensureVisible": true,
         "references": references,
         "source": source,
@@ -73,7 +74,54 @@ fn user_message_presentation(payload: &Value) -> Option<Value> {
     if bool_field(payload, "restoreUserMessageContent") == Some(true) {
         presentation["restoreContent"] = json!(true);
     }
+    // A guidance correction continues the conversation without becoming
+    // another visible user message: the corrected guidance row represents it.
+    if guidance_correction(payload).is_some() {
+        presentation["suppressUserMessage"] = json!(true);
+    }
     Some(presentation)
+}
+
+fn guidance_correction(payload: &Value) -> Option<&Value> {
+    payload
+        .get("guidanceCorrection")
+        .or_else(|| payload.get("guidance_correction"))
+        .filter(|value| value.is_object())
+}
+
+/// Keep a corrected guidance row in its original position. The continuation
+/// turn runs from the revised content, while the visible guidance message
+/// stays a single row that reports the correction.
+fn apply_guidance_correction_presentation(runtime_handle: &mut Value, payload: &Value) {
+    let Some(correction) = guidance_correction(payload) else {
+        return;
+    };
+    let Some(client_guidance_id) = string_field(correction, "clientGuidanceId")
+        .or_else(|| string_field(correction, "client_guidance_id"))
+    else {
+        return;
+    };
+    let content = raw_string_field(correction, "content").unwrap_or_default();
+    let attachments = normalized_attachments(payload.get("attachments"), now_ms());
+    let Some(presentations) = runtime_handle
+        .get_mut("userMessagePresentations")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    let Some(presentation) = presentations.iter_mut().find(|presentation| {
+        string_field(presentation, "clientUserMessageId")
+            .or_else(|| string_field(presentation, "client_user_message_id"))
+            .as_deref()
+            == Some(client_guidance_id.as_str())
+    }) else {
+        return;
+    };
+    presentation["content"] = json!(content);
+    presentation["attachments"] = json!(attachments);
+    presentation["restoreContent"] = json!(true);
+    presentation["runtimeGuidance"] = json!(true);
+    presentation["ensureVisible"] = json!(false);
 }
 
 #[cfg(test)]
@@ -154,6 +202,29 @@ fn attach_user_message_presentations_for_page(
                 .as_deref()
                 == Some(client_user_message_id.as_str())
         });
+        if bool_field(&presentation, "suppressUserMessage") == Some(true) {
+            let suppressed_index = message_index.or_else(|| {
+                // The send identity can stay unbound when a turn exposes a
+                // single prompt and the presentation has not been rebound yet.
+                let turn_id = string_field(&presentation, "turnId")
+                    .or_else(|| string_field(&presentation, "turn_id"))?;
+                let mut candidates = messages.iter().enumerate().filter(|(_, message)| {
+                    string_field(message, "role").as_deref() == Some("user")
+                        && string_field(message, "turnId")
+                            .or_else(|| string_field(message, "turn_id"))
+                            .or_else(|| string_field(message, "subtaskId"))
+                            .or_else(|| string_field(message, "subtask_id"))
+                            .as_deref()
+                            == Some(turn_id.as_str())
+                });
+                let first = candidates.next().map(|(index, _)| index)?;
+                candidates.next().is_none().then_some(first)
+            });
+            if let Some(index) = suppressed_index {
+                messages[index]["suppressedUserMessage"] = json!(true);
+            }
+            continue;
+        }
         let message_index = match message_index {
             Some(index) => index,
             None if bool_field(&presentation, "ensureVisible") == Some(true)
@@ -165,13 +236,15 @@ fn attach_user_message_presentations_for_page(
                     has_more_after,
                 ) =>
             {
-                let content = string_field(&presentation, "content").unwrap_or_default();
-                let attachments = normalized_attachments(presentation.get("attachments"));
+                let content = raw_string_field(&presentation, "content").unwrap_or_default();
+                let created_at = timestamp_ms_field(&presentation, "createdAt");
+                let attachments = normalized_attachments(
+                    presentation.get("attachments"),
+                    created_at.unwrap_or_default(),
+                );
                 if content.trim().is_empty() && attachments.is_empty() {
                     continue;
                 }
-                let created_at =
-                    timestamp_ms_field(&presentation, "createdAt").unwrap_or_else(now_ms);
                 let turn_id = string_field(&presentation, "turnId")
                     .or_else(|| string_field(&presentation, "turn_id"));
                 let index = turn_id
@@ -187,6 +260,7 @@ fn attach_user_message_presentations_for_page(
                         })
                     })
                     .or_else(|| {
+                        let created_at = created_at?;
                         messages.iter().position(|message| {
                             timestamp_ms_field(message, "createdAt").is_some_and(|message_at| {
                                 message_at > created_at
@@ -210,7 +284,7 @@ fn attach_user_message_presentations_for_page(
                     "role": "user",
                     "content": content,
                     "status": "done",
-                    "createdAt": created_at,
+                    "createdAt": created_at.unwrap_or_default(),
                     "source": presentation.get("source").cloned(),
                 });
                 if !attachments.is_empty() {
@@ -226,13 +300,19 @@ fn attach_user_message_presentations_for_page(
             None => continue,
         };
         let message = &mut messages[message_index];
-        let content = string_field(message, "content").unwrap_or_default();
-        let presentation_content = string_field(&presentation, "content").unwrap_or_default();
-        let attachments = normalized_attachments(presentation.get("attachments"));
+        let content = raw_string_field(message, "content").unwrap_or_default();
+        let presentation_content = raw_string_field(&presentation, "content").unwrap_or_default();
+        let created_at = timestamp_ms_field(&presentation, "createdAt")
+            .or_else(|| timestamp_ms_field(message, "createdAt"))
+            .unwrap_or_default();
+        let attachments = normalized_attachments(presentation.get("attachments"), created_at);
         // Provider input is an execution projection, not the user's presentation.
         // Restore native references even when the host routes a plugin to CLI text.
-        let restore_content = bool_field(&presentation, "restoreContent") == Some(true)
-            || user_presentation_restores_content(&presentation_content, !attachments.is_empty());
+        let restore_content = user_presentation_restores_content(
+            &presentation,
+            &presentation_content,
+            !attachments.is_empty(),
+        );
         let references = presentation
             .get("references")
             .and_then(Value::as_array)
@@ -240,6 +320,9 @@ fn attach_user_message_presentations_for_page(
             .map(|references| presentation_reference_ranges(references, &content))
             .unwrap_or_default();
         if let Some(message) = message.as_object_mut() {
+            if bool_field(&presentation, "runtimeGuidance") == Some(true) {
+                message.insert("runtimeGuidance".to_owned(), json!(true));
+            }
             if restore_content {
                 message.insert("content".to_owned(), Value::String(presentation_content));
                 message.remove("presentationReferences");
@@ -260,8 +343,13 @@ fn attach_user_message_presentations_for_page(
     }
 }
 
-fn user_presentation_restores_content(content: &str, has_attachments: bool) -> bool {
-    has_attachments
+fn user_presentation_restores_content(
+    presentation: &Value,
+    content: &str,
+    has_attachments: bool,
+) -> bool {
+    bool_field(presentation, "restoreContent") == Some(true)
+        || has_attachments
         || local_presentation_reference_descriptors(content)
             .iter()
             .any(|reference| {
@@ -341,7 +429,7 @@ fn presentation_reference_ranges(references: &[Value], content: &str) -> Vec<Val
         let token_start = find_complete_presentation_token(tail, &token);
         let rich_reference = format!("[{token}]({href})");
         if let Some(rich_start) = tail.find(&rich_reference) {
-            if token_start.map_or(true, |start| rich_start <= start) {
+            if token_start.is_none_or(|start| rich_start <= start) {
                 offset += rich_start + rich_reference.len();
                 continue;
             }

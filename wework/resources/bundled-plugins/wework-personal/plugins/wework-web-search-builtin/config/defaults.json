@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "default_provider": "searxng",
+  "providers": {
+    "searxng": {
+      "name": "SearXNG",
+      "adapter": "searxng",
+      "base_url": "http://localhost:8080/search",
+      "auth": { "mode": "none" },
+      "timeout_seconds": 30,
+      "max_results": 10
+    }
+  }
+}

@@ -9,10 +9,13 @@
 //! keeps the rows whose retry is due. Source schedules the drain with
 //! `_schedule_background_task`, after the heartbeat has been persisted.
 
-use brz_mysql::MysqlRow;
+use brz_mysql::{Mysql, MysqlResult, MysqlRow};
 use chrono::NaiveDateTime;
+use std::collections::BTreeSet;
 
 use crate::PluginState;
+use crate::device_identity::{DeviceKindRow, DeviceType, KINDS_DEVICE_QUERY, resolve_device_alias};
+use crate::plugin_account_auth::route::identity_from_row;
 
 /// `RETRY_INTERVAL_SECONDS`.
 const RETRY_INTERVAL_SECONDS: i64 = 60;
@@ -25,62 +28,54 @@ const PENDING_REMOVALS_QUERY: &str = "SELECT plugin_device_installations.id AS p
 
 /// Check whether this device has a persisted removal ready to reconcile.
 pub async fn has_pending_removals(state: &PluginState, user_id: i64, device_id: &str) -> bool {
-    let now = chrono::Local::now().naive_local();
-    let cutoff = now - chrono::Duration::seconds(RETRY_INTERVAL_SECONDS);
-    let rows: Vec<MysqlRow> = match state
-        .mysql
-        .fetch_all(PENDING_REMOVALS_QUERY, (user_id, user_id, cutoff))
-        .await
-    {
-        Ok(rows) => rows,
+    match pending_removals_for_device(&state.mysql, user_id, device_id).await {
+        Ok(pending) => pending,
         Err(error) => {
-            tracing::warn!(%error, user_id, "pending plugin removal scan failed");
-            return false;
-        }
-    };
-    // `plugin_removal_sync.py:96`: the canonical target is resolved
-    // unconditionally, before the due set, and filters the devices.
-    let target = match plugin_device_id(state, user_id, device_id).await {
-        Ok(target) => target,
-        Err(error) => {
-            tracing::warn!(%error, user_id, "pending plugin removal identity failed");
-            return false;
-        }
-    };
-    for row in rows.iter().filter(|row| removal_retry_due(row, now)) {
-        let Ok(Some(row_device)) = row.get::<String>("plugin_device_installations_device_id")
-        else {
-            continue;
-        };
-        if plugin_device_id(state, user_id, &row_device)
-            .await
-            .is_ok_and(|mapped| mapped == target)
-        {
-            return true;
+            tracing::warn!(%error, user_id, "pending plugin removal lookup failed");
+            false
         }
     }
-    false
 }
 
-/// `plugin_device_id` (`plugin_device_identity.py:56-69`): the canonical plugin
-/// device identity of a submitted route or alias, through the shared resolver.
-async fn plugin_device_id(
-    state: &PluginState,
+pub(super) async fn pending_removals_for_device(
+    mysql: &impl Mysql,
     user_id: i64,
     device_id: &str,
-) -> Result<String, brz_mysql::MysqlError> {
+) -> MysqlResult<bool> {
+    let now = chrono::Local::now().naive_local();
+    let cutoff = now - chrono::Duration::seconds(RETRY_INTERVAL_SECONDS);
+    let rows: Vec<MysqlRow> = mysql
+        .fetch_all(PENDING_REMOVALS_QUERY, (user_id, user_id, cutoff))
+        .await?;
+    let due_devices: BTreeSet<String> = rows
+        .iter()
+        .filter(|row| removal_retry_due(row, now))
+        .filter_map(|row| {
+            row.get("plugin_device_installations_device_id")
+                .ok()
+                .flatten()
+        })
+        .collect();
+    if due_devices.is_empty() {
+        return Ok(false);
+    }
+    let devices: Vec<DeviceKindRow> = mysql.fetch_all(KINDS_DEVICE_QUERY, (user_id,)).await?;
+    let target = plugin_device_id(&devices, device_id);
+    Ok(due_devices
+        .iter()
+        .any(|device_id| plugin_device_id(&devices, device_id) == target))
+}
+
+fn plugin_device_id(devices: &[DeviceKindRow], device_id: &str) -> String {
     let submitted = device_id.trim();
-    let Some(identity) =
-        crate::plugin_account_auth::route::identity(&state.mysql, user_id, submitted).await?
+    let Some(identity) = resolve_device_alias(devices, submitted).and_then(identity_from_row)
     else {
-        // `plugin_device_identity.py:60-62`: an unresolved alias falls back to
-        // the submitted id rather than disappearing.
-        return Ok(submitted.to_owned());
+        return submitted.to_owned();
     };
-    Ok(match identity.device_type {
-        crate::device_identity::DeviceType::App => identity.runtime_device_id,
+    match identity.device_type {
+        DeviceType::App => identity.runtime_device_id,
         _ => identity.logical_device_id,
-    })
+    }
 }
 
 /// `removal_retry_due`: an uninstalling row is due immediately, a failed one

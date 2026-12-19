@@ -88,7 +88,6 @@ export function PopoutWorkbenchPage() {
             onClick={closeWindow}
             className="electron-titlebar-interactive-region inline-flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary hover:bg-muted hover:text-text-primary"
             aria-label={t('workbench.popout_window_close')}
-            title={t('workbench.popout_window_close')}
           >
             <X className="h-4 w-4" />
           </ControlButton>
@@ -101,10 +100,9 @@ export function PopoutWorkbenchPage() {
               variant="unstyled"
               type="button"
               data-testid="popout-window-new-chat-button"
-              onClick={startNewChat}
+              onClick={() => startNewChat()}
               className="electron-titlebar-interactive-region inline-flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary hover:bg-muted hover:text-text-primary"
               aria-label={t('workbench.popout_window_new_chat')}
-              title={t('workbench.popout_window_new_chat')}
             >
               <SquarePen className="h-4 w-4" />
             </ControlButton>
@@ -119,7 +117,6 @@ export function PopoutWorkbenchPage() {
               }}
               className="electron-titlebar-interactive-region inline-flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary hover:bg-muted hover:text-text-primary"
               aria-label={t('workbench.popout_window_open_in_main')}
-              title={t('workbench.popout_window_open_in_main')}
             >
               <Copy className="h-4 w-4" />
             </ControlButton>

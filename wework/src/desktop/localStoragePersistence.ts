@@ -93,6 +93,27 @@ export async function commitLocalStorageValue(key: string, value: string): Promi
   await commit
 }
 
+export async function readRetirements(scope: string): Promise<Record<string, string>> {
+  if (isElectronRuntime()) return invokeDesktopHost('rendererStorage.readRetirements', { scope })
+  return Object.fromEntries(
+    Object.keys(localStorage)
+      .filter(key => key.startsWith(scope))
+      .map(key => [key, localStorage.getItem(key)!])
+  )
+}
+
+export async function acknowledgeRetirement(key: string, expected: string) {
+  const storage = window.localStorage
+  if (
+    isElectronRuntime() &&
+    !(await invokeDesktopHost<boolean>('rendererStorage.acknowledgeRetirement', { key, expected }))
+  )
+    return
+  if (storage.getItem(key) !== expected) return
+  const prototype = storagePrototype(storage)
+  ;(prototype[STORAGE_METHODS] ?? prototype).removeItem.call(storage, key)
+}
+
 function storageEntries(storage: Storage): Record<string, string> {
   const entries: Array<[string, string]> = []
   for (let index = 0; index < storage.length; index += 1) {

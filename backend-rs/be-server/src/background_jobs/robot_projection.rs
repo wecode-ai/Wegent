@@ -14,6 +14,7 @@ use super::{
     },
     model::{COLUMNS, Execution, terminal},
 };
+
 use crate::AppState;
 
 #[derive(FromMysqlRow)]
@@ -140,8 +141,18 @@ pub(super) async fn terminal_on(
     at: NaiveDateTime,
     notify: bool,
 ) -> MysqlResult<Effects> {
+    // A pre-start cancellation may have just written the note on the locked row.
+    let revoked = super::model::revoked_cancellation(status, &row.execution_note)
+        || super::model::revoked_cancellation(status, note);
+    let detail = if revoked { "" } else { detail };
+    if !revoked && row.context()["dispatch_role"] == "member" {
+        tx.execute("UPDATE loop_item_executions SET execution_payload=JSON_SET(execution_payload,'$.assignment_result',?), error_message=IF(?='failed',?,error_message) WHERE id=?", (detail, status, detail, row.id)).await?;
+    }
     let mut output = Vec::new();
     if let Some(mut message) = linked(tx, row).await? {
+        if revoked {
+            message.content.clear();
+        }
         super::activity::finish(tx, &mut message, status, detail).await?;
         save_message(tx, &message).await?;
         let children:Vec<Message>=tx.fetch_all(format!("SELECT * FROM project_chat_messages WHERE project_id=? AND task_id=? AND trigger_message_id=? AND sender_type='agent' AND {LIVE} ORDER BY id"),(message.project_id.as_str(),message.task_id.as_str(),message.message_id.as_str())).await?;
@@ -152,6 +163,9 @@ pub(super) async fn terminal_on(
                 || child.status == "canceled"
             {
                 continue;
+            }
+            if revoked {
+                child.content.clear();
             }
             child.status = status.to_owned();
             child.message_type = "text".to_owned();
@@ -177,7 +191,10 @@ pub(super) async fn terminal_on(
         tx.execute("UPDATE loop_items SET status=?,description=?,completed_at=?,version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND resource_type='automation_run' AND (status<>? OR description<>? OR NOT(completed_at<=>?))",(run_status,description.as_str(),at,row.automation_run_id.as_str(),run_status,description.as_str(),at)).await?;
     }
     let mut effects = Effects::from(output);
-    if notify && let Some(notice) = notify_on(tx, app, row, status, detail).await? {
+    if notify
+        && !revoked
+        && let Some(notice) = notify_on(tx, app, row, status, detail).await?
+    {
         effects.notices.push(notice);
     }
     Ok(effects)
@@ -386,6 +403,7 @@ pub(super) mod tests {
             error_message: String::new(),
             execution_note: String::new(),
             version: 1,
+            observed_state: None,
             start_requested_at: None,
             completed_at: None,
         };

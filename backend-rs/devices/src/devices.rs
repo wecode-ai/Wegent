@@ -38,9 +38,11 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::DevicesState;
-use crate::auth::SessionUser;
+use crate::auth::RuntimeAccount;
+use crate::cloud_upgrade_threshold::CloudUpgradeReminder;
 pub use crate::device_online_state::{cache_manager_get, cache_manager_mget, online_key};
 use crate::device_running_tasks::{RunningTask, list_running_tasks};
+use crate::executor_version::EXECUTOR_LATEST_VERSION_DEFAULT;
 use crate::http_compat::FastApiError;
 
 /// A device Kind row (`kinds` table), selected with the full labeled source
@@ -107,6 +109,52 @@ const KINDS_QUERY: &str = "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_u
      WHERE kinds.user_id = ? AND kinds.kind = 'Device' \
      AND kinds.namespace = 'default' AND kinds.is_active = true";
 
+const DELETED_DEVICE_LOOKUP_BATCH_SIZE: usize = 100;
+const MAX_DELETED_DEVICE_IDS_PER_REQUEST: usize = 256;
+
+#[derive(Debug, Clone)]
+enum DeletedLookupArg {
+    I32(i32),
+    I64(i64),
+    Str(String),
+}
+
+impl brz_mysql::MysqlValue for DeletedLookupArg {
+    fn write(self, writer: &mut brz_mysql::MysqlValueWriter) -> brz_mysql::MysqlResult<()> {
+        match self {
+            Self::I32(value) => writer.push(value),
+            Self::I64(value) => writer.push(value),
+            Self::Str(value) => writer.push(value),
+        }
+    }
+
+    fn encoded_size_hint(&self) -> usize {
+        match self {
+            Self::I32(_) => std::mem::size_of::<i32>(),
+            Self::I64(_) => std::mem::size_of::<i64>(),
+            Self::Str(value) => value.len() + 4,
+        }
+    }
+}
+
+#[derive(Debug, brz_mysql::FromMysqlRow)]
+struct DeletedDeviceKindRow {
+    #[mysql(rename = "kinds_id")]
+    id: i64,
+    #[mysql(rename = "kinds_name")]
+    name: String,
+    #[mysql(rename = "kinds_json")]
+    json: brz_mysql::Json<JsonProjection<DeviceDocumentInput>>,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct DevicesQuery {
+    #[serde(default)]
+    deleted_device_ids: Option<String>,
+    #[serde(default)]
+    deleted_only: bool,
+}
+
 /// Source `record_route_id`: App devices use `app-record-<id>` as the transport
 /// identity (Redis key, execution_target_id, socket_device_id); all other device
 /// types use the Kind `name` (the logical device_id).
@@ -140,6 +188,8 @@ pub struct DeviceItem {
     executor_version: Option<String>,
     latest_version: Option<String>,
     update_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cloud_upgrade_reminder: Option<CloudUpgradeReminder>,
     client_ip: Option<RawJson>,
     runtime_transfer_host: Option<RawJson>,
     runtime_instance_id: Option<RawJson>,
@@ -155,6 +205,8 @@ pub struct DeviceItem {
 struct DeviceListResponse {
     items: Vec<ManagedDeviceItem>,
     total: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deleted_device_ids: Option<Vec<String>>,
 }
 
 #[derive(serde::Serialize)]
@@ -195,6 +247,8 @@ pub struct RuntimeFeatures {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection_events: Option<RuntimeProtocolFeatures>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_task_close: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_task_access: Option<RuntimeRemoteTaskAccessFeatures>,
     #[serde(flatten)]
     pub extensions: serde_json::Map<String, serde_json::Value>,
@@ -207,6 +261,24 @@ pub struct RuntimeProjectEditingFeatures {
     pub ai_settings: Option<bool>,
     pub default_project_space: Option<bool>,
     pub plugins: Option<bool>,
+}
+
+impl RuntimeProjectEditingFeatures {
+    /// An invalid schema can disable features, but cannot enable them.
+    pub fn from_value(editing: &Value, valid_header: bool) -> Self {
+        let flag = |name| {
+            editing
+                .get(name)
+                .and_then(Value::as_bool)
+                .filter(|enabled| valid_header || !enabled)
+        };
+        Self {
+            multi_roots: flag("multiRoots"),
+            ai_settings: flag("aiSettings"),
+            default_project_space: flag("defaultProjectSpace"),
+            plugins: flag("plugins"),
+        }
+    }
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -360,6 +432,8 @@ struct RuntimeFeatureInput {
     plugin_sync: Option<OpaqueJson>,
     #[serde(rename = "connectionEvents")]
     connection_events: Option<OpaqueJson>,
+    #[serde(rename = "projectTaskClose")]
+    project_task_close: Option<OpaqueJson>,
     #[serde(rename = "remoteTaskAccess")]
     remote_task_access: Option<OpaqueJson>,
 }
@@ -480,7 +554,21 @@ async fn list_cloud_devices(
         let executor_version = online_state
             .as_ref()
             .and_then(|info| info.executor_version.clone());
-        let latest_version = state.executor_version.latest_version(request_id).await;
+        let published_version = state
+            .executor_version
+            .latest_published_version(request_id)
+            .await;
+        let cloud_upgrade_reminder = executor_version
+            .as_deref()
+            .zip(published_version.as_deref())
+            .and_then(|(current, published)| {
+                state
+                    .executor_version
+                    .cloud_upgrade_threshold
+                    .reminder(current, published)
+            });
+        let latest_version =
+            published_version.or_else(|| Some(EXECUTOR_LATEST_VERSION_DEFAULT.to_string()));
         let update_available =
             is_update_available(executor_version.as_deref(), latest_version.as_deref());
         let status = online_status(online.as_ref());
@@ -507,6 +595,7 @@ async fn list_cloud_devices(
             executor_version,
             latest_version,
             update_available,
+            cloud_upgrade_reminder,
             socket_device_id: None,
             runtime_features: state
                 .cloud_runtime_features
@@ -618,8 +707,8 @@ async fn list_mget_devices(
         let status = online_status(online);
         // Source `LocalDeviceProvider.list_devices` sets execution_target_id and
         // socket_device_id to `record_route_id` for App devices, None otherwise.
-        // `RemoteDeviceProvider.list_devices` overrides socket_device_id to
-        // `spec.get("deviceId") or device_kind.name`.
+        // Remote registrations route by the persisted record name, which can
+        // differ from the reported deviceId after an identity collision.
         let (execution_target_id, socket_device_id, cloud_config, remote_config) = match device_type
         {
             DeviceType::App => {
@@ -628,7 +717,7 @@ async fn list_mget_devices(
             }
             DeviceType::Remote => (
                 None,
-                Some(spec.device_id.clone().unwrap_or_else(|| row.name.clone())),
+                Some(row.name.clone()),
                 None,
                 spec.remote_config.as_ref().map(OpaqueJson::to_raw_value),
             ),
@@ -669,6 +758,7 @@ async fn list_mget_devices(
             executor_version,
             latest_version: latest_version.clone(),
             update_available,
+            cloud_upgrade_reminder: None,
             client_ip: spec.client_ip.as_ref().map(OpaqueJson::to_raw_value),
             runtime_transfer_host: spec
                 .runtime_transfer_host
@@ -765,10 +855,9 @@ fn project_runtime_features(info: &OnlineStateInput) -> Option<RuntimeFeatures> 
             .as_ref()
             .filter(|_| valid_header)
             .map(OpaqueJson::to_raw_value),
-        project_editing: features
-            .project_editing
-            .as_ref()
-            .map(|value| project_editing_features(value, valid_header)),
+        project_editing: features.project_editing.as_ref().map(|value| {
+            RuntimeProjectEditingFeatures::from_value(&value.to_value(), valid_header)
+        }),
         plugin_sync: features
             .plugin_sync
             .as_ref()
@@ -779,6 +868,11 @@ fn project_runtime_features(info: &OnlineStateInput) -> Option<RuntimeFeatures> 
             .as_ref()
             .filter(|_| valid_header)
             .and_then(|value| RuntimeProtocolFeatures::from_value(&value.to_value())),
+        project_task_close: features
+            .project_task_close
+            .as_ref()
+            .filter(|_| valid_header)
+            .and_then(|value| value.to_value().as_bool()),
         extensions: serde_json::Map::new(),
         remote_task_access: features
             .remote_task_access
@@ -788,26 +882,16 @@ fn project_runtime_features(info: &OnlineStateInput) -> Option<RuntimeFeatures> 
     })
 }
 
-fn project_editing_features(
-    value: &OpaqueJson,
-    valid_header: bool,
-) -> RuntimeProjectEditingFeatures {
-    let editing = value.to_value();
-    let flag = |name| {
-        editing
-            .get(name)
-            .and_then(Value::as_bool)
-            .filter(|enabled| valid_header || !enabled)
-    };
-    RuntimeProjectEditingFeatures {
-        multi_roots: flag("multiRoots"),
-        ai_settings: flag("aiSettings"),
-        default_project_space: flag("defaultProjectSpace"),
-        plugins: flag("plugins"),
-    }
-}
-
 impl DeviceItem {
+    /// Route selected by an IM client, including record-scoped App identities.
+    pub fn execution_target_id(&self) -> &str {
+        self.execution_target_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .unwrap_or(&self.device_id)
+            .trim()
+    }
+
     /// The logical `device_id` the source listing dict carries.
     pub fn device_id(&self) -> &str {
         &self.device_id
@@ -829,30 +913,291 @@ impl DeviceItem {
     }
 }
 
+fn raw_json_string(value: Option<&RawJson>) -> Option<String> {
+    let serialized = serde_json::to_value(value?).ok()?;
+    let trimmed = serialized.as_str()?.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn opaque_json_string(value: Option<&OpaqueJson>) -> Option<String> {
+    let projected = value?.project::<String>()?;
+    let trimmed = projected.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn parse_candidate_deleted_device_ids(raw: Option<&str>) -> Result<Vec<String>, FastApiError> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    let mut unique = std::collections::BTreeSet::<String>::new();
+    for segment in raw.split(',') {
+        let trimmed = segment.trim();
+        if !trimmed.is_empty() {
+            unique.insert(trimmed.to_owned());
+            if unique.len() > MAX_DELETED_DEVICE_IDS_PER_REQUEST {
+                return Err(FastApiError::detail(
+                    brz_http_server::StatusCode::BAD_REQUEST,
+                    serde_json::json!({
+                        "detail": format!(
+                            "deleted_device_ids supports at most {MAX_DELETED_DEVICE_IDS_PER_REQUEST} ids per request"
+                        )
+                    })
+                    .to_string(),
+                ));
+            }
+        }
+    }
+    Ok(unique.into_iter().collect())
+}
+
+fn parse_app_record_id(candidate: &str) -> Option<i64> {
+    let suffix = candidate.strip_prefix("app-record-")?;
+    if suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    suffix.parse::<i64>().ok().filter(|&id| id > 0)
+}
+
+fn sql_placeholders(count: usize) -> String {
+    let mut result = String::with_capacity(count.saturating_mul(3));
+    for index in 0..count {
+        if index > 0 {
+            result.push_str(", ");
+        }
+        result.push('?');
+    }
+    result
+}
+
+async fn fetch_deleted_device_kind_rows<M: brz_mysql::Mysql + ?Sized>(
+    mysql: &M,
+    user_id: i32,
+    candidate_ids: &[String],
+) -> brz_mysql::MysqlResult<Vec<DeletedDeviceKindRow>> {
+    if candidate_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut device_names = Vec::<String>::new();
+    let mut app_record_ids = Vec::<i64>::new();
+    for candidate in candidate_ids {
+        if let Some(record_id) = parse_app_record_id(candidate) {
+            app_record_ids.push(record_id);
+        } else {
+            device_names.push(candidate.clone());
+        }
+    }
+
+    let mut rows = Vec::<DeletedDeviceKindRow>::new();
+    let mut seen_row_ids = std::collections::HashSet::<i64>::new();
+
+    // Uses idx_kinds_name_kind_ns_active(name, kind, namespace, is_active) so
+    // lookup cost depends only on the requested candidates, not deletion history.
+    for batch in device_names.chunks(DELETED_DEVICE_LOOKUP_BATCH_SIZE) {
+        let sql = format!(
+            "SELECT kinds.id AS kinds_id, kinds.name AS kinds_name, kinds.json AS kinds_json \
+             FROM kinds \
+             WHERE kinds.name IN ({}) AND kinds.kind = 'Device' \
+             AND kinds.namespace = 'default' AND kinds.is_active = false \
+             AND kinds.user_id = ?",
+            sql_placeholders(batch.len()),
+        );
+        let mut params = Vec::with_capacity(batch.len() + 1);
+        for name in batch {
+            params.push(DeletedLookupArg::Str(name.clone()));
+        }
+        params.push(DeletedLookupArg::I32(user_id));
+        let batch_rows: Vec<DeletedDeviceKindRow> = mysql.fetch_all(&sql, params).await?;
+        for row in batch_rows {
+            if seen_row_ids.insert(row.id) {
+                rows.push(row);
+            }
+        }
+    }
+
+    // Uses PRIMARY KEY(id) for app-record-<id> route identifiers.
+    for batch in app_record_ids.chunks(DELETED_DEVICE_LOOKUP_BATCH_SIZE) {
+        let sql = format!(
+            "SELECT kinds.id AS kinds_id, kinds.name AS kinds_name, kinds.json AS kinds_json \
+             FROM kinds \
+             WHERE kinds.id IN ({}) AND kinds.user_id = ? AND kinds.kind = 'Device' \
+             AND kinds.namespace = 'default' AND kinds.is_active = false",
+            sql_placeholders(batch.len()),
+        );
+        let mut params = Vec::with_capacity(batch.len() + 1);
+        for &id in batch {
+            params.push(DeletedLookupArg::I64(id));
+        }
+        params.push(DeletedLookupArg::I32(user_id));
+        let batch_rows: Vec<DeletedDeviceKindRow> = mysql.fetch_all(&sql, params).await?;
+        for row in batch_rows {
+            if seen_row_ids.insert(row.id) {
+                rows.push(row);
+            }
+        }
+    }
+
+    Ok(rows)
+}
+
+fn collect_active_device_aliases(active_items: &[DeviceItem]) -> std::collections::HashSet<String> {
+    let mut active_aliases = std::collections::HashSet::<String>::new();
+    let mut record_active = |candidate: Option<&str>| {
+        if let Some(trimmed) = candidate.map(str::trim).filter(|value| !value.is_empty()) {
+            active_aliases.insert(trimmed.to_owned());
+        }
+    };
+    for item in active_items {
+        record_active(Some(&item.device_id));
+        record_active(item.execution_target_id.as_deref());
+        record_active(item.socket_device_id.as_deref());
+        let app_id = raw_json_string(item.app_device_id.as_ref());
+        record_active(app_id.as_deref());
+        let runtime_id = raw_json_string(item.runtime_instance_id.as_ref());
+        record_active(runtime_id.as_deref());
+    }
+    active_aliases
+}
+
+fn collect_deleted_remote_device_ids_with_active(
+    deleted_rows: &[DeletedDeviceKindRow],
+    active_aliases: &std::collections::HashSet<String>,
+) -> Vec<String> {
+    let mut deleted_ids = std::collections::BTreeSet::<String>::new();
+    let mut record_deleted = |candidate: Option<&str>| {
+        if let Some(trimmed) = candidate
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && !active_aliases.contains(*value))
+        {
+            deleted_ids.insert(trimmed.to_owned());
+        }
+    };
+    for row in deleted_rows {
+        let spec = row
+            .json
+            .0
+            .value
+            .as_ref()
+            .and_then(|document| document.spec.clone())
+            .unwrap_or_default();
+        let device_type = DeviceType::from_spec(&spec);
+        if !matches!(
+            device_type,
+            DeviceType::Cloud | DeviceType::Remote | DeviceType::App
+        ) {
+            continue;
+        }
+        record_deleted(Some(&row.name));
+        record_deleted(spec.device_id.as_deref());
+        let app_id = opaque_json_string(spec.app_device_id.as_ref());
+        record_deleted(app_id.as_deref());
+        let runtime_id = opaque_json_string(spec.runtime_instance_id.as_ref());
+        record_deleted(runtime_id.as_deref());
+        if device_type == DeviceType::App {
+            let route_id = format!("app-record-{}", row.id);
+            record_deleted(Some(&route_id));
+        }
+    }
+    deleted_ids.into_iter().collect()
+}
+
+#[cfg(test)]
+fn collect_deleted_remote_device_ids(
+    deleted_rows: &[DeletedDeviceKindRow],
+    active_items: &[DeviceItem],
+) -> Vec<String> {
+    let active_aliases = collect_active_device_aliases(active_items);
+    collect_deleted_remote_device_ids_with_active(deleted_rows, &active_aliases)
+}
+
 /// GET /api/devices: the devices free function, injecting the process-lifetime
 /// application state.
 #[brz_http_server::get("/api/devices")]
 async fn get_all_devices(
     #[inject(state)] state: &DevicesState,
     #[header("x-request-id")] request_id: Option<String>,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
+    query: brz_http_server::Query<DevicesQuery>,
 ) -> Result<DeviceListResponse, FastApiError> {
+    let candidate_deleted_ids =
+        parse_candidate_deleted_device_ids(query.deleted_device_ids.as_deref())?;
+    if query.deleted_only {
+        if candidate_deleted_ids.is_empty() {
+            return Ok(DeviceListResponse {
+                items: Vec::new(),
+                total: 0,
+                deleted_device_ids: Some(Vec::new()),
+            });
+        }
+        let deleted_rows =
+            fetch_deleted_device_kind_rows(&state.mysql, user.id, &candidate_deleted_ids)
+                .await
+                .map_err(|error| {
+                    tracing::error!(%error, "deleted device kinds lookup failed");
+                    internal_error()
+                })?;
+        let deleted_ids = if deleted_rows.is_empty() {
+            Vec::new()
+        } else {
+            collect_deleted_remote_device_ids_with_active(
+                &deleted_rows,
+                &std::collections::HashSet::new(),
+            )
+        };
+        return Ok(DeviceListResponse {
+            items: Vec::new(),
+            total: 0,
+            deleted_device_ids: Some(deleted_ids),
+        });
+    }
     let items = list_all_devices(state, user.id, request_id.as_deref()).await?;
-    let references: Vec<DeviceWorkspaceReference> = if items.is_empty() {
-        Vec::new()
-    } else {
-        state.mysql.fetch_all(
-            "SELECT DISTINCT device.id AS device_id, membership.entity_id AS workspace_id \
-             FROM resource_members membership JOIN kinds device ON device.id = membership.resource_id \
-             WHERE device.user_id = ? AND device.kind = 'Device' AND device.namespace = 'default' \
-             AND device.is_active = true AND membership.resource_type = 'Device' \
-             AND membership.entity_type = 'workspace' AND membership.status = 'approved'",
-            (user.id,),
-        ).await.map_err(|error| {
-            tracing::error!(%error, "device workspace reference lookup failed");
-            internal_error()
-        })?
+    let deleted_future = async {
+        if candidate_deleted_ids.is_empty() {
+            return Ok(None);
+        }
+        let active_aliases = collect_active_device_aliases(&items);
+        let unresolved_candidates: Vec<String> = candidate_deleted_ids
+            .iter()
+            .filter(|id| !active_aliases.contains(id.as_str()))
+            .cloned()
+            .collect();
+        if unresolved_candidates.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let deleted_rows =
+            fetch_deleted_device_kind_rows(&state.mysql, user.id, &unresolved_candidates)
+                .await
+                .map_err(|error| {
+                    tracing::error!(%error, "deleted device kinds lookup failed");
+                    internal_error()
+                })?;
+        if deleted_rows.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        Ok::<Option<Vec<String>>, FastApiError>(Some(
+            collect_deleted_remote_device_ids_with_active(&deleted_rows, &active_aliases),
+        ))
     };
+    let references_future = async {
+        if items.is_empty() {
+            return Ok::<Vec<DeviceWorkspaceReference>, FastApiError>(Vec::new());
+        }
+        state
+            .mysql
+            .fetch_all(
+                "SELECT DISTINCT device.id AS device_id, membership.entity_id AS workspace_id \
+                 FROM resource_members membership JOIN kinds device ON device.id = membership.resource_id \
+                 WHERE device.user_id = ? AND device.kind = 'Device' AND device.namespace = 'default' \
+                 AND device.is_active = true AND membership.resource_type = 'Device' \
+                 AND membership.entity_type = 'workspace' AND membership.status = 'approved'",
+                (user.id,),
+            )
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "device workspace reference lookup failed");
+                internal_error()
+            })
+    };
+    let (deleted_device_ids, references) = tokio::try_join!(deleted_future, references_future)?;
     let mut workspaces = std::collections::HashMap::<i64, Vec<String>>::new();
     for reference in references {
         workspaces
@@ -869,6 +1214,7 @@ async fn get_all_devices(
                 device,
             })
             .collect(),
+        deleted_device_ids,
     })
 }
 

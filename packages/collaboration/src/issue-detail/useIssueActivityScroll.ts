@@ -18,8 +18,6 @@ export function useIssueActivityScroll({
   readRequestKey,
   visibilityRevision,
   onReadSequence,
-  linear = true,
-  compact = true,
   cardTestIdPrefix,
 }: IssueActivityScrollOptions) {
   const [owner] = useState(createIssueActivityScrollController)
@@ -35,8 +33,6 @@ export function useIssueActivityScroll({
         readRequestKey,
         visibilityRevision,
         onReadSequence,
-        linear,
-        compact,
         cardTestIdPrefix,
       }),
     [
@@ -50,8 +46,6 @@ export function useIssueActivityScroll({
       readRequestKey,
       visibilityRevision,
       onReadSequence,
-      linear,
-      compact,
       cardTestIdPrefix,
     ]
   )
@@ -60,8 +54,9 @@ export function useIssueActivityScroll({
     () => ({
       listRef,
       followCard: owner.followCard,
-      scrollTaskCommentsToBottom: owner.scrollTaskCommentsToBottom,
+      scrollToLatestActivity: owner.scrollToLatestActivity,
       revealCardBottom: owner.revealCardBottom,
+      checkVisibleRead: owner.checkVisibleRead,
     }),
     [listRef, owner]
   )

@@ -25,6 +25,10 @@ fn fixture(
         VecDeque::new(),
     )));
     handler.command_journal = Arc::new(Mutex::new(Default::default()));
+    super::super::tests::native_history_test_support::install_native_model_discovery(
+        &mut handler,
+        root.path(),
+    );
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
     let source = json!({"providerId":"@third-party/messenger/messages","profile":"owner","kind":"direct","id":"self","name":"Same display name","policy":{"automatic":true,"immediate":true,"askBeforeAct":true}});
     let mut settings = store.personal_stand_in(7, "mac").unwrap();
@@ -167,8 +171,10 @@ fn source_task_starts_once_retains_review_and_delivers_to_its_source_without_per
                 child.runtime_handle["executionRequest"]["standInDelegation"]["readSources"],
                 json!([])
             );
+            let reads = handler.store.full_task_read_count();
             handler.source_task_parent(&child).unwrap();
             assert!(handler.delegated_read_sources(&worker).unwrap().is_empty());
+            assert_eq!(handler.store.full_task_read_count(), reads);
             let page = handler
                 .read_stand_in_conversations(&worker, "list_tasks", &json!({}))
                 .await

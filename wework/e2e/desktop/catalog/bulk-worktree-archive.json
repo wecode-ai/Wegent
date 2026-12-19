@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 83020,
   "scenario": "./scenarios/bulk-worktree-archive.scenario.mjs",
   "scenarioOnly": true,

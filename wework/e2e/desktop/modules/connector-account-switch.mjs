@@ -4,7 +4,14 @@ import { pathExists, requestPluginExecutor, until } from './plugin-regression-fi
 import { switchPersonalPluginAccount } from './plugin-personal-uninstall-flow.mjs'
 
 /** Release an old account's real queued sync only after the new catalog is applied. */
-export async function verifyConnectorAccountSwitch({ control, backend, api, slug, mcpUrl }) {
+export async function verifyConnectorAccountSwitch({
+  control,
+  backend,
+  api,
+  slug,
+  mcpUrl,
+  authorizeFromSettings,
+}) {
   const owner = await api('/api/users/me')
   const recipient = await api('/api/admin/users', {
     method: 'POST',
@@ -28,7 +35,7 @@ export async function verifyConnectorAccountSwitch({ control, backend, api, slug
     // The shared switch observes the workbench sidebar, not the settings sidebar.
     await control.command('navigate', 'body', { value: '/' })
     await switchPersonalPluginAccount(control, cloud)
-    await control.command('navigate', 'body', { value: '/settings/connections' })
+    await control.command('navigate', 'body', { value: '/settings/external-systems' })
   }
   try {
     const login = await api('/api/auth/login', {
@@ -68,9 +75,8 @@ export async function verifyConnectorAccountSwitch({ control, backend, api, slug
     })
     restrictedId = restricted.id
     await api(`/api/connector-apps/${slug}/connection`, { method: 'DELETE' })
-    await control.command('navigate', 'body', { value: '/settings/connections' })
-    await control.command('waitFor', `[data-testid="connector-authorize-${slug}"]`)
-    await control.command('clickWhenEnabled', `[data-testid="connector-authorize-${slug}"]`)
+    await control.command('navigate', 'body', { value: '/settings/external-systems' })
+    await authorizeFromSettings()
     await until(
       status,
       current => current.apps.some(app => app.slug === restrictedSlug),
@@ -81,7 +87,7 @@ export async function verifyConnectorAccountSwitch({ control, backend, api, slug
     // below proves that the new account really finished its own synchronization.
     await api(`/api/connector-apps/${slug}/connection`, { method: 'DELETE' })
     await control.command('navigate', 'body', { value: '/' })
-    await control.command('navigate', 'body', { value: '/settings/connections' })
+    await control.command('navigate', 'body', { value: '/settings/external-systems' })
     await control.command('waitFor', `[data-testid="connector-authorize-${slug}"]`)
     await control.command('holdLocalExecutorRequests', 'body', {
       value: JSON.stringify({

@@ -3,7 +3,11 @@ import {
   normalizeRightWorkspacePanelView,
   normalizeRightWorkspacePanelTab,
 } from './desktopWorkbenchMainHelpers'
-import { type WorkspaceFileTabs } from './workspace-panels/workspaceFileTabs'
+import {
+  workspaceFileTabId,
+  type WorkspaceFileTabId,
+  type WorkspaceFileTabs,
+} from './workspace-panels/workspaceFileTabs'
 import {
   type RightWorkspaceBrowserState,
   type RightWorkspaceBrowserTab,
@@ -93,6 +97,40 @@ export function createDesktopPaneWorkspaceState(initial: DesktopPaneWorkspaceSna
       update('rightPanelView', value),
     setRightPanelTabs: (value: SetStateAction<DesktopPaneWorkspaceSnapshot['rightPanelTabs']>) =>
       update('rightPanelTabs', value),
+    removeRightPanelTab(
+      tab: RightWorkspacePanelTab,
+      isAvailable: (tab: RightWorkspacePanelTab) => boolean
+    ) {
+      if (!alive) return
+      const active = snapshot.rightPanelView
+      // A download prompt can outlive the selected tab or either neighbor. Capture
+      // the visible neighbors in the existing removal pass over the live tabs.
+      let removed = false
+      let left: RightWorkspacePanelTab | undefined
+      let next = active !== 'launcher' && active !== tab && isAvailable(active) ? active : undefined
+      const rightPanelTabs = snapshot.rightPanelTabs.filter(candidate => {
+        if (candidate === tab) {
+          removed = true
+          return false
+        }
+        if (!next && isAvailable(candidate)) {
+          if (removed) next = candidate
+          else left = candidate
+        }
+        return true
+      })
+      if (!removed && active !== tab) return
+      const remaining = next ?? left
+      snapshot = {
+        ...snapshot,
+        rightPanelTabs,
+        rightPanelView: active === 'launcher' || !remaining ? 'launcher' : remaining,
+        rightPanelOpen: Boolean(remaining) && snapshot.rightPanelOpen,
+        rightPanelExpanded: Boolean(remaining) && snapshot.rightPanelExpanded,
+      }
+      publish()
+      return snapshot
+    },
     setSelectedAssistantPlan: (
       value: SetStateAction<DesktopPaneWorkspaceSnapshot['selectedAssistantPlan']>
     ) => update('selectedAssistantPlan', value),
@@ -116,6 +154,29 @@ export function createDesktopPaneWorkspaceState(initial: DesktopPaneWorkspaceSna
     ) => update('selectedWorkspaceFile', value),
     setFileTabs: (value: SetStateAction<DesktopPaneWorkspaceSnapshot['fileTabs']>) =>
       update('fileTabs', value),
+    retargetFileTab(tab: WorkspaceFileTabId, path: string) {
+      if (!alive || snapshot.rightPanelView !== tab) return
+      const current = snapshot.fileTabs[tab]
+      if (!current) return
+      const next = workspaceFileTabId(current.target, path)
+      if (next === tab) return
+      if (snapshot.fileTabs[next]) {
+        update('rightPanelView', next)
+        return
+      }
+      const fileTabs: WorkspaceFileTabs = {
+        ...snapshot.fileTabs,
+        [next]: { target: current.target, path },
+      }
+      delete fileTabs[tab]
+      snapshot = {
+        ...snapshot,
+        fileTabs,
+        rightPanelView: next,
+        rightPanelTabs: snapshot.rightPanelTabs.map(item => (item === tab ? next : item)),
+      }
+      publish()
+    },
     setReviewState: (value: SetStateAction<DesktopPaneWorkspaceSnapshot['reviewState']>) =>
       update('reviewState', value),
     setFileWorkspaceDirty: (

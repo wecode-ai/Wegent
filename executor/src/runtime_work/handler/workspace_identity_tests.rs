@@ -283,7 +283,13 @@ fn recorded_stand_in_workspace_binding_rejects_ambiguous_or_managed_intent() {
     empty.runtime_workspace_roots = vec![String::new()];
     empty.runtime_handle["executionRequest"]["project_workspace_path"] = json!("");
     empty.runtime_handle["executionRequest"]["runtime_workspace_roots"] = json!([""]);
-    assert_eq!(empty.execution_workspace_path("/assigned"), "/assigned");
+    assert_eq!(
+        empty.execution_workspace_path(|path| crate::runtime_work::util::workspace_task_path(
+            path,
+            "/assigned"
+        )),
+        "/assigned"
+    );
 }
 
 #[test]

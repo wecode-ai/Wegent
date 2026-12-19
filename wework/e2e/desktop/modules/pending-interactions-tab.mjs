@@ -22,7 +22,7 @@ export async function verifyPendingInteractionsTab(
         includeText: true,
         waitForMatch: true,
         attributeNames: [
-          'title',
+          'data-tooltip-label',
           'data-pending-question-count',
           'data-project-pending-count',
           'data-project-count-state',
@@ -58,7 +58,7 @@ export async function verifyPendingInteractionsTab(
     assert.equal(counters.length, 1)
     const counterMetrics = counters[0]
     assert.equal(counterMetrics.visible, true)
-    assert.equal(counterMetrics.text, `（${total}）`)
+    assert.equal(counterMetrics.text, String(total))
     assert.ok(
       counterMetrics.width > 0 && counterMetrics.scrollWidth <= counterMetrics.clientWidth + 1,
       'The pending count must be visible without truncation'
@@ -68,7 +68,7 @@ export async function verifyPendingInteractionsTab(
       'The pending count must fit inside its tab'
     )
   }
-  assert.equal(tab.attributes.title, title)
+  assert.equal(tab.attributes['data-tooltip-label'], title)
   assert.equal(Number(await control.command('getElementCount', TAB)), 1)
   assert.equal(
     Number(
@@ -92,4 +92,36 @@ export async function verifyPendingInteractionsTab(
     Number(await control.command('getElementCount', '[data-testid="workspace-tab-add-menu"]')),
     0
   )
+}
+
+export async function readPendingProjectCount(control) {
+  const count = `${TAB}[data-project-pending-count]`
+  await control.command('waitFor', count, { visible: true })
+  const value = await control.command('getAttribute', count, {
+    value: 'data-project-pending-count',
+  })
+  assert.match(value, /^\d+$/)
+  const projectCount = Number(value)
+  assert.ok(Number.isSafeInteger(projectCount))
+  return projectCount
+}
+
+export async function verifyNoPendingQuestionsOnPage(control, projectCount) {
+  await verifyPendingInteractionsTab(control, 0)
+  await control.command('clickWhenEnabled', TAB)
+  const page = '[data-testid="runtime-interactions-page"]'
+  const count = `${page} [data-testid="interactions-pending-count"]`
+  const expected = String(projectCount)
+  await control.command('waitFor', count, { text: expected, visible: true })
+  assert.equal(await control.command('getText', count), expected)
+  for (const selector of [
+    '[data-testid="interaction-list-item"]:not([data-project-issue="true"])',
+    '[data-testid="request-user-input-card"]',
+  ]) {
+    assert.equal(
+      Number(await control.command('getElementCount', `${page} ${selector}`)),
+      0,
+      'Reopening pending work must not restore an answered question'
+    )
+  }
 }

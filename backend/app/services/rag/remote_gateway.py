@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import httpx
@@ -15,10 +16,7 @@ from app.db.session import SessionLocal
 from app.models.subtask_context import ContextType
 from app.services.context import context_service
 from app.services.rag.content_refs import build_content_ref_for_attachment
-from app.services.rag.reporting import (
-    report_index_execution,
-    report_query_execution,
-)
+from app.services.rag.reporting import report_query_execution
 from app.services.rag.runtime_specs import (
     DeleteRuntimeSpec,
     DropKnowledgeIndexRuntimeSpec,
@@ -40,6 +38,11 @@ from shared.models import (
     RemoteTestConnectionRequest,
     RemoteTestConnectionResponse,
 )
+from shared.models.knowledge_runtime_protocol import RemoteIndexAttempt
+
+
+class IndexSubmissionUnknown(RuntimeError):
+    """The request may already be running in Knowledge Runtime."""
 
 
 class RemoteRagGatewayError(RuntimeError):
@@ -60,6 +63,13 @@ class RemoteRagGatewayError(RuntimeError):
         self.status_code = status_code
         self.details = details
 
+    @property
+    def is_index_backpressure(self) -> bool:
+        return (self.status_code, self.code) in {
+            (429, "index_overloaded"),
+            (503, "index_draining"),
+        }
+
 
 class RemoteRagGateway:
     """Send authorized resource references for Runtime-owned execution."""
@@ -77,16 +87,14 @@ class RemoteRagGateway:
         self._auth_token = auth_token or settings.INTERNAL_SERVICE_TOKEN
 
     async def _post_model(
-        self, path: str, payload: Any, *, timeout: float | None = None
+        self, path: str, payload: Any, *, submit_index: bool = False
     ) -> dict[str, Any]:
         headers = {}
         if self._auth_token:
             headers["Authorization"] = f"Bearer {self._auth_token}"
 
         effective_timeout: httpx.Timeout | float = (
-            httpx.Timeout(connect=30.0, read=timeout, write=30.0, pool=30.0)
-            if timeout is not None
-            else self._timeout
+            httpx.Timeout(5.0, connect=2.0) if submit_index else self._timeout
         )
         request_payload = payload.model_dump(mode="json", exclude_none=True)
         if (
@@ -104,6 +112,16 @@ class RemoteRagGateway:
                     headers=headers,
                 )
         except httpx.RequestError as exc:
+            if submit_index:
+                if not isinstance(
+                    exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+                ):
+                    raise IndexSubmissionUnknown(
+                        "Index submission response lost"
+                    ) from exc
+                raise RemoteRagGatewayError(
+                    "Cannot connect to Knowledge Runtime", code="index_submit_connect"
+                ) from exc
             raise RemoteRagGatewayError(
                 f"knowledge_runtime transport error: {exc}",
                 code="remote_transport_error",
@@ -111,7 +129,13 @@ class RemoteRagGateway:
                 details={"path": path},
             ) from exc
 
-        if response.is_error:
+        if submit_index and response.status_code == 202:
+            return {"status": "accepted"}
+        if submit_index and (response.is_success or response.status_code in {502, 504}):
+            raise IndexSubmissionUnknown(
+                f"Unconfirmed index submission: {response.status_code}"
+            )
+        if submit_index or response.is_error:
             self._raise_remote_error(response)
         return response.json()
 
@@ -155,13 +179,16 @@ class RemoteRagGateway:
             raise ValueError("RemoteRagGateway only supports attachment sources")
 
         payload = _build_remote_index_request(spec, db=db)
-        return await report_index_execution(
-            execution_mode="remote",
-            spec=spec,
-            execute=lambda: self._post_model(
-                "/internal/rag/index", payload, timeout=600.0
-            ),
-        )
+        for attempt in range(3):
+            try:
+                return await self._post_model(
+                    "/internal/rag/index", payload, submit_index=True
+                )
+            except RemoteRagGatewayError as exc:
+                if exc.code != "index_submit_connect" or attempt == 2:
+                    raise
+                await asyncio.sleep(2**attempt)
+        raise AssertionError("Unreachable index submission state")
 
     async def query(
         self,
@@ -290,6 +317,11 @@ def _build_remote_index_request(
             knowledge_base_id=spec.knowledge_base_id,
             user_id=spec.caller_user_id or spec.index_owner_user_id,
             document_id=spec.document_id,
+            attempt=RemoteIndexAttempt(
+                generation=spec.generation,
+                trigger_summary=spec.trigger_summary,
+                trigger=spec.trigger,
+            ),
             source_file=source_file,
             file_extension=file_extension,
             content_ref=build_content_ref_for_attachment(

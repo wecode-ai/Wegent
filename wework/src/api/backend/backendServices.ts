@@ -1,23 +1,24 @@
+import type { TemporaryConnectionApproval } from './temporaryConnectionApproval'
 import { createStandInExecutorApi } from '@/api/standIn'
 import { createIssueHumanRequestsApi } from '@/api/issueHumanRequests'
+import { resolveRuntimeProviderExtension, type ProjectDevicePluginApi } from '@/providers'
 import {
-  createRemoteProjectDevicePluginApi,
-  type ProjectDevicePluginApi,
-} from '@/api/projectDevicePlugins'
-import { requestRunnerSelection, type RunnerSelectionRequest } from '@/lib/runner-selection'
+  requestRunnerSelection,
+  type RunnerSelectionRequest,
+} from '@wegent/collaboration/runner-selection'
 import { getToken } from '@/api/auth'
 import { createAgentResourceApi } from '@/api/agentResources'
 import { createAttachmentApi } from '@/api/attachments'
 import { createDeviceApi } from '@/api/devices'
 import { createDeliveryApi } from '@/api/deliveries'
 import { createExecutorClientFromApis, type ExecutorTransportKind } from '@/api/executorAccess'
-import { createFeedbackApi } from '@/api/feedback'
 import { createGitApi } from '@/api/git'
 import { createHttpClient } from '@/api/http'
 import { createImSessionApi } from '@/api/imSessions'
 import { createModelApi } from '@/api/models'
+import { createPersonalAssistantAccountApi } from '@/api/personalAssistantAccount'
 import { createProjectApi } from '@/api/projects'
-import { createRuntimeWorkApi } from '@/api/runtimeWork'
+import { createRuntimeWorkApi, createProjectRuntimeTaskSnapshotReader } from '@/api/runtimeWork'
 import { createRuntimeWorkApiFromIpc } from '@/api/local/localServices'
 import { createRuntimeProfileApi } from '@/api/runtimeProfiles'
 import { createSkillApi } from '@/api/skills'
@@ -51,7 +52,6 @@ export const WEWORK_CLIENT_ORIGIN = 'wework'
 
 export interface BackendWorkbenchServicesOptions {
   apiBaseUrl: string
-  feedbackUrl: string
   socketBaseUrl: string
   socketPath: string
   getToken: () => string | null
@@ -65,7 +65,6 @@ export function createBackendWorkbenchServices(
 ): WorkbenchServices {
   const runtimeConfig = getRuntimeConfig()
   const apiBaseUrl = options.apiBaseUrl ?? runtimeConfig.apiBaseUrl
-  const feedbackUrl = options.feedbackUrl ?? runtimeConfig.feedbackUrl
   const socketBaseUrl = options.socketBaseUrl ?? runtimeConfig.socketBaseUrl
   const socketPath = options.socketPath ?? runtimeConfig.socketPath
   const resolveToken = options.getToken ?? getToken
@@ -96,6 +95,12 @@ export function createBackendWorkbenchServices(
     getToken: resolveToken,
   })
 
+  projectChatClient.deleteComment = async (projectId, taskId, messageId) => {
+    return client.delete<{ badges_changed: boolean }>(
+      `/v1/cloud-projects/${encodeURIComponent(projectId)}/loop-items/${encodeURIComponent(taskId)}/activity-comments/${encodeURIComponent(messageId)}`
+    )
+  }
+
   const teamApi = createTeamApi(client)
   const modelApi = createModelApi(client)
   const projectChatAgentApi = createProjectChatAgentApi(client)
@@ -121,8 +126,10 @@ export function createBackendWorkbenchServices(
       clientOrigin: 'wework',
     })
   const projectDevicePluginApis = new Map<string, ProjectDevicePluginApi>()
-  const agentResourceApi = createAgentResourceApi(client, deviceId =>
-    composerRuntimeIpc.request('runtime.runner.catalog', {}, deviceId)
+  const agentResourceApi = createAgentResourceApi(
+    client,
+    deviceId => composerRuntimeIpc.request('runtime.runner.catalog', {}, deviceId),
+    socketBaseUrl
   )
   let knownDevices: DeviceInfo[] | null = null
   let discoveryRevision = 0
@@ -154,6 +161,18 @@ export function createBackendWorkbenchServices(
     return api
   }
   const listAllRuntimeWork = runtimeWorkApi.listRuntimeWork
+  runtimeWorkApi.openPlatformTask = (
+    deviceId,
+    platformTaskId,
+    expectedApiBaseUrl,
+    expectedUserId
+  ) =>
+    ownerRuntimeApi(deviceId).openPlatformTask(
+      deviceId,
+      platformTaskId,
+      expectedApiBaseUrl,
+      expectedUserId
+    )
   runtimeWorkApi.getRuntimeTask = (address, requestOptions) =>
     ownerRuntimeApi(address.deviceId).getRuntimeTask(address, requestOptions)
   runtimeWorkApi.listRuntimeWork = options =>
@@ -165,8 +184,9 @@ export function createBackendWorkbenchServices(
   const projectDevicePluginApi = (deviceId: string) => {
     let api = projectDevicePluginApis.get(deviceId)
     if (!api) {
-      api = createRemoteProjectDevicePluginApi(deviceId, (method, params) =>
-        composerRuntimeIpc.request('runtime.codex.app_server.request', { method, params }, deviceId)
+      api = resolveRuntimeProviderExtension('plugins').createRemoteProjectDevicePluginApi(
+        deviceId,
+        (rpcMethod, rpcParams) => composerRuntimeIpc.request(rpcMethod, rpcParams, deviceId)
       )
       projectDevicePluginApis.set(deviceId, api)
       if (knownDevices)
@@ -192,9 +212,12 @@ export function createBackendWorkbenchServices(
     taskApi,
     deviceApi,
     deliveryApi,
+    projectWorkbenchRequest: (path, init) => {
+      if (!path.startsWith('/api/v1/')) throw new Error('Unexpected project workbench endpoint')
+      return client.requestJson(path.slice('/api'.length), init)
+    },
     sharedWorkspaceApi,
     workspaceRuntimePort,
-    feedbackApi: feedbackUrl ? createFeedbackApi(feedbackUrl) : undefined,
     projectSpaceApis: {
       cloud: deliveryApi,
       defaultLocation: 'cloud',
@@ -215,6 +238,22 @@ export function createBackendWorkbenchServices(
     },
     imSessionApi: createImSessionApi(client),
     runtimeWorkApi,
+    temporaryConnectionApprovalApi: {
+      async list(deviceId, taskId) {
+        const { items } = await composerRuntimeIpc.request<{
+          items: TemporaryConnectionApproval[]
+        }>('runtime.connections.temporary.approval.list', { taskId }, deviceId)
+        return items
+      },
+      resolve: (deviceId, taskId, { approvalId, version, sha256, scope }, approved) =>
+        composerRuntimeIpc.request(
+          'runtime.connections.temporary.approval.resolve',
+          { taskId, approvalId, version, sha256, scope, approved },
+          deviceId
+        ),
+    },
+    readProjectRuntimeTaskSnapshot: createProjectRuntimeTaskSnapshotReader(client),
+    personalAssistantAccountApi: createPersonalAssistantAccountApi(client),
     standInApi: createStandInExecutorApi(
       (method, payload, deviceId) => composerRuntimeIpc.request(method, payload, deviceId),
       cloudPluginApi

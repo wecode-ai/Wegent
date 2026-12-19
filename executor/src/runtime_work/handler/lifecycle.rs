@@ -5,7 +5,7 @@
 use super::*;
 use crate::runtime_work::{
     codex_notifications::is_root_codex_turn_event, events::next_runtime_event_sequence,
-    response::local_task_json, util::timestamp_ms_field,
+    util::timestamp_ms_field,
 };
 
 use crate::runtime_work::lifecycle::*;
@@ -20,7 +20,48 @@ fn clear_preparation_failure(link: &mut RuntimeTaskLink) {
     }
 }
 
+fn settle_inactive_goal_continuation(
+    link: &RuntimeTaskLink,
+    state: &mut NativeExecutionState,
+) -> bool {
+    if state.phase != NativeExecutionPhase::Continuing
+        || link.goal_status.as_deref() == Some("active")
+    {
+        return false;
+    }
+    state.phase = NativeExecutionPhase::Idle;
+    state.execution_outcome = state.outcome.clone();
+    true
+}
+
 impl RuntimeWorkRpcHandler {
+    pub(super) fn settle_completed_goal_turn(
+        &self,
+        task_id: &str,
+        request: &ExecutionRequest,
+        turn: &ActiveCodexTurn,
+    ) {
+        let mut changed = false;
+        let link = self.store.update_task(task_id, |link| {
+            let Some(mut state) = native_execution_state(link) else {
+                return;
+            };
+            if link.thread_id.as_deref() != Some(turn.thread_id.as_str())
+                || state.latest_turn_id.as_deref() != Some(turn.turn_id.as_str())
+                || !settle_inactive_goal_continuation(link, &mut state)
+            {
+                return;
+            }
+            state.revision = next_runtime_event_sequence().to_string();
+            state.updated_at = now_ms();
+            project_native_execution(link, &state);
+            changed = true;
+        });
+        if let Some(link) = link.filter(|_| changed) {
+            self.publish_native_execution(task_id, request, link);
+        }
+    }
+
     pub(super) fn native_task_holds_capacity(&self, task_id: &str) -> bool {
         self.store
             .read_task(task_id, |link| {
@@ -39,7 +80,21 @@ impl RuntimeWorkRpcHandler {
         task_id: &str,
         state: &NativeExecutionState,
     ) {
-        if state.phase != NativeExecutionPhase::Idle || self.is_active_local_task(task_id) {
+        if state.phase != NativeExecutionPhase::Idle {
+            return;
+        }
+        // Native settlement can precede local cleanup or have no scheduler slot.
+        // Drop the registry lock before waking waiters or dropping the gate.
+        let gate = self
+            .task_send_gates
+            .lock()
+            .expect("task send gate map lock should not be poisoned")
+            .get(task_id)
+            .and_then(Weak::upgrade);
+        if let Some(gate) = gate {
+            gate.native_settled.notify_waiters();
+        }
+        if self.is_active_local_task(task_id) {
             return;
         }
         if !self
@@ -87,15 +142,36 @@ impl RuntimeWorkRpcHandler {
         turn_id: &str,
     ) {
         let mut changed = false;
-        let link = self.store.update_task(task_id, |link| {
+        let link = self.update_current_execution_task(task_id, execution_id, |link| {
             let Some(mut state) = native_execution_state(link) else {
                 return;
             };
-            if !self.is_current_local_task_execution(task_id, execution_id)
-                || link.thread_id.as_deref() != Some(thread_id)
-                || state.phase != NativeExecutionPhase::Starting
-                || state.turn_id.is_some()
+            if link.thread_id.as_deref() != Some(thread_id) {
+                return;
+            }
+            let starting = state.phase == NativeExecutionPhase::Starting && state.turn_id.is_none();
+            let already_started = state.phase == NativeExecutionPhase::Running
+                && state.turn_id.as_deref() == Some(turn_id)
+                && state.request_turn_id.as_deref() == Some(turn_id);
+            if !starting && !already_started {
+                return;
+            }
+            if request
+                .extra
+                .contains_key(command_journal::INTERRUPTED_TURN)
             {
+                let stored_request = &mut link.runtime_handle["executionRequest"];
+                if request
+                    .extra
+                    .get("runtime_command_id")
+                    .is_some_and(|id| stored_request["runtime_command_id"] == *id)
+                {
+                    // Keep the exact turn durable even before the async receipt update.
+                    stored_request[command_journal::CONTINUATION_BINDING] =
+                        json!({"threadId":thread_id,"turnId":turn_id});
+                }
+            }
+            if !starting {
                 return;
             }
             state.phase = NativeExecutionPhase::Running;
@@ -133,7 +209,7 @@ impl RuntimeWorkRpcHandler {
         }
         for task_id in previous {
             let mut changed = false;
-            self.store.update_task(&task_id, |link| {
+            self.store.update_task_without_snapshot(&task_id, |link| {
                 let before = native_execution_state(link);
                 if active.contains_key(&task_id) {
                     if before
@@ -159,21 +235,33 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn settle_native_transport_exit(&self, generation: u64) {
-        for task in self.local_task_links(true) {
-            if !native_execution_state(&task).is_some_and(|state| {
+        let belongs_to_exited_process = |task: &RuntimeTaskLink| {
+            native_execution_state(task).is_some_and(|state| {
                 state.phase != NativeExecutionPhase::Idle
                     && !state.awaits_admission()
                     && state.process_generation == Some(generation)
-            }) {
+            })
+        };
+        for task in self.local_task_links(true) {
+            if !belongs_to_exited_process(&task) {
                 continue;
             }
+            let mut settled = false;
             if let Some(link) = self.store.update_task(&task.local_task_id, |link| {
-                if native_execution_state(link)
-                    .is_some_and(|state| state.process_generation == Some(generation))
-                {
+                if belongs_to_exited_process(link) {
                     settle_native_execution(link, "cancelled");
+                    settled = true;
                 }
             }) {
+                if !settled {
+                    continue;
+                }
+                if let Some(thread) = link.thread_id.as_deref().filter(|_| {
+                    super::super::conversation_sessions::is_identity_conversation(&link)
+                }) {
+                    self.store
+                        .defer_segment_measurement(&task.local_task_id, thread);
+                }
                 let request = ExecutionRequest {
                     task_id: task.local_task_id.clone(),
                     ..Default::default()
@@ -191,7 +279,7 @@ impl RuntimeWorkRpcHandler {
         mut data: Value,
     ) {
         if let Some(link) = self.local_task_link(task_id) {
-            data["task"] = local_task_json(link);
+            data["task"] = self.local_task_json_with_permissions(link);
         }
         emit_response_event(
             &self.event_tx,
@@ -203,18 +291,50 @@ impl RuntimeWorkRpcHandler {
         );
     }
 
-    pub(super) fn settle_native_request_journal(&self, task_id: &str, needs_attention: bool) {
-        let Some(link) = self.local_task_link(task_id) else {
+    pub(super) fn settle_native_request_journal(
+        &self,
+        task_id: &str,
+        completed_turn_id: Option<&str>,
+        needs_attention: bool,
+    ) {
+        let goal_active = self.store.read_task(task_id, |link| {
+            link.goal_status.as_deref() == Some("active")
+        });
+        if goal_active != Some(true) {
+            if goal_active.is_some() {
+                self.clear_active_goal_turn(task_id);
+            }
             return;
-        };
-        if link.goal_status.as_deref() != Some("active") {
-            self.clear_active_goal_turn(task_id);
-        } else if needs_attention {
-            self.mark_active_goal_turn_needs_attention(task_id);
-        } else if !native_execution_state(&link)
-            .is_some_and(|state| state.phase != NativeExecutionPhase::Idle)
-        {
-            self.clear_active_goal_turn(task_id);
+        }
+        // Order active Goal cleanup against its next native turn.
+        let _delivery = self
+            .codex_notification_delivery
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let settle = self.store.read_task(task_id, |link| {
+            link.goal_status.as_deref() == Some("active")
+                && native_execution_state(link).is_none_or(|state| {
+                    let latest_turn = state.latest_turn_id.as_deref();
+                    if completed_turn_id
+                        .zip(latest_turn)
+                        .is_some_and(|(completed, latest)| completed != latest)
+                    {
+                        return false;
+                    }
+                    // The final request result can beat its queued native completion.
+                    state.phase == NativeExecutionPhase::Idle
+                        || (needs_attention
+                            && state.phase == NativeExecutionPhase::Running
+                            && completed_turn_id.is_some()
+                            && state.turn_id.as_deref() == completed_turn_id)
+                })
+        });
+        if settle == Some(true) {
+            if needs_attention {
+                self.mark_active_goal_turn_needs_attention(task_id);
+            } else {
+                self.clear_active_goal_turn(task_id);
+            }
         }
     }
 
@@ -277,12 +397,7 @@ impl RuntimeWorkRpcHandler {
                 if state.native_sequence >= message.sequence() {
                     return;
                 }
-                if state.phase == NativeExecutionPhase::Continuing
-                    && link.goal_status.as_deref() != Some("active")
-                {
-                    state.phase = NativeExecutionPhase::Idle;
-                    state.execution_outcome = state.outcome.clone();
-                }
+                settle_inactive_goal_continuation(link, &mut state);
                 state.revision = next_runtime_event_sequence().to_string();
                 state.native_sequence = message.sequence();
                 state.updated_at = now_ms();
@@ -340,6 +455,10 @@ impl RuntimeWorkRpcHandler {
             ],
         );
         let mut changed = false;
+        let mut goal_recovered = false;
+        let settling_execution_id = (!started)
+            .then(|| self.active_local_execution_id(task_id))
+            .flatten();
         let updated = self.store.update_task(task_id, |link| {
             if thread_id.is_some() && thread_id != link.thread_id {
                 return;
@@ -433,15 +552,56 @@ impl RuntimeWorkRpcHandler {
             if started {
                 clear_preparation_failure(link);
             }
+            if started
+                && link.goal_status.as_deref() == Some("active")
+                && link.goal_execution_status.as_deref() == Some("needsAttention")
+                && link
+                    .thread_id
+                    .as_deref()
+                    .is_some_and(|thread_id| self.bind_active_goal_thread(task_id, thread_id))
+            {
+                link.goal_execution_status = Some("running".to_owned());
+                goal_recovered = true;
+            }
             project_native_execution(link, &state);
+            if let (Some(thread), Some(outcome)) = (thread_id.as_deref(), state.outcome.as_deref())
+            {
+                super::stand_in_subagents::record_native_child_parent_outcome(
+                    link,
+                    thread,
+                    &turn_id,
+                    outcome == "succeeded",
+                );
+            }
             changed = true;
         });
         let Some(link) = updated.filter(|_| changed) else {
             return;
         };
+        if !started && link.runtime_handle["portableInitialCodexTurn"].is_object() {
+            log_executor_event(
+                "codex portable terminal admission",
+                &[
+                    ("owned_turn", owned_turn.to_string()),
+                    ("native_result_present", result.is_some().to_string()),
+                ],
+            );
+        }
+        if goal_recovered {
+            self.persist_active_goal_thread(task_id);
+        }
+        if let Some(execution_id) = settling_execution_id.filter(|_| {
+            native_execution_state(&link).is_some_and(|state| {
+                state.phase == NativeExecutionPhase::Idle
+                    && state.execution_outcome.as_deref() == Some("succeeded")
+            })
+        }) {
+            self.mark_active_local_execution_native_turn_settled(task_id, execution_id);
+        }
         let terminal_snapshot = owned_turn.then(|| link.clone());
         self.publish_native_execution(task_id, request, link);
         if let (Some(result), Some(snapshot)) = (result, terminal_snapshot) {
+            self.persist_portable_codex_completion(&snapshot, &turn_id, &result);
             let event_request = self.request_for_codex_event(task_id, request, Some(&turn_id));
             self.publish_native_turn_result(task_id, &event_request, &turn_id, snapshot, result);
         }
@@ -462,6 +622,12 @@ impl RuntimeWorkRpcHandler {
             ExecutionOutcome::Completed { content } => {
                 data["value"] = json!(content);
                 data["valueOrigin"] = json!(result.response_value_origin.as_str());
+                let handle = &snapshot.runtime_handle;
+                if let Some(request_turn_id) = handle["lastRequestTurnId"].as_str().filter(|id| {
+                    handle["lastTurnId"] == turn_id && handle["turnIdsBySubtask"][*id] == turn_id
+                }) {
+                    data["requestTurnId"] = json!(request_turn_id);
+                }
                 "response.completed"
             }
             ExecutionOutcome::Failed { message } => {
@@ -478,7 +644,7 @@ impl RuntimeWorkRpcHandler {
             }
             _ => return,
         };
-        data["task"] = local_task_json(snapshot);
+        data["task"] = self.local_task_json_with_permissions(snapshot);
         emit_response_event(
             &self.event_tx,
             &self.device_id,
@@ -541,7 +707,7 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    fn publish_native_execution(
+    pub(super) fn publish_native_execution(
         &self,
         task_id: &str,
         request: &ExecutionRequest,
@@ -552,6 +718,10 @@ impl RuntimeWorkRpcHandler {
         };
         self.release_settled_native_capacity(task_id, &state);
         self.project_runtime_link_status_now(&link);
+        if state.phase == NativeExecutionPhase::Idle {
+            self.wake_message_sequence(task_id);
+            self.report_settled_remote_role_result_ready(&link);
+        }
         let turn_id = state.latest_turn_id.clone();
         let event_request = self.request_for_codex_event(task_id, request, turn_id.as_deref());
         emit_response_event(
@@ -564,7 +734,7 @@ impl RuntimeWorkRpcHandler {
                 "status": if state.turn_id.is_some() { "started" } else { "settled" },
                 "threadId": link.thread_id,
                 "turnId": turn_id,
-                "task": local_task_json(link),
+                "task": self.local_task_json_with_permissions(link),
             }),
         );
     }
@@ -600,6 +770,7 @@ mod publication_tests {
             );
         }
         while receiver.try_recv().is_ok() {}
+        handler.record_runtime_turn_id("task", "task-execution-1", "turn", None);
         let snapshot = handler.local_task_link("task").unwrap();
         handler.store.update_task("task", begin_native_request);
         let result = crate::agents::completed_native_codex_turn(
@@ -612,6 +783,11 @@ mod publication_tests {
         );
         handler.publish_native_turn_result("task", &request, "turn", snapshot, result);
         let event = receiver.try_recv().unwrap();
+        assert_eq!(event["payload"]["subtaskId"], "turn");
+        assert_eq!(
+            event["payload"]["data"]["requestTurnId"],
+            "task-execution-1"
+        );
         assert_eq!(event["payload"]["data"]["value"], "First result");
         assert_eq!(
             event["payload"]["data"]["task"]["executionState"]["outcome"],
@@ -625,6 +801,111 @@ mod publication_tests {
                 .unwrap()
                 .phase,
             NativeExecutionPhase::Starting
+        );
+    }
+
+    #[test]
+    fn native_turn_settlement_emits_deferred_remote_role_result_hint() {
+        let directory = tempfile::tempdir().unwrap();
+        let _guard = crate::test_env::lock();
+        let _home = super::super::tests::ScalarEnv::set(
+            "WEGENT_EXECUTOR_HOME",
+            directory.path().to_str().unwrap(),
+        );
+        let (events, mut receiver) = broadcast::channel(16);
+        let mut handler = RuntimeWorkRpcHandler::with_event_sender("cloud", "/bin/false", events);
+        handler.store = RuntimeWorkStore::new(directory.path().join("index.json"));
+        handler.task_store_path = Arc::new(directory.path().join("tasks.sqlite"));
+
+        let setup_task = |handler: &RuntimeWorkRpcHandler, task_id: &str| {
+            let mut link =
+                RuntimeTaskLink::new_pending(task_id.into(), "/project".into(), "Task".into());
+            link.runtime = "codex".into();
+            link.thread_id = Some(format!("thread-{task_id}"));
+            link.runtime_handle = json!({
+                "origin": {"type": "stand_in_task", "userId": 7, "deviceId": "cloud"},
+                "executionRequest": {
+                    "user_id": 7,
+                    "runtime_command_id": format!("cmd-{task_id}"),
+                    "standInDelegation": {"sourceRoute": "desktop", "userId": 7, "attempt": 0}
+                }
+            });
+            handler.upsert_local_task(link);
+            let request = ExecutionRequest {
+                task_id: task_id.into(),
+                subtask_id: format!("turn-{task_id}"),
+                ..Default::default()
+            };
+            handler.apply_native_lifecycle(
+                task_id,
+                &request,
+                &json!({"method": "turn/started", "params": {
+                    "threadId": format!("thread-{task_id}"),
+                    "turn": {"id": format!("turn-{task_id}"), "status": "inProgress"}
+                }})
+                .into(),
+            );
+            request
+        };
+
+        let result_ready_events = |receiver: &mut broadcast::Receiver<Value>| {
+            let mut hints = Vec::new();
+            while let Ok(event) = receiver.try_recv() {
+                if event["event"] == "runtime.stand_in.role_task.result_ready" {
+                    hints.push(event["payload"].clone());
+                }
+            }
+            hints
+        };
+
+        // Race order: local turn cleanup settles standInResult before native turn/completed.
+        let raced_request = setup_task(&handler, "raced-task");
+        let _ = result_ready_events(&mut receiver);
+        handler.record_stand_in_completion_outbox("raced-task", "done");
+        assert!(result_ready_events(&mut receiver).is_empty());
+
+        handler.apply_native_lifecycle(
+            "raced-task",
+            &raced_request,
+            &json!({"method": "turn/completed", "params": {
+                "threadId": "thread-raced-task",
+                "turn": {"id": "turn-raced-task", "status": "completed"}
+            }})
+            .into(),
+        );
+        assert_eq!(
+            result_ready_events(&mut receiver),
+            vec![json!({
+                "sourceRoute": "desktop",
+                "userId": 7,
+                "taskId": "raced-task",
+                "attempt": 0
+            })]
+        );
+
+        // Normal order: native turn/completed arrives before local turn cleanup.
+        let ordered_request = setup_task(&handler, "ordered-task");
+        let _ = result_ready_events(&mut receiver);
+        handler.apply_native_lifecycle(
+            "ordered-task",
+            &ordered_request,
+            &json!({"method": "turn/completed", "params": {
+                "threadId": "thread-ordered-task",
+                "turn": {"id": "turn-ordered-task", "status": "completed"}
+            }})
+            .into(),
+        );
+        assert!(result_ready_events(&mut receiver).is_empty());
+
+        handler.record_stand_in_completion_outbox("ordered-task", "done");
+        assert_eq!(
+            result_ready_events(&mut receiver),
+            vec![json!({
+                "sourceRoute": "desktop",
+                "userId": 7,
+                "taskId": "ordered-task",
+                "attempt": 0
+            })]
         );
     }
 }

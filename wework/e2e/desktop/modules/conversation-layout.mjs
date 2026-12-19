@@ -56,14 +56,20 @@ import {
   waitForWorkbenchDebugState,
 } from './workspace-flows.mjs'
 
-async function verifyShortConversationLayout({ composerSelector, control, restartDesktopApp }) {
+async function verifyShortConversationLayout({
+  newChatSelector = '[data-testid="new-chat-button"]',
+  verifySubmittedTask,
+  composerSelector,
+  control,
+  restartDesktopApp,
+}) {
   const taskRowsBeforeConversation = new Set(
     JSON.parse(await control.command('snapshot', 'body')).testIds.filter(testId =>
       testId.startsWith('runtime-local-task-row-')
     )
   )
   await prepareCompletedTurnScreenshot(control)
-  await verifyEmptyConversationFind(control, composerSelector)
+  await verifyEmptyConversationFind(control, composerSelector, resultDir)
   await captureVerificationScreenshot(control, 'short-conversation-00-ready.png')
   await control.command('fill', composerSelector, { value: FRESH_CHAT_PROMPT })
   await control.command('waitFor', composerSelector, {
@@ -95,6 +101,7 @@ async function verifyShortConversationLayout({ composerSelector, control, restar
     taskRowsBeforeConversation,
     'WEWORK_DESKTOP_E2E_FRESH_CHAT'
   )
+  await verifySubmittedTask?.()
   await verifyConversationRenameSpaceDoesNotDrag(control, shortConversationTaskRowTestId)
   await control.command('click', '[data-testid="new-chat-button"]')
   await control.command('waitFor', composerSelector, { timeoutMs: WORKBENCH_READY_TIMEOUT_MS })
@@ -223,7 +230,7 @@ async function verifyShortConversationLayout({ composerSelector, control, restar
   )
   const concurrentRequestCount = control.scenarioRequests.get('concurrent_memory')?.length ?? 0
   control.setScenario('concurrent_memory')
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('click', newChatSelector)
   await control.command('waitFor', composerSelector, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
@@ -234,6 +241,7 @@ async function verifyShortConversationLayout({ composerSelector, control, restar
     taskRowsBeforeRace,
     'WEWORK_DESKTOP_E2E_CONCURRENT_MEMORY_1'
   )
+  await verifySubmittedTask?.()
   await assertNewTaskPrecedesExistingTask(
     control,
     runningTaskRowTestId,
@@ -341,7 +349,10 @@ async function verifyShortConversationLayout({ composerSelector, control, restar
     DEFAULT_STEP_TIMEOUT_MS,
     'Pasting after copying a message did not transfer keyboard focus to the composer'
   )
-  await verifyConversationDiagrams(control, composerSelector, shortConversationTaskRowTestId)
+  await verifyConversationDiagrams(control, composerSelector, shortConversationTaskRowTestId, {
+    newChatSelector,
+    verifySubmittedTask,
+  })
   return shortConversationTaskRowTestId
 }
 
@@ -413,13 +424,17 @@ async function verifyConversationRenameSpaceDoesNotDrag(control, taskRowTestId) 
     originalTitle,
     'Escape saved the discarded rename draft'
   )
+  // Cloud CI run 48948500738 recorded the rename RPC completing 18 seconds after Enter,
+  // before the work-list refresh. Allow both acknowledgments before reopening the dialog.
+  const renameSaveTimeoutMs = Math.max(DEFAULT_STEP_TIMEOUT_MS, 30_000)
   const changedTitle = `${originalTitle} keyboard check`
   await control.command('fill', renameInput, { value: changedTitle })
   await control.command('nativePress', renameInput, { key: 'Enter' })
   await waitForSnapshot(
     control,
     snapshot => !snapshot.testIds.includes(`rename-runtime-local-task-input-${taskId}`),
-    'Enter did not save and close the rename dialog'
+    'Enter did not save and close the rename dialog',
+    renameSaveTimeoutMs
   )
   await reopenRename()
   assert.equal(
@@ -432,7 +447,8 @@ async function verifyConversationRenameSpaceDoesNotDrag(control, taskRowTestId) 
   await waitForSnapshot(
     control,
     snapshot => !snapshot.testIds.includes(`rename-runtime-local-task-input-${taskId}`),
-    'Could not restore the original title'
+    'Could not restore the original title',
+    renameSaveTimeoutMs
   )
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -547,6 +563,9 @@ async function waitForSnapshot(
       testId.startsWith('runtime-local-task-') ||
       testId.startsWith('composer-plugin-') ||
       testId.startsWith('plugin-trial-') ||
+      testId.startsWith('plugin-detail-') ||
+      testId.startsWith('plugin-skill-open-') ||
+      testId.startsWith('plugin-version-submit-') ||
       testId.startsWith('workspace-') ||
       testId.startsWith('bottom-workspace-') ||
       [

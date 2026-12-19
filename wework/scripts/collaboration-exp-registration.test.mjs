@@ -27,7 +27,7 @@ function rhythmProtocol() {
         type: 'issue_dispatch',
         initiatedBy: 'stand_in',
         standInId: COLLABORATION_EXP_RHYTHM_ROLE,
-        userId: 7,
+        userId: 99,
         projectStore: 'local',
         cloudProjectId: 'local-project',
         loopItemId: issue.id,
@@ -37,7 +37,6 @@ function rhythmProtocol() {
   const bindings = [[], [binding]]
   const tasks = [{ ...task, status: 'queued', running: false }, task]
   const handlers = {
-    'runtime.stand_in.binding': () => ({ target: { userId: 7 } }),
     'runtime.stand_in.personal.get': () => settings,
     'runtime.stand_in.personal.save': input => input.settings,
     'runtime.runner.catalog': () => ({ models: [{ runtime: 'codex', is_default: true }] }),
@@ -61,28 +60,31 @@ function rhythmProtocol() {
   return { rpc, calls, issue, binding, settings, task, bindings, tasks }
 }
 
-test('collaboration experiment acceptance uses the existing core runner and owns its prerequisites', () => {
+test('collaboration experiment acceptance uses the existing cloud runner and owns its prerequisites', () => {
   const catalog = loadDesktopCheckpointCatalog()
   assert.equal(typeof createDesktopScenario, 'function')
   assert.deepEqual(
     catalog.PATH_TARGETS.get('wework/e2e/desktop/scenarios/collaboration-exp.scenario.mjs'),
-    ['core:collaboration-exp']
+    ['cloud:collaboration-exp']
   )
-  assert.ok(catalog.ci.core_shards.some(shard => shard.split(',').includes('collaboration-exp')))
+  assert.ok(catalog.ci.cloud_segments.includes('collaboration-exp'))
+  assert.ok(!catalog.ci.core_segments.includes('collaboration-exp'))
   for (const helper of [
+    'collaboration-exp-assistant-entry',
     'collaboration-exp-rhythm',
     'collaboration-exp-state-motion',
     'collaboration-exp-pane-verification',
     'collaboration-exp-viewport-flows',
   ])
     assert.deepEqual(catalog.PATH_TARGETS.get(`wework/e2e/desktop/modules/${helper}.mjs`), [
-      'core:collaboration-exp',
+      'cloud:collaboration-exp',
     ])
   assert.equal(createDesktopScenario({}).requiresCloudEnvironment, true)
-  assert.equal(createDesktopScenario({}).requiresRemoteExecutor, false)
+  assert.equal(createDesktopScenario({}).requiresRemoteExecutor, true)
   assert.deepEqual(COLLABORATION_EXP_USER_STORIES, [
     'default-off-preserves-baseline-and-makes-no-targeted-business-requests',
     'deliberate-beta-toggle-and-fixed-tab-survive-reload',
+    'assistant-waits-for-preferences-and-keeps-one-instance-across-retry-reload-and-navigation',
     'local-and-cloud-issues-keep-their-canonical-source',
     'project-notifications-and-deep-links-reuse-one-experiment-tab',
     'assistant-tasks-project-timeline-private-discussion-work-in-three-viewports',
@@ -93,6 +95,7 @@ test('collaboration experiment acceptance uses the existing core runner and owns
     'source-discussion-shows-only-the-proven-owned-native-turn',
     'ordinary-private-message-preserves-canonical-issue-status-and-shared-comments',
     'edited-conclusion-publishes-exactly-once-and-rechecks-current-permission',
+    'remote-task-conclusion-publishes-once-and-preserves-private-draft',
     'private-unsent-draft-and-query-survive-reload-and-native-restart',
     'disable-and-reenable-retain-experiment-data-and-old-collaboration',
   ])
@@ -153,8 +156,8 @@ test('rhythm waits for the bound native task without requiring a robot execution
   const result = await fixture.prepare({ id: 'local-project' }, { id: 'LOCAL-2' }, 99)
   assert.equal(result.runningIssue, protocol.issue)
   assert.equal(result.runningIssue.execution_state, undefined)
-  assert.equal(result.runningIssue.created_by_user_id, 0)
-  assert.equal(result.ownerId, 7)
+  assert.equal(result.created_by_user_id ?? result.runningIssue.created_by_user_id, 0)
+  assert.equal(result.ownerId, 99)
   assert.deepEqual(result.address, { deviceId: 'local-device', taskId: 'native-task' })
   assert.equal(protocol.calls.filter(call => call.method === 'runtime.stand_in.run').length, 1)
   assert.equal(protocol.calls.filter(call => call.method === 'todos.bindings').length, 2)
@@ -164,7 +167,7 @@ test('rhythm waits for the bound native task without requiring a robot execution
   assert.ok(methods.indexOf('runtime.tasks.get') < methods.indexOf('todos.get'))
   await fixture.cleanup()
   assert.equal(protocol.calls.at(-1).method, 'runtime.stand_in.personal.save')
-  assert.deepEqual(protocol.calls.at(-1).input, { userId: 7, settings: protocol.settings })
+  assert.deepEqual(protocol.calls.at(-1).input, { userId: 99, settings: protocol.settings })
 })
 
 test('rhythm rejects an in-progress Issue when its bound native task is not running', async () => {

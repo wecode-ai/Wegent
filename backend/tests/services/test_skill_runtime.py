@@ -4,7 +4,9 @@
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy.orm import Session
 
+from app.models.kind import Kind
 from app.services.device.capability_payloads import CapabilityPayloadResolver
 from app.services.execution.request_builder import TaskRequestBuilder
 from app.services.skill_resolution import build_skill_ref_meta
@@ -41,10 +43,21 @@ def test_package_shell_binding_survives_task_and_device_distribution():
     ids=["team", "device-intent"],
 )
 def test_runtime_payload_preserves_selected_sandbox(
-    mocker, schema_version, team_id, compile_on_device
-):
+    mocker,
+    test_db: Session,
+    schema_version: int,
+    team_id: int | None,
+    compile_on_device: bool,
+) -> None:
     from app.schemas.runtime_work import RuntimeTaskCreateRequest
     from app.services import runtime_work_service
+
+    user_id = 2
+    if team_id is not None:
+        test_db.add(
+            Kind(id=team_id, user_id=user_id, kind="Team", name="sandbox", json={})
+        )
+        test_db.flush()
 
     reference = {"skill_id": 1286, "bind_shells": ["Chat"]}
     execution_request = ExecutionRequest(
@@ -69,8 +82,8 @@ def test_runtime_payload_preserves_selected_sandbox(
     )
 
     compiled = runtime_work_service._compile_runtime_task_create(
-        db=None,
-        user_id=2,
+        db=test_db,
+        user_id=user_id,
         request=RuntimeTaskCreateRequest(
             schemaVersion=schema_version,
             wegentTeamId=team_id,

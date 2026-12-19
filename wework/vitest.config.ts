@@ -65,6 +65,8 @@ export default mergeConfig(
       exclude: [
         ...configDefaults.exclude,
         ...nodeTestScripts,
+        // These real-process Node contracts run through builtin-image-generation.test.mjs.
+        'resources/bundled-plugins/**/*.test.mjs',
         'dsh/**/*.test.mjs',
         'e2e/**',
         'electron/**',

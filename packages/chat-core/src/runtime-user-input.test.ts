@@ -381,6 +381,24 @@ describe('async reply ownership', () => {
     })
   })
 
+  test('previews pending guidance without taking ownership from a delivered answer', () => {
+    const question = assistantMessage(ASYNC_PAYLOAD)
+    const pending = {
+      ...userMessage('Preview'),
+      id: 'pending',
+      status: 'pending' as const,
+      runtimeGuidance: true,
+    }
+    const messages = [question, pending]
+    expect(resolveAsyncRequestUserInputReplies(messages).has(pending.id)).toBe(true)
+    expect(resolveAsyncRequestUserInputAnswers(messages)).toBe(messages)
+
+    const delivered = userMessage('Reading')
+    expect([...resolveAsyncRequestUserInputReplies([...messages, delivered]).keys()]).toEqual([
+      delivered.id,
+    ])
+  })
+
   test('settles a question from a later turn', () => {
     const question = { ...assistantMessage(ASYNC_PAYLOAD), turnId: 'turn-1' }
     const answer = { ...userMessage('Reading'), turnId: 'turn-2' }
@@ -392,6 +410,35 @@ describe('async reply ownership', () => {
     expect(block && 'renderPayload' in block && block.renderPayload).toMatchObject({
       response: { answers: { question_1: { answers: ['Reading'] } } },
     })
+  })
+
+  test('matches a later turn restored at whole-second precision to a question in that second', () => {
+    const base = assistantMessage(ASYNC_PAYLOAD)
+    const question = {
+      ...base,
+      turnId: 'turn-1',
+      blocks: base.blocks?.map(block => ({ ...block, createdAt: 1_151 })),
+    }
+    const reply = {
+      ...userMessage('Reading'),
+      turnId: 'turn-2',
+      createdAt: new Date(1_000).toISOString(),
+    }
+    const messages = [question, reply]
+
+    expect(resolveAsyncRequestUserInputAnswers(messages)[0].blocks?.[0].status).toBe('done')
+    expect(resolveAsyncRequestUserInputReplies(messages).get(reply.id)).toEqual([
+      { question: 'Which state jitters?', answer: 'Reading' },
+    ])
+    for (const earlier of [
+      { ...reply, createdAt: new Date(0).toISOString() },
+      { ...reply, createdAt: new Date(1_150).toISOString() },
+      { ...reply, turnId: undefined },
+      { ...reply, turnId: question.turnId, runtimeGuidance: true },
+    ]) {
+      const unmatched = [question, earlier]
+      expect(resolveAsyncRequestUserInputAnswers(unmatched)).toBe(unmatched)
+    }
   })
 })
 
@@ -509,4 +556,33 @@ describe('async reply client identity', () => {
       response: { answers: { question_1: { answers: ['Reading'] } } },
     })
   })
+
+  test.each(['connection_work', 'connection_event', 'stand_in_activity'] as const)(
+    'does not treat automated %s messages as human replies to async questions',
+    source => {
+      const question = {
+        ...assistantMessage(ASYNC_PAYLOAD),
+        turnId: 'turn-1',
+      }
+      const automatedFollowUp = {
+        ...userMessage('Unrelated incoming source event'),
+        id: `auto-${source}`,
+        turnId: 'turn-1',
+        runtimeGuidance: true,
+        source: { source },
+      }
+      const messages = [question, automatedFollowUp]
+
+      expect(resolveAsyncRequestUserInputAnswers(messages)).toBe(messages)
+      expect(resolveAsyncRequestUserInputReplies(messages).size).toBe(0)
+
+      const humanReply = { ...userMessage('Proceed with option A'), id: 'human-reply', turnId: 'turn-2' }
+      const resolved = resolveAsyncRequestUserInputAnswers([...messages, humanReply])
+      const block = resolved[0].blocks?.[0]
+      expect(block?.status).toBe('done')
+      expect(block && 'renderPayload' in block && block.renderPayload).toMatchObject({
+        response: { answers: { question_1: { answers: ['Proceed with option A'] } } },
+      })
+    }
+  )
 })

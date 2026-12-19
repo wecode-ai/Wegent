@@ -327,21 +327,113 @@ events; without `ci:all`, test selection still follows the changed paths.
 The Wework macOS memory gate runs only for non-draft PRs carrying `ci:all`;
 Regular PRs, scheduled runs, and manual runs do not trigger memory E2E.
 
+Platform E2E selects tests by changed paths on PRs and merge queue commits.
+Platform E2E and Rust tests cover source-only changes in the task execution
+crates. Delivery-image verification still runs for packaging, startup and other
+Backend inputs, and during full regression runs.
+Ordinary PRs build the delivery image on the same CentOS base using the Rust
+release profile, with optimization level 0 for dependencies and the gateway
+entry-point crate. The probes
+exercise real startup, health checks, and shutdown. Release builds and full
+regression runs use the default optimization level.
+Scheduled and manual runs retain full coverage. Executor device and sandbox
+projects run in parallel on separate runners with their own services and
+databases. Device tests keep one worker and sandbox tests keep two. Rust Backend
+Clippy runs alongside the tests, and `Test Summary` requires both to pass.
+The macOS renderer budget gate runs when renderer inputs change and during full
+regressions. It uploads the original measurements on failure.
+For a trace, run `pnpm --filter wework profile:renderer --capture` on macOS.
+
 Linux desktop E2E shards get their native test tools from the shared image.
-Platform E2E prepares its dependencies and services while the Rust backend builds,
-then waits for the backend artifact from the same CI run before using it. PRs
-from the same repository can reuse Linux desktop packages with identical build
-inputs from earlier runs of that PR. The
-macOS desktop checks on ordinary PRs build the local app and Executor. Use a
+Linux Core runs `core-task-flow` and `human-interactions-hidden` in isolation
+before starting parallel checkpoints on their shards. The hidden-task check stays
+on Core shard 9. Native startup probes call the locked Electron installer directly to avoid
+the additional root workspace install triggered by invoking a package script.
+Platform browser shards start after the frontend and Executor builds. They
+prepare services while the Rust backend builds and wait for its artifact
+from the same run and commit before use. While dependencies install, browser
+shards build the workspace image and device and sandbox jobs pull their images.
+Each job checks every background command's exit status before using the images.
+Linux functional tests compile the Executor workspace at optimization level 0 and retain
+optimized third-party dependencies. When the Dockerfile changes only after
+the dependency stages, a byte-for-byte match allows reuse of the base recipe
+with the current dependency manifests to compute the dependency image key.
+Each of the eight browser shards runs one provider shard. Shard 2 also runs
+the DingTalk private-chat and knowledge and team gateway checks. Shard 8 runs
+the six MySQL contract checks. The sandbox job runs the independent Goal
+recovery and token refresh probes before restarting the Backend.
+Same-repository PRs can reuse Linux desktop packages with matching inputs from
+earlier runs of the same PR. When a PR builds the platform image, the desktop
+build receives the Executor binary before the image is assembled from those same
+bytes. Desktop-only PRs in the same repository read the runtime from OCI.
+
+The macOS platform regression and desktop performance jobs turn off Spotlight
+indexing only on disposable GitHub-hosted VMs. The macOS and Windows platform
+jobs check out the directories needed for native tests and share one set of
+Cargo test targets per job. Linux runs the full Executor workspace suite.
+macOS covers native homes, plugin recovery, subprocesses, Git, workspaces
+and filesystems. Changes to Codex, connector authentication, native homes,
+subprocesses or the shared Rust filesystem also run the `wegent-executor`
+main crate's platform tests on macOS. These verify that authentication leases
+are released only after process exit. Other PRs avoid this extra compilation.
+Use `ci:all` to run all platform checks on any PR. Windows always
+runs the main crate's platform tests for named pipes, PowerShell and long paths.
+The macOS warmup builds release artifacts, so
+platform tests query sccache only for reusable C/C++ and assembly objects.
+The desktop build validates the source fingerprint
+and SHA-256 before unpacking Harness archives cached by the main branch.
+When repackaging with all runtimes cached, the build only installs the pinned
+Rust toolchain to compile the launcher.
+macOS first looks for a complete application or release Executor with matching
+inputs. On a miss, ordinary PRs compile the Executor alongside frontend
+dependency installation, including when the base branch has just changed.
+Performance checks compile the entry crate at level 1 with level 3 dependencies.
+Functional-only checks can use level 0. Both variants stay scoped to the PR.
+Complete macOS builds always require level 3. Use a
 `ci:all` run when you need the complete macOS build or native backend artifact
 from a PR.
 
 Rust backend E2E first looks up the exact runtime. On a miss, the build can
 reuse a prebuilt dependency image and GHCR BuildKit layers written by main.
+The dependency resolver is part of the runtime cache key so changes to it
+exercise a real build.
+If the current dependency image is missing, the resolver searches the eight
+most recent first-parent revisions from the base for a matching toolchain and
+dependency build recipe. Cargo validates dependencies against the current lockfile
+and recompiles affected targets. The build synchronizes workspace sources by content, removes deleted
+files, and preserves unchanged timestamps so Cargo can rebuild affected crates.
 Without a prebuilt dependency image, it compiles the real targets directly.
-Only dependency prewarming compiles placeholder targets. The two Linux Core
-latency benchmarks keep their dedicated shards, while the scheduler distributes
-the remaining checkpoints across the existing shards.
+Only dependency prewarming compiles placeholder targets. Functional E2E builds
+the gateway package at optimization level 0 and reuses the compiled dependencies.
+The two Linux Core latency benchmarks and running-conversation history keep
+dedicated shards. The scheduler distributes the remaining checkpoints across
+the existing shards, spreading long checkpoints to reduce CPU contention
+between Electron sessions.
+Changes to CI scheduling, path classification, or Rust E2E build orchestration
+run desktop smoke checks for packaged startup, native lifecycle, and plugin
+routing. Ordinary PRs target 15 minutes. Cross-module PRs take the union of
+affected scenarios and deduplicate checkpoints. Shared paths also cover core
+tasks, project permissions, remote access, tool approvals and cloud authorization,
+plus checks specific to each affected module. Merge groups retain full regression
+for shared paths. Scheduled, manual, and `ci:all` runs execute the full desktop
+suites. Measure elapsed time from the first workflow creation to the last
+required check, and sum job execution time separately by runner OS to track cost.
+PR changes to the shared desktop test helper run native lifecycle, device
+artifact delivery, embedded browser, and plugin routing checks. These cover
+project creation, file operations, and window interactions. The full suites
+exercise the helper's other callers.
+
+The Backend Rust job stores the MySQL data directory on a `tmpfs` mount on
+the same runner. It uses memory on demand up to 4 GiB. Migration tests still
+create and drop isolated databases and verify transactions and rollbacks.
+The data disappears when the container stops. These tests do not measure
+disk durability across host restarts.
+
+Selected Backend Rust MySQL and Redis regressions and the Executor native Goal
+and personal coordination checks use `run-rust-ignored-test.sh` to reuse workspace
+test binaries with separate service configurations and logs. This script fails
+when no tests match. Direct `cargo test` calls retain Cargo's filtering behavior.
+Linux Executor tests and low-priority Clippy share one runner. Both must pass.
 
 Windows desktop builds share the `build-wework-windows-e2e` action between PRs
 and main-branch cache warmup. Only `main` writes shared caches. Complete packages
@@ -467,6 +559,10 @@ warmups from non-`main` refs. It downloads dependencies or compiles cache
 entries without repeating tests already validated by the merge queue. Do not add large automatically saved PR or
 merge-group caches. Use `actions/cache/restore` plus a `main`-only
 `actions/cache/save`, or reuse the existing shared action.
+
+A new push cancels the previous warmup. The replacement compares against the
+last successful main-branch push run so it includes inputs from cancelled runs.
+It warms all inputs when that run has no usable ancestor.
 
 ### Writing GitHub Actions Outputs
 
@@ -758,15 +854,17 @@ pnpm --dir frontend test -- src/__tests__/utils/test_example.test.ts
 
 Platform E2E checks its content-addressed GHCR image before starting Buildx, and starts the builder and publishes an image only when that image is missing. A registry hit does not download BuildKit, avoiding an unnecessary Docker Hub dependency. Knowledge tests use the official `gcr.io/etcd-development/etcd:v3.5.16` image to avoid the 502 errors observed on the previous Quay download path.
 
-Shard 4's knowledge test entry point owns the on-demand Milvus and etcd containers, reusing the existing network and MinIO; other shards do not start these services. Startup checks etcd `/health` and MinIO `/minio/health/ready` before starting Milvus and polling its actual `/healthz`, within the existing 180-second budget. Container exit fails immediately, test failures preserve their exit code, and every path records container state, health-check configuration/history and complete logs before cleanup. Evidence is uploaded as `knowledge-provider-lifecycle-e2e`. This addresses the pre-checkout service failure in [40609610685](https://github.com/wecode-ai/Wegent/actions/runs/40609610685), where subsequent steps could not capture health details. The four runners and both knowledge test entry points remain unchanged.
+Shard 4's knowledge test entry point owns the on-demand Milvus and etcd containers, reusing the existing network and MinIO; other shards do not start these services. Startup checks etcd `/health` and MinIO `/minio/health/ready` before starting Milvus and polling its actual `/healthz`, within the existing 180-second budget. Container exit fails immediately, test failures preserve their exit code, and every path records container state, health-check configuration/history and complete logs before cleanup. Evidence is uploaded as `knowledge-provider-lifecycle-e2e`. This addresses the pre-checkout service failure in [40609610685](https://github.com/wecode-ai/Wegent/actions/runs/40609610685), where subsequent steps could not capture health details. Both knowledge test entry points remain in use.
 
-Platform E2E keeps its four existing shards. S3 uploads reuse shard 2's MySQL, Redis and MinIO; media hosting reuses the same services in shard 3. Test entry points, assertions and evidence artifacts are preserved. Redis uses a separate logical database, and media tools are installed in the shared image. Replication starts its dedicated replica and broker only in shard 3, saves logs and removes the containers on success or failure. The replica health probe authenticates over TCP and executes `SELECT 1`, so the entrypoint's temporary socket-only server cannot satisfy readiness. Remote knowledge indexing moves to shard 4.
+Platform E2E uses eight shards. S3 uploads reuse shard 2's MySQL, Redis and MinIO; media hosting reuses the same services in shard 3. Test entry points, assertions and evidence artifacts are preserved. Redis uses a separate logical database, and media tools are installed in the shared image. Replication starts its dedicated replica and broker only in shard 3, saves logs and removes the containers on success or failure. The replica health probe authenticates over TCP and executes `SELECT 1`, so the entrypoint's temporary socket-only server cannot satisfy readiness. Remote knowledge indexing moves to shard 4.
 
 The allocation uses successful runs [40548056927](https://github.com/wecode-ai/Wegent/actions/runs/40548056927) and [40547828678](https://github.com/wecode-ai/Wegent/actions/runs/40547828678): shard 1's remote indexing took 149–164 seconds, replication 20–26 seconds, media hosting 24–26 seconds, and S3 uploads about 6 seconds. Extra work moves off shard 1 onto lighter existing shards without adding machines. Reassess using actual test-step duration and cumulative runner time, excluding queue time.
 
-Ordinary label events do not classify Platform E2E changes; only the `ci:all` label requests full regression. Selected desktop Plugins scenarios run sequentially in one job while retaining independent initialization and failure results. The shared macOS job is named `Wework Desktop macOS E2E`: Inspector coverage runs for affected paths, while the memory step remains limited to PRs with `ci:all`. Scheduled and manual runs do not execute the memory step automatically.
+Ordinary label events do not classify Platform E2E changes; only the `ci:all` label requests full regression. Desktop Plugins uses the clients and Codex from the shared build. Selected scenarios run sequentially in one job with independent initialization and failure reporting. The shared macOS job is named `Wework Desktop macOS E2E`: Inspector coverage runs for affected paths, while the memory step remains limited to PRs with `ci:all`. Scheduled and manual runs do not execute the memory step automatically.
 
-In the first integration run [40558717377](https://github.com/wecode-ai/Wegent/actions/runs/40558717377), the five test jobs consumed 44m20s of cumulative runner execution time, compared with 48m18s and 51m53s for the two seven-job baselines. Timing starts at each job's first step and excludes queues. Provider-native logical shard 1 took 120 seconds while logical shard 3 was effectively empty, so they are assigned to physical shards 3 and 1 respectively. Other provider shards, ordinary browser shards and per-machine user identities remain unchanged. A matrix contract enforces four physical shards and exactly one execution of each provider shard.
+In the first integration run [40558717377](https://github.com/wecode-ai/Wegent/actions/runs/40558717377), the five test jobs consumed 44m20s of cumulative runner execution time, compared with 48m18s and 51m53s for the two seven-job baselines. Timing starts at each job's first step and excludes queues. That configuration used four physical shards.
+
+The matrix now checks that all eight browser shards and all eight Provider-native shards run exactly once. Remote indexing took 273–275 seconds in [50322376112](https://github.com/wecode-ai/Wegent/actions/runs/50322376112) and [50330912617](https://github.com/wecode-ai/Wegent/actions/runs/50330912617). To balance the workload, physical shard 4 runs indexing and the shorter browser shard 8. Physical shard 8 runs browser shard 4. Users, devices and services remain isolated by physical shard.
 
 While an install or uninstall is in flight, background device repair and explicit refresh reconciliation share the foreground mutation's busy state. Intermediate pending membership must not trigger a second complete capability dispatch. Genuine device gaps remain eligible for repair after the foreground mutation settles. Component coverage holds the install response while publishing pending membership, then verifies repair resumes after settlement; the original multi-Runtime E2E assertions requiring one dispatch per device remain unchanged.
 

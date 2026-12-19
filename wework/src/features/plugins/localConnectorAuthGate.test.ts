@@ -38,6 +38,27 @@ describe('conversation connector authorization', () => {
     })
   })
 
+  it('reads the current authorization target when an output changes', () => {
+    const record = { error: 'connector_auth_required', connectorSlug: 'first' }
+    const block = {
+      id: 'request',
+      subtaskId: 'turn',
+      type: 'tool' as const,
+      toolName: 'connector',
+      toolOutput: JSON.stringify(record) as string | typeof record,
+      status: 'done' as const,
+      createdAt: 0,
+    }
+    const messages = [message('', { blocks: [block] })]
+    expect(latestConnectorAuthMessage(messages)?.hint.connectorSlug).toBe('first')
+    block.toolOutput = JSON.stringify({ ...record, connectorSlug: 'second' })
+    expect(latestConnectorAuthMessage(messages)?.hint.connectorSlug).toBe('second')
+    block.toolOutput = record
+    expect(latestConnectorAuthMessage(messages)?.hint.connectorSlug).toBe('first')
+    record.connectorSlug = 'third'
+    expect(latestConnectorAuthMessage(messages)?.hint.connectorSlug).toBe('third')
+  })
+
   it('recognizes structured MCP authorization errors with no local plugin', () => {
     const error = JSON.stringify({
       content: [

@@ -61,9 +61,18 @@ export function createWeworkDesktopService(client) {
       getState: () => invoke('rendererHealth.getState'),
     }),
     runtime: Object.freeze({
+      approveTemporaryConnection: (source, scope, account) =>
+        invoke('runtime.approveTemporaryConnection', { source, scope, account }),
+      temporaryConnectionApproval: (action, scope, sha256, account) =>
+        invoke('runtime.temporaryConnectionApproval', { action, scope, sha256, account }),
       restartCoreDsh: () => invoke('runtime.restartCoreDsh'),
     }),
     weworkSync: Object.freeze({
+      accountScope: params => invoke('weworkSync.accountScope', params),
+      createPersonalTask: params => invoke('weworkSync.createPersonalTask', params),
+      respondToPersonalApproval: params => invoke('weworkSync.respondToPersonalApproval', params),
+      sendPersonalMessage: params => invoke('weworkSync.sendPersonalMessage', params),
+      readPortableFeed: params => invoke('weworkSync.readPortableFeed', params),
       request: request => invoke('weworkSync.request', request),
     }),
     shell: Object.freeze({

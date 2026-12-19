@@ -12,10 +12,12 @@ sidebar_position: 20
 | --- | --- | --- |
 | `SCHEDULED_TASKS_ENABLED` | `true` | Produce periodic and startup jobs allowed by this Rust process's allowlist |
 | `EMBEDDED_CELERY_ENABLED` | `true` | Enable this Rust process's native worker to consume allowed durable jobs |
-| `WEGENT_RS_JOB_ALLOWLIST` | Only `device_registration_retention` when unset | Limit Rust execution to comma-separated full kinds; no `*`; unknown names fail startup |
+| `WEGENT_RS_JOB_ALLOWLIST` | Native jobs when unset | Limit Rust execution to comma-separated full kinds; no `*`; unknown names fail startup |
 | `WEGENT_RS_JOBS_SHUTDOWN_GRACE_SECONDS` | `30` | Cooperative drain period after claims stop |
 
-Rust reuses Python's existing switch names and defaults. In Rust, `EMBEDDED_CELERY_ENABLED` controls only the native worker in this process; it does not start Celery. When the allowlist is unset, the application enables only native `device_registration_retention`. It checks one minute after startup and hourly thereafter, deactivating registrations that have been offline and idle for more than seven days. An explicit empty allowlist disables all Rust jobs; an explicit list must include this name to enable retention. Migrated Python job families remain opt-in. An API-only Rust process may configure an allowlist and set both runtime switches to `false`.
+Rust reuses Python's existing switch names and defaults. In Rust, `EMBEDDED_CELERY_ENABLED` controls only the native worker in this process; it does not start Celery. When the allowlist is unset, the application enables device registration retention, managed Issue execution, and external agent delivery. The `device_registration_retention` job checks one minute after startup and hourly thereafter, deactivating registrations that have been offline and idle for more than seven days. An explicit empty allowlist disables all Rust jobs; an explicit list must include this name to enable retention. Migrated Python job families remain opt-in. An API-only Rust process may configure an allowlist and set both runtime switches to `false`.
+
+The native `stand_in_comment_retention` job runs by default and removes bounded batches of comment events older than 30 days every minute. It preserves the original comments, stream sequence numbers, and expiry positions. Explicit allowlists must include this job name to run it.
 
 The allowlist limits Rust execution without reserving task types exclusively. Python retains all existing Celery publishing and consumption, does not read this allowlist, and does not forward tasks to Rust. Configure the same-named switches separately for each process, and avoid scheduling the same execution family concurrently in Python and Rust.
 
@@ -41,6 +43,12 @@ This table groups execution families. Exact kinds are defined by the public and 
 
 The Python source has no reachable server consumer for managed Team queue entries. This migration preserves that boundary. Managed execution of an existing Task continues through its original task entry point.
 
+## Troubleshooting unclaimed executions
+
+Check the startup event `Runtime queue refresh configuration`. Devices pull work from Redis ready queues. Cross-process enqueue and redispatch require a scheduler and worker running `robot_queue.refresh_ready` or the refresh performed by `app.tasks.robot_queue_tasks.scan_robot_queue`. For explicit job lists, check the instances responsible for refresh.
+
+Correlate `Runtime dispatch ready` and `Queued Runtime execution claimed` by `execution_id`. The first event records a change of target after insertion into the ready queue. Enable DEBUG for the `robot::wake` and `socketio::device_pull` modules to see reasons for repeated dispatch blocks and skipped pulls. Empty pulls can only be correlated by device.
+
 ## Data and failure contracts
 
 Business tables, Task/Subtask JSON, document generations, existing cursors, cancellation markers and complete business lock keys remain compatible. Native Rust job storage uses the separate `wegent:rs:schedule:v1` namespace. Python tasks continue to use their existing Celery queues. Rust workers neither consume those queues nor parse Celery messages, and Celery workers do not consume the native Rust job store.
@@ -63,3 +71,9 @@ Normal polling persists a `ContinueAt` timestamp and payload. Failed attempts ha
 The library runs shared provider contracts, memory and real Redis checks, runtime concurrency/shutdown tests and Cron tests. Wegent business tests run with `cargo test --lib background_jobs`. CI explicitly executes isolated MySQL transaction tests for concurrent claims, generations, rollback, snapshots and project run projections. Internal unit tests run in `backend-rs-intra`.
 
 These checks validate scheduling and persistence contracts. SMTP, IM, video providers, the knowledge runtime, Kubernetes and internal device services still require manual verification with test accounts. This migration does not automatically enable production jobs.
+
+## DingTalk Stream
+
+The Rust gateway starts DingTalk Stream in hybrid deployments. Set `WEGENT_DINGTALK_STREAM_ENABLED=false` and restart the gateway to disable it. An unset value or `true` enables it. Python retains the provider implementation but never starts it, even on an admin restart or when Rust is disabled. This setting is independent of scheduled jobs, notifications and channel AI cards.
+
+Check Redis and MySQL connectivity before startup. The gateway starts enabled DingTalk channels and checks configuration every 30 seconds. A disabled channel should stop reconnecting. Send a private command and check for a single reply. Disable the switch and restart to verify that neither process consumes messages. Python still manages the other IM channels.

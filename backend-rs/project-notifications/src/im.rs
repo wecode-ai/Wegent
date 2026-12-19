@@ -5,9 +5,18 @@
 
 use super::{IssueImRecipient, IssueImRecipientResolver};
 use anyhow::{Context, Result, bail};
-use brz_mysql::{FromMysqlRow, Json, MysqlService};
+use brz_mysql::{FromMysqlRow, MysqlService};
 use brz_redis::{Redis, RedisBytes};
 use serde_json::{Value, json};
+use wegent_channel_streaming::messager_config::{
+    active_channel_spec, config_value, decrypt_channel_config, messager_enabled,
+};
+
+mod sessions;
+
+pub use wegent_channel_streaming::messager_config::{
+    active_dingtalk_channel_config, dingtalk_credentials,
+};
 
 pub fn dingtalk_api_base(config: &Value) -> &str {
     config["api_base_url"]
@@ -40,7 +49,8 @@ pub(super) async fn send_im(
         && let Some(resolver) = resolver
         && let Some(recipient) = resolver.resolve(user).await?
     {
-        send_to(mysql, Destination::Resolved(recipient), notification, links).await?;
+        let spec = active_channel_spec(mysql, recipient.channel_id).await?;
+        send_to(&spec, recipient, notification, links).await?;
     }
     Ok(())
 }
@@ -52,9 +62,31 @@ async fn send_private_sessions(
     notification: &Value,
     links: &[(String, String)],
 ) -> Result<bool> {
+    let candidates = private_sessions(redis, user).await?;
+    sessions::deliver(mysql, &candidates, notification, links).await?;
+    // An opted-out channel is still a connected session. A fallback recipient
+    // must not bypass the channel's notification preference.
+    Ok(!candidates.is_empty())
+}
+
+pub(super) async fn send_private_on(
+    tx: &mut impl brz_mysql::MysqlTransaction,
+    redis: &brz_redis::RedisService,
+    user: i64,
+    notification: &Value,
+    links: &[(String, String)],
+) -> Result<()> {
+    let candidates = private_sessions(redis, user).await?;
+    if let Some(query) = sessions::selection(&candidates) {
+        sessions::deliver_on(tx, query, &candidates, notification, links).await?;
+    }
+    Ok(())
+}
+
+async fn private_sessions(redis: &brz_redis::RedisService, user: i64) -> Result<Vec<Value>> {
     let key = format!("channel:user_private_sessions:{user}");
     let sessions: Vec<String> = redis.zrevrange(key.as_str(), 0, -1).await?;
-    let mut has_session = false;
+    let mut candidates = Vec::new();
     for session_key in sessions {
         let session = redis
             .get::<_, RedisBytes>(format!("channel:private_session:{session_key}"))
@@ -69,104 +101,9 @@ async fn send_private_sessions(
         if session["user_id"].as_i64() != Some(user) {
             continue;
         }
-        has_session |= matches!(
-            session["channel_type"].as_str(),
-            Some("dingtalk" | "telegram" | "discord")
-        );
-        if let Err(error) =
-            send_to(mysql, Destination::Session(&session), notification, links).await
-        {
-            tracing::warn!(user_id=user,channel_id=?session["channel_id"],channel_type=?session["channel_type"],%error,"private IM notification delivery failed");
-        }
+        candidates.push(session);
     }
-    Ok(has_session)
-}
-
-enum Destination<'a> {
-    Session(&'a Value),
-    Resolved(IssueImRecipient),
-}
-
-#[derive(FromMysqlRow)]
-struct Channel {
-    json: Json<Value>,
-}
-
-/// Load the active Messager CRD spec a channel id refers to.
-async fn active_channel_spec(mysql: &MysqlService, channel_id: i64) -> Result<Value> {
-    let channel: Option<Channel> = mysql.fetch_optional("SELECT json FROM kinds WHERE id=? AND kind='Messager' AND user_id=0 AND is_active=true",(channel_id,)).await?;
-    let channel = channel.context("Channel not found")?;
-    Ok(channel.json.0["spec"].clone())
-}
-
-/// Decrypt the sensitive fields of a Messager channel's `spec.config`.
-fn decrypt_channel_config(spec: &Value) -> Result<Value> {
-    let mut config = spec["config"].as_object().cloned().unwrap_or_default();
-    for (key, value) in &mut config {
-        let lower = key.to_lowercase();
-        if [
-            "client_secret",
-            "secret",
-            "token",
-            "access_token",
-            "app_secret",
-            "encrypt_key",
-            "encoding_aes_key",
-            "bot_token",
-        ]
-        .iter()
-        .any(|part| lower.contains(part))
-            && let Some(encrypted) = value.as_str().filter(|value| !value.is_empty())
-        {
-            *value = json!(
-                wegent_identity::sensitive_data::decrypt_sensitive_data(encrypted)
-                    .map_err(|_| anyhow::anyhow!("Channel credential decryption failed"))?
-            );
-        }
-    }
-    Ok(Value::Object(config))
-}
-
-/// Load a DingTalk channel's config after validating the Messager metadata.
-///
-/// `IMChannelAdapter` treats a missing `channelType` as `dingtalk` and a
-/// missing `isEnabled` as enabled; the card transport must not borrow another
-/// channel type's credential or drive a disabled channel.
-pub async fn active_dingtalk_channel_config(
-    mysql: &MysqlService,
-    channel_id: i64,
-) -> Result<Value> {
-    let spec = active_channel_spec(mysql, channel_id).await?;
-    let channel_type = spec
-        .get("channelType")
-        .and_then(Value::as_str)
-        .unwrap_or("dingtalk");
-    if channel_type != "dingtalk" {
-        bail!("Channel {channel_id} is not a DingTalk channel");
-    }
-    if !messager_enabled(&spec) {
-        bail!("DingTalk channel {channel_id} is disabled");
-    }
-    decrypt_channel_config(&spec)
-}
-
-/// `IMChannelAdapter.is_enabled`: `spec.get("isEnabled", True)`.
-fn messager_enabled(spec: &Value) -> bool {
-    match spec.get("isEnabled") {
-        None => true,
-        Some(Value::Null) => false,
-        Some(Value::Bool(enabled)) => *enabled,
-        Some(_) => true,
-    }
-}
-
-/// The DingTalk `client_id` / `client secret` pair used for the OpenAPI
-/// token exchange (`DingTalkChannelProvider._is_configured`).
-pub fn dingtalk_credentials(config: &Value) -> Option<(&str, &str)> {
-    Some((
-        config_value(config, &["client_id", "clientId"])?,
-        config_value(config, &["client_secret", "clientSecret"])?,
-    ))
+    Ok(candidates)
 }
 
 /// One DingTalk OpenAPI access-token response.
@@ -213,8 +150,8 @@ async fn dingtalk_access_token_at(
 }
 
 async fn send_to(
-    mysql: &MysqlService,
-    destination: Destination<'_>,
+    spec: &Value,
+    recipient: IssueImRecipient,
     notification: &Value,
     links: &[(String, String)],
 ) -> Result<()> {
@@ -233,7 +170,7 @@ async fn send_to(
         lines.push(if facts.is_empty() {
             body.trim().into()
         } else {
-            format!("{}：{}", detail_label(payload), body.trim())
+            format!("{}：{}", detail_label(kind, payload), body.trim())
         });
     }
     let text = lines.join("\n\n");
@@ -254,28 +191,11 @@ async fn send_to(
                 .join("\n")
         )
     };
-    let (recipient, expected_channel_type) = match destination {
-        Destination::Resolved(recipient) => (recipient, None),
-        Destination::Session(session) => match session["channel_type"].as_str().unwrap_or("") {
-            "telegram" | "discord" => return send_text(mysql, session, &plain).await.map(|_| ()),
-            "dingtalk" => (
-                IssueImRecipient {
-                    channel_id: session["channel_id"]
-                        .as_i64()
-                        .context("Missing IM channel id")?,
-                    recipient_id: dingtalk_recipient(mysql, session).await?,
-                },
-                Some("dingtalk"),
-            ),
-            other => bail!("Unsupported channel type: {other}"),
-        },
-    };
-    let spec = active_channel_spec(mysql, recipient.channel_id).await?;
     let channel_type = spec["channelType"].as_str().unwrap_or("dingtalk");
-    if !messager_enabled(&spec) || expected_channel_type.is_some_and(|kind| kind != channel_type) {
-        bail!("IM channel is disabled or does not match the session");
+    if !messager_enabled(spec) {
+        bail!("IM channel is disabled");
     }
-    let config = decrypt_channel_config(&spec)?;
+    let config = decrypt_channel_config(spec)?;
     let client = im_client()?;
     let id = &recipient.recipient_id;
     match channel_type {
@@ -302,10 +222,6 @@ async fn send_to(
     }
 }
 
-fn config_value<'a>(config: &'a Value, keys: &[&str]) -> Option<&'a str> {
-    keys.iter()
-        .find_map(|key| config[*key].as_str().filter(|value| !value.is_empty()))
-}
 fn escape(value: &str) -> String {
     let mut out = String::new();
     for character in value.chars() {
@@ -316,7 +232,10 @@ fn escape(value: &str) -> String {
     }
     out
 }
-fn detail_label(payload: &Value) -> &str {
+fn detail_label(kind: &str, payload: &Value) -> &'static str {
+    if kind == "mention" {
+        return "评论内容";
+    }
     match payload["status"].as_str() {
         Some("completed") => "任务结果",
         Some("failed" | "FAILED") => "失败原因",
@@ -357,6 +276,12 @@ fn card_headline(kind: &str, title: &str, payload: &Value) -> String {
             .as_str()
             .map(|actor| format!("📌 {actor} 把任务分配给了你"))
             .unwrap_or_else(|| format!("📌 {title}")),
+        "issue_dispatch_assignment" => payload["actorName"]
+            .as_str()
+            .map(str::trim)
+            .filter(|actor| !actor.is_empty())
+            .map(|actor| format!("{actor} 将任务分配给你"))
+            .unwrap_or_else(|| "你收到一项任务".into()),
         _ => title.into(),
     }
 }
@@ -367,7 +292,9 @@ async fn http_json(
     authorization: Option<(&str, &str)>,
     body: &Value,
 ) -> Result<Value> {
+    let context = brz_ctx::Context::current();
     let mut request = client
+        .with_context(&context)
         .post(url)
         .map_err(|_| anyhow::anyhow!("Invalid IM endpoint"))?
         .header("content-type", "application/json")
@@ -470,16 +397,24 @@ fn card_params(
     facts: &[(String, String)],
     links: &[(String, String)],
 ) -> Value {
+    let is_dispatch_assignment = kind == "issue_dispatch_assignment";
+    let task_title = is_dispatch_assignment
+        .then(|| payload["taskTitle"].as_str().unwrap_or("").trim())
+        .filter(|title| !title.is_empty());
     if builtin {
         let mut lines: Vec<_> = facts
             .iter()
+            .filter(|(label, _)| task_title.is_none() || label != "任务标题")
             .map(|(label, value)| format!("**{label}**：{}", escape(value)))
             .collect();
+        if let Some(task_title) = task_title {
+            lines.insert(0, format!("**任务标题**：{}", escape(task_title)));
+        }
         if !body.is_empty() {
             if !lines.is_empty() {
                 lines.push(String::new());
             }
-            lines.push(format!("**{}**", detail_label(payload)));
+            lines.push(format!("**{}**", detail_label(kind, payload)));
             lines.extend(escape(body).lines().map(|line| format!("> {line}")));
         }
         let mut params = json!({"title":headline,"markdown":lines.join("\n"),"tips":""});
@@ -493,14 +428,15 @@ fn card_params(
         .iter()
         .find(|(_, url)| url.starts_with("http://") || url.starts_with("https://"));
     let secondary = links.iter().find(|(_, url)| url.starts_with("wework://"));
-    let detail = if body.chars().count() > 240 {
-        format!("{}…", body.chars().take(239).collect::<String>())
-    } else {
-        body.into()
-    };
+    let detail = super::detail_preview(body);
+    let assignee = payload["assigneeName"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .map(|name| format!("负责人：{name}"));
     let meta = [
         payload["projectName"].as_str().unwrap_or(""),
         payload["itemStatus"].as_str().unwrap_or(""),
+        assignee.as_deref().unwrap_or(""),
     ]
     .into_iter()
     .filter(|value| !value.is_empty())
@@ -528,10 +464,21 @@ fn card_params(
         },
         _ => ("任务通知", "gray"),
     };
-    json!({"kindLabel":label,"tone":tone,"headline":title,"itemTitle":payload["itemTitle"].as_str().unwrap_or(""),"itemKey":payload["itemKey"].as_str().unwrap_or(""),"metaLine":meta,"detailLabel":detail_label(payload),"detail":detail,"showDetail":if body.is_empty(){"false"}else{"true"},"primaryLabel":primary.map(|value|value.0.as_str()).unwrap_or(""),"primaryUrl":primary.map(|value|value.1.as_str()).unwrap_or(""),"secondaryLabel":secondary.map(|value|value.0.as_str()).unwrap_or(""),"secondaryUrl":secondary.map(|value|value.1.as_str()).unwrap_or("")})
+    let headline = if is_dispatch_assignment {
+        headline
+    } else {
+        title
+    };
+    let item_title = task_title
+        .or_else(|| payload["itemTitle"].as_str())
+        .unwrap_or("");
+    json!({"kindLabel":label,"tone":tone,"headline":headline,"itemTitle":item_title,"itemKey":payload["itemKey"].as_str().unwrap_or(""),"metaLine":meta,"detailLabel":detail_label(kind, payload),"detail":detail,"showDetail":if body.is_empty(){"false"}else{"true"},"primaryLabel":primary.map(|value|value.0.as_str()).unwrap_or(""),"primaryUrl":primary.map(|value|value.1.as_str()).unwrap_or(""),"secondaryLabel":secondary.map(|value|value.0.as_str()).unwrap_or(""),"secondaryUrl":secondary.map(|value|value.1.as_str()).unwrap_or("")})
 }
 
-async fn dingtalk_recipient(mysql: &MysqlService, session: &Value) -> Result<String> {
+async fn dingtalk_recipient(
+    mut mysql: impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    session: &Value,
+) -> Result<String> {
     let mut recipient = session["proactive_recipient_id"]
         .as_str()
         .unwrap_or("")
@@ -781,6 +728,45 @@ mod tests {
             None
         );
     }
+    #[test]
+    fn assignment_cards_show_the_assigner_above_the_dispatched_task() {
+        let kind = "issue_dispatch_assignment";
+        let title = "新任务：验收登录";
+        let payload =
+            json!({"actorName": "项目经理", "taskTitle": "验收登录", "itemTitle": "修复登录"});
+        let headline = card_headline(kind, title, &payload);
+        let facts = super::super::push_facts(&payload);
+
+        let custom = card_params(false, kind, title, &headline, "", &payload, &facts, &[]);
+        let builtin = card_params(true, kind, title, &headline, "", &payload, &facts, &[]);
+
+        assert_eq!(custom["headline"], "项目经理 将任务分配给你");
+        assert_eq!(custom["itemTitle"], "验收登录");
+        assert_eq!(builtin["title"], custom["headline"]);
+        assert_eq!(builtin["markdown"], "**任务标题**：验收登录");
+        assert_eq!(
+            card_headline(kind, title, &json!({"actorName": " "})),
+            "你收到一项任务"
+        );
+    }
+
+    #[test]
+    fn mention_card_labels_comment_and_includes_assignee() {
+        let payload = json!({"projectName":"Board","itemStatus":"Open","assigneeName":"Alex"});
+        let card = card_params(
+            false,
+            "mention",
+            "title",
+            "headline",
+            "comment",
+            &payload,
+            &[],
+            &[],
+        );
+        assert_eq!(card["metaLine"], "Board · Open · 负责人：Alex");
+        assert_eq!(card["detailLabel"], "评论内容");
+    }
+
     #[test]
     fn custom_cards_limit_detail_and_expose_each_destination() {
         let value = card_params(

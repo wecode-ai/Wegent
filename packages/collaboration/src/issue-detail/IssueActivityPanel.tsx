@@ -7,7 +7,7 @@ import { BrowserIssueExecution } from './BrowserIssueExecution'
 import { BrowserIssueReplies } from './BrowserIssueReplies'
 import type { SharedIssueDetailTaskBinding } from './createSharedIssueDetailPort'
 import { IssueActivityContent } from './IssueActivityContent'
-import { IssueActivityFeed } from './IssueActivityFeed'
+import { IssueActivityFeed, IssueActivityItems } from './IssueActivityFeed'
 import { IssueActivityMarkdown } from './IssueActivityMarkdown'
 import { groupIssueTimelineThreads } from './IssueActivityThread'
 import { IssueCommentChildAction } from './IssueCommentChildAction'
@@ -31,6 +31,7 @@ import { useIssueProjectChat } from './useIssueProjectChat'
 import { useCallback, useMemo, useRef } from 'react'
 import { IssueActivityCard, IssueActivityMessage } from './IssueActivityPresentation'
 
+import { isExternalGitProject } from '../workspace-controller/workspaceControllerPaging'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type {
   CollaborationAgent,
@@ -41,9 +42,9 @@ import type {
   CollaborationMember,
   CollaborationProject,
 } from '../types'
-import { executionStatusLabel } from './executionStatusLabel'
+import { taskExecutionStatusLabel } from './taskBindingPresentation'
 
-import { activityDisplayBody } from './activityDisplayBody'
+import { activityDisplayBody, executionErrorText } from './activityDisplayBody'
 import { issueActivityEntries } from './issueActivityEntries'
 
 export function IssueActivityPanel({
@@ -72,7 +73,7 @@ export function IssueActivityPanel({
   commentActions?: import('./issueCommentActions').CommentIssueActions
   commentAssignment?: import('./useCommentAssignment').CommentAssignment
   api: Pick<SharedWorkspaceApi, 'assignments' | 'comments' | 'activity'> &
-    Partial<Pick<SharedWorkspaceApi, 'attachments' | 'runtime' | 'taskBindings' | 'issues'>>
+    Partial<Pick<SharedWorkspaceApi, 'attachments' | 'runtime' | 'taskBindings' | 'issues' | 'executions'>>
   issue: CollaborationIssue
   project?: CollaborationProject
   onTaskUpdated?(issue: CollaborationIssue): void
@@ -92,6 +93,30 @@ export function IssueActivityPanel({
   onOpenAttachment?(id: string, filename: string): void
   onOpenExecution?(target: RuntimeExecutionTarget): void
 }) {
+  const queue = api.executions
+  const memberNames = useMemo(
+    () =>
+      project?.project_store === 'local'
+        ? new Map(members.map(member => [String(member.user_id), member.user_name]))
+        : undefined,
+    [members, project?.project_store]
+  )
+  const platformTaskBindings = useMemo(
+    () => {
+      const bindings = new Map<number, SharedIssueDetailTaskBinding>()
+      for (const binding of taskBindings) {
+        if (
+          binding.backend_task_id &&
+          binding.loop_item_id === issue.id &&
+          binding.cloud_project_id === issue.cloud_project_id
+        ) {
+          bindings.set(binding.backend_task_id, binding)
+        }
+      }
+      return bindings
+    },
+    [taskBindings, issue.id, issue.cloud_project_id]
+  )
   const latestComments = useRef(comments)
   latestComments.current = comments
   const chat = useIssueProjectChat(api.activity, issue.cloud_project_id, issue.id, issue.version)
@@ -110,15 +135,9 @@ export function IssueActivityPanel({
   const markActivityRead = useCallback(
     async (sequence: number) => {
       if (!api.issues) return
-      try {
-        const updated = await api.issues.markRead(issue.id, sequence, issue.content_revision)
-        onTaskRead(updated)
-      } catch (cause) {
-        onError()
-        throw cause
-      }
+      onTaskRead(await api.issues.markRead(issue.id, sequence, issue.content_revision))
     },
-    [api.issues, issue.id, issue.content_revision, onError, onTaskRead]
+    [api.issues, issue.id, issue.content_revision, onTaskRead]
   )
   const scroll = useIssueActivityScroll({
     messages: chat.messages,
@@ -127,7 +146,8 @@ export function IssueActivityPanel({
     readSequence: issue.activity_read_sequence ?? 0,
     unread: Boolean(issue.is_unread),
     unreadRevision: issue.is_unread ? (issue.content_revision ?? issue.version) : undefined,
-    onReadSequence: api.issues ? markActivityRead : undefined,
+    onReadSequence:
+      api.issues && !(project && isExternalGitProject(project)) ? markActivityRead : undefined,
     cardTestIdPrefix: 'collaboration-chat-card-',
   })
   const threads = useMemo(() => groupIssueTimelineThreads(chat.messages), [chat.messages])
@@ -148,6 +168,22 @@ export function IssueActivityPanel({
     () => (api.activity ? [] : issueActivityEntries(assignments, comments, executions)),
     [api.activity, assignments, comments, executions]
   )
+  const timeline = useMemo(
+    () =>
+      [
+        ...threads.map(thread => ({
+          kind: 'thread' as const,
+          at: issueThreadActivityTimestamp(thread),
+          thread,
+        })),
+        ...entries,
+      ].sort(
+        (left, right) =>
+          compareIssueTimestamps(left.at, right.at) ||
+          Number(left.kind === 'thread') - Number(right.kind === 'thread')
+      ),
+    [threads, entries]
+  )
   const content = (
     <IssueMarkdownProvider
       attachments={api.attachments}
@@ -158,6 +194,7 @@ export function IssueActivityPanel({
         testId="collaboration-issue-activity"
         listTestId="collaboration-comments"
         listRef={scroll.listRef}
+        onOrderChange={scroll.checkVisibleRead}
         translate={translate}
         count={entries.length + chat.messages.length}
         loading={chat.loading}
@@ -173,6 +210,11 @@ export function IssueActivityPanel({
           <div className="flex items-center gap-2">
             {api.issues ? (
               <BrowserIssueActivityTools
+                loadQueue={
+                  queue && !issue.invited_only
+                    ? () => queue.list(issue.cloud_project_id, { issueId: issue.id, status: 'queued' })
+                    : undefined
+                }
                 key={issue.id}
                 api={{ ...api, issues: api.issues }}
                 issue={issue}
@@ -217,7 +259,7 @@ export function IssueActivityPanel({
               onMessages={chat.merge}
               onCommentPersisted={message => {
                 scroll.followCard(message.messageId)
-                scroll.scrollTaskCommentsToBottom()
+                scroll.scrollToLatestActivity()
               }}
               onTaskUpdated={onTaskUpdated}
             />
@@ -248,20 +290,8 @@ export function IssueActivityPanel({
         }
       >
         <div className="flex flex-col">
-          {[
-            ...threads.map(thread => ({
-              kind: 'thread' as const,
-              at: issueThreadActivityTimestamp(thread),
-              thread,
-            })),
-            ...entries,
-          ]
-            .sort(
-              (left, right) =>
-                compareIssueTimestamps(left.at, right.at) ||
-                Number(left.kind === 'thread') - Number(right.kind === 'thread')
-            )
-            .map(entry => {
+          <IssueActivityItems items={timeline}>
+            {entry => {
               if (entry.kind === 'thread')
                 return (
                   <IssueProjectChatThread
@@ -287,6 +317,7 @@ export function IssueActivityPanel({
                     }
                     send={chat.send}
                     members={members}
+                    memberNames={memberNames}
                     agents={agents}
                     upload={
                       canAttach && api.attachments
@@ -296,6 +327,7 @@ export function IssueActivityPanel({
                     remove={api.attachments ? id => api.attachments!.remove(id) : undefined}
                     translate={translate}
                     executions={executions}
+                    platformTaskBindings={platformTaskBindings}
                     singleExecutionForMessage={message =>
                       isSingleActivityExecution(addressedMessages, message)
                     }
@@ -308,6 +340,7 @@ export function IssueActivityPanel({
                       )
                     }
                     onOpenExecution={onOpenExecution}
+                    requireNativeHistoryGrant={project?.project_store === 'backend'}
                     onStopExecution={api.runtime ? cancellation.stop : undefined}
                     stoppingMessageId={cancellation.stoppingMessageId}
                     onOpenAttachment={onOpenAttachment}
@@ -344,6 +377,9 @@ export function IssueActivityPanel({
                         binding.task_id === entry.run.runtime_task_id
                     )
                   : undefined
+              const canOpenBoundTask =
+                project?.project_store !== 'backend' ||
+                (boundTask && boundTask.task_user_id > 0 && boundTask.task_user_id === project.current_user_id)
               return (
                 <IssueActivityCard key={`${entry.kind}:${id}`}>
                   <IssueActivityMessage
@@ -367,9 +403,9 @@ export function IssueActivityPanel({
                             className="task-detail-ai-run-open-task"
                             data-testid={`collaboration-open-task-${entry.run.id}`}
                             onClick={() => {
-                              if (boundTask) onOpenTaskConversation?.(boundTask)
+                              if (boundTask && canOpenBoundTask) onOpenTaskConversation?.(boundTask)
                             }}
-                            disabled={!boundTask || !onOpenTaskConversation}
+                            disabled={!canOpenBoundTask || !boundTask || !onOpenTaskConversation}
                           >
                             {entry.run.task_title}
                           </ControlButton>
@@ -378,10 +414,10 @@ export function IssueActivityPanel({
                             type="button"
                             className="task-detail-ai-run-open-task"
                             data-testid={`collaboration-open-execution-${entry.run.id}`}
-                            disabled={!onOpenExecution || !executionRuntimeAddress(entry.run)}
+                            disabled={!canOpenBoundTask || !onOpenExecution || !executionRuntimeAddress(entry.run)}
                             onClick={() => {
                               const address = executionRuntimeAddress(entry.run)
-                              if (address)
+                              if (address && canOpenBoundTask)
                                 onOpenExecution?.({
                                   address,
                                   taskTitle: entry.run.task_title,
@@ -391,7 +427,7 @@ export function IssueActivityPanel({
                                 })
                             }}
                           >
-                            {executionStatusLabel(entry.run.display_state, translate)}
+                            {taskExecutionStatusLabel(entry.run.display_state, translate)}
                           </ControlButton>
                         </div>
                         {entry.run.error_message ? (
@@ -399,7 +435,7 @@ export function IssueActivityPanel({
                             className="text-error"
                             data-testid={`collaboration-run-error-${entry.run.id}`}
                           >
-                            {entry.run.error_message}
+                            {executionErrorText(entry.run.error_message, translate)}
                           </p>
                         ) : null}
                       </>
@@ -436,7 +472,8 @@ export function IssueActivityPanel({
                   ) : null}
                 </IssueActivityCard>
               )
-            })}
+            }}
+          </IssueActivityItems>
         </div>
       </IssueActivityFeed>
     </IssueMarkdownProvider>

@@ -22,7 +22,30 @@ struct Group {
 }
 type Id = (i64,);
 
+pub fn coordination_key(domain: &str, parts: &[&str]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    // Match Python json.dumps(..., separators=(",", ":"), ensure_ascii=True).
+    let mut key = format!("{domain}\0");
+    for unit in json!(parts).to_string().encode_utf16() {
+        if unit < 127 {
+            key.push(char::from(unit as u8));
+        } else {
+            write!(key, "\\u{unit:04x}").expect("String write");
+        }
+    }
+    format!("{:x}", Sha256::digest(key.as_bytes()))
+}
+
 pub fn current_dispatch(assigned: &Value, context: &Value) -> bool {
+    if context["dispatch_protocol_version"] == 2 {
+        if !current_dispatch_id(assigned).is_some_and(|id| context["dispatch_id"] == id) {
+            return false;
+        }
+        if context["dispatch_role"] == "member" && context["collaboration_group"].is_null() {
+            return true;
+        }
+    }
     let snapshot = &context["collaboration_group"];
     let assignment_key = assigned["collaboration_group_assignment_key"]
         .as_str()
@@ -41,6 +64,15 @@ pub fn current_dispatch(assigned: &Value, context: &Value) -> bool {
         && group_id == authority::integer(&context["collaboration_group_id"])
         && assignment_key.is_some()
         && assignment_key == dispatch_key
+}
+
+pub fn current_dispatch_id(metadata: &Value) -> Option<String> {
+    let group = member_id(&metadata["collaboration_group"]);
+    let key = metadata["collaboration_group_assignment_key"].as_str()?;
+    if group.is_empty() || key.is_empty() {
+        return None;
+    }
+    Some(format!("collaboration-group:{group}:{key}"))
 }
 
 async fn authorized_definition(
@@ -72,6 +104,15 @@ async fn authorized_definition_on(
             bail!("Collaboration group resource authorization is revoked")
         }
     }
+    if group.json.0["status"]["state"] == "binding_required" {
+        bail!("Personal team project bindings require review");
+    }
+    if let Some(bindings) = group.json.0.pointer("/metadata/personalTeamSource/agents") {
+        let stale: Option<i64> = query.fetch_optional("SELECT 1 FROM JSON_TABLE(?, '$.*' COLUMNS(agent_id VARCHAR(64) PATH '$.id',team_id BIGINT PATH '$.teamId')) b LEFT JOIN loop_items a ON a.id=BINARY b.agent_id AND a.resource_type='chat_agent' AND a.cloud_project_id=? AND a.status='active' AND (a.deleted_at IS NULL OR a.deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01')) WHERE a.id IS NULL OR b.team_id IS NULL OR NOT (CAST(b.team_id AS BINARY) <=> CASE WHEN JSON_UNQUOTE(JSON_EXTRACT(a.metadata,'$.runtime'))='wegent' THEN JSON_UNQUOTE(JSON_EXTRACT(a.metadata,'$.wegent_team_id')) ELSE JSON_UNQUOTE(JSON_EXTRACT(a.metadata,'$.teamRef')) END) LIMIT 1",(Json(bindings),project_id)).await?;
+        if stale.is_some() {
+            bail!("Personal team project Agent binding changed");
+        }
+    }
     let spec = &group.json.0["spec"];
     let snapshot = json!({"id":group.id,"workspace_id":workspace,"owner_type":if group.namespace.starts_with("projects/"){"project"}else{"workspace"},"owner_id":if group.namespace.starts_with("projects/"){project_id.parse::<i64>()?}else{workspace},"name":group.name,"description":spec["description"].as_str().unwrap_or(""),"instructions":spec["instructions"].as_str().unwrap_or(""),"leader":spec.get("leader").filter(|value|value.is_object()).cloned().unwrap_or(json!({})),"members":spec["members"].as_array().cloned().unwrap_or_default(),"coordination_mode":spec["coordinationMode"].as_str().unwrap_or("manager"),"stages":spec["stages"].as_array().cloned().unwrap_or_default(),"execution_requirements":spec.get("executionRequirements").filter(|value|value.is_object()).cloned().unwrap_or(json!({"required_tags":[]})),"version":group.json.0["status"]["version"].as_i64().unwrap_or(1),"created_by_user_id":group.user_id});
     Ok(snapshot)
@@ -90,7 +131,7 @@ pub async fn authorize(
     Ok(snapshot)
 }
 
-fn participants(group: &Value) -> Result<Vec<&Value>> {
+pub(crate) fn participants(group: &Value) -> Result<Vec<&Value>> {
     let mut values = vec![&group["leader"]];
     if let Some(members) = group["members"].as_array() {
         values.extend(members)
@@ -186,7 +227,12 @@ pub async fn resolve_agent(mut mysql: &MysqlService, project_id: &str, id: &str)
 }
 
 async fn resolve_agent_on(query: &mut impl MysqlQuery, project_id: &str, id: &str) -> Result<Node> {
-    query.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE} AND (id=? OR CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS CHAR)=?) ORDER BY (id=?) DESC LIMIT 1"),(project_id,id,id,id)).await?.context("Collaboration group member Agent is unavailable")
+    let exact: Option<Node> = query.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE id=? AND resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE}"),(id,project_id)).await?;
+    if let Some(agent) = exact {
+        return Ok(agent);
+    }
+    // Older group definitions may store a Team ID instead of a Project Agent ID.
+    query.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE} AND CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS CHAR)=? LIMIT 1"),(project_id,id)).await?.context("Collaboration group member Agent is unavailable")
 }
 
 pub async fn apply_assignment_on(
@@ -227,13 +273,21 @@ pub async fn apply_assignment_on(
             last["trigger"] = json!("collaboration_group_assignment");
         }
     }
-    tx.execute("UPDATE loop_items SET assignee_user_id=0,assignee_agent_id='',assignee_team_id=0,status='in_progress',completed_at=?,sort_order=0,metadata=?,version=version+1,updated_by_user_id=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(store::UNSET,Json(metadata),actor,issue.id.as_str())).await?;
+    tx.execute("UPDATE loop_items SET assignee_user_id=0,assignee_agent_id='',assignee_team_id=NULL,status='in_progress',completed_at=?,sort_order=0,metadata=?,version=version+1,updated_by_user_id=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(store::UNSET,Json(metadata),actor,issue.id.as_str())).await?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dispatch_identity_matches_python_unicode_json() {
+        assert_eq!(
+            coordination_key("issue_coordination", &["23", "任务😀", "dispatch:99"]),
+            "4cf2946a1754927edfd5e141658e3268daa608901b6614b147cd7c7173508aac"
+        );
+    }
 
     #[test]
     fn group_reply_requires_the_current_group_and_assignment() {

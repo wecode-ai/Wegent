@@ -149,7 +149,7 @@ impl LocalTaskStore {
         mut event: Value,
     ) -> Result<Value, TaskRuntimeError> {
         let mut guard = self.connection()?;
-        let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if event["kind"] == "connection" {
             Self::validate_connection_message_version(&event["message"])?;
         }
@@ -183,6 +183,22 @@ impl LocalTaskStore {
         event["status"] = json!("pending");
         event["createdAt"] = json!(now());
         write(&connection, EVENT, &event)?;
+        if event["kind"] == "connection" {
+            for role in event["roleIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                super::stand_in_telemetry::connection_received(
+                    &mut connection,
+                    user,
+                    role,
+                    &event["source"],
+                    &event["message"],
+                );
+            }
+        }
         connection.commit()?;
         Ok(event)
     }
@@ -348,7 +364,7 @@ impl LocalTaskStore {
         if super::personal_stand_in::read_personal(&connection, user, device)?["primary"]["enabled"]
             == false
             || get_item_from(&connection, &format!("stand-in-processing:{user}"), STATE)?
-                .map_or(true, |row| row.metadata["batchId"] != batch)
+                .is_none_or(|row| row.metadata["batchId"] != batch)
         {
             return Err(TaskRuntimeError::Invalid(
                 "Coordinator configuration changed".into(),

@@ -45,7 +45,8 @@ export async function stepEmbeddedBrowserFind(
 export async function clearEmbeddedBrowserFind(
   label = DEFAULT_EMBEDDED_BROWSER_LABEL
 ): Promise<void> {
-  await evalEmbeddedBrowserJson<BrowserFindState | null>(findExpression('clear()'), label).catch(
+  // Navigation may already have replaced the document. Do not install a runtime just to clear it.
+  await evalEmbeddedBrowserJson('window.__WEWORK_BROWSER_FIND__?.clear() ?? null', label).catch(
     error => {
       console.warn('[Wework][BrowserFind] Failed to clear find marks:', error)
     }

@@ -41,6 +41,8 @@ pub(crate) async fn continue_task(
         &identity.runtime_device_id,
         message,
         selection,
+        None,
+        false,
     )
     .await?;
     let mut payload = json!({"deviceId":binding.device_id,"localTaskId":binding.task_id,"message":message,"executionRequest":execution});
@@ -86,6 +88,18 @@ pub(crate) async fn call(
                 "Device not found, access denied, or ambiguous historical identity; \
          select a specific device",
             )?;
+    call_on_route(state, user_id, &route, method, payload, timeout).await
+}
+
+/// The caller must resolve the exact device and its current authority before dispatch.
+pub(crate) async fn call_on_route(
+    state: &AppState,
+    user_id: i64,
+    route: &crate::device_identity::RuntimeRouteIdentity,
+    method: &str,
+    payload: Value,
+    timeout: std::time::Duration,
+) -> Result<Value> {
     let payload =
         enforce_remote_runtime_proxy(state, user_id, route.device_type, method, payload).await?;
     let rpc = state
@@ -127,6 +141,7 @@ pub(crate) async fn call(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn direct_execution(
     state: &AppState,
     user: &UserRow,
@@ -134,18 +149,74 @@ pub(crate) async fn direct_execution(
     device_id: &str,
     message: &str,
     selection: Option<&Value>,
+    device_manager_execution_id: Option<i64>,
+    project_group_execution: bool,
 ) -> Result<Value> {
-    let auth = tokens::create_task_token(&state.auth, 0, 0, i64::from(user.id), &user.user_name)
-        .map_err(|error| anyhow::anyhow!("Task identity creation failed: {error:?}"))?;
-    let now = chrono::Utc::now().timestamp();
-    let ttl = crate::config::env_or_dotenv("SKILL_IDENTITY_TOKEN_EXPIRE_MINUTES")
-        .and_then(|value| value.parse::<i64>().ok())
-        .unwrap_or(14_400);
-    let skill = sign(
+    direct_execution_with_offer(
         state,
-        &json!({"type":"skill_identity","user_id":user.id,"user_name":user.user_name,"runtime_type":"executor","runtime_name":format!("wework-runtime-{task_id}"),"iat":now,"exp":now+ttl*60}),
-    )?;
-    let config = runtime_model_config(state, user, selection.unwrap_or(&Value::Null)).await?;
+        user,
+        task_id,
+        device_id,
+        message,
+        selection,
+        device_manager_execution_id,
+        project_group_execution,
+        &Default::default(),
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn direct_execution_with_offer(
+    state: &AppState,
+    user: &UserRow,
+    task_id: &str,
+    device_id: &str,
+    message: &str,
+    selection: Option<&Value>,
+    device_manager_execution_id: Option<i64>,
+    project_group_execution: bool,
+    offer: &crate::loop_item_executions::agent_offer::AgentOffer,
+    issue_run: Option<wegent_identity::runtime_model_auth::IssueModelRun>,
+) -> Result<Value> {
+    // A project device offer does not authorize sharing the assigner's
+    // personal session, skill identity or unrestricted model token.
+    let scoped_credentials = issue_run.is_some()
+        || project_group_execution
+        || offer.device.is_some()
+        || offer.model.is_some();
+    let auth = tokens::create_scoped_task_token(
+        &state.auth,
+        0,
+        0,
+        i64::from(user.id),
+        &user.user_name,
+        device_manager_execution_id,
+        scoped_credentials,
+    )
+    .map_err(|error| anyhow::anyhow!("Task identity creation failed: {error:?}"))?;
+    let skill = if scoped_credentials {
+        String::new()
+    } else {
+        let now = chrono::Utc::now().timestamp();
+        let ttl = crate::config::env_or_dotenv("SKILL_IDENTITY_TOKEN_EXPIRE_MINUTES")
+            .and_then(|value| value.parse::<i64>().ok())
+            .unwrap_or(14_400);
+        sign(
+            state,
+            &json!({"type":"skill_identity","user_id":user.id,"user_name":user.user_name,"runtime_type":"executor","runtime_name":format!("wework-runtime-{task_id}"),"iat":now,"exp":now+ttl*60}),
+        )?
+    };
+    let config = runtime_model_config(
+        state,
+        user,
+        selection.unwrap_or(&Value::Null),
+        scoped_credentials,
+        offer.model.as_ref(),
+        issue_run,
+    )
+    .await?;
     let generated =
         10_000_000_000_000i64 + (super::store::id().parse::<i64>()? % 8_000_000_000_000);
     let title = message
@@ -194,10 +265,33 @@ pub(crate) async fn runtime_model_config(
     state: &AppState,
     user: &UserRow,
     selection: &Value,
+    scoped_credentials: bool,
+    offer: Option<&crate::loop_item_executions::agent_offer::ModelOffer>,
+    issue_run: Option<wegent_identity::runtime_model_auth::IssueModelRun>,
 ) -> Result<Value> {
     let model = selection["modelName"].as_str().unwrap_or("");
     let kind = selection["modelType"].as_str();
     let options = &selection["options"];
+    let model_owner: UserRow;
+    let user = if let Some(grant) = offer {
+        if !scoped_credentials
+            || kind != Some(grant.model_type())
+            || model != grant.name
+            || options["weworkCloudModelNamespace"] != grant.namespace
+            || super::authority::integer(&options["weworkCloudModelResourceUserId"])
+                != Some(i64::from(grant.owner))
+            || !options["runnerModelProvider"].is_null()
+        {
+            bail!("Agent model identity mismatch")
+        }
+        model_owner = state
+            .mysql
+            .fetch_one(crate::user_reader::USER_BY_ID_QUERY, (grant.grantor,))
+            .await?;
+        &model_owner
+    } else {
+        user
+    };
     if let Some(provider) = options["runnerModelProvider"]
         .as_str()
         .filter(|value| !value.is_empty())
@@ -215,16 +309,25 @@ pub(crate) async fn runtime_model_config(
         let owner = super::authority::integer(&options["weworkCloudModelResourceUserId"])
             .filter(|value| *value >= 0)
             .ok_or(IncompleteCloudModelIdentity)?;
-        let config = crate::llm_proxy::resolve_model_config(
+        let preferred = "openai-responses";
+        let (config, spec, model_kind_id) = crate::llm_proxy::resolve_model_config_with_spec(
             &state.llm_model_lookup(),
             user,
             model,
             kind.unwrap(),
             namespace,
             owner,
+            Some(match offer {
+                Some(grant) => crate::llm_proxy::ModelInterfaceSelection::ProjectOffer {
+                    kind_id: grant.resource,
+                    preferred: Some(preferred),
+                },
+                None => crate::llm_proxy::ModelInterfaceSelection::Preferred(preferred),
+            }),
         )
         .await
         .map_err(|error| anyhow::anyhow!("Cloud model is unavailable: {error:?}"))?;
+        let selected_interface = spec["modelConfig"]["interfaces"][preferred].is_object();
         let protocol =
             crate::llm_proxy::model_config::resolve_llm_proxy_protocol(model, &config)
                 .map_err(|error| anyhow::anyhow!("Cloud model protocol is invalid: {error:?}"))?;
@@ -239,11 +342,22 @@ pub(crate) async fn runtime_model_config(
         if base.trim().is_empty() {
             bail!("Cloud model gateway is not configured");
         }
-        let access = sign(
-            state,
-            &json!({"sub":user.user_name,"user_id":user.id,"exp":chrono::Utc::now().timestamp()+30*60}),
-        )?;
+        let mut claims = json!({"sub":user.user_name,"user_id":user.id,"exp":chrono::Utc::now().timestamp()+30*60});
+        if scoped_credentials {
+            claims["model_kind_id"] = json!(model_kind_id);
+            if let Some(run) = issue_run {
+                claims["issue_model_run"] = json!(run);
+            } else if let Some(grant) = offer {
+                claims["project_model_grant"] = json!(grant.grant);
+            }
+            claims["scope"] = json!(wegent_identity::runtime_model_auth::MODEL_INFERENCE_SCOPE);
+        }
+        let access = sign(state, &claims)?;
         let mut result = json!({"model":"openai","model_id":model,"api_format":"responses","protocol":"openai-responses","upstream_api_format":format,"codex_catalog_model_id":"wework-gpt-5.6-sol","base_url":format!("{}/api/runtime-work/llm-responses-proxy",base.trim_end_matches('/')),"api_key":access,"default_headers":{"X-Wegent-Model-Type":kind,"X-Wegent-Model-Namespace":namespace,"X-Wegent-Model-User-Id":owner.to_string(),"X-Wegent-Upstream-Header-wecode-executor":"codex","X-Wegent-Upstream-Header-wecode-source":"wegent-agent"},"runtime_config":{"codex":{"use_user_config":false,"configured":true}},"wework_model_kind":"cloud","tool_profile":"function","codex_responses_compat_proxy":true,"native_tool_search":false,"native_namespace_tools":false});
+        if selected_interface {
+            result["wework_model_interface"] = json!(preferred);
+            result["default_headers"]["X-Wegent-Model-Interface"] = json!(preferred);
+        }
         apply_model_options(&mut result, options);
         return Ok(result);
     }

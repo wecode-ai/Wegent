@@ -1,0 +1,992 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+//! `runner_catalog.annotate_queue` eligibility: execution authority, session
+//! affinity, issue binding, recovery, per-route candidate agreement, and the
+//! member Team readiness chain.
+
+use std::collections::{BTreeSet, HashMap};
+
+use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
+use serde_json::Value;
+use wegent_device_identity::resolve_owned_device_alias;
+use wegent_resource_store::kind_rows::{KIND_COLUMNS, KindRow};
+
+use super::executions::QueueExecution;
+use super::runner_annotation::{
+    ACTIVE_AGENT_STATUS, CandidateError, IssueMeta, RunnerContext, candidates,
+    execution_environment_ids, integer, invalid_query, truthy,
+};
+use crate::board_snapshot::permissions::{project_agent_grant, team_binding_exists, team_grant};
+use crate::board_snapshot::repository::{
+    BoardSnapshotRepository, ProjectAccess, datetime_is_unset, has_permission,
+};
+use crate::cloud_projects::LOOP_ITEMS_COLUMNS;
+use crate::cloud_projects::members::workspace_kind;
+
+pub(super) async fn eligible_runner<M: Mysql>(
+    mysql: &M,
+    redis: Option<&brz_redis::RedisService>,
+    cloud_models: &dyn crate::RunnerCloudModels,
+    execution: &QueueExecution,
+    device: &KindRow,
+    context: RunnerContext<'_>,
+) -> MysqlResult<bool> {
+    let (issues, viewer) = match context {
+        RunnerContext::Annotation { viewer, issues } => (Some(issues), Some(viewer)),
+        RunnerContext::Discovery(_) => (None, None),
+    };
+    if check_execution(
+        mysql,
+        redis,
+        execution,
+        issues,
+        viewer.map(|v| v.id),
+        None,
+        false,
+    )
+    .await?
+    .is_some()
+    {
+        return Ok(false);
+    }
+    if !session_matches(mysql, execution, device.id).await? {
+        return Ok(false);
+    }
+    let route = &execution.selection["runner_routing"];
+    let bound = issue_binding(mysql, &execution.loop_item_id, issues).await?;
+    if bound == IssueBinding::Unavailable {
+        return Ok(false);
+    }
+    if let IssueBinding::Device(ref bound) = bound
+        && *bound != device.id.to_string()
+        && !original_session(execution)
+        && !permits_runner_recovery(mysql, execution, bound).await?
+    {
+        return Ok(false);
+    }
+    if let Some(resolved) = execution
+        .selection
+        .get("resolved_environment_id")
+        .and_then(Value::as_str)
+        && resolved != device.id.to_string()
+    {
+        return Ok(false);
+    }
+
+    let groups = execution.selection["group_runner_requirements"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(agent, route)| (agent.as_str(), route));
+    let primary = (execution.agent_id.as_deref().unwrap_or_default(), route);
+    let automatic = execution.automatic();
+    for (agent_id, route) in std::iter::once(primary).chain(groups) {
+        let model = &route["model"];
+        let Ok(project_id) = execution.cloud_project_id.parse::<i64>() else {
+            return Ok(false);
+        };
+        let (members, model_offer) = match candidates(
+            mysql,
+            project_id,
+            route,
+            execution.assigner_user_id,
+            agent_id,
+            automatic,
+            context,
+        )
+        .await
+        {
+            Ok(members) => members,
+            Err(CandidateError::Routing(_)) => return Ok(false),
+            Err(CandidateError::Mysql(error)) => return Err(error),
+        };
+        if model["source"] == "cloud" {
+            // The route is a persisted execution snapshot: `allow_hidden` keeps
+            // an admins-hidden model callable while its other authorization
+            // checks still run. A routing denial is the Source's `HTTPException`
+            // and drops the candidate; a dependency failure interrupts the read.
+            match cloud_models
+                .require_cloud_model(
+                    model_offer
+                        .as_ref()
+                        .map_or(execution.assigner_user_id, |m| m.grantor),
+                    model,
+                    viewer,
+                    model_offer.map(|m| m.resource),
+                )
+                .await
+            {
+                Ok(()) => {}
+                Err(crate::CloudModelDenial::Denied) => return Ok(false),
+                Err(crate::CloudModelDenial::Internal(reason)) => {
+                    return Err(invalid_query(&reason));
+                }
+            }
+        }
+        if !members.iter().any(|member| member.id == device.id) || !supports_model(device, model) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Retain only what execution checks use, never a project document per assigner.
+pub(super) struct ExecutionGrant {
+    role: String,
+    default_issue_security: &'static str,
+    pub(super) workspace_id: Option<i64>,
+    pub(super) membership_mode: String,
+}
+
+impl From<ProjectAccess> for ExecutionGrant {
+    fn from(access: ProjectAccess) -> Self {
+        Self {
+            role: access.role,
+            default_issue_security: access.project.default_issue_security(),
+            workspace_id: access.workspace_id,
+            membership_mode: access.project.membership_mode().to_owned(),
+        }
+    }
+}
+
+/// Created for one permission write. Issue, agent and device checks stay per execution.
+#[derive(Default)]
+pub(super) struct RevocationChecks<'a> {
+    pub(super) agent: Option<&'a ChatAgentRow>,
+    pub(super) roles: HashMap<(i64, i32), Option<ExecutionGrant>>,
+}
+
+pub(super) async fn check_execution<M: Mysql>(
+    mysql: &M,
+    redis: Option<&brz_redis::RedisService>,
+    execution: &QueueExecution,
+    issues: Option<&HashMap<String, IssueMeta>>,
+    viewer_id: Option<i32>,
+    batch: Option<&mut RevocationChecks<'_>>,
+    for_comment: bool,
+) -> MysqlResult<Option<&'static str>> {
+    let Ok(project_id) = execution.cloud_project_id.parse::<i64>() else {
+        return Ok(Some("not_accessible"));
+    };
+    let repository = BoardSnapshotRepository::new(mysql);
+    // `collaboration_permission_service.check(..., "execute", ...)`: the point
+    // access query plus permission sources.
+    let check_role = || async {
+        let result = match viewer_id {
+            Some(viewer) => {
+                repository
+                    .require_cloud_project_role_as(project_id, execution.assigner_user_id, viewer)
+                    .await
+            }
+            None => {
+                repository
+                    .require_cloud_project_role_fresh(project_id, execution.assigner_user_id)
+                    .await
+            }
+        };
+        result.map(|access| access.map(ExecutionGrant::from))
+    };
+    let retained_agent = batch.as_ref().and_then(|checks| checks.agent);
+    let current;
+    let access = if let Some(checks) = batch {
+        use std::collections::hash_map::Entry;
+        match checks.roles.entry((project_id, execution.assigner_user_id)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(check_role().await?),
+        }
+    } else {
+        current = check_role().await?;
+        &current
+    };
+    let Some(read_access) = access.as_ref() else {
+        return Ok(Some("not_accessible"));
+    };
+    if !has_permission(&read_access.role, "Developer") {
+        return Ok(Some("insufficient_permission"));
+    }
+
+    // The queue consumer owns a fresh session. Permission and issue scope
+    // each load their own entity when there is no retained queue view.
+    let fresh;
+    let issue = if let Some(issues) = issues {
+        issues.get(&execution.loop_item_id)
+    } else {
+        use super::queue_targets::load_issue;
+        if repository.project_entity(project_id).await?.is_none() {
+            return Ok(Some("issue_or_resource_unavailable"));
+        }
+        fresh = load_issue(mysql, &execution.loop_item_id).await?;
+        fresh.as_ref()
+    };
+    let Some(issue) = issue else {
+        return Ok(Some("issue_or_resource_unavailable"));
+    };
+    if issue.cloud_project_id != execution.cloud_project_id {
+        return Ok(Some("issue_or_resource_unavailable"));
+    }
+    let security = issue.metadata["security_level"]
+        .as_str()
+        .filter(|level| matches!(*level, "open" | "related"))
+        .unwrap_or(read_access.default_issue_security);
+    if !has_permission(&read_access.role, "Maintainer")
+        && security == "related"
+        && !crate::loop_tasks::loop_repository::is_related_item_on(
+            &mut &*mysql,
+            &execution.loop_item_id,
+            execution.assigner_user_id,
+        )
+        .await?
+    {
+        return Ok(Some("issue_or_resource_unavailable"));
+    }
+    if !super::runner_group_authority::require_current_group(
+        mysql,
+        redis,
+        execution,
+        issue,
+        read_access,
+        project_id,
+        retained_agent,
+        for_comment,
+    )
+    .await?
+    {
+        return Ok(Some("issue_or_resource_unavailable"));
+    }
+    let id = execution.agent_id.as_deref().unwrap_or("");
+    let agent = if id.is_empty() {
+        None
+    } else if let Some(agent) = retained_agent.filter(|a| a.id == id) {
+        Some(agent.clone())
+    } else {
+        chat_agent_by_id(mysql, id).await?
+    };
+    if !require_agent_use(
+        mysql,
+        redis,
+        execution,
+        read_access.workspace_id,
+        id,
+        execution.team_id,
+        agent.as_ref(),
+    )
+    .await?
+    {
+        return Ok(Some("issue_or_resource_unavailable"));
+    }
+    // `_device_authorized`: `execution_environment == "wegent"` or no device id
+    // needs no resolution.
+    if execution.execution_environment == "wegent" {
+        return Ok(None);
+    }
+    let device_id = execution
+        .runtime_device_id
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .or(execution.execution_device_id.as_deref())
+        .unwrap_or("");
+    if device_id.is_empty() {
+        return Ok(None);
+    }
+    Ok(
+        (!execution_device_authorized(mysql, execution, device_id, read_access.workspace_id)
+            .await?)
+            .then_some("device_authorization_revoked"),
+    )
+}
+
+/// The `ProjectChatAgent` fields the authorization and readiness checks read.
+#[derive(Debug, Clone, FromMysqlRow)]
+pub(crate) struct ChatAgentRow {
+    #[mysql(rename = "loop_items_id")]
+    pub(crate) id: String,
+    #[mysql(rename = "loop_items_cloud_project_id")]
+    pub(crate) cloud_project_id: String,
+    #[mysql(rename = "loop_items_status")]
+    pub(crate) status: String,
+    #[mysql(rename = "loop_items_created_by_user_id")]
+    pub(crate) created_by_user_id: Option<i64>,
+    #[mysql(rename = "loop_items_deleted_at")]
+    pub(crate) deleted_at: Option<chrono::NaiveDateTime>,
+    #[mysql(rename = "loop_items_metadata")]
+    pub(crate) metadata: Option<Json<Value>>,
+    #[mysql(rename = "loop_items_name")]
+    pub(crate) name: Option<String>,
+    #[mysql(rename = "loop_items_title")]
+    pub(crate) title: Option<String>,
+}
+
+impl ChatAgentRow {
+    pub(crate) fn metadata(&self) -> Value {
+        self.metadata
+            .as_ref()
+            .map(|metadata| metadata.0.clone())
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+}
+
+/// `_require_agent_use`: the project agent/team authorization and the team
+/// readiness check.
+pub(super) async fn require_agent_use<M: Mysql>(
+    mysql: &M,
+    redis: Option<&brz_redis::RedisService>,
+    execution: &QueueExecution,
+    workspace_id: Option<i64>,
+    agent_id: &str,
+    mut team_id: Option<i64>,
+    resolved: Option<&ChatAgentRow>,
+) -> MysqlResult<bool> {
+    let team = if let Some(agent) = resolved {
+        let Some(authorized) = require_project_agent(
+            mysql,
+            &execution.cloud_project_id,
+            workspace_id,
+            agent,
+            execution.assigner_user_id,
+        )
+        .await?
+        else {
+            return Ok(false);
+        };
+        let metadata = agent.metadata();
+        let profile = execution.selection["runtime_profile_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                metadata["default_runtime_profile_id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+            });
+        if let Some(profile) = profile
+            && !execution.assignment_pending()
+            && !active_runtime_profile(mysql, profile).await?
+        {
+            return Ok(false);
+        }
+        authorized.team
+    } else {
+        if !agent_id.is_empty() {
+            let Ok(value) = agent_id.parse::<i64>() else {
+                return Ok(false);
+            };
+            team_id = Some(value);
+        }
+        let Some(id) = team_id.filter(|id| *id != 0) else {
+            return Ok(true);
+        };
+        let Some(team) =
+            require_project_team(mysql, &execution.cloud_project_id, workspace_id, id, false)
+                .await?
+        else {
+            return Ok(false);
+        };
+        Some(team)
+    };
+    if let Some(team) = team
+        && !execution.assignment_pending()
+        && !validate_team_execution_readiness(mysql, redis, &team, execution.assigner_user_id)
+            .await?
+    {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+async fn active_runtime_profile(mysql: &impl Mysql, id: &str) -> MysqlResult<bool> {
+    #[derive(FromMysqlRow)]
+    struct Profile {
+        #[mysql(rename = "loop_items_status")]
+        status: String,
+        #[mysql(rename = "loop_items_deleted_at")]
+        deleted_at: Option<chrono::NaiveDateTime>,
+    }
+    let id = id.replace('\\', "\\\\").replace('\'', "''");
+    let profile: Option<Profile> = mysql
+        .fetch_optional(
+            format!(
+                "SELECT {LOOP_ITEMS_COLUMNS} FROM loop_items \
+             WHERE loop_items.id = '{id}' AND loop_items.resource_type IN ('runtime_profile')"
+            ),
+            (),
+        )
+        .await?;
+    Ok(profile.is_some_and(|row| row.status == "active" && datetime_is_unset(row.deleted_at)))
+}
+
+/// Exact project Agent ids take precedence, even for disabled Agents.
+/// Older group snapshots can instead contain numeric Team ids. Resolve
+/// those in one project lookup, never once per participant.
+pub(crate) async fn resolve_agents(
+    mysql: &impl Mysql,
+    project_id: &str,
+    mut ids: BTreeSet<String>,
+    retained: Option<&ChatAgentRow>,
+) -> MysqlResult<HashMap<String, ChatAgentRow>> {
+    let mut agents = HashMap::new();
+    if let Some(agent) = retained.filter(|agent| ids.remove(&agent.id)) {
+        agents.insert(agent.id.clone(), agent.clone());
+    }
+    if ids.is_empty() {
+        return Ok(agents);
+    }
+    let slots = vec!["?"; ids.len()].join(",");
+    let exact: Vec<ChatAgentRow> = mysql.fetch_all(format!(
+        "SELECT {LOOP_ITEMS_COLUMNS} FROM loop_items WHERE resource_type='chat_agent' AND id IN ({slots})"
+    ), ids.iter().cloned().collect::<Vec<_>>()).await?;
+    for agent in exact {
+        ids.remove(&agent.id);
+        agents.insert(agent.id.clone(), agent);
+    }
+    ids.retain(|id| id.parse::<i64>().is_ok_and(|team| team > 0));
+    if !ids.is_empty() {
+        let live = crate::project_store::LIVE;
+        let slots = vec!["?"; ids.len()].join(",");
+        let params = std::iter::once(project_id.to_owned())
+            .chain(ids)
+            .collect::<Vec<_>>();
+        let bindings: Vec<ChatAgentRow> = mysql.fetch_all(format!(
+            "SELECT {LOOP_ITEMS_COLUMNS} FROM loop_items WHERE cloud_project_id=? AND resource_type='chat_agent'
+             AND status='active' AND {live} AND metadata->'$.authorization_version'=3
+             AND metadata->>'$.wegent_team_id' IN ({slots}) ORDER BY id"
+        ), params).await?;
+        for agent in bindings {
+            if let Some(team) = agent
+                .metadata
+                .as_ref()
+                .and_then(|m| integer(&m.0["wegent_team_id"]))
+            {
+                agents.entry(team.to_string()).or_insert(agent);
+            }
+        }
+    }
+    Ok(agents)
+}
+
+/// `ProjectChatAgent.get`: the labeled `chat_agent` entity read.
+pub(crate) async fn chat_agent_by_id<M: Mysql>(
+    mysql: &M,
+    agent_id: &str,
+) -> MysqlResult<Option<ChatAgentRow>> {
+    let agent_id = agent_id.replace('\\', "\\\\").replace('\'', "''");
+    let sql = format!(
+        "SELECT {LOOP_ITEMS_COLUMNS} \nFROM loop_items \n\
+         WHERE loop_items.id = '{agent_id}' AND loop_items.resource_type IN ('chat_agent')"
+    );
+    mysql.fetch_optional(sql, ()).await
+}
+
+pub(crate) struct AuthorizedAgent {
+    team: Option<KindRow>,
+}
+
+/// `require_project_agent`: the agent row is enabled in the project and its
+/// team binding is authorized.
+pub(crate) async fn require_project_agent(
+    mysql: &impl Mysql,
+    project_id: &str,
+    workspace_id: Option<i64>,
+    agent: &ChatAgentRow,
+    user_id: i32,
+) -> MysqlResult<Option<AuthorizedAgent>> {
+    if agent.cloud_project_id != project_id
+        || agent.status != ACTIVE_AGENT_STATUS
+        || !datetime_is_unset(agent.deleted_at)
+    {
+        return Ok(None);
+    }
+    let metadata = agent.metadata();
+    let visibility = metadata["visibility"].as_str().unwrap_or("");
+    if visibility == "private" && agent.created_by_user_id.unwrap_or(0) != i64::from(user_id) {
+        return Ok(None);
+    }
+    if let Some(team_id) = integer(&metadata["wegent_team_id"]).filter(|id| *id != 0) {
+        let Some(team) = require_project_team(
+            mysql,
+            project_id,
+            workspace_id,
+            team_id,
+            metadata["authorization_version"] == 3,
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        return Ok(Some(AuthorizedAgent { team: Some(team) }));
+    } else {
+        let Some(workspace) = workspace_kind(mysql, workspace_id).await? else {
+            return Ok(None);
+        };
+        if workspace.kind != "CollaborationWorkspace" || !workspace.is_active {
+            return Ok(None);
+        }
+        let grant = project_agent_grant(mysql, workspace.id, &agent.id).await?;
+        let allowed = grant.as_ref().map_or_else(
+            || !truthy(&metadata["authorization_version"]),
+            |grant| {
+                grant.status == "approved"
+                    && matches!(grant.role.as_str(), "Owner" | "Maintainer" | "Developer")
+            },
+        );
+        if !allowed {
+            return Ok(None);
+        }
+    }
+    Ok(Some(AuthorizedAgent { team: None }))
+}
+
+/// `require_project_team`: the parent workspace, the Team grant, the active
+/// Team Kind, and the project's chat-agent binding.
+pub(crate) async fn require_project_team(
+    mysql: &impl Mysql,
+    project_id: &str,
+    workspace_id: Option<i64>,
+    team_id: i64,
+    project_only: bool,
+) -> MysqlResult<Option<KindRow>> {
+    let Some(workspace) = workspace_kind(mysql, workspace_id).await? else {
+        return Ok(None);
+    };
+    if workspace.kind != "CollaborationWorkspace" || !workspace.is_active {
+        return Ok(None);
+    }
+    let Some(workspace_id) = workspace_id else {
+        return Ok(None);
+    };
+    let grant = if project_only {
+        crate::board_snapshot::permissions::project_team_grant(mysql, team_id, project_id).await?
+    } else {
+        team_grant(mysql, team_id, workspace_id).await?
+    };
+    let Some(team) = kind_by_id(mysql, team_id).await? else {
+        return Ok(None);
+    };
+    if team.kind != "Team" || team.is_active == 0 {
+        return Ok(None);
+    }
+    let use_roles = ["Owner", "Maintainer", "Developer"];
+    match grant.as_ref() {
+        None if project_only => return Ok(None),
+        None => {
+            if !legacy_team_binding(mysql, project_id, team_id, &team).await? {
+                return Ok(None);
+            }
+        }
+        Some(grant) => {
+            if grant.status != "approved" || !use_roles.contains(&grant.role.as_str()) {
+                return Ok(None);
+            }
+        }
+    }
+    if !project_only && !team_binding_exists(mysql, project_id, team_id).await? {
+        return Ok(None);
+    }
+    Ok(Some(team))
+}
+
+/// `require_project_team`'s legacy branch when no workspace Team grant exists.
+async fn legacy_team_binding(
+    mysql: &impl Mysql,
+    project_id: &str,
+    team_id: i64,
+    team: &KindRow,
+) -> MysqlResult<bool> {
+    let bindings =
+        crate::board_snapshot::permissions::team_bound_agents(mysql, project_id, team_id).await?;
+    Ok(bindings.iter().any(|binding| {
+        let metadata = binding
+            .metadata
+            .as_ref()
+            .map(|metadata| metadata.0.clone())
+            .unwrap_or_else(|| serde_json::json!({}));
+        !truthy(&metadata["authorization_version"])
+            && (team.user_id == 0
+                || i64::from(binding.created_by_user_id.unwrap_or(0)) == team.user_id)
+    }))
+}
+
+/// `db.get(Kind, id)`: the plain labeled by-id Kind read.
+pub(super) async fn kind_by_id<M: Mysql>(mysql: &M, id: i64) -> MysqlResult<Option<KindRow>> {
+    mysql
+        .fetch_optional(
+            format!("SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.id = {id}"),
+            (),
+        )
+        .await
+}
+
+/// `validate_team_execution_readiness`: each member Bot/Ghost resolves from the
+/// `kind:v2` cache under the Team owner and its Shell through the capability
+/// lookup. A Bot without a fixed execution policy additionally validates its
+/// model, which the cloud-model gap below still covers.
+pub(crate) async fn validate_team_execution_readiness<M: Mysql>(
+    mysql: &M,
+    redis: Option<&brz_redis::RedisService>,
+    team: &KindRow,
+    execution_user_id: i32,
+) -> MysqlResult<bool> {
+    let _ = execution_user_id;
+    let store = wegent_capabilities::kind_store::KindStore { mysql, redis };
+    let members = team.json.0["spec"]["members"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut checked: BTreeSet<(String, String)> = BTreeSet::new();
+    for member in members {
+        let namespace = member["botRef"]["namespace"].as_str().unwrap_or("default");
+        let name = member["botRef"]["name"].as_str().unwrap_or("");
+        if !checked.insert((namespace.to_string(), name.to_string())) {
+            continue;
+        }
+        let Some(bot) = store
+            .get_by_name_and_namespace(team.user_id, "Bot", namespace, name)
+            .await
+            .map_err(|_| invalid_query("Bot lookup failed"))?
+        else {
+            return Ok(false);
+        };
+        let Some(bot_spec) = bot.json.0.get("spec") else {
+            return Ok(false);
+        };
+        let ghost = &bot_spec["ghostRef"];
+        if store
+            .get_by_name_and_namespace(
+                team.user_id,
+                "Ghost",
+                ghost["namespace"].as_str().unwrap_or("default"),
+                ghost["name"].as_str().unwrap_or(""),
+            )
+            .await
+            .map_err(|_| invalid_query("Ghost lookup failed"))?
+            .is_none()
+        {
+            return Ok(false);
+        }
+        let shell = &bot_spec["shellRef"];
+        let shell = resolve_shell(
+            mysql,
+            team.user_id,
+            shell["namespace"].as_str().unwrap_or("default"),
+            shell["name"].as_str().unwrap_or(""),
+        )
+        .await?;
+        if shell.is_none() {
+            return Ok(false);
+        }
+        if bot_spec["execution_policy"].is_null() {
+            // TODO(seq ~4852634-4854395): `_validate_model` resolves the model
+            // catalog for the execution user, which needs the model service.
+        }
+    }
+    Ok(true)
+}
+
+/// `get_shell_by_name`: personal, referenced, authorized group, then public.
+pub(crate) async fn resolve_shell<M: Mysql>(
+    mysql: &M,
+    owner_user_id: i64,
+    namespace: &str,
+    name: &str,
+) -> MysqlResult<Option<Value>> {
+    let personal = personal_shell_sql(name, owner_user_id, namespace);
+    if let Some(shell) = fetch_shell(mysql, &personal).await? {
+        return Ok(Some(shell));
+    }
+    let referenced = referenced_shell_sql(&owner_user_id.to_string());
+    let referenced_rows: Vec<KindRow> = mysql.fetch_all(referenced, ()).await?;
+    if let Some(shell) = referenced_rows
+        .into_iter()
+        .find(|row| row.name == name)
+        .map(|row| row.json.0)
+    {
+        return Ok(Some(shell));
+    }
+    // A group Shell only applies to a non-default namespace; the recorded
+    // execution path resolves in `default`, so the group branch is skipped.
+    if namespace != "default" {
+        return Ok(None);
+    }
+    fetch_shell(mysql, &personal_shell_sql(name, 0, namespace)).await
+}
+
+/// The batched personal Shell lookup (`ExecutionCapabilityLookup.personal`).
+fn personal_shell_sql(name: &str, user_id: i64, namespace: &str) -> String {
+    let name = name.replace('\'', "''");
+    format!(
+        "SELECT anon_1.name AS anon_1_name, {KIND_COLUMNS} \n\
+         FROM (SELECT '{name}' AS name) AS anon_1 INNER JOIN kinds ON kinds.name = anon_1.name \n\
+         WHERE kinds.is_active IS true AND kinds.kind = 'Shell' AND kinds.user_id = {user_id} \
+         AND kinds.namespace = '{namespace}' ORDER BY kinds.id"
+    )
+}
+
+/// The batched referenced Shell lookup (`ExecutionCapabilityLookup.referenced`).
+fn referenced_shell_sql(user_ids: &str) -> String {
+    format!(
+        "SELECT resource_members.entity_type AS resource_members_entity_type, \
+         resource_members.entity_id AS resource_members_entity_id, {KIND_COLUMNS} \n\
+         FROM resource_members INNER JOIN kinds ON kinds.id = resource_members.resource_id \n\
+         WHERE resource_members.resource_type = 'Shell' AND resource_members.status = 'approved' \
+         AND resource_members.entity_type = 'user' AND resource_members.entity_id IN ('{user_ids}') \
+         AND kinds.kind = 'Shell' AND kinds.user_id != 0 AND kinds.is_active IS true \
+         ORDER BY kinds.id"
+    )
+}
+
+/// Decode the first matching Shell document.
+async fn fetch_shell<M: Mysql>(mysql: &M, sql: &str) -> MysqlResult<Option<Value>> {
+    let row: Option<KindRow> = mysql.fetch_optional(sql, ()).await?;
+    Ok(row.map(|row| row.json.0))
+}
+
+/// `session_matches`: a continuation keeps its own runtime device.
+async fn session_matches(
+    mysql: &impl Mysql,
+    execution: &QueueExecution,
+    device_id: i64,
+) -> MysqlResult<bool> {
+    if !original_session(execution) {
+        return Ok(true);
+    }
+    let source = resolve_owned_device_alias(
+        mysql,
+        execution.executor_owner_user_id,
+        execution.runtime_device_id.as_deref().unwrap_or(""),
+    )
+    .await?;
+    Ok(source.is_some_and(|d| d.id == device_id))
+}
+
+/// `original_session`: a continuation carries its own device and `newSession`
+/// is explicitly false.
+fn original_session(execution: &QueueExecution) -> bool {
+    execution
+        .runtime_device_id
+        .as_deref()
+        .is_some_and(|value| !value.is_empty())
+        && execution.runtime_request["newSession"] == Value::Bool(false)
+}
+
+/// An unavailable historical device requires explicit repair. Treating it
+/// as an unbound issue would allow a different device to claim the work.
+#[derive(Debug, PartialEq, Eq)]
+enum IssueBinding {
+    Unbound,
+    Device(String),
+    Unavailable,
+}
+
+/// `issue_binding`: the issue's explicit runner binding, else the unambiguous
+/// historical device.
+async fn issue_binding(
+    mysql: &impl Mysql,
+    loop_item_id: &str,
+    issues: Option<&HashMap<String, IssueMeta>>,
+) -> MysqlResult<IssueBinding> {
+    let metadata = match issues {
+        Some(items) => items.get(loop_item_id).map(|i| i.metadata.clone()),
+        None => super::queue_targets::load_issue(mysql, loop_item_id)
+            .await?
+            .map(|i| i.metadata),
+    }
+    .unwrap_or_default();
+    if truthy(&metadata["runner_binding_conflict"]) {
+        return Ok(IssueBinding::Unavailable);
+    }
+    if !metadata["runner_binding"].is_null() {
+        return Ok(integer(&metadata["runner_binding"]["environment_id"])
+            .filter(|value| *value > 0)
+            .map(|id| IssueBinding::Device(id.to_string()))
+            .unwrap_or(IssueBinding::Unavailable));
+    }
+    historical_issue_binding(mysql, loop_item_id).await
+}
+
+/// `historical_issue_binding`: the distinct prior runner identities, resolved
+/// to one device id.
+async fn historical_issue_binding(
+    mysql: &impl Mysql,
+    loop_item_id: &str,
+) -> MysqlResult<IssueBinding> {
+    #[derive(FromMysqlRow)]
+    struct ExecutionHistory {
+        #[mysql(rename = "loop_item_executions_executor_owner_user_id")]
+        owner_id: Option<i64>,
+        #[mysql(rename = "loop_item_executions_runtime_device_id")]
+        alias: String,
+    }
+    #[derive(FromMysqlRow)]
+    struct ItemHistory {
+        #[mysql(rename = "loop_items_task_user_id")]
+        owner_id: Option<i64>,
+        #[mysql(rename = "loop_items_device_id")]
+        alias: String,
+    }
+    let issue = wegent_backend_persistence::sql_support::quote_sql_literal(loop_item_id);
+    let executions: Vec<ExecutionHistory> = mysql
+        .fetch_all(
+            format!(
+                "SELECT DISTINCT loop_item_executions.executor_owner_user_id AS \
+                 loop_item_executions_executor_owner_user_id, \
+                 loop_item_executions.runtime_device_id AS \
+                 loop_item_executions_runtime_device_id \nFROM loop_item_executions \n\
+                 WHERE loop_item_executions.loop_item_id = {issue} \
+                 AND loop_item_executions.runtime_device_id != ''"
+            ),
+            (),
+        )
+        .await?;
+    let items: Vec<ItemHistory> = mysql
+        .fetch_all(
+            format!(
+                "SELECT DISTINCT loop_items.task_user_id AS loop_items_task_user_id, \
+                 loop_items.device_id AS loop_items_device_id \nFROM loop_items \n\
+                 WHERE loop_items.loop_item_id = {issue} \
+                 AND loop_items.device_id IS NOT NULL AND loop_items.device_id != '' \
+                 AND loop_items.resource_type IN ('execution')"
+            ),
+            (),
+        )
+        .await?;
+    let mut resolved = None;
+    let mut conflict = false;
+    for (owner_id, alias) in executions
+        .into_iter()
+        .map(|row| (row.owner_id, row.alias))
+        .chain(items.into_iter().map(|row| (row.owner_id, row.alias)))
+    {
+        let device =
+            resolve_owned_device_alias(mysql, owner_id.unwrap_or_default(), &alias).await?;
+        if let Some(device) = device {
+            conflict |= resolved
+                .replace(device.id)
+                .is_some_and(|prior| prior != device.id);
+        } else {
+            conflict = true;
+        }
+    }
+    Ok(if conflict {
+        IssueBinding::Unavailable
+    } else if let Some(id) = resolved {
+        IssueBinding::Device(id.to_string())
+    } else {
+        IssueBinding::Unbound
+    })
+}
+
+/// `permits_runner_recovery`: a persisted recovery source may claim when no
+/// other live execution competes for the issue.
+async fn permits_runner_recovery(
+    mysql: &impl Mysql,
+    execution: &QueueExecution,
+    bound: &str,
+) -> MysqlResult<bool> {
+    let context = &execution.origin;
+    let assignment_key = context["assignment_key"].as_str().unwrap_or("");
+    let manual_group = context["dispatch_kind"] == "collaboration_group"
+        && !assignment_key.is_empty()
+        && execution.automation_run_id.as_deref()
+            == Some(format!("collaboration-group:{assignment_key}").as_str())
+        && context["run_id"] == format!("collaboration-group:{assignment_key}");
+    if (execution.automatic() && !manual_group)
+        || execution.selection["runner_routing"]["recovery_from_environment_id"] != bound
+    {
+        return Ok(false);
+    }
+    recovery_available(mysql, &execution.loop_item_id, execution.id).await
+}
+
+/// `runner_recovery_available`: no other live, prepared execution of the issue.
+async fn recovery_available(
+    mysql: &impl Mysql,
+    loop_item_id: &str,
+    execution_id: i64,
+) -> MysqlResult<bool> {
+    let sql = format!(
+        "SELECT loop_item_executions.id AS loop_item_executions_id \n\
+         FROM loop_item_executions \n\
+         WHERE loop_item_executions.loop_item_id = '{loop_item_id}' \
+         AND loop_item_executions.status IN ('queued', 'pending_approval', 'claimed', \
+         'running', 'cancel_requested') \
+         AND coalesce(lower(json_type(JSON_EXTRACT(JSON_EXTRACT(CASE WHEN \
+         (json_valid(loop_item_executions.execution_payload) = 1) THEN \
+         loop_item_executions.execution_payload ELSE '{{}}' END, \
+         '$.\"runtime_selection\"'), '$.\"assignment_request\"'))) = 'object', 0) = 0 \
+         AND loop_item_executions.id != {execution_id} \n LIMIT 1"
+    );
+    let row: Option<(i64,)> = mysql.fetch_optional(sql, ()).await?;
+    Ok(row.is_none())
+}
+
+/// `execution_device_authorized`: the project environment grant covers the
+/// exact device. Personal exact-device consent is handled by the caller.
+async fn execution_device_authorized(
+    mysql: &impl Mysql,
+    execution: &QueueExecution,
+    device_id: &str,
+    workspace_id: Option<i64>,
+) -> MysqlResult<bool> {
+    let route = &execution.selection["runner_routing"];
+    let Some(offers) = super::agent_offer::checked_on(
+        &mut &*mysql,
+        &execution.cloud_project_id,
+        execution.agent_id.as_deref().unwrap_or_default(),
+        route,
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    if let Some(device) = offers.device {
+        return device
+            .bound_on(&mut &*mysql, execution.executor_owner_user_id, device_id)
+            .await;
+    }
+    let Some(device) =
+        resolve_owned_device_alias(mysql, execution.executor_owner_user_id, device_id).await?
+    else {
+        return Ok(false);
+    };
+    let authorized = execution_environment_ids(
+        mysql,
+        execution.cloud_project_id.parse().unwrap_or_default(),
+        workspace_id,
+        ACTIVE_AGENT_STATUS,
+        None,
+        execution.agent_id.as_deref().unwrap_or(""),
+    )
+    .await?;
+    Ok(authorized.contains(&device.id))
+}
+
+/// `supports_model`: a native model must match the device catalog; a cloud
+/// model needs a runtime the device reports.
+pub(crate) fn supports_model(device: &KindRow, model: &Value) -> bool {
+    let catalog = &device.json.0["spec"]["runnerCatalog"];
+    let models = catalog["models"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if model["source"] != "cloud" {
+        return models.iter().any(|item| {
+            item["runtime"] == model["runtime"]
+                && item["provider"] == model["provider"]
+                && item["model_id"] == model["model_id"]
+        });
+    }
+    let runtime = model["runtime"].as_str().unwrap_or("");
+    if catalog["runtimes"]
+        .as_array()
+        .is_some_and(|runtimes| runtimes.iter().any(|value| value.as_str() == Some(runtime)))
+    {
+        return true;
+    }
+    models
+        .iter()
+        .any(|item| item["runtime"].as_str() == Some(runtime))
+}
+
+#[cfg(test)]
+#[path = "runner_eligibility_tests.rs"]
+mod tests;

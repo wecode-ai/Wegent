@@ -9,6 +9,7 @@ import { dirname, join, resolve } from 'node:path'
 import {
   assertCodeModeOutput,
   assertCodeModeRequest,
+  nativeQuestionName,
   wireDeclarations,
 } from './model-wire-contract.mjs'
 import {
@@ -24,9 +25,11 @@ import {
 
 export const MATRIX_UNUSED_SKILL_CANARY = 'MATRIX_UNUSED_SKILL_BODY_MUST_NEVER_BE_LOADED_29BD'
 export const INITIAL_CONTEXT_TOKEN_LIMIT = 12_000
-export const MATRIX_REQUIRED_TOOLS = ['get_goal', 'exec_command', 'apply_patch']
-const MATRIX_DISCOVERY_SCRIPT =
-  'text(ALL_TOOLS.filter(tool => tool.name.includes("get_issue_details") || ["get_goal","exec_command","apply_patch"].includes(tool.name)))'
+export const MATRIX_GOAL_READER = 'goals__get_goal'
+const MATRIX_IMMEDIATE_TOOLS = ['exec_command', 'apply_patch']
+export const MATRIX_REQUIRED_TOOLS = [MATRIX_GOAL_READER, ...MATRIX_IMMEDIATE_TOOLS]
+const MATRIX_DISCOVERY_SCRIPT = `text(ALL_TOOLS.filter(tool => tool.name.endsWith("get_issue_details") || ${JSON.stringify(MATRIX_REQUIRED_TOOLS)}.includes(tool.name)))`
+export const MATRIX_SKILL_NAME = 'model-matrix'
 export const MATRIX_SKILL_DESCRIPTION = 'Model protocol matrix verification skill.'
 export const MATRIX_SKILL_CANARY = 'MATRIX_SKILL_BODY_MUST_ONLY_APPEAR_AFTER_READ_7C46'
 export const MATRIX_MCP_DESCRIPTION = 'Get deterministic issue details for the Wework desktop E2E.'
@@ -35,7 +38,7 @@ export const matrixHiCompletion = model =>
 export const matrixDeferredPrompt = model => `${matrixHiCompletion(model)}_DEFER`
 export const matrixDeferredCompletion = model => `${matrixDeferredPrompt(model)}_COMPLETE`
 export const matrixSkillPath = workspace =>
-  join(workspace, '.agents', 'skills', 'model-matrix', 'SKILL.md')
+  join(workspace, '.agents', 'skills', MATRIX_SKILL_NAME, 'SKILL.md')
 
 let requestEncoding
 const require = createRequire(import.meta.url)
@@ -60,6 +63,16 @@ function strings(value) {
   return []
 }
 
+export function matrixSkillNames(body) {
+  return [
+    ...strings(body)
+      .join('\n')
+      .matchAll(/^- (\S+): (?:[^\r\n]+ )?\(file: [^\r\n]+\)\r?$/gm),
+  ]
+    .map(match => match[1])
+    .sort()
+}
+
 export function assertProgressiveHi(body, model, budget = countModelRequest(body)) {
   const failures = []
   const lastUser = (body.input ?? body.messages ?? []).filter(item => item.role === 'user').at(-1)
@@ -73,9 +86,27 @@ export function assertProgressiveHi(body, model, budget = countModelRequest(body
     'hi',
     'The budget must measure the real default hi, not a title or prediction request'
   )
-  if (budget.tokens >= INITIAL_CONTEXT_TOKEN_LIMIT)
+  // Passthrough carries Codex's own exec manual, including its nested tool catalog.
+  // Measure the remaining payload separately and still check the full body for canaries.
+  let progressiveBody = body
+  let progressiveBudget = budget
+  if (model.requestMode === 'passthrough') {
+    progressiveBody = structuredClone(body)
+    const exec = execSelection(progressiveBody, model.protocol)
+    assert.equal(exec.type, 'custom')
+    for (const name of MATRIX_IMMEDIATE_TOOLS) {
+      assert.ok(
+        exec.description.includes('### `' + name + '`'),
+        'Missing native exec entry: ' + name
+      )
+    }
+    const nativeExec = progressiveBody.tools.find(tool => tool.name === 'exec')
+    delete nativeExec.description
+    progressiveBudget = countModelRequest(progressiveBody)
+  }
+  if (progressiveBudget.tokens >= INITIAL_CONTEXT_TOKEN_LIMIT)
     failures.push(
-      `complete request uses ${budget.tokens} ${budget.encoding} tokens (must be < ${INITIAL_CONTEXT_TOKEN_LIMIT})`
+      `complete request uses ${progressiveBudget.tokens} ${budget.encoding} tokens (must be < ${INITIAL_CONTEXT_TOKEN_LIMIT})`
     )
   const text = strings(body).join('\n')
   if (model.source === 'codex') {
@@ -94,13 +125,16 @@ export function assertProgressiveHi(body, model, budget = countModelRequest(body
     'Read [workflow.md](workflow.md)',
     "You are Codex, Wework's coding assistant.",
     'Run JavaScript in the persistent Node REPL.',
-    '### `get_goal`',
-    '### `create_goal`',
-    '### `update_goal`',
   ]) {
     if (text.includes(marker)) failures.push(`unloaded capability body leaked: ${marker}`)
   }
-  const declarations = wireDeclarations(body, model.protocol)
+  const progressiveText = strings(progressiveBody).join('\n')
+  for (const name of [MATRIX_GOAL_READER, 'goals__create_goal', 'goals__update_goal']) {
+    const marker = '### `' + name + '`'
+    if (progressiveText.includes(marker))
+      failures.push('unloaded capability body leaked: ' + marker)
+  }
+  const declarations = wireDeclarations(progressiveBody, model.protocol)
   const bootstrap = new Set([
     'exec',
     'wait',
@@ -109,10 +143,16 @@ export function assertProgressiveHi(body, model, budget = countModelRequest(body
     'tool_search',
     'search_deferred_tools',
   ])
+  const questions = new Set()
   for (const tool of declarations) {
     if (tool.type === 'web_search' && !tool.name && !tool.parameters && !tool.input_schema) continue
-    const name = tool.name?.replace(/^functions__/, '') ?? tool.type
-    const nativeNamespace = !tool.namespace || tool.namespace === 'functions'
+    const question = nativeQuestionName(tool)
+    if (question) {
+      if (questions.has(question)) failures.push('duplicate native question: ' + question)
+      questions.add(question)
+    }
+    const name = question ?? tool.name?.replace(/^functions__/, '') ?? tool.type
+    const nativeNamespace = question || !tool.namespace || tool.namespace === 'functions'
     if (!nativeNamespace || !bootstrap.has(name)) {
       failures.push('undiscovered tool schema leaked: ' + (tool.namespace ?? '') + '.' + name)
     }
@@ -235,10 +275,16 @@ export function handleProgressiveMatrixTurn(control, response, model, body) {
       /^[A-Za-z_$][A-Za-z0-9_$]*$/,
       'Discovery returned an unsafe JavaScript tool identifier'
     )
-    assert.ok(output.includes('get_goal'), 'The built-in goal reader was not discoverable')
     state.progressiveToolName = name
     state.progressive = 'goal'
-    writeExec(control, response, model, body, 'matrix-goal', 'text(await tools.get_goal({}))')
+    writeExec(
+      control,
+      response,
+      model,
+      body,
+      'matrix-goal',
+      `text(await tools.${MATRIX_GOAL_READER}({}))`
+    )
     return true
   }
   if (state.progressive === 'goal') {
@@ -270,7 +316,7 @@ export function handleProgressiveMatrixTurn(control, response, model, body) {
       'Skill content appeared before its file was read'
     )
     assert.ok(
-      strings(body).join('\n').includes(MATRIX_SKILL_DESCRIPTION),
+      matrixSkillNames(body).includes(MATRIX_SKILL_NAME),
       'The relevant skill metadata was lost before its body could be loaded'
     )
     state.deferAudit.mcpCall = 'passed'

@@ -1,6 +1,6 @@
 import type { TaskChangeRequestSnapshot, TaskChangeRequestTarget } from '@/api/changeRequests'
 import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
-import { isRuntimeChatStreamDebugEnabled } from '@/api/runtime/runtimeChatStream'
+import { isRuntimeChatStreamDebugEnabled } from '@/stream/runtimeStreamDiagnostics'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { Tooltip } from '@/components/ui/tooltip'
 import { DshContributionSlotSurface } from '@/features/dsh-runtime/DshContributionSlotSurface'
@@ -13,6 +13,7 @@ import {
 } from '@/features/workbench/changeRequestStatus'
 import { runtimeConversationKey } from '@/features/workbench/runtimeConversationCache'
 import { useTranslation } from '@/hooks/useTranslation'
+import { cn } from '@/lib/utils'
 import type {
   ModelSelectionConfig,
   RuntimeGoal,
@@ -112,6 +113,7 @@ export interface CloudTodoBoardTaskBinding {
   task_id: string
   task_title: string | null
   running: boolean
+  canReadNativeHistory?: boolean
   changeRequestTarget?: TaskChangeRequestTarget | null
   modelSelection?: ModelSelectionConfig | null
   executionContext?: {
@@ -128,6 +130,7 @@ export interface CloudTodoBoardTaskBinding {
 }
 
 interface CloudTodoBoardCardProps {
+  className?: string
   metadata?: ReactNode
   childrenAction?: ReactNode
   statusNames?: Record<string, string>
@@ -142,6 +145,7 @@ interface CloudTodoBoardCardProps {
   onMarkRead?: (item: CloudLoopItem) => void
   onLoadRuntimeGoal?: BoardRuntimeGoalLoader
   onOpenRuntimeTask?: (address: RuntimeTaskAddress) => Promise<void> | void
+  projectChatClient?: UseBoardRuntimeConversationsOptions['projectChatClient']
   getRuntimeTranscript?: UseBoardRuntimeConversationsOptions['getRuntimeTranscript']
   display: BoardCardDisplaySettings
   agentNames?: Record<string, string>
@@ -167,6 +171,7 @@ interface CloudTodoBoardCardProps {
 }
 
 export function CloudTodoBoardCard({
+  className,
   metadata,
   childrenAction,
   statusNames,
@@ -181,6 +186,7 @@ export function CloudTodoBoardCard({
   onMarkRead,
   onLoadRuntimeGoal,
   onOpenRuntimeTask,
+  projectChatClient,
   getRuntimeTranscript,
   display,
   agentNames,
@@ -200,6 +206,8 @@ export function CloudTodoBoardCard({
   const hasActiveTask = isLoopItemExecutionActive(item)
   const taskBindingsByConversation = new Map<string, CloudTodoBoardTaskBinding>()
   for (const binding of taskBindings) {
+    if (item.can_view_detail === false) break
+    if (projectStore === 'backend' && binding.canReadNativeHistory !== true) continue
     const key = runtimeConversationKey({
       deviceId: binding.device_id,
       taskId: binding.task_id,
@@ -221,6 +229,7 @@ export function CloudTodoBoardCard({
       task: binding.runtimeTask,
     })),
     enabled: hasActiveTask || item.status === 'in_review',
+    projectChatClient,
     getRuntimeTranscript,
   }
   const runningTaskBindings = conversationTaskBindings.filter(binding => binding.running)
@@ -252,6 +261,7 @@ export function CloudTodoBoardCard({
       : showCurrentTask && currentTaskBinding
         ? [currentTaskBinding]
         : []
+  const markRead = useCallback(() => onMarkRead?.(item), [onMarkRead, item])
   return (
     <IssueBoardCard
       metadata={metadata}
@@ -279,7 +289,7 @@ export function CloudTodoBoardCard({
       onPreviewPinnedChange={onPreviewPinnedChange}
       previewDisabled={previewDisabled || issueDetailOnly}
       showOpenTaskAction={!issueDetailOnly}
-      onMarkRead={onMarkRead ? () => onMarkRead(item) : undefined}
+      onMarkRead={onMarkRead ? markRead : undefined}
       progressTaskBindings={progressTaskBindings}
       goal={
         currentTaskBinding && currentGoal.goal
@@ -290,7 +300,7 @@ export function CloudTodoBoardCard({
           : null
       }
       dragEnabled={editable && !dragDisabled}
-      cardClassName="group/cloud-todo-card"
+      cardClassName={cn('group/cloud-todo-card', className)}
       onOpen={onClick}
       summary={
         item.can_view_detail !== false && item.badges?.length ? (
@@ -441,6 +451,7 @@ function RuntimeTaskProgressSummary({
   )
   const turns = useBoardRuntimeConversations({
     ...conversationOptions,
+    observeProgress: active,
     observedAddress: compact ? taskAddress : null,
     onTurns: recordTurns,
   })

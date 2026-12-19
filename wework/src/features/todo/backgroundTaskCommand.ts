@@ -1,10 +1,14 @@
+import type { ProjectRuntimeTaskDraft } from '@/features/workbench/workbenchContextTypes'
 import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
 import { createRuntimeUserMessage } from '@/features/workbench/runtimeUserMessage'
 import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
 import { resolveRuntimeTaskProjects } from '@/lib/runtime-project'
 import { runtimeTaskProjectUiId } from '@/lib/runtime-task-workspace-binding'
-import type { ProjectWithTasks, RuntimeTaskAddress, RuntimeTaskCreateRequest } from '@/types/api'
-import { createProjectRuntimeTaskComposer } from './useProjectRuntimeTaskComposer'
+import type { ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
+import {
+  createProjectRuntimeTaskComposer,
+  type UseProjectRuntimeTaskComposerOptions,
+} from './useProjectRuntimeTaskComposer'
 import { buildWorkItemRuntimeContext } from './workItemRuntimeContext'
 
 export interface BackgroundTaskRequest {
@@ -14,12 +18,9 @@ export interface BackgroundTaskRequest {
   input: string
   initialLocalProjectId?: number | null
   initialDeviceWorkspaceId?: number | null
-  taskRequest?: RuntimeTaskCreateRequest | null
+  taskRequest?: ProjectRuntimeTaskDraft | null
   inheritFromTask?: RuntimeTaskAddress | null
-  prepareTask?: (
-    address: RuntimeTaskAddress,
-    localProject: ProjectWithTasks | null
-  ) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>
+  prepareTask?: UseProjectRuntimeTaskComposerOptions['prepareTask']
   onTaskCreated?: (
     address: RuntimeTaskAddress,
     localProject: ProjectWithTasks | null,

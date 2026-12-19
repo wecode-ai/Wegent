@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import { DshBrowserPageSurface } from '@/features/dsh-runtime/DshBrowserPageSurface'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { TransientNotice } from '@/components/common/TransientNotice'
@@ -28,6 +30,7 @@ import {
   Pause,
   Play,
   RotateCw,
+  Settings,
   Trash2,
   X,
 } from 'lucide-react'
@@ -63,6 +66,7 @@ export function WorkspaceBrowserTabPanel(props: WorkspaceBrowserPanelProps) {
 const EMPTY_COMMENT_CONTEXTS: NonNullable<WorkspaceBrowserPanelProps['codeCommentContexts']> = []
 function WorkspaceBrowserSession({
   active,
+  expanded = false,
   hideToolbar = false,
   label = 'workspace-browser',
   transferFromLabel,
@@ -88,6 +92,7 @@ function WorkspaceBrowserSession({
   const { state, source, browserPanelRef, bindPanel, bindHost, bindAddressInput } =
     useWorkspaceBrowserPanelSession({
       active,
+      expanded,
       hideToolbar,
       label,
       transferFromLabel,
@@ -143,6 +148,7 @@ function WorkspaceBrowserSession({
     invalidTlsCertificate,
     zoomPercent,
     findOpen,
+    findFocusRequest,
     findQuery,
     findResult,
     findUnavailable,
@@ -182,7 +188,6 @@ function WorkspaceBrowserSession({
     handleDeviceResizeStart,
     handleDeviceResizeMove,
     handleDeviceResizeEnd,
-    handleBrowserKeyDown,
   } = source.actions
   const setAddress = (value: BrowserStateUpdate<'address'>) => source.set('address', value)
   const setError = (value: BrowserStateUpdate<'error'>) => source.set('error', value)
@@ -199,6 +204,7 @@ function WorkspaceBrowserSession({
   const setFindQuery = (value: BrowserStateUpdate<'findQuery'>) => source.set('findQuery', value)
   const electronRuntime = isElectronRuntime()
   const embeddedBrowserAvailable = canUseEmbeddedBrowser()
+  const [pageCovered, setPageCovered] = useState(false)
   const activePageUrl = pageUrl ?? currentUrl
   const internalExtensionPage = Boolean(
     activePageUrl && deviceSurfaceExtension.isInternalPageUrl(activePageUrl)
@@ -241,7 +247,6 @@ function WorkspaceBrowserSession({
       data-browser-annotation-original-view={annotationOriginalView}
       data-browser-annotation-revision={annotationRevision}
       data-browser-annotation-runtime-revision={annotationRuntimeRevision}
-      onKeyDown={handleBrowserKeyDown}
       className={cn(
         'relative flex h-full min-h-0 w-full flex-col bg-background text-text-primary',
         !active && 'hidden'
@@ -283,7 +288,6 @@ function WorkspaceBrowserSession({
             data-testid="workspace-browser-annotation-original-view-button"
             aria-pressed={originalViewEnabled}
             aria-label={t('workbench.browser_annotation_hold_to_view_original')}
-            title={t('workbench.browser_annotation_hold_to_view_original')}
             disabled={!hasQueuedTweaks}
             onBlur={blurOriginalView}
             onKeyDown={handleOriginalViewKeyDown}
@@ -456,11 +460,13 @@ function WorkspaceBrowserSession({
           ) : null}
         </div>
       )}
-      {findOpen && (!annotationMode || internalExtensionPage) ? (
+      {active && findOpen && canUsePageFind && !annotationMode ? (
         <BrowserFindBar
+          ownerLabel={label}
           query={findQuery}
           result={findResult}
           unavailable={findUnavailable}
+          focusRequest={findFocusRequest}
           onQueryChange={setFindQuery}
           onStep={stepFind}
           onClose={closeFindBar}
@@ -548,7 +554,30 @@ function WorkspaceBrowserSession({
                 <X className="h-3.5 w-3.5" />
                 {t('workbench.browser_agent_approval_cancel')}
               </ControlButton>
+              <ControlButton
+                variant="secondary"
+                size="sm"
+                type="button"
+                data-testid="workspace-browser-agent-settings-button"
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-text-primary"
+                onClick={() => navigateTo('/settings/browser')}
+              >
+                <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+                {t('workbench.browser_agent_approval_settings')}
+              </ControlButton>
             </>
+          ) : agentState?.status === 'needs_user' && agentState.errorCode === 'approval_expired' ? (
+            <ControlButton
+              variant="secondary"
+              size="sm"
+              type="button"
+              data-testid="workspace-browser-agent-settings-button"
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-text-primary"
+              onClick={() => navigateTo('/settings/browser')}
+            >
+              <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+              {t('workbench.browser_agent_approval_settings')}
+            </ControlButton>
           ) : agentState?.status === 'paused' ? (
             <ControlButton
               variant="outline"
@@ -599,6 +628,13 @@ function WorkspaceBrowserSession({
         </div>
       ) : null}
       <div className="relative min-h-0 flex-1 overflow-hidden bg-background pl-1">
+        {active && pageUrl && status === 'ready' && !invalidTlsCertificate && !navigationError && (
+          <DshBrowserPageSurface
+            url={pageUrl}
+            reload={handleReload}
+            onCoverChange={setPageCovered}
+          />
+        )}
         {!currentUrl && (
           <div className="flex h-full flex-col items-center justify-center px-6 text-center">
             <Globe2 className="mb-4 h-8 w-8 text-text-muted" />
@@ -632,6 +668,7 @@ function WorkspaceBrowserSession({
             {electronRuntime ? (
               <ElectronEmbeddedBrowserView
                 active={active}
+                contentHidden={pageCovered}
                 cursor={agentCursor}
                 cursorScale={
                   deviceToolbar.isEnabled

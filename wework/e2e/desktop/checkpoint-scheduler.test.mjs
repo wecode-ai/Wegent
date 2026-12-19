@@ -125,76 +125,65 @@ test('runs resource-exclusive checkpoints alone before parallel work', async () 
   assert.deepEqual(startedDuringExclusive, [])
 })
 
-test('keeps the real system-idle uninstall checkpoint isolated in the shared policy', async () => {
-  const checkpoint = 'plugin-uninstall-lost-response'
-  const started = []
-  const active = new Set()
-  const overlaps = []
+for (const checkpoint of [
+  'plugin-uninstall-lost-response',
+  'runtime-load-performance',
+  'cloud-model-recovery',
+  'stand-in-cloud-device',
+  'stand-in-assignment-notifications',
+]) {
+  test(`isolates ${checkpoint} from other Electron workloads`, async () => {
+    const started = []
+    const active = new Set()
+    const overlaps = []
 
-  await runWithCheckpointResources({
-    checkpoints: ['independent-a', checkpoint, 'independent-b'],
-    workerCount: 4,
-    resourceFor: () => null,
-    exclusiveFor: isResourceExclusiveCheckpoint,
-    run: async id => {
-      started.push(id)
-      active.add(id)
-      if (active.has(checkpoint) && active.size > 1) overlaps.push([...active])
-      await new Promise(resolve => setImmediate(resolve))
-      active.delete(id)
-    },
+    await runWithCheckpointResources({
+      checkpoints: ['independent-a', checkpoint, 'independent-b'],
+      workerCount: 4,
+      resourceFor: () => null,
+      exclusiveFor: isResourceExclusiveCheckpoint,
+      run: async id => {
+        started.push(id)
+        active.add(id)
+        if (active.has(checkpoint) && active.size > 1) overlaps.push([...active])
+        await new Promise(resolve => setImmediate(resolve))
+        active.delete(id)
+      },
+    })
+
+    assert.equal(started[0], checkpoint)
+    assert.deepEqual(overlaps, [])
   })
+}
 
-  assert.equal(started[0], checkpoint)
-  assert.deepEqual(overlaps, [])
-})
-
-test('keeps the strict runtime load budget isolated from other Electron workloads', async () => {
-  const checkpoint = 'runtime-load-performance'
-  const started = []
-  const active = new Set()
-  const overlaps = []
-
-  await runWithCheckpointResources({
-    checkpoints: ['independent-a', checkpoint, 'independent-b'],
-    workerCount: 4,
-    resourceFor: () => null,
-    exclusiveFor: isResourceExclusiveCheckpoint,
-    run: async id => {
-      started.push(id)
-      active.add(id)
-      if (active.has(checkpoint) && active.size > 1) overlaps.push([...active])
-      await new Promise(resolve => setImmediate(resolve))
-      active.delete(id)
-    },
-  })
-
-  assert.equal(started[0], checkpoint)
-  assert.deepEqual(overlaps, [])
-})
-
-test('isolates the idle and stream recovery CPU benchmarks on Linux Core only', async () => {
-  const benchmarks = ['idle-executor-requests', 'executor-stream-recovery']
+test('isolates task flows, filesystem tracing and CPU benchmarks on Linux Core only', async () => {
+  const isolated = [
+    'core-task-flow',
+    'human-interactions-hidden',
+    'idle-filesystem-io',
+    'idle-executor-requests',
+    'executor-stream-recovery',
+  ]
   const peers = ['collaboration-milestones', 'streaming-conversation-switching']
   const completed = []
   const active = new Set()
 
   await runWithCheckpointResources({
-    checkpoints: [...peers, ...benchmarks],
+    checkpoints: [...peers, ...isolated],
     workerCount: 4,
     resourceFor: linuxCoreCheckpointResources,
     exclusiveFor: checkpoint => isResourceExclusiveCheckpoint(checkpoint, true),
     run: async checkpoint => {
       active.add(checkpoint)
-      if (benchmarks.includes(checkpoint)) assert.deepEqual([...active], [checkpoint])
-      else assert.deepEqual(completed.slice(0, benchmarks.length), benchmarks)
+      if (isolated.includes(checkpoint)) assert.deepEqual([...active], [checkpoint])
+      else assert.deepEqual(completed.slice(0, isolated.length), isolated)
       await new Promise(resolve => setImmediate(resolve))
       active.delete(checkpoint)
       completed.push(checkpoint)
     },
   })
 
-  for (const checkpoint of benchmarks) assert.equal(isResourceExclusiveCheckpoint(checkpoint), false)
+  for (const checkpoint of isolated) assert.equal(isResourceExclusiveCheckpoint(checkpoint), false)
 })
 
 for (const checkpoint of ['python-runtime', 'plugin-development']) {

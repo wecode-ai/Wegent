@@ -305,9 +305,12 @@ where
     let gateway_stop = stop_servers.clone();
     let mut gateway_stopped = stop_servers.subscribe();
     let external_stop_jobs = stop_jobs.clone();
+    let shutdown_state = Arc::clone(&state);
     let shutdown = async move {
         tokio::select! {
-            () = shutdown => {}
+            () = shutdown => {
+                shutdown_state.shutdown.start_and_publish(shutdown_state.redis.as_ref()).await;
+            }
             _ = gateway_stopped.wait_for(|stopped| *stopped) => {}
         }
         let _ = gateway_stop.send(true);
@@ -344,7 +347,17 @@ where
     }
     .await;
     let shutdown_result = jobs.shutdown(job_grace).await;
-    socketio.close().await?;
+    let socketio_result = socketio.close().await;
+    if !Box::pin(
+        state
+            .plugin_write_tracker
+            .close_and_drain(config.shutdown_grace),
+    )
+    .await
+    {
+        tracing::warn!("timed out waiting for in-flight plugin writes to release leases");
+    }
+    socketio_result?;
     result?;
     shutdown_result?;
     Ok(())

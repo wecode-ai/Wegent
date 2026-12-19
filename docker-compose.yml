@@ -325,12 +325,15 @@ services:
     pull_policy: ${DOCKER_PULL_POLICY:-always}
     container_name: wegent-knowledge-runtime
     restart: always
+    stop_grace_period: 60s
     ports:
       - "${KNOWLEDGE_RUNTIME_PORT:-8200}:8200"
     environment:
       - TZ=${TZ:-Asia/Shanghai}
-      # Backend URL for fetching content
+      # Backend URL for fetching content and indexing callbacks
       - BACKEND_INTERNAL_URL=${BACKEND_INTERNAL_URL:-http://backend:8000}
+      - KNOWLEDGE_RUNTIME_INDEX_CONCURRENCY=${KNOWLEDGE_RUNTIME_INDEX_CONCURRENCY:-2}
+      - KNOWLEDGE_RUNTIME_INDEX_SHUTDOWN_SECONDS=${KNOWLEDGE_RUNTIME_INDEX_SHUTDOWN_SECONDS:-45}
       # Content fetching timeout in seconds
       - CONTENT_FETCH_TIMEOUT=${CONTENT_FETCH_TIMEOUT:-120}
       # Logging configuration

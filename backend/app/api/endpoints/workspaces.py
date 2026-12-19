@@ -5,12 +5,17 @@
 
 import logging
 from time import perf_counter
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.core.security import get_current_user_jwt_apikey_tasktoken
+from app.core.async_utils import run_in_threadpool_with_cleanup
+from app.core.security import (
+    get_current_user_jwt_apikey_tasktoken,
+    get_personal_resource_user,
+)
 from app.models.user import User
 from app.schemas.base_role import BaseRole
 from app.schemas.cloud_project import (
@@ -47,6 +52,7 @@ from app.services.cloud_projects.responses import (
 )
 from app.services.cloud_projects.responses import project_response as _project_response
 from app.services.cloud_projects.service import cloud_project_service
+from app.services.workspaces.agent_market import list_agent_market
 from app.services.workspaces.service import workspace_service
 from shared.telemetry.decorators import trace_sync
 
@@ -87,6 +93,17 @@ def _response(
     "", response_model=PersonalResourcesResponse, response_model_exclude_unset=True
 )
 async def list_personal_resources(
+    project_id: str | None = Query(
+        None, description="Restrict the resource picker to this project."
+    ),
+    group_id: int | None = Query(
+        None, gt=0, le=2**63 - 1, description="Include the selected group's roster."
+    ),
+    catalog: Literal["agents", "groups"] | None = Query(
+        None,
+        description="Request only the authorized entries for a collaboration picker.",
+    ),
+    include_activity: bool = Query(False),
     include_readiness: bool = Query(
         True,
         description=(
@@ -95,9 +112,25 @@ async def list_personal_resources(
         ),
     ),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user_jwt_apikey_tasktoken),
+    current_user: User = Depends(get_personal_resource_user),
 ) -> PersonalResourcesResponse:
-    """Discover owned resources, resolving execution readiness only on request."""
+    """Discover the Agent market or personal resources in the current user scope."""
+    if catalog == "groups":
+        groups = await run_in_threadpool_with_cleanup(
+            workspace_service.list_issue_groups,
+            db,
+            current_user.id,
+            project_id,
+            group_id,
+        )
+        return PersonalResourcesResponse(
+            agents=[], execution_environments=[], collaboration_groups=groups
+        )
+    if catalog == "agents":
+        agents = await run_in_threadpool_with_cleanup(
+            list_agent_market, db, current_user.id, project_id, include_activity
+        )
+        return PersonalResourcesResponse(agents=agents, execution_environments=[])
     return PersonalResourcesResponse.model_validate(
         await workspace_service.list_personal_resources(
             db, current_user.id, include_readiness=include_readiness
@@ -476,12 +509,13 @@ def create_workspace_project(
 @resources_router.get("/execution-environments")
 async def list_runner_catalog(
     project_id: str | None = None,
+    device_id: str | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_jwt_apikey_tasktoken),
 ):
     from app.services.runner_catalog import environment_catalog
 
-    return await environment_catalog(db, current_user.id, project_id)
+    return await environment_catalog(db, current_user.id, project_id, device_id)
 
 
 @router.post("/{workspace_id}/runners", status_code=201)

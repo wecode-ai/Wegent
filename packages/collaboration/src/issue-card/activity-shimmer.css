@@ -1,6 +1,4 @@
 .activity-shimmer-text {
-  --activity-shimmer-text-width: 0px;
-  --activity-shimmer-text-offset: 0px;
   position: relative;
   display: inline-block;
   color: rgb(var(--color-text-muted));
@@ -9,6 +7,8 @@
 .activity-shimmer-highlight {
   position: absolute;
   inset: 0;
+  container-type: inline-size;
+  contain: paint;
   overflow: hidden;
   pointer-events: none;
   white-space: inherit;
@@ -20,7 +20,7 @@
   }
 
   to {
-    transform: translateX(var(--activity-shimmer-text-width));
+    transform: translateX(100cqw);
   }
 }
 
@@ -30,7 +30,7 @@
   }
 
   to {
-    transform: translateX(var(--activity-shimmer-text-offset));
+    transform: translateX(-100cqw);
   }
 }
 
@@ -63,7 +63,7 @@
   inset-block: 0;
   inset-inline-start: 0;
   display: block;
-  width: var(--activity-shimmer-text-width);
+  width: 100cqw;
   overflow: hidden;
   animation: activity-shimmer-band 1.6s linear -0.8s infinite;
   color: rgb(var(--color-text-secondary));

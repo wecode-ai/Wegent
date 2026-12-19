@@ -3,9 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Wework branch focused tests.
+use super::identity::{conversation_address, response_identity};
 use super::models::*;
 use super::runtime::*;
 use super::*;
+use base64::Engine as _;
 
 fn body(value: serde_json::Value) -> Value {
     value
@@ -690,4 +692,48 @@ fn renders_sse_frames_with_sequence_numbers() {
         .expect("data line");
     let parsed: Value = serde_json::from_str(data).expect("frame data is JSON");
     assert_eq!(parsed["type"], json!("response.created"));
+}
+
+#[tokio::test]
+async fn invalid_continuations_log_only_safe_context_and_preserve_the_error() {
+    use crate::responses::test_log::LogCapture;
+    use wegent_identity::flexible_auth::hex_sha256;
+
+    let incomplete = format!(
+        "conv_{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"["private-device""#)
+    );
+    let wrong_count = encode_identity("resp_", &["private-device", "task"]);
+    for (field, id, reason) in [
+        ("conversation", incomplete, "incomplete_json"),
+        ("previous_response_id", wrong_count, "wrong_part_count"),
+    ] {
+        let request = serde_json::from_value(json!({
+            "model": "m", "input": "private-prompt", (field): id
+        }))
+        .unwrap();
+        let capture = LogCapture::default();
+        let error = capture
+            .capture(async { continuation_address(&request, Some("request-42"), "test-user") })
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(error.detail_message(), Some("Invalid Wework resource ID"));
+        let messages = capture.messages();
+        assert_eq!(messages.len(), 1);
+        let event = &messages[0];
+        for value in [
+            "request_id=\"request-42\"",
+            "user_name=\"test-user\"",
+            &format!("field=\"{field}\""),
+            &format!("reason=\"{reason}\""),
+            &format!("id_bytes={}", id.len()),
+            &hex_sha256(id.as_bytes()),
+        ] {
+            assert!(event.contains(value), "missing {value} in {event}");
+        }
+        for private in [id.as_str(), "private-device", "private-prompt"] {
+            assert!(!event.contains(private));
+        }
+    }
 }

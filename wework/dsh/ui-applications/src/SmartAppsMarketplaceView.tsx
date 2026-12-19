@@ -1,3 +1,4 @@
+import { lazy, Suspense, useState } from 'react'
 import {
   SelectRoot,
   SelectTrigger,
@@ -21,7 +22,7 @@ import {
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { SmartAppRemoveLocalDialog } from './SmartAppRemoveLocalDialog'
 import { SmartAppsSectionNav } from '@/components/smart-apps/SmartAppsSectionNav'
-import { ApplicationContextToolbar } from '@/components/sites/ApplicationContextToolbar'
+import { ApplicationContextToolbar } from './ApplicationContextToolbar'
 import { Button } from '@/components/ui/button'
 import { HarnessAppInstallDialog } from '@/features/harness-apps/HarnessAppInstallDialog'
 import { SmartAppDevelopmentDialog } from '@/features/harness-apps/SmartAppDevelopmentDialog'
@@ -32,6 +33,10 @@ import type { useSmartAppsMarketplaceModel } from './useSmartAppsMarketplaceMode
 import { SmartAppCard, EmptyState, SmartAppDetails } from './SmartAppsMarketplaceCards'
 import { SmartAppShareDialog } from './SmartAppsMarketplaceAccess'
 import { SmartAppPublishDialog } from './SmartAppPublishDialog'
+const WorkbenchPublisher = lazy(async () => ({
+  default: (await import('@wegent/collaboration/project-workbench')).WorkbenchPublisher,
+}))
+
 export function SmartAppsMarketplaceView(model: ReturnType<typeof useSmartAppsMarketplaceModel>) {
   const {
     requestDialogs,
@@ -115,6 +120,7 @@ export function SmartAppsMarketplaceView(model: ReturnType<typeof useSmartAppsMa
     localActions,
     deleteLocalInstallation,
   } = model
+  const [publisher, setPublisher] = useState<typeof api>(null)
   return (
     <section
       data-testid={mode === 'owned' ? 'smart-apps-owned-page' : 'smart-apps-marketplace-page'}
@@ -122,7 +128,17 @@ export function SmartAppsMarketplaceView(model: ReturnType<typeof useSmartAppsMa
       onDrop={mode === 'owned' ? event => void dropCreatedPackage(event) : undefined}
     >
       <header className="mb-3 flex justify-end md:absolute md:right-8 md:top-4 md:mb-0">
-        <div className="flex gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
+          {api && (
+            <Button
+              size="sm"
+              variant="outline"
+              data-testid="smart-apps-project-publisher"
+              onClick={() => setPublisher(api)}
+            >
+              {t('workbench.smart_apps_project_publisher')}
+            </Button>
+          )}
           <Button
             size="sm"
             variant="outline"
@@ -161,6 +177,16 @@ export function SmartAppsMarketplaceView(model: ReturnType<typeof useSmartAppsMa
           </Button>
         </div>
       </header>
+
+      {api && publisher === api && (
+        <Suspense fallback={<span role="status">{t('workbench.smart_apps_preparing')}</span>}>
+          <WorkbenchPublisher
+            request={api.requestProjectReleases}
+            locale={i18n.language}
+            onClose={() => setPublisher(null)}
+          />
+        </Suspense>
+      )}
 
       <ApplicationContextToolbar
         leading={
@@ -474,7 +500,10 @@ export function SmartAppsMarketplaceView(model: ReturnType<typeof useSmartAppsMa
                     : runtimeStateLabel(installation)
                   : !localReady
                     ? localError
-                      ? t('workbench.smart_apps_load_failed', '智能工作台加载失败。')
+                      ? t(
+                          'workbench.smart_apps_load_failed',
+                          '无法加载智能工作台，请检查连接后重试。'
+                        )
                       : t('workbench.smart_apps_loading', '正在加载')
                     : t('workbench.smart_apps_not_installed', '未安装')
                 return (
@@ -697,7 +726,10 @@ export function SmartAppsMarketplaceView(model: ReturnType<typeof useSmartAppsMa
                         : runtimeStateLabel(state.installation)
                       : !localReady
                         ? localError
-                          ? t('workbench.smart_apps_load_failed', '智能工作台加载失败。')
+                          ? t(
+                              'workbench.smart_apps_load_failed',
+                              '无法加载智能工作台，请检查连接后重试。'
+                            )
                           : t('workbench.smart_apps_loading', '正在加载')
                         : t('workbench.smart_apps_not_installed', '未安装')
                   }

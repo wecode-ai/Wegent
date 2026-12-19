@@ -7,7 +7,6 @@ import './issue-detail/issue-detail.css'
 export type {
   SharedEditorIssue,
   SharedEditorProject,
-  SharedEditorTeam,
   SharedIssueDetailExtensionContext,
   SharedIssueDetailExtensions,
   TodoEditorCreateProps,
@@ -38,7 +37,7 @@ export function TodoEditor(props: TodoEditorProps) {
 function ScopedTodoEditor(props: TodoEditorProps) {
   const model = useSharedIssueDetailModel(props)
   return model.selectedDelivery && model.item ? (
-    <IssueDetailDeliveryView model={model} />
+    <IssueDetailDeliveryView key={model.selectedDelivery.id} model={model} />
   ) : (
     <IssueDetailMainView model={model} />
   )

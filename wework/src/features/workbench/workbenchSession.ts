@@ -9,7 +9,7 @@ import {
 } from './workbenchDebugPublisher'
 import { createWorkbenchNotificationProducer } from './workbenchNotificationProducer'
 import type { NotificationTaskRegistry } from '@/features/notifications/notificationTaskRegistry'
-import type { RuntimeTaskReminderState } from './runtimeTaskReminders'
+import { EMPTY_RUNTIME_TASK_REMINDERS, type RuntimeTaskReminderState } from './runtimeTaskReminders'
 import { createCoreDshModelPublisher } from '@/features/dsh-models/coreDshModelPublisher'
 import { createWorkbenchTelemetry } from './workbenchTelemetry'
 import type { ExecutorClient } from '@/api/executorAccess'
@@ -41,7 +41,9 @@ import {
 import { selectComposerPluginApps } from '@/features/plugins/pluginInventory'
 import { publishPluginInvocationCatalog } from '@/features/plugins/pluginInvocationTelemetry'
 import { consumeWorkbenchNewChatRequest } from '@/lib/workbenchComposerFocus'
+import { beginPluginRefreshDiagnostics } from '@/lib/plugin-refresh-diagnostics'
 import type { LocalDeviceApp, UnifiedModel } from '@/types/api'
+import type { RemoteHostRetentionPlan } from './workbenchCloudStatus'
 
 export interface WorkbenchSessionInput extends WorkbenchStreamInput {
   appshotReceiver?: { onOpenWework(): void }
@@ -51,12 +53,13 @@ export interface WorkbenchSessionInput extends WorkbenchStreamInput {
   harnessAppLaunch: Parameters<ReturnType<typeof createHarnessAppLaunchActor>['observe']>[0]
   operations: WorkbenchSessionOperations
   notificationRegistry?: NotificationTaskRegistry | null
-  notificationTaskReminders?: RuntimeTaskReminderState
   debugSnapshot: WorkbenchDiagnosticInput | null
   coreDshModels: UnifiedModel[] | null
   telemetry: Omit<AiGenerationTelemetryInput, 'contextUsageByRuntimeTask'>
   executorClient: ExecutorClient
   getRemoteProjectRegistrations: ReturnType<typeof useGetRemoteProjectRegistrations>
+  getRemoteHostRetention?: () => RemoteHostRetentionPlan | undefined
+  getRemoteAccountScope?: () => string | undefined
   enqueueRemoteProjectStateMutation: ReturnType<typeof useEnqueueRemoteProjectStateMutation>
   isWorkspaceTabActive: WorkspaceTabActivity | null
   syncRuntimeTaskLifecycle: boolean
@@ -85,6 +88,7 @@ export function createWorkbenchSession(
 ) {
   let accountOwner: TabAccountOwner | null = null
   let input: WorkbenchSessionInput | null = null
+  let taskReminders = EMPTY_RUNTIME_TASK_REMINDERS
   let releaseAppshots: (() => void) | undefined
   const suspendAppshots = () => {
     releaseAppshots?.()
@@ -293,10 +297,7 @@ export function createWorkbenchSession(
       previousReadyCallback = input.onStartupReadyChange
       input.onStartupReadyChange?.(ready)
     }
-    routeNavigation.update(
-      observers > 0 && active && input.taskRouteActive === true,
-      input.notificationTaskReminders
-    )
+    routeNavigation.update(observers > 0 && active && input.taskRouteActive === true, taskReminders)
     if (observers && active && input.appshotReceiver) {
       releaseAppshots ??= retainAppshotReceiver(
         () => {
@@ -311,7 +312,18 @@ export function createWorkbenchSession(
     projects.reconcile()
   }
   function startRequestedChat() {
-    if (canNavigate() && consumeWorkbenchNewChatRequest()) operations.stableStartNewChat()
+    if (!canNavigate()) return
+    const requested = consumeWorkbenchNewChatRequest()
+    if (requested) operations.stableStartNewChat(requested)
+  }
+  function updateNotificationSource() {
+    if (!input || !isHeld()) return
+    notifications.update(
+      input.notificationRegistry ?? null,
+      taskReminders,
+      input.services,
+      canNavigate()
+    )
   }
   /** Committed child readers hold the same native owner as the Provider state observer. */
   function acquire(next: WorkbenchSessionInput) {
@@ -331,13 +343,7 @@ export function createWorkbenchSession(
     }
     reconcile()
     diagnostics.update(isHeld() ? next.debugSnapshot : null)
-    if (isHeld())
-      notifications.update(
-        next.notificationRegistry ?? null,
-        next.notificationTaskReminders ?? null,
-        next.services,
-        canNavigate()
-      )
+    updateNotificationSource()
     let released = false
     return () => {
       if (released) return
@@ -370,24 +376,38 @@ export function createWorkbenchSession(
     canSyncLifecycle,
     isHeld,
     startRequestedChat,
+    getTaskReminders: () => taskReminders,
+    publishTaskReminders(next: RuntimeTaskReminderState) {
+      if (taskReminders === next) return
+      taskReminders = next
+      if (!input || !observers || !isHeld()) return
+      routeNavigation.update(canNavigate() && input.taskRouteActive === true, taskReminders)
+      diagnostics.update(input.debugSnapshot)
+      updateNotificationSource()
+    },
     consumeQueuedPluginTrial: () => {
       if (canNavigate() && input?.consumePluginTrials) operations.stableConsumeQueuedPluginTrial()
     },
-    invalidatePluginCatalog: () => {
+    invalidatePluginApps: () => {
       if (!isHeld() || !input) return
       const resources = state.resources
-      resources.localSkillsCacheRef.current.clear()
       resources.localAppsLoadGenerationRef.current += 1
       resources.localAppsInflightRef.current = null
       if (!resources.localAppsRequestedRef.current) return
       if (resources.localAppsRefreshTimerRef.current !== null)
         window.clearTimeout(resources.localAppsRefreshTimerRef.current)
+      resources.localAppsRefreshObservationRef.current?.()
+      const finishRefresh = beginPluginRefreshDiagnostics('refresh')
+      resources.localAppsRefreshObservationRef.current = finishRefresh ?? null
       resources.localAppsRefreshTimerRef.current = window.setTimeout(() => {
         resources.localAppsRefreshTimerRef.current = null
+        resources.localAppsRefreshObservationRef.current = null
         if (isHeld())
           void inputs()
             .listLocalApps({ supersedeInstalledRequest: true })
             .catch(error => console.error('[Wework] Failed to refresh composer plugins.', error))
+            .finally(finishRefresh)
+        else finishRefresh?.()
       }, 250)
     },
     observe(next: WorkbenchSessionInput) {

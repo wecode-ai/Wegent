@@ -108,6 +108,15 @@ impl GoalActivity {
 }
 
 impl CodexNativeActivity {
+    pub(super) fn thread_diagnostics(&self, thread_id: &str) -> Value {
+        json!({
+            "loaded": self.loaded_threads.contains(thread_id),
+            "activeTurns": self.turns.get(thread_id).map_or(0, HashSet::len),
+            "settledTurns": self.settled_turns.get(thread_id).map_or(0, HashSet::len),
+            "goalBusy": self.goals.get(thread_id).is_some_and(GoalActivity::is_busy),
+        })
+    }
+
     fn remember_model(&mut self, thread_id: &str, response: &Value, overwrite_known: bool) {
         let (model, provider) = model_identity(response);
         let identity = self.models.entry(thread_id.to_owned()).or_default();
@@ -191,7 +200,7 @@ impl CodexNativeActivity {
             .turns
             .get_mut(thread_id)
             .is_some_and(|turns| turns.remove(&turn_id));
-        let no_live_turns = self.turns.get(thread_id).map_or(true, HashSet::is_empty);
+        let no_live_turns = self.turns.get(thread_id).is_none_or(HashSet::is_empty);
         let mut goal_changed = false;
         if no_live_turns {
             self.turns.remove(thread_id);
@@ -429,6 +438,37 @@ impl CodexAppServerSharedState {
                 .expect("Codex native activity registry should not be poisoned")
                 .has_active_turn(thread_id)
         })
+    }
+
+    pub(super) fn thread_has_busy_native_work(&self, thread_id: &str) -> bool {
+        self.process.as_ref().is_some_and(|process| {
+            let activity = process
+                .notifications
+                .native_activity
+                .lock()
+                .expect("Codex native activity registry should not be poisoned");
+            activity.has_active_turn(thread_id)
+                || activity
+                    .goals
+                    .get(thread_id)
+                    .is_some_and(GoalActivity::is_busy)
+        })
+    }
+
+    pub(super) fn thread_is_active(&self, thread_id: &str) -> bool {
+        self.active_threads.contains_key(thread_id)
+            || self.process.as_ref().is_some_and(|process| {
+                let activity = process
+                    .notifications
+                    .native_activity
+                    .lock()
+                    .expect("Codex native activity registry should not be poisoned");
+                activity.has_active_turn(thread_id)
+                    || activity
+                        .goals
+                        .get(thread_id)
+                        .is_some_and(GoalActivity::is_busy)
+            })
     }
 
     pub(super) fn protected_turn_count(&self) -> usize {

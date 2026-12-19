@@ -407,6 +407,45 @@ fn native_claim_binds_issue_and_rechecks_removed_model_and_can_cancel() {
 }
 
 #[test]
+fn new_comment_inherits_only_explicit_model_for_same_assignee_and_device() {
+    let (_directory, store, project, _, issue, catalog) = setup();
+    let agent = store.create_chat_agent(&project.id, serde_json::from_value(json!({
+        "name":"Comment agent", "execution_mode":"auto", "execution_policy":{"mode":"user_select"},
+        "model_policy":{"mode":"user_select"}
+    })).unwrap()).unwrap();
+    let selection = json!({
+        "execution_policy":{"mode":"fixed","environment_id":"runner-a"},
+        "model":{"runtime":"codex","provider":"test","model_id":"model-a","source":"native"}
+    });
+    let run = store
+        .enqueue_execution(
+            &project.id,
+            &issue.id,
+            &agent.id,
+            json!({"runnerSelection":selection}),
+            None,
+        )
+        .unwrap();
+    let claimed = store
+        .claim_next_execution_with_catalog(Some("runner-a"), "instance-a", 300, Some(&catalog))
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.id, run.id);
+    store.complete_execution(run.id, Some("Done")).unwrap();
+    let mut task = store.get_task(&project.id, &issue.id).unwrap();
+    task.assignee_agent_id = Some(agent.id.clone());
+    let model = store.comment_model(&task, &agent.id).unwrap().unwrap();
+    assert_eq!(model["model_id"], "model-a");
+    assert!(model.get("modelConfig").is_none());
+    assert!(store
+        .comment_model(&task, "another-agent")
+        .unwrap()
+        .is_none());
+    task.metadata["runner_binding"]["environment_id"] = json!("runner-b");
+    assert!(store.comment_model(&task, &agent.id).unwrap().is_none());
+}
+
+#[test]
 fn top_level_comments_use_distinct_sessions_and_reply_reuses_thread_session() {
     let (_directory, store, project, agent, issue, catalog) = setup();
     let comment = |text: &str, reply: Option<String>| {
@@ -565,7 +604,7 @@ fn top_level_comments_use_distinct_sessions_and_reply_reuses_thread_session() {
 }
 
 #[test]
-fn group_automation_materializes_member_models_without_desktop() {
+fn group_automation_resolves_only_the_manager_before_assignment() {
     let (_directory, store, project, agent, issue, catalog) = setup();
     let group =
         json!({"id":"group","name":"Group","leader":{"kind":"agent","id":agent.id},"members":[]});
@@ -585,6 +624,7 @@ fn group_automation_materializes_member_models_without_desktop() {
         .unwrap()
         .unwrap();
     let payload = claimed.execution_payload.unwrap();
+    assert!(payload.get("memberRuntimeProfiles").is_none());
     assert_eq!(payload["dispatch_role"], "manager");
     assert_eq!(payload["automation_run_id"], run["id"]);
     assert!(payload["message"]
@@ -598,8 +638,7 @@ fn group_automation_materializes_member_models_without_desktop() {
         payload["message"]
     );
     assert_eq!(
-        payload["memberRuntimeProfiles"][0]["runtimePayload"]["executionRequest"]["model_config"]
-            ["model_id"],
+        payload["executionRequest"]["model_config"]["model_id"],
         "native-model"
     );
 }

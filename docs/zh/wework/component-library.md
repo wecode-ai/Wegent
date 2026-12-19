@@ -79,6 +79,8 @@ Composer 上下文行使用 `ComposerContextButton`，选值时使用 `SelectFie
 
 `DialogSurface` 组合 SDK Dialog 或 AlertDialog，业务方控制关闭和提交中的取消限制。自定义页面遮罩可使用默认的原位布局；需要浏览器顶层的内容使用 `inline={false}`。嵌入步骤使用 `InlinePanel` 管理 Escape 层级和焦点恢复，父弹层持有模态隔离。
 
+浮动抽屉通过 `DialogSurface` 的 `onOutsidePress` 处理遮罩点击，并沿用未保存确认和提交中的关闭限制。嵌入抽屉的页面由外层管理模态交互。
+
 一个弹层只保留一个焦点和关闭所有者。使用 SDK 浮层之后，删除旧的 Escape、Tab 循环、背景隔离、窗口滚动及定位监听。专业编辑器的文本编辑行为继续由其编辑器管理；编辑器外的按钮和选择控件使用项目组件库。
 
 ## 覆盖与验证
@@ -119,7 +121,7 @@ Business/BranchPicker 包含加载、空分支、目录失败后重试和分支�
 | [Button](../../../wework/src/stories/Button.stories.tsx)                                       | 生产组件与适用状态                                                       |
 | [Checkbox](../../../wework/src/stories/Checkbox.stories.tsx)                                   | 生产组件与适用状态                                                       |
 | [Collapsible](../../../wework/src/stories/Collapsible.stories.tsx)                             | 关闭、初始展开；保留面板输入值                                           |
-| [ComposerComparison](../../../wework/src/stories/ComposerComparison.stories.tsx)               | 生产组件与适用状态                                                       |
+| [ComposerComparison](../../../wework/src/stories/ComposerComparison.stories.tsx)               | 三条生产输入链，以及运行时速度与缓存命中摘要、零命中、结算后状态；在 Persistent Commands 中切换持续模式开关，比较 `/goal`、`/persistent` 与「＋ → 目标」。真实输入框使用本地模拟发送，可验证连续追发 |
 | [ComposerProjectSelector](../../../wework/src/stories/ComposerProjectSelector.stories.tsx)     | 生产组件与适用状态                                                       |
 | [DeviceSelect](../../../wework/src/stories/DeviceSelect.stories.tsx)                           | 生产组件与适用状态                                                       |
 | [Dialogs](../../../wework/src/stories/Dialogs.stories.tsx)                                     | 生产组件与适用状态                                                       |
@@ -133,7 +135,7 @@ Business/BranchPicker 包含加载、空分支、目录失败后重试和分支�
 | [MemberSearchPicker](../../../wework/src/stories/MemberSearchPicker.stories.tsx)               | 生产组件与适用状态                                                       |
 | [MenuPrimitives](../../../wework/src/stories/MenuPrimitives.stories.tsx)                       | 生产组件与适用状态                                                       |
 | [Menus](../../../wework/src/stories/Menus.stories.tsx)                                         | 生产组件与适用状态                                                       |
-| [ModelSelector](../../../wework/src/stories/ModelSelector.stories.tsx)                         | 生产组件与适用状态                                                       |
+| [ModelSelector](../../../wework/src/stories/ModelSelector.stories.tsx)                         | 模型选择、推理滑杆及支持模型的 ∞ 持续模式。在 Persistent Mode 示例中先打开演示开关，再从 Ultra 直接右拖观察 ∞ 填充。填满后松手，向左拖动 ∞ 试选普通档位。选中持续模式后可演示运行计时和休眠倒计时 |
 | [OverlayParts](../../../wework/src/stories/OverlayParts.stories.tsx)                           | 浮层箭头、快捷键、上下文菜单、数据菜单                                   |
 | [PermissionModeSelector](../../../wework/src/stories/PermissionModeSelector.stories.tsx)       | 生产组件与适用状态                                                       |
 | [Popover](../../../wework/src/stories/Popover.stories.tsx)                                     | 生产组件与适用状态                                                       |

@@ -2,6 +2,7 @@
 
 import json
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -11,7 +12,11 @@ from fastapi import HTTPException
 from app.api.endpoints import devices as devices_api
 from app.models.kind import Kind
 from app.services.device import record_operations
-from app.services.device.identity import DeviceIdentityConflictError, record_route_id
+from app.services.device.identity import (
+    DeviceIdentityConflictError,
+    find_registration_device,
+    record_route_id,
+)
 from app.services.device.local_provider import AppDeviceProvider
 from app.services.device.runtime_route import resolve_runtime_route_identity
 from app.services.device_service import device_service
@@ -75,6 +80,54 @@ def isolated_cache(monkeypatch):
         AsyncMock(side_effect=lambda keys: {key: values.get(key) for key in keys}),
     )
     return values
+
+
+def test_registration_prefers_submitted_name_for_same_runtime(test_db, test_user):
+    old = Kind(
+        user_id=test_user.id,
+        namespace="default",
+        name="local-device",
+        kind="Device",
+        is_active=False,
+        json={
+            "spec": {
+                "deviceType": "app",
+                "deviceId": "local-device",
+                "runtimeInstanceId": "runtime-a",
+                "appDeviceId": "local-device",
+            }
+        },
+    )
+    renamed = Kind(
+        user_id=test_user.id,
+        namespace="default",
+        name="electron-new",
+        kind="Device",
+        is_active=False,
+        json={
+            "spec": {
+                "deviceType": "app",
+                "deviceId": "electron-new",
+                "runtimeInstanceId": "runtime-a",
+                "appDeviceId": "electron-old",
+            }
+        },
+    )
+    test_db.add_all([old, renamed])
+    test_db.commit()
+
+    target = find_registration_device(
+        test_db,
+        test_user.id,
+        "electron-new",
+        "runtime-a",
+        "electron-next",
+        device_type="app",
+    )
+
+    assert target.device is not None
+    assert target.device.id == renamed.id
+    assert target.name == "electron-new"
 
 
 async def test_same_logical_id_has_independent_online_records(
@@ -293,7 +346,17 @@ async def test_offline_only_checks_cloud_runtime_route_and_preserves_cloud_remov
     assert await record_operations.delete_device_record(test_db, 7, row.id) is True
 
 
-@pytest.mark.parametrize("status", ["claimed", "running", "cancel_requested"])
+@pytest.mark.parametrize(
+    "status",
+    [
+        "waiting_runtime",
+        "pending_approval",
+        "queued",
+        "claimed",
+        "running",
+        "cancel_requested",
+    ],
+)
 async def test_offline_only_rejects_active_project_execution(
     test_db, records, isolated_cache, status
 ):
@@ -320,6 +383,42 @@ async def test_offline_only_rejects_active_project_execution(
     assert await record_operations.delete_device_record(
         test_db, device.user_id, device.id, offline_only=True
     )
+
+
+@pytest.mark.parametrize("status", ["claimed", "running", "cancel_requested"])
+async def test_offline_deletion_ignores_only_expired_execution_leases(
+    test_db, records, isolated_cache, status
+):
+    from app.models.loop_item_execution import LoopItemExecution
+    from app.services.loop_item_executions.service import utcnow
+
+    device = records[0]
+    now = utcnow()
+    expired, live = [
+        LoopItemExecution(
+            executor_owner_user_id=device.user_id,
+            runtime_device_id=record_route_id(device),
+            runtime_instance_id=device.json["spec"]["runtimeInstanceId"],
+            status=status,
+            lease_expires_at=now + timedelta(hours=offset),
+        )
+        for offset in (-1, 1)
+    ]
+    test_db.add_all([expired, live])
+    test_db.commit()
+
+    with pytest.raises(DeviceIdentityConflictError, match="online or busy"):
+        await record_operations.delete_device_record(
+            test_db, device.user_id, device.id, offline_only=True
+        )
+
+    live.status = "completed"
+    test_db.commit()
+    assert await record_operations.delete_device_record(
+        test_db, device.user_id, device.id, offline_only=True
+    )
+    test_db.refresh(expired)
+    assert expired.status == status
 
 
 def test_heartbeat_connection_lookup_keeps_same_name_local_device(test_db, records):

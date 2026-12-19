@@ -2,8 +2,13 @@ import {
   createAccountAuthFixture,
   seedHistoricalAccountAuth,
 } from '../modules/plugin-account-auth-fixture.mjs'
+import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
+import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
 import { verifyPluginAuthCoordination } from '../modules/plugin-auth-coordination.mjs'
-import { verifyPluginAuthDetailRefresh } from '../modules/plugin-auth-detail-refresh.mjs'
+import {
+  assertLocalLoginComplete,
+  verifyAccountConversationChecks,
+} from '../modules/plugin-auth-conversation-checks.mjs'
 import { createGithubAuthProtocol } from '../modules/github-auth-protocol.mjs'
 import { createGithubAuthBoundaries } from '../modules/github-auth-boundaries.mjs'
 import assert from 'node:assert/strict'
@@ -12,6 +17,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { verifyDwsCloudAccount } from '../modules/dws-account-auth.mjs'
+import { prepareCloudConnectionExecutor } from '../modules/stand-in-cloud-dingtalk.mjs'
 import { accountCommandResult } from '../modules/account-auth-command.mjs'
 import {
   shellCommandResponse,
@@ -30,7 +36,6 @@ import { verifyResponsesApiGateway } from './responses-api-gateway.scenario.mjs'
 import {
   createConversationAuthModelFixture,
   sendOrdinaryChat,
-  verifyConversationQrAuthorization,
 } from '../modules/plugin-conversation-auth.mjs'
 import {
   createGithubManageConnectionFixture,
@@ -41,6 +46,7 @@ import {
   ACTIVE_COMPOSER_SELECTOR,
   CLOUD_DEVICE_ID,
   REMOTE_DOCKER_DEVICE_ID,
+  createSingleRootLocalProject,
   processIsAlive,
   selectE2EModel,
 } from '../modules/shared.mjs'
@@ -133,10 +139,17 @@ export async function createDesktopScenario({
       oauthSecret,
       transferSecret,
       recordPythonRuntime: checkpoint === 'plugin-account-auth-password',
-      // The row-lock probe observes an installation, not a connector. Keep its
-      // sole account adapter identical to the mail recovery assertion.
+      recordQrScopes: [
+        'plugin-account-auth-conversation',
+        'plugin-account-auth-coordination',
+      ].includes(checkpoint),
+      recordManagedBrowser: checkpoint === 'plugin-account-auth-coordination',
+      // The same installation owns the held mail recovery and foreground QR
+      // enrollment; unrelated account adapters stay outside the row-lock probe.
       accountConnectorSlugs:
-        checkpoint === 'plugin-account-auth-coordination' ? ['mail'] : undefined,
+        checkpoint === 'plugin-account-auth-coordination'
+          ? ['mail', 'scoped-qr', 'isolated']
+          : undefined,
     })
 
   async function api(path, method = 'GET', body) {
@@ -154,13 +167,15 @@ export async function createDesktopScenario({
     return response.json()
   }
 
-  async function invokeCloud(expected) {
+  async function invokeCloud(expected, submit) {
     toolResult = null
-    await cloud.createPluginWorkspaceTask({
-      message: prompt,
-      title: 'Cloud account E2E',
-      workspacePath: businessWorkspace,
-    })
+    if (submit) await submit()
+    else
+      await cloud.createPluginWorkspaceTask({
+        message: prompt,
+        title: 'Cloud account E2E',
+        workspacePath: businessWorkspace,
+      })
     await waitForValue(
       () => toolResult,
       value => value !== null,
@@ -196,6 +211,9 @@ export async function createDesktopScenario({
     requiresCloudEnvironment: true,
     requiresNativeCloudAuthorization: checkpoint === 'plugin-account-auth-password',
     requiresPackagedHarnessRuntime: checkpoint === 'plugin-account-auth-password',
+    ...(checkpoint === 'plugin-account-auth-dws'
+      ? { prepareRemoteExecutor: binary => prepareCloudConnectionExecutor(binary, resultDir) }
+      : {}),
     async prepareCloud({ backendUrl }) {
       if (checkpoint === 'plugin-account-auth-password') {
         nativeProxy = await new TransportFaultProxy(backendUrl).start()
@@ -365,6 +383,15 @@ export async function createDesktopScenario({
         (await api('/plugin-connections')).find(
           item => item.installed_plugin_id === installedId && item.connector_slug === slug
         )
+      // Device grants also advance the connection revision.
+      const mailWithDeviceGrants = () =>
+        waitForValue(
+          () => connectionFor('mail'),
+          item =>
+            [CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID].every(id => item?.device_ids.includes(id)),
+          workbenchReadyTimeoutMs,
+          'Mail connection did not receive both device grants'
+        )
       await control.command(
         'waitFor',
         `[data-testid="plugins-installed-strip-item-${installedId}"]`,
@@ -389,6 +416,7 @@ export async function createDesktopScenario({
               control,
               slug,
               homePath,
+              executorHome,
               installedId,
               expectedDeviceId: local.execution_target_id,
               expectedDeviceBinding: {
@@ -401,6 +429,11 @@ export async function createDesktopScenario({
               reconcileMarker,
               resultDir,
               timeoutMs: workbenchReadyTimeoutMs,
+              secret,
+              invokeCloud: expected => {
+                command = `python3 ${quote(join(cloudRoot, 'scripts/cli.py'))} read`
+                return invokeCloud(expected)
+              },
             }),
         ],
         [
@@ -469,20 +502,30 @@ export async function createDesktopScenario({
               { mode: 0o600 }
             )
             await signalAutomaticRetry()
-            // Device grants also advance the revision; settle both grants before
-            // using a revision change as proof that the source credential changed.
-            const mail = await waitForValue(
-              () => connectionFor('mail'),
-              item =>
-                [CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID].every(id =>
-                  item?.device_ids.includes(id)
-                ),
-              workbenchReadyTimeoutMs,
-              'Local login did not automatically reach cloud'
-            )
+            const mail = await mailWithDeviceGrants()
             command = `python3 ${quote(join(cloudRoot, 'scripts/cli.py'))} read`
             await rm(sourceAuth)
-            await invokeCloud('cloud-account-read')
+            await invokeCloud('cloud-account-read', async () => {
+              const { composerSelector } = await createCloudProjectFixture(
+                control,
+                businessWorkspace
+              )
+              await control.command('fill', composerSelector, { value: prompt })
+              await control.command('press', composerSelector, { key: 'Enter' })
+              await control.command('waitFor', '[data-testid="message-assistant"]', {
+                text: 'Cloud account verification finished',
+                timeoutMs: modelResponseTimeoutMs,
+              })
+              await readCloudProjectTask(control, cloud, businessWorkspace)
+            })
+            await control.command('click', '[data-testid="plugins-button"]')
+            const pluginSnapshot = JSON.parse(await control.command('snapshot', 'body'))
+            if (!pluginSnapshot.testIds.includes('plugin-detail-back-button')) {
+              await control.command(
+                'clickWhenEnabled',
+                `[data-testid="plugins-installed-strip-item-${installedId}"]`
+              )
+            }
             await writeFile(
               sourceAuth,
               JSON.stringify({ username: 'alice@example.test', password: secret + '-updated' }),
@@ -546,8 +589,9 @@ export async function createDesktopScenario({
               'clickWhenEnabled',
               `[data-testid="plugins-installed-strip-item-${installedId}"]`
             )
-            await control.command('waitFor', '[data-testid="plugin-connection-manage-group:sites"]')
-            await control.command('click', '[data-testid="plugin-connection-manage-group:sites"]')
+            const manageSites = '[data-testid="plugin-connection-manage-group:sites"]'
+            await control.command('waitFor', manageSites)
+            await control.command('click', manageSites)
             await control.command('select', '[data-testid="plugin-connector-source-select"]', {
               value: 'mail',
             })
@@ -557,10 +601,26 @@ export async function createDesktopScenario({
               10000,
               'Connector detail did not refresh the logged-out account'
             )
-            await control.command('click', '[data-testid="plugin-connector-source-continue"]')
-            await control.command('waitFor', '[data-testid="plugin-connector-section"]', {
-              text: '已连接 · git.one.example',
-            })
+            const gate = join(homePath, 'account-auth-export-held')
+            await writeFile(gate, 'mail login')
+            try {
+              await control.command('click', '[data-testid="plugin-connector-source-continue"]')
+              await waitForValue(
+                () => marker(join(homePath, 'account-auth-export-inflight')),
+                value => value === 'mail login',
+                10_000,
+                'Mail login did not start background credential export'
+              )
+              await control.command('waitFor', '[data-testid="plugin-connector-section"]', {
+                text: '已连接 · git.one.example',
+              })
+              await control.command('waitFor', manageSites, { enabled: true })
+              await assertLocalLoginComplete(control)
+              assert.equal((await localAuth('health')).status, 'ok')
+              assert.equal((await connectionFor('mail')).status, 'disconnected')
+            } finally {
+              await rm(gate, { force: true })
+            }
             await waitForValue(
               () => connectionFor('mail'),
               item => item?.status === 'connected' && item.device_ids.includes(CLOUD_DEVICE_ID),
@@ -730,65 +790,21 @@ export async function createDesktopScenario({
         [
           'plugin-account-auth-conversation',
           async () => {
-            await control.command('localConnectorAuth', 'body', {
-              value: JSON.stringify({
-                pluginKey: slug,
-                connectorSlug: 'conversation-qr',
-                action: 'logout',
-              }),
-            })
-            await control.command(
-              'click',
-              '[data-testid="plugin-connection-manage-connector:conversation-qr"]'
-            )
-            await control.command('waitFor', '[data-testid="local-connector-auth-qr"]')
-            const qrDetail = JSON.parse(await control.command('snapshot', 'body'))
-            assert.ok(
-              !qrDetail.testIds.includes('plugin-github-cli-auth-dialog'),
-              'Non-GitHub connector opened GitHub login'
-            )
-            assert.ok(
-              !qrDetail.text.includes('此插件通过对话授权 GitHub'),
-              'Non-GitHub connector used GitHub authorization copy'
-            )
-            await captureScreenshot(control, 'plugin-auth-detail-native-qr.png', 'body')
-            await control.command('click', '[data-testid="local-connector-auth-cancel"]')
-            await control.command(
-              'waitFor',
-              '[data-testid="plugin-connection-manage-connector:conversation-qr"]:not([disabled])'
-            )
-
-            await verifyPluginAuthDetailRefresh({
+            await verifyAccountConversationChecks({
               control,
               slug,
               homePath,
+              signalAutomaticRetry,
               captureScreenshot,
               waitForValue,
               uiTimeoutMs,
-            })
-            await verifyConversationQrAuthorization({
-              control,
-              slug,
               ordinaryPrompt,
               authModel,
               getOrdinaryRequests: () => ordinaryRequests,
               qrApproval,
-              captureScreenshot,
-              homePath,
-              waitForValue,
-              pluginRoots: await (async () => {
-                const manifest = JSON.parse(
-                  await readFile(join(executorHome, 'capabilities/manifest-v2.json'), 'utf8')
-                )
-                const item = Object.values(manifest.plugins).find(
-                  item => item.installed_plugin_id === installedId
-                )
-                assert.ok(item, 'Local installed plugin is missing')
-                return [
-                  await managedRoot(executorHome, installedId),
-                  resolve(executorHome, 'capabilities', item.store_path),
-                ]
-              })(),
+              executorHome,
+              installedId,
+              resultDir,
             })
           },
         ],
@@ -887,6 +903,7 @@ export async function createDesktopScenario({
       await check()
       if (checkpoint === 'plugin-account-auth-password') {
         await verifyPluginNativeAuth({
+          api,
           cloud,
           control,
           proxy: nativeProxy,
@@ -896,6 +913,7 @@ export async function createDesktopScenario({
           installedId,
           signalAutomaticRetry,
           connectionFor,
+          mailWithDeviceGrants,
           resultDir,
           timeoutMs: workbenchReadyTimeoutMs,
           invokeLocal: async root => {
@@ -904,6 +922,7 @@ export async function createDesktopScenario({
             businessWorkspace = join(homePath, 'native-plugin-chat')
             await mkdir(businessWorkspace, { recursive: true })
             await control.command('click', '[data-testid="new-chat-button"]')
+            await createSingleRootLocalProject(control, businessWorkspace, 'Native plugin chat')
             await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR)
             await selectE2EModel(control)
             await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt })

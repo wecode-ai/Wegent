@@ -6,6 +6,8 @@ sidebar_position: 59
 
 本机安装、卸载、版本更新和完整对账使用账号 HTTP 与本机 IPC，不要求 Device 注册、设备号、Socket 在线或其他设备 ACK。仍需要登录和访问 Backend。本机对话的普通插件命令保留原本机认证路径；托管账号调用使用下面的 Native 插件授权通道。云设备及旧客户端仍走原有 Device／Socket 安全路由。
 
+云 Executor 在应用 Socket 快照前通过 `GET /api/devices/runtime-owner` 验证设备密钥所属的账号。旧 Executor 使用 `POST /api/plugins/local-sync` 的 `probeOnly=true` 请求时，后端仅返回只读探测结果。本机计划和完成回执继续使用会话 JWT。快照应用前的失败以设备原始错误落盘，匹配快照的回执仍须通过代次、范围和插件项校验。
+
 插件租约 TTL 为 180 秒；首次账号元数据初始化的租约边界与切换要求见[插件写入协调](../../wework/developer-guide/plugin-write-coordination.md)。本方案不提供跨租约到期的首次创建唯一性保证。
 
 个人本地插件卸载先撤销配置，再通过原生 `plugin/list` 的 `forceRefetch` 等待在途缓存刷新，最后删除缓存。整个顺序与目录 RPC 共用宿主门控，避免旧配置快照启动的后台复制在成功返回后重建缓存。离线卸载不会启动 Codex，不要求其他对话空闲，也不重启正在执行的对话；活动连接依赖仍按完整插件标识拒绝卸载。
@@ -17,6 +19,10 @@ sidebar_position: 59
 - 原 `PluginSyncState/plugin-sync/account` 继续保存 generation 和设备水位。`spec.localIntentOrders` 保存每实例、每插件的顺序水位；`spec.localIntents` 每实例、每插件仅保留一个最新受理标记，包含 operation ID、请求摘要、顺序、安装 ID、动作及安装 revision，不包含完整插件副本或历史。
 - 期望状态、最新受理标记与顺序水位在插件 Redis 租约和 CAS 下同事务提交。旧客户端的写入和 Socket generation 更新保留这些字段。
 - Native journal 按 Backend 和账号隔离，原请求在 HTTP 之前原子落盘，不保存 token。实际文件、manifest 和运行时配置由统一安装器管理。HTTP 和 Socket 共享安装器、generation、tombstone、校验与发布保护。
+
+作者本机原件与账号发布包分别记录。Backend 仅对当前账号拥有的个人插件下发 `personal_source_owner=true`；安装器还必须核验本地云关联的精确 Plugin ID、固定原件目录和实际原生安装。受信云包仍下载并校验，供账号授权使用，但不会覆盖原件、未发布修改、原生缓存或本机启用选择。
+
+该设备返回 `source_preserved`：顶层 `version/checksum` 证明已校验的云包，`source` 单独报告本机 `installed/enabled/version`。HTTP 与 Socket 确认都重新核验账号所有权，设备记录使用 `state=source`、`actualReleaseId=0`，不宣称云发布版正在本机运行；其他云设备仍正常安装选定的发布版。本机授权从当前原生安装选择连接声明，迁移前还须匹配受信云包的授权定义。普通接收者、关联错误和来源不可验证时继续拒绝。
 
 HTTP 与 Socket 对同一插件下发相同目标时，共享一次准备和发布，并分别按各自 generation 返回结果。目标指纹包含安装记录、插件身份、启用状态、版本、包校验值及组件配置；跨 generation 合并安装目标必须有可信包校验值，此时可忽略临时下载地址。manifest 的目标指纹和等价顺序范围保留真正变更的边界，实际发布水位始终取已接纳的最新 generation。更新、卸载或目标变化会终止旧目标的等价范围；旧目标后来再次出现也不能复活此前的操作。共享任务失败或取消不会被当作安装成功。
 

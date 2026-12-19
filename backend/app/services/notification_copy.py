@@ -15,6 +15,7 @@ BOARD_LABEL = "看板"
 RUNTIME_REPLY_HINT = (
     "在助理模式下引用本通知回复，可交给当前助理处理。发送 /standin 可进入。"
 )
+MAX_DETAIL_CHARS = 240
 COMMENT_PREVIEW_MAX_CHARS = 200
 WEWORK_LINK_LABEL = "在 Wework 中打开"
 WEB_LINK_LABEL = "查看任务"
@@ -33,13 +34,16 @@ COLLABORATION_NOTIFICATION_KINDS = (
 )
 
 
+def detail_preview(detail: str, limit: int = MAX_DETAIL_CHARS) -> str:
+    if len(detail) <= limit:
+        return detail
+    return f"{detail[: limit - 1]}…"
+
+
 def comment_preview(content: str, limit: int = COMMENT_PREVIEW_MAX_CHARS) -> str:
     """Collapse a comment into the one-line excerpt a notification shows."""
 
-    collapsed = " ".join(content.split())
-    if len(collapsed) <= limit:
-        return collapsed
-    return f"{collapsed[: limit - 1]}…"
+    return detail_preview(" ".join(content.split()), limit)
 
 
 def fact_block(
@@ -195,19 +199,24 @@ def push_copy(
     )
     headline = _push_headline(kind, title, data)
     detail = body.strip()
+    card_headline = (
+        _card_headline(kind, title, data)
+        if facts or kind == "issue_dispatch_assignment"
+        else headline
+    )
     if not facts:
         # A notification without structured context keeps its own body, and has
         # nothing a card header could be shortened against either.
         return PushNotification(
             headline=headline,
-            card_headline=headline,
+            card_headline=card_headline,
             detail=detail,
             kind=kind,
             payload=data,
         )
     return PushNotification(
         headline=headline,
-        card_headline=_card_headline(kind, title, data),
+        card_headline=card_headline,
         facts=tuple((label, str(value)) for label, value in facts),
         detail_label=_detail_label(kind, data),
         detail=detail,
@@ -254,6 +263,9 @@ def _card_headline(kind: str, title: str, payload: dict[str, Any]) -> str:
     if kind == "assignment":
         actor = payload.get("actorName")
         return f"📌 {actor} 把任务分配给了你" if actor else f"📌 {title}"
+    if kind == "issue_dispatch_assignment":
+        actor = str(payload.get("actorName") or "").strip()
+        return f"{actor} 将任务分配给你" if actor else "你收到一项任务"
     return title
 
 

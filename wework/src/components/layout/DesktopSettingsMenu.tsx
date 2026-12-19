@@ -1,10 +1,4 @@
-import {
-  emptyCodexUsageDisplay,
-  formatCodexUsageResetTime,
-  getLocalCodexUsageDisplay,
-  type CodexUsageDisplay,
-  type CodexUsageWindowDisplay,
-} from '@/api/local/codexUsage'
+import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
 import { emptyWegentUsageDisplay, getWegentUsageDisplay } from '@/api/wegentUsage'
 import { KeyboardShortcut } from '@/components/common/KeyboardShortcut'
 import { useLocalCodexSubscriptionEnabled } from '@/features/app-preferences/useLocalCodexSubscriptionEnabled'
@@ -16,13 +10,22 @@ import {
   formatAppUpdateVersion,
 } from '@/features/app-update/app-update-format'
 import { formatAppUpdateProgress } from '@/features/app-update/app-update-progress-copy'
-import { AppUpdateErrorDetailsDialog } from '@/features/app-update/AppUpdateErrorDetailsDialog'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
+import { LOCAL_MODEL_SETTINGS_CHANGED_EVENT } from '@/features/model-settings/localModelSettings'
 import { useTranslation } from '@/hooks/useTranslation'
 import { isLocalFirstAppRuntime } from '@/lib/runtime-mode'
+import {
+  getRuntimeProviderExtension,
+  resolveRuntimeProviderExtension,
+  type RuntimeProviderUsageService,
+  type RuntimeUsageAvailability,
+  type RuntimeUsageDisplay,
+  type RuntimeUsageWindowDisplay,
+} from '@/providers'
 import type { User as UserProfile } from '@/types/api'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { ProgressRing } from '@wegent/collaboration/controls/ProgressBar'
+import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   ChevronDown,
@@ -30,7 +33,6 @@ import {
   Gauge,
   Info,
   Loader2,
-  LogIn,
   LogOut,
   Settings,
   TriangleAlert,
@@ -38,12 +40,28 @@ import {
 import type { ReactNode } from 'react'
 import { useMemo, useState, useSyncExternalStore } from 'react'
 
+const getCodexUsageService = () => resolveRuntimeProviderExtension('usage', 'codex')
+const getAntigravityUsageService = () => getRuntimeProviderExtension('acp', 'usage')
+const emptyCodexUsageDisplay = () => getCodexUsageService().getEmptyUsageDisplay()
+const formatCodexUsageResetTime = (resetsAt: number | null, now?: Date, locale?: string) =>
+  getCodexUsageService().formatUsageResetTime(resetsAt, now, locale)
+const getLocalCodexUsageDisplay = () => getCodexUsageService().getUsageDisplay()
+
+const EMPTY_USAGE_AVAILABILITY: RuntimeUsageAvailability = { available: false, scope: null }
+
+const antigravityAvailabilityResource = createAsyncResource<RuntimeUsageAvailability>(
+  'settings-antigravity-quota-availability',
+  async () =>
+    (await getAntigravityUsageService()?.getUsageAvailability?.()) ?? EMPTY_USAGE_AVAILABILITY,
+  { refreshOnSubscribe: true }
+)
+
 interface DesktopSettingsMenuProps {
   user: UserProfile | null
   onOpenSettings: () => void
   onOpenAbout: () => void
   onLogout: () => void
-  onLogin?: () => void
+  onShowUpdateError: (error: AppUpdateError, retry: () => Promise<void>) => void
   showLogout?: boolean
 }
 
@@ -51,16 +69,82 @@ export function DesktopSettingsMenu({
   onOpenSettings,
   onOpenAbout,
   onLogout,
-  onLogin,
+  onShowUpdateError,
   showLogout,
 }: DesktopSettingsMenuProps) {
   const { t } = useTranslation('common')
   const shouldShowLogout = showLogout ?? !isLocalFirstAppRuntime()
   const cloudConnection = useOptionalCloudConnection()
   const { enabled: codexSubscriptionEnabled } = useLocalCodexSubscriptionEnabled()
+  const antigravityUsageService = getAntigravityUsageService()
   const [isCodexUsageExpanded, setIsCodexUsageExpanded] = useState(false)
+  const [isAntigravityUsageExpanded, setIsAntigravityUsageExpanded] = useState(false)
   const [isWegentUsageExpanded, setIsWegentUsageExpanded] = useState(false)
-  const [codexUsage, setCodexUsage] = useState<CodexUsageDisplay>(() => emptyCodexUsageDisplay())
+  const [codexUsage, setCodexUsage] = useState<RuntimeUsageDisplay>(() => emptyCodexUsageDisplay())
+  const antigravityAvailabilitySnapshot = useSyncExternalStore(
+    antigravityUsageService?.getUsageAvailability
+      ? antigravityAvailabilityResource.subscribe
+      : subscribeIdleResource,
+    antigravityAvailabilityResource.getSnapshot,
+    antigravityAvailabilityResource.getSnapshot
+  )
+  useDOMEvent(
+    'window',
+    LOCAL_MODEL_SETTINGS_CHANGED_EVENT,
+    () => {
+      void antigravityAvailabilityResource.reload()
+    },
+    { enabled: Boolean(antigravityUsageService?.getUsageAvailability) }
+  )
+  const antigravityAvailability = antigravityAvailabilitySnapshot.data ?? EMPTY_USAGE_AVAILABILITY
+  const antigravityQuotaAvailable = antigravityAvailability.available
+  const antigravityQuotaScope = antigravityQuotaAvailable ? antigravityAvailability.scope : null
+  const antigravityUsageResource = useMemo(
+    () =>
+      createAsyncResource(
+        `settings-antigravity-quota:${antigravityQuotaScope ?? 'none'}`,
+        async signal => {
+          if (!antigravityUsageService) {
+            return emptyCodexUsageDisplay()
+          }
+          try {
+            return await antigravityUsageService.getUsageDisplay()
+          } catch (error) {
+            if (
+              !signal.aborted &&
+              error instanceof DshExecutorTransportError &&
+              (error.code === 'authentication_required' ||
+                error.code === 'provider_unavailable' ||
+                error.code === 'quota_unavailable' ||
+                error.code === 'configuration_changed')
+            ) {
+              void antigravityAvailabilityResource.reload()
+            }
+            throw error
+          }
+        },
+        { refreshOnSubscribe: true }
+      ),
+    [antigravityUsageService, antigravityQuotaScope]
+  )
+  const antigravityUsageSnapshot = useSyncExternalStore(
+    antigravityQuotaAvailable && isAntigravityUsageExpanded
+      ? antigravityUsageResource.subscribe
+      : subscribeIdleResource,
+    antigravityUsageResource.getSnapshot,
+    antigravityUsageResource.getSnapshot
+  )
+  const antigravityUsage =
+    antigravityUsageSnapshot.data ??
+    antigravityUsageService?.getEmptyUsageDisplay() ??
+    emptyCodexUsageDisplay()
+  const antigravityQuotaLoading =
+    antigravityUsageSnapshot.status === 'loading' ||
+    (!antigravityUsageSnapshot.settled && antigravityUsageSnapshot.status === 'idle')
+  const antigravityQuotaError =
+    antigravityUsageSnapshot.status === 'error'
+      ? t('workbench.quota_load_failed', '额度信息获取失败')
+      : null
   const { isConnected, apiBaseUrl, token, serviceKey } = cloudConnection
   const wegentQuotaResource = useMemo(
     () =>
@@ -82,7 +166,6 @@ export function DesktopSettingsMenu({
       : null
   const [codexQuotaLoading, setCodexQuotaLoading] = useState(false)
   const [codexQuotaError, setCodexQuotaError] = useState<string | null>(null)
-  const [selectedUpdateError, setSelectedUpdateError] = useState<AppUpdateError | null>(null)
   const appUpdate = useOptionalAppUpdate()
   const availableUpdate = appUpdate?.availableUpdate ?? null
   const updateStatus = appUpdate?.status ?? 'idle'
@@ -123,6 +206,10 @@ export function DesktopSettingsMenu({
     if (shouldExpand) {
       loadCodexUsage()
     }
+  }
+
+  const handleAntigravityUsageClick = () => {
+    setIsAntigravityUsageExpanded(expanded => !expanded)
   }
 
   const handleWegentUsageClick = () => {
@@ -180,19 +267,12 @@ export function DesktopSettingsMenu({
     updateStatus === 'downloading' ? formatAppUpdateProgress(downloadProgress, t) : null
 
   return (
-    <div data-testid="settings-menu" className="contents">
-      {onLogin ? (
-        <>
-          <SettingsMenuItem
-            testId="login-menu-button"
-            icon={<LogIn className="h-4 w-4 shrink-0 text-text-secondary" />}
-            label={t('workbench.account_cloud_login', '登录 Wegent')}
-            description={t('workbench.account_cloud_login_description', '连接云端模型、设备和同步')}
-            onClick={onLogin}
-          />
-          <div className="mx-2 my-1 border-t border-border/70" />
-        </>
-      ) : null}
+    <div
+      data-testid="settings-menu"
+      data-antigravity-quota-state={antigravityAvailabilitySnapshot.status}
+      data-antigravity-quota-scope={antigravityQuotaScope ?? ''}
+      className="contents"
+    >
       <SettingsMenuItem
         testId="settings-menu-button"
         icon={<Settings className="h-4 w-4 shrink-0 text-text-secondary" />}
@@ -255,7 +335,7 @@ export function DesktopSettingsMenu({
                 variant="unstyled"
                 type="button"
                 data-testid="app-update-error-details-button"
-                onClick={() => setSelectedUpdateError(updateError)}
+                onClick={() => onShowUpdateError(updateError, handleUpdateClick)}
                 className="shrink-0 rounded-sm text-focus underline-offset-2 hover:underline focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/40 wework:text-blue-600 wework:dark:text-blue-300"
               >
                 {t('workbench.app_update_error_details', '查看错误详情')}
@@ -294,7 +374,7 @@ export function DesktopSettingsMenu({
         <div
           id="codex-remaining-usage-panel"
           data-testid="usage-detail-panel"
-          className="pb-2 pl-8 pr-3 pt-1"
+          className="mb-1 ml-7 mr-1 rounded-lg bg-text-primary/[0.04] px-2.5 py-1.5"
         >
           {codexQuotaLoading ? (
             <div className="py-1 text-sm leading-[18px] text-text-secondary">
@@ -305,12 +385,50 @@ export function DesktopSettingsMenu({
             <div className="py-1 text-sm leading-[18px] text-text-secondary">{codexQuotaError}</div>
           ) : null}
           {!codexQuotaLoading && !codexQuotaError ? (
-            <div className="space-y-1.5 text-xs leading-5 text-text-secondary">
-              {codexUsage.fiveHour.percent !== null ? (
-                <UsageWindowRow window={codexUsage.fiveHour} />
-              ) : null}
-              <UsageWindowRow window={codexUsage.sevenDay} />
+            <UsageDisplayContent usage={codexUsage} formatResetTime={formatCodexUsageResetTime} />
+          ) : null}
+        </div>
+      ) : null}
+      {antigravityQuotaAvailable ? (
+        <SettingsMenuItem
+          testId="antigravity-usage-menu-button"
+          icon={<Gauge className="h-4 w-4 shrink-0 text-text-secondary" />}
+          label={t('workbench.antigravity_remaining_usage', 'Antigravity 剩余额度')}
+          onClick={handleAntigravityUsageClick}
+          ariaExpanded={isAntigravityUsageExpanded}
+          ariaControls="antigravity-remaining-usage-panel"
+          trailing={
+            <ChevronDown
+              className={`h-4 w-4 shrink-0 text-text-secondary transition-transform ${
+                isAntigravityUsageExpanded ? 'rotate-180' : ''
+              }`}
+            />
+          }
+        />
+      ) : null}
+      {antigravityQuotaAvailable && isAntigravityUsageExpanded ? (
+        <div
+          id="antigravity-remaining-usage-panel"
+          data-testid="antigravity-usage-detail-panel"
+          className="mb-1 ml-7 mr-1 rounded-lg bg-text-primary/[0.04] px-2.5 py-1.5"
+        >
+          {antigravityQuotaLoading ? (
+            <div className="py-1 text-sm leading-[18px] text-text-secondary">
+              {t('common.loading', '加载中...')}
             </div>
+          ) : null}
+          {antigravityQuotaError ? (
+            <div className="py-1 text-sm leading-[18px] text-text-secondary">
+              {antigravityQuotaError}
+            </div>
+          ) : null}
+          {!antigravityQuotaLoading && !antigravityQuotaError ? (
+            <UsageDisplayContent
+              usage={antigravityUsage}
+              formatResetTime={
+                antigravityUsageService?.formatUsageResetTime ?? formatCodexUsageResetTime
+              }
+            />
           ) : null}
         </div>
       ) : null}
@@ -337,7 +455,7 @@ export function DesktopSettingsMenu({
         <div
           id="wegent-remaining-usage-panel"
           data-testid="wegent-usage-detail-panel"
-          className="pb-2 pl-8 pr-3 pt-1"
+          className="mb-1 ml-7 mr-1 rounded-lg bg-text-primary/[0.04] px-2.5 py-1.5"
         >
           {wegentQuotaLoading ? (
             <div className="py-1 text-sm leading-[18px] text-text-secondary">
@@ -364,7 +482,7 @@ export function DesktopSettingsMenu({
               <div className="py-1 text-sm leading-[18px] text-text-secondary">
                 {cloudConnection.isConnected
                   ? t('workbench.quota_load_failed', '额度信息获取失败')
-                  : t('workbench.account_cloud_login', '登录 Wegent')}
+                  : t('workbench.cloud_quota_signed_out', '登录后可查看云端额度')}
               </div>
             )
           ) : null}
@@ -378,37 +496,105 @@ export function DesktopSettingsMenu({
           onClick={onLogout}
         />
       ) : null}
-      {selectedUpdateError ? (
-        <AppUpdateErrorDetailsDialog
-          key={`${selectedUpdateError.code}:${selectedUpdateError.occurredAt}`}
-          open
-          error={selectedUpdateError}
-          onClose={() => setSelectedUpdateError(null)}
-          onRetry={async () => {
-            setSelectedUpdateError(null)
-            await handleUpdateClick()
-          }}
-        />
-      ) : null}
     </div>
   )
 }
 
-function UsageWindowRow({ window }: { window: CodexUsageWindowDisplay }) {
-  const resetTime = formatCodexUsageResetTime(window.resetsAt)
-  return (
-    <div className="flex items-start justify-between gap-3">
-      <div className="min-w-0">
-        <div className="whitespace-nowrap">{window.title}</div>
-        {resetTime ? (
-          <div className="mt-0.5 whitespace-nowrap text-xs leading-4 text-text-muted">
-            {resetTime} 重置
-          </div>
-        ) : null}
+function UsageDisplayContent({
+  usage,
+  formatResetTime,
+}: {
+  usage: RuntimeUsageDisplay
+  formatResetTime: RuntimeProviderUsageService['formatUsageResetTime']
+}) {
+  const { t } = useTranslation('common')
+  if (usage.groups && usage.groups.length > 0) {
+    const visibleGroups = usage.groups
+      .map(group => ({
+        ...group,
+        windows: group.windows.filter(window => !window.hideWhenNull || window.percent !== null),
+      }))
+      .filter(group => group.windows.length > 0)
+
+    if (visibleGroups.length > 0) {
+      return (
+        <div className="space-y-2.5 text-xs leading-5 text-text-secondary">
+          {visibleGroups.map(group => (
+            <div key={group.id} className="space-y-1">
+              <div className="text-xs font-medium leading-4 text-text-muted">{group.title}</div>
+              <div className="space-y-1.5">
+                {group.windows.map(window => (
+                  <UsageWindowRow
+                    key={window.id}
+                    window={window}
+                    formatResetTime={formatResetTime}
+                  />
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )
+    }
+  }
+
+  const visibleWindows = usage.windows.filter(
+    window => !window.hideWhenNull || window.percent !== null
+  )
+  if (visibleWindows.length === 0) {
+    return (
+      <div className="py-1 text-sm leading-[18px] text-text-secondary">
+        {t('workbench.quota_unavailable', '暂无数据')}
       </div>
-      <span className="shrink-0 whitespace-nowrap font-semibold text-text-primary">
-        {window.value}
-      </span>
+    )
+  }
+
+  return (
+    <div className="space-y-1.5 text-xs leading-5 text-text-secondary">
+      {visibleWindows.map(window => (
+        <UsageWindowRow key={window.id} window={window} formatResetTime={formatResetTime} />
+      ))}
+    </div>
+  )
+}
+
+function UsageWindowRow({
+  window,
+  formatResetTime,
+}: {
+  window: RuntimeUsageWindowDisplay
+  formatResetTime: RuntimeProviderUsageService['formatUsageResetTime']
+}) {
+  const { t, i18n } = useTranslation('common')
+  const normalizedLabel = window.label.trim().toLowerCase()
+  const title =
+    normalizedLabel === '5h'
+      ? t('workbench.quota_five_hour', window.title)
+      : normalizedLabel === 'weekly' || normalizedLabel === '7d'
+        ? t('workbench.quota_seven_day', window.title)
+        : window.title
+  const resetTime = formatResetTime(window.resetsAt, undefined, i18n.language)
+  return (
+    <div className="space-y-1">
+      <div className="flex items-baseline justify-between gap-2">
+        <span>{title}</span>
+        <span className="shrink-0 font-medium tabular-nums text-text-primary">
+          {window.percent === null ? t('workbench.quota_unavailable') : window.value}
+        </span>
+      </div>
+      {window.percent !== null && (
+        <div aria-hidden="true" className="h-1 overflow-hidden rounded-full bg-text-primary/10">
+          <div
+            className="h-full rounded-full bg-text-primary/70"
+            style={{ width: `${window.percent}%` }}
+          />
+        </div>
+      )}
+      {resetTime && (
+        <div className="text-xs leading-4 text-text-secondary">
+          {t('workbench.quota_reset_time', { time: resetTime })}
+        </div>
+      )}
     </div>
   )
 }
@@ -417,7 +603,6 @@ interface SettingsMenuItemProps {
   testId: string
   icon: ReactNode
   label: string
-  description?: string
   shortcut?: string
   trailing?: ReactNode
   active?: boolean
@@ -431,7 +616,6 @@ function SettingsMenuItem({
   testId,
   icon,
   label,
-  description,
   shortcut,
   trailing,
   active = false,
@@ -449,23 +633,14 @@ function SettingsMenuItem({
       disabled={disabled}
       aria-expanded={ariaExpanded}
       aria-controls={ariaControls}
-      className={`flex w-full items-center gap-2 rounded-lg px-2 text-left text-sm font-normal leading-[18px] text-text-primary transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-60 ${
-        description ? 'min-h-12 py-2' : 'h-8'
-      } ${active ? 'bg-hover' : ''}`}
+      className={`flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-sm font-normal leading-[18px] text-text-primary transition-colors hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-60 md:min-h-8 ${active ? 'bg-muted' : ''}`}
     >
       {icon}
-      <span className="min-w-0 flex-1">
-        <span className="block truncate">{label}</span>
-        {description ? (
-          <span className="block truncate text-xs font-normal leading-4 text-text-muted">
-            {description}
-          </span>
-        ) : null}
-      </span>
+      <span className="min-w-0 flex-1 truncate">{label}</span>
       {shortcut ? (
         <KeyboardShortcut
           value={shortcut}
-          className="h-6 bg-muted px-2 text-sm text-text-secondary"
+          className="h-5 rounded-md bg-muted px-1.5 text-xs text-text-secondary"
         />
       ) : null}
       {trailing}

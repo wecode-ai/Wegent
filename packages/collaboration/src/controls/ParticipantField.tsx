@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { X } from 'lucide-react'
+import { Tooltip } from './Tooltip'
 import { Button } from '../markdown/Button'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import { controlIconActionDensity } from './recipes'
@@ -45,14 +46,15 @@ export function ParticipantToken({
 }) {
   return (
     <span
-      title={title}
       className={cn(
         'inline-flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-md bg-muted pl-2 text-sm text-text-primary md:min-h-7 [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-text-secondary',
         !onRemove && 'pr-2'
       )}
     >
       {icon}
-      <span className="min-w-0 truncate">{label}</span>
+      <Tooltip label={title ?? label} onlyWhenTruncated="not-full">
+        <span className="min-w-0 truncate">{label}</span>
+      </Tooltip>
       {description && <span className="shrink-0 text-text-secondary">{description}</span>}
       {onRemove && (
         <Button

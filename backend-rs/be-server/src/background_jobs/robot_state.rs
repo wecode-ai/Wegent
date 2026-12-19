@@ -4,6 +4,7 @@ use anyhow::Result;
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
 use chrono::Utc;
 use serde_json::json;
+use wegent_runtime_execution::runtime_projection::lifecycle::lock_issue_version;
 
 use super::projection::Effects;
 use super::{
@@ -20,17 +21,24 @@ pub(crate) async fn cancel(
     if row.terminal() {
         return Ok(None);
     }
-    let (changed,messages)=state.mysql.with_transaction(async|tx|{
-        let now=Utc::now().naive_utc();
-        if row.can_cancel_without_runtime() {
-            let result=tx.execute("UPDATE loop_item_executions SET status='cancelled',completed_at=?,lease_expires_at='1970-01-01 00:00:01',observed_state='cancelled',observed_at=?,sync_state='in_sync',termination_reason='cancelled_before_start',error_message='',execution_note=?,version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND status=? AND version=?",(now,now,note,row.id,row.status.as_str(),row.version)).await?;
-            if result.rows_affected==0{return Ok((false,Effects::default()));}
-            Ok((true,projection::terminal_on(tx,state,row,"cancelled",note,note,now,true).await?))
-        } else {
-            let result=tx.execute("UPDATE loop_item_executions SET status='cancel_requested',cancel_requested_at=?,sync_state='pending',execution_note=?,version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND status IN ('claimed','running') AND version=?",(now,note,row.id,row.version)).await?;
-            Ok((result.rows_affected>0,Effects::default()))
-        }
-    }).await?;
+    let (changed, messages) = state
+        .mysql
+        .with_transaction(async |tx| {
+            let terminal = row.can_cancel_without_runtime();
+            if terminal {
+                // A pending comment can already have an activity on the Issue.
+                lock_issue_version(tx, Some(&row.loop_item_id)).await?;
+            }
+            let now = Utc::now().naive_utc();
+            let changed = row.request_cancellation(tx, note, now).await?;
+            let effects = if changed && terminal {
+                projection::terminal_on(tx, state, row, "cancelled", note, note, now, true).await?
+            } else {
+                Effects::default()
+            };
+            Ok((changed, effects))
+        })
+        .await?;
     projection::publish(state, messages).await?;
     if !changed {
         return Ok(None);
@@ -43,6 +51,44 @@ pub(crate) async fn cancel(
             (row.id,),
         )
         .await?)
+}
+
+use std::sync::Arc;
+use wegent_project_coordination::loop_item_executions::{
+    CancellationPublication, ExecutionCancellations,
+};
+
+pub(crate) struct ProjectCancellations(pub(crate) Arc<AppState>);
+
+#[async_trait::async_trait]
+impl ExecutionCancellations for ProjectCancellations {
+    async fn terminal_on(
+        &self,
+        tx: &mut brz_mysql::MysqlTransactionService,
+        row: &Execution,
+        note: &str,
+    ) -> brz_mysql::MysqlResult<CancellationPublication> {
+        let app = Arc::clone(&self.0);
+        let at = row
+            .completed_at
+            .ok_or_else(|| brz_mysql::MysqlError::InvalidQuery {
+                reason: "Cancelled execution missing completion time".into(),
+            })?;
+        let messages =
+            projection::terminal_on(tx, &app, row, "cancelled", note, note, at, true).await?;
+        Ok(Box::pin(async move {
+            projection::publish(&app, messages).await.map_err(|error| {
+                tracing::error!(%error, "execution cancellation publication failed");
+                brz_mysql::MysqlError::InvalidQuery {
+                    reason: "Execution cancellation publication failed".into(),
+                }
+            })
+        }))
+    }
+
+    async fn publish_runtime(&self, rows: &[Execution]) {
+        super::wake::cancels(&self.0, rows).await;
+    }
 }
 
 /// Preserve a queued execution when its immutable calendar cannot classify today.
@@ -178,7 +224,7 @@ pub(super) async fn prepared_on(
     } else {
         row.execution_note.as_str()
     };
-    let result=tx.execute("UPDATE loop_item_executions SET executor_owner_user_id=?,team_id=?,execution_environment=?,execution_device_id=?,runtime_device_id=?,execution_payload=?,status=?,approval_status=CASE WHEN ?='pending_approval' THEN 'pending' ELSE approval_status END,execution_note=?,version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND status='queued' AND version=?",(owner,team,environment,device,row.runtime_device_id.as_str(),payload.to_string(),status,status,note,row.id,row.version)).await?;
+    let result=tx.execute("UPDATE loop_item_executions SET executor_owner_user_id=?,team_id=?,execution_environment=?,execution_device_id=?,runtime_device_id=?,execution_payload=?,status=?,approval_status=CASE WHEN ?='pending_approval' THEN 'pending' ELSE approval_status END,execution_note=?,dispatch_device_id=0,next_dispatch_at='1970-01-01 00:00:00',version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND status='queued' AND version=?",(owner,team,environment,device,row.runtime_device_id.as_str(),payload.to_string(),status,status,note,row.id,row.version)).await?;
     if result.rows_affected == 0 {
         return Ok(Effects::default());
     }

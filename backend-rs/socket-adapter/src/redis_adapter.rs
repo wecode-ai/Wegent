@@ -31,6 +31,7 @@ pub enum RuntimeCallEvent {
     SyncCapabilities,
     /// `device:execute_command`: the remote device command round trip.
     ExecuteCommand,
+    CloseTaskSession,
     StartTerminalSession,
     StartCodeServerSession,
     Terminal(TerminalRelay),
@@ -47,7 +48,24 @@ pub struct RuntimeRpcCall {
 }
 
 impl RuntimeRpcCall {
+    pub fn requires_ordered_callback(&self) -> bool {
+        // Capability sync calls prepare independent packages on the same device.
+        match self.event {
+            RuntimeCallEvent::SyncCapabilities | RuntimeCallEvent::CloseTaskSession => false,
+            RuntimeCallEvent::RuntimeRpc => !callback_sequencer::is_role_verification_method(
+                self.arg["method"].as_str().unwrap_or_default(),
+            ),
+            _ => true,
+        }
+    }
+
     pub fn ack_timeout(&self, limits: DeviceCommandAckLimits) -> std::time::Duration {
+        if self.event == RuntimeCallEvent::SyncCapabilities {
+            return socketio_emit::CAPABILITY_SYNC_ACK_TIMEOUT;
+        }
+        if self.event == RuntimeCallEvent::CloseTaskSession {
+            return std::time::Duration::from_secs(5);
+        }
         if matches!(self.event, RuntimeCallEvent::Terminal(_)) {
             return wegent_terminal::TERMINAL_ATTACH_TIMEOUT;
         }
@@ -74,11 +92,8 @@ impl RuntimeRpcCall {
 /// translated Target SID, with the original three-element callback identity,
 /// becomes a worker job.
 ///
-/// A capability-sync frame this process published is skipped: its local
-/// dispatcher already delivered it to the socket and published the frame only
-/// for other hosts, so processing the echo would deliver it twice and publish
-/// an unowned callback. `runtime:rpc` keeps accepting its own frame, because
-/// that echo is how this process's outbound `sio.call` reaches its own socket.
+/// Registration sync already dispatches on the publishing host. HTTP sync
+/// uses this worker on whichever host owns the socket, including the publisher.
 pub fn inbound_rpc_job(message: Value) -> Option<RuntimeRpcCall> {
     if message.get("method").and_then(Value::as_str) != Some("emit") {
         return None;
@@ -87,6 +102,7 @@ pub fn inbound_rpc_job(message: Value) -> Option<RuntimeRpcCall> {
         "runtime:rpc" => RuntimeCallEvent::RuntimeRpc,
         "device:sync_capabilities" => RuntimeCallEvent::SyncCapabilities,
         "device:execute_command" => RuntimeCallEvent::ExecuteCommand,
+        "task:close-session" => RuntimeCallEvent::CloseTaskSession,
         "device:start_terminal_session" => RuntimeCallEvent::StartTerminalSession,
         "device:start_code_server_session" => RuntimeCallEvent::StartCodeServerSession,
         "terminal:attach" => RuntimeCallEvent::Terminal(TerminalRelay::Attach),
@@ -98,7 +114,7 @@ pub fn inbound_rpc_job(message: Value) -> Option<RuntimeRpcCall> {
     if message.get("namespace").and_then(Value::as_str) != Some("/local-executor") {
         return None;
     }
-    if event == RuntimeCallEvent::SyncCapabilities
+    if message.get("local_dispatch") == Some(&Value::Bool(true))
         && message.get("host_id").and_then(Value::as_str) == Some(socketio_emit::host_id())
     {
         return None;
@@ -137,6 +153,7 @@ async fn forward_runtime_rpc(
     limits: DeviceCommandAckLimits,
 ) {
     let timeout = call.ack_timeout(limits);
+    let ordered = call.requires_ordered_callback();
     let RuntimeRpcCall {
         event,
         room,
@@ -155,6 +172,9 @@ async fn forward_runtime_rpc(
         }
         RuntimeCallEvent::ExecuteCommand => {
             emitters.call_execute_command(&room, &arg, timeout).await
+        }
+        RuntimeCallEvent::CloseTaskSession => {
+            emitters.call_close_task_session(&room, &arg, timeout).await
         }
         RuntimeCallEvent::StartTerminalSession | RuntimeCallEvent::StartCodeServerSession => {
             emitters
@@ -182,12 +202,10 @@ async fn forward_runtime_rpc(
         id,
         ack,
     };
-    // Capability sync calls prepare independent packages on the same device.
-    // Return each result when ready, even if an earlier download is held.
-    if event == RuntimeCallEvent::SyncCapabilities {
-        sequencer.publish_unordered(callback).await;
-    } else {
+    if ordered {
         sequencer.submit(callback);
+    } else {
+        sequencer.publish_unordered(callback).await;
     }
 }
 
@@ -356,6 +374,18 @@ mod runtime_rpc_tests {
     }
 
     #[test]
+    fn confirmed_task_close_is_routed_only_to_its_callback_socket() {
+        let mut message = frame("target", "target");
+        message["event"] = json!("task:close-session");
+        let call = inbound_rpc_job(message.clone()).unwrap();
+        assert_eq!(call.event, RuntimeCallEvent::CloseTaskSession);
+        assert_eq!(call.ack_timeout(ACK_LIMITS), Duration::from_secs(5));
+        assert!(!call.requires_ordered_callback());
+        message["callback"][0] = json!("other");
+        assert!(inbound_rpc_job(message).is_none());
+    }
+
+    #[test]
     fn an_addressed_runtime_rpc_frame_becomes_a_job() {
         let job = inbound_rpc_job(frame("7xY2AeTaWTsb2AJ9", "7xY2AeTaWTsb2AJ9"))
             .expect("an addressed call");
@@ -451,16 +481,23 @@ mod runtime_rpc_tests {
     }
 
     #[test]
-    fn a_capability_sync_self_echo_is_not_a_job() {
-        let mut message = frame("7xY2AeTaWTsb2AJ9", "7xY2AeTaWTsb2AJ9");
-        message["event"] = json!("device:sync_capabilities");
-        message["host_id"] = json!(socketio_emit::host_id());
-        assert!(inbound_rpc_job(message).is_none());
-        // The runtime:rpc echo stays accepted: it is how this process's own
-        // outbound `sio.call` reaches its local socket.
-        let mut rpc = frame("7xY2AeTaWTsb2AJ9", "7xY2AeTaWTsb2AJ9");
-        rpc["host_id"] = json!(socketio_emit::host_id());
-        assert!(inbound_rpc_job(rpc).is_some());
+    fn only_the_http_capability_sync_echo_reaches_the_local_socket() {
+        let sid = "7xY2AeTaWTsb2AJ9";
+        let args = r#"[{"mode":"replace"}]"#;
+        let event = "device:sync_capabilities";
+        let namespace = "/local-executor";
+        let http =
+            socketio_emit::emit_message_with_callback(event, args, namespace, sid, Some((sid, 5)));
+        let call = inbound_rpc_job(serde_json::from_str(&http).unwrap()).unwrap();
+        assert_eq!(call.room, sid);
+        assert_eq!(call.id, 5);
+        assert_eq!(call.ack_timeout(ACK_LIMITS), Duration::from_secs(180));
+        let registration =
+            socketio_emit::emit_message_after_local_dispatch(event, args, namespace, sid, 6);
+        let mut registration: Value = serde_json::from_str(&registration).unwrap();
+        assert!(inbound_rpc_job(registration.clone()).is_none());
+        registration["host_id"] = json!("another-server");
+        assert!(inbound_rpc_job(registration).is_some());
     }
 
     #[test]

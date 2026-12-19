@@ -1,15 +1,19 @@
 import {
+  summarizeActiveAssistantMessage,
+  summarizeMessages,
+  type MessageSummary,
+  type MessageSummaryItem,
+} from './runtimePaneMessageSummary'
+import {
   clearRuntimePaneTransitions,
   getRuntimePaneTransitions,
   recordRuntimePaneTransition,
-  summarizeRuntimeDisplayItems,
 } from './runtimePaneDiagnostics'
 import { getIdleTaskSchedulerDiagnostics } from '@/features/idle-tasks/idleTaskScheduler'
 import type { RuntimePaneStatus } from '@/features/workbench/runtimePaneStatus'
 import type {
   RuntimeDeviceWorkspace,
   RuntimeTaskAddress,
-  RuntimeTaskSummary,
   RuntimeWorkListResponse,
 } from '@/types/api'
 import type {
@@ -29,8 +33,6 @@ import {
   summarizeRuntimeTaskExecution,
 } from '@/features/workbench/runtimeTaskLifecycle'
 import type { RuntimeTaskReminderState } from '@/features/workbench/runtimeTaskReminders'
-
-type ConsoleDebug = (...args: unknown[]) => void
 
 export interface DebugLogEntry {
   id: number
@@ -202,36 +204,6 @@ interface WorkbenchComposerDebugSnapshot {
   contextUsagePercent?: number
 }
 
-interface MessageSummary {
-  total: number
-  byRole: Record<string, number>
-  byStatus: Record<string, number>
-  activeAssistantMessage: MessageSummaryItem | null
-  lastMessage: MessageSummaryItem | null
-}
-
-interface MessageSummaryItem {
-  id: string
-  role: WorkbenchMessage['role']
-  status: WorkbenchMessage['status']
-  runtimeStatus: WorkbenchMessage['runtimeStatus'] | null
-  runtimeMessageIndex: number | null
-  contentLength: number
-  displayItems?: ReturnType<typeof summarizeRuntimeDisplayItems>
-  blockCount: number
-  hasFileChanges: boolean
-  referenceCount: number
-  memoryCitationCount: number
-  generatedImages?: Array<{
-    id: string
-    status: string
-    hasPayload: boolean
-    hasWorkspaceSource: boolean
-    hasInlineData: boolean
-    hasMimeType: boolean
-  }>
-}
-
 interface RuntimePaneMemoryDiagnostics {
   messages: {
     count: number
@@ -280,18 +252,34 @@ const MEMORY_ESTIMATE_NODE_LIMIT = 20_000
 const TOP_TOOL_OUTPUT_LIMIT = 8
 const DEBUG_PANEL_ID = 'wework-debug-panel'
 const RUNTIME_MEMORY_DIAGNOSTICS_STORAGE_KEY = 'wework:debug-runtime-memory'
-export const DEBUG_SNAPSHOT_INTERVAL_MS = 100
-
-let installed = false
 let debugLogSequence = 0
-let originalDebug: ConsoleDebug | null = null
+let originalDebug: typeof console.debug | null = null
 let workbenchSnapshot: WorkbenchDebugSnapshot['workbench'] = null
 let paneSnapshot: RuntimePaneDebugSnapshot | null = null
+type WorkbenchDebugSnapshotInput = {
+  state: WorkbenchState
+  lifecycle: RuntimeTaskLifecycleStoreSnapshot
+  taskReminders: Pick<RuntimeTaskReminderState, 'unreadCount'>
+  cloudWorkStatus: CloudWorkStatus
+  composer?: WorkbenchComposerDebugSnapshot | null
+}
+export type RuntimePaneDebugSnapshotInput = Omit<
+  RuntimePaneDebugSnapshot,
+  'updatedAt' | 'currentRuntimeTask' | 'status'
+> & {
+  currentRuntimeTask: RuntimeTaskAddress | null
+  status: RuntimePaneStatus
+}
+let workbenchSnapshotProvider: (() => WorkbenchDebugSnapshotInput | null) | null = null
+let paneSnapshotProvider: (() => RuntimePaneDebugSnapshotInput | null) | null = null
 const debugLogs: DebugLogEntry[] = []
+const sanitizedRuntimeWorkspaces = new WeakMap<
+  RuntimeDeviceWorkspace,
+  RuntimeDeviceWorkspaceDebug
+>()
 
 export function installDebugPanelLogCapture() {
-  if (installed) return
-  installed = true
+  if (originalDebug) return
   originalDebug = console.debug.bind(console)
 
   console.debug = (...args: unknown[]) => {
@@ -300,26 +288,21 @@ export function installDebugPanelLogCapture() {
   }
 }
 
-export function updateWorkbenchDebugSnapshot({
+function buildWorkbenchDebugSnapshot({
   state,
   lifecycle,
   taskReminders,
   cloudWorkStatus,
   composer = null,
-}: {
-  state: WorkbenchState
-  lifecycle: RuntimeTaskLifecycleStoreSnapshot
-  taskReminders: Pick<RuntimeTaskReminderState, 'unreadCount'>
-  cloudWorkStatus: CloudWorkStatus
-  composer?: WorkbenchComposerDebugSnapshot | null
-}) {
-  const activeTask = findRuntimeTask(state.runtimeWork, state.currentRuntimeTask)
+}: WorkbenchDebugSnapshotInput): NonNullable<WorkbenchDebugSnapshot['workbench']> {
   const activeWorkspace = findRuntimeWorkspace(state.runtimeWork, state.currentRuntimeTask)
+  const activeTask =
+    activeWorkspace?.tasks.find(task => task.taskId === state.currentRuntimeTask?.taskId) ?? null
   const activeLifecycle = state.currentRuntimeTask
     ? lifecycle.tasks.get(getRuntimeTaskLifecycleKey(state.currentRuntimeTask))
     : null
   const lifecycleCurrentTaskRunning = activeLifecycle?.derived.isRunning ?? false
-  workbenchSnapshot = {
+  return {
     publishedAt: new Date().toISOString(),
     isBootstrapping: state.isBootstrapping,
     error: state.error,
@@ -368,27 +351,75 @@ export function updateWorkbenchDebugSnapshot({
   }
 }
 
-export function updateRuntimePaneDebugSnapshot(
-  snapshot: Omit<RuntimePaneDebugSnapshot, 'updatedAt' | 'currentRuntimeTask' | 'status'> & {
-    currentRuntimeTask: RuntimeTaskAddress | null
-    status: RuntimePaneStatus
-  },
-  options?: { enabled?: boolean }
-) {
-  if (options?.enabled === false) return
+export function updateWorkbenchDebugSnapshot(input: WorkbenchDebugSnapshotInput) {
+  workbenchSnapshotProvider = null
+  workbenchSnapshot = buildWorkbenchDebugSnapshot(input)
+}
 
-  paneSnapshot = {
+export function registerWorkbenchDebugSnapshotProvider(
+  provider: () => WorkbenchDebugSnapshotInput | null
+) {
+  workbenchSnapshotProvider = provider
+}
+
+export function unregisterWorkbenchDebugSnapshotProvider(
+  provider: () => WorkbenchDebugSnapshotInput | null
+) {
+  if (workbenchSnapshotProvider === provider) {
+    const input = provider()
+    if (input) workbenchSnapshot = buildWorkbenchDebugSnapshot(input)
+    workbenchSnapshotProvider = null
+  }
+}
+
+function buildRuntimePaneDebugSnapshot(
+  snapshot: RuntimePaneDebugSnapshotInput
+): RuntimePaneDebugSnapshot {
+  return {
     ...snapshot,
     status: {
       ...snapshot.status,
-      activeAssistantMessage: snapshot.status.activeAssistantMessage
-        ? createMessageSummaryItem(snapshot.status.activeAssistantMessage)
-        : null,
+      activeAssistantMessage: summarizeActiveAssistantMessage(
+        snapshot.status.activeAssistantMessage,
+        snapshot.messageSummary
+      ),
     },
     currentRuntimeTask: sanitizeRuntimeTaskAddress(snapshot.currentRuntimeTask),
     updatedAt: new Date().toISOString(),
   }
-  recordRuntimePaneTransition(paneSnapshot)
+}
+
+export function registerRuntimePaneDebugSnapshotProvider(
+  provider: () => RuntimePaneDebugSnapshotInput | null
+) {
+  paneSnapshotProvider = provider
+}
+
+export function unregisterRuntimePaneDebugSnapshotProvider(
+  provider: () => RuntimePaneDebugSnapshotInput | null
+) {
+  if (paneSnapshotProvider === provider) {
+    const input = provider()
+    if (input) paneSnapshot = buildRuntimePaneDebugSnapshot(input)
+    paneSnapshotProvider = null
+  }
+}
+
+export function recordRuntimePaneLifecycleTransition(
+  currentRuntimeTask: RuntimeTaskAddress | null,
+  status: RuntimePaneStatus,
+  messages: WorkbenchMessage[]
+) {
+  recordRuntimePaneTransition({
+    updatedAt: new Date().toISOString(),
+    currentRuntimeTask: sanitizeRuntimeTaskAddress(currentRuntimeTask),
+    status: {
+      isAssistantStreaming: status.isAssistantStreaming,
+      isWaitingForAssistantIndicator: status.isWaitingForAssistantIndicator,
+      isBusy: status.isBusy,
+    },
+    messageSummary: summarizeMessages(messages),
+  })
 }
 
 export function clearWorkbenchDebugLogs() {
@@ -397,31 +428,18 @@ export function clearWorkbenchDebugLogs() {
 }
 
 export function getWorkbenchDebugSnapshot(): WorkbenchDebugSnapshot {
+  const workbenchInput = workbenchSnapshotProvider?.() ?? null
+  const workbench = workbenchInput ? buildWorkbenchDebugSnapshot(workbenchInput) : workbenchSnapshot
+  const paneInput = paneSnapshotProvider?.() ?? null
+  const pane = paneInput ? buildRuntimePaneDebugSnapshot(paneInput) : paneSnapshot
   return {
     idleTasks: getIdleTaskSchedulerDiagnostics(),
     updatedAt: new Date().toISOString(),
-    workbench: workbenchSnapshot,
-    pane: paneSnapshot,
+    workbench,
+    pane,
     logs: [...debugLogs],
     logLimit: DEBUG_LOG_LIMIT,
     paneTransitions: getRuntimePaneTransitions(),
-  }
-}
-
-export function summarizeMessages(messages: WorkbenchMessage[]): MessageSummary {
-  const activeAssistantMessage =
-    messages.findLast(message => message.role === 'assistant' && message.status === 'streaming') ??
-    null
-  const lastMessage = messages.at(-1) ?? null
-
-  return {
-    total: messages.length,
-    byRole: countBy(messages, message => message.role || 'unknown'),
-    byStatus: countBy(messages, message => message.status || 'unknown'),
-    activeAssistantMessage: activeAssistantMessage
-      ? createMessageSummaryItem(activeAssistantMessage)
-      : null,
-    lastMessage: lastMessage ? createMessageSummaryItem(lastMessage) : null,
   }
 }
 
@@ -619,7 +637,11 @@ function sanitizeRuntimeWorkspace(
   workspace: RuntimeDeviceWorkspace | null
 ): RuntimeDeviceWorkspaceDebug | null {
   if (!workspace) return null
-  return {
+  // Lifecycle publications reuse the work list until the next list response.
+  // Its workspace contains only list metadata, which is independent of live turns.
+  const cached = sanitizedRuntimeWorkspaces.get(workspace)
+  if (cached) return cached
+  const sanitized = {
     deviceId: workspace.deviceId,
     deviceName: workspace.deviceName ?? null,
     workspacePath: workspace.workspacePath,
@@ -630,53 +652,8 @@ function sanitizeRuntimeWorkspace(
       .map(task => sanitizeRuntimeTaskSummary(task))
       .filter((task): task is RuntimeTaskSummaryDebug => task !== null),
   }
-}
-
-function createMessageSummaryItem(message: WorkbenchMessage): MessageSummaryItem {
-  const generatedImages = (message.blocks ?? []).flatMap(block => {
-    if (block.type !== 'tool' || block.toolName !== 'image_generation') return []
-    const payload =
-      block.renderPayload &&
-      typeof block.renderPayload === 'object' &&
-      !Array.isArray(block.renderPayload)
-        ? (block.renderPayload as Record<string, unknown>)
-        : null
-    const source = payload?.source
-    const workspaceSource =
-      source && typeof source === 'object' && !Array.isArray(source)
-        ? (source as Record<string, unknown>)
-        : null
-    return [
-      {
-        id: block.id,
-        status: block.status,
-        hasPayload: payload?.kind === 'image_generation',
-        hasWorkspaceSource:
-          workspaceSource?.type === 'workspace_file' &&
-          ['deviceId', 'workspacePath', 'path'].every(
-            key =>
-              typeof workspaceSource[key] === 'string' && workspaceSource[key].trim().length > 0
-          ),
-        hasInlineData: typeof payload?.imageBase64 === 'string' && payload.imageBase64.length > 0,
-        hasMimeType: typeof payload?.mimeType === 'string' && payload.mimeType.length > 0,
-      },
-    ]
-  })
-  return {
-    id: message.id,
-    role: message.role,
-    status: message.status,
-    runtimeStatus: message.runtimeStatus ?? null,
-    runtimeMessageIndex:
-      typeof message.runtimeMessageIndex === 'number' ? message.runtimeMessageIndex : null,
-    contentLength: message.content.length,
-    displayItems: summarizeRuntimeDisplayItems(message),
-    blockCount: message.blocks?.length ?? 0,
-    hasFileChanges: Boolean(message.fileChanges),
-    referenceCount: message.references?.length ?? 0,
-    memoryCitationCount: message.memoryCitations?.length ?? 0,
-    ...(generatedImages.length ? { generatedImages } : {}),
-  }
+  sanitizedRuntimeWorkspaces.set(workspace, sanitized)
+  return sanitized
 }
 
 export function compareMessageStyles(messages: WorkbenchMessage[]): MessageStyleComparison {
@@ -980,15 +957,6 @@ function summarizeRuntimeWork(
   }
 }
 
-function findRuntimeTask(
-  runtimeWork: RuntimeWorkListResponse | null,
-  address: RuntimeTaskAddress | null
-): RuntimeTaskSummary | null {
-  const workspace = findRuntimeWorkspace(runtimeWork, address)
-  if (!workspace || !address) return null
-  return workspace.tasks.find(task => task.taskId === address.taskId) ?? null
-}
-
 function findRuntimeTaskProjectKey(
   runtimeWork: RuntimeWorkListResponse | null,
   address: RuntimeTaskAddress | null
@@ -1027,12 +995,4 @@ function findRuntimeWorkspace(
         workspace.tasks.some(task => task.taskId === address.taskId)
     ) ?? null
   )
-}
-
-function countBy<T>(items: T[], getKey: (item: T) => string): Record<string, number> {
-  return items.reduce<Record<string, number>>((counts, item) => {
-    const key = getKey(item)
-    counts[key] = (counts[key] ?? 0) + 1
-    return counts
-  }, {})
 }

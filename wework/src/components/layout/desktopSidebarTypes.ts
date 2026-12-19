@@ -1,6 +1,7 @@
-import type { PointerEvent, PointerEventHandler } from 'react'
+import type { MouseEventHandler, PointerEvent, PointerEventHandler } from 'react'
 
-import type { ProjectDevicePluginApi } from '@/api/projectDevicePlugins'
+import type { ProjectDevicePluginApi } from '@/providers'
+import type { RuntimeTaskUnreadKeySource } from '@/features/workbench/runtimeTaskReminderSource'
 
 import {
   type StandaloneRemoteDialogIntent,
@@ -54,6 +55,7 @@ export interface DesktopSidebarProps {
   standaloneWorkspacePath?: string | null
   imNotificationSettings?: RuntimeIMNotificationSettingsResponse | null
   unreadRuntimeTaskKeys?: ReadonlySet<string>
+  unreadKeySource?: RuntimeTaskUnreadKeySource
   standInUnreadCount?: number
   preferredDeviceId?: string | null
   activeItem?: 'chat' | 'plugins' | 'sites' | 'cloud-work' | 'automation' | 'stand-in'
@@ -65,14 +67,14 @@ export interface DesktopSidebarProps {
   hideResizeHandle?: boolean
   sidebarWidth?: number
   resizing?: boolean
-  onResizeStart?: (event: PointerEvent<HTMLButtonElement>) => void
+  onResizeStart?: (event: PointerEvent<HTMLElement>) => void
   onResizeCollapse?: () => void
   onResizeStateChange?: (resizing: boolean) => void
   onPointerEnter?: PointerEventHandler<HTMLElement>
   onPointerLeave?: PointerEventHandler<HTMLElement>
   onToggleSidebar?: () => void
   onNewChat: () => void
-  onOpenStandIn?: () => void
+  onOpenStandIn?: MouseEventHandler<HTMLButtonElement>
   onStartStandaloneChat: () => void
   onOpenLocalHarnessSession?: (sessionId: string) => void
   onCloseLocalHarnessSession?: (sessionId: string) => void | Promise<void>

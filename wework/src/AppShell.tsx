@@ -3,15 +3,14 @@ import { useSessionTelemetryConsent } from '@/telemetry/sessionConsent'
 import { NotificationTaskSourceProvider } from '@/features/notifications/NotificationTaskSource'
 import { RuntimeInteractionsProvider } from '@/features/notifications/RuntimeInteractionsProvider'
 import { RuntimeInteractionNotice } from '@/features/notifications/RuntimeInteractionNotice'
+import { BrowserAgentApprovalNotice } from '@/features/notifications/BrowserAgentApprovalNotice'
 import { PluginPythonRuntimeNotice } from '@/components/plugins/PluginPythonRuntimeNotice'
 import { INTERACTIONS_PATH } from '@/features/notifications/RuntimeInteractionsContext'
-import {
-  COLLABORATION_EXP_PATH,
-  isCollaborationExpPath,
-} from '@/features/collaboration-exp/collaborationExpFeature'
+import { COLLABORATION_EXP_PATH, isCollaborationExpPath } from '../dsh/ui-collaboration-exp/routing'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { useAuth } from '@/features/auth/useAuth'
-import { RunnerSelectionHost } from '@/features/collaboration/RunnerSelectionHost'
+import { createModelLoadingTrace, logModelLoading } from '@/lib/model-loading-diagnostics'
+import { RunnerUiContext, RunnerSelectionHost } from '@wegent/collaboration'
 import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnership'
 import { RuntimeTaskCloseGuard } from '@/features/workbench/RuntimeTaskCloseGuard'
 import { getWorkbenchBackground, useOptionalAppearance } from '@/features/appearance'
@@ -35,12 +34,11 @@ import { KEYBINDINGS_CHANGED_EVENT } from '@/lib/keybindings'
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
 import { useTranslation } from '@/hooks/useTranslation'
 import { WorkspaceTabsProvider } from '@/features/workspace-tabs/WorkspaceTabsContext'
-import { createWorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
+import { createWorkspaceTab, workspaceTabParams } from '@/features/workspace-tabs/workspaceTabs'
+import { projectSpaceRefFromRoute } from '@/features/todo/projectSpaceRoute'
 import { harnessAppRoute } from '@/features/harness-apps/harnessAppTabs'
 import { useDshClientContext } from '@/features/dsh-runtime/DshClientContext'
-import { type WeworkDshRoute } from '@/features/dsh-runtime/dshRoutes'
-import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
-import { useDshSlotEntries } from '@/features/dsh-runtime/useDshSlotEntries'
+import { useAvailableDshRoutes } from '@/features/dsh-runtime/useAvailableDshRoutes'
 import { deviceSurfaceExtension } from '@extensions/device-surface'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { createAppShellSession } from './appShellSession'
@@ -58,15 +56,18 @@ function browserWorkspaceTabStorageScope(): string {
   return `browser:${window.name}`
 }
 
+const diagnostics = { createModelLoadingTrace, logModelLoading }
 export function AppShell() {
+  const { t } = useTranslation('common')
+  const runnerUi = useMemo(() => ({ t, diagnostics }), [t])
   const { user } = useAuth()
   const connection = useCloudConnection()
   const { key } = resolveWorkbenchOwnership(connection, user)
   return (
-    <>
+    <RunnerUiContext.Provider value={runnerUi}>
       {user && <RunnerSelectionHost key={key} />}
       <AppShellContent />
-    </>
+    </RunnerUiContext.Provider>
   )
 }
 
@@ -78,14 +79,36 @@ function AppShellContent() {
     ? getWorkbenchBackground(appearanceContext.appearance, appearanceContext.resolvedMode)
     : null
   const hasWorkbenchBackground = Boolean(workbenchBackground?.imagePath)
-  const registeredRoutes = useDshSlotEntries<WeworkDshRoute>(WEWORK_DSH_SLOTS.route)
+  const registeredRoutes = useAvailableDshRoutes()
+  const experienceAvailable = registeredRoutes.some(route => route.path === COLLABORATION_EXP_PATH)
   const appPreferences = useAppPreferencesState()
   const telemetryEnabled = useTelemetryEnabled()
   const sessionConsent = useSessionTelemetryConsent()
   const { pathname: path, search } = useCurrentLocation()
+  const assistantPreferenceFailed = path === '/stand-in' && appPreferences?.loadStatus === 'error'
   const { user, isLoading } = useAuth()
   const cloudConnection = useCloudConnection()
   const { key: ownershipKey } = resolveWorkbenchOwnership(cloudConnection, user)
+  const [tabOwner, setTabOwner] = useState({
+    key: ownershipKey,
+    inheritedSearch: null as string | null,
+  })
+  if (tabOwner.key !== ownershipKey) {
+    setTabOwner({ key: ownershipKey, inheritedSearch: path === '/todo' ? search : null })
+  } else if (
+    tabOwner.inheritedSearch !== null &&
+    (path !== '/todo' || tabOwner.inheritedSearch !== search)
+  ) {
+    setTabOwner({ key: ownershipKey, inheritedSearch: null })
+  }
+  let tabSearch = search
+  if (tabOwner.inheritedSearch === search && path === '/todo') {
+    const params = new URLSearchParams(search)
+    if (params.get('projectStore') !== 'local') {
+      params.delete(workspaceTabParams.title)
+      tabSearch = params.toString()
+    }
+  }
   const { activeAppKey, navigateToApp } = useChromeTabs(path)
   const openWeworkForAppshot = useCallback(() => navigateToApp('wework'), [navigateToApp])
   const isElectron = isElectronRuntime()
@@ -132,7 +155,7 @@ function AppShellContent() {
     () => ({
       task: t('workbench.workspace_tab_task', '任务'),
       board: t('workbench.workspace_tab_board', '协作'),
-      agent: t('workbench.workspace_tab_agent', '智能体'),
+      agent: t('workbench.workspace_tab_agent', 'Wegent'),
       auxiliary: t('workbench.workspace_tab_auxiliary', '工作区'),
       auxiliaryRoutes: {
         ...Object.fromEntries(
@@ -142,7 +165,6 @@ function AppShellContent() {
           ])
         ),
         [INTERACTIONS_PATH]: t('interactions.title', '待你处理'),
-        [COLLABORATION_EXP_PATH]: t('workbench.workspace_tab_collaboration_exp', '协作 exp'),
       },
     }),
     [registeredRoutes, t]
@@ -174,7 +196,14 @@ function AppShellContent() {
             return [
               createWorkspaceTab(preference.kind, workspaceTabLabels, {
                 id: preference.id,
-                ...(preference.title ? { title: preference.title } : {}),
+                ...(preference.title &&
+                !(
+                  preference.kind === 'board' &&
+                  projectSpaceRefFromRoute(preference.contentRoute ?? '')?.projectStore ===
+                    'backend'
+                )
+                  ? { title: preference.title }
+                  : {}),
                 ...(preference.contentRoute ? { contentRoute: preference.contentRoute } : {}),
                 fixed: true,
               }),
@@ -186,15 +215,13 @@ function AppShellContent() {
   const startupWorkspaceTabId = useMemo(() => {
     if (!isMainWindow || !appPreferences?.loaded) return undefined
     const visibleFixedTabs = fixedWorkspaceTabs.filter(
-      tab =>
-        appPreferences.preferences.collaborationExperienceEnabled ||
-        !isCollaborationExpPath(tab.contentRoute)
+      tab => experienceAvailable || !isCollaborationExpPath(tab.contentRoute)
     )
     const preferredId = appPreferences.preferences.startupWorkspaceTabId
     return visibleFixedTabs.some(tab => tab.id === preferredId)
       ? preferredId
       : visibleFixedTabs[0]?.id
-  }, [appPreferences, fixedWorkspaceTabs, isMainWindow])
+  }, [appPreferences, experienceAvailable, fixedWorkspaceTabs, isMainWindow])
   const updateImNotificationPresence = useMemo(() => {
     if (!cloudApiBaseUrl || !cloudToken) return undefined
     return createRuntimeWorkApi(
@@ -241,6 +268,7 @@ function AppShellContent() {
         isPopoutWindow,
         isLoading,
         path,
+        assistantPreferenceFailed,
         idleMaintenanceEligible,
         imPresence: {
           enabled: isMainWindow && isElectron && cloudConnection.isConnected,
@@ -266,6 +294,7 @@ function AppShellContent() {
       isPopoutWindow,
       isLoading,
       path,
+      assistantPreferenceFailed,
       idleMaintenanceEligible,
       cloudConnection.isConnected,
       updateImNotificationPresence,
@@ -309,7 +338,7 @@ function AppShellContent() {
     return (
       <CodexHomeInitializer>
         <LocalRuntimeInitializer startupReady={false}>
-          <div className="flex h-dvh flex-col">
+          <div className="flex h-dvh flex-col" data-testid="workbench-startup">
             <MacOSTitleBarDragRegion className="h-10 shrink-0" />
             <LocalRuntimeNotice />
           </div>
@@ -350,7 +379,7 @@ function AppShellContent() {
     <NotificationTaskSourceProvider key={ownershipKey}>
       <WorkspaceTabsProvider
         pathname={path}
-        search={search}
+        search={tabSearch}
         storageScope={
           isMainWindow ? `${workspaceTabStorageScope}:${ownershipKey}` : workspaceTabStorageScope
         }
@@ -359,11 +388,7 @@ function AppShellContent() {
         startupTabId={startupWorkspaceTabId}
         restoreSessionTabs={!isMainWindow}
         retainedTabPaths={isMainWindow ? COLLABORATION_EXP_TAB_PATHS : undefined}
-        hiddenTabPaths={
-          appPreferences?.preferences.collaborationExperienceEnabled
-            ? undefined
-            : COLLABORATION_EXP_TAB_PATHS
-        }
+        hiddenTabPaths={experienceAvailable ? undefined : COLLABORATION_EXP_TAB_PATHS}
       >
         <RuntimeInteractionsProvider accountKey={ownershipKey}>
           <div
@@ -400,6 +425,7 @@ function AppShellContent() {
             </div>
             {!isPopoutWindow && <WeworkDevInstanceBadge />}
             {!isPopoutWindow && !isWorkspaceWindow && <RuntimeInteractionNotice />}
+            {isElectron && !isPopoutWindow && !isWorkspaceWindow && <BrowserAgentApprovalNotice />}
             {isElectron && !isPopoutWindow && !isWorkspaceWindow && <PluginPythonRuntimeNotice />}
           </div>
         </RuntimeInteractionsProvider>

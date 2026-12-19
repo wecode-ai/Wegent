@@ -97,7 +97,11 @@ coverage/
 
 # claude
 .claude/
-!.claude/settings.json
+!/.claude/
+/.claude/*
+!/.claude/agents/
+/.claude/agents/*
+!/.claude/agents/performance-review.md
 .gstack/
 .history
 .omo/
@@ -117,6 +121,7 @@ executor/target/
 wework/src-tauri/
 wework/resources/binaries/
 backend-rs/init_data/plugins/wegent-sites/
+backend-rs/init_data/bundled-plugins/
 backend-rs/init_data/plugins/weibo-miniapp-h5-develop-agent/
 docs/superpowers/
 # Local architecture records must never be published.

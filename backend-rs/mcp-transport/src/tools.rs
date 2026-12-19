@@ -51,6 +51,8 @@ pub enum ParamKind {
     Bool,
     /// `list[int]`
     ListOfInt,
+    /// `list[str]`
+    ListOfStr,
     /// A pydantic model annotation (`python_type` in the decorator entry).
     Model(&'static str),
     /// `list[<pydantic model>]`.
@@ -70,7 +72,9 @@ impl ParamKind {
             Self::Str => "string",
             Self::Int => "integer",
             Self::Bool => "boolean",
-            Self::ListOfInt | Self::ListOfModel(_) | Self::ListOfObject => "array",
+            Self::ListOfInt | Self::ListOfStr | Self::ListOfModel(_) | Self::ListOfObject => {
+                "array"
+            }
             Self::Model(_) | Self::Object => "object",
         }
     }
@@ -83,6 +87,7 @@ impl ParamKind {
             Self::Bool => json!({ "type": "boolean" }),
             // pydantic emits `items` before `type` for array members.
             Self::ListOfInt => json!({ "items": { "type": "integer" }, "type": "array" }),
+            Self::ListOfStr => json!({ "items": { "type": "string" }, "type": "array" }),
             Self::ListOfModel(name) => {
                 json!({ "items": { "$ref": format!("#/$defs/{name}") }, "type": "array" })
             }
@@ -346,6 +351,13 @@ mod tests {
             required: true,
             default: None,
         },
+        Param {
+            name: "references",
+            kind: ParamKind::ListOfStr,
+            description: "String references",
+            required: false,
+            default: None,
+        },
     ];
 
     static TOOL: Tool = Tool {
@@ -364,7 +376,8 @@ mod tests {
              name (string, required): Name text\n    \
              limit (integer, optional) [default: 10]: Maximum count\n    \
              flag (boolean, optional)\n    \
-             entries (array, required): Free-form entries\n\n\
+             entries (array, required): Free-form entries\n    \
+             references (array, optional): String references\n\n\
              Returns:\n    JSON string with the following structure:"
         );
     }
@@ -398,6 +411,18 @@ mod tests {
                 "items": { "additionalProperties": true, "type": "object" },
                 "title": "Entries",
                 "type": "array"
+            })
+        );
+        // `Optional[list[str]]` keeps the string item schema inside `anyOf`.
+        assert_eq!(
+            schema["properties"]["references"],
+            json!({
+                "anyOf": [
+                    { "items": { "type": "string" }, "type": "array" },
+                    { "type": "null" }
+                ],
+                "default": null,
+                "title": "References"
             })
         );
     }

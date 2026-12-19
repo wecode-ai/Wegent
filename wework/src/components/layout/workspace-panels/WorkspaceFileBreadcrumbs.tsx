@@ -1,6 +1,9 @@
 import type { MenuPosition } from '@/components/common/ActionMenu'
+import { Tooltip } from '@/components/ui/tooltip'
+import { cn } from '@/lib/utils'
 import type { WorkspaceFileApi, WorkspaceFileEntry, WorkspaceTarget } from '@/types/workspace-files'
 import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/controls/Popover'
+import { controlPopupSurface } from '@wegent/collaboration/controls/recipes'
 import { ChevronRight } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import { WorkspaceDirectoryPicker } from './WorkspaceDirectoryPicker'
@@ -56,50 +59,57 @@ export function WorkspaceFileBreadcrumbs({
                   )
                 }}
               >
-                <PopoverTrigger
-                  render={
-                    <button
-                      type="button"
-                      data-testid={
-                        file
-                          ? 'workspace-file-name-button'
-                          : `workspace-file-breadcrumb-${crumb.path}`
-                      }
-                      title={crumb.path}
-                      onContextMenu={event => {
-                        event.preventDefault()
-                        event.stopPropagation()
-                        onPathContextMenu(crumb.path, !file, {
-                          left: event.clientX,
-                          top: event.clientY,
-                        })
-                      }}
-                      onKeyDown={event => {
-                        if (
-                          !(event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))
-                        )
-                          return
-                        event.preventDefault()
-                        event.stopPropagation()
-                        const rect = event.currentTarget.getBoundingClientRect()
-                        onPathContextMenu(crumb.path, !file, { left: rect.left, top: rect.bottom })
-                      }}
-                      className="flex h-7 shrink-0 items-center whitespace-nowrap rounded px-1 text-sm hover:bg-muted data-[open]:bg-muted focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-primary"
-                    />
-                  }
-                >
-                  <span
-                    className={
-                      file
-                        ? 'font-medium text-text-primary'
-                        : index === 0
-                          ? 'text-text-primary'
-                          : undefined
+                <Tooltip label={crumb.path} onlyWhenTruncated="not-full">
+                  <PopoverTrigger
+                    render={
+                      <button
+                        type="button"
+                        data-testid={
+                          file
+                            ? 'workspace-file-name-button'
+                            : `workspace-file-breadcrumb-${crumb.path}`
+                        }
+                        onContextMenu={event => {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          onPathContextMenu(crumb.path, !file, {
+                            left: event.clientX,
+                            top: event.clientY,
+                          })
+                        }}
+                        onKeyDown={event => {
+                          if (
+                            !(
+                              event.key === 'ContextMenu' ||
+                              (event.shiftKey && event.key === 'F10')
+                            )
+                          )
+                            return
+                          event.preventDefault()
+                          event.stopPropagation()
+                          const rect = event.currentTarget.getBoundingClientRect()
+                          onPathContextMenu(crumb.path, !file, {
+                            left: rect.left,
+                            top: rect.bottom,
+                          })
+                        }}
+                        className="flex h-11 shrink-0 items-center whitespace-nowrap rounded-md px-1.5 text-sm hover:bg-muted data-[open]:bg-muted focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus md:h-7"
+                      />
                     }
                   >
-                    {crumb.label}
-                  </span>
-                </PopoverTrigger>
+                    <span
+                      className={
+                        file
+                          ? 'font-medium text-text-primary'
+                          : index === 0
+                            ? 'text-text-primary'
+                            : undefined
+                      }
+                    >
+                      {crumb.label}
+                    </span>
+                  </PopoverTrigger>
+                </Tooltip>
                 <>
                   <PopoverContent
                     data-testid={
@@ -109,7 +119,10 @@ export function WorkspaceFileBreadcrumbs({
                     align="start"
                     sideOffset={1}
                     collisionPadding={8}
-                    className="z-popover h-80 max-h-[var(--available-height)] w-80 max-w-[calc(100vw-1rem)] rounded-lg border border-border bg-popover p-1 text-text-primary shadow-sm outline-none"
+                    className={cn(
+                      controlPopupSurface,
+                      'h-80 max-h-[var(--available-height)] w-80 max-w-[calc(100vw-1rem)] p-1'
+                    )}
                   >
                     <WorkspaceDirectoryPicker
                       directoryPath={crumb.directoryPath}

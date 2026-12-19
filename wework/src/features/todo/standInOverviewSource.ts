@@ -5,8 +5,10 @@ import {
   type StandInSourceConnection,
 } from '@/api/personalStandIn'
 import type { StandInExecutorApi, StandInProposal } from '@/api/standIn'
-import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
-import type { RuntimeTaskAddress } from '@/types/api'
+import { getStandInErrorMessage, reportStandInError } from '@/lib/stand-in-error-message'
+import type { DeviceInfo, RuntimeTaskAddress } from '@/types/api'
+import { PersonalAssistantDefinitionSaveError } from './personalAssistantDeviceSettings'
+import { resolveStandInProposal } from './resolveStandInProposal'
 
 export type StandInOverviewProfile = 'primary' | 'role' | 'create' | 'memory' | null
 interface OverviewObservation {
@@ -14,31 +16,37 @@ interface OverviewObservation {
   userId: number
   deviceId?: string
   active: boolean
+  pollProposals?: boolean
   saved: PersonalStandInSettings | null | undefined
   settingsRequestKey?: string
+  onSettingsRequestOpened?(key: string): void
   initialProfileId?: string
   entryRequestKey?: number
   entryRoute: string
   primaryDeviceId?: string
+  devices?: DeviceInfo[]
+  onBindPrimaryDevice?(deviceId: string): Promise<void>
   onSelectLocation?(deviceId: string): void
   onOpenTask?(address: RuntimeTaskAddress): Promise<void> | void
   requestLeave(action: () => void): void
   reload(): void
   refreshInbox(): void
-  setDraft(value: PersonalStandInSettings): void
   rememberProfileTrigger(): void
   closeReview(): void
   closeDetails(): void
+  clearConversationSelection(): void
+  openCreateChooser(): void
 }
 interface OverviewSnapshot {
+  entryRequestKey?: number
   roleId?: string
   profile: StandInOverviewProfile
   calendarRequest: number
   focusRequest: number
-  exampleDraft?: { id: number; text: string }
+  exampleDraft?: { id: number; text: string; roleId?: string }
   proposal: StandInProposal | null
   proposalError: string | null
-  proposalSaveError: { id: string; message: string } | null
+  proposalSaveError: { id: string; message: string; appliedLocally?: boolean } | null
   resolving: boolean
   retryingSources: ReadonlySet<string>
   resolvedProposal: {
@@ -60,6 +68,7 @@ export function createStandInOverviewSource(initial: {
   entryRequestKey?: number
 }) {
   let snapshot: OverviewSnapshot = {
+    entryRequestKey: initial.entryRequestKey,
     roleId: initial.roleId,
     profile: initial.profile,
     calendarRequest: initial.calendarRequest,
@@ -73,14 +82,12 @@ export function createStandInOverviewSource(initial: {
   }
   const listeners = new Set<() => void>()
   let observation: OverviewObservation | undefined
-  let settingsRequest = initial.settingsRequestKey
-  let entryRequest = initial.entryRequestKey
+  let settingsRequest: string | undefined
   let generation = 0
   let operation = 0
   let scopeRevision = 0
   const retries = new Map<string, number>()
   let exampleSequence = 0
-  let pressedInPanel = false
   let timer: ReturnType<typeof setTimeout> | undefined
   let releaseSettings: (() => void) | undefined
   let feed:
@@ -131,7 +138,7 @@ export function createStandInOverviewSource(initial: {
       userId: owner.userId,
       deviceId: owner.deviceId,
       roleId: snapshot.roleId,
-      active: owner.active,
+      active: owner.active && owner.pollProposals !== false,
     }
     if (
       feed &&
@@ -168,6 +175,7 @@ export function createStandInOverviewSource(initial: {
           }
         : {}),
       ...(!next.active ? { focusRequest: 0 } : {}),
+      ...(owner.pollProposals === false ? { proposal: null, proposalError: null } : {}),
       ...(changedOwner ? { resolvedProposal: null } : {}),
     })
     if (!next.active || !next.api || !next.deviceId) return
@@ -177,12 +185,27 @@ export function createStandInOverviewSource(initial: {
         const proposal = await next.api!.proposal(next.userId, next.deviceId!, next.roleId)
         if (generation === revision && listeners.size)
           publish({
-            proposal: proposal && !settled.has(proposal.id) ? proposal : null,
+            proposal:
+              proposal && !settled.has(proposal.id)
+                ? {
+                    ...proposal,
+                    createdAt:
+                      proposal.createdAt ??
+                      (snapshot.proposal?.id === proposal.id
+                        ? snapshot.proposal.createdAt
+                        : undefined) ??
+                      new Date().toISOString(),
+                  }
+                : null,
             proposalError: null,
           })
       } catch (cause) {
-        if (generation === revision && listeners.size)
-          publish({ proposalError: getStandInErrorMessage(cause) })
+        if (generation === revision && listeners.size) {
+          reportStandInError('load_proposal', cause, next.deviceId)
+          publish({
+            proposalError: getStandInErrorMessage(cause, 'load_assistant_proposal_failed'),
+          })
+        }
       } finally {
         if (generation === revision && listeners.size) timer = setTimeout(poll, 3000)
       }
@@ -227,6 +250,7 @@ export function createStandInOverviewSource(initial: {
           current.onSelectLocation(current.primaryDeviceId)
           return
         }
+        current.clearConversationSelection()
         setRoleId(undefined)
         current.closeDetails()
         setCalendarRequest(0)
@@ -240,34 +264,57 @@ export function createStandInOverviewSource(initial: {
         observation!.rememberProfileTrigger()
         setProfile(snapshot.roleId ? 'role' : 'primary')
       })
+    } else if (new URLSearchParams(search).get('view') === 'create') {
+      owner.requestLeave(() => {
+        if (!ownsScope(owner)) return
+        const current = observation!
+        current.clearConversationSelection()
+        current.closeDetails()
+        setCalendarRequest(0)
+        setRoleId(undefined)
+        setProfile(null)
+        current.openCreateChooser()
+      })
     }
   }
   const consumeRequests = () => {
     const owner = observation!
-    if (settingsRequest !== owner.settingsRequestKey) {
-      settingsRequest = owner.settingsRequestKey
-      if (settingsRequest) {
+    const request = owner.settingsRequestKey
+    if (settingsRequest !== request) {
+      settingsRequest = request
+      if (request) {
         const roleId = owner.initialProfileId === '@primary' ? undefined : owner.initialProfileId
         const profile = owner.initialProfileId === '@primary' ? 'primary' : 'role'
-        if (snapshot.profile !== profile || snapshot.roleId !== roleId)
+        if (snapshot.profile === profile && snapshot.roleId === roleId) {
+          if (request !== initial.settingsRequestKey) owner.clearConversationSelection()
+          owner.onSettingsRequestOpened?.(request)
+        } else {
           owner.requestLeave(() => {
-            if (!ownsScope(owner)) return
+            const current = observation!
+            if (!ownsScope(owner) || current.settingsRequestKey !== request) return
+            current.clearConversationSelection()
             setRoleId(roleId)
-            observation!.rememberProfileTrigger()
+            current.rememberProfileTrigger()
             setProfile(profile)
+            current.onSettingsRequestOpened?.(request)
           })
+        }
       }
     }
-    if (owner.active && entryRequest !== owner.entryRequestKey) {
-      entryRequest = owner.entryRequestKey
-      if (entryRequest !== undefined) requestNavigation(owner.entryRoute)
+    if (owner.active && snapshot.entryRequestKey !== owner.entryRequestKey) {
+      if (owner.entryRequestKey !== undefined) requestNavigation(owner.entryRoute)
+      publish({ entryRequestKey: owner.entryRequestKey })
     }
   }
-  const resolveProposal = async (accept: boolean) => {
+  const resolveProposal = async (
+    accept: boolean,
+    options?: { discardPartialTransfer?: boolean }
+  ) => {
     const owner = observation
     const proposal = snapshot.proposal
     if (
       !owner?.api ||
+      owner.pollProposals === false ||
       !owner.deviceId ||
       !owner.saved ||
       !proposal ||
@@ -278,12 +325,17 @@ export function createStandInOverviewSource(initial: {
     const revision = ++operation
     publish({ resolving: true, proposalSaveError: null })
     try {
-      const applied = await owner.api.resolveProposal(
-        owner.userId,
-        owner.deviceId,
-        proposal.id,
-        accept
-      )
+      const outcome = await resolveStandInProposal({
+        api: owner.api,
+        userId: owner.userId,
+        deviceId: owner.deviceId,
+        proposal,
+        accept,
+        devices: owner.devices,
+        onBindPrimaryDevice: owner.onBindPrimaryDevice,
+        discardPartialTransfer: options?.discardPartialTransfer,
+        currentPrimaryDeviceId: owner.primaryDeviceId,
+      })
       if (operation !== revision || !ownsScope(owner)) return
       settled.add(proposal.id)
       publish({
@@ -291,7 +343,7 @@ export function createStandInOverviewSource(initial: {
         resolvedProposal: {
           proposal: {
             ...proposal,
-            settings: accept ? applied : proposal.settings,
+            settings: accept ? outcome.saved : proposal.settings,
             status: accept ? 'accepted' : 'rejected',
           },
           previous: owner.saved,
@@ -300,9 +352,22 @@ export function createStandInOverviewSource(initial: {
       })
       observation?.closeReview()
       observation?.reload()
+      return outcome
     } catch (cause) {
-      if (operation === revision && ownsScope(owner))
-        publish({ proposalSaveError: { id: proposal.id, message: getStandInErrorMessage(cause) } })
+      if (operation === revision && ownsScope(owner)) {
+        const refreshed = await owner.api
+          .proposal(owner.userId, owner.deviceId, snapshot.roleId)
+          .catch(() => snapshot.proposal)
+        if (operation === revision && ownsScope(owner))
+          publish({
+            proposal: refreshed,
+            proposalSaveError: {
+              id: proposal.id,
+              message: getStandInErrorMessage(cause),
+              appliedLocally: cause instanceof PersonalAssistantDefinitionSaveError,
+            },
+          })
+      }
     } finally {
       if (operation === revision && ownsScope(owner)) publish({ resolving: false })
     }
@@ -321,7 +386,6 @@ export function createStandInOverviewSource(initial: {
             value.userId === current.userId &&
             value.executionDeviceId === current.deviceId
           ) {
-            current.setDraft(value)
             current.reload()
           }
         })
@@ -385,15 +449,8 @@ export function createStandInOverviewSource(initial: {
     ) {
       publish({ exampleDraft: typeof value === 'function' ? value(snapshot.exampleDraft) : value })
     },
-    draftExample: (text: string) => publish({ exampleDraft: { id: ++exampleSequence, text } }),
-    pressPanel: (inside: boolean) => {
-      pressedInPanel = inside
-    },
-    consumeBackdropClick: () => {
-      const inside = pressedInPanel
-      pressedInPanel = false
-      return !inside
-    },
+    draftExample: (text: string) =>
+      publish({ exampleDraft: { id: ++exampleSequence, text, roleId: snapshot.roleId } }),
   }
 }
 

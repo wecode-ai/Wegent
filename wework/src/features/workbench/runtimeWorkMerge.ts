@@ -113,18 +113,18 @@ function mergeRuntimeProjects(
   const targets = new Map<string, Set<ProjectGroup>>()
   for (const group of groups.values()) {
     for (const { work } of group.native) {
-      if (!work.project.key) continue
-      const owner = work.project.stateDeviceId ?? work.deviceWorkspaces[0]?.deviceId ?? ''
-      addGroupIndex(
-        targets,
-        runtimeProjectTargetKey(
-          owner,
-          work.project.key,
-          devices,
-          getLocalRuntimeSourceIdentity(work.project)
-        ),
-        group
-      )
+      const owner = nativeProjectDeviceId(work)
+      const localSource = getLocalRuntimeSourceIdentity(work.project)
+      const { key, ownerProjectKey } = work.project
+      if (key)
+        addGroupIndex(targets, runtimeProjectTargetKey(owner, key, devices, localSource), group)
+      if (ownerProjectKey && ownerProjectKey !== key) {
+        addGroupIndex(
+          targets,
+          runtimeProjectTargetKey(owner, ownerProjectKey, devices, localSource),
+          group
+        )
+      }
     }
   }
   for (const entry of references) {
@@ -181,8 +181,16 @@ function nativeProjectIdentity(work: RuntimeProjectWork, devices: WorkbenchDevic
   if (workspace && isRuntimeDirectoryProject(work)) {
     return `directory:${runtimeWorkspaceLocationKey(workspace, devices)}`
   }
-  const owner = work.project.stateDeviceId ?? workspace?.deviceId ?? ''
-  return `project:${runtimeProjectTargetKey(owner, work.project.key, devices, getLocalRuntimeSourceIdentity(work.project))}`
+  return `project:${runtimeProjectTargetKey(nativeProjectDeviceId(work), work.project.ownerProjectKey ?? work.project.key, devices, getLocalRuntimeSourceIdentity(work.project))}`
+}
+
+function nativeProjectDeviceId(work: RuntimeProjectWork): string {
+  return (
+    work.project.ownerDeviceId ??
+    work.project.stateDeviceId ??
+    work.deviceWorkspaces[0]?.deviceId ??
+    ''
+  )
 }
 
 function addGroupIndex(index: Map<string, Set<ProjectGroup>>, key: string, group: ProjectGroup) {
@@ -238,14 +246,16 @@ function mergeProjectGroup(
   }
   if (descriptor) {
     const reference = getRuntimeProjectReference(descriptor)!
-    const ownerProjectKey = reference.projectKey ?? (native.length ? first.project.key : null)
+    const ownerProjectKey =
+      first.project.ownerProjectKey ??
+      reference.projectKey ??
+      (native.length ? first.project.key : null)
     project = {
       ...project,
       id: descriptor.project.id ?? project.id ?? runtimeProjectUiId(project),
       ...(ownerProjectKey
         ? {
-            ownerDeviceId:
-              descriptor.project.ownerDeviceId ?? first.project.ownerDeviceId ?? reference.hostId,
+            ownerDeviceId: native.length ? nativeProjectDeviceId(first) : reference.hostId,
             ownerProjectKey,
           }
         : {}),
@@ -386,9 +396,8 @@ function indexPrimaryPinStates(
   const addWorkspace = (workspace: RuntimeDeviceWorkspace) => {
     const canonicalWorkspace = canonicalizeRuntimeWorkspace(workspace, devices)
     canonicalWorkspace.tasks.forEach(task => {
-      runtimeTaskProjectionAliases(canonicalWorkspace, task).forEach(alias => {
-        if (!states.has(alias)) states.set(alias, task)
-      })
+      const key = runtimeTaskProjectionKey(canonicalWorkspace, task)
+      if (!states.has(key)) states.set(key, task)
     })
   }
 
@@ -404,9 +413,7 @@ function applyPrimaryPinStates(
   return workspaces.map(workspace => {
     let changed = false
     const tasks = workspace.tasks.map(task => {
-      const primaryTask = [...runtimeTaskProjectionAliases(workspace, task)]
-        .map(alias => primaryPinStates.get(alias))
-        .find((candidate): candidate is RuntimeTaskSummary => Boolean(candidate))
+      const primaryTask = primaryPinStates.get(runtimeTaskProjectionKey(workspace, task))
       if (!primaryTask) return task
       const nextTask = preservePrimaryPinState(primaryTask, task)
       changed ||= nextTask !== task
@@ -422,69 +429,49 @@ function preservePrimaryPinState(
 ): RuntimeTaskSummary {
   if (typeof primaryTask.pinned !== 'boolean') return selectedTask
 
+  // An optimistic pin keeps the selected snapshot's order until the executor confirms it.
+  const pinnedOrder = primaryTask.pinned
+    ? (primaryTask.pinnedOrder ?? (selectedTask.pinned ? selectedTask.pinnedOrder : undefined))
+    : undefined
+  if (primaryTask.pinned === selectedTask.pinned && pinnedOrder === selectedTask.pinnedOrder)
+    return selectedTask
   const task = { ...selectedTask, pinned: primaryTask.pinned }
-  if (primaryTask.pinned && primaryTask.pinnedOrder != null) {
-    task.pinnedOrder = primaryTask.pinnedOrder
-  } else if (primaryTask.pinned && selectedTask.pinned && selectedTask.pinnedOrder != null) {
-    // An optimistic pin has no order until the executor confirms it. Keep the
-    // selected snapshot's confirmed order instead of making the row jump.
-    task.pinnedOrder = selectedTask.pinnedOrder
-  } else {
-    delete task.pinnedOrder
-  }
+  if (pinnedOrder != null) task.pinnedOrder = pinnedOrder
+  else delete task.pinnedOrder
   return task
-}
-
-interface RuntimeTaskProjection {
-  workspace: RuntimeDeviceWorkspace
-  task: RuntimeTaskSummary
-  aliases: Set<string>
 }
 
 function dedupeRuntimeTaskProjections(
   projects: RuntimeProjectWork[],
   chats: RuntimeDeviceWorkspace[]
 ): Pick<RuntimeWorkListResponse, 'projects' | 'chats'> {
-  const winners = new Set<RuntimeTaskProjection>()
-  const winnersByAlias = new Map<string, RuntimeTaskProjection>()
+  const winners = new Map<string, RuntimeTaskSummary>()
   const metadata = new Map<RuntimeTaskSummary, RuntimeTaskSummary>()
   const workspaces = [...projects.flatMap(project => project.deviceWorkspaces), ...chats]
 
   workspaces.forEach(workspace => {
     workspace.tasks.forEach(task => {
-      const aliases = runtimeTaskProjectionAliases(workspace, task)
-      const matches = new Set(
-        [...aliases]
-          .map(alias => winnersByAlias.get(alias))
-          .filter((projection): projection is RuntimeTaskProjection => Boolean(projection))
-      )
-      const candidate = { workspace, task, aliases }
-      const winner = [...matches, candidate].reduce((current, projection) => {
-        const replace = shouldReplaceRuntimeTaskProjection(current.task, projection.task)
-        const winner = replace ? projection : current
-        const other = replace ? current : projection
-        metadata.set(
-          winner.task,
-          mergeRuntimeTaskSnapshotMetadata(
-            metadata.get(winner.task) ?? winner.task,
-            metadata.get(other.task) ?? other.task
-          )
+      const key = runtimeTaskProjectionKey(workspace, task)
+      const current = winners.get(key)
+      if (!current) {
+        winners.set(key, task)
+        return
+      }
+      const replace = shouldReplaceRuntimeTaskProjection(current, task)
+      const winner = replace ? task : current
+      const other = replace ? current : task
+      winners.set(key, winner)
+      metadata.set(
+        winner,
+        mergeRuntimeTaskSnapshotMetadata(
+          metadata.get(winner) ?? winner,
+          metadata.get(other) ?? other
         )
-        return winner
-      })
-      const mergedAliases = new Set([
-        ...aliases,
-        ...[...matches].flatMap(projection => [...projection.aliases]),
-      ])
-
-      matches.forEach(projection => winners.delete(projection))
-      winner.aliases = mergedAliases
-      winners.add(winner)
-      mergedAliases.forEach(alias => winnersByAlias.set(alias, winner))
+      )
     })
   })
 
-  const winningTasks = new Set([...winners].map(projection => projection.task))
+  const winningTasks = new Set(winners.values())
   const retainWinningTasks = (workspace: RuntimeDeviceWorkspace): RuntimeDeviceWorkspace | null => {
     const inputTaskCount = workspace.tasks.length
     const tasks = workspace.tasks
@@ -520,11 +507,11 @@ function dedupeRuntimeTaskProjections(
   }
 }
 
-function runtimeTaskProjectionAliases(
+function runtimeTaskProjectionKey(
   workspace: RuntimeDeviceWorkspace,
   task: RuntimeTaskSummary
-): Set<string> {
-  return new Set([`${task.taskId}\0device:${workspace.deviceId}`])
+): string {
+  return `${task.taskId}\0device:${workspace.deviceId}`
 }
 
 function countWorkspaceTasks(workspaces: RuntimeDeviceWorkspace[]): number {

@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils'
 import {
   findWorkbenchDevice,
   getExecutorOfflineDeviceId,
+  getWorkbenchDeviceDisplayName,
   getWorkbenchDeviceUnavailableDisplayName,
   isWorkbenchDeviceOnline,
 } from '@/lib/workbench-device'
@@ -12,8 +13,9 @@ import type { DeviceInfo } from '@/types/api'
 import type { EnvironmentInfo } from '@/types/environment'
 import { useDeadlineExpired } from '@wegent/collaboration/clock'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Check, Cloud, Copy, FolderOpen, Laptop, Server } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { Check, CircleAlert, Cloud, Copy, FolderOpen, Laptop, Server } from 'lucide-react'
+import { memo, useRef, useState } from 'react'
+import { Tooltip } from '@/components/ui/tooltip'
 
 const COPIED_PATH_DURATION_MS = 2000
 
@@ -30,7 +32,7 @@ function normalizeWorkspacePathForComparison(workspacePath: string): string {
   return /^(?:[A-Za-z]:|\/\/)/.test(normalizedPath) ? normalizedPath.toLowerCase() : normalizedPath
 }
 
-export function EnvironmentSummaryOverview({
+export const EnvironmentSummaryOverview = memo(function EnvironmentSummaryOverview({
   devices,
   info,
 }: {
@@ -38,13 +40,16 @@ export function EnvironmentSummaryOverview({
   info: EnvironmentInfo
 }) {
   const { t } = useTranslation('common')
-  const [copyReceipt, setCopyReceipt] = useState<{ path: string; deadline: number } | null>(null)
+  const [copyReceipt, setCopyReceipt] = useState<{
+    path: string
+    status: 'copied' | 'failed'
+    deadline?: number
+  } | null>(null)
   const copyExpired = useDeadlineExpired(copyReceipt?.deadline)
-  const copiedWorkspacePath = copyExpired ? null : copyReceipt?.path
+  const feedback = copyExpired ? null : copyReceipt
   const copyRequest = useRef(0)
   const executionDeviceId = info.executionDeviceId ?? info.deviceId
   const device = executionDeviceId ? findWorkbenchDevice(devices, executionDeviceId) : undefined
-  const deviceName = device?.name?.trim() || ''
   const executionLabel =
     info.executionTarget === 'cloud'
       ? t('workbench.environment_cloud_device')
@@ -53,7 +58,12 @@ export function EnvironmentSummaryOverview({
         : t('workbench.environment_local', '本地')
   const executionTargetLabel = t('workbench.environment_execution_target')
   const deviceLabel = t('workbench.environment_device')
-  const deviceDisplayName = deviceName || t('workbench.environment_device_unknown')
+  const deviceDisplayName =
+    getWorkbenchDeviceDisplayName(
+      device ?? null,
+      null,
+      t('workbench.runtime_config_current_device_source')
+    ).trim() || t('workbench.environment_device_unknown')
   const executorDisplayName =
     info.executionTarget === 'cloud' && !isWorkbenchDeviceOnline(device ?? null)
       ? getWorkbenchDeviceUnavailableDisplayName(device ?? null) || deviceDisplayName
@@ -91,9 +101,18 @@ export function EnvironmentSummaryOverview({
 
   async function handleCopyWorkspacePath(workspacePath: string) {
     const request = ++copyRequest.current
-    await copyTextToClipboard(workspacePath)
-    if (request !== copyRequest.current) return
-    setCopyReceipt(() => ({ path: workspacePath, deadline: Date.now() + COPIED_PATH_DURATION_MS }))
+    try {
+      await copyTextToClipboard(workspacePath)
+      if (request === copyRequest.current) {
+        setCopyReceipt(() => ({
+          path: workspacePath,
+          status: 'copied',
+          deadline: Date.now() + COPIED_PATH_DURATION_MS,
+        }))
+      }
+    } catch {
+      if (request === copyRequest.current) setCopyReceipt({ path: workspacePath, status: 'failed' })
+    }
   }
 
   return (
@@ -106,7 +125,9 @@ export function EnvironmentSummaryOverview({
         className="flex w-full min-w-0 flex-col gap-1"
       >
         {workspacePaths.map((workspacePath, index) => {
-          const copied = copiedWorkspacePath === workspacePath
+          const copied = feedback?.path === workspacePath && feedback.status === 'copied'
+          const failed = feedback?.path === workspacePath && feedback.status === 'failed'
+          const failureLabel = failed ? ` · ${t('workbench.environment_copy_failed')}` : ''
           return (
             <div
               key={workspacePath}
@@ -123,9 +144,9 @@ export function EnvironmentSummaryOverview({
                     : `environment-workspace-root-button-${index}`
                 }
                 onClick={() => void handleCopyWorkspacePath(workspacePath)}
-                title={workspacePath}
-                aria-label={`${t('workbench.environment_workspace_path')} · ${workspacePath}`}
-                className="flex min-h-11 min-w-0 flex-1 items-start gap-1 rounded text-left hover:text-text-primary md:min-h-0"
+                tooltip={`${workspacePath}${failureLabel}`}
+                aria-label={`${t('workbench.environment_workspace_path')} · ${workspacePath}${failureLabel}`}
+                className="-mx-1.5 -my-1 flex min-h-11 min-w-0 flex-1 items-start gap-2 rounded-lg px-1.5 py-1 text-left hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:min-h-7"
               >
                 <span className="sr-only">{t('workbench.environment_workspace_path')}</span>
                 <span
@@ -134,7 +155,7 @@ export function EnvironmentSummaryOverview({
                       ? 'environment-workspace-path'
                       : `environment-workspace-root-${index}`
                   }
-                  className="min-w-0 flex-1 truncate text-sm font-medium text-text-primary"
+                  className="min-w-0 flex-1 truncate text-sm font-medium leading-5 text-text-primary"
                 >
                   {compactWorkspacePath(workspacePath)}
                 </span>
@@ -145,38 +166,53 @@ export function EnvironmentSummaryOverview({
                       : `environment-workspace-root-copy-icon-${index}`
                   }
                   className={cn(
-                    'mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center',
+                    'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center',
                     copied ? 'text-success wework:text-green-500' : 'text-text-muted'
                   )}
                   aria-hidden="true"
                 >
-                  {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copied ? (
+                    <Check
+                      data-testid="environment-workspace-copy-success-icon"
+                      className="h-3.5 w-3.5"
+                    />
+                  ) : failed ? (
+                    <CircleAlert className="h-3.5 w-3.5 text-destructive" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
                 </span>
-                {copied && (
+                {(copied || failed) && (
                   <span role="status" className="sr-only">
-                    {t('workbench.environment_copied')}
+                    {t(
+                      failed ? 'workbench.environment_copy_failed' : 'workbench.environment_copied'
+                    )}
                   </span>
                 )}
               </ControlButton>
             </div>
           )
         })}
-        <div
-          data-testid="environment-execution-target-row"
-          title={`${executionTargetLabel} · ${executionLabel}; ${deviceTitle}`}
-          className="flex h-7 min-w-0 items-center gap-2 text-xs text-text-secondary"
+        <Tooltip
+          label={`${executionTargetLabel} · ${executionLabel}; ${deviceTitle}`}
+          onlyWhenTruncated="not-full"
         >
-          <ExecutorIcon className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
-          <span className="sr-only">
-            {executionTargetLabel} · {executionLabel} ·{' '}
-          </span>
-          <div data-testid="environment-device-button" className="min-w-0 truncate">
-            <span className="sr-only">{deviceLabel}</span>
-            <span data-testid="environment-device-name" className="whitespace-nowrap">
-              {executorDisplayName}
+          <div
+            data-testid="environment-execution-target-row"
+            className="flex h-7 min-w-0 items-center gap-2 text-xs text-text-secondary"
+          >
+            <ExecutorIcon className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
+            <span className="sr-only">
+              {executionTargetLabel} · {executionLabel} ·{' '}
             </span>
+            <div data-testid="environment-device-button" className="min-w-0 truncate">
+              <span className="sr-only">{deviceLabel}</span>
+              <span data-testid="environment-device-name" className="whitespace-nowrap">
+                {executorDisplayName}
+              </span>
+            </div>
           </div>
-        </div>
+        </Tooltip>
       </section>
       {displayError && (
         <p
@@ -188,4 +224,4 @@ export function EnvironmentSummaryOverview({
       )}
     </>
   )
-}
+})

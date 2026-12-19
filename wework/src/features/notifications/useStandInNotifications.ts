@@ -16,7 +16,7 @@ export function useStandInNotifications(
   inbox: WeworkInbox | null,
   source: TaskSource | null,
   accountKey: string,
-  enabled: boolean,
+  inAppEnabled: boolean,
   systemEnabled = false,
   userId: number | null = null
 ) {
@@ -26,14 +26,16 @@ export function useStandInNotifications(
     () => createStandInNotificationSource(storageKey, accountKey),
     [storageKey, accountKey]
   )
-  const assignments = useStandInAssignmentTasks(inbox, source, accountKey, enabled)
-  const items = useMemo(() => {
-    const live = enabled ? (source?.items ?? []) : []
-    const visible = new Set(live.map(item => item.key))
-    return mergeStandInNotifications(inbox?.items ?? [], [
-      ...live,
-      ...assignments.items.filter(item => !visible.has(item.key)),
-    ]).map(item => ({
+  const assignments = useStandInAssignmentTasks(
+    inbox,
+    source,
+    accountKey,
+    inAppEnabled || systemEnabled
+  )
+  const items = useMemo<StandInNotification[]>(() => {
+    const live = source?.items ?? []
+    const tasks = assignments.items.length ? live.concat(assignments.items) : live
+    return mergeStandInNotifications(inbox?.items ?? [], tasks).map(item => ({
       ...item,
       payload: {
         ...item.payload,
@@ -41,7 +43,7 @@ export function useStandInNotifications(
         standInLookupError: !item.payload.standIn ? assignments.error : undefined,
       },
     }))
-  }, [inbox, source?.items, enabled, assignments.items, assignments.pending, assignments.error])
+  }, [inbox, source?.items, assignments.items, assignments.pending, assignments.error])
   const trackedItems = useMemo(
     () =>
       items
@@ -61,12 +63,13 @@ export function useStandInNotifications(
           userId,
           trackedItems,
           source,
+          inAppEnabled,
           systemEnabled,
           message: status => t(`notifications.stand_in_${status}`),
         },
         listener
       ),
-    [notificationSource, inbox, userId, trackedItems, source, systemEnabled, t]
+    [notificationSource, inbox, userId, trackedItems, source, inAppEnabled, systemEnabled, t]
   )
   const versions = useSyncExternalStore(
     subscribe,
@@ -74,32 +77,18 @@ export function useStandInNotifications(
     notificationSource.getSnapshot
   )
 
-  const isUnread = (item: StandInNotification) => {
-    if (!item.read_at) return true
-    const state = item.payload.standIn
-    if (!state || !item.runtimeItem || state.status === 'running') return false
-    const readVersion = versions[item.runtimeItem.key]?.version
-    return readVersion == null
-      ? Boolean(source?.unreadTaskKeys.has(item.runtimeItem.key) || state.status === 'waiting')
-      : !matchesStandInVersion(readVersion, state)
-  }
-  const timestamp = (item: StandInNotification) => {
-    const state = item.payload.standIn
-    const runtimeTime = state && state.status !== 'running' ? Date.parse(state.updatedAt) : 0
-    return Math.max(
-      runtimeTime,
-      Date.parse(
-        /(?:Z|[+-]\d{2}:\d{2})$/i.test(item.created_at) ? item.created_at : `${item.created_at}Z`
-      )
-    )
-  }
-  const unreadLoaded = items.filter(isUnread).length
-  const originalUnreadLoaded = inbox?.items.filter(item => !item.read_at).length ?? 0
-  return {
-    items: [...items].sort((a, b) => timestamp(b) - timestamp(a)),
-    unreadCount: Math.max(0, (inbox?.unread_count ?? 0) - originalUnreadLoaded + unreadLoaded),
-    isUnread,
-    markRead: notificationSource.markRead,
-    timestamp,
-  }
+  const alerts = useMemo(() => {
+    // An unread cloud assignment already represents this result in the bell.
+    const isUnread = (item: StandInNotification) => {
+      if (!inAppEnabled || !item.read_at) return false
+      const state = item.payload.standIn
+      if (!state || !item.runtimeItem || state.status === 'running') return false
+      const readVersion = versions[item.runtimeItem.key]?.version
+      return readVersion == null
+        ? Boolean(source?.unreadTaskKeys.has(item.runtimeItem.key) || state.status === 'waiting')
+        : !matchesStandInVersion(readVersion, state)
+    }
+    return new Set(items.filter(isUnread))
+  }, [items, inAppEnabled, versions, source?.unreadTaskKeys])
+  return { items, alerts, markRead: notificationSource.markRead }
 }

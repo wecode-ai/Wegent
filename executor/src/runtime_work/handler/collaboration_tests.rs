@@ -299,21 +299,21 @@ async fn persisted_round_retries_unacknowledged_terminal_report_after_restart() 
 
     let restarted = round_handler(root.path(), &backend_url);
     store_started_manager(&restarted, &command);
-    let restored = restarted
-        .local_task_link(&command.manager_runtime_task_id)
-        .unwrap()
-        .runtime_handle[CLOUD_COLLABORATION_ROUND_KEY]
-        .clone();
-    let restored: CloudCollaborationRoundCommand = serde_json::from_value(restored).unwrap();
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        restarted.monitor_cloud_collaboration_round(restored.clone()),
-    )
+    restarted.resume_cloud_collaboration_rounds();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while restarted
+            .store
+            .is_pending_collaboration_round(&command.manager_runtime_task_id, &command.round_id)
+            .unwrap()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
     .await
     .unwrap();
     assert_eq!(reports.load(Ordering::SeqCst), 2);
     assert!(restarted
-        .local_task_link(&restored.manager_runtime_task_id)
+        .local_task_link(&command.manager_runtime_task_id)
         .unwrap()
         .runtime_handle
         .get(CLOUD_COLLABORATION_ROUND_KEY)
@@ -580,6 +580,21 @@ fn round_barrier_requires_every_assigned_member_and_human_delivery() {
         &[member.clone(), human.clone()]
     ));
 
+    let mut server_round = command.clone();
+    server_round.server_dispatched = true;
+    server_round.assignments[0]["execution_id"] = json!(7);
+    let mut server_outcome = member.clone();
+    server_outcome["execution_id"] = json!(8);
+    assert!(!cloud_collaboration_round_is_complete(
+        &server_round,
+        &[server_outcome.clone(), human.clone()]
+    ));
+    server_outcome["execution_id"] = json!(7);
+    assert!(cloud_collaboration_round_is_complete(
+        &server_round,
+        &[server_outcome, human.clone()]
+    ));
+
     human["human_assignment_id"] = json!("another-human-assignment");
     assert!(!cloud_collaboration_round_is_complete(
         &command,
@@ -589,6 +604,7 @@ fn round_barrier_requires_every_assigned_member_and_human_delivery() {
 
 fn command() -> CloudCollaborationRoundCommand {
     CloudCollaborationRoundCommand {
+        server_dispatched: false,
         manager_runtime_task_id: "manager-task-1".to_owned(),
         project_id: "7".to_owned(),
         item_id: "issue-1".to_owned(),
@@ -821,12 +837,13 @@ fn fresh_cloud_manager_replaces_expired_credentials_for_manager_and_members() {
     assert!(apply_fresh_cloud_manager_profiles(&mut payload, Value::Null).is_err());
     apply_fresh_cloud_manager_profiles(
         &mut payload,
-        json!({"manager_model_config":model_config,
+        json!({"manager_model_config":model_config, "manager_callback_token":"group-callback",
             "manager_model_selection":{"modelName":"cloud-model","modelType":"group"},
             "member_runtime_profiles":members}),
     )
     .unwrap();
 
+    assert_eq!(payload["executionRequest"]["auth_token"], "group-callback");
     assert_eq!(payload["executionRequest"]["model_config"], model_config);
     assert_eq!(payload["modelSelection"]["modelName"], "cloud-model");
     assert_eq!(
@@ -844,6 +861,7 @@ fn coordination_manager_round_retains_enabling_identity_instead_of_device_accoun
         socket_url: "wss://backend.example.com".into(),
         auth_token: "device-owner-session".into(),
         authenticated_user_id: None,
+        authenticated_user_name: None,
         runtime_auth_token: "device-owner-runtime".into(),
     })));
     let handler =

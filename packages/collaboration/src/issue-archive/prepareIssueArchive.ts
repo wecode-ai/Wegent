@@ -1,17 +1,60 @@
-import { collectIssueSubtreeIds } from '../board'
 import type { CollaborationIssue } from '../types'
 
-/** Prepare readable descendants without requesting private Issue bindings. */
-export async function prepareIssueArchiveSubtree(
+const issueChildrenBySnapshot = new WeakMap<
+  CollaborationIssue[],
+  Map<string, CollaborationIssue[]>
+>()
+
+function indexIssueChildren(issues: CollaborationIssue[]) {
+  const cached = issueChildrenBySnapshot.get(issues)
+  if (cached) return cached
+
+  const byParent = new Map<string, CollaborationIssue[]>()
+  for (const issue of issues) {
+    if (!issue.parent_id) continue
+    const children = byParent.get(issue.parent_id)
+    if (children) children.push(issue)
+    else byParent.set(issue.parent_id, [issue])
+  }
+  issueChildrenBySnapshot.set(issues, byParent)
+  return byParent
+}
+
+function* walkIssueSubtrees(
+  byParent: Map<string, CollaborationIssue[]>,
+  roots: CollaborationIssue[]
+) {
+  const visited = new Set<string>()
+  const pending = [...roots]
+  for (const issue of pending) {
+    if (visited.has(issue.id)) continue
+    visited.add(issue.id)
+    yield issue
+    for (const child of byParent.get(issue.id) ?? []) pending.push(child)
+  }
+}
+
+/** Archiving an ancestor already archives its entire subtree. */
+export function issueArchiveRoots(
   issues: CollaborationIssue[],
-  root: CollaborationIssue,
-  onPrepare?: (issue: CollaborationIssue) => Promise<void>,
-): Promise<void> {
-  if (!onPrepare) return
-  const byId = new Map(issues.map((issue) => [issue.id, issue]))
-  byId.set(root.id, root)
-  for (const id of collectIssueSubtreeIds(issues, root.id)) {
-    const issue = byId.get(id)
-    if (issue && issue.can_view_detail !== false) await onPrepare(issue)
+  targets: CollaborationIssue[]
+): CollaborationIssue[] {
+  if (targets.length < 2 || targets.every(target => !target.parent_id)) return targets
+  const byParent = indexIssueChildren(issues)
+  const children = targets.flatMap(target => byParent.get(target.id) ?? [])
+  const covered = new Set(Array.from(walkIssueSubtrees(byParent, children), issue => issue.id))
+  return targets.filter(target => !covered.has(target.id))
+}
+
+/** Prepare readable descendants without requesting private Issue bindings. */
+export function createIssueArchivePreparation(
+  issues: CollaborationIssue[],
+  onPrepare: (issue: CollaborationIssue) => Promise<void>
+) {
+  const byParent = indexIssueChildren(issues)
+  return async (root: CollaborationIssue) => {
+    for (const issue of walkIssueSubtrees(byParent, [root])) {
+      if (issue.can_view_detail !== false) await onPrepare(issue)
+    }
   }
 }

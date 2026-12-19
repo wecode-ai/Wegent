@@ -1,23 +1,70 @@
 import { useMemo, useSyncExternalStore } from 'react'
-import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
-import { useWindowEvent } from '@wegent/collaboration/dom-events'
+import { EmptyBTree } from 'sorted-btree'
+import type BTree from 'sorted-btree'
+import { EMPTY_ISSUE_KEYS, issueKey, type ProjectIssueKeys } from './projectIssueMembership'
+import {
+  issueAwaitsUser,
+  issueWaitingSince,
+  pendingIssueHumanRequests,
+} from '@wegent/collaboration'
+import { useDOMEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
+import { ISSUE_ASSIGNMENTS_CHANGED } from '@/features/todo/issueAssignmentEvents'
+import type { RuntimeInteractionsValue } from './RuntimeInteractionsContext'
 import { useNotificationTaskSource } from './NotificationTaskSourceContext'
-import { isRuntimeTaskExecutionRunning } from '@/features/workbench/runtimeTaskLifecycle/projection'
-import { projectIssueNeedsInput } from './pendingProjectWork'
-import { createPendingProjectIssuesStore } from './pendingProjectIssuesStore'
-export type { PendingProjectIssue } from './pendingProjectIssuesStore'
+import {
+  createPendingProjectIssuesStore,
+  type PendingProjectIssue,
+} from './pendingProjectIssuesStore'
 
-function issueKey(store: string, projectId: string | number, itemId: string) {
-  return JSON.stringify([store, String(projectId), itemId])
+export type PendingProjectIssueWithAge = PendingProjectIssue & {
+  waitingSince: string | null
 }
 
-/** This page owns its reads; project failures do not erase another store's results. */
-export function usePendingProjectIssues(active: boolean) {
+export const projectItemId = ({ item, store }: PendingProjectIssue) =>
+  `project-issue:${store}:${item.cloud_project_id}:${item.id}`
+
+export const projectDismissalId = (row: PendingProjectIssueWithAge) =>
+  `${projectItemId(row)}:${row.waitingSince ?? 'untracked'}`
+
+function createIssueFilter(candidates: PendingProjectIssueWithAge[]) {
+  let previousQuestions: ProjectIssueKeys | undefined
+  let previousRunning: ProjectIssueKeys | undefined
+  const positions = new Map<string, number>()
+  let visible: BTree<number, PendingProjectIssueWithAge> = EmptyBTree.clone()
+  candidates.forEach((row, index) => {
+    positions.set(issueKey(row.store, row.item.cloud_project_id, row.item.id), index)
+  })
+  return (questions: ProjectIssueKeys, running: ProjectIssueKeys) => {
+    const update = (key: string) => {
+      const index = positions.get(key)
+      if (index === undefined) return
+      const hidden = questions.has(key) || running.has(key)
+      if (hidden === visible.has(index))
+        visible = hidden ? visible.without(index) : visible.with(index, candidates[index])
+    }
+    if (!previousQuestions || !previousRunning) {
+      // A new work page supplies whole rows. Seed from those rows only.
+      for (const [key, index] of positions) {
+        if (!questions.has(key) && !running.has(key)) visible.set(index, candidates[index])
+      }
+    } else if (positions.size) {
+      if (questions !== previousQuestions) previousQuestions.diffAgainst(questions, update, update)
+      if (running !== previousRunning) previousRunning.diffAgainst(running, update, update)
+    }
+    previousQuestions = questions
+    previousRunning = running
+    return visible
+  }
+}
+
+/** The page and tab share this projection of current Issues and conversation requests. */
+export function usePendingProjectIssues(
+  interactions: Pick<RuntimeInteractionsValue, 'isDismissed' | 'history'>,
+  questionIssues: ProjectIssueKeys
+) {
   const source = useNotificationTaskSource()
   const local = source?.services?.projectSpaceApis?.local
-  const cloud =
-    source?.services?.projectSpaceApis?.cloud ??
-    (source?.services?.issueHumanRequestsApi ? source.services.deliveryApi : undefined)
+  const cloud = source?.services?.projectSpaceApis?.cloud
   const userId = source?.userId
   const localViewer = source?.services?.localParticipationIdentity?.viewerUserIds ?? 0
   const localClient = source?.services?.localProjectChatClient
@@ -34,45 +81,61 @@ export function usePendingProjectIssues(active: boolean) {
       }),
     [local, cloud, userId, localViewer, localClient, cloudClient]
   )
-  const snapshot = useSyncExternalStore(
-    active ? store.subscribe : subscribeIdleResource,
-    store.getSnapshot,
-    store.getSnapshot
-  )
-  useWindowEvent('focus', () => void store.refresh(), { enabled: active })
-  const tasks = source?.items
-  const runningIssues = useMemo(() => {
-    const keys = new Set<string>()
-    for (const { task } of tasks ?? []) {
-      const origin = task.runtimeHandle?.origin as Record<string, unknown> | undefined
-      if (!origin || typeof origin.loopItemId !== 'string') continue
-      if (!isRuntimeTaskExecutionRunning(task)) continue
-      keys.add(
-        issueKey(
-          origin.projectStore === 'local' ? 'local' : 'backend',
-          String(origin.cloudProjectId),
-          origin.loopItemId
-        )
-      )
+  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+  const supported = Boolean(local || (cloud && userId != null))
+  useWindowEvent('focus', () => void store.refresh(), { enabled: supported })
+  useDOMEvent('window', ISSUE_ASSIGNMENTS_CHANGED, () => void store.refresh('backend'), {
+    enabled: Boolean(cloud && userId != null),
+  })
+  const runningIssues = source?.runningProjectIssues ?? EMPTY_ISSUE_KEYS
+  const { isDismissed, history } = interactions
+  const candidates = useMemo(() => {
+    const dismissed = new Set(history.filter(entry => entry.dismissed).map(entry => entry.id))
+    const rows: PendingProjectIssueWithAge[] = []
+    for (const row of snapshot.items) {
+      if (pendingIssueHumanRequests(row.item).length || !issueAwaitsUser(row.item, row.userId))
+        continue
+      const candidate = { ...row, waitingSince: issueWaitingSince(row.item, row.userId) }
+      const id = projectDismissalId(candidate)
+      if (!dismissed.has(id) && !isDismissed?.(id)) rows.push(candidate)
     }
-    return keys
-  }, [tasks])
-  const items = useMemo(
-    () =>
-      snapshot.items.filter(row =>
-        projectIssueNeedsInput(
-          runningIssues.has(issueKey(row.store, row.item.cloud_project_id, row.item.id))
-            ? { ...row.item, execution_state: 'running' }
-            : row.item,
-          row.userId
-        )
-      ),
-    [snapshot.items, runningIssues]
+    return rows
+  }, [snapshot.items, isDismissed, history])
+  const filterIssues = useMemo(() => createIssueFilter(candidates), [candidates])
+  const visible = useMemo(
+    () => filterIssues(questionIssues, runningIssues),
+    [filterIssues, questionIssues, runningIssues]
   )
-  return {
-    items,
-    errors: snapshot.errors,
-    loading: active && (snapshot.loading.local || snapshot.loading.backend),
-    refresh: store.refresh,
-  }
+  const items = useMemo(() => {
+    let rows: PendingProjectIssueWithAge[] | undefined
+    return () => (rows ??= Array.from(visible.values()))
+  }, [visible])
+  const count =
+    (snapshot.errors.local ? 0 : snapshot.assigned.local) +
+    (snapshot.errors.backend ? 0 : snapshot.assigned.backend)
+  const complete =
+    snapshot.ready.local &&
+    snapshot.ready.backend &&
+    !snapshot.errors.local &&
+    !snapshot.errors.backend
+  const assignmentCount = useMemo(() => ({ count, complete }), [count, complete])
+  const loading = snapshot.loading.local || snapshot.loading.backend
+  const ready =
+    (Boolean(local) && snapshot.ready.local) ||
+    (Boolean(cloud && userId != null) && snapshot.ready.backend)
+  return useMemo(
+    () => ({
+      count: visible.size,
+      assignmentCount,
+      get items() {
+        return items()
+      },
+      errors: snapshot.errors,
+      loading,
+      ready,
+      supported,
+      refresh: store.refresh,
+    }),
+    [visible, items, assignmentCount, snapshot.errors, loading, ready, supported, store]
+  )
 }

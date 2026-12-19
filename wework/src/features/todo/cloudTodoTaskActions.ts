@@ -1,10 +1,11 @@
+import type { ProjectRuntimeTaskDraft } from '@/features/workbench/workbenchContextTypes'
 import type { LocatedLoopItem } from './cloudTodoWorkspaceTypes'
 import { toCloudLoopItem, automationSelectionCandidates } from './cloudTodoWorkspaceSupport'
 import type { CloudLoopItem } from '@/api/deliveries'
 import { isDefaultWorkItemProject } from '@/api/deliveries'
 import { runtimeTaskProjectUiId } from '@/lib/runtime-task-workspace-binding'
 import { track } from '@/telemetry/client'
-import type { ProjectWithTasks, RuntimeTaskAddress, RuntimeTaskCreateRequest } from '@/types/api'
+import type { ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
 import {
   publishProjectSpaceTaskBindingChanged,
   projectSpaceKey,
@@ -87,7 +88,7 @@ export function createCloudTodoTaskActions(
     description: string
     files: File[]
     createTask: boolean
-    taskRequest?: RuntimeTaskCreateRequest
+    taskRequest?: ProjectRuntimeTaskDraft
     continueCreating?: boolean
     status?: CloudLoopItem['status']
     priority?: CloudLoopItem['priority']
@@ -315,8 +316,9 @@ export function createCloudTodoTaskActions(
             })
           : await localApi!.getLoopItem(selectedItem.id)
       const dispatch = taskComposerRequest?.dispatch
+      let executionDeviceId: string | undefined
       if (selectedItemProject.location === 'cloud') {
-        await services.workspaceRuntimePort!.bindTask(
+        const bound = await services.workspaceRuntimePort!.bindTask(
           latest.id,
           toWorkspaceRuntimeTaskAddress(address),
           dispatch?.taskTitle ?? latest.title,
@@ -329,6 +331,7 @@ export function createCloudTodoTaskActions(
               }
             : (latest.human_task_binding ?? null)
         )
+        executionDeviceId = bound?.deviceId
       } else {
         await localApi!.bindTask(
           latest.id,
@@ -346,7 +349,12 @@ export function createCloudTodoTaskActions(
         )
       }
       const project = projectSpaceRef(selectedItemProject)
-      publishProjectSpaceTaskBindingChanged({ task: address, project, type: 'bound' })
+      publishProjectSpaceTaskBindingChanged({
+        task: address,
+        project,
+        type: 'bound',
+        itemId: latest.id,
+      })
       let rollbackStatus: (() => Promise<void>) | undefined
       if (selectedItemProject.location === 'cloud') {
         const status = await prepareIssueStartStatus(cloudWorkspaceApi!.issues, latest.id, {
@@ -358,15 +366,24 @@ export function createCloudTodoTaskActions(
       }
       await associateSelectedItemWithProject(localProject)
       setBoardRefreshNonce(value => value + 1)
-      return async () => {
+      const rollback = async () => {
         try {
           await rollbackStatus?.()
         } finally {
-          await runtimeBindingApi.unbindTask(latest.id, address)
-          publishProjectSpaceTaskBindingChanged({ task: address, project, type: 'unbound' })
+          await runtimeBindingApi.unbindTask(
+            latest.id,
+            executionDeviceId ? { ...address, deviceId: executionDeviceId } : address
+          )
+          publishProjectSpaceTaskBindingChanged({
+            task: address,
+            project,
+            type: 'unbound',
+            itemId: latest.id,
+          })
           setBoardRefreshNonce(value => value + 1)
         }
       }
+      return { executionDeviceId, rollback }
     } catch (cause) {
       setBoardError(cause instanceof Error ? cause.message : '关联任务与 Issue 失败，请重试')
       setBoardRefreshNonce(value => value + 1)

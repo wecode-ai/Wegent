@@ -111,6 +111,8 @@ struct LocalAuthInput {
     timeout_seconds: Option<OpaqueJson>,
     #[serde(rename = "logoutOnUninstall")]
     logout_on_uninstall: Option<OpaqueJson>,
+    #[serde(rename = "managedRecovery")]
+    managed_recovery: Option<OpaqueJson>,
 }
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default)]
@@ -186,6 +188,8 @@ struct ComponentsInput {
 #[serde(default)]
 struct ScanReportInput {
     components: Option<OpaqueJson>,
+    #[serde(rename = "connectionBundle")]
+    connection_bundle: Option<OpaqueJson>,
 }
 
 fn local_auth(value: &OpaqueJson) -> LocalAuthComponent {
@@ -203,6 +207,7 @@ fn local_auth(value: &OpaqueJson) -> LocalAuthComponent {
         poll_interval_seconds: value.poll_interval_seconds.raw_or(2),
         timeout_seconds: value.timeout_seconds.raw_or(45),
         logout_on_uninstall: value.logout_on_uninstall.raw_or(true),
+        managed_recovery: value.managed_recovery.raw_option(),
     }
 }
 
@@ -253,14 +258,19 @@ fn mcp_component(value: LooseObject<McpInput>) -> McpComponent {
     }
 }
 
-pub fn components(scan_report: &OpaqueJson) -> Components {
+pub(super) fn catalog_scan(scan_report: &OpaqueJson) -> (Components, bool) {
     let scan_report = scan_report.project::<ScanReportInput>().unwrap_or_default();
+    let connection_bundle = scan_report
+        .connection_bundle
+        .as_ref()
+        .and_then(OpaqueJson::project::<bool>)
+        .unwrap_or_default();
     let components = scan_report
         .components
         .as_ref()
         .and_then(OpaqueJson::project::<ComponentsInput>)
         .unwrap_or_default();
-    Components {
+    let components = Components {
         skills: components
             .skills
             .unwrap_or_default()
@@ -330,7 +340,8 @@ pub fn components(scan_report: &OpaqueJson) -> Components {
                 desktop: workbench.desktop.raw_option(),
             })
         }),
-    }
+    };
+    (components, connection_bundle)
 }
 
 #[cfg(test)]

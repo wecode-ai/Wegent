@@ -1,3 +1,5 @@
+import i18n from '@/i18n'
+import { formatOperationError } from '@/lib/operation-error'
 import type { CloudLoopItem } from '@/api/deliveries'
 import type { WorkbenchServices, DeliveryApi } from '@/features/workbench/workbenchServices'
 import type { RuntimeProjectSpaceRef } from '@/types/api'
@@ -219,7 +221,7 @@ export function createCloudTodoLocalBoard(state: ReturnType<typeof createCloudTo
       }
       if (!valid()) return
       state.setDingtalkAuthPrompt(false)
-      const message = error instanceof Error ? error.message : '任务加载失败'
+      const message = formatOperationError(error, i18n.t('operation_errors.load_issues'))
       const nextSignature = cloudTodoBoardSignature(snapshotKey, [], message)
       if (signature === nextSignature) return
       signature = nextSignature

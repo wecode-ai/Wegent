@@ -1,6 +1,9 @@
 //! Real storage and permission transactions; the existing backend MySQL CI job invokes this suite.
 use super::*;
-use brz_mysql::MysqlService;
+use brz_mysql::{MysqlService, MysqlServiceOptions};
+use wegent_identity::flexible_auth::TransactionFlexibleUser;
+
+mod shared_agents;
 
 fn user(id: i32) -> SessionUser {
     let now = chrono::Utc::now().naive_utc();
@@ -51,6 +54,7 @@ async fn seed(mysql: &MysqlService) {
     let integers = [
         "sequence_number",
         "next_item_number",
+        "sort_order",
         "created_by_user_id",
         "updated_by_user_id",
         "assignee_user_id",
@@ -116,13 +120,32 @@ async fn seed(mysql: &MysqlService) {
         .unwrap();
     mysql
         .execute(
-            "CREATE TABLE users (id INT PRIMARY KEY,user_name VARCHAR(100),is_active BOOL,preferences TEXT)",
+            "CREATE TABLE users (id INT PRIMARY KEY,user_name VARCHAR(100),is_active BOOL,
+             preferences TEXT, password_hash TEXT, email TEXT, git_info JSON, role TEXT,
+             auth_source TEXT, created_at DATETIME, updated_at DATETIME)",
             (),
         )
         .await
         .unwrap();
     mysql.execute("INSERT INTO users(id,user_name,is_active) VALUES (7,'Owner',true),(8,'Participant',true),(9,'Outsider',true),(10,'Inactive',false)",()).await.unwrap();
-    mysql.execute("CREATE TABLE kinds (id BIGINT PRIMARY KEY,user_id INT,name TEXT,kind VARCHAR(50),namespace VARCHAR(100),is_active BOOL,json JSON,created_at DATETIME,updated_at DATETIME)",()).await.unwrap();
+    mysql
+        .execute(
+            "UPDATE users SET preferences='', password_hash='', git_info=JSON_OBJECT(),
+        role='user', auth_source='password', created_at=NOW(), updated_at=NOW()",
+            (),
+        )
+        .await
+        .unwrap();
+    mysql.execute("CREATE TABLE kinds (id BIGINT PRIMARY KEY,user_id INT,name TEXT,kind VARCHAR(50),namespace VARCHAR(100),is_active BOOL,json JSON,created_at DATETIME,updated_at DATETIME) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",()).await.unwrap();
+    mysql
+        .execute(
+            "CREATE TABLE namespace (
+            id INT PRIMARY KEY, name VARCHAR(64), owner_user_id INT NOT NULL, level VARCHAR(20), is_active BOOL
+         ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
+            (),
+        )
+        .await
+        .unwrap();
     mysql
         .execute(
             "CREATE TABLE resource_members (
@@ -130,7 +153,8 @@ async fn seed(mysql: &MysqlService) {
                 entity_type VARCHAR(50), entity_id VARCHAR(100), entity_display_name TEXT,
                 user_id BIGINT, role VARCHAR(50), status VARCHAR(50), invited_by_user_id BIGINT,
                 share_link_id BIGINT, reviewed_by_user_id BIGINT, reviewed_at DATETIME,
-                copied_resource_id BIGINT, requested_at DATETIME, created_at DATETIME, updated_at DATETIME
+                copied_resource_id BIGINT, requested_at DATETIME, created_at DATETIME, updated_at DATETIME,
+                UNIQUE KEY uniq_resource_members_entity(resource_type, resource_id, entity_type, entity_id)
              ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
             (),
         )
@@ -174,9 +198,76 @@ async fn collaborators(mysql: &MysqlService, issue_id: &str) -> Vec<(String, i32
     ).await.unwrap()
 }
 
+async fn comment_clock(mysql: &MysqlService) -> chrono::DateTime<chrono::Utc> {
+    let (now, timezone): (chrono::NaiveDateTime, String) = mysql
+        .fetch_one("SELECT UTC_TIMESTAMP(6), @@session.time_zone", ())
+        .await
+        .unwrap();
+    assert_eq!(timezone, "+00:00");
+    now.and_utc()
+}
+
+async fn assert_comment_timestamp(
+    mysql: &MysqlService,
+    event: &Value,
+    before: chrono::DateTime<chrono::Utc>,
+) {
+    let created_at = chrono::DateTime::parse_from_rfc3339(event["createdAt"].as_str().unwrap())
+        .unwrap()
+        .to_utc();
+    // Older deployed schemas retain whole seconds; allow their rounding.
+    let tolerance = chrono::Duration::seconds(1);
+    assert!(
+        created_at >= before - tolerance && created_at <= comment_clock(mysql).await + tolerance,
+        "Comment journal timestamp {created_at} must encode the actual UTC publication instant"
+    );
+}
+
+async fn verify_assignment_auth(state: &std::sync::Arc<AppState>) -> anyhow::Result<()> {
+    let routes = brz_http_server::handlers!(
+        state = state.clone(),
+        attachment_http = state.attachment_http.clone()
+    )?;
+    let server = crate::http_server::Server::bind_with_authenticator(
+        "127.0.0.1:0".parse()?,
+        routes,
+        crate::auth::AppAuthenticator::new(state.authentication_services()),
+    )
+    .await?;
+    let url = format!(
+        "http://{}/api/v1/cloud-projects/1001/loop-items/missing/assign",
+        server.local_addr()?
+    );
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let serving = tokio::spawn(server.serve_until(async {
+        let _ = stopped.await;
+    }));
+    let client = brz_http::Client::new();
+    // A valid credential reaches the Issue lookup. No assignment can be written.
+    for (lifetime, status) in [(300, 404), (-300, 401)] {
+        let token = jsonwebtoken::encode(
+            &jsonwebtoken::Header::default(),
+            &json!({"type":"task_token","task_id":42,"subtask_id":43,"user_id":7,
+                    "user_name":"Owner","exp":chrono::Utc::now().timestamp()+lifetime}),
+            &jsonwebtoken::EncodingKey::from_secret(state.auth.jwt_key.as_bytes()),
+        )?;
+        let response = client
+            .post(url.clone())?
+            .bearer_auth(token)
+            .json(&json!({"version":1,"assignee_type":"user","assignee_id":"8"}))
+            .send()
+            .await?;
+        assert_eq!(response.status().as_u16(), status);
+    }
+    let _ = stop.send(());
+    serving.await??;
+    Ok(())
+}
+
 async fn verify(mysql: MysqlService) {
     seed(&mysql).await;
     let state = crate::app_test_support::app(mysql.clone());
+    verify_assignment_auth(&state).await.unwrap();
     let private = create_issue(&state, user(7), input("Private by default", None, vec![]))
         .await
         .unwrap();
@@ -319,6 +410,7 @@ async fn verify(mysql: MysqlService) {
         CommentInput {
             body: "Outside this Issue".into(),
             mentioned_user_ids: vec![9],
+            ..Default::default()
         },
     )
     .await
@@ -329,6 +421,7 @@ async fn verify(mysql: MysqlService) {
         "UPDATE users SET preferences=? WHERE id=7",
         (json!({"wework_notification_preferences":{"collaboration":{"system":false,"im":false}}}).to_string(),),
     ).await.unwrap();
+    let before_comment = comment_clock(&mysql).await;
     let posted = comment(
         &state,
         user(8),
@@ -336,6 +429,7 @@ async fn verify(mysql: MysqlService) {
         CommentInput {
             body: "A real participant update".into(),
             mentioned_user_ids: vec![7, 7, 8],
+            ..Default::default()
         },
     )
     .await
@@ -346,6 +440,50 @@ async fn verify(mysql: MysqlService) {
     assert_eq!(discussion.as_array().unwrap().len(), 1);
     assert_eq!(discussion[0]["sender"]["id"], "8");
     assert_eq!(discussion[0]["messageId"], posted["id"]);
+    let feed_input = |after: Value| json!({"sources":[{"kind":"issue","id":private.id,"after":after}],"limit":10});
+    let first =
+        crate::stand_in_comment_events::test_query(&state, user(7), feed_input(json!(0))).await;
+    assert_eq!(first["sources"][0]["events"].as_array().unwrap().len(), 1);
+    let event = &first["sources"][0]["events"][0];
+    assert_eq!(event["commentId"], posted["id"]);
+    assert_eq!(event["projectStore"], "independent");
+    assert_eq!(event["actorUserId"], "8");
+    assert_eq!(event["generationSource"], "human");
+    assert_eq!(event["automationDepth"], 0);
+    assert_comment_timestamp(&mysql, event, before_comment).await;
+    let since = (before_comment - chrono::Duration::seconds(1)).to_rfc3339();
+    let recent_baseline = crate::stand_in_comment_events::test_query(
+        &state,
+        user(7),
+        json!({
+            "sources":[{"kind":"issue","id":private.id,"after":null,"since":since}],"limit":10
+        }),
+    )
+    .await;
+    assert_eq!(recent_baseline["sources"][0]["cursor"], 0);
+    assert_eq!(recent_baseline["sources"][0]["events"], json!([]));
+    let baseline =
+        crate::stand_in_comment_events::test_query(&state, user(7), feed_input(Value::Null)).await;
+    assert_eq!(
+        baseline["sources"][0]["cursor"],
+        first["sources"][0]["cursor"]
+    );
+    assert_eq!(baseline["sources"][0]["events"], json!([]));
+    let outsider =
+        crate::stand_in_comment_events::test_query(&state, user(9), feed_input(json!(0))).await;
+    assert_eq!(outsider["sources"][0]["unavailable"], true);
+    assert_eq!(outsider["sources"][0]["events"], json!([]));
+    assert!(outsider["sources"][0].get("issueStatus").is_none());
+    assert!(outsider["sources"][0].get("following").is_none());
+    let assigned_page =
+        crate::stand_in_comment_events::test_query(&state, user(8), feed_input(json!(10000))).await;
+    assert!(assigned_page["sources"][0]["following"].is_object());
+    assert!(assigned_page["sources"][0]["following"]["projectId"].is_null());
+    assert_eq!(
+        assigned_page["sources"][0]["following"]["isParticipant"],
+        true
+    );
+
     let notices: Vec<(i64, Json<Value>)> = mysql
         .fetch_all(
             "SELECT user_id,payload FROM wework_notifications WHERE kind='mention' AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.commentId'))=?",
@@ -376,27 +514,61 @@ async fn verify(mysql: MysqlService) {
     );
     let message_ids = discussion_ids(&mysql, "", &private.id).await;
     assert_eq!(message_ids, [posted["id"].as_str().unwrap()]);
+    let independent_count = |id| {
+        assignment_count::assignment_count(
+            &state,
+            user(id),
+            Query(assignment_count::CountQuery { unlinked: true }),
+        )
+    };
+    assert_eq!(independent_count(8).await.unwrap()["unlinked_count"], 1);
+    assert_eq!(independent_count(7).await.unwrap()["unlinked_count"], 0);
     let assignment = invited.metadata.0.assignment_id.as_deref().unwrap();
     let device = verify_assistant_reservation(&state, &private.id, assignment).await;
     let current = get_issue(&state, user(7), &private.id).await.unwrap();
-    for (actor, status) in [(8, StatusCode::FORBIDDEN), (9, StatusCode::NOT_FOUND)] {
+    for (actor, status) in [
+        ("Participant", StatusCode::FORBIDDEN),
+        ("Outsider", StatusCode::NOT_FOUND),
+    ] {
         assert_eq!(
-            invitations::remove_collaborator(&state, user(actor), &private.id, 8)
-                .await
-                .err()
-                .unwrap()
-                .status(),
+            invitations::remove_collaborator(
+                &state,
+                TransactionFlexibleUser::Session(actor.into()),
+                &private.id,
+                8,
+                Query(Default::default())
+            )
+            .await
+            .err()
+            .unwrap()
+            .status(),
             status
         );
     }
-    let removed = invitations::remove_collaborator(&state, user(7), &private.id, 8)
-        .await
-        .unwrap();
+    let denied = invitations::remove_collaborator(
+        &state,
+        TransactionFlexibleUser::Resolved(user(7).0),
+        &private.id,
+        8,
+        Query(Default::default()),
+    )
+    .await;
+    assert_eq!(denied.err().unwrap().status(), StatusCode::UNAUTHORIZED);
+    let removed = invitations::remove_collaborator(
+        &state,
+        TransactionFlexibleUser::Session("Owner".into()),
+        &private.id,
+        8,
+        Query(Default::default()),
+    )
+    .await
+    .unwrap();
     assert_eq!(removed.status(), StatusCode::NO_CONTENT);
     let revoked = get_issue(&state, user(7), &private.id).await.unwrap();
     assert_eq!(revoked.version, current.version + 1);
     assert_eq!(revoked.title, current.title);
     assert!(revoked.assignee_id.is_none());
+    assert_eq!(independent_count(8).await.unwrap()["unlinked_count"], 0);
     assert!(collaborators(&mysql, &private.id).await.is_empty());
     assert!(active_assignment_ids(&mysql, &private.id).await.is_empty());
     let reserved: (i64,) = mysql
@@ -426,7 +598,7 @@ async fn verify(mysql: MysqlService) {
     assert_eq!(
         assistant::reply(
             &state,
-            user(8),
+            user(8).into(),
             &private.id,
             assistant_reply(assignment, device)
         )
@@ -442,6 +614,9 @@ async fn verify(mysql: MysqlService) {
             .status(),
         StatusCode::NOT_FOUND
     );
+    let revoked_feed =
+        crate::stand_in_comment_events::test_query(&state, user(8), feed_input(json!(0))).await;
+    assert_eq!(revoked_feed["sources"][0]["unavailable"], true);
     assert_eq!(
         list_comments(&state, user(8), &private.id, message_view())
             .await
@@ -528,6 +703,11 @@ async fn verify(mysql: MysqlService) {
         current = update_issue(&state, user(7), &private.id, body)
             .await
             .unwrap();
+        let page =
+            crate::stand_in_comment_events::test_query(&state, user(7), feed_input(json!(10000)))
+                .await;
+        assert_eq!(page["sources"][0]["events"], json!([]));
+        assert_eq!(page["sources"][0]["issueStatus"], status);
     }
     assert_eq!(current.metadata.0.status_history.len(), 3);
     assert_eq!(
@@ -564,6 +744,26 @@ async fn verify(mysql: MysqlService) {
     let migrated = discussion_ids(&mysql, "1001", &private.id).await;
     assert_eq!(migrated.len(), 2);
     assert_eq!(&migrated[..1], &message_ids);
+    let project_feed =
+        |after: Value| json!({"sources":[{"kind":"project","id":"1001","after":after}],"limit":10});
+    let old_project_feed =
+        crate::stand_in_comment_events::test_query(&state, user(7), project_feed(json!(0))).await;
+    assert_eq!(
+        old_project_feed["sources"][0]["events"],
+        json!([]),
+        "Association must not replay the independent Issue history to project followers"
+    );
+    let moved_feed =
+        crate::stand_in_comment_events::test_query(&state, user(7), feed_input(json!(0))).await;
+    assert_eq!(
+        moved_feed["sources"][0]["events"][0]["commentId"],
+        posted["id"]
+    );
+    assert_eq!(
+        moved_feed["sources"][0]["events"][0]["projectStore"],
+        "cloud"
+    );
+
     let mut publication = issue_message(
         &private,
         "project-comment-after-association",
@@ -669,6 +869,7 @@ async fn verify(mysql: MysqlService) {
     assert_eq!(node.cloud_project_id, "1001");
     assert_eq!(node.sequence_number, 1);
     publication.project_id = "1001";
+    let before_project_comment = comment_clock(&mysql).await;
     mysql
         .with_transaction(async |tx| {
             let issue = locked_issue_node(tx, &private.id).await?;
@@ -683,6 +884,24 @@ async fn verify(mysql: MysqlService) {
             .map(String::as_str),
         Some("project-comment-after-association")
     );
+    let new_project_feed =
+        crate::stand_in_comment_events::test_query(&state, user(7), project_feed(json!(0))).await;
+    let new_event = &new_project_feed["sources"][0]["events"][0];
+    assert_eq!(new_event["commentId"], "project-comment-after-association");
+    assert_eq!(new_event["projectId"], "1001");
+    assert_comment_timestamp(&mysql, new_event, before_project_comment).await;
+    let since = (before_project_comment - chrono::Duration::seconds(1)).to_rfc3339();
+    let catchup = crate::stand_in_comment_events::test_query(
+        &state,
+        user(7),
+        json!({
+            "sources":[{"kind":"project","id":"1001","after":null,"since":since}],"limit":10
+        }),
+    )
+    .await;
+    assert_eq!(catchup["sources"][0]["cursor"], json!(0));
+    assert_eq!(catchup["sources"][0]["events"], json!([]));
+
     let removable = create_issue(&state, user(7), input("Delete", None, vec![8]))
         .await
         .unwrap();
@@ -782,12 +1001,315 @@ async fn verify(mysql: MysqlService) {
         }
     }
     verify_resource_invitations(&state).await;
+    // Poll the nested project creation transactions outside this large fixture future.
+    let agent_state = state.clone();
+    tokio::spawn(async move { shared_agents::verify(&agent_state).await })
+        .await
+        .unwrap();
     verify_shared_attachment_record(&state).await;
+    verify_issue_attachment_without_source(&state).await;
     verify_create_with_optional_project(&state).await;
+    verify_project_group_invitations(&state).await;
     verify_shared_due_dates(&state, &mysql).await;
     verify_child_creation(&state).await;
     verify_assistant_reply_requires_execution_binding(&state).await;
     verify_project_collaborator_removal(&state).await;
+    verify_comment_stream_commit_order(&state).await;
+    verify_comment_retention(&state).await;
+}
+
+fn stream_test_comment<'a>(issue: &'a str, id: &'a str) -> InsertMessage<'a> {
+    InsertMessage {
+        message_id: id,
+        client_message_id: id,
+        project_id: "1001",
+        task_id: issue,
+        sender_type: "user",
+        sender_id: "7",
+        sender_name: "Owner",
+        message_type: "text",
+        content: "A concurrent project comment",
+        metadata: json!({}),
+        trigger_message_id: "",
+        reply_to_message_id: "",
+        thread_root_message_id: "",
+        agent_id: "",
+        runtime_device_id: "",
+        runtime_task_id: "",
+        runtime_activity_key: "",
+        status: "completed",
+    }
+}
+
+async fn verify_comment_retention(state: &AppState) {
+    let issue = create_issue(state, user(7), input("Retention test", None, vec![]))
+        .await
+        .unwrap();
+    let post = |body: &str| {
+        comment(
+            state,
+            user(7),
+            &issue.id,
+            CommentInput {
+                body: body.to_owned(),
+                ..Default::default()
+            },
+        )
+    };
+    let first = post("Old").await.unwrap();
+    let second = post("Recent").await.unwrap();
+    let third = post("Clock adjustment").await.unwrap();
+    let stream =
+        crate::hex_sha256(format!("stand-in-comment-stream:issue:{}", issue.id).as_bytes());
+    let at = chrono::Utc::now();
+    let cutoff = wegent_project_coordination::project_store::database_timestamp(
+        (at - chrono::Duration::days(30)).naive_utc(),
+    );
+    let old = wegent_project_coordination::project_store::database_timestamp(
+        (at - chrono::Duration::days(31)).naive_utc(),
+    );
+    state.mysql.execute("UPDATE loop_items SET created_at=? WHERE parent_id=? AND resource_type='stand_in_comment_event' AND sort_order IN (1,3)",
+        (old,stream.as_str())).await.unwrap();
+    let fresh = create_issue(state, user(7), input("Fresh publication", None, vec![]))
+        .await
+        .unwrap();
+    comment(
+        state,
+        user(7),
+        &fresh.id,
+        CommentInput {
+            body: "Recent".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let fresh_stream =
+        crate::hex_sha256(format!("stand-in-comment-stream:issue:{}", fresh.id).as_bytes());
+    let scanned = crate::stand_in_comment_events::test_scan_streams(state).await;
+    assert!(scanned[&stream].is_some_and(|stamp| stamp < cutoff));
+    assert!(scanned[&fresh_stream].is_some_and(|stamp| stamp >= cutoff));
+    let prune =
+        || crate::stand_in_comment_events::test_prune_stream(state, "issue", &issue.id, cutoff);
+    assert_eq!(prune().await, 1);
+    let query =
+        |after| json!({"sources":[{"kind":"issue","id":issue.id,"after":after}],"limit":10});
+    let page = crate::stand_in_comment_events::test_query(state, user(7), query(json!(0))).await;
+    let page = &page["sources"][0];
+    assert_eq!(page["retentionGap"]["throughCursor"], 1);
+    assert_eq!(page["cursor"], 3);
+    assert_eq!(page["events"][0]["commentId"], second["id"]);
+    assert_eq!(page["events"][1]["commentId"], third["id"]);
+    assert!(crate::stand_in_comment_events::test_query(state,user(7),query(json!(1))).await["sources"][0].get("retentionGap").is_none());
+    let baseline = crate::stand_in_comment_events::test_query(state,user(7),json!({"sources":[{"kind":"issue","id":issue.id,"after":null,"since":(at-chrono::Duration::days(32)).to_rfc3339()}],"limit":10})).await;
+    assert_eq!(baseline["sources"][0]["retentionGap"]["throughCursor"], 1);
+    assert_eq!(baseline["sources"][0]["cursor"], 1);
+    assert!(crate::stand_in_comment_events::test_query(state,user(9),query(json!(0))).await["sources"][0].get("retentionGap").is_none());
+    assert!(crate::stand_in_comment_events::test_query(state,user(7),json!({"sources":[{"kind":"issue","id":issue.id,"commentId":first["id"],"after":null}],"limit":1})).await["sources"][0].get("retentionGap").is_none());
+    state.mysql.execute("UPDATE loop_items SET created_at=? WHERE parent_id=? AND resource_type='stand_in_comment_event'",(old,stream.as_str())).await.unwrap();
+    assert_eq!(prune().await, 2);
+    let gone = crate::stand_in_comment_events::test_query(state, user(7), query(json!(0))).await;
+    assert_eq!(gone["sources"][0]["retentionGap"]["throughCursor"], 3);
+    assert_eq!(gone["sources"][0]["cursor"], 3);
+    assert_eq!(gone["sources"][0]["events"], json!([]));
+    let original = list_comments(
+        state,
+        user(7),
+        &issue.id,
+        Query(DiscussionQuery {
+            view: DiscussionView::Message,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(original.as_array().unwrap().len(), 3);
+    let fourth = post("New").await.unwrap();
+    let latest = crate::stand_in_comment_events::test_query(state, user(7), query(json!(3))).await;
+    assert_eq!(latest["sources"][0]["cursor"], 4);
+    assert_eq!(latest["sources"][0]["events"][0]["commentId"], fourth["id"]);
+    assert!(latest["sources"][0].get("retentionGap").is_none());
+}
+
+async fn verify_comment_stream_commit_order(state: &AppState) {
+    let create = |title| CreateLoopIssue {
+        issue: input(title, None, vec![]),
+        project_id: Some("1001".into()),
+        project_status: None,
+        request_id: Some(crate::wework_auth_tokens::uuid4_hex().unwrap()),
+    };
+    let first = create_loop_issue(state, user(7), create("Deferred comment"))
+        .await
+        .unwrap();
+    let second = create_loop_issue(state, user(7), create("Immediate comment"))
+        .await
+        .unwrap();
+    let first_id = first["issue_id"].as_str().unwrap();
+    let second_id = second["issue_id"].as_str().unwrap();
+    let query =
+        |after| json!({"sources":[{"kind":"project","id":"1001","after":after}],"limit":10});
+    let baseline =
+        crate::stand_in_comment_events::test_query(state, user(7), query(Value::Null)).await;
+    let cursor = baseline["sources"][0]["cursor"].clone();
+    let inbox = crate::stand_in_issue_events::test_poll(
+        state,
+        user(7),
+        json!({"after":0,"comments":{"sources":[],"limit":10}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(inbox["comments"], json!({"sources":[]}));
+    assert_eq!(inbox["has_more"], false);
+    let inbox_cursor = inbox["cursor"].clone();
+    let (inserted, wait_inserted) = tokio::sync::oneshot::channel();
+    let (release, wait_release) = tokio::sync::oneshot::channel();
+    let late_commit = state.mysql.with_transaction(async |tx| {
+        let _locked = locked_issue_node(tx, first_id).await?;
+        let message = stream_test_comment(first_id, "stream-earlier-row-later-commit");
+        // Isolate the ordering boundary: the earlier auto-ID is allocated
+        // before the following writer obtains its project's durable cursor.
+        insert_message_on(tx, &message).await?;
+        inserted.send(()).unwrap();
+        wait_release.await.unwrap();
+        crate::stand_in_comment_events::enqueue_comment_on(
+            tx,
+            message.project_id,
+            message.task_id,
+            message.message_id,
+            message.sender_type,
+            &message.metadata,
+        )
+        .await
+    });
+    let early_commit = async {
+        wait_inserted.await.unwrap();
+        let result = state
+            .mysql
+            .with_transaction(async |tx| {
+                let issue = locked_issue_node(tx, second_id).await?;
+                let message = stream_test_comment(second_id, "stream-later-row-earlier-commit");
+                publish_comment_on(tx, &message, 7, Some(&issue), &[], json!({})).await?;
+                crate::stand_in_issue_events::enqueue_mention_on(
+                    tx,
+                    7,
+                    message.project_id,
+                    message.task_id,
+                    message.message_id,
+                )
+                .await
+            })
+            .await;
+        let page = if result.is_ok() {
+            Some(
+                crate::stand_in_issue_events::test_poll(
+                    state,
+                    user(7),
+                    json!({"after":inbox_cursor,"comments":query(cursor)}),
+                )
+                .await
+                .unwrap(),
+            )
+        } else {
+            None
+        };
+        release.send(()).unwrap();
+        result.unwrap();
+        page.unwrap()
+    };
+    let (result, combined) = tokio::join!(late_commit, early_commit);
+    result.unwrap();
+    assert_eq!(combined["events"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        combined["events"][0]["payload"]["commentId"],
+        "stream-later-row-earlier-commit"
+    );
+    let first_page = &combined["comments"];
+    assert_eq!(
+        first_page["sources"][0]["events"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        first_page["sources"][0]["events"][0]["commentId"],
+        "stream-later-row-earlier-commit"
+    );
+    let next = crate::stand_in_comment_events::test_query(
+        state,
+        user(7),
+        query(first_page["sources"][0]["cursor"].clone()),
+    )
+    .await;
+    assert_eq!(next["sources"][0]["events"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        next["sources"][0]["events"][0]["commentId"],
+        "stream-earlier-row-later-commit"
+    );
+    let idle = crate::stand_in_issue_events::test_poll(
+        state,
+        user(7),
+        json!({"after":combined["cursor"],"comments":query(next["sources"][0]["cursor"].clone())}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(idle["events"], json!([]));
+    assert_eq!(idle["cursor"], combined["cursor"]);
+    assert_eq!(idle["comments"]["sources"][0]["events"], json!([]));
+    assert_eq!(
+        idle["comments"]["sources"][0]["cursor"],
+        next["sources"][0]["cursor"]
+    );
+    // A project-wide subscriber must not receive a currently hidden Issue,
+    // even if its comment was committed before the permission change.
+    state.mysql.execute(
+        "UPDATE loop_items SET metadata=JSON_SET(metadata,'$.security_level','related') WHERE id=?",
+        (first_id,),
+    ).await.unwrap();
+    state.mysql.execute(
+        "UPDATE loop_items SET metadata=JSON_SET(metadata,'$.security_level','open') WHERE id=?",
+        (second_id,),
+    ).await.unwrap();
+    let viewer = crate::stand_in_comment_events::test_query(
+        state,
+        user(9),
+        query(baseline["sources"][0]["cursor"].clone()),
+    )
+    .await;
+    assert_eq!(viewer["sources"][0]["events"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        viewer["sources"][0]["events"][0]["commentId"],
+        "stream-later-row-earlier-commit"
+    );
+    assert_eq!(viewer["sources"][0]["cursor"], next["sources"][0]["cursor"]);
+    let denied_issue = crate::stand_in_comment_events::test_query(
+        state,
+        user(9),
+        json!({"sources":[{"kind":"issue","id":first_id,"after":0}],"limit":10}),
+    )
+    .await;
+    assert_eq!(denied_issue["sources"][0]["unavailable"], true);
+    let caught_up_denied = crate::stand_in_comment_events::test_query(
+        state,
+        user(9),
+        json!({"sources":[{"kind":"issue","id":first_id,"after":10000}],"limit":10}),
+    )
+    .await;
+    assert_eq!(caught_up_denied["sources"][0]["unavailable"], true);
+    assert_eq!(caught_up_denied["sources"][0]["cursor"], 10000);
+    assert_eq!(caught_up_denied["sources"][0]["events"], json!([]));
+    assert!(caught_up_denied["sources"][0].get("issueStatus").is_none());
+    for (id, status) in [(first_id, "completed"), (second_id, "cancelled")] {
+        state
+            .mysql
+            .execute("UPDATE loop_items SET status=? WHERE id=?", (status, id))
+            .await
+            .unwrap();
+        let page = crate::stand_in_comment_events::test_query(
+            state,
+            user(7),
+            json!({"sources":[{"kind":"issue","id":id,"after":10000}],"limit":10}),
+        )
+        .await;
+        assert_eq!(page["sources"][0]["events"], json!([]));
+        assert_eq!(page["sources"][0]["issueStatus"], status);
+    }
 }
 
 async fn verify_create_with_optional_project(state: &AppState) {
@@ -833,6 +1355,90 @@ async fn verify_create_with_optional_project(state: &AppState) {
     assert!(status.is_empty());
 }
 
+async fn verify_project_group_invitations(state: &AppState) {
+    state.mysql.execute(
+        "INSERT INTO kinds (id,user_id,name,kind,namespace,is_active,json)
+         VALUES (4002,7,'Design','CollaborationGroup','projects/1001',true,JSON_OBJECT('spec',JSON_OBJECT('leader',JSON_OBJECT('kind','human','id','7'),'members',JSON_ARRAY()))),
+                (4003,7,'Sibling','CollaborationGroup','projects/1002',true,JSON_OBJECT())", (),
+    ).await.unwrap();
+    state.mysql.execute(
+        "INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,status,role)
+         VALUES ('CollaborationGroup',4002,'project','1001','approved','Developer'),
+                ('CollaborationGroup',4003,'project','1002','approved','Developer')", (),
+    ).await.unwrap();
+    let request = |id| {
+        let mut issue = input("Project group assignment", None, vec![]);
+        let group = ResourceInvitation {
+            kind: "group".into(),
+            id,
+        };
+        issue.resource_participants.push(group.clone());
+        issue.assignee_resource = Some(group);
+        CreateLoopIssue {
+            issue,
+            project_id: Some("1001".into()),
+            project_status: None,
+            request_id: Some(crate::wework_auth_tokens::uuid4_hex().unwrap()),
+        }
+    };
+    let denied = |e: FastApiError| assert_eq!(e.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    denied(
+        create_issue(state, user(7), request(4002).issue)
+            .await
+            .unwrap_err(),
+    );
+    denied(
+        create_loop_issue(state, user(7), request(4003))
+            .await
+            .unwrap_err(),
+    );
+    denied(
+        create_loop_issue(state, user(9), request(4002))
+            .await
+            .unwrap_err(),
+    );
+    // A direct project developer can use the project's group, not the workspace roster.
+    state.mysql.execute(
+        "INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,status,role)
+         VALUES ('CloudProject',1001,'user','9','approved','Developer')", (),
+    ).await.unwrap();
+    denied(
+        create_loop_issue(state, user(9), request(4001))
+            .await
+            .unwrap_err(),
+    );
+    create_loop_issue(state, user(9), request(4002))
+        .await
+        .unwrap();
+    state.mysql.execute(
+        "DELETE FROM resource_members WHERE resource_type='CloudProject' AND resource_id=1001 AND entity_type='user' AND entity_id='9' AND role='Developer'", (),
+    ).await.unwrap();
+    for group in [4001, 4002] {
+        let created = create_loop_issue(state, user(7), request(group))
+            .await
+            .unwrap();
+        let (Json(saved),): (Json<Value>,) = state
+            .mysql
+            .fetch_one(
+                "SELECT metadata FROM loop_items WHERE id=? AND cloud_project_id='1001'",
+                (created["issue_id"].as_str().unwrap(),),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            saved["collaboration_group"]["id"],
+            group.to_string(),
+            "{saved}"
+        );
+    }
+    state.mysql.execute("UPDATE resource_members SET status='rejected' WHERE resource_type='CollaborationGroup' AND resource_id=4002", ()).await.unwrap();
+    denied(
+        create_loop_issue(state, user(7), request(4002))
+            .await
+            .unwrap_err(),
+    );
+}
+
 async fn verify_project_collaborator_removal(state: &AppState) {
     let mysql = &state.mysql;
     let fixture = json!({"loop_item_id":"project-guest-issue","user_id":8,"added_by_user_id":7,"source":"manual"});
@@ -846,8 +1452,87 @@ async fn verify_project_collaborator_removal(state: &AppState) {
         wegent_project_coordination::project_store::insert(tx, "collaborator", fixture.clone()).await?;
         Ok(())
     }).await.unwrap();
-    let revoke =
-        |actor| invitations::remove_collaborator(state, user(actor), "project-guest-issue", 8);
+    let discovery =
+        json!({"sources":[],"limit":100,"discover":{"scope":"participating","after":null}});
+    let invited =
+        crate::stand_in_comment_events::test_query(state, user(8), discovery.clone()).await;
+    assert!(
+        invited["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["id"] == "project-guest-issue")
+    );
+    let outsider =
+        crate::stand_in_comment_events::test_query(state, user(9), discovery.clone()).await;
+    assert!(
+        !outsider["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["id"] == "project-guest-issue")
+    );
+    // A provider assignee snapshot must not replace an explicit invitation.
+    for provider in ["gitlab", "github", "dingtalk_aitable"] {
+        mysql.execute("UPDATE loop_items SET metadata=JSON_SET(metadata,'$.task_provider',?) WHERE id='1001'", (provider,)).await.unwrap();
+        mysql
+            .execute(
+                "UPDATE loop_items SET assignee_user_id=9 WHERE id='project-guest-issue'",
+                (),
+            )
+            .await
+            .unwrap();
+        let recipients =
+            wegent_project_coordination::loop_tasks::issue_invitation::invited_recipients(
+                mysql,
+                "project-guest-issue",
+                "1001",
+                &[8, 9].into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(recipients, [8].into());
+        for (user_id, expected) in [(8, true), (9, false)] {
+            let allowed = wegent_project_coordination::loop_tasks::issue_invitation::permits_read(
+                mysql,
+                "project-guest-issue",
+                user_id,
+            )
+            .await
+            .unwrap();
+            assert_eq!(allowed, expected, "{provider} user {user_id}");
+        }
+    }
+    mysql.execute("UPDATE loop_items SET metadata=JSON_SET(metadata,'$.task_provider','local') WHERE id='1001'", ()).await.unwrap();
+    mysql
+        .execute(
+            "UPDATE loop_items SET assignee_user_id=0 WHERE id='project-guest-issue'",
+            (),
+        )
+        .await
+        .unwrap();
+    let mismatch = invitations::remove_collaborator(
+        state,
+        TransactionFlexibleUser::Resolved(user(8).0),
+        "project-guest-issue",
+        8,
+        Query(invitations::InvitationQuery {
+            project_id: Some("1002".into()),
+        }),
+    )
+    .await;
+    assert_eq!(mismatch.err().unwrap().status(), StatusCode::NOT_FOUND);
+    let revoke = |actor| {
+        invitations::remove_collaborator(
+            state,
+            TransactionFlexibleUser::Resolved(user(actor).0),
+            "project-guest-issue",
+            8,
+            Query(invitations::InvitationQuery {
+                project_id: Some("1001".into()),
+            }),
+        )
+    };
     assert_eq!(
         revoke(9).await.err().unwrap().status(),
         StatusCode::NOT_FOUND
@@ -864,6 +1549,14 @@ async fn verify_project_collaborator_removal(state: &AppState) {
     assert_eq!(collaborators(mysql, "project-guest-issue").await.len(), 1);
     assert_eq!(revoke(8).await.unwrap().status(), StatusCode::NO_CONTENT);
     assert!(collaborators(mysql, "project-guest-issue").await.is_empty());
+    let revoked = crate::stand_in_comment_events::test_query(state, user(8), discovery).await;
+    assert!(
+        !revoked["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["id"] == "project-guest-issue")
+    );
     assert_eq!(
         revoke(8).await.err().unwrap().status(),
         StatusCode::NOT_FOUND
@@ -890,6 +1583,73 @@ async fn verify_project_collaborator_removal(state: &AppState) {
     crate::loop_tasks::assignments::require_issue_read_for_user(state, "project-guest-issue", 8)
         .await
         .unwrap();
+
+    // A following-only consumer must discover currently assigned native
+    // Issues even without an explicit collaborator, and drop terminal ones.
+    let following = json!({"sources":[],"limit":100,"discover":{"scope":"following","after":null}});
+    let assigned =
+        crate::stand_in_comment_events::test_query(state, user(8), following.clone()).await;
+    assert!(
+        assigned["items"].as_array().unwrap().iter().any(|issue| {
+            issue["id"] == "project-guest-issue" && issue["isParticipant"] == false
+        })
+    );
+    let outsider =
+        crate::stand_in_comment_events::test_query(state, user(9), following.clone()).await;
+    assert!(
+        !outsider["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["id"] == "project-guest-issue")
+    );
+    let terminal_at = "2026-11-30T23:59:59+00:00";
+    mysql
+        .execute(
+            "UPDATE loop_items SET status='completed',metadata=JSON_SET(metadata,'$.status_history',JSON_ARRAY(JSON_OBJECT('from_status','in_progress','to_status','completed','at',?))) WHERE id='project-guest-issue'",
+            (terminal_at,),
+        )
+        .await
+        .unwrap();
+    let completed =
+        crate::stand_in_comment_events::test_query(state, user(8), following.clone()).await;
+    assert!(
+        !completed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["id"] == "project-guest-issue")
+    );
+    let exact =
+        json!({"sources":[{"kind":"issue","id":"project-guest-issue","after":10000}],"limit":10});
+    let terminal = crate::stand_in_comment_events::test_query(state, user(8), exact.clone()).await;
+    assert_eq!(terminal["sources"][0]["issueStatus"], "completed");
+    assert_eq!(
+        terminal["sources"][0]["following"]["terminalAt"],
+        terminal_at
+    );
+    assert!(terminal["sources"][0]["following"]["reopenedAt"].is_null());
+    assert_eq!(terminal["sources"][0]["following"]["isParticipant"], false);
+    let other = crate::stand_in_comment_events::test_query(state, user(9), exact.clone()).await;
+    // Viewer 9 was granted project read access above but is not the
+    // assigned user. It receives no assignment-following provenance.
+    assert_eq!(other["sources"][0]["issueStatus"], "completed");
+    assert_eq!(other["sources"][0].get("following"), Some(&Value::Null));
+    let reopened_at = "2026-12-01T00:00:00+00:00";
+    mysql.execute("UPDATE loop_items SET status='in_progress',metadata=JSON_ARRAY_APPEND(metadata,'$.status_history',JSON_OBJECT('from_status','completed','to_status','in_progress','at',?)) WHERE id='project-guest-issue'", (reopened_at,)).await.unwrap();
+    let reopened = crate::stand_in_comment_events::test_query(state, user(8), following).await;
+    assert!(reopened["items"].as_array().unwrap().iter().any(|issue| {
+        issue["id"] == "project-guest-issue" && issue["reopenedAt"] == reopened_at
+    }));
+    let reopened = crate::stand_in_comment_events::test_query(state, user(8), exact).await;
+    assert_eq!(
+        reopened["sources"][0]["following"]["terminalAt"],
+        terminal_at
+    );
+    assert_eq!(
+        reopened["sources"][0]["following"]["reopenedAt"],
+        reopened_at
+    );
 }
 
 async fn verify_child_creation(state: &AppState) {
@@ -934,13 +1694,15 @@ async fn verify_child_creation(state: &AppState) {
 async fn verify_shared_attachment_record(state: &AppState) {
     let id = share::random_id();
     let attachment_id = share::random_id();
-    let share = share::NewShare {
-        source: serde_json::from_value(json!({
-            "device_id": "test-device",
-            "task_id": "test-shared-attachment",
-            "title": "Shared conversation",
-        }))
-        .unwrap(),
+    let share = share::IssueUpload {
+        source: Some(
+            serde_json::from_value(json!({
+                "device_id": "test-device",
+                "task_id": "test-shared-attachment",
+                "title": "Shared conversation",
+            }))
+            .unwrap(),
+        ),
         files: vec![
             serde_json::from_value(json!({
                 "id": attachment_id,
@@ -1077,6 +1839,56 @@ async fn verify_shared_attachment_record(state: &AppState) {
     assert_eq!(records, vec![(attachment_id,)]);
 }
 
+async fn verify_issue_attachment_without_source(state: &AppState) {
+    let id = share::random_id();
+    let attachment_id = share::random_id();
+    let upload = share::IssueUpload {
+        source: None,
+        files: vec![
+            serde_json::from_value(json!({
+                "id": attachment_id,
+                "filename": "notes.txt",
+                "size": 4,
+                "object_key": format!("issue-share/{attachment_id}"),
+                "sha256": "test-digest",
+            }))
+            .unwrap(),
+        ],
+    };
+    create_issue_record(
+        state,
+        7,
+        input("Issue with files", None, vec![]),
+        &id,
+        None,
+        Some(&upload),
+    )
+    .await
+    .unwrap();
+    assert!(
+        get_issue(state, user(7), &id)
+            .await
+            .unwrap()
+            .metadata
+            .0
+            .share
+            .is_none()
+    );
+    assert_eq!(
+        get_issue(state, user(9), &id).await.unwrap_err().status(),
+        StatusCode::NOT_FOUND
+    );
+    let files: Vec<(String,)> = state
+        .mysql
+        .fetch_all(
+            "SELECT id FROM loop_items WHERE loop_item_id=? AND resource_type='attachment'",
+            (id.as_str(),),
+        )
+        .await
+        .unwrap();
+    assert_eq!(files, vec![(attachment_id,)]);
+}
+
 async fn verify_shared_due_dates(state: &AppState, mysql: &MysqlService) {
     for nullable in [true, false] {
         if !nullable {
@@ -1209,13 +2021,15 @@ async fn verify_shared_due_dates(state: &AppState, mysql: &MysqlService) {
             let id = share::random_id();
             let mut body = input("Shared issue", None, vec![]);
             body.due_at = due_date.map(str::to_owned);
-            let share = share::NewShare {
-                source: serde_json::from_value(json!({
-                    "device_id": "test-device",
-                    "task_id": "test-task",
-                    "title": "Shared conversation",
-                }))
-                .unwrap(),
+            let share = share::IssueUpload {
+                source: Some(
+                    serde_json::from_value(json!({
+                        "device_id": "test-device",
+                        "task_id": "test-task",
+                        "title": "Shared conversation",
+                    }))
+                    .unwrap(),
+                ),
                 files: vec![],
             };
             let project = ProjectInput {
@@ -1261,9 +2075,12 @@ async fn cp13_cp14_independent_issues_preserve_owner_invitation_and_transaction_
         .execute(format!("CREATE DATABASE {name}"), ())
         .await
         .unwrap();
-    let mysql = MysqlService::connect(&format!("mysql://root@{address}/{name}?ssl-mode=disabled"))
-        .await
-        .unwrap();
+    let mysql = MysqlService::connect_with_options(
+        &format!("mysql://root@{address}/{name}?ssl-mode=disabled"),
+        MysqlServiceOptions::default().with_timezone("+00:00"),
+    )
+    .await
+    .unwrap();
     let outcome = tokio::spawn(verify(mysql)).await;
     admin
         .execute(format!("DROP DATABASE {name}"), ())
@@ -1301,22 +2118,22 @@ async fn verify_assistant_reservation(
         .unwrap()
     };
     assert_eq!(
-        assistant::claim(state, user(7), id, claim("owner-mac"))
+        assistant::claim(state, user(7).into(), id, claim("owner-mac"))
             .await
             .unwrap_err()
             .status(),
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        assistant::claim(state, user(8), id, claim("owner-mac"))
+        assistant::claim(state, user(8).into(), id, claim("owner-mac"))
             .await
             .unwrap_err()
             .status(),
         StatusCode::FORBIDDEN
     );
     let (a, b) = tokio::join!(
-        assistant::claim(state, user(8), id, claim("mac-a")),
-        assistant::claim(state, user(8), id, claim("mac-b")),
+        assistant::claim(state, user(8).into(), id, claim("mac-a")),
+        assistant::claim(state, user(8).into(), id, claim("mac-b")),
     );
     let a_claimed = a.unwrap()["claimed"] == true;
     assert_ne!(a_claimed, b.unwrap()["claimed"] == true);
@@ -1326,7 +2143,7 @@ async fn verify_assistant_reservation(
         ("mac-b", "mac-a")
     };
     assert_eq!(
-        assistant::claim(state, user(8), id, claim(active))
+        assistant::claim(state, user(8).into(), id, claim(active))
             .await
             .unwrap()["claimed"],
         true
@@ -1346,19 +2163,47 @@ async fn verify_assistant_reservation(
         );
     }
     assert_eq!(
-        assistant::reply(state, user(8), id, assistant_reply(assignment, other))
-            .await
-            .unwrap_err()
-            .status(),
+        assistant::reply(
+            state,
+            user(8).into(),
+            id,
+            assistant_reply(assignment, other)
+        )
+        .await
+        .unwrap_err()
+        .status(),
         StatusCode::NOT_FOUND
     );
-    let first = assistant::reply(state, user(8), id, assistant_reply(assignment, active))
-        .await
-        .unwrap();
-    let retry = assistant::reply(state, user(8), id, assistant_reply(assignment, active))
-        .await
-        .unwrap();
+    let first = assistant::reply(
+        state,
+        user(8).into(),
+        id,
+        assistant_reply(assignment, active),
+    )
+    .await
+    .unwrap();
+    let retry = assistant::reply(
+        state,
+        user(8).into(),
+        id,
+        assistant_reply(assignment, active),
+    )
+    .await
+    .unwrap();
     assert_eq!(first, retry);
+    let lookup = json!({"sources":[{"kind":"issue","id":id,"after":null,"commentId":first["id"]}],"limit":1});
+    let owner_feed =
+        crate::stand_in_comment_events::test_query(state, user(8), lookup.clone()).await;
+    let own = &owner_feed["sources"][0]["events"][0];
+    assert_eq!(own["automationDepth"], 1);
+    assert_eq!(own["standIn"]["roleId"], "review");
+    assert_eq!(own["standIn"]["deviceId"], active);
+    assert_eq!(own["standIn"]["taskId"], "stand-in-issue-runtime");
+    let other_feed = crate::stand_in_comment_events::test_query(state, user(7), lookup).await;
+    let other = &other_feed["sources"][0]["events"][0];
+    assert_eq!(other["standIn"]["roleId"], "review");
+    assert!(other["standIn"]["deviceId"].is_null());
+    assert!(other["standIn"]["taskId"].is_null());
     let replies = list_comments(state, user(7), id, Query(DiscussionQuery::default()))
         .await
         .unwrap();
@@ -1393,7 +2238,7 @@ async fn verify_assistant_reply_requires_execution_binding(state: &AppState) {
     assert_eq!(
         assistant::reply(
             state,
-            user(8),
+            user(8).into(),
             &issue.id,
             assistant_reply(assignment, "mac-a"),
         )
@@ -1410,14 +2255,14 @@ async fn verify_assistant_reply_requires_execution_binding(state: &AppState) {
     }))
     .unwrap();
     assert_eq!(
-        assistant::claim(state, user(8), &issue.id, claim)
+        assistant::claim(state, user(8).into(), &issue.id, claim)
             .await
             .unwrap()["claimed"],
         true
     );
     let result = assistant::reply(
         state,
-        user(8),
+        user(8).into(),
         &issue.id,
         assistant_reply(assignment, "mac-a"),
     )
@@ -1425,7 +2270,7 @@ async fn verify_assistant_reply_requires_execution_binding(state: &AppState) {
     .unwrap();
     let retry = assistant::reply(
         state,
-        user(8),
+        user(8).into(),
         &issue.id,
         assistant_reply(assignment, "mac-a"),
     )
@@ -1499,9 +2344,15 @@ async fn verify_resource_invitations(state: &AppState) {
     let direct = update_issue(state, user(7), &row.id, grant).await.unwrap();
     assert_eq!(direct.metadata.0.direct_people(), &[8]);
     assert_eq!(collaborators(&state.mysql, &row.id).await, team_invitation);
-    invitations::remove_collaborator(state, user(7), &row.id, 8)
-        .await
-        .unwrap();
+    invitations::remove_collaborator(
+        state,
+        TransactionFlexibleUser::Session("Owner".into()),
+        &row.id,
+        8,
+        Query(Default::default()),
+    )
+    .await
+    .unwrap();
     let row = get_issue(state, user(7), &row.id).await.unwrap();
     assert_eq!(row.version, direct.version + 1);
     assert!(row.metadata.0.direct_people().is_empty());

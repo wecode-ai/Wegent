@@ -16,6 +16,7 @@ use wegent_resource_store::crd;
 use wegent_task_store::task_store;
 
 pub mod cloud_device_deletion;
+mod cloud_upgrade_threshold;
 pub mod device_command;
 pub mod device_commands;
 pub mod device_identity_lock;
@@ -29,10 +30,17 @@ pub mod executor_version;
 pub struct DevicesState {
     pub mysql: brz_mysql::MysqlService,
     pub redis: Option<brz_redis::RedisService>,
+    pub socketio_redis: Option<brz_redis::RedisService>,
     pub socketio_rpc: Option<Arc<wegent_socket_events::socketio_rpc::SocketIoRpc>>,
     pub task_store: Arc<dyn task_store::TaskStore>,
     pub cloud_runtime_features: Arc<dyn devices::CloudRuntimeFeatures>,
     pub executor_version: executor_version::ExecutorVersionService,
+}
+
+impl DevicesState {
+    pub fn socketio_publisher(&self) -> Option<&brz_redis::RedisService> {
+        self.socketio_redis.as_ref().or(self.redis.as_ref())
+    }
 }
 
 brz_http_server::registry!(

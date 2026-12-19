@@ -8,6 +8,17 @@ impl LocalTaskStore {
         status_filter: Option<&str>,
         include_terminal: bool,
     ) -> Result<Vec<LocalExecution>, TaskRuntimeError> {
+        self.list_executions_with_issue(project_id, None, agent_id, status_filter, include_terminal)
+    }
+
+    pub fn list_executions_with_issue(
+        &self,
+        project_id: &str,
+        issue_id: Option<&str>,
+        agent_id: Option<&str>,
+        status_filter: Option<&str>,
+        include_terminal: bool,
+    ) -> Result<Vec<LocalExecution>, TaskRuntimeError> {
         let connection = self.connection()?;
         let mut sql = String::from(
             "SELECT e.id, e.loop_item_id, e.cloud_project_id, e.agent_id,
@@ -26,13 +37,20 @@ impl LocalTaskStore {
              FROM loop_item_executions e
              LEFT JOIN loop_items t ON t.id = e.loop_item_id
              LEFT JOIN loop_items a ON a.id = e.agent_id
-             WHERE e.cloud_project_id = ?1",
+             WHERE e.cloud_project_id = ?",
         );
-        if agent_id.is_some() {
-            sql.push_str(" AND e.agent_id = ?2");
+        let mut parameters = vec![project_id];
+        if let Some(issue_id) = issue_id {
+            sql.push_str(" AND e.loop_item_id = ?");
+            parameters.push(issue_id);
         }
-        if status_filter.is_some() {
-            sql.push_str(" AND e.status = ?3");
+        if let Some(agent_id) = agent_id {
+            sql.push_str(" AND e.agent_id = ?");
+            parameters.push(agent_id);
+        }
+        if let Some(status) = status_filter {
+            sql.push_str(" AND e.status = ?");
+            parameters.push(status);
         } else if !include_terminal {
             sql.push_str(
                 " AND e.status IN ('pending_approval', 'queued', 'claimed', 'running',
@@ -41,20 +59,7 @@ impl LocalTaskStore {
         }
         sql.push_str(" ORDER BY e.priority_weight DESC, e.queued_at ASC, e.id ASC");
         let mut statement = connection.prepare(&sql)?;
-        let rows = match (agent_id, status_filter) {
-            (Some(agent_id), Some(status)) => {
-                statement.query_map(params![project_id, agent_id, status], map_execution)?
-            }
-            (Some(agent_id), None) => {
-                statement.query_map(params![project_id, agent_id], map_execution)?
-            }
-            (None, Some(status)) => {
-                // The SQL always references ?3 for the status filter; bind an
-                // explicit NULL agent so the placeholder count stays aligned.
-                statement.query_map(params![project_id, None::<String>, status], map_execution)?
-            }
-            (None, None) => statement.query_map(params![project_id], map_execution)?,
-        };
+        let rows = statement.query_map(params_from_iter(parameters), map_execution)?;
         let mut executions = Vec::new();
         for execution in rows {
             executions.push(execution?);
@@ -84,6 +89,38 @@ impl LocalTaskStore {
             Some(id) => execution_row(&connection, id).map(Some),
             None => Ok(None),
         }
+    }
+
+    /// Read the project Pipeline snapshot for this active claim. A stage reads only its Bot.
+    pub fn claimed_pipeline_members(
+        &self,
+        claim_id: i64,
+        device: &str,
+        task: &str,
+        project: &str,
+        agent: &str,
+        stage: Option<u64>,
+    ) -> Result<Option<Value>, TaskRuntimeError> {
+        let path = stage.map_or_else(|| "$.bot".to_owned(), |index| format!("$.bot[{index}]"));
+        let selected: Option<Option<String>> = self
+            .connection()?
+            .query_row(
+                "SELECT execution_payload -> ?6 FROM loop_item_executions
+             WHERE id=?1 AND runtime_device_id=?2 AND runtime_task_id=?3
+               AND cloud_project_id=?4 AND agent_id=?5 AND status IN ('claimed','running')
+               AND json_extract(execution_payload,'$.collaboration_model')='pipeline'
+               AND json_type(execution_payload,'$.bot')='array'",
+                params![claim_id, device, task, project, agent, path],
+                |row| row.get(0),
+            )
+            .optional()?;
+        selected
+            .flatten()
+            .map(|json| {
+                serde_json::from_str(&json)
+                    .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))
+            })
+            .transpose()
     }
 
     pub fn approve_execution(&self, execution_id: i64) -> Result<LocalExecution, TaskRuntimeError> {

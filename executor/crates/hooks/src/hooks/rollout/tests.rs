@@ -119,6 +119,26 @@ fn registers_the_identity_of_a_routed_thread() {
     assert_eq!(thread.context.model.as_deref(), Some("gpt-5.4"));
 }
 
+#[tokio::test]
+async fn idle_delivery_keeps_sqlite_sidecars_open_until_observer_stops() {
+    let temp = tempfile::tempdir().unwrap();
+    let observer = CodexRolloutObserver::new(temp.path().join("reports.db"), temp.path().into());
+    let registry = crate::hooks::registry::HookRegistryStore::new(temp.path().into());
+    let events = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let wal = temp.path().join("reports.db-wal");
+    let shm = temp.path().join("reports.db-shm");
+
+    for _ in 0..2 {
+        super::deliver(&observer.inner, &registry, &events)
+            .await
+            .unwrap();
+        assert!(wal.is_file() && shm.is_file());
+    }
+
+    drop(observer);
+    assert!(!wal.exists() && !shm.exists());
+}
+
 #[test]
 fn only_plugins_subscribed_to_the_rollout_feed_are_served() {
     let temp = tempfile::tempdir().unwrap();

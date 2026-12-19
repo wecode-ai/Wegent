@@ -1,6 +1,82 @@
 use super::super::tests::{context, seed, EnvGuard};
 use super::*;
 
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // Keep the test Executor home isolated through snapshot reads.
+async fn only_empty_connection_snapshots_are_portable() {
+    let _guard = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::home(root.path().to_str().unwrap());
+    let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+    let mut request = ExecutionRequest::default();
+    let context_key = "wework.connection-events.waiting";
+
+    assert!(
+        !handler
+            .append_connection_event_context("task", "thread", &mut request)
+            .await
+    );
+    assert_eq!(
+        request.extra["additionalContext"][context_key]["value"],
+        "[]"
+    );
+
+    let path = handler.event_subscription_path();
+    event_store::transact(&path, |state| {
+        state["operations"]["wait"] = json!({
+            "task_id": "task", "status": "armed", "subscription_key": "wait",
+            "session": {"engine": "Codex", "id": "thread"}
+        });
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        handler
+            .append_connection_event_context("task", "thread", &mut request)
+            .await
+    );
+    assert!(request.extra["additionalContext"][context_key]["value"]
+        .as_str()
+        .unwrap()
+        .contains("\"subscription_key\":\"wait\""));
+
+    let pr = "https://github.com/example/example/pull/42";
+    seed(&handler, "task");
+    handler.store.update_task("task", |link| {
+        link.runtime_handle["changeRequests"] = json!([pr]);
+    });
+    assert!(
+        handler
+            .append_connection_event_context("task", "other-thread", &mut request)
+            .await
+    );
+    assert_eq!(
+        request.extra["additionalContext"][context_key]["value"],
+        "[]"
+    );
+    assert!(
+        request.extra["additionalContext"]["wework.connection-events.change-requests"]["value"]
+            .as_str()
+            .unwrap()
+            .contains(pr)
+    );
+
+    handler.store.update_task("task", |link| {
+        link.runtime_handle["changeRequests"] = json!([]);
+    });
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(
+        handler
+            .append_connection_event_context("task", "thread", &mut request)
+            .await
+    );
+    assert!(request.extra["additionalContext"][context_key]["value"]
+        .as_str()
+        .unwrap()
+        .contains("unavailable"));
+}
+
 #[test]
 fn connection_provider_discovery_exposes_details_only_for_the_selected_provider() {
     let github = json!({"id": "github", "displayName": "GitHub", "resourceKinds": ["repository"],
@@ -33,6 +109,31 @@ fn seed_claude(handler: &RuntimeWorkRpcHandler, task: &str) -> RuntimeTaskLink {
 }
 
 #[test]
+fn expired_wait_is_projected_while_a_question_blocks_delivery() {
+    let _guard = crate::test_env::lock();
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::home(root.path().to_str().unwrap());
+        let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        let link = seed(&handler, "caller");
+        handler.store.update_task("caller", |link| link.interaction_status = Some("waitingForUserInput".into()));
+        let wait = json!({"task_id":"caller","subscription_key":"wait","status":"armed","session":session::binding(&link).unwrap(),"intent":{"timeout_seconds":1},"source":{"enabledAfter":"2026-01-01T00:00:00Z"},"observation_id":"docs","match":{}});
+        handler.save_event_subscription("wait", &wait).unwrap();
+        let observation = json!({"sequence":1,"events":[{"sequence":1,"key":"late","event":{"at":"2026-01-01T00:00:01Z"}}]});
+        event_store::transact(&handler.event_subscription_path(), |state| {
+            assert!(!observations::capture_consumers(state, "docs", &observation));
+            Ok(())
+        }).unwrap();
+        handler.poll_conversation_subscription("wait", wait).await.unwrap();
+        let task = handler.get_task(&json!({"taskId":"caller"})).unwrap();
+        let projected = &task["task"]["runtimeHandle"]["connectionEventSubscriptions"][0];
+        assert_eq!(projected["status"], "pending");
+        assert_eq!(projected["wake_reason"], "timeout");
+        assert!(projected["operation_id"].is_null());
+    });
+}
+
+#[test]
 fn event_receipts_validate_host_facts_and_do_not_restart_accepted_execution() {
     use crate::runtime_work::handler::command_journal::{CommandState, RuntimeCommand};
     let _guard = crate::test_env::lock();
@@ -57,6 +158,9 @@ fn event_receipts_validate_host_facts_and_do_not_restart_accepted_execution() {
         request.extra.insert("user_id".into(), json!(user));
         apply_runtime_payload_metadata(&mut request, &payload);
         SpawnTurnRequest {
+            claude_edit: None,
+            scoped_followup: None,
+            platform_command: None,
             task_kind: None,
             local_task_id: "task".into(),
             runtime: "codex".into(),
@@ -238,11 +342,11 @@ fn observations_share_collection_and_isolate_provider_accounts() {
         let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
         handler.configure_connection_host(json!({"url":format!("http://{address}/wework/connections/v1/rpc"),"token":"a".repeat(64)})).unwrap();
         let mut source = json!({"providerId":"documents","profile":"account-a","kind":"document","id":"doc","name":"Document","enabledAfter":"2026-11-15T00:00:00Z"});
-        let (first, sequence, _) = handler.attach_event_observation(&mut source).await.unwrap();
+        let (first, sequence, _) = handler.attach_event_observation(&mut source, None).await.unwrap();
         assert_eq!(sequence,0);
         let mut later = source.clone();
         later["enabledAfter"] = json!("2026-11-15T01:00:00Z");
-        let (second, _, _) = handler.attach_event_observation(&mut later).await.unwrap();
+        let (second, _, _) = handler.attach_event_observation(&mut later, None).await.unwrap();
         assert_eq!(first,second);
         let record = json!({"observation_id":first});
         let observed = handler.read_event_observation(&record,"tick-1",false).await.unwrap();
@@ -250,7 +354,7 @@ fn observations_share_collection_and_isolate_provider_accounts() {
         assert_eq!(calls.lock().unwrap().len(),3,"Each consumer activates independently and shares one collection");
         let mut other = source.clone();
         other["profile"] = json!("account-b");
-        assert_ne!(handler.attach_event_observation(&mut other).await.unwrap().0,first);
+        assert_ne!(handler.attach_event_observation(&mut other, None).await.unwrap().0,first);
         let key = observed["events"][0]["key"].as_str().unwrap().to_owned();
         handler.save_event_subscription("first",&json!({"task_id":"first-task","subscription_key":"first","status":"armed","source":source,"observation_id":first})).unwrap();
         handler.validate_resource_event_keys("first-task",std::slice::from_ref(&key)).unwrap();
@@ -411,21 +515,19 @@ fn current_goal_identity_phase_and_read_failures_govern_wait_cancellation() {
             event_store::Scope::TaskProjection("caller"),
             |state| Ok(state["operations"].clone()),
         ).unwrap();
+        let durable = event_store::read(
+            &handler.event_subscription_path(),
+            event_store::Scope::Task("caller"),
+            |state| Ok(state["operations"].clone()),
+        ).unwrap();
         for id in ["guided-reconcile", "guided-sync"] {
-            assert_eq!(projection[id]["status"], "delivered", "{id}");
-            assert_eq!(projection[id]["operation_id"], "event-operation");
+            assert!(projection[id].is_null(), "{id}");
+            assert_eq!(durable[id]["status"], "delivered", "{id}");
+            assert_eq!(durable[id]["operation_id"], "event-operation");
         }
         for id in ["guided-replaced", "guided-previous-session"] {
             assert!(projection[id].is_null(), "{id}");
-            assert_eq!(
-                event_store::read(
-                    &handler.event_subscription_path(),
-                    event_store::Scope::Row("operations", id),
-                    |state| Ok(state["operations"][id]["status"].clone()),
-                ).unwrap(),
-                "cancelled",
-                "{id}"
-            );
+            assert_eq!(durable[id]["status"], "cancelled", "{id}");
         }
         let mut link = handler.store.get_task("caller").unwrap();
         handler.set_claude_goal(&link, &initial);
@@ -704,4 +806,86 @@ fn subscriptions_collect_without_models_and_preserve_pending_events_across_resta
         assert!(restored.control_operation(&context("other"),"cancel_connection_event_subscription",json!({"subscription_key":"document-v2"})).await.is_err());
         server.abort();
     });
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // Isolate the executor home throughout dispatch.
+async fn timer_wait_uses_the_original_deadline_without_a_collector() {
+    let _guard = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::home(root.path().to_str().unwrap());
+    let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+    seed(&handler, "caller");
+    handler.store.update_task("caller", |link| {
+        link.interaction_status = Some("waitingForUserInput".into())
+    });
+    let caller = context("caller");
+    let query = json!({"provider_id":timer::ID,"kind":"delay","query":"45"});
+    let resources = handler
+        .control_operation(&caller, "list_connection_event_resources", query)
+        .await
+        .unwrap();
+    let mut args = json!({"subscription_key":"delay","source":resources["items"][0],"continuation":"Continue work"});
+    let subscribe = "subscribe_connection_events";
+    let first = handler
+        .control_operation(&caller, subscribe, args.clone())
+        .await
+        .unwrap();
+    assert_eq!(first["subscription"]["timeout_seconds"], 2700);
+    assert_eq!(
+        handler
+            .control_operation(&caller, subscribe, args.clone())
+            .await
+            .unwrap(),
+        first
+    );
+    args["subscription_key"] = json!("cancel");
+    handler
+        .control_operation(&caller, subscribe, args)
+        .await
+        .unwrap();
+    handler
+        .control_operation(
+            &caller,
+            "cancel_connection_event_subscription",
+            json!({"subscription_key":"cancel"}),
+        )
+        .await
+        .unwrap();
+    event_store::read(
+        &handler.event_subscription_path(),
+        event_store::Scope::ActiveOperations,
+        |state| {
+            assert!(state["operations"].as_object().unwrap().is_empty());
+            Ok(())
+        },
+    )
+    .unwrap();
+    let id = handler.subscription_id("caller", "delay");
+    let cancelled = handler.subscription_id("caller", "cancel");
+    event_store::transact(&handler.event_subscription_path(), |state| {
+        assert!(state["observations"].as_object().unwrap().is_empty());
+        let record = &state["operations"][&id];
+        let deadline = subscription_deadline(record).unwrap();
+        assert!(!local_timeout_due(record, deadline - 1));
+        assert!(local_timeout_due(record, deadline));
+        for key in [&id, &cancelled] {
+            state["operations"][key]["source"]["enabledAfter"] = json!("2020-01-01T00:00:00Z");
+        }
+        Ok(())
+    })
+    .unwrap();
+    handler
+        .dispatch_conversation_connection_events(false, false)
+        .await
+        .unwrap();
+    event_store::transact(&handler.event_subscription_path(), |state| {
+        let record = &state["operations"][&id];
+        assert_eq!(record["status"], "pending");
+        assert_eq!(record["events"][0]["eventType"], "timer.elapsed");
+        assert!(!local_timeout_due(record, now_ms()));
+        assert_eq!(state["operations"][&cancelled]["status"], "cancelled");
+        Ok(())
+    })
+    .unwrap();
 }

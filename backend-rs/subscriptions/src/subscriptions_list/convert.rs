@@ -40,8 +40,6 @@ struct SubscriptionSpecJson {
     trigger: Option<Value>,
     #[serde(rename = "teamRef")]
     team_ref: Option<Value>,
-    #[serde(rename = "workspaceRef")]
-    workspace_ref: Option<WorkspaceRefJson>,
     #[serde(rename = "modelRef")]
     model_ref: Option<NameNamespaceJson>,
     #[serde(rename = "forceOverrideBotModel")]
@@ -68,18 +66,10 @@ struct SubscriptionSpecJson {
     code_wiki_ref: Option<Value>,
 }
 
-/// A `{name, namespace}` reference (`spec.modelRef`, `spec.workspaceRef`).
+/// A `{name, namespace}` reference (`spec.modelRef`).
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct NameNamespaceJson {
-    name: Option<String>,
-    namespace: Option<String>,
-}
-
-/// `spec.workspaceRef` (`SubscriptionWorkspaceRef`).
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct WorkspaceRefJson {
     name: Option<String>,
     namespace: Option<String>,
 }
@@ -95,8 +85,8 @@ pub(crate) struct SubscriptionListResponse {
 /// One `SubscriptionInDB` item in pydantic field declaration order.
 #[derive(Debug, Serialize)]
 pub(crate) struct SubscriptionItem {
-    name: Option<String>,
-    display_name: String,
+    pub(crate) name: Option<String>,
+    pub(crate) display_name: String,
     description: Option<String>,
     task_type: String,
     visibility: String,
@@ -121,7 +111,7 @@ pub(crate) struct SubscriptionItem {
     notification_webhooks: Value,
     skill_refs: Option<Value>,
     market_whitelist_user_ids: Vec<i64>,
-    id: i32,
+    pub(crate) id: i32,
     code_wiki_id: Option<i64>,
     user_id: i32,
     namespace: String,
@@ -174,20 +164,9 @@ pub(crate) fn convert_to_subscription_in_db(
     let (trigger_config, trigger_config_valid, trigger_config_error) =
         validated_trigger_config(&spec.trigger);
 
-    // Workspace repository fields: cache by workspace_id, else resolve by
-    // workspaceRef.
+    // Detail lookups can resolve a legacy name-only reference separately.
     let workspace_id = internal_i64(&internal, "workspace_id").unwrap_or(0);
-    let repo_fields = if workspace_id != 0 {
-        cache.get(&workspace_id).cloned().unwrap_or_default()
-    } else if let Some(ref workspace_ref) = spec.workspace_ref {
-        // The source resolves the ref through a database lookup; the list
-        // flow always supplies the cache, and a missing cache entry means
-        // the workspace row is absent — the empty fields.
-        let _ = workspace_ref;
-        RepoFields::default()
-    } else {
-        RepoFields::default()
-    };
+    let repo_fields = cache.get(&workspace_id).cloned().unwrap_or_default();
 
     // Source checks `if internal.get("webhook_token")`, so a stored empty token
     // (the update path resets it to `""` when leaving the event trigger) must

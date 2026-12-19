@@ -6,6 +6,9 @@
 use crate::{config, state::AppState};
 use std::sync::Arc;
 
+#[path = "../tests/support/engineio_poll_client.rs"]
+pub(crate) mod engineio_poll_client;
+
 /// Exercise a prospective route cutover without changing the shipped table.
 pub(crate) fn cutover_route_table(rules: &[(&str, &[&str])]) -> crate::RouteTable {
     let routes = rules
@@ -31,8 +34,13 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
     };
     let oidc_config = config::OidcConfig::default();
     Arc::new(AppState {
+        builtin_history: Default::default(),
+        plugin_write_tracker: Arc::default(),
+        recovery_mode: Default::default(),
         user_info_extension: Arc::new(crate::user_profile::NoUserInfoExtension),
         completion_app: std::sync::OnceLock::new(),
+        issue_page_cache: Default::default(),
+        issue_creation_notices: Default::default(),
         callback_subscriptions: None,
         background_jobs: crate::background_jobs::BackgroundJobsClient::new(
             crate::background_jobs::config::BackgroundJobsConfig {
@@ -67,8 +75,10 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
             attachment_inject_max_chars: 32_000,
         },
         mysql,
+        admin_password_setup_required_at_startup: None,
         redis: None,
-        celery: crate::celery_broker::CeleryBroker::new(None),
+        socketio_redis: None,
+        celery: crate::celery_broker::CeleryBroker::new(None, None),
         socketio_rpc: None,
         oidc: Arc::new(crate::oidc_service::OidcService::new(&oidc_config).unwrap()),
         oidc_config,
@@ -82,7 +92,6 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
         video_result_urls: Arc::new(crate::video_result_urls::NoVideoResultUrlRefresh),
         cloud_runtime_features: Arc::new(crate::devices::NoCloudRuntimeFeatures),
         cloud_device_destroyer: None,
-        unique_app_device_names: false,
         skill_market: crate::skill_market::SkillMarketRegistry::default(),
         mcp_providers: Arc::default(),
         interactive_form: crate::InteractiveFormRegistry::default(),
@@ -105,4 +114,4 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
     })
 }
 
-pub(crate) const PROJECT_CHAT_MESSAGES_DDL: &str = "CREATE TABLE project_chat_messages(id BIGINT AUTO_INCREMENT PRIMARY KEY,message_id VARCHAR(64) NOT NULL UNIQUE,client_message_id VARCHAR(64) NOT NULL DEFAULT '',project_id VARCHAR(64) NOT NULL,task_id VARCHAR(64) NOT NULL,sender_type VARCHAR(32) NOT NULL DEFAULT 'agent',sender_id VARCHAR(64) NOT NULL DEFAULT '',sender_name VARCHAR(255) NOT NULL DEFAULT '',message_type VARCHAR(32) NOT NULL DEFAULT 'run',content TEXT NOT NULL,metadata JSON NOT NULL,trigger_message_id VARCHAR(64) NOT NULL DEFAULT '',reply_to_message_id VARCHAR(64) NOT NULL DEFAULT '',thread_root_message_id VARCHAR(64) NOT NULL DEFAULT '',agent_id VARCHAR(64) NOT NULL DEFAULT '',runtime_device_id VARCHAR(64) NOT NULL DEFAULT '',runtime_task_id VARCHAR(64) NOT NULL DEFAULT '',runtime_activity_key VARCHAR(64) NULL UNIQUE,deleted_at DATETIME(6) NOT NULL DEFAULT '1970-01-01 00:00:00',status VARCHAR(32) NOT NULL,created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)) ENGINE=InnoDB";
+pub(crate) use wegent_backend_test_support::PROJECT_CHAT_MESSAGES_DDL;

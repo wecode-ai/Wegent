@@ -9,6 +9,7 @@ export const runtimeProfileMessages: Record<
 > = {
   'zh-CN': {
     'runtimeSettings.noModels': '没有可用模型，请先在模型管理中添加模型。',
+    'runtimeSettings.executionNotConfigured': '执行环境未配置',
     'runtimeSettings.executionBlocked':
       '缺少设备或模型配置，本次执行已被拦住，尚未启动。',
     'runtimeSettings.executionConfigure': '配置并继续执行',
@@ -59,6 +60,7 @@ export const runtimeProfileMessages: Record<
   },
   en: {
     'runtimeSettings.noModels': 'No models available. Add a model in model management first.',
+    'runtimeSettings.executionNotConfigured': 'Execution environment not configured',
     'runtimeSettings.executionBlocked':
       'Device or model configuration is missing. This execution is blocked and has not started.',
     'runtimeSettings.executionConfigure': 'Configure and continue',

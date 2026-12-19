@@ -1,3 +1,8 @@
+import {
+  mergeTranscriptRanges,
+  type LoadedTranscriptRange,
+} from '@wegent/chat-core/runtime-transcript-page'
+import { isRuntimeChatStreamDebugEnabled } from '@/stream/runtimeStreamDiagnostics'
 export {
   getConversationScrollSnapshot,
   hasConversationScrollSnapshot,
@@ -14,7 +19,7 @@ import type {
   RuntimeSubagentActivityPayload,
   RuntimeTaskAddress,
 } from '@/types/api'
-import { summarizeRuntimeQueue } from '@/lib/runtime-create-diagnostics'
+import { logRuntimeTaskCreateStage, summarizeRuntimeQueue } from '@/lib/runtime-create-diagnostics'
 import type {
   ProcessingBlock,
   RuntimeConversationTurn,
@@ -27,6 +32,7 @@ import {
   appendRuntimeConversationGuidance,
   mergeRuntimeConversationTurns,
   hydrateRuntimeConversationTurns,
+  indexRuntimeHistorySnapshot,
   projectRuntimeConversationTurns,
   reduceRuntimeConversationTurns,
 } from './runtimeConversationTurns'
@@ -49,15 +55,18 @@ import {
   clearRuntimeConversationCacheStore,
   evictRuntimeConversationKey,
   goalSnapshotVersionsByConversation,
+  hasStartedTurnForMessage,
   hydrationByConversation,
+  loadedTranscriptRangesByConversation,
   interruptedGuidanceIdsByConversation,
   markRuntimeConversationArchived,
   metadataByConversation,
   MAX_RUNTIME_SUBAGENT_STATUSES,
   notifyRuntimeConversation,
-  pendingStreamingNotifications,
+  scheduleStreamingConversationNotification,
   projectedMessagesByConversation,
   queuedMessagesByConversation,
+  queuesWithSequenceFollowers,
   queuedMessagesPausedByConversation,
   runtimeConversationKey,
   turnsByConversation,
@@ -129,7 +138,10 @@ export function setRuntimeConversationGoal(
   goal: RuntimeGoal | null
 ): RuntimeGoal | null {
   invalidateRuntimeGoalSnapshots(address)
-  const resolvedGoal = reconcileRuntimeGoal(getRuntimeConversationMetadata(address).goal, goal)
+  const metadata = getRuntimeConversationMetadata(address)
+  const resolvedGoal = reconcileRuntimeGoal(metadata.goal, goal)
+  if (metadata !== EMPTY_RUNTIME_CONVERSATION_METADATA && resolvedGoal === metadata.goal)
+    return resolvedGoal
   updateRuntimeConversationMetadata(address, current => ({
     ...current,
     goal: resolvedGoal,
@@ -179,10 +191,12 @@ export function applyRuntimeConversationSubagentActivity(
 }
 
 export function settleRuntimeConversationSubagents(address: RuntimeTaskAddress): void {
-  updateRuntimeConversationMetadata(address, current => ({
-    ...current,
-    subagentStatuses: markRuntimeSubagentsSettled(current.subagentStatuses),
-  }))
+  updateRuntimeConversationMetadata(address, current => {
+    const subagentStatuses = markRuntimeSubagentsSettled(current.subagentStatuses)
+    return subagentStatuses === current.subagentStatuses
+      ? current
+      : { ...current, subagentStatuses }
+  })
 }
 
 export function getRuntimeConversationMessages(address: RuntimeTaskAddress): WorkbenchMessage[] {
@@ -211,10 +225,22 @@ export function adoptRuntimeConversationThread(
   threadIdsByConversation.set(key, threadId)
   if (!previous || previous === threadId) return false
   supersededTurnIdsByConversation.delete(key)
+  loadedTranscriptRangesByConversation.delete(key)
   activeOptimisticInterruptionsByConversation.delete(key)
   cacheRuntimeConversationTurns(key, [])
   projectedMessagesByConversation.delete(key)
   return true
+}
+
+const EMPTY_LOADED_TRANSCRIPT_RANGES: LoadedTranscriptRange[] = []
+
+export function getRuntimeConversationLoadedRanges(
+  address: RuntimeTaskAddress
+): LoadedTranscriptRange[] {
+  return (
+    loadedTranscriptRangesByConversation.get(runtimeConversationKey(address)) ??
+    EMPTY_LOADED_TRANSCRIPT_RANGES
+  )
 }
 
 export function getRuntimeConversationTurns(
@@ -257,13 +283,7 @@ export function runtimeConversationMessageHasStartedTurn(
   messageId: string
 ): boolean {
   const key = runtimeConversationKey(address)
-  return (touchEntry(turnsByConversation, key) ?? []).some(
-    turn =>
-      turn.id !== null &&
-      turn.status !== 'pending' &&
-      (turn.clientUserMessageId === messageId ||
-        turn.items.some(item => item.type === 'user_message' && item.id === messageId))
-  )
+  return hasStartedTurnForMessage(touchEntry(turnsByConversation, key) ?? [], messageId)
 }
 
 export function beginRuntimeConversationHydration(address: RuntimeTaskAddress): symbol {
@@ -281,7 +301,8 @@ export function completeRuntimeConversationHydration(
   token: symbol,
   snapshotTurns: RuntimeConversationTurn[],
   threadId?: string | null,
-  supersededTurnIds: string[] = []
+  supersededTurnIds: string[] = [],
+  loadedRanges: LoadedTranscriptRange[] = EMPTY_LOADED_TRANSCRIPT_RANGES
 ): WorkbenchMessage[] {
   const key = runtimeConversationKey(address)
   const hydration = hydrationByConversation.get(key)
@@ -293,15 +314,24 @@ export function completeRuntimeConversationHydration(
   ])
   if (superseded.size > 0) supersededTurnIdsByConversation.set(key, superseded)
 
+  let prepended: RuntimeConversationTurn[] | undefined
   const turns = hydrateRuntimeConversationTurns(
     turnsByConversation.get(key) ?? [],
     snapshotTurns,
     hydration.bufferedActions,
     !changedThread,
-    [...superseded]
+    [...superseded],
+    changed => {
+      prepended = changed
+    }
   )
   hydrationByConversation.delete(key)
-  cacheRuntimeConversationTurns(key, turns)
+  cacheRuntimeConversationTurns(key, turns, prepended)
+  if (loadedRanges.length > 0 && turnsByConversation.has(key))
+    loadedTranscriptRangesByConversation.set(
+      key,
+      mergeTranscriptRanges(getRuntimeConversationLoadedRanges(address), loadedRanges)
+    )
   cancelPendingStreamingNotification(key)
   notifyRuntimeConversation(key)
   return projectRuntimeConversationMessages(key, turns)
@@ -330,6 +360,7 @@ export function reconcileRuntimeConversationSnapshot(
   const key = runtimeConversationKey(address)
   const localTurns = turnsByConversation.get(key) ?? []
   const turns = mergeRuntimeConversationTurns(localTurns, snapshotTurns)
+  indexRuntimeHistorySnapshot(turns, localTurns)
   cacheRuntimeConversationTurns(key, turns)
   notifyRuntimeConversation(key)
   return projectRuntimeConversationMessages(key, turns)
@@ -337,7 +368,8 @@ export function reconcileRuntimeConversationSnapshot(
 
 export function replaceRuntimeConversationSnapshot(
   address: RuntimeTaskAddress,
-  snapshotTurns: RuntimeConversationTurn[]
+  snapshotTurns: RuntimeConversationTurn[],
+  loadedRanges: LoadedTranscriptRange[] = EMPTY_LOADED_TRANSCRIPT_RANGES
 ): WorkbenchMessage[] {
   const key = runtimeConversationKey(address)
   // Terminal history can arrive before the runtime acknowledges a submitted form.
@@ -347,10 +379,9 @@ export function replaceRuntimeConversationSnapshot(
       .map(operation => operation.requestUserInputKey)
       .filter(Boolean)
   )
+  const localTurns = turnsByConversation.get(key) ?? []
   const localTurnsById = new Map(
-    (turnsByConversation.get(key) ?? []).flatMap(turn =>
-      turn.id === null ? [] : ([[turn.id, turn]] as const)
-    )
+    localTurns.flatMap(turn => (turn.id === null ? [] : ([[turn.id, turn]] as const)))
   )
   const turns = snapshotTurns.map(snapshotTurn => {
     if (snapshotTurn.id === null) return snapshotTurn
@@ -371,7 +402,11 @@ export function replaceRuntimeConversationSnapshot(
       ),
     }
   })
+  loadedTranscriptRangesByConversation.delete(key)
+  indexRuntimeHistorySnapshot(turns, localTurns)
   cacheRuntimeConversationTurns(key, turns)
+  if (loadedRanges.length > 0 && turnsByConversation.has(key))
+    loadedTranscriptRangesByConversation.set(key, loadedRanges)
   notifyRuntimeConversation(key)
   return projectRuntimeConversationMessages(key, turns)
 }
@@ -429,12 +464,44 @@ export function applyRuntimeConversationAction(
     }
   }
   const superseded = supersededTurnIdsByConversation.get(key)
+  const measureStart =
+    import.meta.env.VITE_WEWORK_E2E === 'true' &&
+    (action.type === 'assistant_started' || action.type === 'assistant_bound')
+  const reduceStartedAt = measureStart ? performance.now() : 0
   const reduced = reduceRuntimeConversationTurns(currentTurns, action)
   const nextTurns = superseded?.size
     ? reduced.filter(turn => !turn.id || !superseded.has(turn.id))
     : reduced
+  if (action.type === 'assistant_done' && action.content && isRuntimeChatStreamDebugEnabled()) {
+    const turn = nextTurns.findLast(candidate => candidate.id === action.subtaskId)
+    logRuntimeTaskCreateStage('runtime-terminal-projected', {
+      taskId: address.taskId,
+      deviceId: address.deviceId,
+      turnId: action.subtaskId,
+      applied: reduced !== currentTurns,
+      status: turn?.status ?? null,
+      hasAssistantText:
+        turn?.items.some(item => item.type === 'assistant_text' && item.content.length > 0) ??
+        false,
+    })
+  }
+  const cacheStartedAt = measureStart ? performance.now() : 0
   cacheRuntimeConversationTurns(key, nextTurns)
+  const publishStartedAt = measureStart ? performance.now() : 0
   publishRuntimeConversationAction(key, action, nextTurns)
+  if (measureStart) {
+    const finishedAt = performance.now()
+    if (finishedAt - reduceStartedAt >= 16) {
+      logRuntimeTaskCreateStage('slow-assistant-start-projection', {
+        action: action.type,
+        reduceStartedAt,
+        reduceMs: cacheStartedAt - reduceStartedAt,
+        cacheMs: publishStartedAt - cacheStartedAt,
+        notifyMs: finishedAt - publishStartedAt,
+        turnCount: nextTurns.length,
+      })
+    }
+  }
 }
 
 export function appendAcceptedRuntimeConversationMessage(
@@ -514,6 +581,7 @@ function updateRuntimeConversationTurns(
   const key = runtimeConversationKey(address)
   const currentTurns = turnsByConversation.get(key) ?? []
   const nextTurns = update(currentTurns)
+  if (nextTurns === currentTurns) return projectRuntimeConversationMessages(key, currentTurns)
   cacheRuntimeConversationTurns(key, nextTurns)
   notifyRuntimeConversation(key)
   return projectRuntimeConversationMessages(key, nextTurns)
@@ -523,6 +591,16 @@ export function getRuntimeConversationQueuedMessages(
   address: RuntimeTaskAddress
 ): RuntimePaneQueuedMessage[] {
   return getRuntimeConversationQueuedMessagesByKey(runtimeConversationKey(address))
+}
+
+export function hasWaitingSequenceFollowers(address: RuntimeTaskAddress): boolean {
+  const key = runtimeConversationKey(address)
+  const messages = queuedMessagesByConversation.get(key)
+  return Boolean(
+    messages &&
+    !queuedMessagesPausedByConversation.get(key) &&
+    queuesWithSequenceFollowers.has(messages)
+  )
 }
 
 export function getRuntimeConversationQueuedMessagesByKey(key: string): RuntimePaneQueuedMessage[] {
@@ -650,14 +728,37 @@ export function settleRuntimeConversationGuidance(
 export function appendOptimisticRuntimeConversationGuidance(
   address: RuntimeTaskAddress,
   turnId: string,
-  guidanceMessage: RuntimePaneQueuedMessage
+  guidanceMessage: RuntimePaneQueuedMessage,
+  source: 'steer' | 'reconcile' = 'reconcile'
 ): WorkbenchMessage[] {
   return updateRuntimeConversationTurns(address, turns =>
     appendRuntimeConversationGuidance(
       turns,
       turnId,
-      createOptimisticRuntimeGuidanceMessage(guidanceMessage)
+      createOptimisticRuntimeGuidanceMessage(guidanceMessage),
+      source
     )
+  )
+}
+
+export function replaceRuntimeConversationGuidance(
+  address: RuntimeTaskAddress,
+  guidance: WorkbenchMessage & { role: 'user'; runtimeGuidance: true }
+): WorkbenchMessage[] {
+  return updateRuntimeConversationTurns(address, turns =>
+    turns.map(turn => {
+      if (turn.id !== (guidance.turnId ?? guidance.subtaskId)) return turn
+      return {
+        ...turn,
+        // Native item identity and position belong to the transcript. The
+        // workbench edits the user message by its client identity.
+        items: turn.items.map(item =>
+          item.type === 'user_message' && item.message.id === guidance.id
+            ? { ...item, message: guidance }
+            : item
+        ),
+      }
+    })
   )
 }
 
@@ -1004,19 +1105,6 @@ function publishRuntimeConversationAction(
   notifyRuntimeConversation(key, action)
 }
 
-function scheduleStreamingConversationNotification(key: string): void {
-  if (pendingStreamingNotifications.has(key)) return
-
-  const flush = () => {
-    pendingStreamingNotifications.delete(key)
-    notifyRuntimeConversation(key, undefined, true)
-  }
-  // Leave time for queued native events before another expensive transcript layout.
-  // Completion and interactive actions cancel this timer and publish immediately.
-  const timer = globalThis.setTimeout(flush, 100)
-  pendingStreamingNotifications.set(key, () => globalThis.clearTimeout(timer))
-}
-
 function isStreamingTextBlock(block: ProcessingBlock): boolean {
   return block.type === 'text' || block.type === 'thinking'
 }
@@ -1027,7 +1115,7 @@ function isStreamingConversationAction(
 ): boolean {
   if (action.type === 'assistant_chunk') return action.blocks?.every(isStreamingTextBlock) ?? true
   if (action.type === 'block_created') return isStreamingTextBlock(action.block)
-  if (action.type !== 'block_updated') return false
+  if (action.type !== 'block_updated' || action.snapshotBlock) return false
 
   const { toolOutputDelta, status, ...metadata } = action.updates
   if (

@@ -1,8 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { createDeliveryApi } from './deliveries'
+import { createProjectAutomationApi } from './projectAutomations'
 import { createDeviceApi } from './devices'
 import { ApiError, createHttpClient } from './http'
-import { registerRunnerSelectionHandler } from '@/lib/runner-selection'
+import {
+  armRuntimeTransportGate,
+  readRuntimeTransportGate,
+  releaseRuntimeTransportGate,
+  resetRuntimeTransportGates,
+} from '@/e2e/runtime-transport-gates'
+import { registerRunnerSelectionHandler } from '@wegent/collaboration/runner-selection'
 
 describe('createHttpClient', () => {
   const fetchMock = vi.fn()
@@ -18,6 +25,49 @@ describe('createHttpClient', () => {
     vi.unstubAllGlobals()
   })
 
+  test('only shares in-flight project reads within one account', async () => {
+    let account = 'first'
+    const client = createHttpClient({ baseUrl: '/api', getToken: () => account })
+    const api = createDeliveryApi(client)
+    const request = () => api.getCloudProject('42')
+    let version = 0
+    fetchMock.mockImplementation(
+      async () => new Response(JSON.stringify({ id: '42', version: ++version }))
+    )
+    const first = request()
+    const concurrent = request()
+    expect(await concurrent).toEqual(await first)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(fetchMock.mock.calls[0][1].cache).toBe('no-store')
+    const older = request()
+    await Promise.resolve()
+    account = 'second'
+    const newer = request()
+    expect(await older).not.toEqual(await newer)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(await request()).toMatchObject({ version: 4 })
+  })
+
+  test.each([0, 2, undefined])('publishes the server issue read count %s', async marked => {
+    const item = { id: 'issue', is_unread: false }
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ ...item, notifications_marked_read: marked }), { status: 200 })
+    )
+    const listener = vi.fn()
+    window.addEventListener('wework-notifications-changed', listener)
+    try {
+      const api = createDeliveryApi(createHttpClient({ baseUrl: '/api' }))
+      expect(await api.markLoopItemRead('issue')).toEqual(item)
+      expect(listener).toHaveBeenCalledOnce()
+      expect(listener.mock.calls[0][0].detail).toEqual({
+        issueId: 'issue',
+        notificationsMarkedRead: marked,
+      })
+    } finally {
+      window.removeEventListener('wework-notifications-changed', listener)
+    }
+  })
+
   test('reports an absent cloud task binding without warning or changing the error', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
@@ -31,6 +81,38 @@ describe('createHttpClient', () => {
       expect(warn).toHaveBeenCalledOnce()
     } finally {
       warn.mockRestore()
+    }
+  })
+
+  test('can hold the background cloud context response in E2E mode', async () => {
+    vi.stubEnv('VITE_WEWORK_E2E', 'true')
+    try {
+      const result = { loop_item: { id: 'issue' } }
+      fetchMock.mockResolvedValue(new Response(JSON.stringify(result), { status: 200 }))
+      const deliveries = createDeliveryApi(createHttpClient({ baseUrl: '/api' }))
+      armRuntimeTransportGate({
+        id: 'cloud-context',
+        kind: 'response',
+        name: 'runtime_tasks.cloud_context',
+        where: [{ path: 'params.task_id', equals: 'task' }],
+      })
+      const delivered = vi.fn()
+      const pending = deliveries
+        .findCloudContextForTask({ deviceId: 'cloud', taskId: 'task' })
+        .then(delivered)
+      await vi.waitFor(() => {
+        expect(readRuntimeTransportGate('cloud-context')?.value).toEqual({
+          params: { device_id: 'cloud', task_id: 'task' },
+          result,
+        })
+      })
+      expect(delivered).not.toHaveBeenCalled()
+      releaseRuntimeTransportGate('cloud-context')
+      await pending
+      expect(delivered).toHaveBeenCalledWith(result)
+    } finally {
+      resetRuntimeTransportGates()
+      vi.unstubAllEnvs()
     }
   })
 
@@ -70,6 +152,42 @@ describe('createHttpClient', () => {
         version: 1,
         runner_selection: selection,
       })
+    } finally {
+      unregister()
+    }
+  })
+
+  test('reopens authorized choices once for a stale automation model, preserving the edit', async () => {
+    const model = { runtime: 'codex' as const, provider: 'removed', model_id: 'same-name' }
+    const input = { version: 4, enabled: true, name: 'Edited', runnerSelection: { model } }
+    const selection = { model: { ...model, provider: 'replacement' } }
+    const choose = vi.fn(async () => selection)
+    const unregister = registerRunnerSelectionHandler(choose)
+    const rejected = (error_code: string, request?: object) =>
+      new Response(JSON.stringify({ detail: { error_code, runner_selection_request: request } }), {
+        status: 422,
+      })
+    const choices = { automatic: true, environments: [{ id: '66' }] }
+    fetchMock
+      .mockResolvedValueOnce(rejected('RUNNER_MODEL_UNAVAILABLE'))
+      .mockResolvedValueOnce(rejected('RUNNER_MODEL_REQUIRED', choices))
+      .mockResolvedValueOnce(rejected('RUNNER_MODEL_UNAVAILABLE'))
+      .mockResolvedValueOnce(rejected('RUNNER_ENVIRONMENT_UNAVAILABLE'))
+    try {
+      const api = createProjectAutomationApi(createHttpClient({ baseUrl: '/api' }))
+      await expect(api.update('project', 'rule', input)).rejects.toMatchObject({
+        errorCode: 'RUNNER_MODEL_UNAVAILABLE',
+      })
+      expect(choose).toHaveBeenCalledExactlyOnceWith(choices)
+      expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body))).toEqual([
+        input,
+        { ...input, runnerSelection: null },
+        { version: 4, enabled: true, name: 'Edited', runner_selection: selection },
+      ])
+      await expect(api.update('project', 'rule', input)).rejects.toMatchObject({
+        errorCode: 'RUNNER_ENVIRONMENT_UNAVAILABLE',
+      })
+      expect(fetchMock).toHaveBeenCalledTimes(4)
     } finally {
       unregister()
     }
@@ -321,6 +439,7 @@ describe('createHttpClient', () => {
     })
     expect(fetchMock).toHaveBeenNthCalledWith(2, 'http://localhost:8000/api/v1/cloud-projects', {
       method: 'GET',
+      cache: 'no-store',
       headers: {
         'Content-Type': 'application/json',
         Authorization: 'Bearer cloud-token',
@@ -463,6 +582,26 @@ describe('createHttpClient', () => {
       expect(serializedCalls).toContain('"phase":"transport"')
       expect(serializedCalls).not.toContain('secret-cloud-token')
     } finally {
+      warn.mockRestore()
+    }
+  })
+
+  test('keeps a workbench session identifier out of HTTP diagnostics', async () => {
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      fetchMock.mockResolvedValueOnce(new Response('{}', { status: 403 }))
+      const client = createHttpClient({ baseUrl: '/api' })
+      const path = '/v1/workbench-sessions/private-session-id/operations'
+      await expect(client.requestJson(path, { method: 'POST' })).rejects.toMatchObject({
+        status: 403,
+      })
+      expect(fetchMock.mock.calls[0][0]).toBe('/api' + path)
+      const logs = JSON.stringify([debug.mock.calls, warn.mock.calls])
+      expect(logs).toContain('/workbench-sessions/:session/operations')
+      expect(logs).not.toContain('private-session-id')
+    } finally {
+      debug.mockRestore()
       warn.mockRestore()
     }
   })

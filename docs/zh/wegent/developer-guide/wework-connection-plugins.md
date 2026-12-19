@@ -17,6 +17,16 @@ sidebar_position: 61
 
 目前提供外部事件采集的内置连接是邮箱、钉钉、GitHub 和 GitLab，均使用同一注册和采集协议。内部日历安排不等同于外部日历事件连接；尚未实现并注册的系统不宣称具备新事件监听能力。
 
+## 在任务或助理会话中开发事件源
+
+在普通任务或助理主会话中描述要监听的系统、资源和事件。默认的 Wework Runtime 插件提供 `connection-provider` Skill 和可安装的示例。模型先查看已有 Provider，再在工作区实现缺少的连接器。用 `validate_connection_manifest` 提交外层 `package.json`，可取得当前设备识别的 Provider ID 或具体协议错误。实现本身在注册时校验。
+
+普通桌面任务可调用 `start_temporary_connection`，传入工作区内的插件相对路径。通过版本和 SHA-256 的原生确认后，连接宿主启动独立进程，返回该任务内可见的 Provider ID。用现有事件订阅工具监听，取消最后一个活动订阅时关闭连接进程。助理主会话也能创建临时连接器，通过原有的配置确认保存资源绑定。宿主重启后按作用域恢复已确认的包，重新核对 SHA-256，已有绑定沿用之前保存的采集检查点。
+
+在本机运行 `wework connection install --project <插件目录的绝对路径>` 会准备独立包，并打开 Wework 的原生安装确认。原生确认和成功回执都会显示包版本及 SHA-256。用户确认后，安装器再次校验摘要，然后交给包管理器。安装成功后会重启插件运行时。确认 Provider 就绪后，普通任务通过 `list_connection_event_resources` 选择资源，用 `subscribe_connection_events` 等待事件。助理通过 `connect_source` 发现资源，并经 `propose_profile` 确认保存长期绑定。
+
+需要同一账号跨设备复用时，从工作区用 `plugin-workspace describe --plugin-root <插件目录>` 生成发布卡片，通过现有插件发布流程提交 DSH ZIP。在插件市场安装或更新时，确认界面显示该版本和 ZIP 的 SHA-256。已有账号安装接口通过 `release_id`、`confirmed_version` 和 `confirmed_sha256` 提交确认，更新接口使用 `releaseId` 和 `confirmedRelease`。服务端核对并固定账号安装的发布版本。设备沿用插件同步下载包，校验字节摘要和包内名称、版本，通过后由连接宿主激活。发现新版本时继续使用已确认版本，直到用户确认新版本及其摘要。
+
 ## 声明和注册
 
 在外层 `package.json` 的 `wework.connections` 中声明协议版本、依赖和 Provider。不要往 `.codex-plugin/plugin.json` 添加 Wework 字段。已有的 `wework.codexPlugin` 仍用于声明内嵌 Codex 插件；连接依赖引用其实际安装后的市场身份。
@@ -259,7 +269,7 @@ Executor 保留唯一的后台采集调度。它通过仅监听回环地址、�
 
 Remote Docker 的设备 Runtime 启动随镜像交付的 Node/DSH 连接读取进程，复用同一 Provider 协议；它不是第二个任务执行器。Backend 保存账号范围的共享采集位置、租约和待交付事件，设备 Runtime 保存原会话订阅及执行接收记录，并继续使用既有执行队列和权限检查。模型通过会话工具设置等待，等待期间由代码采集，不需要模型轮询。容器重建必须保留执行器 Home、原生会话及设备数据卷；恢复后重新登记读取进程，沿用原设备和原生会话接收事件，暂停的目标保持暂停。连接读取进程不可用时保留进度并显示实际状态。本实现不改变 Executor Manager 或 Backend Task 容器归档恢复路径。
 
-依赖安装由用户授权的设备 Runtime 操作执行：DSH 使用原生目录生成只读计划，Runtime 核验具体来源和当前目录后调用既有插件安装器，再重新检查依赖状态。读取进程不获得原生写接口或桌面账号文件。只有满足当前设备依赖的 Provider 才可用；例如 Email 还依赖桌面安全存储与账号配置服务，当前远程只读宿主不提供这些服务，目录会如实显示不可用，不能将交付了插件包视为账号已就绪。
+依赖安装由用户授权的设备 Runtime 操作执行：DSH 使用原生目录生成只读计划，Runtime 核验具体来源和当前目录后调用既有插件安装器，再重新检查依赖状态。读取进程不获得原生写接口或桌面账号文件。只有满足当前设备依赖的 Provider 才可用；不能将交付了插件包视为账号已就绪。对于通用邮箱（`@wegent/dsh-connection-runtime/email`），桌面端继续使用 `weworkSecureStorage` 原有存储格式（确保桌面端回滚兼容），远程/云端独立 Node DSH 运行时则使用该执行设备受管数据卷下按账号隔离的 SQLite WAL + WebCrypto AES-256-GCM 事务存储，并通过受设备权限保护且支持游标分页的 `runtime.connections.email.accounts` RPC 管理该设备的邮箱账号。
 
 部署时，在选定的 Rust 调度与 worker 进程的 `WEGENT_RS_JOB_ALLOWLIST` 中加入 `runtime_observation_collectors` 和 `runtime_observation_deliveries`，分别负责无模型采集和持久事件交付。复用已有的 `SCHEDULED_TASKS_ENABLED` 与 `EMBEDDED_CELERY_ENABLED` 开关及 Redis 原生任务队列；仅注册 API 或保存订阅不会启用后台任务。允许列表、调度与 worker 的部署方式见 [Rust 后台任务](../../../../backend-rs/docs/zh/background-jobs.md)。
 
@@ -285,7 +295,7 @@ Remote Docker 的设备 Runtime 启动随镜像交付的 Node/DSH 连接读取�
 
 ### 通用邮箱
 
-内置邮箱来源为 `@wegent/dsh-connection-runtime/email`，支持使用密码或应用授权码的 IMAP/SMTP 账号。用户在助理的「连接 → 邮箱」中填写服务器、端口和 TLS 或 STARTTLS 配置；验证收信和发信登录成功后添加连接，再保存助理设置开始接收。仅使用加密连接并校验证书。账号凭据通过 `weworkSecureStorage` 加密保存在执行设备，不进入助理配置、模型上下文或连接目录；远程设备上的账号需在对应设备配置。
+内置邮箱来源为 `@wegent/dsh-connection-runtime/email`，支持使用密码或应用授权码的 IMAP/SMTP 账号。用户在助理的「连接 → 邮箱」中填写服务器、端口和 TLS 或 STARTTLS 配置；验证收信和发信登录成功后添加连接，再保存助理设置开始接收。仅使用加密连接并校验证书。账号凭据在桌面端继续通过 `weworkSecureStorage` 加密保存，在远程/云端执行设备上通过受管数据卷下的 SQLite WAL 事务库与 WebCrypto AES-256-GCM 加密保存，不进入助理配置、模型上下文或连接目录；前端可通过支持分页的 `runtime.connections.email.accounts` 管理当前执行设备（包括云端设备）上的邮箱账号。
 
 更新登录信息保留账号 ID 和现有角色订阅。删除账号需确认其对所有引用角色的影响；删除完成后拒绝后续收发，已经开始的发送操作先结算。移除角色连接仅解除该角色订阅，不删除共享账号。邮箱连接默认逐次确认发送；只有用户在原生界面明确授予持续回复权限后，才可按当前来源授权回复原发件人。新收件人仍需逐次确认，撤销授权或停用角色后拒绝自动发送。
 
@@ -299,7 +309,7 @@ Remote Docker 的设备 Runtime 启动随镜像交付的 Node/DSH 连接读取�
 
 邮件预览读取同一条原生审批中的工具身份、精确参数及待处理状态。内置工具顶层 `title` 固定为 `Wework: Send email`；仅在服务名、工具标题和审批类型均匹配时展示邮件确认，不从会异步整理的工具展示状态推断审批身份。
 
-邮箱协议库随选定 Harness runtime 提供。Core 插件从该运行时的 `package.json` 解析依赖，避免已复制到用户配置目录的插件错误地从配置目录查找模块。新增邮箱用户故事由共享 `stand-in-email` 桌面 checkpoint 覆盖，使用独立的真实 GreenMail IMAP/SMTP 服务和临时受信证书，只模拟模型服务；该验证不代表已验证所有外部邮箱服务商的实际兼容性。
+邮箱协议库随选定 Harness runtime 提供。Core 插件优先通过 `WEWORK_CONNECTION_RUNTIME_ROOT`（远程连接服务注入，缺失依赖时直接报错，不回退到可变工作目录）及桌面运行时的 `package.json` 解析依赖，避免远程服务切换工作目录到 `HOME` 后或已复制到用户配置目录的插件找不到模块。本机邮箱用户故事由共享 `stand-in-email` 桌面 checkpoint 覆盖，云端邮箱的保存、重启恢复、删除、跨设备隔离与拒绝授权分别由 `stand-in-cloud-device` 与 `remote-task-access` checkpoint 覆盖，均使用独立的真实 GreenMail IMAP/SMTP 服务和临时受信证书，只模拟模型服务；该验证不代表已验证所有外部邮箱服务商的实际兼容性。
 
 邮件测试服务器固定为 GreenMail 2.1.15，本地运行需使用 Java 11 或更高版本（CI 使用 Java 21）。旧版 1.6.15 以 12 小时制解析 IMAP APPEND 日期，会将中午 `12:30` 存为凌晨 `00:30`；测试继续严格校验写入与读回的收件时间，不放宽时间断言。
 
@@ -312,3 +322,9 @@ Executor 的 `stand_in_identity_contract` 覆盖历史配置、游标和去重�
 通用 CLI 测试还覆盖命令与参数边界、精确版本路径、原始登录身份、网络错误、群聊/私聊过滤及失败时不推进游标。`stand-in-cli` 桌面 checkpoint 验证真实目录中的钉钉读取声明、拒绝写入/注入及专用旧入口确已删除；已注册共享 CI，按仓库政策仅在明确要求时执行。
 
 `stand-in-plugin-bridge` checkpoint 使用真实本地 Codex 插件与 MCP 服务验证依赖安装、工具发现和读取、写入拒绝、活动依赖卸载保护及停用后卸载，并断言没有模型请求。原 Codex 插件无需增加 Wework 接口。
+
+## 动态连接器端到端验收
+
+- **临时监听**。在普通任务或助理主会话创建一个连接器，确认启动后分别通过任务订阅和助理长期绑定接收事件。测试服务先提供一条已有记录，再产生新事件。断言只有新事件触发交付，其他任务和助理无法发现或调用该 Provider，重启执行设备后从已提交的检查点恢复。解除最后一个绑定后确认进程退出，工作区源码仍在。
+- **账号内安装复用**。将监听中的临时包按确切版本和 SHA-256 确认后安装。使用同账号的另一台设备验证主动同步和重连补装。分别检查安装记录、归档摘要、Provider 就绪状态和实际送达的事件。安装期间原监听不重放，也不丢失事件。
+- **换包与失败**。发布新版本后观察旧连接继续处理。检查拒绝确认、篡改归档和目标设备离线三种情况。新包取得确认并通过目标设备校验后才激活，另一账号无法取得包或使用连接。验证撤销安装清理已分发的 Provider。

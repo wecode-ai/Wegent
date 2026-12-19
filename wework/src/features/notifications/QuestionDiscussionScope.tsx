@@ -1,5 +1,6 @@
 import { RequestUserInputCard } from '@/components/chat/RequestUserInputCard'
 import { requestUserInputQuestionTarget } from '@/components/layout/requestUserInputOverlay'
+import { RightWorkspacePanelOpenContext } from '@/components/layout/workspace-panels/rightWorkspacePanelContext'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
@@ -102,7 +103,7 @@ export function QuestionDiscussionTabPanel({
   const session = store?.sessions[key]
   if (!session) return null
   return (
-    <div data-testid="question-discussion-sidebar" className="h-full min-h-0">
+    <div data-testid="question-discussion-sidebar" className="h-full min-h-0 w-full min-w-0">
       <QuestionDiscussionPanel
         key={`${store.accountKey}:${key}`}
         sessionKey={key}
@@ -129,6 +130,7 @@ function QuestionDiscussionPanel({
   onClose(): void
 }) {
   const store = useContext(QuestionDiscussionStoreContext)!
+  const { open: panelOpen, slideOpen: panelSlideOpen } = useContext(RightWorkspacePanelOpenContext)
   const { create, update } = store
   const { t } = useTranslation('common')
   const { loadRuntimeTranscriptForPane, createTemporaryRuntimeTask } = useWorkbenchPaneContext()
@@ -157,7 +159,8 @@ function QuestionDiscussionPanel({
   const [checking, setChecking] = useState(false)
   const panelRef = useRef<HTMLDivElement>(null)
   const closeCurrentTab = useStableEvent(onClose)
-  useFocusRequest(panelRef, undefined, { enabled: open, preventScroll: true })
+  const focusable = open && panelOpen && panelSlideOpen
+  useFocusRequest(panelRef, undefined, { enabled: focusable, preventScroll: true })
   const [initialAddress] = useState(session.address)
   const checkingRef = useRef(false)
   const onAddressChange = useCallback(
@@ -218,7 +221,7 @@ function QuestionDiscussionPanel({
     }
   }
   return (
-    <div hidden={!open} aria-hidden={!open} inert={!open} className="h-full min-h-0">
+    <div hidden={!open} aria-hidden={!open} inert={!open} className="h-full min-h-0 w-full min-w-0">
       <div
         ref={panelRef}
         role="region"
@@ -273,7 +276,7 @@ function QuestionDiscussionPanel({
                     density="compact"
                     id={`${id}-question`}
                     data-testid="question-discussion-question"
-                    className="block w-full min-w-0 max-w-full"
+                    className="flex w-full min-w-0 max-w-full"
                   />
                   <SelectContent>
                     {answerQuestions.map(question => (
@@ -318,11 +321,6 @@ function QuestionDiscussionPanel({
               onChange: input => store.update(sessionKey, current => ({ ...current!, input })),
             }}
             active={open}
-            initialInput={
-              initialAddress
-                ? ''
-                : questionDiscussionPrompt(session.payload, t('question_discussion.prompt'))
-            }
             onAddressChange={onAddressChange}
             createTask={createTask}
             showExecutionTools={false}

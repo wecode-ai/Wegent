@@ -1,28 +1,21 @@
 import { standInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
-import { readSavedMemories } from '../modules/stand-in-memory-context.mjs'
+import { respondToProfileMemoryTurn } from '../modules/stand-in-memory-context.mjs'
 import {
   openStandInSettings,
   openStandInMemory,
   openStandInActivity,
+  openStandInManualCreate,
 } from '../modules/stand-in-profile-navigation.mjs'
 import { openConnectionTypePicker } from '../modules/stand-in-flows.mjs'
 import assert from 'node:assert/strict'
 import { createStandInCoordinatorVerification } from '../modules/stand-in-coordinator.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
-import {
-  assistantMessage,
-  createSse,
-  isReplyPredictionRequest,
-  mcpToolRequestEvents,
-  readRequestBody,
-  requestContainsToolOutput,
-  responseCompleted,
-  responseCreated,
-} from '../modules/response-protocol.mjs'
+import { isReplyPredictionRequest, readRequestBody } from '../modules/response-protocol.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
-import { waitForTestIdByText } from '../modules/workspace-flows.mjs'
+import { updateFixturePrimary } from '../modules/stand-in-onboarding-fixture.mjs'
+import { reloadMainWindow, waitForTestIdByText } from '../modules/workspace-flows.mjs'
 
 const PANEL = '[data-testid="stand-in-primary-profile"]'
 const USER = 9001
@@ -43,7 +36,14 @@ export function createDesktopScenario({
     uiTimeoutMs,
     modelResponseTimeoutMs,
   })
+  let cloud
+  let assistantOwnerToken
   return {
+    setCloudEnvironment(environment, token) {
+      cloud = environment
+      assistantOwnerToken = token
+    },
+    reviewApproval: coordinator.reviewApproval,
     async handleHttp(req, response, url) {
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
@@ -55,33 +55,7 @@ export function createDesktopScenario({
       ) {
         return coordinator.handleHttp(req, response, url)
       }
-      const latestUser = [...(body.input ?? [])].reverse().find(item => item.role === 'user')
-      const marker = JSON.stringify(latestUser).match(
-        /MEMORY_VERIFY_(ONE|UPDATED|FORGOTTEN|REMEMBER)/
-      )?.[1]
-      if (!marker) return false
-      let events
-      if (marker === 'REMEMBER' && !requestContainsToolOutput(body, 'profile-remember')) {
-        events = mcpToolRequestEvents(body, {
-          toolName: 'remember',
-          directToolName: 'mcp__wework_stand_in__remember',
-          argumentsValue: { content: 'PROFILE_MEMORY_FROM_EXPLICIT_CHAT' },
-          searchCallId: 'profile-memory-search',
-          toolCallId: 'profile-remember',
-        }).events
-      } else {
-        const memories = readSavedMemories(body)
-        if (marker === 'ONE')
-          assert.equal(memories[0]?.content, 'PROFILE_MEMORY_PREFER_CONCISE_CHINESE')
-        if (marker === 'UPDATED')
-          assert.equal(memories[0]?.content, 'PROFILE_MEMORY_REVIEW_RISKS_FIRST')
-        if (marker === 'FORGOTTEN') assert.equal(memories.length, 0)
-        events = [assistantMessage(`MEMORY_VERIFIED_${marker}`)]
-      }
-      const id = `profile-memory-${Date.now()}`
-      response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
-      response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
-      return true
+      return respondToProfileMemoryTurn(body, response)
     },
     async verify(control) {
       const rpc = (method, payload) => requestExecutor(control, method, payload, uiTimeoutMs)
@@ -124,19 +98,31 @@ export function createDesktopScenario({
         settings: {
           ...initial,
           roles: [...initial.roles, standInRoleFixture(initial.executionDeviceId)],
-          primary: { enabled: true, prompt: '帮我跟进工作', preferences: '回复简洁，发送前确认' },
+          primary: { enabled: true, prompt: '', preferences: '回复简洁，发送前确认' },
         },
       })
+      if (cloud) {
+        await updateFixturePrimary(cloud, assistantOwnerToken, {
+          settings: { enabled: true, preferences: '回复简洁，发送前确认' },
+        })
+        await reloadMainWindow(
+          control,
+          'Read the saved account preferences before opening the profile'
+        )
+      }
       await ensureExperimentalFeaturesEnabled(control)
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+      await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-board"]')
+      await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]')
       await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
       await openStandInSettings(control)
       await control.command('waitFor', PANEL)
-      assert.equal(await control.command('getElementCount', `${PANEL} textarea`), '1')
+      const duty = '[data-testid="stand-in-primary-ghost-prompt"]'
+      await control.command('waitFor', duty)
+      await control.command('fill', duty, { value: '帮我跟进工作' })
       assert.equal(
         await control.command('getValue', '[data-testid="stand-in-preferences"]'),
-        '帮我跟进工作\n\n回复简洁，发送前确认'
+        '回复简洁，发送前确认'
       )
       await control.command('waitFor', '[data-testid="stand-in-primary-execution"]')
       await captureScreenshot(control, '01-unified-profile.png', PANEL)
@@ -150,7 +136,7 @@ export function createDesktopScenario({
         '0'
       )
       await control.command('click', '[data-testid="stand-in-add-projects-connection"]')
-      await control.command('waitFor', '[data-testid="stand-in-source-collaboration"]')
+      await control.command('waitFor', '[data-testid="stand-in-project-scope"]')
       await captureScreenshot(control, '02-connection-editor.png', PANEL)
       await control.command('click', '[data-testid="stand-in-connections-back"]')
       await openConnectionTypePicker(control)
@@ -177,8 +163,8 @@ export function createDesktopScenario({
       await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-save"]')
       await control.command('waitFor', PANEL, { visible: false })
       const saved = await rpc('runtime.stand_in.personal.get', { userId: USER })
-      assert.equal(saved.primary.prompt, '')
-      assert.equal(saved.primary.preferences, '帮我跟进工作\n\n回复简洁，发送前确认')
+      assert.equal(saved.primary.prompt, '帮我跟进工作')
+      assert.equal(saved.primary.preferences, '回复简洁，发送前确认')
       assert.equal(saved.primary.workspace.projectKey, NAME)
       assert.equal(saved.primary.workspace.workspacePath, undefined)
       assert.equal(saved.primary.model.model_id, model.model_id)
@@ -194,6 +180,7 @@ export function createDesktopScenario({
         await control.command('getValue', '[data-testid="stand-in-preferences"]'),
         saved.primary.preferences
       )
+      assert.equal(await control.command('getValue', duty), '帮我跟进工作')
       await control.command('fill', '[data-testid="stand-in-preferences"]', { value: '未保存修改' })
       await control.command('click', '[data-testid="stand-in-primary-cancel"]')
       await control.command('waitFor', '[data-testid="stand-in-primary-keep-editing"]')
@@ -230,6 +217,7 @@ export function createDesktopScenario({
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
       await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
       await control.command('waitFor', '[data-testid="stand-in-details-open"]')
       await openStandInMemory(control)
       await control.command('waitFor', '[data-testid="stand-in-memory-item"]', {
@@ -309,7 +297,7 @@ export function createDesktopScenario({
       assert.deepEqual(withoutRoles.primary, saved.primary)
       assert.equal((await rpc('runtime.stand_in.memory.list', { userId: USER })).items.length, 1)
       await captureScreenshot(control, '14-last-role-deleted-primary-kept.png')
-      await control.command('click', '[data-testid="stand-in-create-role"]')
+      await openStandInManualCreate(control)
       await control.command('waitFor', '[data-testid="stand-in-role-name"]', { visible: true })
       await control.command('fill', '[data-testid="stand-in-role-name"]', {
         value: '重新创建的角色',

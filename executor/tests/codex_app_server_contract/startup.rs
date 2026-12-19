@@ -300,6 +300,7 @@ fn shared_startup_watchdog_preserves_another_thread_preparation() {
                 }, CodexAppServerTurnOptions {
                     thread_started: Some(Box::new(move |id, _, _| {
                         if id == "thread-1" { fs::write(admitted, "ready").unwrap(); }
+                        Ok(())
                     })),
                     ..CodexAppServerTurnOptions::default()
                 }).await
@@ -328,5 +329,32 @@ fn shared_startup_watchdog_preserves_another_thread_preparation() {
             assert_eq!(result.unwrap().unwrap().outcome,
                 ExecutionOutcome::Completed {content:"late answer".into()});
         }
+    });
+}
+
+#[test]
+fn failed_thread_binding_stops_before_the_first_native_input() {
+    shared_test_runtime().block_on(async {
+        let _lock = env_lock().await;
+        let root = tempfile::tempdir().unwrap();
+        let client = client(&root);
+        let result = client
+            .run_turn_with_cancel(
+                ExecutionRequest {
+                    prompt: json!("input"),
+                    bot: json!([{"shell_type": "ClaudeCode"}]),
+                    ..Default::default()
+                },
+                CodexAppServerTurnOptions {
+                    thread_started: Some(Box::new(|_, _, _| Err("binding failed".into()))),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert_eq!(result.err().as_deref(), Some("binding failed"));
+        assert_eq!(
+            client.request("test/count", json!({})).await.unwrap()["turnCount"],
+            0
+        );
     });
 }

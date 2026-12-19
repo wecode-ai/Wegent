@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
@@ -14,6 +16,11 @@ from shared.utils.crypto import decrypt_sensitive_data, encrypt_sensitive_data
 
 CONNECTOR_CONNECTION_KIND = "ConnectorConnection"
 CONNECTOR_CONNECTION_NAMESPACE = "system"
+OAUTH_DISCONNECT_ID_KEY = "oauthDisconnectId"
+
+
+class ConnectorAuthorizationSuperseded(Exception):
+    """An OAuth session started before the user disconnected the connector."""
 
 
 def _parse_timestamp(value: Any) -> datetime | None:
@@ -66,6 +73,20 @@ class ConnectorConnection:
     tools_discovered_at: datetime | None
     last_error: str | None
     row: Kind
+    oauth_registration_id: int | None = None
+
+    @property
+    def can_refresh(self) -> bool:
+        return self.has_oauth_client and bool(self.refresh_token_encrypted)
+
+    @property
+    def has_oauth_client(self) -> bool:
+        return self.slug == "github" or self.oauth_registration_id is not None
+
+    @property
+    def oauth_disconnect_id(self) -> str:
+        spec = (self.row.json or {}).get("spec") or {}
+        return str(spec.get(OAUTH_DISCONNECT_ID_KEY) or "")
 
     def access_token(self) -> str:
         """Return the decrypted token, or ``""`` when it cannot be decrypted.
@@ -105,29 +126,37 @@ class ConnectorConnectionService:
         *,
         slug: str,
         user_id: int,
+        include_inactive: bool = False,
+        refresh_snapshot: bool = False,
     ) -> ConnectorConnection | None:
-        row = (
-            db.query(Kind)
-            .filter(
-                Kind.kind == CONNECTOR_CONNECTION_KIND,
-                Kind.namespace == CONNECTOR_CONNECTION_NAMESPACE,
-                Kind.name == slug,
-                Kind.user_id == user_id,
-                Kind.is_active,
-            )
-            .first()
+        query = db.query(Kind).filter(
+            Kind.kind == CONNECTOR_CONNECTION_KIND,
+            Kind.namespace == CONNECTOR_CONNECTION_NAMESPACE,
+            Kind.name == slug,
+            Kind.user_id == user_id,
         )
+        if not include_inactive:
+            query = query.filter(Kind.is_active)
+        if refresh_snapshot:
+            query = query.populate_existing()
+        row = query.first()
         return ConnectorConnectionService._row_to_connection(row) if row else None
 
     @staticmethod
-    def list_for_user(db: Session, *, user_id: int) -> dict[str, ConnectorConnection]:
-        """Return every active connection of one user keyed by connector slug."""
+    def list_for_apps(
+        db: Session, *, user_id: int, slugs: Iterable[str]
+    ) -> dict[str, ConnectorConnection]:
+        """Read active grants for the requested connector apps."""
+        names = tuple(dict.fromkeys(slugs))
+        if not names:
+            return {}
         rows = (
             db.query(Kind)
             .filter(
                 Kind.kind == CONNECTOR_CONNECTION_KIND,
                 Kind.namespace == CONNECTOR_CONNECTION_NAMESPACE,
                 Kind.user_id == user_id,
+                Kind.name.in_(names),
                 Kind.is_active,
             )
             .all()
@@ -150,6 +179,9 @@ class ConnectorConnectionService:
         expires_at: datetime | None,
         expected_refresh_token_encrypted: str | None = None,
         expected_access_token_encrypted: str | None = None,
+        expected_oauth_disconnect_id: str | None = None,
+        preserve_usable_connection: Callable[[ConnectorConnection], bool] | None = None,
+        oauth_registration_id: int | None = None,
     ) -> ConnectorConnection | None:
         """Persist a grant for ``slug``.
 
@@ -166,7 +198,21 @@ class ConnectorConnectionService:
         the write is also accepted while the connection is expired without a
         refresh token and still carries the access token the caller started
         from. ``expected_access_token_encrypted`` supplies that check.
+
+        An external OAuth session supplies its disconnect marker. Under the
+        write lock, reject it after a disconnect and preserve any usable grant.
         """
+        row = ConnectorConnectionService._lock_row(db, slug=slug, user_id=user_id)
+        current = dict((row.json or {}).get("spec") or {}) if row is not None else {}
+        disconnect_id = str(current.get(OAUTH_DISCONNECT_ID_KEY) or "")
+        if expected_oauth_disconnect_id is not None:
+            if disconnect_id != expected_oauth_disconnect_id:
+                raise ConnectorAuthorizationSuperseded()
+            if preserve_usable_connection and row is not None and row.is_active:
+                connection = ConnectorConnectionService._row_to_connection(row)
+                if preserve_usable_connection(connection):
+                    db.commit()
+                    return None
         spec = {
             "connectorAppSlug": slug,
             "status": "connected",
@@ -179,7 +225,10 @@ class ConnectorConnectionService:
             ),
             "tokenType": token_type or "bearer",
         }
-        row = ConnectorConnectionService._lock_row(db, slug=slug, user_id=user_id)
+        if disconnect_id:
+            spec[OAUTH_DISCONNECT_ID_KEY] = disconnect_id
+        if oauth_registration_id is not None:
+            spec["oauthRegistrationId"] = oauth_registration_id
         if row is None:
             if expected_refresh_token_encrypted is not None:
                 db.commit()
@@ -204,7 +253,6 @@ class ConnectorConnectionService:
             db.commit()
             db.refresh(row)
             return ConnectorConnectionService._row_to_connection(row)
-        current = dict((row.json or {}).get("spec") or {})
         if expected_refresh_token_encrypted is not None:
             if not row.is_active:
                 # Disconnecting during the refresh stays disconnected.
@@ -341,7 +389,7 @@ class ConnectorConnectionService:
             return True
         # Decryption readiness is checked by session setup. A stored grant
         # that cannot be read is a configuration fault, not missing consent.
-        return status == "expired" and bool(connection.refresh_token_encrypted)
+        return status == "expired" and connection.can_refresh
 
     @staticmethod
     def _lock_row(db: Session, *, slug: str, user_id: int) -> Kind | None:
@@ -438,6 +486,7 @@ class ConnectorConnectionService:
         spec.update(
             {
                 "status": "disconnected",
+                OAUTH_DISCONNECT_ID_KEY: uuid4().hex,
                 "accessTokenEncrypted": None,
                 "refreshTokenEncrypted": None,
                 "toolSummaries": [],
@@ -454,10 +503,13 @@ class ConnectorConnectionService:
         if not connection:
             return ConnectorConnectionResponse(status="disconnected")
         status = connection.status
-        if (
-            status == "connected"
-            and connection.expires_at
-            and connection.expires_at <= datetime.now(timezone.utc).replace(tzinfo=None)
+        if status == "connected" and (
+            not connection.has_oauth_client
+            or (
+                connection.expires_at is not None
+                and connection.expires_at
+                <= datetime.now(timezone.utc).replace(tzinfo=None)
+            )
         ):
             status = "expired"
         return ConnectorConnectionResponse(
@@ -474,6 +526,7 @@ class ConnectorConnectionService:
     def _row_to_connection(row: Kind) -> ConnectorConnection:
         spec = dict((row.json or {}).get("spec") or {})
         expires_at = _parse_timestamp(spec.get("expiresAt"))
+        registration_id = spec.get("oauthRegistrationId")
         return ConnectorConnection(
             slug=row.name,
             user_id=row.user_id,
@@ -492,6 +545,11 @@ class ConnectorConnectionService:
             tools_discovered_at=_parse_timestamp(spec.get("toolsDiscoveredAt")),
             last_error=_parse_last_error(spec.get("lastError")),
             row=row,
+            oauth_registration_id=(
+                registration_id
+                if type(registration_id) is int and registration_id > 0
+                else None
+            ),
         )
 
 

@@ -72,7 +72,13 @@
     "manageMembers": "Manage members",
     "viewMembers": "View members",
     "deleteGroup": "Delete group",
-    "enterGroup": "Enter group"
+    "enterGroup": "Enter group",
+    "targetLoading": "Loading the requested group…",
+    "targetForbidden": "You do not have permission to view this group.",
+    "targetMissing": "This group does not exist or has been removed.",
+    "targetFailed": "Unable to load this group. Please retry.",
+    "targetRetry": "Retry",
+    "targetDismiss": "Dismiss"
   },
   "groupCreate": {
     "nameImmutable": "Immutable after creation. Use letters, numbers, dashes, and underscores only.",

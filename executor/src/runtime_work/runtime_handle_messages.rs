@@ -11,18 +11,55 @@ pub(crate) fn cached_messages(link: &RuntimeTaskLink) -> Vec<Value> {
 }
 
 pub(crate) fn completed_transcript_messages(link: &RuntimeTaskLink) -> Vec<Value> {
-    let Some(thread_id) = link.thread_id.as_deref() else {
-        return Vec::new();
-    };
-    if link
-        .runtime_handle
-        .get("completedTranscriptThreadId")
-        .and_then(Value::as_str)
-        != Some(thread_id)
-    {
-        return Vec::new();
-    }
-    runtime_handle_messages(&link.runtime_handle, "completedTranscriptMessages")
+    completed_transcript_handle(link)
+        .map(|handle| runtime_handle_messages(handle, "completedTranscriptMessages"))
+        .unwrap_or_default()
+}
+
+fn completed_transcript_handle(link: &RuntimeTaskLink) -> Option<&Value> {
+    link.thread_id
+        .as_deref()
+        .filter(|thread_id| link.runtime_handle["completedTranscriptThreadId"] == *thread_id)
+        .map(|_| &link.runtime_handle)
+}
+
+const BACKGROUND_TERMINAL_COUNT: &str = "completedTranscriptBackgroundTerminalCount";
+
+#[cfg(test)]
+pub(super) fn background_terminal_count(handle: &Value) -> usize {
+    handle[BACKGROUND_TERMINAL_COUNT].as_u64().map_or_else(
+        || {
+            handle["completedTranscriptMessages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(message_background_terminal_count)
+                .sum()
+        },
+        |count| count as usize,
+    )
+}
+
+#[cfg(test)]
+pub(super) fn set_background_terminal_count(handle: &mut Value, count: usize) {
+    handle[BACKGROUND_TERMINAL_COUNT] = json!(count);
+}
+
+#[cfg(test)]
+pub(super) fn message_background_terminal_count(message: &Value) -> usize {
+    message["blocks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| is_background_terminal(block))
+        .count()
+}
+
+#[cfg(test)]
+pub(super) fn is_background_terminal(block: &Value) -> bool {
+    block["render_payload"]["kind"] == "command_execution"
+        && block["render_payload"]["status"] == "inProgress"
+        && !matches!(block["status"].as_str(), Some("done" | "error"))
 }
 
 pub(crate) fn transcript_snapshot_messages(link: &RuntimeTaskLink) -> Vec<Value> {
@@ -113,6 +150,7 @@ pub(crate) fn append_runtime_handle_message(runtime_handle: &mut Value, message:
     runtime_handle_messages_mut(runtime_handle).push(message);
 }
 
+#[cfg(test)]
 pub(crate) fn append_completed_transcript_messages(
     runtime_handle: &mut Value,
     thread_id: &str,
@@ -133,6 +171,7 @@ pub(crate) fn append_completed_transcript_messages(
             .and_then(Value::as_str)
             != Some(thread_id)
         {
+            object.remove(BACKGROUND_TERMINAL_COUNT);
             object.insert(
                 "completedTranscriptMessages".to_owned(),
                 Value::Array(Vec::new()),
@@ -143,22 +182,30 @@ pub(crate) fn append_completed_transcript_messages(
             Value::String(thread_id.to_owned()),
         );
     }
+    let mut background_count = background_terminal_count(runtime_handle);
     let completed_messages =
         runtime_handle_array_mut(runtime_handle, "completedTranscriptMessages");
     for message in messages {
+        background_count += message_background_terminal_count(&message);
         let message_id = message.get("id").and_then(Value::as_str);
         if let Some(existing) = completed_messages.iter_mut().find(|existing| {
             message_id.is_some() && existing.get("id").and_then(Value::as_str) == message_id
         }) {
+            background_count -= message_background_terminal_count(existing);
             *existing = message;
         } else {
             completed_messages.push(message);
         }
     }
+    set_background_terminal_count(runtime_handle, background_count);
 }
 
-pub(crate) fn clear_runtime_handle_messages(runtime_handle: &mut Value) {
-    if let Some(object) = runtime_handle.as_object_mut() {
+pub(crate) fn clear_runtime_handle_messages(link: &mut RuntimeTaskLink) {
+    // Platform sessions read their history from this handle across native thread bindings.
+    if link.has_platform_history() {
+        return;
+    }
+    if let Some(object) = link.runtime_handle.as_object_mut() {
         object.remove("messages");
     }
 }
@@ -167,6 +214,7 @@ pub(crate) fn clear_completed_transcript_messages(runtime_handle: &mut Value) {
     if let Some(object) = runtime_handle.as_object_mut() {
         object.remove("completedTranscriptMessages");
         object.remove("completedTranscriptThreadId");
+        object.remove(BACKGROUND_TERMINAL_COUNT);
     }
 }
 
@@ -203,7 +251,10 @@ pub(crate) fn append_unique_transcript_messages(
     }
 }
 
-pub(crate) fn visit_transcript_blocks_mut(message: &mut Value, mut visit: impl FnMut(&mut Value)) {
+pub(crate) fn visit_transcript_blocks_mut(
+    message: &mut Value,
+    mut visit: impl FnMut(&mut Value, bool),
+) {
     for key in ["blocks", "runtimeItems"] {
         let Some(items) = message.get_mut(key).and_then(Value::as_array_mut) else {
             continue;
@@ -217,7 +268,7 @@ pub(crate) fn visit_transcript_blocks_mut(message: &mut Value, mut visit: impl F
             } else {
                 item
             };
-            visit(block);
+            visit(block, key == "blocks");
         }
     }
 }
@@ -262,7 +313,7 @@ pub(crate) fn merge_assistant_transcript_message(existing: &Value, mut incoming:
     if object
         .get("content")
         .and_then(Value::as_str)
-        .map_or(true, str::is_empty)
+        .is_none_or(str::is_empty)
     {
         if let Some(content) = existing.get("content") {
             object.insert("content".to_owned(), content.clone());
@@ -333,6 +384,19 @@ pub(crate) fn user_message_presentations(link: &RuntimeTaskLink) -> Vec<Value> {
         .collect()
 }
 
+pub(crate) fn record_runtime_presentation_at(
+    runtime_handle: &mut Value,
+    presentation: Value,
+    index: usize,
+) {
+    let presentations = runtime_handle_user_message_presentations_mut(runtime_handle);
+    if let Some(previous) = presentations.get_mut(index) {
+        *previous = presentation;
+    } else {
+        presentations.push(presentation);
+    }
+}
+
 pub(crate) fn append_runtime_handle_user_message_presentation(
     runtime_handle: &mut Value,
     presentation: Value,
@@ -359,6 +423,7 @@ pub(crate) fn bind_runtime_handle_user_message_presentation_to_turn(
     runtime_handle: &mut Value,
     client_user_message_id: &str,
     turn_id: &str,
+    native_thread: Option<&str>,
 ) {
     let client_user_message_id = client_user_message_id.trim();
     let turn_id = turn_id.trim();
@@ -374,6 +439,9 @@ pub(crate) fn bind_runtime_handle_user_message_presentation_to_turn(
             == Some(client_user_message_id)
     }) {
         presentation["turnId"] = json!(turn_id);
+        if let Some(thread) = native_thread {
+            presentation["sessionThreadId"] = json!(thread);
+        }
     } else {
         // A plain execution can have a send identity without a display overlay.
         // Retain only the explicit turn binding; this must not synthesize user text.
@@ -429,6 +497,7 @@ mod tests {
             &mut handle,
             "client-user",
             "native-turn",
+            None,
         );
         assert_eq!(
             handle["userMessagePresentations"][0]["clientUserMessageId"],
@@ -439,6 +508,27 @@ mod tests {
             "native-turn"
         );
         assert_ne!(handle["userMessagePresentations"][0]["ensureVisible"], true);
+    }
+
+    #[test]
+    fn binding_a_native_thread_retains_the_platform_transcript() {
+        let messages = json!([{"id":"platform-answer","role":"assistant"}]);
+        let mut link = RuntimeTaskLink {
+            execution_backend: Some(crate::runtime_work::response::ExecutionBackend {
+                task_id: Some("42".to_owned()),
+                url: "https://example.test/api".to_owned(),
+                owner: 1,
+                device: "local".to_owned(),
+            }),
+            runtime_handle: json!({"messages": messages}),
+            ..RuntimeTaskLink::default()
+        };
+        clear_runtime_handle_messages(&mut link);
+        assert_eq!(link.runtime_handle["messages"], messages);
+
+        link.execution_backend = None;
+        clear_runtime_handle_messages(&mut link);
+        assert!(link.runtime_handle.get("messages").is_none());
     }
 
     #[test]

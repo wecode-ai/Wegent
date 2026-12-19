@@ -29,6 +29,8 @@ Wework 使用 `wework://` 作为唯一的客户端深链协议。`wegent://` 已
 启动并打开标签。未匹配时打开
 `/sites?app_type=smart_app&smartAppId={smartAppId}`，展示安装提示和目标工作台详情。
 
+在 Wegent 网页看板中，打开 Issue 详情后点击 **在 Wework 中打开**。如果三秒后网页仍保持焦点，会自动跳转到 Wework 下载页；安装后可返回原 Issue 再次打开。
+
 如果本机需要安装 Wework 客户端，外部页面使用 Web handoff：
 
 ```text

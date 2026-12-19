@@ -14,13 +14,14 @@ pub(super) fn available(context: &SpaceMcpRequestContext) -> bool {
             && !identity.review
             && !identity.memory_review
             && !identity.readonly_worker
-            && identity.task_id == format!("stand-in-chat-{}-{suffix}", identity.user)
+            && (identity.task_id == format!("stand-in-chat-{}-{suffix}", identity.user)
+                || context.stand_in_private_conversation)
     })
 }
 
 pub(super) fn tool() -> Value {
     json!({"name":"answer_im_question",
-        "description":"Record the owner's answer to a pending business question from the current private IM message. Use the exact replyToken and questionId in wework.im.pending-questions. Only submit when the current user message clearly answers that question; unrelated chat remains ordinary conversation, and ambiguity requires clarification. Never invent an answer from a task, source text or prior assistant suggestion. This cannot approve tools, authorize connectors or change permissions. Success means the answer is recorded, not that the original task completed. Remaining questions are delivered through the original IM channel.",
+        "description":format!("Record the owner's answer to a pending business question from the current private IM message. Use the exact replyToken and questionId in wework.im.pending-questions. {IM_REPLY_ATTRIBUTION_INSTRUCTIONS} Never invent an answer from a task, source text or prior assistant suggestion. This cannot approve tools, authorize connectors or change permissions. Success means the answer is recorded; the original task can continue. Remaining questions are delivered through the original IM channel."),
         "inputSchema":{"type":"object","additionalProperties":false,"properties":{
             "replyToken":{"type":"string","minLength":1},
             "questionId":{"type":"string","minLength":1},
@@ -100,6 +101,13 @@ mod tests {
         role.stand_in.as_mut().unwrap().role = Some("reviewer".into());
         role.stand_in.as_mut().unwrap().task_id = "stand-in-chat-7-role-reviewer".into();
         assert!(available(&role));
+        role.stand_in.as_mut().unwrap().task_id =
+            format!("stand-in-chat-7-role-reviewer-session-{}", "a".repeat(64));
+        assert!(!available(&role));
+        role.stand_in_private_conversation = true;
+        assert!(available(&role));
+        role.stand_in.as_mut().unwrap().work = Some("external".into());
+        assert!(!available(&role));
         for restriction in [
             "work",
             "project",

@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
+import { selectE2EModel } from '../modules/shared.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import {
   createLocalCollaborationProject,
   configureFirstProjectExecutionEnvironment,
   reloadMainWindow,
 } from '../modules/workspace-flows.mjs'
-import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
+import {
+  declineInitialTelemetryConsent,
+  ensureExperimentalFeaturesEnabled,
+} from '../modules/preferences-automation-flows.mjs'
 import {
   assistantMessage,
   codexRequestKind,
@@ -29,6 +33,8 @@ const CONFIRMED = '验收标准已确认：完成权限隔离验证'
 const WORK_MARKER = 'PROJECT_COORDINATION_APPROVED_NATIVE_WORK'
 const WORK_RESULT = '项目原队列中的负责人已完成权限隔离验证，请确认结果。'
 const OUTCOME_CALL = 'project-coordination-original-work-outcome'
+const TAKEOVER_PROMPT = 'PROJECT_COORDINATION_TAKEOVER_PRIVATE_CHECK'
+const TAKEOVER_REPLY = '接管设备已完成私有协调者请求。'
 
 function strings(value) {
   if (typeof value === 'string') return [value]
@@ -45,6 +51,7 @@ export function createDesktopScenario({
   restartDesktopApp,
   resultDir,
 }) {
+  let accountToken
   let assessments = 0
   let expectedModel
   let workRequests = 0
@@ -71,11 +78,22 @@ export function createDesktopScenario({
     assert.fail(`${label}: ${JSON.stringify(value)}`)
   }
   return {
+    prepareApp({ appEnvironment }) {
+      accountToken = appEnvironment.WEWORK_E2E_CLOUD_TOKEN
+    },
     async handleHttp(req, response, url) {
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
       if (isReplyPredictionRequest(body)) return false
+      if (JSON.stringify(body.input ?? []).includes(TAKEOVER_PROMPT)) {
+        const id = 'project-coordination-takeover'
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(
+          createSse([responseCreated(id), assistantMessage(TAKEOVER_REPLY), responseCompleted(id)])
+        )
+        return true
+      }
       const prompt = strings(body.input).find(text =>
         text.includes('Assess only the supplied shared project events')
       )
@@ -356,6 +374,7 @@ export function createDesktopScenario({
       )
       const acceptSelector = `[data-testid="cloud-task-activity-accept-${issue.id}"]`
       await control.command('scrollIntoView', acceptSelector)
+      await captureScreenshot(control, 'project-coordination-05b-human-accept-action.png')
       await control.command('clickWhenEnabled', acceptSelector)
       await until(
         () => rpc(control, 'todos.get', { project_id: project.id, task_id: issue.id }),
@@ -383,8 +402,12 @@ export function createDesktopScenario({
         appEnvironmentOverrides: { WEWORK_USER_DATA_DIR: join(resultDir, 'device-b-user-data') },
         expectNewDeviceIdentity: true,
       })
-      await control.command('waitFor', '[data-testid="telemetry-consent-decline"]')
-      await control.command('clickWhenEnabled', '[data-testid="telemetry-consent-decline"]')
+      await declineInitialTelemetryConsent(control)
+      await control.command('setCloudSessionToken', 'body', { value: accountToken })
+      await control.command('waitFor', '[data-testid="desktop-sidebar-account"]', {
+        text: 'wework-desktop-e2e-cloud-user',
+        timeoutMs: uiTimeoutMs,
+      })
       await ensureExperimentalFeaturesEnabled(control)
       await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-board"]')
       await control.command(
@@ -428,6 +451,22 @@ export function createDesktopScenario({
       assert.equal(taken.binding.userId, USER)
       assert.notEqual(taken.binding.deviceId, enabled.binding.deviceId)
       assert.notEqual(taken.binding.generation, before.binding.generation)
+      const chat = '[data-testid="project-coordinator-chat"]'
+      await selectE2EModel(control, undefined, undefined, chat)
+      await control.command('fill', chat + ' [data-testid="chat-message-input"]', {
+        value: TAKEOVER_PROMPT,
+      })
+      await control.command('clickWhenEnabled', chat + ' [data-testid="send-message-button"]')
+      await control.command('waitFor', chat, {
+        text: TAKEOVER_REPLY,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      const conversation = await rpc(control, 'runtime.project_coordinator.conversation', target)
+      const transcript = await rpc(control, 'runtime.tasks.transcript', {
+        taskId: conversation.taskId,
+      })
+      assert.ok(transcript.threadId)
+      assert.ok(JSON.stringify(transcript.turns).includes(TAKEOVER_REPLY))
       await captureScreenshot(control, 'project-coordination-08-single-active-binding.png')
       await control.command('clickWhenEnabled', '[data-testid="project-coordination-stop"]')
       await control.command('waitFor', '[data-testid="project-coordination-enable"]', {

@@ -27,6 +27,8 @@ func main() {
 		err = seed(directory)
 	case "check":
 		err = check(directory)
+	case "select-other":
+		err = selectOther(directory)
 	default:
 		err = fmt.Errorf("unsupported fixture action")
 	}
@@ -82,6 +84,17 @@ func check(directory string) error {
 	}
 	if json.Unmarshal(data, &receipt) != nil || receipt.State != "detached" {
 		return fmt.Errorf("source handoff did not commit")
+	}
+	return nil
+}
+
+func selectOther(directory string) error {
+	if _, err := auth.SetCurrentProfile(directory, "synthetic-corp:other-user"); err != nil {
+		return err
+	}
+	current, err := auth.LoadTokenData(directory)
+	if err != nil || current == nil || current.UserID != "other-user" {
+		return fmt.Errorf("second profile selection was not persisted")
 	}
 	return nil
 }

@@ -1,6 +1,8 @@
+import { getRuntimeProviderLabel, taskAddressRuntimeField } from '@/providers'
 import type { RuntimeTaskSummary, RuntimeDeviceWorkspace, RuntimeTaskAddress } from '@/types/api'
+import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskMachine'
 import {
-  isPrimaryStandInConversation,
+  isPersonalStandInConversation,
   isStandInMemoryReviewTask,
 } from '@/lib/runtime-task-visibility'
 
@@ -33,11 +35,17 @@ export function isRuntimeTaskQueued(task: RuntimeTaskSummary): boolean {
   return task.status?.trim().toLowerCase() === 'queued'
 }
 
+const sortTimes = new WeakMap<RuntimeTaskSummary, { value: string | number; time: number }>()
+
 function getRuntimeTaskSortTime(task: RuntimeTaskSummary) {
   const value = task.recencyAt ?? task.updatedAt ?? task.createdAt ?? task.completedAt
   if (value == null) return 0
+  const cached = sortTimes.get(task)
+  if (cached?.value === value) return cached.time
   const timestamp = new Date(value).getTime()
-  return Number.isNaN(timestamp) ? 0 : timestamp
+  const time = Number.isNaN(timestamp) ? 0 : timestamp
+  sortTimes.set(task, { value, time })
+  return time
 }
 
 function compareRuntimeTasks(
@@ -61,6 +69,24 @@ function getRuntimeTaskQueuePosition(task: RuntimeTaskSummary) {
   return Number(task.queuePosition)
 }
 
+export function isRuntimeSidebarTaskVisible(task: RuntimeTaskSummary) {
+  return !isPersonalStandInConversation(task) && !isStandInMemoryReviewTask(task)
+}
+
+export function hasSameRuntimeSidebarTaskPlacement(
+  before: RuntimeTaskSummary,
+  after: RuntimeTaskSummary
+): boolean {
+  return (
+    before.taskId === after.taskId &&
+    (before.workspaceKind === 'chat') === (after.workspaceKind === 'chat') &&
+    isRuntimeSidebarTaskVisible(before) === isRuntimeSidebarTaskVisible(after) &&
+    (before.sidebarOrder ?? null) === (after.sidebarOrder ?? null) &&
+    getRuntimeTaskSortTime(before) === getRuntimeTaskSortTime(after) &&
+    getRuntimeTaskQueuePosition(before) === getRuntimeTaskQueuePosition(after)
+  )
+}
+
 function sortQueuedTasksWithinRecencyOrder<T>(
   items: T[],
   getTask: (item: T) => RuntimeTaskSummary,
@@ -79,6 +105,8 @@ function sortQueuedTasksWithinRecencyOrder<T>(
     queue.push(item)
     queues.set(key, queue)
   }
+
+  if (!queues.size) return sorted
 
   for (const queue of queues.values()) {
     queue.sort(
@@ -107,27 +135,40 @@ export function sortRuntimeTasks(tasks: RuntimeTaskSummary[] = []) {
 }
 
 export function getRuntimeTaskRuntimeLabel(runtime: string) {
-  if (runtime === 'claude_code') return 'Claude Code'
-  if (runtime === 'codex') return 'Codex'
-  return runtime
+  return getRuntimeProviderLabel(runtime)
 }
+
+// Workbench inventory updates replace workspace snapshots. Share the derived order
+// across the sidebar, task reminders and tray for the lifetime of that snapshot.
+const sidebarItems = new WeakMap<RuntimeDeviceWorkspace[], RuntimeSidebarTaskItem[]>()
+const chatItems = new WeakMap<RuntimeDeviceWorkspace[], RuntimeSidebarTaskItem[]>()
 
 export function getRuntimeSidebarTaskItems(
   workspaces: RuntimeDeviceWorkspace[] = []
 ): RuntimeSidebarTaskItem[] {
-  return sortRuntimeTaskItems(
+  const cached = sidebarItems.get(workspaces)
+  if (cached) return cached
+  const items = sortRuntimeTaskItems(
     workspaces.flatMap(workspace =>
-      workspace.tasks
-        .filter(task => !isPrimaryStandInConversation(task) && !isStandInMemoryReviewTask(task))
-        .map(task => ({ workspace, task }))
+      workspace.tasks.filter(isRuntimeSidebarTaskVisible).map(task => ({ workspace, task }))
     )
   )
+  sidebarItems.set(workspaces, items)
+  return items
 }
 
 export function getRuntimeChatSidebarTaskItems(
   workspaces: RuntimeDeviceWorkspace[] = []
 ): RuntimeSidebarTaskItem[] {
-  return getRuntimeSidebarTaskItems(workspaces.filter(isRuntimeChatWorkspace))
+  const cached = chatItems.get(workspaces)
+  if (cached) return cached
+  const items = getRuntimeSidebarTaskItems(
+    workspaces.every(isRuntimeChatWorkspace)
+      ? workspaces
+      : workspaces.filter(isRuntimeChatWorkspace)
+  )
+  chatItems.set(workspaces, items)
+  return items
 }
 
 export function sortRuntimeTaskItems(items: RuntimeSidebarTaskItem[]) {
@@ -138,33 +179,96 @@ export function sortRuntimeTaskItems(items: RuntimeSidebarTaskItem[]) {
   )
 }
 
+interface RuntimeSidebarVisibilityIndex {
+  pinnedItems: RuntimeSidebarTaskItem[]
+  unpinnedItems: RuntimeSidebarTaskItem[]
+  unpinnedOrder: Map<RuntimeSidebarTaskItem, number>
+  byTaskId: Map<string, RuntimeSidebarTaskItem[]>
+  byLifecycleKey: Map<string, RuntimeSidebarTaskItem[]>
+  alwaysVisible: RuntimeSidebarTaskItem[]
+}
+
+const visibilityIndexes = new WeakMap<RuntimeSidebarTaskItem[], RuntimeSidebarVisibilityIndex>()
+
+function indexTaskItem(
+  index: Map<string, RuntimeSidebarTaskItem[]>,
+  key: string,
+  item: RuntimeSidebarTaskItem
+) {
+  const matches = index.get(key)
+  if (matches) matches.push(item)
+  else index.set(key, [item])
+}
+
+/** The immutable inventory changes less often than the live running-task set. */
+function runtimeSidebarVisibilityIndex(
+  items: RuntimeSidebarTaskItem[]
+): RuntimeSidebarVisibilityIndex {
+  const cached = visibilityIndexes.get(items)
+  if (cached) return cached
+  const { pinnedItems, unpinnedItems } = partitionRuntimeSidebarTaskItems(items)
+  const unpinnedOrder = new Map<RuntimeSidebarTaskItem, number>()
+  const byTaskId = new Map<string, RuntimeSidebarTaskItem[]>()
+  const byLifecycleKey = new Map<string, RuntimeSidebarTaskItem[]>()
+  let mostRecentItem: RuntimeSidebarTaskItem | undefined
+  const queuedItems: RuntimeSidebarTaskItem[] = []
+  for (const [position, item] of unpinnedItems.entries()) {
+    if (!unpinnedOrder.has(item)) unpinnedOrder.set(item, position)
+    indexTaskItem(byTaskId, item.task.taskId, item)
+    indexTaskItem(
+      byLifecycleKey,
+      getRuntimeTaskLifecycleKey(getRuntimeTaskAddress(item.workspace, item.task)),
+      item
+    )
+    if (
+      !mostRecentItem ||
+      getRuntimeTaskSortTime(item.task) > getRuntimeTaskSortTime(mostRecentItem.task)
+    )
+      mostRecentItem = item
+    if (isRuntimeTaskQueued(item.task)) queuedItems.push(item)
+  }
+  const index = {
+    pinnedItems,
+    unpinnedItems,
+    unpinnedOrder,
+    byTaskId,
+    byLifecycleKey,
+    alwaysVisible: mostRecentItem ? [mostRecentItem, ...queuedItems] : queuedItems,
+  }
+  visibilityIndexes.set(items, index)
+  return index
+}
+
 export function getVisibleRuntimeSidebarTaskItems(
   items: RuntimeSidebarTaskItem[],
   visibleLimit = RUNTIME_PROJECT_TASK_PREVIEW_LIMIT,
   alwaysVisibleTaskId?: string | null,
-  isAlwaysVisibleTask?: (item: RuntimeSidebarTaskItem) => boolean
+  projectRunningTaskKeys?: ReadonlySet<string>
 ) {
-  const { pinnedItems, unpinnedItems } = partitionRuntimeSidebarTaskItems(items)
+  const index = runtimeSidebarVisibilityIndex(items)
+  const { pinnedItems, unpinnedItems } = index
   const visibleUnpinnedItems = unpinnedItems.slice(
     0,
     Math.max(RUNTIME_PROJECT_TASK_PREVIEW_LIMIT, visibleLimit)
   )
-  const mostRecentItem = unpinnedItems.reduce<RuntimeSidebarTaskItem | undefined>(
-    (latest, item) =>
-      !latest || getRuntimeTaskSortTime(item.task) > getRuntimeTaskSortTime(latest.task)
-        ? item
-        : latest,
-    undefined
-  )
-  const alwaysVisibleItems = unpinnedItems.filter(
-    item =>
-      item === mostRecentItem ||
-      item.task.taskId === alwaysVisibleTaskId ||
-      isAlwaysVisibleTask?.(item) ||
-      isRuntimeTaskQueued(item.task)
-  )
+  const alwaysVisibleItems = new Set(index.alwaysVisible)
+  if (alwaysVisibleTaskId != null) {
+    for (const item of index.byTaskId.get(alwaysVisibleTaskId) ?? []) alwaysVisibleItems.add(item)
+  }
+  for (const key of projectRunningTaskKeys ?? []) {
+    for (const item of index.byLifecycleKey.get(key) ?? []) alwaysVisibleItems.add(item)
+  }
+  // Sparse status updates touch only matching rows. For a dense queue or running
+  // set, the inventory's existing order avoids sorting the full list again.
+  const matchingCount = alwaysVisibleItems.size
+  const orderedAlwaysVisibleItems =
+    matchingCount * Math.log2(Math.max(1, matchingCount)) < unpinnedItems.length
+      ? [...alwaysVisibleItems].sort(
+          (left, right) => index.unpinnedOrder.get(left)! - index.unpinnedOrder.get(right)!
+        )
+      : unpinnedItems.filter(item => alwaysVisibleItems.has(item))
   const visibleTaskIds = new Set(visibleUnpinnedItems.map(item => item.task.taskId))
-  for (const item of alwaysVisibleItems) {
+  for (const item of orderedAlwaysVisibleItems) {
     if (visibleTaskIds.has(item.task.taskId)) continue
     visibleTaskIds.add(item.task.taskId)
     visibleUnpinnedItems.push(item)
@@ -183,15 +287,16 @@ export function hasHiddenRuntimeSidebarTaskItems(
   items: RuntimeSidebarTaskItem[],
   visibleItems: RuntimeSidebarTaskItem[]
 ) {
-  const visibleUnpinnedItems = new Set(visibleItems.filter(item => !item.pinned))
-  return items.some(item => !item.pinned && !visibleUnpinnedItems.has(item))
+  const { unpinnedOrder } = runtimeSidebarVisibilityIndex(items)
+  const visibleUnpinnedItems = new Set(visibleItems.filter(item => unpinnedOrder.has(item)))
+  return visibleUnpinnedItems.size < unpinnedOrder.size
 }
 
 export function hasExpandedRuntimeSidebarTaskItems(
   items: RuntimeSidebarTaskItem[],
   visibleLimit = RUNTIME_PROJECT_TASK_PREVIEW_LIMIT
 ) {
-  const { unpinnedItems } = partitionRuntimeSidebarTaskItems(items)
+  const { unpinnedItems } = runtimeSidebarVisibilityIndex(items)
   return (
     unpinnedItems.slice(0, Math.max(RUNTIME_PROJECT_TASK_PREVIEW_LIMIT, visibleLimit)).length >
     RUNTIME_PROJECT_TASK_PREVIEW_LIMIT
@@ -217,7 +322,7 @@ export function getRuntimeTaskAddress(
   return {
     deviceId: workspace.deviceId,
     taskId: task.taskId,
-    ...(task.runtime !== 'codex' ? { runtime: task.runtime } : {}),
+    ...taskAddressRuntimeField(task.runtime),
     workspacePath: getRuntimeTaskWorkspacePath(workspace, task),
     ...(task.runtimeHandle ? { runtimeHandle: task.runtimeHandle } : {}),
   }

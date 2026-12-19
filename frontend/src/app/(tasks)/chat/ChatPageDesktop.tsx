@@ -401,7 +401,7 @@ export function ChatPageDesktop() {
   }
 
   return (
-    <div className="flex smart-h-screen bg-base text-text-primary box-border">
+    <div className="web-workbench-layout flex smart-h-screen bg-base text-text-primary box-border">
       {/* Collapsed sidebar floating buttons - show on desktop when collapsed, or on tablet screens */}
       {(isCollapsed || !isDesktop) && (
         <CollapsedSidebarButtons
@@ -420,7 +420,7 @@ export function ChatPageDesktop() {
         />
       </ResizableSidebar>
       {/* Main content area */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="web-workbench-main flex-1 flex flex-col min-w-0">
         {/* Top navigation */}
         <TopNavigation
           activePage="chat"

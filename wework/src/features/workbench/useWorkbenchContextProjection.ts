@@ -7,12 +7,11 @@ export function useWorkbenchContextValue(
   {
     state,
     cloudWorkStatus,
-    runtimeTaskReminders,
     projectChat,
     updateUserPreferences,
   }: Pick<
     WorkbenchContextValue,
-    'state' | 'cloudWorkStatus' | 'runtimeTaskReminders' | 'projectChat' | 'updateUserPreferences'
+    'state' | 'cloudWorkStatus' | 'projectChat' | 'updateUserPreferences'
   >
 ): WorkbenchContextValue {
   return useMemo(
@@ -20,11 +19,10 @@ export function useWorkbenchContextValue(
       ...paneValue,
       state,
       cloudWorkStatus,
-      runtimeTaskReminders,
       projectChat,
       updateUserPreferences,
     }),
-    [paneValue, state, cloudWorkStatus, runtimeTaskReminders, projectChat, updateUserPreferences]
+    [paneValue, state, cloudWorkStatus, projectChat, updateUserPreferences]
   )
 }
 
@@ -156,6 +154,10 @@ export function useWorkbenchProjectChatValue(
       setRuntimeTaskSelectedModel: input.setRuntimeTaskSelectedModel,
       setRuntimeTaskSelectedModelAndOptions: input.setRuntimeTaskSelectedModelAndOptions,
       setRuntimeTaskSelectedModelOption: input.setRuntimeTaskSelectedModelOption,
+      resolveBlankPaneModelSelection: input.resolveBlankPaneModelSelection,
+      setBlankPaneSelectedModel: input.setBlankPaneSelectedModel,
+      setBlankPaneSelectedModelAndOptions: input.setBlankPaneSelectedModelAndOptions,
+      setBlankPaneSelectedModelOption: input.setBlankPaneSelectedModelOption,
       onBlockedModelSelect: input.onBlockedModelSelect,
       setInput: input.setInput,
       setInputForScope: input.setInputForScope,
@@ -226,6 +228,10 @@ export function useWorkbenchProjectChatValue(
       input.setRuntimeTaskSelectedModel,
       input.setRuntimeTaskSelectedModelAndOptions,
       input.setRuntimeTaskSelectedModelOption,
+      input.resolveBlankPaneModelSelection,
+      input.setBlankPaneSelectedModel,
+      input.setBlankPaneSelectedModelAndOptions,
+      input.setBlankPaneSelectedModelOption,
       input.onBlockedModelSelect,
       input.setInput,
       input.setInputForScope,

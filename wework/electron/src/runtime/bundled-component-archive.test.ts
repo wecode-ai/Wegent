@@ -6,6 +6,7 @@ import { afterEach, expect, test } from 'vitest'
 import { materializeBundledComponentArchive } from './bundled-component-archive.js'
 import { hashComponentPath, sha256 } from './component-content-hash.js'
 import { ComponentUpdateManager, MANAGED_COMPONENT_IDS } from './component-update-manager.js'
+import { bundledComponentDirectory, bundledPluginsCacheDirectory } from './desktop-components.js'
 
 const roots: string[] = []
 afterEach(async () => {
@@ -122,14 +123,25 @@ test('startup composes the delivered archived plugin and static files without lo
     join(f.resources, 'components.json'),
     JSON.stringify({ schemaVersion: 1, appVersion: '1.0.0', components })
   )
-  const manager = new ComponentUpdateManager({
+  const userData = join(f.root, 'data')
+  const slot = join(userData, 'releases', 'slots', 'target')
+  await mkdir(slot, { recursive: true })
+  const options = {
     resourcesRoot: f.resources,
-    dataDirectory: join(f.root, 'data'),
+    dataDirectory: slot,
+    bundledPluginsCache: bundledPluginsCacheDirectory(userData),
     currentAppVersion: '1.0.0',
     updateBaseUrl: '',
     validateExecutor: async () => {},
-  })
-  const first = await manager.prepareStartup()
+  }
+  const prepared = await new ComponentUpdateManager(options).prepareStartup()
+  const first = await new ComponentUpdateManager({
+    ...options,
+    bundledComponentDirectory: bundledComponentDirectory(
+      { WEWORK_COMPONENT_DATA_DIRECTORY: slot },
+      userData
+    ),
+  }).prepareStartup()
   expect(await readFile(join(first.weworkCorePlugins, 'wework-app/web/code.js'), 'utf8')).toBe(
     'delivered web code'
   )
@@ -137,5 +149,8 @@ test('startup composes the delivered archived plugin and static files without lo
     await readFile(join(first.weworkCorePlugins, 'wework-app/web/vendor/data.bin'), 'utf8')
   ).toBe('vendor')
   expect(await readFile(join(first.bundledPlugins, 'component.txt'), 'utf8')).toBe('bundledPlugins')
-  expect((await manager.prepareStartup()).weworkCorePlugins).toBe(first.weworkCorePlugins)
+  expect(first.bundledPlugins).toBe(prepared.bundledPlugins)
+  expect(first.weworkCorePlugins).toBe(prepared.weworkCorePlugins)
+  await rm(slot, { recursive: true, force: true })
+  expect(await readFile(join(first.bundledPlugins, 'component.txt'), 'utf8')).toBe('bundledPlugins')
 })

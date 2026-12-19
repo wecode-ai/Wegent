@@ -1,3 +1,100 @@
+# A shared file should not turn the union of a PR's feature checks into every
+# desktop scenario. Keep the full regression for merge groups and explicit runs.
+select_shared_desktop_checkpoints() {
+  local path="$1"
+  if [[ "$pull_request" != true ]]; then
+    select_all_desktop_suites
+    return
+  fi
+  select_catalog_path_targets "$path" || true
+  select_shared_boundary_checkpoints
+  select_shared_feature_checkpoints "$path"
+  case "$path" in
+    backend-rs/* | shared/rust/*)
+      select_target "core:collaboration-runtime-reconciliation"
+      select_target "core:collaboration-personal-issues"
+      select_target "cloud:cloud-project-creation"
+      select_target "cloud:responses-tool-compatibility"
+      ;;
+    executor/*)
+      select_target "cloud:cloud-executor-restart"
+      select_target "core:runtime-task-queue"
+      select_target "core:executor-stream-recovery"
+      ;;
+    wework/src/* | wework/dsh/ui-*/* | packages/chat-core/*)
+      select_rendering_checkpoints
+      select_target "core:collaboration-shared-core"
+      select_target "core:window-lifecycle"
+      select_target "cloud:core-task-flow"
+      ;;
+    *)
+      select_target "core:release-package-startup"
+      select_target "core:startup-fault-isolation"
+      select_target "core:component-update"
+      select_target "core:window-lifecycle"
+      select_target "plugins:all"
+      select_plugin_sync_checkpoints
+      ;;
+  esac
+}
+
+select_shared_boundary_checkpoints() {
+  select_target "core:core-task-flow"
+  select_target "core:native-lifecycle"
+  select_target "core:security-boundaries"
+  select_target "core:project-member-overrides"
+  select_target "core:remote-task-access"
+  select_target "core:runtime-policy"
+  select_target "core:project-space-tool-discovery"
+  select_target "core:subagent-command-approval"
+  select_target "core:subagent-mcp-approval"
+  select_target "core:inbox-command-approval"
+  select_target "core:permission-modes"
+  select_target "cloud:permission-modes"
+  select_target "cloud:cloud-http-authorization"
+  select_target "cloud:stand-in-permissions"
+  select_target "cloud:cloud-device-lifecycle"
+}
+
+select_shared_feature_checkpoints() {
+  local path="$1"
+  case "$path" in
+    executor/src/agents/codex* | executor/crates/model-proxy/* | backend-rs/responses-*/*)
+      select_target "core:codex-responses-continuation"
+      select_target "core:codex-cloud-config-recovery"
+      select_target "core:model-sse-parsing"
+      select_target "core:executor-stream-recovery"
+      ;;
+    executor/src/agents/claude*)
+      select_target "core:claude-runtime"
+      select_target "core:claude-runtime-personal-team"
+      ;;
+    *stand_in* | *coordination* | backend-rs/channel-streaming/*)
+      select_target "cloud:stand-in-assignment-notifications"
+      select_target "cloud:stand-in-identities"
+      select_target "cloud:stand-in-sharing"
+      select_target "core:collaboration-local-agent-dispatch"
+      select_target "core:collaboration-remote-agent-dispatch"
+      ;;
+  esac
+  case "$path" in
+    *[Aa]uth* | *[Cc]redential* | *[Pp]ermission* | *[Aa]ccess* | *[Pp]lugin* | backend-rs/config/routes.toml)
+      select_account_auth_checkpoints
+      select_target "cloud:connector-oauth"
+      select_target "core:human-interactions-device-scope"
+      select_target "core:desktop-device-identity"
+      ;;
+  esac
+  case "$path" in
+    *[Pp]lugin* | */package.json | package.json | pnpm-*)
+      select_target "plugins:all"
+      select_plugin_sync_checkpoints
+      select_target "cloud:plugin-package-integrity-recovery"
+      select_target "cloud:plugin-collaboration-composer-isolation"
+      ;;
+  esac
+}
+
 classify_path() {
   local path="$1"
 
@@ -50,12 +147,16 @@ classify_path() {
       return
       ;;
     wework/src/features/todo/ProjectCoordinatorConversation*|wework/src/features/todo/ProjectCoordinatorPublication*|wework/src/features/todo/ProjectCoordinationPanel*|executor/src/runtime_work/handler/project_coordinator.rs|executor/src/runtime_work/handler/project_router*|executor/src/task_runtime/project_router_store.rs|executor/src/task_runtime/store/project_coordinator.rs|wework/e2e/desktop/scenarios/project-coordinator-publication.scenario.mjs|wework/e2e/desktop/scenarios/project-coordination.scenario.mjs)
-      select_target "core:stand-in-profile"
-      select_target "core:stand-in-permissions"
+      select_target "cloud:stand-in-profile"
+      select_target "cloud:stand-in-permissions"
+      return
+      ;;
+    wework/dsh/coordination-runtime/remote-worker.js)
+      select_catalog_path_targets "$path"
       return
       ;;
     wework/dsh/coordination-runtime/*|executor/src/runtime_work/handler/coordination_rpc.rs|executor/src/runtime_work/handler/stand_in_arrangements*|executor/src/task_runtime/coordination_arrangements.rs|wework/e2e/desktop/scenarios/coordination-runtime.scenario.mjs|wework/e2e/desktop/scenarios/coordination-arrangements.scenario.mjs)
-      select_target "core:stand-in-permissions"
+      select_target "cloud:stand-in-permissions"
       select_collaboration_dispatch_checkpoints
       case "$path" in
         wework/dsh/coordination-runtime/index.js|wework/dsh/coordination-runtime/package.json|wework/dsh/coordination-runtime/cordis.patch.yml)
@@ -66,13 +167,13 @@ classify_path() {
       return
       ;;
     executor/src/task_runtime/coordination_store.rs)
-      select_target "core:stand-in-profile"
-      select_target "core:stand-in-permissions"
+      select_target "cloud:stand-in-profile"
+      select_target "cloud:stand-in-permissions"
       return
       ;;
     wework/e2e/desktop/scenarios/stand-in-processing.scenario.mjs|wework/src/features/todo/StandInProcessing*|wework/src/features/todo/useStandInProcessingStatus*|executor/src/runtime_work/handler/stand_in_processing*|executor/src/task_runtime/stand_in_processing.rs|executor/src/task_runtime/mcp/stand_in_processing.rs)
-      select_target "core:stand-in-profile"
-      select_target "core:stand-in-permissions"
+      select_target "cloud:stand-in-profile"
+      select_target "cloud:stand-in-permissions"
       if [[ "$path" == executor/src/runtime_work/handler/stand_in_processing* ]]; then
         select_collaboration_dispatch_checkpoints
       fi
@@ -106,7 +207,7 @@ classify_path() {
       ;;
     wework/src/features/plugins/pluginDeviceApi* | \
       wework/src/desktop/localExecutor* | \
-      wework/src/components/plugins/PluginsWorkspace*)
+      wework/dsh/ui-plugin-center/src/PluginsWorkspace*)
       select_target "cloud:plugin-runtime-route-refresh"
       select_target "cloud:plugin-background-sync-isolation"
       ;;
@@ -212,6 +313,7 @@ classify_path() {
       packages/collaboration/src/conversation/RequestUserInputCard* | \
       wework/src/components/chat/RequestUserInputCard*)
       select_target "core:permission-modes"
+      select_target "cloud:permission-modes"
       ;;
   esac
   case "$path" in
@@ -226,8 +328,8 @@ classify_path() {
       wework/src/api/pluginUninstall* | wework/src/api/plugins.ts | \
       wework/src/features/plugins/pluginInventory* | \
       wework/src/features/plugins/pluginMarketplaceCache* | \
-      wework/src/components/plugins/PluginsWorkspace* | \
-      wework/src/components/plugins/PluginManagementWorkspace* | \
+      wework/dsh/ui-plugin-center/src/PluginsWorkspace* | \
+      wework/dsh/ui-plugin-center/src/PluginManagementWorkspace* | \
       packages/chat-core/src/installed-plugin-merge.ts)
       select_uninstall_checkpoints
       ;;
@@ -244,7 +346,7 @@ classify_path() {
     packages/collaboration/src/composer/PluginPickerMenu.tsx | \
       wework/src/components/chat/composer/PluginPickerMenu* | \
       wework/src/components/chat/composer/composerAppsSnapshot* | \
-      wework/src/components/plugins/PluginManagementWorkspace* | \
+      wework/dsh/ui-plugin-center/src/PluginManagementWorkspace* | \
       wework/src/features/plugins/pluginInventory*)
       select_target "cloud:plugin-collaboration-composer-isolation"
       ;;
@@ -314,7 +416,7 @@ classify_path() {
 
   case "$path" in
     sdk/plugin-creator/* | sdk/plugin-auth/* | executor/src/local/plugin_creator.rs | \
-      wework/src/components/plugins/PluginCreateWorkspace* | \
+      wework/dsh/ui-plugin-center/src/PluginCreateWorkspace* | \
       wework/e2e/desktop/modules/plugin-flows.mjs)
       select_target "plugins:plugin-marketplace-lifecycle"
       if [[ "$path" == wework/e2e/desktop/modules/plugin-flows.mjs ]]; then
@@ -351,7 +453,7 @@ classify_path() {
       executor/src/agents/runtime_capabilities.rs | \
       executor/src/runtime_work/events.rs | \
       executor/src/runtime_work/handler.rs | \
-      executor/src/runtime_work/handler/claude_turns.rs | \
+      executor/src/runtime_work/handler/providers/claude/claude_turns.rs | \
       executor/src/runtime_work/util.rs | \
       executor/src/services/skill_deployer.rs | \
       executor/src/task_runtime/model.rs | \
@@ -462,6 +564,15 @@ classify_path() {
       select_target "core:collaboration-templates"
       select_target "core:collaboration-template-app-device-routing"
       ;;
+    packages/collaboration/src/issue-detail/*[Aa]ctivity* | \
+      packages/collaboration/src/issue-detail/task-detail-layout.css | \
+      packages/collaboration/src/platform/IndependentIssueDialog*)
+      select_target "core:collaboration-shared-core"
+      select_target "core:collaboration-personal-issues"
+      select_target "core:collaboration-issue-assignment-activity"
+      select_target "core:collaboration-issue-comment-attachments"
+      select_target "core:collaboration-issue-comment-notification"
+      ;;
     packages/collaboration/*)
       if [[ "$path" == packages/collaboration/src/conversation/useConversationScrollController* ]]; then
         select_target "core:follow-up-message-visibility"
@@ -490,7 +601,7 @@ classify_path() {
       select_target "core:codex-native-catalog"
       ;;
     executor/* | packages/chat-core/* | package.json | pnpm-lock.yaml | pnpm-workspace.yaml)
-      select_all_desktop_suites
+      select_shared_desktop_checkpoints "$path"
       ;;
     backend/app/api/endpoints/openapi_responses.py | \
       backend/app/api/endpoints/wework_api.py | \
@@ -508,11 +619,54 @@ classify_path() {
       backend/tests/api/test_deliveries_api.py)
       select_target "core:collaboration-issue-comment-attachments"
       ;;
-    shared/rust/* | backend-rs/* | backend-rs/** | \
-      wework/e2e/desktop/modules/cloud-environment.mjs | \
-      wework/e2e/desktop/modules/task-flow-main.mjs | \
-      wework/e2e/desktop/support/mysql-helper.py)
-      select_all_desktop_suites
+    wework/e2e/desktop/modules/shared.mjs)
+      select_target "core:native-lifecycle"
+      select_target "core:device-artifact-declaration"
+      select_target "core:embedded-browser"
+      select_target "cloud:plugin-runtime-route-refresh"
+      ;;
+    wework/e2e/desktop/modules/task-flow-main.mjs)
+      select_shared_desktop_checkpoints "$path"
+      # These checkpoints implement their steps inside the shared task runner.
+      local segment
+      for segment in core-task-flow conversation-state embedded-browser goal-lifecycle \
+        model-routing resilience supervisor-lifecycle window-lifecycle workspace-attachments; do
+        select_target "core:$segment"
+        select_target "cloud:$segment"
+      done
+      select_target "cloud:cloud-project-creation"
+      select_target "core:task-board-association"
+      select_target "core:local-harness"
+      select_target "core:remote-device-onboarding"
+      select_target "core:project-ai-settings"
+      select_target "core:model-compatibility"
+      select_target "core:running-conversation-history"
+      select_target "core:project-automation"
+      select_target "cloud:project-automation"
+      select_target "cloud:plugin-collaboration-composer-isolation"
+      ;;
+    shared/rust/* | packages/smart-app-sdk/wegent.js | backend-rs/* | \
+      wework/e2e/desktop/modules/cloud-environment.mjs | wework/e2e/desktop/support/mysql-helper.py)
+      select_shared_desktop_checkpoints "$path"
+      ;;
+    .github/runtime-images/backend-rs-builder.Dockerfile | \
+      .github/scripts/resolve-backend-rs-e2e-dependencies.sh | \
+      .github/ci/wework-linux-checkpoint-durations.json | \
+      .github/scripts/order-wework-linux-e2e.* | .github/scripts/core-runner-slots.* | \
+      .github/scripts/classify-ci-changes.sh | .github/scripts/classify-wework-desktop-e2e.sh | \
+      .github/scripts/desktop-ci/* | .github/scripts/ci-classification-tests/* | \
+      .github/scripts/test-classify-ci-changes.sh | .github/workflows/wework-e2e.yml | \
+      wework/scripts/desktop-checkpoint-catalog.test.mjs)
+      select_target "core:release-package-startup"
+      select_target "core:native-lifecycle"
+      select_target "cloud:plugin-runtime-route-refresh"
+      if [[ "$path" == .github/workflows/wework-e2e.yml ]]; then
+        macos_inspector_e2e=true
+      fi
+      ;;
+    .github/actions/build-wework-macos-e2e/*)
+      # Only macOS uses this builder. Exercise both native Inspector flows.
+      select_target "core:component-update"
       ;;
     .github/ci/rust-toolchain | \
       .github/runtime-images/* | .github/scripts/ci-prebuilt-images.mjs | \
@@ -524,14 +678,9 @@ classify_path() {
       .github/actions/setup-python-uv-cache/* | \
       .github/actions/setup-wework-native-test-dependencies/* | \
       .github/actions/build-wework-windows-e2e/* | \
-      .github/actions/build-wework-macos-e2e/* | \
-      .github/workflows/wework-e2e.yml | \
       .github/actions/build-wework-core-e2e/* | \
       .github/actions/build-minio-e2e/* | \
       .github/actions/setup-minio-e2e/* | \
-      .github/ci/wework-linux-checkpoint-durations.json | \
-      .github/scripts/order-wework-linux-e2e.* | \
-      .github/scripts/core-runner-slots.* | \
       docker/wework-e2e/* | \
       .github/scripts/download-actions-artifact.sh | \
       .github/scripts/restore-actions-runtime.sh | \
@@ -544,13 +693,8 @@ classify_path() {
       .github/scripts/restore-macos-e2e-runtime-oci.sh | .github/scripts/publish-macos-e2e-runtime-oci.sh | \
       .github/scripts/archive-wework-core-e2e-build.sh | \
       .github/scripts/wework-core-e2e-transport.* | \
-      .github/scripts/classify-ci-changes.sh | \
-      .github/scripts/classify-wework-desktop-e2e.sh | \
-      .github/scripts/desktop-ci/* | \
-      .github/scripts/ci-classification-tests/* | \
-      .github/scripts/restore-wework-core-e2e-build.sh | \
-      .github/scripts/test-classify-ci-changes.sh)
-      select_all_desktop_suites
+      .github/scripts/restore-wework-core-e2e-build.sh)
+      select_shared_desktop_checkpoints "$path"
       ;;
     wework/scripts/ci-test-sequencer.*)
       ;;

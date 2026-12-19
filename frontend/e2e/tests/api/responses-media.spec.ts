@@ -1,0 +1,276 @@
+import { expect, test, type APIRequestContext } from '@playwright/test'
+import { ADMIN_USER } from '../../config/test-users'
+import { createApiClient } from '../../utils/api-client'
+import { scopedMockUrl } from '../../utils/mock-scope'
+
+const resources = '/api/v1/namespaces/default'
+const modelServer = process.env.MOCK_MODEL_SERVER_URL || 'http://localhost:9999'
+
+async function mediaTestHeaders(request: APIRequestContext) {
+  const api = createApiClient(request)
+  const login = await api.login(ADMIN_USER.username, ADMIN_USER.password)
+  const token = login.data?.access_token
+  if (!token) throw new Error('Media regression fixture could not authenticate')
+  return { Authorization: `Bearer ${token}` }
+}
+
+async function createMediaAgent(
+  request: APIRequestContext,
+  type: 'image' | 'video',
+  headers: Record<string, string>,
+  cleanup: string[],
+  pipeline?: { models: readonly [string, string]; baseUrl: string }
+) {
+  const name = `e2e-responses-${type}-${crypto.randomUUID().slice(0, 8)}`
+  const createModel = async (modelName: string, spec: Record<string, unknown>) => {
+    const response = await request.post(`${resources}/models`, {
+      headers,
+      data: {
+        apiVersion: 'agent.wecode.io/v1',
+        kind: 'Model',
+        metadata: { name: modelName, namespace: 'default' },
+        spec,
+      },
+    })
+    expect(response.ok(), await response.text()).toBe(true)
+    cleanup.unshift(`${resources}/models/${modelName}`)
+  }
+
+  const createBot = async (name: string, modelId: string) => {
+    await createModel(name, {
+      modelType: type,
+      protocol: type === 'image' ? 'gpt-image' : 'seedance',
+      modelConfig: {
+        env: {
+          model: type === 'image' ? 'gpt-image' : 'seedance',
+          model_id: modelId,
+          base_url: pipeline?.baseUrl ?? (type === 'image' ? `${modelServer}/v1` : modelServer),
+          api_key: 'mock-model-key',
+        },
+      },
+    })
+    const boundName = type === 'image' ? name : `${name}-binding`
+    if (type === 'video') {
+      await createModel(boundName, {
+        isCustomConfig: true,
+        modelConfig: { bind_model: name },
+      })
+    }
+    const bot = await request.post('/api/bots', {
+      headers,
+      data: {
+        name,
+        namespace: 'default',
+        shell_name: 'Chat',
+        agent_config: { bind_model: boundName, bind_model_type: 'user' },
+        system_prompt: 'Generate the requested media.',
+        is_active: true,
+      },
+    })
+    expect(bot.ok(), await bot.text()).toBe(true)
+    cleanup.unshift(`${resources}/bots/${name}`)
+    const { id } = await bot.json()
+    return { bot_id: id, role: 'worker' }
+  }
+
+  const modelId = type === 'image' ? 'gpt-image-test' : 'doubao-seedance-test'
+  const bots = [await createBot(name, pipeline?.models[0] ?? modelId)]
+  if (pipeline) bots.push(await createBot(`${name}-next`, pipeline.models[1]))
+  const team = await request.post('/api/teams', {
+    headers,
+    data: {
+      name,
+      namespace: 'default',
+      bots,
+      ...(pipeline ? { workflow: { mode: 'pipeline' } } : {}),
+      bind_mode: ['chat'],
+      is_active: true,
+      requires_workspace: false,
+    },
+  })
+  expect(team.ok(), await team.text()).toBe(true)
+  cleanup.unshift(`${resources}/teams/${name}`)
+  return `default#${name}`
+}
+
+test('streams generated image blocks through the Responses API', async ({ request }) => {
+  const cleanup: string[] = []
+  const headers = await mediaTestHeaders(request)
+  try {
+    const model = await createMediaAgent(request, 'image', headers, cleanup)
+    const response = await request.post('/api/v1/responses', {
+      headers,
+      data: {
+        model,
+        input: 'Draw a red square.',
+        stream: true,
+        wegent_options: { generation: { size: '1536x1024' } },
+      },
+      timeout: 15_000,
+    })
+    const body = await response.text()
+    expect(response.status(), body).toBe(200)
+    expect(response.headers()['content-type']).toContain('text/event-stream')
+    const events = body
+      .split(/\r?\n/)
+      .filter(line => line.startsWith('data: ') && line !== 'data: [DONE]')
+      .map(line => JSON.parse(line.slice(6)))
+    const responseId = events.find(event => event.type === 'response.created')?.response?.id
+    if (typeof responseId === 'string' && /^resp_\d+$/.test(responseId)) {
+      cleanup.unshift(`/api/tasks/${responseId.slice(5)}`)
+    }
+    expect(
+      events.some(event => event.type === 'response.completed'),
+      body
+    ).toBe(true)
+    expect(events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'response.block.updated',
+          updates: expect.objectContaining({
+            image_attachment_ids: expect.arrayContaining([expect.any(Number)]),
+          }),
+        }),
+      ])
+    )
+  } finally {
+    for (const url of cleanup) await request.delete(url, { headers })
+  }
+})
+
+test('persists polled video artifacts and advances the pipeline exactly once', async ({
+  request,
+}) => {
+  test.setTimeout(50_000)
+  const cleanup: string[] = []
+  const headers = await mediaTestHeaders(request)
+  const prefix = `doubao-seedance-pipeline-${crypto.randomUUID()}`
+  const providerModels = [`${prefix}-first`, `${prefix}-next`] as const
+  const baseUrl = scopedMockUrl(modelServer, prefix)
+  try {
+    const model = await createMediaAgent(request, 'video', headers, cleanup, {
+      models: providerModels,
+      baseUrl,
+    })
+    const queued = await request.post('/api/v1/responses', {
+      headers,
+      data: { model, input: 'Animate a red square.', stream: false },
+      timeout: 8_000,
+    })
+    expect(queued.status(), await queued.text()).toBe(200)
+    const { id, status } = await queued.json()
+    expect(id).toMatch(/^resp_\d+$/)
+    const taskUrl = `/api/tasks/${id.slice(5)}`
+    cleanup.unshift(taskUrl)
+    expect(status).toBe('queued')
+
+    await expect
+      .poll(
+        async () => {
+          const response = await request.get(`/api/v1/responses/${id}`, { headers, timeout: 3_000 })
+          expect(response.ok(), await response.text()).toBe(true)
+          const result = await response.json()
+          return result.status === 'failed' ? result.error : result.status
+        },
+        { timeout: 24_000, message: 'Both video stages should reach terminal completion' }
+      )
+      .toBe('completed')
+
+    const detail = await request.get(taskUrl, { headers, timeout: 3_000 })
+    expect(detail.ok(), await detail.text()).toBe(true)
+    const { subtasks } = await detail.json()
+    const assistants = subtasks.filter((subtask: { role: string }) => subtask.role === 'ASSISTANT')
+    expect(assistants.map((subtask: { status: string }) => subtask.status)).toEqual([
+      'COMPLETED',
+      'COMPLETED',
+    ])
+    const attachmentIds = new Set<number>()
+    for (const { result } of assistants) {
+      const block = result.blocks.find((block: { type: string }) => block.type === 'video')
+      expect(block).toMatchObject({
+        status: 'done',
+        is_placeholder: false,
+        video_progress: 100,
+        video_attachment_id: expect.any(Number),
+      })
+      const attachmentId = block.video_attachment_id
+      attachmentIds.add(attachmentId)
+      const downloadUrl = `/api/attachments/${attachmentId}/download`
+      expect(block.video_url).toBe(downloadUrl)
+      const download = await request.get(downloadUrl, { headers, timeout: 5_000 })
+      expect(download.status()).toBe(200)
+      expect((await download.body()).toString('hex')).toBe(
+        '00000018667479706d703432000000006d70343269736f6d'
+      )
+    }
+    expect(attachmentIds.size).toBe(2)
+
+    const captured = await request.get(`${baseUrl}/captured-requests`, { timeout: 3_000 })
+    expect(captured.status()).toBe(200)
+    const requests: { method: string; url: string; body?: { model?: string } | null }[] =
+      await captured.json()
+    expect(
+      requests
+        .filter(entry => entry.method === 'POST' && entry.url === '/contents/generations/tasks')
+        .map(entry => entry.body?.model)
+        .filter(model => model?.startsWith(prefix))
+    ).toEqual([...providerModels])
+    for (const providerModel of providerModels) {
+      expect(
+        requests.filter(
+          entry =>
+            entry.method === 'GET' &&
+            entry.url.startsWith(`/contents/generations/tasks/${providerModel}-`)
+        ).length
+      ).toBeGreaterThanOrEqual(2)
+    }
+  } finally {
+    for (const url of cleanup) await request.delete(url, { headers })
+  }
+})
+
+test('resolves a bound video model and submits it through the asynchronous Responses path', async ({
+  request,
+}) => {
+  const cleanup: string[] = []
+  const headers = await mediaTestHeaders(request)
+  try {
+    const model = await createMediaAgent(request, 'video', headers, cleanup)
+    const queued = await request.post('/api/v1/responses', {
+      headers,
+      data: { model, input: 'Animate a red square.', stream: false },
+      timeout: 8_000,
+    })
+    expect(queued.status(), await queued.text()).toBe(200)
+    const { id, status } = await queued.json()
+    expect(id).toMatch(/^resp_\d+$/)
+    cleanup.unshift(`/api/tasks/${id.slice(5)}`)
+    expect(status).toBe('queued')
+    await expect
+      .poll(
+        async () => {
+          const task = await request.get(`/api/v1/responses/${id}`, {
+            headers,
+            timeout: 3_000,
+          })
+          const result = await task.json()
+          return result.status === 'failed' ? result.error?.message : result.status
+        },
+        { timeout: 8_000, message: 'The video worker should reach the Seedance model service' }
+      )
+      .toContain('Mock Seedance rejected the video request')
+
+    const response = await request.post('/api/v1/responses', {
+      headers,
+      data: { model, input: 'Animate a red square.', stream: true, previous_response_id: id },
+      timeout: 8_000,
+    })
+    expect(response.status(), await response.text()).toBe(400)
+    expect(await response.json()).toEqual({
+      detail:
+        'Streaming is not supported for video generation. Use stream=false and poll GET /api/v1/responses/{id}.',
+    })
+  } finally {
+    for (const url of cleanup) await request.delete(url, { headers })
+  }
+})

@@ -303,7 +303,7 @@ fn user_response(row: &UserRow) -> AdminUserResponse {
 }
 
 /// `get_admin_user`: reject a non-admin session with the source 403.
-fn require_admin(role: &str) -> Result<(), FastApiError> {
+pub(crate) fn require_admin(role: &str) -> Result<(), FastApiError> {
     if role != "admin" {
         return Err(FastApiError::forbidden(ADMIN_REQUIRED_DETAIL));
     }

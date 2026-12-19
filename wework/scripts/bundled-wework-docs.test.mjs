@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 
-import { materializeBundledPluginResources } from './lib/bundled-plugin-resources.mjs'
+import { copyBundledPluginResources } from './lib/bundled-plugin-resources.mjs'
 
 const weworkRoot = fileURLToPath(new URL('..', import.meta.url))
 const pluginPath = 'wework-personal/plugins/wework-docs'
@@ -14,7 +14,7 @@ test('ships default Wework Docs with both complete documentation trees', async t
   const destination = await mkdtemp(join(tmpdir(), 'wework-docs-bundle-'))
   t.after(() => rm(destination, { recursive: true, force: true }))
 
-  await materializeBundledPluginResources(weworkRoot, destination)
+  await copyBundledPluginResources(weworkRoot, destination)
 
   const marketplace = await json(
     join(destination, 'wework-personal/.agents/plugins/marketplace.json')
@@ -70,12 +70,12 @@ test('refreshes bundled manuals from source and removes obsolete pages', async t
   for (const language of ['zh', 'en']) {
     await file(join(root, 'docs', language, 'wework/README.md'), `${language} first edition`)
   }
-  await materializeBundledPluginResources(sourceRoot, destination)
+  await copyBundledPluginResources(sourceRoot, destination)
   const references = join(destination, pluginPath, 'skills/wework-docs/references')
   await file(join(references, 'zh/obsolete.md'), 'old documentation')
   await file(join(root, 'docs/zh/wework/README.md'), 'updated Chinese documentation')
 
-  await materializeBundledPluginResources(sourceRoot, destination)
+  await copyBundledPluginResources(sourceRoot, destination)
 
   assert.equal(
     await readFile(join(references, 'zh/README.md'), 'utf8'),
@@ -95,7 +95,7 @@ test('refuses an incomplete documentation bundle', async t => {
   await file(join(marketplaceRoot, '.claude-plugin/marketplace.json'), manifest)
   await file(join(root, 'docs/zh/wework/README.md'), 'Chinese documentation')
 
-  await assert.rejects(materializeBundledPluginResources(sourceRoot, join(root, 'output')), {
+  await assert.rejects(copyBundledPluginResources(sourceRoot, join(root, 'output')), {
     code: 'ENOENT',
     path: join(root, 'docs/en/wework'),
   })

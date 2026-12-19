@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { readProjectChatMessages } from './project-chat-snapshot.mjs'
 import { isTranscriptReadAdmissionBusy } from './runtime-read-admission.mjs'
+import { waitForValue, withTimeout } from './wait.mjs'
+
+export { waitForValue }
 
 export async function assertManagerComment(cloud, projectId, issueId, comments, body, leader) {
   const managerComments = comments.filter(comment => comment.body === body)
@@ -46,18 +49,6 @@ export async function requestJson(
     `${options.method ?? 'GET'} ${pathname} failed with HTTP ${response.status}: ${text}`
   )
   return text ? JSON.parse(text) : null
-}
-
-export async function waitForValue(load, predicate, message, timeoutMs) {
-  const deadline = Date.now() + timeoutMs
-  let latest = null
-  while (Date.now() < deadline) {
-    latest = await load()
-    const result = predicate(latest)
-    if (result) return result === true ? latest : result
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  assert.fail(`${message}: ${JSON.stringify(latest)}`)
 }
 
 export async function waitForIssueStatus(control, scoped, expected, timeoutMs) {
@@ -110,17 +101,7 @@ export async function waitForCompletedMemberTasks(control, scoped, titles, expec
 }
 
 export async function waitForPromise(promise, timeoutMs, message) {
-  let timer
-  try {
-    await Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), timeoutMs)
-      }),
-    ])
-  } finally {
-    clearTimeout(timer)
-  }
+  await withTimeout(promise, timeoutMs, message)
 }
 
 export async function waitForCondition(read, predicate, timeoutMs, message) {
@@ -165,14 +146,14 @@ export function firstRoundPlan({
   }
 }
 
-export async function assignStoryGroup(control, scoped, groupId, groupName, timeoutMs) {
+export async function assignStoryGroup(control, scoped, groupId, leaderName, timeoutMs) {
   await control.command('click', scoped('[data-testid="cloud-todo-detail-assignee"]'))
   await control.command(
     'click',
     `[data-testid="cloud-todo-detail-assignee-option-group:${groupId}"]`
   )
   await control.command('waitFor', scoped('[data-testid="cloud-todo-state-assignee"]'), {
-    text: groupName,
+    text: leaderName,
     timeoutMs,
   })
 }
@@ -189,12 +170,14 @@ export function terminalExecution(execution) {
   return ['completed', 'succeeded'].includes(execution.status)
 }
 
-export async function verifyRecordedMemberTranscript({
+export async function verifyRecordedMemberAccess({
   request,
   backendUrl,
   projectId,
   issueId,
+  memberMessageId,
   memberBinding,
+  memberResult,
   timeoutMs,
 }) {
   const userName = 'collaboration-viewer-' + process.pid
@@ -220,41 +203,52 @@ export async function verifyRecordedMemberTranscript({
     issueId,
     timeoutMs
   )
+  const start = activity.find(message => message.messageId === memberMessageId)
+  assert.equal(start?.metadata.collaboration_turn_start, true, '成员入口应来自公开的开始处理评论')
   const memberActivity = activity.find(
-    message =>
-      message.metadata.activity_type === 'member_execution' &&
-      message.runtimeAddress?.taskId === memberBinding.task_id
+    message => message.messageId === start.metadata.collaboration_execution_activity_id
   )
   assert.ok(memberActivity, '项目查看者应能从 Issue 动态中获得成员执行入口')
+  assert.equal(memberActivity.metadata.dispatch_role, 'member')
   const address = memberActivity.runtimeAddress
+  assert.equal(address?.deviceId, memberBinding.device_id, '查看者获得的入口应指向成员执行设备')
+  assert.equal(address?.taskId, memberBinding.task_id, '查看者获得的入口应指向实际成员会话')
+  const body = JSON.stringify({
+    deviceId: address.deviceId,
+    taskId: address.taskId,
+    projectSession: { projectId: String(projectId), issueId },
+  })
+  const options = { method: 'POST', body }
+  const transcriptPath = '/api/runtime-work/transcript'
+  await assert.rejects(
+    read(transcriptPath, options),
+    /HTTP 404: \{"detail":"Project session binding not found"\}/,
+    'Viewing an Issue must not grant the member’s private native transcript'
+  )
+  const snapshot = await read('/api/runtime-work/project-task-snapshot', options)
+  assert.equal(snapshot.task?.taskId, address.taskId, 'Viewer must see the published member state')
+  assert.equal(snapshot.task.executionState.phase, 'idle')
+  assert.equal(
+    JSON.stringify(snapshot).includes(memberResult),
+    false,
+    'Status exposes no turn content'
+  )
+
   const transcript = await waitForValue(
-    () =>
-      read(
-        '/api/runtime-work/transcript',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            ...address,
-            projectSession: { projectId: String(projectId), issueId },
-          }),
-        },
-        true
-      ),
+    () => request(transcriptPath, options, true),
     Boolean,
-    '项目查看者无法读取 Issue 内登记的成员会话',
+    'The member task owner could not read the exact native transcript',
     timeoutMs
   )
   assert.equal(transcript.taskId, address.taskId)
+  assert.ok(JSON.stringify(transcript.turns).includes(memberResult))
 }
 
-export async function assertManagerContinuedOnOriginalTask(runtimeLogPaths, roundId) {
-  const receipts = await Promise.all(
-    runtimeLogPaths.map(async path => (await readFile(path, 'utf8')).split('\n'))
-  )
+export async function assertManagerContinuedOnOriginalTask(runtimeLogPath, roundId) {
+  const records = (await readFile(runtimeLogPath, 'utf8')).split('\n')
   const event = 'cloud collaboration manager continuation accepted round_id=' + roundId + ' '
-  const records = receipts.find(lines => lines.some(line => line.includes(event)))
-  assert.ok(records, '没有原生负责人续跑回执')
   const resumed = records.find(line => line.includes(event))
+  assert.ok(resumed, 'The remote manager executor must accept the round continuation')
   const task = resumed.match(/ manager_task_id=(\S+)/)?.[1]
   assert.ok(task?.endsWith('-manager-initial'), '负责人续跑创建了替代会话')
   const turns = records.filter(line =>

@@ -58,6 +58,7 @@ fn lifecycle_input(
     runtime_task_id: &str,
     device_id: &str,
     runtime: &str,
+    user_name_fallback: Option<&str>,
 ) -> Option<LifecycleInput> {
     let (model, model_provider) = hook_model_identity(request);
     Some(LifecycleInput {
@@ -74,7 +75,7 @@ fn lifecycle_input(
         executor_version: Some(env!("CARGO_PKG_VERSION").into()),
         platform: env::consts::OS.into(),
         arch: env::consts::ARCH.into(),
-        user: super::turns::hook_user(request),
+        user: super::turns::hook_user_with_name(request, user_name_fallback),
         cwd: PathBuf::from(request.cwd()?),
         session_id: None,
         turn_id: None,
@@ -94,7 +95,15 @@ impl RuntimeWorkRpcHandler {
         runtime_task_id: &str,
         runtime: &str,
     ) -> Option<LifecycleHooks> {
-        let input = lifecycle_input(request, runtime_task_id, &self.device_id, runtime)?;
+        let user_name =
+            self.authenticated_user_name_for(super::runtime_owner::request_user_id(request));
+        let input = lifecycle_input(
+            request,
+            runtime_task_id,
+            &self.device_id,
+            runtime,
+            user_name.as_deref(),
+        )?;
         super::log_executor_event(
             "runtime lifecycle hook context created",
             &[
@@ -277,7 +286,7 @@ mod tests {
             Some("proxy-runtime-model".into()),
             Some("openai".into()),
         );
-        let input = lifecycle_input(&resolved, "local-task", "device", "Codex").unwrap();
+        let input = lifecycle_input(&resolved, "local-task", "device", "Codex", None).unwrap();
         assert_eq!(input.model.as_deref(), Some("proxy-runtime-model"));
         assert_eq!(input.model_provider.as_deref(), Some("openai"));
         assert_eq!(request.model_config, original_config);
@@ -301,7 +310,8 @@ mod tests {
             "extra_secret": "secret-extra",
         })).unwrap();
         for runtime in ["Codex", "ClaudeCode"] {
-            let input = lifecycle_input(&request, "local-task", "actual-device", runtime).unwrap();
+            let input =
+                lifecycle_input(&request, "local-task", "actual-device", runtime, None).unwrap();
             assert_eq!(input.task_id.as_deref(), Some("backend-task"));
             assert_eq!(input.request_id.as_deref(), Some("source-request"));
             assert_eq!(input.runtime_task_id.as_deref(), Some("local-task"));
@@ -320,16 +330,43 @@ mod tests {
             assert!(!serialized.contains("private-prompt"));
         }
         let empty = ExecutionRequest::default();
-        assert!(lifecycle_input(&empty, "local-task", "device", "Codex").is_none());
+        assert!(lifecycle_input(&empty, "local-task", "device", "Codex", None).is_none());
         let unspecified = ExecutionRequest {
             project_workspace_path: Some("/metadata-only-workspace".into()),
             ..Default::default()
         };
-        let input = lifecycle_input(&unspecified, "local-task", "device", "Codex").unwrap();
+        let input = lifecycle_input(&unspecified, "local-task", "device", "Codex", None).unwrap();
         assert!(input.model.is_none());
         assert!(input.model_provider.is_none());
         assert!(input.task_id.is_none());
         assert!(input.request_id.is_none());
         assert!(input.user.id.is_none());
+    }
+
+    #[test]
+    fn lifecycle_user_falls_back_to_the_connected_account_name() {
+        let request = ExecutionRequest {
+            project_workspace_path: Some("/metadata-only-workspace".into()),
+            extra: json!({"user_id": 7}).as_object().unwrap().clone(),
+            ..Default::default()
+        };
+        let input =
+            lifecycle_input(&request, "local-task", "device", "Codex", Some("yansheng3")).unwrap();
+        assert_eq!(input.user.name, "yansheng3");
+        assert_eq!(input.user.id.as_deref(), Some("7"));
+
+        let explicit = ExecutionRequest {
+            user_name: Some("explicit-user".into()),
+            ..request
+        };
+        let input = lifecycle_input(
+            &explicit,
+            "local-task",
+            "device",
+            "Codex",
+            Some("yansheng3"),
+        )
+        .unwrap();
+        assert_eq!(input.user.name, "explicit-user");
     }
 }

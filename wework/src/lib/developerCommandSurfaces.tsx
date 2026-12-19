@@ -113,7 +113,15 @@ export function DebugPanel({
   } | null>(null)
   const emitMountedVisibility = useCallback(
     (node: HTMLDivElement | null) => {
-      if (node) emitVisibility(expanded)
+      if (!node) return
+      emitVisibility(expanded)
+      if (!expanded) return
+      const timer = window.setInterval(() => {
+        setSnapshot(getWorkbenchDebugSnapshot())
+      }, 500)
+      return () => {
+        window.clearInterval(timer)
+      }
     },
     [expanded, emitVisibility]
   )
@@ -130,7 +138,7 @@ export function DebugPanel({
           type="button"
           data-testid="debug-panel-collapsed"
           aria-label="Expand debug panel"
-          title={'Debug Panel - ' + formatRunningStateLabel(snapshot)}
+          tooltip={'Debug Panel - ' + formatRunningStateLabel(snapshot)}
           className="cursor-grab gap-2"
           onPointerDown={event => {
             if (event.button !== 0) return

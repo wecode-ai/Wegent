@@ -1,3 +1,4 @@
+import { createRuntimeTaskStreamHandlers } from '../features/workbench/runtimePaneMessages'
 // @vitest-environment node
 
 import { describe, expect, test, vi } from 'vitest'
@@ -229,6 +230,28 @@ describe('emitResponseApiEvent', () => {
       subtaskId: 'supervisor-state-1',
       deviceId: 'device-1',
       supervisor,
+    })
+  })
+
+  test('carries the task snapshot on supervisor review updates', () => {
+    const onRuntimeSupervisorUpdated = vi.fn()
+    const task = {
+      taskId: 'task-1',
+      snapshotRevision: '3',
+      supervisorCompletionPending: false,
+    }
+
+    emitResponseApiEvent(
+      { onRuntimeSupervisorUpdated },
+      'runtime.supervisor.updated',
+      { taskId: 'task-1', data: { task } },
+      createResponseApiStreamState()
+    )
+
+    expect(onRuntimeSupervisorUpdated).toHaveBeenCalledWith({
+      taskId: 'task-1',
+      supervisor: null,
+      task,
     })
   })
 
@@ -1002,5 +1025,30 @@ describe('emitResponseApiEvent', () => {
         content: 'I will inspect.',
       }),
     })
+  })
+})
+
+test('routes transcript invalidations only to the addressed device and task', () => {
+  const onRuntimeWorkChanged = vi.fn()
+  const handlers = createRuntimeTaskStreamHandlers(
+    { deviceId: 'remote', taskId: 'assistant' },
+    { onMessageAction: vi.fn(), onRuntimeWorkChanged }
+  )
+  for (const [deviceId, taskId] of [
+    ['other', 'assistant'],
+    ['remote', 'other'],
+    ['remote', 'assistant'],
+  ]) {
+    emitResponseApiEvent(
+      handlers,
+      'runtime.work.changed',
+      { deviceId, taskId, data: { transcriptChanged: true } },
+      createResponseApiStreamState()
+    )
+  }
+  expect(onRuntimeWorkChanged).toHaveBeenCalledExactlyOnceWith({
+    deviceId: 'remote',
+    taskId: 'assistant',
+    transcriptChanged: true,
   })
 })

@@ -1,3 +1,9 @@
+export {
+  restrictedRuntimePermissionModes,
+  runtimeCommandApprovalAiHelp,
+  supportedRuntimeCommandApprovals,
+} from "./providers/acp/permissions";
+
 export const RUNTIME_PERMISSION_MODE_OPTION = "permissionMode";
 
 export type RuntimePermissionMode =
@@ -43,9 +49,14 @@ export const RUNTIME_COMMAND_APPROVAL_MODES = [
 export type RuntimeCommandApprovalMode =
   (typeof RUNTIME_COMMAND_APPROVAL_MODES)[number];
 
+export const DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE: RuntimeCommandApprovalMode =
+  "ai";
+
 export function runtimeCommandApprovalMode(
   options?: Record<string, string>,
 ): RuntimeCommandApprovalMode {
   const mode = options?.[RUNTIME_COMMAND_APPROVAL_OPTION];
-  return mode === "ai" || mode === "automatic" ? mode : "manual";
+  return mode === "manual" || mode === "automatic"
+    ? mode
+    : DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE;
 }

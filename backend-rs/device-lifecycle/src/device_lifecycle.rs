@@ -48,6 +48,9 @@ struct RegisterAck<'a> {
     success: bool,
     device_id: &'a str,
     device_route_id: &'a str,
+    device_type: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device_record_id: Option<i64>,
 }
 
 /// The source's business rejection ACK (`{"error": str}`).
@@ -186,6 +189,7 @@ async fn register_session(
     let runtime_transfer_port = payload.effective_transfer_port();
 
     let mut is_cloud_device = false;
+    let mut device_record_id = None;
     let mut route_id = payload.device_id.clone();
     let mut logical_device_id = None;
     let mut persisted_display_name = None;
@@ -201,6 +205,7 @@ async fn register_session(
     .await
     {
         Ok(Some(row)) => {
+            device_record_id = Some(row.id);
             is_cloud_device = true;
             if payload.device_type != DeviceType::Cloud {
                 tracing::warn!(
@@ -251,11 +256,11 @@ async fn register_session(
                 &payload,
                 runtime_transfer_host.as_deref(),
                 client_ip.as_deref(),
-                state.unique_app_device_names,
             )
             .await
             {
                 Ok(row) => {
+                    device_record_id = Some(row.id);
                     // `upsert_device_crd` refreshes the committed row; the
                     // caller reads the fresh `displayName` (or name) and
                     // derives the route from it.
@@ -289,15 +294,7 @@ async fn register_session(
     }
 
     let effective_device_name = persisted_display_name.unwrap_or_else(|| payload.name.clone());
-    let execution_target_id = if payload.device_type == DeviceType::App {
-        route_id.clone()
-    } else {
-        payload
-            .app_device_id
-            .clone()
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| payload.device_id.clone())
-    };
+    let execution_target_id = device::execution_target_id(&route_id, &payload);
     let logical_device_id = logical_device_id.unwrap_or_else(|| route_id.clone());
     session.apply_registration(RegistrationSession {
         reported_device_id: payload.device_id.clone(),
@@ -344,6 +341,8 @@ async fn register_session(
         // so the Runtime can address this exact installation even when
         // historical records share its name.
         device_route_id: &route_id,
+        device_type: payload.device_type.value(),
+        device_record_id,
     })
     .expect("a registration acknowledgement serializes");
     // Source `_schedule_background_task` runs the capability sync and then the

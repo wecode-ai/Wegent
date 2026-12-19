@@ -109,12 +109,20 @@ class CloudProjectMemberService:
         cloud_project_id: int,
         user_id: int,
         values: CloudProjectMemberCreate,
+        *,
+        preserve_existing: bool = False,
     ):
-        require_cloud_project_role(db, cloud_project_id, user_id, BaseRole.Maintainer)
         project = self._lock_project(db, cloud_project_id)
+        require_cloud_project_role(db, cloud_project_id, user_id, BaseRole.Maintainer)
         target = db.get(User, values.user_id)
         if not target or not target.is_active:
             raise HTTPException(404, "User not found")
+        if preserve_existing:
+            current = self._member_view(
+                db, project, target, self._member_capabilities(project), True
+            )
+            if current["role"] is not None:
+                return current
         self._set_direct_role(db, cloud_project_id, target.id, values.role)
         self._set_member_capability(project, target.id, values.capability_description)
         from app.services.collaboration_revocation import (
@@ -140,8 +148,8 @@ class CloudProjectMemberService:
         user_id: int,
         values: CloudProjectMemberUpdate,
     ):
-        require_cloud_project_role(db, cloud_project_id, user_id, BaseRole.Maintainer)
         project = self._lock_project(db, cloud_project_id)
+        require_cloud_project_role(db, cloud_project_id, user_id, BaseRole.Maintainer)
         target = db.get(User, member_user_id)
         if not target or member_user_id not in project_participant_ids(db, project):
             raise HTTPException(404, "Project member not found")
@@ -169,11 +177,15 @@ class CloudProjectMemberService:
 
     def remove_member(
         self, db: Session, cloud_project_id: int, member_user_id: int, user_id: int
-    ):
-        require_cloud_project_role(db, cloud_project_id, user_id, BaseRole.Maintainer)
+    ) -> str | None:
         project = self._lock_project(db, cloud_project_id)
+        require_cloud_project_role(db, cloud_project_id, user_id, BaseRole.Maintainer)
         grant = self._direct_member(db, cloud_project_id, member_user_id)
         if grant is None:
+            if not collaboration_permission_service.project_sources(
+                db, project, member_user_id
+            ):
+                raise HTTPException(404, "Project member not found")
             raise HTTPException(
                 409, "Inherited membership must be changed in the parent Workspace"
             )
@@ -185,12 +197,17 @@ class CloudProjectMemberService:
 
         db.flush()
         pending = revoke_unauthorized_project_work(db, project.id, member_user_id)
+        sources = collaboration_permission_service.project_sources(
+            db, project, member_user_id
+        )
+        inherited = next((s["role"] for s in sources if s["type"] == "workspace"), None)
         db.commit()
         from app.services.loop_item_executions.cancellation import (
             request_execution_cancellations,
         )
 
         request_execution_cancellations(pending)
+        return inherited
 
     @staticmethod
     def _set_direct_role(

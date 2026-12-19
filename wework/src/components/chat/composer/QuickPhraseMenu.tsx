@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import {
   QuickPhraseMenu as SharedQuickPhraseMenu,
   type QuickPhraseMenuProps,
@@ -9,9 +10,13 @@ import { getAppPreferences, updateAppPreferences } from '@/desktop/appPreference
 import { useQuickPhrases } from '@/hooks/useQuickPhrases'
 import { desktopFileUrl } from '../assistantMarkdownLinks'
 
-export function QuickPhraseMenu(
-  props: Pick<QuickPhraseMenuProps, 'disabled' | 'compact' | 'projectPhrases' | 'onSelect'>
-) {
+export const QuickPhraseMenu = memo(function QuickPhraseMenu({
+  onSelect,
+  ...props
+}: Pick<
+  QuickPhraseMenuProps,
+  'disabled' | 'compact' | 'projectPhrases' | 'onSelect' | 'testId' | 'messageSequence'
+>) {
   const { t } = useTranslation('common')
   const globalPhrases = useQuickPhrases()
   return (
@@ -21,7 +26,7 @@ export function QuickPhraseMenu(
       globalPhrases={globalPhrases}
       attachmentUrl={desktopFileUrl}
       onSelect={phrase => {
-        props.onSelect(phrase)
+        onSelect(phrase)
         track('quick_phrase_used', { mode: phrase.mode })
       }}
       onManage={() => navigateTo('/settings/personal/quick-phrases')}
@@ -39,4 +44,4 @@ export function QuickPhraseMenu(
       }}
     />
   )
-}
+})

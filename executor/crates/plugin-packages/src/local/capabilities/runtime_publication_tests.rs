@@ -254,3 +254,163 @@ async fn failed_authoritative_sync_does_not_supersede_a_pending_journal() {
         .join(&journal.transaction_id)
         .exists());
 }
+
+fn skill_layout_archive(manifest: Value, paths: &[&str]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file(
+        CODEX_PLUGIN_MANIFEST_PATH,
+        zip::write::FileOptions::default(),
+    )
+    .unwrap();
+    write!(zip, "{manifest}").unwrap();
+    for path in paths {
+        zip.start_file(*path, zip::write::FileOptions::default())
+            .unwrap();
+        zip.write_all(b"# Plugin skill").unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+fn config_skill_selectors(path: &Path) -> Value {
+    toml_edit::de::from_str::<Value>(&fs::read_to_string(path).unwrap()).unwrap()["skills"]
+        ["config"]
+        .clone()
+}
+
+#[tokio::test]
+async fn root_skill_component_state_writes_canonical_config_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = store(temp.path(), true);
+    let handler = CapabilitySyncHandler::with_package_provider(
+        "",
+        store.clone(),
+        Packages(skill_layout_archive(
+            json!({"name":"demo","version":"1.0"}),
+            &["SKILL.md"],
+        )),
+        std::sync::Arc::new(crate::NoRunningSessions),
+    );
+    let result = handler.apply_sync(payload("demo")).await.unwrap();
+    assert_eq!(result["success"], true, "{result}");
+    let manifest = store.manifest.load().unwrap();
+    let spec = checked_spec("demo@wegent", &manifest["plugins"]["demo@wegent"]).unwrap();
+    assert_eq!(
+        config_skill_selectors(&temp.path().join("codex/config.toml")),
+        json!([{"path":store.plugin_codex_link(&spec).join("SKILL.md"),"enabled":false}])
+    );
+}
+
+#[tokio::test]
+async fn runtime_recovery_relocates_only_discovered_skill_selectors() {
+    for inline in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let store = store(temp.path(), true);
+        let handler = CapabilitySyncHandler::with_package_provider(
+            "",
+            store.clone(),
+            Packages(skill_layout_archive(
+                json!({"name":"demo","version":"1.0","skills":[".","./extra","./review"]}),
+                &[
+                    "SKILL.md",
+                    "skills/group/default/SKILL.md",
+                    "extra/nested/custom/SKILL.md",
+                    "review/SKILL.md",
+                    "review/references/example/SKILL.md",
+                    "docs/SKILL.md",
+                ],
+            )),
+            std::sync::Arc::new(crate::NoRunningSessions),
+        );
+        let mut request = payload("demo");
+        request["plugins"][0]["component_states"] = json!({});
+        let result = handler.apply_sync(request).await.unwrap();
+        assert_eq!(result["success"], true, "{result}");
+        let mut manifest = store.manifest.load().unwrap();
+        let spec = checked_spec("demo@wegent", &manifest["plugins"]["demo@wegent"]).unwrap();
+        let current = store.plugin_codex_link(&spec);
+        let old_home = temp.path().join("removed");
+        let old = old_home.join("codex/plugins/cache/wegent/demo/0.9");
+        let root_alias = current.join("./SKILL.md");
+        let root_canonical = current.join("SKILL.md");
+        let mut original = vec![
+            json!({"path":old.join("./SKILL.md"),"enabled":false}),
+            json!({"path":root_alias,"enabled":false}),
+            json!({"path":old.join("skills/group/default/SKILL.md"),"enabled":false}),
+            json!({"path":old.join("extra/nested/custom/SKILL.md"),"enabled":true}),
+            json!({"path":old.join("review/SKILL.md"),"enabled":false}),
+        ];
+        let mut expected = vec![
+            json!({"path":current.join("skills/group/default/SKILL.md"),"enabled":false}),
+            json!({"path":current.join("extra/nested/custom/SKILL.md"),"enabled":true}),
+            json!({"path":current.join("review/SKILL.md"),"enabled":false}),
+        ];
+        if inline {
+            original.push(json!({"path":root_canonical,"enabled":true}));
+            expected.push(json!({"path":root_canonical,"enabled":true}));
+        } else {
+            // A selector in the current runtime wins even when using the old spelling.
+            original[1]["enabled"] = json!(true);
+            expected.insert(0, json!({"path":root_canonical,"enabled":true}));
+        }
+        for path in [
+            old.join("docs/SKILL.md"),
+            old.join("review/references/example/SKILL.md"),
+            old.join("extra/missing/SKILL.md"),
+            old.join("extra/nested/custom/README.md"),
+            old.join("extra/../SKILL.md"),
+            old_home.join("codex/plugins/cache/wegent/foreign/0.9/SKILL.md"),
+            old_home.join(
+                "codex/plugins/cache/wegent/foreign/0.9/plugins/cache/wegent/demo/0.9/SKILL.md",
+            ),
+            old_home.join("codex/plugins/cache/foreign/demo/0.9/SKILL.md"),
+            PathBuf::from("plugins/cache/wegent/demo/0.9/SKILL.md"),
+            temp.path().join("personal/skills/demo/SKILL.md"),
+        ] {
+            let selector = json!({"path":path,"enabled":false});
+            original.push(selector.clone());
+            expected.push(selector);
+        }
+        original.push(json!({"name":"personal","enabled":false}));
+        expected.push(json!({"name":"personal","enabled":false}));
+
+        let config = temp.path().join("codex/config.toml");
+        let mut text = fs::read_to_string(&config).unwrap();
+        if inline {
+            text.push_str("\n[skills]\nconfig = [\n");
+        }
+        for rule in original {
+            let (key, selector) = if rule.get("path").is_some() {
+                ("path", &rule["path"])
+            } else {
+                ("name", &rule["name"])
+            };
+            let enabled = &rule["enabled"];
+            if inline {
+                text.push_str(&format!("  {{{key} = {selector}, enabled = {enabled}}},\n"));
+            } else {
+                text.push_str(&format!(
+                    "\n[[skills.config]]\n{key} = {selector}\nenabled = {enabled}\n"
+                ));
+            }
+        }
+        if inline {
+            text.push_str("]\n");
+        }
+        fs::write(&config, text).unwrap();
+        // The manifest's managed runtime is the installed version. Selectors
+        // can still reference that old home and an older version.
+        manifest["plugins"]["demo@wegent"]["runtime"]["codex_link"] =
+            json!(old_home.join("codex/plugins/cache/wegent/demo/1.0"));
+        manifest["plugins"]["demo@wegent"]["runtime_recovery_error"] = json!("repair requested");
+        store.manifest.save(manifest).unwrap();
+
+        let report = store.reconcile_managed_plugin_runtimes().unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(
+            config_skill_selectors(&config),
+            json!(expected),
+            "inline={inline}"
+        );
+        assert!(!old_home.exists());
+    }
+}

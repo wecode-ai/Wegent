@@ -46,6 +46,9 @@ test('two stalled background requests leave foreground work independent across c
   expect(
     executorRequestPriority('device.execute_command', { command_key: 'git_status_porcelain' })
   ).toBe('background')
+  expect(
+    executorRequestPriority('device.execute_command', { command_key: 'git_push_remote_url' })
+  ).toBe('background')
   second.resolve()
   await vi.waitFor(() => expect(entered).toHaveBeenCalledTimes(3))
   first.resolve()

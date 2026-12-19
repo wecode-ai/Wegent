@@ -1,4 +1,5 @@
 import { defaultAppearance, useOptionalAppearance } from '@/features/appearance'
+import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import { DshContributionSlotSurface } from '@/features/dsh-runtime/DshContributionSlotSurface'
 import { DshIcon } from '@/features/dsh-runtime/DshIcon'
 import { WEWORK_DSH_SLOTS, type WeworkDshSlotEntry } from '@/features/dsh-runtime/dshUiSlots'
@@ -11,7 +12,7 @@ import type { WorkspaceTarget } from '@/types/workspace-files'
 import { TabsList, TabsRoot } from '@wegent/collaboration/controls/Tabs'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { SquareTerminal, X } from 'lucide-react'
-import { memo, useCallback, useMemo, useState } from 'react'
+import { memo, useCallback, useImperativeHandle, useMemo, useState, type Ref } from 'react'
 import { useResizableBottomPanel } from './useResizableWorkspacePanel'
 import type { WorkspacePanelMenuActions } from './workspace-panel-tools'
 import { WorkspaceAddMenu, type WorkspaceAddMenuItem } from './WorkspaceAddMenu'
@@ -28,7 +29,12 @@ interface BottomWorkspaceExtensionTab extends WeworkDshSlotEntry {
   label: string
 }
 
+export interface BottomWorkspacePanelHandle {
+  closeActiveTab(): void
+}
+
 interface BottomWorkspacePanelProps {
+  ref?: Ref<BottomWorkspacePanelHandle>
   open: boolean
   active?: boolean
   preserveContent?: boolean
@@ -50,6 +56,7 @@ function createTerminalTab(index: number): BottomWorkspacePanelTab {
 }
 
 export const BottomWorkspacePanel = memo(function BottomWorkspacePanel({
+  ref,
   open,
   active = true,
   preserveContent = false,
@@ -90,13 +97,16 @@ export const BottomWorkspacePanel = memo(function BottomWorkspacePanel({
   const panelActive = active && open
   const contentTestIdsEnabled = testIdsEnabled && open
   const testId = (value: string) => (testIdsEnabled ? value : undefined)
+  const remindOnUse = useCloudDeviceUpgradeReminder()
+  const terminalDeviceId = preferLocalTerminal ? null : workspaceTarget?.deviceId
 
   const openTerminalTab = useCallback(() => {
     const tab = createTerminalTab(terminalSequence)
     setTerminalSequence(current => current + 1)
     setTabs(current => [...current, tab])
     setActiveTabId(tab.id)
-  }, [terminalSequence])
+    remindOnUse?.(terminalDeviceId)
+  }, [terminalSequence, remindOnUse, terminalDeviceId])
 
   const closeTab = useCallback(
     (tabId: string) => {
@@ -128,6 +138,17 @@ export const BottomWorkspacePanel = memo(function BottomWorkspacePanel({
       }
     },
     [activeTabId, onRequestClose, onTerminalTabsEmpty, tabs, terminalSequence]
+  )
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      closeActiveTab() {
+        if (activeTerminalTab) closeTab(activeTerminalTab.id)
+        else onRequestClose()
+      },
+    }),
+    [activeTerminalTab, closeTab, onRequestClose]
   )
 
   const updateTabTitle = useCallback((tabId: string, title: string) => {
@@ -240,7 +261,7 @@ export const BottomWorkspacePanel = memo(function BottomWorkspacePanel({
                 showWorkbenchBackground ? 'bg-transparent' : 'bg-background'
               )}
             >
-              <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
+              <div className="flex min-w-0 items-center gap-1 overflow-x-auto overflow-y-hidden scrollbar-none">
                 {tabs.map(tab => (
                   <BottomWorkspaceTitleTab
                     id={tab.id}

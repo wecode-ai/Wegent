@@ -1,7 +1,38 @@
 import assert from 'node:assert/strict'
-import { DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
+import { createDevtoolsClient } from '../../../scripts/ai-verify-devtools.mjs'
+import { DEFAULT_STEP_TIMEOUT_MS, resultDir as defaultResultDir } from './shared.mjs'
 import { waitForUpdatePreparation } from './update-preparation-progress.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
+
+async function openSidebarAccountMenu(control) {
+  const sidebar = '[data-testid="desktop-sidebar"]'
+  await control.command('waitFor', `${sidebar}[aria-hidden]`)
+  if ((await control.command('getAttribute', sidebar, { value: 'aria-hidden' })) === 'true') {
+    await control.command('clickWhenEnabled', '[data-testid="expand-sidebar-button"]', {
+      visible: true,
+    })
+  }
+  await control.command('clickWhenEnabled', '[data-testid="settings-button"]', { visible: true })
+}
+
+async function withMainRendererDevtools(directory, timeoutMs, run) {
+  let client
+  let target
+  try {
+    client = await createDevtoolsClient(directory, timeoutMs)
+    target = (await client({ action: 'targets' })).find(
+      entry =>
+        entry.type === 'window' &&
+        !entry.url.startsWith('devtools:') &&
+        !entry.url.includes('startup-splash')
+    )?.id
+    assert.ok(target, 'The main renderer is unavailable for native mouse verification')
+    const command = (method, params) => client({ action: 'command', target, method, params })
+    return await run(command)
+  } finally {
+    if (target) await client({ action: 'detach', target }).catch(() => {})
+  }
+}
 
 // A deliberately unavailable offer exercises failure recovery without creating
 // or modifying a release archive, or producing upgrade-edge evidence for it.
@@ -46,7 +77,33 @@ export function unavailableUpdatePolicy(packaged, target, origin) {
   }
 }
 
-export async function verifyAppUpdateRetry(control, { policy, requests, advertise }) {
+export function corruptUpdatePolicy(packaged, target, origin, { bytes, sha256 }) {
+  const policy = unavailableUpdatePolicy(packaged, target, origin)
+  const [from, to] = policy.releases
+  return {
+    ...policy,
+    releases: [
+      from,
+      {
+        ...to,
+        bytes,
+        sha256,
+        url: `${origin}/corrupt-release.tar.gz`,
+      },
+    ],
+    edges: [
+      {
+        ...policy.edges[0],
+        toSha256: sha256,
+      },
+    ],
+  }
+}
+
+export async function verifyAppUpdateRetry(
+  control,
+  { policy, requests, advertise, resultDir = defaultResultDir }
+) {
   await control.command('navigate', 'body', { value: '/settings/about' })
   const autoUpdate = '[data-testid="about-auto-update-switch"]'
   await control.command('waitFor', autoUpdate)
@@ -70,14 +127,7 @@ export async function verifyAppUpdateRetry(control, { policy, requests, advertis
     /Release download failed: HTTP 503/
   )
   await control.command('navigate', 'body', { value: '/' })
-  const sidebar = '[data-testid="desktop-sidebar"]'
-  await control.command('waitFor', `${sidebar}[aria-hidden]`)
-  if ((await control.command('getAttribute', sidebar, { value: 'aria-hidden' })) === 'true') {
-    await control.command('clickWhenEnabled', '[data-testid="expand-sidebar-button"]', {
-      visible: true,
-    })
-  }
-  await control.command('clickWhenEnabled', '[data-testid="settings-button"]', { visible: true })
+  await openSidebarAccountMenu(control)
   await control.command('clickWhenEnabled', '[data-testid="app-update-error-details-button"]')
   const dialog = '[data-testid="app-update-error-dialog"]'
   const copyButton = '[data-testid="app-update-error-copy"]'
@@ -116,6 +166,179 @@ export async function verifyAppUpdateRetry(control, { policy, requests, advertis
     [manifestPath, '/unavailable-release.tar.gz'],
     'The error dialog retry must refresh the catalog and perform the advertised download'
   )
+  const headerDrag = '[data-testid="workbench-main-header"] .electron-titlebar-drag-region'
+  const titlebarDrag =
+    '[data-testid="workspace-tab-strip-container"] .electron-titlebar-drag-region'
+  await control.command('waitFor', headerDrag)
+  assert.equal(
+    await control.command('getComputedStyleValue', headerDrag, {
+      value: '-webkit-app-region',
+    }),
+    'drag',
+    'Workbench header drag region must start draggable on the home view'
+  )
+  advertise('corrupt')
+  const previousSize = await control.command('setMainWindowSize', 'body', {
+    value: JSON.stringify({ width: 1024, height: 560 }),
+  })
+  const closeButton = '[data-testid="app-update-error-dialog-close"]'
+  const detailsList = `${dialog} dl`
+  const corruptRequestStart = requests.length
+  let detailsScrolledTop = 0
+  try {
+    await control.command('clickWhenEnabled', '[data-testid="sidebar-app-update-button"]', {
+      visible: true,
+    })
+    await control.command('waitFor', dialog, { text: 'APP_UPDATE_EXTRACT_FAILED' })
+    await waitForValue(
+      async () => requests.slice(corruptRequestStart),
+      current => current.includes('/corrupt-release.tar.gz'),
+      'Home-view upgrade did not request the advertised release archive',
+      DEFAULT_STEP_TIMEOUT_MS
+    )
+    const [dialogBounds] = JSON.parse(await control.command('getElementMetrics', dialog))
+    const [detailsBounds] = JSON.parse(await control.command('getElementMetrics', detailsList))
+    const [dragBounds] = JSON.parse(await control.command('getElementMetrics', headerDrag))
+    assert.ok(dialogBounds, 'The update error dialog must be measurable')
+    assert.ok(detailsBounds, 'The update error details list must be measurable')
+    assert.ok(dragBounds, 'The workbench header drag region must be measurable')
+    assert.ok(
+      dialogBounds.top >= 0 && dialogBounds.bottom <= dialogBounds.viewportHeight,
+      `Long update error dialog must remain within the viewport: ${JSON.stringify(dialogBounds)}`
+    )
+    assert.ok(
+      detailsBounds.scrollHeight > detailsBounds.clientHeight,
+      `Long update error details must scroll inside the dialog: ${JSON.stringify(detailsBounds)}`
+    )
+    assert.equal(
+      await control.command('getComputedStyleValue', headerDrag, {
+        value: '-webkit-app-region',
+      }),
+      'no-drag',
+      'Workbench header drag region must be disabled while the error dialog is open'
+    )
+    assert.equal(
+      await control.command('getComputedStyleValue', titlebarDrag, {
+        value: '-webkit-app-region',
+      }),
+      'no-drag',
+      'Chrome titlebar drag region must be disabled while the error dialog is open'
+    )
+    await withMainRendererDevtools(resultDir, DEFAULT_STEP_TIMEOUT_MS, async command => {
+      await command('Page.bringToFront')
+      const activeDragRegions = await command('Runtime.evaluate', {
+        expression: `Array.from(document.querySelectorAll('.electron-titlebar-drag-region'))
+          .filter(element => element.checkVisibility())
+          .map(element => ({
+            appRegion: getComputedStyle(element).getPropertyValue('-webkit-app-region').trim(),
+            rect: element.getBoundingClientRect().toJSON(),
+          }))
+          .filter(region => region.appRegion === 'drag')`,
+        returnByValue: true,
+      })
+      assert.deepEqual(
+        activeDragRegions.result.value,
+        [],
+        `No visible titlebar drag region may stay draggable while the error dialog is open: ${JSON.stringify(activeDragRegions.result.value)}`
+      )
+      const detailsX = Math.round(detailsBounds.left + detailsBounds.width / 2)
+      const detailsY = Math.round(detailsBounds.top + detailsBounds.height / 2)
+      await command('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: detailsX,
+        y: detailsY,
+      })
+      await command('Input.dispatchMouseEvent', {
+        type: 'mouseWheel',
+        x: detailsX,
+        y: detailsY,
+        deltaX: 0,
+        deltaY: 200,
+      })
+      detailsScrolledTop = await waitForValue(
+        async () => {
+          const [scrolled] = JSON.parse(await control.command('getElementMetrics', detailsList))
+          return scrolled?.scrollTop ?? 0
+        },
+        scrollTop => scrollTop > detailsBounds.scrollTop,
+        `Native mouseWheel over ${detailsList} did not advance scrollTop`,
+        DEFAULT_STEP_TIMEOUT_MS
+      )
+      assert.ok(
+        detailsScrolledTop > 0,
+        `Expected scrolled details scrollTop > 0, got ${detailsScrolledTop}`
+      )
+      const [closeBounds] = JSON.parse(await control.command('getElementMetrics', closeButton))
+      assert.ok(closeBounds, 'The update error close button must be measurable after scrolling')
+      const x = Math.round(closeBounds.left + closeBounds.width / 2)
+      const y = Math.round(closeBounds.top + closeBounds.height / 2)
+      assert.ok(
+        x >= 0 && x <= closeBounds.viewportWidth && y >= 0 && y <= closeBounds.viewportHeight,
+        `Close button center (${x}, ${y}) must stay inside the viewport`
+      )
+      assert.ok(
+        x >= dragBounds.left &&
+          x <= dragBounds.right &&
+          y >= dragBounds.top &&
+          y <= dragBounds.bottom,
+        `Close button center (${x}, ${y}) must overlap the workbench header drag region ${JSON.stringify(dragBounds)}`
+      )
+      await command('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+      const hitTarget = await command('Runtime.evaluate', {
+        expression: `(() => {
+          const button = document.querySelector(${JSON.stringify(closeButton)})
+          const hit = document.elementFromPoint(${x}, ${y})
+          return {
+            hit: Boolean(button && hit && (hit === button || button.contains(hit))),
+            tag: hit?.tagName ?? null,
+            testId: hit?.closest?.('[data-testid]')?.getAttribute('data-testid') ?? null,
+          }
+        })()`,
+        returnByValue: true,
+      })
+      assert.ok(
+        hitTarget.result.value.hit,
+        `Close button at (${x}, ${y}) must receive the native pointer: ${JSON.stringify(hitTarget.result.value)}`
+      )
+      await command('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x,
+        y,
+        button: 'left',
+        buttons: 1,
+        clickCount: 1,
+        pointerType: 'mouse',
+      })
+      await command('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x,
+        y,
+        button: 'left',
+        buttons: 0,
+        clickCount: 1,
+        pointerType: 'mouse',
+      })
+    })
+    await control.command('waitFor', dialog, { visible: false })
+    assert.equal(
+      await control.command('getComputedStyleValue', headerDrag, {
+        value: '-webkit-app-region',
+      }),
+      'drag',
+      'Closing the update error dialog must restore workbench header dragging'
+    )
+    assert.equal(
+      await control.command('getComputedStyleValue', titlebarDrag, {
+        value: '-webkit-app-region',
+      }),
+      'drag',
+      'Closing the update error dialog must restore chrome titlebar dragging'
+    )
+  } finally {
+    await control.command('setMainWindowSize', 'body', { value: previousSize })
+  }
+  // Restoring a narrow window can auto-collapse the sidebar again.
+  await openSidebarAccountMenu(control)
   await control.command('clickWhenEnabled', '[data-testid="about-menu-button"]', { visible: true })
   await control.command('waitFor', button, { visible: true, enabled: true })
   const requestCount = requests.length
@@ -131,9 +354,15 @@ export async function verifyAppUpdateRetry(control, { policy, requests, advertis
   assert.equal(progress.phase, 'upToDate')
   assert.equal(progress.update, null)
   assert.equal(requests.filter(path => path === '/unavailable-release.tar.gz').length, 2)
+  assert.equal(requests.filter(path => path === '/corrupt-release.tar.gz').length, 1)
   return {
     platform: process.platform,
     nativeClipboardVerified: true,
+    nativeCloseClickVerified: true,
+    longErrorDialogClosed: true,
+    detailsScrolled: true,
+    detailsScrolledTop,
+    dragRegionRestored: true,
     dialogRetryRequests,
     phase: progress.phase,
     requests: requests.slice(requestCount),

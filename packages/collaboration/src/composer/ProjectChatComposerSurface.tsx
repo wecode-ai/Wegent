@@ -56,7 +56,9 @@ export function ProjectChatComposerSurface({
   )
   const surfaceContent = (
     <>
-      {contextHeader}
+      {contextHeader && (
+        <div className={cn('contents', styles.shortPaneContext)}>{contextHeader}</div>
+      )}
       <div data-testid="project-chat-composer-content" className="min-w-0 w-full">
         {children}
       </div>
@@ -73,6 +75,7 @@ export function ProjectChatComposerSurface({
   }
   const commonDataProps = {
     'data-testid': 'project-chat-composer-form',
+    'data-composer-menu-anchor': presentation === 'chat' ? '' : undefined,
     'data-short-collapse': presentation === 'chat' && canCollapseInShortPane ? 'true' : undefined,
     'data-short-expanded': shortComposerExpanded ? 'true' : 'false',
   }

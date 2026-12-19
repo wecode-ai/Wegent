@@ -10,6 +10,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { CollaborationAssignment, CollaborationIssue } from '../types'
+import { createCollaborationTranslator } from '../i18n'
 import { ProjectIssueTable } from './ProjectIssueTable'
 import { visibleIssueAssignments } from './model'
 
@@ -153,9 +154,11 @@ describe('ProjectIssueTable', () => {
 
   it('opens an issue through a native keyboard-accessible button', () => {
     const onOpen = render({ [issue.id]: [assignment] })
-    const trigger = container.querySelector('tbody tr button[title]') as HTMLButtonElement
+    const trigger = container.querySelector(
+      'tbody tr button[data-tooltip-label]'
+    ) as HTMLButtonElement
     expect(trigger.tagName).toBe('BUTTON')
-    expect(trigger.title).toBe(issue.title)
+    expect(trigger.getAttribute('data-tooltip-label')).toBe(issue.title)
     trigger.focus()
     expect(document.activeElement).toBe(trigger)
 
@@ -318,7 +321,15 @@ describe('ProjectIssueTable', () => {
     act(() => {
       root.render(
         <ProjectIssueTable
-          issues={[failedIssue]}
+          issues={[
+            failedIssue,
+            {
+              ...failedIssue,
+              id: 'missing-credentials',
+              execution_error: '401 Unauthorized: Missing authentication credentials',
+            },
+          ]}
+          translate={createCollaborationTranslator('en')}
           assignmentsByIssueId={{ [failedIssue.id]: [assignment] }}
           emptyLabel="Empty"
           issueLabel="Issue"
@@ -335,7 +346,11 @@ describe('ProjectIssueTable', () => {
       `[data-testid="collaboration-issue-table-execution-${failedIssue.id}"]`
     ) as HTMLTableCellElement
     expect(cell.textContent).toBe('failed')
-    expect(cell.title).toBe(failedIssue.execution_error)
+    expect(cell.getAttribute('data-tooltip-label')).toBe(failedIssue.execution_error)
+    const authCell = container.querySelector(
+      '[data-testid="collaboration-issue-table-execution-missing-credentials"]'
+    )
+    expect(authCell?.getAttribute('data-tooltip-label')).toContain('on the execution device')
   })
 
   it('selects visible issues and applies a batch status update', async () => {
@@ -437,7 +452,7 @@ describe('ProjectIssueTable', () => {
       expect(error.getAttribute('role')).toBe('alert')
       expect(error.textContent).toContain(secondIssue.title)
       expect(error.textContent).toContain(
-        mode === 'unexpected' ? 'Network unavailable' : 'Permission denied'
+        mode === 'unexpected' ? 'Status update failed' : 'Permission denied'
       )
       const selected = [
         ...container.querySelectorAll<HTMLInputElement>('tbody [role="checkbox"]'),
@@ -506,18 +521,19 @@ describe('ProjectIssueTable', () => {
   })
 
   it('uses an archive icon and archives all eligible selected issues', () => {
-    const completedIssue = {
+    const readOnlyIssue = {
       ...issue,
-      status: 'completed',
+      id: 'read-only',
+      can_edit: false,
     } satisfies CollaborationIssue
     const onDelete = vi.fn()
     const onBulkDelete = vi.fn()
     act(() => {
       root.render(
         <ProjectIssueTable
-          issues={[completedIssue, secondIssue]}
+          issues={[issue, secondIssue, readOnlyIssue]}
           assignmentsByIssueId={{
-            [completedIssue.id]: [assignment],
+            [issue.id]: [assignment],
             [secondIssue.id]: [secondAssignment],
           }}
           emptyLabel="Empty"
@@ -528,7 +544,6 @@ describe('ProjectIssueTable', () => {
           actionsLabel="Actions"
           deleteLabel="Archive issue"
           batchDeleteLabel="Archive selected"
-          canDelete={candidate => candidate.status === 'completed'}
           onDelete={onDelete}
           onBulkDelete={onBulkDelete}
           onOpen={vi.fn()}
@@ -537,13 +552,18 @@ describe('ProjectIssueTable', () => {
     })
 
     const archive = container.querySelector(
-      `[data-testid="collaboration-issue-table-delete-${completedIssue.id}"]`
+      `[data-testid="collaboration-issue-table-delete-${issue.id}"]`
     ) as HTMLButtonElement
     expect(archive.textContent).toBe('')
     expect(archive.querySelector('svg')).not.toBeNull()
-    expect(archive.title).toBe('Archive issue')
+    expect(archive.getAttribute('data-tooltip-label')).toBe('Archive issue')
     act(() => archive.click())
-    expect(onDelete).toHaveBeenCalledWith(completedIssue)
+    expect(onDelete).toHaveBeenCalledWith(issue)
+    expect(
+      container.querySelector(
+        `[data-testid="collaboration-issue-table-delete-${readOnlyIssue.id}"]`
+      )
+    ).toBeNull()
 
     const selectAll = container.querySelector(
       '[data-testid="collaboration-issue-table-select-all"]'
@@ -554,6 +574,6 @@ describe('ProjectIssueTable', () => {
     ) as HTMLButtonElement
     expect(bulkArchive.disabled).toBe(false)
     act(() => bulkArchive.click())
-    expect(onBulkDelete).toHaveBeenCalledWith([completedIssue])
+    expect(onBulkDelete).toHaveBeenCalledWith([issue, secondIssue])
   })
 })

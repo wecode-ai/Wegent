@@ -206,8 +206,32 @@ impl GlobalCapabilityStore {
                 .and_then(Value::as_str);
             if owner.is_some_and(|owner| owner != requested.key)
                 || !historical_cache_path(old, &historical, field)
-                || !runtime.is_dir()
+                || (!runtime.is_dir() && !runtime.is_symlink())
             {
+                continue;
+            }
+            if runtime.is_symlink() {
+                self.ensure_runtime_path(&runtime, true)?;
+                let linked = resolve_link(&runtime)?;
+                if linked != recorded && linked != moved {
+                    continue;
+                }
+                // Historical cache links and marketplace links can alias the same
+                // private store. Only an independent archive can authenticate them.
+                if historical.version == requested.version && historical.checksum.is_none() {
+                    if let Some(hash) = requested.checksum.as_deref() {
+                        match self.verified_plugin_package(hash) {
+                            Ok(package) => {
+                                return Ok(normalized_legacy_tree(&package.path, &historical)?
+                                    .is_some_and(|package| same_fingerprints(source, &package)));
+                            }
+                            Err(error @ CapabilitySyncError::PluginPackageBusy(_)) => {
+                                return Err(error)
+                            }
+                            Err(_) => (),
+                        }
+                    }
+                }
                 continue;
             }
             self.ensure_runtime_path(&runtime, false)?;

@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 2438,
+      "max": 3657
+    },
+    "mysqlRowsExamined": {
+      "expected": 1896,
+      "max": 2844
+    },
+    "redisCommands": {
+      "expected": 10336,
+      "max": 15504
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 123500,
   "scenario": "./scenarios/plugin-package-integrity-recovery.scenario.mjs",
   "scenarioOnly": true,

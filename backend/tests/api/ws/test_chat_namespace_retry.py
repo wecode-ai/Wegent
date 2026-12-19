@@ -24,6 +24,13 @@ from app.api.ws import chat_namespace
 from app.api.ws.chat_namespace import ChatNamespace
 
 
+@pytest.fixture(autouse=True)
+def reopen_guidance(monkeypatch):
+    reopen = AsyncMock()
+    monkeypatch.setattr(chat_namespace.guidance_queue, "reopen", reopen)
+    return reopen
+
+
 def test_retry_restores_image_generation_size() -> None:
     user_subtask = SimpleNamespace(
         result={"image_config": {"model": "gpt-image", "size": "1512x648"}}
@@ -231,7 +238,10 @@ async def test_chat_retry_closes_session_before_triggering_sse_dispatch():
 
 
 @pytest.mark.asyncio
-async def test_chat_retry_persists_failed_state_when_dispatch_raises():
+@pytest.mark.parametrize("reopen_fails", [False, True])
+async def test_chat_retry_persists_failed_state_when_preparing_or_dispatching_raises(
+    reopen_guidance, reopen_fails
+):
     namespace = ChatNamespace()
     namespace.get_session = AsyncMock(return_value={"user_id": 1})
     namespace._check_token_expiry = AsyncMock(return_value=False)
@@ -242,7 +252,13 @@ async def test_chat_retry_persists_failed_state_when_dispatch_raises():
         "task": SimpleNamespace(id=100),
         "assistant_subtask": assistant_subtask,
     }
-    dispatch_error = RuntimeError("video attachment preprocessing failed")
+    error = RuntimeError(
+        "could not reopen guidance"
+        if reopen_fails
+        else "video attachment preprocessing failed"
+    )
+    if reopen_fails:
+        reopen_guidance.side_effect = error
 
     with (
         patch("app.api.ws.chat_namespace.SessionLocal", return_value=db),
@@ -255,8 +271,8 @@ async def test_chat_retry_persists_failed_state_when_dispatch_raises():
         ),
         patch(
             "app.api.ws.chat_namespace.trigger_ai_response_unified",
-            AsyncMock(side_effect=dispatch_error),
-        ),
+            AsyncMock(side_effect=error),
+        ) as mock_trigger,
         patch(
             "app.api.ws.chat_namespace._finalize_failed_ai_trigger",
             AsyncMock(),
@@ -273,9 +289,11 @@ async def test_chat_retry_persists_failed_state_when_dispatch_raises():
             },
         )
 
-    assert result == {
-        "error": "Internal server error: video attachment preprocessing failed"
-    }
+    assert result == {"error": f"Internal server error: {error}"}
+    if reopen_fails:
+        mock_trigger.assert_not_awaited()
+    else:
+        mock_trigger.assert_awaited_once()
     mock_finalize.assert_awaited_once()
     assert mock_finalize.await_args.kwargs["task_id"] == 100
     assert mock_finalize.await_args.kwargs["assistant_subtask_id"] == 42

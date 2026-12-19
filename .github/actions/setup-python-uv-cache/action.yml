@@ -40,7 +40,7 @@ runs:
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
         path: ~/.cache/uv
-        key: ${{ runner.os }}-${{ runner.arch }}-uv-v1-python-${{ inputs.python-version }}-${{ hashFiles('backend/uv.lock', 'executor_manager/uv.lock', 'knowledge_engine/uv.lock', 'shared/uv.lock') }}
+        key: ${{ runner.os }}-${{ runner.arch }}-uv-v1-python-${{ inputs.python-version }}-${{ hashFiles('backend/uv.lock', 'executor_manager/uv.lock', 'knowledge_doc_converter/uv.lock', 'knowledge_engine/uv.lock', 'knowledge_runtime/uv.lock', 'shared/uv.lock') }}
         restore-keys: |
           ${{ runner.os }}-${{ runner.arch }}-uv-v1-python-${{ inputs.python-version }}-
 
@@ -49,6 +49,6 @@ runs:
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
         path: ~/.cache/uv
-        key: ${{ runner.os }}-${{ runner.arch }}-uv-v1-python-${{ inputs.python-version }}-${{ hashFiles('backend/uv.lock', 'executor_manager/uv.lock', 'knowledge_engine/uv.lock', 'shared/uv.lock') }}
+        key: ${{ runner.os }}-${{ runner.arch }}-uv-v1-python-${{ inputs.python-version }}-${{ hashFiles('backend/uv.lock', 'executor_manager/uv.lock', 'knowledge_doc_converter/uv.lock', 'knowledge_engine/uv.lock', 'knowledge_runtime/uv.lock', 'shared/uv.lock') }}
         restore-keys: |
           ${{ runner.os }}-${{ runner.arch }}-uv-v1-python-${{ inputs.python-version }}-

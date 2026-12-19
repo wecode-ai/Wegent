@@ -7,6 +7,23 @@ fn source(id: &str, items: Vec<Value>, more: bool) -> Value {
     json!({"source_id":id,"status":"available","result":{"items":items,"has_more":more}})
 }
 #[test]
+fn execution_status_filter_uses_the_outcome_of_idle_native_conversations() {
+    for (status, expected) in [
+        ("done", "succeeded"),
+        ("failed", "failed"),
+        ("cancelled", "cancelled"),
+    ] {
+        let row = json!({"status":status,"executionState":{"phase":"idle"}});
+        assert!(matches_filters(&row, &json!({"execution_status":expected})).unwrap());
+        assert!(!matches_filters(&row, &json!({"execution_status":"idle"})).unwrap());
+    }
+    let active = json!({"status":"done","executionState":{"phase":"running"}});
+    assert!(matches_filters(&active, &json!({"execution_status":"running"})).unwrap());
+    let unknown = json!({"executionState":{"phase":"idle"}});
+    assert!(matches_filters(&unknown, &json!({"execution_status":"unknown"})).unwrap());
+}
+
+#[test]
 fn federation_deduplicates_addresses_and_pages_equal_timestamps_without_loss() {
     let sources = vec![
         source("local", vec![item("local-z", 100), item("same", 90)], false),
@@ -16,11 +33,11 @@ fn federation_deduplicates_addresses_and_pages_equal_timestamps_without_loss() {
             false,
         ),
     ];
-    let first = merge_pages(sources.clone(), &json!({"limit":2})).unwrap();
+    let first = merge_pages(sources.clone(), &json!({"count":2})).unwrap();
     assert_eq!(first["items"][0]["conversation_id"], "remote-z");
     assert_eq!(first["items"][1]["conversation_id"], "local-z");
     assert_eq!(first["has_more"], true);
-    let second = merge_pages(sources, &json!({"limit":2,"after":first["next_cursor"]})).unwrap();
+    let second = merge_pages(sources, &json!({"count":2,"cursor":first["next_cursor"]})).unwrap();
     assert_eq!(second["items"].as_array().unwrap().len(), 2);
     assert_eq!(second["items"][0]["conversation_id"], "same");
     assert_eq!(second["items"][1]["conversation_id"], "cloud");
@@ -92,11 +109,52 @@ fn control_queries_use_the_desktop_read_channel_and_existing_cloud_apis() {
             let mut ctx = context("caller");
             ctx.request.backend_url = Some(url);
             ctx.request.auth_token = Some("synthetic-token".into());
+            let started = std::time::Instant::now();
+            let projects = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                let devices = handler.control_operation(&ctx, "list_devices",
+                    json!({"device_type":"remote"})).await.unwrap();
+                assert_eq!(devices["total"], 1);
+                assert_eq!(devices["items"][0]["device_id"], "other-device");
+                assert_eq!(devices["items"][0]["status"], "online");
+                handler.control_operation(
+                    &ctx,
+                    "search_projects",
+                    json!({"device_id":devices["items"][0]["device_id"],"query":"eredis","match_by":"name"}),
+                ).await.unwrap()
+            }).await.expect("The eredis directory lookup must return within 10 seconds");
+            eprintln!("eredis fixture device + project lookup: {:?}", started.elapsed());
+            assert_eq!(projects, json!({"items":[{"project_id":"eredis","name":"eredis",
+                "workspace_path":"/home/wegent/eredis"}],"next_cursor":null}));
+            workbench_control::assert_output_contract("search_projects", &projects);
+            let devices = handler.control_operation(&ctx, "list_devices",
+                json!({"status":["offline","busy"],"device_type":"remote"})).await.unwrap();
+            assert_eq!(devices["total"], 2);
+            let statuses: HashSet<_> = devices["items"].as_array().unwrap().iter()
+                .map(|device| device["status"].as_str().unwrap()).collect();
+            assert_eq!(statuses, HashSet::from(["offline","busy"]));
+            let by_path = handler.control_operation(&ctx, "search_projects",
+                json!({"device_id":"other-device","query":"/home/wegent/eredis","match_by":"path"})).await.unwrap();
+            assert_eq!(by_path, projects);
+            let by_name = handler.control_operation(&ctx, "search_projects",
+                json!({"device_id":"other-device","query":"/home/wegent/eredis","match_by":"name"})).await.unwrap();
+            assert_eq!(by_name["items"], json!([]));
+
+            let metadata = handler
+                .control_operation(
+                    &ctx,
+                    "search_conversations",
+                    json!({"device_id":"other-device","query":"weekly work","match_by":"name"}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(metadata["items"], json!([]));
+            assert_eq!(metadata["coverage"]["authorized_index_complete"], true);
+
             let result = handler
                 .control_operation(
                     &ctx,
                     "search_conversations",
-                    json!({"query":"weekly work","include_archived":true,"limit":100}),
+                    json!({"query":"weekly work","match_by":"content","include_archived":true,"count":100}),
                 )
                 .await
                 .unwrap();
@@ -120,7 +178,7 @@ fn control_queries_use_the_desktop_read_channel_and_existing_cloud_apis() {
                 .control_operation(
                     &ctx,
                     "read_conversation",
-                    json!({"conversation_id":remote_id,"before_cursor":"native-cursor"}),
+                    json!({"conversation_id":remote_id,"cursor":"native-cursor"}),
                 )
                 .await
                 .unwrap();
@@ -132,16 +190,17 @@ fn control_queries_use_the_desktop_read_channel_and_existing_cloud_apis() {
                 .control_operation(
                     &ctx,
                     "read_conversation",
-                    json!({"conversation_id":"cloudconv_123","limit":100}),
+                    json!({"conversation_id":"cloudconv_123","count":100}),
                 )
                 .await
                 .unwrap();
             assert_eq!(cloud["messages"].as_array().unwrap().len(), 100);
-            assert_eq!(cloud["has_more_before"], true);
-            let older = handler.control_operation(&ctx,"read_conversation",json!({"conversation_id":"cloudconv_123","limit":100,"before_cursor":cloud["before_cursor"]})).await.unwrap();
+            assert!(cloud["next_cursor"].is_string());
+            let older = handler.control_operation(&ctx,"read_conversation",json!({"conversation_id":"cloudconv_123","count":100,"cursor":cloud["next_cursor"]})).await.unwrap();
             assert_eq!(older["messages"].as_array().unwrap().len(), 100);
-            let oldest = handler.control_operation(&ctx,"read_conversation",json!({"conversation_id":"cloudconv_123","limit":100,"before_cursor":older["before_cursor"]})).await.unwrap();
+            let oldest = handler.control_operation(&ctx,"read_conversation",json!({"conversation_id":"cloudconv_123","count":100,"cursor":older["next_cursor"]})).await.unwrap();
             assert_eq!(oldest["messages"].as_array().unwrap().len(), 52);
+            assert!(oldest["next_cursor"].is_null());
             assert_eq!(oldest["messages"][0]["content"], "inherited weekly history");
             assert_eq!(
                 oldest["messages"][0]["attachments"][0]["name"],
@@ -264,7 +323,7 @@ fn control_query_deadline_preserves_fast_sources_and_device_selection_avoids_slo
             ctx.request.backend_url = Some(connection.backend_url.clone());
             handler.backend_connection = std::sync::Arc::new(std::sync::Mutex::new(Some(connection)));
             ctx.request.auth_token = Some("synthetic-token".into());
-            let args = json!({"include_archived":true,"limit":100});
+            let args = json!({"include_archived":true,"count":100});
             let sources = tokio::time::timeout(
                 Duration::from_secs(5),
                 handler.control_other_sources(
@@ -304,7 +363,7 @@ fn control_query_deadline_preserves_fast_sources_and_device_selection_avoids_slo
             );
 
             for device in ["other-device", "missing-device"] {
-                let args = json!({"device_id":device,"workspace_path":"/code/aigc-video-agent","include_archived":true,"limit":100});
+                let args = json!({"device_id":device,"workspace_path":"/code/aigc-video-agent","include_archived":true,"count":100});
                 let sources = handler
                     .control_other_sources(
                         &ctx,

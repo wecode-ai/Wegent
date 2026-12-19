@@ -103,6 +103,12 @@ pub enum DeviceJob {
     /// not ported; its recorded query only proves the empty result path, which
     /// is documented in the migration record.
     RegisterSync { user_id: i64, device_id: String },
+    /// An account history refresh retains the exact record selected before the scan.
+    BuiltinHistoryReady {
+        user_id: i64,
+        record_id: i64,
+        device_id: String,
+    },
     /// `_schedule_background_task(sync_pending_plugin_removals(...))` at the end
     /// of the heartbeat handler.
     PluginRemoval { user_id: i64, device_id: String },
@@ -170,6 +176,7 @@ pub struct SocketRuntime {
     /// so the read is never queued behind the capability sync, exactly like
     /// the source's independent event-loop task.
     reconcile_jobs: mpsc::Sender<super::device_reconcile::ReconcileJob>,
+    pub(super) reconcile_cursors: wegent_runtime_execution::device_reconcile::ReconcileCursors,
     rpc_jobs: mpsc::Sender<RuntimeRpcCall>,
     /// Ordinary inbound adapter broadcasts, delivered locally to their room.
     emit_jobs: mpsc::Sender<redis_adapter::AdapterEmit>,
@@ -181,6 +188,7 @@ pub struct SocketRuntime {
     /// the source's task is still running.
     auth_sync_inflight: Arc<Mutex<std::collections::HashSet<super::device_auth_sync::InflightKey>>>,
     rate_limiter: ConnectionRateLimiter,
+    runtime_read_rate_limiter: ConnectionRateLimiter,
     registrations: RegistrationDebounce,
     callback_ids: Arc<CallbackIds>,
     event_order: super::runtime_event_order::RuntimeEventOrder,
@@ -274,11 +282,13 @@ impl SocketRuntime {
                 jobs,
                 plugin_removal_jobs,
                 reconcile_jobs,
+                reconcile_cursors: Default::default(),
                 rpc_jobs,
                 emit_jobs,
                 auth_sync_jobs,
                 auth_sync_inflight: Arc::new(Mutex::new(std::collections::HashSet::new())),
                 rate_limiter: ConnectionRateLimiter::default(),
+                runtime_read_rate_limiter: ConnectionRateLimiter::default(),
                 registrations: RegistrationDebounce::default(),
                 callback_ids: Arc::new(CallbackIds::default()),
                 event_order: super::runtime_event_order::RuntimeEventOrder::default(),
@@ -330,6 +340,14 @@ impl SocketRuntime {
         if self.emitters.set(Arc::clone(&emitters)).is_err() {
             return Err("Socket.IO emitters installed twice".into());
         }
+        let (history_sender, history_accounts) =
+            mpsc::channel(wegent_plugin_runtime::BuiltinHistoryQueue::CAPACITY);
+        state.builtin_history.install(history_sender)?;
+        tokio::spawn(super::builtin_history::run_worker(
+            history_accounts,
+            Arc::clone(&state),
+            self.jobs.clone(),
+        ));
         // The migrated publishers deliver locally first (`_handle_emit`) and
         // then publish, so the process's own subscribers need these handles.
         set_local_emitters(Arc::clone(&emitters));
@@ -449,7 +467,7 @@ impl SocketRuntime {
                 );
                 let ordered = in_flight
                     .as_ref()
-                    .filter(|_| call.event != RuntimeCallEvent::SyncCapabilities);
+                    .filter(|_| call.requires_ordered_callback());
                 if let Some(registry) = ordered {
                     registry.register(
                         &identity.0,
@@ -511,6 +529,11 @@ impl SocketRuntime {
         self.rate_limiter.allow(&key, Instant::now())
     }
 
+    pub fn allow_runtime_read_connection(&self, peer: Option<&str>) -> bool {
+        self.runtime_read_rate_limiter
+            .allow(peer.unwrap_or("unknown"), Instant::now())
+    }
+
     /// `_get_recent_registration_display_name`.
     #[must_use]
     pub fn recent_display_name(
@@ -548,7 +571,9 @@ impl SocketRuntime {
     /// parked on the device's remote ACK.
     pub fn enqueue(&self, job: DeviceJob) {
         let (queue, class) = match &job {
-            DeviceJob::RegisterSync { .. } => (&self.jobs, "registration"),
+            DeviceJob::RegisterSync { .. } | DeviceJob::BuiltinHistoryReady { .. } => {
+                (&self.jobs, "registration")
+            }
             DeviceJob::PluginRemoval { .. } => (&self.plugin_removal_jobs, "plugin removal"),
         };
         if let Err(error) = queue.try_send(job) {

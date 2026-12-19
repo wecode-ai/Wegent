@@ -1,11 +1,23 @@
-import type { KeyboardEvent, PointerEvent } from 'react'
+import type { PointerEvent } from 'react'
 import {
   clearEmbeddedBrowserData,
+  EMBEDDED_BROWSER_FIND_OPENED_EVENT,
   evalEmbeddedBrowserJson,
-  resolveEmbeddedBrowserAgentApproval,
   setEmbeddedBrowserAgentControlPaused,
   type EmbeddedBrowserDataKind,
 } from '@/lib/embedded-browser'
+import { isImeComposingEvent } from '@/lib/ime'
+import { getPlatform } from '@/lib/platform'
+import {
+  TOGGLE_SIDE_PANEL_COMMAND,
+  getActiveKeybinding,
+  keybindingFromKeyboardEvent,
+} from '@/lib/keybindings'
+import {
+  formatBrowserAgentActionLabel,
+  formatBrowserAgentApprovalReason,
+} from '@/lib/browser-agent-approval'
+import { browserAgentApprovalSource } from '@/features/notifications/browserAgentApprovalSource'
 import { BROWSER_ZOOM_DEFAULT_PERCENT } from '@/lib/browser-zoom'
 import {
   clampDeviceDimension,
@@ -27,6 +39,24 @@ import {
   BROWSER_CLEAR_STARTED_NOTICE_MIN_MS,
   type BrowserAgentState,
 } from './workspaceBrowserSessionTypes'
+function isEventInBrowserSurface(
+  target: EventTarget | null,
+  panel: HTMLDivElement | null,
+  ownerLabel: string
+): boolean {
+  if (!(target instanceof Node)) return false
+  if (panel?.contains(target)) return true
+  if (!(target instanceof Element)) return false
+  const findBar = target.closest<HTMLElement>('[data-testid="workspace-browser-find-bar"]')
+  if (findBar) {
+    const owner = findBar.dataset.browserFindOwner
+    return !owner || owner === ownerLabel
+  }
+  const collaborationHost = panel?.closest('[data-testid="collaboration-embedded-browser-panel"]')
+  if (collaborationHost?.contains(target)) return true
+  return false
+}
+
 export function createBrowserActions(model: BrowserSessionModel) {
   const clearBrowserData = async (kinds: EmbeddedBrowserDataKind[]): Promise<void> => {
     if (model.state.clearingDataKind) return
@@ -63,39 +93,14 @@ export function createBrowserActions(model: BrowserSessionModel) {
     })
   }
   const resolveAgentApproval = (approvalId: string, approved: boolean): void => {
-    void resolveEmbeddedBrowserAgentApproval(approvalId, approved, model.options.label).catch(
-      error => {
+    void browserAgentApprovalSource
+      .resolveApproval(model.options.label, approvalId, approved)
+      .catch(error => {
         console.error('Failed to resolve embedded browser agent approval:', error)
-      }
-    )
+      })
   }
-  const agentActionLabel = (action: string | null): string => {
-    switch (action) {
-      case 'open':
-      case 'navigate':
-        return model.options.t('workbench.browser_agent_action_open')
-      case 'inspect':
-        return model.options.t('workbench.browser_agent_action_inspect')
-      case 'waitFor':
-        return model.options.t('workbench.browser_agent_action_wait')
-      case 'click':
-        return model.options.t('workbench.browser_agent_action_click')
-      case 'typeText':
-      case 'fill':
-        return model.options.t('workbench.browser_agent_action_fill')
-      case 'hover':
-        return model.options.t('workbench.browser_agent_action_hover')
-      case 'press':
-        return model.options.t('workbench.browser_agent_action_press')
-      case 'scroll':
-      case 'scrollIntoView':
-        return model.options.t('workbench.browser_agent_action_scroll')
-      case 'screenshot':
-        return model.options.t('workbench.browser_agent_action_screenshot')
-      default:
-        return model.options.t('workbench.browser_agent_action_generic')
-    }
-  }
+  const agentActionLabel = (action: string | null): string =>
+    formatBrowserAgentActionLabel(model.options.t, action)
   const agentStatusText = (state: BrowserAgentState): string => {
     if (state.status === 'error') {
       return model.options.t('workbench.browser_agent_error')
@@ -136,24 +141,18 @@ export function createBrowserActions(model: BrowserSessionModel) {
     }
     return model.options.t('workbench.browser_agent_ready')
   }
-  const agentApprovalReason = (state: BrowserAgentState): string | null => {
-    if (!state.approval) return null
-    return (
-      state.approval.reason ||
-      state.message ||
-      model.options.t('workbench.browser_agent_approval_reason')
-    )
-  }
+  const agentApprovalReason = (state: BrowserAgentState): string | null =>
+    formatBrowserAgentApprovalReason(model.options.t, state.approval, state.message)
   const clearLocalFilePreviewToast = (): void => model.set('localFilePreviewToast', null)
   const clearClearDataNotice = (): void => model.set('clearDataNotice', null)
   const runFindSearch = (query: string): void => {
-    const request = ++model.runtime.findRequestSequence
     if (!query) {
       model.set('findResult', null)
       model.set('findUnavailable', false)
       void clearEmbeddedBrowserFind(model.options.label)
       return
     }
+    const request = ++model.runtime.findRequestSequence
     void searchEmbeddedBrowserPage(query, model.options.label)
       .then(state => {
         if (model.runtime.findRequestSequence !== request) return
@@ -167,14 +166,30 @@ export function createBrowserActions(model: BrowserSessionModel) {
       })
   }
   const openFindBar = (): void => {
+    if (!model.canUsePageFind || model.state.annotationMode) return
+    model.runtime.findFocusOwned = true
     model.set('findOpen', true)
+    model.set('findFocusRequest', current => current + 1)
+    window.dispatchEvent(
+      new CustomEvent(EMBEDDED_BROWSER_FIND_OPENED_EVENT, {
+        detail: { label: model.options.label },
+      })
+    )
     if (!model.runtime.nativeBrowserOpen) return
+    const request = model.runtime.findRequestSequence
+    const focusRequest = model.state.findFocusRequest
     // Mirror Codex: prefill the find query with the current page selection.
     void evalEmbeddedBrowserJson<string | null>(
       'window.getSelection()?.toString()?.trim() || null',
       model.options.label
     )
       .then(selection => {
+        if (
+          request !== model.runtime.findRequestSequence ||
+          focusRequest !== model.state.findFocusRequest ||
+          !model.state.findOpen
+        )
+          return
         if (typeof selection === 'string' && selection && !/[\r\n]/.test(selection)) {
           model.set('findQuery', selection)
         }
@@ -187,13 +202,16 @@ export function createBrowserActions(model: BrowserSessionModel) {
     model.set('findQuery', '')
     model.set('findResult', null)
     model.set('findUnavailable', false)
-    void clearEmbeddedBrowserFind(model.options.label)
+    if (model.runtime.nativeBrowserOpen) void clearEmbeddedBrowserFind(model.options.label)
   }
   const stepFind = (direction: 1 | -1): void => {
-    if (!model.state.findQuery) return
+    if (!model.state.findOpen || !model.state.findQuery) return
+    const request = ++model.runtime.findRequestSequence
     void stepEmbeddedBrowserFind(direction, model.options.label)
       .then(state => {
-        if (state) model.set('findResult', state)
+        if (request !== model.runtime.findRequestSequence || state?.query !== model.state.findQuery)
+          return
+        model.set('findResult', state)
       })
       .catch(() => undefined)
   }
@@ -204,6 +222,7 @@ export function createBrowserActions(model: BrowserSessionModel) {
     model.actions.scheduleEmbeddedBrowserBoundsSync(model.options.active)
   }
   const updateDeviceToolbar = (patch: Partial<BrowserDeviceToolbarState>): void => {
+    model.runtime.browserBoundsSyncGeneration += 1
     model.set('deviceToolbar', current => {
       const next = { ...current, ...patch }
       return next
@@ -219,10 +238,15 @@ export function createBrowserActions(model: BrowserSessionModel) {
     model.set('zoomPercent', BROWSER_ZOOM_DEFAULT_PERCENT)
     model.actions.updateDeviceToolbar({ presetId, width: preset.width, height: preset.height })
   }
-  const handleDeviceDimensionsChange = (width: number, height: number): void => {
+  const handleDeviceDimensionsChange = (
+    width: number,
+    height: number,
+    isEnabled = model.state.deviceToolbar.isEnabled
+  ): void => {
     const nextWidth = clampDeviceDimension(width, BROWSER_DEVICE_MIN_WIDTH)
     const nextHeight = clampDeviceDimension(height, BROWSER_DEVICE_MIN_HEIGHT)
     model.actions.updateDeviceToolbar({
+      isEnabled,
       width: nextWidth,
       height: nextHeight,
       presetId: matchDevicePresetId(nextWidth, nextHeight),
@@ -271,13 +295,96 @@ export function createBrowserActions(model: BrowserSessionModel) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
   }
-  const handleBrowserKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (!(event.metaKey || event.ctrlKey)) return
-    if (event.key.toLowerCase() !== 'f') return
-    if (model.canUsePageFind && model.embeddedBrowserAvailable) {
-      event.preventDefault()
-      model.actions.openFindBar()
+  const handleDocumentPointerOrFocus = (event: Event): void => {
+    if (!model.observed || !model.options.active) return
+    model.runtime.findFocusOwned = isEventInBrowserSurface(
+      event.target,
+      model.dom.panel,
+      model.options.label
+    )
+  }
+  const handleConversationFindOpened = (): void => {
+    model.runtime.findFocusOwned = false
+    if (model.state.findOpen) model.actions.closeFindBar()
+  }
+  const handleBrowserFindOpened = (event: Event): void => {
+    const detail = (event as CustomEvent<{ label?: string }>).detail
+    if (detail?.label && detail.label === model.options.label) return
+    model.runtime.findFocusOwned = false
+    if (model.state.findOpen) model.actions.closeFindBar()
+  }
+  const handleWindowKeyDown = (event: KeyboardEvent): void => {
+    if (
+      !model.observed ||
+      !model.options.active ||
+      event.defaultPrevented ||
+      isImeComposingEvent(event)
+    )
+      return
+    if (
+      !model.canUsePageFind ||
+      !model.embeddedBrowserAvailable ||
+      (model.state.annotationMode && !model.internalExtensionPage)
+    )
+      return
+    const target = event.target instanceof HTMLElement ? event.target : null
+    if (
+      target?.closest(
+        '.cm-editor, .xterm, [data-editor-search-surface], [data-pierre-editor-surface], dialog[open], [role="dialog"]'
+      )
+    )
+      return
+    const ownsFocusedFindBar =
+      target?.closest<HTMLElement>('[data-testid="workspace-browser-find-bar"]')?.dataset
+        .browserFindOwner === model.options.label
+    if (!ownsFocusedFindBar) {
+      const ownPane = model.dom.panel?.closest('[data-active-workbench-pane]')
+      if (ownPane && ownPane.getAttribute('data-active-workbench-pane') !== 'true') return
+      const workbench = target?.closest('[data-active-workbench-pane]')
+      if (workbench && workbench.getAttribute('data-active-workbench-pane') !== 'true') return
     }
+    const configuredPanelShortcut = getActiveKeybinding(TOGGLE_SIDE_PANEL_COMMAND)
+    if (configuredPanelShortcut && keybindingFromKeyboardEvent(event) === configuredPanelShortcut)
+      return
+    const platform = getPlatform()
+    const primary =
+      platform === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+    if (primary && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+      const focusedFindOwner = target?.closest<HTMLElement>(
+        '[data-testid="workspace-browser-find-bar"]'
+      )?.dataset.browserFindOwner
+      if (focusedFindOwner && focusedFindOwner !== model.options.label) return
+      const ownsFind =
+        Boolean(model.options.expanded) ||
+        model.runtime.findFocusOwned ||
+        isEventInBrowserSurface(event.target, model.dom.panel, model.options.label) ||
+        isEventInBrowserSurface(document.activeElement, model.dom.panel, model.options.label)
+      if (!ownsFind) return
+      event.preventDefault()
+      event.stopPropagation()
+      model.actions.openFindBar()
+      return
+    }
+    if (!model.state.findOpen) return
+    const step =
+      (primary && !event.altKey && event.key.toLowerCase() === 'g') ||
+      (platform !== 'mac' &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        event.key === 'F3')
+    if (!step && event.key !== 'Escape') return
+    if (target?.closest('[role="menu"], [role="listbox"]')) return
+    if (
+      !model.runtime.findFocusOwned &&
+      !isEventInBrowserSurface(event.target, model.dom.panel, model.options.label) &&
+      !isEventInBrowserSurface(document.activeElement, model.dom.panel, model.options.label)
+    )
+      return
+    event.preventDefault()
+    event.stopPropagation()
+    if (step) model.actions.stepFind(event.shiftKey ? -1 : 1)
+    else model.actions.closeFindBar()
   }
   return {
     clearBrowserData,
@@ -301,6 +408,9 @@ export function createBrowserActions(model: BrowserSessionModel) {
     handleDeviceResizeStart,
     handleDeviceResizeMove,
     handleDeviceResizeEnd,
-    handleBrowserKeyDown,
+    handleDocumentPointerOrFocus,
+    handleConversationFindOpened,
+    handleBrowserFindOpened,
+    handleWindowKeyDown,
   }
 }

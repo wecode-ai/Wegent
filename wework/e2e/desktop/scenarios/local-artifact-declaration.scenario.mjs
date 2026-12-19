@@ -5,12 +5,11 @@ import { readFile } from 'node:fs/promises'
 import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
 import { waitForRuntimePaneReadyToSend } from '../modules/streaming-text-fixture.mjs'
 import { assertMarkdownPreviewAndSource } from '../modules/markdown-file-preview.mjs'
+import { createBuiltinPluginImageChecks } from '../modules/builtin-plugin-image.mjs'
 import {
   assistantMessage,
   codexRequestKind,
   createSse,
-  customToolCall,
-  functionCall,
   readRequestBody,
   requestContainsToolOutput,
   requestAdvertisesProgrammaticExec,
@@ -27,7 +26,20 @@ const NAME = process.platform === 'win32' ? 'local report.md' : String.raw`\\loc
 const PANE = '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
 const CARD = `${PANE} [data-testid="codex-reference-card"]`
 
-export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchReadyTimeoutMs }) {
+export function createDesktopScenario({
+  workspacePath,
+  codexHome,
+  uiTimeoutMs,
+  workbenchReadyTimeoutMs,
+  openProject = control =>
+    createSingleRootLocalProject(control, workspacePath, 'local-artifact-e2e', uiTimeoutMs),
+  expectedDeviceId,
+}) {
+  const pluginImage = createBuiltinPluginImageChecks({
+    codexHome,
+    uiTimeoutMs,
+    workbenchReadyTimeoutMs,
+  })
   let active = false
   let requested = false
   let artifact
@@ -52,6 +64,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       )
         return false
       const body = await readRequestBody(req)
+      if (await pluginImage.handleModelRequest(body, res)) return true
       if (!JSON.stringify(body).includes(PROMPT)) return false
       const id = `local-artifact-${Date.now()}`
       let events
@@ -106,12 +119,19 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       return true
     },
 
+    cleanup: pluginImage.cleanup,
+
     diagnostics() {
-      return { active, requested, declaration: declarationDiagnostics }
+      return {
+        active,
+        requested,
+        declaration: declarationDiagnostics,
+        pluginImage: pluginImage.diagnostics(),
+      }
     },
 
     async verify(control) {
-      await createSingleRootLocalProject(control, workspacePath, 'local-artifact-e2e', uiTimeoutMs)
+      await openProject(control)
       await selectE2EModel(control)
       active = true
       const composer = `${PANE} [data-testid="chat-message-input"][contenteditable="true"]`
@@ -125,6 +145,11 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       })
       assert.ok(requested && artifact, 'The real CLI must have returned local metadata')
       await waitForRuntimePaneReadyToSend(control, uiTimeoutMs)
+      if (expectedDeviceId) {
+        const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+        assert.equal(snapshot.workbench.currentRuntimeTask.deviceId, expectedDeviceId)
+        assert.equal(snapshot.workbench.currentRuntimeTask.workspacePath, workspacePath)
+      }
       await control.command(
         'click',
         `${PANE} [data-testid="assistant-markdown-link"][aria-label=${JSON.stringify(artifact.relative_path)}]`
@@ -138,6 +163,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       await control.command('reloadMainWindow', 'body')
       await control.awaitReadyAfter(readyCount)
       await verifyPreview(control)
+      if (!expectedDeviceId) await pluginImage.verify(control)
     },
   }
 }

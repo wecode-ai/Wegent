@@ -3,6 +3,7 @@ import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import { localRuntimeAttachments } from '@/lib/runtime-attachments'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
+import { getWorkbenchDeviceNamesById } from '@/lib/workbench-device'
 import type { DeviceInfo, RuntimeTaskAddress } from '@/types/api'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import type {
@@ -95,6 +96,7 @@ function ProjectCoordinatorConversationContent({
   const localDeviceId = catalog.data?.localDeviceId ?? ''
   const [chosenDeviceId, setDeviceId] = useState('')
   const deviceId = chosenDeviceId || localDeviceId
+  const deviceNamesById = useMemo(() => getWorkbenchDeviceNamesById(devices), [devices])
   const [selection, setSelection] = useState<{ id: string; receipt: unknown }>()
   const selectedGroup =
     selection &&
@@ -150,14 +152,14 @@ function ProjectCoordinatorConversationContent({
           <div
             className="fixed inset-0 z-modal flex justify-end bg-black/20"
             data-testid="project-coordinator-backdrop"
-            onClick={event => {
-              if (event.target === event.currentTarget) {
-                leave(closeConversation)
-              }
-            }}
           >
             <DialogSurface
-              onClose={() => leave(closeConversation)}
+              onClose={() => {
+                if (publication) publicationRef.current?.requestClose()
+                else if (memory) memoryRef.current?.requestClose()
+                else closeConversation()
+              }}
+              onOutsidePress={() => leave(closeConversation)}
               render={
                 <section
                   ref={dialogRef}
@@ -257,6 +259,7 @@ function ProjectCoordinatorConversationContent({
                 {memory && runtime && deviceId ? (
                   <div className="min-h-0 flex-1 overflow-y-auto">
                     <StandInMemoryPanel
+                      inDrawer
                       ref={memoryRef}
                       api={runtime}
                       settings={{ userId, executionDeviceId: deviceId, version: 0, roles: [] }}
@@ -311,8 +314,11 @@ function ProjectCoordinatorConversationContent({
                       <ProjectCoordinationPanel
                         key={`coordination:${userId}:${storage}:${project.id}:${group.id}:${deviceId}`}
                         api={runtime}
+                        projectChatClient={services.projectChatClient}
                         userId={userId}
                         deviceId={deviceId}
+                        localDeviceId={localDeviceId}
+                        deviceNamesById={deviceNamesById}
                         projectId={project.id}
                         projectStore={storage}
                         groupId={group.id}

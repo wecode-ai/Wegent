@@ -1,6 +1,7 @@
 //! Reconcile accepted dispatch intent with current authority and actual local work.
 use super::stand_in::settings_error;
 use super::*;
+use crate::task_runtime::personal_stand_in::IssueIntakeTrigger;
 
 fn retryable_dispatch_error(error: &AppIpcError) -> bool {
     matches!(
@@ -31,21 +32,43 @@ impl RuntimeWorkRpcHandler {
         {
             return Ok(Vec::new());
         }
-        let matching = if manual {
-            configs.iter().collect()
+        let pending: Vec<&Value> = if manual {
+            configs
+                .iter()
+                // Admit new work only on its selected device. Existing reservations
+                // remain eligible; a rejected repeat cannot replace an older intent.
+                .filter(|config| self.stand_in_issue_runs_here(config, issue))
+                .filter(|config| {
+                    let task_id = self.stand_in_task_id(config, issue);
+                    !self.stand_in_assignment_is_handled(config, &task_id, binding)
+                })
+                .collect()
         } else {
-            super::personal_stand_in::automatic_assignment_roles(configs, issue)
+            let matched = super::personal_stand_in::match_personal_roles(configs, issue);
+            if matched.roles.len() > 1
+                && self
+                    .store
+                    .accepted_matching_role(&matched.roles, issue, binding)
+                    .is_some()
+            {
+                return Ok(Vec::new());
+            }
+            // Do not fall back to lower-priority roles before `/assignments` checks
+            // `enabledAfter`: otherwise a remote-device or tombstoned higher-priority
+            // role would queue a durable single-role intent for a lower-priority role.
+            matched
+                .automatic_role
+                .filter(|config| {
+                    self.stand_in_issue_runs_here(config, issue)
+                        && !self.stand_in_assignment_is_handled(
+                            config,
+                            &self.stand_in_task_id(config, issue),
+                            binding,
+                        )
+                })
+                .into_iter()
+                .collect()
         };
-        let pending: Vec<&Value> = matching
-            .into_iter()
-            // Admit new work only on its selected device. Existing reservations
-            // remain eligible; a rejected repeat cannot replace an older intent.
-            .filter(|config| self.stand_in_issue_runs_here(config, issue))
-            .filter(|config| {
-                let task_id = self.stand_in_task_id(config, issue);
-                !self.stand_in_assignment_is_handled(config, &task_id, binding)
-            })
-            .collect();
         if pending.is_empty() {
             return Ok(Vec::new());
         }
@@ -110,7 +133,10 @@ impl RuntimeWorkRpcHandler {
     async fn flush_stand_in_dispatches_at(&self, now: i64) -> Result<(), AppIpcError> {
         let gate = self.task_send_gate("stand-in-dispatch-reconciliation");
         let _guard = gate.lock().await;
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         for (id, intent) in store
             .pending_stand_in_dispatches()
             .map_err(settings_error)?
@@ -197,7 +223,7 @@ impl RuntimeWorkRpcHandler {
                 return Ok(());
             }
             let mut config = store
-                .stand_in_settings(project, user, role)
+                .stand_in_settings(project, "cloud", user, role)
                 .map_err(settings_error)?;
             config["projectId"] = intent["projectId"].clone();
             config["projectStore"] = json!("cloud");
@@ -221,6 +247,7 @@ impl RuntimeWorkRpcHandler {
                 intent["userId"].as_i64().unwrap_or_default(),
                 project,
                 intent["issueId"].as_str().unwrap_or_default(),
+                IssueIntakeTrigger::Assignment,
             )
             .await?
             .into_iter()
@@ -266,7 +293,8 @@ impl RuntimeWorkRpcHandler {
         // The durable intent was admitted here before the role moved. Current
         // ownership and execution permissions are still revalidated above/below.
         config["executionDeviceId"] = json!(self.device_id);
-        self.start_cloud_assignment_attempt(&[config], &issue).await
+        self.start_cloud_assignment_attempt(&[config], &issue, true)
+            .await
     }
 }
 

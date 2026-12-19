@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Settings } from 'lucide-react'
 import { Button as ControlButton } from '../markdown/Button'
 import type { CollaborationIssue } from '../types'
 import { useExecutionRuntimeConfiguration } from './context'
@@ -6,12 +7,14 @@ import { useExecutionRuntimeConfiguration } from './context'
 export function ExecutionConfigurationNotice({
   issue,
   translate: t,
+  compact = false,
 }: {
   issue: Pick<
     CollaborationIssue,
     'id' | 'execution_id' | 'execution_state' | 'assignee_agent_id' | 'assignee_agent_name'
   >
   translate: (key: string, fallback?: string) => string
+  compact?: boolean
 }) {
   const configure = useExecutionRuntimeConfiguration()
   const [busy, setBusy] = useState(false)
@@ -37,18 +40,34 @@ export function ExecutionConfigurationNotice({
   return (
     <div
       role="alert"
-      className="my-3 rounded-lg border border-border p-3 text-sm"
+      className={
+        compact ? 'desktop-issue-work-action' : 'my-3 rounded-lg border border-border p-3 text-sm'
+      }
       data-testid={`execution-configuration-notice-${issue.id}`}
     >
-      <p>
-        {issue.assignee_agent_name ? `${issue.assignee_agent_name}：` : ''}
-        {t('runtimeSettings.executionBlocked')}
-      </p>
+      {compact ? (
+        <>
+          <span>
+            <Settings size={15} aria-hidden="true" />
+            {t('runtimeSettings.executionNotConfigured', '执行环境未配置')}
+          </span>
+          <p className="desktop-issue-work-task-name">{t('runtimeSettings.executionBlocked')}</p>
+        </>
+      ) : (
+        <p>
+          {issue.assignee_agent_name ? `${issue.assignee_agent_name}：` : ''}
+          {t('runtimeSettings.executionBlocked')}
+        </p>
+      )}
       {configure && issue.execution_id ? (
         <ControlButton
           variant="unstyled"
           type="button"
-          className="collaboration-primary-button mt-2 min-h-11"
+          className={
+            compact
+              ? 'desktop-issue-open-conversation'
+              : 'collaboration-primary-button mt-2 min-h-11'
+          }
           data-testid={`execution-configure-${issue.id}`}
           disabled={busy}
           onClick={() => void open()}
@@ -56,7 +75,9 @@ export function ExecutionConfigurationNotice({
           {busy ? t('common.loading') : t('runtimeSettings.executionConfigure')}
         </ControlButton>
       ) : (
-        <p>{t('runtimeSettings.ownerRequired')}</p>
+        <p className={compact ? 'w-full text-xs text-text-secondary' : undefined}>
+          {t('runtimeSettings.ownerRequired')}
+        </p>
       )}
       {error ? (
         <p role="alert" className="mt-2">

@@ -24,6 +24,7 @@ pub struct SyncItem {
     pub version: Value,
     pub checksum: Value,
     pub operation: Value,
+    pub source: Value,
 }
 
 impl SyncItem {
@@ -50,6 +51,7 @@ impl SyncItem {
             version: field("version"),
             checksum: field("checksum"),
             operation: field("operation"),
+            source: field("source"),
         }
     }
 
@@ -71,6 +73,7 @@ impl SyncItem {
             ("version", &self.version),
             ("checksum", &self.checksum),
             ("operation", &self.operation),
+            ("source", &self.source),
         ] {
             if !value_field.is_null() {
                 value.insert(name.to_string(), value_field.clone());
@@ -95,6 +98,8 @@ impl SyncItem {
 /// `DeviceCapabilitySyncResult` after `sync_device_payload` maps the ack.
 #[derive(Debug, Clone)]
 pub struct SyncResult {
+    /// Internal resolved identity; omitted from the public response.
+    pub device_binding: Option<crate::device_identity::DeviceBinding>,
     pub scope: Value,
     /// `plugin_sync`: the acknowledged versioned snapshot metadata.
     pub plugin_sync: Option<Value>,
@@ -114,6 +119,13 @@ pub struct SyncResult {
 }
 
 impl SyncResult {
+    pub(crate) fn with_binding(
+        mut self,
+        binding: Option<&crate::device_identity::DeviceBinding>,
+    ) -> Self {
+        self.device_binding = binding.cloned();
+        self
+    }
     /// `DeviceCapabilitySyncResult(...)` from the RPC acknowledgement.
     ///
     /// `false` acks keep `acknowledged=True` so `sync_latest_device_capabilities`
@@ -122,6 +134,7 @@ impl SyncResult {
     pub fn from_ack(device_id: &str, ack: &Value) -> Self {
         if !ack.is_object() {
             return Self {
+                device_binding: None,
                 scope: Value::Null,
                 plugin_sync: None,
                 desired_plugin_snapshot: None,
@@ -147,6 +160,7 @@ impl SyncResult {
             .cloned()
             .unwrap_or_default();
         let mut result = Self {
+            device_binding: None,
             scope: ack.get("scope").cloned().unwrap_or(Value::Null),
             plugin_sync: ack.get("plugin_sync").cloned(),
             desired_plugin_snapshot: None,
@@ -189,6 +203,7 @@ impl SyncResult {
                 last
             }
             None => Self {
+                device_binding: None,
                 scope: Value::Null,
                 plugin_sync: None,
                 desired_plugin_snapshot: None,

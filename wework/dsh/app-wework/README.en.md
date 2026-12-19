@@ -10,7 +10,9 @@ The host declares these standard extension points:
 - `wework.app`
 - `wework.plugins.action`
 - `wework.task.status`
+- `wework.composer.prediction` — The first reply prediction contribution runs once per window for background tasks and once per composer to publish its current suggestion. Disabling predictions releases both subscriptions.
 - `wework.conversation.summary`
+- `wework.browser.page` — Renders the contribution’s `component` on an active, loaded HTTPS page with an exact origin and path match in `pages`. Only `reload()` is passed.
 - `wework.home`
 - `wework.board.card.status`
 - `wework.workspace.menu.section`
@@ -73,17 +75,36 @@ Standalone plugins cannot import private Wework React hooks. Localize visible
 copy with `ctx.wework.localization.translate({ en: '...', 'zh-CN': '...' })`;
 `getLocale()` is available when formatting logic needs the active locale code.
 
-`wework.conversation.summary` is a candidate-contribution list for the lower
-section of the environment panel. The host always renders the workspace paths
-and executor above it. Independent plugins may declare lower-section views with
-generic `when` conditions, and the host renders only the first matching entry.
+`wework.conversation.summary` is a contribution list for the lower section of the
+environment panel. The host always renders the workspace paths and executor above
+it. Contributions without `presentation` remain candidate views: only the first
+matching candidate is rendered. Contributions with `presentation: 'section'` do
+not compete for that selection; all matching sections are appended in contribution
+order, even when no candidate view matches. Both forms follow generic `when`
+conditions, so Git actions, outputs, and sources can coexist without importing
+components across plugins.
+An appended section's load or render failure shows a local retry action without
+affecting other summary contributions.
+
 The slot exposes only generic context, command execution, resource opening, and
-host-service lookup by ID. Domain data such as Git state and conversation
-outputs remains owned by independent host services and is not part of the
-extension-point contract. Contributions should declare the host services they
-consume through `requiredHostServices`, allowing the host to start data loading
-and refresh only while the contribution matches the current `when` context.
+host-service lookup by ID. Domain data such as Git state and conversation outputs
+remains owned by independent host services and is not part of the extension-point
+contract. Both candidate views and appended sections should declare the services
+they consume through `requiredHostServices`, allowing the host to start data
+loading and refresh only while the contribution matches the current `when`
+context. Output sections do not require a Git workspace.
 
 The installable example shipped by the **Wework Plugin Developer** Skill at
 [`../plugin-developer/codex-plugin/skills/develop-wework-plugin/assets/ui-extension-demo`](../plugin-developer/codex-plugin/skills/develop-wework-plugin/assets/ui-extension-demo)
 covers every extension point above.
+
+## Deliver desktop plugins per account
+
+Connect only to trusted servers over HTTPS. The desktop trusts the connected account’s server. Plugins enabled by default can execute code on the device. SHA-256 detects content changes. Protect the build environment, server and release directory.
+
+1. Prepare self-contained `host.mjs`, `client.mjs` and `manifest.json` files for each plugin. A sample manifest is `{"id":"sample","version":"1.0.0"}`.
+2. Run `node wework/scripts/publish-managed-plugin.mjs <source> <output>` from the repository root. Start each deployment with an empty output directory and publish one version per ID. Mount it read-only on every backend, set `WEGENT_MANAGED_PLUGIN_DIR` to its path and keep it outside publicly served directories.
+3. Under **System Administration → Users → Desktop plugin access**, deny access or grant it with a default of on or off. Reconnect after the first grant to refresh the account profile. Existing version-specific grants retain the ID and default to off.
+4. Under **Plugins → Manage plugins → Server plugins**, toggle individual plugins. Local choices are scoped to server, account and plugin ID. They override the administrator’s default and cannot override revocation.
+
+Upgrades and rollbacks follow server deployments. Unavailable plugins retain their grants. All plugins on one account share the response limit. The desktop rechecks access every four minutes and renews unchanged leases without downloading sources. Disconnection or failed sync unloads plugins. The host lease expires after five minutes.

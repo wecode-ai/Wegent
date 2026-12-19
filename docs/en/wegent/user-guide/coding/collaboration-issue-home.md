@@ -14,15 +14,25 @@ New Issue opens a content-first composer. Its project picker stays inside the to
 
 Local projects from Tasks appear automatically under Local workspace. Reloading does not duplicate them. Remote code projects are excluded, and archived collaboration projects are not restored by synchronization. Separate project identities remain separate even when their names match.
 
+To archive a cloud project, choose **Archive project** in its menu and confirm. The project leaves the collaboration list, automation rules are disabled, and queued tasks are cancelled. The system requests cancellation of dispatched tasks without waiting for offline devices. Tasks may continue until the device confirms cancellation. Local code directories are preserved.
+
 The Executor stores local ownership; the backend stores cloud ownership. A collaboration group owner is a project group reference, not a resource-library Agent's Team ID. Assigning it does not automatically execute the group's workflow.
 
 When a project has no execution environment, the New Issue page and creation dialog show no environment notice. You can still create and handle Issues manually. Offline devices and failed environment checks retain their notices and configuration, viewing, or retry actions.
+
+## Web collaboration home
+
+Open **Collaboration → Home** on the web to see **My work**. In **Record issue**, pick the collaboration project and record the Issue. Switching to **Create task** keeps the text and attachments and lets you select an available device workspace and model. Recording opens the Issue details beside the list. In a narrow window, select **Back to issues** to return to the same list. The list defaults to **Needs my action**. You can switch to **Participating** or change its sort and completion filter.
 
 ## Create a collaboration project
 
 New local and cloud collaboration projects include only the current user by default. Agents are added only when you select them through the collaborator picker. You can also create the project first and add Agents from its settings. Importing a local code project does not automatically add the current-device Agent.
 
+When you create an Issue in an older native cloud project, the system restores any missing prefix or counter before assigning the new Issue number. Existing Issue numbers stay the same.
+
 ## Change an existing Issue's owner
+
+In a cloud project, you can assign an Issue to a Wegent Agent enabled for the project that you have permission to use. Project administrators can also select an authorized workspace Agent in Issue details. Saving the assignment binds the Agent to the project. Chat Shell runs Chat Agents. Agents that include a Dify or Agno Bot appear in the catalog, but you cannot bind them to a project or use them to run collaboration tasks.
 
 After selecting or clearing an owner in Issue details, select **Save assignment** beside the owner. The header does not show a duplicate save action. Saving also submits other pending detail edits. If saving fails, the draft and save action remain available for correction and resubmission.
 
@@ -49,6 +59,10 @@ Open an assigned native cloud Issue from Inbox or its project board. Wework send
 Users with editing permission can start, complete, or restart an Issue directly through the detail status selector or board dragging. Status changes require no additional information or submission form. Communicate progress, results, and feedback through comments, replies, and attachments. Status history records each change.
 
 For AI assistance, use **New task** in Issue details to create a linked task. The task retains its assignment binding. View its Delivery from the linked task; AI does not change the Issue status on the person's behalf.
+
+When you resume a desktop conversation, the app keeps its assigned execution device. If an older conversation only recorded a local alias, the app looks up the device automatically. If the device is offline, you can resend your message when it reconnects.
+
+If authorization is revoked during a run, the system requests a stop. The project marks the run as cancelled even if the device later reports success. The device keeps its run record. The project does not publish the result or advance the Issue.
 
 ## Start a collaboration-group task from the activity timeline
 
@@ -106,6 +120,8 @@ Cloud fixtures are archived by the checkpoint cleanup. Local fixtures live only 
 ## Web project views
 
 Projects support Board, Calendar, Gantt, Table, Files, and Project settings. Calendar and Gantt selections persist in the URL across reloads and opening or closing Issue details. Project board cards and their drag previews display no unread dot or unread highlight.
+
+When task progress is available only in the PC app, the web board shows a notice on the card. Click the card to open the Issue and read its description and comments.
 
 Each lane on a native project board has a **Sort by** control in its header. Lanes default to highest priority first. Combine ascending or descending rules for priority, creation time, and update time, then move rules up or down or remove them. Rules apply from top to bottom: each subsequent rule breaks ties, and manual order breaks any remaining ties. Choose **Manual order** to reorder cards within status, priority, assignee, or tag lanes, or insert a card into another lane at a specific position. Non-status lanes can mix Issues with different statuses; reordering within a lane preserves status, assignee, and tags. Manual positions use the project’s shared order across groupings. Preferences are saved in the current browser by user, project, grouping, and lane, restore separately after reloads or account switches, and do not affect other members. Drop onto the blank space at the end of a lane to append a card. Group fields and position are saved together; a failed save commits neither. Changes to different lane preferences in multiple tabs are retained independently and synchronized to open boards.
 

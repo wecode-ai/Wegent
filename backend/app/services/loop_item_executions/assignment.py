@@ -27,6 +27,7 @@ def prepare_assignment(
     automation_context: dict[str, Any] | None = None,
     instruction: str | None = None,
     session_environment_id: str | None = None,
+    manager_intent: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Resolve current execution requirements; callers own admission and persistence."""
 
@@ -149,6 +150,7 @@ def prepare_assignment(
     else:
         selected_environment = str(environment or "local")
     runtime_selection = {
+        "team_ref": persisted_config.get("wegent_team_id") or config.get("teamRef"),
         "runtime_source": runtime_source,
         "runtime_profile_id": runtime_profile.id if runtime_profile else None,
         "runtime_profile_version": (
@@ -161,8 +163,21 @@ def prepare_assignment(
         "workspace_policy": (profile_metadata.get("workspace_policy") or "project"),
     }
     if runtime != "wegent" and config.get("execution_policy"):
-        from app.services.runner_routing import resolve_routing
+        from app.services.runner_routing import group_member_selection, resolve_routing
 
+        if effective_context.get("dispatch_role") == "member":
+            from app.services.collaboration_group_execution import (
+                manager_runner_selection,
+            )
+
+            choices = (
+                manager_runner_selection(manager_intent, agent.id, runtime)
+                if manager_intent
+                else effective_context.get("runner_selection")
+            )
+            effective_context["runner_selection"] = group_member_selection(
+                config, choices
+            )
         routing = resolve_routing(
             db,
             config=config,
@@ -171,11 +186,16 @@ def prepare_assignment(
             issue_id=loop_item_id,
             user_id=assigner_user_id,
             selection=effective_context.get("runner_selection"),
-            automatic=bool(effective_context.get("run_id")),
+            automatic=bool(
+                effective_context.get("automatic", effective_context.get("run_id"))
+            ),
             session_environment_id=session_environment_id,
-            # The assignment stores the model selection; it must keep working
-            # after an admin hides that model from new selections.
-            allow_hidden_models=True,
+            # Human leaders select a model for this round. AI leaders reuse
+            # the assignment's persisted selection.
+            allow_hidden_models=not (
+                effective_context.get("dispatch_role") == "member"
+                and not effective_context.get("manager_agent_id")
+            ),
         )
         runtime_selection["runner_routing"] = routing.snapshot()
         # Native selectors and the actual owner are materialized at claim time.
@@ -193,10 +213,20 @@ def prepare_assignment(
         workspace_binding_required=workspace_binding_required,
         workspace_binding=effective_context.get("workspace_binding"),
     )
+    executor_kind = "project_robot"
+    if (
+        effective_context.get("dispatch_kind") == "collaboration_group"
+        and effective_context.get("dispatch_role") == "manager"
+        and not effective_context.get("comment_continue_task_id")
+    ):
+        executor_kind = "collaboration_group_dispatch"
+        runtime_selection["executor_kind"] = executor_kind
+        # Dispatch can be claimed by an authorized device in the configured environment.
+        waiting_runtime = False
     return dict(
         loop_item_id=loop_item_id,
         cloud_project_id=cloud_project_id,
-        executor_type="project_robot",
+        executor_type=executor_kind,
         owner_user_id=owner_user_id,
         agent_id=agent.id,
         team_id=team_id,

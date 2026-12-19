@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use brz_mysql::Mysql;
 
-use super::components::{StringItems, components, interface_object, plugin_interface};
+use super::components::{StringItems, catalog_scan, interface_object, plugin_interface};
 use super::db::{
     DeviceInstallationRow, InstalledKindRow, NamespaceRow, PluginReleaseRow, PluginRow,
     ResourceMemberRow, UserRepository, UserRow,
@@ -37,22 +37,24 @@ pub struct MarketplaceQuery {
 }
 
 /// Preloaded user/namespace membership for one listing pass.
-struct AccessContext {
-    namespace_ids: HashSet<String>,
-    namespace_names: Vec<String>,
-    namespace_names_by_id: HashMap<String, String>,
+pub(super) struct AccessContext {
+    pub(super) namespace_ids: HashSet<String>,
+    pub(super) namespace_names: Vec<String>,
+    pub(super) namespace_names_by_id: HashMap<String, String>,
     /// Plugins granted through matched application-supplied external entities.
-    external_plugin_ids: HashSet<i64>,
+    pub(super) external_plugin_ids: HashSet<i64>,
     /// Entity types with a resolver registered by this application.
-    external_entity_types: HashSet<String>,
+    pub(super) external_entity_types: HashSet<String>,
 }
 
 /// One user's installed-plugin selection for a plugin ID.
-struct InstalledSelection {
-    kind_id: i64,
-    is_active: bool,
-    release_id: Option<i64>,
-    enabled: Option<bool>,
+pub(super) struct InstalledSelection {
+    pub(super) kind_id: i64,
+    pub(super) is_active: bool,
+    pub(super) release_id: Option<i64>,
+    pub(super) enabled: Option<bool>,
+    pub(super) requires_release_confirmation: bool,
+    pub(super) builtin_cloud: bool,
 }
 
 fn is_featured_rank(value: i64) -> bool {
@@ -148,6 +150,8 @@ struct InstalledSpecInput {
     #[serde(rename = "releaseId")]
     release_id: Option<i64>,
     enabled: Option<bool>,
+    #[serde(rename = "sourcePayload")]
+    source_payload: Option<serde_json::Value>,
 }
 #[derive(Default, serde::Deserialize)]
 #[serde(default)]
@@ -177,11 +181,40 @@ fn installed_selection(row: &InstalledKindRow) -> Option<(i64, InstalledSelectio
             is_active: row.is_active,
             release_id: spec.release_id,
             enabled: spec.enabled,
+            requires_release_confirmation: spec
+                .source_payload
+                .as_ref()
+                .is_some_and(|payload| !payload["confirmedRelease"].is_null()),
+            builtin_cloud: spec
+                .source_payload
+                .as_ref()
+                .is_some_and(|payload| payload["builtinCloud"] == true),
         },
     ))
 }
 
-fn can_access_plugin(
+/// `_load_installed_kinds_by_plugin_id`: group every `InstalledPlugin` row by
+/// its plugin id and keep the active row first, else the first seen.
+pub(super) fn select_installed(rows: &[InstalledKindRow]) -> HashMap<i64, InstalledSelection> {
+    let mut by_plugin: HashMap<i64, Vec<InstalledSelection>> = HashMap::new();
+    for row in rows {
+        if let Some((plugin_id, selection)) = installed_selection(row) {
+            by_plugin.entry(plugin_id).or_default().push(selection);
+        }
+    }
+    by_plugin
+        .into_iter()
+        .map(|(plugin_id, mut matches)| {
+            let selected = matches
+                .iter()
+                .position(|selection| selection.is_active)
+                .unwrap_or(0);
+            (plugin_id, matches.swap_remove(selected))
+        })
+        .collect()
+}
+
+pub(super) fn can_access_plugin(
     plugin: &PluginRow,
     user_id: Option<i64>,
     grants: &[ResourceMemberRow],
@@ -255,20 +288,22 @@ fn can_access_plugin(
 /// The inputs of one marketplace listing row: the plugin and release
 /// documents, the requesting viewer, and the install state resolved by the
 /// caller.
-struct MarketplaceItemInput<'a> {
-    plugin: &'a PluginRow,
-    release: &'a PluginReleaseRow,
-    user_id: Option<i64>,
+pub(super) struct MarketplaceItemInput<'a> {
+    pub(super) plugin: &'a PluginRow,
+    pub(super) release: &'a PluginReleaseRow,
+    pub(super) user_id: Option<i64>,
     /// The request's device filter (non-empty), or `None` when unfiltered.
-    device_id: Option<&'a str>,
-    device_row: Option<&'a DeviceInstallationRow>,
-    installed: Option<&'a InstalledSelection>,
-    owner: Option<&'a UserRow>,
-    grants: &'a [ResourceMemberRow],
-    external_entity_types: &'a HashSet<String>,
+    pub(super) device_id: Option<&'a str>,
+    pub(super) device_row: Option<&'a DeviceInstallationRow>,
+    pub(super) installed: Option<&'a InstalledSelection>,
+    /// `owner.user_name if owner else ""`; the caller resolves the owner row
+    /// or reuses the authenticated user's name when it owns the plugin.
+    pub(super) owner_display_name: &'a str,
+    pub(super) grants: &'a [ResourceMemberRow],
+    pub(super) external_entity_types: &'a HashSet<String>,
 }
 
-fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceItem {
+pub(super) fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceItem {
     let MarketplaceItemInput {
         plugin,
         release,
@@ -276,7 +311,7 @@ fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceItem {
         device_id,
         device_row,
         installed,
-        owner,
+        owner_display_name,
         grants,
         external_entity_types,
     } = input;
@@ -302,6 +337,7 @@ fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceItem {
             .is_none_or(|release_id| release_id != release.id)
             || device_row.is_some_and(|row| row.actual_release_id != release.id));
     let interface = interface_object(plugin, release).map(plugin_interface);
+    let (components, connection_bundle) = catalog_scan(&release.scan_report_json.0);
     MarketplaceItem {
         id: plugin.id,
         catalog_namespace: plugin.catalog_namespace.clone(),
@@ -322,6 +358,9 @@ fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceItem {
         installed_plugin_id: installed
             .filter(|installed| installed.is_active)
             .map(|installed| installed.kind_id),
+        builtin_cloud: installed
+            .is_some_and(|installed| installed.is_active && installed.builtin_cloud)
+            .then_some(true),
         enabled: if installed_for_device {
             installed
                 .and_then(|installed| installed.enabled)
@@ -331,12 +370,10 @@ fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceItem {
         },
         source_type: "marketplace".to_owned(),
         interface,
-        components: components(&release.scan_report_json.0),
+        components,
         manifest: release.manifest_json.0.to_raw_value(),
         owner_user_id: plugin.owner_user_id,
-        owner_display_name: owner
-            .map(|owner| owner.user_name.clone())
-            .unwrap_or_default(),
+        owner_display_name: owner_display_name.to_owned(),
         access_role: access_role.to_owned(),
         allow_copy: plugin.allow_copy,
         grant_user_count: grants
@@ -351,6 +388,9 @@ fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceItem {
             })
             .count() as i64,
         latest_release_id: Some(release.id),
+        connection_release_sha256: (connection_bundle
+            || installed.is_some_and(|item| item.requires_release_confirmation))
+        .then(|| release.sha256.clone()),
         listing_type: plugin.listing_type.clone(),
         origin: "market".to_owned(),
         source_provider: source_provider(plugin).to_owned(),
@@ -369,7 +409,7 @@ fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceItem {
 /// Source `plugin_device_rows`: resolve the requested device to its canonical
 /// id, load every installation row for the user, coalesce legacy aliases, then
 /// keep only rows on the canonical device, keyed by installed kind id.
-async fn plugin_device_rows<M>(
+pub(super) async fn plugin_device_rows<M>(
     mysql: &M,
     user_id: i64,
     device_id: &str,
@@ -383,13 +423,91 @@ where
         .collect();
     let mut snapshot = DeviceIdentitySnapshot::load(mysql, identities).await?;
     let canonical_id = snapshot.resolve(user_id, device_id);
-    Ok(
-        coalesce_plugin_device_rows_resolved(rows, |owner, id| snapshot.resolve(owner, id))
-            .into_iter()
-            .filter(|((_, canonical), _)| *canonical == canonical_id)
-            .map(|((installed_id, _), row)| (installed_id, row))
+    Ok(coalesce_plugin_device_rows_resolved(rows, |owner, id| {
+        snapshot.resolve_persisted(owner, id)
+    })
+    .into_iter()
+    .filter(|((_, canonical), _)| *canonical == canonical_id)
+    .map(|((installed_id, _), row)| (installed_id, row))
+    .collect())
+}
+
+/// `_load_user_plugin_access_context`: the requesting user's namespace
+/// membership, the granted namespaces' names, and plugins reachable through
+/// the application's registered external entity resolvers.
+pub(super) async fn load_access_context<M, R>(
+    mysql: &M,
+    redis: Option<&R>,
+    resolvers: &EntityResolvers<R>,
+    user_id: i64,
+    grants_by_plugin_id: &HashMap<i64, Vec<ResourceMemberRow>>,
+    external_entity_types: &HashSet<String>,
+) -> Result<AccessContext, brz_mysql::MysqlError>
+where
+    M: Mysql,
+    R: brz_redis::Redis,
+{
+    let user_namespaces = UserRepository::list_user_namespaces(mysql, user_id).await?;
+    // Source: `granted_namespace_ids` is a Python set of entity-id strings, so
+    // each namespace id binds once. Keep first-seen order; Replay compares IN
+    // lists without value order.
+    let mut granted_namespace_ids: Vec<i64> = Vec::new();
+    for grant in grants_by_plugin_id.values().flatten() {
+        if grant.entity_type != "namespace"
+            || grant.entity_id.is_empty()
+            || !grant.entity_id.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            continue;
+        }
+        if let Ok(namespace_id) = grant.entity_id.parse()
+            && !granted_namespace_ids.contains(&namespace_id)
+        {
+            granted_namespace_ids.push(namespace_id);
+        }
+    }
+    let namespace_rows =
+        UserRepository::list_namespaces_by_ids(mysql, &granted_namespace_ids).await?;
+    // Resolve registered external entity grants through the application
+    // provider. The public registry has no external resolver, while the private
+    // startup registers departments.
+    let mut external_plugin_ids = HashSet::new();
+    for entity_type in external_entity_types {
+        if !grants_by_plugin_id
+            .values()
+            .flatten()
+            .any(|grant| grant.entity_type == *entity_type && !grant.entity_id.is_empty())
+        {
+            continue;
+        }
+        let entity_ids = distinct_entity_resource_ids(mysql, "Plugin", entity_type).await?;
+        if entity_ids.is_empty() {
+            continue;
+        }
+        let matched = resolvers
+            .match_bindings(
+                redis,
+                user_id,
+                entity_type,
+                &entity_ids,
+                ResolutionPurpose::ResourceAccess,
+            )
+            .await?;
+        external_plugin_ids
+            .extend(resource_ids_by_entity_ids(mysql, "Plugin", entity_type, &matched).await?);
+    }
+    Ok(AccessContext {
+        namespace_ids: user_namespaces
+            .iter()
+            .map(|row: &NamespaceRow| row.id.to_string())
             .collect(),
-    )
+        namespace_names: user_namespaces.iter().map(|row| row.name.clone()).collect(),
+        namespace_names_by_id: namespace_rows
+            .iter()
+            .map(|row| (row.id.to_string(), row.name.clone()))
+            .collect(),
+        external_plugin_ids,
+        external_entity_types: external_entity_types.clone(),
+    })
 }
 
 /// Build the marketplace listing response for one request.
@@ -424,22 +542,7 @@ where
     let installed_by_plugin_id: HashMap<i64, InstalledSelection> = match user_id {
         Some(user_id) => {
             let installed_rows = UserRepository::list_installed_kinds(mysql, user_id).await?;
-            let mut by_plugin: HashMap<i64, Vec<InstalledSelection>> = HashMap::new();
-            for row in &installed_rows {
-                if let Some((plugin_id, selection)) = installed_selection(row) {
-                    by_plugin.entry(plugin_id).or_default().push(selection);
-                }
-            }
-            by_plugin
-                .into_iter()
-                .map(|(plugin_id, mut matches)| {
-                    let selected = matches
-                        .iter()
-                        .position(|selection| selection.is_active)
-                        .unwrap_or(0);
-                    (plugin_id, matches.swap_remove(selected))
-                })
-                .collect()
+            select_installed(&installed_rows)
         }
         None => HashMap::new(),
     };
@@ -475,70 +578,17 @@ where
     let grants_by_plugin_id = UserRepository::list_plugin_grants(mysql, &plugin_ids).await?;
 
     let access_context = match user_id {
-        Some(user_id) => {
-            let user_namespaces = UserRepository::list_user_namespaces(mysql, user_id).await?;
-            // Source: `granted_namespace_ids` is a Python set of entity-id
-            // strings, so each namespace id binds once. Keep first-seen
-            // order; Replay compares IN lists without value order.
-            let mut granted_namespace_ids: Vec<i64> = Vec::new();
-            for grant in grants_by_plugin_id.values().flatten() {
-                if grant.entity_type != "namespace"
-                    || grant.entity_id.is_empty()
-                    || !grant.entity_id.bytes().all(|byte| byte.is_ascii_digit())
-                {
-                    continue;
-                }
-                if let Ok(namespace_id) = grant.entity_id.parse()
-                    && !granted_namespace_ids.contains(&namespace_id)
-                {
-                    granted_namespace_ids.push(namespace_id);
-                }
-            }
-            let namespace_rows =
-                UserRepository::list_namespaces_by_ids(mysql, &granted_namespace_ids).await?;
-            // Resolve registered external entity grants through the
-            // application provider. The public registry has no external
-            // resolver, while the private startup registers departments.
-            let mut external_plugin_ids = HashSet::new();
-            for entity_type in &external_entity_types {
-                if !grants_by_plugin_id
-                    .values()
-                    .flatten()
-                    .any(|grant| grant.entity_type == *entity_type && !grant.entity_id.is_empty())
-                {
-                    continue;
-                }
-                let entity_ids = distinct_entity_resource_ids(mysql, "Plugin", entity_type).await?;
-                if entity_ids.is_empty() {
-                    continue;
-                }
-                let matched = resolvers
-                    .match_bindings(
-                        redis,
-                        user_id,
-                        entity_type,
-                        &entity_ids,
-                        ResolutionPurpose::ResourceAccess,
-                    )
-                    .await?;
-                external_plugin_ids.extend(
-                    resource_ids_by_entity_ids(mysql, "Plugin", entity_type, &matched).await?,
-                );
-            }
-            Some(AccessContext {
-                namespace_ids: user_namespaces
-                    .iter()
-                    .map(|row: &NamespaceRow| row.id.to_string())
-                    .collect(),
-                namespace_names: user_namespaces.iter().map(|row| row.name.clone()).collect(),
-                namespace_names_by_id: namespace_rows
-                    .iter()
-                    .map(|row| (row.id.to_string(), row.name.clone()))
-                    .collect(),
-                external_plugin_ids,
-                external_entity_types: external_entity_types.clone(),
-            })
-        }
+        Some(user_id) => Some(
+            load_access_context(
+                mysql,
+                redis,
+                resolvers,
+                user_id,
+                &grants_by_plugin_id,
+                &external_entity_types,
+            )
+            .await?,
+        ),
         None => None,
     };
 
@@ -597,7 +647,10 @@ where
             device_id: device_filter,
             device_row,
             installed,
-            owner: owners_by_id.get(&plugin.owner_user_id),
+            owner_display_name: owners_by_id
+                .get(&plugin.owner_user_id)
+                .map(|owner| owner.user_name.as_str())
+                .unwrap_or(""),
             grants: &grants,
             external_entity_types: &external_entity_types,
         }));
@@ -804,6 +857,45 @@ mod tests {
     }
 
     #[test]
+    fn the_catalog_returns_a_digest_when_the_release_requires_confirmation() {
+        let plugin = plugin("personal", 5);
+        let mut release = release();
+        release.sha256 = "1".repeat(64);
+        for (connection_bundle, previously_confirmed) in
+            [(false, false), (true, false), (false, true)]
+        {
+            release.scan_report_json = brz_mysql::Json(OpaqueJson::from(
+                serde_json::json!({"connectionBundle": connection_bundle}),
+            ));
+            let installed = previously_confirmed.then_some(InstalledSelection {
+                kind_id: 2,
+                is_active: false,
+                release_id: Some(6),
+                enabled: Some(true),
+                requires_release_confirmation: true,
+                builtin_cloud: false,
+            });
+            let item = marketplace_item(MarketplaceItemInput {
+                plugin: &plugin,
+                release: &release,
+                user_id: Some(5),
+                device_id: None,
+                device_row: None,
+                installed: installed.as_ref(),
+                owner_display_name: "",
+                grants: &[],
+                external_entity_types: &HashSet::new(),
+            });
+            let encoded = serde_json::to_value(item).unwrap();
+            assert_eq!(encoded["latestReleaseId"], 7);
+            assert_eq!(
+                encoded["connectionReleaseSha256"].as_str(),
+                (connection_bundle || previously_confirmed).then_some(release.sha256.as_str())
+            );
+        }
+    }
+
+    #[test]
     fn marketplace_item_hides_device_state_without_an_active_account_install() {
         for active in [Some(false), None, Some(true)] {
             for state in [
@@ -821,6 +913,8 @@ mod tests {
                     is_active,
                     release_id: Some(7),
                     enabled: Some(true),
+                    requires_release_confirmation: false,
+                    builtin_cloud: state == "pending",
                 });
                 let row = DeviceInstallationRow {
                     id: 1,
@@ -843,7 +937,7 @@ mod tests {
                     device_id: Some("current-device"),
                     device_row: Some(&row),
                     installed: installed.as_ref(),
-                    owner: None,
+                    owner_display_name: "",
                     grants: &[],
                     external_entity_types: &HashSet::new(),
                 });
@@ -853,6 +947,11 @@ mod tests {
                     active.filter(|active| *active).map(|_| 2)
                 );
                 let json = serde_json::to_value(&item).unwrap();
+                assert_eq!(
+                    json.get("builtinCloud"),
+                    (active == Some(true) && state == "pending")
+                        .then_some(&serde_json::json!(true))
+                );
                 if active == Some(true) {
                     assert_eq!(json["currentDeviceInstallation"]["state"], state);
                 } else {

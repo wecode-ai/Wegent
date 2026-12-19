@@ -62,6 +62,17 @@ function fixture(overrides = {}, searchResult = response) {
             return { result: [{ userId: 'me', openDingTalkId: 'own' }] }
           case 'listDirectConversation':
             return page
+          case 'getSelf':
+            return { result: [{ orgEmployeeModel: { openDingTalkId: 'own' } }] }
+          case 'listMessagesByIds':
+            return {
+              result: {
+                messages: searchResult.result.conversationMessagesList[0].messages.map(row => ({
+                  ...row,
+                  openConversationId: 'self-chat',
+                })),
+              },
+            }
           case 'searchMessages':
             return searchResult
           default:
@@ -75,7 +86,12 @@ function fixture(overrides = {}, searchResult = response) {
 
 test('attributed history identifies owner requests in the resolved self-chat', async () => {
   const end = Date.now() - 1000
-  const createTime = new Date(end - 1000).toISOString()
+  const local = new Date(end - 1000)
+  const pad = value => String(value).padStart(2, '0')
+  const createTime =
+    [local.getFullYear(), pad(local.getMonth() + 1), pad(local.getDate())].join('-') +
+    ' ' +
+    [local.getHours(), local.getMinutes(), local.getSeconds()].map(pad).join(':')
   const conversation = {
     openConversationId: 'self-chat',
     singleChat: true,
@@ -86,11 +102,21 @@ test('attributed history identifies owner requests in the resolved self-chat', a
         messageAiSendFlag: 'DWS',
         quotedMessage: { openMessageId: 'question' },
       }),
-      message('feedback', { createTime, quotedMessage: { openMessageId: 'answer' } }),
+      message('feedback', {
+        createTime,
+        quotedMessage: { openMessageId: 'answer' },
+        content: '更正'.repeat(900),
+      }),
     ],
   }
   const { ctx } = fixture(
-    {},
+    {
+      messages: conversation.messages.map(row => ({
+        messageId: row.openMessageId,
+        conversationId: 'self-chat',
+        createTime,
+      })),
+    },
     { result: { conversationMessagesList: [conversation], hasMore: false } }
   )
   const history = await createProvider().readSource(ctx, {
@@ -100,6 +126,9 @@ test('attributed history identifies owner requests in the resolved self-chat', a
       trainingUntil: new Date(end).toISOString(),
     },
   })
+  assert.ok(history.items.every(row => row.at === new Date(createTime).toISOString()))
+  assert.equal(history.items[2].truncated, false)
+  assert.equal(history.items[2].text, conversation.messages[2].content)
   assert.deepEqual(
     history.items.map(row => [row.author, row.isSelfConversation, row.quotedMessageId]),
     [
@@ -107,6 +136,25 @@ test('attributed history identifies owner requests in the resolved self-chat', a
       ['accountAutomation', true, 'question'],
       ['owner', true, 'answer'],
     ]
+  )
+})
+
+test('skips message detail reads when the native page predates the review window', async () => {
+  const end = Date.now() - 1000
+  const since = end - 60000
+  const { ctx, calls } = fixture({
+    messages: [{ conversationId: 'self-chat', createTime: new Date(since - 1).toISOString() }],
+    hasMore: true,
+    nextPage: { direction: 'older' },
+  })
+  const history = await createProvider().readSource(ctx, {
+    source: { ...source, providerId: '@wegent/dsh-connection-dingtalk/dingtalk' },
+    query: { since: new Date(since).toISOString(), trainingUntil: new Date(end).toISOString() },
+  })
+  assert.deepEqual(history, { items: [], hasMore: false, reviewCoverage: 'complete' })
+  assert.deepEqual(
+    calls.map(call => call.tool),
+    ['getSelf', 'listDirectConversation']
   )
 })
 

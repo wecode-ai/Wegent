@@ -11,16 +11,15 @@
 //! `/v1/cloud-projects` under the app prefix `/api`.
 //!
 //! Source pipeline:
-//! 1. `get_current_user` (`app.core.security`) — JWT session decode plus the
-//!    labeled `users` lookup (`db.query(User).filter(user_name == username)`).
+//! 1. `get_current_user_jwt_apikey_tasktoken` (`app.core.security`) — JWT,
+//!    API-key, or task-token authentication plus the labeled `users` lookup.
 //! 2. `require_cloud_project_role(db, project_id, user_id)` with the default
 //!    `Viewer` role (`app.services.cloud_projects.access`) — the point-form
 //!    `project_access_query` union reduced to one row; no row is a 404
 //!    `Cloud project not found`, an insufficient role is a 403
 //!    `Insufficient permission`.
-//! 3. `_require_project_workspace` -> `workspace_id_for_project` — the
-//!    approved `workspace` `resource_members` grant's `entity_id`; a missing
-//!    grant is a 422 `Project is not attached to a Workspace`.
+//! 3. The same access query returns the approved parent workspace; a missing value is a
+//!    422 `Project is not attached to a Workspace`.
 //! 4. `list_project_collaboration_groups` — the `CollaborationGroup` `kinds`
 //!    rows joined with their approved `project` `resource_members` grant,
 //!    ordered by `kinds.name, kinds.id`; every row is rendered through
@@ -33,20 +32,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::ProjectState;
-use crate::auth::SessionUser;
 use crate::board_snapshot::repository::BoardSnapshotRepository;
 use crate::http_compat::FastApiError;
 use brz_json::OpaqueJson;
-
-/// `workspace_id_for_project` (`app.services.workspaces.storage`): the
-/// approved workspace grant's `entity_id` for one cloud project. Trimmed to
-/// the single selected column so the prepared statement matches the recorded
-/// exchange for replay.
-const PROJECT_WORKSPACE_SQL: &str = "\
-SELECT resource_members.entity_id AS resource_members_entity_id \n\
-FROM resource_members \n\
-WHERE resource_members.resource_type = 'CloudProject' AND resource_members.resource_id = ? AND resource_members.entity_type = 'workspace' AND resource_members.status = 'approved' \n\
- LIMIT 1";
+use wegent_identity::flexible_auth::FlexibleUser;
 
 /// `list_project_collaboration_groups`: the `Kind`/`ResourceMember` join that
 /// lists the collaboration groups attached to one project. The join and filter
@@ -54,7 +43,7 @@ WHERE resource_members.resource_type = 'CloudProject' AND resource_members.resou
 /// carries `entity_type = 'project'` while grouping still resolves the owner
 /// workspace for the response.
 const COLLABORATION_GROUPS_SQL: &str = "\
-SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, kinds.kind AS kinds_kind, kinds.name AS kinds_name, kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, kinds.updated_at AS kinds_updated_at \n\
+SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, kinds.name AS kinds_name, kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, kinds.created_at AS kinds_created_at, kinds.updated_at AS kinds_updated_at \n\
 FROM kinds INNER JOIN resource_members ON resource_members.resource_id = kinds.id AND resource_members.resource_type = 'CollaborationGroup' \n\
 WHERE kinds.kind = 'CollaborationGroup' AND kinds.is_active IS true AND resource_members.entity_type = 'project' AND resource_members.entity_id = ? AND resource_members.status = 'approved' ORDER BY kinds.name, kinds.id";
 
@@ -62,23 +51,25 @@ WHERE kinds.kind = 'CollaborationGroup' AND kinds.is_active IS true AND resource
 /// `SnowflakeId` fields serialize as strings; `created_by_user_id` stays
 /// numeric and the timestamps render as pydantic naive datetimes.
 #[derive(Debug, Serialize)]
-struct CollaborationGroupItem {
-    id: String,
-    workspace_id: String,
-    owner_type: String,
-    owner_id: String,
-    name: String,
-    description: String,
-    instructions: String,
-    leader: Value,
-    members: Vec<Value>,
-    coordination_mode: String,
-    stages: Vec<Value>,
-    execution_requirements: Value,
-    version: i64,
-    created_by_user_id: i64,
-    created_at: String,
-    updated_at: String,
+pub(super) struct CollaborationGroupItem {
+    pub(super) binding_required: bool,
+    pub(super) personal_team_managed: bool,
+    pub(super) id: String,
+    pub(super) workspace_id: String,
+    pub(super) owner_type: String,
+    pub(super) owner_id: String,
+    pub(super) name: String,
+    pub(super) description: String,
+    pub(super) instructions: String,
+    pub(super) leader: Value,
+    pub(super) members: Vec<Value>,
+    pub(super) coordination_mode: String,
+    pub(super) stages: Vec<Value>,
+    pub(super) execution_requirements: Value,
+    pub(super) version: i64,
+    pub(super) created_by_user_id: i64,
+    pub(super) created_at: String,
+    pub(super) updated_at: String,
 }
 
 /// `CollaborationGroupListResponse`: the endpoint's list envelope.
@@ -87,31 +78,23 @@ struct CollaborationGroupListResponse {
     items: Vec<CollaborationGroupItem>,
 }
 
-/// A `CollaborationGroup` `kinds` row selected with the full labeled source
-/// column list; only the fields consumed by the response are typed.
+/// The columns used by the collaboration group response.
 #[derive(Debug, FromMysqlRow)]
-struct CollaborationGroupRow {
+pub(super) struct CollaborationGroupRow {
     #[mysql(rename = "kinds_id")]
-    id: i64,
+    pub(super) id: i64,
     #[mysql(rename = "kinds_user_id")]
-    user_id: i64,
+    pub(super) user_id: i64,
     #[mysql(rename = "kinds_name")]
-    name: String,
+    pub(super) name: String,
     #[mysql(rename = "kinds_namespace")]
-    namespace: String,
+    pub(super) namespace: String,
     #[mysql(rename = "kinds_json")]
-    json: Option<Json<OpaqueJson>>,
+    pub(super) json: Option<Json<OpaqueJson>>,
     #[mysql(rename = "kinds_created_at")]
-    created_at: NaiveDateTime,
+    pub(super) created_at: NaiveDateTime,
     #[mysql(rename = "kinds_updated_at")]
-    updated_at: NaiveDateTime,
-}
-
-/// `resource_members_entity_id` scalar from `workspace_id_for_project`.
-#[derive(Debug, FromMysqlRow)]
-struct WorkspaceIdRow {
-    #[mysql(rename = "resource_members_entity_id")]
-    entity_id: Option<String>,
+    pub(super) updated_at: NaiveDateTime,
 }
 
 /// GET /api/v1/cloud-projects/{project_id}/collaboration-groups: the
@@ -121,22 +104,39 @@ struct WorkspaceIdRow {
 async fn list_project_collaboration_groups(
     #[inject(state)] state: &ProjectState,
     project_id: &str,
-    #[auth] current_user: SessionUser,
+    #[auth] current_user: FlexibleUser,
 ) -> Result<CollaborationGroupListResponse, FastApiError> {
-    collaboration_groups(state, project_id, current_user.0.id).await
+    collaboration_groups(&state.mysql, project_id, current_user.0.id).await
+}
+
+/// Resolve from the same Viewer-authorized project list as the automation editor.
+pub(crate) async fn group_by_id(
+    mysql: &impl Mysql,
+    project_id: i64,
+    user_id: i32,
+    group_id: &str,
+) -> Result<Option<Value>, FastApiError> {
+    collaboration_groups(mysql, &project_id.to_string(), user_id)
+        .await?
+        .items
+        .into_iter()
+        .find(|group| group.id == group_id)
+        .map(|group| serde_json::to_value(group).map_err(|_| FastApiError::internal()))
+        .transpose()
 }
 
 /// Handler body for
 /// `GET /api/v1/cloud-projects/{project_id}/collaboration-groups`.
 async fn collaboration_groups(
-    state: &ProjectState,
+    mysql: &impl Mysql,
     project_id: &str,
     user_id: i32,
 ) -> Result<CollaborationGroupListResponse, FastApiError> {
     // FastAPI declares `project_id: int`; a non-numeric path segment is a 422
-    // before the handler runs.
+    // before the handler runs. The application's
+    // `validation_exception_handler` wraps the errors.
     let numeric_id = project_id.parse::<i64>().map_err(|_| {
-        FastApiError::validation(json!([{
+        FastApiError::request_validation(json!([{
             "type": "int_parsing",
             "loc": ["path", "project_id"],
             "msg": "Input should be a valid integer, unable to parse string as an integer",
@@ -146,7 +146,7 @@ async fn collaboration_groups(
 
     // `require_cloud_project_role(db, project_id, user_id)` with the default
     // `Viewer` role: the shared point-form `project_access_query` union.
-    let repository = BoardSnapshotRepository::new(&state.mysql);
+    let repository = BoardSnapshotRepository::new(mysql);
     let access = repository
         .require_cloud_project_role(numeric_id, user_id)
         .await
@@ -160,40 +160,26 @@ async fn collaboration_groups(
     if !crate::board_snapshot::repository::has_permission(&access.role, "Viewer") {
         return Err(FastApiError::forbidden("Insufficient permission"));
     }
-
-    // `_require_project_workspace`: the owner workspace of the project.
-    let workspace_id = project_workspace_id(&state.mysql, numeric_id)
-        .await
-        .map_err(internal_error)?
-        .ok_or_else(|| {
-            FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Project is not attached to a Workspace",
-            )
-        })?;
+    let workspace_id = access.workspace_id.ok_or_else(|| {
+        FastApiError::detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Project is not attached to a Workspace",
+        )
+    })?;
 
     // `list_project_collaboration_groups`: the approved project grant join.
-    let rows = collaboration_group_rows(&state.mysql, project_id)
+    // The source endpoint parses `project_id: int`, so the grant filter and the
+    // rendered `owner_id` both derive from the parsed integer.
+    let project_key = numeric_id.to_string();
+    let rows = collaboration_group_rows(mysql, &project_key)
         .await
         .map_err(internal_error)?;
 
     let mut items = Vec::with_capacity(rows.len());
     for row in &rows {
-        items.push(group_response(row, workspace_id, project_id)?);
+        items.push(group_response(row, workspace_id, &project_key)?);
     }
     Ok(CollaborationGroupListResponse { items })
-}
-
-/// `workspace_id_for_project`: the approved workspace grant's `entity_id`.
-/// The source returns `None` when the row is missing or its entity id is not
-/// an integer.
-async fn project_workspace_id<M: Mysql>(mysql: &M, project_id: i64) -> MysqlResult<Option<i64>> {
-    let row: Option<WorkspaceIdRow> = mysql
-        .fetch_optional(PROJECT_WORKSPACE_SQL, (project_id,))
-        .await?;
-    Ok(row
-        .and_then(|row| row.entity_id)
-        .and_then(|entity_id| entity_id.parse::<i64>().ok()))
 }
 
 /// `list_project_collaboration_groups`: the `kinds`/`resource_members` join.
@@ -209,7 +195,7 @@ async fn collaboration_group_rows<M: Mysql>(
 /// `_group_values` + `_group_owner`: render one group row. `owner_type` and
 /// `owner_id` resolve from the group's namespace, and an unrecognized
 /// namespace is the source's 409.
-fn group_response(
+pub(super) fn group_response(
     row: &CollaborationGroupRow,
     workspace_id: i64,
     project_id: &str,
@@ -234,6 +220,8 @@ fn group_response(
     let status_field = |key: &str| status_value.and_then(|status| status.get(key));
 
     Ok(CollaborationGroupItem {
+        binding_required: status_field("state").and_then(Value::as_str) == Some("binding_required"),
+        personal_team_managed: payload["metadata"]["personalTeamSource"].is_object(),
         id: row.id.to_string(),
         workspace_id: workspace_id.to_string(),
         owner_type: owner_type.to_string(),
@@ -343,18 +331,6 @@ mod tests {
         assert!(sql.ends_with("ORDER BY kinds.name, kinds.id"));
     }
 
-    #[test]
-    fn workspace_lookup_selects_the_grant_entity_id() {
-        let sql = normalize(PROJECT_WORKSPACE_SQL);
-        assert!(sql.starts_with(
-            "SELECT resource_members.entity_id AS resource_members_entity_id FROM resource_members"
-        ));
-        assert!(sql.contains("resource_members.resource_type = 'CloudProject'"));
-        assert!(sql.contains("resource_members.entity_type = 'workspace'"));
-        assert!(sql.contains("resource_members.status = 'approved'"));
-        assert!(sql.ends_with("LIMIT 1"));
-    }
-
     fn row(namespace: &str, payload: Value) -> CollaborationGroupRow {
         CollaborationGroupRow {
             id: 8300000000000000001,
@@ -385,13 +361,15 @@ mod tests {
                         "stages": [],
                         "executionRequirements": {"required_tags": ["t"]}
                     },
-                    "status": {"state": "active", "version": 3}
+                    "metadata": {"personalTeamSource": {"revision": 1}},
+                    "status": {"state": "binding_required", "version": 3}
                 }),
             ),
             353932,
             "8308220868516891581",
         )
         .unwrap();
+        assert!(item.personal_team_managed && item.binding_required);
         assert_eq!(item.owner_type, "project");
         assert_eq!(item.owner_id, "8308220868516891581");
         assert_eq!(item.id, "8300000000000000001");
@@ -412,6 +390,7 @@ mod tests {
             "8308220868516891581",
         )
         .unwrap();
+        assert!(!item.personal_team_managed && !item.binding_required);
         assert_eq!(item.owner_type, "workspace");
         assert_eq!(item.owner_id, "353932");
         // Missing spec fields fall back to the source defaults.

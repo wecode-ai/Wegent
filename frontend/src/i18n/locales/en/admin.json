@@ -1,4 +1,19 @@
 {
+  "managed_plugins": {
+    "previous": "Previous",
+    "next": "Next",
+    "title": "Desktop plugin access",
+    "description": "Grant plugins to {{name}}. Local choices override these defaults. Versions follow the server.",
+    "on": "Allowed, on by default",
+    "optional": "Allowed, off by default",
+    "off": "No access",
+    "loading": "Loading plugins…",
+    "empty": "No plugins have been published.",
+    "load_error": "Could not load plugin access.",
+    "save_error": "Could not save access. Reload to check for version or grant changes.",
+    "reload": "Reload",
+    "missing": "Unavailable"
+  },
   "title": "System Administration",
   "description": "Manage users, roles, and public models",
   "tabs": {
@@ -535,11 +550,17 @@
     "description": "Manage public AI models available to all users",
     "loading": "Loading models...",
     "no_models": "No public models found",
+    "no_search_results": "No models match \"{{search}}\"",
+    "search_placeholder": "Search by model name",
+    "clear_search": "Clear search",
     "create_model": "Create Model",
     "edit_model": "Edit Model",
     "delete_model": "Delete Model",
     "model_id": "Model ID",
     "namespace_label": "Namespace",
+    "pagination": {
+      "total_count": "{{count}} models"
+    },
     "status": {
       "active": "Active",
       "inactive": "Inactive",

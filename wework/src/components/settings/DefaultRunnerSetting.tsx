@@ -131,7 +131,7 @@ export function DefaultRunnerSetting({
   ) : (
     <SettingsRow
       label={t('workbench.runner_personal_default')}
-      description={t('workbench.runner_default_hint')}
+      description={t('workbench.runner_personal_default_description')}
       children={control}
     />
   )

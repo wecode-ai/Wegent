@@ -25,14 +25,100 @@ export async function selectCollaborationProjectView(
   view,
   timeoutMs = DEFAULT_STEP_TIMEOUT_MS
 ) {
-  const compact = `${contentSelector} [data-testid="collaboration-project-view-select"]`
-  const tabId = projectViewTabId(view)
-  // ResizeObserver can replace the navigation between controller round trips.
+  const compact = contentSelector + ' [data-testid="collaboration-project-view-select"]'
+  const tab = `${contentSelector} [data-testid="${projectViewTabId(view)}"]`
+  // Selecting a view can also cause ResizeObserver to replace the navigation.
+  await control.command('chooseWhenEnabled', `${compact}, ${tab}`, {
+    value: view,
+    target: collaborationProjectViewSelector(contentSelector, view, true),
+    visible: true,
+    timeoutMs,
+  })
+}
+
+export async function returnFromProjectTeams(
+  control,
+  content,
+  view,
+  timeoutMs = DEFAULT_STEP_TIMEOUT_MS
+) {
+  const picker = content + ' [data-testid="agent-market-project"]'
+  const id = await control.command('getAttribute', picker, { value: 'data-value' })
   await control.command(
-    'chooseWhenEnabled',
-    `${compact}, ${contentSelector} [data-testid="${tabId}"]`,
+    'clickWhenEnabled',
+    content + ' [data-testid="collaboration-workspace-project-' + id + '"]',
+    { timeoutMs }
+  )
+  await control.command('waitFor', picker, { visible: false, timeoutMs })
+  await selectCollaborationProjectView(control, content, view, timeoutMs)
+}
+
+export async function openProjectTeamRoles(control, content, timeoutMs = DEFAULT_STEP_TIMEOUT_MS) {
+  const selected =
+    content + ' [data-testid^="collaboration-workspace-project-"][aria-current="page"]'
+  const row = await control.command('getAttribute', selected, { value: 'data-testid' })
+  const id = row.slice('collaboration-workspace-project-'.length)
+  const click = testId =>
+    control.command('clickWhenEnabled', '[data-testid="' + testId + '"]', {
+      visible: true,
+      timeoutMs,
+    })
+  await control.command(
+    'clickWhenEnabled',
+    content + ' [data-testid="collaboration-primary-agents"]',
+    { timeoutMs }
+  )
+  await click('collaboration-agents-scope-mine')
+  await click('agent-market-project')
+  await click('agent-market-project-' + id)
+  await control.command(
+    'waitFor',
+    content + ' [data-testid="agent-market-project"][data-value="' + id + '"]',
+    { visible: true, timeoutMs }
+  )
+}
+
+export async function projectAgentAction(
+  control,
+  content,
+  id,
+  action,
+  timeoutMs = DEFAULT_STEP_TIMEOUT_MS
+) {
+  await control.command(
+    'clickWhenEnabled',
+    content + ' [data-testid="project-agent-actions-' + id + '"]',
+    { timeoutMs }
+  )
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="project-agent-' + action + '-' + id + '"]',
+    { visible: true, timeoutMs }
+  )
+  if (action === 'archive' || action === 'reactivate') {
+    await control.command(
+      'clickWhenEnabled',
+      '[data-testid="project-agent-change-status-confirm"]',
+      { timeoutMs }
+    )
+    await control.command('waitFor', '[data-testid="project-agent-change-status-dialog"]', {
+      visible: false,
+      timeoutMs,
+    })
+  }
+}
+
+// Desktop headers show #sequence and retain the full issue key in the tooltip.
+export async function waitForIssueIdentity(
+  control,
+  detail,
+  issueId,
+  timeoutMs = DEFAULT_STEP_TIMEOUT_MS
+) {
+  await control.command(
+    'waitFor',
+    `${detail} header span[data-tooltip-label=${JSON.stringify(issueId)}]`,
     {
-      value: view,
       visible: true,
       timeoutMs,
     }

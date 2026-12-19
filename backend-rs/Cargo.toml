@@ -95,7 +95,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.100.1"
 license = "Apache-2.0"
 
 [workspace.dependencies]
@@ -106,18 +106,20 @@ async-trait = "0.1"
 base64 = "0.23.1"
 bcrypt = "0.19"
 brotli = { version = "8.0.4", default-features = false }
-brz-http = "=0.0.14"
-brz-http-gateway = "=0.2.15"
-brz-http-server = "=0.0.33"
+brz-collections = { version = "=0.0.1", features = ["cpython-set"] }
+brz-ds = { version = "=0.0.9", default-features = false }
+brz-http = "=0.0.17"
+brz-http-gateway = "=0.2.24"
+brz-http-server = "=0.0.38"
 brz-json = "=0.0.11"
 brz-logs = "=0.0.17"
 # Use one metrics registry across Breeze components.
 brz-metrics = "=0.0.13"
-brz-mysql = "=0.0.33"
-brz-redis = "=0.0.18"
+brz-mysql = "=0.0.37"
+brz-redis = "=0.0.24"
 brz-schedule = "=0.0.1"
 brz-schedule-redis = "=0.0.1"
-brz-socket-io = "=0.0.7"
+brz-socket-io = "=0.0.11"
 bytes = "1"
 cbc = "0.1"
 chardetng = "=1.0.0"

@@ -3,6 +3,7 @@ import { ActionMenu } from '@/components/common/ActionMenu'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { LocalHarnessModelOption } from '@/features/local-harness/localHarnessModels'
 import type { LocalHarnessId } from '@/lib/local-harness'
+import { Tooltip } from '@/components/ui/tooltip'
 
 interface WorkbenchHarnessModelSelectorProps {
   harnessId: LocalHarnessId
@@ -32,12 +33,14 @@ export function WorkbenchHarnessModelSelector({
       testId={testId}
       icon={Cpu}
       triggerLabel={
-        <span
-          className="max-w-48 truncate"
-          title={selectedModel ? optionLabel(selectedModel) : defaultLabel}
+        <Tooltip
+          label={(selectedModel ? optionLabel(selectedModel) : defaultLabel) ?? ''}
+          onlyWhenTruncated="not-full"
         >
-          {selectedModel ? optionLabel(selectedModel) : defaultLabel}
-        </span>
+          <span className="max-w-48 truncate">
+            {selectedModel ? optionLabel(selectedModel) : defaultLabel}
+          </span>
+        </Tooltip>
       }
       placement="bottom-end"
       density="compact"

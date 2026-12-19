@@ -1,6 +1,29 @@
+import { readFileSync, statSync } from 'node:fs'
 import { readFile, readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { until } from './plugin-regression-fixture.mjs'
+import { waitForValue } from './wait.mjs'
+
+export function waitForArchivedRuntimeTasks(readArchive, taskIds, timeoutMs) {
+  return waitForValue(
+    readArchive,
+    ({ items }) => {
+      const archivedIds = new Set(items.map(item => item.taskId))
+      return taskIds.every(id => archivedIds.has(id))
+    },
+    `The Executor did not archive conversations: ${taskIds.join(', ')}`,
+    timeoutMs
+  )
+}
+
+export function waitForSettledRuntimeSequence(readSequence, taskId, timeoutMs) {
+  return waitForValue(
+    readSequence,
+    snapshot => snapshot.steps.length === 0 && snapshot.stopReason === null,
+    `The Executor did not settle the message sequence for ${taskId}`,
+    timeoutMs
+  )
+}
 
 export function waitForBackendRuntimeTerminal(cloud, deviceId, taskId, timeoutMs) {
   return until(
@@ -58,6 +81,57 @@ export function findRuntimeWorkTask(runtimeWork, taskId) {
   return matches[0]
 }
 
+export function readPersistedRuntimeWorkTask(executorHome, taskId) {
+  const databasePath = join(executorHome, 'data', 'tasks.sqlite')
+  if (statSync(databasePath, { throwIfNoEntry: false })) {
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite')
+    const database = new DatabaseSync(databasePath, { readOnly: true })
+    try {
+      // Executor selects SQLite only when its runtime-work migration marker exists.
+      const migrated = database
+        .prepare(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'runtime_work_import'"
+        )
+        .get()
+      if (migrated) {
+        if (!database.prepare('SELECT generation FROM runtime_work_import WHERE version = 1').get())
+          throw new Error('The owning Executor has an incomplete runtime-work migration')
+        const row = database
+          .prepare(
+            'SELECT CAST(metadata AS TEXT) AS metadata FROM runtime_work_tasks WHERE task_id = ?'
+          )
+          .get(taskId)
+        return row ? JSON.parse(row.metadata) : null
+      }
+    } finally {
+      database.close()
+    }
+  }
+  try {
+    const index = JSON.parse(readFileSync(join(executorHome, 'runtime-work/index.json'), 'utf8'))
+    return index.tasks?.[taskId] ?? null
+  } catch (error) {
+    if (error.code === 'ENOENT') return null
+    throw error
+  }
+}
+
+export function readPersistedRuntimeWorkPresentations(executorHome, taskIds) {
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite')
+  const database = new DatabaseSync(join(executorHome, 'data', 'tasks.sqlite'), { readOnly: true })
+  try {
+    const select = database.prepare(
+      'SELECT CAST(payload AS TEXT) AS payload FROM runtime_work_presentations WHERE task_id = ? ORDER BY ordinal'
+    )
+    return taskIds.map(taskId => ({
+      taskId,
+      presentations: select.all(taskId).map(row => JSON.parse(row.payload)),
+    }))
+  } finally {
+    database.close()
+  }
+}
+
 export async function waitForForkTaskRow(control, sourceTaskId, timeoutMs) {
   const deadline = Date.now() + timeoutMs
   let activeTaskId = null
@@ -86,6 +160,11 @@ export async function waitForCompletedRuntimeTaskThread(control, taskId, timeout
 }
 
 export async function waitForCompletedOwnerTaskThread(readTask, taskId, timeoutMs) {
+  const { threadId } = await waitForCompletedOwnerTask(readTask, taskId, timeoutMs)
+  return threadId
+}
+
+export async function waitForCompletedOwnerTask(readTask, taskId, timeoutMs) {
   const task = await waitForOwnerTask(
     readTask,
     taskId,
@@ -97,7 +176,7 @@ export async function waitForCompletedOwnerTaskThread(readTask, taskId, timeoutM
     `The owning executor did not expose a completed Codex thread for task ${taskId} within ${timeoutMs}ms`,
     timeoutMs
   )
-  return task.threadId.trim()
+  return { task, threadId: task.threadId.trim() }
 }
 
 export function waitForRunningRuntimeTask(readTask, taskId, timeoutMs) {

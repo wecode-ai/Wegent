@@ -82,12 +82,18 @@ Production deployments must configure `CONNECTOR_OAUTH_REDIRECT_URI`. Its value 
 - Connector App definitions are stored in the `kinds` table with `kind = "ConnectorApp"`, `namespace = "system"`, `user_id = 0`, and `metadata.name` matching the app `slug`. Every catalog entry point selects only active apps owned by the system; namesakes owned by other users or namespaces cannot enter the catalog.
 - Apps can target MCP upstreams or HTTP API upstreams; the main configuration lives under `Kind.json.spec`.
 - Administrator fixed headers are encrypted into `Kind.json.spec.providerHeadersEncrypted`.
-- Connector Apps, user connections, and short-lived OAuth sessions reuse the `kinds` table and cache as `ConnectorApp`, `ConnectorConnection`, and cached session state; no separate physical tables are introduced.
-- Dynamically registered OAuth clients are stored in `Kind.json.spec.oauthClientEncrypted`. Deleting an app from its card is a hard delete: the `ConnectorApp` record, its cached OAuth client, and every user's `ConnectorConnection` are removed together, so deletion requires two confirmations and cannot be undone. Built-in apps are seeded only by the first successful bootstrap; deleting one after bootstrap completes is not undone on the next startup. After an app is added back, the next authorization registers a new client.
+- The `kinds` table stores `ConnectorApp`, `ConnectorConnection`, and `ConnectorOAuthRegistration` records. The cache holds short-lived OAuth sessions.
+- The first authorization for a connector and callback URL registers a dynamic client. Later authorizations reuse a matching registration. Each user connection stores its `oauthRegistrationId` and uses that registration for token refresh. After upgrading, older dynamic connections without a binding require reauthorization even if their access token has not expired.
+- During a rolling upgrade with a shared database, route both manual and task-triggered refreshes for the test account and connector to upgraded instances and drain that traffic from older instances before reauthorizing the account. Older instances do not check the refresh lease and can consume the same refresh token. If both routes cannot be isolated, defer the shared-database test until the older instances are drained. Once all instances handling both routes are upgraded and their older requests have drained, verify that concurrent manual and task refreshes of one grant cause a single provider exchange before opening reauthorization to other accounts.
+- If a rollback is necessary, pause refreshes for grants issued by the upgraded version until the instances handling these requests can read their registration bindings.
+- Deleting an app from its card permanently removes the app and its user connections. Deletion requires two confirmations. Built-in apps are seeded during the first successful initialization. After an app is added back, the next authorization registers a new client.
+- A connector reuses one registration per callback while its OAuth configuration and epoch stay stable. Clearing the OAuth client invalidates old registrations and retains their records until app deletion. Deleting the app removes all of its local registrations in the same database transaction, including earlier epochs and different callback URLs.
+- If an environment previously ran the preview build that names registrations by hash alone, drain authorization writes from that build before running the name migration. The migration preserves the database row IDs used by existing grants.
 - Tool summaries from the latest successful discovery are cached per user in `ConnectorConnection.toolSummaries`. Multi-instance deployments share the same database, so there is no per-instance cache drift. Dynamic client registration uses a shared distributed lock to prevent concurrent duplicate registrations.
 - Full re-authorization clears the previous account's tool summaries; ordinary token refresh preserves them. Discovery results and errors are conditionally written against the credential actually used by the request, so a late response cannot overwrite a newer account.
 - OAuth callbacks are processed once, while successful session polling remains idempotent. Before persisting a grant, the backend rechecks app identity, visibility, and resource URL; deleted, recreated, disabled, or reconfigured apps cannot accept consent from the old session.
-- Changing the MCP URL or authentication type clears the cached OAuth client and physically deletes the app's previous user connections, preventing old credentials from reaching a new resource.
+- Changing the MCP URL or authentication type invalidates previous registrations and deletes the app’s old user connections so their credentials cannot reach the new resource.
+- Clearing the OAuth client invalidates its registrations immediately. The old connection remains visible for reauthorization, and tools stay unavailable until the user consents again.
 - Connector egress ignores process-level proxy settings. Connection establishment is retried twice, covering only DNS/TCP/TLS handshakes; requests that were already written are never replayed. When one edge of an upstream gateway briefly serves an invalid certificate, the retry re-resolves and connects to another edge. If all attempts fail, the 502 response distinguishes TLS verification failures, connection failures, and timeouts, while authentication failures still surface as an authorization requirement.
 - Disabling an app immediately removes it from user catalogs and Runtime.
 - Administrators can replace or explicitly clear fixed provider headers; leaving the editor blank preserves the encrypted value.
@@ -106,6 +112,23 @@ The paths below use the default `API_PREFIX=/api`; replace `/api` with your depl
 - `/api/connector-runtime/token`: exchanges a normal cloud session for a least-privilege short token.
 - `/api/connector-runtime/tools` and `/call`: accept only connector JWTs and are used by the Executor MCP proxy.
 - `/api/mcp/connectors/sse`: dynamic MCP endpoint for Chat and cloud coding shells. Task tokens identify the caller; listing and invocation enforce visibility, authorization, and the allowlist. Without `X-Connector-App`, the default listing exposes only static apps; `X-Connector-Loading: lazy` requests the current user's authorized lazy compact entries. An app scope further restricts the surface to that app. Desktop coding tasks use the device-local `wegent_apps` proxy without duplicating the cloud endpoint.
+
+## Authorization precheck for external services
+
+External services can check a target user's OAuth grant before calling a Wegent content API. Use the Connector App slug, such as `dingtalk_docs` for DingTalk Docs or the configured slug for an administrator-published OAuth Connector.
+
+- `GET /api/external/connector-apps/{slug}/authorization` returns `slug` and `status`. The precheck reads the stored Wegent grant without contacting the provider.
+- `POST /api/external/connector-apps/{slug}/oauth/start` returns the same fields. A response with `authorization_required` also includes `authorize_url` and `expires_at` (Unix seconds). The link is valid for 10 minutes and uses the deployment's `FRONTEND_URL`, including the Web base path when applicable.
+
+| `status` | External service action |
+| --- | --- |
+| `authorized` | Continue to the content API. This includes grants that can still be renewed with a refresh token. |
+| `authorization_required` | Call the start endpoint and show the resulting link to the target user. |
+| `not_required` | Continue to the content API. This Connector does not require user OAuth. |
+
+Call both endpoints with `X-API-Key`. For service keys, set `wegent-username` to the target user derived from the external application's signed-in identity. A personal key acts as its owner. Unknown, disabled, and hidden Connectors return `404`. Both endpoints return `422` for Connectors configured to use Bearer or other non-OAuth credentials.
+
+The user opens the link, signs in to the bound Wegent account, and completes the provider's OAuth consent. Wegent stores the provider credentials. When the user returns, repeat the precheck and call the content API after receiving `authorized`. The precheck covers the Connector App OAuth grant. Legacy personal MCP URLs and individual document permissions are handled by their respective flows.
 
 ## Built-in DingTalk connector apps
 

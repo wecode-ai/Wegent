@@ -1,3 +1,5 @@
+import i18n from '@/i18n'
+import { withoutPersistentMode } from '@/lib/model-ui'
 import type { ProjectWithTasks, RuntimeWorkListResponse } from '@/types/api'
 import { findSelectableProject } from './workbenchRuntimeHelpers'
 import type {
@@ -53,7 +55,9 @@ export function getUpgradeStatusMessage(payload: DeviceUpgradeStatusPayload): st
 }
 
 export function getNewChatModelSelection(user: User | null): ModelSelectionConfig | null {
-  return user?.preferences?.wework_new_chat_model_selection ?? null
+  const selection = user?.preferences?.wework_new_chat_model_selection
+  if (selection?.options?.reasoning !== 'persistent') return selection ?? null
+  return { ...selection, options: withoutPersistentMode(selection.options) }
 }
 
 export function getRuntimeTaskChatScopeKey(address: RuntimeTaskAddress): string {
@@ -61,17 +65,14 @@ export function getRuntimeTaskChatScopeKey(address: RuntimeTaskAddress): string 
 }
 
 export function normalizeGuidanceError(error?: string | null) {
-  if (!error) return '引导发送失败'
-  if (error.includes('Chat Shell')) {
-    return '当前智能体不支持引导，请编辑后排队发送'
+  if (error?.includes('Chat Shell')) return i18n.t('operation_errors.guidance_unsupported')
+  if (error?.includes('Turn not found') || error?.includes('no active turn')) {
+    return i18n.t('operation_errors.guidance_turn_ended')
   }
-  if (error.includes('Turn not found') || error.includes('no active turn')) {
-    return '当前回复已结束，请编辑后重新发送'
+  if (error?.includes('Not connected') || error?.includes('连接未建立')) {
+    return i18n.t('operation_errors.disconnected')
   }
-  if (error.includes('Not connected') || error.includes('连接未建立')) {
-    return '连接未建立，请稍后重试'
-  }
-  return error
+  return i18n.t('operation_errors.guidance')
 }
 
 export function findFirstSelectableProject(

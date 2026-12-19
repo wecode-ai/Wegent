@@ -56,7 +56,9 @@ interface PackagedComponentManifest {
   schemaVersion: number
   appVersion: string
   channel?: string
-  components: Record<ManagedComponentId, PackagedComponent>
+  components: Record<Exclude<ManagedComponentId, 'codex'>, PackagedComponent> & {
+    codex?: PackagedComponent
+  }
 }
 
 interface RemoteComponent {
@@ -96,21 +98,38 @@ export interface ComponentPaths {
   weworkCorePlugins: string
   bundledPlugins: string
   executor: string
-  codex: string
+  codex?: string
   dws: string
-  contentSha256: Record<ManagedComponentId, string>
+  dwsSource: 'bundled' | 'managed'
+  contentSha256: Record<Exclude<ManagedComponentId, 'codex'>, string> & { codex?: string }
+}
+
+export interface ComponentCacheUsage {
+  directories: number
+  bytes: number
+  /** A stage or activation was in flight, so nothing was measured or removed. */
+  deferred?: boolean
+}
+
+interface SupersededBlob {
+  id: ManagedComponentId
+  archiveSha256: string
+  path: string
 }
 
 interface ResolvedComponent {
   id: ManagedComponentId
   path: string
+  executable?: string
   contentSha256: string
+  source: ComponentPaths['dwsSource']
 }
 
 export interface ComponentUpdateManagerOptions {
   resourcesRoot: string
   dataDirectory: string
   bundledComponentDirectory?: string
+  bundledPluginsCache?: string
   updateBaseUrl: string
   currentAppVersion: string
   platform?: NodeJS.Platform
@@ -120,6 +139,7 @@ export interface ComponentUpdateManagerOptions {
   log?: (event: Record<string, unknown>) => void
   validateExecutor?: (path: string) => Promise<void>
   deferBundledExecutorValidation?: boolean
+  allowUnavailableCodex?: boolean
   reportPreparation?: ComponentPreparationReporter
 }
 
@@ -127,6 +147,7 @@ export class ComponentUpdateManager {
   private readonly resourcesRoot: string
   private readonly root: string
   private readonly bundledRoot: string
+  private readonly bundledPluginsCache: string | undefined
   private readonly updateBaseUrl: string
   private readonly currentAppVersion: string
   private readonly platform: NodeJS.Platform
@@ -144,17 +165,20 @@ export class ComponentUpdateManager {
   private packaged: PackagedComponentManifest | null = null
   private readonly validateExecutor: (path: string) => Promise<void>
   private readonly deferBundledExecutorValidation: boolean
+  private readonly allowUnavailableCodex: boolean
   private readonly reportPreparation?: ComponentPreparationReporter
   private usingPackagedFallback = false
 
   constructor(options: ComponentUpdateManagerOptions) {
     this.validateExecutor = options.validateExecutor ?? (async () => undefined)
     this.deferBundledExecutorValidation = options.deferBundledExecutorValidation ?? false
+    this.allowUnavailableCodex = options.allowUnavailableCodex ?? false
     this.reportPreparation = options.reportPreparation
     this.log = event => options.log?.({ stageId: this.activeStage?.id, ...event })
     this.resourcesRoot = resolve(options.resourcesRoot)
     this.root = join(resolve(options.dataDirectory), 'managed-components')
     this.bundledRoot = resolve(options.bundledComponentDirectory ?? this.root)
+    this.bundledPluginsCache = options.bundledPluginsCache
     this.updateBaseUrl = options.updateBaseUrl.replace(/\/+$/, '')
     this.currentAppVersion = options.currentAppVersion
     this.platform = options.platform ?? process.platform
@@ -249,7 +273,7 @@ export class ComponentUpdateManager {
     const previous =
       state.previous?.appVersion === this.currentAppVersion ? state.previous : undefined
     // Never select an older executor that could mutate a newer on-disk layout.
-    await this.checkedPaths(await this.packagedManifest(), previous)
+    await this.checkedPaths(await this.packagedManifest(), previous, false)
     await this.writeState({
       schemaVersion: 1,
       ...(previous ? { current: previous } : {}),
@@ -259,9 +283,10 @@ export class ComponentUpdateManager {
 
   private async checkedPaths(
     packaged: PackagedComponentManifest,
-    current?: ComponentSet
+    current?: ComponentSet,
+    allowUnavailableCodex = this.allowUnavailableCodex
   ): Promise<ComponentPaths> {
-    const paths = await this.resolvePaths(packaged, current)
+    const paths = await this.resolvePaths(packaged, current, allowUnavailableCodex)
     await this.validateExecutor(paths.executor)
     return paths
   }
@@ -336,14 +361,17 @@ export class ComponentUpdateManager {
     const changed = MANAGED_COMPONENT_IDS.some(
       id =>
         remote.components[id].contentSha256 !==
-        (effective?.[id].contentSha256 ?? packaged.components[id].sha256)
+        (effective?.[id].contentSha256 ?? packaged.components[id]?.sha256)
     )
-    if (!changed && appVersion === this.currentAppVersion) return false
+    if (
+      !changed &&
+      appVersion === this.currentAppVersion &&
+      (!this.allowUnavailableCodex || (await this.resolveComponent('codex', packaged, current)))
+    )
+      return false
 
     const reusable = await this.resolveComponents(packaged, current)
-    const reusablePaths = Object.fromEntries(
-      reusable.map(component => [component.id, component.path])
-    ) as Record<ManagedComponentId, string>
+    const reusableComponents = new Map(reusable.map(component => [component.id, component]))
     const stagedComponents = {} as Record<ManagedComponentId, RemoteComponent>
 
     const downloads: Array<{ id: ManagedComponentId; component: RemoteComponent }> = []
@@ -351,13 +379,16 @@ export class ComponentUpdateManager {
       MANAGED_COMPONENT_IDS.map(async id => {
         const component = remote.components[id]
         const effectiveComponent = effective?.[id]
-        const expectedCurrentContentSha256 =
-          effectiveComponent?.contentSha256 ?? packaged.components[id].sha256
+        const reusable = reusableComponents.get(id)
         const reusesCurrentContent =
           appVersion === this.currentAppVersion &&
-          component.contentSha256 === expectedCurrentContentSha256
-        const reusableContentSha256 = await hashComponentPath(reusablePaths[id])
-        if (reusesCurrentContent || component.contentSha256 === reusableContentSha256) {
+          component.contentSha256 === reusable?.contentSha256
+        const reusableContentSha256 = reusable ? await hashComponentPath(reusable.path) : undefined
+        if (
+          reusable &&
+          reusableContentSha256 &&
+          (reusesCurrentContent || component.contentSha256 === reusableContentSha256)
+        ) {
           this.log({
             event: 'component-reused',
             id,
@@ -365,19 +396,19 @@ export class ComponentUpdateManager {
           })
           // Packaged binaries may have changed during signing or stripping.
           // Cache the installed bytes with their actual hash, independently of the app bundle.
-          const reusable =
+          const descriptor =
             effectiveComponent?.contentSha256 === reusableContentSha256
               ? effectiveComponent
               : await this.packagedComponentDescriptor(
-                  packaged.components[id].version,
-                  reusablePaths[id],
+                  component.version,
+                  reusable.path,
                   reusableContentSha256
                 )
           stagedComponents[id] = {
-            ...reusable,
+            ...descriptor,
             version: component.version,
           }
-          await this.ensureReusableComponent(id, stagedComponents[id], reusablePaths[id])
+          await this.ensureReusableComponent(id, stagedComponents[id], reusable.path)
         } else {
           const target = this.componentRoot(id, component.archiveSha256)
           const componentPath =
@@ -469,6 +500,7 @@ export class ComponentUpdateManager {
     }
     for (const id of MANAGED_COMPONENT_IDS) {
       const component = parsed.components?.[id]
+      if (!component && id === 'codex' && this.allowUnavailableCodex) continue
       if (
         !component ||
         !isText(component.version) ||
@@ -484,14 +516,19 @@ export class ComponentUpdateManager {
 
   private async resolvePaths(
     packaged: PackagedComponentManifest,
-    current?: ComponentSet
+    current?: ComponentSet,
+    allowUnavailableCodex = this.allowUnavailableCodex
   ): Promise<ComponentPaths> {
-    const resolved = await this.resolveComponents(packaged, current)
+    const resolved = await this.resolveComponents(packaged, current, allowUnavailableCodex)
     const paths = {} as Record<ManagedComponentId, string>
     const fingerprints = {} as Record<ManagedComponentId, string>
+    const sources = {} as Record<ManagedComponentId, ResolvedComponent['source']>
+    let codex: string | undefined
     for (const entry of resolved) {
       paths[entry.id] = entry.path
       fingerprints[entry.id] = entry.contentSha256
+      sources[entry.id] = entry.source
+      if (entry.id === 'codex') codex = entry.executable
     }
     this.reportPreparation?.('compose-core-plugins', 'started')
     const composedCorePlugins = await this.composeCorePlugins(
@@ -511,8 +548,9 @@ export class ComponentUpdateManager {
       weworkCorePlugins: composedCorePlugins,
       bundledPlugins: paths.bundledPlugins,
       executor: paths.executor,
-      codex: await this.resolveCodexBinary(paths.codex),
+      ...(codex ? { codex } : {}),
       dws: paths.dws,
+      dwsSource: sources.dws,
       contentSha256: fingerprints,
     }
   }
@@ -546,30 +584,60 @@ export class ComponentUpdateManager {
 
   private async resolveComponents(
     packaged: PackagedComponentManifest,
-    current?: ComponentSet
+    current?: ComponentSet,
+    allowUnavailableCodex = this.allowUnavailableCodex
   ): Promise<ResolvedComponent[]> {
-    return Promise.all(
-      MANAGED_COMPONENT_IDS.map(async id => {
-        const packagedComponent = packaged.components[id]
-        const active = current?.components[id]
-        const contentSha256 = active?.contentSha256 ?? packagedComponent.sha256
-        let path: string
-        if (!active) {
-          path = await this.packagedComponentPath(id, packagedComponent)
-        } else {
-          const root = this.componentRoot(id, active.archiveSha256)
-          const managedPath = active.entryPath === '.' ? root : join(root, active.entryPath)
-          if (await componentMatches(managedPath, active.contentSha256)) {
-            path = managedPath
-          } else if (active.contentSha256 === packagedComponent.sha256) {
-            path = await this.packagedComponentPath(id, packagedComponent)
-          } else {
-            throw new Error(`Managed component checksum mismatch: ${id}`)
-          }
-        }
-        return { id, path, contentSha256 }
-      })
+    const components = await Promise.all(
+      MANAGED_COMPONENT_IDS.map(id =>
+        this.resolveComponent(id, packaged, current, allowUnavailableCodex)
+      )
     )
+    return components.filter(component => component !== null)
+  }
+
+  private async resolveComponent(
+    id: ManagedComponentId,
+    packaged: PackagedComponentManifest,
+    current?: ComponentSet,
+    allowUnavailableCodex = this.allowUnavailableCodex
+  ): Promise<ResolvedComponent | null> {
+    const bundled = packaged.components[id]
+    const active = current?.components[id]
+    const optional = id === 'codex' && allowUnavailableCodex
+    if (!bundled && !active && optional) return null
+    try {
+      const component = await this.resolveComponentSource(id, bundled, active)
+      if (id === 'codex') component.executable = await this.resolveCodexBinary(component.path)
+      return component
+    } catch (error) {
+      if (!optional) throw error
+      this.log({ event: 'optional-component-unavailable', id, error: String(error) })
+      return null
+    }
+  }
+
+  private async resolveComponentSource(
+    id: ManagedComponentId,
+    bundled: PackagedComponent | undefined,
+    active: RemoteComponent | undefined
+  ): Promise<ResolvedComponent> {
+    if (active) {
+      const root = this.componentRoot(id, active.archiveSha256)
+      const path = active.entryPath === '.' ? root : join(root, active.entryPath)
+      if (await componentMatches(path, active.contentSha256)) {
+        return { id, path, contentSha256: active.contentSha256, source: 'managed' }
+      }
+      if (active.contentSha256 !== bundled?.sha256) {
+        throw new Error(`Managed component checksum mismatch: ${id}`)
+      }
+    }
+    if (!bundled) throw new Error(`Bundled component metadata is missing: ${id}`)
+    return {
+      id,
+      path: await this.packagedComponentPath(id, bundled),
+      contentSha256: bundled.sha256,
+      source: 'bundled',
+    }
   }
 
   private async packagedComponentPath(
@@ -579,7 +647,9 @@ export class ComponentUpdateManager {
     if (component.archive)
       return materializeBundledComponentArchive(
         this.resourcesRoot,
-        join(this.bundledRoot, 'packaged', id),
+        id === 'bundledPlugins' && this.bundledPluginsCache
+          ? this.bundledPluginsCache
+          : join(this.bundledRoot, 'packaged', id),
         component.archive,
         component.sha256,
         (step, status, details) =>
@@ -812,6 +882,115 @@ export class ComponentUpdateManager {
     const temporary = `${path}.${process.pid}.tmp`
     await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 })
     await rename(temporary, path)
+    // Reclaiming superseded blobs is best effort: the committed state is already
+    // durable, so a cleanup failure must never fail the transition that wrote it.
+    await this.pruneSupersededBlobs(state).catch(error => {
+      this.log({
+        event: 'component-blob-prune-failed',
+        reason: error instanceof Error ? error.message : String(error),
+      })
+    })
+  }
+
+  /**
+   * Component blobs are keyed by archive checksum, so every published version
+   * materializes a new directory and nothing else ever removes the old ones.
+   * They dominate the managed-component cache, so drop every blob the committed
+   * state no longer references while keeping the rollback set intact.
+   *
+   * Staging publishes its blob directories before it commits the pending
+   * reference, so a sweep racing it could delete a download that is about to be
+   * referenced. Activation has the same problem for the set that survives a
+   * trial, and it additionally runs on the startup path, where a large first
+   * sweep would stall the launch. Both settle later: confirmation and rollback
+   * write the authoritative set and reclaim from there.
+   */
+  private async pruneSupersededBlobs(state: ComponentState): Promise<void> {
+    if (this.activeStage || state.activationInProgress) return
+    for (const target of await this.supersededBlobs(state)) {
+      await rm(target.path, { recursive: true, force: true })
+      this.log({
+        event: 'component-blob-pruned',
+        id: target.id,
+        archiveSha256: target.archiveSha256,
+      })
+    }
+  }
+
+  private async supersededBlobs(state: ComponentState): Promise<SupersededBlob[]> {
+    const targets: SupersededBlob[] = []
+    for (const [id, keep] of retainedBlobs(state)) {
+      const directory = join(this.root, 'blobs', id)
+      let entries
+      try {
+        entries = await readdir(directory, { withFileTypes: true })
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+        throw error
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !isSha256(entry.name) || keep.has(entry.name)) continue
+        targets.push({ id, archiveSha256: entry.name, path: join(directory, entry.name) })
+      }
+    }
+    return targets
+  }
+
+  /**
+   * The targets a settled launch may reclaim, or `null` when a stage or an
+   * activation is in flight and nothing can be measured yet. `null` is distinct
+   * from an empty list so callers can report "not now" instead of "nothing here".
+   */
+  private async settledSupersededBlobs(): Promise<SupersededBlob[] | null> {
+    const state = await this.readState()
+    if (this.activeStage || state.activationInProgress) return null
+    return this.supersededBlobs(state)
+  }
+
+  /** What a sweep would reclaim right now, without removing anything. */
+  async componentCacheUsage(): Promise<ComponentCacheUsage> {
+    const targets = await this.settledSupersededBlobs()
+    if (!targets) return { directories: 0, bytes: 0, deferred: true }
+    let bytes = 0
+    for (const target of targets) bytes += await directoryBytes(target.path)
+    return { directories: targets.length, bytes }
+  }
+
+  /** Reclaim superseded component blobs. Safe to call from a settled launch. */
+  async pruneCache(): Promise<ComponentCacheUsage> {
+    const targets = await this.settledSupersededBlobs()
+    if (!targets) return { directories: 0, bytes: 0, deferred: true }
+    let bytes = 0
+    let directories = 0
+    let interrupted = false
+    for (const target of targets) {
+      // Selection happened once, so re-check the two things that could have
+      // changed since: a stage may have started, and a stage that reused this
+      // directory may have committed it to `pending`. Stop rather than guess.
+      if (this.activeStage) {
+        interrupted = true
+        break
+      }
+      if (
+        retainedBlobs(await this.readState())
+          .get(target.id)
+          ?.has(target.archiveSha256)
+      )
+        continue
+      const size = await directoryBytes(target.path)
+      await rm(target.path, { recursive: true, force: true })
+      this.log({
+        event: 'component-blob-pruned',
+        id: target.id,
+        archiveSha256: target.archiveSha256,
+      })
+      bytes += size
+      directories += 1
+    }
+    // Totals always cover what was actually removed. `deferred` marks a sweep
+    // that stopped early, so a caller can report it as unfinished instead of
+    // reading a small total as a completed cleanup.
+    return interrupted ? { directories, bytes, deferred: true } : { directories, bytes }
   }
 }
 
@@ -975,6 +1154,33 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isText(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
+}
+
+async function directoryBytes(path: string): Promise<number> {
+  let total = 0
+  for (const entry of await readdir(path, { withFileTypes: true })) {
+    const child = join(path, entry.name)
+    if (entry.isDirectory()) total += await directoryBytes(child)
+    else if (entry.isFile()) total += (await stat(child)).size
+  }
+  return total
+}
+
+function retainedBlobs(state: ComponentState): Map<ManagedComponentId, Set<string>> {
+  const retained = new Map<ManagedComponentId, Set<string>>()
+  for (const set of [state.current, state.previous, state.pending]) {
+    if (!set) continue
+    for (const [id, component] of Object.entries(set.components) as [
+      ManagedComponentId,
+      RemoteComponent,
+    ][]) {
+      if (!isSha256(component?.archiveSha256)) continue
+      const keep = retained.get(id) ?? new Set<string>()
+      keep.add(component.archiveSha256)
+      retained.set(id, keep)
+    }
+  }
+  return retained
 }
 
 function isSha256(value: unknown): value is string {

@@ -1,0 +1,3 @@
+- insert:
+    - id: wework-ui-collaboration-exp
+      name: '@wegent/dsh-ui-collaboration-exp'

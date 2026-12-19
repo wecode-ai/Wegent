@@ -7,6 +7,7 @@ import {
 } from './shared.mjs'
 import { ensureExperimentalFeaturesEnabled } from './preferences-automation-flows.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
+import { openIssueSection } from './issue-linked-tasks.mjs'
 import { reloadMainWindow } from './workspace-flows.mjs'
 import {
   assistantMessage,
@@ -113,6 +114,7 @@ export function createTaskDeliveryIssueRegression({
       assert.equal(newDeliveries.length, 1)
       const persisted = await rpc('deliveries.get', { delivery_id: newDeliveries[0].id })
       assert.equal(persisted.markdown, NOTES)
+      await openIssueSection(control, `${drawer} [data-testid="todo-detail-toggle-deliveries"]`)
       const entry = `${drawer} [data-testid="todo-detail-open-delivery-${newDeliveries[0].id}"]`
       await control.command('click', entry)
       await control.command('waitFor', `${CONTENT} [data-testid="todo-detail-delivery-panel"]`, {

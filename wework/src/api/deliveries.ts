@@ -3,6 +3,7 @@ import type { IssueAttachmentContext } from '@wegent/collaboration'
 import type { CollaborationAssignmentReceipt as IssueAssignmentReceipt } from '@wegent/collaboration'
 import type { RunnerSelection } from '@wegent/collaboration'
 import { deliveryUpdateForm } from '@wegent/collaboration'
+import { getClientRequestCache } from '@wegent/chat-core/request-cache'
 import { createIssueTaskBindingApi } from '@wegent/chat-core/issue-task-binding-api'
 import { ApiError, type HttpClient } from './http'
 import type { ProjectChatAgent } from './projectChatAgents'
@@ -21,6 +22,7 @@ import type {
   SkillRef,
 } from '@/types/api'
 import { saveBlobToDownloads } from '@/lib/blobDownload'
+import { gateRuntimeRequest, gateRuntimeResponse } from '@/e2e/runtime-transport-gates'
 
 export type { CollaborationAssignmentReceipt as IssueAssignmentReceipt } from '@wegent/collaboration'
 
@@ -48,6 +50,7 @@ export interface Delivery {
   status: 'draft' | 'delivered'
   created_at: string
   delivered_at: string | null
+  delivery_correlation_id?: string | null
   assets: DeliveryAsset[]
   fulfillments: DeliveryFulfillment[]
 }
@@ -135,6 +138,7 @@ export interface CloudLoopItem {
   created_by_user_id: number
   created_by_user_name?: string | null
   can_view_detail?: boolean
+  invited_only?: boolean
   can_edit?: boolean
   security_level?: 'open' | 'related'
   detail_loaded?: boolean
@@ -167,6 +171,7 @@ export interface CloudLoopItem {
     to_id: string | null
     to_name?: string | null
     action: 'assign' | 'reassign' | 'unassign'
+    redeliver?: boolean
     at: string
   }>
   status_history?: Array<{
@@ -333,6 +338,7 @@ export interface ProjectTaskAttachment extends CloudLoopItemAttachment {
 }
 
 export interface CloudProject {
+  leader_agent_id?: string | null
   board_views?: import('@wegent/collaboration').ProjectBoardViews | null
   id: CloudProjectId
   workspace_id?: string | null
@@ -702,6 +708,24 @@ export function createTaskTrackingMutationQueue() {
 
 export const enqueueTaskTrackingMutation = createTaskTrackingMutationQueue()
 
+function cloudProjectReadKey(projectId: CloudProjectIdInput) {
+  return `cloud-project:${projectId}`
+}
+
+export function readCloudProject(
+  client: HttpClient,
+  projectId: CloudProjectId
+): Promise<CloudProject> {
+  return getClientRequestCache(client).get(
+    cloudProjectReadKey(projectId),
+    () =>
+      client.get<CloudProject>(`/v1/cloud-projects/${encodeURIComponent(projectId)}`, {
+        cache: 'no-store',
+      }),
+    'in-flight'
+  )
+}
+
 export function createDeliveryApi(client: HttpClient) {
   const trackProjectTaskOnce = createProjectTaskTrackingSingleFlight()
   const pendingTrackedItems = new Map<string, CloudLoopItem>()
@@ -709,7 +733,10 @@ export function createDeliveryApi(client: HttpClient) {
   const api = {
     ...createIssueTaskBindingApi(client),
     listCloudProjects(): Promise<{ items: CloudProject[] }> {
-      return client.get('/v1/cloud-projects')
+      return client.get('/v1/cloud-projects', { cache: 'no-store' })
+    },
+    getCloudProject(projectId: CloudProjectId): Promise<CloudProject> {
+      return readCloudProject(client, projectId)
     },
     createCloudProject(data: {
       project_key?: string
@@ -750,6 +777,7 @@ export function createDeliveryApi(client: HttpClient) {
         default_issue_security?: 'open' | 'related'
         card_display?: CloudProject['card_display']
         board_config?: CloudProject['board_config']
+        leader_agent_id?: string | null
         board_views?: CloudProject['board_views']
         pull_request_automation?: CloudProject['pull_request_automation']
         workflow_definition?: CloudProject['workflow_definition']
@@ -787,10 +815,18 @@ export function createDeliveryApi(client: HttpClient) {
         version: number
       }
     ): Promise<CloudProject> {
-      return client.patch(`/v1/cloud-projects/${projectId}`, data)
+      const update =
+        data.leader_agent_id !== undefined
+          ? client.put<CloudProject>(`/v1/cloud-projects/${projectId}/leader-agent`, data)
+          : client.patch<CloudProject>(`/v1/cloud-projects/${projectId}`, data)
+      return update.finally(() =>
+        getClientRequestCache(client).invalidateKey(cloudProjectReadKey(projectId))
+      )
     },
     archiveCloudProject(projectId: CloudProjectIdInput, version: number): Promise<void> {
-      return client.delete(`/v1/cloud-projects/${projectId}?version=${version}`)
+      return client
+        .delete<void>(`/v1/cloud-projects/${projectId}?version=${version}`)
+        .finally(() => getClientRequestCache(client).invalidateKey(cloudProjectReadKey(projectId)))
     },
     listMyWork(options?: {
       cursor?: string
@@ -845,16 +881,36 @@ export function createDeliveryApi(client: HttpClient) {
     },
     getBoardSnapshot(projectId: CloudProjectIdInput): Promise<ProjectBoardSnapshot> {
       // Mutation generations must not wait on the browser cache lock for an older snapshot.
-      return client.get(`/v1/cloud-projects/${projectId}/board-snapshot`, { cache: 'no-store' })
+      const path = `/v1/cloud-projects/${projectId}/board-snapshot`
+      if (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true') {
+        return gateRuntimeRequest('deliveries.board_snapshot', {
+          project_id: String(projectId),
+        }).then(async () => {
+          const snapshot = await client.get<ProjectBoardSnapshot>(path, { cache: 'no-store' })
+          await gateRuntimeResponse(
+            'deliveries.board_snapshot',
+            { project_id: String(projectId) },
+            true
+          )
+          return snapshot
+        })
+      }
+      return client.get(path, { cache: 'no-store' })
     },
     listLoopItemExecutions(
       projectId: CloudProjectIdInput,
-      options: { agent_id?: string; status?: string; include_terminal?: boolean } = {}
+      options: {
+        agent_id?: string
+        status?: string
+        include_terminal?: boolean
+        loop_item_id?: string
+      } = {}
     ): Promise<{ items: CloudLoopItemExecution[] }> {
       const query = new URLSearchParams()
       if (options.agent_id) query.set('agent_id', options.agent_id)
       if (options.status) query.set('status', options.status)
       if (options.include_terminal) query.set('include_terminal', 'true')
+      if (options.loop_item_id) query.set('loop_item_id', options.loop_item_id)
       const suffix = query.toString() ? `?${query.toString()}` : ''
       return client
         .get<{
@@ -925,8 +981,12 @@ export function createDeliveryApi(client: HttpClient) {
     ): Promise<{ id: number; status: string }> {
       return client.post(`/v1/cloud-projects/${projectId}/executions/${executionId}/stop`)
     },
-    getLoopItem(itemId: string): Promise<CloudLoopItem> {
-      return client.get(`/v1/loop-items/${encodeURIComponent(itemId)}`)
+    async getLoopItem(itemId: string, projectId?: CloudProjectId): Promise<CloudLoopItem> {
+      const item = await client.get<CloudLoopItem>(`/v1/loop-items/${encodeURIComponent(itemId)}`)
+      if (projectId !== undefined && item.cloud_project_id !== projectId) {
+        throw new Error('Issue project does not match the request')
+      }
+      return item
     },
     async getIssueAssignmentReceipts(itemId: string): Promise<IssueAssignmentReceipt[]> {
       const response = await client.get<{ items: IssueAssignmentReceipt[] }>(
@@ -951,14 +1011,17 @@ export function createDeliveryApi(client: HttpClient) {
       activitySequence?: number,
       contentRevision?: number
     ): Promise<CloudLoopItem> {
-      const item = await client.post<CloudLoopItem>(
-        `/v1/loop-items/${encodeURIComponent(itemId)}/read`,
-        {
-          activity_sequence: activitySequence ?? null,
-          content_revision: contentRevision ?? null,
-        }
+      const { notifications_marked_read: marked, ...item } = await client.post<
+        CloudLoopItem & { notifications_marked_read?: number }
+      >(`/v1/loop-items/${encodeURIComponent(itemId)}/read`, {
+        activity_sequence: activitySequence ?? null,
+        content_revision: contentRevision ?? null,
+      })
+      window.dispatchEvent(
+        new CustomEvent('wework-notifications-changed', {
+          detail: { issueId: itemId, notificationsMarkedRead: marked },
+        })
       )
-      window.dispatchEvent(new Event('wework-notifications-changed'))
       return item
     },
     findLoopItemForTask(task: RuntimeTaskAddress): Promise<CloudLoopItem> {
@@ -966,10 +1029,16 @@ export function createDeliveryApi(client: HttpClient) {
       return client.get(`/v1/runtime-tasks/loop-item?${query.toString()}`)
     },
     findCloudContextForTask(task: RuntimeTaskAddress): Promise<CloudTaskContext> {
-      const query = new URLSearchParams({ device_id: task.deviceId, task_id: task.taskId })
-      return client.get(`/v1/runtime-tasks/cloud-context?${query.toString()}`, {
+      const params = { device_id: task.deviceId, task_id: task.taskId }
+      const query = new URLSearchParams(params)
+      const response = client.get<CloudTaskContext>(`/v1/runtime-tasks/cloud-context?${query}`, {
         expectedErrorStatuses: [404],
       })
+      if (import.meta.env.MODE !== 'e2e' && import.meta.env.VITE_WEWORK_E2E !== 'true')
+        return response
+      return response.then(context =>
+        gateRuntimeResponse('runtime_tasks.cloud_context', params, context)
+      )
     },
     getMilestonesCacheScope() {
       return client.getCacheScope?.() ?? client
@@ -1046,6 +1115,7 @@ export function createDeliveryApi(client: HttpClient) {
         version: number
         automation_rule_id?: string | null
         notify_assignee?: boolean
+        redeliver?: boolean
         position?: { beforeItemId: string | null }
       }
     ): Promise<CloudLoopItem> {

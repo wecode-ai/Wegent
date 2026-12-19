@@ -1,3 +1,4 @@
+import type { RuntimeTaskSnapshotIndex } from './RuntimeTaskSnapshotIndex'
 import type {
   RuntimeGoalStatus,
   RuntimeTaskAddress,
@@ -26,6 +27,7 @@ export interface RuntimeTaskLifecycleState {
   executionPhase: RuntimeTaskExecutionPhase
   turnPhase: RuntimeTaskTurnPhase
   turnOutcome: RuntimeTaskTurnOutcome
+  sendCancelled: boolean
   activeTurnId: string | null
   latestTurnId: string | null
   goalStatus: RuntimeGoalStatus | null
@@ -67,6 +69,7 @@ export interface RuntimeTaskLifecycleSnapshot {
     latestId: string | null
     outcome: RuntimeTaskTurnOutcome
   }
+  sendCancelled?: boolean
   goalStatus: RuntimeGoalStatus | null
   interactionStatus: RuntimeTaskInteractionStatus | null
   continuable: boolean
@@ -85,6 +88,7 @@ export type RuntimeTaskLifecycleEvent =
   | { type: 'send_accepted' }
   | { type: 'send_queued'; queuePosition?: number | null }
   | { type: 'send_rejected' }
+  | { type: 'pending_send_cancelled' }
   | { type: 'send_blocked_by_active_turn' }
   | { type: 'stop_requested' }
   | { type: 'stop_rejected' }
@@ -105,7 +109,7 @@ export type RuntimeTaskLifecycleEvent =
 
 export interface RuntimeTaskLifecycleStoreSnapshot {
   version: number
-  tasks: ReadonlyMap<string, RuntimeTaskLifecycleSnapshot>
+  tasks: RuntimeTaskSnapshotIndex<RuntimeTaskLifecycleSnapshot>
   runningTaskKeys: ReadonlySet<string>
   queuedTaskKeys: ReadonlySet<string>
   unreadTaskKeys: ReadonlySet<string>

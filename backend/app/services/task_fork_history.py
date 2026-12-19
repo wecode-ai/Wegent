@@ -14,7 +14,7 @@ from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
 from app.models.task import TaskResource
 from app.schemas.kind import Task
 from app.stores.tasks import subtask_store, task_store
-from app.stores.tasks.history_window import HistoryTaskWindow
+from app.stores.tasks.history_window import HistoryCursor, HistoryTaskWindow
 
 MAX_FORK_DEPTH = 50
 
@@ -53,9 +53,12 @@ class TaskForkHistoryResolver:
         statuses: Optional[Sequence[SubtaskStatus]] = None,
         roles: Optional[Sequence[SubtaskRole]] = None,
         summary_checkpoint_only: bool = False,
+        cursor: Optional[HistoryCursor] = None,
     ) -> list[ForkHistoryItem]:
         if limit is not None and limit <= 0:
             limit = None
+        if cursor is not None and limit is None:
+            raise ValueError("A history cursor requires a bounded window")
 
         lineage = self.resolve_lineage(
             db,
@@ -73,6 +76,7 @@ class TaskForkHistoryResolver:
                     before_message_id=self._node_before(
                         before_message_id, node.inherited_cutoff
                     ),
+                    cursor=cursor,
                 )
                 for node in lineage
                 if node.task.id is not None

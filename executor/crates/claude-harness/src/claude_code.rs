@@ -57,38 +57,40 @@ const DEFAULT_CLAUDE_SETTINGS_ENV: &[&str] = &[
     "ENABLE_TOOL_SEARCH",
 ];
 
+pub(crate) fn stream_prompt(spec: CommandSpec, prompt: &str) -> CommandSpec {
+    let query = text_prompt_query(prompt);
+    spec.arg("--input-format")
+        .arg("stream-json")
+        .stdin(format!("{query}\n"))
+}
+
+fn text_prompt_query(prompt: &str) -> Value {
+    json!({
+        "type":"user","session_id":"","message":{"role":"user","content":prompt},
+        "parent_tool_use_id":null
+    })
+}
+
 pub fn build_claude_command(
     request: &ExecutionRequest,
     binary: &str,
     launch: &ClaudeLaunchContext<'_>,
 ) -> CommandSpec {
-    let mut spec = CommandSpec::new(binary).arg("-p");
-    if let Some(query) = interactive_form_answer_query(request) {
-        spec = spec
-            .arg("--input-format")
-            .arg("stream-json")
-            .stdin(format!("{query}\n"));
-    } else if let Some(query) = claude_content_block_stdin_query(request) {
-        spec = spec
-            .arg("--input-format")
-            .arg("stream-json")
-            .stdin(format!("{query}\n"));
-    } else {
-        let prompt = claude_prompt_text(request);
-        spec = spec.arg("--input-format").arg("stream-json").stdin(format!(
-            "{}\n",
-            json!({
-                "type": "user",
-                "session_id": "",
-                "message": {
-                    "role": "user",
-                    "content": prompt
-                },
-                "parent_tool_use_id": null
-            })
-        ));
-    }
+    let input = interactive_form_answer_query(request).unwrap_or_else(|| {
+        let mut query = claude_content_block_stdin_query(request)
+            .unwrap_or_else(|| text_prompt_query(&claude_prompt_text(request)));
+        if let Some(id) = request.claude_input_id.as_deref() {
+            query["uuid"] = json!(id);
+        }
+        query.to_string()
+    });
+    let spec = CommandSpec::new(binary)
+        .arg("-p")
+        .arg("--input-format")
+        .arg("stream-json")
+        .stdin(format!("{input}\n"));
 
+    let approval = request.extra.get("claude_tool_approval") == Some(&Value::Bool(true));
     let mut spec = spec
         .arg("--output-format")
         .arg("stream-json")
@@ -97,7 +99,14 @@ pub fn build_claude_command(
         .arg("--disallowedTools")
         .arg("EnterWorktree")
         .arg("--permission-mode")
-        .arg(claude_permission_mode(request));
+        .arg(if approval {
+            "default"
+        } else {
+            claude_permission_mode(request)
+        });
+    if approval {
+        spec = spec.arg("--permission-prompt-tool").arg("stdio");
+    }
 
     if let Some(system_prompt) = execution_system_prompt(request, launch) {
         spec = spec.arg("--append-system-prompt").arg(system_prompt);
@@ -162,21 +171,15 @@ fn claude_prompt_text(request: &ExecutionRequest) -> String {
     }
 }
 
-fn claude_content_block_stdin_query(request: &ExecutionRequest) -> Option<String> {
+fn claude_content_block_stdin_query(request: &ExecutionRequest) -> Option<Value> {
     let prompt = claude_prompt_value(request);
     prompt.as_array()?;
     let anthropic_content = convert_openai_to_anthropic_content(&prompt);
     let query = create_multimodal_query(&anthropic_content);
-    query
-        .as_array()
-        .map(|messages| {
-            messages
-                .iter()
-                .map(Value::to_string)
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .filter(|value| !value.is_empty())
+    match query {
+        Value::Array(mut messages) if messages.len() == 1 => messages.pop(),
+        _ => None,
+    }
 }
 
 fn claude_prompt_value(request: &ExecutionRequest) -> Value {
@@ -456,14 +459,15 @@ pub fn claude_config_dir(
     request: &ExecutionRequest,
     _task_dir: Option<&PathBuf>,
 ) -> Option<PathBuf> {
-    wegent_native_home::instance_home::request_home(request).or_else(|| {
-        Some(
-            std::env::var_os("WEGENT_CLAUDE_HOME")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(home_claude_dir),
-        )
-    })
+    wegent_native_home::instance_home::request_home(request)
+        .or_else(|| Some(default_claude_config_dir()))
+}
+
+pub fn default_claude_config_dir() -> PathBuf {
+    std::env::var_os("WEGENT_CLAUDE_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(home_claude_dir)
 }
 
 fn claude_skills_dir(

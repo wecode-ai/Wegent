@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from knowledge_engine.services.document_service import DocumentService
+from knowledge_engine.storage.index_writes import IndexReplacement
 from shared.knowledge_module import (
     DocumentChunkMetadata,
     DocumentDeleteRequest,
@@ -26,10 +27,15 @@ class DocumentServiceIndexAdapter:
     """Index or delete chunks with this runtime's document service for one call."""
 
     def __init__(
-        self, *, document_service: DocumentService, embed_model: Any | None = None
+        self,
+        *,
+        document_service: DocumentService,
+        embed_model: Any | None = None,
+        replacement: IndexReplacement | None = None,
     ) -> None:
         self._document_service = document_service
         self._embed_model = embed_model
+        self._replacement = replacement
 
     async def index_chunks(
         self, *, metadata: DocumentChunkMetadata, request: DocumentIndexRequest
@@ -41,6 +47,7 @@ class DocumentServiceIndexAdapter:
             embed_model=self._embed_model,
             user_id=request.user_id,
             splitter_config=request.splitter_config,
+            replacement=self._replacement,
         )
 
     async def delete_document(

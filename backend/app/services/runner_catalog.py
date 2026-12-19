@@ -3,10 +3,12 @@
 import asyncio
 import logging
 
+from fastapi import HTTPException, status
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
+from app.models.loop_item_execution import LoopItemExecution
 from app.schemas.runner_routing import RunnerCatalog
 from app.services.cloud_projects.access import require_cloud_project_role
 from app.services.device.runtime_route import runtime_device_route_id
@@ -28,7 +30,7 @@ async def _refresh(device: Kind) -> RunnerCatalog:
         user_id=device.user_id,
         device_id=runtime_device_route_id(device),
         method="runtime.runner.catalog",
-        payload={},
+        payload={"backendReport": True},
         allow_app_device_catalog_reading=True,
     )
     if result.get("success") is False:
@@ -46,12 +48,27 @@ async def _refresh(device: Kind) -> RunnerCatalog:
 
 @trace_async("runner.catalog", tracer_name="backend")
 async def environment_catalog(
-    db: Session, user_id: int, project_id: str | None
+    db: Session,
+    user_id: int,
+    project_id: str | None,
+    device_id: str | None = None,
 ) -> list[dict]:
     if project_id:
         require_cloud_project_role(db, project_id, user_id)
     ids = visible_environment_ids(db, user_id, project_id)
     devices = db.query(Kind).filter(Kind.id.in_(ids), Kind.is_active.is_(True)).all()
+    if device_id:
+        devices = [
+            device
+            for device in devices
+            if str(device.id) == device_id
+            or runtime_device_route_id(device) == device_id
+        ]
+        if not devices:
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND,
+                "Execution environment not found",
+            )
     statuses = await execution_environment_statuses(devices)
     connected = [device for device in devices if statuses[device.id] == "online"]
     results = await asyncio.gather(
@@ -107,14 +124,15 @@ async def environment_catalog(
 
 
 @trace_async("runner.queue_diagnostics", tracer_name="backend")
-async def annotate_queue(db: Session, rows: list[dict]) -> None:
+async def annotate_queue(
+    db: Session, rows: list[dict], executions_by_id: dict[int, LoopItemExecution]
+) -> None:
     """Explain current waiting conditions without changing the persisted intent."""
-    from fastapi import HTTPException
-
-    from app.models.loop_item_execution import LoopItemExecution
     from app.schemas.runner_routing import ExecutionPolicy
+    from app.services.project_runner_grants import checked_offer
     from app.services.runner_routing import (
         _candidates,
+        _require_runner_access,
         automatic_execution,
         eligible_runner,
     )
@@ -122,14 +140,21 @@ async def annotate_queue(db: Session, rows: list[dict]) -> None:
     pending = {}
     devices_by_id = {}
     for row in rows:
-        execution = db.get(LoopItemExecution, row["id"])
-        if execution is None or not execution.uses_runner_routing:
+        execution = executions_by_id[row["id"]]
+        selection = execution.runtime_selection
+        snapshot = selection.get("runner_routing")
+        if not isinstance(snapshot, dict):
             continue
-        row["runner_routing"] = execution.runtime_selection
+        row["runner_routing"] = selection
         if execution.status != "queued":
             continue
-        snapshot = execution.runtime_selection["runner_routing"]
         try:
+            _require_runner_access(
+                db, execution.cloud_project_id, execution.assigner_user_id
+            )
+            offer = checked_offer(
+                db, execution.cloud_project_id, execution.agent_id, snapshot
+            )
             candidates = _candidates(
                 db,
                 ExecutionPolicy.model_validate(snapshot["execution_policy"]),
@@ -137,6 +162,7 @@ async def annotate_queue(db: Session, rows: list[dict]) -> None:
                 execution.assigner_user_id,
                 execution.agent_id,
                 automatic=automatic_execution(execution),
+                offered_device=offer,
             )
             candidates = [
                 device

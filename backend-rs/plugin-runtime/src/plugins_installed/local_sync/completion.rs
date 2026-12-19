@@ -1,5 +1,6 @@
 //! Materialize successful Native HTTP execution without another Socket round trip.
 use super::*;
+use crate::auth::SessionUser;
 use crate::plugins_installed::{
     plugin_sync_protocol, record_sync_result,
     write_coordination::{PluginWriteLease, business_revision},
@@ -37,9 +38,10 @@ async fn complete(
     validate(body.protocol_version, &body.instance_id)?;
     let mysql = state.mysql.clone();
     let redis = state.redis.clone();
-    crate::plugins_installed::write_coordination::complete_plugin_write(async move {
-        record(&mysql, redis.as_ref(), i64::from(user.id), body.completion).await
-    })
+    crate::plugins_installed::write_coordination::complete_plugin_write(
+        &state.write_tracker,
+        async move { record(&mysql, redis.as_ref(), i64::from(user.id), body.completion).await },
+    )
     .await
     .map_err(map_error)
 }
@@ -124,7 +126,12 @@ pub async fn record_until<M: Mysql, R: Redis + Sync>(
             .as_i64()
             .filter(|id| *id > 0)
             .ok_or_else(|| coordination_error("INVALID_LOCAL_COMPLETION"))?;
-        if !seen.insert(id) || !matches!(item["status"].as_str(), Some("synced" | "removed")) {
+        if !seen.insert(id)
+            || !matches!(
+                item["status"].as_str(),
+                Some("synced" | "source_preserved" | "removed")
+            )
+        {
             return Err(coordination_error("INVALID_LOCAL_COMPLETION"));
         }
     }
@@ -200,13 +207,18 @@ async fn record_one<M: Mysql, R: Redis + Sync>(
             };
             let revision = business_revision(&installed.json.0.to_value())?;
             if completion.installed_revisions.get(&id) != Some(&revision)
-                || installed.is_active != (item["status"] == "synced")
+                || installed.is_active != (item["status"] != "removed")
             {
                 tracing::info!(user_id, installed_id=id, device_id, generation=completion.generation,
                     expected_revision=?completion.installed_revisions.get(&id), current_revision=revision,
                     active=installed.is_active, status=?item["status"].as_str(),
                     "Local plugin completion superseded by current intent");
                 return Ok(false);
+            }
+            if item["status"] == "source_preserved" &&
+                (!crate::plugins_installed::personal_source::valid_source(&item["source"]) ||
+                 !crate::plugins_installed::personal_source::owned_install(&mut query, user_id, &installed.json.0.to_value()).await?) {
+                return Err(coordination_error("INVALID_LOCAL_COMPLETION"));
             }
             let state = plugin_sync_protocol::lock_plugin_sync_state(&mut query, user_id).await?;
             let watermark = plugin_sync_protocol::plugin_snapshot_watermark(&state.json, device_id, id);
@@ -222,7 +234,7 @@ async fn record_one<M: Mysql, R: Redis + Sync>(
                 ).await?;
                 let release = installed.json.0.to_value()["spec"]["releaseId"].as_i64().unwrap_or(0);
                 let matches = if installed.is_active {
-                    row.is_some_and(|row| row.state == "installed" && row.actual_release_id == release && row.desired_release_id == release)
+                    row.is_some_and(|row| row.desired_release_id == release && if item["status"] == "source_preserved" { row.state == "source" && row.actual_release_id == 0 } else { row.state == "installed" && row.actual_release_id == release })
                 } else { row.is_none() };
                 if matches && !has_legacy_device_rows(&mut query, user_id, device_id, id).await? {
                     return Ok(true);
@@ -233,8 +245,10 @@ async fn record_one<M: Mysql, R: Redis + Sync>(
             }
             let mut result = record_sync_result::SyncResult::from_ack(device_id, &completion.result);
             result.plugins = vec![record_sync_result::SyncItem::from_value(item)];
+            // Advance the per-plugin revision before touching the shared account
+            // PluginSyncState row so a blocked plugin row cannot starve peers.
+            lease.commit_plugin_revisions(&mut *query, revisions).await?;
             record_sync_result::record_local_completion(&mut query, user_id, &installed, &result, completion.generation, &state, &lease).await?;
-            lease.commit_plugin_revisions(tx, revisions).await?;
             Ok(true)
         },
     )).await.unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")));
@@ -277,8 +291,8 @@ async fn device_aliases<Q: MysqlQuery>(
     device_id: &str,
 ) -> MysqlResult<Vec<String>> {
     use crate::device_identity::{
-        DeviceKindRow, KINDS_DEVICE_QUERY, unambiguous_device_identity_ids,
+        DeviceKindRow, kinds_device_query, unambiguous_device_identity_ids,
     };
-    let devices: Vec<DeviceKindRow> = query.fetch_all(KINDS_DEVICE_QUERY, (user_id,)).await?;
+    let devices: Vec<DeviceKindRow> = query.fetch_all(&kinds_device_query(user_id), ()).await?;
     Ok(unambiguous_device_identity_ids(&devices, device_id))
 }

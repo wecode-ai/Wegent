@@ -6,6 +6,8 @@ sidebar_position: 39
 
 Wework can start an isolated development verification session so an AI can operate and assert against the real Electron application. It reuses the desktop E2E WebView control channel, never drives an external Chrome window, and does not attach to a developer's everyday Wework window.
 
+Use `pnpm --filter wework wework:control` to operate the isolated Electron app. The existing `ai:verify` command uses the same script and sessions.
+
 ## Idle Executor request regression
 
 `idle-executor-requests` uses isolated real Electron and Executor instances with no tasks and no cloud connection. It reuses the shared runner's initial telemetry refusal, reloads the main window, and observes requests. Worktree capability discovery, telemetry configuration, and the shared SSE subscription must each occur once after reload. Foreground and close-to-background observation windows each last 6.5 seconds, crossing the five-second poll interval: pending-interaction discovery and Runtime identity checks must continue, without full task-catalog polling or repeated startup configuration. Known asynchronous bootstrap requests, such as plugin initialization, may finish; a fixed delay is not used to infer startup readiness.
@@ -70,10 +72,10 @@ The process-level protocol regression in `executor/tests/codex_app_server_contra
 
 ## Start a session
 
-During builds, `prepare-codex-binary.mjs` downloads the locked version through native Node HTTP/HTTPS streams, follows redirects, and removes failed temporary files. Archives are extracted for use only after integrity verification. The download stream does not depend on the Undici parser used by Node's built-in Fetch, avoiding parser crashes that terminate the build process.
+During builds, `prepare-codex-binary.mjs` downloads the locked version with Undici streams, follows redirects, enforces connect, response-header, and response-body timeouts, and honors the `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` environment variables. Failed retries remove temporary files; archives are extracted for use only after integrity verification.
 
 ```bash
-pnpm --filter wework ai:verify start
+pnpm --filter wework wework:control start
 ```
 
 The command prints a session file path and a local control URL. It creates a separate Executor Home, projects directory, device ID, IPC socket, Electron app-data namespace, and diagnostics directory, then starts real Electron from the source application directory. Tasks, projects, application data, and the single-instance lock are not shared with release or other verification sessions. Logs are stored in `wework/test-results/ai-verify/<run-id>/`.
@@ -103,27 +105,27 @@ Pass the session path returned by `start` to every later command. Prefer stable 
 After Issue creation, finding the record in the API list does not prove that its detail UI has rendered. The shared `createAndAssignCloudIssue` flow uses `clickWhenEnabled` to wait for the detail assignee control to appear and become enabled before clicking, within the default step timeout. API persistence cannot substitute for control readiness; delays and reruns must not hide the race.
 
 ```bash
-pnpm --filter wework ai:verify snapshot --session /path/to/session.json
-pnpm --filter wework ai:verify fill --session /path/to/session.json \
+pnpm --filter wework wework:control snapshot --session /path/to/session.json
+pnpm --filter wework wework:control fill --session /path/to/session.json \
   --selector '[data-testid="chat-message-input"]' --value 'verification text'
-pnpm --filter wework ai:verify click --session /path/to/session.json \
+pnpm --filter wework wework:control click --session /path/to/session.json \
   --selector '[data-testid="send-message-button"]'
-pnpm --filter wework ai:verify wait-for --session /path/to/session.json \
+pnpm --filter wework wework:control wait-for --session /path/to/session.json \
   --selector '[data-testid="message-assistant"]' --text 'Complete'
-pnpm --filter wework ai:verify stop --session /path/to/session.json
+pnpm --filter wework wework:control stop --session /path/to/session.json
 ```
 
 Supported operations are `snapshot`, `text`, `click`, `fill`, `press`, `wait-for`, `status`, and `stop`. Commands return structured JSON and exit non-zero when the WebView is unavailable, an element is missing, or an assertion times out.
 
 ## Security boundary
 
-The controller listens only on `127.0.0.1` and creates a single-use Bearer token per session. The Vite environment enables the channel only for the development instance started by `ai:verify start`; normal development and production builds do not expose it. The session file contains the token, so treat it as short-lived local credential and never commit or share it.
+The controller listens only on `127.0.0.1` and creates a single-use Bearer token per session. The Vite environment enables the channel only for the development instance started by `wework:control start`; normal development and production builds do not expose it. The session file contains the token, so treat it as short-lived local credential and never commit or share it.
 
 ## Control protocol
 
 After startup, the WebView calls `/ready` and then short-polls `/commands`. The controller immediately returns `204` when the queue is empty; the WebView briefly throttles through `/control-tick` before polling again. After receiving a command, the WebView calls `/started` and `/results` in order to acknowledge execution and submit the final result.
 
-`ai:verify` and desktop E2E share this protocol, so endpoint and polling semantics must remain aligned when either side changes. Do not convert `/commands` to long polling: it conflicts with the WebView control loop, leaves later commands queued, and surfaces as repeated timeouts. The controller must also remove a timed-out command from the queue so a later poll cannot execute stale work.
+`wework:control` and desktop E2E share this protocol, so endpoint and polling semantics must remain aligned when either side changes. Do not convert `/commands` to long polling: it conflicts with the WebView control loop, leaves later commands queued, and surfaces as repeated timeouts. The controller must also remove a timed-out command from the queue so a later poll cannot execute stale work.
 
 ## Native application menu refresh
 
@@ -164,10 +166,10 @@ An AI should start with `snapshot` to confirm the route and available `data-test
 To keep a video of the verification steps, put FFmpeg with `libx264` on PATH. Use `start --record true` to begin recording when the main window is ready. The first frame is captured before the session path is returned. For an existing session, use `record-start` to begin a clip and `record-stop` to finish it. You can start another clip as needed.
 
 ```bash
-pnpm --filter wework ai:verify start --record true
-pnpm --filter wework ai:verify record-stop --session SESSION
-pnpm --filter wework ai:verify record-start --session SESSION
-pnpm --filter wework ai:verify stop --session SESSION
+pnpm --filter wework wework:control start --record true
+pnpm --filter wework wework:control record-stop --session SESSION
+pnpm --filter wework wework:control record-start --session SESSION
+pnpm --filter wework wework:control stop --session SESSION
 ```
 
 `record-stop` saves the video and prints its path. If recording is still active, `stop` saves the video before closing the session and prints the video path. Each clip is a separate MP4 in its session directory under `wework/test-results/ai-verify/`. If frame capture fails mid-recording, the recorder finalizes the frames already captured and reports the saved path with the error.
@@ -179,14 +181,14 @@ Recording samples the isolated Electron main window at five frames per second, i
 Isolated verification instances expose authenticated CDP through the Electron main process. Commands remain available while the renderer is paused at a breakpoint. Ordinary application instances do not register this endpoint. Enumerate targets and substitute a returned `id` for `ID`:
 
 ```bash
-pnpm --filter wework ai:verify start
-pnpm --filter wework ai:verify devtools --session SESSION --value '{"action":"targets"}'
-pnpm --filter wework ai:verify devtools --session SESSION --value '{"action":"command","target":ID,"method":"Schema.getDomains"}'
-pnpm --filter wework ai:verify performance-start --session SESSION --target ID
+pnpm --filter wework wework:control start
+pnpm --filter wework wework:control devtools --session SESSION --value '{"action":"targets"}'
+pnpm --filter wework wework:control devtools --session SESSION --value '{"action":"command","target":ID,"method":"Schema.getDomains"}'
+pnpm --filter wework wework:control performance-start --session SESSION --target ID
 # Reproduce the interaction using existing click, fill, press and wait-for commands.
-pnpm --filter wework ai:verify performance-stop --session SESSION --target ID --output report.json
-pnpm --filter wework ai:verify devtools --session SESSION --value '{"action":"detach","target":ID}'
-pnpm --filter wework ai:verify stop --session SESSION
+pnpm --filter wework wework:control performance-stop --session SESSION --target ID --output report.json
+pnpm --filter wework wework:control devtools --session SESSION --value '{"action":"detach","target":ID}'
+pnpm --filter wework wework:control stop --session SESSION
 ```
 
 The `devtools` command accepts any `Domain.command` supported by the instance, `params`, and an optional child `sessionId`. There is no domain allowlist. Use Network response bodies and request data, Runtime object properties, Debugger sources and breakpoints, DOM, CSS, HeapProfiler, Tracing, or other CDP domains directly. Obtain worker/frame sessions through `Target.setAutoAttach` or `Target.attachToTarget`. Availability depends on the bundled Chromium/Electron version; this transport does not implement the DevTools panel UI or its extensions. See the [Electron Debugger API](https://www.electronjs.org/docs/latest/api/debugger).
@@ -194,9 +196,9 @@ The `devtools` command accepts any `Domain.command` supported by the instance, `
 Use `--file request.json` for JSON input and `--output result.json` for large responses. Enable the desired domains, then read protocol events with a non-destructive cursor:
 
 ```bash
-pnpm --filter wework ai:verify devtools --session SESSION --value '{"action":"command","target":ID,"method":"Network.enable"}'
-pnpm --filter wework ai:verify devtools --session SESSION --value '{"action":"command","target":ID,"method":"Runtime.enable"}'
-pnpm --filter wework ai:verify devtools --session SESSION --value '{"action":"events","target":ID,"after":0,"limit":1000}' --output events.json
+pnpm --filter wework wework:control devtools --session SESSION --value '{"action":"command","target":ID,"method":"Network.enable"}'
+pnpm --filter wework wework:control devtools --session SESSION --value '{"action":"command","target":ID,"method":"Runtime.enable"}'
+pnpm --filter wework wework:control devtools --session SESSION --value '{"action":"events","target":ID,"after":0,"limit":1000}' --output events.json
 ```
 
 Pass `next` as the next `after`; `latest` identifies the current end. Each target retains up to 20,000 events or 32 MiB. `lost` reports events evicted since the supplied cursor. Drain frequently for high-volume capture. For large traces, use `Tracing.start` with `ReturnAsStream`, followed by `IO.read` and `IO.close`. Unexpected detachment retains buffered events and the `Inspector.detached` reason; explicitly detach before reconnecting. Opening the target's DevTools panel may detach Electron's debugger.
@@ -237,12 +239,15 @@ pnpm --filter wework profile:renderer --processes
 ```
 
 - `--check` fails at idle CPU ≥ 3%, single-task CPU ≥ 15%, ten-concurrent-task CPU ≥ 20%, a main-thread task containing a turn update ≥ 100 ms, or sampled peak JS heap ≥ 200 MB (200,000,000 bytes). With no argument, the command reports measurements. CPU is cumulative CPU time across the isolated window renderer PIDs divided by elapsed wall time, with 100% representing one logical core. The idle window is about seven seconds. The task CPU window runs from the start of the model response until the last chunk is visible. The benchmark samples V8 used heap every second without forcing GC.
+- The same windows independently gate the desktop Executor main process. Idle, single-task streaming and ten-task concurrent CPU must stay below 1.5%, 5% and 10%, respectively. The concurrent gate takes the maximum of both phase averages and their peaks over windows of at least ten seconds. The report includes `executorPid`, cumulative `executorSeconds` at each endpoint, and `executorConcurrentCpuPercent`.
+- The project refresh scenario seeds the isolated database to 2,633 Issues. The benchmark calls `todos.list` three times while ten bound tasks run. Each refresh must return all ten in-progress Issues without reconciling bindings inside the request. Each refresh can execute at most 6 SQLite statements and 10,568 virtual machine instructions.
 - The benchmark loads 257 synthetic saved tasks. The concurrent phase loads a local project with 480 Issues, including 20 open Issues, and starts ten real Codex tasks. The foreground task first executes 180 read-only commands through the test model to build its tool history. Measurement starts once all ten tasks reach the test model. The foreground task and three background tasks execute another 40 read-only commands in batches while the conversation is active. The test model also streams 765 reasoning summary deltas through the Responses protocol over approximately 39 seconds. The run updates a Goal in the foreground conversation, then switches to Pending, scrolls the list, and updates three background Goals. The report records the phase averages, the highest CPU across sampled windows of at least ten seconds, and the window presentation state. The 20% limit applies to the highest concurrent result.
 - Turn update observation starts before submission and includes the started and settled `runtime.turn.updated` snapshots for the same task. The report's `turnUpdates` records the time of each update and the duration of the Chromium main-thread long task containing it. A duration of 0 means the update fell below Chromium's 50 ms long-task reporting threshold.
 - For an over-budget turn update, use `turnUpdates.frame.scripts` to identify scripts in the long frame, then use CPU sample stacks to identify the event subscriber. Reply prediction task updates and single-entry cache changes revalidate only the affected prediction.
 - Conversation panes subscribe to the current task's lifecycle and retarget when the task changes. The sidebar skips rerendering when its inputs are unchanged, and reorder handles translate their accessible names when the label or language changes.
 - Project sidebars reuse the lifecycle keys for their current task list. Notification and shared Issue question polling keep existing inbox snapshots when their contents are unchanged, avoiding idle rerenders.
 - `--capture` uses the existing performance recording and writes `renderer-performance.json` and raw evidence. The `caller` field on native frames identifies JavaScript that triggered work such as layout. Recording requests a 100 µs V8 sampling interval and marks the idle and both concurrent measurement windows in the trace. Recording adds overhead. Run `--check` separately to verify the limits. All modes save `renderer-threshold-measurements.json` in the test directory printed in the console.
+- The `--check` report's `singleTaskWindow` records user and system CPU counters, system load, and Chromium performance metrics at the measurement boundaries. After a failed performance check, CI runs `--capture --thread-timing` separately with the same packaged app so V8 sampling overhead stays in the diagnostic run. The `renderer-performance-timing.json` artifact records single-task window markers, thread names, and timings for selected events. The `dur` field records wall time, and `tdur` records thread CPU time when available. The `--check` result determines whether the CI gate passes.
 - `--history` completes 16 persisted conversations in sequence and samples the heap after each one, then starts the benchmark task in the same renderer. It uses reproducible test model responses. `historicalTasks` records the conversation count in the report.
 - `--processes` records app process snapshots while idle, mid-stream, and after completion. Inspect `processSamples` for the main process, renderer, GPU, executor, and child processes. The snapshots report OS or Electron CPU samples. Run `--check` separately for threshold verification. Shared memory pages may appear in multiple per-process measurements.
 - To investigate a heap peak, identify the operation from the phase in `heapSamples`. If the heap drops quickly after natural GC, use Allocation sampling in Chromium's Memory panel to find call stacks allocating short-lived objects. Rerun the threshold check with allocation sampling disabled.
@@ -272,7 +277,7 @@ Interpret CPU samples, HTML parsing duration and process memory separately. Heap
 
 ## PR-scoped Bombadil exploration
 
-Use Bombadil 0.7.10 on macOS ARM64 or Linux and set BOMBADIL_BIN to its executable. Preview selection with `pnpm --filter wework ai:verify bombadil --base origin/main --plan true`. Run the same command without --plan, with `--seconds 30`, or explicitly select `--suite appearance` or `--suite workbench`. Obtain the binary from https://github.com/antithesishq/bombadil/releases/tag/v0.7.10.
+Use Bombadil 0.7.10 on macOS ARM64 or Linux and set BOMBADIL_BIN to its executable. Preview selection with `pnpm --filter wework wework:control bombadil --base origin/main --plan true`. Run the same command without --plan, with `--seconds 30`, or explicitly select `--suite appearance` or `--suite workbench`. Obtain the binary from https://github.com/antithesishq/bombadil/releases/tag/v0.7.10.
 
 The base plan uses committed merge-base-to-HEAD paths, including deletions and both sides of renames. Uncommitted work requires an explicit suite. The map in scripts/ai-verify-bombadil.mjs selects appearance changes, workbench/chat/tab changes, and both suites for shared UI or host changes. Unmapped Wework/packages paths are reported as coverage gaps and prevent automatic execution from claiming a pass. Extend the specification and map for new features. Selection is candidate coverage, not correctness evidence.
 

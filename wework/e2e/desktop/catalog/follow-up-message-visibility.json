@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 77100,
   "scenario": "./scenarios/follow-up-message-visibility.scenario.mjs",
   "scenarioOnly": true,

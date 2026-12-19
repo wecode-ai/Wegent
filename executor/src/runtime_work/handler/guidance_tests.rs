@@ -63,8 +63,12 @@ async fn async_question_guidance_accepts_one_reply_before_native_history_catches
     let requests = fs::read_to_string(root.join("requests.jsonl")).unwrap();
     fs::remove_dir_all(root).unwrap();
     assert_eq!(rejected["accepted"], false);
-    assert_eq!(first.unwrap()["accepted"], true);
-    assert_eq!(second.unwrap_err().code, "stale_request_user_input");
+    let (accepted, duplicate) = match (first, second) {
+        (Ok(reply), Err(error)) | (Err(error), Ok(reply)) => (reply, error),
+        results => panic!("expected exactly one successful reply, got {results:?}"),
+    };
+    assert_eq!(accepted["accepted"], true);
+    assert_eq!(duplicate.code, "stale_request_user_input");
     assert_eq!(remembered.as_object().unwrap().len(), 1);
     assert_eq!(
         requests
@@ -143,10 +147,20 @@ async fn guidance_uses_native_continuation_after_local_request_finishes() {
     assert_eq!(result["turnId"], "turn-2");
     assert_eq!(result["guidanceId"], "guide-2");
     assert!(!handler.is_active_local_task("task-1"));
-    assert_eq!(
-        handler.local_task_link("task-1").unwrap().execution_state,
-        before
-    );
+    let link = handler.local_task_link("task-1").unwrap();
+    let mut after = link.execution_state.clone();
+    // Recording the guidance presentation advances the snapshot revision, which
+    // versions task metadata as well as native turn progress.
+    if let (Some(after), Some(before)) = (after.as_mut(), before.as_ref()) {
+        after.revision = before.revision.clone();
+    }
+    assert_eq!(after, before);
+    assert!(link.runtime_handle["userMessagePresentations"]
+        .as_array()
+        .is_some_and(|presentations| presentations.iter().any(|presentation| {
+            presentation["clientUserMessageId"] == "guide-2"
+                && presentation["runtimeGuidance"] == true
+        })));
     handler
         .codex_app_server
         .request("test/stop", json!({}))
@@ -198,7 +212,21 @@ fn obsolete_start_receipt_cannot_bind_a_replacement_request() {
     let obsolete = start_test_execution(&handler, "task-1");
     let current = start_test_execution(&handler, "task-1");
     let before = handler.local_task_link("task-1").unwrap().execution_state;
-    handler.bind_native_turn_start("task-1", &request, obsolete, "thread-1", "old-turn");
+    // A stale callback must reject its generation without waiting for the task index.
+    let (done, rejected) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let result = handler.store.read_loaded_task("task-1", |_| {
+            scope.spawn(|| {
+                handler
+                    .bind_native_turn_start("task-1", &request, obsolete, "thread-1", "old-turn");
+                done.send(()).unwrap();
+            });
+            rejected.recv_timeout(std::time::Duration::from_secs(2))
+        });
+        result
+            .unwrap()
+            .expect("stale turn start waited for the task index");
+    });
     assert_eq!(
         handler.local_task_link("task-1").unwrap().execution_state,
         before

@@ -209,7 +209,7 @@ impl LocalTaskStore {
                 .as_object_mut()
                 .unwrap()
                 .retain(|key, value| key != "version" && key != "tag_change" && !value.is_null());
-            if !fields.as_object().unwrap().is_empty() {
+            if input.leader_agent_id.is_some() || !fields.as_object().unwrap().is_empty() {
                 return Err(TaskRuntimeError::Invalid(
                     "Tag changes cannot be combined with other project updates".into(),
                 ));
@@ -231,6 +231,32 @@ impl LocalTaskStore {
         }
         let provider = task_provider(&project)?;
         let mut metadata = project.metadata;
+        if let Some(leader) = input.leader_agent_id {
+            if let Some(agent_id) = &leader {
+                let active = transaction.query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM loop_items
+                        WHERE id=?1 AND resource_type='chat_agent' AND deleted_at IS NULL
+                          AND status='active' AND (cloud_project_id=?2 OR (
+                              cloud_project_id=?3 AND EXISTS(
+                                  SELECT 1 FROM loop_items
+                                  WHERE id='project-team:' || json_array(?2,?1)
+                                    AND resource_type='project_team_binding'
+                                    AND status='active' AND deleted_at IS NULL
+                              )
+                          ))
+                    )",
+                    params![agent_id, project_id, DEFAULT_WORK_ITEM_PROJECT_ID],
+                    |row| row.get::<_, bool>(0),
+                )?;
+                if !active {
+                    return Err(TaskRuntimeError::Invalid(
+                        "Project leader must be an active agent in this project".into(),
+                    ));
+                }
+            }
+            metadata["leader_agent_id"] = json!(leader);
+        }
         if let Some(tags) = input.tags {
             crate::task_runtime::tagging::validate_tags(&tags)?;
             metadata["tags"] = json!(tags);
@@ -263,6 +289,12 @@ impl LocalTaskStore {
             metadata["workflow_definition"] = workflow_definition;
         }
         if let Some(collaboration_groups) = input.collaboration_groups {
+            personal_team_project::protect_update(
+                &transaction,
+                project_id,
+                &metadata["collaboration_groups"],
+                &collaboration_groups,
+            )?;
             let previous: std::collections::HashSet<&str> = metadata["collaboration_groups"]
                 .as_array()
                 .into_iter()

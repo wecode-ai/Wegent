@@ -7,6 +7,8 @@ import { clickMacosNativeDecision, clickNativeDecision } from './native-plugin-a
 import { waitForValue } from './workspace-agent-setup.mjs'
 
 const execute = promisify(execFile)
+// Replays can open a recovery host from before the startup notice was renamed.
+const RESTORE_LABELS = ['Restore data', '恢复数据', 'Restore and roll back', '恢复并回退']
 
 /** Confirm snapshot recovery through the real native dialog after the failed trial. */
 export async function confirmUpgradeRecovery(root, timeoutMs) {
@@ -27,7 +29,7 @@ export async function confirmUpgradeRecovery(root, timeoutMs) {
     await clickNativeDecision(pid, true, new AbortController().signal, undefined, {
       focus: true,
       titles: ['Wework', 'WeWork'],
-      labels: ['Restore and roll back', '恢复并回退'],
+      labels: RESTORE_LABELS,
     })
     console.log('[upgrade-e2e] Explicitly confirmed native snapshot restoration')
     return
@@ -70,6 +72,6 @@ JSON.stringify(matches)
     'The failed trial did not open its native recovery host',
     timeoutMs
   )
-  await clickMacosNativeDecision(pid, ['Restore and roll back', '恢复并回退'], { timeout: 12_000 })
+  await clickMacosNativeDecision(pid, RESTORE_LABELS, { timeout: 12_000 })
   console.log('[upgrade-e2e] Explicitly confirmed snapshot restoration in the native dialog')
 }

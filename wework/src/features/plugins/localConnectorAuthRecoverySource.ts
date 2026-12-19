@@ -1,7 +1,10 @@
 import { isLocalConnectorPluginUnavailableError } from './waitForLocalConnectorAuthAvailability'
 import type { TFunction } from 'i18next'
 import type { LocalConnectorAuthTarget } from '@/api/local/localConnectorAuth'
-import { localConnectorAuthHealth } from '@/api/local/localConnectorAuth'
+import {
+  localConnectorAuthHealth,
+  localQrManageActionFromHealth,
+} from '@/api/local/localConnectorAuth'
 import { GITHUB_CLI_TARGET, isGithubCliTarget } from '@/api/local/githubCli'
 import { latestConnectorAuthMessage } from './localConnectorAuthGate'
 import type { WorkbenchMessage } from '@/types/workbench'
@@ -113,6 +116,7 @@ export function createLocalConnectorAuthRecoverySource() {
     const identifiedTarget = {
       pluginKey: hint.pluginKey,
       connectorSlug: hint.connectorSlug,
+      purpose: 'managed_recovery' as const,
       ...(hint.instance ? { instance: hint.instance } : {}),
     }
     const githubCli = isGithubCliTarget(identifiedTarget)
@@ -135,8 +139,9 @@ export function createLocalConnectorAuthRecoverySource() {
         })
         if (!isCurrent()) return
         handled.add(messageId)
-        if (health.status === 'ok') return
-        if (health.status !== 'need_login' && health.status !== 'need_scan') {
+        const action = localQrManageActionFromHealth(health)
+        if (action === 'logout' || action === 'wait' || action === 'disabled') return
+        if (action !== 'login') {
           input?.onError?.(
             input.t('workbench.plugins_local_auth_health_failed_for', { plugin: hint.displayName })
           )
@@ -144,7 +149,12 @@ export function createLocalConnectorAuthRecoverySource() {
         }
         pendingMessageId = messageId
         pending = {
-          target,
+          target: {
+            ...target,
+            ...(health.actionScope ? { actionScope: health.actionScope } : {}),
+            ...(health.accountId ? { accountId: health.accountId } : {}),
+            ...(health.connectionId ? { connectionId: health.connectionId } : {}),
+          },
           ...(githubCli ? { title: input!.t('workbench.github_cli_login_title') } : {}),
         }
         publish()

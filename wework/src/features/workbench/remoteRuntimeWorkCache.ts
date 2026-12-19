@@ -1,6 +1,10 @@
 import { getWorkbenchDeviceIds } from '@/lib/workbench-device'
 import { isUsableDevice } from '@/lib/device-capabilities'
-import { isStandInMemoryReviewTask } from '@/lib/runtime-task-visibility'
+import {
+  isPersonalStandInConversation,
+  isStandInCoordinatorTask,
+  isStandInMemoryReviewTask,
+} from '@/lib/runtime-task-visibility'
 import type {
   DeviceInfo,
   RuntimeDeviceWorkspace,
@@ -15,7 +19,7 @@ import type {
 import { EMPTY_RUNTIME_WORK } from './workbenchCloudStatus'
 import { mergeRuntimeWorkLists } from './runtimeWorkMerge'
 
-const REMOTE_RUNTIME_WORK_CACHE_VERSION = 4
+const REMOTE_RUNTIME_WORK_CACHE_VERSION = 5
 const REMOTE_RUNTIME_WORK_CACHE_KEY_PREFIX = 'wework.workbench.remoteRuntimeWork.v4'
 
 export function workbenchCacheScope(ownershipKey: string, userId: number): string {
@@ -290,16 +294,20 @@ function parsePersistedTask(value: unknown, workspacePath: string): PersistedRun
   const runtime = stringValue(task.runtime)
   if (!taskId || !title || !runtime) return null
 
+  const identity = { taskId, runtimeHandle: recordValue(task.runtimeHandle) }
+  if (isPersonalStandInConversation(identity)) return null
   const gitInfo = sanitizeGitInfo(task.gitInfo)
-  const memoryReview = isStandInMemoryReviewTask({ runtimeHandle: recordValue(task.runtimeHandle) })
+  const origin = isStandInMemoryReviewTask(identity)
+    ? { type: 'stand_in_schedule', memoryReview: true }
+    : isStandInCoordinatorTask(identity)
+      ? { type: 'stand_in_coordinator' }
+      : undefined
   return {
     taskId,
     title,
     runtime: runtime as RuntimeTaskSummary['runtime'],
-    // Preserve visibility for offline work without storing the native runtime handle.
-    ...(memoryReview
-      ? { runtimeHandle: { origin: { type: 'stand_in_schedule', memoryReview } } }
-      : {}),
+    // Preserve visibility and reminder rules without storing the native runtime handle.
+    ...(origin ? { runtimeHandle: { origin } } : {}),
     workspacePath: stringValue(task.workspacePath) ?? workspacePath,
     ...(nullableStringValue(task.threadId) !== undefined
       ? { threadId: nullableStringValue(task.threadId) }
@@ -496,13 +504,6 @@ function workspaceAliases(workspace: RuntimeDeviceWorkspace): Set<string> {
   )
 }
 
-function aliasesIntersect(left: Set<string>, right: Set<string>): boolean {
-  for (const value of left) {
-    if (right.has(value)) return true
-  }
-  return false
-}
-
 function networkHost(value?: string | null): string | null {
   const label = value?.trim()
   if (!label) return null
@@ -515,18 +516,39 @@ function networkHost(value?: string | null): string | null {
   return label
 }
 
+function indexDeviceIndicesByAlias(devices: readonly DeviceInfo[]): Map<string, number> {
+  const byAlias = new Map<string, number>()
+  for (let index = 0; index < devices.length; index += 1) {
+    for (const alias of getWorkbenchDeviceIds(devices[index])) {
+      if (!byAlias.has(alias)) byAlias.set(alias, index)
+    }
+  }
+  return byAlias
+}
+
+function findDeviceByWorkspaceAliases(
+  workspace: RuntimeDeviceWorkspace,
+  devices: readonly DeviceInfo[],
+  deviceIndicesByAlias: ReadonlyMap<string, number>
+): DeviceInfo | undefined {
+  let bestIndex = Number.POSITIVE_INFINITY
+  for (const alias of workspaceAliases(workspace)) {
+    const index = deviceIndicesByAlias.get(alias)
+    if (index !== undefined && index < bestIndex) {
+      bestIndex = index
+    }
+  }
+  return bestIndex < devices.length ? devices[bestIndex] : undefined
+}
+
 function withCachedDeviceLabels(
   runtimeWork: RuntimeWorkListResponse,
   devices?: DeviceInfo[]
 ): RuntimeWorkListResponse {
   if (!devices) return runtimeWork
-  const deviceRecords = devices.map(device => ({
-    device,
-    aliases: new Set(getWorkbenchDeviceIds(device)),
-  }))
+  const deviceIndicesByAlias = indexDeviceIndicesByAlias(devices)
   const annotateWorkspace = (workspace: RuntimeDeviceWorkspace): RuntimeDeviceWorkspace => {
-    const aliases = workspaceAliases(workspace)
-    const device = deviceRecords.find(record => aliasesIntersect(aliases, record.aliases))?.device
+    const device = findDeviceByWorkspaceAliases(workspace, devices, deviceIndicesByAlias)
     const deviceName =
       networkHost(device?.client_ip) ??
       networkHost(device?.runtime_transfer_host) ??
@@ -576,19 +598,24 @@ export function reconcileCachedRemoteRuntimeWork(
   devices?: DeviceInfo[]
 ): RuntimeWorkListResponse {
   const cachedSnapshot = createRemoteRuntimeWorkCacheSnapshot(cachedRuntimeWork)
-  const liveWorkspaceAliases = runtimeWorkspaces(liveRuntimeWork).map(workspaceAliases)
-  const deviceRecords = devices?.map(device => ({
-    aliases: new Set(getWorkbenchDeviceIds(device)),
-    available: isUsableDevice(device),
-  }))
+  const deviceIndicesByAlias = devices ? indexDeviceIndicesByAlias(devices) : null
+  let liveAliases: Set<string> | null = null
+  if (!deviceIndicesByAlias) {
+    liveAliases = new Set<string>()
+    for (const workspace of runtimeWorkspaces(liveRuntimeWork)) {
+      for (const alias of workspaceAliases(workspace)) liveAliases.add(alias)
+    }
+  }
 
   const preservedCache = filterRuntimeWorkspaces(cachedSnapshot, workspace => {
-    const aliases = workspaceAliases(workspace)
-    if (deviceRecords) {
-      const device = deviceRecords.find(record => aliasesIntersect(aliases, record.aliases))
-      return Boolean(device && !device.available)
+    if (devices && deviceIndicesByAlias) {
+      const device = findDeviceByWorkspaceAliases(workspace, devices, deviceIndicesByAlias)
+      return Boolean(device && !isUsableDevice(device))
     }
-    return !liveWorkspaceAliases.some(liveAliases => aliasesIntersect(aliases, liveAliases))
+    for (const alias of workspaceAliases(workspace)) {
+      if (liveAliases?.has(alias)) return false
+    }
+    return true
   })
 
   return mergeRuntimeWorkLists(preservedCache, liveRuntimeWork, { devices })

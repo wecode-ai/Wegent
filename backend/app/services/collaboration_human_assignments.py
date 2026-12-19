@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
 from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy.orm import Session
@@ -20,27 +21,36 @@ from app.models.project_chat_message import ProjectChatMessage
 from app.models.user import User
 from app.models.wework_notification import WeworkNotification
 from app.services.delivery.service import delivery_service
-from app.services.notification_copy import NotificationTarget
+from app.services.notification_copy import NotificationTarget, detail_preview
 from app.services.notification_target import board_notification_target
 from app.services.wework_notifications import create_notification
+
+if TYPE_CHECKING:
+    from app.services.issue_assignments import AssignmentEvent
 
 DIRECT_HUMAN_ROUND_ID = "direct"
 
 
 def human_task_bindings(
-    db: Session, items: list[LoopItem], user_id: int, *, projects: list[CloudProject]
+    db: Session,
+    items: list[LoopItem],
+    user_id: int,
+    *,
+    projects: list[CloudProject],
+    active_assignments: dict[str, list[AssignmentEvent]] | None = None,
 ) -> dict[str, dict]:
     """Project personal task identities without reading each Issue separately."""
     from app.services.issue_assignments import issue_assignment_service
 
     eligible = _human_binding_items(items, projects, user_id)
-    assignments = issue_assignment_service.active_for_issues(
-        db, [item.id for item in eligible]
-    )
+    if active_assignments is None:
+        active_assignments = issue_assignment_service.active_for_issues(
+            db, [item.id for item in eligible]
+        )
     result: dict[str, dict] = {}
     rounds = []
     for item in eligible:
-        active = assignments[item.id]
+        active = active_assignments[item.id]
         if len(active) != 1:
             continue
         assignment = active[0]
@@ -65,7 +75,7 @@ def human_task_bindings(
     for issue_id, binding in _round_human_task_bindings(db, rounds).items():
         result[issue_id] = {
             **binding,
-            "issueAssignmentId": assignments[issue_id][0].id,
+            "issueAssignmentId": active_assignments[issue_id][0].id,
         }
     return result
 
@@ -187,7 +197,8 @@ def notify_direct_human_assignment(
     """Notify a direct assignee without creating or mutating another Issue."""
 
     resolved_title = (task_title or issue.title).strip()
-    resolved_instructions = (instructions or issue.description or "").strip()
+    description = instructions if instructions is not None else issue.description
+    description = (description or "").strip()
     human_assignment_id = direct_human_assignment_id(
         issue_id=issue.id,
         assignment_id=assignment_id,
@@ -205,9 +216,9 @@ def notify_direct_human_assignment(
         round_id=DIRECT_HUMAN_ROUND_ID,
         assignment_id=assignment_id,
         task_title=resolved_title,
-        instructions=resolved_instructions or resolved_title,
+        instructions=description or resolved_title,
         workflow_stage_id=None,
-        body="这个事项已分配给你。打开后可直接处理，或按需使用 AI 辅助。",
+        body=detail_preview(description),
         action="open_issue",
         notification_target=notification_target,
     )
@@ -299,25 +310,22 @@ def collaboration_human_assignment_status(
     project_id: int,
     issue_id: str,
     human_assignment_id: str,
+    include_result: bool = True,
 ) -> dict[str, object]:
     """Project the personal Task and its Delivery onto one round assignment."""
 
-    bindings = (
+    assignment_bindings = (
         db.query(LoopItemTaskBinding)
         .filter(
             LoopItemTaskBinding.cloud_project_id == str(project_id),
             LoopItemTaskBinding.loop_item_id == issue_id,
             loop_datetime_is_unset(LoopItemTaskBinding.unlinked_at),
+            LoopItemTaskBinding.metadata_json["human_assignment_id"].as_string()
+            == human_assignment_id,
         )
         .order_by(LoopItemTaskBinding.linked_at.desc())
         .all()
     )
-    assignment_bindings = [
-        row
-        for row in bindings
-        if isinstance(row.metadata_json, dict)
-        and row.metadata_json.get("human_assignment_id") == human_assignment_id
-    ]
     if not assignment_bindings:
         return {
             "assignee_type": "human",
@@ -349,7 +357,11 @@ def collaboration_human_assignment_status(
         if delivery is not None
         else assignment_bindings[0]
     )
-    result = delivery_service.read_markdown(delivery) if delivery is not None else ""
+    result = (
+        delivery_service.read_markdown(delivery)
+        if delivery is not None and include_result
+        else ""
+    )
     return {
         "assignee_type": "human",
         "work_id": f"human_assignment:{human_assignment_id}",

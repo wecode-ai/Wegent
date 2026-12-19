@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 2948,
+      "max": 4422
+    },
+    "mysqlRowsExamined": {
+      "expected": 1901,
+      "max": 2852
+    },
+    "redisCommands": {
+      "expected": 19956,
+      "max": 29934
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 117000,
   "scenario": "./scenarios/plugin-collaboration-composer-isolation.scenario.mjs",
   "scenarioOnly": true,

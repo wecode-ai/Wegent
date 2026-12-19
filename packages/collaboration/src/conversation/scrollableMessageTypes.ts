@@ -23,6 +23,7 @@ import type { AssistantPlanOpenRequest } from './AssistantPlanCard'
 export const BOTTOM_THRESHOLD = 48
 export const SCROLLED_TO_BOTTOM_THRESHOLD = 8
 export const SCROLL_ANCHOR_SELECTOR = '[data-scroll-anchor]'
+export type ConversationLayoutChangeReason = 'resize' | { materializedChunk: HTMLElement }
 export interface RuntimeTranscriptGap {
   start: number
   end: number
@@ -41,8 +42,8 @@ export interface UserViewportAnchor extends ConversationViewportAnchor {
 export interface ScrollableMessageAreaProps extends Pick<
   MessageListProps,
   | 'userMessageServices'
-  | 'assistantMessageStyle'
   | 'showProcessingStatus'
+  | 'timelineItem'
   | 'virtualize'
   | 'useContentVisibility'
   | 'onVirtualMeasurement'
@@ -54,27 +55,33 @@ export interface ScrollableMessageAreaProps extends Pick<
   loading?: boolean
   historyError?: ReactNode
   isWaitingForAssistant?: boolean
+  waitingIndicatorStyle?: MessageListProps['waitingIndicatorStyle']
+  animatedUserMessage?: MessageListProps['animatedUserMessage']
   hasMoreBefore?: boolean
   beforeCursor?: string | null
   loadingMoreBefore?: boolean
   historyLoadingMode?: 'automatic' | 'manual'
   turnNavigation?: RuntimeTurnNavigationItem[]
+  onRequestTurnNavigation?: () => void
   loadedTranscriptRanges?: RuntimeTranscriptRange[]
   className?: string
   scrollerClassName?: string
   contentClassName?: string
   messageListClassName?: string
+  layoutRevision?: string
   contentFooter?: ReactNode
   contentFooterClassName?: string
   stickyFooter?: ReactNode
   stickyFooterClassName?: string
   scrollButtonClassName?: string
   scrollTestId?: string
+  overlayScrollbar?: boolean
   externalScrollRef?: RefObject<HTMLDivElement | null>
   externalScrollInteractionRef?: RefObject<HTMLElement | null>
   turnNavigationPortalTarget?: Element | null
   conversationKey?: string | number | null
   devices?: MessageListProps['devices']
+  onContinueInNewConversation?: () => void
   onRetryFailedMessage?: (message: WorkbenchMessage) => void
   onSwitchModelForFailedMessage?: (message: WorkbenchMessage) => void
   onLoadFileChangesDiff?: (
@@ -103,7 +110,7 @@ export interface ScrollableMessageAreaProps extends Pick<
     message: WorkbenchMessage,
     content: string
   ) => Promise<boolean | void> | boolean | void
-  canEditLastUserMessage?: boolean
+  canEditLastUserMessage?: boolean | ((message: WorkbenchMessage) => boolean)
   onForkMessage?: (message: WorkbenchMessage) => Promise<void> | void
   hideRequestUserInputBlocks?: boolean
   hiddenRequestUserInputIds?: ReadonlySet<string>

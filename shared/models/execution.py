@@ -129,6 +129,7 @@ class ExecutionRequest:
     # === MCP Configuration ===
     # Format: [{"name": "server_name", "url": "...", "type": "...", "auth": {...}}]
     mcp_servers: list = field(default_factory=list)
+    connector_authorization: list[dict[str, Any]] = field(default_factory=list)
 
     # === Knowledge Base Configuration ===
     knowledge_base_ids: Optional[list] = None

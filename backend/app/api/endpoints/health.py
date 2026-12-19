@@ -150,7 +150,7 @@ def shutdown_status(response: Response):
             "status": "shutting_down",
             "message": "Service is shutting down, not accepting new traffic",
         }
-    if not socketio_ack_ready():
+    if not settings.LEGACY_API_ONLY and not socketio_ack_ready():
         response.status_code = 503
         return {"status": "socketio_ack_unavailable", "is_shutting_down": False}
     return {"is_shutting_down": False}

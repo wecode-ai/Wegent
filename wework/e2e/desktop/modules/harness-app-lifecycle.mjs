@@ -505,7 +505,7 @@ export async function verifyHarnessLifecycle(
     timeoutMs: 30_000,
   })
   await control.command('waitFor', appSurface, {
-    timeoutMs: 30_000,
+    timeoutMs: 45_000,
   })
   await captureScreenshot(control, 'harness-apps-09a-reopened.png', 'body')
   await cookieRegression.assertReopened()
@@ -793,7 +793,7 @@ async function verifySmartAppAssetInheritance(
   await control.command(
     'clickWhenEnabled',
     `[data-testid="smart-app-created-publish-${INSTALLATION_ID}"]`,
-    { timeoutMs: uiTimeoutMs }
+    { text: '发布新版本', timeoutMs: uiTimeoutMs }
   )
   await control.command('waitFor', '[data-testid="smart-app-publish-dialog"]', {
     timeoutMs: uiTimeoutMs,

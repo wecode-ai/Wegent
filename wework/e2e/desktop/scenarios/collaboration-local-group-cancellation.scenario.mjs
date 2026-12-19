@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
 
+import {
+  createHeldManagerRequest,
+  verifyIssueManagerCancellation,
+} from '../modules/issue-manager-cancellation.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   assistantMessage,
@@ -16,7 +20,11 @@ import {
   selectProjectRunnerModel,
   waitForTestIdByText,
 } from '../modules/workspace-flows.mjs'
-import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
+import {
+  returnFromProjectTeams,
+  openProjectTeamRoles,
+  selectCollaborationProjectView,
+} from '../modules/collaboration-project-navigation.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const PROJECT = `本地协作取消-${process.pid}`
@@ -34,17 +42,6 @@ function scoped(selector) {
 function writeEvents(response, responseId, events) {
   response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
   response.end(createSse([responseCreated(responseId), ...events, responseCompleted(responseId)]))
-}
-
-async function waitForCondition(read, predicate, timeoutMs, message) {
-  const deadline = Date.now() + timeoutMs
-  let latest
-  while (Date.now() < deadline) {
-    latest = await read()
-    if (predicate(latest)) return latest
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  assert.fail(`${message}. Last value: ${JSON.stringify(latest)}`)
 }
 
 async function addAgent(control, name, prompt, timeoutMs) {
@@ -67,7 +64,7 @@ async function addAgent(control, name, prompt, timeoutMs) {
 }
 
 async function createGroup(control, timeoutMs) {
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-groups"]'))
+  await openProjectTeamRoles(control, CONTENT)
   await control.command('click', scoped('[data-testid="collaboration-group-open-create"]'))
   await control.command('waitFor', scoped('[data-testid="collaboration-group-form"]'), {
     timeoutMs,
@@ -126,7 +123,7 @@ async function createGroup(control, timeoutMs) {
 }
 
 async function createIssueAndAssignGroup(control, timeoutMs) {
-  await selectCollaborationProjectView(control, CONTENT, 'board')
+  await returnFromProjectTeams(control, CONTENT, 'board')
   await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-issue-create"]'))
   await control.command('fill', scoped('[data-testid="cloud-todo-title"]'), {
     value: ISSUE,
@@ -141,10 +138,6 @@ async function createIssueAndAssignGroup(control, timeoutMs) {
     text: ISSUE,
     timeoutMs,
   })
-  const initialStatus = await control.command(
-    'getValue',
-    scoped('[data-testid="cloud-todo-detail-status"]')
-  )
   await control.command('click', scoped('[data-testid="cloud-todo-detail-assignee"]'))
   const groupOption = await waitForTestIdByText(
     control,
@@ -155,24 +148,9 @@ async function createIssueAndAssignGroup(control, timeoutMs) {
   )
   await control.command('click', `[data-testid="${groupOption}"]`)
   await control.command('waitFor', scoped('[data-testid="cloud-todo-state-assignee"]'), {
-    text: GROUP,
+    text: LEADER,
     timeoutMs,
   })
-  return initialStatus
-}
-
-async function findManagerTestId(control, prefix, timeoutMs) {
-  return waitForCondition(
-    async () => {
-      const snapshot = JSON.parse(
-        await control.command('snapshot', scoped('[data-testid="cloud-task-activity-list"]'))
-      )
-      return snapshot.testIds.find(testId => testId.startsWith(prefix)) ?? null
-    },
-    Boolean,
-    timeoutMs,
-    `负责人动态没有出现 ${prefix}`
-  )
 }
 
 export async function createDesktopScenario({
@@ -181,12 +159,7 @@ export async function createDesktopScenario({
   uiTimeoutMs,
 }) {
   let active = false
-  let managerRequests = 0
-  let abortedRequests = 0
-  let releaseHeldRequest
-  const heldRequestRelease = new Promise(resolve => {
-    releaseHeldRequest = resolve
-  })
+  const model = createHeldManagerRequest()
 
   return {
     async handleHttp(request, response, url) {
@@ -208,24 +181,11 @@ export async function createDesktopScenario({
         writeEvents(response, responseId, [])
         return true
       }
-      managerRequests += 1
       assert.ok(
         JSON.stringify(body.input ?? body.messages ?? '').includes(GROUP_RULES),
         '协作规则没有作为负责人本轮用户消息的一部分传入'
       )
-      let cancellationObserved = false
-      const recordCancellation = () => {
-        if (cancellationObserved) return
-        cancellationObserved = true
-        abortedRequests += 1
-        releaseHeldRequest()
-      }
-      request.once('aborted', recordCancellation)
-      response.once('close', recordCancellation)
-      await heldRequestRelease
-      if (!request.aborted && !response.destroyed) {
-        writeEvents(response, responseId, [assistantMessage('请求在测试清理阶段被释放。')])
-      }
+      model.hold(request, response)
       return true
     },
 
@@ -243,7 +203,7 @@ export async function createDesktopScenario({
 
       await control.command(
         'click',
-        scoped('[data-testid="collaboration-project-settings-agents"]')
+        scoped('[data-testid="collaboration-project-settings-members"]')
       )
       await addAgent(
         control,
@@ -260,82 +220,28 @@ export async function createDesktopScenario({
       await createGroup(control, uiTimeoutMs)
       await createIssueAndAssignGroup(control, uiTimeoutMs)
 
-      const managerEventTestId = await findManagerTestId(
+      await verifyIssueManagerCancellation({
         control,
-        'cloud-task-manager-event-',
-        modelResponseTimeoutMs
-      )
-      const managerExecutionTestId = managerEventTestId.replace(
-        'cloud-task-manager-event-',
-        'cloud-task-manager-execution-'
-      )
-      await control.command('waitFor', `[data-testid="${managerEventTestId}"]`, {
-        text: '正在规划任务',
+        scoped,
+        model,
         timeoutMs: modelResponseTimeoutMs,
+        beforeStop: () =>
+          captureScreenshot(control, 'local-group-cancellation-01-manager-running.png', CONTENT),
+        afterStop: () =>
+          captureScreenshot(control, 'local-group-cancellation-02-manager-cancelled.png', CONTENT),
       })
-      await control.command('waitFor', `[data-testid="${managerExecutionTestId}"]`, {
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      await waitForCondition(
-        () => managerRequests,
-        count => count === 1,
-        modelResponseTimeoutMs,
-        '协作小组负责人没有启动唯一的一轮规划执行'
-      )
-      assert.equal(managerRequests, 1, '协作小组负责人没有启动唯一的一轮规划执行')
-      assert.equal(
-        await control.command('getValue', scoped('[data-testid="cloud-todo-detail-status"]')),
-        'in_progress',
-        '负责人开始运行后 Issue 没有进入进行中'
-      )
-      await captureScreenshot(control, 'local-group-cancellation-01-manager-running.png', CONTENT)
-
-      await control.command('click', `[data-testid="${managerExecutionTestId}"]`)
-      await control.command('waitFor', '[data-testid="work-item-task-chat-panel"]', {
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      await control.command('waitFor', '[data-testid="pause-response-button"]', {
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      await control.command('click', '[data-testid="pause-response-button"]')
-      await waitForCondition(
-        () => abortedRequests,
-        count => count === 1,
-        modelResponseTimeoutMs,
-        '终止负责人执行后，真实模型请求没有被中断'
-      )
-      await waitForCondition(
-        () => control.command('getText', `[data-testid="${managerEventTestId}"]`),
-        text => text.includes('已取消') || text.includes('已停止'),
-        modelResponseTimeoutMs,
-        '终止负责人执行后，Issue 动态没有显示取消终态'
-      )
-      await control.command('waitFor', '[data-testid="assistant-stopped-notice"]', {
-        text: '停止',
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      await control.command('waitFor', '[data-testid="pause-response-button"]', {
-        visible: false,
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      assert.equal(
-        await control.command('getValue', scoped('[data-testid="cloud-todo-detail-status"]')),
-        'in_progress',
-        '终止负责人执行后 Issue 没有保持进行中'
-      )
-      await captureScreenshot(control, 'local-group-cancellation-02-manager-cancelled.png', CONTENT)
     },
 
     async cleanup() {
-      releaseHeldRequest()
+      model.cleanup()
     },
 
     diagnostics() {
       return {
-        abortedRequests,
+        abortedRequests: model.abortedRequests,
         group: GROUP,
         issue: ISSUE,
-        managerRequests,
+        managerRequests: model.managerRequests,
       }
     },
   }

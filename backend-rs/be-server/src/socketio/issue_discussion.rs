@@ -25,6 +25,17 @@ pub(crate) async fn publish_comment_on(
         return Err(MysqlError::RowNotFound);
     }
     let row_id = insert_message_on(tx, message).await?;
+    if issue.is_some() {
+        crate::stand_in_comment_events::enqueue_comment_on(
+            tx,
+            message.project_id,
+            message.task_id,
+            message.message_id,
+            message.sender_type,
+            &message.metadata,
+        )
+        .await?;
+    }
     let mut notices = Vec::with_capacity(recipients.len());
     if !recipients.is_empty() {
         let body = preview(message.content);

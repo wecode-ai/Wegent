@@ -10,9 +10,8 @@ import { createSourceStoryModel } from './stand-in-source-story-model.mjs'
 import { readStoryTaskEvidence } from './stand-in-private-story-evidence.mjs'
 import {
   STORY_CHAT,
-  STORY_PRIMARY,
   STORY_USER,
-  assertStoryPrimaryOutcome,
+  assertStoryOutcome,
   openStoryPrimary,
   restoreSourceStory,
   startSourceStory,
@@ -21,8 +20,14 @@ import {
 
 const MARKER = 'SOURCE_REPLY_STORY'
 const ROLE = 'source-reply-story'
+const ROLE_CHAT = `stand-in-chat-${STORY_USER}-role-${ROLE}`
 const PROVIDER = '@wegent/dsh-connection-dingtalk/dingtalk'
 const CARD = '[data-testid="request-user-input-card"]'
+const FOLLOWUP = {
+  id: `${MARKER}-queued-followup`,
+  text: `${MARKER}-queued-followup：先记录这项补充，不用发送群回复。`,
+  outcome: '已在原工作中记录审批期间送达的补充。',
+}
 export const REPLY_STORY_VALUES = Object.fromEntries(
   [1, 2, 3].map(phase => [
     phase,
@@ -49,6 +54,7 @@ export function createDingTalkReplyStory(options) {
     providerId: PROVIDER,
     mode: 'reply',
     expected: phase => REPLY_STORY_VALUES[phase],
+    followup: FOLLOWUP,
   })
   async function replies() {
     const value = await readFile(join(root, 'replies.jsonl'), 'utf8')
@@ -58,7 +64,7 @@ export function createDingTalkReplyStory(options) {
       .filter(Boolean)
       .map(line => JSON.parse(line))
   }
-  async function publish(phase) {
+  async function publish(phase, message = REPLY_STORY_VALUES[phase]) {
     const value = REPLY_STORY_VALUES[phase]
     await writeFile(
       join(root, 'mentions.json'),
@@ -74,13 +80,14 @@ export function createDingTalkReplyStory(options) {
               title: 'Source story group',
               messages: [
                 {
-                  openMessageId: value.messageId,
-                  content: value.text,
+                  openMessageId: message.id ?? value.messageId,
+                  content: message.text,
                   senderOpenDingTalkId: 'source-story-sender',
                   sender: 'Source story sender',
                   createTime: new Date().toISOString(),
                   openConvThreadId: `story-topic-${phase}`,
                   sendType: 'user',
+                  ...(message.id ? { quotedMessage: { openMessageId: value.messageId } } : {}),
                 },
               ],
             },
@@ -258,11 +265,12 @@ export function createDingTalkReplyStory(options) {
           'clickWhenEnabled',
           '[data-testid="request-user-input-option-__mcp_approval-0"]'
         )
-        await assertStoryPrimaryOutcome(
+        await assertStoryOutcome(
           control,
           rpc,
           REPLY_STORY_VALUES[1].fact,
-          options.modelResponseTimeoutMs
+          options.modelResponseTimeoutMs,
+          ROLE
         )
         const firstTask = await rpc('runtime.tasks.get', { taskId: firstWork.taskId })
         assert.equal(firstTask.task.status, 'done')
@@ -271,11 +279,11 @@ export function createDingTalkReplyStory(options) {
         assert.equal(firstEvidence.completion.turnId, firstEvidence.lastTurnId)
         assert.deepEqual(firstEvidence.completion.generation.reportTo, {
           userId: STORY_USER,
-          taskId: STORY_PRIMARY,
+          taskId: ROLE_CHAT,
         })
         assert.ok(
           firstEvidence.receipt,
-          'The one-time reply outcome must have a durable primary-delivery receipt'
+          'The one-time reply outcome must have a durable delivery receipt for the handling assistant'
         )
         const afterOnce = await rpc('runtime.stand_in.personal.get', { userId: STORY_USER })
         assert.equal(
@@ -290,22 +298,59 @@ export function createDingTalkReplyStory(options) {
         await rm(imagePath)
         model.phase = 2
         await publish(2)
-        await pendingApproval(control, rpc, 2)
+        const secondWork = await pendingApproval(control, rpc, 2)
         assert.equal(
           (await replies()).length,
           1,
           'The next mention still requires a native decision'
+        )
+        // A colleague's follow-up belongs to the same work even while its reply needs approval.
+        await publish(2, FOLLOWUP)
+        await storyUntil(
+          () =>
+            rpc('runtime.stand_in.work.messages', { userId: STORY_USER, workId: secondWork.id }),
+          value =>
+            value.messages?.some(
+              message => message.id === FOLLOWUP.id && message.dispatchStatus === 'sent'
+            ),
+          options.modelResponseTimeoutMs,
+          'The original work must accept the follow-up before the approval is answered'
+        )
+        await control.command('waitFor', CARD, { text: REPLY_STORY_VALUES[2].reply, visible: true })
+        assert.equal(
+          (await replies()).length,
+          1,
+          'Queued input must leave the original approval in force'
         )
         model.nativeCancellationRequested = true
         await control.command(
           'clickWhenEnabled',
           '[data-testid="request-user-input-option-__mcp_approval-1"]'
         )
-        await assertStoryPrimaryOutcome(
+        await assertStoryOutcome(
           control,
           rpc,
-          '本次回复已取消，未发送。',
-          options.modelResponseTimeoutMs
+          FOLLOWUP.outcome,
+          options.modelResponseTimeoutMs,
+          ROLE
+        )
+        const continued = await rpc('runtime.tasks.transcript', { taskId: secondWork.taskId })
+        // The assistant can report the newest completion when two turns finish
+        // together. The original work must still record the cancellation.
+        assert.ok(
+          continued.messages.some(
+            message =>
+              message.role === 'assistant' && message.content?.includes('本次回复已取消，未发送。')
+          ),
+          'The original conversation must record the cancelled reply'
+        )
+        assert.equal((await replies()).length, 1, 'Cancelling approval must not send a group reply')
+        assert.equal(
+          continued.messages.filter(
+            message => message.role === 'assistant' && message.content?.includes(FOLLOWUP.outcome)
+          ).length,
+          1,
+          'The original conversation must handle the follow-up exactly once'
         )
         await openStoryPrimary(control)
         await control.command('fill', `${STORY_CHAT} [data-testid="chat-message-input"]`, {
@@ -326,20 +371,29 @@ export function createDingTalkReplyStory(options) {
           'The model must receive the persisted proposal before reviewing its grant'
         )
         assert.equal(model.proposalSubmitted, true)
+        const beforeGrant = await rpc('runtime.stand_in.personal.get', { userId: STORY_USER })
         assert.equal(
-          (await rpc('runtime.stand_in.personal.get', { userId: STORY_USER })).roles.find(
-            item => item.id === ROLE
-          ).connections[0].policy.askBeforeAct,
+          beforeGrant.roles.find(item => item.id === ROLE).connections[0].policy.askBeforeAct,
           true
         )
         await control.command('clickWhenEnabled', '[data-testid="stand-in-proposal-open"]')
         await options.captureScreenshot(control, 'source-story-dingtalk-continuous-proposal.png')
         await control.command('clickWhenEnabled', '[data-testid="stand-in-proposal-accept"]')
-        const granted = await rpc('runtime.stand_in.personal.get', { userId: STORY_USER })
-        assert.equal(
-          granted.roles.find(item => item.id === ROLE).connections[0].policy.askBeforeAct,
-          false
+        const granted = await storyUntil(
+          async () => {
+            const settings = await rpc('runtime.stand_in.personal.get', { userId: STORY_USER })
+            const source = settings.roles
+              .find(item => item.id === ROLE)
+              ?.connections.find(
+                item => item.providerId === PROVIDER && item.id === page.items[0].id
+              )
+            return { version: settings.version, askBeforeAct: source?.policy.askBeforeAct }
+          },
+          value => value.version > beforeGrant.version && value.askBeforeAct === false,
+          options.modelResponseTimeoutMs,
+          'The accepted continuing grant must persist on the same source before the next mention'
         )
+        assert.equal(granted.askBeforeAct, false)
         model.continuous = true
         model.phase = 3
         await publish(3)
@@ -362,11 +416,12 @@ export function createDingTalkReplyStory(options) {
           options.modelResponseTimeoutMs,
           'A confirmed continuous grant must complete the new source work without another user decision'
         )
-        await assertStoryPrimaryOutcome(
+        await assertStoryOutcome(
           control,
           rpc,
           REPLY_STORY_VALUES[3].fact,
-          options.modelResponseTimeoutMs
+          options.modelResponseTimeoutMs,
+          ROLE
         )
         const sent = await replies()
         assert.ok(automaticWork, 'The new mention must have its own actual source work')
@@ -383,7 +438,7 @@ export function createDingTalkReplyStory(options) {
         assert.equal(automaticEvidence.completion.turnId, automaticEvidence.lastTurnId)
         assert.deepEqual(automaticEvidence.completion.generation.reportTo, {
           userId: STORY_USER,
-          taskId: STORY_PRIMARY,
+          taskId: ROLE_CHAT,
         })
         assert.ok(
           automaticEvidence.receipt,
@@ -413,16 +468,43 @@ export function createDingTalkReplyStory(options) {
           2,
           'Replayed mentions must never repeat external replies'
         )
-        await assertStoryPrimaryOutcome(
+        await assertStoryOutcome(
           control,
           rpc,
           REPLY_STORY_VALUES[3].fact,
-          options.modelResponseTimeoutMs
+          options.modelResponseTimeoutMs,
+          ROLE
         )
-        await options.captureScreenshot(
-          control,
-          'source-story-dingtalk-automatic-primary-result.png'
+        await options.captureScreenshot(control, 'source-story-dingtalk-automatic-role-result.png')
+        const activityTimeout = { timeoutMs: Math.min(options.uiTimeoutMs, 5000) }
+        const recentActivity = `[data-testid="stand-in-details-task-${automaticWork.taskId}"]`
+        const allActivity = `[data-testid="stand-in-activity-task-${automaticWork.taskId}"]`
+        const closeActivity = '[data-testid="stand-in-work-dialog-close"]'
+        await openStandInDetails(control)
+        await control.command('waitFor', recentActivity, activityTimeout)
+        await openStandInActivity(control)
+        await control.command('waitFor', allActivity, activityTimeout)
+        await control.command('clickWhenEnabled', closeActivity, activityTimeout)
+        await openStoryPrimary(control, activityTimeout.timeoutMs)
+        await control.command(
+          'waitFor',
+          '[data-testid="stand-in-primary-open"][aria-current="page"]',
+          activityTimeout
         )
+        await openStandInDetails(control)
+        assert.equal(
+          await control.command('getElementCount', recentActivity),
+          '0',
+          'The default assistant must exclude the DingTalk role work from recent activity'
+        )
+        await openStandInActivity(control)
+        await control.command('waitFor', '[data-testid="stand-in-activity"]', activityTimeout)
+        assert.equal(
+          await control.command('getElementCount', allActivity),
+          '0',
+          'The default assistant must exclude the DingTalk role work from all activity'
+        )
+        await control.command('clickWhenEnabled', closeActivity, activityTimeout)
         await writeFile(
           join(options.resultDir, 'dingtalk-reply-story-evidence.json'),
           JSON.stringify(

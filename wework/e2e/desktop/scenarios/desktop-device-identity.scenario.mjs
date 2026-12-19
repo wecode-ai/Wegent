@@ -60,50 +60,63 @@ export function createDesktopScenario({ resultDir, workbenchReadyTimeoutMs }) {
     return identity
   }
 
-  async function verifyRegistrationConflictDiagnostics(original) {
-    const cases = [
+  async function verifyRegistrationRecovery(original) {
+    const changed = await cloud.startAppDeviceContender(
+      original.registrationDeviceId,
+      'app-identity-rebind',
       {
-        label: 'app-identity-changed',
         appDeviceId: 'electron-conflicting-app',
         runtimeInstanceId: original.runtimeInstanceId,
-        error:
-          /local backend connection failed [^\r\n]*Registration failed: App device identity changed; reconnect using the original installation identity/,
-      },
-      {
-        label: 'app-name-occupied',
-        appDeviceId: original.deviceId,
-        runtimeInstanceId: 'runtime-conflicting-installation',
-        error:
-          /local backend connection failed [^\r\n]*Registration failed: Device name is already registered; configure a unique persistent device ID for this installation/,
-      },
-    ]
-    for (const { label, error, ...identity } of cases) {
-      const { executor, logPath } = await cloud.startAppDeviceContender(
-        original.registrationDeviceId,
-        label,
-        identity
-      )
-      try {
-        await waitForLogPattern(logPath, error, { timeoutMs: workbenchReadyTimeoutMs })
-      } finally {
-        await stopProcessGroup(executor)
       }
+    )
+    try {
+      await waitForLogPattern(changed.logPath, /local backend registered/, {
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+    } finally {
+      await stopProcessGroup(changed.executor)
+    }
+    const rebound = (await cloud.devices()).find(
+      device => device.id === original.cloudRecordId
+    )
+    assert.ok(rebound, 'A changed IPC identity must reuse the original record')
+    assert.equal(rebound.execution_target_id, original.cloudRouteId)
+    assert.equal(rebound.runtime_instance_id, original.runtimeInstanceId)
+    assert.equal(rebound.app_device_id, 'electron-conflicting-app')
+    const sameRuntime = (await cloud.devices()).filter(
+      device => device.runtime_instance_id === original.runtimeInstanceId
+    )
+    assert.equal(sameRuntime.length, 1)
+    assert.equal(sameRuntime[0].id, original.cloudRecordId)
+
+    const other = await cloud.startAppDeviceContender(
+      original.registrationDeviceId,
+      'app-name-occupied',
+      {
+        appDeviceId: 'electron-conflicting-installation',
+        runtimeInstanceId: 'runtime-conflicting-installation',
+      }
+    )
+    try {
+      await waitForLogPattern(other.logPath, /local backend registered/, {
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+    } finally {
+      await stopProcessGroup(other.executor)
     }
     const matching = (await cloud.devices()).filter(
-      device => device.device_id === original.registrationDeviceId
+      device => device.runtime_instance_id === 'runtime-conflicting-installation'
     )
     assert.equal(matching.length, 1)
-    const [registered] = matching
-    assert.equal(registered.id, original.cloudRecordId)
-    assert.equal(registered.execution_target_id, original.cloudRouteId)
-    assert.equal(registered.app_device_id, original.deviceId)
-    assert.equal(registered.runtime_instance_id, original.runtimeInstanceId)
-    assert.equal(registered.status, 'online')
+    assert.notEqual(matching[0].execution_target_id, original.cloudRouteId)
+    assert.ok(
+      matching[0].device_id.startsWith(original.registrationDeviceId + '-'),
+      'A distinct installation must receive a derived Kind name'
+    )
   }
 
   return {
     requiresCloudEnvironment: true,
-    backendEnv: { WEGENT_RS_UNIQUE_APP_DEVICE_NAMES: '1' },
     setCloudEnvironment(value) {
       cloud = value
     },
@@ -117,7 +130,7 @@ export function createDesktopScenario({ resultDir, workbenchReadyTimeoutMs }) {
     async verify(control) {
       await verifyWeworkAppDeviceRegistrationFlow(control, cloud)
       const original = await observe(control, dataDirectory, 'initial')
-      await verifyRegistrationConflictDiagnostics(original)
+      await verifyRegistrationRecovery(original)
       await restartDesktopApp({ afterStop: () => rm(identityPath) })
       assert.deepEqual(await observe(control, dataDirectory, 'deleted-identity-file'), original)
 

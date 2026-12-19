@@ -2,6 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Redis indexes unfinished work. The writer's task labels decide what to replay.
+mod layout;
+mod legacy_pipeline;
+#[cfg(test)]
+mod tests;
+
+use layout::NativeQueue;
+pub(crate) use layout::RecoveryMode;
+
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -9,6 +17,7 @@ use brz_mysql::{Json, MysqlTransaction};
 use brz_redis::{Redis, RedisService};
 use serde_json::Value;
 use tokio::task::JoinSet;
+use wegent_execution_completion::pipeline_recovery::Reservation;
 
 use crate::state::AppState;
 
@@ -20,20 +29,29 @@ const DEVICE_DISPATCH_PREFIX: &str = "device-dispatch:";
 const RETRY_SECONDS: i64 = 5;
 const MAX_RECOVERIES: usize = 8;
 
-pub(super) async fn track(
+pub(crate) async fn track(
+    mode: RecoveryMode,
     redis: &RedisService,
     task_id: i64,
     subtask_id: i64,
     event: Option<&Value>,
 ) -> brz_redis::RedisResult<()> {
-    track_member(redis, &format!("{task_id}:{subtask_id}"), event).await
+    track_member(
+        mode.native_queue(),
+        redis,
+        &format!("{task_id}:{subtask_id}"),
+        event,
+    )
+    .await
 }
 
 async fn track_member(
+    queue: NativeQueue,
     redis: &RedisService,
     member: &str,
     event: Option<&Value>,
 ) -> brz_redis::RedisResult<()> {
+    let member = queue.encode(member);
     if let Some(event) = event {
         let score = next_attempt().to_string();
         let payload = event.to_string();
@@ -41,31 +59,44 @@ async fn track_member(
             .eval::<_, _, _, i64>(
                 "redis.call('ZADD', KEYS[1], ARGV[2], ARGV[1])
              return redis.call('HSETNX', KEYS[2], ARGV[1], ARGV[3])",
-                [QUEUE, EVENTS],
-                [member, score.as_str(), payload.as_str()],
+                [queue.key, queue.events],
+                [member.as_ref(), score.as_str(), payload.as_str()],
             )
             .await?;
     } else {
-        redis.zadd(QUEUE, next_attempt() as f64, member).await?;
+        redis
+            .zadd(queue.key, next_attempt() as f64, member.as_ref())
+            .await?;
     }
     Ok(())
 }
 
 pub(super) async fn retire(
+    mode: RecoveryMode,
     redis: &RedisService,
     task_id: i64,
     subtask_id: i64,
 ) -> brz_redis::RedisResult<()> {
-    retire_member(redis, &format!("{task_id}:{subtask_id}")).await
+    retire_member(
+        mode.native_queue(),
+        redis,
+        &format!("{task_id}:{subtask_id}"),
+    )
+    .await
 }
 
-async fn retire_member(redis: &RedisService, member: &str) -> brz_redis::RedisResult<()> {
+async fn retire_member(
+    queue: NativeQueue,
+    redis: &RedisService,
+    member: &str,
+) -> brz_redis::RedisResult<()> {
+    let member = queue.encode(member);
     redis
         .eval::<_, _, _, i64>(
             "redis.call('HDEL', KEYS[2], ARGV[1])
          return redis.call('ZREM', KEYS[1], ARGV[1])",
-            [QUEUE, EVENTS],
-            [member],
+            [queue.key, queue.events],
+            [member.as_ref()],
         )
         .await?;
     Ok(())
@@ -89,7 +120,14 @@ pub(super) async fn settle_device_dispatch(
     let member = device_dispatch_member(event.task_id, event.subtask_id);
     let payload = event.to_value();
     loop {
-        match track_member(redis, &member, Some(&payload)).await {
+        match track_member(
+            state.recovery_mode.native_queue(),
+            redis,
+            &member,
+            Some(&payload),
+        )
+        .await
+        {
             Ok(()) => break,
             Err(error) if retry_index_write => {
                 tracing::warn!(%error, member, "device dispatch recovery index write will retry");
@@ -99,7 +137,7 @@ pub(super) async fn settle_device_dispatch(
         }
     }
     // From here the recovery worker can retry reads and delivery on its own.
-    recover(state, &member).await
+    recover(state, &member, None).await
 }
 
 fn next_attempt() -> i64 {
@@ -107,8 +145,14 @@ fn next_attempt() -> i64 {
 }
 
 pub(crate) fn start(app: &Arc<AppState>) {
-    if app.redis.is_some() {
+    if app.redis.is_none() {
+        return;
+    }
+    if app.recovery_mode != RecoveryMode::RustUnified {
         tokio::spawn(run(Arc::downgrade(app)));
+    }
+    if app.recovery_mode != RecoveryMode::Default {
+        legacy_pipeline::start(app);
     }
 }
 
@@ -125,11 +169,11 @@ async fn run(app: Weak<AppState>) {
             _ = tick.tick(), if jobs.len() < MAX_RECOVERIES => {
                 let Some(state) = app.upgrade() else { return };
                 let redis = state.redis.as_ref().expect("recovery requires Redis");
-                match due(redis, MAX_RECOVERIES - jobs.len()).await {
+                match due(state.recovery_mode.native_queue(), redis, MAX_RECOVERIES - jobs.len()).await {
                     Ok(members) => for member in members {
                         let state = state.clone();
                         jobs.spawn(async move {
-                            if let Err(error) = Box::pin(recover(&state, &member)).await {
+                            if let Err(error) = Box::pin(recover(&state, &member, None)).await {
                                 tracing::warn!(%error, member, "terminal recovery will retry");
                             }
                         });
@@ -141,13 +185,17 @@ async fn run(app: Weak<AppState>) {
     }
 }
 
-async fn due(redis: &RedisService, limit: usize) -> brz_redis::RedisResult<Vec<String>> {
+async fn due(
+    queue: NativeQueue,
+    redis: &RedisService,
+    limit: usize,
+) -> brz_redis::RedisResult<Vec<String>> {
     redis
         .eval(
             "local due = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, ARGV[3])
          for _, member in ipairs(due) do redis.call('ZADD', KEYS[1], ARGV[2], member) end
          return due",
-            [QUEUE],
+            [queue.key],
             [
                 chrono::Utc::now().timestamp().to_string(),
                 next_attempt().to_string(),
@@ -157,7 +205,11 @@ async fn due(redis: &RedisService, limit: usize) -> brz_redis::RedisResult<Vec<S
         .await
 }
 
-async fn recover(state: &AppState, member: &str) -> anyhow::Result<()> {
+async fn recover(
+    state: &AppState,
+    member: &str,
+    reservation: Option<&Reservation>,
+) -> anyhow::Result<()> {
     let device_dispatch = member.strip_prefix(DEVICE_DISPATCH_PREFIX);
     let Some((task_id, subtask_id)) = device_dispatch.unwrap_or(member).split_once(':') else {
         return Ok(());
@@ -179,6 +231,11 @@ async fn recover(state: &AppState, member: &str) -> anyhow::Result<()> {
         delivery,
         || anyhow::anyhow!("terminal delivery lease unavailable"),
         async {
+            if let Some(reservation) = reservation
+                && !reservation.is_current(redis).await?
+            {
+                return Ok(());
+            }
             if device_dispatch.is_some() {
                 recover_device_dispatch_locked(state, redis, member).await
             } else {
@@ -194,11 +251,15 @@ async fn recover_device_dispatch_locked(
     redis: &RedisService,
     member: &str,
 ) -> anyhow::Result<()> {
-    if let Some(raw) = redis.hget::<_, _, String>(EVENTS, member).await? {
+    let queue = state.recovery_mode.native_queue();
+    if let Some(raw) = redis
+        .hget::<_, _, String>(queue.events, queue.encode(member).as_ref())
+        .await?
+    {
         let event = ExecutionEvent::from_value(&serde_json::from_str(&raw)?);
         super::device_dispatch::settle_locked(state, redis, &event).await?;
     }
-    retire_member(redis, member).await?;
+    retire_member(queue, redis, member).await?;
     Ok(())
 }
 
@@ -208,7 +269,7 @@ pub(super) async fn retry_device_dispatch(
     task_id: i64,
     subtask_id: i64,
 ) -> anyhow::Result<()> {
-    recover(state, &device_dispatch_member(task_id, subtask_id)).await
+    recover(state, &device_dispatch_member(task_id, subtask_id), None).await
 }
 
 async fn recover_locked(
@@ -232,7 +293,7 @@ async fn recover_locked(
         })
         .await?;
     let Some((Json(task),)) = task else {
-        retire(redis, task_id, subtask_id).await?;
+        retire(state.recovery_mode, redis, task_id, subtask_id).await?;
         return Ok(());
     };
 
@@ -254,18 +315,20 @@ async fn recover_locked(
         (Some(event), _) => event,
         (None, Some(_)) => ExecutionEvent::new(super::event::EventType::Done, task_id, subtask_id),
         _ => {
+            let queue = state.recovery_mode.native_queue();
+            let member = format!("{task_id}:{subtask_id}");
             let Some(raw) = redis
-                .hget::<_, _, String>(EVENTS, format!("{task_id}:{subtask_id}"))
+                .hget::<_, _, String>(queue.events, queue.encode(&member).as_ref())
                 .await?
             else {
-                retire(redis, task_id, subtask_id).await?;
+                retire(state.recovery_mode, redis, task_id, subtask_id).await?;
                 return Ok(());
             };
             if completion::read_terminal_result(&state.mysql, &subtask_table, task_id, subtask_id)
                 .await?
                 .is_some()
             {
-                retire(redis, task_id, subtask_id).await?;
+                retire(state.recovery_mode, redis, task_id, subtask_id).await?;
                 return Ok(());
             }
             ExecutionEvent::from_value(&serde_json::from_str(&raw)?)

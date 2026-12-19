@@ -23,6 +23,7 @@ from pydantic import (
 from app.schemas.external_knowledge import ExternalKnowledgeRef
 from app.schemas.quick_launch import QuickPhraseMixin
 from app.utils.workspace_archive_time import normalize_workspace_archive_datetime
+from shared.knowledge_module import MAX_TOP_K
 from shared.utils.decision_model import validate_decision_model_spec
 from shared.utils.model_category import resolve_model_category
 
@@ -110,6 +111,14 @@ class EmbeddingConfig(BaseModel):
         None,
         description="Additional supported input modalities beyond the implicit "
         "text default (e.g., ['image']). Do not include 'text' in this list.",
+    )
+    send_dimensions: Optional[bool] = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description="Whether to send the declared dimensions to the provider as "
+        "the request 'dimensions' parameter. Defaults to true; set false for "
+        "providers with a fixed output size that reject the parameter. The "
+        "declared dimensions still validate vectors.",
     )
 
 
@@ -211,6 +220,10 @@ class GhostSpec(BaseModel):
     baseGhostRef: Optional[BaseGhostRef] = None
     mcpServers: Optional[Dict[str, Any]] = None
     plugins: Optional[List[Dict[str, Any]]] = None
+    exclusive_resources: List[str] = Field(
+        default_factory=list,
+        description="Resource names requiring isolation from other Team roles.",
+    )
     defaultKnowledgeBaseRefs: Optional[List[KnowledgeBaseDefaultRef]] = None
     skills: Optional[List[str]] = None  # Skill names list
     preload_skills: Optional[List[str]] = Field(
@@ -288,6 +301,24 @@ class ModelSpec(BaseModel):
     @model_validator(mode="after")
     def _validate_decision_model(self) -> "ModelSpec":
         validate_decision_model_spec(self.model_dump(mode="json"))
+        interfaces = self.modelConfig.get("interfaces")
+        if interfaces is not None:
+            if not isinstance(interfaces, dict):
+                raise ValueError("Model interfaces must be an object")
+            for protocol, endpoint in interfaces.items():
+                if protocol not in {
+                    "openai-responses",
+                    "openai-chat-completions",
+                    "anthropic-messages",
+                }:
+                    raise ValueError("Unsupported model interface protocol")
+                if not isinstance(endpoint, dict) or any(
+                    key not in {"base_url", "model_id"}
+                    or not isinstance(value, str)
+                    or not value.strip()
+                    for key, value in endpoint.items()
+                ):
+                    raise ValueError("Invalid model interface fields")
         return self
 
     @model_validator(mode="before")
@@ -1158,7 +1189,7 @@ class RetrievalConfig(BaseModel):
     retrieval_mode: str = Field(
         "vector", description="Retrieval mode: 'vector', 'keyword', or 'hybrid'"
     )
-    top_k: int = Field(5, ge=1, le=10, description="Number of results to return")
+    top_k: int = Field(5, ge=1, le=MAX_TOP_K, description="Number of results to return")
     score_threshold: float = Field(
         0.5, ge=0.0, le=1.0, description="Minimum score threshold"
     )

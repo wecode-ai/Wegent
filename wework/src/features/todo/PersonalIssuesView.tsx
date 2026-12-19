@@ -4,7 +4,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { IndependentIssueDialog } from './IndependentIssueDialog'
 import { useIndependentIssues } from './independentIssuesContext'
 import { PersonalHomeIssueActivity } from './PersonalHomeIssueActivity'
-import { subscribePersonalIssueChanges } from './personalHomeIssuesSource'
+import { subscribePersonalIssueChanges } from './personalIssueChanges'
 
 export function PersonalIssuesView(
   props: Omit<

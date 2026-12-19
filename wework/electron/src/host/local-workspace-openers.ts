@@ -3,6 +3,7 @@ import { access, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promis
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join } from 'node:path'
 import { promisify } from 'node:util'
+import { createLazyWindowsShortcutDiscovery } from './windows-shortcut-discovery.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -11,7 +12,11 @@ export interface LocalWorkspaceOpenerAvailability {
   category: string
   available: boolean
   label?: string
+  iconDataUrl?: string
+  shortcutError?: string
 }
+
+export type LocalWorkspaceOpenerIconLoader = (path: string) => Promise<string | null>
 
 interface MacWorkspaceOpener {
   id: string
@@ -47,11 +52,46 @@ const MAC_OPENERS: MacWorkspaceOpener[] = [
     applicationNames: ['Visual Studio Code - Insiders'],
   },
   {
+    id: 'vscodium',
+    label: 'VSCodium',
+    category: 'general',
+    bundleIds: ['com.vscodium'],
+    applicationNames: ['VSCodium'],
+  },
+  {
     id: 'cursor',
     label: 'Cursor',
     category: 'general',
     bundleIds: ['com.todesktop.230313mzl4w4u92'],
     applicationNames: ['Cursor'],
+  },
+  {
+    id: 'zed',
+    label: 'Zed',
+    category: 'general',
+    bundleIds: ['dev.zed.Zed'],
+    applicationNames: ['Zed'],
+  },
+  {
+    id: 'neovide',
+    label: 'Neovide',
+    category: 'general',
+    bundleIds: ['com.neovide.neovide'],
+    applicationNames: ['Neovide'],
+  },
+  {
+    id: 'emacs',
+    label: 'Emacs',
+    category: 'general',
+    bundleIds: ['org.gnu.Emacs'],
+    applicationNames: ['Emacs'],
+  },
+  {
+    id: 'macvim',
+    label: 'MacVim',
+    category: 'general',
+    bundleIds: ['org.vim.MacVim'],
+    applicationNames: ['MacVim'],
   },
   {
     id: 'sublime-text',
@@ -75,11 +115,74 @@ const MAC_OPENERS: MacWorkspaceOpener[] = [
     applicationNames: ['IntelliJ IDEA', 'IntelliJ IDEA CE'],
   },
   {
+    id: 'pycharm',
+    label: 'PyCharm',
+    category: 'general',
+    bundleIds: ['com.jetbrains.pycharm', 'com.jetbrains.pycharm.ce'],
+    applicationNames: ['PyCharm', 'PyCharm CE'],
+  },
+  {
+    id: 'webstorm',
+    label: 'WebStorm',
+    category: 'general',
+    bundleIds: ['com.jetbrains.WebStorm'],
+    applicationNames: ['WebStorm'],
+  },
+  {
+    id: 'goland',
+    label: 'GoLand',
+    category: 'general',
+    bundleIds: ['com.jetbrains.goland'],
+    applicationNames: ['GoLand'],
+  },
+  {
+    id: 'clion',
+    label: 'CLion',
+    category: 'general',
+    bundleIds: ['com.jetbrains.CLion'],
+    applicationNames: ['CLion'],
+  },
+  {
+    id: 'rider',
+    label: 'Rider',
+    category: 'general',
+    bundleIds: ['com.jetbrains.rider'],
+    applicationNames: ['Rider'],
+  },
+  {
+    id: 'phpstorm',
+    label: 'PhpStorm',
+    category: 'general',
+    bundleIds: ['com.jetbrains.PhpStorm'],
+    applicationNames: ['PhpStorm'],
+  },
+  {
     id: 'android-studio',
     label: 'Android Studio',
     category: 'general',
     bundleIds: ['com.google.android.studio'],
     applicationNames: ['Android Studio'],
+  },
+  {
+    id: 'bbedit',
+    label: 'BBEdit',
+    category: 'general',
+    bundleIds: ['com.barebones.bbedit'],
+    applicationNames: ['BBEdit'],
+  },
+  {
+    id: 'nova',
+    label: 'Nova',
+    category: 'general',
+    bundleIds: ['com.panic.Nova'],
+    applicationNames: ['Nova'],
+  },
+  {
+    id: 'rex',
+    label: 'Rex',
+    category: 'terminal',
+    bundleIds: ['com.superlogical.rex'],
+    applicationNames: ['Rex'],
   },
   {
     id: 'terminal',
@@ -138,6 +241,15 @@ const WINDOWS_OPENERS: WindowsWorkspaceOpener[] = [
     executableNames: ['Code - Insiders.exe'],
   },
   {
+    id: 'vscodium',
+    label: 'VSCodium',
+    category: 'general',
+    environmentVariables: ['WEGENT_VSCODIUM_PATH'],
+    commands: ['codium'],
+    commonDirectories: ['%LOCALAPPDATA%/Programs/VSCodium', '%ProgramFiles%/VSCodium'],
+    executableNames: ['VSCodium.exe'],
+  },
+  {
     id: 'cursor',
     label: 'Cursor',
     category: 'general',
@@ -145,6 +257,48 @@ const WINDOWS_OPENERS: WindowsWorkspaceOpener[] = [
     commands: ['cursor'],
     commonDirectories: ['%LOCALAPPDATA%/Programs/cursor'],
     executableNames: ['Cursor.exe'],
+  },
+  {
+    id: 'zed',
+    label: 'Zed',
+    category: 'general',
+    environmentVariables: ['WEGENT_ZED_PATH'],
+    commands: ['zed'],
+    commonDirectories: [
+      '%LOCALAPPDATA%/Programs/Zed',
+      '%LOCALAPPDATA%/Zed',
+      '%ProgramFiles%/Zed',
+      '%USERPROFILE%/scoop/apps/zed/current',
+    ],
+    executableNames: ['zed.exe', 'Zed.exe'],
+  },
+  {
+    id: 'neovide',
+    label: 'Neovide',
+    category: 'general',
+    environmentVariables: ['WEGENT_NEOVIDE_PATH'],
+    commands: ['neovide'],
+    commonDirectories: [
+      '%LOCALAPPDATA%/Programs/Neovide',
+      '%ProgramFiles%/Neovide',
+      '%USERPROFILE%/scoop/apps/neovide/current',
+    ],
+    executableNames: ['neovide.exe', 'Neovide.exe'],
+  },
+  {
+    id: 'emacs',
+    label: 'Emacs',
+    category: 'general',
+    environmentVariables: ['WEGENT_EMACS_PATH'],
+    commands: ['runemacs', 'emacs'],
+    commonDirectories: [
+      '%ProgramFiles%/Emacs/bin',
+      '%ProgramFiles(x86)%/Emacs/bin',
+      '%LOCALAPPDATA%/Programs/Emacs/bin',
+      '%USERPROFILE%/scoop/apps/emacs/current/bin',
+      '%USERPROFILE%/scoop/apps/emacs/current',
+    ],
+    executableNames: ['runemacs.exe', 'emacs.exe'],
   },
   {
     id: 'sublime-text',
@@ -170,8 +324,68 @@ const WINDOWS_OPENERS: WindowsWorkspaceOpener[] = [
     category: 'general',
     environmentVariables: ['WEGENT_INTELLIJ_IDEA_PATH'],
     commands: ['idea64', 'idea'],
-    commonDirectories: [],
+    commonDirectories: [
+      '%LOCALAPPDATA%/Programs/IntelliJ IDEA/bin',
+      '%LOCALAPPDATA%/Programs/IntelliJ IDEA Community Edition/bin',
+    ],
     executableNames: ['idea64.exe', 'idea.exe'],
+  },
+  {
+    id: 'pycharm',
+    label: 'PyCharm',
+    category: 'general',
+    environmentVariables: ['WEGENT_PYCHARM_PATH'],
+    commands: ['pycharm'],
+    commonDirectories: [
+      '%LOCALAPPDATA%/Programs/PyCharm/bin',
+      '%LOCALAPPDATA%/Programs/PyCharm Community Edition/bin',
+    ],
+    executableNames: ['pycharm64.exe', 'pycharm.exe'],
+  },
+  {
+    id: 'webstorm',
+    label: 'WebStorm',
+    category: 'general',
+    environmentVariables: ['WEGENT_WEBSTORM_PATH'],
+    commands: ['webstorm'],
+    commonDirectories: ['%LOCALAPPDATA%/Programs/WebStorm/bin'],
+    executableNames: ['webstorm64.exe', 'webstorm.exe'],
+  },
+  {
+    id: 'goland',
+    label: 'GoLand',
+    category: 'general',
+    environmentVariables: ['WEGENT_GOLAND_PATH'],
+    commands: ['goland'],
+    commonDirectories: ['%LOCALAPPDATA%/Programs/GoLand/bin'],
+    executableNames: ['goland64.exe', 'goland.exe'],
+  },
+  {
+    id: 'clion',
+    label: 'CLion',
+    category: 'general',
+    environmentVariables: ['WEGENT_CLION_PATH'],
+    commands: ['clion'],
+    commonDirectories: ['%LOCALAPPDATA%/Programs/CLion/bin'],
+    executableNames: ['clion64.exe', 'clion.exe'],
+  },
+  {
+    id: 'rider',
+    label: 'Rider',
+    category: 'general',
+    environmentVariables: ['WEGENT_RIDER_PATH'],
+    commands: ['rider'],
+    commonDirectories: ['%LOCALAPPDATA%/Programs/Rider/bin'],
+    executableNames: ['rider64.exe', 'rider.exe'],
+  },
+  {
+    id: 'phpstorm',
+    label: 'PhpStorm',
+    category: 'general',
+    environmentVariables: ['WEGENT_PHPSTORM_PATH'],
+    commands: ['phpstorm'],
+    commonDirectories: ['%LOCALAPPDATA%/Programs/PhpStorm/bin'],
+    executableNames: ['phpstorm64.exe', 'phpstorm.exe'],
   },
   {
     id: 'android-studio',
@@ -181,6 +395,29 @@ const WINDOWS_OPENERS: WindowsWorkspaceOpener[] = [
     commands: [],
     commonDirectories: ['%ProgramFiles%/Android/Android Studio/bin'],
     executableNames: ['studio64.exe', 'studio.exe'],
+  },
+  {
+    id: 'visual-studio',
+    label: 'Visual Studio 2022',
+    category: 'general',
+    environmentVariables: ['WEGENT_VISUAL_STUDIO_PATH'],
+    commands: ['devenv'],
+    commonDirectories: [
+      '%ProgramFiles%/Microsoft Visual Studio/2022/Community/Common7/IDE',
+      '%ProgramFiles%/Microsoft Visual Studio/2022/Professional/Common7/IDE',
+      '%ProgramFiles%/Microsoft Visual Studio/2022/Enterprise/Common7/IDE',
+      '%ProgramFiles%/Microsoft Visual Studio/2022/Preview/Common7/IDE',
+    ],
+    executableNames: ['devenv.exe'],
+  },
+  {
+    id: 'editplus',
+    label: 'EditPlus',
+    category: 'general',
+    environmentVariables: ['WEGENT_EDITPLUS_PATH'],
+    commands: ['editplus'],
+    commonDirectories: ['%ProgramFiles%/EditPlus', '%ProgramFiles(x86)%/EditPlus'],
+    executableNames: ['editplus.exe'],
   },
   {
     id: 'terminal',
@@ -220,41 +457,78 @@ const WINDOWS_OPENERS: WindowsWorkspaceOpener[] = [
   },
 ]
 
-const WINDOWS_OPENER_STORE = 'local-workspace-openers.json'
-
-let windowsShortcutTargets: Promise<Map<string, string>> | null = null
+const WORKSPACE_OPENER_STORE = 'local-workspace-openers.json'
 
 export async function listLocalWorkspaceOpeners(
-  dataDirectory?: string
+  dataDirectory?: string,
+  loadIcon?: LocalWorkspaceOpenerIconLoader,
+  options: { refreshWindowsShortcuts?: boolean } = {}
 ): Promise<LocalWorkspaceOpenerAvailability[]> {
+  const executables = dataDirectory ? await readWindowsExecutableOverrides(dataDirectory) : {}
+
   if (process.platform === 'darwin') {
     const availability = await Promise.all(
-      MAC_OPENERS.map(async opener => ({
-        id: opener.id,
-        category: opener.category,
-        available: Boolean(await resolveMacApplication(opener)),
-        label: opener.label,
-      }))
-    )
-    return withFileManager(availability)
-  }
-
-  if (process.platform === 'win32') {
-    const availability = await Promise.all(
-      WINDOWS_OPENERS.map(async opener => {
-        const executable = await resolveWindowsExecutable(opener, dataDirectory)
+      MAC_OPENERS.map(async opener => {
+        const applicationPath = await resolveMacApplication(opener)
+        const iconDataUrl = applicationPath
+          ? await loadWorkspaceOpenerIcon(applicationPath, loadIcon)
+          : undefined
         return {
           id: opener.id,
           category: opener.category,
-          available: ['cmd', 'powershell'].includes(opener.id) || Boolean(executable),
-          label: opener.id === 'custom' && executable ? executableLabel(executable) : opener.label,
+          available: Boolean(applicationPath),
+          label: opener.label,
+          ...(iconDataUrl ? { iconDataUrl } : {}),
         }
       })
     )
-    return withFileManager(availability)
+    return withFileManager(availability, await fileManagerAvailability(loadIcon))
   }
 
-  return [fileManagerAvailability()]
+  if (process.platform === 'win32') {
+    const refreshWindowsShortcuts = options.refreshWindowsShortcuts ?? false
+    const shortcutDiscovery = createLazyWindowsShortcutDiscovery(refreshWindowsShortcuts)
+    if (refreshWindowsShortcuts) void shortcutDiscovery.start()
+    const availability = await Promise.all(
+      WINDOWS_OPENERS.map(async opener => {
+        const builtInTerminal = opener.id === 'cmd' || opener.id === 'powershell'
+        const executable = await resolveWindowsExecutable(
+          opener,
+          executables,
+          builtInTerminal
+            ? () => Promise.resolve(new Map())
+            : async () => {
+                const result = await shortcutDiscovery.start()
+                return result.targets
+              }
+        )
+        const iconDataUrl = executable
+          ? await loadWorkspaceOpenerIcon(executable, loadIcon)
+          : undefined
+        return {
+          id: opener.id,
+          category: opener.category,
+          available: builtInTerminal || Boolean(executable),
+          label: opener.id === 'custom' && executable ? executableLabel(executable) : opener.label,
+          ...(iconDataUrl ? { iconDataUrl } : {}),
+        }
+      })
+    )
+    const pendingShortcuts = shortcutDiscovery.peek()
+    const discovery = pendingShortcuts ? await pendingShortcuts : null
+    if (discovery?.error) {
+      console.warn('[WorkspaceOpeners] Windows shortcut discovery failed', discovery.error)
+    }
+    const catalog = discovery?.error
+      ? availability.map(opener => ({
+          ...opener,
+          shortcutError: 'shortcut_discovery_failed',
+        }))
+      : availability
+    return withFileManager(catalog, await fileManagerAvailability(loadIcon))
+  }
+
+  return [await fileManagerAvailability(loadIcon)]
 }
 
 export async function openLocalWorkspace(
@@ -268,17 +542,33 @@ export async function openLocalWorkspace(
     if (!applicationPath) {
       throw new Error(`Workspace opener ${openerId} is not installed`)
     }
-    await launchDetached('/usr/bin/open', ['-a', applicationPath, workspacePath])
+    await launchMacApplication(applicationPath, workspacePath)
     return
   }
 
   if (process.platform === 'win32') {
     const opener = WINDOWS_OPENERS.find(candidate => candidate.id === openerId)
-    const detectedCommand = opener ? await resolveWindowsExecutable(opener, dataDirectory) : null
+    const executables = dataDirectory ? await readWindowsExecutableOverrides(dataDirectory) : {}
+    const shortcutDiscovery = createLazyWindowsShortcutDiscovery(false)
+    const detectedCommand = opener
+      ? await resolveWindowsExecutable(opener, executables, async () => {
+          const result = await shortcutDiscovery.start()
+          return result.targets
+        })
+      : null
     const command =
       detectedCommand ??
       (openerId === 'cmd' ? 'cmd.exe' : openerId === 'powershell' ? 'pwsh.exe' : null)
     if (!command) {
+      const pendingShortcuts = shortcutDiscovery.peek()
+      if (pendingShortcuts) {
+        const discovery = await pendingShortcuts
+        if (discovery.error) {
+          throw new Error(`Windows shortcut discovery failed: ${errorMessage(discovery.error)}`, {
+            cause: discovery.error,
+          })
+        }
+      }
       throw new Error(`Workspace opener ${openerId} is not installed`)
     }
     await launchWindowsOpener(openerId, command, workspacePath)
@@ -296,7 +586,15 @@ export async function openFileInWorkspaceApp(
     reveal: (path: string) => void
   }
 ): Promise<void> {
-  const fileStat = await stat(path)
+  let fileStat
+  try {
+    fileStat = await stat(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new Error(`Workspace target not found: ${path}`, { cause: error })
+    }
+    throw error
+  }
   if (!fileStat.isFile() && !fileStat.isDirectory()) {
     throw new Error('Path is not a regular file or directory')
   }
@@ -304,7 +602,9 @@ export async function openFileInWorkspaceApp(
     services.reveal(path)
     return
   }
-  const terminal = ['terminal', 'iterm2', 'ghostty', 'warp', 'cmd', 'powershell'].includes(opener)
+  const terminal = ['rex', 'terminal', 'iterm2', 'ghostty', 'warp', 'cmd', 'powershell'].includes(
+    opener
+  )
   await services.open(opener, terminal && fileStat.isFile() ? dirname(path) : path)
 }
 
@@ -312,31 +612,54 @@ export async function saveCustomWorkspaceOpener(
   dataDirectory: string,
   executablePath: string
 ): Promise<void> {
-  const entries = await readWindowsOpenerStore(dataDirectory)
+  const entries = await readWindowsExecutableOverrides(dataDirectory)
   entries.custom = executablePath
-  const storePath = join(dataDirectory, WINDOWS_OPENER_STORE)
+  const storePath = join(dataDirectory, WORKSPACE_OPENER_STORE)
   const temporaryPath = `${storePath}.tmp`
   await mkdir(dataDirectory, { recursive: true })
   await writeFile(temporaryPath, `${JSON.stringify(entries, null, 2)}\n`, { mode: 0o600 })
   await rename(temporaryPath, storePath)
 }
 
-function fileManagerAvailability(): LocalWorkspaceOpenerAvailability {
+async function fileManagerAvailability(
+  loadIcon?: LocalWorkspaceOpenerIconLoader
+): Promise<LocalWorkspaceOpenerAvailability> {
+  const iconPath =
+    process.platform === 'darwin'
+      ? '/System/Library/CoreServices/Finder.app'
+      : process.platform === 'win32'
+        ? `${process.env.WINDIR ?? 'C:\\Windows'}\\explorer.exe`
+        : undefined
+  const iconDataUrl = iconPath ? await loadWorkspaceOpenerIcon(iconPath, loadIcon) : undefined
   return {
     id: 'file-manager',
     category: 'fileManager',
     available: true,
+    ...(iconDataUrl ? { iconDataUrl } : {}),
+  }
+}
+
+async function loadWorkspaceOpenerIcon(
+  path: string,
+  loadIcon?: LocalWorkspaceOpenerIconLoader
+): Promise<string | undefined> {
+  if (!loadIcon) return undefined
+  try {
+    return (await loadIcon(path)) ?? undefined
+  } catch {
+    return undefined
   }
 }
 
 function withFileManager(
-  availability: LocalWorkspaceOpenerAvailability[]
+  availability: LocalWorkspaceOpenerAvailability[],
+  fileManager: LocalWorkspaceOpenerAvailability
 ): LocalWorkspaceOpenerAvailability[] {
   const insertionIndex = availability.findIndex(opener => opener.id === 'terminal')
-  if (insertionIndex < 0) return [...availability, fileManagerAvailability()]
+  if (insertionIndex < 0) return [...availability, fileManager]
   return [
     ...availability.slice(0, insertionIndex),
-    fileManagerAvailability(),
+    fileManager,
     ...availability.slice(insertionIndex),
   ]
 }
@@ -379,11 +702,10 @@ async function findMacApplicationByBundleId(bundleId: string): Promise<string | 
 
 async function resolveWindowsExecutable(
   opener: WindowsWorkspaceOpener,
-  dataDirectory?: string
+  executables: Record<string, string>,
+  getShortcuts: () => Promise<Map<string, string>>
 ): Promise<string | null> {
-  const saved = dataDirectory
-    ? (await readWindowsOpenerStore(dataDirectory))[opener.id]?.trim()
-    : undefined
+  const saved = executables[opener.id]?.trim()
   if (saved && (await pathExists(saved))) return saved
 
   for (const variable of opener.environmentVariables) {
@@ -402,7 +724,8 @@ async function resolveWindowsExecutable(
     if (executable) return executable
   }
 
-  const shortcuts = await getWindowsShortcutTargets()
+  if (opener.executableNames.length === 0) return null
+  const shortcuts = await getShortcuts()
   for (const executableName of opener.executableNames) {
     const target = shortcuts.get(executableName.toLowerCase())
     if (target) return target
@@ -420,6 +743,7 @@ async function resolveWindowsExecutable(
       continue
     }
   }
+
   return null
 }
 
@@ -454,6 +778,17 @@ async function launchWindowsOpener(
     return
   }
   await launchDetached(command, [workspacePath])
+}
+
+async function launchMacApplication(
+  applicationPath: string,
+  workspacePath?: string
+): Promise<void> {
+  await execFileAsync(
+    '/usr/bin/open',
+    workspacePath ? ['-a', applicationPath, workspacePath] : ['-a', applicationPath],
+    { timeout: 10_000 }
+  )
 }
 
 export async function launchDetached(command: string, args: string[]): Promise<void> {
@@ -507,62 +842,12 @@ function expandWindowsDirectory(template: string): string {
   )
 }
 
-async function getWindowsShortcutTargets(): Promise<Map<string, string>> {
-  windowsShortcutTargets ??= scanWindowsShortcutTargets()
-  return windowsShortcutTargets
-}
-
-async function scanWindowsShortcutTargets(): Promise<Map<string, string>> {
-  const script = `
-$ErrorActionPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$shell = New-Object -ComObject WScript.Shell
-$seen = @{}
-$folders = @(
-  [Environment]::GetFolderPath('Desktop'),
-  [Environment]::GetFolderPath('CommonDesktopDirectory'),
-  [Environment]::GetFolderPath('Programs'),
-  [Environment]::GetFolderPath('CommonPrograms')
-)
-foreach ($dir in $folders) {
-  if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { continue }
-  Get-ChildItem -LiteralPath $dir -Filter *.lnk -File -Recurse | ForEach-Object {
-    try {
-      $shortcut = $shell.CreateShortcut($_.FullName)
-      $target = $shortcut.TargetPath
-      if ($target -and (Test-Path -LiteralPath $target) -and -not $seen.ContainsKey($target.ToLower())) {
-        $seen[$target.ToLower()] = $true
-        Write-Output ([System.IO.Path]::GetFileName($target) + "\`t" + $target)
-      }
-    } catch {}
-  }
-}
-`
-  try {
-    const { stdout } = await execFileAsync('pwsh.exe', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      script,
-    ])
-    return new Map(
-      stdout.split(/\r?\n/).flatMap(line => {
-        const separator = line.indexOf('\t')
-        if (separator < 1) return []
-        const name = line.slice(0, separator).trim().toLowerCase()
-        const path = line.slice(separator + 1).trim()
-        return name && path ? [[name, path] as const] : []
-      })
-    )
-  } catch {
-    return new Map()
-  }
-}
-
-async function readWindowsOpenerStore(dataDirectory: string): Promise<Record<string, string>> {
+async function readWindowsExecutableOverrides(
+  dataDirectory: string
+): Promise<Record<string, string>> {
   try {
     const parsed: unknown = JSON.parse(
-      await readFile(join(dataDirectory, WINDOWS_OPENER_STORE), 'utf8')
+      await readFile(join(dataDirectory, WORKSPACE_OPENER_STORE), 'utf8')
     )
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
     return Object.fromEntries(
@@ -576,5 +861,10 @@ async function readWindowsOpenerStore(dataDirectory: string): Promise<Record<str
 }
 
 function executableLabel(executablePath: string): string {
-  return basename(executablePath, extname(executablePath))
+  const normalizedPath = executablePath.replaceAll('\\', '/')
+  return basename(normalizedPath, extname(normalizedPath))
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }

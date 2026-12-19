@@ -46,8 +46,7 @@ def configure_mcp_result_routing(
                 continue
             if getattr(tool, "_wegent_tool_protocol", None) != "mcp_call":
                 return END
-            unavailable = getattr(tool, "_wegent_mcp_unavailable", None)
-            if message.status != "error" and not (unavailable and unavailable.is_set()):
+            if message.status != "error":
                 return END
         return entrypoint
 

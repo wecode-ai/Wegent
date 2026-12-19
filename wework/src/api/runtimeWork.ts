@@ -1,3 +1,8 @@
+import { runtimeRequestParams } from './runtimeRequest'
+import type {
+  RuntimeMessageSequenceRequest,
+  RuntimeMessageSequenceResult,
+} from '@/api/runtimeMessageSequence'
 import type { RuntimeTaskArchiveRequest } from '../../../packages/chat-core/src/runtime-management-types'
 import { createRuntimeConversationApi } from '@wegent/chat-core/runtime-conversation-api'
 import { readRuntimeTranscript } from '@wegent/chat-core'
@@ -34,6 +39,7 @@ import type {
   RuntimeCompactRequest,
   RuntimeSendResponse,
   RuntimeTaskAddress,
+  RuntimeTaskSummary,
   RuntimeTaskArchiveResponse,
   RuntimeTaskCancelResponse,
   RuntimeTaskCreateRequest,
@@ -84,6 +90,15 @@ import type { KeybindingOverride } from '@/lib/keybindings'
 
 export const REMOTE_TEAM_BACKEND_UNSUPPORTED = 'REMOTE_TEAM_BACKEND_UNSUPPORTED'
 
+export interface ArchiveReadOptions {
+  forceRefresh?: boolean
+  awaitCloud?: boolean
+}
+
+export interface ArchiveReadResult extends ArchivedConversationsListResponse {
+  cloudStatus?: 'loading' | 'failed'
+}
+
 export interface RuntimeWorkListRequestOptions extends Pick<HttpRequestOptions, 'signal'> {
   preferCached?: boolean
   /** Read unresolved interactions across project/sidebar visibility filters. */
@@ -91,6 +106,47 @@ export interface RuntimeWorkListRequestOptions extends Pick<HttpRequestOptions, 
   deviceId?: string
   /** Preserve absent raw roots when verifying a runtime that advertises root editing. */
   requireExplicitProjectRoots?: boolean
+}
+
+export type ProjectRuntimeTaskSnapshot = Pick<
+  RuntimeTaskSummary,
+  | 'taskId'
+  | 'snapshotRevision'
+  | 'executionState'
+  | 'updatedAt'
+  | 'completedAt'
+  | 'running'
+  | 'continuable'
+  | 'threadStatus'
+  | 'turnStatus'
+  | 'status'
+  | 'queuePosition'
+  | 'goalStatus'
+  | 'goalExecutionStatus'
+  | 'interactionStatus'
+  | 'supervisorCompletionPending'
+> & { lastTurnId?: string | null }
+
+export function createProjectRuntimeTaskSnapshotReader(client: HttpClient) {
+  return async (
+    address: RuntimeTaskAddress & {
+      projectSession: NonNullable<RuntimeTaskAddress['projectSession']>
+    },
+    options?: Pick<HttpRequestOptions, 'signal'>
+  ): Promise<ProjectRuntimeTaskSnapshot | null> => {
+    const {
+      deviceId,
+      taskId,
+      projectSession: { projectId, issueId },
+    } = address
+    const request = { deviceId, taskId, projectSession: { projectId, issueId } }
+    const response = await client.post<{ task: ProjectRuntimeTaskSnapshot | null }>(
+      '/runtime-work/project-task-snapshot',
+      request,
+      options
+    )
+    return response.task
+  }
 }
 
 export function createRuntimeWorkApi(client: HttpClient) {
@@ -139,7 +195,7 @@ export function createRuntimeWorkApi(client: HttpClient) {
       request: RuntimeTranscriptRequest,
       options?: Pick<HttpRequestOptions, 'signal'>
     ): Promise<RuntimeTranscriptResponse> {
-      return readRuntimeTranscript({ ...request }, query =>
+      return readRuntimeTranscript(runtimeRequestParams({ ...request }), query =>
         options
           ? client.post('/runtime-work/transcript', query, options)
           : client.post('/runtime-work/transcript', query)
@@ -148,7 +204,7 @@ export function createRuntimeWorkApi(client: HttpClient) {
     searchRuntimeTranscript(
       request: RuntimeTranscriptSearchRequest
     ): Promise<RuntimeTranscriptSearchResponse> {
-      return client.post('/runtime-work/transcript/search', request)
+      return client.post('/runtime-work/transcript/search', runtimeRequestParams({ ...request }))
     },
     searchRuntimeWork(data: RuntimeWorkSearchRequest): Promise<RuntimeWorkSearchResponse> {
       return client.post('/runtime-work/search', data)
@@ -159,11 +215,20 @@ export function createRuntimeWorkApi(client: HttpClient) {
       return client.post('/runtime-work/workspace/search', data)
     },
     rollbackRuntimeTask(data: RuntimeRollbackRequest): Promise<RuntimeSendResponse> {
-      return client.post('/runtime-work/rollback', data)
+      return Promise.resolve({
+        accepted: false,
+        taskId: data.address.taskId,
+        code: 'remote_control_disabled',
+      })
     },
     compactRuntimeTask(data: RuntimeCompactRequest): Promise<RuntimeSendResponse> {
       void data
       return Promise.reject(new Error('上下文压缩只支持本机 Wework App'))
+    },
+    controlRuntimeMessageSequence(
+      data: RuntimeMessageSequenceRequest
+    ): Promise<RuntimeMessageSequenceResult> {
+      return client.post('/runtime-work/sequence', data)
     },
     setRuntimeGoal(data: RuntimeGoalSetRequest): Promise<RuntimeGoalSetResponse> {
       return client.post('/runtime-work/goal/set', data)
@@ -216,8 +281,10 @@ export function createRuntimeWorkApi(client: HttpClient) {
       return client.post('/runtime-work/sidebar/projects/reorder', data)
     },
     setRuntimeProjectPinned(
-      data: RuntimeProjectPinRequest
+      data: RuntimeProjectPinRequest,
+      options?: LocalRuntimeSidebarOptions
     ): Promise<RuntimeSidebarMutationResponse> {
+      requireBackendSidebarTarget(options)
       return client.post('/runtime-work/sidebar/projects/pin', data)
     },
     setRuntimeProjectAppearance(
@@ -305,12 +372,21 @@ export function createRuntimeWorkApi(client: HttpClient) {
       return client.post('/runtime-work/rename', data)
     },
     listArchivedConversations(
-      data: ArchivedConversationsListRequest = {}
-    ): Promise<ArchivedConversationsListResponse> {
+      data: ArchivedConversationsListRequest = {},
+      options?: ArchiveReadOptions
+    ): Promise<ArchiveReadResult> {
+      // Direct transports already await fresh results. Only the hybrid service caches cloud rows.
+      void options
       return client.post('/runtime-work/archived-conversations/list', data)
     },
-    archiveConversation(address: RuntimeTaskArchiveRequest): Promise<RuntimeTaskArchiveResponse> {
-      return client.post('/runtime-work/archived-conversations/archive', address)
+    async archiveConversation(
+      address: RuntimeTaskArchiveRequest
+    ): Promise<RuntimeTaskArchiveResponse> {
+      const receipt = await client.post<RuntimeTaskArchiveResponse>(
+        '/runtime-work/archived-conversations/archive',
+        address
+      )
+      return { ...receipt, source: 'cloud' }
     },
     archiveProjectConversations(
       data: RuntimeArchiveProjectConversationsRequest

@@ -20,8 +20,18 @@ fn memory_review(automation: &Automation) -> bool {
 #[path = "stand_in_arrangements_tests.rs"]
 mod tests;
 
+const ARRANGEMENT_RUN_COMMAND_PREFIX: &str = "arrangement-run:";
+
 fn command_id(run: &AutomationRun) -> String {
-    format!("arrangement-run:{}", run.id)
+    format!("{ARRANGEMENT_RUN_COMMAND_PREFIX}{}", run.id)
+}
+
+pub(super) fn arrangement_run_command(request: &ExecutionRequest) -> Option<&str> {
+    request
+        .extra
+        .get("runtime_command_id")?
+        .as_str()?
+        .strip_prefix(ARRANGEMENT_RUN_COMMAND_PREFIX)
 }
 
 fn arrangement_error(message: impl Into<String>) -> AppIpcError {
@@ -33,12 +43,18 @@ impl RuntimeWorkRpcHandler {
         &self,
         store: &LocalTaskStore,
     ) -> Result<Vec<Value>, AppIpcError> {
-        let mut users = HashSet::new();
+        // Recover work already pending when discovery began. Settlement during
+        // this pass already starts its own worker.
+        let mut users: HashSet<_> = self
+            .automation_store
+            .pending_memory_evaluation_users()
+            .map_err(arrangement_error)?
+            .into_iter()
+            .collect();
         for run in &self.automation_store.list_matching_runs(active) {
             if let Some(automation) = self.automation_store.get(&run.automation_id) {
                 if memory_review(&automation)
                     && run.status == AutomationRunStatus::Pending
-                    && run.trigger != "manual"
                     && !self.memory_review_run_has_work(store, run)?
                 {
                     continue;
@@ -121,6 +137,8 @@ impl RuntimeWorkRpcHandler {
         if payload["revision"] != revision {
             return Err(arrangement_error("Arrangement settings changed"));
         }
+        self.resume_pending_stand_in_evaluations(user)
+            .map_err(arrangement_error)?;
         self.execute_arrangement_actions(store, user, settings)
             .await?;
         let mut facts = Vec::new();
@@ -158,7 +176,7 @@ impl RuntimeWorkRpcHandler {
                 continue;
             }
             match self.current_arrangement(&run) {
-                Ok(ref arrangement) if memory_review(arrangement) && run.trigger != "manual"
+                Ok(ref arrangement) if memory_review(arrangement)
                     && run.status == AutomationRunStatus::Pending
                     && !self.memory_review_run_has_work(store, &run)? => {}
                 Ok(_) => facts.push(json!({"id":run.id,"userId":user,"roleId":binding.role_id,"automationId":run.automation_id,"automationVersion":binding.automation_version,"taskId":binding.task_id,"scheduledFor":run.scheduled_for})),
@@ -205,14 +223,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         run: &AutomationRun,
     ) -> Result<Automation, AppIpcError> {
-        let binding = run
-            .coordination
-            .as_ref()
-            .ok_or_else(|| arrangement_error("Missing durable arrangement identity"))?;
-        let automation = self
-            .automation_store
-            .get(&run.automation_id)
-            .ok_or_else(|| arrangement_error("The arrangement was cancelled"))?;
+        let automation = self.arrangement_definition(run)?;
         if !self
             .automation_store
             .allow_dispatch(&automation, run, chrono::Utc::now())
@@ -222,6 +233,21 @@ impl RuntimeWorkRpcHandler {
                 "Scheduled execution skipped on a China non-workday",
             ));
         }
+        Ok(automation)
+    }
+
+    pub(super) fn arrangement_definition(
+        &self,
+        run: &AutomationRun,
+    ) -> Result<Automation, AppIpcError> {
+        let binding = run
+            .coordination
+            .as_ref()
+            .ok_or_else(|| arrangement_error("Missing durable arrangement identity"))?;
+        let automation = self
+            .automation_store
+            .get(&run.automation_id)
+            .ok_or_else(|| arrangement_error("The arrangement was cancelled"))?;
         if automation.version != binding.automation_version
             || automation.task_request["standInOwner"]["userId"] != binding.user_id
             || automation.task_request["standInOwner"]["roleId"] != binding.role_id
@@ -246,17 +272,35 @@ impl RuntimeWorkRpcHandler {
         task: Option<String>,
         error: Option<String>,
     ) -> Result<(), AppIpcError> {
-        self.automation_store
-            .settle_coordinated_run(&run.id, status, task, error)
-            .map_err(arrangement_error)?;
-        self.emit_automation_runs_changed(&run.automation_id, &run.id);
-        if status == AutomationRunStatus::Succeeded
+        self.record_arrangement_status(run, status, task, error, false)
+    }
+
+    fn record_arrangement_status(
+        &self,
+        run: &AutomationRun,
+        status: AutomationRunStatus,
+        task: Option<String>,
+        error: Option<String>,
+        settled_command: bool,
+    ) -> Result<(), AppIpcError> {
+        let enqueue_evaluation = (status == AutomationRunStatus::Succeeded
+            || (status == AutomationRunStatus::NeedsAttention && settled_command))
             && self
                 .automation_store
                 .get(&run.automation_id)
-                .is_some_and(|entry| memory_review(&entry))
-        {
-            self.start_stand_in_ghost_evaluation(run);
+                .is_some_and(|entry| memory_review(&entry));
+        self.automation_store
+            .settle_coordinated_run_with_evaluation(
+                &run.id,
+                status,
+                task,
+                error,
+                enqueue_evaluation,
+            )
+            .map_err(arrangement_error)?;
+        self.emit_automation_runs_changed(&run.automation_id, &run.id);
+        if let Some(binding) = run.coordination.as_ref().filter(|_| enqueue_evaluation) {
+            self.start_stand_in_ghost_evaluation(binding.user_id, &run.id);
         }
         Ok(())
     }
@@ -281,7 +325,7 @@ impl RuntimeWorkRpcHandler {
                 AutomationRunStatus::NeedsAttention,
                 Some("The original work is waiting for your answer or approval".into()),
             ),
-            Some("settled") => (AutomationRunStatus::Succeeded, None),
+            Some("settled") => self.completed_arrangement_status(run, binding.user_id),
             Some("failed") => (
                 AutomationRunStatus::Failed,
                 Some("The scheduled command failed; inspect the original work".into()),
@@ -297,9 +341,44 @@ impl RuntimeWorkRpcHandler {
             ),
         };
         if run.status != status {
-            self.settle_arrangement(run, status, Some(binding.task_id.clone()), error)?;
+            self.record_arrangement_status(
+                run,
+                status,
+                Some(binding.task_id.clone()),
+                error,
+                receipt["state"] == "settled",
+            )?;
         }
         Ok(true)
+    }
+
+    fn completed_arrangement_status(
+        &self,
+        run: &AutomationRun,
+        user: i64,
+    ) -> (AutomationRunStatus, Option<String>) {
+        if !self
+            .automation_store
+            .get(&run.automation_id)
+            .is_some_and(|entry| memory_review(&entry))
+        {
+            return (AutomationRunStatus::Succeeded, None);
+        }
+        let unfinished = LocalTaskStore::open(self.task_store_path.as_ref())
+            .map_err(settings_error)
+            .and_then(|store| {
+                self.unfinished_training_connections(
+                    &store,
+                    user,
+                    run.scheduled_for.timestamp_millis(),
+                )
+            });
+        let error = match unfinished {
+            Ok(0) => return (AutomationRunStatus::Succeeded, None),
+            Ok(count) => format!("Memory review did not finish reading {count} connected sources"),
+            Err(error) => format!("Could not verify memory review coverage ({})", error.code),
+        };
+        (AutomationRunStatus::NeedsAttention, Some(error))
     }
 
     async fn execute_arrangement_actions(
@@ -399,6 +478,43 @@ impl RuntimeWorkRpcHandler {
         );
         payload["executionRequest"]["standInSchedule"] = json!({"id":automation.id,"version":automation.version,"runId":run.id,"scheduledFor":run.scheduled_for,"userId":binding.user_id,"roleId":binding.role_id,"settingsVersion":settings["version"],"manual":run.trigger=="manual","claimedOneTime":matches!(automation.schedule, crate::runtime_work::automations::AutomationSchedule::OneTime { .. }),"continuation":matches!(automation.conversation_mode,ConversationMode::ContinueThread),"askBeforeAct":ask_before_act});
         let response = match automation.conversation_mode {
+            ConversationMode::Independent
+                if payload["runtime"].as_str().is_some_and(is_claude_runtime) =>
+            {
+                use super::stand_in_task_permissions::InitialStandInPermissions;
+                use crate::protocol::{StandInCommandApproval, StandInTaskPermissions};
+                let account = self
+                    .verified_schedule_account(&automation)
+                    .await?
+                    .ok_or_else(|| {
+                        arrangement_error("Create a new arrangement using this signed-in account")
+                    })?;
+                let connection = self
+                    .verified_grant_connection()
+                    .await?
+                    .filter(|connection| {
+                        super::turns::ControlAccountScope::from_connection(connection).as_ref()
+                            == Some(&account)
+                    })
+                    .ok_or_else(|| arrangement_error("The arrangement model account changed"))?;
+                super::providers::bind_scheduled_model(&mut payload, &connection)
+                    .map_err(arrangement_error)?;
+                let grant = InitialStandInPermissions {
+                    permissions: StandInTaskPermissions {
+                        command_approval: Some(StandInCommandApproval::Manual),
+                        ..Default::default()
+                    },
+                    account: Some(account),
+                    source: None,
+                };
+                self.create_task_with_initial_permissions(
+                    payload,
+                    super::tasks::TaskStartInput::Other,
+                    Some(grant),
+                    None,
+                )
+                .await?
+            }
             ConversationMode::Independent => self.create_task(payload).await?,
             ConversationMode::ContinueThread => self.send_message_from_event(payload).await?,
         };

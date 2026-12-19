@@ -113,7 +113,7 @@ Dependencies/delegation: hooks: `useWorkbench`, `useTranslation`；Delegates: `S
 
 ### 5. ProcessExplorerPage
 
-[wework/src/pages/ProcessExplorerPage.tsx](../../../wework/src/pages/ProcessExplorerPage.tsx)
+[wework/dsh/ui-process-explorer/src/ProcessExplorerPage.tsx](../../../wework/dsh/ui-process-explorer/src/ProcessExplorerPage.tsx)
 
 Source conclusion: Binds ProcessExplorerView to host ports; controls, ordering and fields belong to that delegated view.
 
@@ -137,7 +137,7 @@ Dependencies/delegation: hooks: `useAuth`, `useTranslation`；Delegates: `CheckC
 
 ### 7. WorkbenchPage
 
-[wework/src/pages/WorkbenchPage.tsx](../../../wework/src/pages/WorkbenchPage.tsx)
+[wework/dsh/ui-core-apps/src/app-surface.tsx](../../../wework/dsh/ui-core-apps/src/app-surface.tsx)
 
 Source conclusion: Selects desktop/mobile layouts and binds the runtime; an adapter with no direct controls does not establish workbench acceptance.
 
@@ -145,7 +145,7 @@ Remediation: no separately confirmed source defect recorded for this file; deleg
 
 Entry/caller: [wework/dsh/ui-core-apps/src/app-surface.tsx](../../../wework/dsh/ui-core-apps/src/app-surface.tsx)
 
-Dependencies/delegation: hooks: `useWorkbench`；Delegates: `SystemDragBridge`, `DesktopWorkbenchLayout`, `TaskWorkbenchPage`, `WorkbenchPageLayout`, `MobileWorkbenchLayout`
+Dependencies/delegation: hooks: `useWorkbench`；Delegates: `SystemDragBridge`, `DesktopWorkbenchLayout`, `MobileWorkbenchLayout`
 
 ### 8. WorkbenchErrorPage
 
@@ -161,7 +161,7 @@ Dependencies/delegation: hooks: `useTranslation`
 
 ### 9. AboutSettingsPage
 
-[wework/src/components/settings/AboutSettingsPage.tsx](../../../wework/src/components/settings/AboutSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/AboutSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/AboutSettingsPage.tsx)
 
 Source conclusion: Settings rows and switches are shared. The primary action recipe was normalized; update/rollback and external-link behavior still need host verification.
 
@@ -173,7 +173,7 @@ Dependencies/delegation: hooks: `useTranslation`；Delegates: `SettingsPage`, `R
 
 ### 10. AppshotsSettingsPage
 
-[wework/src/components/settings/AppshotsSettingsPage.tsx](../../../wework/src/components/settings/AppshotsSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/AppshotsSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/AppshotsSettingsPage.tsx)
 
 Source conclusion: Settings rows and switches are shared. Permission-settings button recipes were normalized; operating-system permission flows remain unverified.
 
@@ -185,7 +185,7 @@ Dependencies/delegation: hooks: `useTranslation`；Delegates: `SettingsPage`, `S
 
 ### 11. ArchivedConversationsSettingsPage
 
-[wework/src/components/settings/ArchivedConversationsSettingsPage.tsx](../../../wework/src/components/settings/ArchivedConversationsSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/ArchivedConversationsSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/ArchivedConversationsSettingsPage.tsx)
 
 Source conclusion: Filters/groups delegate to existing components. The existing destructive confirmation recipe was normalized; archive and local-session services remain dependencies.
 
@@ -197,19 +197,19 @@ Dependencies/delegation: hooks: `useTranslation`；Delegates: `DialogSurface`, `
 
 ### 12. BrowserHistoryPage
 
-[wework/src/components/settings/BrowserHistoryPage.tsx](../../../wework/src/components/settings/BrowserHistoryPage.tsx)
+[wework/dsh/browser-runtime/src/BrowserHistoryPage.tsx](../../../wework/dsh/browser-runtime/src/BrowserHistoryPage.tsx)
 
 Source conclusion: Search, checkbox and actions use shared controls. Local unstyled retry/delete recipes remain source-review candidates requiring rendered comparison.
 
 Remediation: no separately confirmed source defect recorded for this file; delegated boundaries are not accepted by implication.
 
-Entry/caller: [wework/src/components/settings/BrowserSettingsPage.tsx](../../../wework/src/components/settings/BrowserSettingsPage.tsx)
+Entry/caller: [wework/dsh/browser-runtime/src/BrowserSettingsPage.tsx](../../../wework/dsh/browser-runtime/src/BrowserSettingsPage.tsx)
 
 Dependencies/delegation: hooks: `useTranslation`；Delegates: `Globe`, `HistoryEntryFavicon`, `ActionMenu`, `History`, `ChevronDown`, `HistoryEntryRow`, `ClearBrowserDataDialog`, `TransientNotice`
 
 ### 13. BrowserSettingsPage
 
-[wework/src/components/settings/BrowserSettingsPage.tsx](../../../wework/src/components/settings/BrowserSettingsPage.tsx)
+[wework/dsh/browser-runtime/src/BrowserSettingsPage.tsx](../../../wework/dsh/browser-runtime/src/BrowserSettingsPage.tsx)
 
 Source conclusion: Settings rows, select and switch are shared. Clear-data uses destructive semantics; local management/reset recipes remain runtime-review candidates.
 
@@ -221,7 +221,7 @@ Dependencies/delegation: hooks: `useTranslation`；Delegates: `BrowserHistoryPag
 
 ### 14. ComputerUseSettingsPage
 
-[wework/src/components/settings/ComputerUseSettingsPage.tsx](../../../wework/src/components/settings/ComputerUseSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/ComputerUseSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/ComputerUseSettingsPage.tsx)
 
 Source conclusion: Settings rows and switches are shared. Permission-action recipes were normalized; actual permission transitions require the native host.
 
@@ -239,13 +239,13 @@ Source conclusion: Device action and icon recipes were normalized. Delegated con
 
 Remediation: duplicated_button_recipe (original evidence line 167): fixed_source_pending_real_ui_review; Removed local recipe; common Button or IconButton owns style/density.. duplicated_button_recipe (original evidence line 268): fixed_source_pending_real_ui_review; Removed local recipe; common Button or IconButton owns style/density.. duplicated_button_recipe (original evidence line 397): fixed_source_pending_real_ui_review; Removed local recipe; common Button or IconButton owns style/density.. duplicated_button_recipe (original evidence line 1159): fixed_source_pending_real_ui_review; Removed local recipe; common Button or IconButton owns style/density.. duplicated_button_recipe (original evidence line 1231): fixed_source_pending_real_ui_review; Removed local recipe; common Button or IconButton owns style/density..
 
-Entry/caller: The desktop workbench mounts the connections settings shell when settings open. The core settings plugin registers `/settings/connections` and loads its device settings page inside the shell. [Route registration](../../../wework/dsh/ui-core-settings/client.js), [desktop workbench](../../../wework/src/components/layout/DesktopWorkbenchLayoutView.tsx), [core settings module](../../../wework/dsh/ui-core-settings/src/settings-page.tsx)
+Entry/caller: The desktop workbench mounts the connections settings shell when settings open. The core settings plugin registers `/settings/connections` and loads its device settings page inside the shell. [Route registration](../../../wework/dsh/ui-core-settings/client.js), [desktop workbench](../../../wework/dsh/ui-core-apps/src/DesktopWorkbenchLayoutView.tsx), [core settings module](../../../wework/dsh/ui-core-settings/src/settings-page.tsx)
 
 Dependencies/delegation: hooks: `useCloudConnection`, `useTranslation`；Permission-related identifiers (not authorization evidence): `isConnected`；Delegates: `Pencil`, `DeviceVersionBadge`, `StatusPill`, `DeviceSurfaceDeviceAction`, `ActionMenu`, `CloudDeviceRestartProgress`, `AlertCircle`, `Terminal`, `RemoteTerminal`, `ConfirmDeleteDeviceDialog`, `CloudDeviceConnectionInfoDialog`, `DeviceCard`, `Code2`, `SettingsPage`, `SettingsPageHeader`, `RemoteTaskAccessSetting`, `DshSettingsSectionSurface`, `CloudConnectionDialog`, `LogOut`, `CloudModelsSection`, `ConnectorConnectionsSection`, `DeviceSection`, `DeviceGitSyncSection`, `AddCloudDeviceDialog`, `WorkbenchCloudDeviceRestarts`, `DesktopTopBar`, `ArrowLeft`, `ExperimentalBadge`, `DshSettingsSurface`, `DshSlotSurface`
 
 ### 16. ContextSettingsPage
 
-[wework/src/components/settings/ContextSettingsPage.tsx](../../../wework/src/components/settings/ContextSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/ContextSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/ContextSettingsPage.tsx)
 
 Source conclusion: Duplicated save action recipes were normalized. Textarea density, preference persistence and local instruction files remain runtime dependencies.
 
@@ -257,7 +257,7 @@ Dependencies/delegation: hooks: `useTranslation`；Delegates: `SettingsPage`, `S
 
 ### 17. ExecutionEnvironmentsSettingsPage
 
-[wework/src/components/settings/ExecutionEnvironmentsSettingsPage.tsx](../../../wework/src/components/settings/ExecutionEnvironmentsSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/ExecutionEnvironmentsSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/ExecutionEnvironmentsSettingsPage.tsx)
 
 Source conclusion: Node/Python actions use shared outline/ghost buttons. Runtime installation states and permissions remain unverified.
 
@@ -269,7 +269,7 @@ Dependencies/delegation: hooks: `useTranslation`；Delegates: `SettingsPage`, `S
 
 ### 18. GeneralSettingsPage
 
-[wework/src/components/settings/GeneralSettingsPage.tsx](../../../wework/src/components/settings/GeneralSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/GeneralSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/GeneralSettingsPage.tsx)
 
 Source conclusion: Shared settings rows, selection and switches are reused. Import, shortcut recording and delegated behavior need rendered and native review.
 
@@ -281,7 +281,7 @@ Dependencies/delegation: hooks: `useCloudConnection`, `useWorkbench`, `useTransl
 
 ### 19. GitHostingSettingsPage
 
-[wework/src/components/settings/GitHostingSettingsPage.tsx](../../../wework/src/components/settings/GitHostingSettingsPage.tsx)
+[wework/dsh/ui-git/src/GitHostingSettingsPage.tsx](../../../wework/dsh/ui-git/src/GitHostingSettingsPage.tsx)
 
 Source conclusion: Git CLI actions retain local unstyled recipes as review candidates; switches are shared. Real CLI/authentication services remain dependencies.
 
@@ -293,7 +293,7 @@ Dependencies/delegation: hooks: `useTranslation`；Delegates: `SettingsPage`, `S
 
 ### 20. HarnessSettingsPage
 
-[wework/src/components/settings/HarnessSettingsPage.tsx](../../../wework/src/components/settings/HarnessSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/HarnessSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/HarnessSettingsPage.tsx)
 
 Source conclusion: Tool expansion, enablement and permission selection have distinct semantics. Executable-picker action recipe was normalized; native selection remains unverified.
 
@@ -305,7 +305,7 @@ Dependencies/delegation: hooks: `useTranslation`；Delegates: `SettingsPage`, `S
 
 ### 21. KeyboardShortcutsSettingsPage
 
-[wework/src/components/settings/KeyboardShortcutsSettingsPage.tsx](../../../wework/src/components/settings/KeyboardShortcutsSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/KeyboardShortcutsSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/KeyboardShortcutsSettingsPage.tsx)
 
 Source conclusion: Search uses compact TextField and clearing uses DeleteIconButton. Shortcut recording and mobile touch-target size require runtime verification.
 
@@ -323,13 +323,13 @@ Source conclusion: Mobile menu/back controls declare 44px or 56px heights. Repea
 
 Remediation: no separately confirmed source defect recorded for this file; delegated boundaries are not accepted by implication.
 
-Entry/caller: The mobile workbench mounts this page for `/settings` and its subpaths. The applications page also mounts it when settings open in its mobile layout. [Mobile workbench](../../../wework/src/components/layout/MobileWorkbenchLayout.tsx), [settings path matching](../../../wework/src/lib/navigation.ts), [applications page](../../../wework/dsh/ui-applications/src/SitesPage.tsx)
+Entry/caller: The mobile workbench mounts this page for `/settings` and its subpaths. The applications page also mounts it when settings open in its mobile layout. [Mobile workbench](../../../wework/dsh/ui-core-apps/src/MobileWorkbenchLayout.tsx), [settings path matching](../../../wework/src/lib/navigation.ts), [applications page](../../../wework/dsh/ui-applications/src/SitesPage.tsx)
 
 Dependencies/delegation: hooks: `useTranslation`；Delegates: `ArrowLeft`, `DshSettingsSurface`, `ConnectionsDeviceSettingsPage`, `QuickPhrasesSettingsPage`, `RuntimeSettingsPage`, `GeneralSettingsPage`, `AppearanceSettingsPage`, `ContextSettingsPage`, `AboutSettingsPage`, `ArchivedConversationsSettingsPage`, `ExperimentalBadge`, `HarnessSettingsPage`, `PluginSettingsPage`, `SlidersHorizontal`, `ChevronRight`, `Palette`, `Terminal`, `UserRound`, `Server`, `MessageSquareText`, `ModelSettingsPage`, `Plug`, `Globe2`, `Archive`, `Package`
 
 ### 23. ModelSettingsPage
 
-[wework/src/components/settings/ModelSettingsPage.tsx](../../../wework/src/components/settings/ModelSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/ModelSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/ModelSettingsPage.tsx)
 
 Source conclusion: Model selection uses shared controls. Action/icon recipes were normalized; hidden file import remains a valid native integration boundary.
 
@@ -341,7 +341,7 @@ Dependencies/delegation: hooks: `useCloudConnection`, `useTranslation`；Permiss
 
 ### 24. PluginSettingsPage
 
-[wework/src/components/settings/PluginSettingsPage.tsx](../../../wework/src/components/settings/PluginSettingsPage.tsx)
+[wework/dsh/ui-plugin-center/src/PluginSettingsPage.tsx](../../../wework/dsh/ui-plugin-center/src/PluginSettingsPage.tsx)
 
 Source conclusion: Delegates to shared settings groups, rows and switches. Loading/failure states require real plugin ports.
 
@@ -353,7 +353,7 @@ Dependencies/delegation: hooks: `useTranslation`；Delegates: `SettingsPage`, `S
 
 ### 25. ProxySettingsPage
 
-[wework/src/components/settings/ProxySettingsPage.tsx](../../../wework/src/components/settings/ProxySettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/ProxySettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/ProxySettingsPage.tsx)
 
 Source conclusion: Proxy mode uses RadioGroup. Save/restart recipes were normalized; restart and real proxy connectivity remain unverified.
 
@@ -365,7 +365,7 @@ Dependencies/delegation: hooks: `useCloudConnection`, `useTranslation`；Permiss
 
 ### 26. QuickPhrasesSettingsPage
 
-[wework/src/components/settings/QuickPhrasesSettingsPage.tsx](../../../wework/src/components/settings/QuickPhrasesSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/QuickPhrasesSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/QuickPhrasesSettingsPage.tsx)
 
 Source conclusion: SettingsPage wraps QuickPhrasesEditor. Fields, sorting and deletion must be reviewed in the actual editor.
 
@@ -377,7 +377,7 @@ Dependencies/delegation: hooks: `useTranslation`；Delegates: `SettingsPage`, `S
 
 ### 27. RuntimeSettingsPage
 
-[wework/src/components/settings/RuntimeSettingsPage.tsx](../../../wework/src/components/settings/RuntimeSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/RuntimeSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/RuntimeSettingsPage.tsx)
 
 Source conclusion: Create/save recipes were normalized. Subsequent Runtime fixture review covers labeled field density and list feedback, but not real executors or cloud mutations.
 
@@ -389,7 +389,7 @@ Dependencies/delegation: hooks: `useTranslation`；Delegates: `SettingsPage`, `S
 
 ### 28. WorktreesSettingsPage
 
-[wework/src/components/settings/WorktreesSettingsPage.tsx](../../../wework/src/components/settings/WorktreesSettingsPage.tsx)
+[wework/dsh/ui-git/src/WorktreesSettingsPage.tsx](../../../wework/dsh/ui-git/src/WorktreesSettingsPage.tsx)
 
 Source conclusion: Cleanup confirmation keeps destructive semantics with normalized recipe. Worktree row actions and restore behavior require runtime/service verification.
 
@@ -401,7 +401,7 @@ Dependencies/delegation: hooks: `useTranslation`；Delegates: `SettingsPage`, `S
 
 ### 29. AppearanceSettingsPage
 
-[wework/src/features/appearance/AppearanceSettingsPage.tsx](../../../wework/src/features/appearance/AppearanceSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/AppearanceSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/AppearanceSettingsPage.tsx)
 
 Source conclusion: Font fields use compact density; sliders and switches are shared. Reset/background action recipes were normalized; native background selection remains unverified.
 
@@ -413,7 +413,7 @@ Dependencies/delegation: hooks: `useTranslation`；Delegates: `SettingsPage`, `S
 
 ### 30. AutomationsPage
 
-[wework/src/features/automations/AutomationsPage.tsx](../../../wework/src/features/automations/AutomationsPage.tsx)
+[wework/dsh/ui-automations/src/AutomationsPage.tsx](../../../wework/dsh/ui-automations/src/AutomationsPage.tsx)
 
 Source conclusion: Composes list/detail workspaces, ConfirmDialog and MobileDrawer. Menu declares 44px; detail retry styling and real automation execution remain review boundaries.
 
@@ -425,7 +425,7 @@ Dependencies/delegation: hooks: `useAuth`, `useWorkbench`, `useTranslation`；Pe
 
 ### 31. HooksSettingsPage
 
-[wework/src/features/hooks/HooksSettingsPage.tsx](../../../wework/src/features/hooks/HooksSettingsPage.tsx)
+[wework/dsh/ui-core-settings/src/HooksSettingsPage.tsx](../../../wework/dsh/ui-core-settings/src/HooksSettingsPage.tsx)
 
 Source conclusion: Import/create semantics are explicit. Create action recipe was normalized; HookEditorDialog owns detailed fields and deletion.
 
@@ -491,7 +491,7 @@ Source conclusion: Import/install/publish use shared actions and selects. Duplic
 
 Remediation: duplicated_button_recipe (original evidence line 1456): fixed_source_pending_real_ui_review; Removed local recipe; common Button or IconButton owns style/density.. duplicated_button_recipe (original evidence line 2070): fixed_source_pending_real_ui_review; Removed local recipe; common Button or IconButton owns style/density..
 
-Entry/caller: The applications page at `/sites` mounts this component through the Smart Apps tab in `SitesWorkspace`. The marketplace is the default view and `view=owned` displays owned apps. [Applications page caller](../../../wework/dsh/ui-applications/src/SitesPage.tsx), [Smart Apps tab panel](../../../wework/src/components/sites/SitesWorkspace.tsx)
+Entry/caller: The applications page at `/sites` mounts this component through the Smart Apps tab in `SitesWorkspace`. The marketplace is the default view and `view=owned` displays owned apps. [Applications page caller](../../../wework/dsh/ui-applications/src/SitesPage.tsx), [Smart Apps tab panel](../../../wework/dsh/ui-applications/src/SitesWorkspace.tsx)
 
 Dependencies/delegation: hooks: `useTranslation`；Permission-related identifiers (not authorization evidence): `accessRole`；Delegates: `Upload`, `CirclePlus`, `FolderOpen`, `Download`, `ApplicationContextToolbar`, `SmartAppsSectionNav`, `CheckCircle2`, `EmptyState`, `Box`, `PackageCheck`, `SmartAppCard`, `Play`, `ActionMenu`, `SmartAppDetails`, `HarnessAppInstallDialog`, `SmartAppPublishDialog`, `SmartAppShareDialog`, `SmartAppDevelopmentDialog`, `SmartAppPluginDialog`, `SmartAppRemoveLocalDialog`, `VisibilityIcon`, `Puzzle`, `DialogSurface`, `Boxes`, `ShieldCheck`, `PackageOpen`, `CalendarDays`, `ReactMarkdown`, `TargetPicker`, `SmartAppFilePicker`
 
@@ -499,7 +499,7 @@ Dependencies/delegation: hooks: `useTranslation`；Permission-related identifier
 
 [wework/dsh/ui-automations/src/AutomationsPage.tsx](../../../wework/dsh/ui-automations/src/AutomationsPage.tsx)
 
-Source conclusion: Re-exports the feature AutomationsPage. It is a source entry, not a second independently accepted UI.
+Source conclusion: Owns the automation list and editor shared by the standalone route and the embedded calendar.
 
 Remediation: no separately confirmed source defect recorded for this file; delegated boundaries are not accepted by implication.
 

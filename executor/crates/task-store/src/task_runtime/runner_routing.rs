@@ -1,7 +1,29 @@
 //! Portable, non-secret execution requirements used by the local queue.
 use super::TaskRuntimeError;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
+
+pub fn bot_instructions(base: &str, bot: &Value) -> String {
+    [
+        Some(base),
+        bot["system_prompt"].as_str(),
+        bot["prompt"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|text| !text.trim().is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n")
+}
+
+pub fn lead_instructions(base: &str, mode: Option<&str>, bots: &Value) -> String {
+    if mode == Some("pipeline") {
+        // The stage compiler adds only the currently executing member's instructions.
+        base.to_owned()
+    } else {
+        bot_instructions(base, &bots[0])
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
@@ -18,7 +40,7 @@ enum ModelPolicy {
     UserSelect,
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, serde::Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct ModelIdentity {
     runtime: String,
@@ -30,7 +52,7 @@ struct ModelIdentity {
     cloud_model: Option<CloudModelReference>,
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, serde::Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct CloudModelReference {
     name: String,
@@ -40,11 +62,61 @@ struct CloudModelReference {
     resource_user_id: u64,
 }
 
+impl CloudModelReference {
+    fn is_valid(&self) -> bool {
+        !self.name.trim().is_empty()
+            && !self.namespace.trim().is_empty()
+            && matches!(self.model_type.as_str(), "public" | "user" | "group")
+    }
+}
+
+/// Validate and normalize the identity of a cloud model without retaining execution options.
+pub fn cloud_model_reference(value: &Value) -> Option<Value> {
+    let reference = CloudModelReference::deserialize(value).ok()?;
+    reference.is_valid().then(|| json!(reference))
+}
+
+impl super::LocalTaskStore {
+    /// Only an explicit model selection on this Issue's latest execution may seed a new thread.
+    pub fn comment_model(
+        &self,
+        task: &super::LoopItem,
+        agent_id: &str,
+    ) -> Result<Option<Value>, TaskRuntimeError> {
+        use rusqlite::{params, OptionalExtension};
+        let (Some(id), Some(project), Some(device)) = (
+            task.execution_id,
+            task.cloud_project_id.as_deref(),
+            task.metadata
+                .pointer("/runner_binding/environment_id")
+                .and_then(Value::as_str),
+        ) else {
+            return Ok(None);
+        };
+        if task.assignee_agent_id.as_deref() != Some(agent_id) || device.is_empty() {
+            return Ok(None);
+        }
+        let model = self.connection()?.query_row(
+            "SELECT json_extract(execution_payload, '$.runnerRouting.model')
+             FROM loop_item_executions WHERE id=?1 AND cloud_project_id=?2 AND loop_item_id=?3
+             AND agent_id=?4 AND runtime_device_id=?5 AND status IN ('running','completed')
+             AND json_extract(execution_payload,'$.runnerRouting.model_source')='execution_selection'",
+            params![id, project, task.id, agent_id, device],
+            |row| row.get::<_, Option<String>>(0),
+        ).optional()?.flatten();
+        // Never return account settings or the execution payload to the renderer.
+        Ok(model
+            .and_then(|raw| serde_json::from_str::<ModelIdentity>(&raw).ok())
+            .map(|identity| json!(identity)))
+    }
+}
+
 fn invalid(message: &str) -> TaskRuntimeError {
     TaskRuntimeError::Invalid(message.to_owned())
 }
 
-pub(crate) fn validate_policies(
+/// Validate portable policy shape before resolving it against a specific runner catalog.
+pub fn validate_policies(
     environment: Option<&Value>,
     model: Option<&Value>,
 ) -> Result<(), TaskRuntimeError> {
@@ -64,12 +136,14 @@ pub(crate) fn validate_policies(
         return Err(invalid("RUNNER_ENVIRONMENT_REQUIRED: choose a runner"));
     }
     if let ModelPolicy::Fixed { model } = model {
-        if model.source.as_deref() == Some("native") && !fixed_environment {
+        if (model.source.as_deref() == Some("native") || model.runtime == "acp")
+            && !fixed_environment
+        {
             return Err(invalid(
                 "RUNNER_MODEL_UNAVAILABLE: local models require a fixed environment",
             ));
         }
-        if !["codex", "claude_code"].contains(&model.runtime.as_str())
+        if !["codex", "claude_code", "acp"].contains(&model.runtime.as_str())
             || model.provider.trim().is_empty()
             || model.model_id.trim().is_empty()
         {
@@ -78,10 +152,7 @@ pub(crate) fn validate_policies(
             ));
         }
         match (model.source.as_deref(), model.cloud_model.as_ref()) {
-            (Some("cloud"), Some(reference))
-                if !reference.name.trim().is_empty()
-                    && !reference.namespace.trim().is_empty()
-                    && ["public", "user", "group"].contains(&reference.model_type.as_str()) => {}
+            (Some("cloud"), Some(reference)) if model.runtime != "acp" && reference.is_valid() => {}
             (None | Some("native"), None) => {}
             _ => return Err(invalid("RUNNER_MODEL_REQUIRED: invalid model source")),
         }
@@ -117,6 +188,11 @@ pub(crate) fn validate_claim(
         }
     }
     let available = if model["source"] == "cloud" {
+        if model["runtime"] == "acp" {
+            return Err(invalid(
+                "RUNNER_MODEL_UNAVAILABLE: ACP instances resolve models on the execution device",
+            ));
+        }
         catalog.is_some_and(|catalog| {
             catalog["runtimes"]
                 .as_array()
@@ -195,6 +271,63 @@ pub(crate) fn validate_automation(
     Ok(())
 }
 
+fn materialize_execution_request(
+    payload: &mut Value,
+    device: &str,
+) -> Result<(), TaskRuntimeError> {
+    if payload.get("executionRequest").is_none() && payload.get("execution_request").is_none() {
+        // Automation compiles its native request on the environment, without a desktop session.
+        let request = crate::protocol::ExecutionRequest {
+            task_id: payload["taskId"].as_str().unwrap_or_default().to_owned(),
+            subtask_id: uuid::Uuid::new_v4().to_string(),
+            bot: payload["bot"].clone(),
+            model_config: payload
+                .get("modelConfig")
+                .cloned()
+                .unwrap_or_else(|| json!({})),
+            system_prompt: payload["projectInstructions"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            prompt: payload["message"].clone(),
+            new_session: true,
+            device_id: Some(device.to_owned()),
+            extra: serde_json::Map::from_iter([
+                ("origin".into(), payload["origin"].clone()),
+                ("team_ref".into(), payload["teamRef"].clone()),
+                // Local Team members can retain numeric Bot IDs from their source Team.
+                ("team_id".into(), json!(0)),
+                (
+                    "collaboration_model".into(),
+                    payload["collaboration_model"].clone(),
+                ),
+                (
+                    "additional_skills".into(),
+                    payload["additionalSkills"].clone(),
+                ),
+                (
+                    "project_plugin_ids".into(),
+                    json!(payload["projectPlugins"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|plugin| plugin["id"].as_str())
+                        .collect::<Vec<_>>()),
+                ),
+                ("preload_skills".into(), payload["additionalSkills"].clone()),
+                (
+                    "user_selected_skills".into(),
+                    payload["additionalSkills"].clone(),
+                ),
+            ]),
+            ..Default::default()
+        };
+        payload["executionRequest"] =
+            serde_json::to_value(request).map_err(|_| invalid("Cannot compile runner request"))?;
+    }
+    Ok(())
+}
+
 pub fn resolve_pending(
     payload: &mut Value,
     catalog: Option<&Value>,
@@ -202,7 +335,23 @@ pub fn resolve_pending(
 ) -> Result<(), TaskRuntimeError> {
     use serde_json::json;
     if payload.get("runnerRouting").is_none() {
+        // A policy-free local member gets its device from the queue claim.
+        let member_model = &payload["human_coordination_member"]["model_override"];
+        if payload.get("runnerPolicy").is_none() && member_model.is_object() {
+            payload["runnerPolicy"] = json!({
+                "runtime": payload["runtime"],
+                "execution_policy": {"mode":"fixed","environment_id":device},
+                "model_policy": {"mode":"fixed","model":member_model}
+            });
+        }
         let Some(config) = payload.get("runnerPolicy") else {
+            if payload["teamRef"].is_string()
+                && payload["bot"]
+                    .as_array()
+                    .is_some_and(|bots| !bots.is_empty())
+            {
+                return materialize_execution_request(payload, device);
+            }
             return Ok(());
         };
         let selection = payload.get("runnerSelection").unwrap_or(&Value::Null);
@@ -239,7 +388,7 @@ pub fn resolve_pending(
     }
     if let Some(config) = payload.get("runnerPolicy") {
         let model = &payload["runnerRouting"]["model"];
-        if model["source"] == "native"
+        if (model["source"] == "native" || model["runtime"] == "acp")
             && (payload["runnerRouting"]["execution_policy"]["mode"] != "fixed"
                 || config["execution_policy"]["mode"] == "project_pool")
         {
@@ -296,7 +445,12 @@ pub fn resolve_pending(
             model_config["runtime_config"] =
                 json!({"codex":{"use_user_config":true,"configured":true}});
         }
-        let (options, reasoning) = native_model_options(payload, selected);
+        let (mut options, reasoning) = native_model_options(payload, selected);
+        if selected["runtime"] == "acp" {
+            let instance_id = selected["provider"].clone();
+            options.insert("providerInstanceId".into(), instance_id.clone());
+            payload["providerInstanceId"] = instance_id;
+        }
         if !reasoning.is_empty() {
             model_config["reasoning"] = Value::Object(reasoning);
         }
@@ -309,46 +463,7 @@ pub fn resolve_pending(
     payload["modelConfig"] = model_config.clone();
     payload["modelSelection"] = json!({"modelName":payload["modelId"],"modelType":payload["modelType"],"options":payload["modelOptions"]});
     payload["runnerRouting"]["version"] = json!(1);
-    if payload.get("executionRequest").is_none() && payload.get("execution_request").is_none() {
-        // Automation compiles its native request on the environment, without a desktop session.
-        let request = crate::protocol::ExecutionRequest {
-            task_id: payload["taskId"].as_str().unwrap_or_default().to_owned(),
-            subtask_id: uuid::Uuid::new_v4().to_string(),
-            bot: payload["bot"].clone(),
-            model_config: model_config.clone(),
-            system_prompt: payload["projectInstructions"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-            prompt: payload["message"].clone(),
-            new_session: true,
-            device_id: Some(device.to_owned()),
-            extra: serde_json::Map::from_iter([
-                ("origin".into(), payload["origin"].clone()),
-                (
-                    "additional_skills".into(),
-                    payload["additionalSkills"].clone(),
-                ),
-                (
-                    "project_plugin_ids".into(),
-                    json!(payload["projectPlugins"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|plugin| plugin["id"].as_str())
-                        .collect::<Vec<_>>()),
-                ),
-                ("preload_skills".into(), payload["additionalSkills"].clone()),
-                (
-                    "user_selected_skills".into(),
-                    payload["additionalSkills"].clone(),
-                ),
-            ]),
-            ..Default::default()
-        };
-        payload["executionRequest"] =
-            serde_json::to_value(request).map_err(|_| invalid("Cannot compile runner request"))?;
-    }
+    materialize_execution_request(payload, device)?;
     for key in ["executionRequest", "execution_request"] {
         if let Some(request) = payload.get_mut(key).filter(|v| v.is_object()) {
             request["model_config"] = model_config.clone();
@@ -458,6 +573,16 @@ mod tests {
         let mut pooled = payload;
         pooled["runnerRouting"]["execution_policy"] = json!({"mode":"project_pool"});
         assert!(resolve_pending(&mut pooled, Some(&catalog), "runner-a").is_err());
+    }
+
+    #[test]
+    fn local_team_with_numeric_bot_uses_managed_native_home() {
+        let mut payload = json!({"teamRef":"local-team","bot":[{"id":42,"shell_type":"Codex"}]});
+        resolve_pending(&mut payload, None, "runner-a").unwrap();
+        let request = &payload["executionRequest"];
+        assert_eq!(request["team_id"], 0);
+        assert_eq!(request["team_ref"], "local-team");
+        assert_eq!(request["bot"][0]["id"], 42);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   cpSync,
@@ -15,12 +16,49 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { prebuiltImage } from "./ci-prebuilt-images.mjs";
 import { runtimeArtifact } from "./runtime-artifact.mjs";
 
 const root = new URL("../../", import.meta.url);
 const pinnedBase = `ghcr.io/example/base@sha256:${"a".repeat(64)}`;
+
+test("Executor dependency stubs match internal crate targets", () => {
+  for (const directory of ["executor/crates", "shared/rust"]) {
+    for (const entry of readdirSync(new URL(`${directory}/`, root), {
+      withFileTypes: true,
+    })) {
+      if (!entry.isDirectory()) continue;
+      const crate = new URL(`${directory}/${entry.name}/`, root);
+      const manifest = new URL("Cargo.toml", crate);
+      if (!existsSync(manifest)) continue;
+      const message = `${directory}/${entry.name}: update the Executor dependency stubs for this crate layout`;
+      const content = readFileSync(manifest, "utf8");
+      assert(existsSync(new URL("src/lib.rs", crate)), message);
+      assert.doesNotMatch(content, /^\s*\[\s*\[\s*bin\s*\]\s*\]/m, message);
+      const sections = content.split(/^[ \t]*\[/m);
+      const packageSection =
+        sections.find((section) => /^\s*package\s*\]/.test(section)) ?? "";
+      const build = packageSection
+        .match(/^[ \t]*build\s*=\s*([^\n#]+)/m)?.[1]
+        .trim();
+      assert(!build || build === "false", message);
+      const forbiddenTargets = build === "false"
+        ? ["src/main.rs", "src/bin"]
+        : ["build.rs", "src/main.rs", "src/bin"];
+      for (const target of forbiddenTargets) {
+        assert(!existsSync(new URL(target, crate)), `${message} (${target})`);
+      }
+      const librarySection =
+        sections.find((section) => /^\s*lib\s*\]/.test(section)) ?? "";
+      const libPath = librarySection.match(
+        /^[ \t]*path\s*=\s*["']([^"']+)["']/m,
+      )?.[1];
+      assert(!libPath || libPath === "src/lib.rs", message);
+    }
+  }
+});
 
 test("dependency keys follow build inputs and survive application-only changes", () => {
   const directory = mkdtempSync(join(tmpdir(), "wegent-ci-images-"));
@@ -42,6 +80,9 @@ test("dependency keys follow build inputs and survive application-only changes",
       "backend-rs/be-server/Cargo.toml",
       "backend-rs/src/task_export_docx/templates/thumbnail.jpeg",
       "backend-rs/backend-config",
+      "shared/data/collaboration-team.sql",
+      "packages/smart-app-sdk/wegent.js",
+      "wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json",
     ]) {
       mkdirSync(dirname(join(directory, input)), { recursive: true });
       cpSync(new URL(input, root), join(directory, input), { recursive: true });
@@ -50,6 +91,17 @@ test("dependency keys follow build inputs and survive application-only changes",
       prebuiltImage(kind, "Example", base, directory).image;
     const executor = key();
     const backend = key("backend-rs-deps");
+    const dockerfile = join(directory, "frontend/e2e/fixtures/claudecode-executor/Dockerfile");
+    const recipe = readFileSync(dockerfile);
+    const fromBase = () =>
+      prebuiltImage("executor-deps", "Example", pinnedBase, directory, recipe).image;
+    writeFileSync(dockerfile, `${recipe}\n# Only the final image changed\n`);
+    assert.notEqual(key(), executor);
+    assert.equal(fromBase(), executor);
+    writeFileSync(dockerfile, recipe.toString().replace("gcc", "g++"));
+    assert.notEqual(fromBase(), executor);
+    assert.equal(fromBase(), key());
+    writeFileSync(dockerfile, recipe);
     mkdirSync(join(directory, "executor/src"), { recursive: true });
     writeFileSync(
       join(directory, "executor/src/new.rs"),
@@ -73,17 +125,24 @@ test("dependency keys follow build inputs and survive application-only changes",
       sharedSource,
       `${originalSource}\n// Changed shared algorithm\n`,
     );
-    assert.notEqual(key(), executor);
+    assert.equal(
+      key(),
+      executor,
+      "Shared implementation changes must reuse third-party dependencies",
+    );
     assert.notEqual(key("backend-rs-deps"), backend);
     writeFileSync(sharedSource, originalSource);
     for (const input of [
       "shared/assets/calendars/china-workdays.json",
       "shared/assets/calendars/LICENSE.chinesecalendar",
+      "shared/data/collaboration-team.sql",
+      "packages/smart-app-sdk/wegent.js",
+      "wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json",
     ]) {
       const source = join(directory, input);
       const original = readFileSync(source, "utf8");
-      writeFileSync(source, `${original}\nChanged calendar build input\n`);
-      assert.notEqual(key(), executor, input);
+      writeFileSync(source, `${original}\nChanged embedded backend input\n`);
+      assert.equal(key(), executor, input);
       assert.notEqual(key("backend-rs-deps"), backend, input);
       writeFileSync(source, original);
     }
@@ -96,14 +155,20 @@ test("dependency keys follow build inputs and survive application-only changes",
       const source = join(directory, input);
       const original = readFileSync(source, "utf8");
       writeFileSync(source, `${original}\nChanged embedded build input\n`);
-      assert.notEqual(
+      assert.equal(
         key(),
         executor,
-        `${input} must invalidate compiled libraries`,
+        `${input} is compiled in the real-source stage`,
       );
       assert.equal(key("backend-rs-deps"), backend);
       writeFileSync(source, original);
     }
+    const manifest = join(directory, "executor/crates/task-store/Cargo.toml");
+    const originalManifest = readFileSync(manifest, "utf8");
+    writeFileSync(manifest, `${originalManifest}\n# Changed manifest\n`);
+    assert.notEqual(key(), executor);
+    assert.equal(fromBase(), key());
+    writeFileSync(manifest, originalManifest);
     writeFileSync(
       join(directory, "executor/Cargo.lock"),
       "changed dependencies",
@@ -202,7 +267,7 @@ test("publication normalizes registry caches and manual seeds cannot overwrite s
   }
 });
 
-test("fork and trusted PRs reuse image hits while missing images build exactly once", () => {
+test("fork and trusted PRs reuse image hits and export cold fork binaries before images", () => {
   const producer = workflow("e2e-tests").jobs["build-executor-e2e-runtime"];
   const transport = producer.steps.find((step) => step.id === "transport");
   assert.equal(
@@ -277,21 +342,39 @@ test("fork and trusted PRs reuse image hits while missing images build exactly o
           enabled("Check content-addressed Executor E2E image"),
           true,
         );
+        const imageStep = "Build and publish Executor E2E image";
+        assert.equal(enabled("Build Executor E2E binary"), exists !== "true");
+        assert.equal(enabled(imageStep), exists !== "true");
+        const image = producer.steps.find((item) => item.name === imageStep);
+        const input = (key) =>
+          runInNewContext(image.with[key].slice(3, -2), {
+            steps: { ...steps, runtime: { outputs: { image: "registry:tag" } } },
+          });
+        assert.equal(input("push"), artifact !== "true");
+        assert.equal(input("load"), artifact === "true");
         assert.equal(
-          enabled("Build fork Executor E2E image"),
-          artifact === "true" && exists !== "true",
+          input("tags"),
+          artifact === "true" ? "wegent/e2e-claudecode-executor:latest" : "registry:tag",
         );
         assert.equal(
-          enabled("Build and publish Executor E2E image"),
-          artifact !== "true" && exists !== "true",
+          enabled("Verify fork Executor image matches exported binary"),
+          artifact === "true" && exists !== "true",
         );
         assert.equal(
           enabled("Restore published Executor runtime"),
           exists === "true",
         );
-        assert.equal(enabled("Extract Executor binary"), true);
+        assert.equal(
+          enabled("Extract Executor binary"),
+          exists === "true",
+        );
         assert.equal(enabled("Archive fork Executor E2E runtime"), archive);
-        assert.equal(enabled("Upload fork Executor E2E runtime"), archive);
+        for (let part = 0; part < 4; part++) {
+          assert.equal(
+            enabled(`Upload fork Executor E2E runtime part ${part}`),
+            archive,
+          );
+        }
         assert.equal(enabled("Log in to GHCR"), artifact !== "true");
         if (exists === "true" && artifact === "false") {
           steps["executor-pr-cache"].outputs["cache-hit"] = "true";
@@ -303,15 +386,120 @@ test("fork and trusted PRs reuse image hits while missing images build exactly o
   }
 });
 
+test("Executor dependency misses select a source-only build and hits select the published image", () => {
+  const producer = workflow("e2e-tests").jobs["build-executor-e2e-runtime"];
+  const resolve = producer.steps.find((step) => step.id === "dependencies");
+  const directory = mkdtempSync(join(tmpdir(), "executor-dependencies-"));
+  try {
+    const docker = join(directory, "docker");
+    writeFileSync(
+      docker,
+      '#!/usr/bin/env bash\n[[ "$1 $2" == "manifest inspect" && "$3" == "$TEST_SEED" ]]\n',
+    );
+    chmodSync(docker, 0o755);
+    const image = prebuiltImage(
+      "executor-deps",
+      "example",
+      pinnedBase,
+    ).restoreImage;
+    const output = join(directory, "output");
+    for (const seed of ["", image]) {
+      writeFileSync(output, "");
+      const result = spawnSync("bash", ["-e", "-c", resolve.run], {
+        cwd: root,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${directory}:${process.env.PATH}`,
+          GITHUB_REPOSITORY_OWNER: "example",
+          GITHUB_OUTPUT: output,
+          BASE_IMAGE: pinnedBase,
+          TEST_SEED: seed,
+        },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(
+        readFileSync(output, "utf8"),
+        `image=${seed || "builder-sources"}\n`,
+      );
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("new Executor builds yield a binary when registry readback is unavailable", () => {
   const producer = workflow("e2e-tests").jobs["build-executor-e2e-runtime"];
-  const build = producer.steps.find(
-    (step) => step.name === "Build and publish Executor E2E image",
-  );
-  assert.equal(build.with.push, true);
-  assert.equal(build.with.load, true);
   const extract = producer.steps.find(
     (step) => step.name === "Extract Executor binary",
+  );
+  const binary = producer.steps.find(
+    (step) => step.name === "Build Executor E2E binary",
+  );
+  const image = producer.steps.find(
+    (step) => step.name === "Build and publish Executor E2E image",
+  );
+  assert.equal(binary.with.target, "executor-binary");
+  assert.equal(
+    binary.with.outputs,
+    "type=local,dest=executor/target/release",
+  );
+  for (const input of ["file", "context", "build-args", "cache-from"]) {
+    assert.equal(binary.with[input], image.with[input]);
+  }
+  assert.equal(image.with.target, "runtime-from-binary");
+  assert.equal(
+    image.with["build-contexts"],
+    "executor-binary-context=executor/target/release",
+  );
+  const dockerfile = readFileSync(new URL(binary.with.file, root), "utf8");
+  const stages = dockerfile.split(/^FROM /m).slice(1);
+  const stage = (name) => {
+    const value = stages.find((part) =>
+      part.split("\n")[0].endsWith(" AS " + name),
+    );
+    assert.ok(value, name);
+    return value;
+  };
+  assert.match(
+    stage("executor-binary"),
+    /COPY --from=builder .*\/wegent-executor \/wegent-executor/,
+  );
+  assert.match(
+    stage("runtime-from-binary"),
+    /^runtime-base AS runtime-from-binary\n/,
+  );
+  assert.match(
+    stage("runtime-from-binary"),
+    /COPY .*--from=executor-binary-context \/wegent-executor \/app\/executor/,
+  );
+  assert.doesNotMatch(
+    stage("runtime-from-binary"),
+    /--from=builder|cargo build/,
+  );
+  const verify = producer.steps.find(
+    (step) =>
+      step.name === "Verify fork Executor image matches exported binary",
+  );
+  assert.match(verify.run, /verify-executor-e2e-image\.sh/);
+  assert.match(verify.run, /executor\/target\/release/);
+  const handoff = [
+    "Build Executor E2E binary",
+    "Describe Executor E2E artifact",
+    "Upload Executor E2E binary",
+    "Build and publish Executor E2E image",
+    "Verify fork Executor image matches exported binary",
+    "Archive fork Executor E2E runtime",
+    ...Array.from(
+      { length: 4 },
+      (_, part) => `Upload fork Executor E2E runtime part ${part}`,
+    ),
+  ];
+  assert.deepEqual(
+    producer.steps
+      .map((step) => step.name)
+      .filter((name) => handoff.includes(name)),
+    handoff,
   );
   const directory = mkdtempSync(join(tmpdir(), "executor-local-export-"));
   try {
@@ -399,8 +587,13 @@ test("Fork Executor consumers do not require a registry login for public images"
 });
 
 test("Executor consumers pull public pins anonymously and propagate either image pull failure", () => {
-  const consumer = workflow("e2e-tests").jobs["executor-e2e-tests"];
+  const jobs = workflow("e2e-tests").jobs;
+  const consumer = jobs["executor-e2e-tests"];
   const pull = consumer.steps.find((step) => step.name === "Pull E2E images");
+  const joinPull = consumer.steps.find((step) => step.name === "Verify E2E image pulls");
+  const browser = jobs["e2e-tests"].steps;
+  const build = browser.find((step) => step.name === "Prepare remote workspace Executor runtime");
+  const joinBuild = browser.find((step) => step.name === "Verify remote workspace Executor image preparation");
   const verification = consumer.steps.find((step) =>
     step.name.startsWith("Verify Executor E2E image against"),
   );
@@ -416,28 +609,33 @@ test("Executor consumers pull public pins anonymously and propagate either image
     const docker = join(directory, "docker");
     writeFileSync(
       docker,
-      `#!${process.execPath}
-import { appendFileSync, readFileSync } from 'node:fs'
-const args = process.argv.slice(2)
-const config = args[0] === '--config' ? args[1] : undefined
-appendFileSync(process.env.TEST_DOCKER_LOG, JSON.stringify({ args, config: config ? JSON.parse(readFileSync(config + '/config.json')) : undefined }) + '\\n')
-const image = args.at(-1)
-if (image.includes(process.env.TEST_PULL_FAILURE || 'no-failure')) process.exit(37)
+      `#!/bin/bash
+set -euo pipefail
+config=null
+if [[ "$1" == --config ]]; then config="$(<"$2/config.json")"; fi
+IFS=$'\\t'
+printf '%s\\t%s\\n' "$config" "$*" >> "$TEST_DOCKER_LOG"
+if [[ -n "$TEST_PULL_FAILURE" && "\${@: -1}" == *"$TEST_PULL_FAILURE"* ]]; then exit 37; fi
 `,
     );
     chmodSync(docker, 0o755);
     const log = join(directory, "docker.log");
-    const run = (archive, pinned, failure = "") => {
+    const run = (archive, pinned, failure = "", workspace = false) => {
       writeFileSync(log, "");
+      const start = workspace ? build : pull;
+      const wait = workspace ? joinBuild : joinPull;
       // Host shell startup files must not put the real Docker ahead of this fixture.
       const result = spawnSync(
         "bash",
-        ["--noprofile", "--norc", "-e", "-c", pull.run],
+        ["--noprofile", "--norc", "-e", "-c", start.run + "\n" + wait.run],
         {
           encoding: "utf8",
+          cwd: root,
+          timeout: 10000,
           env: {
             ...process.env,
             PATH: `${directory}:${process.env.PATH}`,
+            RUNNER_TEMP: directory,
             TMPDIR: directory,
             PLATFORM_E2E_IMAGE: "ghcr.io/example/platform:source",
             EXECUTOR_E2E_IMAGE: pinned
@@ -449,11 +647,15 @@ if (image.includes(process.env.TEST_PULL_FAILURE || 'no-failure')) process.exit(
           },
         },
       );
+      assert.ifError(result.error);
       assert.equal(result.status, failure ? 37 : 0, result.stderr);
       const calls = readFileSync(log, "utf8")
         .trim()
         .split("\n")
-        .map(JSON.parse);
+        .map((line) => {
+          const [config, ...args] = line.split("\t");
+          return { config: JSON.parse(config), args };
+        });
       for (const call of calls) {
         if (call.args[0] === "--config") {
           assert.deepEqual(call.config, { auths: {} });
@@ -484,6 +686,10 @@ if (image.includes(process.env.TEST_PULL_FAILURE || 'no-failure')) process.exit(
     }
     run(false, true, "platform");
     run(false, true, "base");
+    const [workspace] = run(false, false, "", true);
+    assert.equal(workspace.args[0], "build");
+    assert.equal(workspace.args.at(-1), ".ci-artifacts");
+    run(false, false, ".ci-artifacts", true);
     run(false, false, "executor");
     run(true, true, "platform");
   } finally {
@@ -744,7 +950,7 @@ test("Linux native probes restore verified Electron downloads before the officia
     "true",
   );
   assert(
-    steps[installIndex].run.includes("pnpm --dir wework prepare:electron"),
+    steps[installIndex].run.includes("node wework/scripts/prepare-electron.mjs"),
   );
 });
 
@@ -905,6 +1111,7 @@ test("download bundles are restored once and reject unexpected archive paths", (
       GITHUB_ACTOR: "fork-author",
       WEWORK_CI_DOWNLOAD_CACHE_DIR: join(directory, "cache"),
       RUNNER_TEMP: join(directory, "runner"),
+      GITHUB_OUTPUT: join(directory, "outputs"),
       TEST_IMAGE_EXISTS: "true",
       TEST_UNSAFE: "false",
       TEST_ARCHIVE: archive,
@@ -931,11 +1138,23 @@ test("download bundles are restored once and reject unexpected archive paths", (
     assert.notEqual(broken.status, 0);
     assert.match(broken.stderr, /synthetic restore failure/);
     assert.equal(existsSync(env.TEST_RESTORE_LOG), false);
+    assert.equal(existsSync(env.GITHUB_OUTPUT), false);
     const success = run({});
     assert.equal(success.status, 0, success.stderr);
     assert.ok(existsSync(join(env.RUNNER_TEMP, "wework-minio/bin/minio")));
     assert.equal(run({}).status, 0);
     assert.equal(readFileSync(env.TEST_RESTORE_LOG, "utf8"), "restored\n");
+    assert.equal(
+      readFileSync(env.GITHUB_OUTPUT, "utf8"),
+      "cache-hit=true\ncache-hit=true\n",
+    );
+    rmSync(join(env.RUNNER_TEMP, "wework-minio/bin/minio"));
+    assert.equal(run({}).status, 0);
+    assert.ok(existsSync(join(env.RUNNER_TEMP, "wework-minio/bin/minio")));
+    assert.equal(
+      readFileSync(env.TEST_RESTORE_LOG, "utf8"),
+      "restored\nrestored\n",
+    );
     const unsafe = run({
       TEST_UNSAFE: "true",
       WEWORK_CI_DOWNLOAD_CACHE_DIR: join(directory, "unsafe-cache"),

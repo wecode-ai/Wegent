@@ -10,9 +10,11 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from redis.asyncio import Redis
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.core.cache import cache_manager
+from app.models.delivery import loop_datetime_is_unset
 from app.models.kind import Kind
 from app.models.loop_item_execution import LoopItemExecution
 from app.services.device.identity import (
@@ -102,7 +104,11 @@ async def _require_offline_and_idle(
 
 
 def _has_active_project_execution(db: Session, user_id: int, device: Kind) -> bool:
-    from app.services.loop_item_executions.service import CAPACITY_STATUSES
+    from app.services.loop_item_executions.service import (
+        ACTIVE_STATUSES,
+        CAPACITY_STATUSES,
+        utcnow,
+    )
 
     execution = LoopItemExecution
     query = db.query(execution.id).filter(
@@ -111,7 +117,13 @@ def _has_active_project_execution(db: Session, user_id: int, device: Kind) -> bo
             {device_connection_route_id(device), runtime_device_route_id(device)}
         ),
         execution.runtime_device_id != "",
-        execution.status.in_(CAPACITY_STATUSES),
+        execution.status.in_(ACTIVE_STATUSES),
+        # Only claimed work owns a lease. Unset timestamps are not expirations.
+        or_(
+            execution.status.notin_(CAPACITY_STATUSES),
+            loop_datetime_is_unset(execution.lease_expires_at),
+            execution.lease_expires_at >= utcnow(),
+        ),
     )
     runtime = device.json.get("spec", {}).get("runtimeInstanceId")
     if runtime:

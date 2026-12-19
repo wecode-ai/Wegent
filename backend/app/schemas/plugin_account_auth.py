@@ -226,6 +226,12 @@ class PluginNativePreparation(BaseModel):
     migration_id: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
+class PluginNativeAccounts(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    installed_plugin_id: int = Field(gt=0)
+    connector_slug: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,99}$")
+
+
 class PluginNativeExecution(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     installed_plugin_id: int = Field(gt=0)

@@ -6,6 +6,8 @@ sidebar_position: 6
 
 The built-in browser opens in the right workspace so you can inspect websites, verify local applications, and provide page context to AI.
 
+When the right workspace is empty, type a URL or search term in the address bar above the shortcuts and press `Enter`. To open a blank browser tab, click the shortcut at the right end of the address bar or press `⌘T` on macOS or `Ctrl+T` on Windows and Linux.
+
 Open the new-tab menu, choose **Browser**, and enter an `http`, `https`, or `file://` address, or a local absolute path. The current page remains loaded when you switch to file or review tabs. `file://` addresses and paths such as `/Users/.../file.html` are useful for previewing local HTML, PDF, image, and text files, and they can also open local folders. Markdown and extensionless text files also render as text. Folders render as read-only index pages where you can enter child folders or open files. When a local file cannot be previewed, Wework cancels the local-file download and shows a short toast.
 
 You can keep multiple task tabs open at the top, and each task owns an independent built-in browser page. After you switch to another task, the previous task's browser keeps running while hidden. AI in that task can continue opening, waiting for, and inspecting pages, and the latest page state appears when you switch back. Browser pages are not shared across tasks. The right workspace currently provides one browser tab per task; it does not provide a browser-internal tab strip.
@@ -40,11 +42,20 @@ AI uses structured `inspect` results to understand the page. `screenshot` still 
 
 The right panel shows the Agent browser-control state while AI operates the page. You can pause AI control and resume it after review. Confirm the target and impact before account, publishing, payment, deletion, or other high-risk actions.
 
-When a browser action needs your confirmation, **Continue** and **Cancel** appear below the address bar. **Continue** runs that action, and **Cancel** ends the request. If approval expires, return to the conversation and ask AI to try again. If AI times out waiting for the page, ask it to inspect the page again.
+<a id="browser-agent-approvals"></a>
+
+### Sensitive-action approvals and browser permissions
+
+While **Settings → Integrations → Browser → Full control** is off (default), AI pauses for a one-time confirmation before performing a high-risk or sensitive browser action (such as entering passwords or verification codes, submitting forms, paying, deleting data, uploading local files, or clearing browsing data):
+
+- **When the owning browser tab is visible**: An inline bar below the address bar shows **Continue** (runs only this action), **Cancel** (rejects the request), and **Browser permissions** (opens **Settings → Integrations → Browser**). The floating notice does not duplicate the inline bar while that tab is visible.
+- **When the owning browser tab is hidden** (for example, the right workspace is collapsed, another right-panel tab or task is active, or you are on My assistants or Settings): A floating approval notice appears in the upper-right corner of the main desktop window. It displays the requested action, sanitized page origin and path (without query parameters or hash), risk reason, target control when available, and a reminder that **Full control** is off, with **Allow once**, **Cancel**, and **Browser permissions**.
+- **Using Browser permissions**: Selecting **Browser permissions** opens **Settings → Integrations → Browser** so you can review settings yourself. It never turns on **Full control** automatically and never approves the pending action.
+- **When an approval expires**: If the request times out without confirmation, a visible browser tab displays the expired status with **Browser permissions** below the address bar; when hidden, the floating card switches to a dismissible expired notice with **Dismiss notice** and **Browser permissions** (which dismisses the notice and opens browser settings). Returning to the conversation to ask AI to retry that operation, taking over browser control, or closing the browser tab clears the expired notice. If AI times out waiting for the page, ask it to inspect the page again.
 
 ### Individual browsing-history operations
 
-<!-- ui-source: src/components/settings/BrowserHistoryPage.tsx -->
+<!-- ui-source: dsh/browser-runtime/src/BrowserHistoryPage.tsx -->
 
 <a id="browser-history-controls"></a>
 
@@ -63,21 +74,21 @@ Late search or pagination responses do not replace current results. Failed refre
 
 ### Toolbar and More menu
 
-| Feature               | UI steps and result                                                      | Limits                                                                           |
-| --------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
-| Open externally       | Browser toolbar → open externally                                        | Uses the system browser without transferring embedded-browser login state        |
-| Find in page          | Toolbar … → Find → enter text and move between matches                   | Searches this webpage, not task history                                          |
-| Device emulation      | … → device toolbar → preset or width/height; rotate, zoom, close to exit | Emulates a viewport, not a real phone or execution-device change                 |
-| History               | … → history                                                              | Opens browsing history management                                                |
-| Clear cookies / cache | … → corresponding data action                                            | Cookies affect sign-in; cache/storage cleanup affects site data. Save work first |
-| Browser settings      | … → browser settings                                                     | Opens the settings controls below                                                |
-| Downloads             | Toolbar → Downloads, or … → Downloads                                    | Shows download progress and completed records                                    |
+| Feature               | UI steps and result                                                                                                                                                                                                                                         | Limits                                                                                                                                                                                                                               |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Open externally       | Browser toolbar → open externally                                                                                                                                                                                                                           | Uses the system browser without transferring embedded-browser login state                                                                                                                                                            |
+| Find in page          | Toolbar … → Find, or press `⌘F` (`Ctrl+F` on Windows and Linux) while the browser is focused or expanded; move between matches with `Enter` / `Shift+Enter` or `⌘G` / `Shift+⌘G` (`Ctrl+G` / `Shift+Ctrl+G` or `F3` / `Shift+F3`), and press `Esc` to close | Searches this webpage, not task history; returning focus to the conversation and pressing `⌘F` / `Ctrl+F` switches to conversation find and closes page find, and switching or hiding the browser tab closes page find automatically |
+| Device emulation      | … → device toolbar → preset or width/height; rotate, zoom, close to exit                                                                                                                                                                                    | Emulates a viewport, not a real phone or execution-device change                                                                                                                                                                     |
+| History               | … → history                                                                                                                                                                                                                                                 | Opens browsing history management                                                                                                                                                                                                    |
+| Clear cookies / cache | … → corresponding data action                                                                                                                                                                                                                               | Cookies affect sign-in; cache/storage cleanup affects site data. Save work first                                                                                                                                                     |
+| Browser settings      | … → browser settings                                                                                                                                                                                                                                        | Opens the settings controls below                                                                                                                                                                                                    |
+| Downloads             | Toolbar → Downloads, or … → Downloads                                                                                                                                                                                                                       | Shows download progress and completed records                                                                                                                                                                                        |
 
 <a id="browser-download-controls"></a>
 
 When a download finishes, use the notification to open the file or show it in its folder. The folder button at the top of the list opens your downloads folder. Select a completed file's name to open it or its folder button to reveal it. Choose **… → Remove from list** to remove the record and keep the file. You can pause, resume, or delete an unfinished download according to its status.
 
-<!-- ui-source: src/components/settings/BrowserSettingsPage.tsx -->
+<!-- ui-source: dsh/browser-runtime/src/BrowserSettingsPage.tsx -->
 
 <a id="browser-controls"></a>
 

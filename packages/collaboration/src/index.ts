@@ -37,6 +37,7 @@ export * from './project-create'
 export * from './project-manage'
 export * from './project-shell'
 export * from './SharedIssueDetailEditor'
+export { InvitedIssuePanel } from './issue-detail/InvitedIssuePanel'
 export type {
   CommentIssueActions,
   IssueCommentBoardContext,
@@ -67,3 +68,5 @@ export { StandInIcon } from './StandInIcon'
 export type { Milestone, MilestoneInput, MilestonesApi } from './milestones/types'
 export type { MilestoneFilterProps, MilestoneFilterValue } from './milestones/useMilestoneFilter'
 export * from './issueParticipation'
+export { parseChangeRequestUrl, type ParsedChangeRequestUrl } from './changeRequestUrl'
+export { prepareIssueStartStatus } from './issue-detail/prepareIssueStartStatus'

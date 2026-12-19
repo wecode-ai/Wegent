@@ -4,6 +4,8 @@
 
 use super::*;
 
+#[path = "tests/plugin_reconcile.rs"]
+mod plugin_reconcile;
 #[path = "tests/runtime_event_replay.rs"]
 mod runtime_event_replay;
 use crate::config::device::UpdateConfig;
@@ -34,6 +36,9 @@ struct RuntimeWorkPollTransport {
     close_handler: Arc<TestMutex<Option<ConnectionClosedHandler>>>,
     close_during_registration: Arc<AtomicBool>,
     register_ack: Arc<TestMutex<Option<Value>>>,
+    heartbeat_replies: Arc<TestMutex<std::collections::VecDeque<Value>>>,
+    heartbeat_calls: Arc<AtomicUsize>,
+    heartbeat_observer: Option<tokio::sync::mpsc::UnboundedSender<(Duration, Value)>>,
 }
 
 impl LocalBackendTransport for RuntimeWorkPollTransport {
@@ -52,16 +57,36 @@ impl LocalBackendTransport for RuntimeWorkPollTransport {
         &'a self,
         event: &'a str,
         payload: Value,
-        _timeout: Duration,
+        timeout: Duration,
     ) -> TransportFuture<'a, Value> {
         Box::pin(async move {
             match event {
-                "device:register" => Ok(self
-                    .register_ack
-                    .lock()
-                    .unwrap()
-                    .clone()
-                    .unwrap_or_else(|| json!({"success": true}))),
+                "device:register" => {
+                    if self
+                        .close_during_registration
+                        .swap(false, AtomicOrdering::AcqRel)
+                    {
+                        let on_close = self.close_handler.lock().unwrap().clone().unwrap();
+                        on_close();
+                    }
+                    Ok(self
+                        .register_ack
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .unwrap_or_else(|| json!({"success": true})))
+                }
+                "device:heartbeat" => {
+                    self.heartbeat_calls.fetch_add(1, AtomicOrdering::AcqRel);
+                    if let Some(observer) = &self.heartbeat_observer {
+                        let _ = observer.send((timeout, payload));
+                    }
+                    let reply = self.heartbeat_replies.lock().unwrap().pop_front();
+                    match reply {
+                        Some(reply) => Ok(reply),
+                        None => std::future::pending().await,
+                    }
+                }
                 "runtime.tasks.pull" => {
                     assert!(payload["runner_catalog"]["models"].is_array());
                     let pull_index = self.pull_calls.fetch_add(1, AtomicOrdering::AcqRel);
@@ -112,18 +137,8 @@ impl LocalBackendTransport for RuntimeWorkPollTransport {
         })
     }
 
-    fn emit<'a>(&'a self, event: &'a str, _payload: Value) -> TransportFuture<'a, ()> {
-        Box::pin(async move {
-            if event == "device:heartbeat"
-                && self
-                    .close_during_registration
-                    .swap(false, AtomicOrdering::AcqRel)
-            {
-                let on_close = self.close_handler.lock().unwrap().clone().unwrap();
-                on_close();
-            }
-            Ok(())
-        })
+    fn emit<'a>(&'a self, _event: &'a str, _payload: Value) -> TransportFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
     }
 
     fn on(&self, _event: &str, _handler: EventHandler) {}
@@ -196,6 +211,7 @@ fn restore_env(key: &str, value: Option<OsString>) {
 
 fn backend_config(device_id: &str) -> LocalBackendConfig {
     LocalBackendConfig {
+        authenticated_user_id: None,
         backend_url: "https://backend.example.com".to_string(),
         socket_url: "wss://socket.example.com".to_string(),
         auth_token: "token".to_string(),
@@ -326,6 +342,77 @@ async fn heartbeat_reconnects_when_an_event_relay_marks_the_connection_unavailab
 }
 
 #[tokio::test]
+async fn heartbeat_reconnect_requires_consecutive_missing_confirmations() {
+    let transport = RuntimeWorkPollTransport::default();
+    transport.heartbeat_replies.lock().unwrap().extend([
+        json!({"error": "Device is not registered"}),
+        json!({"success": true}),
+        json!({"error": "Stale device connection"}),
+    ]);
+    let mut config = backend_config("local-device");
+    config.heartbeat_interval = Duration::ZERO;
+    config.heartbeat_timeout = Duration::from_millis(10);
+    let runner = LocalBackendRunner::new_for_app_sidecar(config, transport.clone())
+        .with_connection_status(Arc::new(AtomicBool::new(true)));
+
+    let was_healthy =
+        tokio::time::timeout(Duration::from_secs(1), runner.heartbeat_until_reconnect())
+            .await
+            .expect("two consecutive missing confirmations must trigger reconnect");
+
+    assert!(
+        was_healthy,
+        "the successful acknowledgement resets the failure count"
+    );
+    assert_eq!(transport.heartbeat_calls.load(AtomicOrdering::Acquire), 4);
+    assert_eq!(transport.disconnect_calls.load(AtomicOrdering::Acquire), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn remote_task_consent_supersedes_pending_heartbeat_without_renewing_deadline() {
+    let root = tempfile::tempdir().unwrap();
+    let access = crate::runtime_work::remote_task_access::RemoteTaskAccess::new(
+        root.path().join("remote-task-access.json"),
+    );
+    let (heartbeat_observer, mut heartbeats) = tokio::sync::mpsc::unbounded_channel();
+    let transport = RuntimeWorkPollTransport {
+        heartbeat_observer: Some(heartbeat_observer),
+        ..RuntimeWorkPollTransport::default()
+    };
+    let connection_status = Arc::new(AtomicBool::new(true));
+    let mut config = backend_config("local-device");
+    config.device_type = "app".to_owned();
+    config.heartbeat_timeout = Duration::from_secs(30);
+    let mut runner = LocalBackendRunner::new_for_app_sidecar(config, transport)
+        .with_connection_status(Arc::clone(&connection_status));
+    runner.client.remote_task_access = access.clone();
+
+    let verify = async {
+        let (timeout, before) = heartbeats.recv().await.unwrap();
+        assert_eq!(timeout, Duration::from_secs(30));
+        assert_eq!(
+            before["runtime_features"]["remoteTaskAccess"]["enabled"],
+            false
+        );
+        tokio::time::advance(Duration::from_secs(5)).await;
+
+        access.update(json!({"enabled": true})).unwrap();
+        let (timeout, after) = heartbeats.recv().await.unwrap();
+        assert_eq!(timeout, Duration::from_secs(25));
+        assert_eq!(
+            after["runtime_features"]["remoteTaskAccess"]["enabled"],
+            true
+        );
+        connection_status.store(false, AtomicOrdering::Release);
+    };
+    tokio::time::timeout(Duration::from_secs(6), async {
+        tokio::join!(runner.heartbeat_until_reconnect(), verify)
+    })
+    .await
+    .expect("consent must publish before the original heartbeat times out");
+}
+
+#[tokio::test]
 async fn remote_task_changes_do_not_trigger_heartbeats_for_non_app_devices() {
     let root = tempfile::tempdir().unwrap();
     let access = crate::runtime_work::remote_task_access::RemoteTaskAccess::new(
@@ -339,6 +426,7 @@ async fn remote_task_changes_do_not_trigger_heartbeats_for_non_app_devices() {
         transport.clone(),
         Arc::new(PersonalTaskTestHandler(AtomicUsize::new(0))),
         ExecutorEventHub::new(event_tx),
+        None,
     )
     .with_connection_status(Arc::clone(&connection_status));
     runner.client.remote_task_access = access.clone();
@@ -365,6 +453,11 @@ async fn socket_close_invalidates_ready_status_and_reconnects_before_heartbeat()
         LocalBackendRunner::new_for_app_sidecar(backend_config("local-device"), transport.clone())
             .with_connection_status(Arc::clone(&connection_status))
             .with_device_route_id_slot(Arc::clone(&route_slot));
+    *runner.registered_device.lock().unwrap() = Some(RegisteredDevice {
+        route_id: "app-record-42".to_owned(),
+        record_id: Some(42),
+        device_type: "app".to_owned(),
+    });
     runner.register_handlers();
     let on_close = transport
         .close_handler
@@ -377,6 +470,7 @@ async fn socket_close_invalidates_ready_status_and_reconnects_before_heartbeat()
 
     assert!(!connection_status.load(Ordering::Acquire));
     assert!(route_slot.lock().unwrap().is_none());
+    assert!(runner.registered_device.lock().unwrap().is_none());
     let stable_connection =
         tokio::time::timeout(Duration::from_secs(1), runner.heartbeat_until_reconnect())
             .await
@@ -450,6 +544,23 @@ fn local_project_request_keeps_device_without_backend_context() {
     assert!(request.runtime_auth_token.is_none());
 }
 
+#[test]
+fn project_group_execution_keeps_callback_without_borrowing_device_login() {
+    let config = backend_config("local-device");
+    let mut request = ExecutionRequest {
+        auth_token: Some("dispatch-only".into()),
+        ..Default::default()
+    };
+    request.retain_project_group_scope();
+    normalize_local_task_request(&mut request, &config);
+    assert_eq!(request.auth_token.as_deref(), Some("dispatch-only"));
+    assert!(request.runtime_auth_token.is_none());
+    request.auth_token = None;
+    normalize_local_task_request(&mut request, &config);
+    assert!(request.auth_token.is_none());
+    assert_eq!(request.device_id.as_deref(), Some("local-device"));
+}
+
 struct RouteRegistrationRuntimeWorkHandler;
 
 struct PersonalTaskTestHandler(AtomicUsize);
@@ -482,6 +593,7 @@ async fn app_remote_task_consent_is_enforced_at_network_dispatch_and_event_forwa
         SocketIoTransport::default(),
         handler.clone(),
         event_hub,
+        None,
     );
     runner.client.remote_task_access = access.clone();
     let network = runner.runtime_rpc_handler();
@@ -554,6 +666,20 @@ async fn app_remote_task_consent_is_enforced_at_network_dispatch_and_event_forwa
         "remote_control_disabled"
     );
     assert!(!access.enabled());
+    let assistant_task = json!({
+        "method":"runtime.stand_in.role_task.start","appTaskAccessScope":"stand-in-role-task",
+        "payload":{"intent":{"roleId":"@primary"}}
+    });
+    assert_eq!(
+        network(assistant_task.clone()).await.unwrap()["code"],
+        "remote_control_disabled"
+    );
+    assert_eq!(
+        network(json!({"method":"runtime.runner.catalog","payload":{"codeProjects":{}}}))
+            .await
+            .unwrap()["code"],
+        "remote_control_disabled"
+    );
     assert_eq!(handler.0.load(AtomicOrdering::SeqCst), 2);
 }
 
@@ -631,6 +757,7 @@ fn initial_backend_registration_is_visible_to_app_ipc_plugin_requests() {
     use crate::local::app_ipc::BackendConnectionHandler;
 
     let _guard = env_lock();
+    let _broker = crate::plugin_account_auth::broker::test_lock().blocking_lock();
     let home = tempfile::tempdir().unwrap();
     let previous_home = env::var_os("WEGENT_EXECUTOR_HOME");
     env::set_var("WEGENT_EXECUTOR_HOME", home.path());

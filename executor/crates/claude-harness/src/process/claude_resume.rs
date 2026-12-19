@@ -39,6 +39,56 @@ pub(super) async fn run<S: EventSink>(
     (retry_spec, outcome)
 }
 
+pub(super) async fn edit_launch_spec(
+    base: &CommandSpec,
+    request: &ExecutionRequest,
+) -> Option<CommandSpec> {
+    use crate::protocol::ClaudeEditBoundary;
+
+    let edit = request.claude_edit.as_ref()?;
+    let source = request.bound_claude_session_id.as_deref()?;
+    let user = request.claude_input_id.as_deref()?;
+    if request.new_session
+        || has_isolated_native_home(request)
+        || request.stand_in_task_permissions.is_some()
+        || request.extra.contains_key("interactive_form_answer")
+        || source == edit.target_session_id
+        || user == edit.replaced_user_id
+        || ![
+            source,
+            &edit.target_session_id,
+            &edit.replaced_user_id,
+            user,
+        ]
+        .into_iter()
+        .all(super::valid_native_uuid)
+    {
+        return None;
+    }
+
+    let spec = super::claude_spec_without_resume(base)
+        .arg("--session-id")
+        .arg(&edit.target_session_id);
+    match &edit.boundary {
+        ClaudeEditBoundary::First {
+            user_offset,
+            journal_end,
+        } => super::journal::first_source_matches(base, request, *user_offset, *journal_end)
+            .await
+            .then_some(spec),
+        ClaudeEditBoundary::After { parent_id } if super::valid_native_uuid(parent_id) => Some(
+            spec.arg("--resume")
+                .arg(source)
+                .arg("--fork-session")
+                .arg("--resume-session-at")
+                .arg(parent_id)
+                .arg("--resume-drops-turn")
+                .arg(&edit.replaced_user_id),
+        ),
+        ClaudeEditBoundary::After { .. } => None,
+    }
+}
+
 fn is_missing_selected_session(spec: &CommandSpec, outcome: &CommandOutcome) -> bool {
     let CommandOutcome::Failure {
         stderr,
@@ -132,6 +182,14 @@ pub(super) fn follow_up_spec(
     session_id: &str,
     query: ClaudeFollowUpQuery,
 ) -> CommandSpec {
+    let role_init = base_spec
+        .stdin_input()
+        .and_then(|input| input.lines().next())
+        .filter(|line| {
+            serde_json::from_str::<serde_json::Value>(line).is_ok_and(|value| {
+                value["type"] == "control_request" && value["request"]["subtype"] == "initialize"
+            })
+        });
     let mut spec = base_spec.clone().with_args(Vec::new()).without_stdin();
     let mut skip_next = false;
     for arg in base_spec.args() {
@@ -151,6 +209,11 @@ pub(super) fn follow_up_spec(
     spec = spec.arg("--resume".to_owned());
     spec = spec.arg(resume_argument(base_spec, session_id).to_owned());
     match query {
+        ClaudeFollowUpQuery::Prompt(prompt)
+            if crate::permission::interactive(base_spec) || role_init.is_some() =>
+        {
+            spec = crate::claude_code::stream_prompt(spec.arg("-p"), &prompt);
+        }
         ClaudeFollowUpQuery::Prompt(prompt) => {
             spec = spec.arg("-p".to_owned());
             spec = spec.arg(prompt);
@@ -160,6 +223,10 @@ pub(super) fn follow_up_spec(
             spec = spec.arg("stream-json".to_owned());
             spec = spec.stdin(format!("{value}\n"));
         }
+    }
+    if let Some(role_init) = role_init {
+        let input = format!("{role_init}\n{}", spec.stdin_input().unwrap_or_default());
+        spec = spec.stdin(input);
     }
     spec
 }
@@ -177,6 +244,27 @@ fn resume_argument<'a>(base_spec: &'a CommandSpec, session_id: &'a str) -> &'a s
                 && path.file_stem().is_some_and(|value| value == session_id)
         })
         .unwrap_or(session_id)
+}
+
+pub(super) fn explicit_launch_session(spec: &CommandSpec) -> Option<&str> {
+    let argument = |flag| {
+        spec.args()
+            .windows(2)
+            .find(|args| args[0] == flag)
+            .map(|args| args[1].as_str())
+    };
+    let argument = argument("--session-id").or_else(|| argument("--resume"))?;
+    let path = Path::new(argument);
+    let session = if path.is_absolute() && path.extension().is_some_and(|ext| ext == "jsonl") {
+        path.file_stem()?.to_str()?
+    } else {
+        argument
+    };
+    (!session.is_empty()
+        && session
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte)))
+    .then_some(session)
 }
 
 #[cfg(test)]
@@ -269,6 +357,31 @@ mod tests {
                 .windows(2)
                 .any(|args| args[0] == "--resume" && Path::new(&args[1]) == transcript));
             assert_eq!(next.current_dir(), Some(&cwd));
+        }
+    }
+
+    #[test]
+    fn follow_up_reapplies_role_mcp_exclusions_without_replaying_the_user_message() {
+        let init = serde_json::json!({"type":"control_request",
+        "request":{"subtype":"initialize","agents":{"reviewer":{
+            "disallowedTools":["mcp__root__*"]
+        }}}});
+        let base = CommandSpec::new("claude")
+            .stdin(format!("{init}\n{{\"type\":\"user\",\"original\":true}}\n"));
+        let result = serde_json::json!({"type":"user","content":"MCP result"});
+        for (query, marker) in [
+            (ClaudeFollowUpQuery::Prompt("continue".into()), "continue"),
+            (ClaudeFollowUpQuery::ToolResult(result), "MCP result"),
+        ] {
+            let next = follow_up_spec(&base, "session", query);
+            let lines: Vec<_> = next.stdin_input().unwrap().lines().collect();
+            assert_eq!(lines.len(), 2);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(lines[0]).unwrap(),
+                init
+            );
+            assert!(lines[1].contains(marker));
+            assert!(!lines[1].contains("original"));
         }
     }
 

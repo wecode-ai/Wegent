@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 738,
+      "max": 1107
+    },
+    "mysqlRowsExamined": {
+      "expected": 364,
+      "max": 546
+    },
+    "redisCommands": {
+      "expected": 3825,
+      "max": 5738
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 96500,
   "scenario": "./scenarios/cloud-http-authorization.scenario.mjs",
   "scenarioOnly": true,

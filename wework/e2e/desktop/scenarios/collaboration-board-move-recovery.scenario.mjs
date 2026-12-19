@@ -57,15 +57,26 @@ export function createDesktopScenario({ uiTimeoutMs, workbenchReadyTimeoutMs }) 
     await assertVisibleSnapshot()
   }
   const wait = (load, expected, message) => waitForBoardValue(load, expected, message, uiTimeoutMs)
-  const expectOrder = (control, status, ids) =>
-    wait(
-      async () =>
-        JSON.parse(await control.command('getTestIdOrder', lane(status)))
+  const expectOrder = (control, status, ids) => {
+    const selector = lane(status)
+    return wait(
+      async () => {
+        let order
+        try {
+          order = await control.command('getTestIdOrder', selector)
+        } catch (error) {
+          // Reopening the board can remount its columns after the first card appears.
+          if (error.message !== `Unable to find selector "${selector}"`) throw error
+          return null
+        }
+        return JSON.parse(order)
           .filter(id => id.startsWith('cloud-todo-card-drop-'))
-          .map(id => id.slice('cloud-todo-card-drop-'.length)),
+          .map(id => id.slice('cloud-todo-card-drop-'.length))
+      },
       ids,
       `Unexpected ${status} order`
     )
+  }
   const drag = (control, id, sourceStatus, beforeId) =>
     dragBoardCard(
       control,
@@ -84,6 +95,60 @@ export function createDesktopScenario({ uiTimeoutMs, workbenchReadyTimeoutMs }) 
   async function patch(id, values) {
     const current = await request(`/api/v1/loop-items/${id}`)
     return request(`/api/v1/loop-items/${id}`, 'PATCH', { version: current.version, ...values })
+  }
+
+  async function verifyDescriptionRetry(control) {
+    const transportTimeoutMs = 5_000
+    const description = 'Body loaded from the real Issue detail endpoint'
+    let detailPath
+    let detailFault = 'drop-response'
+    proxy.rule = entry => {
+      if (entry.method !== 'GET') return null
+      if (entry.path === detailPath) return detailFault
+      if (entry.path === snapshotPath()) return 'hold-response'
+      return null
+    }
+    try {
+      const issue = await request(`/api/v1/cloud-projects/${project.id}/loop-items`, 'POST', {
+        title: 'Issue description retry',
+        description,
+      })
+      detailPath = `/api/v1/loop-items/${issue.id}`
+      const notice = scoped('[data-testid="issue-description-load"]')
+      const retry = `${notice} [data-testid="issue-description-retry"]`
+      await control.command('openWeworkScheme', 'body', {
+        value: `wework://boards/${project.id}/issues/${issue.id}`,
+      })
+      await control.command('waitFor', notice, { text: '描述加载失败' })
+      assert.ok(
+        proxy.requests.some(entry => entry.path === detailPath && entry.committedResponseDropped)
+      )
+
+      detailFault = 'hold-response'
+      await control.command('clickWhenEnabled', retry)
+      const heldDetail = () =>
+        proxy.requests.find(entry => entry.path === detailPath && entry.committedResponseHeld)
+      await waitForBoardValue(
+        () => Boolean(heldDetail()),
+        true,
+        'The retried Issue detail response did not reach the transport gate',
+        transportTimeoutMs
+      )
+      const second = heldDetail()
+      await control.command('waitFor', notice, { text: '正在加载描述' })
+      assert.doesNotMatch(await control.command('getText', notice), /添加描述/)
+      assert.equal(second.status, 200)
+      assert.equal(await second.release(), true)
+      await control.command('waitFor', scoped('[data-testid="collaboration-issue-detail"]'), {
+        text: description,
+      })
+      await control.command('waitFor', notice, { visible: false })
+    } finally {
+      proxy.rule = () => null
+      for (const entry of proxy.requests) {
+        if (entry.committedResponseHeld && !entry.released) await entry.release()
+      }
+    }
   }
 
   return {
@@ -260,7 +325,7 @@ export function createDesktopScenario({ uiTimeoutMs, workbenchReadyTimeoutMs }) 
         stableMs: 1500,
         timeoutMs: uiTimeoutMs,
       })
-      await control.command('waitFor', scoped(`${card(a.id)} [title="confirmed"]`), {
+      await control.command('waitFor', scoped(`${card(a.id)} [data-tooltip-label="confirmed"]`), {
         timeoutMs: uiTimeoutMs,
       })
       await expectOrder(control, 'pending', [a.id, b.id, c.id])
@@ -291,6 +356,7 @@ export function createDesktopScenario({ uiTimeoutMs, workbenchReadyTimeoutMs }) 
         text: 'Card A confirmed',
         timeoutMs: uiTimeoutMs,
       })
+      await verifyDescriptionRetry(control)
     },
     diagnostics: () => ({ projectId: project?.id, requests: proxy?.requests }),
     async cleanup() {

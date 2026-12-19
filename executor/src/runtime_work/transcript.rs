@@ -34,6 +34,7 @@ pub(crate) struct TranscriptBuildOptions {
     truncate_content: bool,
     materialize_artifacts: bool,
     immutable_artifacts: bool,
+    persist_patch_artifacts: bool,
 }
 
 impl TranscriptBuildOptions {
@@ -42,6 +43,7 @@ impl TranscriptBuildOptions {
             truncate_content: true,
             materialize_artifacts: true,
             immutable_artifacts: false,
+            persist_patch_artifacts: true,
         }
     }
 
@@ -50,6 +52,7 @@ impl TranscriptBuildOptions {
             truncate_content: false,
             materialize_artifacts: true,
             immutable_artifacts: false,
+            persist_patch_artifacts: true,
         }
     }
 }
@@ -72,6 +75,7 @@ pub(super) fn search_transcript_messages(thread: &Value) -> Vec<Value> {
             truncate_content: false,
             materialize_artifacts: false,
             immutable_artifacts: false,
+            persist_patch_artifacts: false,
         },
     )
 }
@@ -174,6 +178,7 @@ pub(super) fn project_transcript_cancellable(
     device_id: &str,
     full_content: bool,
     immutable_artifacts: bool,
+    persist_patch_artifacts: bool,
     cancellation: &super::transcript_work::Cancellation,
 ) -> Result<TranscriptProjection, crate::local::app_ipc::AppIpcError> {
     let mut options = if full_content {
@@ -182,6 +187,7 @@ pub(super) fn project_transcript_cancellable(
         TranscriptBuildOptions::truncated()
     };
     options.immutable_artifacts = immutable_artifacts;
+    options.persist_patch_artifacts = persist_patch_artifacts;
     project_transcript_checked(thread, device_id, options, &|| cancellation.check())
 }
 
@@ -263,6 +269,40 @@ fn project_transcript_checked(
     Ok(TranscriptProjection { messages, turns })
 }
 
+/// A parent can stop while a native child continues on its own.
+pub(crate) fn unsettled_children_of_interrupted_turn(turn: &Value) -> HashSet<String> {
+    let mut children = HashSet::new();
+    if !turn_interrupted(turn) {
+        return children;
+    }
+    for raw in turn["items"].as_array().into_iter().flatten() {
+        match item_type(raw).as_str() {
+            "subagentactivity" => {
+                if let Some(id) = string_field(raw, "agentThreadId")
+                    .or_else(|| string_field(raw, "agent_thread_id"))
+                {
+                    if subagent_activity_status(raw) == "streaming" {
+                        children.insert(id);
+                    } else {
+                        children.remove(&id);
+                    }
+                }
+            }
+            "collabagenttoolcall" => {
+                for id in collab_agent_ids(raw) {
+                    if collab_agent_block_status(raw, &id) == "streaming" {
+                        children.insert(id);
+                    } else {
+                        children.remove(&id);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    children
+}
+
 struct TurnTranscriptProjector<'a> {
     messages: &'a mut Vec<Value>,
     normalized_items: Vec<Value>,
@@ -275,6 +315,7 @@ struct TurnTranscriptProjector<'a> {
     completed_at: Option<i64>,
     assistant_status: &'static str,
     assistant_error: Option<String>,
+    child_terminal_statuses: Option<&'a Map<String, Value>>,
     fold_commentary: bool,
     unphased_progress_item_ids: HashSet<String>,
     options: TranscriptBuildOptions,
@@ -286,7 +327,7 @@ struct TurnTranscriptProjector<'a> {
 impl<'a> TurnTranscriptProjector<'a> {
     fn new(
         messages: &'a mut Vec<Value>,
-        turn: &Value,
+        turn: &'a Value,
         turn_index: usize,
         device_id: &'a str,
         workspace_path: &'a str,
@@ -307,6 +348,7 @@ impl<'a> TurnTranscriptProjector<'a> {
             completed_at: turn_completed_at(turn, created_at),
             assistant_status: turn_assistant_status(turn),
             assistant_error: turn_error_message(turn),
+            child_terminal_statuses: turn["childTerminalStatuses"].as_object(),
             fold_commentary: turn_should_fold_commentary(turn),
             unphased_progress_item_ids,
             assistant: AssistantTurnAccumulation::new(file_changes(turn)),
@@ -381,12 +423,6 @@ impl<'a> TurnTranscriptProjector<'a> {
                 self.assistant_status,
                 self.options,
             )),
-            "commandexecution" => merge_tool_output(
-                &mut self.assistant.blocks,
-                item,
-                self.created_at,
-                self.options,
-            ),
             "functioncall" | "customtoolcall" | "dynamictoolcall" | "mcptoolcall" | "mcpcall"
             | "toolsearchcall" | "websearchcall" | "websearch" | "imagegeneration"
             | "imageview" | "sleep" | "localshellcall" | "shellcall" => {
@@ -402,16 +438,14 @@ impl<'a> TurnTranscriptProjector<'a> {
             }
             "collabagenttoolcall" => self.project_collab_agent_tool_call(item),
             "subagentactivity" => self.project_subagent_activity(item),
-            "functioncalloutput"
+            "commandexecution"
+            | "functioncalloutput"
             | "customtoolcalloutput"
             | "toolsearchoutput"
             | "execcommandend"
-            | "mcptoolcallend" => merge_tool_output(
-                &mut self.assistant.blocks,
-                item,
-                self.created_at,
-                self.options,
-            ),
+            | "mcptoolcallend" => {
+                merge_tool_output(&mut self.assistant, item, self.created_at, self.options)
+            }
             "filechange" => {
                 if !self.options.materialize_artifacts {
                     return;
@@ -421,6 +455,7 @@ impl<'a> TurnTranscriptProjector<'a> {
                     &self.artifact_turn_id(item),
                     self.device_id,
                     self.workspace_path,
+                    self.options.persist_patch_artifacts,
                 );
                 self.project_file_change(item, summary);
             }
@@ -433,6 +468,7 @@ impl<'a> TurnTranscriptProjector<'a> {
                     &self.artifact_turn_id(item),
                     self.device_id,
                     self.workspace_path,
+                    self.options.persist_patch_artifacts,
                 );
                 self.project_file_change(item, summary);
             }
@@ -452,12 +488,9 @@ impl<'a> TurnTranscriptProjector<'a> {
             }
             "agentmessage" | "agentmessageevent" => {}
             "message" => self.project_role_message(item),
-            _ if is_default_tool_output_item(item) => merge_tool_output(
-                &mut self.assistant.blocks,
-                item,
-                self.created_at,
-                self.options,
-            ),
+            _ if is_default_tool_output_item(item) => {
+                merge_tool_output(&mut self.assistant, item, self.created_at, self.options)
+            }
             _ if is_default_tool_item(item) => self.push_workbench_block(item),
             _ => {}
         }
@@ -568,7 +601,7 @@ impl<'a> TurnTranscriptProjector<'a> {
     }
 
     fn artifact_turn_id(&self, item: &Value) -> String {
-        if !self.options.immutable_artifacts {
+        if !self.options.immutable_artifacts || !self.options.persist_patch_artifacts {
             return self.turn_id.clone();
         }
         let bytes = serde_json::to_vec(item).expect("JSON values always serialize");
@@ -624,13 +657,7 @@ impl<'a> TurnTranscriptProjector<'a> {
                     object.insert("status".to_owned(), Value::String(status.to_owned()));
                     object.insert(
                         "agent_status".to_owned(),
-                        Value::String(if status == "done" {
-                            "done".to_owned()
-                        } else if status == "error" {
-                            "interrupted".to_owned()
-                        } else {
-                            "running".to_owned()
-                        }),
+                        Value::String(subagent_agent_status(status).to_owned()),
                     );
                 }
             }
@@ -741,6 +768,20 @@ impl<'a> TurnTranscriptProjector<'a> {
     }
 
     fn emit_assistant(&mut self, final_segment: bool) {
+        if let Some(statuses) = self.child_terminal_statuses {
+            for block in &mut self.assistant.blocks {
+                if block["type"] == "subagent" && block["status"] == "streaming" {
+                    if let Some(status) = block["agent_thread_id"]
+                        .as_str()
+                        .and_then(|id| statuses.get(id))
+                        .and_then(Value::as_str)
+                    {
+                        block["agent_status"] = json!(subagent_agent_status(status));
+                        block["status"] = json!(status);
+                    }
+                }
+            }
+        }
         let items = push_accumulated_assistant(
             self.messages,
             &mut self.assistant_segment_index,
@@ -905,12 +946,24 @@ pub(crate) fn workbench_block_from_codex_item(
 ) -> Option<Value> {
     let item_type = item_type(item);
     if item_type == "filechange" {
-        return file_changes_from_file_change_item(item, turn_id, device_id, workspace_path)
-            .map(|summary| file_changes_block(item, &summary, fallback_timestamp));
+        return file_changes_from_file_change_item(
+            item,
+            turn_id,
+            device_id,
+            workspace_path,
+            options.persist_patch_artifacts,
+        )
+        .map(|summary| file_changes_block(item, &summary, fallback_timestamp));
     }
     if item_type == "patchapplyend" {
-        return file_changes_from_patch_apply_end(item, turn_id, device_id, workspace_path)
-            .map(|summary| file_changes_block(item, &summary, fallback_timestamp));
+        return file_changes_from_patch_apply_end(
+            item,
+            turn_id,
+            device_id,
+            workspace_path,
+            options.persist_patch_artifacts,
+        )
+        .map(|summary| file_changes_block(item, &summary, fallback_timestamp));
     }
     if is_codex_context_compaction_item_type(&item_type) {
         return Some(context_compaction_block(
@@ -1102,7 +1155,7 @@ fn is_root_transcript_item(item: &Value) -> bool {
     }
     transcript_agent_path(item)
         .or_else(|| codex_wrapped_item_payload(item).and_then(transcript_agent_path))
-        .map_or(true, |agent_path| agent_path == "/root")
+        .is_none_or(|agent_path| agent_path == "/root")
 }
 
 fn transcript_agent_path(value: &Value) -> Option<String> {
@@ -1115,7 +1168,7 @@ fn is_root_thread_transcript_item(item: &Value, root_thread_id: Option<&str>) ->
     };
     transcript_thread_id(item)
         .or_else(|| codex_wrapped_item_payload(item).and_then(transcript_thread_id))
-        .map_or(true, |thread_id| thread_id == root_thread_id)
+        .is_none_or(|thread_id| thread_id == root_thread_id)
 }
 
 fn transcript_thread_id(value: &Value) -> Option<String> {
@@ -1311,7 +1364,6 @@ fn collab_agent_block_status(item: &Value, agent_id: &str) -> &'static str {
         .and_then(|states| states.get(agent_id));
     let status = state
         .and_then(|state| string_field(state, "status"))
-        .or_else(|| string_field(item, "status"))
         .unwrap_or_default()
         .to_ascii_lowercase();
     if matches!(
@@ -1368,13 +1420,7 @@ fn collab_subagent_block(
     agent_id: &str,
     fallback_timestamp: i64,
 ) -> Value {
-    let status = item
-        .get("agentsStates")
-        .or_else(|| item.get("agents_states"))
-        .and_then(Value::as_object)
-        .and_then(|states| states.get(agent_id))
-        .map(|_| collab_agent_block_status(item, agent_id))
-        .unwrap_or("streaming");
+    let status = collab_agent_block_status(item, agent_id);
     json!({
         "id": format!("subagent-{agent_id}"),
         "type": "subagent",

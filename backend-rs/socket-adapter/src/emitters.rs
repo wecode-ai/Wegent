@@ -167,6 +167,7 @@ pub struct SocketEmitters {
     project_chat_chunk: EventEmitter,
     /// `wework:loop_item:changed` in one Wework Runtime user room.
     loop_item_changed: EventEmitter,
+    project_transcript_changed: EventEmitter,
     /// `runtime:rpc` to one `/local-executor` session (inbound adapter call).
     runtime_rpc: EventEmitter,
     execute_command: EventEmitter,
@@ -235,6 +236,10 @@ impl SocketEmitters {
             )?,
             loop_item_changed: server
                 .emitter(crate::RUNTIME_NAMESPACE, crate::LOOP_ITEM_CHANGED_EVENT)?,
+            project_transcript_changed: server.emitter(
+                crate::RUNTIME_NAMESPACE,
+                crate::PROJECT_TRANSCRIPT_CHANGED_EVENT,
+            )?,
             runtime_rpc: server.emitter(EXECUTOR_NAMESPACE, "runtime:rpc")?,
             execute_command: server.emitter(EXECUTOR_NAMESPACE, "device:execute_command")?,
             start_terminal_session: server
@@ -242,6 +247,16 @@ impl SocketEmitters {
             start_code_server_session: server
                 .emitter(EXECUTOR_NAMESPACE, "device:start_code_server_session")?,
         })
+    }
+
+    /// Start receiving authorized Issue updates before the initial snapshot is read.
+    pub fn join_issue_chat(&self, socket_id: &str, room: &str) -> Option<()> {
+        let socket = self
+            .io
+            .of(crate::RUNTIME_NAMESPACE)?
+            .get_socket(socket_id.parse().ok()?)?;
+        socket.join(room.to_owned());
+        Some(())
     }
 
     /// `get_participants`: an adapter RPC is delivered only by the process
@@ -285,12 +300,13 @@ impl SocketEmitters {
         // per-socket room for it, so the broadcast is delivered per recipient
         // and the excluded session is filtered by its socket id.
         let sockets = operators.to(room.to_owned()).sockets();
+        let room_members = sockets.len();
         let sockets = if namespace == crate::RUNTIME_NAMESPACE {
             self.authorize_issue_recipients(room, sockets).await
         } else {
             sockets
         };
-        fanout(&sockets, |socket| {
+        let result = fanout(&sockets, |socket| {
             if skip_sid.is_some_and(|sid| socket.id.to_string() == sid) {
                 return None;
             }
@@ -300,7 +316,23 @@ impl SocketEmitters {
                     socket_id = %socket.id, "Socket.IO local event delivery failed");
             }
             Some(delivered.is_ok())
-        })
+        });
+        if let Some(message) = args
+            .0
+            .first()
+            .filter(|message| message["metadata"]["externalInvocation"].as_bool() == Some(true))
+        {
+            tracing::info!(
+                message_id = %message["messageId"],
+                revision = %message["metadata"]["externalReplyRevision"],
+                room_members,
+                authorized_members = sockets.len(),
+                delivered = result.0,
+                failed = result.1,
+                "External agent reply room delivery"
+            );
+        }
+        result
     }
 
     /// `_broadcast_device_online`'s local delivery.
@@ -517,6 +549,9 @@ impl SocketEmitters {
         room: &str,
         sockets: Vec<SocketRef>,
     ) -> Vec<SocketRef> {
+        if sockets.is_empty() {
+            return sockets;
+        }
         let Some(scope) = room.strip_prefix("wework-project-chat:task:") else {
             return sockets;
         };
@@ -534,6 +569,18 @@ impl SocketEmitters {
         self.loop_item_changed
             .clone()
             .to(format!("wework-runtime:user:{user_id}"))
+            .emit(data)
+            .await
+    }
+
+    pub async fn project_transcript_changed(
+        &self,
+        user_id: i64,
+        data: &Value,
+    ) -> Result<(), EmitterError> {
+        self.project_transcript_changed
+            .clone()
+            .to(crate::runtime_user_room(user_id))
             .emit(data)
             .await
     }
@@ -575,6 +622,19 @@ impl SocketEmitters {
         timeout: std::time::Duration,
     ) -> Result<Value, EmitterError> {
         self.execute_command
+            .clone()
+            .to(socket_id.to_owned())
+            .request(payload, timeout)
+            .await
+    }
+
+    pub async fn call_close_task_session(
+        &self,
+        socket_id: &str,
+        payload: &Value,
+        timeout: std::time::Duration,
+    ) -> Result<Value, EmitterError> {
+        self.close_session
             .clone()
             .to(socket_id.to_owned())
             .request(payload, timeout)
@@ -660,5 +720,52 @@ mod fanout_tests {
         });
         assert_eq!((sent, failed), (2, 1));
         assert_eq!(delivered, vec!["healthy-a", "healthy-b"]);
+    }
+}
+
+#[cfg(test)]
+mod issue_delivery_tests {
+    use super::*;
+
+    struct EmptyRoomAccess;
+
+    #[async_trait::async_trait]
+    impl IssueRoomAccess for EmptyRoomAccess {
+        async fn authorize(&self, _: &str, _: &str, _: &str, _: Vec<SocketRef>) -> Vec<SocketRef> {
+            panic!("An empty room must not trigger an Issue access lookup")
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_broadcasts_without_local_recipients_skip_authorization() {
+        let server = Server::builder().build().await.unwrap();
+        for namespace in [
+            CHAT_NAMESPACE,
+            EXECUTOR_NAMESPACE,
+            TERMINAL_NAMESPACE,
+            crate::RUNTIME_NAMESPACE,
+        ] {
+            server.io().ns(namespace, async || {});
+        }
+        let emitters =
+            SocketEmitters::new(&server, Some(std::sync::Arc::new(EmptyRoomAccess))).unwrap();
+        let room = "wework-project-chat:task:1:PROJECT-2";
+        let message = serde_json::json!({"fixture": "message"});
+        assert_eq!(
+            emitters
+                .emit_room(
+                    crate::RUNTIME_NAMESPACE,
+                    crate::PROJECT_CHAT_CREATED_EVENT,
+                    room,
+                    None,
+                    &ArgsTuple(std::slice::from_ref(&message)),
+                )
+                .await,
+            (0, 0)
+        );
+        emitters
+            .project_chat_message(room, false, &message)
+            .await
+            .unwrap();
     }
 }

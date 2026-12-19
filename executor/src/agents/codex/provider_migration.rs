@@ -399,13 +399,7 @@ fn validate_entry(entry: &Entry) -> Result<(), String> {
     }) {
         return Err("Invalid Codex migration storage root".into());
     }
-    let name = entry
-        .path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default();
-    if !name.starts_with("rollout-") || !(name.ends_with(".jsonl") || name.ends_with(".jsonl.zst"))
-    {
+    if !is_rollout_path(&entry.path) {
         return Err("Invalid Codex migration rollout name".into());
     }
     Ok(())
@@ -583,17 +577,35 @@ fn collect(directory: &Path, paths: &mut Vec<PathBuf>) -> Result<(), String> {
         }
         if kind.is_dir() {
             collect(&path, paths)?;
-        } else if kind.is_file() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with("rollout-")
-                && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst"))
-            {
-                paths.push(path);
-            }
+        } else if kind.is_file() && is_rollout_path(&path) {
+            paths.push(path);
         }
     }
     Ok(())
+}
+
+pub(crate) fn is_rollout_path(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|name| {
+            name.starts_with("rollout-")
+                && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst"))
+        })
+}
+
+// Rollback and migration can materialize the same logical rollout in either encoding.
+pub(crate) fn existing_rollout_path(path: &Path) -> std::io::Result<Option<PathBuf>> {
+    if path.try_exists()? {
+        return Ok(Some(path.to_owned()));
+    }
+    let alternate = if path.extension().is_some_and(|ext| ext == "zst") {
+        path.with_extension("")
+    } else {
+        let mut name = path.as_os_str().to_owned();
+        name.push(".zst");
+        PathBuf::from(name)
+    };
+    Ok(alternate.try_exists()?.then_some(alternate))
 }
 
 fn checked_path(home: &Path, relative: &Path) -> Result<PathBuf, String> {
@@ -603,25 +615,16 @@ fn checked_path(home: &Path, relative: &Path) -> Result<PathBuf, String> {
     {
         return Err("Invalid Codex provider migration path".into());
     }
-    let mut relative = relative.to_owned();
-    let mut path = home.join(&relative);
-    if !path.try_exists().map_err(error)? {
-        // Compatible rollback may materialize a compressed rollout for append.
-        // Keep the logical rollout and all appended turns, not its old encoding.
-        let alternate = if relative.extension().and_then(|s| s.to_str()) == Some("zst") {
-            relative.with_extension("")
-        } else {
-            let mut name = relative.as_os_str().to_os_string();
-            name.push(".zst");
-            PathBuf::from(name)
-        };
-        if home.join(&alternate).try_exists().map_err(error)? {
-            relative = alternate;
-            path = home.join(&relative);
-        }
-    }
+    let recorded = home.join(relative);
+    let path = existing_rollout_path(&recorded)
+        .map_err(error)?
+        .unwrap_or(recorded);
     let canonical = fs::canonicalize(&path).map_err(error)?;
-    if canonical != fs::canonicalize(home).map_err(error)?.join(&relative) {
+    if canonical
+        != fs::canonicalize(home)
+            .map_err(error)?
+            .join(path.strip_prefix(home).map_err(error)?)
+    {
         return Err("Codex provider migration path escapes its Home".into());
     }
     Ok(path)
@@ -639,7 +642,9 @@ fn reject_link(path: &Path) -> Result<(), String> {
 }
 
 fn reader(path: &Path) -> Result<Box<dyn BufRead>, String> {
-    reject_link(path)?;
+    if !fs::symlink_metadata(path).map_err(error)?.is_file() {
+        return Err("Expected a regular rollout file".into());
+    }
     let file = File::open(path).map_err(error)?;
     if path.extension().and_then(|s| s.to_str()) == Some("zst") {
         Ok(Box::new(BufReader::new(
@@ -722,3 +727,8 @@ fn error(e: impl std::fmt::Display) -> String {
 #[cfg(test)]
 #[path = "provider_migration_tests.rs"]
 mod tests;
+
+pub(crate) fn read_rollout_header(path: &Path) -> Result<Value, String> {
+    let line = first_line(reader(path)?.as_mut())?;
+    serde_json::from_str(&line).map_err(error)
+}

@@ -2,7 +2,12 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { collectMarkdownLiteralRanges } from '@wegent/collaboration/markdown/composerReferenceMarkdown'
+import {
+  collectMarkdownLinkUrls,
+  collectMarkdownLiteralRanges,
+} from '@wegent/collaboration/markdown/composerReferenceMarkdown'
+
+export const CONNECTOR_AUTH_REQUIRED = 'connector_auth_required'
 
 const AUTH_MARKER = /\bconnector_auth_required\b/
 const FIELD = '`?(?:connectorSlug|pluginKey)`?\\s*[=:]\\s*`?[A-Za-z0-9_.:-]+`?'
@@ -14,6 +19,8 @@ const INLINE_MARKER = new RegExp(
 )
 const SLUG = /connectorSlug`?\s*[=:]\s*`?([A-Za-z0-9_.:-]+)`?/
 const CODE_ATOM = /^`[A-Za-z0-9_.:=-]+`$/
+const CONNECTOR_OAUTH_URL = 'wegent://modal/connector-oauth'
+const MARKDOWN_CLOSER_LINE = /^ {0,3}(?:`{3,}|~{3,}|-->)[ \t]*\r?\n/gm
 
 interface MarkerLine {
   original: string
@@ -48,14 +55,15 @@ function markerLines(text: string): MarkerLine[] {
 }
 
 /** Classify display removal and authorization links through the same context. */
-function authorizationMarkers(text: string): { content: string; slug: string | null } {
-  if (!AUTH_MARKER.test(text)) return { content: text, slug: null }
+function authorizationMarkers(text: string): { content: string; slugs: string[] } {
+  if (!AUTH_MARKER.test(text)) return { content: text, slugs: [] }
   const lines = markerLines(text)
   const removed = new Set<number>()
   const replacements = new Map<number, string>()
-  let slug: string | null = null
+  const slugs = new Set<string>()
   const captureSlug = (marker: string) => {
-    slug ??= marker.match(SLUG)?.[1] ?? null
+    const slug = marker.match(SLUG)?.[1]
+    if (slug) slugs.add(slug)
   }
   for (const [index, line] of lines.entries()) {
     if (!AUTH_MARKER.test(line.visible)) continue
@@ -85,14 +93,14 @@ function authorizationMarkers(text: string): { content: string; slug: string | n
       captureSlug(following.visible)
     }
   }
-  if (!removed.size && !replacements.size) return { content: text, slug: null }
+  if (!removed.size && !replacements.size) return { content: text, slugs: [] }
   const kept = lines.flatMap((line, index) =>
     removed.has(index) ? [] : [replacements.get(index) ?? line.original]
   )
   if (removed.has(lines.length - 1)) {
     while (kept.at(-1)?.trim() === '') kept.pop()
   }
-  return { content: kept.join('\n'), slug }
+  return { content: kept.join('\n'), slugs: [...slugs] }
 }
 
 export function stripConnectorAuthMarkers(text: string): string {
@@ -101,5 +109,70 @@ export function stripConnectorAuthMarkers(text: string): string {
 
 /** Return only a slug belonging to an actual authorization marker. */
 export function connectorAuthSlug(text: string): string | null {
-  return authorizationMarkers(text).slug
+  return connectorAuthSlugs(text)[0] ?? null
+}
+
+export function connectorAuthSlugs(text: string): string[] {
+  return authorizationMarkers(text).slugs
+}
+
+/** Ignore a closer written for the full answer when displaying a separate text block. */
+export function standaloneConnectorAuthBlock(text: string, precedingBlocks: readonly string[]) {
+  if (!precedingBlocks.length || !AUTH_MARKER.test(text)) return text
+  const closer = [...text.matchAll(MARKDOWN_CLOSER_LINE)].at(-1)
+  if (!closer) return text
+
+  const before = text.slice(0, closer.index)
+  const after = text.slice(closer.index + closer[0].length)
+  if (!connectorAuthSlugs(after).length) return text
+
+  const preceding = precedingBlocks.join('\n\n')
+  const combined = `${preceding}\n\n${before}`
+  if (
+    !consumesAuthorizationSeparator(preceding) ||
+    !consumesAuthorizationSeparator(combined) ||
+    consumesAuthorizationSeparator(combined + closer[0]) ||
+    consumesAuthorizationSeparator(before)
+  ) {
+    return text
+  }
+  return (before.trim() ? before : '') + after.trimStart()
+}
+
+function consumesAuthorizationSeparator(text: string): boolean {
+  const probe = `${text}\n\nwegent-connector-authorization-probe`
+  return collectMarkdownLiteralRanges(probe).some(
+    range => range.start < text.length && range.end > text.length + 2
+  )
+}
+
+export function connectorAuthLinkSlugs(content: string): string[] {
+  const prefix = `${CONNECTOR_OAUTH_URL}?`
+  if (!content.includes(prefix)) return []
+
+  const linkedSlugs: string[] = []
+  for (const href of collectMarkdownLinkUrls(content)) {
+    if (!href.startsWith(prefix)) continue
+    const slug = new URLSearchParams(href.slice(prefix.length)).get('slug')
+    if (slug) linkedSlugs.push(slug)
+  }
+  return linkedSlugs
+}
+
+export function renderConnectorAuthLinks(
+  text: string,
+  authorizeLabel: string,
+  linkedSlugs = new Set<string>()
+): string {
+  const { content, slugs } = authorizationMarkers(text)
+  if (!slugs.length) return content
+  for (const slug of connectorAuthLinkSlugs(content)) linkedSlugs.add(slug)
+
+  const links = []
+  for (const slug of slugs) {
+    if (linkedSlugs.has(slug)) continue
+    linkedSlugs.add(slug)
+    links.push(`[${authorizeLabel}](${CONNECTOR_OAUTH_URL}?slug=${encodeURIComponent(slug)})`)
+  }
+  return links.length ? [content, ...links].filter(Boolean).join('\n\n') : content
 }

@@ -20,8 +20,9 @@ export function createTemplateBindingsDraft(
   let document = initialDocument
   let candidates = initialCandidates
   let currentUserId = initialUserId
-  const initialize = (): Bindings =>
-    Object.fromEntries(
+  const initialize = (): Bindings => {
+    const embeddedRoles = templateAgentBindings(document)
+    return Object.fromEntries(
       document.spec.resources.collaboration.groups.map(group => {
         const kind = group.roles.find(role => role.key === group.leaderRole)?.defaultKind ?? 'agent'
         const current =
@@ -30,10 +31,11 @@ export function createTemplateBindingsDraft(
               candidate => candidate.kind === 'human' && candidate.id === String(currentUserId)
             )) ||
           candidates.find(candidate => candidate.kind === kind)
-        const embedded = templateAgentBindings(document)[group.key]
+        const embedded = embeddedRoles[group.key]
         return [group.key, { ...(current ? { [group.leaderRole]: current } : {}), ...embedded }]
       })
     )
+  }
   let bindings = initialize()
   let names: Record<string, string> = {}
   let removed: Record<string, string[]> = {}
@@ -45,6 +47,16 @@ export function createTemplateBindingsDraft(
       .join('|')
   let candidateKey = candidateIdentity(candidates)
   const derive = () => {
+    const leaderNames = new Map<string, string>()
+    for (const group of document.spec.resources.collaboration.groups) {
+      const bound = bindings[group.key]?.[group.leaderRole]
+      if (
+        bound?.kind === 'agent' &&
+        bound.id.startsWith('template-agent:') &&
+        names[group.key] !== undefined
+      )
+        leaderNames.set(bound.id, names[group.key])
+    }
     const configured = {
       ...document,
       spec: {
@@ -52,6 +64,10 @@ export function createTemplateBindingsDraft(
         resources: {
           collaboration: {
             ...document.spec.resources.collaboration,
+            agents: document.spec.resources.collaboration.agents?.map(agent => ({
+              ...agent,
+              name: leaderNames.get(templateAgentId(agent.key)) ?? agent.name,
+            })),
             groups: document.spec.resources.collaboration.groups.map(group => ({
               ...group,
               name: names[group.key] ?? group.name,
@@ -87,7 +103,17 @@ export function createTemplateBindingsDraft(
       try {
         if (Object.values(unboundRoles).some(roles => roles.size > 0))
           throw new Error('unbound_roles')
-        return { drafts: bindTemplate(configured, bindings), error: null }
+        const drafts = bindTemplate(configured, bindings)
+        for (const draft of drafts) {
+          const name = leaderNames.get(draft.leader.id)
+          if (name && draft.leader.kind === 'agent') {
+            draft.leader.name = name
+            for (const member of draft.members) {
+              if (member.kind === 'agent' && member.id === draft.leader.id) member.name = name
+            }
+          }
+        }
+        return { drafts, error: null }
       } catch (error) {
         return {
           drafts: null,
@@ -148,12 +174,7 @@ export function createTemplateBindingsDraft(
       }
     },
     rename(groupKey: string, name: string) {
-      if (
-        (names[groupKey] ??
-          document.spec.resources.collaboration.groups.find(group => group.key === groupKey)
-            ?.name) === name
-      )
-        return
+      if (names[groupKey] === name) return
       names = { ...names, [groupKey]: name }
       update()
     },
@@ -163,7 +184,10 @@ export function createTemplateBindingsDraft(
       )
       if (!group || group.leaderRole === roleKey || !group.roles.some(role => role.key === roleKey))
         return
-      removed = { ...removed, [groupKey]: [...(removed[groupKey] ?? []), roleKey] }
+      removed = {
+        ...removed,
+        [groupKey]: [...(removed[groupKey] ?? []), roleKey],
+      }
       const roles = { ...bindings[groupKey] }
       delete roles[roleKey]
       bindings = { ...bindings, [groupKey]: roles }
@@ -175,6 +199,15 @@ export function createTemplateBindingsDraft(
         ...Object.values(templateAgentBindings(document)[groupKey]),
       ].find(candidate => candidate.kind + ':' + candidate.id === value)
       if (bindings[groupKey]?.[roleKey] === candidate) return
+      const group = document.spec.resources.collaboration.groups.find(item => item.key === groupKey)
+      if (group?.leaderRole === roleKey) {
+        if (
+          candidate?.kind === 'human' &&
+          group.roles.find(role => role.key === roleKey)?.defaultKind !== 'human'
+        )
+          return
+        delete names[groupKey]
+      }
       const roles = { ...bindings[groupKey] }
       if (candidate) roles[roleKey] = candidate
       else delete roles[roleKey]

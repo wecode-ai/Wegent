@@ -24,6 +24,8 @@ from app.models.resource_member import ResourceMember
 from app.models.user import User
 from tests.api.test_deliveries_api import _auth, delivery_project
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 Reorder = Callable[[dict[str, Any]], tuple[int, list[dict[str, Any]]]]
 
 

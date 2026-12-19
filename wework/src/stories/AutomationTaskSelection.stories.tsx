@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import type { AutomationDraft } from '@/features/automations/automationDraft'
-import { AutomationDetailWorkspace } from '@/features/automations/AutomationDetailWorkspace'
+import type { AutomationDraft } from '../../dsh/ui-automations/src/automationDraft'
+import { AutomationDetailWorkspace } from '../../dsh/ui-automations/src/AutomationDetailWorkspace'
 import { automationTaskSelectionFixture } from './fixtures/automationTaskSelection'
 
 const meta = {

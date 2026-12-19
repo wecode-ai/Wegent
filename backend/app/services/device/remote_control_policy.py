@@ -22,6 +22,7 @@ APP_REMOTE_TASK_METHODS = frozenset(
         "runtime.tasks.cancel",
         "runtime.tasks.goal.get",
         "runtime.tasks.goal.set",
+        "runtime.tasks.goal.clear",
         "runtime.worktrees.capabilities",
         "runtime.worktrees.preflight",
         "runtime.workspace.read",

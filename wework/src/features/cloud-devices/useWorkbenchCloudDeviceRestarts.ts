@@ -4,13 +4,14 @@ import type { DeviceLifecyclePhase } from './useDeviceOfflineLifecycleAction'
 
 export interface DeviceRestartProgress {
   device: DeviceInfo
+  upgrade: boolean
   phase: DeviceLifecyclePhase
   error: string | null
   onRefresh: () => void
 }
 
 interface RestartActions {
-  requestRestart: (devices: DeviceInfo[]) => void
+  requestRestart: (devices: DeviceInfo[], upgrade?: boolean) => void
   progress: Record<string, DeviceRestartProgress>
   isConfirming: boolean
   isRestarting: (device: DeviceInfo) => boolean
@@ -24,4 +25,12 @@ export const CloudDeviceRestartContext = createContext<RestartActions | null>(nu
 
 export function useWorkbenchCloudDeviceRestarts() {
   return useContext(CloudDeviceRestartContext)
+}
+
+export const CloudDeviceUpgradeReminderContext = createContext<
+  ((deviceId: string | null | undefined) => void) | undefined
+>(undefined)
+
+export function useCloudDeviceUpgradeReminder() {
+  return useContext(CloudDeviceUpgradeReminderContext)
 }

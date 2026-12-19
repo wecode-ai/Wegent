@@ -12,6 +12,7 @@ import {
 import {
   BOTTOM_THRESHOLD,
   SCROLLED_TO_BOTTOM_THRESHOLD,
+  type ConversationLayoutChangeReason,
   type UserViewportAnchor,
   type RuntimeTranscriptGap,
 } from './scrollableMessageTypes'
@@ -19,6 +20,8 @@ import {
   createScrollSnapshot,
   findLatestGuidanceMessageId,
   findLatestUserMessageId,
+  isConversationAnchorChunk,
+  matchesAnchorText,
   restoreConversationAnchor,
   setConversationScrollSnapshot,
 } from './conversationScrollGeometry'
@@ -31,6 +34,7 @@ import {
   CONVERSATION_SCROLL_WRITE_SOURCE,
   recordConversationScrollWrite,
 } from './conversationScrollWrite'
+import { getSelfLayoutResizingHost, onLayoutResizingSettled } from '../layoutResizing'
 import {
   requestSafeAnimationFrame,
   cancelSafeAnimationFrame,
@@ -59,6 +63,9 @@ interface ScrollPorts {
   virtualizerRef: RefObject<ConversationVirtualizer | null>
 }
 type ViewportMode = 'follow' | 'read' | 'navigate' | 'drag'
+const JUMP_DURATION_MS = 260
+const JUMP_SNAP_PX = 24
+
 interface ScrollSnapshot {
   mode: ViewportMode
   virtualAnchorToEnd: boolean
@@ -115,9 +122,9 @@ export function createConversationScrollState(
   }
   function publish(change: Partial<ScrollSnapshot> = {}) {
     const next = { ...state, ...change }
-    // A streaming viewport already disables TanStack follow during native animation.
+    // Only one writer can own the viewport while a follow animation is active.
     next.virtualAnchorToEnd =
-      next.mode === 'follow' && !streaming && !autoScrollSuspended && nativeFollow === null
+      next.mode === 'follow' && !streaming && !autoScrollSuspended && followMotion === null
     if (
       Object.keys(next).every(
         key => next[key as keyof ScrollSnapshot] === state[key as keyof ScrollSnapshot]
@@ -179,7 +186,10 @@ export function createConversationScrollState(
   let restoreNeedsDistance = false
   let inputActive = false
   let inputDirection: 'backward' | 'forward' | null = null
-  let nativeFollow: { viewport: HTMLDivElement; end: number } | null = null
+  let followMotion:
+    | { viewport: HTMLDivElement; end: number }
+    | { viewport: HTMLDivElement; frame: SafeAnimationFrameHandle }
+    | null = null
   let layoutFrame: SafeAnimationFrameHandle | null = null
   let followBehavior: 'auto' | 'smooth' = 'auto'
   let initializedKey: string | null | undefined
@@ -189,21 +199,24 @@ export function createConversationScrollState(
     readerState.selfScrollOffset = 0
     readerState.lastMeasuredLayout = null
   }
-  const cancelNativeFollow = () => {
-    const active = nativeFollow
-    nativeFollow = null
-    if (!active || !owned()) return
+  const cancelFollowMotion = () => {
+    const active = followMotion
+    followMotion = null
+    if (!active) return
+    if ('frame' in active) return cancelSafeAnimationFrame(active.frame)
+    if (!owned()) return
     const { viewport } = active
     viewport.scrollTo({ top: viewport.scrollTop, behavior: 'instant' })
   }
   const cancelMotion = () => {
     if (layoutFrame) cancelSafeAnimationFrame(layoutFrame)
     layoutFrame = null
-    cancelNativeFollow()
+    cancelFollowMotion()
     publish()
     readVirtualizer()?.cancelScroll()
   }
   const changeMode = (next: ViewportMode) => {
+    if (next === 'read' && state.mode === 'read') return
     publish({ mode: next })
     // Disable both append follow and resize-at-end before the next React commit.
     const engine = readVirtualizer()
@@ -222,7 +235,7 @@ export function createConversationScrollState(
     if (!owned()) return
     if (!command && readerState.anchor) readerState.selfScrollOffset += delta
   }
-  const writeOffset = (top: number) => {
+  const writeOffset = (top: number, behavior: ScrollBehavior = 'auto') => {
     if (!owned()) return
     const viewport = scrollRef.current
     if (!viewport) return
@@ -238,7 +251,7 @@ export function createConversationScrollState(
         CONVERSATION_SCROLL_WRITE_SOURCE.controllerBottom,
         top,
         () => {
-          if (typeof viewport.scrollTo === 'function') viewport.scrollTo({ top, behavior: 'auto' })
+          if (typeof viewport.scrollTo === 'function') viewport.scrollTo({ top, behavior })
           else viewport.scrollTop = top
         }
       )
@@ -251,10 +264,16 @@ export function createConversationScrollState(
     const showScrollButton = distanceFromBottom > BOTTOM_THRESHOLD
     if (state.showScrollButton !== showScrollButton) publish({ showScrollButton })
   }
-  const save = (measuredDistanceFromBottomPx?: number) => {
+  const save = (measuredDistanceFromBottomPx?: number, sampledAnchor?: UserViewportAnchor) => {
     if (!owned()) return
     const viewport = scrollRef.current
     if (!viewport || messages.length === 0 || autoScrollSuspended) return
+    if (state.mode === 'read' && restoring?.anchor) {
+      // Programmatic scrollend during restoration must retain the saved reader
+      // while the virtual row and text anchor materialize. User input clears restoring.
+      publishScrollButton(measuredDistanceFromBottomPx ?? getDistanceFromBottom(viewport))
+      return
+    }
     const snapshot: ConversationScrollSnapshot =
       state.mode === 'follow'
         ? { pinnedToBottom: true, distanceFromBottomPx: 0 }
@@ -263,7 +282,7 @@ export function createConversationScrollState(
               pinnedToBottom: false,
               distanceFromBottomPx: getDistanceFromBottom(viewport),
             }
-          : createScrollSnapshot(viewport)
+          : createScrollSnapshot(viewport, sampledAnchor)
     if (state.mode === 'read' || state.mode === 'drag') snapshot.pinnedToBottom = false
     if (state.mode === 'follow') {
       snapshot.pinnedToBottom = true
@@ -274,20 +293,49 @@ export function createConversationScrollState(
     if (currentScrollKey) setConversationScrollSnapshot(currentScrollKey, snapshot)
     publishScrollButton(measuredDistanceFromBottomPx ?? getDistanceFromBottom(viewport))
   }
-  const followEnd = (viewport: HTMLDivElement, animate: boolean) => {
+  const animateJump = (viewport: HTMLDivElement) => {
+    const deadline = performance.now() + JUMP_DURATION_MS
+    let previousTimeLeft = JUMP_DURATION_MS
+    const step = (now: number) => {
+      if (!owned() || scrollRef.current !== viewport || !followMotion || !('frame' in followMotion))
+        return
+      // Apply the remaining fraction of cubic ease-out to the live distance.
+      // Growth is spread over the remaining frames without extending the jump.
+      const timeLeft = Math.max(0, Math.min(previousTimeLeft, deadline - now))
+      const end = Math.max(0, viewport.scrollHeight - viewport.clientHeight)
+      const remaining = (end - viewport.scrollTop) * (timeLeft / previousTimeLeft) ** 3
+      if (remaining <= JUMP_SNAP_PX) {
+        followMotion = null
+        writeOffset(end, 'instant')
+        publish()
+        return
+      }
+      previousTimeLeft = timeLeft
+      followMotion.frame = requestSafeAnimationFrame(step)
+      writeOffset(end - remaining, 'instant')
+    }
+    followMotion = { viewport, frame: requestSafeAnimationFrame(step) }
+  }
+  const followEnd = (
+    viewport: HTMLDivElement,
+    engine: ConversationVirtualizer | null,
+    animate: boolean
+  ) => {
     const nativeHeight = viewport.scrollHeight
-    const engine = readVirtualizer()
+    const layoutResizing = viewport.dataset.layoutResizing === 'true'
     // A visible tail owns instant restoration, even when the task is still running.
     // Markdown can grow in this commit before the virtualizer publishes row sizes.
+    // While a sidebar width transition defers virtualizer measurements, follow the
+    // live native bottom instead of clamping to a stale pre-resize totalSize.
     const useNativeBottom =
-      !animate && engine && engine.range?.endIndex === engine.options.count - 1
+      layoutResizing || (!animate && engine && engine.range?.endIndex === engine.options.count - 1)
     const height =
       engine && !useNativeBottom
         ? Math.min(nativeHeight, Math.round(engine.getTotalSize() + engine.options.scrollMargin))
         : nativeHeight
     return Math.max(0, height - viewport.clientHeight)
   }
-  const follow = (smooth = false) => {
+  const follow = (behavior: 'auto' | 'instant' | 'jump' = 'auto') => {
     if (!owned()) return
     if (
       state.mode !== 'follow' ||
@@ -298,27 +346,35 @@ export function createConversationScrollState(
       return
     const viewport = scrollRef.current
     if (!viewport) return
-    const animate = nativeFollow !== null || smooth || followBehavior === 'smooth'
-    const end = followEnd(viewport, animate)
+    const instant = behavior === 'instant' || viewport.dataset.layoutResizing === 'true'
+    if (!instant && followMotion && 'frame' in followMotion) return
+    const jump = behavior === 'jump'
+    const animate = !instant && (jump || followMotion !== null || followBehavior === 'smooth')
+    const engine = readVirtualizer()
+    // Explicit jumps target the real scroll range, even with stale height estimates.
+    const end = followEnd(viewport, jump ? null : engine, animate)
     const distanceFromBottom = Math.max(0, end - viewport.scrollTop)
-    if (distanceFromBottom < 1) {
-      cancelMotion()
-      save(distanceFromBottom)
-      return
-    }
+    const skipVirtualRows =
+      jump &&
+      distanceFromBottom > 2 * viewport.clientHeight &&
+      engine?.range &&
+      engine.range.endIndex + engine.options.overscan < engine.options.count - 1
     if (
+      distanceFromBottom < 1 ||
       !animate ||
+      skipVirtualRows ||
+      (jump && distanceFromBottom <= JUMP_SNAP_PX) ||
       window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ||
       typeof viewport.scrollTo !== 'function'
     ) {
-      cancelMotion()
-      writeOffset(end)
+      if (!jump) cancelMotion()
+      if (distanceFromBottom < 1) return save(distanceFromBottom)
+      writeOffset(end, instant || jump ? 'instant' : 'auto')
       save(Math.max(0, end - (readerState.lastScrollPosition ?? viewport.scrollTop)))
       return
     }
-    if (nativeFollow?.viewport === viewport && nativeFollow.end === end) return
-    nativeFollow = { viewport, end }
-    const engine = readVirtualizer()
+    if (followMotion?.viewport === viewport && 'end' in followMotion && followMotion.end === end)
+      return
     if (engine) {
       engine.cancelScroll()
       engine.setOptions({
@@ -327,11 +383,16 @@ export function createConversationScrollState(
         scrollEndThreshold: -1,
       })
     }
-    publish()
-    viewport.scrollTo({ top: end, behavior: 'smooth' })
-    if (state.showScrollButton) publish({ showScrollButton: false })
+    if (jump) {
+      animateJump(viewport)
+      save(0)
+    } else {
+      followMotion = { viewport, end }
+      viewport.scrollTo({ top: end, behavior: 'smooth' })
+    }
+    publish({ showScrollButton: false })
   }
-  const handleContentLayoutChange = () => {
+  const handleContentLayoutChange = (reason?: 'resize') => {
     if (!owned()) return
     if (initializedKey !== currentScrollKey) return
     if (autoScrollSuspended || state.mode === 'navigate' || state.mode === 'drag') return
@@ -344,32 +405,74 @@ export function createConversationScrollState(
         restoreNeedsDistance = false
       }
       restoreConversationAnchor(viewport, snapshot)
-    } else if (state.mode === 'read') restoreReaderPositionFromLayout()
-    else follow()
+    } else if (state.mode === 'read') {
+      const before = readerState.anchor
+      const sample = restoreReaderPositionFromLayout()
+      if (sample && sample !== before) save(undefined, sample)
+    } else if (reason === 'resize') {
+      // A width change can reflow old rows as well as streamed text. Keep the
+      // bottom pinned in this layout commit and let only new text restart motion.
+      followBehavior = 'auto'
+      follow('instant')
+    } else follow()
     if (state.mode === 'read') publishScrollButton(getDistanceFromBottom(viewport))
     traceHistoryLayout('layout')
   }
-  const handleVirtualLayoutChange = () => {
-    if (!owned()) return
-    if (autoScrollSuspended) return
-    if (state.mode !== 'follow' || !streaming || followBehavior !== 'smooth') {
-      handleContentLayoutChange()
-      return
-    }
-    if (layoutFrame) return
+  const queueContentLayoutChange = () => {
+    if (layoutFrame || (followMotion && 'frame' in followMotion)) return
     layoutFrame = requestSafeAnimationFrame(() => {
       layoutFrame = null
       handleContentLayoutChange()
     })
   }
+  const handleVirtualLayoutChange = (reason?: ConversationLayoutChangeReason) => {
+    if (!owned()) return
+    if (autoScrollSuspended) return
+    if (typeof reason === 'object') {
+      // A same-height materialization only affects a reader anchored in this chunk.
+      const anchor = restoring?.anchor ?? readerState.anchor
+      if (
+        state.mode === 'read' &&
+        anchor &&
+        isConversationAnchorChunk(reason.materializedChunk, anchor)
+      )
+        handleContentLayoutChange()
+      return
+    }
+    if (
+      reason === 'resize' ||
+      state.mode !== 'follow' ||
+      !streaming ||
+      followBehavior !== 'smooth'
+    ) {
+      handleContentLayoutChange(reason)
+      return
+    }
+    queueContentLayoutChange()
+  }
   let layoutObserver: ResizeObserver | null = null
+  let cancelLayoutResizeSettle: (() => void) | null = null
   let observedViewport: HTMLDivElement | null = null
   let observedContent: HTMLDivElement | null = null
+  // For native flow, a streamed append changes the bottom only when it resizes
+  // the observed content. Markdown commits can precede layout or leave it unchanged.
+  const observesStreamingBottom = () =>
+    streaming && state.mode === 'follow' && layoutObserver !== null && readVirtualizer() === null
+
   function stopObservingLayout() {
+    cancelLayoutResizeSettle?.()
+    cancelLayoutResizeSettle = null
     layoutObserver?.disconnect()
     layoutObserver = null
     observedViewport = null
     observedContent = null
+  }
+  function scheduleLayoutResizeSettle(host: HTMLElement) {
+    if (cancelLayoutResizeSettle) return
+    cancelLayoutResizeSettle = onLayoutResizingSettled(host, () => {
+      cancelLayoutResizeSettle = null
+      handleVirtualLayoutChange('resize')
+    })
   }
   function observeLayout() {
     const viewport = scrollRef.current
@@ -379,9 +482,26 @@ export function createConversationScrollState(
     if (!viewport || !content || typeof ResizeObserver === 'undefined') return
     // Scroll handling only needs size changes. Reading and publishing both
     // bounds on every scroll step also rerenders the entire transcript.
-    layoutObserver = new ResizeObserver(handleVirtualLayoutChange)
-    layoutObserver.observe(viewport)
-    layoutObserver.observe(content)
+    let viewportWidth = viewport.clientWidth
+    let contentWidth = content.clientWidth
+    const observer = new ResizeObserver(() => {
+      if (layoutObserver !== observer) return
+      const resizingHost = getSelfLayoutResizingHost(viewport)
+      if (resizingHost) {
+        scheduleLayoutResizeSettle(resizingHost)
+        if (state.mode === 'follow') queueContentLayoutChange()
+        return
+      }
+      const nextViewportWidth = viewport.clientWidth
+      const nextContentWidth = content.clientWidth
+      const resized = nextViewportWidth !== viewportWidth || nextContentWidth !== contentWidth
+      viewportWidth = nextViewportWidth
+      contentWidth = nextContentWidth
+      handleVirtualLayoutChange(resized ? 'resize' : undefined)
+    })
+    layoutObserver = observer
+    observer.observe(viewport)
+    observer.observe(content)
     observedViewport = viewport
     observedContent = content
   }
@@ -492,16 +612,23 @@ export function createConversationScrollState(
     const changed = !previous || previous.key !== currentScrollKey
     const loaded = previous?.count === 0 && messages.length > 0
     const resumed = previous?.suspended && !autoScrollSuspended
-    const previousTail = previous?.messages.at(-1)
-    const previousTailIndex = messages.findIndex(message => message.id === previousTail?.id)
-    const latestGuidance = messages.find(message => message.id === guidance)
+    const guidanceChanged = guidance !== null && guidance !== previous?.guidance
+    const firstUserAfterHistory = user !== null && previous?.user === null
+    const previousTail =
+      guidanceChanged || firstUserAfterHistory ? previous?.messages.at(-1) : undefined
+    const previousTailIndex = previousTail
+      ? messages.findIndex(message => message.id === previousTail.id)
+      : -1
+    const guidanceIndex = guidanceChanged
+      ? messages.findIndex(message => message.id === guidance)
+      : -1
+    const latestGuidance = messages[guidanceIndex]
     // Guidance can split and replace the tail message. In that case its creation
     // time distinguishes a new instruction from an older hydrated instruction.
     const newGuidance =
-      guidance !== null &&
-      guidance !== previous?.guidance &&
+      guidanceChanged &&
       (previousTailIndex >= 0
-        ? messages.findIndex(message => message.id === guidance) > previousTailIndex
+        ? guidanceIndex > previousTailIndex
         : previousTail &&
           latestGuidance &&
           Date.parse(latestGuidance.createdAt) > Date.parse(previousTail.createdAt))
@@ -538,7 +665,11 @@ export function createConversationScrollState(
       messages.some(message => {
         if (message.status !== 'streaming') return false
         const before = previous.messages.find(candidate => candidate.id === message.id)
-        return !before || getMessageLayoutSignature(message) !== getMessageLayoutSignature(before)
+        return (
+          !before ||
+          message.content.length !== before.content.length ||
+          getMessageLayoutSignature(message) !== getMessageLayoutSignature(before)
+        )
       })
     )
       followBehavior = 'smooth'
@@ -584,7 +715,11 @@ export function createConversationScrollState(
       changeMode('follow')
     }
     if (changed || loaded || sent || resumed) handleContentLayoutChange()
-    else handleVirtualLayoutChange()
+    // Stream commits can precede row measurement. Batch their bottom reads while
+    // allowing the virtualizer to restore a newly materialized tail immediately.
+    else if (streaming && state.mode === 'follow') {
+      if (!observesStreamingBottom()) queueContentLayoutChange()
+    } else handleVirtualLayoutChange()
   }
   let pointerStepObserved = true
   const markInput = (event: Event) => {
@@ -596,7 +731,7 @@ export function createConversationScrollState(
     const scrollbarPointer =
       interaction?.contains(event.target as Node) && event instanceof PointerEvent
     if (event instanceof PointerEvent && !scrollbarPointer) return
-    if (state.mode === 'read') restoreReaderPositionFromLayout()
+    const sample = state.mode === 'read' ? restoreReaderPositionFromLayout() : undefined
     cancelMotion()
     restoring = null
     inputActive = true
@@ -627,7 +762,7 @@ export function createConversationScrollState(
       changeMode('drag')
       clearAnchor()
     } else {
-      captureUserViewportAnchor()
+      if (!sample) captureUserViewportAnchor()
       // Publish reader intent before row measurements can precede native scroll delivery.
       if (
         inputDirection === 'backward' ||
@@ -658,25 +793,47 @@ export function createConversationScrollState(
           : 'read'
       )
       readerState.lastScrollPosition = viewport.scrollTop
-      restoreReaderPositionFromLayout()
-      save()
+      const sample = restoreReaderPositionFromLayout()
+      save(undefined, sample)
       pointerStepObserved = true
-    } else if (state.mode === 'read') handleContentLayoutChange()
-    else if (nativeFollow === null) follow()
-    else readerState.lastScrollPosition = viewport.scrollTop
+    } else {
+      const resizingHost = getSelfLayoutResizingHost(viewport)
+      if (resizingHost) {
+        scheduleLayoutResizeSettle(resizingHost)
+        if (state.mode === 'follow' && followMotion === null) queueContentLayoutChange()
+        return
+      }
+      if (state.mode === 'read') handleContentLayoutChange()
+      else if (followMotion === null) {
+        // A queued stream layout already owns the next bottom measurement.
+        if (!streaming || layoutFrame === null) follow()
+      } else readerState.lastScrollPosition = viewport.scrollTop
+    }
   }
   const endInput = () => {
     if (!owned()) return
     const viewport = scrollRef.current
     if (!viewport) return
     if (state.mode === 'drag') return
-    if (!inputActive && state.mode === 'follow' && nativeFollow?.viewport === viewport) {
-      if (Math.abs(nativeFollow.end - viewport.scrollTop) > 1) return
-      nativeFollow = null
+    if (!inputActive && getSelfLayoutResizingHost(viewport)) {
+      scheduleLayoutResizeSettle(viewport)
+      return
+    }
+    if (!inputActive && state.mode === 'follow' && followMotion?.viewport === viewport) {
+      if ('frame' in followMotion || Math.abs(followMotion.end - viewport.scrollTop) > 1) return
+      followMotion = null
       publish()
     }
     inputActive = false
-    save()
+    // Chromium may emit scrollend for every wheel tick. The scroll handler
+    // has already sampled this position when no movement followed it.
+    const anchor = readerState.anchor
+    const settled =
+      state.mode === 'read' &&
+      anchor?.element.isConnected &&
+      anchor.scrollTopPx + readerState.selfScrollOffset === viewport.scrollTop &&
+      matchesAnchorText(anchor.element, anchor.text)
+    save(undefined, settled ? anchor : undefined)
   }
   const endDrag = () => {
     if (!owned()) return
@@ -704,9 +861,9 @@ export function createConversationScrollState(
     clearAnchor()
     restoring = null
     inputActive = false
+    followBehavior = 'auto'
     changeMode('follow')
-    save()
-    follow(true)
+    follow('jump')
   }
 
   let gapLoadOwner: object | null = null
@@ -794,8 +951,8 @@ export function createConversationScrollState(
       )
       return () => {
         if (contentLease !== lease) return
-        // Cancel the native animation while this content still owns the viewport.
-        cancelNativeFollow()
+        // Cancel motion while this content still owns the viewport.
+        cancelFollowMotion()
         contentLease = null
         stopObservingLayout()
         if (ports.owner.lease === lease) {
@@ -814,6 +971,12 @@ export function createConversationScrollState(
       if (!owned() || command || inputActive || state.mode !== 'read') return
       reader.captureNativeScrollRange()
     },
+    hasReaderAnchor: () =>
+      owned() &&
+      state.mode === 'read' &&
+      !autoScrollSuspended &&
+      !restoring &&
+      readerState.anchor?.element.isConnected === true,
     markInput,
     scroll,
     endInput,
@@ -822,7 +985,10 @@ export function createConversationScrollState(
     handleTurnNavigationScrollTargetChange,
     handleTurnNavigationLoadStateChange,
     handleContentLayoutChange,
-    handleVirtualLayoutChange,
+    handleVirtualLayoutChange(reason?: ConversationLayoutChangeReason) {
+      if (reason === undefined && observesStreamingBottom()) return
+      handleVirtualLayoutChange(reason)
+    },
     handleScrollToBottom,
     preserveScrollPositionForNextLayout,
     prepareForHistoryPrepend,

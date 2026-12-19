@@ -13,13 +13,14 @@ impl RuntimeWorkRpcHandler {
         identity: &StandInMcpIdentity,
         message: &str,
     ) -> Result<(Value, Value), AppIpcError> {
-        let source = self.authorize_work_source_read(identity, &Value::Null)?;
+        let (source, visible) = self.authorize_source_work(identity, &Value::Null)?;
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
-        let messages = store
-            .stand_in_messages(identity.user, identity.work.as_deref().ok_or_else(denied)?)
+        let settings = store
+            .personal_stand_in(identity.user, &self.device_id)
             .map_err(super::stand_in::settings_error)?;
-        let record = messages
+        let record = visible
+            .messages
             .iter()
             .find(|record| record["recordId"] == message)
             .ok_or_else(denied)?;
@@ -31,15 +32,14 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
-        let settings = store
-            .personal_stand_in(identity.user, &self.device_id)
-            .map_err(super::stand_in::settings_error)?;
         let roles = crate::task_runtime::personal_stand_in::stand_in_identities(&settings);
         let mut config = roles
             .into_iter()
             .find(|role| role["id"].as_str() == identity.role.as_deref())
             .ok_or_else(denied)?;
-        let actor = self.local_task_link(&identity.task_id).ok_or_else(denied)?;
+        let actor = self
+            .stand_in_orchestration_task(&identity.task_id)
+            .ok_or_else(denied)?;
         let manual = actor.runtime_handle["executionRequest"]["origin"]["manual"] == true;
         if manual
             && !actor.runtime_handle["executionRequest"]["standInSourceBindings"]
@@ -133,8 +133,15 @@ impl RuntimeWorkRpcHandler {
         }
         let delegation = json!({"userId":identity.user,"sourceTaskId":identity.task_id,
             "sourceMessageId":message,"askBeforeAct":config["handlingPolicy"]["askBeforeAct"],"readSources":[]});
-        self.start_delegated_task(args, &id, &config, delegation, None, None)
-            .await
+        self.start_delegated_task(
+            args,
+            &id,
+            &config,
+            delegation,
+            super::stand_in_task_permissions::AssistantPermissionAuthority::SourcePolicy,
+            None,
+        )
+        .await
     }
 
     pub(super) fn source_task_parent(
@@ -158,7 +165,7 @@ impl RuntimeWorkRpcHandler {
             return Err(denied());
         }
         let parent = self
-            .local_task_link(origin["sourceTaskId"].as_str().ok_or_else(denied)?)
+            .stand_in_orchestration_task(origin["sourceTaskId"].as_str().ok_or_else(denied)?)
             .ok_or_else(denied)?;
         let mut request = ExecutionRequest {
             task_id: parent.local_task_id.clone(),

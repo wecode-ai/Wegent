@@ -295,10 +295,18 @@ export async function copySmartAppDirectorySafe(
   }
 }
 
-export async function listSmartAppDeliveryFiles(directoryPath: string): Promise<string[]> {
+export async function listSmartAppDeliveryFiles(
+  directoryPath: string,
+  omitSmartAppArtifacts = true
+): Promise<string[]> {
   const root = await requiredSmartAppDirectory(directoryPath, 'Smart app project')
   const files: string[] = []
-  await walkPackage(root, path => files.push(relative(root, path).split(sep).join('/')), true, true)
+  await walkPackage(
+    root,
+    path => files.push(relative(root, path).split(sep).join('/')),
+    true,
+    omitSmartAppArtifacts
+  )
   return files.sort()
 }
 
@@ -322,10 +330,11 @@ export async function archiveSmartAppDelivery(
 
 export async function copySmartAppDeliveryFiles(
   directoryPath: string,
-  destinationPath: string
+  destinationPath: string,
+  omitSmartAppArtifacts = true
 ): Promise<void> {
   const root = await requiredSmartAppDirectory(directoryPath, 'Smart app project')
-  const files = await listSmartAppDeliveryFiles(root)
+  const files = await listSmartAppDeliveryFiles(root, omitSmartAppArtifacts)
   await mkdir(destinationPath, { recursive: true, mode: 0o700 })
   for (const file of files) {
     const destination = join(destinationPath, file)

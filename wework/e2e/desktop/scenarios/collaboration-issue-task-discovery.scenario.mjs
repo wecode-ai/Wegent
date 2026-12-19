@@ -1,3 +1,4 @@
+import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { revealCollaborationSidebarElement } from '../modules/collaboration-sidebar-navigation.mjs'
 import assert from 'node:assert/strict'
 import {
@@ -61,6 +62,7 @@ export function createDesktopScenario({
   workspacePath,
   captureScreenshot,
   codexSqliteHome,
+  executorHome,
 }) {
   let cloud
   let proxy
@@ -100,7 +102,8 @@ export function createDesktopScenario({
       `/api/v1/cloud-projects/${project.id}/execution-environment/initialize`,
       { device_id: device.id, version: project.version }
     )
-    assert.equal(project.execution_environment.devices[device.execution_target_id].status, 'ready')
+    const preparation = project.execution_environment.devices[device.execution_target_id]
+    assert.equal(preparation.status, 'ready', preparation.error)
     const issue = await request(`/api/v1/cloud-projects/${project.id}/loop-items`, { title: label })
     const assigned = await request(`/api/v1/loop-items/${issue.id}/assignments`, {
       target_type: 'human',
@@ -118,7 +121,7 @@ export function createDesktopScenario({
     fixtures.push(fixture)
     return fixture
   }
-  async function runAssistance(control, fixture) {
+  async function runAssistance(control, fixture, { selectPlugin = false } = {}) {
     const { project, issue, device } = fixture
     await control.command(
       'click',
@@ -139,12 +142,22 @@ export function createDesktopScenario({
     )
     await selectCollaborationProjectView(control, CONTENT, 'board')
     await control.command('clickWhenEnabled', scoped(`[data-testid="cloud-todo-card-${issue.id}"]`))
+    await openIssueLinkedTasks(control, scoped)
     await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-create-task"]'))
     const panel = scoped('[data-testid="work-item-new-task-chat-panel"]')
     const composer = `${panel} [data-testid="chat-message-input"]`
     await control.command('waitFor', composer)
     // This fixture responds through the Responses protocol, including in Issue composers.
     await selectE2EModel(control, undefined, undefined, panel)
+    if (selectPlugin) {
+      await control.command('fill', composer, { value: '/' })
+      const plugin = '[data-testid="slash-command-option-app-plugin-wework-space"]'
+      await control.command('waitFor', plugin, { visible: true })
+      await control.command('click', plugin)
+      await control.command('waitFor', composer + ' [data-composer-plugin-name="wework-space"]', {
+        visible: true,
+      })
+    }
     // Mounting the composer does not imply its asynchronous model selection is ready.
     await control.command('waitFor', `${panel} [data-testid="send-message-button"]`, {
       enabled: true,
@@ -197,7 +210,7 @@ export function createDesktopScenario({
     const pane = '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
     const composer = `${pane} [data-testid="chat-message-input"][contenteditable="true"]`
     await control.command('waitFor', composer)
-    await control.command('click', `${pane} [data-testid="execution-mode-button"]`)
+    await control.command('clickWhenEnabled', `${pane} [data-testid="execution-mode-button"]`)
     await control.command(
       'clickWhenEnabled',
       '[data-testid="execution-mode-current-workspace-button"]'
@@ -437,13 +450,14 @@ export function createDesktopScenario({
       await addWorkspaceEnvironment(localApp)
       const history = await prepareIssue(localApp, `${TITLE} large history`, owner)
       await openIssueWorkspace(control)
-      const binding = await runAssistance(control, history)
+      const binding = await runAssistance(control, history, { selectPlugin: true })
       await verifyIssueTranscriptTransfer({
         control,
         request,
         fixture: history,
         binding,
         codexSqliteHome,
+        executorHome,
         timeoutMs: workbenchReadyTimeoutMs,
         scope: scoped,
         proxy,

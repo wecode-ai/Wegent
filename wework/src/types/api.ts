@@ -164,6 +164,7 @@ export type {
 import type { DeviceSessionTransport, DeviceSessionType } from './device-sessions'
 
 export interface User {
+  has_managed_plugins?: boolean
   id: number
   user_name: string
   email: string
@@ -502,7 +503,6 @@ export interface RuntimeSupervisorResponse {
 export interface RuntimeWorkspaceOpenRequest {
   deviceId: string
   workspacePath: string
-  runtime: RuntimeName
   label?: string | null
 }
 
@@ -510,7 +510,7 @@ export interface RuntimeWorkspaceOpenResponse {
   accepted: boolean
   deviceId: string
   workspacePath: string
-  runtime: RuntimeName
+  runtime?: RuntimeName | null
   threadId?: string | null
   error?: string | null
 }
@@ -543,11 +543,17 @@ export interface RuntimeRemoteProjectRegistration {
   roots?: string[]
   defaultProjectSpace?: RuntimeProjectSpaceRef | null
   aiSettings?: RuntimeProjectAiSettings | null
+  accountScope?: string | null
 }
 
 export interface RuntimeRemoteProjectsSyncRequest {
   deviceId: string
   projects: RuntimeRemoteProjectRegistration[]
+  incremental?: boolean
+  removedProjectIds?: string[]
+  accountScope?: string
+  retainedHostIds?: string[]
+  removedHostIds?: string[]
 }
 
 export interface RuntimeProjectActivateRequest {
@@ -627,6 +633,10 @@ export interface RuntimeTaskIMNotificationSubscriptionResponse {
 
 export interface RuntimeTaskArchiveResponse {
   accepted: boolean
+  cleaned?: boolean
+  source?: 'local' | 'cloud'
+  projectKey?: string
+  projectName?: string
   taskId: string
   workspacePath?: string | null
   cleanupError?: string | null
@@ -821,6 +831,7 @@ export interface RuntimeTaskMaterializeResponse {
 
 export interface RuntimeModelPrepareRequest {
   deviceId: string
+  runtime?: RuntimeName
   modelId?: string
 }
 
@@ -1434,6 +1445,8 @@ export interface PluginMarketplaceItem {
   featured: boolean
   installed: boolean
   installedPluginId?: string | number | null
+  /** Server-owned cloud default; this desktop uses its bundled copy. */
+  builtinCloud?: boolean
   installedLocally?: boolean
   /** Materialized package version on this device (may lag catalog `version`). */
   installedVersion?: string | null
@@ -1450,6 +1463,7 @@ export interface PluginMarketplaceItem {
   grantUserCount?: number
   grantNamespaceCount?: number
   latestReleaseId?: number | null
+  connectionReleaseSha256?: string | null
   listingType?: 'plugin' | 'skill'
   origin?: 'market'
   sourceProvider?: 'wegent' | 'codex' | 'user'
@@ -1463,7 +1477,14 @@ export interface PluginMarketplaceItem {
     deviceId: string
     desiredReleaseId: number
     actualReleaseId?: number | null
-    state: 'pending' | 'downloading' | 'installing' | 'installed' | 'failed' | 'uninstalling'
+    state:
+      | 'pending'
+      | 'downloading'
+      | 'installing'
+      | 'installed'
+      | 'source'
+      | 'failed'
+      | 'uninstalling'
     errorCode?: string | null
     errorMessage?: string | null
     attemptCount: number
@@ -1550,12 +1571,18 @@ export interface PluginAutoUpdateBatchResponse {
   remainingCount: number
 }
 
+export interface PluginReleaseConfirmation {
+  version: string
+  sha256: string
+}
+
 export interface InstalledPluginUpdateRequest {
   enabled?: boolean
   componentStates?: Record<string, boolean>
   displayName?: string
   description?: string
   releaseId?: number
+  confirmedRelease?: PluginReleaseConfirmation
   expectedCurrentReleaseId?: number
   updatePolicy?: 'manual' | 'auto'
 }

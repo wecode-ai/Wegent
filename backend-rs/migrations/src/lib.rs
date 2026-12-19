@@ -70,23 +70,30 @@ pub async fn downgrade(mysql: &MysqlService, target: &str) -> Result<()> {
     migrate(mysql, &graph, target, true).await
 }
 
+#[derive(serde::Deserialize)]
+struct Table {
+    table: String,
+    statements: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct Schema {
+    revision: String,
+    tables: Vec<Table>,
+}
+
+fn schema() -> Result<Schema> {
+    Ok(serde_json::from_str(include_str!("../schema.json"))?)
+}
+
 async fn initialize(mysql: &MysqlService, graph: &graph::Graph) -> Result<()> {
-    #[derive(serde::Deserialize)]
-    struct Table {
-        table: String,
-        statements: Vec<String>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Schema {
-        revision: String,
-        tables: Vec<Table>,
-    }
-    let schema: Schema = serde_json::from_str(include_str!("../schema.json"))?;
+    let schema = schema()?;
     ensure!(
         schema.revision == graph.head,
         "latest schema must be updated together with migration head"
     );
     let tables = schema.tables;
+    let acp_shell = graph.get("7ef1392c6bd0")?;
     let existing: Vec<Name> = mysql.fetch_all("SELECT CAST(TABLE_NAME AS CHAR) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", ()).await?;
     let existing: BTreeSet<_> = existing.into_iter().map(|r| r.name).collect();
     tracing::info!(head = graph.head, "initializing fresh MySQL schema");
@@ -101,6 +108,7 @@ async fn initialize(mysql: &MysqlService, graph: &graph::Graph) -> Result<()> {
                     tx.execute(statement, ()).await?;
                 }
             }
+            legacy::execute(tx, acp_shell, false).await?;
             tx.execute(VERSION_TABLE, ()).await?;
             tx.execute(
                 "INSERT INTO alembic_version (version_num) VALUES (?)",
@@ -205,13 +213,41 @@ pub async fn status(mysql: &MysqlService) -> Result<()> {
 
 pub async fn check(mysql: &MysqlService) -> Result<()> {
     let graph = graph::Graph::load()?;
-    let heads = current(mysql).await?;
+    let heads = production_current(mysql).await?;
     ensure!(
         heads == BTreeSet::from([graph.head.clone()]),
         "database migration pending: current={heads:?}, latest={}",
         graph.head
     );
     Ok(())
+}
+
+async fn production_current(mysql: &MysqlService) -> MysqlResult<BTreeSet<String>> {
+    let schema: String = mysql.fetch_one("SELECT DATABASE()", ()).await?;
+    let describe = format!(
+        "DESCRIBE {}.`alembic_version`",
+        schema_changes::ident(&schema)
+    );
+    // SQLAlchemy's MySQL dialect uses DESCRIBE because information_schema
+    // does not consistently expose temporary tables.
+    match mysql
+        .fetch_optional::<_, _, brz_mysql::MysqlRow>(describe, ())
+        .await
+    {
+        Ok(Some(_)) => {}
+        Ok(None) => return Ok(BTreeSet::new()),
+        Err(error) if matches!(error.database_code(), Some(1049 | 1051 | 1146)) => {
+            return Ok(BTreeSet::new());
+        }
+        Err(error) => return Err(error),
+    }
+    let rows: Vec<String> = mysql
+        .fetch_all(
+            "SELECT alembic_version.version_num FROM alembic_version",
+            (),
+        )
+        .await?;
+    Ok(rows.into_iter().collect())
 }
 
 #[cfg(feature = "test-support")]
@@ -223,6 +259,12 @@ pub mod test_support {
     pub use super::schema_changes::{bigint_ids, members};
 
     pub const VERSION_TABLE: &str = super::VERSION_TABLE;
+
+    pub fn expected_tables() -> anyhow::Result<std::collections::BTreeSet<String>> {
+        let mut tables = std::collections::BTreeSet::from(["alembic_version".to_owned()]);
+        tables.extend(super::schema()?.tables.into_iter().map(|table| table.table));
+        Ok(tables)
+    }
 
     pub async fn migrate(
         mysql: &brz_mysql::MysqlService,

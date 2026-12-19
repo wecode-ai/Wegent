@@ -1,7 +1,27 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 5595,
+      "max": 8393
+    },
+    "mysqlRowsExamined": {
+      "expected": 1532,
+      "max": 2298
+    },
+    "redisCommands": {
+      "expected": 37688,
+      "max": 56532
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 107000,
   "scenario": "./scenarios/plugin-account-auth.scenario.mjs",
   "scenarioOnly": true,
+  "paths": [
+    "wework/e2e/desktop/modules/github-auth-boundaries.mjs",
+    "wework/e2e/desktop/modules/github-auth-protocol.mjs"
+  ],
   "ci": {
     "cloud": {
       "order": 33000,

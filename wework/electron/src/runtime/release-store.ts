@@ -5,8 +5,47 @@ import { removePhysicalRelease } from './physical-release-files.js'
 import { serializePathOperation } from './path-operation-queue.js'
 import { parseRollbackHistory, type ReleaseRollbackRecord } from './release-update-history.js'
 import { planReleaseCleanup } from './release-cleanup.js'
+import { isJsonObject, LocalJsonReadError, readLocalJson } from './local-json.js'
+import { recordReleaseDiagnostic } from './release-diagnostics.js'
 
-export type ReleasePruneResult = { status: 'completed' } | { status: 'skipped'; reason: string }
+export interface ReleasePruneFailure {
+  kind: 'marker' | 'release' | 'snapshot'
+  path: string
+  reason: string
+}
+
+export interface ReleasePruneOptions {
+  budgetMs?: number
+  now?: () => number
+}
+
+export type ReleasePruneResult =
+  | { status: 'completed' }
+  | { status: 'partial'; failures: ReleasePruneFailure[] }
+  | { status: 'skipped'; reason: string }
+
+const DEFAULT_PRUNE_BUDGET_MS = 15_000
+const RETRYABLE_REMOVE_CODES = new Set(['EBUSY', 'EMFILE', 'ENFILE', 'ENOTEMPTY', 'EPERM'])
+
+async function removeMarkerWithBoundedRetry(
+  path: string,
+  budgetMs: number,
+  now: () => number
+): Promise<void> {
+  const deadline = now() + Math.min(1_000, Math.max(0, budgetMs))
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await rm(path, { force: true, maxRetries: 0 })
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      const delayMs = 100 * attempt
+      if (!code || !RETRYABLE_REMOVE_CODES.has(code) || attempt > 3 || now() + delayMs > deadline)
+        throw error
+      await new Promise(resolve => setTimeout(resolve, delayMs))
+    }
+  }
+}
 
 export interface DesktopRelease {
   schemaVersion: 1
@@ -36,6 +75,13 @@ export interface ReleaseActivation {
   snapshot: string
   restoreRequired: boolean
   rollbackRequested?: boolean
+}
+
+export interface StartupRollbackNotice {
+  releaseId: string
+  failedVersion: string
+  restoredVersion: string
+  reason: string
 }
 
 export function releaseId(value: string): string {
@@ -196,17 +242,22 @@ export class ReleaseStore {
   }
 
   async activation(): Promise<ReleaseActivation | null> {
-    const value = await optionalText(join(this.root, 'activation.json'))
+    const path = join(this.root, 'activation.json')
+    const value = await readLocalJson(path, isJsonObject)
     if (!value) return null
-    const activation = JSON.parse(value) as ReleaseActivation
-    for (const id of [activation.token, activation.from, activation.to, activation.snapshot])
-      releaseId(id)
     if (
-      typeof activation.restoreRequired !== 'boolean' ||
-      (activation.rollbackRequested !== undefined &&
-        typeof activation.rollbackRequested !== 'boolean')
+      ['token', 'from', 'to', 'snapshot'].some(key => typeof value[key] !== 'string') ||
+      typeof value.restoreRequired !== 'boolean' ||
+      (value.rollbackRequested !== undefined && typeof value.rollbackRequested !== 'boolean')
     )
-      throw new Error('Invalid release activation')
+      throw new LocalJsonReadError(path, 'INVALID_DATA')
+    const activation = value as unknown as ReleaseActivation
+    try {
+      for (const id of [activation.token, activation.from, activation.to, activation.snapshot])
+        releaseId(id)
+    } catch {
+      throw new LocalJsonReadError(path, 'INVALID_DATA')
+    }
     return activation
   }
 
@@ -314,8 +365,11 @@ export class ReleaseStore {
     await this.finishActivation()
   }
 
-  async rollback(): Promise<DesktopRelease> {
-    return this.serial(() => this.rollbackRelease())
+  async rollback({
+    installerTakeover = false,
+    platform = process.platform,
+  } = {}): Promise<DesktopRelease> {
+    return this.serial(() => this.rollbackRelease(installerTakeover, platform))
   }
 
   async recoverUnstartedActivation(sourceId: string, prepare: () => Promise<void>): Promise<void> {
@@ -355,7 +409,10 @@ export class ReleaseStore {
     })
   }
 
-  private async rollbackRelease(): Promise<DesktopRelease> {
+  private async rollbackRelease(
+    installerTakeover = false,
+    platform: NodeJS.Platform = process.platform
+  ): Promise<DesktopRelease> {
     const activation = await this.activation()
     if (!activation) throw new Error('No release activation to roll back')
     const previous = await this.read(activation.from)
@@ -399,7 +456,74 @@ export class ReleaseStore {
     )
     if (activation.rollbackRequested) await rm(join(this.root, 'previousHealthy'), { force: true })
     await this.finishActivation()
+    if (
+      platform === 'win32' &&
+      !installerTakeover &&
+      !activation.rollbackRequested &&
+      attempted === activation.token
+    ) {
+      await this.recordStartupRollbackNotice(activation.token, previous, rejected)
+    }
     return previous
+  }
+
+  private async recordStartupRollbackNotice(
+    token: string,
+    previous: DesktopRelease,
+    rejected: DesktopRelease
+  ): Promise<void> {
+    let reason = 'interrupted'
+    try {
+      const failure = await optionalText(join(this.root, 'failure-reason'))
+      const [failedToken, failedReason] = failure?.split(/\r?\n/) ?? []
+      if (failedToken === token && failedReason) reason = failedReason
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? 'READ_FAILED'
+      recordReleaseDiagnostic('startup-rollback-reason-unreadable', { code }, true)
+      console.warn('[release] Could not read rollback failure reason; using default', { code })
+    }
+    const notice: StartupRollbackNotice = {
+      releaseId: previous.id,
+      failedVersion: rejected.version,
+      restoredVersion: previous.version,
+      reason,
+    }
+    try {
+      await atomicReleaseWrite(
+        join(this.root, 'startup-rollback-notice.json'),
+        JSON.stringify(notice)
+      )
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? 'WRITE_FAILED'
+      recordReleaseDiagnostic('startup-rollback-notice-write-failed', { code }, true)
+      console.warn('[release] Could not persist startup rollback notice', { code })
+    }
+  }
+
+  async startupRollbackNotice(id: string): Promise<StartupRollbackNotice | null> {
+    try {
+      const notice = await readLocalJson(
+        join(this.root, 'startup-rollback-notice.json'),
+        (value): value is StartupRollbackNotice =>
+          isJsonObject(value) &&
+          ['releaseId', 'failedVersion', 'restoredVersion', 'reason'].every(
+            key => typeof value[key] === 'string'
+          )
+      )
+      return notice?.releaseId === id ? notice : null
+    } catch (error) {
+      const code =
+        error instanceof LocalJsonReadError
+          ? error.code
+          : ((error as NodeJS.ErrnoException).code ?? 'READ_FAILED')
+      recordReleaseDiagnostic('startup-rollback-notice-unreadable', { code }, true)
+      console.warn('[release] Ignoring unreadable startup rollback notice', { code })
+      return null
+    }
+  }
+
+  async acknowledgeStartupRollback(): Promise<void> {
+    await rm(join(this.root, 'startup-rollback-notice.json'), { force: true })
   }
 
   async requestRollback(): Promise<ReleaseActivation> {
@@ -422,14 +546,21 @@ export class ReleaseStore {
     return activation
   }
 
-  async prune(): Promise<ReleasePruneResult> {
-    return this.serial(() => this.pruneReleases())
+  async prune(options?: ReleasePruneOptions): Promise<ReleasePruneResult> {
+    return this.serial(() => this.pruneReleases('all', options))
   }
 
-  private async pruneReleases(): Promise<ReleasePruneResult> {
+  async pruneSnapshots(options?: ReleasePruneOptions): Promise<ReleasePruneResult> {
+    return this.serial(() => this.pruneReleases('snapshots', options))
+  }
+
+  private async pruneReleases(
+    scope: 'all' | 'snapshots',
+    options: ReleasePruneOptions = {}
+  ): Promise<ReleasePruneResult> {
     let plan
     try {
-      plan = await planReleaseCleanup(this)
+      plan = await planReleaseCleanup(this, scope)
     } catch (error) {
       // Cleanup is optional. An incomplete ownership graph must never permit partial deletion.
       return {
@@ -437,10 +568,70 @@ export class ReleaseStore {
         reason: error instanceof Error ? error.message : 'Release ownership is unavailable',
       }
     }
-    for (const marker of plan.markers) await rm(marker, { force: true })
-    for (const release of plan.releases) await removePhysicalRelease(release)
-    for (const snapshot of plan.snapshots) await rm(snapshot, { recursive: true, force: true })
-    return { status: 'completed' }
+    const now = options.now ?? Date.now
+    const budgetMs = options.budgetMs ?? DEFAULT_PRUNE_BUDGET_MS
+    const deadline = now() + Math.max(0, budgetMs)
+    const failures: ReleasePruneFailure[] = []
+    let budgetExhausted = false
+    const remove = async (
+      kind: ReleasePruneFailure['kind'],
+      path: string,
+      operation: (remainingMs: number) => Promise<void>
+    ): Promise<boolean> => {
+      const remainingMs = deadline - now()
+      if (remainingMs <= 0) {
+        budgetExhausted = true
+        failures.push({
+          kind,
+          path,
+          reason: `Release cleanup time budget (${budgetMs}ms) exhausted`,
+        })
+        return false
+      }
+      try {
+        await operation(remainingMs)
+        return true
+      } catch (error) {
+        failures.push({
+          kind,
+          path,
+          reason: error instanceof Error ? error.message : String(error),
+        })
+        return false
+      }
+    }
+    for (const marker of plan.markers) {
+      await remove('marker', marker, remainingMs =>
+        removeMarkerWithBoundedRetry(marker, remainingMs, now)
+      )
+      if (budgetExhausted) break
+    }
+    if (!budgetExhausted) {
+      for (const release of plan.releases) {
+        if (release.stage) {
+          // Keep the obsolete slot until its macOS stage is gone so future prunes
+          // retry the stage instead of orphaning it for pruneAbandonedStages.
+          const removedStage = await remove('release', release.stage, remainingMs =>
+            removePhysicalRelease(release.stage!, { timeoutMs: remainingMs })
+          )
+          if (budgetExhausted) break
+          if (!removedStage) continue
+        }
+        await remove('release', release.slot, remainingMs =>
+          removePhysicalRelease(release.slot, { timeoutMs: remainingMs })
+        )
+        if (budgetExhausted) break
+      }
+    }
+    if (!budgetExhausted) {
+      for (const snapshot of plan.snapshots) {
+        await remove('snapshot', snapshot, remainingMs =>
+          removePhysicalRelease(snapshot, { timeoutMs: remainingMs })
+        )
+        if (budgetExhausted) break
+      }
+    }
+    return failures.length > 0 ? { status: 'partial', failures } : { status: 'completed' }
   }
 
   private serial<Result>(operation: () => Promise<Result>): Promise<Result> {

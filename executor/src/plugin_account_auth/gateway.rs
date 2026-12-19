@@ -37,6 +37,12 @@ pub struct RefreshLease {
     pub credential: Credential,
 }
 
+#[derive(Clone, Hash, PartialEq, Eq)]
+pub(super) struct ExecutionGeneration {
+    pub(super) connection_id: String,
+    pub(super) credential_generation: i64,
+}
+
 impl<T: super::PluginAuthTransport> NativeAuthGateway<T> {
     pub fn new(transport: T) -> Self {
         Self { transport }
@@ -158,6 +164,25 @@ impl<T: super::PluginAuthTransport> NativeAuthGateway<T> {
         Ok(())
     }
 
+    /// Retire an unsubmitted intent without ever aborting an existing escrow.
+    pub async fn abort_unstaged_transfer(
+        &self,
+        migration_id: &str,
+        authorization_attempt_id: &str,
+    ) -> Result<(), AuthError> {
+        let response = self
+            .call_idempotent(
+                "plugin.auth.transfer.abort",
+                json!({"migration_id":migration_id,"expected_unstaged":true,
+                    "authorization_attempt_id":authorization_attempt_id}),
+            )
+            .await?;
+        if response["state"] != "aborted" {
+            return Err(AuthError("plugin_auth_invalid_response"));
+        }
+        Ok(())
+    }
+
     pub async fn finish_transfer(
         &self,
         migration_id: &str,
@@ -215,10 +240,48 @@ impl<T: super::PluginAuthTransport> NativeAuthGateway<T> {
         Ok(())
     }
 
+    pub async fn accounts(
+        &self,
+        installed_plugin_id: u64,
+        connector_slug: &str,
+    ) -> Result<Vec<String>, AuthError> {
+        let response = self
+            .call(
+                "plugin.auth.accounts",
+                json!({
+                    "installed_plugin_id": installed_plugin_id,
+                    "connector_slug": connector_slug,
+                }),
+            )
+            .await?;
+        let items = response["account_ids"]
+            .as_array()
+            .filter(|items| items.len() <= 256)
+            .ok_or(AuthError("plugin_auth_invalid_response"))?;
+        let mut account_ids = std::collections::BTreeSet::new();
+        for item in items {
+            let value = item
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty() && value.len() <= 256)
+                .ok_or(AuthError("plugin_auth_invalid_response"))?;
+            account_ids.insert(value.to_owned());
+        }
+        Ok(account_ids.into_iter().collect())
+    }
+
     pub async fn execution(
         &self,
         request: &ExecutionRequest,
     ) -> Result<(PreparedPackage, Credential), AuthError> {
+        let (package, credential, _) = self.execution_detailed(request).await?;
+        Ok((package, credential))
+    }
+
+    pub(super) async fn execution_detailed(
+        &self,
+        request: &ExecutionRequest,
+    ) -> Result<(PreparedPackage, Credential, Option<ExecutionGeneration>), AuthError> {
         let response = self
             .call(
                 "plugin.auth.execute",
@@ -236,7 +299,26 @@ impl<T: super::PluginAuthTransport> NativeAuthGateway<T> {
                 .as_str()
                 .ok_or(AuthError("plugin_auth_invalid_response"))?,
         )?;
-        Ok((package, credential))
+        let generation = match (
+            response.get("connection_id"),
+            response.get("credential_generation"),
+        ) {
+            (None, None) => None,
+            (Some(Value::String(id)), Some(value))
+                if id.len() == 64
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    && value.as_i64().is_some_and(|value| value >= 0) =>
+            {
+                Some(ExecutionGeneration {
+                    connection_id: id.clone(),
+                    credential_generation: value.as_i64().expect("checked generation"),
+                })
+            }
+            _ => return Err(AuthError("plugin_auth_invalid_response")),
+        };
+        Ok((package, credential, generation))
     }
 
     pub async fn enroll(
@@ -317,6 +399,16 @@ impl<T: super::PluginAuthTransport> NativeAuthGateway<T> {
                     "plugin_auth_account_selection_required"
                 }
                 Some("plugin_auth_account_mismatch") => "plugin_auth_account_mismatch",
+                Some("plugin_auth_recovery_mismatch") => "plugin_auth_recovery_mismatch",
+                Some("plugin_auth_recovery_not_completed") => "plugin_auth_recovery_not_completed",
+                Some("plugin_auth_recovery_expired") => "plugin_auth_recovery_expired",
+                Some("plugin_auth_source_unavailable") => "plugin_auth_source_unavailable",
+                Some("plugin_auth_source_retry_pending") => "plugin_auth_source_retry_pending",
+                Some("plugin_auth_recovery_pending") => "plugin_auth_recovery_pending",
+                Some("plugin_auth_connection_mismatch") => "plugin_auth_connection_mismatch",
+                Some("plugin_auth_sync_disabled") => "plugin_auth_sync_disabled",
+                Some("plugin_auth_revocation_pending") => "plugin_auth_revocation_pending",
+
                 Some("plugin_auth_package_sync_required") => "plugin_auth_package_sync_required",
                 Some("plugin_auth_revision_conflict") => "plugin_auth_revision_conflict",
                 Some("plugin_auth_migration_expired") => "plugin_auth_migration_expired",

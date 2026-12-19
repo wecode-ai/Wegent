@@ -4,7 +4,7 @@
 
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
 };
 
@@ -60,15 +60,26 @@ impl Drop for EnvGuard {
 
 #[tokio::test]
 async fn default_docker_router_runs_claude_subprocess_and_sends_callbacks() {
+    let fixture = tempfile::tempdir().unwrap();
     let fake_claude = write_fake_executable(
+        fixture.path(),
         "docker-fake-claude",
         r#"#!/bin/sh
+input=$(cat) || exit $?
+case "$input" in
+  *"run in docker"*) ;;
+  *) exit 1 ;;
+esac
 printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"docker done"}]}}'
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}'
 "#,
     );
     let callback = CallbackCapture::start().await;
     let _lock = env_lock().await;
+    let _workspace = EnvGuard::set(
+        "WORKSPACE_ROOT",
+        &fixture.path().join("workspace").display().to_string(),
+    );
     let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude.display().to_string());
     let _callback = EnvGuard::set("CALLBACK_URL", &callback.url);
     let _executor_name = EnvGuard::set("EXECUTOR_NAME", "pod-from-env");
@@ -119,7 +130,9 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"stop_reaso
 
 #[tokio::test]
 async fn docker_cancel_endpoint_stops_active_task_and_sends_cancelled_callback() {
+    let fixture = tempfile::tempdir().unwrap();
     let fake_claude = write_fake_executable(
+        fixture.path(),
         "docker-cancellable-claude",
         r#"#!/bin/sh
 exec sleep 30
@@ -127,6 +140,10 @@ exec sleep 30
     );
     let callback = CallbackCapture::start().await;
     let _lock = env_lock().await;
+    let _workspace = EnvGuard::set(
+        "WORKSPACE_ROOT",
+        &fixture.path().join("workspace").display().to_string(),
+    );
     let _claude = EnvGuard::set("CLAUDE_BINARY_PATH", &fake_claude.display().to_string());
     let _callback = EnvGuard::set("CALLBACK_URL", &callback.url);
     let app = create_docker_router_from_env().unwrap();
@@ -313,8 +330,8 @@ impl CallbackCapture {
     }
 }
 
-fn write_fake_executable(name: &str, content: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+fn write_fake_executable(directory: &Path, name: &str, content: &str) -> PathBuf {
+    let path = directory.join(name);
     fs::write(&path, content).unwrap();
     #[cfg(unix)]
     {

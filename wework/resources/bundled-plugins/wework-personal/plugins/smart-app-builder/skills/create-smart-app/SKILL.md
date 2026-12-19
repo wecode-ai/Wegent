@@ -1,15 +1,45 @@
 ---
 name: create-smart-app
-description: Create or update a Wework Smart app based on DeepSeek Harness, including environment preparation, DSH plugin discovery, composition, built-in-browser verification, packaging, and local installation handoff.
+description: Build, modify, test and package Smart Apps for Wework desktop DSH or project workbenches shared with Wegent Web.
 ---
 
 # Create a Wework Smart app
 
-Use this workflow when the user wants to build, modify, test, add plugins to, or
-package a Wework Smart app. A Smart app is an external DeepSeek Harness plugin
-bundle; never modify the DeepSeek Harness source tree to add the app.
+Inspect the existing app and the requested surface before selecting a workflow.
+A project workbench can be a single screen, a canvas or a complete routed app.
+Reuse the existing app identity and business code where appropriate. Keep the
+desktop DSH artifact and the project Web artifact independent. For both targets
+run each workflow separately. Never overwrite a user's existing directory.
 
-## Contract
+## Project Web surface
+
+Use the SDK in `<plugin-root>/scripts/project-sdk` from the packaged
+assistant or `packages/smart-app-sdk` in a Wegent source checkout.
+Read its README and public types. Run the following with Node 22 or newer.
+
+1. Inspect `project-app.json` and existing assets first. Only for a new project
+   app, run `node <sdk>/scaffold.mjs <new-directory>`. Keep user sources
+   in the selected workspace. Preserve a separate desktop entry if present.
+2. Implement the requested interaction under `dist/` or build the app into it.
+   Use relative URLs and external modules. Initialize with `await wegent.ready()`
+   before using the project context or replacing the handshake fragment.
+   The app owns its entire layout, routes and state. Issue integration is optional.
+   Use SDK methods and declare only the required and optional capabilities used.
+   Keep credentials, non-public data, evaluation criteria and fixtures out of
+   released files. Never rely on local Node, Electron IPC or desktop login data.
+3. Run `node <sdk>/build.mjs <app-directory> <new-output-directory>`.
+   Resolve validation errors and inspect the exact output. Keep DSH verification
+   and packaging separate. The project release uses the output directory.
+4. Publish and grant project distribution in the app marketplace. Install
+   from Project settings → Workbenches → Add workbench. Preserve native approvals. Exercise the real SDK
+   handshake, primary path, invalid input, recovery and return to the native
+   workbench on both clients. Report unverified clients and missing permissions
+   explicitly. A successful static build alone does not verify the live app.
+
+## Desktop DSH contract
+
+A standalone Smart app is an external DeepSeek Harness plugin bundle.
+Never modify the DeepSeek Harness source tree to add the app.
 
 - Keep the Smart app in the user's workspace or a directory they explicitly chose.
 - When Wework supplies an existing Smart app directory, treat it as the durable
@@ -25,7 +55,7 @@ bundle; never modify the DeepSeek Harness source tree to add the app.
   inspection, verification, and distributable ZIP creation. Do not replace it with
   local manifest checks, ad-hoc DSH commands, or a fallback packer.
 
-## Workflow
+## Desktop DSH workflow
 
 Use this state machine: **inspect → contract → doctor → verify → preview → pack**.
 
@@ -49,7 +79,7 @@ Use this state machine: **inspect → contract → doctor → verify → preview
 8. For a linked directory, refresh **应用 → 智能工作台 → 我的**. For ZIP-only
    delivery, use the native preview and model-selection confirmation before install.
 
-## Commands
+## Desktop DSH commands
 
 Resolve this plugin root from the selected skill path, then run:
 

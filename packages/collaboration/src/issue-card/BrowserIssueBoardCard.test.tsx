@@ -154,7 +154,7 @@ describe('Web board with the native runtime progress presentation', () => {
     container.remove()
     vi.unstubAllGlobals()
   })
-  async function render(disabled = false, sidebar = false) {
+  async function render(disabled = false, sidebar = false, onOpen = vi.fn()) {
     await act(async () =>
       root.render(
         <BrowserTaskDrafts runtime={runtime}>
@@ -174,6 +174,7 @@ describe('Web board with the native runtime progress presentation', () => {
               showPriority: false,
               showTags: false,
             }}
+            onOpen={onOpen}
             previewDisabled={disabled}
           />
           {sidebar && (
@@ -201,11 +202,12 @@ describe('Web board with the native runtime progress presentation', () => {
       ),
     )
   }
-  it('shows APP access guidance in the card, popup and drawer without starting runtime readers', async () => {
+  it('opens the Issue when progress is PC-only and keeps runtime readers closed', async () => {
     runtime.checkDeviceAccess = vi
       .fn()
       .mockResolvedValue({ 'device-1': 'app-local-only' })
-    await render()
+    const openIssue = vi.fn()
+    await render(false, false, openIssue)
     expect(container.textContent).toContain('请在 PC App 查看进展')
     await act(async () =>
       container
@@ -214,7 +216,10 @@ describe('Web board with the native runtime progress presentation', () => {
         )!
         .click(),
     )
-    expect(document.body.textContent).toContain('请在 PC App 查看进展')
+    expect(openIssue).toHaveBeenCalledOnce()
+    expect(
+      document.querySelector('[data-testid="cloud-todo-card-progress-popup-issue-1"]'),
+    ).toBeNull()
     expect(
       document.querySelector(
         '[data-testid="cloud-todo-card-progress-retry-issue-1"]',
@@ -224,7 +229,9 @@ describe('Web board with the native runtime progress presentation', () => {
       document.querySelector('[data-testid="runtime-device-access-retry"]'),
     ).toBeNull()
     await render(true, true)
-    expect(document.body.textContent).toContain('请在 PC App 查看进展')
+    expect(document.querySelector('[data-testid="ai-chat-modal"]')?.textContent).toContain(
+      '请在 PC App 查看进展',
+    )
     expect(runtime.getTranscript).not.toHaveBeenCalled()
     expect(runtime.subscribe).not.toHaveBeenCalled()
     expect(runtime.work.getRuntimeGoal).not.toHaveBeenCalled()

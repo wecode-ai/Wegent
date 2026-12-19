@@ -4,8 +4,10 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -251,7 +253,52 @@ test("Platform E2E preparation overlaps builds and consumes successful same-run 
   );
   assert.equal(parsed.status, 0, parsed.stderr);
   const jobs = JSON.parse(parsed.stdout);
+  const web = jobs["e2e-tests"];
+  assert(web.needs.includes("build-executor-e2e-runtime"));
+  assert(jobs["platform-e2e-summary"].needs.includes("build-executor-e2e-runtime"));
   const executor = jobs["executor-e2e-tests"];
+  const rows = executor.strategy.matrix.include;
+  const deviceRows = rows.filter((row) => row.suite === "device");
+  assert.equal(rows.length, 3);
+  assert.equal(deviceRows.length, 2);
+  assert.equal(new Set(rows.map((row) => row.name)).size, rows.length);
+  assert(deviceRows.every((row) => row.project === "executor-device-chromium"));
+  const specs = spawnSync("git", ["ls-files", "frontend/e2e/tests"], {
+    encoding: "utf8",
+  });
+  assert.equal(specs.status, 0, specs.stderr);
+  for (const spec of specs.stdout.split("\n").filter((path) => path.endsWith(".spec.ts"))) {
+    assert.equal(
+      deviceRows.filter((row) => new RegExp(row.spec).test(spec)).length,
+      1,
+      spec,
+    );
+  }
+  for (const name of [
+    "Run Executor Manager resilience E2E tests",
+    "Verify retired artifact revision against real MySQL",
+    "Run Responses device cancellation E2E",
+    "Run cloud model gateway Goal recovery E2E",
+    "Run Codex task token refresh E2E",
+  ]) {
+    const index = executor.steps.findIndex((step) => step.name === name);
+    const condition = executor.steps[index].if;
+    assert(index < executor.steps.findIndex(
+      (step) => step.name === "Restart Backend for stalled Chat SSE regression",
+    ), name);
+    assert.equal(
+      rows.filter((matrix) => runInNewContext(condition, { matrix })).length,
+      1,
+      name,
+    );
+  }
+  const compaction = executor.steps.find(
+    (step) => step.name === "Start Claude Code Compaction Executor",
+  );
+  assert.deepEqual(
+    rows.filter((matrix) => runInNewContext(compaction.if, { matrix })),
+    deviceRows,
+  );
   assert.deepEqual(executor.needs, [
     "build-executor-e2e-runtime",
     "prepare-platform-e2e-image",
@@ -310,10 +357,147 @@ test("Platform E2E preparation overlaps builds and consumes successful same-run 
       backend["timeout-minutes"] * 60,
     );
   }
+  const platform = jobs["e2e-tests"];
+  const attachments = platform.steps.find(
+    (step) => step.name === "Download Backend Rust attachment E2E binaries",
+  );
+  const attachmentTests = platform.steps.find(
+    (step) => step.name === "Run attachment storage E2E on shared services",
+  );
+  const enabled = (step, matrix) => runInNewContext(step.if, { matrix });
+  assert.deepEqual(
+    platform.strategy.matrix.include
+      .filter((matrix) => enabled(attachments, matrix))
+      .map((matrix) => matrix.shardIndex),
+    [2, 3],
+  );
+  assert.equal(attachments.if, attachmentTests.if);
+  assert(
+    platform.steps.indexOf(attachments) < platform.steps.indexOf(attachmentTests),
+  );
+  assert.equal(attachments.env.ACTIONS_ARTIFACT_JOB, backend.name);
+  assert.equal(
+    attachments.env.ACTIONS_ARTIFACT_HEAD_SHA,
+    download.env.ACTIONS_ARTIFACT_HEAD_SHA,
+  );
+  assert(!executor.steps.some((step) => step.name === attachments.name));
   assert(
     jobs["platform-e2e-summary"].needs.includes("build-backend-rs-e2e-runtime"),
   );
   assert(jobs["platform-e2e-summary"].needs.includes("build-frontend-e2e"));
+});
+
+test("Executor E2E downloads all required runtime artifacts before restoring the image", (t) => {
+  const parsed = spawnSync(
+    "ruby",
+    [
+      "-ryaml",
+      "-rjson",
+      "-e",
+      "puts JSON.generate(YAML.load_file(ARGV[0])['jobs']['executor-e2e-tests']['steps'])",
+      ".github/workflows/e2e-tests.yml",
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(parsed.status, 0, parsed.stderr);
+  const steps = JSON.parse(parsed.stdout);
+  const download = steps.find(
+    (step) => step.name === "Download Backend Rust E2E runtime",
+  );
+  const restore = steps.find(
+    (step) => step.name === "Restore fork Executor E2E runtime",
+  );
+  const verify = steps.find(
+    (step) =>
+      step.name ===
+      "Verify Executor E2E image against the same-head binary manifest",
+  );
+  assert.ok(steps.indexOf(download) < steps.indexOf(restore));
+  assert.ok(steps.indexOf(restore) < steps.indexOf(verify));
+  assert.ok(
+    steps.indexOf(verify) <
+      steps.findIndex((step) => step.name === "Start backend server"),
+  );
+
+  const root = mkdtempSync(join(tmpdir(), "executor-runtime-downloads-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [fork, failed, expected] of [
+    ["true", "", 0],
+    ["false", "", 0],
+    ["true", "executor-e2e-runtime-part-2", 9],
+    ["true", "backend-rs-e2e-runtime", 9],
+  ]) {
+    const directory = mkdtempSync(join(root, "case-"));
+    const scripts = join(directory, ".github/scripts");
+    mkdirSync(scripts, { recursive: true });
+    const script = join(scripts, "download-actions-artifact.sh");
+    writeFileSync(
+      script,
+      `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == backend-rs-e2e-runtime ]]; then
+  test "$ACTIONS_ARTIFACT_JOB" = 'Build Backend Rust E2E Runtime'
+  test "$ACTIONS_ARTIFACT_HEAD_SHA" = 'same-head'
+  test "$ACTIONS_ARTIFACT_WAIT_SECONDS" = 1500
+else
+  test -z "$ACTIONS_ARTIFACT_JOB"
+  test -z "$ACTIONS_ARTIFACT_HEAD_SHA"
+  test "$ACTIONS_ARTIFACT_WAIT_SECONDS" = 0
+fi
+touch "started-$1"
+deadline=$((SECONDS + 5))
+while [[ $(find . -maxdepth 1 -name 'started-*' | wc -l) -lt "$EXPECTED_DOWNLOADS" ]]; do
+  if ((SECONDS >= deadline)); then exit 8; fi
+  sleep 0.05
+done
+if [[ "$1" == backend-rs-e2e-runtime ]]; then
+  mkdir -p "$2"
+  printf 'fixture' > "$2/wegent-backend-rs"
+fi
+touch "completed-$1"
+if [[ "$1" == "$FAILED_ARTIFACT" ]]; then exit 9; fi
+`,
+    );
+    chmodSync(script, 0o755);
+    const result = spawnSync(
+      "bash",
+      ["-e", "-o", "pipefail", "-c", download.run],
+      {
+        cwd: directory,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          ACTIONS_ARTIFACT_JOB: download.env.ACTIONS_ARTIFACT_JOB,
+          ACTIONS_ARTIFACT_HEAD_SHA: "same-head",
+          ACTIONS_ARTIFACT_WAIT_SECONDS:
+            download.env.ACTIONS_ARTIFACT_WAIT_SECONDS,
+          USE_EXECUTOR_ARTIFACT: fork,
+          EXPECTED_DOWNLOADS: fork === "true" ? "5" : "1",
+          FAILED_ARTIFACT: failed,
+        },
+      },
+    );
+    assert.equal(result.status, expected, result.stderr);
+    const artifacts = [
+      "backend-rs-e2e-runtime",
+      ...(fork === "true"
+        ? [0, 1, 2, 3].map((part) => `executor-e2e-runtime-part-${part}`)
+        : []),
+    ];
+    assert.deepEqual(
+      readdirSync(directory)
+        .filter((name) => name.startsWith("completed-"))
+        .sort(),
+      artifacts.map((artifact) => `completed-${artifact}`).sort(),
+    );
+    assert.equal(
+      Boolean(
+        statSync(join(directory, ".ci-artifacts/wegent-backend-rs")).mode &
+        0o111,
+      ),
+      expected === 0,
+    );
+  }
 });
 
 test("Backend deduplication requires a successful same-head guard and appends its coverage", () => {
@@ -426,13 +610,21 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
   assert.equal(parsed.status, 0, parsed.stderr);
   const job = JSON.parse(parsed.stdout);
   assert.equal(job["runs-on"], "macos-15");
+  const indexing = job.steps.find((step) => step.run?.includes("mdutil"));
+  assert.equal(indexing.run, "sudo -n /usr/bin/mdutil -d / /System/Volumes/Data");
+  assert.equal(
+    indexing.if,
+    "runner.environment == 'github-hosted' && needs.changes.outputs.wework_desktop_renderer_profile == 'true'",
+  );
+  const checkout = job.steps.findIndex((step) => step.uses?.startsWith("actions/checkout@"));
+  assert(job.steps.indexOf(indexing) < checkout);
   const describe = job.steps.find(
     (step) => step.name === "Describe verified native macOS runtimes",
   );
   assert(describe);
   assert.equal(
     job.env.MACOS_COMPLETE_BUILD,
-    "${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:all')) }}",
+    "${{ !inputs.macos_codex_native_catalog_only && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:all')) }}",
   );
   const build = job.steps.find(
     (step) => step.uses === "./.github/actions/build-wework-macos-e2e",
@@ -441,27 +633,43 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
     build.with["include-backend"],
     "${{ env.MACOS_COMPLETE_BUILD }}",
   );
-  const rendererGate = job.steps.find(
-    (step) => step.name === "Enforce renderer performance budgets",
-  );
+  const rendererGate = job.steps.find((step) => step.id === "renderer-profile");
   assert(rendererGate);
   assert.equal(
     rendererGate.if,
     "needs.changes.outputs.wework_desktop_renderer_profile == 'true'",
   );
-  assert.equal(rendererGate.run, "node wework/scripts/profile-renderer.mjs --check");
+  assert.equal(rendererGate.env.RUNNER_PROCESS_DIAGNOSTICS, "1");
+  assert.equal(
+    rendererGate.run,
+    "node .github/scripts/run-with-resource-logging.mjs node wework/scripts/profile-renderer.mjs --check",
+  );
   assert.equal(rendererGate["continue-on-error"], undefined);
   assert(job.steps.indexOf(build) < job.steps.indexOf(rendererGate));
-  const rendererCapture = job.steps.find(
-    (step) => step.name === "Capture renderer workload after a budget failure",
+  const executorGate = job.steps.find(
+    (step) => step.name === "Enforce Executor performance budgets",
   );
-  assert(rendererCapture);
+  assert(executorGate);
   assert.equal(
-    rendererCapture.if,
-    `failure() && steps.${rendererGate.id}.conclusion == 'failure'`,
+    executorGate.if,
+    "${{ !cancelled() && steps.macos-build.outcome == 'success' && needs.changes.outputs.wework_desktop_renderer_profile == 'true' }}",
   );
-  assert.equal(rendererCapture.run, "node wework/scripts/profile-renderer.mjs --capture");
-  assert(job.steps.indexOf(rendererGate) < job.steps.indexOf(rendererCapture));
+  assert.equal(
+    executorGate.run,
+    "node wework/scripts/profile-renderer.mjs --check --executor-only",
+  );
+  assert.equal(executorGate["continue-on-error"], undefined);
+  assert(job.steps.indexOf(rendererGate) < job.steps.indexOf(executorGate));
+  assert.equal(
+    job.steps.filter((step) => step.run?.includes("profile-renderer.mjs")).length,
+    2,
+    "Failure evidence should come from the original performance runs",
+  );
+  const diagnostics = job.steps.find(
+    (step) => step.name === "Upload macOS Inspector failure evidence before cleanup",
+  );
+  assert.equal(diagnostics.if, "always() && failure()");
+  assert.match(diagnostics.with.path, /renderer-threshold-measurements\.json/);
   assert.equal(describe.if, "env.MACOS_COMPLETE_BUILD == 'true'");
   assert.equal(describe["continue-on-error"], undefined);
   assert.equal(describe.env.RUNTIME_TARGET, "darwin-arm64");
@@ -472,12 +680,11 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
   for (const name of [
     "Run Wework desktop memory E2E",
     "Run Wework desktop macOS Inspector E2E",
-    "Enforce renderer performance budgets",
-  ])
-    assert(
-      job.steps.findIndex((step) => step.name === name) <
-        job.steps.indexOf(describe),
-    );
+  ]) {
+    const index = job.steps.findIndex((step) => step.name === name);
+    assert(index >= 0 && index < job.steps.indexOf(describe));
+  }
+  assert(job.steps.indexOf(executorGate) < job.steps.indexOf(describe));
   for (const [name, artifact, component] of [
     [
       "Upload verified macOS Executor runtime",
@@ -705,7 +912,7 @@ test("Windows desktop shards consume packaged dependencies without reinstalling 
   );
 });
 
-test("platform sharding uses eight runners and preserves every provider shard", () => {
+test("eight platform runners execute every browser and provider shard once", () => {
   const result = spawnSync(
     "ruby",
     [
@@ -720,20 +927,27 @@ test("platform sharding uses eight runners and preserves every provider shard", 
   assert.equal(result.status, 0, result.stderr);
   const { matrix, services, options, steps } = JSON.parse(result.stdout);
   assert.deepEqual(Object.keys(matrix), ["include"]);
-  assert.deepEqual(
-    matrix.include.map((row) => row.shardIndex).sort(),
-    [1, 2, 3, 4, 5, 6, 7, 8],
-  );
-  assert.deepEqual(
-    matrix.include.map((row) => row.providerShardIndex).sort(),
-    [1, 2, 3, 4, 5, 6, 7, 8],
-  );
+  for (const key of ["shardIndex", "browserShardIndex", "providerShardIndex"]) {
+    assert.deepEqual(
+      matrix.include.map((row) => row[key]).sort(),
+      [1, 2, 3, 4, 5, 6, 7, 8],
+      key,
+    );
+  }
   assert(matrix.include.every((row) => row.shardTotal === 8));
+  const contracts = steps.filter((step) => /^Verify .*MySQL/.test(step.name));
+  assert.equal(contracts.length, 6);
+  for (const step of contracts) {
+    const assigned = matrix.include.filter((matrix) =>
+      runInNewContext(step.if, { matrix }),
+    );
+    assert.equal(assigned.length, 1, step.name);
+  }
   assert.deepEqual(
     matrix.include
       .filter((row) => row.dingtalkOAuth)
       .map((row) => row.shardIndex),
-    [2],
+    [5],
   );
   const preparation = steps.find(
     (step) => step.name === "Prepare isolated DingTalk HTTPS download fixture",
@@ -752,15 +966,36 @@ test("platform sharding uses eight runners and preserves every provider shard", 
   assert.equal(report.with["if-no-files-found"], "error");
   assert.equal(oauth["timeout-minutes"], 10);
   assert.equal(oauth.id, "dingtalk_oauth_e2e");
+  const executionNotifications = steps.find((step) =>
+    step.name === "Run subscription execution notification directives E2E"
+  );
+  const executionNotificationsReport = steps.find((step) =>
+    step.name === "Upload subscription execution notification directives E2E report"
+  );
+  const claudeSteps = ["Restore", "Install", "Verify"].map((phase) =>
+    steps.find((step) => step.name === `${phase} Claude Code CLI`)
+  );
+  assert.equal(matrix.include.filter((row) => row.subscriptionExecutionNotifications).length, 1);
   for (const row of matrix.include) {
     const enabled = (expression, outcome = "success") =>
       Boolean(
-        runInNewContext(expression, {
+        runInNewContext(expression.replace(
+          "steps.claude-code-cli-cache.outputs.cache-hit",
+          "steps.claudeCodeCliCacheHit"
+        ), {
           matrix: row,
-          steps: { dingtalk_oauth_e2e: { outcome } },
+          steps: {
+            dingtalk_oauth_e2e: { outcome },
+            claudeCodeCliCacheHit: "false",
+          },
           always: () => true,
         }),
       );
+    assert.equal(enabled(executionNotifications.if), Boolean(row.subscriptionExecutionNotifications));
+    assert.equal(enabled(executionNotificationsReport.if), Boolean(row.subscriptionExecutionNotifications));
+    for (const step of claudeSteps) {
+      assert.equal(enabled(step.if), row.shardIndex === 1 || Boolean(row.subscriptionExecutionNotifications));
+    }
     for (const step of [preparation, oauth])
       assert.equal(enabled(step.if), row.dingtalkOAuth);
     for (const outcome of ["success", "failure", "cancelled", "skipped", ""]) {
@@ -781,6 +1016,7 @@ test("platform sharding uses eight runners and preserves every provider shard", 
   }
   assert(!services.includes("milvus"));
   assert(!services.includes("etcd"));
+  assert(!services.includes("kafka"));
   const knowledgeSteps = steps.filter((step) =>
     step.run?.includes("run-knowledge-provider-e2e.sh"),
   );
@@ -810,7 +1046,7 @@ const calls = fs.existsSync(process.env.CALL_LOG) ? fs.readFileSync(process.env.
 fs.appendFileSync(process.env.CALL_LOG, JSON.stringify({ command, args }) + '\\n')
 if (command === 'docker' && args[0] === 'inspect') {
   if (args[2] === '{{.State.Status}}') console.log(process.env.TEST_MODE === 'process-exited' && args.at(-1).startsWith('knowledge-milvus-') ? 'exited' : 'running')
-  else if (args[2].includes('Healthcheck')) console.log(JSON.stringify({ Test: ['CMD-SHELL', 'curl'] }))
+  else if (args[2].includes('Healthcheck')) console.log(JSON.stringify(args.at(-1).startsWith('knowledge-kafka-') ? null : { Test: ['CMD-SHELL', 'curl'] }))
   else console.log(JSON.stringify({ ExitCode: process.env.TEST_MODE === 'process-exited' ? 137 : 0, Health: { Log: ['probe evidence'] } }))
 }
 if (command === 'curl') {
@@ -859,8 +1095,12 @@ if (command === 'uv' && process.env.TEST_MODE === 'test-failure' && args.at(-1).
       const starts = calls.filter(
         (call) => call.command === "docker" && call.args[0] === "run",
       );
-      assert.equal(starts.length, 2);
-      assert(starts[0].args.includes("gcr.io/etcd-development/etcd:v3.5.16"));
+      assert.deepEqual(
+        starts.map((call) => call.args[call.args.indexOf("--name") + 1]),
+        ["knowledge-kafka-123-1", "knowledge-etcd-123-1", "knowledge-milvus-123-1"],
+      );
+      assert(starts[0].args.includes("apache/kafka:3.9.1"));
+      assert(starts[1].args.includes("gcr.io/etcd-development/etcd:v3.5.16"));
       assert(
         starts.every(
           (call) =>
@@ -882,6 +1122,17 @@ if (command === 'uv' && process.env.TEST_MODE === 'test-failure' && args.at(-1).
           call.command === "docker" &&
           call.args[0] === "run" &&
           call.args.includes("milvusdb/milvus:v2.5.4"),
+      );
+      assert(milvusStart >= 0, "Milvus was never started");
+      assert(
+        calls.slice(0, milvusStart).some(
+          (call) =>
+            call.command === "docker" &&
+            call.args[0] === "exec" &&
+            call.args[1] === "knowledge-kafka-123-1" &&
+            call.args.includes("--list"),
+        ),
+        "Kafka must answer the readiness probe before Milvus starts",
       );
       assert(
         calls
@@ -917,6 +1168,7 @@ if (command === 'uv' && process.env.TEST_MODE === 'test-failure' && args.at(-1).
       if (mode === "startup-budget") assert.equal(probes.length, 1);
       if (mode === "process-exited") assert.equal(probes.length, 0);
       for (const container of [
+        "knowledge-kafka-123-1",
         "knowledge-etcd-123-1",
         "knowledge-milvus-123-1",
       ]) {
@@ -933,7 +1185,10 @@ if (command === 'uv' && process.env.TEST_MODE === 'test-failure' && args.at(-1).
         const healthcheck = JSON.parse(
           readFileSync(join(evidence, `${container}-healthcheck.json`), "utf8"),
         );
-        assert.deepEqual(healthcheck.Test, ["CMD-SHELL", "curl"]);
+        assert.deepEqual(
+          healthcheck,
+          container.startsWith("knowledge-kafka-") ? null : { Test: ["CMD-SHELL", "curl"] },
+        );
       }
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -960,11 +1215,11 @@ for (const [segments, failFirst] of [
         .map((line) => line.slice(10))
         .join("\n");
       const log = join(root, "segments");
-      const executable = join(root, "xvfb-run");
+      const executable = join(root, "node");
       writeFileSync(
         executable,
         `#!/bin/bash
-printf '%s\\n' "\${@: -1}" >> "$SEGMENT_LOG"
+printf 'node %s\\n' "$*" >> "$SEGMENT_LOG"
 if [[ "$FAIL_FIRST" == true && "\${@: -1}" == plugin-lifecycle ]]; then exit 37; fi
 `,
       );
@@ -976,7 +1231,7 @@ if [[ "$FAIL_FIRST" == true && "\${@: -1}" == plugin-lifecycle ]]; then exit 37;
           PATH: `${root}:${process.env.PATH}`,
           SEGMENT_LOG: log,
           FAIL_FIRST: String(failFirst),
-          CODEX_BIN: executable,
+          WEWORK_E2E_CODEX_BIN: executable,
           WEWORK_E2E_APP_BIN: executable,
           WEWORK_E2E_EXECUTOR_BIN: executable,
           WEWORK_E2E_BACKEND_RS_BIN: executable,
@@ -985,9 +1240,13 @@ if [[ "$FAIL_FIRST" == true && "\${@: -1}" == plugin-lifecycle ]]; then exit 37;
         },
       });
       assert.equal(result.status, failFirst ? 37 : 0, result.stderr);
+      const runner = JSON.parse(readFileSync("wework/package.json", "utf8"))
+        .scripts["e2e:desktop:plugins"];
       assert.deepEqual(
         readFileSync(log, "utf8").trim().split("\n"),
-        segments ? segments.split(",") : ["e2e:desktop:plugins"],
+        segments
+          ? segments.split(",").map((segment) => runner + " --segment " + segment)
+          : [runner],
       );
     } finally {
       rmSync(root, { recursive: true, force: true });

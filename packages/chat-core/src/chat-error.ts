@@ -22,8 +22,10 @@ export type ChatErrorType =
   | "provider_error"
   | "image_too_large"
   | "model_protocol_error"
+  | "invalid_message_history"
   | "invalid_role"
   | "permission_denied"
+  | "team_tool_permissions_conflict"
   | "authentication_expired"
   | "skills_unmanaged_entries"
   | "skill_deploy_failed"
@@ -91,8 +93,10 @@ const BACKEND_TYPE_MAP: Record<string, ChatErrorType> = {
   provider_error: "provider_error",
   image_too_large: "image_too_large",
   model_protocol_error: "model_protocol_error",
+  invalid_message_history: "invalid_message_history",
   invalid_role: "invalid_role",
   permission_denied: "permission_denied",
+  team_tool_permissions_conflict: "team_tool_permissions_conflict",
   authentication_expired: "authentication_expired",
   skills_unmanaged_entries: "skills_unmanaged_entries",
   skill_deploy_failed: "skill_deploy_failed",
@@ -134,8 +138,10 @@ const ERROR_METADATA: Record<
   provider_error: { category: "model", retryPolicy: "after_backoff" },
   image_too_large: { category: "input", retryPolicy: "after_change" },
   model_protocol_error: { category: "input", retryPolicy: "after_change" },
+  invalid_message_history: { category: "input", retryPolicy: "after_change" },
   invalid_role: { category: "input", retryPolicy: "after_change" },
   permission_denied: { category: "access", retryPolicy: "after_change" },
+  team_tool_permissions_conflict: { category: "access", retryPolicy: "after_change" },
   authentication_expired: { category: "access", retryPolicy: "after_change" },
   skills_unmanaged_entries: {
     category: "runtime",
@@ -157,7 +163,20 @@ const ERROR_METADATA: Record<
   generic_error: { category: "unknown", retryPolicy: "unknown" },
 };
 
+export const CHAT_ERROR_TYPES = Object.freeze(Object.keys(ERROR_METADATA) as ChatErrorType[]);
+
+const CREDENTIAL_ERROR =
+  /\b(?:could not validate credentials|missing (?:authentication (?:credentials?|information|token)|bearer or basic authentication in header))\b|缺少认证信息/i
+
+export function isCredentialError(message: string): boolean {
+  return CREDENTIAL_ERROR.test(message)
+}
+
 const CLASSIFICATION_RULES: Array<[ChatErrorType, Array<string | RegExp>]> = [
+  [
+    "team_tool_permissions_conflict",
+    ["native subagents cannot isolate distinct bot tool grants (member:"],
+  ],
   [
     "skills_unmanaged_entries",
     [
@@ -243,6 +262,7 @@ const CLASSIFICATION_RULES: Array<[ChatErrorType, Array<string | RegExp>]> = [
       "authentication_expired",
       "authentication expired",
       "credentials expired",
+      CREDENTIAL_ERROR,
       "not logged in",
     ],
   ],
@@ -257,6 +277,15 @@ const CLASSIFICATION_RULES: Array<[ChatErrorType, Array<string | RegExp>]> = [
     ["out of memory", /\boom\b/, "oom killed", "memory allocation"],
   ],
   ["timeout_error", ["timeout", "timed out", "504 gateway", "超时"]],
+  [
+    "invalid_message_history",
+    [
+      "no tool output found for tool call",
+      "unsolicited tool output for",
+      /failed to (?:parse|deserialize) the json body into the target type:\s*(?:input|messages)\[\d+\]/,
+      /invalid 'input\[\d+\]\.id': '[^']+'\. expected an id that begins with 'ctc'/,
+    ],
+  ],
   [
     "connector_unavailable",
     [
@@ -377,17 +406,26 @@ export function parseChatError(
   }
   const metadataType = normalizeSpecificBackendType(errorInfo?.code);
   const backendTypeValue = normalizeSpecificBackendType(backendType);
-  const explicitType = metadataType ?? backendTypeValue;
+  const structuredCode = metadataType || backendTypeValue
+    ? undefined
+    : extractStructuredErrorType(error);
+  const explicitType =
+    metadataType ?? backendTypeValue ?? normalizeSpecificBackendType(structuredCode);
   if (explicitType) {
+    const modelFailure = explicitType === 'model_unavailable' || explicitType === 'provider_error'
+    const unauthorized = (modelFailure || explicitType === 'forbidden') && /\b401\b/.test(error)
+    if (modelFailure || unauthorized) {
+      const cause = classifyByMessage(error)
+      if (
+        (modelFailure && cause === 'invalid_message_history') ||
+        (unauthorized && cause === 'authentication_expired')
+      ) {
+        return buildParsedChatError(cause, error)
+      }
+    }
     const retryPolicy =
       metadataType !== undefined ? errorInfo?.retry_policy : undefined;
     return buildParsedChatError(explicitType, error, retryPolicy);
-  }
-
-  const structuredCode = extractStructuredErrorType(error);
-  const structuredType = normalizeSpecificBackendType(structuredCode);
-  if (structuredType) {
-    return buildParsedChatError(structuredType, error);
   }
 
   const messageType = classifyByMessage(error);

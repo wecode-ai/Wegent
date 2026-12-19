@@ -1,7 +1,7 @@
 import {
   getRuntimeChatSidebarTaskItems,
   getRuntimeSidebarTaskItems,
-  getRuntimeTaskAddress,
+  hasSameRuntimeSidebarTaskPlacement,
   sortRuntimeTaskItems,
 } from '@/components/layout/runtimeTaskSidebarHelpers'
 import type {
@@ -9,10 +9,8 @@ import type {
   RuntimeDeviceWorkspace,
   RuntimeWorkListResponse,
 } from '@/types/api'
-import {
-  getRuntimeTaskLifecycleKey,
-  type RuntimeTaskLifecycleStoreSnapshot,
-} from '@/features/workbench/runtimeTaskLifecycle'
+import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskMachine'
+import type { RuntimeTaskLifecycleStoreSnapshot } from '@/features/workbench/runtimeTaskLifecycle/types'
 import { type RuntimeTaskReminderState } from '@/features/workbench/runtimeTaskReminders'
 import { createTrayTaskMenuId } from './trayTaskMenuId'
 
@@ -97,17 +95,7 @@ function collectRuntimeTaskItems(
     ...item,
     projectName: getProjectDisplayName(null, item.workspace, item.workspace.workspacePath),
   }))
-  const seenTaskKeys = new Set<string>()
-  const sortedItems = sortRuntimeTaskItems([...projectItems, ...chatItems]) as TrayRuntimeTaskItem[]
-
-  return sortedItems.filter(({ workspace, task }) => {
-    const taskKey = `${workspace.deviceId}\n${task.taskId}`
-    if (seenTaskKeys.has(taskKey)) {
-      return false
-    }
-    seenTaskKeys.add(taskKey)
-    return true
-  })
+  return sortRuntimeTaskItems([...projectItems, ...chatItems]) as TrayRuntimeTaskItem[]
 }
 
 function getProjectDisplayName(
@@ -127,17 +115,12 @@ function getTrayTaskTitle(task: RuntimeTaskSummary): string {
   return task.title.trim() || String(task.taskId)
 }
 
-function toTrayMenuTaskItem({
-  workspace,
-  task,
-  projectName,
-}: TrayRuntimeTaskItem): TrayMenuTaskItem {
-  const address = getRuntimeTaskAddress(workspace, task)
-  return {
-    id: createTrayTaskMenuId(address),
-    title: getTrayTaskTitle(task),
-    projectName,
-  }
+export function hasSameTrayTaskEntry(before: RuntimeTaskSummary, after: RuntimeTaskSummary) {
+  return (
+    hasSameRuntimeSidebarTaskPlacement(before, after) &&
+    getTrayTaskTitle(before) === getTrayTaskTitle(after) &&
+    isPinnedRuntimeTask(before) === isPinnedRuntimeTask(after)
+  )
 }
 
 function splitTrayMenuTasks(items: TrayMenuTaskItem[]) {
@@ -148,24 +131,33 @@ function splitTrayMenuTasks(items: TrayMenuTaskItem[]) {
 }
 
 function indexTrayMenuTasks(runtimeWork?: RuntimeWorkListResponse | null) {
-  const items = collectRuntimeTaskItems(runtimeWork).map((item, index) => ({
-    item: toTrayMenuTaskItem(item),
-    key: getRuntimeTaskLifecycleKey(getRuntimeTaskAddress(item.workspace, item.task)),
-    taskId: item.task.taskId,
-    pinned: isPinnedRuntimeTask(item.task),
-    index,
-  }))
-  return {
-    byKey: new Map(items.map(item => [item.key, item])),
-    pinned: splitTrayMenuTasks(items.filter(item => item.pinned).map(item => item.item)),
-    recent: splitTrayMenuTasks(items.map(item => item.item)),
+  const byKey = new Map<string, { item: TrayMenuTaskItem; taskId: string; index: number }>()
+  const pinned: TrayMenuTaskItem[] = []
+  const recent: TrayMenuTaskItem[] = []
+  for (const { workspace, task, projectName } of collectRuntimeTaskItems(runtimeWork)) {
+    const address = { deviceId: workspace.deviceId, taskId: task.taskId }
+    const key = getRuntimeTaskLifecycleKey(address)
+    if (byKey.has(key)) continue
+    const item = { id: createTrayTaskMenuId(address), title: getTrayTaskTitle(task), projectName }
+    byKey.set(key, { item, taskId: task.taskId, index: recent.length })
+    recent.push(item)
+    if (isPinnedRuntimeTask(task)) pinned.push(item)
   }
+  return { byKey, pinned: splitTrayMenuTasks(pinned), recent: splitTrayMenuTasks(recent) }
 }
 
 const emptyTrayIndex = indexTrayMenuTasks()
 const trayIndexes = new WeakMap<RuntimeWorkListResponse, ReturnType<typeof indexTrayMenuTasks>>()
 
-function trayIndex(runtimeWork: RuntimeWorkListResponse | null | undefined) {
+export function reuseTrayTaskIndex(
+  previous: RuntimeWorkListResponse,
+  next: RuntimeWorkListResponse
+) {
+  const index = trayIndexes.get(previous)
+  if (index && previous !== next) trayIndexes.set(next, index)
+}
+
+export function getTrayTaskIndex(runtimeWork: RuntimeWorkListResponse | null | undefined) {
   if (!runtimeWork) return emptyTrayIndex
   let index = trayIndexes.get(runtimeWork)
   if (!index) {
@@ -180,7 +172,7 @@ export function buildTrayMenuTaskGroups(
   options: TrayMenuTaskGroupOptions = {}
 ): TrayMenuTaskGroups {
   const { reminders, showUnread = true, showRunning = true } = options
-  const { byKey, pinned, recent } = trayIndex(runtimeWork)
+  const { byKey, pinned, recent } = getTrayTaskIndex(runtimeWork)
   const select = (keys: ReadonlySet<string> | undefined) =>
     keys
       ? [...keys]

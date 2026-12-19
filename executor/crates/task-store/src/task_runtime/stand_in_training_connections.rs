@@ -13,6 +13,7 @@ pub struct AcceptedReply<'a> {
     pub request: &'a str,
     pub text: &'a str,
     pub native_id: Option<&'a str>,
+    pub provider_task_id: Option<&'a str>,
     pub versions: Option<(&'a str, &'a str)>,
 }
 
@@ -102,6 +103,7 @@ impl LocalTaskStore {
                 request: turn,
                 text: "",
                 native_id: Some(item),
+                provider_task_id: None,
                 versions,
             },
             at,
@@ -121,6 +123,7 @@ impl LocalTaskStore {
             request,
             text,
             native_id,
+            provider_task_id,
             versions,
         }: AcceptedReply<'_>,
         at: i64,
@@ -152,14 +155,21 @@ impl LocalTaskStore {
             return Ok(());
         }
         let native_id = native_id.filter(|id| !id.trim().is_empty());
-        let key = match (identity_task(source), native_id) {
-            (Some(task), Some(item)) => identity_item_key(user, task, request, item),
-            (_, Some(item)) => delivery_key(user, source, item),
-            (_, None) => unidentified_delivery_key(user, source, request, text),
+        let provider_task_id = provider_task_id.filter(|id| !id.trim().is_empty());
+        let key = match (identity_task(source), native_id, provider_task_id) {
+            (Some(task), Some(item), _) => identity_item_key(user, task, request, item),
+            (_, Some(item), _) => delivery_key(user, source, item),
+            (_, None, Some(task)) => {
+                stand_in_record_key("stand-in-dingtalk-send-task", &json!([user, source, task]))
+            }
+            (_, None, None) => unidentified_delivery_key(user, source, request, text),
         };
         let (ghost, memory) = versions.unzip();
         let mut metadata = json!({"userId":user,"deviceId":device,"roleId":role,"source":source,"requestId":request,
             "nativeMessageId":native_id,"sentAt":at,"ghostVersion":ghost,"memoryVersion":memory});
+        if let Some(task) = provider_task_id {
+            metadata["providerTaskId"] = json!(task);
+        }
         if source["providerId"] == super::personal_stand_in::EMAIL_PROVIDER {
             metadata["bodyDigest"] = json!(email_body_digest(text));
         }
@@ -171,7 +181,8 @@ impl LocalTaskStore {
                 OR json_extract(metadata,'$.deviceId') IS NOT json_extract(excluded.metadata,'$.deviceId')
                 OR json_extract(metadata,'$.source') IS NOT json_extract(excluded.metadata,'$.source')
                 OR json_extract(metadata,'$.requestId') IS NOT json_extract(excluded.metadata,'$.requestId')
-                OR json_extract(metadata,'$.bodyDigest') IS NOT json_extract(excluded.metadata,'$.bodyDigest')",
+                OR json_extract(metadata,'$.bodyDigest') IS NOT json_extract(excluded.metadata,'$.bodyDigest')
+                OR json_extract(metadata,'$.providerTaskId') IS NOT json_extract(excluded.metadata,'$.providerTaskId')",
             params![key,DELIVERY,metadata.to_string(),now()])?;
         tx.commit()?;
         Ok(())
@@ -185,23 +196,23 @@ impl LocalTaskStore {
         native_id: &str,
     ) -> Result<Option<String>, TaskRuntimeError> {
         let source = delivery_source(source);
-        Ok(receipt(
-            &*self.connection()?,
-            &delivery_key(user, &source, native_id),
-        )?
-        .filter(|row| {
-            row["userId"] == user
-                && row["roleId"] == role
-                && row["source"] == source
-                && row["ambiguous"] != true
-                && row["nativeMessageId"] == native_id
-        })
-        .and_then(|row| {
-            row["requestId"]
-                .as_str()
-                .filter(|id| !id.is_empty())
-                .map(str::to_owned)
-        }))
+        Ok(
+            native_receipt(&*self.connection()?, user, &source, native_id)?
+                .map(|(_, row)| row)
+                .filter(|row| {
+                    row["userId"] == user
+                        && row["roleId"] == role
+                        && row["source"] == source
+                        && row["ambiguous"] != true
+                        && row["nativeMessageId"] == native_id
+                })
+                .and_then(|row| {
+                    row["requestId"]
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned)
+                }),
+        )
     }
 
     pub fn training_reply_matches(
@@ -220,8 +231,7 @@ impl LocalTaskStore {
         let source = delivery_source(source);
         let mut connection = self.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let key = delivery_key(user, &source, native_id);
-        if let Some(row) = receipt(&tx, &key)? {
+        if let Some((key, row)) = native_receipt(&tx, user, &source, native_id)? {
             let valid_content = source["providerId"] != super::personal_stand_in::EMAIL_PROVIDER
                 || (!quoted.is_empty() && row["bodyDigest"] == email_body_digest(text));
             let matches = row["roleId"] == role
@@ -255,7 +265,9 @@ impl LocalTaskStore {
             return Ok(false);
         }
         if let Some(row) = receipt(&tx, &unidentified_delivery_key(user, &source, quoted, text))? {
-            return Ok(row["roleId"] == role && row["ambiguous"] != true);
+            return Ok(row["roleId"] == role
+                && row["ambiguous"] != true
+                && row["nativeMessageId"].is_null());
         }
         Ok(get_item_from(
             &tx,
@@ -271,6 +283,49 @@ impl LocalTaskStore {
                     .zip(chrono::DateTime::parse_from_rfc3339(&record.created_at).ok())
                     .is_some_and(|(since, recorded)| recorded >= since)
         }))
+    }
+
+    pub fn pending_dingtalk_reply_tasks(
+        &self,
+        user: i64,
+        role: &str,
+        source: &Value,
+        request: &str,
+    ) -> Result<Vec<(String, String)>, TaskRuntimeError> {
+        if request.is_empty() || source["providerId"] != super::personal_stand_in::DINGTALK_PROVIDER
+        {
+            return Ok(Vec::new());
+        }
+        let connection = self.connection()?;
+        let mut query = connection.prepare_cached(
+            "SELECT id,json_extract(metadata,'$.providerTaskId') FROM loop_items
+             WHERE resource_type='stand_in_delivery' AND json_extract(metadata,'$.userId')=?1
+               AND json_extract(metadata,'$.requestId')=?2 AND json_extract(metadata,'$.roleId')=?3
+               AND json_extract(metadata,'$.source')=?4 AND json_extract(metadata,'$.ambiguous') IS NOT 1
+               AND json_type(metadata,'$.providerTaskId')='text' AND json_extract(metadata,'$.nativeMessageId') IS NULL",
+        )?;
+        let rows = query.query_map(
+            params![user, request, role, delivery_source(source).to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn bind_dingtalk_training_reply(
+        &self,
+        key: &str,
+        task_id: &str,
+        native_id: &str,
+    ) -> Result<(), TaskRuntimeError> {
+        self.connection()?.execute(
+            "UPDATE loop_items SET metadata=json_set(metadata,'$.nativeMessageId',?3)
+             WHERE id=?1 AND resource_type='stand_in_delivery'
+               AND json_extract(metadata,'$.providerTaskId')=?2
+               AND json_extract(metadata,'$.nativeMessageId') IS NULL
+               AND json_extract(metadata,'$.ambiguous') IS NOT 1",
+            params![key, task_id, native_id],
+        )?;
+        Ok(())
     }
 
     pub fn identity_training_reply_seen(
@@ -322,6 +377,35 @@ impl LocalTaskStore {
 
 pub(super) const DELIVERY: &str = "stand_in_delivery";
 pub(super) const LEGACY_DELIVERY: &str = "stand_in_dingtalk_delivery";
+
+fn native_receipt(
+    connection: &Connection,
+    user: i64,
+    source: &Value,
+    native_id: &str,
+) -> Result<Option<(String, Value)>, TaskRuntimeError> {
+    let key = delivery_key(user, source, native_id);
+    let direct = receipt(connection, &key)?.map(|row| (key, row));
+    if source["providerId"] != super::personal_stand_in::DINGTALK_PROVIDER {
+        return Ok(direct);
+    }
+    let mut query = connection.prepare_cached(
+        "SELECT id,metadata FROM loop_items WHERE resource_type='stand_in_delivery'
+         AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.nativeMessageId')=?2
+         AND json_extract(metadata,'$.source')=?3 LIMIT 2",
+    )?;
+    let mut rows = query.query(params![user, native_id, source.to_string()])?;
+    let Some(first) = rows.next()? else {
+        return Ok(direct);
+    };
+    let key: String = first.get(0)?;
+    let raw: String = first.get(1)?;
+    if rows.next()?.is_some() || direct.as_ref().is_some_and(|(id, _)| *id != key) {
+        return Ok(None);
+    }
+    let row = serde_json::from_str(&raw).map_err(|e| TaskRuntimeError::Invalid(e.to_string()))?;
+    Ok(Some((key, row)))
+}
 
 fn receipt(tx: &Connection, key: &str) -> Result<Option<Value>, TaskRuntimeError> {
     let raw: Option<String> = tx
@@ -450,7 +534,7 @@ mod tests {
             json!({"enabled":true,"prompt":"","preferences":"","connections":[source]});
         let mut saved = store.save_personal_stand_in(7, "mac", settings).unwrap();
         let source = &saved["primary"]["connections"][0].clone();
-        let record = |native_id, versions| {
+        let record = |native_id, provider_task_id, versions| {
             store
                 .record_training_reply(
                     PRIMARY,
@@ -459,19 +543,20 @@ mod tests {
                         request: "original",
                         text: "reply",
                         native_id,
+                        provider_task_id,
                         versions,
                     },
                 )
                 .unwrap()
         };
-        let matched = |role, quoted, text| {
+        let match_native = |native_id, role, quoted, text| {
             store
                 .training_reply_matches(
                     7,
                     role,
                     source,
                     ObservedReply {
-                        native_id: "opaque",
+                        native_id,
                         at: 1000,
                         quoted,
                         text,
@@ -480,20 +565,53 @@ mod tests {
                 )
                 .unwrap()
         };
-        record(None, None);
+        let matched = |role, quoted, text| match_native("opaque", role, quoted, text);
+        record(None, None, None);
         assert!(!matched("@primary", "original", "reply"));
         saved["primary"]["selfLearningEnabled"] = json!(true);
         store.save_personal_stand_in(7, "mac", saved).unwrap();
-        record(None, None);
+        record(None, None, None);
         assert!(matched("@primary", "original", "reply"));
         assert!(!matched("other", "original", "reply"));
         assert!(!matched("@primary", "another", "reply"));
         assert!(!matched("@primary", "original", "rewritten"));
+        record(None, Some("task"), None);
+        let tasks = store
+            .pending_dingtalk_reply_tasks(7, "@primary", source, "original")
+            .unwrap();
+        assert_eq!(tasks.len(), 1);
+        let (key, task) = &tasks[0];
+        assert_eq!(task, "task");
+        store
+            .bind_dingtalk_training_reply(key, "unrelated-task", "resolved")
+            .unwrap();
+        assert!(!match_native(
+            "resolved",
+            "@primary",
+            "original",
+            "rewritten"
+        ));
+        store
+            .bind_dingtalk_training_reply(key, task, "resolved")
+            .unwrap();
+        assert!(match_native(
+            "resolved",
+            "@primary",
+            "original",
+            "rewritten"
+        ));
+        assert!(!match_native("resolved", "other", "original", "rewritten"));
+        assert!(!match_native(
+            "resolved",
+            "@primary",
+            "different-request",
+            "rewritten"
+        ));
         for versions in [
             ("ghost-before", "memory-before"),
             ("ghost-after", "memory-after"),
         ] {
-            record(Some("sent-id"), Some(versions));
+            record(Some("sent-id"), None, Some(versions));
         }
         let read = || {
             receipt(
@@ -576,6 +694,7 @@ mod tests {
                         request: "question",
                         text: "answer",
                         native_id: Some("same-id"),
+                        provider_task_id: None,
                         versions: Some(("ghost", &i.to_string())),
                     },
                 )

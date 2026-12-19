@@ -5,6 +5,7 @@ use wegent_runtime_config as config;
 use wegent_runtime_logging as logging;
 pub mod codex_configuration;
 pub mod local;
+pub mod plugin_configuration;
 pub mod services;
 
 /// Native session reload invoked while the package activation lease is held.

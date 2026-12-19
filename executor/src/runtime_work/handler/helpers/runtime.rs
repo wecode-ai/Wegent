@@ -4,7 +4,10 @@ fn runtime_session_id_from_link(link: &RuntimeTaskLink) -> Option<String> {
         .or_else(|| runtime_session_id_from_handle(&link.runtime_handle))
 }
 fn codex_thread_id_from_link(link: &RuntimeTaskLink) -> Option<String> {
-    runtime_session_id_from_link(link).filter(|thread_id| is_codex_thread_id(thread_id))
+    is_codex_runtime(&link.runtime)
+        .then(|| runtime_session_id_from_link(link))
+        .flatten()
+        .filter(|thread_id| is_codex_thread_id(thread_id))
 }
 
 fn is_codex_thread_id(thread_id: &str) -> bool {
@@ -219,6 +222,9 @@ fn fork_error_response(code: &str, error: String) -> Value {
 }
 
 fn ensure_claude_execution_identity(local_task_id: &str, request: &mut ExecutionRequest) {
+    if request.bot.is_null() || request.bot.as_array().is_some_and(Vec::is_empty) {
+        request.bot = json!([{"id":0,"shell_type":"ClaudeCode"}]);
+    }
     if request.task_id.trim().is_empty() {
         request.task_id = local_task_id.to_owned();
     }

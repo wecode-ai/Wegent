@@ -10,10 +10,8 @@
 //! (`capability_reference_service.py:99-156`), and the `Kind.id IN (...)` name
 //! matcher. Visibility and selection policy remain with the consuming domain.
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlRow};
-use serde_json::Value;
 
-use wegent_backend_persistence::sql_support::StatementArg;
-use wegent_backend_persistence::sql_support::placeholders;
+use wegent_backend_persistence::sql_support::{StatementArg, quote_sql_literal};
 
 /// `kinds` columns as rendered by `db.query(Kind)`.
 pub const KIND_COLUMNS: &str = "kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
@@ -52,15 +50,37 @@ pub struct NamedKindRow {
     pub kind: KindRow,
 }
 
-/// `named_kind_rows`: the parameterized requested-names relation joined to
-/// `kinds`.
+/// Render text values as the Source driver's inline single-quoted literals.
+fn quoted_list<'a>(values: impl IntoIterator<Item = &'a str>) -> String {
+    values
+        .into_iter()
+        .map(quote_sql_literal)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Render integer values as bare inline literals (`IN (1, 2)`).
+fn integer_list(values: impl IntoIterator<Item = i64>) -> String {
+    values
+        .into_iter()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `named_kind_rows`: the requested-names relation joined to `kinds`.
 ///
 /// The derived column is the lookup key; `Kind.name` cannot replace it because
 /// the database collation may match different bytes (`'A'`/`'a'`), and the
-/// Source's dictionary is keyed by the requested name. The derived literals
-/// bind as `?`; `ORDER BY kinds.id` is the Source's first-row selection order.
-pub fn named_kind_rows_statement(name_count: usize, filters: &str) -> String {
-    let relation = vec!["SELECT ? AS name"; name_count].join(" UNION ALL ");
+/// Source's dictionary is keyed by the requested name. The Source's driver sends
+/// this read as text, so each requested name is inlined as a single-quoted
+/// literal; `ORDER BY kinds.id` is the Source's first-row selection order.
+pub fn named_kind_rows_statement(names: &[String], filters: &str) -> String {
+    let relation = names
+        .iter()
+        .map(|name| format!("SELECT {} AS name", quote_sql_literal(name)))
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
     format!(
         "SELECT anon_1.name AS anon_1_name, {KIND_COLUMNS} \n\
          FROM ({relation}) AS anon_1 \n\
@@ -111,28 +131,30 @@ pub fn referenced_bind_model_pointers(rows: &[ReferencedCapabilityRow]) -> Vec<S
 }
 
 pub fn pointers_from_rows<'a>(rows: impl IntoIterator<Item = &'a KindRow>) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
     let mut pointers = Vec::new();
-    for kind in rows {
-        let Some(config) = kind
-            .json
-            .0
-            .get("spec")
-            .and_then(|spec| spec.get("modelConfig"))
-        else {
-            continue;
-        };
-        let has_env = config
-            .get("env")
-            .is_some_and(brz_json::adapters::python_truthy);
-        let pointer = config.get("bind_model").and_then(Value::as_str);
-        if let (false, Some(pointer)) = (has_env, pointer) {
-            let pointer = pointer.trim();
-            if !pointer.is_empty() && !pointers.iter().any(|known| known == pointer) {
-                pointers.push(pointer.to_string());
-            }
+    for pointer in rows.into_iter().filter_map(bind_model_pointer) {
+        if seen.insert(pointer) {
+            pointers.push(pointer.to_string());
         }
     }
     pointers
+}
+
+/// A model with its own environment takes precedence over its binding.
+pub fn bind_model_pointer(model: &KindRow) -> Option<&str> {
+    let config = model.json.0.get("spec")?.get("modelConfig")?;
+    if config
+        .get("env")
+        .is_some_and(brz_json::adapters::python_truthy)
+    {
+        return None;
+    }
+    config
+        .get("bind_model")?
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
 }
 
 /// Append `extra` names that the current batch has not covered yet.
@@ -142,17 +164,6 @@ pub fn extend_pending(pending: &mut Vec<String>, extra: Vec<String>) {
             pending.push(name);
         }
     }
-}
-
-/// The bound arguments for one named-relation read: the requested names first
-/// (they occupy the derived table's placeholders), then the scope filters.
-pub fn named_rows_arguments(
-    names: &[String],
-    tail: impl IntoIterator<Item = StatementArg>,
-) -> Vec<StatementArg> {
-    let mut arguments: Vec<StatementArg> = names.iter().cloned().map(StatementArg::Str).collect();
-    arguments.extend(tail);
-    arguments
 }
 
 /// One `capability_reference_service.list_referenced_capabilities_by_namespace`
@@ -168,20 +179,27 @@ pub struct ReferencedCapabilityRow {
 /// (`capability_reference_service.py:123-149`): the approved references into
 /// the caller's user target, joined to every source row and ordered by
 /// `Kind.id`. All rows are fetched; the requested name is matched afterwards.
-pub fn referenced_user_listing_statement(kind: &str) -> String {
+pub fn referenced_user_listing_statement(kind: &str, user_id: i64) -> String {
     referenced_listing_statement(
         kind,
-        "resource_members.entity_type = 'user' AND resource_members.entity_id IN (?)",
+        &format!(
+            "resource_members.entity_type = 'user' AND resource_members.entity_id IN ({})",
+            quote_sql_literal(&user_id.to_string())
+        ),
     )
 }
 
 /// The same listing for namespace targets (group scopes).
-pub fn referenced_namespace_listing_statement(kind: &str, target_count: usize) -> String {
+pub fn referenced_namespace_listing_statement(kind: &str, target_ids: &[i64]) -> String {
+    let targets = target_ids
+        .iter()
+        .map(|id| quote_sql_literal(&id.to_string()))
+        .collect::<Vec<_>>()
+        .join(", ");
     referenced_listing_statement(
         kind,
         &format!(
-            "resource_members.entity_type = 'namespace' AND resource_members.entity_id IN ({})",
-            placeholders(target_count)
+            "resource_members.entity_type = 'namespace' AND resource_members.entity_id IN ({targets})"
         ),
     )
 }
@@ -201,12 +219,12 @@ pub fn referenced_listing_statement(kind: &str, target_filter: &str) -> String {
 
 /// `Namespace.id/name` batch read for the group reference targets
 /// (`capability_reference_service.py:115-120`).
-pub fn namespace_ids_by_names_statement(name_count: usize) -> String {
+pub fn namespace_ids_by_names_statement(names: &[String]) -> String {
     format!(
         "SELECT namespace.id AS namespace_id, namespace.name AS namespace_name \n\
          FROM namespace \nWHERE namespace.name IN ({}) \
          AND namespace.is_active IS true",
-        placeholders(name_count)
+        quoted_list(names.iter().map(String::as_str))
     )
 }
 
@@ -235,12 +253,12 @@ pub async fn referenced_listing<M: Mysql>(
 /// `_match_model_reference_names`'s named read
 /// (`capability_lookup.py:120-134`): the pending names restricted to the
 /// listed source ids.
-pub fn named_reference_match_statement(name_count: usize, target_count: usize) -> String {
+pub fn named_reference_match_statement(names: &[String], target_ids: &[i64]) -> String {
     named_kind_rows_statement(
-        name_count,
+        names,
         &format!(
             "kinds.kind = 'Model' AND kinds.id IN ({})",
-            placeholders(target_count)
+            integer_list(target_ids.iter().copied())
         ),
     )
 }

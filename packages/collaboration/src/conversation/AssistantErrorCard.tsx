@@ -1,10 +1,15 @@
 import { parseChatError, type ChatErrorInfo } from '@wegent/chat-core/chat-error'
-import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
+import { isFailedClaudeEdit, type WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import { AlertTriangle, ChevronDown } from 'lucide-react'
 import { useState } from 'react'
 import { GitAccountConfigurationButton } from '../controls/GitAccountConfiguration'
 import { Button as ControlButton } from '../markdown/Button'
 import { useConversationTranslation } from './ConversationTranslation'
+
+const primaryActionClass =
+  'h-8 min-h-11 rounded-lg border border-text-primary bg-text-primary px-3 text-xs font-semibold text-background hover:bg-text-primary/90 md:min-h-8'
+const secondaryActionClass =
+  'h-8 min-h-11 rounded-lg border border-border bg-base px-3 text-xs font-semibold text-text-secondary hover:bg-muted hover:text-text-primary md:min-h-8'
 
 export function AssistantErrorCard({
   error,
@@ -12,6 +17,7 @@ export function AssistantErrorCard({
   errorInfo,
   rawError,
   message,
+  onContinueInNewConversation,
   onRetry,
   onSwitchModel,
 }: {
@@ -20,12 +26,20 @@ export function AssistantErrorCard({
   errorType?: string
   rawError?: string
   message: WorkbenchMessage
+  onContinueInNewConversation?: () => void
   onRetry?: (message: WorkbenchMessage) => void
   onSwitchModel?: (message: WorkbenchMessage) => void
 }) {
   const { t, translate } = useConversationTranslation()
   const [isDetailExpanded, setIsDetailExpanded] = useState(false)
+  const failedClaudeEdit = isFailedClaudeEdit(message)
   const parsedError = parseChatError(rawError || error || '', errorType, errorInfo)
+  const recommendsNewConversation =
+    !failedClaudeEdit &&
+    (parsedError.type === 'invalid_message_history' || parsedError.type === 'invalid_role')
+  const continueInNewConversation = recommendsNewConversation
+    ? onContinueInNewConversation
+    : undefined
   const displayError = parsedError.gitFailure
     ? `${parsedError.gitFailure.domain}: ${parsedError.gitFailure.message}`
     : rawError || error
@@ -33,7 +47,7 @@ export function AssistantErrorCard({
   const modelName =
     displayError?.match(/model_id:\s*([^"'}\s]+)/)?.[1] ??
     displayError?.match(/model(?:\s+|_id["':\s]+)([a-z0-9._:-]+)/i)?.[1]
-  const title = t(parsedError.titleKey)
+  const title = t(failedClaudeEdit ? 'assistant_error.edit_failed.title' : parsedError.titleKey)
   const description = parsedError.gitFailure
     ? t(parsedError.descriptionKey, { domain: parsedError.gitFailure.domain })
     : parsedError.type === 'model_protocol_error' && modelName
@@ -45,6 +59,44 @@ export function AssistantErrorCard({
         : !hasErrorDetails && parsedError.type === 'generic_error'
           ? t('assistant_error.types.generic_error.description_without_details')
           : t(parsedError.descriptionKey)
+
+  const prioritizeRetry = failedClaudeEdit || (recommendsNewConversation && Boolean(onRetry))
+  const needsTeamConfiguration = parsedError.type === 'team_tool_permissions_conflict'
+  const switchModelAction = !failedClaudeEdit &&
+    onSwitchModel &&
+    !parsedError.gitFailure &&
+    !needsTeamConfiguration && (
+      <ControlButton
+        key="switch-model"
+        variant={prioritizeRetry ? 'outline' : 'primary'}
+        size="sm"
+        type="button"
+        data-testid="assistant-error-switch-model-retry"
+        onClick={() => onSwitchModel(message)}
+        className={prioritizeRetry ? secondaryActionClass : primaryActionClass}
+      >
+        {t('assistant_error.actions.switch_model_retry')}
+      </ControlButton>
+    )
+  const retryAction = onRetry && (failedClaudeEdit || !needsTeamConfiguration) && (
+    <ControlButton
+      key="retry"
+      variant={prioritizeRetry ? 'primary' : 'outline'}
+      size="sm"
+      type="button"
+      data-testid="assistant-error-retry"
+      onClick={() => onRetry(message)}
+      className={prioritizeRetry ? primaryActionClass : secondaryActionClass}
+    >
+      {t(
+        failedClaudeEdit
+          ? 'assistant_error.edit_failed.edit_again'
+          : parsedError.retryPolicy === 'after_change' && !recommendsNewConversation
+            ? 'assistant_error.actions.retry_after_change'
+            : 'assistant_error.actions.retry'
+      )}
+    </ControlButton>
+  )
 
   return (
     <div
@@ -65,42 +117,31 @@ export function AssistantErrorCard({
           data-testid="assistant-error-description"
           className="mt-0.5 break-words text-xs leading-[18px] text-text-secondary"
         >
-          {description}
+          {failedClaudeEdit
+            ? t('assistant_error.edit_failed.description')
+            : continueInNewConversation
+              ? t('assistant_error.types.invalid_message_history.description_with_action')
+              : description}
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <GitAccountConfigurationButton
-            failure={parsedError.gitFailure}
+            failure={failedClaudeEdit ? undefined : parsedError.gitFailure}
             translate={translate}
             testId="assistant-error-configure-git"
           />
-          {onSwitchModel && !parsedError.gitFailure ? (
-            <ControlButton
-              variant="primary"
-              size="sm"
-              type="button"
-              data-testid="assistant-error-switch-model-retry"
-              onClick={() => onSwitchModel(message)}
-              className="h-8 rounded-lg border border-text-primary bg-text-primary px-3 text-xs font-semibold text-background hover:bg-text-primary/90"
-            >
-              {t('assistant_error.actions.switch_model_retry')}
-            </ControlButton>
-          ) : null}
-          {onRetry ? (
+          {prioritizeRetry ? [retryAction, switchModelAction] : [switchModelAction, retryAction]}
+          {continueInNewConversation && (
             <ControlButton
               variant="outline"
               size="sm"
               type="button"
-              data-testid="assistant-error-retry"
-              onClick={() => onRetry(message)}
-              className="h-8 min-h-11 rounded-lg border border-border bg-base px-3 text-xs font-semibold text-text-secondary hover:bg-muted hover:text-text-primary md:min-h-8"
+              data-testid="assistant-error-continue-in-new-conversation"
+              onClick={continueInNewConversation}
+              className={secondaryActionClass}
             >
-              {t(
-                parsedError.retryPolicy === 'after_change'
-                  ? 'assistant_error.actions.retry_after_change'
-                  : 'assistant_error.actions.retry'
-              )}
+              {t('assistant_error.actions.continue_in_new_conversation')}
             </ControlButton>
-          ) : null}
+          )}
           {hasErrorDetails && (
             <ControlButton
               variant="outline"

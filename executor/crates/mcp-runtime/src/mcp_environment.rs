@@ -57,25 +57,65 @@ pub fn bind_context(
 ) -> Result<(), String> {
     let context = prepare_context(servers, request)?;
     for server in servers.values_mut() {
-        normalize_context_references(server, request.auth_token.as_deref())?;
-        visit_strings(server, &mut |text| {
-            for captures in env_reference().captures_iter(text) {
-                let path = decode_context_path(&captures[1])?;
-                let value = get_nested_value(Some(&context), &path)
-                    .filter(|value| !value.is_null())
-                    .ok_or_else(|| format!("Missing MCP execution context: {path}"))?;
-                environment.insert(
-                    context_variable(&path),
-                    value
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| value.to_string()),
-                );
-            }
-            Ok(())
-        })?;
+        bind_present_server_context(
+            server,
+            |path| get_nested_value(Some(&context), path),
+            request.auth_token.as_deref(),
+            environment,
+        )?;
     }
     Ok(())
+}
+
+pub fn bind_server_context(
+    server: &mut Value,
+    context: &Value,
+    token: Option<&str>,
+    environment: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    bind_server_context_with_lookup(
+        server,
+        |path| get_nested_value(Some(context), path),
+        token,
+        environment,
+    )
+}
+
+pub fn bind_server_context_with_lookup<'a>(
+    server: &mut Value,
+    find: impl Fn(&str) -> Option<&'a Value>,
+    token: Option<&str>,
+    environment: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    if let Some(path) = missing_optional_mcp_context(server, &find)? {
+        return Err(format!("Missing MCP execution context: {path}"));
+    }
+    bind_present_server_context(server, find, token, environment)
+}
+
+fn bind_present_server_context<'a>(
+    server: &mut Value,
+    find: impl Fn(&str) -> Option<&'a Value>,
+    token: Option<&str>,
+    environment: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    normalize_context_references(server, token)?;
+    visit_strings(server, &mut |text| {
+        for captures in env_reference().captures_iter(text) {
+            let path = decode_context_path(&captures[1])?;
+            let value = find(&path)
+                .filter(|value| !value.is_null())
+                .ok_or_else(|| format!("Missing MCP execution context: {path}"))?;
+            environment.insert(
+                context_variable(&path),
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| value.to_string()),
+            );
+        }
+        Ok(())
+    })
 }
 
 /// Isolate a capability failure without weakening its validation or binding credentials.
@@ -109,14 +149,18 @@ pub fn bind_available_context(
     request: &ExecutionRequest,
     environment: &mut BTreeMap<String, String>,
 ) {
-    retain_available_servers(servers, request, "context_binding", |name, definition| {
-        let mut candidate = BTreeMap::from([(name.to_owned(), definition.clone())]);
+    if servers.is_empty() {
+        return;
+    }
+    let context = request.variable_context();
+    retain_available_servers(servers, request, "context_binding", |_, definition| {
         let mut bindings = BTreeMap::new();
-        bind_context(&mut candidate, request, &mut bindings)?;
-        let Some(bound) = candidate.remove(name) else {
-            return Ok(false);
-        };
-        *definition = bound;
+        bind_server_context(
+            definition,
+            &context,
+            request.auth_token.as_deref(),
+            &mut bindings,
+        )?;
         environment.extend(bindings);
         Ok(true)
     });
@@ -130,7 +174,9 @@ pub fn prepare_context(
     let context = request.variable_context();
     let mut unconfigured = Vec::new();
     for (name, server) in servers.iter_mut() {
-        if let Some(path) = missing_optional_mcp_context(server, &context)? {
+        if let Some(path) =
+            missing_optional_mcp_context(server, |path| get_nested_value(Some(&context), path))?
+        {
             let mut fields = crate::logging::task_fields(&request.task_id, &request.subtask_id);
             fields.extend([("server_name", name.clone()), ("context_path", path)]);
             crate::logging::log_executor_event("unconfigured MCP skipped", &fields);
@@ -172,9 +218,9 @@ fn decode_context_path(encoded: &str) -> Result<String, String> {
 
 // User integrations and backend-dependent MCPs are optional for execution.
 // Check incoming and persisted references before binding any credentials.
-fn missing_optional_mcp_context(
+fn missing_optional_mcp_context<'a>(
     server: &mut Value,
-    context: &Value,
+    find: impl Fn(&str) -> Option<&'a Value>,
 ) -> Result<Option<String>, String> {
     let mut missing = None;
     visit_strings(server, &mut |text| {
@@ -190,7 +236,7 @@ fn missing_optional_mcp_context(
             let path = path?;
             if (path.starts_with("task_data.user_mcps.")
                 || matches!(path.as_str(), "backend_url" | "backend_api_url"))
-                && get_nested_value(Some(context), &path)
+                && find(&path)
                     .filter(|value| !value.is_null())
                     .filter(|value| !value.as_str().is_some_and(|text| text.trim().is_empty()))
                     .is_none()

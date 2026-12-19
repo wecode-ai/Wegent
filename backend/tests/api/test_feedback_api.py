@@ -7,6 +7,7 @@ import io
 import json
 import uuid
 from typing import BinaryIO
+from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException
@@ -17,9 +18,14 @@ from sqlalchemy.orm import Session
 
 from app.api.endpoints import feedback as feedback_endpoint
 from app.core.config import settings
+from app.core.security import create_access_token
 from app.models.delivery import CloudProject, LoopItem
+from app.models.kind import Kind
+from app.models.resource_member import ResourceMember
 from app.models.user import User
+from app.schemas.workspace import WorkspaceCreate
 from app.services.loop_items.external_provider import external_loop_item_provider
+from app.services.workspaces.service import workspace_service
 from tests.utils.collaboration import authorize_project
 
 
@@ -121,6 +127,95 @@ def test_submit_feedback_creates_board_item_for_feedback_project_owner(
     assert list(feedback_storage.objects.values()) == [b"diagnostics"]
 
 
+@pytest.mark.parametrize("mode", ["authenticated", "selected", "group"])
+def test_feedback_does_not_grant_project_access(
+    mode: str,
+    test_token: str,
+    test_client: TestClient,
+    test_db: Session,
+    feedback_project: CloudProject,
+    feedback_storage: FeedbackStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        settings, "WEWORK_FEEDBACK_PROJECT_ID", str(feedback_project.id)
+    )
+    reporter = User(user_name="reporter", password_hash="unused", is_active=True)
+    test_db.add(reporter)
+    test_db.commit()
+    token = create_access_token(data={"sub": reporter.user_name})
+    headers = {"Authorization": f"Bearer {token}"}
+    path = f"/api/v1/cloud-projects/{feedback_project.id}/loop-items"
+    assert test_client.get(path, headers=headers).status_code == 404
+    restricted = test_client.post(
+        "/api/v1/feedback",
+        headers=headers,
+        data=_feedback_form("WF-OUTSIDE", "Restricted"),
+        files={"bundle": ("feedback.zip", b"diagnostics", "application/zip")},
+    )
+    assert restricted.status_code == 403
+    groups = []
+    if mode == "group":
+        workspace = workspace_service.create(
+            test_db, reporter.id, WorkspaceCreate(name="Reporters")
+        )
+        groups.append(str(workspace.id))
+    scope = {
+        "mode": "selected" if groups else mode,
+        "user_ids": [reporter.id] if mode == "selected" else [],
+        "workspace_ids": groups,
+    }
+    project_url = f"/api/v1/cloud-projects/{feedback_project.id}"
+    update = {"version": feedback_project.version, "feedback_reporters": scope}
+    assert (
+        test_client.patch(project_url, headers=headers, json=update).status_code == 404
+    )
+    admin = {"Authorization": f"Bearer {test_token}"}
+    saved = test_client.patch(project_url, headers=admin, json=update)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["feedback_reporters"] == scope
+    schedule = Mock()
+    monkeypatch.setattr("app.core.async_utils.schedule_async_task", schedule)
+
+    response = test_client.post(
+        "/api/v1/feedback",
+        headers=headers,
+        data=_feedback_form("WF-OUTSIDE", "Feedback from a non-member"),
+        files={"bundle": ("feedback.zip", b"diagnostics", "application/zip")},
+    )
+
+    assert response.status_code == 201, response.text
+    item = test_db.get(LoopItem, response.json()["item_id"])
+    assert item.created_by_user_id == reporter.id
+    assert not any(
+        len(call.args) > 1
+        and isinstance(call.args[1], dict)
+        and call.args[1].get("kind") == "issue_participation"
+        for call in schedule.call_args_list
+    )
+    assert item.assignee_user_id is None
+    assert list(feedback_storage.objects.values()) == [b"diagnostics"]
+    assert test_client.get(path, headers=headers).status_code == 404
+    denied = test_client.post(path, headers=headers, json={"title": "Ordinary issue"})
+    assert denied.status_code == 404
+    revoked = test_client.patch(
+        project_url,
+        headers=admin,
+        json={
+            "version": saved.json()["version"],
+            "feedback_reporters": {"mode": "members"},
+        },
+    )
+    assert revoked.status_code == 200
+    retry = test_client.post(
+        "/api/v1/feedback",
+        headers=headers,
+        data=_feedback_form("WF-OUTSIDE", "Retry after revocation"),
+        files={"bundle": ("feedback.zip", b"diagnostics", "application/zip")},
+    )
+    assert retry.status_code == 403
+
+
 def test_submit_feedback_keeps_large_diagnostic_context_out_of_description(
     test_client: TestClient,
     test_db: Session,
@@ -163,6 +258,22 @@ def test_submit_feedback_is_idempotent_per_project_owner_and_report(
     files = {"bundle": ("feedback.zip", b"diagnostics", "application/zip")}
 
     first = test_client.post("/api/v1/feedback", data=request, files=files)
+    grant = (
+        test_db.query(ResourceMember)
+        .filter_by(
+            resource_type="CloudProject",
+            resource_id=int(feedback_project.id),
+            entity_type="user",
+            entity_id=str(feedback_project.created_by_user_id),
+        )
+        .one()
+    )
+    successor = User(user_name="successor", password_hash="unused", is_active=True)
+    test_db.add(successor)
+    test_db.flush()
+    test_db.get(Kind, feedback_project.workspace_id).user_id = successor.id
+    grant.role = "Viewer"
+    test_db.commit()
     second = test_client.post("/api/v1/feedback", data=request, files=files)
 
     assert first.status_code == 201
@@ -172,6 +283,16 @@ def test_submit_feedback_is_idempotent_per_project_owner_and_report(
     assert second.json()["duplicate"] is True
     assert test_db.query(LoopItem).filter(LoopItem.id == "FEEDBACK-1").count() == 1
     assert len(feedback_storage.objects) == 1
+
+    feedback_project.metadata_json = {
+        **feedback_project.metadata_json,
+        "feedback_reporters": {"mode": "authenticated"},
+    }
+    test_db.commit()
+    denied = test_client.post(
+        "/api/v1/feedback", data=_feedback_form("WF-NEW", "New report"), files=files
+    )
+    assert denied.status_code == 403
 
 
 def test_submit_feedback_rate_limits_anonymous_callers_by_ip(
@@ -203,6 +324,64 @@ def test_submit_feedback_rate_limits_anonymous_callers_by_ip(
 
     assert [response.status_code for response in responses[:5]] == [201] * 5
     assert responses[5].status_code == 429
+
+
+def test_preview_feedback_resolves_the_manual_destination_without_creating_an_item(
+    test_client: TestClient,
+    test_db: Session,
+    feedback_project: CloudProject,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url = "/api/v1/feedback?preview=true"
+    monkeypatch.setattr(settings, "WEWORK_FEEDBACK_PROJECT_ID", "")
+
+    assert test_client.post(url).json() == {"state": "unconfigured"}
+
+    monkeypatch.setattr(settings, "WEWORK_FEEDBACK_PROJECT_ID", "999999999")
+    assert test_client.post(url).status_code == 503
+
+    project_id = str(feedback_project.id)
+    monkeypatch.setattr(settings, "WEWORK_FEEDBACK_PROJECT_ID", project_id)
+    before = (
+        test_db.query(LoopItem).filter_by(cloud_project_id=feedback_project.id).count()
+    )
+
+    response = test_client.post(url)
+
+    assert response.status_code == 200
+    assert response.json() == {"state": "configured", "project_id": project_id}
+    assert (
+        test_db.query(LoopItem).filter_by(cloud_project_id=feedback_project.id).count()
+        == before
+    )
+
+
+def test_submit_text_feedback_checks_the_reviewed_destination(
+    test_client: TestClient,
+    test_db: Session,
+    feedback_project: CloudProject,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id = str(feedback_project.id)
+    monkeypatch.setattr(settings, "WEWORK_FEEDBACK_PROJECT_ID", project_id)
+    data = _feedback_form("WF-AI", "Unable to repair")
+
+    rejected = test_client.post(
+        "/api/v1/feedback", data={**data, "expected_project_id": "999999999"}
+    )
+    accepted = test_client.post(
+        "/api/v1/feedback", data={**data, "expected_project_id": project_id}
+    )
+
+    assert rejected.status_code == 409
+    assert accepted.status_code == 201
+    receipt = accepted.json()
+    assert receipt["project_id"] == project_id
+    assert receipt["duplicate"] is False
+    item = test_db.get(LoopItem, receipt["item_id"])
+    assert item is not None
+    assert item.title == "Unable to repair"
+    assert item.cloud_project_id == feedback_project.id
 
 
 def test_submit_feedback_reports_unavailable_channel_when_not_configured(
@@ -237,7 +416,43 @@ def test_submit_feedback_reports_unavailable_channel_when_project_is_missing(
     assert response.json()["detail"] == "反馈通道异常，请联系开发者"
 
 
+def test_archived_feedback_board_rejects_open_submission(
+    test_client: TestClient,
+    test_db: Session,
+    test_token: str,
+    feedback_project: CloudProject,
+    feedback_storage: FeedbackStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    feedback_project.status = "archived"
+    feedback_project.metadata_json = {
+        **feedback_project.metadata_json,
+        "feedback_reporters": {"mode": "authenticated"},
+    }
+    test_db.commit()
+    monkeypatch.setattr(
+        settings, "WEWORK_FEEDBACK_PROJECT_ID", str(feedback_project.id)
+    )
+
+    response = test_client.post(
+        "/api/v1/feedback",
+        headers={"Authorization": f"Bearer {test_token}"},
+        data=_feedback_form("WF-ARCHIVED", "Archived board"),
+        files={"bundle": ("feedback.zip", b"diagnostics", "application/zip")},
+    )
+
+    assert response.status_code == 503
+    assert (
+        not test_db.query(LoopItem)
+        .filter_by(cloud_project_id=feedback_project.id)
+        .first()
+    )
+    assert not feedback_storage.objects
+
+
+@pytest.mark.parametrize("signed_in", [False, True])
 def test_submit_feedback_uses_gitlab_issue_provider_and_uploads_bundle(
+    signed_in: bool,
     test_client: TestClient,
     test_db: Session,
     test_user: User,
@@ -286,8 +501,17 @@ def test_submit_feedback_uses_gitlab_issue_provider_and_uploads_bundle(
 
     monkeypatch.setattr(external_loop_item_provider, "attach_gitlab_upload", attach)
 
+    headers = {}
+    if signed_in:
+        reporter = User(user_name="reporter", password_hash="unused", is_active=True)
+        test_db.add(reporter)
+        test_db.commit()
+        token = create_access_token(data={"sub": reporter.user_name})
+        headers["Authorization"] = f"Bearer {token}"
+
     response = test_client.post(
         "/api/v1/feedback",
+        headers=headers,
         data=_feedback_form("WF-GITLAB", "GitLab feedback"),
         files={"bundle": ("feedback.zip", b"gitlab diagnostics", "application/zip")},
     )

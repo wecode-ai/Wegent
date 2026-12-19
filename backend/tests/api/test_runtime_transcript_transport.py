@@ -31,9 +31,10 @@ def test_http_transcript_response_preserves_transfer_envelope(monkeypatch):
     )
     app = FastAPI()
     app.include_router(runtime_work.router, prefix="/runtime-work")
+    app.include_router(runtime_work.reference_router, prefix="/runtime-work")
     app.dependency_overrides[runtime_work.get_db] = lambda: None
-    app.dependency_overrides[runtime_work.get_current_user] = lambda: SimpleNamespace(
-        id=7
+    app.dependency_overrides[runtime_work.get_runtime_control_account] = (
+        lambda: runtime_work.RuntimeAccount(SimpleNamespace(id=7), via_device_key=False)
     )
     request = {
         "deviceId": "device-1",

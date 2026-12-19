@@ -1,6 +1,6 @@
 import type { Root, RootContent } from 'hast'
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
-import { defaultRehypePlugins, type StreamdownProps } from 'streamdown'
+import type { StreamdownProps } from 'streamdown'
 
 // Sanitizers interpret Windows drive letters as URI schemes.
 const WINDOWS_DRIVE_PROTOCOLS = [...'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ']
@@ -33,7 +33,6 @@ function preserveTableMarkdown() {
 
 export function createTableMarkdownRehypePlugins(): StreamdownProps['rehypePlugins'] {
   return [
-    defaultRehypePlugins.raw,
     // Wework handles file and application links directly. Keep HTML sanitization,
     // but omit Streamdown's URL hardener, which blocks local paths and file URLs.
     [

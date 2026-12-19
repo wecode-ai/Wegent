@@ -12,6 +12,7 @@
 mod anthropic;
 mod chat;
 mod fork;
+mod gateway_credentials;
 mod harness_protocol;
 mod history;
 mod image_budget;
@@ -24,6 +25,8 @@ mod request_body;
 mod request_policy;
 pub mod retry_notifications;
 mod sse;
+mod text_generation;
+mod turn_listener;
 mod vision;
 mod websocket;
 
@@ -51,8 +54,11 @@ use crate::logging::log_executor_event;
 
 use super::{codex_responses_proxy_transform, HttpError};
 use fork::{codex_forked_from_thread_id, prepare_fork_request};
+pub use gateway_credentials::GatewayCredentials;
 pub use official_http::{official_http_route, OFFICIAL_HTTP_ROUTE};
 pub use request_policy::CodexRequestMode;
+pub use text_generation::{generate_text, TextGenerationError};
+pub use turn_listener::{model_proxy_router, shared_model_proxy_url, HarnessTurnRoute};
 
 pub const API_KEY: &str = "wework-local-router";
 pub const ROUTE: &str = "/v1/codex-router/responses";
@@ -124,13 +130,6 @@ where
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
 }
 
-pub fn harness_messages_route<S>() -> MethodRouter<S>
-where
-    S: Clone + Send + Sync + 'static,
-{
-    post(handle_harness_messages).layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct LocalModelProxyUpstream {
     pub base_url: String,
@@ -176,22 +175,31 @@ pub fn register_harness(route_scope: &str, mut upstream: LocalModelProxyUpstream
         .expect("local model proxy registry should not be poisoned");
     prune_registry(&mut registry);
     let token = registry
-        .tokens_by_scope
+        .harness_tokens_by_scope
         .get(route_scope)
+        .filter(|token| {
+            registry.routes.get(*token).is_none_or(|route| {
+                route.gateway_credentials.is_none()
+                    && !(route.active_references > 0 && route.require_text_only)
+            })
+        })
         .cloned()
         .unwrap_or_else(|| {
             let token = generate_registration_token(&registry);
             registry
-                .tokens_by_scope
+                .harness_tokens_by_scope
                 .insert(route_scope.to_owned(), token.clone());
             token
         });
     registry.routes.insert(
         token.clone(),
         RegisteredUpstream {
+            harness: true,
             upstream,
+            gateway_credentials: None,
             vision_sidecar: None,
             text_only: false,
+            require_text_only: false,
             history: Default::default(),
             thread_ids: HashSet::new(),
             last_routed_model: None,
@@ -225,14 +233,15 @@ struct ResponsesToolCapabilities {
 }
 
 impl LocalModelProxyUpstream {
-    fn resolved_request_url(&self) -> String {
+    pub fn resolved_request_url(&self) -> String {
         self.request_url.clone().unwrap_or_else(|| {
+            let base = self.base_url.trim_end_matches('/');
             let path = match self.api_format.as_str() {
                 "anthropic-messages" => "/messages",
                 "openai-chat-completions" => "/chat/completions",
                 _ => "/responses",
             };
-            format!("{}{path}", self.base_url.trim_end_matches('/'))
+            format!("{base}{path}")
         })
     }
 
@@ -332,17 +341,33 @@ pub fn upstream_from_model_config(
         .or_else(|| non_empty_string(model_config, "apiKey"))
         .or_else(|| non_empty_string(model_config, "auth_token"))
         .unwrap_or_default();
+    let cloud = model_config["wework_model_kind"] == "cloud";
+    let interface = model_config["wework_model_interface"]
+        .as_str()
+        .filter(|_| cloud);
+    let mut default_headers = header_pairs(model_config.get("default_headers"), cloud);
+    if let Some(interface) = interface {
+        default_headers.push(("X-Wegent-Model-Interface".to_owned(), interface.to_owned()));
+    }
+    if codex_request_mode == CodexRequestMode::Passthrough && cloud {
+        default_headers.push(("X-Wegent-Request-Mode".to_owned(), "passthrough".to_owned()));
+    }
+    let base_url = base_url.trim_end_matches('/').to_owned();
     Ok(Some(LocalModelProxyUpstream {
-        base_url: base_url.trim_end_matches('/').to_owned(),
         request_url: non_empty_string(model_config, "responses_url")
             .or_else(|| non_empty_string(model_config, "responsesUrl"))
             .or_else(|| non_empty_string(model_config, "request_url"))
-            .or_else(|| non_empty_string(model_config, "requestUrl")),
+            .or_else(|| non_empty_string(model_config, "requestUrl"))
+            .or_else(|| {
+                (interface.is_some() && base_url.ends_with("/api/runtime-work/llm-responses-proxy"))
+                    .then(|| format!("{base_url}/responses"))
+            }),
+        base_url,
         api_format,
         codex_request_mode,
         convert_custom_tools: non_empty_string(model_config, "tool_profile")
             .or_else(|| non_empty_string(model_config, "toolProfile"))
-            .map_or(true, |profile| !profile.eq_ignore_ascii_case("custom")),
+            .is_none_or(|profile| !profile.eq_ignore_ascii_case("custom")),
         native_tool_search: boolean_value(model_config, "native_tool_search")
             .or_else(|| boolean_value(model_config, "nativeToolSearch"))
             .unwrap_or(false),
@@ -350,7 +375,7 @@ pub fn upstream_from_model_config(
             .or_else(|| boolean_value(model_config, "nativeNamespaceTools"))
             .unwrap_or(false),
         api_key,
-        default_headers: header_pairs(model_config.get("default_headers")),
+        default_headers,
         proxy_url: model_config
             .get("proxy")
             .and_then(|proxy| {
@@ -412,10 +437,11 @@ fn boolean_value(value: &Value, key: &str) -> Option<bool> {
     value.get(key).and_then(Value::as_bool)
 }
 
-fn header_pairs(value: Option<&Value>) -> Vec<(String, String)> {
+fn header_pairs(value: Option<&Value>, cloud: bool) -> Vec<(String, String)> {
     match value {
         Some(Value::Object(headers)) => headers
             .iter()
+            .filter(|(key, _)| !cloud || !key.eq_ignore_ascii_case("x-wegent-model-interface"))
             .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
             .collect(),
         _ => Vec::new(),
@@ -436,8 +462,11 @@ pub struct VisionSidecarUpstream {
 
 #[derive(Debug, Clone)]
 struct RegisteredUpstream {
+    harness: bool,
     text_only: bool,
+    require_text_only: bool,
     upstream: LocalModelProxyUpstream,
+    gateway_credentials: Option<GatewayCredentials>,
     vision_sidecar: Option<VisionSidecarUpstream>,
     history: std::sync::Arc<history::CodexToolHistory>,
     thread_ids: HashSet<String>,
@@ -459,6 +488,7 @@ struct ModelRequestRouting {
 struct LocalModelProxyRegistry {
     routes: HashMap<String, RegisteredUpstream>,
     tokens_by_scope: HashMap<String, String>,
+    harness_tokens_by_scope: HashMap<String, String>,
 }
 
 const REGISTRY_IDLE_TTL: Duration = Duration::from_secs(60 * 60);
@@ -470,10 +500,24 @@ pub fn register(route_scope: &str, upstream: LocalModelProxyUpstream) -> String 
 
 pub fn register_with_vision_sidecar(
     route_scope: &str,
+    upstream: LocalModelProxyUpstream,
+    vision_sidecar: Option<VisionSidecarUpstream>,
+) -> String {
+    register_codex_route(route_scope, upstream, vision_sidecar, None)
+}
+
+pub fn register_codex_route(
+    route_scope: &str,
     mut upstream: LocalModelProxyUpstream,
     mut vision_sidecar: Option<VisionSidecarUpstream>,
+    gateway_credentials: Option<GatewayCredentials>,
 ) -> String {
     upstream.api_format = canonical_upstream_api_format(&upstream.api_format);
+    let gateway_credentials =
+        gateway_credentials.filter(|credentials| credentials.matches(&upstream));
+    if gateway_credentials.is_some() {
+        upstream.api_key.clear();
+    }
     apply_wework_headers(&mut upstream.default_headers);
     if let Some(sidecar) = &mut vision_sidecar {
         apply_wework_headers(&mut sidecar.default_headers);
@@ -491,7 +535,10 @@ pub fn register_with_vision_sidecar(
             "routing_model_id",
             upstream.routing_model_id.clone().unwrap_or_default(),
         ),
-        ("auth_present", (!upstream.api_key.is_empty()).to_string()),
+        (
+            "auth_present",
+            (gateway_credentials.is_some() || !upstream.api_key.is_empty()).to_string(),
+        ),
         (
             "default_headers",
             upstream.default_headers.len().to_string(),
@@ -504,6 +551,16 @@ pub fn register_with_vision_sidecar(
     let token = registry
         .tokens_by_scope
         .get(route_scope)
+        .filter(|token| {
+            // A route token cannot change the credential source of a concurrent turn.
+            registry.routes.get(*token).is_none_or(|route| {
+                match (&route.gateway_credentials, &gateway_credentials) {
+                    (Some(previous), Some(current)) => previous.same_connection(current),
+                    (None, None) => true,
+                    _ => false,
+                }
+            })
+        })
         .cloned()
         .unwrap_or_else(|| {
             let token = generate_registration_token(&registry);
@@ -512,6 +569,10 @@ pub fn register_with_vision_sidecar(
                 .insert(route_scope.to_owned(), token.clone());
             token
         });
+    let require_text_only = registry
+        .routes
+        .get(&token)
+        .is_some_and(|route| route.active_references > 0 && route.require_text_only);
     let active_references = registry
         .routes
         .get(&token)
@@ -542,9 +603,12 @@ pub fn register_with_vision_sidecar(
     registry.routes.insert(
         token.clone(),
         RegisteredUpstream {
+            harness: false,
             upstream,
+            gateway_credentials,
             vision_sidecar,
             text_only: false,
+            require_text_only,
             history,
             thread_ids,
             last_routed_model,
@@ -590,6 +654,17 @@ pub fn set_text_only(token: &str) {
     {
         route.text_only = true;
     }
+}
+
+/// Require text-only requests even when the selected provider uses Responses passthrough.
+pub fn require_text_only(token: &str) -> Result<(), String> {
+    let mut registry = registry().lock().expect("model registry lock");
+    let route = registry
+        .routes
+        .get_mut(token)
+        .ok_or_else(|| "Missing text-only model proxy route".to_owned())?;
+    route.require_text_only = true;
+    Ok(())
 }
 
 fn text_only_request(body: &[u8]) -> Result<Vec<u8>, HttpError> {
@@ -755,8 +830,16 @@ pub fn unregister_harness(token: &str) {
     let mut registry = registry()
         .lock()
         .expect("local model proxy registry should not be poisoned");
-    let removed = registry.routes.remove(token).is_some();
-    registry.tokens_by_scope.retain(|_, value| value != token);
+    let removed = registry
+        .routes
+        .get(token)
+        .is_some_and(|entry| entry.harness);
+    if removed {
+        registry.routes.remove(token);
+        registry
+            .harness_tokens_by_scope
+            .retain(|_, value| value != token);
+    }
     log_executor_event(
         "harness model proxy unregistered",
         &[
@@ -814,7 +897,8 @@ pub(super) async fn handle(headers: HeaderMap, body: Bytes) -> Result<Response, 
         status: StatusCode::UNAUTHORIZED,
         detail: "missing local model proxy token".to_owned(),
     })?;
-    handle_for_token(token, headers, body).await
+    let identity = request_thread_identity(&body);
+    handle_for_token(token, headers, body, identity).await
 }
 
 struct RequestThreadIdentity {
@@ -875,6 +959,7 @@ use handlers::bound_thread_token;
 use handlers::handle_bound_thread;
 #[cfg(test)]
 use handlers::handle_for_token;
+#[cfg(test)]
 use handlers::handle_harness_messages;
 pub(super) use handlers::handle_token_route;
 #[cfg(any(test, feature = "test-support"))]

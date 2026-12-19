@@ -149,22 +149,31 @@ def test_execution_callback_retains_shared_python_implementation() -> None:
     assert route.response_model is callback.CallbackResponse
 
 
-@pytest.mark.parametrize("method", ["GET", "POST"])
-def test_subscription_mcp_retains_python_owner(
-    method: str, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("method", "rust_owned"),
+    [
+        ("GET", True),
+        ("POST", True),
+        ("DELETE", False),
+        ("OPTIONS", False),
+        ("HEAD", False),
+    ],
+)
+def test_subscription_mcp_transport_ownership(
+    method: str, rust_owned: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from fastapi import FastAPI
 
     from app.core.config import settings
     from app.mcp_server.server import register_mcp_apps
 
-    assert (method, "/api/mcp/subscription/sse") not in _rust_owned_routes()
+    assert ((method, "/api/mcp/subscription/sse") in _rust_owned_routes()) is rust_owned
     monkeypatch.setattr(settings, "EXTERNAL_KNOWLEDGE_MCP_ENABLED", False)
     app = FastAPI()
     register_mcp_apps(app, "/api")
     mount = next(route for route in app.routes if route.path == "/api/mcp/subscription")
     transport = next(route for route in mount.app.routes if route.path == "/sse")
-    assert method in transport.methods
+    assert (method in transport.methods) is not rust_owned
 
 
 @pytest.mark.parametrize(
@@ -246,3 +255,9 @@ def test_external_knowledge_mount_file_is_not_selected_for_rust():
     assert route.methods == {"GET", "HEAD"}
     path = "/api/mcp/knowledge-external/documents/:document_id/file"
     assert ("GET", path) not in _rust_owned_routes()
+
+
+@pytest.mark.parametrize("suffix", ["chat-agents", "board-snapshot", "files"])
+def test_project_alias_keeps_python_ownership(suffix: str) -> None:
+    assert ("GET", "/v1/projects/{}/" + suffix) in PYTHON_ROUTES
+    assert ("GET", "/v1/cloud-projects/{}/" + suffix) not in PYTHON_ROUTES

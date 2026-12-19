@@ -5,6 +5,7 @@
 
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
 use wegent_backend_persistence::mysql_query::MysqlQuery;
+use wegent_backend_persistence::sql_support::quote_sql_literal;
 
 /// `IExternalEntityResolver.get_resource_ids_by_entity` step 1: the DISTINCT
 /// approved entity ids bound to one resource type (the candidate list passed
@@ -32,16 +33,16 @@ where
     struct Row {
         resource_members_entity_id: String,
     }
-    let rows: Vec<Row> = mysql
-        .fetch_all(
-            "SELECT DISTINCT resource_members.entity_id AS resource_members_entity_id \
-             FROM resource_members WHERE resource_members.resource_type = ? AND \
-             resource_members.entity_type = ? AND \
-             resource_members.entity_id IS NOT NULL AND \
-             resource_members.status = 'approved'",
-            (resource_type, entity_type),
-        )
-        .await?;
+    let statement = format!(
+        "SELECT DISTINCT resource_members.entity_id AS resource_members_entity_id \
+         FROM resource_members WHERE resource_members.resource_type = {} AND \
+         resource_members.entity_type = {} AND \
+         resource_members.entity_id IS NOT NULL AND \
+         resource_members.status = 'approved'",
+        quote_sql_literal(resource_type),
+        quote_sql_literal(entity_type),
+    );
+    let rows: Vec<Row> = mysql.fetch_all(statement, ()).await?;
     Ok(rows
         .into_iter()
         .map(|row| row.resource_members_entity_id)
@@ -78,22 +79,21 @@ where
     struct Row {
         resource_members_resource_id: i64,
     }
-    let placeholders = vec!["?"; matched_entity_ids.len()].join(", ");
-    let rows: Vec<Row> = mysql
-        .fetch_all(
-            format!(
-                "SELECT DISTINCT resource_members.resource_id AS \
-                 resource_members_resource_id FROM resource_members WHERE \
-                 resource_members.resource_type = ? AND resource_members.entity_type = \
-                 ? AND resource_members.entity_id IN ({placeholders}) AND \
-                 resource_members.status = 'approved'"
-            ),
-            std::iter::once(resource_type)
-                .chain(std::iter::once(entity_type))
-                .chain(matched_entity_ids.iter().map(String::as_str))
-                .collect::<Vec<&str>>(),
-        )
-        .await?;
+    let entity_literals = matched_entity_ids
+        .iter()
+        .map(|entity_id| quote_sql_literal(entity_id))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let statement = format!(
+        "SELECT DISTINCT resource_members.resource_id AS \
+         resource_members_resource_id FROM resource_members WHERE \
+         resource_members.resource_type = {} AND resource_members.entity_type = \
+         {} AND resource_members.entity_id IN ({entity_literals}) AND \
+         resource_members.status = 'approved'",
+        quote_sql_literal(resource_type),
+        quote_sql_literal(entity_type),
+    );
+    let rows: Vec<Row> = mysql.fetch_all(statement, ()).await?;
     Ok(rows
         .into_iter()
         .map(|row| row.resource_members_resource_id)

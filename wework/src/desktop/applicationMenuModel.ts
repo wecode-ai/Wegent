@@ -27,6 +27,7 @@ export const APPLICATION_MENU_ACTIONS = {
   newTaskTab: 'new-task-tab',
   newProjectSpaceTab: 'new-project-space-tab',
   closeTab: 'close-tab',
+  closeCurrent: 'close-current',
   openSearch: 'open-search',
   toggleSidebar: 'toggle-sidebar',
   toggleSidePanel: 'toggle-side-panel',
@@ -51,6 +52,7 @@ export type ApplicationMenuAction =
 export const APPLICATION_MENU_CAPABILITIES = {
   /** The active workspace tab can be closed (it is not fixed). */
   canCloseTab: 'canCloseTab',
+  feedback: 'feedback',
   /** The active surface is a task workspace. */
   taskSurface: 'taskSurface',
 } as const

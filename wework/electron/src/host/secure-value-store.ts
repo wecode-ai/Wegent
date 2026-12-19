@@ -18,7 +18,8 @@ export class SecureValueStore {
   private operation = Promise.resolve()
   constructor(
     private readonly dataDirectory: string,
-    private readonly protection: SecretProtection = systemSecretProtection
+    private readonly protection: SecretProtection = systemSecretProtection,
+    private readonly readOnly = false
   ) {}
 
   get(key: string): Promise<string | null> {
@@ -27,7 +28,7 @@ export class SecureValueStore {
       const values = await this.read()
       if (!Object.hasOwn(values, key)) return null
       const decrypted = await this.protection.decrypt(values[key])
-      if (decrypted.shouldReEncrypt) {
+      if (decrypted.shouldReEncrypt && !this.readOnly) {
         values[key] = await this.protection.encrypt(decrypted.result)
         await this.write(values)
       }
@@ -92,7 +93,7 @@ export class SecureValueStore {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
-    return this.importLegacyValues()
+    return this.readOnly ? Object.create(null) : this.importLegacyValues()
   }
 
   /** Publish the complete protected copy before leaving legacy files to the rollback host. */
@@ -134,6 +135,8 @@ export class SecureValueStore {
   }
 
   private async write(values: Record<string, string>): Promise<void> {
+    if (this.readOnly)
+      throw new Error('Saved credentials are read-only in model compatibility tests')
     const path = this.path()
     await mkdir(dirname(path), { recursive: true, mode: 0o700 })
     const temporary = `${path}.${randomUUID()}.tmp`

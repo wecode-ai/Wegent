@@ -1,3 +1,6 @@
+import { subscribeDesktopHostEvents } from '@/api/dsh/desktopHost'
+import { reconfigureLocalExecutor } from '@/desktop/localExecutor'
+import { isElectronRuntime } from '@/lib/runtime-environment'
 import {
   createLocalExecutorCloudService,
   type LocalExecutorCloudInput,
@@ -29,11 +32,25 @@ export function createLocalRuntimeStartupSource(enabled: boolean, slowStartupMs:
     else cloudService.dispose()
   }
   let resolve: StartupResolver | undefined
-  let prepareExecutor: (() => Promise<LocalRuntimeState | null>) | undefined
   let observing = false
   let generation = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let slowDeadline: number | undefined
+  let stopRestartListener: (() => void) | undefined
+  const ensureRestartListener = () => {
+    if (!enabled || stopRestartListener || !isElectronRuntime()) return
+    stopRestartListener = subscribeDesktopHostEvents(event => {
+      if (event.type !== 'executor.restarted' || !listeners.size) return
+      if (!cloudService.handleExecutorRestarted()) {
+        void reconfigureLocalExecutor().catch(error => {
+          console.warn(
+            '[LocalRuntime] Failed to reconfigure restarted runtime configuration',
+            error
+          )
+        })
+      }
+    })
+  }
   const publish = (patch: Partial<typeof snapshot>) => {
     snapshot = { ...snapshot, ...patch }
     synchronizeCloud()
@@ -56,32 +73,21 @@ export function createLocalRuntimeStartupSource(enabled: boolean, slowStartupMs:
     const next = await resolve()
     if (current !== generation || !listeners.size) return
     publish({ state: next })
-    if (next.phase === 'ready' && prepareExecutor) {
-      const prepare = prepareExecutor
-      // Publish the usable workbench before preparing recovery and default plugins.
-      queueMicrotask(() => {
-        if (current !== generation || !listeners.size) return
-        void prepare().then(failure => {
-          if (failure && current === generation && listeners.size) publish({ state: failure })
-        })
-      })
-    }
   }
   return {
     getSnapshot: () => snapshot,
     subscribe(
       listener: () => void,
       resolver: StartupResolver,
-      cloudInput?: LocalExecutorCloudInput,
-      prepare?: () => Promise<LocalRuntimeState | null>
+      cloudInput?: LocalExecutorCloudInput
     ) {
       resolve = resolver
-      prepareExecutor = prepare
       cloud = cloudInput
       listeners.add(listener)
       synchronizeCloud()
       if (enabled && !observing) {
         observing = true
+        ensureRestartListener()
         scheduleSlowWarning()
         void initialize()
       }
@@ -90,6 +96,8 @@ export function createLocalRuntimeStartupSource(enabled: boolean, slowStartupMs:
         queueMicrotask(() => {
           if (listeners.size) return
           observing = false
+          stopRestartListener?.()
+          stopRestartListener = undefined
           cloudService.dispose()
           generation += 1
           clearTimeout(timer)

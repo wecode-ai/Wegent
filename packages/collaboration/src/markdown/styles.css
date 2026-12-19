@@ -104,6 +104,10 @@
   padding: 2px 6px 2px 4px;
   cursor: pointer;
 }
+.composer-mention-link[data-composer-reference-kind="device"],
+.composer-mention-link[data-composer-reference-kind="project"] {
+  cursor: text;
+}
 .composer-mention-icon-slot {
   position: relative;
   display: inline-block;

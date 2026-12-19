@@ -8,10 +8,11 @@ use brz_mysql::{FromMysqlRow, Mysql, MysqlRow};
 use serde_json::json;
 
 use super::{
-    ProjectListRow, WorkspaceContext, collaboration_access, members, project_access_point_statement,
+    AccessSession, ProjectListRow, WorkspaceContext, collaboration_access, members,
+    project_access_point_statement,
 };
 use crate::ProjectState;
-use crate::auth::SessionUser;
+use crate::auth::RuntimeAccount;
 use crate::http_compat::FastApiError;
 
 /// `_parent_contexts`: the parent `CollaborationWorkspace` of every listed
@@ -138,6 +139,7 @@ pub async fn project_access_details<M: Mysql>(
     mysql: &M,
     project_id: i64,
     user_id: i32,
+    session: AccessSession,
 ) -> Result<Option<ProjectAccessRow>, brz_mysql::MysqlError> {
     // The source inlines the user and project ids into the statement, so it
     // carries no bind parameters.
@@ -153,7 +155,8 @@ pub async fn project_access_details<M: Mysql>(
     let workspace_id: Option<i64> = row.get("anon_1")?;
     let project = ProjectListRow::from_mysql_row(row)?;
     // `check` resolves permission provenance after the role query.
-    members::record_project_sources(mysql, project_id, user_id, workspace_id, user_id).await?;
+    members::record_project_sources(mysql, project_id, user_id, workspace_id, user_id, session)
+        .await?;
     Ok(Some(ProjectAccessRow { project, priority }))
 }
 
@@ -163,9 +166,11 @@ pub async fn project_access<M: Mysql>(
     project_id: i64,
     user_id: i32,
 ) -> Result<Option<(ProjectListRow, i64)>, brz_mysql::MysqlError> {
-    Ok(project_access_details(mysql, project_id, user_id)
-        .await?
-        .map(|access| (access.project, access.priority)))
+    Ok(
+        project_access_details(mysql, project_id, user_id, AccessSession::Request)
+            .await?
+            .map(|access| (access.project, access.priority)),
+    )
 }
 
 /// `workspace_id` query parameter (`Query(default=None)`): the optional parent
@@ -194,39 +199,36 @@ impl CloudProjectListQuery {
     }
 }
 
+// Catalog membership, project versions and archive state must reflect writes
+// that completed before this request, including permission revocations.
+async fn current_catalog<M: Mysql>(
+    mysql: &M,
+    user_id: i32,
+    workspace_id: Option<i64>,
+) -> brz_mysql::MysqlResult<Vec<collaboration_access::AuthorizedProject>> {
+    mysql
+        .with_transaction(async |mut tx| {
+            collaboration_access::authorized_projects_on(&mut tx, user_id, None, workspace_id).await
+        })
+        .await
+}
+
 /// GET /api/v1/cloud-projects: the cloud-projects free function, injecting
 /// the process-lifetime application state.
 #[brz_http_server::get("/api/v1/cloud-projects", group = project_coordination)]
 async fn list_cloud_projects(
     #[inject(state)] state: &ProjectState,
-    #[auth] current_user: SessionUser,
+    #[auth] current_user: RuntimeAccount,
     query: brz_http_server::Query<CloudProjectListQuery>,
 ) -> Result<collaboration_access::CollaborativeProjectList, FastApiError> {
-    cloud_projects(state, &current_user, &query).await
-}
-
-/// Handler body for `GET /api/v1/cloud-projects`.
-///
-/// Mirrors `app.api.endpoints.cloud_projects.list_cloud_projects` ->
-/// Resolve projects, effective roles, provenance and parent navigation in one read.
-async fn cloud_projects(
-    state: &ProjectState,
-    current_user: &SessionUser,
-    params: &CloudProjectListQuery,
-) -> Result<collaboration_access::CollaborativeProjectList, FastApiError> {
-    let workspace_id = params.validated()?;
-    let projects = collaboration_access::authorized_projects(
-        &state.mysql,
-        current_user.0.id,
-        None,
-        workspace_id,
-    )
-    .await
-    .map_err(internal_error)?;
+    let workspace_id = query.validated()?;
+    let projects = current_catalog(&state.mysql, current_user.id, workspace_id)
+        .await
+        .map_err(internal_error)?;
 
     let items = projects
         .iter()
-        .map(|project| project.response(current_user.0.id, &current_user.0.user_name))
+        .map(|project| project.response(current_user.id, &current_user.user_name))
         .collect();
 
     Ok(collaboration_access::CollaborativeProjectList { items })
@@ -238,13 +240,13 @@ async fn cloud_projects(
 async fn get_cloud_project(
     #[inject(state)] state: &ProjectState,
     project_id: &str,
-    #[auth] current_user: SessionUser,
+    #[auth] current_user: RuntimeAccount,
 ) -> Result<collaboration_access::CollaborativeProject, FastApiError> {
     cloud_project(
         &state.mysql,
         project_id,
-        current_user.0.id,
-        &current_user.0.user_name,
+        current_user.id,
+        &current_user.user_name,
     )
     .await
 }
@@ -279,13 +281,13 @@ async fn cloud_project<M: Mysql>(
     user_name: &str,
 ) -> Result<collaboration_access::CollaborativeProject, FastApiError> {
     let project_number = parse_project_id(project_id)?;
-    let project =
-        collaboration_access::authorized_projects(mysql, user_id, Some(project_number), None)
-            .await
-            .map_err(internal_error)?
-            .into_iter()
-            .next()
-            .ok_or_else(cloud_project_not_found)?;
+    let project = mysql
+        .with_transaction(async |mut tx| {
+            collaboration_access::authorized_project_on(&mut tx, user_id, project_number).await
+        })
+        .await
+        .map_err(internal_error)?
+        .ok_or_else(cloud_project_not_found)?;
     Ok(project.response(user_id, user_name))
 }
 
@@ -300,7 +302,16 @@ mod tests {
 
     #[tokio::test]
     async fn cp06_cp13_detail_uses_catalog_authorization_and_denies_missing_access() {
-        let mysql = crate::sql_test_support::KindQueryCapture::default();
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
+        let empty = |_: &str| (vec![("id", Value::I64(1))], vec![]);
+        let writer = MysqlRows::start_results(empty).await;
+        let replica = MysqlRows::start_results(empty).await;
+        let mysql = brz_mysql::MysqlService::connect_lazy_read_write_with_options(
+            &writer.url,
+            &replica.url,
+            brz_mysql::MysqlServiceOptions::default(),
+        )
+        .unwrap();
         let result = cloud_project(&mysql, "1001", 52, "historical-creator").await;
         let error = result
             .err()
@@ -308,13 +319,30 @@ mod tests {
         assert_eq!(error.status(), StatusCode::NOT_FOUND);
         assert_eq!(error.detail_message(), Some("Cloud project not found"));
 
-        let queries = mysql.queries();
-        assert_eq!(queries.len(), 1);
-        let expected = collaboration_access::access_sql(52, Some(1001), None)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert_eq!(queries[0].sql, expected);
+        assert!(
+            current_catalog(&mysql, 52, Some(42))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            replica.queries().is_empty(),
+            "replica may still grant access"
+        );
+        let queries = writer.queries();
+        assert_eq!(queries.len(), 2);
+        let normalize = |sql: &str| sql.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(
+            normalize(&queries[0]),
+            normalize(&collaboration_access::access_sql_for_project_ids(
+                52,
+                &[1001]
+            ))
+        );
+        assert_eq!(
+            normalize(&queries[1]),
+            normalize(&collaboration_access::access_sql(52, None, Some(42)))
+        );
     }
 
     #[tokio::test]

@@ -97,7 +97,7 @@ fn legacy_package_root(store: &Path, path: &Path) -> Result<PathBuf, ManagedPlug
     Ok(root)
 }
 
-fn plugin_digest(entry: &Value) -> Option<String> {
+pub(crate) fn plugin_digest(entry: &Value) -> Option<String> {
     let checksum = entry["checksum"].as_str()?;
     let digest = checksum.strip_prefix("sha256:").unwrap_or(checksum);
     (digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
@@ -156,6 +156,11 @@ pub(super) fn unavailable_plugin_summary(
         category: None,
         plugin_path: String::new(),
         default_prompt: None,
+        materialization: optional_trimmed_string(entry.get("materialization")),
+        author_source: entry
+            .get("author_source")
+            .filter(|source| source.is_object())
+            .cloned(),
         runtime_recovery_error: Some(
             optional_trimmed_string(entry.get("runtime_recovery_error"))
                 .unwrap_or_else(|| error.to_owned()),

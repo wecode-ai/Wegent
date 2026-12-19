@@ -13,7 +13,9 @@ channel from your team or the
 [latest Wegent Desktop Release](https://github.com/wecode-ai/Wegent/releases/latest).
 Launch Wework after installation.
 
-On first launch, Wework prepares its local runtime. Import an existing Codex configuration when prompted, or open **Settings → Models** later to sign in to Codex or add another model.
+On first launch, Wework prepares its local runtime. To use a Codex subscription, open **Settings → Personal → Models → Codex subscription → Manage account → Sign in** and complete sign-in in your browser. If the composer shows “No models available,” open the model picker and choose **Open model settings**.
+
+To use your own DeepSeek API key, open **Settings → Personal → Models → Add model**. Select **DeepSeek**, enter your key, and choose **Fetch models**. Select an available model such as `deepseek-flash`, test the connection, and choose **Add model** once the test passes. [Model settings](./user-guide/model-settings.md)
 
 If the initial privacy prompt appears, read the collection notice and choose **Allow sharing** or **Don't share**. Change this later under **Settings → General → Privacy**. Declining sharing does not prevent ordinary local tasks; enabling it is not a prerequisite for work.
 
@@ -21,10 +23,16 @@ If the initial privacy prompt appears, read the collection notice and choose **A
 
 1. Select **New task** in the sidebar.
 2. Choose an available model in the composer.
-3. Enter a focused request, such as “Explain this project's directory structure and how to run it locally.”
-4. Send the message and follow the execution.
+3. Enter “Reply with exactly Hello, world!”
+4. Send the message and check that the reply is `Hello, world!`.
 
 A conversation without a project uses a standalone workspace. Create a project first when AI needs to work on existing code.
+
+## Schedule a task for an assistant
+
+1. Open **My assistants**. If prompted to connect to the cloud service, select **Connect to cloud**, enter a Wegent Backend address that supports Wework authorization, and complete authorization.
+2. Select or create an assistant, then choose its execution device and model under **Manage assistant** and save.
+3. Open **Connections → Calendar** and add a one-time arrangement at a future local time. Enter “Reply with exactly Hello, world!” as the task and save it. After the scheduled time, open the corresponding work from the calendar run history and check the reply. [My assistants](./personal-stand-in.md)
 
 ## Open a local project
 

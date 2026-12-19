@@ -76,7 +76,6 @@ import type {
 } from '@/types/workbench'
 import type { ReactNode } from 'react'
 import type { RuntimeTaskStreamHandlers } from './runtimePaneMessages'
-import type { RuntimeTaskReminderState } from './runtimeTaskReminders'
 import type { WorkbenchServices } from './workbenchServices'
 
 export type ProjectMutationOptions = {
@@ -103,8 +102,32 @@ export type RefreshWorkLists = (options?: {
 
 export type ArchiveRuntimeConversationsResult = ArchiveRuntimeTaskResult
 
+export interface RuntimeAttachmentTransport {
+  attachmentIds: number[]
+  attachments: Attachment[]
+}
+
+export interface RuntimeTaskLaunchBatch {
+  attachmentsByDevice: Map<string, Promise<RuntimeAttachmentTransport>>
+  pluginUsageRecorded?: boolean
+  reconcile?: (address: RuntimeTaskAddress) => void
+}
+
+type RollbackTaskPreparation = () => void | Promise<void>
+
+export type RuntimeTaskPreparation =
+  | void
+  | RollbackTaskPreparation
+  | { executionDeviceId?: string; rollback: RollbackTaskPreparation }
+
 export interface SendCurrentInputOptions {
+  initialMessageSequence?: RuntimeTaskCreateRequest['initialMessageSequence']
+  prepareInitialMessageSequence?: (
+    deviceId: string
+  ) => Promise<NonNullable<RuntimeTaskCreateRequest['initialMessageSequence']>>
   forceNewTask?: boolean
+  openInMainPane?: boolean
+  launchBatch?: RuntimeTaskLaunchBatch
   attachments?: Attachment[]
   preserveAttachments?: boolean
   runtime?: RuntimeName
@@ -125,7 +148,7 @@ export interface SendCurrentInputOptions {
   onRuntimeTaskOptimisticRemoved?: (address: RuntimeTaskAddress) => void
   prepareRuntimeTask?: (
     address: RuntimeTaskAddress
-  ) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>
+  ) => RuntimeTaskPreparation | Promise<RuntimeTaskPreparation>
   additionalContext?: RuntimeAdditionalContext
   cloudProjectId?: string
   origin?: RuntimeTaskCreateRequest['origin']
@@ -133,13 +156,18 @@ export interface SendCurrentInputOptions {
 }
 
 export interface CreateTemporaryRuntimeTaskOptions {
+  additionalContext?: RuntimeAdditionalContext
   project?: ProjectWithTasks | null
   source?: RuntimeTaskAddress | null
+  executionModel?: Pick<RuntimeSendRequest, 'modelId' | 'modelType' | 'modelOptions'>
   attachments?: Attachment[]
   optimisticUserMessage?: WorkbenchMessage & { role: 'user' }
   onError?: (error: string) => void
   onRuntimeTaskOptimisticOpen?: SendCurrentInputOptions['onRuntimeTaskOptimisticOpen']
 }
+
+export type ProjectRuntimeTaskDraft = Omit<RuntimeTaskCreateRequest, 'runtime'> &
+  Partial<Pick<RuntimeTaskCreateRequest, 'runtime'>>
 
 export interface CreateProjectRuntimeTaskOptions {
   wegentTeamId?: number
@@ -147,7 +175,7 @@ export interface CreateProjectRuntimeTaskOptions {
   /** Select a project workspace without mutating the global workbench
    * selection, for embedded project-space composers. */
   deviceWorkspaceId?: number | null
-  taskRequest?: RuntimeTaskCreateRequest | null
+  taskRequest?: ProjectRuntimeTaskDraft | null
   /** Override the globally selected project execution strategy. Pass null to
    * bind the task to the selected project's main workspace. */
   workspaceExecution?: RuntimeTaskCreateRequest['execution'] | null
@@ -208,6 +236,7 @@ export interface RuntimePaneGuidanceResult {
 }
 
 export interface RuntimeTaskModelSelectionControls {
+  fixedModelName?: string
   /** Whether the conversation's persisted selection has been loaded, even when it has none. */
   selectionResolved: boolean
   /** Whether the resolved selection can be used to send, i.e. its model is available. */
@@ -219,13 +248,18 @@ export interface RuntimeTaskModelSelectionControls {
   selectedModelOptions: ModelOptions
 }
 
+export interface BlankPaneModelSelectionControls {
+  selectionReady: boolean
+  selectedModel: UnifiedModel | null
+  selectedModelOptions: ModelOptions
+}
+
 export interface WorkbenchContextValue {
   services: WorkbenchServices
   workspaceTabId?: string
   state: WorkbenchState
   isStartupReady: boolean
   workspaceFileApi: WorkspaceFileApi
-  runtimeTaskReminders: RuntimeTaskReminderState
   cloudWorkStatus: CloudWorkStatus
   projectChat: {
     scopeKey: string
@@ -279,6 +313,27 @@ export interface WorkbenchContextValue {
       address: RuntimeTaskAddress,
       optionId: string,
       value: string
+    ) => void
+    resolveBlankPaneModelSelection?: (
+      scopeKey: string,
+      projectId?: number | null
+    ) => BlankPaneModelSelectionControls
+    setBlankPaneSelectedModel?: (
+      scopeKey: string,
+      model: UnifiedModel | null,
+      projectId?: number | null
+    ) => void
+    setBlankPaneSelectedModelAndOptions?: (
+      scopeKey: string,
+      model: UnifiedModel,
+      options: ModelOptions,
+      projectId?: number | null
+    ) => void
+    setBlankPaneSelectedModelOption?: (
+      scopeKey: string,
+      optionId: string,
+      value: string,
+      projectId?: number | null
     ) => void
     onBlockedModelSelect: (model: UnifiedModel, message?: string) => void
     setInput: (value: string) => void
@@ -335,10 +390,10 @@ export interface WorkbenchContextValue {
     projectRoots?: string[],
     launchOptions?: WorkbenchWorkspaceLaunchOptions
   ) => Promise<void>
-  startNewChat: () => void
+  startNewChat: (options?: import('@/lib/workbenchComposerFocus').NewWorkbenchChatOptions) => void
   startNewSkillChat: (
     skillNames: string[],
-    options?: { allowLocalSkills?: boolean }
+    options?: { allowLocalSkills?: boolean; initialText?: string }
   ) => Promise<boolean>
   startStandaloneChat: () => void
   startNewProjectChat: (projectId: number) => void
@@ -350,7 +405,8 @@ export interface WorkbenchContextValue {
   loadRuntimeTranscriptForPane: RuntimeTranscriptLoader
   searchRuntimeTranscriptForPane: (
     address: RuntimeTaskAddress,
-    query: string
+    query: string,
+    options?: { outcomeOnly?: boolean }
   ) => Promise<RuntimeTranscriptSearchResponse>
   subscribeRuntimeTaskStream: (
     address: RuntimeTaskAddress,
@@ -397,7 +453,7 @@ export interface WorkbenchContextValue {
     address: RuntimeTaskAddress
   ) => Promise<RuntimeTaskIMNotificationSubscriptionResponse>
   refreshWorkLists: RefreshWorkLists
-  refreshDevices: () => Promise<void>
+  refreshDevices: (options?: { cloudOnly?: boolean }) => Promise<void>
   upgradeDevice: (deviceId: string) => Promise<void>
   createProject: (
     data: CreateProjectRequest,
@@ -540,7 +596,7 @@ export type WorkbenchPaneState = Pick<
 
 export type WorkbenchPaneContextValue = Omit<
   WorkbenchContextValue,
-  'state' | 'cloudWorkStatus' | 'runtimeTaskReminders' | 'updateUserPreferences'
+  'state' | 'cloudWorkStatus' | 'updateUserPreferences'
 > & {
   state: WorkbenchPaneState
 }

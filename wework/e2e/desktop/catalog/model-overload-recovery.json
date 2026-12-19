@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 151000,
   "scenario": "./scenarios/goal-overload-recovery.scenario.mjs",
   "scenarioOnly": true,

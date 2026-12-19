@@ -1,9 +1,52 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 5213,
+      "max": 7820
+    },
+    "mysqlRowsExamined": {
+      "expected": 2333,
+      "max": 3500
+    },
+    "redisCommands": {
+      "expected": 43534,
+      "max": 65301
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 43700,
   "scenario": "./scenarios/stand-in-cloud-device.scenario.mjs",
   "scenarioOnly": true,
-  "paths": ["wework/e2e/desktop/modules/stand-in-instance-flows.mjs"],
+  "paths": [
+    "wework/e2e/desktop/modules/stand-in-proposal-regression.mjs",
+    "wework/e2e/desktop/modules/stand-in-cloud-memory.mjs",
+    "wework/e2e/desktop/modules/stand-in-memory-context.mjs",
+    "wework/e2e/desktop/modules/stand-in-cloud-storage.mjs",
+    "wework/e2e/desktop/modules/cloud-team-conversation.mjs",
+    "wework/e2e/desktop/modules/stand-in-cloud-dingtalk-story.mjs",
+    "wework/e2e/desktop/modules/stand-in-dingtalk-fixture.mjs",
+    "wework/e2e/desktop/scenarios/stand-in-welcome.scenario.mjs",
+    "wework/e2e/desktop/modules/stand-in-cloud-dingtalk.mjs",
+    "wework/e2e/desktop/modules/stand-in-cloud-email.mjs",
+    "wework/e2e/desktop/modules/stand-in-cloud-cold-start.mjs",
+    "wework/dsh/connection-dingtalk/**",
+    "wework/e2e/desktop/modules/stand-in-instance-flows.mjs",
+    "wework/e2e/desktop/modules/stand-in-cloud-peer-client.mjs",
+    "wework/e2e/desktop/modules/stand-in-retirement-recovery.mjs",
+    "wework/e2e/desktop/scenarios/stand-in-list-confirmation.scenario.mjs",
+    "executor/scripts/local_executor_install.sh",
+    "backend/app/services/device/remote_device_startup.py",
+    ".github/scripts/package-executor-runtime.sh",
+    ".github/scripts/package-executor-runtime-linux-amd64.sh",
+    ".github/scripts/prepare-executor-dws.sh",
+    ".github/scripts/prepare-executor-dws-linux-amd64.sh"
+  ],
   "ci": {
-    "cloud": { "order": 43500, "shard": 4, "position": 8000 }
+    "cloud": {
+      "order": 43500,
+      "shard": 4,
+      "position": 8000
+    }
   }
 }

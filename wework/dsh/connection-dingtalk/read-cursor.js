@@ -41,9 +41,10 @@ export function createReadCursor(now = Date.now) {
           !Number.isFinite(Date.parse(state.start)) ||
           !Number.isFinite(Date.parse(state.end)) ||
           (state.training
-            ? typeof state.nativeCursor !== 'string' ||
-              !state.nativeCursor ||
-              typeof state.conversationId !== 'string' ||
+            ? (source.kind === 'group' && source.collectionKey !== 'all-messages'
+                ? typeof state.nativeCursor !== 'string' || !state.nativeCursor
+                : !Number.isFinite(Date.parse(state.time)) ||
+                  typeof state.conversationId !== 'string') ||
               (input.trainingUntil !== undefined &&
                 Date.parse(input.trainingUntil) !== Date.parse(state.end))
             : !Number.isFinite(Date.parse(state.time)) || input.trainingUntil !== undefined) ||

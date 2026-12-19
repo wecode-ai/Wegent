@@ -1,5 +1,7 @@
 {
+  "resourceBudget": "local",
   "order": 133000,
+  "paths": ["wework/e2e/desktop/modules/late-bound-issue-flow.mjs"],
   "ci": {
     "core": {
       "order": 83000,

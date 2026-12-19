@@ -35,6 +35,7 @@ use base64::Engine as _;
 use brz_json::adapters::python_truthy;
 use brz_redis::Redis as _;
 use serde_json::{Map, Value, json};
+use wegent_socket_events::callback_sequencer::is_role_verification_method;
 
 use crate::RuntimeWorkState;
 use crate::auth::SessionUser;
@@ -54,6 +55,7 @@ use crate::socketio_emit::{SOCKETIO_CHANNEL, emit_message_with_callback};
 #[derive(Clone, Copy)]
 pub struct RuntimeRpcServices<'a> {
     pub redis: Option<&'a brz_redis::RedisService>,
+    pub publish_redis: Option<&'a brz_redis::RedisService>,
     pub socketio_rpc: Option<&'a crate::socketio_rpc::SocketIoRpc>,
 }
 
@@ -61,6 +63,7 @@ impl<'a> From<&'a wegent_devices::DevicesState> for RuntimeRpcServices<'a> {
     fn from(state: &'a wegent_devices::DevicesState) -> Self {
         Self {
             redis: state.redis.as_ref(),
+            publish_redis: state.socketio_publisher(),
             socketio_rpc: state.socketio_rpc.as_deref(),
         }
     }
@@ -328,9 +331,10 @@ pub async fn call_runtime_method_envelope(
     state: RuntimeRpcServices<'_>,
     user_id: i64,
     socket_id: &str,
-    request: Value,
+    mut request: Value,
     timeout_seconds: u64,
 ) -> Result<Value, RuntimeCallError> {
+    stamp_request_id(&mut request);
     let deadline = Duration::from_secs(timeout_seconds + SOCKET_ACK_GRACE_SECONDS);
     let ack = call_runtime_envelope(
         state,
@@ -342,6 +346,17 @@ pub async fn call_runtime_method_envelope(
     )
     .await?;
     decode_runtime_rpc_response(ack).map_err(|_| RuntimeCallError::Decode)
+}
+
+/// `runtime_rpc_service.call`'s `request["request_id"] = uuid4().hex`, stamped
+/// after every method-specific envelope field.
+fn stamp_request_id(request: &mut Value) {
+    if let Value::Object(object) = request {
+        object.insert(
+            "request_id".to_string(),
+            Value::String(crate::socketio_emit::uuid4_hex()),
+        );
+    }
 }
 
 /// The transport half of one `sio.call(event, envelope, to=socket_id,
@@ -391,6 +406,7 @@ async fn call_runtime_envelope(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn call_socketio_event(
     state: RuntimeRpcServices<'_>,
     user_id: i64,
@@ -406,27 +422,38 @@ pub async fn call_socketio_event(
             "socketio_rpc_unavailable".to_string(),
         ));
     };
-    let Some(redis) = state.redis else {
+    let Some(redis) = state.publish_redis else {
         return Err(RuntimeCallError::Unavailable(
             "socketio_rpc_unavailable".to_string(),
         ));
     };
-    let call = rpc.begin(socket_id, namespace).map_err(|error| {
-        tracing::warn!(%error, user_id, method, "runtime RPC callback registration failed");
-        RuntimeCallError::Unavailable("socketio_rpc_unavailable".to_string())
-    })?;
+    // `sio.call` mirrors the Source adapter, which ignores the
+    // `runtime_peer_closed` advisory it does not understand, so this dispatch
+    // keeps waiting for the device acknowledgement or its own timeout instead
+    // of failing fast when the peer closes.
+    let call = rpc
+        .begin_ignoring_peer_close(socket_id, namespace)
+        .map_err(|error| {
+            tracing::warn!(%error, user_id, method, "runtime RPC callback registration failed");
+            RuntimeCallError::Unavailable("socketio_rpc_unavailable".to_string())
+        })?;
     // The callback sequencer orders the ACK -> callback publishes behind the
     // earlier calls this process issued and still awaits. Register the exact
     // identity and this call's own acknowledgement budget at the allocation
     // point, so the sequencer waits for it only as long as the call itself can
-    // still be acknowledged, never for a guessed missing id.
-    rpc.in_flight().register(
-        crate::socketio_emit::host_id(),
-        namespace,
-        socket_id,
-        call.id(),
-        tokio::time::Instant::now() + wait,
-    );
+    // still be acknowledged, never for a guessed missing id. Capability sync
+    // callbacks are unordered and must not leave entries in this registry.
+    if event != "device:sync_capabilities"
+        && (event != RUNTIME_RPC_EVENT || !is_role_verification_method(&method))
+    {
+        rpc.in_flight().register(
+            crate::socketio_emit::host_id(),
+            namespace,
+            socket_id,
+            call.id(),
+            tokio::time::Instant::now() + wait,
+        );
+    }
     let data = python_dumps(&Value::Array(vec![request]));
     let message = emit_message_with_callback(
         event,
@@ -441,7 +468,8 @@ pub async fn call_socketio_event(
             "socketio_rpc_unavailable".to_string(),
         ));
     }
-    match call.wait(wait).await {
+    let outcome = call.wait(wait).await;
+    match outcome {
         Ok(args) => Ok(ack_argument(args)),
         Err(crate::socketio_rpc::RpcError::Timeout) => Err(RuntimeCallError::Timeout),
         Err(error) => {
@@ -539,6 +567,28 @@ mod tests {
 
     fn map(value: Value) -> Map<String, Value> {
         value.as_object().expect("object").clone()
+    }
+
+    #[test]
+    fn rpc_envelopes_carry_a_fresh_uuid4_request_id() {
+        // `runtime_rpc_service.call` stamps `request_id` after the payload.
+        let mut request = json!({"method": "runtime.tasks.transcript", "payload": {}});
+        stamp_request_id(&mut request);
+        let id = request["request_id"]
+            .as_str()
+            .expect("request_id is a string");
+        assert_eq!(id.len(), 32);
+        assert!(id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(id.chars().nth(12), Some('4'));
+        assert!(matches!(id.chars().nth(16), Some('8' | '9' | 'a' | 'b')));
+        let last_key = request
+            .as_object()
+            .and_then(|object| object.keys().next_back())
+            .map(String::as_str);
+        assert_eq!(last_key, Some("request_id"));
+        let mut other = json!({"method": "m", "payload": {}});
+        stamp_request_id(&mut other);
+        assert_ne!(other["request_id"], request["request_id"]);
     }
 
     fn task(value: Value) -> LocalTaskSummary {

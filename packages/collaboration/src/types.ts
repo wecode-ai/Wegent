@@ -6,6 +6,7 @@ import type { ComponentType, ReactNode } from "react";
 import type { ProjectSettingsPagesProps } from "./project-manage/ProjectSettingsPages";
 import type { ProjectAgentConfigurationHost } from "./project-agent-config/types";
 import type { ProjectCreateHostAdapter } from "./project-create/types";
+import type { DialogSurfaceProps } from "./controls/DialogSurface";
 
 export type CollaborationProjectId = string;
 
@@ -98,6 +99,7 @@ export interface CollaborationProject {
     show_tags: boolean;
     show_date: boolean;
   };
+  leader_agent_id?: string | null;
   collaboration_groups?: CollaborationGroup[];
   automatic_processing_rules?: import("./ports/SharedWorkspaceApi").WorkspaceAutomationRule[];
   created_by_user_id: number;
@@ -105,6 +107,7 @@ export interface CollaborationProject {
   current_user_name?: string;
   access_role?: CollaborationRole;
   public_access?: { role: "Viewer" } | null;
+  feedback_reporters?: import("./project-manage/types").FeedbackReporterScope | null;
   default_issue_security?: "open" | "related";
   visibility?: CollaborationProjectVisibility;
   status: string;
@@ -124,7 +127,20 @@ export type BackendCollaborationProject = CollaborationProject & {
   access_role: CollaborationRole;
 };
 
+export interface IssueCoordination {
+  waitingForMembers?: boolean;
+  assignments?: { assignmentId: string; assigneeId: string; assigneeType: "human" | "agent"; status: string }[];
+  dispatchId: string;
+  roundId: string;
+  canCoordinate: boolean;
+  leader: CollaborationGroupMember;
+  members: CollaborationGroupMember[];
+  stages: CollaborationGroupStage[];
+}
+
 export interface CollaborationIssue {
+  detail_loaded?: boolean;
+  coordination?: IssueCoordination | null;
   resource_participants?: Array<{
     kind: "agent" | "group";
     id: number;
@@ -330,6 +346,17 @@ export interface CollaborationExecutionEnvironment {
 }
 
 export interface CollaborationOwnedAgent extends CollaborationAgent {
+  technicalName?: string
+  example?: string;
+  capabilityDescription?: string;
+  category?: string;
+  completedTasks30d?: number;
+  hasFixedDevice?: boolean;
+  hasFixedModel?: boolean;
+  canDelegate?: boolean;
+  canMaintain?: boolean;
+  shared?: boolean;
+  workspaceIds?: string[];
   can_edit?: boolean;
   location?: "local" | "cloud";
   version?: number;
@@ -343,11 +370,13 @@ export interface CollaborationOwnedAgent extends CollaborationAgent {
 }
 
 export interface CollaborationPlatformResources {
+  unavailableSource?: "local" | "cloud";
   agents: CollaborationOwnedAgent[];
   execution_environments: CollaborationExecutionEnvironment[];
 }
 
 export interface CollaborationGroupMember {
+  model_override?: import('./agent-form/runnerRouting').RunnerModelIdentity
   kind: "human" | "agent";
   id: string;
   /** Display name persisted with the roster so managers can resolve @names. */
@@ -363,6 +392,8 @@ export interface CollaborationGroupStage {
 }
 
 export interface CollaborationGroup {
+  binding_required?: boolean;
+  personal_team_managed?: boolean;
   id: string;
   workspace_id: string;
   owner_type: "workspace" | "project";
@@ -407,6 +438,7 @@ export interface SharedIssueAssignmentHistoryEntry {
   to_id: string | null;
   to_name?: string | null;
   action: "assign" | "reassign" | "unassign";
+  redeliver?: boolean;
   at: string;
 }
 
@@ -573,8 +605,8 @@ export type ProjectSettingsSectionId =
   | "project"
   | "agents"
   | "members"
-  | "groups"
   | "environments"
+  | "workbenches"
   | "automatic-processing";
 
 export interface CollaborationLocation {
@@ -585,7 +617,14 @@ export interface CollaborationLocation {
   projectSettingsSection?: ProjectSettingsSectionId | null;
 }
 
+export type IssueCreateDialogOptions = Pick<
+  DialogSurfaceProps,
+  "suspended" | "persistentElements"
+>;
+
 export interface CollaborationHostAdapter {
+  onInvitedIssueViewed?(): void;
+  workbenchSettings?: { label: string; content: ReactNode };
   settingsPages?: ComponentType<ProjectSettingsPagesProps>;
   capabilities: CollaborationCapabilities;
   defaultAssistant?: CollaborationDefaultAssistant;
@@ -601,6 +640,7 @@ export interface CollaborationHostAdapter {
     namespace: string;
   };
   projectCreate?: ProjectCreateHostAdapter;
+  issueCreateDialog?: IssueCreateDialogOptions;
   renderBoardToolbarAction?(project: CollaborationProject): ReactNode;
   renderProjectHeaderAction?(project: CollaborationProject): ReactNode;
   projectActions?: Array<{

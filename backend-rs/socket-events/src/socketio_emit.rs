@@ -11,27 +11,49 @@
 //! through it reproduces the same publish so the running server (and the other
 //! workers bound to the same Redis adapter) deliver the event to its rooms.
 
-use std::sync::OnceLock;
+use std::{sync::OnceLock, time::Duration};
 
 /// The manager's channel (`AsyncRedisManager` default).
 pub const SOCKETIO_CHANNEL: &str = "socketio";
+/// The device capability API's acknowledgement budget.
+pub const CAPABILITY_SYNC_ACK_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// `AsyncPubSubManager.host_id`: a process-lifetime `uuid.uuid4().hex`.
 ///
 /// `uuid4()` draws 16 random bytes and forces the UUID v4 version and RFC 4122
 /// variant bits; `.hex` renders them as 32 lowercase hex characters. The value
 /// is random per process, so it cannot match a recorded value; the message
-/// shape and channel are what a publish preserves. It is shared by every
-/// migrated emit so one process keeps a single manager identity.
+/// shape and channel are what a publish preserves. The server manager shares
+/// this identity across its emits. Write-only managers own separate identities.
 pub fn host_id() -> &'static str {
     static HOST_ID: OnceLock<String> = OnceLock::new();
-    HOST_ID.get_or_init(|| {
-        let mut bytes = [0u8; 16];
-        getrandom::getrandom(&mut bytes).expect("OS randomness is available");
-        bytes[6] = (bytes[6] & 0x0f) | 0x40;
-        bytes[8] = (bytes[8] & 0x3f) | 0x80;
-        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-    })
+    HOST_ID.get_or_init(uuid4_hex)
+}
+
+enum Origin<'a> {
+    Server,
+    LocalDispatch,
+    WriteOnly(&'a str),
+}
+
+/// A separate Redis publisher has no local sockets. The subscribed server
+/// must receive this frame even when both managers run in the same process.
+pub fn emit_from_writer(
+    writer_id: &str,
+    event: &str,
+    data: &str,
+    namespace: &str,
+    room: &str,
+) -> String {
+    emit_message_envelope(
+        event,
+        data,
+        namespace,
+        room,
+        "null",
+        "null",
+        Origin::WriteOnly(writer_id),
+    )
 }
 
 /// `AsyncPubSubManager.emit`'s queued message, serialized exactly like
@@ -54,7 +76,35 @@ pub fn emit_message_with_callback(
         Some((sid, id)) => format!("[\"{sid}\", \"{namespace}\", {id}]"),
         None => "null".to_string(),
     };
-    emit_message_with_skip_sid(event, data, namespace, room, "null", callback)
+    emit_message_envelope(
+        event,
+        data,
+        namespace,
+        room,
+        "null",
+        &callback,
+        Origin::Server,
+    )
+}
+
+/// Publish a call that the sender already dispatches through its own socket.
+pub fn emit_message_after_local_dispatch(
+    event: &str,
+    data: &str,
+    namespace: &str,
+    socket_id: &str,
+    callback_id: u64,
+) -> String {
+    let callback = format!("[\"{socket_id}\", \"{namespace}\", {callback_id}]");
+    emit_message_envelope(
+        event,
+        data,
+        namespace,
+        socket_id,
+        "null",
+        &callback,
+        Origin::LocalDispatch,
+    )
 }
 
 /// `AsyncPubSubManager.emit` with `skip_sid` set to one connection id.
@@ -73,23 +123,37 @@ pub fn emit_message_skipping(
         Some(sid) => format!("\"{sid}\""),
         None => "null".to_string(),
     };
-    emit_message_with_skip_sid(event, data, namespace, room, &skip_sid, "null".to_string())
+    emit_message_envelope(
+        event,
+        data,
+        namespace,
+        room,
+        &skip_sid,
+        "null",
+        Origin::Server,
+    )
 }
 
 /// The shared message envelope with the rendered `skip_sid` and `callback`.
-fn emit_message_with_skip_sid(
+fn emit_message_envelope(
     event: &str,
     data: &str,
     namespace: &str,
     room: &str,
     skip_sid: &str,
-    callback: String,
+    callback: &str,
+    origin: Origin<'_>,
 ) -> String {
+    let (sender, dispatch) = match origin {
+        Origin::Server => (host_id(), ""),
+        Origin::LocalDispatch => (host_id(), ", \"local_dispatch\": true"),
+        Origin::WriteOnly(writer_id) => (writer_id, ""),
+    };
     format!(
         "{{\"method\": \"emit\", \"event\": \"{event}\", \"data\": {data}, \"binary\": false, \
          \"namespace\": \"{namespace}\", \"room\": \"{room}\", \"skip_sid\": {skip_sid}, \
-         \"callback\": {callback}, \"host_id\": \"{}\"}}",
-        host_id()
+         \"callback\": {callback}, \"host_id\": \"{}\"{dispatch}}}",
+        sender
     )
 }
 
@@ -119,6 +183,16 @@ pub fn device_execution_message(
 
 /// `uuid.uuid4().hex`, freshly generated for one direct publish.
 fn fresh_host_id() -> String {
+    uuid4_hex()
+}
+
+/// `uuid.uuid4().hex`: 16 random bytes with the v4 version and RFC 4122
+/// variant bits forced, rendered as 32 lowercase hex characters.
+///
+/// The source stamps a fresh `request_id = uuid4().hex` on every
+/// `runtime_rpc_service.call` request envelope, so the target needs the same
+/// generator for that field.
+pub fn uuid4_hex() -> String {
     let mut bytes = [0u8; 16];
     getrandom::getrandom(&mut bytes).expect("OS randomness is available");
     bytes[6] = (bytes[6] & 0x0f) | 0x40;

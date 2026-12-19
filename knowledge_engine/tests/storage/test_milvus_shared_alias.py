@@ -12,14 +12,55 @@ fails with "should create connection first".
 """
 
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from typing import Any, Callable, Dict, List, Optional
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from llama_index.core.schema import TextNode
 from milvus_contract_stubs import parent_insert_request
 
-from knowledge_engine.storage.milvus_backend import MilvusBackend
+from knowledge_engine.storage.milvus_backend import (
+    LazyAsyncMilvusVectorStore,
+    MilvusBackend,
+)
+
+
+def test_milvus_stores_initialize_concurrently_without_patching_sdk(monkeypatch):
+    import llama_index.vector_stores.milvus.base as sdk
+
+    barrier = Barrier(2, timeout=3)
+    async_client = MagicMock(side_effect=AssertionError("async client is lazy"))
+    monkeypatch.setattr(sdk, "AsyncMilvusClient", async_client)
+    monkeypatch.setattr(sdk, "Collection", MagicMock())
+
+    def create_client(**options):
+        def list_collections(**kwargs):
+            assert sdk.AsyncMilvusClient is async_client
+            barrier.wait()
+            return ["shared"]
+
+        client = MagicMock(_using=options["uri"])
+        client.list_collections.side_effect = list_collections
+        client.list_indexes.return_value = ["embedding"]
+        return client
+
+    monkeypatch.setattr(sdk, "MilvusClient", create_client)
+    with ThreadPoolExecutor(2) as pool:
+        stores = list(
+            pool.map(
+                lambda uri: LazyAsyncMilvusVectorStore(
+                    uri=uri, collection_name="shared", dim=2, timeout=1
+                ),
+                ["http://first", "http://second"],
+            )
+        )
+    assert [store.client._using for store in stores] == [
+        "http://first",
+        "http://second",
+    ]
+    async_client.assert_not_called()
 
 
 class SharedAliasRegistry:

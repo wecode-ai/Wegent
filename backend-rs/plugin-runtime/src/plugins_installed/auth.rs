@@ -26,7 +26,7 @@ use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
 use jsonwebtoken::Algorithm;
 use sha2::{Digest, Sha256};
 
-use crate::user_reader::{USER_BY_ID_QUERY, USER_BY_NAME_QUERY, UserRecord};
+use crate::user_reader::{USER_BY_NAME_QUERY, UserRecord};
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 /// Source `OAuth2PasswordBearer.make_not_authenticated_error`.
@@ -40,6 +40,7 @@ pub(crate) const INVALID_API_KEY_DETAIL: &str = "Invalid or expired API key";
 
 /// `API_KEY_PREFIX` (`app/core/auth_utils.py`).
 const API_KEY_PREFIX: &str = "wg-";
+const INVALID_SYNC_QUERY: &str = "invalid_sync_query";
 /// `KEY_TYPE_PERSONAL` (`app/models/api_key.py`).
 const KEY_TYPE_PERSONAL: &str = "personal";
 /// `api_keys` columns of SQLAlchemy's `db.query(APIKey)` projection.
@@ -179,8 +180,15 @@ impl brz_http_server::Authenticator<SyncDeviceUser> for crate::auth::AppAuthenti
         // `_get_plugin_sync_user` binds `reconcile` from the same query string
         // the endpoint declares, so the dependency sees the flag before the
         // handler runs.
-        let reconcile = query_bool(request.query(), "reconcile");
-        if reconcile
+        let query = brz_http_server::__private::QueryParams::new(request.query());
+        let reconcile = reconcile_flag(query.get("reconcile"));
+        if reconcile.is_err() && bearer_token(&headers.view()).is_some() {
+            // FastAPI validates the dependency's query before calling its JWT verifier.
+            return Err(brz_http_server::AuthFailure::invalid_credentials(
+                INVALID_SYNC_QUERY,
+            ));
+        }
+        if reconcile == Ok(true)
             && let Some(token) = bearer_token(&headers.view())
             && token.starts_with(API_KEY_PREFIX)
         {
@@ -223,12 +231,22 @@ impl brz_http_server::Authenticator<SyncDeviceUser> for crate::auth::AppAuthenti
 
     fn reject(
         &self,
-        _request: brz_http_server::AuthRequest<'_>,
+        request: brz_http_server::AuthRequest<'_>,
         failure: brz_http_server::AuthFailure,
         arena: &brz_http_server::EphemeralBytesArena,
     ) -> brz_http_server::Response {
         use brz_http_server::IntoHttpError as _;
         match failure {
+            brz_http_server::AuthFailure::InvalidCredentials {
+                challenge: INVALID_SYNC_QUERY,
+            } => {
+                let query = brz_http_server::__private::QueryParams::new(request.query());
+                super::sync_device::sync_query(
+                    query.get("device_id"),
+                    reconcile_flag(query.get("reconcile")),
+                )
+                .expect_err("invalid reconcile flag")
+            }
             brz_http_server::AuthFailure::MissingCredentials {
                 challenge: NOT_AUTHENTICATED,
             } => crate::http_compat::FastApiError::unauthorized(NOT_AUTHENTICATED_DETAIL),
@@ -244,30 +262,24 @@ impl brz_http_server::Authenticator<SyncDeviceUser> for crate::auth::AppAuthenti
     }
 }
 
-/// FastAPI's scalar query binding for `reconcile: bool = False`: the first
-/// occurrence wins and only the documented truthy spellings are true.
-fn query_bool(query: Option<&str>, name: &str) -> bool {
-    let Some(query) = query else {
-        return false;
-    };
-    for pair in query.split('&') {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if key != name {
-            continue;
-        }
-        return matches!(
-            value.to_ascii_lowercase().as_str(),
-            "1" | "on" | "t" | "true" | "y" | "yes"
-        );
+/// Pydantic's accepted boolean spellings for the sync endpoint.
+pub(super) fn reconcile_flag(value: Option<&str>) -> Result<bool, &str> {
+    match value {
+        None => Ok(false),
+        Some(value) => match value.to_ascii_lowercase().as_str() {
+            "1" | "on" | "t" | "true" | "y" | "yes" => Ok(true),
+            "0" | "off" | "f" | "false" | "n" | "no" => Ok(false),
+            _ => Err(value),
+        },
     }
-    false
 }
 
 /// `find_valid_api_key(key_type='personal')` and the owner read
 /// (`app/core/auth_utils.py::verify_api_key` with `update_last_used_at=False`).
 ///
-/// The hash, key type and active flag are rendered as literals exactly like the
-/// source's client-side parameter substitution.
+/// Both reads render their request values as literals exactly like the source's
+/// client-side parameter substitution, so each arrives as one `COM_QUERY` with
+/// no prepared-statement round trip.
 pub(crate) async fn verify_personal_api_key_on<Q>(
     query: &mut Q,
     api_key: &str,
@@ -295,14 +307,29 @@ where
     if expires_at.is_some_and(|expires_at| expires_at < chrono::Utc::now().naive_utc()) {
         return Ok(None);
     }
+    let owner_statement = user_by_id_text_query(user_id);
     let Some(owner) = query
-        .fetch_optional::<_, _, brz_mysql::MysqlRow>(USER_BY_ID_QUERY, (user_id,))
+        .fetch_optional::<_, _, brz_mysql::MysqlRow>(owner_statement, ())
         .await?
     else {
         return Ok(None);
     };
     let user = UserRecord::from_mysql_row(&owner)?;
     Ok(user.is_active.then_some(user))
+}
+
+/// The owner read `verify_api_key` issues after it resolves the key
+/// (`db.query(User).filter(User.id == api_key_record.user_id).first()`).
+///
+/// The source client substitutes the integer id into the statement and sends a
+/// single `COM_QUERY`; binding the id would force a `COM_STMT_PREPARE` the
+/// recorded session does not contain. The shared `.first()` projection is
+/// emitted with the ORM's `FROM`/`WHERE`/`LIMIT` line layout and the id inlined.
+fn user_by_id_text_query(user_id: i64) -> String {
+    format!(
+        "SELECT {}\nFROM users \nWHERE users.id = {user_id} \n LIMIT 1",
+        crate::user_reader::users_projection()
+    )
 }
 
 /// `db.query(User).filter(User.user_name == user_name).first()` on the caller's
@@ -569,13 +596,20 @@ mod tests {
 
     #[test]
     fn reconcile_flag_matches_fastapi_bool_binding() {
-        assert!(query_bool(Some("device_id=d1&reconcile=true"), "reconcile"));
-        assert!(query_bool(Some("reconcile=1"), "reconcile"));
-        assert!(query_bool(Some("reconcile=YES"), "reconcile"));
-        assert!(!query_bool(Some("reconcile=false"), "reconcile"));
-        assert!(!query_bool(Some("device_id=d1"), "reconcile"));
-        assert!(!query_bool(Some("reconcile=maybe"), "reconcile"));
-        assert!(!query_bool(None, "reconcile"));
+        use brz_http_server::__private::QueryParams;
+        for (query, expected) in [
+            ("reconcile=true&reconcile=n", Ok(false)),
+            ("reconcile=false&%72econcile=%59", Ok(true)),
+            ("reconcile=YES", Ok(true)),
+            ("reconcile=f", Ok(false)),
+            ("reconcile=maybe", Err("maybe")),
+            ("device_id=d1", Ok(false)),
+        ] {
+            assert_eq!(
+                reconcile_flag(QueryParams::new(Some(query)).get("reconcile")),
+                expected
+            );
+        }
     }
 
     /// `_get_plugin_sync_user`'s device-key branch reads
@@ -604,6 +638,21 @@ mod tests {
         );
         assert!(queries[0].sql.contains("api_keys.key_type = 'personal'"));
         assert!(queries[0].sql.contains("api_keys.is_active = true"));
+    }
+
+    /// The owner read (`verify_api_key`'s `db.query(User).filter(User.id ==
+    /// ...).first()`) is a single `COM_QUERY` with the integer id inlined; the
+    /// recorded exchange carries no placeholder and no bound argument.
+    #[test]
+    fn owner_read_inlines_the_id_for_the_text_protocol() {
+        let sql = user_by_id_text_query(975);
+        assert!(!sql.contains('?'), "{sql}");
+        assert!(sql.contains("WHERE users.id = 975"), "{sql}");
+        assert!(sql.contains("LIMIT 1"), "{sql}");
+        assert!(
+            sql.contains("users.updated_at AS users_updated_at"),
+            "{sql}"
+        );
     }
 }
 

@@ -1,6 +1,10 @@
 import { DeleteIconButton } from '../controls/DeleteIconButton'
 import { DialogSurface } from '../controls/DialogSurface'
-import type { QuickPhrase, QuickPhraseMode } from '@wegent/chat-core/composer-quick-phrases'
+import type {
+  QuickPhrase,
+  QuickPhraseEntry,
+  QuickPhraseMode,
+} from '@wegent/chat-core/composer-quick-phrases'
 import { ArrowDown, ArrowUp, GripVertical, Pencil, Plus } from 'lucide-react'
 import { useState } from 'react'
 import { Radio, RadioGroup } from '../controls/RadioGroup'
@@ -13,8 +17,8 @@ export type QuickPhraseChangeAction = 'create' | 'update' | 'delete' | 'move'
 
 export interface QuickPhrasesEditorProps {
   translate: CollaborationTranslate
-  phrases: QuickPhrase[]
-  onChange: (phrases: QuickPhrase[], action: QuickPhraseChangeAction) => void | Promise<void>
+  phrases: QuickPhraseEntry[]
+  onChange: (phrases: QuickPhraseEntry[], action: QuickPhraseChangeAction) => void | Promise<void>
   disabled?: boolean
   testIdPrefix?: string
 }
@@ -33,13 +37,13 @@ export function QuickPhrasesEditor({
   disabled: externallyDisabled = false,
   testIdPrefix = '',
 }: QuickPhrasesEditorProps) {
-  const [editing, setEditing] = useState<QuickPhrase | null>(null)
-  const [deleting, setDeleting] = useState<QuickPhrase | null>(null)
+  const [editing, setEditing] = useState<QuickPhraseEntry | null>(null)
+  const [deleting, setDeleting] = useState<QuickPhraseEntry | null>(null)
   const [draggedId, setDraggedId] = useState<string | null>(null)
   const [validationError, setValidationError] = useState('')
   const [saving, setSaving] = useState(false)
   const disabled = externallyDisabled || saving
-  const change = async (next: QuickPhrase[], action: QuickPhraseChangeAction) => {
+  const change = async (next: QuickPhraseEntry[], action: QuickPhraseChangeAction) => {
     if (disabled) return false
     setSaving(true)
     setValidationError('')
@@ -64,15 +68,14 @@ export function QuickPhrasesEditor({
   }
 
   const commitEditing = async () => {
-    if (!editing?.title.trim() || !editing.content.trim()) {
+    if (!editing?.title.trim() || (!editing.steps && !editing.content.trim())) {
       setValidationError(t('workbench.quick_phrase_required', '标题和内容不能为空'))
       return
     }
-    const normalized = {
-      ...editing,
-      title: editing.title.trim(),
-      content: editing.content.trim(),
-    }
+    const title = editing.title.trim()
+    const normalized = editing.steps
+      ? { ...editing, title }
+      : { ...editing, title, content: editing.content.trim() }
     const exists = phrases.some(item => item.id === editing.id)
     const saved = await change(
       exists
@@ -130,14 +133,20 @@ export function QuickPhrasesEditor({
             <GripVertical className="h-4 w-4 cursor-grab text-text-muted" />
             <div className="min-w-0 flex-1">
               <div className="truncate text-sm font-medium">{phrase.title}</div>
-              <div className="truncate text-xs text-text-muted">{phrase.content}</div>
+              <div className="truncate text-xs text-text-muted">
+                {phrase.steps?.[0].content ?? phrase.content}
+              </div>
             </div>
             <span className="text-xs text-text-muted">
-              {phrase.mode === 'normal'
-                ? t('workbench.quick_phrase_mode_normal', '普通')
-                : phrase.mode === 'plan'
-                  ? t('workbench.quick_phrase_mode_plan', '计划')
-                  : t('workbench.quick_phrase_mode_goal', '目标模式')}
+              {phrase.steps
+                ? t('workbench.quick_phrase_message_count', '{{count}} 条消息', {
+                    count: phrase.steps.length,
+                  })
+                : phrase.mode === 'normal'
+                  ? t('workbench.quick_phrase_mode_normal', '普通')
+                  : phrase.mode === 'plan'
+                    ? t('workbench.quick_phrase_mode_plan', '计划')
+                    : t('workbench.quick_phrase_mode_goal', '目标模式')}
             </span>
             <ControlButton
               variant="unstyled"
@@ -281,49 +290,55 @@ export function QuickPhrasesEditor({
                 className="mt-1 h-10 max-md:min-h-11 w-full keyboard:focus:border-blue-500"
               />
             </label>
-            <label className="mt-3 block text-sm">
-              {t('workbench.quick_phrase_content', '内容')}
-              <ControlTextarea
-                disabled={disabled}
-                data-testid={testId('quick-phrase-content-input')}
-                value={editing.content}
-                onChange={event => setEditing({ ...editing, content: event.target.value })}
-                rows={5}
-                className="mt-1 w-full resize-y rounded-lg border border-border bg-background p-3 outline-none keyboard:focus:border-blue-500"
-              />
-            </label>
-            <fieldset className="mt-3">
-              <legend className="text-sm">{t('workbench.quick_phrase_mode', '使用模式')}</legend>
-              <RadioGroup
-                value={editing.mode}
-                name="quick-phrase-mode"
-                aria-label={t('workbench.quick_phrase_mode', '使用模式')}
-                onValueChange={next => {
-                  if (editing && ['normal', 'plan', 'goal'].includes(next ?? ''))
-                    setEditing({ ...editing, mode: next as QuickPhraseMode })
-                }}
-                render={<div />}
-                className="mt-2 flex gap-4"
-              >
-                {(['normal', 'plan', 'goal'] as QuickPhraseMode[]).map(mode => (
-                  <label
-                    key={mode}
-                    className="flex items-center gap-1.5 text-sm max-md:min-h-11 max-md:min-w-11"
+            {!editing.steps && (
+              <>
+                <label className="mt-3 block text-sm">
+                  {t('workbench.quick_phrase_content', '内容')}
+                  <ControlTextarea
+                    disabled={disabled}
+                    data-testid={testId('quick-phrase-content-input')}
+                    value={editing.content}
+                    onChange={event => setEditing({ ...editing, content: event.target.value })}
+                    rows={5}
+                    className="mt-1 w-full resize-y rounded-lg border border-border bg-background p-3 outline-none keyboard:focus:border-blue-500"
+                  />
+                </label>
+                <fieldset className="mt-3">
+                  <legend className="text-sm">
+                    {t('workbench.quick_phrase_mode', '使用模式')}
+                  </legend>
+                  <RadioGroup
+                    value={editing.mode}
+                    name="quick-phrase-mode"
+                    aria-label={t('workbench.quick_phrase_mode', '使用模式')}
+                    onValueChange={next => {
+                      if (editing && ['normal', 'plan', 'goal'].includes(next ?? ''))
+                        setEditing({ ...editing, mode: next as QuickPhraseMode })
+                    }}
+                    render={<div />}
+                    className="mt-2 flex gap-4"
                   >
-                    <Radio
-                      value={mode}
-                      disabled={disabled}
-                      data-testid={testId(`quick-phrase-mode-${mode}`)}
-                    />
-                    {mode === 'normal'
-                      ? t('workbench.quick_phrase_mode_normal', '普通')
-                      : mode === 'plan'
-                        ? t('workbench.quick_phrase_mode_plan', '计划模式')
-                        : t('workbench.quick_phrase_mode_goal', '目标模式')}
-                  </label>
-                ))}
-              </RadioGroup>
-            </fieldset>
+                    {(['normal', 'plan', 'goal'] as QuickPhraseMode[]).map(mode => (
+                      <label
+                        key={mode}
+                        className="flex items-center gap-1.5 text-sm max-md:min-h-11 max-md:min-w-11"
+                      >
+                        <Radio
+                          value={mode}
+                          disabled={disabled}
+                          data-testid={testId(`quick-phrase-mode-${mode}`)}
+                        />
+                        {mode === 'normal'
+                          ? t('workbench.quick_phrase_mode_normal', '普通')
+                          : mode === 'plan'
+                            ? t('workbench.quick_phrase_mode_plan', '计划模式')
+                            : t('workbench.quick_phrase_mode_goal', '目标模式')}
+                      </label>
+                    ))}
+                  </RadioGroup>
+                </fieldset>
+              </>
+            )}
             <div className="mt-5 flex justify-end gap-2">
               <ControlButton
                 variant="unstyled"

@@ -7,13 +7,11 @@ import contextlib
 import json
 import os
 import sys
-import urllib.error
-import urllib.parse
-import urllib.request
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Iterator, Optional, Sequence
 
+from .diagnostics import PUBLIC_AUTH_CODES
 from .transport import AuthError
 
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -34,7 +32,7 @@ def native_execution_scope():
         _NATIVE_EXECUTION.reset(token)
 
 
-PUBLIC_ERRORS = frozenset(
+PUBLIC_ERRORS = PUBLIC_AUTH_CODES | frozenset(
     {
         "plugin_auth_device_not_granted",
         "plugin_auth_refresh_in_progress",
@@ -43,6 +41,13 @@ PUBLIC_ERRORS = frozenset(
         "plugin_auth_backend_unavailable",
         "plugin_auth_revision_conflict",
         "plugin_auth_package_sync_required",
+        "plugin_auth_definition_changed",
+        "plugin_auth_sync_disabled",
+        "plugin_auth_recovery_pending",
+        "plugin_auth_recovery_not_completed",
+        "plugin_auth_recovery_expired",
+        "plugin_auth_source_retry_pending",
+        "plugin_auth_connection_mismatch",
         "plugin_auth_broker_busy",
         "plugin_auth_invalid_command",
         "plugin_auth_exchange_rejected",
@@ -51,9 +56,14 @@ PUBLIC_ERRORS = frozenset(
 )
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise AuthError("plugin_auth_broker_unavailable")
+def _broker_opener():
+    from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
+
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            raise AuthError("plugin_auth_broker_unavailable")
+
+    return build_opener(ProxyHandler({}), NoRedirect())
 
 
 def _entry_roots(entry: dict, capabilities: Path) -> Iterator[Path]:
@@ -71,6 +81,11 @@ def _entry_roots(entry: dict, capabilities: Path) -> Iterator[Path]:
 
 
 def _installed_id(plugin_root: Path) -> int:
+    from .authorization import _root_installation
+
+    projected = _root_installation(plugin_root)
+    if projected is not None:
+        return projected
     home = os.environ.get("WEGENT_EXECUTOR_HOME", "")
     if not home:
         raise AuthError("plugin_auth_package_sync_required")
@@ -78,8 +93,8 @@ def _installed_id(plugin_root: Path) -> int:
     manifest = capabilities / "manifest-v2.json"
     if manifest.is_symlink() or manifest.stat().st_size > 8 * 1024 * 1024:
         raise AuthError("plugin_auth_package_sync_required")
-    entries = json.loads(manifest.read_text(encoding="utf-8"))["plugins"]
     root = plugin_root.resolve(strict=True)
+    entries = json.loads(manifest.read_text(encoding="utf-8"))["plugins"]
     matches = []
     for entry in entries.values():
         if entry.get("managed") is not True or entry.get("enabled") is not True:
@@ -99,10 +114,14 @@ def run_account_command(
     account_id: Optional[str] = None,
 ) -> str:
     """Return business stdout, never credentials or native provider errors."""
+    if os.environ.get("WEGENT_PLUGIN_AUTH_MODE") == "project":
+        raise AuthError("plugin_auth_device_not_granted")
     try:
+        from urllib.parse import urlsplit
+
         url = os.environ.get("WEGENT_PLUGIN_AUTH_BROKER", "")
         token = os.environ.get("WEGENT_PLUGIN_AUTH_BROKER_TOKEN", "")
-        parsed = urllib.parse.urlsplit(url)
+        parsed = urlsplit(url)
         if (
             parsed.scheme != "http"
             or parsed.hostname != "127.0.0.1"
@@ -127,7 +146,10 @@ def run_account_command(
         ).encode("utf-8")
         if len(payload) > 65_536:
             raise AuthError("plugin_auth_invalid_command")
-        request = urllib.request.Request(
+        from urllib.error import HTTPError
+        from urllib.request import Request
+
+        request = Request(
             url,
             data=payload,
             headers={
@@ -136,12 +158,10 @@ def run_account_command(
             },
             method="POST",
         )
-        opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}), _NoRedirect()
-        )
+        opener = _broker_opener()
         try:
             response = opener.open(request, timeout=BROKER_REQUEST_TIMEOUT_SECONDS)
-        except urllib.error.HTTPError as error:
+        except HTTPError as error:
             response = error
         with response:
             data = response.read(MAX_RESPONSE_BYTES + 1)
@@ -172,9 +192,10 @@ def delegate_cloud_command(
     account_id: Optional[str] = None,
 ) -> Optional[int]:
     """Call before local auth access. None means this is an ordinary local run."""
-    if _NATIVE_EXECUTION.get():
-        return None
-    if os.environ.get("WEGENT_PLUGIN_AUTH_MODE") != "cloud" and account_id is None:
+    mode = os.environ.get("WEGENT_PLUGIN_AUTH_MODE")
+    if mode != "project" and (
+        _NATIVE_EXECUTION.get() or (mode != "cloud" and account_id is None)
+    ):
         return None
     try:
         sys.stdout.write(

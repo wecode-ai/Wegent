@@ -16,6 +16,7 @@ find "$diagnostics_root" \
   ! -name 'backend-rs-logs' \
   ! -name 'electron-logs' \
   ! -name 'release-logs' \
+  ! -name 'renderer-assets' \
   -prune \
   -exec rm -rf {} +
 

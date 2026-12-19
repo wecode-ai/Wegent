@@ -89,3 +89,32 @@ export async function withProjectRenderer(inspect) {
     await client({ action: 'detach', target })
   }
 }
+
+/** The dialog interprets a pointer press and release, so drive both in Electron. */
+export async function clickDrawerWithNativeMouse(
+  backdropSelector,
+  panelSelector,
+  { inside = false } = {}
+) {
+  await withProjectRenderer(async (client, target) => {
+    const command = (method, params) => client({ action: 'command', target, method, params })
+    const { result } = await command('Runtime.evaluate', {
+      returnByValue: true,
+      expression: `(() => {
+        const backdrop = document.querySelector(${JSON.stringify(backdropSelector)})
+        const panel = document.querySelector(${JSON.stringify(panelSelector)})
+        const bounds = backdrop.getBoundingClientRect()
+        const width = panel.getBoundingClientRect().left - bounds.left
+        const inside = ${inside}
+        const x = Math.floor(inside ? panel.getBoundingClientRect().left + 4 : bounds.left + width / 2)
+        const y = Math.floor(inside ? bounds.top + 4 : bounds.top + bounds.height / 2)
+        const target = document.elementFromPoint(x, y)
+        return { x, y, hit: inside ? panel.contains(target) : width > 0 && target === backdrop }
+      })()`,
+    })
+    const { x, y, hit } = result?.value ?? {}
+    assert.ok(hit, inside ? 'Expected the drawer surface' : 'Expected the drawer backdrop')
+    for (const type of ['mousePressed', 'mouseReleased'])
+      await command('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })
+  })
+}

@@ -28,6 +28,75 @@ def mysql_error(code: int) -> OperationalError:
     )
 
 
+@pytest.mark.parametrize("operation", ["registration", "broadcast", "removal"])
+@pytest.mark.parametrize("colliding_alias", [False, True])
+def test_builtin_cloud_pending_and_removal_target_only_cloud_devices(
+    test_db, test_user, operation, colliding_alias
+):
+    from app.services.device.plugin_removal_sync import prepare_plugin_removal
+
+    installed, release = _device_install(test_db, test_user.id)
+    installed.json = {
+        **installed.json,
+        "spec": {
+            **installed.json["spec"],
+            "enabled": False,
+            "updatePolicy": "manual",
+            "sourcePayload": {"builtinCloud": True},
+        },
+    }
+    for device_type in ("cloud", "remote", "app", "local"):
+        test_db.add(
+            Kind(
+                user_id=test_user.id,
+                kind="Device",
+                namespace="default",
+                name=device_type,
+                is_active=True,
+                json={
+                    "spec": {
+                        "deviceType": device_type,
+                        **(
+                            {"deviceId": "cloud"}
+                            if colliding_alias and device_type == "app"
+                            else {}
+                        ),
+                    }
+                },
+            )
+        )
+    test_db.commit()
+    service = PluginDeviceInstallationService()
+
+    if operation == "registration":
+        for device_type in ("cloud", "remote", "app", "local"):
+            service.ensure_pending_for_device(
+                test_db, user_id=test_user.id, device_id=device_type
+            )
+    elif operation == "broadcast":
+        service._ensure_pending_for_devices(
+            test_db,
+            user_id=test_user.id,
+            installed_kind_id=installed.id,
+            desired_release_id=release.id,
+            device_ids=["cloud", "remote", "app", "local"],
+            reset_failures=False,
+        )
+    else:
+        installed.is_active = False
+        test_db.commit()
+        prepare_plugin_removal(test_db, test_user.id, installed.id)
+        test_db.flush()
+
+    rows = test_db.query(PluginDeviceInstallation).all()
+    assert {row.device_id for row in rows} == {"cloud", "remote"}
+    assert {row.state for row in rows} == {
+        "uninstalling" if operation == "removal" else "pending"
+    }
+    assert installed.json["spec"]["enabled"] is False
+    assert installed.json["spec"]["updatePolicy"] == "manual"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_alias", [None, "runtime-current", "electron-current"])
 async def test_empty_other_device_targets_never_start_a_write(

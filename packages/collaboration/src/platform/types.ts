@@ -10,7 +10,6 @@ import type {
   CollaborationProject,
   CollaborationView,
   ProjectSettingsSectionId,
-  CollaborationWorkspace,
 } from "../types";
 import type { ProjectAgentConfigurationHost } from "../project-agent-config/types";
 import type {
@@ -21,10 +20,14 @@ import type {
   ProjectCreateGenerationProgressPhase,
 } from "../project-create/types";
 
+export type InitialIssueAssignee =
+  | import("./personalIssuesApi").IssueResourceInvitation
+  | { kind: "human"; id: number; name: string };
 export type CollaborationPlatformView = "spaces" | "resources";
 export type CollaborationDomain = "local" | "cloud";
 export type CollaborationPlatformRootView =
   | "home"
+  | "projects"
   | "issues-assigned"
   | "issues-created"
   | "issues-participating"
@@ -54,12 +57,18 @@ export interface CollaborationPlatformLocation {
   workspaceView: CollaborationWorkspaceView;
   projectId: string | null;
   projectView: CollaborationView;
+  explicitBoard?: boolean;
   projectSettingsSection?: ProjectSettingsSectionId | null;
+  agentTeamProjectId?: string;
   issueId: string | null;
 }
 
 export interface CollaborationPlatformHostAdapter {
+  onInvitedIssueViewed?(): void;
   sidebarHeaderActions?: ReactNode;
+  mainRef?: React.Ref<HTMLElement>;
+  renderProjectWorkbench?(project: CollaborationProject, native: ReactNode): ReactNode;
+  workbenchSettings?(project: CollaborationProject): { label: string; content: ReactNode };
   settingsPages?: ComponentType<ProjectSettingsPagesProps>;
   /** Stable authentication and backend identity, independent of optional data readiness. */
   accountScope: string;
@@ -94,6 +103,7 @@ export interface CollaborationPlatformHostAdapter {
     ): void;
   }): ReactNode;
   createIndependentIssue?(): void;
+  delegateIssue?(assignee: InitialIssueAssignee, projectId?: string): void;
   renderIssueList?(props: {
     scope: "assigned" | "created" | "participating";
     projects: CollaborationProject[];
@@ -150,13 +160,6 @@ export interface CollaborationPlatformHostAdapter {
     hasCloudDevice: boolean;
     onClose(): void;
     onCreated(deviceId?: number): Promise<void>;
-  }): ReactNode;
-  renderProjectImporter?(input: {
-    workspace: CollaborationWorkspace;
-    mode: "folder" | "existing";
-    projects: CollaborationProject[];
-    onClose(): void;
-    onImported(project: CollaborationProject): Promise<void>;
   }): ReactNode;
   notify?(message: string, kind: "success" | "error"): void;
   openExternal?(url: string): void;

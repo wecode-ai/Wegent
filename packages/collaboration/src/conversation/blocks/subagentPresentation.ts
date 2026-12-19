@@ -22,7 +22,7 @@ export function getSubagentPreview(block: SubagentBlock, t: Translate): string {
     .find((child) => child.type === "text" && child.content.trim());
   if (lastText?.type === "text") return lastText.content.trim();
   if (block.description?.trim()) return block.description.trim();
-  return block.status === "done"
+  return block.status === "done" || block.status === "error"
     ? t("subagent.no_output")
     : t("subagent.working");
 }

@@ -15,6 +15,7 @@ import {
   type PluginMarketplaceCacheSnapshot,
 } from './pluginMarketplaceCache'
 import { publishPluginInvocationCatalog } from './pluginInvocationTelemetry'
+import { logPluginRefreshPhase } from './pluginRefreshDiagnostics'
 import { installedPluginHasRelativeLogo } from '@/components/plugins/plugin-assets'
 import {
   indexLocalPluginSources,
@@ -365,7 +366,10 @@ export async function refreshInstalledPluginInventory(options: {
       local = { status: 'rejected', reason }
     }
   }
-  if (!canPublish()) return
+  if (!canPublish()) {
+    logPluginRefreshPhase('installed-inventory-local-publication-discarded', { current: false })
+    return
+  }
   // Replace only the successful source while the other membership read is pending.
   // Partial publication must not claim that the complete inventory was refreshed.
   if (local.status === 'fulfilled') {
@@ -388,7 +392,10 @@ export async function refreshInstalledPluginInventory(options: {
           .then(() => options.readCloud(deviceId || undefined))
           .then(validate),
       ]))
-  if (!canPublish()) return
+  if (!canPublish()) {
+    logPluginRefreshPhase('installed-inventory-complete-publication-discarded', { current: false })
+    return
+  }
   const current = getPluginMarketplaceCache(options.cacheKey)
   const previous = current?.deviceId === deviceId ? current.installedPlugins : []
   // Failed native sources retain only their same-scope persisted membership.

@@ -98,7 +98,7 @@ export function createSubscriptionConfigRegression() {
         })
       )
       configPath = join(codexHome, 'config.toml')
-      const config = await readFile(configPath, 'utf8')
+      const config = (await readFile(configPath, 'utf8')).replace(/^chatgpt_base_url = .*\n/m, '')
       await writeFile(
         configPath,
         `openai_base_url = "${control.url}/backend-api/codex"\nchatgpt_base_url = "${bootstrap}"\n${config}`
@@ -334,8 +334,12 @@ export function createSubscriptionConfigRegression() {
           '[data-workspace-tab-content="fixed-task"] [data-testid="personal-stand-in-button"]'
         )
         await control.command('waitFor', '[data-testid="stand-in-overview"]')
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
         await openStandInSettings(control)
-        await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-execution-toggle"]')
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="stand-in-primary-execution-toggle"]'
+        )
         await control.command(
           'clickWhenEnabled',
           '[data-testid="stand-in-primary-profile"] [data-testid="model-selector-button"]'

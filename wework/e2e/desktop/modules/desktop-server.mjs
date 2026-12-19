@@ -1,3 +1,6 @@
+import { serveBrowserFixture } from './desktop-tool-checks.mjs'
+import { holdChatGptRequest } from './chatgpt-timeout.mjs'
+import { writeSseRegressionResponse } from './sse-regression-response.mjs'
 import { matchesRuntimeControlCommand } from '../../../scripts/desktop-control-queue.mjs'
 import {
   handleRiskyCommandApproval,
@@ -10,7 +13,6 @@ import { nativeMatrixCatalogModel } from './model-native-catalog.mjs'
 import { wireDeclarations } from './model-wire-contract.mjs'
 import {
   handleDirectMatrixAudit,
-  matrixSkillNames,
   recordMatrixFailure,
   writeMatrixReport,
 } from './model-matrix-audit.mjs'
@@ -21,6 +23,7 @@ import {
   captureMatrixRequest,
   countModelRequest,
   handleProgressiveMatrixTurn,
+  matrixSkillNames,
   matrixHiCompletion,
   matrixDeferredCompletion,
   matrixDeferredPrompt,
@@ -107,6 +110,7 @@ import {
   ATTACHMENT_ONLY_COMPLETION_TEXT,
   ATTACHMENT_ONLY_FILENAME,
   BACKGROUND_COMPLETION_RESTORE_PROMPT,
+  BACKGROUND_COMPLETION_RESTORE_SCROLL_TEXT,
   BACKGROUND_COMPLETION_RESTORE_TEXT,
   BACKGROUND_FOLLOW_UP_RESTORE_PROMPT,
   BACKGROUND_FOLLOW_UP_RESTORE_TEXT,
@@ -179,6 +183,9 @@ import {
   GUIDANCE_SCROLL_ACTIVE_PROMPT,
   GUIDANCE_SCROLL_COMPLETION_TEXT,
   GUIDANCE_SCROLL_MESSAGE,
+  GUIDANCE_ATTACHMENT_CONTENT,
+  GUIDANCE_CORRECTION_PROMPT,
+  GUIDANCE_CORRECTION_COMPLETION,
   GUIDANCE_SCROLL_PRE_TOOL_TEXT,
   GUIDANCE_SCROLL_PROMPT,
   GUIDANCE_SCROLL_RESPONSE,
@@ -306,6 +313,7 @@ import {
   pathToFileURL,
   randomUUID,
   readNonNegativeNumber,
+  resultDir,
   withTimeout,
 } from './shared.mjs'
 
@@ -626,16 +634,6 @@ class DesktopE2EServer {
     this.followUpRelease = new Promise(resolvePromise => {
       this.releaseFollowUp = resolvePromise
     })
-    this.guidanceScrollStage = 'setup'
-    this.guidanceScrollToolRelease = new Promise(resolvePromise => {
-      this.releaseGuidanceScrollTool = resolvePromise
-    })
-    this.guidanceScrollCompletionRelease = new Promise(resolvePromise => {
-      this.releaseGuidanceScrollResponse = resolvePromise
-    })
-    this.guidanceScrollGuidanceArrival = new Promise(resolvePromise => {
-      this.releaseGuidanceScrollGuidanceArrival = resolvePromise
-    })
     this.retryCompletionRelease = new Promise(resolvePromise => {
       this.releaseRetryCompletion = resolvePromise
     })
@@ -724,6 +722,9 @@ class DesktopE2EServer {
     this.goalRestartResumeRelease = new Promise(resolvePromise => {
       this.releaseGoalRestartResume = resolvePromise
     })
+    this.cloudGoalRestartRelease = new Promise(resolvePromise => {
+      this.releaseCloudGoalRestart = resolvePromise
+    })
     this.goalRestartBlockerRelease = new Promise(resolvePromise => {
       this.releaseGoalRestartBlocker = resolvePromise
     })
@@ -733,6 +734,10 @@ class DesktopE2EServer {
     this.supervisorInitialRelease = new Promise(resolvePromise => {
       this.releaseSupervisorInitial = resolvePromise
     })
+    this.supervisorReviewGates = {
+      initial: Promise.withResolvers(),
+      final: Promise.withResolvers(),
+    }
     this.supervisorCorrectionStarted = new Promise(resolvePromise => {
       this.resolveSupervisorCorrectionStarted = resolvePromise
     })
@@ -767,10 +772,13 @@ class DesktopE2EServer {
     desktopScenario?.attachServer?.(this.server)
   }
 
-  async start() {
+  async start({
+    modelPort = DESKTOP_MODEL_SERVER_PORT,
+    controlPort = DESKTOP_CONTROL_SERVER_PORT,
+  } = {}) {
     await Promise.all([
-      this.listen(this.server, DESKTOP_MODEL_SERVER_PORT),
-      this.listen(this.controlServer, DESKTOP_CONTROL_SERVER_PORT),
+      this.listen(this.server, modelPort),
+      this.listen(this.controlServer, controlPort),
     ])
     const address = this.server.address()
     const controlAddress = this.controlServer.address()
@@ -794,6 +802,8 @@ class DesktopE2EServer {
   }
 
   async close() {
+    this.pendingMatrixToolResponse?.end()
+    this.pendingMatrixToolResponse = undefined
     for (const response of this.blockedCloudResponses) response.destroy()
     this.blockedCloudResponses.clear()
     for (const { response, timeout } of this.controlLongPolls.values()) {
@@ -874,10 +884,12 @@ class DesktopE2EServer {
   }
 
   fail(error, response) {
-    if (!response.headersSent) {
-      json(response, 500, { error: error instanceof Error ? error.message : String(error) })
-    } else if (!response.writableEnded) {
-      response.destroy(error instanceof Error ? error : undefined)
+    if (response) {
+      if (!response.headersSent) {
+        json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+      } else if (!response.writableEnded) {
+        response.destroy(error instanceof Error ? error : undefined)
+      }
     }
     if (this.fatalError) return
     this.fatalError = error instanceof Error ? error : new Error(String(error))
@@ -979,6 +991,7 @@ class DesktopE2EServer {
         'cancellation',
         'send_rejection',
         'guidance_scroll',
+        'guidance_attachment',
         'queue_management',
         'retry',
         'rate_limit',
@@ -1023,6 +1036,18 @@ class DesktopE2EServer {
       `Unknown desktop E2E scenario: ${scenario}`
     )
     this.scenario = scenario
+    if (scenario === 'guidance_scroll' || scenario === 'guidance_attachment') {
+      this.guidanceScrollStage = scenario === 'guidance_scroll' ? 'setup' : 'active'
+      this.guidanceScrollToolRelease = new Promise(resolvePromise => {
+        this.releaseGuidanceScrollTool = resolvePromise
+      })
+      this.guidanceScrollCompletionRelease = new Promise(resolvePromise => {
+        this.releaseGuidanceScrollResponse = resolvePromise
+      })
+      this.guidanceScrollGuidanceArrival = new Promise(resolvePromise => {
+        this.releaseGuidanceScrollGuidanceArrival = resolvePromise
+      })
+    }
   }
 
   holdScenarioResponse(scenario) {
@@ -1044,6 +1069,8 @@ class DesktopE2EServer {
   }
 
   setMatrixCase(model) {
+    this.pendingMatrixToolResponse?.end()
+    this.pendingMatrixToolResponse = undefined
     this.matrixCase = model
     this.matrixState = {
       stage: 'hi',
@@ -1203,6 +1230,37 @@ class DesktopE2EServer {
     this.releaseSupervisorInitial()
   }
 
+  releaseSupervisorReview(stage) {
+    this.supervisorReviewGates[stage].resolve()
+  }
+
+  async supervisorReview(body, request) {
+    const requestText = JSON.stringify(body)
+    assert.ok(
+      requestText.includes('correction'),
+      'The supervisor evaluator request did not include its structured output schema'
+    )
+    assert.equal(
+      requestText.includes(SUPERVISOR_PROMPT),
+      false,
+      'The supervisor evaluator received the original user transcript instead of recent AI content'
+    )
+    const input = latestModelInputText(body)
+    const corrected = input.includes(SUPERVISOR_CORRECTION_COMPLETION_TEXT)
+    assert.ok(
+      corrected || input.includes(SUPERVISOR_COMPLETION_TEXT),
+      'The supervisor evaluator did not receive the latest assistant progress'
+    )
+    this.recordScenarioRequest('supervisor', request)
+    await this.supervisorReviewGates[corrected ? 'final' : 'initial'].promise
+    return JSON.stringify({
+      correction: corrected ? null : SUPERVISOR_CORRECTION,
+      rationale: corrected
+        ? 'The corrected reply satisfies the constraint.'
+        : 'The completed reply should restate the original constraint.',
+    })
+  }
+
   awaitSupervisorCorrectionResponseStarted() {
     return this.guard(this.supervisorCorrectionStarted)
   }
@@ -1233,6 +1291,10 @@ class DesktopE2EServer {
 
   releaseGoalRestartResponse() {
     this.releaseGoalRestartResume()
+  }
+
+  releaseCloudGoalRestartResponse() {
+    this.releaseCloudGoalRestart()
   }
 
   releaseGoalRestartBlockerResponse() {
@@ -1270,8 +1332,44 @@ class DesktopE2EServer {
     }
   }
 
+  visualStep = 0
+
+  // The previous full-window capture is the baseline for the next step.
+  async captureStep(step, phase) {
+    const data = await this.commandForClient(this.activeControlClientId, 'capture', 'body')
+    const prefix = 'data:image/png;base64,'
+    assert.ok(data.startsWith(prefix), 'Expected a complete desktop screenshot')
+    writeFileSync(
+      join(resultDir, step + '-' + phase + '.png'),
+      Buffer.from(data.slice(prefix.length), 'base64')
+    )
+  }
+
   async command(action, selector, options = {}) {
     assert.ok(this.activeControlClientId, 'No active desktop control client is registered')
+    if (
+      process.env.WEWORK_E2E_SCREENSHOTS === 'steps' &&
+      /^(click|doubleClick|activateSystemNotification|hover|choose|fill|type|select|pointer|drag|drop|press|nativePress|navigate|scroll|setMainWindowSize|setExpanded|openWeworkScheme|focus|reload)/.test(
+        action
+      )
+    ) {
+      const step = 'ui-' + String(++this.visualStep).padStart(4, '0') + '-' + action
+      if (this.visualStep === 1) await this.captureStep(step, '1-before')
+      const readyBefore = this.readyCount
+      const value = await this.commandForClient(
+        this.activeControlClientId,
+        action,
+        selector,
+        options
+      )
+      // A reload replaces the renderer. Capture from its successor once it registers.
+      if (action === 'reloadMainWindow' || options.expectClientReplacement) {
+        await this.awaitReadyAfter(readyBefore)
+      }
+      await this.captureStep(step, '2-after')
+      console.log('[desktop-e2e] captured', step)
+      return value
+    }
     return this.commandForClient(this.activeControlClientId, action, selector, options)
   }
 
@@ -1496,6 +1594,12 @@ class DesktopE2EServer {
       requestDiagnostic.durationMs =
         requestDiagnostic.finishedAtUnixMs - requestDiagnostic.startedAtUnixMs
     })
+    if (holdChatGptRequest(request, url)) {
+      response.once('close', () => {
+        requestDiagnostic.abortedAtUnixMs = Date.now()
+      })
+      return
+    }
     if (await this.handleControlRoute(request, response, url)) return
     let scenarioModelRequest
     try {
@@ -1515,6 +1619,7 @@ class DesktopE2EServer {
         }
       }
       if (await this.desktopScenario?.handleHttp?.(request, response, url)) return
+      if (this.scenario === 'browser_inspect' && serveBrowserFixture(request, response, url)) return
     } catch (error) {
       if (scenarioModelRequest) this.modelRequests.push(scenarioModelRequest)
       console.error(
@@ -1575,6 +1680,17 @@ class DesktopE2EServer {
         email: 'desktop-e2e@wework.local',
         preferences: this.userPreferences,
       })
+      return
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/users/search') {
+      const query = (url.searchParams.get('q') ?? '').trim()
+      const users = [
+        { id: 9002, user_name: 'e2e-collaborator', email: null },
+        { id: 9003, user_name: 'e2e-viewer-a', email: null },
+        { id: 9004, user_name: 'e2e-viewer-b', email: null },
+      ].filter(user => query && user.user_name.includes(query))
+      json(response, 200, { users, total: users.length })
       return
     }
 
@@ -2024,7 +2140,6 @@ class DesktopE2EServer {
       this.scenario === 'supervisor'
     ) {
       const body = await readRequestBody(request)
-      const requestText = JSON.stringify(body)
       assert.equal(
         request.headers.authorization,
         'Bearer wework-desktop-e2e-cloud-token',
@@ -2045,29 +2160,13 @@ class DesktopE2EServer {
         'wework-supervisor',
         'The supervisor model API request did not identify its source'
       )
-      assert.ok(
-        requestText.includes('correction'),
-        'The supervisor evaluator request did not include its structured output schema'
-      )
-      assert.ok(
-        requestText.includes(SUPERVISOR_COMPLETION_TEXT),
-        'The supervisor evaluator did not receive the latest assistant progress'
-      )
-      assert.equal(
-        requestText.includes(SUPERVISOR_PROMPT),
-        false,
-        'The supervisor evaluator received the original user transcript instead of recent AI content'
-      )
-      this.recordScenarioRequest('supervisor', {
+      const outputText = await this.supervisorReview(body, {
         body,
         headers: request.headers,
         pathname: url.pathname,
       })
       json(response, 200, {
-        output_text: JSON.stringify({
-          correction: SUPERVISOR_CORRECTION,
-          rationale: 'The completed reply should restate the original constraint.',
-        }),
+        output_text: outputText,
         model: CLOUD_PUBLIC_MODEL_NAME,
         created_at: '2026-08-12T00:00:00Z',
       })
@@ -2461,7 +2560,7 @@ class DesktopE2EServer {
 
     if (this.scenario === 'model_protocol_matrix') {
       try {
-        this.handleModelProtocolMatrixResponse(response, protocol, body, request.headers)
+        await this.handleModelProtocolMatrixResponse(response, protocol, body, request.headers)
       } catch (error) {
         recordMatrixFailure(this, 'request/' + this.matrixState.stage, error)
         if (this.matrixState.stage === 'hi') {
@@ -3080,8 +3179,8 @@ class DesktopE2EServer {
       assert.fail(`Unexpected desktop E2E model stage: ${this.modelStage}`)
     }
 
-    if (this.scenario === 'guidance_scroll') {
-      this.recordScenarioRequest('guidance_scroll', modelRequest)
+    if (this.scenario === 'guidance_scroll' || this.scenario === 'guidance_attachment') {
+      this.recordScenarioRequest(this.scenario, modelRequest)
       if (this.guidanceScrollStage === 'setup') {
         assert.ok(
           JSON.stringify(body).includes(GUIDANCE_SCROLL_PROMPT),
@@ -3133,16 +3232,35 @@ class DesktopE2EServer {
         return
       }
       if (this.guidanceScrollStage === 'awaiting_guidance') {
-        assert.ok(
-          JSON.stringify(body).includes(GUIDANCE_SCROLL_MESSAGE),
-          'The active turn did not apply the queued guidance'
-        )
+        if (this.scenario === 'guidance_scroll') {
+          assert.ok(
+            JSON.stringify(body).includes(GUIDANCE_SCROLL_MESSAGE),
+            'The active turn did not apply the queued guidance'
+          )
+          assert.ok(
+            JSON.stringify(body).includes(GUIDANCE_ATTACHMENT_CONTENT),
+            'The guidance did not deliver the attached file contents to the model'
+          )
+        }
         this.guidanceScrollStage = 'complete'
         this.releaseGuidanceScrollGuidanceArrival()
         await this.guidanceScrollCompletionRelease
         this.writeSse(response, [
           responseCreated(responseId),
           assistantMessage(GUIDANCE_SCROLL_COMPLETION_TEXT),
+          responseCompleted(responseId),
+        ])
+        return
+      }
+      if (this.guidanceScrollStage === 'complete') {
+        assert.ok(
+          latestModelInputText(body).includes(GUIDANCE_CORRECTION_PROMPT),
+          'The new turn did not receive the guidance correction'
+        )
+        this.guidanceScrollStage = 'corrected'
+        this.writeSse(response, [
+          responseCreated(responseId),
+          assistantMessage(GUIDANCE_CORRECTION_COMPLETION),
           responseCompleted(responseId),
         ])
         return
@@ -3452,7 +3570,7 @@ class DesktopE2EServer {
       if (this.cloudGoalRestartStage === 'continuation') {
         const updateGoal = selectTool(body, 'update_goal', { status: 'complete' })
         this.cloudGoalRestartStage = 'awaiting_update_output'
-        await this.goalRestartResumeRelease
+        await this.cloudGoalRestartRelease
         this.writeSse(response, [
           responseCreated(responseId),
           ...selectedToolCall('wework-e2e-cloud-goal-restart-complete', updateGoal),
@@ -3861,7 +3979,7 @@ class DesktopE2EServer {
       await this.backgroundCompletionRestoreRelease
       response.end(
         createSse([
-          assistantMessage(BACKGROUND_COMPLETION_RESTORE_TEXT),
+          assistantMessage(BACKGROUND_COMPLETION_RESTORE_SCROLL_TEXT),
           responseCompleted(responseId),
         ])
       )
@@ -4402,23 +4520,9 @@ class DesktopE2EServer {
     }
 
     if (this.scenario === 'supervisor') {
-      this.recordScenarioRequest('supervisor', modelRequest)
-      const requestText = JSON.stringify(body)
       if (body.metadata?.source === 'wework-supervisor') {
         assert.equal(body.stream, false, 'The supervisor evaluator request must not stream')
-        assert.ok(
-          requestText.includes('correction'),
-          'The supervisor evaluator request did not include its structured output schema'
-        )
-        assert.ok(
-          requestText.includes(SUPERVISOR_COMPLETION_TEXT),
-          'The supervisor evaluator did not receive the latest assistant progress'
-        )
-        assert.equal(
-          requestText.includes(SUPERVISOR_PROMPT),
-          false,
-          'The supervisor evaluator received the original user transcript instead of recent AI content'
-        )
+        const outputText = await this.supervisorReview(body, modelRequest)
         json(response, 200, {
           id: responseId,
           object: 'response',
@@ -4433,10 +4537,7 @@ class DesktopE2EServer {
               content: [
                 {
                   type: 'output_text',
-                  text: JSON.stringify({
-                    correction: SUPERVISOR_CORRECTION,
-                    rationale: 'The completed reply should restate the original constraint.',
-                  }),
+                  text: outputText,
                   annotations: [],
                 },
               ],
@@ -4452,6 +4553,8 @@ class DesktopE2EServer {
         })
         return
       }
+      this.recordScenarioRequest('supervisor', modelRequest)
+      const requestText = JSON.stringify(body)
       if (requestText.includes(SUPERVISOR_CORRECTION)) {
         const stream = streamingTextEvents(responseId, SUPERVISOR_CORRECTION_COMPLETION_TEXT)
         response.writeHead(200, {
@@ -4485,11 +4588,11 @@ class DesktopE2EServer {
         Connection: 'keep-alive',
         'Content-Type': 'text/event-stream; charset=utf-8',
       })
-      response.write(
-        createSse([responseCreated(responseId), assistantMessage(SUPERVISOR_COMPLETION_TEXT)])
-      )
+      response.write(createSse([responseCreated(responseId)]))
       await this.supervisorInitialRelease
-      response.end(createSse([responseCompleted(responseId)]))
+      response.end(
+        createSse([assistantMessage(SUPERVISOR_COMPLETION_TEXT), responseCompleted(responseId)])
+      )
       return
     }
 
@@ -5190,10 +5293,22 @@ class DesktopE2EServer {
         `${matrixCaseId(model)} tool turn lost the user prompt`
       )
       state.stage = 'awaiting_tool_output'
+      if (model.execution === 'cloud' && model.source === 'local') {
+        const endStream = model.protocol !== 'responses'
+        if (!endStream) this.pendingMatrixToolResponse = response
+        return writeSseRegressionResponse(
+          response,
+          sink => this.writeMatrixToolCall(sink, model),
+          model.protocol,
+          { endStream }
+        )
+      }
       this.writeMatrixToolCall(response, model)
       return
     }
     if (state.stage === 'awaiting_tool_output') {
+      this.pendingMatrixToolResponse?.end()
+      this.pendingMatrixToolResponse = undefined
       this.assertMatrixToolOutput(model, body)
       state.stage = 'complete'
       this.writeMatrixAssistantMessage(response, model, matrixToolCompletion(model))

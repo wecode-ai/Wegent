@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   applyRuntimeModelOptionValues,
   CLOUD_MODEL_CODEX_REQUEST_MODE_OPTION,
+  CLOUD_MODEL_INTERFACES_OPTION,
   CLOUD_MODEL_NAMESPACE_OPTION,
   CLOUD_MODEL_RESOURCE_USER_ID_OPTION,
   CLOUD_MODEL_UPSTREAM_API_FORMAT_OPTION,
@@ -41,6 +42,31 @@ describe('local runtime model configuration', () => {
       runtime_config: { codex: { use_user_config: false, configured: true } },
     })
   })
+
+  it.each([
+    ['codex', 'openai-responses'],
+    ['claude_code', 'anthropic-messages'],
+  ])(
+    'retains the selected interface when reusing a %s gateway configuration',
+    (runtime, protocol) => {
+      const config = resolveLocalRuntimeModelConfig({
+        ...cloudInput,
+        runtime,
+        modelOptions: {
+          ...cloudInput.modelOptions,
+          [CLOUD_MODEL_INTERFACES_OPTION]: 'openai-responses,anthropic-messages',
+          [CLOUD_MODEL_UPSTREAM_API_FORMAT_OPTION]: 'openai-chat-completions',
+        },
+      })
+      expect(config).toMatchObject({
+        wework_model_interface: protocol,
+        upstream_api_format: protocol,
+        default_headers: { 'X-Wegent-Model-Interface': protocol },
+      })
+      delete config.default_headers
+      expect(config.wework_model_interface).toBe(protocol)
+    }
+  )
 
   it('keeps native Codex login and provider configuration separate from Wegent credentials', () => {
     const config = resolveLocalRuntimeModelConfig({

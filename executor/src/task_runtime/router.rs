@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use serde_json::Value;
+use tokio::sync::OnceCell;
 
 use super::{
     aitable_provider::AITableProvider, credentials::mask_provider_config,
@@ -23,7 +24,7 @@ use super::{
 #[derive(Clone)]
 pub struct TaskRuntime {
     local_store: LocalTaskStore,
-    issue_provider: IssueProvider,
+    issue_provider: OnceCell<IssueProvider>,
     aitable_provider: AITableProvider,
 }
 
@@ -56,13 +57,22 @@ impl TaskRuntime {
     }
 
     pub fn new(local_store: LocalTaskStore) -> Result<Self, TaskRuntimeError> {
-        let issue_provider = IssueProvider::new(local_store.path().to_owned())?;
         let aitable_provider = AITableProvider::new(local_store.path().to_owned())?;
         Ok(Self {
             local_store,
-            issue_provider,
+            issue_provider: OnceCell::new(),
             aitable_provider,
         })
+    }
+
+    async fn issue_provider(&self) -> Result<&IssueProvider, TaskRuntimeError> {
+        self.issue_provider
+            .get_or_try_init(|| async { IssueProvider::new(self.local_store.path().to_owned()) })
+            .await
+    }
+
+    pub(crate) fn get_project(&self, project_id: &str) -> Result<LoopItem, TaskRuntimeError> {
+        self.local_store.get_project(project_id).map(mask_project)
     }
 
     pub fn list_projects(&self) -> Result<Vec<LoopItem>, TaskRuntimeError> {
@@ -75,10 +85,11 @@ impl TaskRuntime {
         local_store: &LocalTaskStore,
     ) -> Result<Vec<LoopItem>, TaskRuntimeError> {
         use wegent_runtime_logging::project_index_diagnostics::trace;
+        let projects = trace("projects_list.read", || local_store.list_projects())?;
         let duplicate_keys = trace("projects_list.sync", || {
-            crate::runtime_work::sync_local_collaboration_projects(local_store)
-        })?;
-        Ok(trace("projects_list.read", || local_store.list_projects())?
+            crate::runtime_work::duplicate_collaboration_project_keys(&projects)
+        });
+        Ok(projects
             .into_iter()
             .map(mask_project)
             .filter(|project| {
@@ -165,7 +176,7 @@ impl TaskRuntime {
         let project = self.local_store.external_project(project)?;
         match provider {
             TaskProviderKind::DingtalkAitable => self.aitable_provider.list_board(&project).await,
-            provider => self.issue_provider.list(&project, provider).await,
+            provider => self.issue_provider().await?.list(&project, provider).await,
         }
     }
 
@@ -176,7 +187,10 @@ impl TaskRuntime {
     ) -> Result<LoopItem, TaskRuntimeError> {
         let provider = project.task_provider;
         let project = self.local_store.external_project(project)?;
-        self.issue_provider.get(&project, provider, task_id).await
+        self.issue_provider()
+            .await?
+            .get(&project, provider, task_id)
+            .await
     }
 
     pub async fn create_external_task(
@@ -186,7 +200,10 @@ impl TaskRuntime {
     ) -> Result<LoopItem, TaskRuntimeError> {
         let provider = project.task_provider;
         let project = self.local_store.external_project(project)?;
-        self.issue_provider.create(&project, provider, input).await
+        self.issue_provider()
+            .await?
+            .create(&project, provider, input)
+            .await
     }
 
     pub async fn update_external_task(
@@ -197,7 +214,8 @@ impl TaskRuntime {
     ) -> Result<LoopItem, TaskRuntimeError> {
         let provider = project.task_provider;
         let project = self.local_store.external_project(project)?;
-        self.issue_provider
+        self.issue_provider()
+            .await?
             .update(&project, provider, task_id, input)
             .await
     }
@@ -209,7 +227,8 @@ impl TaskRuntime {
     ) -> Result<Vec<TaskAttachment>, TaskRuntimeError> {
         let provider = project.task_provider;
         let project = self.local_store.external_project(project)?;
-        self.issue_provider
+        self.issue_provider()
+            .await?
             .list_attachments(&project, provider, task_id)
             .await
     }
@@ -222,7 +241,8 @@ impl TaskRuntime {
     ) -> Result<TaskAttachment, TaskRuntimeError> {
         let provider = project.task_provider;
         let project = self.local_store.external_project(project)?;
-        self.issue_provider
+        self.issue_provider()
+            .await?
             .upload_attachment(&project, provider, task_id, input)
             .await
     }
@@ -236,7 +256,8 @@ impl TaskRuntime {
         let provider = project.task_provider;
         let project = self.local_store.external_project(project)?;
         Ok(self
-            .issue_provider
+            .issue_provider()
+            .await?
             .download_attachment(&project, provider, task_id, attachment_id)
             .await?
             .display()
@@ -251,7 +272,8 @@ impl TaskRuntime {
     ) -> Result<(), TaskRuntimeError> {
         let provider = project.task_provider;
         let project = self.local_store.external_project(project)?;
-        self.issue_provider
+        self.issue_provider()
+            .await?
             .delete_attachment(&project, provider, task_id, attachment_id)
             .await
     }
@@ -259,9 +281,9 @@ impl TaskRuntime {
     pub async fn list_tasks(&self, project_id: &str) -> Result<Vec<LoopItem>, TaskRuntimeError> {
         let project = self.local_store.get_project(project_id)?;
         match task_provider(&project)? {
-            TaskProviderKind::Local => self.local_store.list_tasks(project_id),
+            TaskProviderKind::Local => self.local_store.list_project_tasks(&project),
             provider @ (TaskProviderKind::Github | TaskProviderKind::Gitlab) => {
-                self.issue_provider.list(&project, provider).await
+                self.issue_provider().await?.list(&project, provider).await
             }
             TaskProviderKind::DingtalkAitable => self.aitable_provider.list_board(&project).await,
             provider => Err(TaskRuntimeError::UnsupportedProvider(format!(
@@ -500,6 +522,14 @@ impl TaskRuntime {
         Ok(matches)
     }
 
+    pub(crate) fn comment_model(
+        &self,
+        task: &LoopItem,
+        agent_id: &str,
+    ) -> Result<Option<Value>, TaskRuntimeError> {
+        self.local_store.comment_model(task, agent_id)
+    }
+
     pub async fn get_task(
         &self,
         project_id: &str,
@@ -509,7 +539,10 @@ impl TaskRuntime {
         match task_provider(&project)? {
             TaskProviderKind::Local => self.local_store.get_task(project_id, task_id),
             provider @ (TaskProviderKind::Github | TaskProviderKind::Gitlab) => {
-                self.issue_provider.get(&project, provider, task_id).await
+                self.issue_provider()
+                    .await?
+                    .get(&project, provider, task_id)
+                    .await
             }
             TaskProviderKind::DingtalkAitable => {
                 self.aitable_provider.get_board(&project, task_id).await
@@ -580,7 +613,10 @@ impl TaskRuntime {
                         "{provider:?} scheduling"
                     )));
                 }
-                self.issue_provider.create(&project, provider, input).await
+                self.issue_provider()
+                    .await?
+                    .create(&project, provider, input)
+                    .await
             }
             TaskProviderKind::DingtalkAitable => {
                 if start_at.is_some() || due_at.is_some() {
@@ -606,6 +642,21 @@ impl TaskRuntime {
             .await
     }
 
+    pub async fn redeliver_task(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        input: TaskUpdate,
+    ) -> Result<LoopItem, TaskRuntimeError> {
+        let project = self.local_store.get_project(project_id)?;
+        match task_provider(&project)? {
+            TaskProviderKind::Local => self.local_store.redeliver_task(project_id, task_id, input),
+            _ => Err(TaskRuntimeError::UnsupportedProvider(
+                "Issue redelivery".to_owned(),
+            )),
+        }
+    }
+
     pub async fn update_task_with_schedule(
         &self,
         project_id: &str,
@@ -625,7 +676,8 @@ impl TaskRuntime {
                         "{provider:?} scheduling"
                     )));
                 }
-                self.issue_provider
+                self.issue_provider()
+                    .await?
                     .update(&project, provider, task_id, input)
                     .await
             }
@@ -764,7 +816,8 @@ impl TaskRuntime {
                 })
             }
             provider @ (TaskProviderKind::Github | TaskProviderKind::Gitlab) => {
-                self.issue_provider
+                self.issue_provider()
+                    .await?
                     .add_comment(&project, provider, task_id, body)
                     .await
             }
@@ -804,7 +857,10 @@ impl TaskRuntime {
                 .local_store
                 .bind_task(project_id, item_id, None, input, dispatch),
             (provider @ (TaskProviderKind::Github | TaskProviderKind::Gitlab), Some(item_id)) => {
-                self.issue_provider.get(&project, provider, item_id).await?;
+                self.issue_provider()
+                    .await?
+                    .get(&project, provider, item_id)
+                    .await?;
                 self.local_store
                     .bind_task(project_id, None, Some(item_id), input, dispatch)
             }
@@ -840,6 +896,23 @@ impl TaskRuntime {
 
     pub fn list_chat_agents(&self, project_id: &str) -> Result<Vec<ChatAgent>, TaskRuntimeError> {
         self.local_store.list_chat_agents(project_id)
+    }
+
+    pub fn list_chat_agents_with_archived(
+        &self,
+        project_id: &str,
+        include_archived: bool,
+    ) -> Result<Vec<ChatAgent>, TaskRuntimeError> {
+        self.local_store
+            .list_chat_agents_with_archived(project_id, include_archived)
+    }
+
+    pub fn bind_chat_agent(
+        &self,
+        project_id: &str,
+        team_ref: &str,
+    ) -> Result<ChatAgent, TaskRuntimeError> {
+        self.local_store.bind_chat_agent(project_id, team_ref)
     }
 
     pub fn create_chat_agent(
@@ -926,12 +999,18 @@ impl TaskRuntime {
     pub fn list_executions(
         &self,
         project_id: &str,
+        issue_id: Option<&str>,
         agent_id: Option<&str>,
         status: Option<&str>,
         include_terminal: bool,
     ) -> Result<Vec<LocalExecution>, TaskRuntimeError> {
-        self.local_store
-            .list_executions(project_id, agent_id, status, include_terminal)
+        self.local_store.list_executions_with_issue(
+            project_id,
+            issue_id,
+            agent_id,
+            status,
+            include_terminal,
+        )
     }
 
     pub fn execution_by_runtime_task_id(
@@ -940,6 +1019,15 @@ impl TaskRuntime {
     ) -> Result<Option<LocalExecution>, TaskRuntimeError> {
         self.local_store
             .execution_by_runtime_task_id(runtime_task_id)
+    }
+
+    pub fn delete_comment(
+        &self,
+        project: &str,
+        task: &str,
+        message: &str,
+    ) -> Result<bool, TaskRuntimeError> {
+        self.local_store.delete_comment(project, task, message)
     }
 
     pub fn list_comments(
@@ -995,9 +1083,10 @@ impl TaskRuntime {
         &self,
         manager_runtime_task_id: &str,
         plan: &serde_json::Value,
+        notify: impl FnOnce(&serde_json::Value),
     ) -> Result<serde_json::Value, TaskRuntimeError> {
         self.local_store
-            .submit_collaboration_round(manager_runtime_task_id, plan)
+            .submit_collaboration_round_with_notification(manager_runtime_task_id, plan, notify)
     }
 
     pub fn approve_execution(&self, execution_id: i64) -> Result<LocalExecution, TaskRuntimeError> {
@@ -1235,7 +1324,8 @@ impl TaskRuntime {
         let project = self.local_store.get_project(project_id)?;
         match task_provider(&project)? {
             TaskProviderKind::Gitlab => {
-                self.issue_provider
+                self.issue_provider()
+                    .await?
                     .upload_attachment(&project, TaskProviderKind::Gitlab, item_id, input)
                     .await
             }
@@ -1258,7 +1348,8 @@ impl TaskRuntime {
         let project = self.local_store.get_project(project_id)?;
         match task_provider(&project)? {
             TaskProviderKind::Gitlab => {
-                self.issue_provider
+                self.issue_provider()
+                    .await?
                     .list_attachments(&project, TaskProviderKind::Gitlab, item_id)
                     .await
             }
@@ -1280,7 +1371,8 @@ impl TaskRuntime {
         let project = self.local_store.get_project(project_id)?;
         match task_provider(&project)? {
             TaskProviderKind::Gitlab => Ok(self
-                .issue_provider
+                .issue_provider()
+                .await?
                 .download_attachment(&project, TaskProviderKind::Gitlab, item_id, attachment_id)
                 .await?
                 .display()
@@ -1305,7 +1397,8 @@ impl TaskRuntime {
         let project = self.local_store.get_project(project_id)?;
         match task_provider(&project)? {
             TaskProviderKind::Gitlab => {
-                self.issue_provider
+                self.issue_provider()
+                    .await?
                     .delete_attachment(&project, TaskProviderKind::Gitlab, item_id, attachment_id)
                     .await
             }
@@ -1396,7 +1489,10 @@ impl TaskRuntime {
                 Ok(true)
             }
             provider @ (TaskProviderKind::Github | TaskProviderKind::Gitlab) => {
-                self.issue_provider.get(&project, provider, item_id).await?;
+                self.issue_provider()
+                    .await?
+                    .get(&project, provider, item_id)
+                    .await?;
                 Ok(false)
             }
             provider => Err(TaskRuntimeError::UnsupportedProvider(format!(

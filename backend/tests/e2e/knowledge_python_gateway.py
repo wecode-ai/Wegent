@@ -21,6 +21,7 @@ import json
 import os
 import secrets
 import sys
+import time
 import unittest
 import uuid
 from io import BytesIO
@@ -35,6 +36,7 @@ from redis import Redis
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.config import settings
+from app.core.rate_limit import hash_rate_limit_value
 from app.core.security import get_password_hash
 from app.db.session import SessionLocal
 from app.models.api_key import APIKey
@@ -58,6 +60,8 @@ COMMAND = "uv run --no-sync python tests/e2e/knowledge_python_gateway.py"
 class KnowledgePythonGateway(unittest.TestCase):
     """Share real persistence fixtures without invoking indexing or generation."""
 
+    MCP_CLIENT_IP_HEADER = "X-Full-Forwarded-For"
+
     @classmethod
     def setUpClass(cls) -> None:
         state = dict(
@@ -70,6 +74,10 @@ class KnowledgePythonGateway(unittest.TestCase):
             os.kill(int(state[process]), 0)
         assert urlparse(BASE_URL).port != int(state["python_port"])
         assert settings.DATABASE_URL.startswith("mysql"), "MySQL is required"
+        assert (
+            settings.EXTERNAL_KNOWLEDGE_MCP_TRUSTED_CLIENT_IP_HEADER
+            == cls.MCP_CLIENT_IP_HEADER
+        ), "trusted client IP header is required"
         cls.redis = Redis.from_url(os.environ["REDIS_URL"])
         assert cls.redis.ping(), "Redis is required"
         cls.client = httpx.Client(base_url=BASE_URL, timeout=30)
@@ -221,28 +229,128 @@ class KnowledgePythonGateway(unittest.TestCase):
         flag_modified(self.kbs[0], "json")
         self.db.commit()
 
-    def tool(self, document_id: int, disposition: str, actor: int = 0) -> dict:
-        response = self.client.post(
-            "/api/mcp/knowledge-external/sse",
-            headers={
-                **self.api_headers[actor],
-                "Accept": "application/json, text/event-stream",
-                "MCP-Protocol-Version": "2024-11-05",
+    def _post_mcp(
+        self,
+        api_headers: dict[str, str] | None,
+        protocol_version: str,
+        payload: dict[str, Any],
+        client_ip: str | None = None,
+    ) -> httpx.Response:
+        headers = {
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": protocol_version,
+            "Mcp-Method": str(payload["method"]),
+        }
+        if client_ip is not None:
+            headers[self.MCP_CLIENT_IP_HEADER] = client_ip
+        if api_headers is not None:
+            headers.update(api_headers)
+        return self.client.post(
+            "/api/mcp/knowledge-external/sse", headers=headers, json=payload
+        )
+
+    @staticmethod
+    def _initialize_payload(protocol_version: str) -> dict[str, Any]:
+        return {
+            "jsonrpc": "2.0",
+            "id": f"initialize-{uuid.uuid4().hex}",
+            "method": "initialize",
+            "params": {
+                "protocolVersion": protocol_version,
+                "capabilities": {},
+                "clientInfo": {"name": "gateway-e2e", "version": "1.0"},
             },
-            json={
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": {
-                    "name": "wegent_kb_get_document_download",
-                    "arguments": {
-                        "document_id": document_id,
-                        "disposition": disposition,
-                    },
+        }
+
+    def _initialize_mcp(
+        self,
+        api_headers: dict[str, str],
+        client_ip: str,
+        protocol_version: str = "2025-11-25",
+    ) -> httpx.Response:
+        return self._post_mcp(
+            api_headers,
+            protocol_version,
+            self._initialize_payload(protocol_version),
+            client_ip,
+        )
+
+    @staticmethod
+    def _download_tool_payload(
+        document_id: int, disposition: str = "inline"
+    ) -> dict[str, Any]:
+        return {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "wegent_kb_get_document_download",
+                "arguments": {
+                    "document_id": document_id,
+                    "disposition": disposition,
                 },
             },
+        }
+
+    def _rate_limit_windows(self) -> tuple[int, int]:
+        window_seconds = settings.EXTERNAL_KNOWLEDGE_MCP_RATE_LIMIT_WINDOW_SECONDS
+        self.assertGreater(window_seconds, 0)
+        window = int(time.time() // window_seconds)
+        return window, window + 1
+
+    def _transport_rate_keys(
+        self,
+        client_ip: str,
+        api_headers: dict[str, str],
+        windows: tuple[int, ...],
+    ) -> tuple[list[str], list[str]]:
+        token = api_headers["Authorization"].removeprefix("Bearer ")
+        client_hash = hash_rate_limit_value(client_ip)
+        token_hash = hash_rate_limit_value(token)
+        return (
+            [
+                f"external_kb_mcp:rate:transport:client:ip:{client_hash}:{window}"
+                for window in windows
+            ],
+            [
+                f"external_kb_mcp:rate:transport:token:token:{token_hash}:{window}"
+                for window in windows
+            ],
         )
-        self.assertEqual(response.status_code, 200)
+
+    def _rate_key_total(self, keys: list[str]) -> int:
+        return sum(int(value or 0) for value in self.redis.mget(*keys))
+
+    def _rate_totals(self, *key_groups: list[str]) -> tuple[int, ...]:
+        return tuple(self._rate_key_total(keys) for keys in key_groups)
+
+    def _seed_rate_keys(self, keys: list[str], value: int, window_seconds: int) -> None:
+        pipe = self.redis.pipeline()
+        for key in keys:
+            pipe.set(key, value, ex=window_seconds * 2 + 1)
+        pipe.execute()
+
+    def _cleanup_rate_keys(self, *key_groups: list[str]) -> None:
+        keys = [key for keys in key_groups for key in keys]
+        if keys:
+            self.redis.delete(*keys)
+
+    def _assert_rate_limited(
+        self, response: httpx.Response, window_seconds: int
+    ) -> None:
+        self.assertEqual(response.status_code, 429, response.text)
+        self.assertEqual(response.json()["code"], "rate_limited")
+        retry_after = int(response.headers["Retry-After"])
+        self.assertGreaterEqual(retry_after, 1)
+        self.assertLessEqual(retry_after, window_seconds)
+
+    def tool(self, document_id: int, disposition: str, actor: int = 0) -> dict:
+        response = self._post_mcp(
+            self.api_headers[actor],
+            "2024-11-05",
+            self._download_tool_payload(document_id, disposition),
+        )
+        self.assertEqual(response.status_code, 200, response.text)
         result = response.json()
         self.assertNotIn("error", result)
         return json.loads(result["result"]["content"][0]["text"])
@@ -697,6 +805,148 @@ class KnowledgePythonGateway(unittest.TestCase):
             self.assertEqual(response.json()["code"], "rate_limited")
         finally:
             self.redis.delete(*keys)
+
+    def test_mcp_discovery_legacy_fallback_and_real_redis_accounting(self) -> None:
+        future_version = "2026-07-28"
+        windows = self._rate_limit_windows()
+        api_headers = self.api_headers[0]
+        client_ip = "198.51.100.20"
+        client_keys, token_keys = self._transport_rate_keys(
+            client_ip, api_headers, windows
+        )
+        self._cleanup_rate_keys(client_keys, token_keys)
+        probe = {
+            "jsonrpc": "2.0",
+            "id": f"discover-{uuid.uuid4().hex}",
+            "method": "server/discover",
+            "params": {"_meta": {}},
+        }
+        try:
+            before = self._rate_totals(client_keys, token_keys)
+            unauthorized = self._post_mcp(None, future_version, probe, client_ip)
+            self.assertEqual(unauthorized.status_code, 401, unauthorized.text)
+            self.assertEqual(unauthorized.json()["code"], "unauthorized")
+            self.assertEqual(self._rate_totals(client_keys, token_keys), before)
+            discovery = self._post_mcp(api_headers, future_version, probe, client_ip)
+            self.assertEqual(discovery.status_code, 200, discovery.text)
+            result = discovery.json()["result"]
+            versions = result["supportedVersions"]
+            self.assertIn("2025-11-25", versions)
+            self.assertNotIn(future_version, versions)
+            self.assertEqual(self._rate_totals(client_keys, token_keys), before)
+            unsupported = self._post_mcp(
+                api_headers,
+                future_version,
+                {
+                    "jsonrpc": "2.0",
+                    "id": f"unsupported-{uuid.uuid4().hex}",
+                    "method": "tools/call",
+                },
+                client_ip,
+            )
+            self.assertEqual(unsupported.status_code, 400, unsupported.text)
+            self.assertEqual(unsupported.json()["error"]["code"], -32022)
+            self.assertEqual(
+                unsupported.json()["error"]["data"]["requested"], future_version
+            )
+            self.assertEqual(self._rate_totals(client_keys, token_keys), before)
+            legacy_version = next(
+                version for version in versions if version != future_version
+            )
+            initialize = self._initialize_mcp(api_headers, client_ip, legacy_version)
+            self.assertEqual(initialize.status_code, 200, initialize.text)
+            self.assertEqual(
+                initialize.json()["result"]["protocolVersion"], legacy_version
+            )
+            after_initialize = self._rate_totals(client_keys, token_keys)
+            self.assertEqual(
+                (
+                    after_initialize[0] - before[0],
+                    after_initialize[1] - before[1],
+                ),
+                (1, 1),
+            )
+            business = self._post_mcp(
+                api_headers,
+                legacy_version,
+                self._download_tool_payload(self.documents[1].id),
+                client_ip,
+            )
+            self.assertEqual(business.status_code, 200, business.text)
+            business_result = business.json()
+            self.assertNotIn("error", business_result)
+            payload = json.loads(business_result["result"]["content"][0]["text"])
+            self.assertEqual(
+                payload["resource_url"],
+                f"/api/mcp/knowledge-external/documents/{self.documents[1].id}/file",
+            )
+            after_business = self._rate_totals(client_keys, token_keys)
+            self.assertEqual(
+                (
+                    after_business[0] - after_initialize[0],
+                    after_business[1] - after_initialize[1],
+                ),
+                (1, 1),
+            )
+        finally:
+            self._cleanup_rate_keys(client_keys, token_keys)
+
+    def test_mcp_transport_rate_limit_isolates_clients(self) -> None:
+        window_seconds = settings.EXTERNAL_KNOWLEDGE_MCP_RATE_LIMIT_WINDOW_SECONDS
+        client_limit = settings.EXTERNAL_KNOWLEDGE_MCP_RATE_LIMIT_REQUESTS
+        self.assertGreater(window_seconds, 0)
+        self.assertGreater(client_limit, 0)
+        windows = self._rate_limit_windows()
+        api_headers = self.api_headers[0]
+        limited_ip = "198.51.100.2"
+        allowed_ip = "198.51.100.3"
+        limited_keys, token_keys = self._transport_rate_keys(
+            limited_ip, api_headers, windows
+        )
+        allowed_keys, _ = self._transport_rate_keys(allowed_ip, api_headers, windows)
+        self._cleanup_rate_keys(limited_keys, allowed_keys, token_keys)
+        try:
+            self._seed_rate_keys(limited_keys, client_limit, window_seconds)
+            limited = self._initialize_mcp(api_headers, limited_ip)
+            allowed = self._initialize_mcp(api_headers, allowed_ip)
+            self._assert_rate_limited(limited, window_seconds)
+            self.assertEqual(allowed.status_code, 200, allowed.text)
+            self.assertEqual(
+                self._rate_key_total(limited_keys),
+                client_limit * len(windows) + 1,
+            )
+            self.assertEqual(self._rate_key_total(allowed_keys), 1)
+            self.assertEqual(self._rate_key_total(token_keys), 1)
+        finally:
+            self._cleanup_rate_keys(limited_keys, allowed_keys, token_keys)
+
+    def test_mcp_transport_token_limit_aggregates_across_clients(self) -> None:
+        window_seconds = settings.EXTERNAL_KNOWLEDGE_MCP_RATE_LIMIT_WINDOW_SECONDS
+        token_limit = settings.EXTERNAL_KNOWLEDGE_MCP_TOKEN_RATE_LIMIT_REQUESTS
+        self.assertGreater(window_seconds, 0)
+        self.assertGreater(token_limit, 0)
+        windows = self._rate_limit_windows()
+        api_headers = self.api_headers[0]
+        first_ip = "198.51.100.10"
+        second_ip = "198.51.100.11"
+        first_keys, token_keys = self._transport_rate_keys(
+            first_ip, api_headers, windows
+        )
+        second_keys, _ = self._transport_rate_keys(second_ip, api_headers, windows)
+        self._cleanup_rate_keys(first_keys, second_keys, token_keys)
+        try:
+            allowed = self._initialize_mcp(api_headers, first_ip)
+            self.assertEqual(allowed.status_code, 200, allowed.text)
+            # A shared token at its limit rejects a client with its own quota free.
+            self._seed_rate_keys(token_keys, token_limit, window_seconds)
+            limited = self._initialize_mcp(api_headers, second_ip)
+            self._assert_rate_limited(limited, window_seconds)
+            self.assertEqual(self._rate_key_total(first_keys), 1)
+            self.assertEqual(self._rate_key_total(second_keys), 1)
+            token_counts = [int(value or 0) for value in self.redis.mget(*token_keys)]
+            self.assertEqual(max(token_counts), token_limit + 1)
+        finally:
+            self._cleanup_rate_keys(first_keys, second_keys, token_keys)
 
     def test_z_all_migrated_gets_reached_real_python_process(self) -> None:
         kb_id, doc_id = self.kbs[0].id, self.documents[0].id

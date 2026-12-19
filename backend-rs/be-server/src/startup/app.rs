@@ -20,6 +20,32 @@ pub async fn build() -> Result<AppState> {
     build_with_clients(mysql, redis).await
 }
 
+/// Prepare the database before starting the application's background services.
+pub async fn build_prepared() -> Result<AppState> {
+    let (mysql, redis) = clients().await?;
+    let database = config::DatabaseConfig::from_env()?;
+    let migration_mysql = crate::migrations::connect(&database.mysql_url())?;
+    let setup_required = async {
+        super::database::prepare(&migration_mysql, redis.as_ref()).await?;
+        // The Source uses its primary connection for this read immediately after initialization.
+        wegent_backend_users::load_admin_password_setup_state(&migration_mysql)
+            .await
+            .context("failed to load initial administrator password state")
+    }
+    .await;
+    migration_mysql.close().await;
+    let state = build_with_startup_state(mysql, redis, Some(setup_required?)).await?;
+    // Publication outlives migration preparation and must use the business
+    // pool retained by AppState, including Python-owned initialization.
+    let cloud_mysql = state.mysql.clone();
+    tokio::spawn(async move {
+        if let Err(error) = crate::initialization::cloud_plugins(&cloud_mysql).await {
+            tracing::error!(%error, "cloud built-in publication failed; backend remains available");
+        }
+    });
+    Ok(state)
+}
+
 pub async fn clients() -> Result<(MysqlService, Option<RedisService>)> {
     let database =
         config::DatabaseConfig::from_env().context("failed to load database configuration")?;
@@ -42,6 +68,14 @@ pub async fn clients() -> Result<(MysqlService, Option<RedisService>)> {
 pub async fn build_with_clients(
     mysql: MysqlService,
     redis: Option<RedisService>,
+) -> Result<AppState> {
+    build_with_startup_state(mysql, redis, None).await
+}
+
+async fn build_with_startup_state(
+    mysql: MysqlService,
+    redis: Option<RedisService>,
+    admin_password_setup_required_at_startup: Option<bool>,
 ) -> Result<AppState> {
     // `Settings.LOCAL_DEVICE_COMMANDS` is validated while the source process
     // starts; an invalid value fails startup instead of the first command.
@@ -71,38 +105,44 @@ pub async fn build_with_clients(
     let decision_http = wegent_model_decisions::build_client()?;
     let url_metadata_http =
         wegent_web_content::build_client().context("failed to build the url-metadata client")?;
-    // `terminal_session_service.start()` runs at process startup: the
-    // `terminal_session:invalidations` subscription must be ready before
-    // terminal traffic, and losing it fails terminal authorization closed.
-    if let Some(redis) = redis.as_ref() {
-        wegent_terminal::start_invalidation_listener(redis.clone()).await;
-    }
-    // The Celery result consumer keeps its own connection
-    // (`celery/backends/redis.py:ResultConsumer.start`). It is best-effort like
-    // the shared service: without it an index dispatch fails exactly as an
-    // unreachable source broker would.
-    let celery_subscriber = if redis.is_some() {
-        match super::redis::celery_subscriber(&redis_config).await {
-            Ok(service) => Some(service),
-            Err(error) => {
-                tracing::warn!(%error, "failed to connect the Celery result subscriber");
-                None
-            }
-        }
+    let celery = if redis.is_some() {
+        super::redis::celery_broker(&redis_config).await
     } else {
-        None
+        crate::CeleryBroker::new(None, None)
     };
-    let celery = crate::celery_broker::CeleryBroker::new(celery_subscriber);
     // `executor_version_service` is created once with the application's Redis
     // service: its refresh worker is started here, at process startup, so a
     // device listing only enqueues the refresh a cache miss requires.
     let executor_version =
         crate::executor_version::ExecutorVersionService::from_redis(redis.clone())
             .context("failed to build the executor-version service")?;
-    // The source Socket.IO server's `AsyncRedisManager` subscribes to the
-    // adapter channel once per process. Migrated interactive RPC handlers share
-    // that process-owned subscription instead of opening one per request.
-    let socketio_rpc = Some(crate::socketio_rpc::SocketIoRpc::start(&redis_config));
+    let socketio_config = redis
+        .as_ref()
+        .map(|_| wegent_backend_config::SocketIoRedisConfig::from_env())
+        .transpose()
+        .context("failed to configure Socket.IO Redis")?;
+    // The adapter subscription and its callback probe share one process lifetime.
+    let socketio_rpc = Some(crate::socketio_rpc::SocketIoRpc::start_with_ack_probe(
+        &redis_config,
+        socketio_config.zip(redis.clone()),
+    ));
+    // The Socket.IO Redis adapter keeps its own connection, like the source's
+    // `ObservedRedisManager`; adapter publishes must not share the shared
+    // application session with plugin-write lease commands.
+    let socketio_redis = if let Some(socketio_config) = socketio_config {
+        match super::redis::socketio(&redis_config, socketio_config).await {
+            Ok(service) => Some(service),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "failed to connect the Socket.IO Redis adapter client"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
     // `session_manager.subscribe_callback_channel` for the create flow's
     // HTTP+Callback streaming branch. The SDK opens one dedicated Pub/Sub
     // connection per `subscribe`, so the provider only retains the service
@@ -124,7 +164,12 @@ pub async fn build_with_clients(
     );
 
     Ok(AppState {
+        builtin_history: Default::default(),
+        plugin_write_tracker: Arc::default(),
+        recovery_mode: crate::internal_callback::recovery::RecoveryMode::from_env(),
         completion_app: std::sync::OnceLock::new(),
+        issue_page_cache: Default::default(),
+        issue_creation_notices: Default::default(),
         background_jobs: crate::background_jobs::client_from_env()?,
         video_extensions: Arc::new(crate::background_jobs::video::DefaultVideoExtensions),
         entity_resolvers: crate::permissions::EntityResolvers::public(mysql.clone()),
@@ -148,7 +193,9 @@ pub async fn build_with_clients(
         jwt_secret_keys,
         jwt_algorithm,
         mysql,
+        admin_password_setup_required_at_startup,
         redis,
+        socketio_redis,
         callback_subscriptions,
         celery,
         socketio_rpc,
@@ -164,8 +211,6 @@ pub async fn build_with_clients(
         video_result_urls: Arc::new(crate::video_result_urls::NoVideoResultUrlRefresh),
         cloud_runtime_features: Arc::new(crate::devices::NoCloudRuntimeFeatures),
         cloud_device_destroyer: None,
-        unique_app_device_names: config::env_or_dotenv("WEGENT_RS_UNIQUE_APP_DEVICE_NAMES")
-            .is_some_and(|value| value == "1"),
         skill_market: crate::skill_market::SkillMarketRegistry::default(),
         mcp_providers: Arc::default(),
         interactive_form: crate::InteractiveFormRegistry::default(),

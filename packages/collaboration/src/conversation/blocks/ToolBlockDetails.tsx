@@ -31,6 +31,8 @@ import {
 import { WebSearchActivityRows } from './WebSearchSources'
 import { getWebSearchActivityItems } from './webSearchActivity'
 import { truncate } from './toolBlockText'
+import { diffAddition, diffDeletion } from './toolDiffStyles'
+import { Tooltip } from '../../controls/Tooltip'
 
 export function renderBlockDetail(block: ToolBlock) {
   const name = block.toolName.toLowerCase()
@@ -154,7 +156,12 @@ function ConnectionEventProviderDetail({
   return (
     <div className="min-w-0 space-y-2 pl-5 text-sm text-text-secondary">
       <div className="flex flex-wrap items-center gap-x-3">
-        <span>{t('tool_activity.event_provider_summary', { total: providers.length, ready })}</span>
+        <span>
+          {t('tool_activity.event_provider_summary', {
+            total: providers.length,
+            ready,
+          })}
+        </span>
         <ControlButton
           variant="unstyled"
           type="button"
@@ -212,17 +219,13 @@ function stringifyToolValue(value: unknown): string {
 function ImageViewBlockDetail({ block }: { block: ToolBlock }) {
   const { t } = useConversationTranslation()
   const source = getImageViewSource(block)
-  const { url, loading, error } = useResolvedImageViewSource(source)
+  const { url, loading, failed } = useResolvedImageViewSource(source)
 
   if (loading) {
     return <p role="status">{t('tool_activity.image_loading')}</p>
   }
-  if (error) {
-    return (
-      <p role="alert">
-        {t('tool_activity.image_load_failed')}: {error}
-      </p>
-    )
+  if (failed) {
+    return <p role="alert">{t('tool_activity.image_load_failed')}</p>
   }
   if (!url) return null
 
@@ -244,7 +247,7 @@ function ImageViewBlockDetail({ block }: { block: ToolBlock }) {
 function useResolvedImageViewSource(source?: string): {
   url: string | null
   loading: boolean
-  error: string | null
+  failed: boolean
 } {
   const { readLocalFile } = useMarkdownServices()
   const { readImageFile } = useToolInteractionServices()
@@ -276,15 +279,13 @@ function useResolvedImageViewSource(source?: string): {
     return {
       url: snapshot.data ?? null,
       loading: snapshot.data === undefined && !failed,
-      error: failed
-        ? String(snapshot.error instanceof Error ? snapshot.error.message : snapshot.error)
-        : null,
+      failed,
     }
   }
   return {
     url: source ? resolveDirectMarkdownImageSrc(source) : null,
     loading: false,
-    error: null,
+    failed: false,
   }
 }
 
@@ -368,7 +369,8 @@ function BashBlockDetail({ block }: { block: ToolBlock }) {
     <div className="min-w-0 overflow-x-hidden rounded-lg bg-code-bg px-4 py-3">
       <div className="mb-2 flex items-center justify-between">
         <span className="text-xs text-text-muted">Shell</span>
-        <ControlButton variant="unstyled"
+        <ControlButton
+          variant="unstyled"
           type="button"
           onClick={handleCopy}
           className="p-0.5 text-text-muted hover:text-text-secondary"
@@ -407,9 +409,9 @@ function BashBlockDetail({ block }: { block: ToolBlock }) {
         </div>
       )}
       {cwd && (
-        <div className="mt-1 min-w-0 truncate font-mono text-xs text-text-muted" title={cwd}>
-          cwd: {cwd}
-        </div>
+        <Tooltip label={cwd ?? ''} onlyWhenTruncated="not-full">
+          <div className="mt-1 min-w-0 truncate font-mono text-xs text-text-muted">cwd: {cwd}</div>
+        </Tooltip>
       )}
       {outputText && (
         <>
@@ -480,12 +482,16 @@ function FileEditDetail({ block }: { block: ToolBlock }) {
           className="space-y-1"
         >
           {preview.oldText && (
-            <pre className="max-h-24 max-w-full overflow-auto rounded-lg bg-red-50 px-3 py-2 text-xs leading-5 text-red-700">
+            <pre
+              className={`max-h-24 max-w-full overflow-auto rounded-lg px-3 py-2 font-mono text-xs leading-5 text-text-primary ${diffDeletion}`}
+            >
               {truncate(preview.oldText, 300)}
             </pre>
           )}
           {preview.newText && (
-            <pre className="max-h-24 max-w-full overflow-auto rounded-lg bg-green-50 px-3 py-2 text-xs leading-5 text-green-700">
+            <pre
+              className={`max-h-24 max-w-full overflow-auto rounded-lg px-3 py-2 font-mono text-xs leading-5 text-text-primary ${diffAddition}`}
+            >
               {truncate(preview.newText, 300)}
             </pre>
           )}

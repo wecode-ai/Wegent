@@ -1,11 +1,11 @@
 import { modelApplicationContextText } from './application-context-model.mjs'
 import assert from 'node:assert/strict'
 import { issueCommentFormSelector } from './issue-comment-selectors.mjs'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readPersistedRuntimeWorkTask } from './runtime-task-evidence.mjs'
 import { createRequire } from 'node:module'
 import { CLOUD_PUBLIC_MODEL_NAME } from './shared.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
+import { readProjectChatMessages } from './project-chat-snapshot.mjs'
 import {
   assistantMessage,
   createSse,
@@ -63,7 +63,7 @@ async function verifyMemberReply(cloud, issue, rootId) {
     method: 'POST',
     body: JSON.stringify({ user_name: userName, password }),
   })
-  const memberCloud = { ...cloud, authToken: login.access_token }
+  const memberCloud = { ...cloud, ownerAuthToken: cloud.authToken, authToken: login.access_token }
   const agents = await requestJson(
     memberCloud,
     `/api/v1/cloud-projects/${cloud.projectId}/chat-agents`
@@ -131,12 +131,25 @@ async function verifyMemberReply(cloud, issue, rootId) {
   }
 }
 
+async function submitBoardComment(control, form, value) {
+  // A fresh client can see the previous run before the desktop composer is ready again.
+  const editor = `${form} [data-testid="cloud-task-activity-composer"][contenteditable="true"]`
+  await control.command('waitFor', editor, { visible: true })
+  await control.command('fill', editor, { value })
+  await control.command('waitFor', `${form} [data-testid="send-message-button"]`, {
+    visible: true,
+    enabled: true,
+  })
+  await control.command('press', editor, { key: 'Enter' })
+}
+
 async function readPersistedExecutions(
-  { backendUrl, authToken, projectId },
+  { backendUrl, authToken, ownerAuthToken, projectId, queryDatabase },
   taskId,
   prompts,
   timeoutMs,
-  expectedStatus = null
+  expectedStatus = null,
+  expectedPublicReply = null
 ) {
   const { io } = createRequire(
     new URL('../../../../packages/chat-core/package.json', import.meta.url)
@@ -183,7 +196,10 @@ async function readPersistedExecutions(
             message &&
             (expectedStatus === 'failed' || message.runtimeAddress?.taskId) &&
             (!expectedStatus ||
-              (message.status === expectedStatus && message.metadata.run_status === expectedStatus))
+              (message.status === expectedStatus &&
+                message.metadata.run_status === expectedStatus)) &&
+            (!expectedPublicReply ||
+              message.metadata.public_execution_reply === expectedPublicReply)
         )
       )
         return runs
@@ -191,12 +207,22 @@ async function readPersistedExecutions(
     }
     const cloud = { backendUrl, authToken }
     const [devices, executions] = await Promise.all([
-      requestJson(cloud, '/api/devices/online'),
+      requestJson({ ...cloud, authToken: ownerAuthToken ?? authToken }, '/api/devices/online'),
       requestJson(cloud, `/api/v1/cloud-projects/${projectId}/executions?include_terminal=true`),
     ])
+    const queueRows = queryDatabase
+      ? await queryDatabase(
+          `SELECT id, executor_owner_user_id, assigner_user_id, execution_environment,
+                  execution_device_id, runtime_device_id, dispatch_device_id, next_dispatch_at,
+                  status, error_message, observed_state, sync_state
+           FROM loop_item_executions WHERE loop_item_id = %s ORDER BY id`,
+          [taskId]
+        ).catch(error => ({ error: String(error) }))
+      : null
     console.error(
       '[board-reply-model] Runtime delivery diagnostics',
       JSON.stringify({
+        queueRows,
         devices: devices.items.map(device => ({
           id: device.id,
           deviceId: device.device_id,
@@ -216,7 +242,10 @@ async function readPersistedExecutions(
         })),
       })
     )
-    assert.fail(`A fresh client could not read persisted executions for ${prompts.join(', ')}`)
+    const expected = expectedPublicReply ? ` with public reply ${expectedPublicReply}` : ''
+    assert.fail(
+      `A fresh client could not read persisted executions for ${prompts.join(', ')}${expected}`
+    )
   } finally {
     socket.disconnect()
   }
@@ -336,7 +365,7 @@ export function createBoardReplyModelRegression({
       active = true
       try {
         const activity = scope(`[data-testid="cloud-task-activity-${issue.id}"]`)
-        const composer = `${scope(issueCommentFormSelector(issue.id))} [data-testid="cloud-task-activity-composer"]`
+        const form = scope(issueCommentFormSelector(issue.id))
         const agents = await requestJson(
           cloud,
           `/api/v1/cloud-projects/${cloud.projectId}/chat-agents`
@@ -370,8 +399,7 @@ export function createBoardReplyModelRegression({
             }),
           }
         )
-        await control.command('fill', composer, { value: INVALID_MODEL })
-        await control.command('press', composer, { key: 'Enter' })
+        await submitBoardComment(control, form, INVALID_MODEL)
         const [failedRun] = await readPersistedExecutions(
           cloud,
           issue.id,
@@ -406,8 +434,7 @@ export function createBoardReplyModelRegression({
             }),
           }
         )
-        await control.command('fill', composer, { value: INITIAL })
-        await control.command('press', composer, { key: 'Enter' })
+        await submitBoardComment(control, form, INITIAL)
         const [initialRun] = await readPersistedExecutions(cloud, issue.id, [INITIAL], uiTimeoutMs)
         // A persisted dispatch address precedes native session/MCP startup on Windows.
         // Establish runtime readiness before applying the separate UI response budget.
@@ -424,15 +451,63 @@ export function createBoardReplyModelRegression({
           `${INITIAL}_DONE`,
           uiTimeoutMs
         )
-
-        const readTask = async taskId => {
-          const index = JSON.parse(
-            await readFile(join(executorHome, 'runtime-work', 'index.json'), 'utf8')
-          )
-          return Object.values(index.tasks).find(task => task.local_task_id === taskId)
+        const initialMessage = scope(
+          `[data-testid="cloud-task-activity-message-${initialRun.messageId}"]`
+        )
+        const copyMarkdown = scope(
+          `[data-testid="cloud-task-activity-copy-markdown-${initialRun.messageId}"]`
+        )
+        await control.command('scrollIntoView', initialMessage)
+        try {
+          await control.command('waitFor', initialMessage, {
+            text: `${INITIAL}_DONE`,
+            timeoutMs: uiTimeoutMs,
+          })
+        } catch (error) {
+          const [persisted] = await readProjectChatMessages(
+            cloud,
+            issue.id,
+            uiTimeoutMs,
+            initialRun.messageId
+          ).catch(() => [])
+          console.error('[board-reply-model] Discussion reply diagnostics', {
+            messageId: initialRun.messageId,
+            persistedStatus: persisted?.status,
+            traceState: persisted?.traceState,
+            hasTraceRef: Boolean(persisted?.traceRef),
+            hasExpectedPublicReply:
+              typeof persisted?.metadata?.public_execution_reply === 'string' &&
+              persisted.metadata.public_execution_reply.includes(`${INITIAL}_DONE`),
+          })
+          throw error
         }
-        const original = await readTask(initialRun.runtimeAddress.taskId)
+        await control.command('waitFor', copyMarkdown, { visible: true, timeoutMs: uiTimeoutMs })
+        const [persistedReply] = await readProjectChatMessages(
+          cloud,
+          issue.id,
+          uiTimeoutMs,
+          initialRun.messageId
+        )
+        assert.equal(persistedReply?.messageId, initialRun.messageId)
+        const expectedMarkdown = persistedReply.metadata?.public_execution_reply
+        assert.ok(
+          typeof expectedMarkdown === 'string' && expectedMarkdown.trim(),
+          'The authorized Issue message read must contain the persisted public reply Markdown'
+        )
+        await control.command('clickWhenEnabled', copyMarkdown, { timeoutMs: uiTimeoutMs })
+        await control.command('waitFor', copyMarkdown, { text: '已复制', timeoutMs: uiTimeoutMs })
+        assert.equal(
+          await control.command('getClipboardText', ''),
+          expectedMarkdown,
+          'Issue reply copy did not send the complete agent Markdown through the Electron clipboard'
+        )
+
+        const original = readPersistedRuntimeWorkTask(
+          executorHome,
+          initialRun.runtimeAddress.taskId
+        )
         assert.ok(original, 'The board comment did not create a persisted runtime task')
+        assert.equal(original.local_task_id, initialRun.runtimeAddress.taskId)
         assert.equal(original.runtime_handle.origin.loopItemId, issue.id)
         const selection = original.runtime_handle.modelSelection
         assert.equal(selection.modelName, CLOUD_PUBLIC_MODEL_NAME)
@@ -444,11 +519,7 @@ export function createBoardReplyModelRegression({
           'click',
           `${activity} [data-testid="cloud-task-activity-reply-toggle-${rootId}"]`
         )
-        const reply = scope(
-          '[data-testid="issue-reply-composer"] [data-testid="cloud-task-activity-composer"]'
-        )
-        await control.command('fill', reply, { value: REPLY })
-        await control.command('press', reply, { key: 'Enter' })
+        await submitBoardComment(control, scope('[data-testid="issue-reply-composer"]'), REPLY)
         const [replyRun] = await readPersistedExecutions(cloud, issue.id, [REPLY], uiTimeoutMs)
         assert.deepEqual(replyRun.runtimeAddress, initialRun.runtimeAddress)
         await verifyExecutionDetail(control, scope, replyRun, `${REPLY}_DONE`, uiTimeoutMs)
@@ -456,8 +527,9 @@ export function createBoardReplyModelRegression({
         await control.command('waitFor', `${initialBadge}[data-status="succeeded"]`, {
           timeoutMs: uiTimeoutMs,
         })
-        const continued = await readTask(original.local_task_id)
+        const continued = readPersistedRuntimeWorkTask(executorHome, original.local_task_id)
         assert.ok(continued, 'The original board runtime task disappeared after replying')
+        assert.equal(continued.local_task_id, original.local_task_id)
         assert.equal(continued.thread_id, original.thread_id)
         assert.deepEqual(continued.runtime_handle.modelSelection, selection)
         assert.equal(upstreamModels.get(INITIAL), PUBLIC_MODEL_ID)
@@ -479,18 +551,32 @@ export function createBoardReplyModelRegression({
           issue.id,
           [MEMBER_REPLY],
           uiTimeoutMs,
-          'completed'
+          'completed',
+          `${MEMBER_REPLY}_DONE`
         )
         assert.deepEqual(memberRun.runtimeAddress, initialRun.runtimeAddress)
-        const transcript = await requestJson(memberCloud, '/api/runtime-work/transcript', {
+        const transcriptPath = '/api/runtime-work/transcript'
+        const transcriptRequest = {
           method: 'POST',
           body: JSON.stringify({
             ...memberRun.runtimeAddress,
             projectSession: { projectId: String(cloud.projectId), issueId: issue.id },
           }),
+        }
+        const denied = await fetch(`${memberCloud.backendUrl}${transcriptPath}`, {
+          ...transcriptRequest,
+          headers: {
+            Authorization: `Bearer ${memberCloud.authToken}`,
+            'Content-Type': 'application/json',
+          },
         })
+        assert.equal(denied.status, 404, 'An Issue member must not read the owner’s native history')
+        const transcript = await requestJson(cloud, transcriptPath, transcriptRequest)
         assert.equal(transcript.taskId, initialRun.runtimeAddress.taskId)
-        assert.ok(transcript.turns.length > 0, 'A member must read the admin-owned session history')
+        assert.ok(
+          JSON.stringify(transcript.turns).includes(`${MEMBER_REPLY}_DONE`),
+          'The owner’s original native history must contain the continued reply'
+        )
         assert.equal(upstreamModels.get(MEMBER_REPLY), PUBLIC_MODEL_ID)
       } finally {
         active = false

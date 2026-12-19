@@ -27,6 +27,7 @@ export interface TaskDetail {
 
 export interface TaskDetailSubtask {
   id: number
+  inherited?: boolean
   role?: string
   status?: TaskStatus | string
   prompt?: string
@@ -39,6 +40,12 @@ export interface TaskDetailSubtask {
   error_message?: string
   sender_user_name?: string
   sender_user_id?: number
+}
+
+export interface TaskHistoryCursor {
+  id: number
+  message_id: number
+  created_at: string
 }
 
 export interface ContextMetricsSnapshot {

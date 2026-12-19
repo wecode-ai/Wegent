@@ -2,14 +2,15 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Task-scoped projections and pages shared by base and routed stores."""
+"""Task-scoped projections, pages and cleanup shared by base and routed stores."""
 
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator, Mapping, Optional
 
-from sqlalchemy import Text, cast, func, or_
+from sqlalchemy import Text, and_, case, cast, func, or_
 from sqlalchemy.orm import Query, Session, load_only
 
 from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
+from app.stores.tasks.runtime_writes import mark_prepared_runtime_bindings
 
 RUNTIME_READ_BATCH_SIZE = 100
 FORM_READ_BATCH_SIZE = 50
@@ -38,6 +39,53 @@ class SubtaskRuntimeReads:
         self, db: Session, task_id: int, owner_user_id: Optional[int]
     ) -> tuple[Any, Query]:
         raise NotImplementedError
+
+    def project_deletion_runtime_refs(
+        self,
+        db: Session,
+        *,
+        task_id: int,
+        owner_user_id: int,
+        chat_executor: tuple[str, str],
+    ) -> tuple[list[tuple[str | None, str]], bool]:
+        """Read pending executor refs and verify Chat-only history in one query."""
+        model, query = self._runtime_read_query(db, task_id, owner_user_id)
+        terminal = (
+            SubtaskStatus.COMPLETED,
+            SubtaskStatus.FAILED,
+            SubtaskStatus.CANCELLED,
+            SubtaskStatus.DELETE,
+        )
+        has_executor = model.executor_name != ""
+        unfinished = model.status.notin_(terminal)
+        pending = and_(has_executor, model.executor_deleted_at.is_not(True))
+        pending_namespace = case((pending, model.executor_namespace))
+        pending_name = case((pending, model.executor_name))
+        chat_namespace, chat_name = chat_executor
+        other_executor = and_(
+            has_executor,
+            or_(
+                model.executor_namespace.is_distinct_from(chat_namespace),
+                model.executor_name != chat_name,
+            ),
+        )
+        rows = (
+            query.with_entities(
+                pending_namespace,
+                pending_name,
+                func.max(case((or_(unfinished, other_executor), 1), else_=0)),
+            )
+            .filter(or_(has_executor, unfinished))
+            .group_by(pending_namespace, pending_name)
+        )
+        pending_refs = []
+        chat_only = True
+        for namespace, name, ineligible in rows:
+            if name:
+                pending_refs.append((namespace, name))
+            if ineligible:
+                chat_only = False
+        return pending_refs, chat_only and pending_refs == [chat_executor]
 
     def ids_query_by_task(
         self,
@@ -172,3 +220,15 @@ class SubtaskRuntimeReads:
                 return
             after_id = rows[-1].id
             yield from rows
+
+    def mark_runtime_cleanup_deleted(
+        self,
+        db: Session,
+        *,
+        task_id: int,
+        owner_user_id: int,
+        bindings: Mapping[int, tuple[Optional[str], Optional[str]]],
+    ) -> int:
+        """Mark only prepared, unchanged bindings within the store's current owner scope."""
+        model, query = self._runtime_read_query(db, task_id, owner_user_id)
+        return mark_prepared_runtime_bindings(db, model, query, bindings)

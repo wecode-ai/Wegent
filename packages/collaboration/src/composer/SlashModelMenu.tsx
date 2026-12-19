@@ -3,8 +3,15 @@ import { controlOption } from '../controls/recipes'
 import type { ModelOptions, UnifiedModel } from '@wegent/chat-core/models'
 import { Check, Search } from 'lucide-react'
 import { useCallback, useMemo } from 'react'
-import { getModelDisplayLabel, getModelUiMetadata, groupModelsByFamily } from '../controls/model-ui'
+import {
+  getModelDisplayLabel,
+  getModelUiMetadata,
+  groupModelsByFamily,
+  modelSelectionKey,
+} from '../controls/model-ui'
+import { modelProviderId } from '../controls/model-selector-utils'
 import type { CollaborationTranslate } from '../i18n'
+import { Tooltip } from '../controls/Tooltip'
 
 export interface SlashModelMenuProps {
   translate: CollaborationTranslate
@@ -22,10 +29,6 @@ export interface SlashModelMenuProps {
   onBlockedModelSelect?: (model: UnifiedModel, message?: string) => void
   onClose: () => void
   getCompatibilityDisabledMessage: (model: UnifiedModel) => string | undefined
-}
-
-function modelKey(model: UnifiedModel): string {
-  return `${model.type}:${model.name}`
 }
 
 function modelUiText(model: UnifiedModel): Record<string, unknown> {
@@ -98,9 +101,22 @@ export function SlashModelMenu({
     () => groupModelsByFamily(models).flatMap(group => group.models),
     [models]
   )
-  const filteredModels = useMemo(
-    () => filterModels(orderedModels, query, selectedModelOptions, resolveLabel),
-    [orderedModels, query, resolveLabel, selectedModelOptions]
+  const filteredModelIndex = useMemo(() => {
+    const filtered = filterModels(orderedModels, query, selectedModelOptions, resolveLabel)
+    const entries = filtered.map(model => ({ model, key: modelSelectionKey(model) }))
+    const indexByKey = new Map<string, number>()
+    const modelByKey = new Map<string, UnifiedModel>()
+    entries.forEach(({ model, key }, index) => {
+      if (!indexByKey.has(key)) {
+        indexByKey.set(key, index)
+        modelByKey.set(key, model)
+      }
+    })
+    return { entries, indexByKey, modelByKey }
+  }, [orderedModels, query, resolveLabel, selectedModelOptions])
+  const selectedModelKey = useMemo(
+    () => (selectedModel ? modelSelectionKey(selectedModel) : null),
+    [selectedModel]
   )
 
   function handleSelect(model: UnifiedModel) {
@@ -112,13 +128,10 @@ export function SlashModelMenu({
   }
 
   return (
-    <div
-      data-testid="slash-model-menu"
-      className={['max-h-80 overflow-y-auto', className].join(' ')}
-    >
+    <div data-testid="slash-model-menu" className={className}>
       <Combobox<string>
         open
-        value={selectedModel ? modelKey(selectedModel) : null}
+        value={selectedModelKey}
         query={query}
         filter={false}
         autoHighlight="always"
@@ -129,17 +142,17 @@ export function SlashModelMenu({
           }
         }}
         onHighlight={next =>
-          onSelectedIndexChange(filteredModels.findIndex(model => modelKey(model) === next))
+          onSelectedIndexChange(next ? (filteredModelIndex.indexByKey.get(next) ?? -1) : -1)
         }
         onValueChange={next => {
-          const model = filteredModels.find(model => modelKey(model) === next)
+          const model = next ? filteredModelIndex.modelByKey.get(next) : undefined
           if (model && !model.compatibilityDisabled) handleSelect(model)
         }}
         onOpenChange={next => {
           if (!next) onClose()
         }}
       >
-        <label className="flex h-9 max-md:min-h-11 items-center gap-2 rounded-xl px-2 text-text-secondary">
+        <label className="sticky top-0 z-10 flex h-9 max-md:min-h-11 items-center gap-2 rounded-xl bg-popover px-2 text-text-secondary">
           <Search className="h-4 w-4 shrink-0" />
           <ComboboxInput
             autoFocus
@@ -150,43 +163,45 @@ export function SlashModelMenu({
           />
         </label>
 
-        {filteredModels.length > 0 ? (
+        {filteredModelIndex.entries.length > 0 ? (
           <ComboboxList
             aria-label={searchPlaceholder}
             data-testid="slash-model-list"
-            className="max-h-64 overflow-y-auto py-1"
+            className="py-1"
           >
-            {filteredModels.map(model => {
-              const selected =
-                model.name === selectedModel?.name && model.type === selectedModel?.type
+            {filteredModelIndex.entries.map(({ model, key }) => {
+              const selected = key === selectedModelKey
               const disabledMessage = getCompatibilityDisabledMessage(model)
               const disabled = Boolean(model.compatibilityDisabled)
               const description = disabledMessage || modelDescription(model, resolveLabel)
 
               return (
-                <ComboboxItem
-                  key={modelKey(model)}
-                  render={<button type="button" />}
-                  value={modelKey(model)}
-                  label={getModelDisplayLabel(model, selectedModelOptions, resolveLabel)}
-                  data-testid={`slash-model-option-${model.name}`}
-                  aria-disabled={disabled}
-                  title={disabledMessage}
-                  onClick={() => {
-                    if (disabled) handleSelect(model)
-                  }}
-                  className={[controlOption, disabled && 'cursor-not-allowed opacity-55'].join(' ')}
-                >
-                  <span className="min-w-0 flex-1 truncate text-sm font-normal leading-5 text-text-primary">
-                    {getModelDisplayLabel(model, selectedModelOptions, resolveLabel)}
-                  </span>
-                  {description && (
-                    <span className="hidden min-w-0 flex-[1.35] truncate text-sm leading-5 text-text-muted sm:block">
-                      {description}
+                <Tooltip key={key} label={disabledMessage ?? ''} onlyWhenTruncated="not-full">
+                  <ComboboxItem
+                    render={<button type="button" />}
+                    value={key}
+                    label={getModelDisplayLabel(model, selectedModelOptions, resolveLabel)}
+                    data-testid={`slash-model-option-${model.name}`}
+                    data-model-provider-id={modelProviderId(model)}
+                    aria-disabled={disabled}
+                    onClick={() => {
+                      if (disabled) handleSelect(model)
+                    }}
+                    className={[controlOption, disabled && 'cursor-not-allowed opacity-55'].join(
+                      ' '
+                    )}
+                  >
+                    <span className="min-w-0 flex-1 truncate text-sm font-normal leading-5 text-text-primary">
+                      {getModelDisplayLabel(model, selectedModelOptions, resolveLabel)}
                     </span>
-                  )}
-                  {selected && <Check className="h-4 w-4 shrink-0 text-text-secondary" />}
-                </ComboboxItem>
+                    {description && (
+                      <span className="hidden min-w-0 flex-[1.35] truncate text-sm leading-5 text-text-muted sm:block">
+                        {description}
+                      </span>
+                    )}
+                    {selected && <Check className="h-4 w-4 shrink-0 text-text-secondary" />}
+                  </ComboboxItem>
+                </Tooltip>
               )
             })}
           </ComboboxList>

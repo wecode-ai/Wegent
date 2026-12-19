@@ -32,7 +32,10 @@ from app.models.project_chat_message import ProjectChatMessage
 from app.models.resource_member import MemberStatus, ResourceMember
 from app.models.share_link import ResourceType
 from app.schemas.base_role import BaseRole, has_permission
-from app.schemas.issue_activity_comment import AssistantPublicationSource
+from app.schemas.issue_activity_comment import (
+    AssistantPublicationSource,
+    AutomationPublicationSource,
+)
 from app.schemas.kind import Bot, Shell, Team
 from app.schemas.project_chat import (
     ProjectChatAgentCreate,
@@ -73,7 +76,7 @@ from app.services.loop_item_status_history import (
     write_status_change,
 )
 from app.services.loop_item_unread import advance_content_revision
-from app.services.loop_items.access import can_view_item
+from app.services.loop_items.access import can_view_item, item_access_from_project
 from app.services.loop_items.change_requests import update_change_request_source
 from app.services.notification_copy import comment_preview
 from app.services.project_chat.agent_permissions import (
@@ -204,7 +207,7 @@ def bot_runtime(row: ProjectChatAgent) -> str:
 
     metadata = row.metadata_json if isinstance(row.metadata_json, dict) else {}
     runtime = metadata.get(BOT_RUNTIME_KEY)
-    if runtime not in {"codex", "claude_code", "wegent"}:
+    if runtime not in {"codex", "claude_code", "acp", "wegent", "external"}:
         raise ValueError(f"Project chat agent '{row.id}' has no valid runtime")
     return runtime
 
@@ -283,7 +286,7 @@ def compiled_bot_config(
     """Compile a project Agent binding into its current execution contract.
 
     A project binding stores only the referenced Team identity. Solo Teams backed
-    by a native Codex or ClaudeCode Shell execute on the Project Runtime, while
+    by a native execution tool Shell execute on the Project Runtime, while
     every other Team keeps the managed Wegent execution path.
     """
 
@@ -297,7 +300,11 @@ def compiled_bot_config(
         )
 
     if config["runtime"] != "wegent":
-        return config
+        if "teamRef" not in (row.metadata_json or {}):
+            return config
+        from app.services.project_agent_teams import project_team_config
+
+        return project_team_config(db, row, config)
 
     team_id = config.get("wegent_team_id")
     if not isinstance(team_id, int):
@@ -351,10 +358,9 @@ def compiled_bot_config(
     if shell is None:
         return config
     shell_type = Shell.model_validate(shell.json).spec.shellType
-    native_runtime = {
-        "Codex": "codex",
-        "ClaudeCode": "claude_code",
-    }.get(shell_type)
+    from app.services.project_agent_teams import SHELL_TO_RUNTIME
+
+    native_runtime = SHELL_TO_RUNTIME.get(shell_type)
     if native_runtime is None:
         return config
 
@@ -767,7 +773,17 @@ class ProjectChatService:
             row.name = request.name
             row.title = request.name
         metadata = dict(row.metadata_json or {})
-        runtime = request.runtime or bot_runtime(row)
+        current_runtime = bot_runtime(row)
+        if current_runtime == "external" and request.model_fields_set - {
+            "version",
+            "name",
+            "status",
+        }:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "External agents use their own connection settings",
+            )
+        runtime = request.runtime or current_runtime
         team_id = (
             request.wegent_team_id
             if "wegent_team_id" in request.model_fields_set
@@ -1026,8 +1042,11 @@ class ProjectChatService:
         user_name: str,
         request: ProjectChatSend,
         assistant_source: AssistantPublicationSource | None = None,
+        automation_source: AutomationPublicationSource | None = None,
         commit: bool = True,
     ) -> ProjectChatWriteResult:
+        if assistant_source is not None and automation_source is not None:
+            raise HTTPException(422, "Issue comment has multiple publication sources")
         project = self._require_scope(
             db,
             user_id=user_id,
@@ -1040,6 +1059,9 @@ class ProjectChatService:
         )
         assistant_source_binding = self._verified_assistant_source(
             db, user_id=user_id, request=request, source=assistant_source
+        )
+        automation_publication = self._automation_publication(
+            db, user_id=user_id, request=request, source=automation_source
         )
         existing = (
             db.query(ProjectChatMessage)
@@ -1066,15 +1088,17 @@ class ProjectChatService:
             )
             if (existing.metadata_json or {}).get(
                 "assistant_publication"
-            ) != expected_publication:
+            ) != expected_publication or (existing.metadata_json or {}).get(
+                "automation_publication"
+            ) != automation_publication:
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
                     "client_message_id has another publication source",
                 )
             if (
                 assistant_source_binding is not None
-                and existing.content != request.content
-            ):
+                or automation_publication is not None
+            ) and existing.content != request.content:
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
                     "client_message_id has different publication content",
@@ -1092,6 +1116,8 @@ class ProjectChatService:
                 assistant_source_binding,
                 requires_confirmation=assistant_source.requires_confirmation,
             )
+        if automation_publication is not None:
+            metadata["automation_publication"] = automation_publication
         if request.mentions and all(
             mention.type == "user" for mention in request.mentions
         ):
@@ -1147,6 +1173,17 @@ class ProjectChatService:
             item = db.get(LoopItem, request.task_id)
         else:
             item = None
+        if item is not None and project.task_provider == "local":
+            from app.services.project_chat.stand_in_events import enqueue_comment_event
+
+            enqueue_comment_event(
+                db,
+                project_id=request.project_id,
+                issue_id=request.task_id,
+                comment_id=message_id,
+                sender_type="user",
+                metadata=metadata,
+            )
         notify_project_chat_mentions(
             db,
             project=project,
@@ -1169,6 +1206,7 @@ class ProjectChatService:
                 )
                 item.version += 1
                 self._queue_loop_item_change(db, item)
+                db.flush()
         if commit:
             self._commit(db)
         else:
@@ -1205,6 +1243,35 @@ class ProjectChatService:
                 status.HTTP_403_FORBIDDEN, "Assistant publication source is unavailable"
             )
         return binding
+
+    @staticmethod
+    def _automation_publication(
+        db: Session,
+        *,
+        user_id: int,
+        request: ProjectChatSend,
+        source: AutomationPublicationSource | None,
+    ) -> dict | None:
+        if source is None:
+            return None
+        if not request.task_id:
+            raise HTTPException(422, "Automation source requires an Issue")
+        device = resolve_owned_device_alias(
+            db, user_id=user_id, device_id=source.device_id
+        )
+        if device is None:
+            raise HTTPException(403, "Automation publication source is unavailable")
+        # Scope authorization has already run against the target Issue. This
+        # marker classifies an owned-device publication, not a bound task.
+        # The owner-only return address is verified against local Runtime state
+        # by the receiving Executor before any continuation.
+        return {
+            "device_owned": True,
+            "owner_user_id": user_id,
+            "device_record_id": device.id,
+            "device_id": source.device_id,
+            "task_id": source.task_id,
+        }
 
     @staticmethod
     def _assistant_publication(
@@ -1945,7 +2012,8 @@ class ProjectChatService:
             status_value=row.status,
             error=None if row.status == "completed" else error or content,
         )
-        self._advance_task_to_review(db, row)
+        if row.status == "completed":
+            self._advance_task_to_review(db, row)
         self._index_activity_change_requests(db, row)
         # DB-generated timestamps lose subsecond precision. Record the result
         # after its status transition so the activity preserves causal order.
@@ -2466,7 +2534,8 @@ class ProjectChatService:
         row.status = status_value
         row.message_type = "text"
         row.metadata_json = {**metadata, "run_status": status_value}
-        self._advance_task_to_review(db, row)
+        if row.status == "completed":
+            self._advance_task_to_review(db, row)
         self._record_activity_timestamp(row)
         logger.warning(
             "[ProjectChat] Reconciled streaming AI message from loop_item AI state: "
@@ -2637,6 +2706,21 @@ class ProjectChatService:
         task_id: str | None,
         required_role: BaseRole,
     ) -> LoopItem:
+        from app.services.loop_items.service import loop_item_service
+
+        def require_task_access(
+            task: LoopItem, project_access: CloudProjectAccess | None
+        ) -> CloudProjectAccess:
+            # Writes recheck membership after acquiring the Issue row lock.
+            access = (
+                item_access_from_project(db, task, user_id, project_access)
+                if required_role == BaseRole.Viewer
+                else None
+            )
+            return loop_item_service._require_item_access(
+                db, task, user_id, access=access
+            )
+
         task = None
         try:
             access = require_cloud_project_role(
@@ -2645,14 +2729,12 @@ class ProjectChatService:
         except HTTPException as cause:
             if cause.status_code != status.HTTP_404_NOT_FOUND or task_id is None:
                 raise
-            from app.services.loop_items.service import loop_item_service
-
             task = loop_item_service._get_item_row(
                 db, task_id, for_update=required_role != BaseRole.Viewer
             )
             if str(task.cloud_project_id) != str(project_id):
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "Project task not found")
-            access = loop_item_service._require_item_access(db, task, user_id)
+            access = require_task_access(task, None)
         project = access.project
         if task_id is None:
             if not has_permission(access.role, required_role):
@@ -2674,8 +2756,6 @@ class ProjectChatService:
                 )
             return project
         if task is None:
-            from app.services.loop_items.service import loop_item_service
-
             query = db.query(LoopItem).filter(
                 LoopItem.id == task_id,
                 LoopItem.cloud_project_id == project_id,
@@ -2687,7 +2767,7 @@ class ProjectChatService:
             task = query.first()
             if task is None:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "Project task not found")
-            access = loop_item_service._require_item_access(db, task, user_id)
+            access = require_task_access(task, access)
         if not has_permission(access.role, required_role):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Insufficient permission")
         return project
@@ -3037,7 +3117,11 @@ class ProjectChatService:
             },
             type=row.message_type,
             content=row.content,
-            metadata=row.metadata_json if isinstance(row.metadata_json, dict) else {},
+            metadata={
+                key: value
+                for key, value in metadata.items()
+                if key not in {"submission_result", "request_digest"}
+            },
             trigger_message_id=row.trigger_message_id or None,
             reply_to_message_id=row.reply_to_message_id or None,
             root_message_id=row.thread_root_message_id or None,
@@ -3077,17 +3161,13 @@ class ProjectChatService:
                     else view.type
                 ),
                 "metadata": shared_message_metadata(
-                    row.metadata_json, include_runtime=runtime_shared
+                    view.metadata, include_runtime=runtime_shared
                 ),
                 "runtime_address": view.runtime_address if runtime_shared else None,
                 "trace_state": (
-                    "available"
-                    if runtime_shared and view.runtime_address is not None
-                    else (
-                        "restricted"
-                        if view.trace_ref is not None
-                        else "history-unavailable"
-                    )
+                    "restricted"
+                    if view.trace_ref is not None
+                    else "history-unavailable"
                 ),
             }
         )

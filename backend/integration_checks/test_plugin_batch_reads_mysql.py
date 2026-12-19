@@ -2,6 +2,7 @@
 
 import os
 import uuid
+from collections.abc import Iterable
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -16,6 +17,11 @@ from app.models.plugin_publication import (
     PluginPublicationRevision,
 )
 from app.models.user import User
+from app.services.connector_connections import (
+    CONNECTOR_CONNECTION_KIND,
+    CONNECTOR_CONNECTION_NAMESPACE,
+    connector_connection_service,
+)
 from tests.services.plugin_batch_read_cases import (
     coalescing_case,
     installation_budget_case,
@@ -79,3 +85,53 @@ def test_publication_budget_mysql(batch_db, count, admin):
 )
 def test_projection_edges_mysql(batch_db, case):
     case(batch_db)
+
+
+def test_connector_grant_batch_does_not_scan_unrelated_history_mysql(
+    batch_db: Session,
+) -> None:
+    db = batch_db
+    user_id = 7
+    selected = ["first-app", "second-app"]
+
+    def insert_grants(names: Iterable[str]) -> None:
+        db.add_all(
+            Kind(
+                user_id=user_id,
+                kind=CONNECTOR_CONNECTION_KIND,
+                namespace=CONNECTOR_CONNECTION_NAMESPACE,
+                name=name,
+                json={},
+                is_active=True,
+            )
+            for name in names
+        )
+        db.commit()
+
+    def measured_lookup() -> int:
+        thread = db.scalar(
+            text(
+                "SELECT THREAD_ID FROM performance_schema.threads "
+                "WHERE PROCESSLIST_ID = CONNECTION_ID()"
+            )
+        )
+        statement_stats = text(
+            "SELECT COUNT_STAR, SUM_ROWS_EXAMINED "
+            "FROM performance_schema.events_statements_summary_by_thread_by_event_name "
+            "WHERE THREAD_ID = :thread AND EVENT_NAME = 'statement/sql/select'"
+        )
+        with db.get_bind().connect() as observer:
+            before = observer.execute(statement_stats, {"thread": thread}).one()
+            connections = connector_connection_service.list_for_apps(
+                db, user_id=user_id, slugs=selected
+            )
+            after = observer.execute(statement_stats, {"thread": thread}).one()
+        assert set(connections) == set(selected)
+        assert after[0] - before[0] == 1
+        return int(after[1] - before[1])
+
+    insert_grants(selected)
+    initial_rows = measured_lookup()
+    insert_grants(f"unrelated-{index:04d}" for index in range(800))
+    assert 2 <= initial_rows <= 4
+    assert measured_lookup() == initial_rows

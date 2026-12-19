@@ -1,14 +1,18 @@
 import { fetchLocalRuntimeJson } from '../modules/runtime-request.mjs'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { readFile, readdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { waitForSnapshot } from '../modules/conversation-layout.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
+import { ACTIVE_COMPOSER_SELECTOR, DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
 import { createCodexProtocolGate } from '../modules/codex-protocol-gate.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
-import { startModelRequestCapture } from '../modules/model-request-capture.mjs'
+import {
+  parseCapturedModelRequests,
+  startModelRequestCapture,
+} from '../modules/model-request-capture.mjs'
 import { assertNativeModelContext } from '../modules/model-context-audit.mjs'
 import { verifyLargeNativeCatalog } from '../modules/native-catalog-size.mjs'
 import {
@@ -53,6 +57,165 @@ export async function verifyLocalCodexSubscriptionRestartFocus(control) {
   assert.equal(preferences.localCodexSubscriptionEnabled, initial === 'true')
   assert.equal(control.readyCount, readyCount, 'Cancelling restarted the desktop renderer')
   assert.equal(focused, cancel, 'The subscription restart dialog must initially focus Cancel')
+}
+
+async function verifyNewSkillInOpenConversation(control, codexHome) {
+  const menu = '[data-testid="local-skill-autocomplete"]'
+  const baseline = 'hot-install-baseline'
+  const installed = 'hot-install-new'
+  const install = async name => {
+    const directory = join(codexHome, 'skills', name)
+    await mkdir(directory, { recursive: true })
+    await writeFile(
+      join(directory, 'SKILL.md'),
+      `---\nname: ${name}\ndescription: Verify local skill discovery.\n---\nReturn a short summary.\n`
+    )
+  }
+  const query = value => control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value })
+  const option = name => `${menu} [data-testid="local-skill-option-${name}"]`
+
+  try {
+    await install(baseline)
+    await query('$' + baseline)
+    await control.command('waitFor', option(baseline))
+    await query('')
+    await control.command('waitFor', menu, { visible: false })
+
+    await install(installed)
+    await query('$' + installed)
+    await control.command('waitFor', option(installed))
+  } finally {
+    await query('')
+    await Promise.all(
+      [baseline, installed].map(name =>
+        rm(join(codexHome, 'skills', name), { recursive: true, force: true })
+      )
+    )
+  }
+}
+
+async function enablePersistentModePreference(control) {
+  const toggle = '[data-testid="general-persistent-mode-toggle"]'
+  const timeoutMs = DEFAULT_STEP_TIMEOUT_MS
+  await control.command('navigate', 'body', { value: '/settings/general' })
+  await control.command('waitFor', `${toggle}[aria-checked="false"]`, { enabled: true, timeoutMs })
+  await control.command('scrollIntoView', toggle)
+  await control.command('clickWhenEnabled', toggle, { timeoutMs })
+  await control.command('waitFor', `${toggle}[aria-checked="true"]`, { enabled: true, timeoutMs })
+  await waitForValue(
+    async () => JSON.parse(await control.command('getAppPreferences', 'body')),
+    preferences => preferences.persistentModeEnabled === true,
+    'Persistent mode was not saved in desktop preferences',
+    timeoutMs
+  )
+  await control.command('navigate', 'body', { value: '/' })
+}
+
+async function verifyProjectAstraFixedModel(control) {
+  const { workbench } = JSON.parse(await control.command('getWorkbenchDebugSnapshot'))
+  const projectId = workbench?.currentProject?.id
+  assert.ok(projectId, 'The native Catalog project must be active')
+  const row = `[data-testid="project-row-${projectId}"]`
+  const model = '[data-testid="local-project-model-select"]'
+  const reasoning = '[data-testid="local-project-reasoning-select"]'
+  const astra = 'runtime:gpt-6.3-astra'
+  const timeoutMs = DEFAULT_STEP_TIMEOUT_MS
+
+  await control.command('hover', row)
+  await control.command('clickWhenEnabled', `[data-testid="project-menu-${projectId}"]`, {
+    timeoutMs,
+  })
+  await control.command('clickWhenEnabled', `[data-testid="edit-project-${projectId}"]`, {
+    timeoutMs,
+  })
+  await control.command('clickWhenEnabled', '[data-testid="local-project-settings-ai-tab"]', {
+    timeoutMs,
+  })
+  await control.command('waitFor', model, { enabled: true, timeoutMs })
+  await control.command('select', model, { value: astra })
+  await control.command('waitFor', reasoning, { enabled: true, timeoutMs })
+  await control.command('select', reasoning, { value: 'high' })
+  await waitForValue(
+    () => control.command('getValue', reasoning),
+    value => value === 'high',
+    'Project settings did not select Astra High',
+    timeoutMs
+  )
+  await control.command('clickWhenEnabled', '[data-testid="save-local-project-button"]', {
+    timeoutMs,
+  })
+  await control.command('waitFor', '[data-testid="local-project-edit-dialog"]', {
+    visible: false,
+    timeoutMs,
+  })
+  const picker = '[data-testid="model-selector-button"]'
+  async function openAstraConversation() {
+    await control.command('waitFor', row, { timeoutMs })
+    await control.command('hover', row)
+    await control.command(
+      'clickWhenEnabled',
+      `${row} [data-testid="project-new-conversation-button"]`,
+      { timeoutMs }
+    )
+    await control.command('waitFor', picker, { enabled: true, timeoutMs })
+    await waitForValue(
+      () => control.command('getText', picker),
+      label => /gpt[ -]6\.3[ -]astra/i.test(label),
+      'The new conversation did not restore the project Astra model',
+      timeoutMs
+    )
+  }
+  await openAstraConversation()
+  await control.command('clickWhenEnabled', picker, { timeoutMs })
+  await control.command('waitFor', '[data-testid="model-reset-default-button"]', { timeoutMs })
+  await control.command('waitFor', '[data-testid="model-selection-mode"]', {
+    text: '固定模型',
+    timeoutMs,
+  })
+  assert.equal(
+    await control.command('getAttribute', '[data-testid="model-control-reasoning-track"]', {
+      value: 'aria-valuetext',
+    }),
+    '高'
+  )
+  await control.command('waitFor', '[data-testid="model-persistent-mode-toggle"]', {
+    visible: false,
+    timeoutMs,
+  })
+  await control.command('press', 'body', { key: 'Escape' })
+
+  const selectGoal = async () => {
+    await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '/goal' })
+    await control.command('clickWhenEnabled', '[data-testid="slash-command-option-goal"]', {
+      timeoutMs,
+    })
+  }
+  const draft = '[data-testid="goal-draft-pill"]'
+  await selectGoal()
+  await control.command('waitFor', draft, { timeoutMs })
+  await control.command('hover', draft)
+  await control.command('clickWhenEnabled', '[data-testid="cancel-goal-draft-button"]', {
+    timeoutMs,
+  })
+  await control.command('waitFor', draft, { visible: false, timeoutMs })
+
+  await enablePersistentModePreference(control)
+  await openAstraConversation()
+  await selectGoal()
+  await control.command('waitFor', picker, { text: '持续', timeoutMs })
+  await control.command('waitFor', draft, { visible: false, timeoutMs })
+  await control.command('clickWhenEnabled', picker, { timeoutMs })
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="model-persistent-mode-toggle"][aria-pressed="true"]',
+    { timeoutMs }
+  )
+  await control.command(
+    'waitFor',
+    '[data-testid="model-control-reasoning-track"][aria-valuetext="高"]',
+    { timeoutMs }
+  )
+  await control.command('press', 'body', { key: 'Escape' })
 }
 
 export function createDesktopScenario(options) {
@@ -216,14 +379,15 @@ export function createDesktopScenario(options) {
       assert.deepEqual(JSON.parse(await readFile(overridePath, 'utf8')), [])
       await context.verify(control, baseline.display_name)
       await context.verifyActiveRestartProtection(control)
-      const requests = (await readFile(join(captureDirectory, 'model-requests.jsonl'), 'utf8'))
-        .trim()
-        .split('\n')
-        .map(JSON.parse)
-        .filter(
-          body =>
-            body.model === MODEL_ID && JSON.stringify(body).includes('WEWORK_CATALOG_CONTEXT_500K')
-        )
+      await verifyNewSkillInOpenConversation(control, options.codexHome)
+      await verifyProjectAstraFixedModel(control)
+      await context.verifyPersistentMode(control)
+      const requests = parseCapturedModelRequests(
+        await readFile(join(captureDirectory, 'model-requests.jsonl'), 'utf8')
+      ).filter(
+        body =>
+          body.model === MODEL_ID && JSON.stringify(body).includes('WEWORK_CATALOG_CONTEXT_500K')
+      )
       assert.ok(requests.length >= 3, 'The independent model service missed the real conversation')
       const audits = requests.map(body =>
         assertNativeModelContext(body, baseline.base_instructions, unusedSkillBodies)

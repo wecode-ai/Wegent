@@ -940,10 +940,19 @@ def _build_mcp_app(spec: McpAppSpec) -> Starlette:
                     token_info = verify_task_token(token)
                 # Set MCPRequestContext for decorator-based tools
                 if spec.name in MCP_CONTEXT_SERVER_NAMES:
+                    automation_source = None
+                    if spec.name == "wework_space":
+                        device = request.headers.get("x-wework-automation-device")
+                        task = request.headers.get("x-wework-automation-task")
+                        if device is not None or task is not None:
+                            # This transport-only declaration is never part
+                            # of the public model tool arguments.
+                            automation_source = {"device_id": device, "task_id": task}
                     mcp_ctx = MCPRequestContext(
                         token_info=auth_info,
                         tool_name="",  # Will be set by tool invocation
                         server_name=spec.name,
+                        automation_source=automation_source,
                     )
                     mcp_ctx_token = set_mcp_context(mcp_ctx)
             else:
@@ -1160,6 +1169,13 @@ def _normalize_prefix(prefix: str) -> str:
 def _apply_mount_prefix(spec: McpAppSpec, prefix: str) -> McpAppSpec:
     effective_spec = replace(spec, mount_path=f"{prefix}{spec.mount_path}")
     # Restrict only the migrated API mount; unprefixed aliases remain Python-owned.
+    if effective_spec.mount_path in {
+        f"/api{SYSTEM_MCP_MOUNT_PATH}",
+        f"/api{SUBSCRIPTION_MCP_MOUNT_PATH}",
+        "/api/mcp/media-understanding",
+    }:
+        # Preserve HEAD, previously implicit with GET, and session cleanup.
+        return replace(effective_spec, transport_methods=("HEAD", "DELETE", "OPTIONS"))
     if effective_spec.mount_path == "/api/mcp/interactive-form-question":
         return replace(
             effective_spec,

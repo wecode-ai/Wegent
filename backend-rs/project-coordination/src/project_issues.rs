@@ -43,28 +43,127 @@ pub async fn create(
         return create_external(state, project, owner, &title, description, tags).await;
     }
     let metadata = initial_metadata(project, owner, &title, description, tags, context);
-    let issue=state.mysql.with_transaction(async |tx| {
-        let project=store::locked(tx,"project",&project.id).await?.expect("authorized project");
-        let sequence=project.next_item_number;
-        let issue = insert_issue_on(
-            tx,
-            &project,
-            owner,
-            &title,
-            description,
-            context,
-            sequence,
-            metadata,
+    Ok(state
+        .mysql
+        .with_transaction(async |tx| {
+            let mut project = lock_issue_project(tx, &project.id).await?;
+            let sequence = reserve_issue_numbers(
+                tx,
+                &project.id,
+                &project.name,
+                &mut project.project_key,
+                project.next_item_number,
+                1,
+            )
+            .await?;
+            insert_issue_on(
+                tx,
+                &project,
+                owner,
+                &title,
+                description,
+                context,
+                sequence,
+                metadata,
+            )
+            .await
+        })
+        .await?)
+}
+
+/// Evaluate under the project lock. Imported projects may have a null or default
+/// counter. Archived Issues still own their numbers, and provider indexes may
+/// have only a numbered ID. Initialized counters avoid the history lookup.
+pub const NEXT_ISSUE_NUMBER_SQL: &str =
+    "CASE WHEN loop_items.next_item_number > 1 THEN loop_items.next_item_number
+    ELSE (SELECT COALESCE(MAX(CASE
+            WHEN prior.sequence_number > 0 THEN prior.sequence_number
+            WHEN prior.id REGEXP '^[A-Za-z0-9]{2,16}-[1-9][0-9]{0,9}$'
+                AND (NULLIF(TRIM(loop_items.project_key), '') IS NULL
+                    OR SUBSTRING_INDEX(prior.id, '-', 1) = loop_items.project_key)
+                AND CAST(SUBSTRING_INDEX(prior.id, '-', -1) AS SIGNED) <= 2147483647
+                THEN CAST(SUBSTRING_INDEX(prior.id, '-', -1) AS SIGNED)
+            ELSE 0 END), 0) + 1
+        FROM loop_items AS prior
+        WHERE prior.cloud_project_id = loop_items.id AND prior.resource_type = 'task')
+    END";
+
+pub async fn lock_issue_project(
+    tx: &mut impl MysqlTransaction,
+    project_id: &str,
+) -> brz_mysql::MysqlResult<Node> {
+    let row: brz_mysql::MysqlRow = tx
+        .fetch_one(
+            format!(
+                "SELECT {}, {NEXT_ISSUE_NUMBER_SQL} AS first_sequence
+                 FROM loop_items WHERE id=? AND resource_type='project' FOR UPDATE",
+                store::COLUMNS
+            ),
+            (project_id,),
         )
         .await?;
-        tx.execute("UPDATE loop_items SET next_item_number=next_item_number+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(project.id.as_str(),)).await?;
-        Ok(issue)
-    }).await?;
-    Ok(issue)
+    let next_item_number = row.get_required("first_sequence")?;
+    Ok(Node {
+        next_item_number,
+        ..Node::from_mysql_row(row)?
+    })
+}
+
+pub const ISSUE_NUMBER_LIMIT: &str = "Project issue number limit reached";
+
+/// Reserve one contiguous range under the existing project lock. The key and
+/// counter commit only with the Issues, including an entire assistant dispatch.
+pub async fn reserve_issue_numbers(
+    tx: &mut impl MysqlTransaction,
+    project_id: &str,
+    name: &str,
+    key: &mut String,
+    first: i64,
+    count: usize,
+) -> brz_mysql::MysqlResult<i64> {
+    let next = first
+        .checked_add_unsigned(count as u64)
+        .and_then(|value| i32::try_from(value).ok())
+        .ok_or_else(|| brz_mysql::MysqlError::InvalidQuery {
+            reason: ISSUE_NUMBER_LIMIT.into(),
+        })?;
+    if !key.trim().is_empty() {
+        tx.execute(
+            "UPDATE loop_items SET next_item_number=?,updated_at=UTC_TIMESTAMP(6) WHERE id=?",
+            (next, project_id),
+        )
+        .await?;
+        return Ok(first);
+    }
+    // Match project creation. The unique index arbitrates concurrent key claims.
+    let prefix = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(8)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    let prefix = if prefix.is_empty() { "PRJ" } else { &prefix };
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let suffix = store::new_uuid()[..6].to_ascii_uppercase();
+        let candidate = format!("{prefix}{suffix}");
+        match tx.execute(
+            "UPDATE loop_items SET project_key=?,next_item_number=?,updated_at=UTC_TIMESTAMP(6) WHERE id=?",
+            (candidate.as_str(), next, project_id),
+        ).await {
+            Ok(_) => {
+                *key = candidate;
+                return Ok(first);
+            }
+            Err(error) if error.database_code() == Some(1062) && attempt < 10 => continue,
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// Insert one local Issue after the caller has locked the project and allocated
-/// its next sequence number. Batch creators own the sequence increment.
+/// the sequence number as part of its reservation.
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_issue_on(
     tx: &mut impl MysqlTransaction,
@@ -140,6 +239,23 @@ fn initial_metadata(
     }
     add_change_request_badges(&mut metadata, &format!("{title}\n{description}"));
     metadata
+}
+
+/// Apply the project schema defaults before creating a new Issue snapshot.
+/// Explicit instances also need node defaults, even in the absence of stage mode.
+pub fn instantiate_workflow(definition: &Value) -> Value {
+    let input = brz_json::OpaqueJson::from(definition.clone());
+    let defaults =
+        crate::cloud_projects::workflow_definition::workflow_definition_value(Some(&input));
+    let mut normalized = json!(defaults);
+    if definition.get("stage_mode").is_none()
+        && normalized["nodes"]
+            .as_array()
+            .is_some_and(|nodes| !nodes.is_empty())
+    {
+        normalized["stage_mode"] = json!("dag");
+    }
+    instantiate(&normalized)
 }
 
 fn instantiate(definition: &Value) -> Value {
@@ -529,7 +645,10 @@ pub async fn load(state: &IssueStore<'_>, project: &Node, id: &str, user: i64) -
         project.metadata.0["task_provider"].as_str(),
         Some("github" | "gitlab")
     ) {
-        return store::get(state.mysql, "task", id)
+        // Dispatch may run inline immediately after Issue creation.
+        return state
+            .mysql
+            .with_transaction(async |tx| store::get_on(&mut &mut *tx, "task", id).await)
             .await?
             .filter(|issue| issue.cloud_project_id == project.id)
             .context("Automation task carrier is unavailable");

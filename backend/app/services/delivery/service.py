@@ -50,6 +50,25 @@ MAX_MARKDOWN_BYTES = 2 * 1024 * 1024
 MAX_CHAT_BYTES = 10 * 1024 * 1024
 
 
+def _message_count(chat: dict[str, Any] | None) -> int:
+    messages = (chat or {}).get("messages")
+    if not isinstance(messages, list):
+        return 0
+    return sum(
+        1
+        for message in messages
+        if isinstance(message, dict)
+        and isinstance(message.get("content"), str)
+        and (
+            isinstance(message.get("role"), str)
+            or (
+                isinstance(message.get("sender"), dict)
+                and isinstance(message["sender"].get("type"), str)
+            )
+        )
+    )
+
+
 def _safe_relative_path(value: str) -> str:
     normalized = value.replace("\\", "/").strip("/")
     path = PurePosixPath(normalized)
@@ -126,6 +145,10 @@ class DeliveryService:
                 ),
                 source_task_snapshot=source_snapshot,
                 status="draft",
+                metadata_json={
+                    "has_notes": bool(values.markdown.strip()),
+                    "message_count": _message_count(chat_snapshot),
+                },
                 markdown_object_key=markdown_key,
                 chat_object_key=chat_key,
             )
@@ -328,13 +351,14 @@ class DeliveryService:
                     ),
                     commit=False,
                 )
+        metadata = (
+            delivery.metadata_json if isinstance(delivery.metadata_json, dict) else {}
+        )
         delivery.metadata_json = {
-            **(
-                delivery.metadata_json
-                if isinstance(delivery.metadata_json, dict)
-                else {}
-            ),
+            **metadata,
             "fulfillments": fulfillments,
+            "delivery_correlation_id": metadata.get("delivery_correlation_id")
+            or str(uuid.uuid4()),
         }
         manifest = {
             "version": 2,
@@ -563,7 +587,7 @@ class DeliveryService:
     ) -> Delivery:
         query = db.query(Delivery).filter(Delivery.id == delivery_id)
         if draft:
-            query = query.with_for_update()
+            query = query.populate_existing().with_for_update()
         delivery = query.first()
         if delivery is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Delivery not found")

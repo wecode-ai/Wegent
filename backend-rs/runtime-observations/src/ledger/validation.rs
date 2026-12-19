@@ -1,5 +1,6 @@
 //! Corrupt durable state is rejected before a cursor, lease or receipt can change.
 use serde_json::Value;
+use std::collections::BTreeMap;
 use wegent_protocol::connection_events::validate_filter;
 
 fn string(value: &Value) -> bool {
@@ -16,6 +17,16 @@ fn lease(value: &Value) -> bool {
 }
 
 pub(super) fn validate(state: &Value) -> Result<(), &'static str> {
+    validate_with_review_demand(state, false).map(|_| ())
+}
+
+// Index demand during the mandatory durable-state validation pass. Deriving it
+// from validated subscriptions avoids a second scan and stale persisted indexes.
+pub(super) fn validate_with_review_demand(
+    state: &Value,
+    collect_demand: bool,
+) -> Result<BTreeMap<String, (i64, String)>, &'static str> {
+    let mut review_demand = BTreeMap::<String, (i64, String)>::new();
     let valid = matches!(state["version"].as_u64(), Some(1 | 2))
         && ["observations", "subscriptions", "deliveries"]
             .iter()
@@ -100,6 +111,20 @@ pub(super) fn validate(state: &Value) -> Result<(), &'static str> {
         {
             return Err("observation_storage_conflict");
         }
+        if collect_demand
+            && row["status"] == "armed"
+            && wegent_protocol::connection_events::is_git_status_observation(&observation["source"])
+            && wegent_protocol::connection_events::requests_review_feedback(&row["intent"]["match"])
+        {
+            let raw = row["activation"]["enabledAfter"].as_str().unwrap();
+            let at = super::state::event_time(&row["activation"]["enabledAfter"]).unwrap();
+            let earliest = review_demand
+                .entry(row["observationId"].as_str().unwrap().to_owned())
+                .or_insert_with(|| (at, raw.to_owned()));
+            if at < earliest.0 {
+                *earliest = (at, raw.to_owned());
+            }
+        }
         if matches!(row["status"].as_str(), Some("pending" | "delivered")) {
             let delivery = row["deliveryId"]
                 .as_str()
@@ -138,5 +163,5 @@ pub(super) fn validate(state: &Value) -> Result<(), &'static str> {
             return Err("observation_storage_conflict");
         }
     }
-    Ok(())
+    Ok(review_demand)
 }

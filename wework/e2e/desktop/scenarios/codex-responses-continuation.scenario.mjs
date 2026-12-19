@@ -47,6 +47,8 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
   return {
     modelProviderId: 'openai',
     modelId: MODEL,
+    // This scenario owns the app-server restart and supplies its native model.
+    appEnvironment: { WEWORK_E2E_SEED_LOCAL_MODELS: 'false' },
     prepareApp: options => subscription.prepareApp(options),
     attachServer(server) {
       closeSockets = attachCodexModelWebSocket(server, {
@@ -94,6 +96,14 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
       return true
     },
     async verify(control) {
+      // Prediction turns and tray quota reads contend with the explicit idle restart.
+      const preferences = { replyPredictionsEnabled: false, trayUsageEnabled: false }
+      const applied = JSON.parse(
+        await control.command('setAppPreferences', 'body', { value: JSON.stringify(preferences) })
+      )
+      assert.equal(applied.replyPredictionsEnabled, false)
+      assert.equal(applied.trayUsageEnabled, false)
+
       const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
       const run = async (taskId, prompt, threadId) => {
         const result = await rpc(threadId ? 'runtime.tasks.send' : 'runtime.tasks.create', {

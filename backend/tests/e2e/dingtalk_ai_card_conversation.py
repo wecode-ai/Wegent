@@ -483,10 +483,12 @@ async def run() -> None:
         assert kwargs["method"] == "runtime.stand_in.conversation"
         assert kwargs["payload"]["userId"] == user_id
         payload = kwargs["payload"]
-        runtime_requests.append(payload)
-        source = payload["options"]["source"]
         role = payload.get("roleId")
         task_id = f"stand-in-chat-{user_id}-" + (f"role-{role}" if role else "primary")
+        if payload.get("resolveOnly") is True:
+            return {"deviceId": DEVICE_ID, "conversationTaskId": task_id}
+        runtime_requests.append(payload)
+        source = payload["options"]["source"]
         handler.callback_keys.append(
             runtime_local_task_callback_key(DEVICE_ID, task_id, source["callback_id"])
         )
@@ -520,8 +522,8 @@ async def run() -> None:
         assert await handler.handle_message(
             _message("/new", conversation_id, sender_id)
         )
-        assert "助理详情" in handler.replies[-1]
-        assert "点击对应的 IM 渠道" in handler.replies[-1]
+        assert "当前为 Wework 助理模式" in handler.replies[-1]
+        assert "账号默认执行设备" in handler.replies[-1]
         assert await handler.handle_message(_message("1", conversation_id, sender_id))
         assert runtime_requests[-1]["message"] == "1"
         session = await im_session_service.get_session(session_key)

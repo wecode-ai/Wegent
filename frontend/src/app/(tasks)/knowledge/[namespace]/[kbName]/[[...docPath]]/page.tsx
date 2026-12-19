@@ -158,7 +158,7 @@ function KnowledgeVirtualPageContent() {
   ) : null
 
   return (
-    <div className="flex smart-h-screen bg-base text-text-primary box-border">
+    <div className="web-workbench-layout flex smart-h-screen bg-base text-text-primary box-border">
       {/* TaskParamSync handles URL taskId parameter synchronization with TaskSessionContext */}
       <Suspense>
         <TaskParamSync />
@@ -184,7 +184,7 @@ function KnowledgeVirtualPageContent() {
       </ResizableSidebar>
 
       {/* Main content area */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="web-workbench-main flex-1 flex flex-col min-w-0">
         {/* Top navigation with integrated knowledge tabs */}
         <TopNavigation
           activePage="wiki"

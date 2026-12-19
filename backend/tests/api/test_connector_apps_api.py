@@ -5,14 +5,19 @@
 """API coverage for administrator-managed connector apps."""
 
 import asyncio
+import hmac
 import json
+import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from jose import jwt
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from app.core.cache import cache_manager
@@ -31,8 +36,11 @@ from app.services.connector_connections import (
     connector_connection_service,
 )
 from app.services.connector_oauth import ConnectorOAuthService
+from app.services.connector_oauth_registrations import save_registration
 from app.services.connector_runtime import ConnectorDiscovery, ConnectorRuntimeService
 from shared.utils.crypto import decrypt_sensitive_data, encrypt_sensitive_data
+
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
 
 
 def _admin_headers(token: str) -> dict[str, str]:
@@ -327,14 +335,29 @@ def test_discover_oauth_connector_requires_authorization(
     assert "requires authorization" in response.json()["detail"]
 
 
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "manual",
+        "external",
+        "disconnect_before_late_callback",
+        "declined",
+        "desktop",
+        "desktop_declined",
+    ],
+)
 def test_github_oauth_api_flow_connects_polls_and_disconnects(
     test_client: TestClient,
     test_db: Session,
     test_admin_user: User,
+    test_user: User,
     test_token: str,
     monkeypatch,
+    mode: str,
 ):
-    _create_app(
+    external = mode in {"external", "disconnect_before_late_callback"}
+    desktop = mode in {"desktop", "desktop_declined"}
+    app = _create_app(
         test_db,
         test_admin_user,
         slug="github",
@@ -369,46 +392,178 @@ def test_github_oauth_api_flow_connects_polls_and_disconnects(
         ConnectorOAuthService,
         "_exchange_code",
         AsyncMock(
-            return_value={
-                "access_token": "github-access-token",
-                "token_type": "bearer",
-                "scope": "repo",
-            }
+            side_effect=[
+                {"access_token": "github-access-token", "scope": "repo"},
+                {"access_token": "different-access-token", "scope": "repo"},
+                {"access_token": "reauthorized-access-token", "scope": "repo"},
+            ]
         ),
     )
     monkeypatch.setattr(
         ConnectorOAuthService,
         "_fetch_github_login",
-        AsyncMock(return_value="octocat"),
+        AsyncMock(side_effect=["octocat", "different-account", "reauthorized-account"]),
     )
 
-    session_response = test_client.post(
-        "/api/connector-apps/github/oauth/sessions",
-        headers=_admin_headers(test_token),
+    path = "/api/connector-apps/github/oauth/sessions"
+    headers = _admin_headers(test_token)
+    payload = (
+        {"authorization_ticket": _external_ticket(app.id, app.slug, test_user.id)}
+        if external
+        else None
     )
-    assert session_response.status_code == 200
-    session = session_response.json()
-    state = parse_qs(urlsplit(session["authorize_url"]).query)["state"][0]
-    callback_response = test_client.get(
-        "/api/connector-apps/oauth/callback",
-        params={"state": state, "code": "provider-code"},
-    )
-    assert callback_response.status_code == 200
+    if desktop:
+        payload = {"source": "wework_desktop"}
+    pending = []
+    for _ in range(2 if external else 1):
+        response = test_client.post(path, headers=headers, json=payload)
+        assert response.status_code == 200
+        pending.append(response.json())
 
-    poll_response = test_client.get(
-        f"/api/connector-apps/oauth/sessions/{session['session_id']}/poll",
-        params={"poll_token": session["poll_token"]},
-        headers=_admin_headers(test_token),
-    )
-    assert poll_response.status_code == 200
-    assert poll_response.json()["connection"]["external_account_name"] == "octocat"
+    def complete(session: dict, **result: str):
+        state = parse_qs(urlsplit(session["authorize_url"]).query)["state"][0]
+        return test_client.get(
+            "/api/connector-apps/oauth/callback",
+            params={"state": state, **(result or {"code": "provider-code"})},
+            headers=(
+                {"Accept-Language": "en;q=0.5, zh-CN;q=0.9"}
+                if external or mode == "desktop"
+                else {}
+            ),
+        )
 
-    monkeypatch.setattr(settings, "GITHUB_OAUTH_CLIENT_ID", "")
-    disconnect_response = test_client.delete(
-        "/api/connector-apps/github/connection",
+    def poll(session: dict):
+        response = test_client.get(
+            f"/api/connector-apps/oauth/sessions/{session['session_id']}/poll",
+            params={"poll_token": session["poll_token"]},
+            headers=headers,
+        )
+        assert response.status_code == 200
+        return response.json()
+
+    def disconnect():
+        with monkeypatch.context() as config:
+            config.setattr(settings, "GITHUB_OAUTH_CLIENT_ID", "")
+            response = test_client.delete(
+                "/api/connector-apps/github/connection", headers=headers
+            )
+        assert response.status_code == 204
+
+    first = pending[0]
+    if mode in {"declined", "desktop_declined"}:
+        declined = complete(first, error="access_denied")
+        assert declined.status_code == 200
+        assert 'data-testid="connector-oauth-result-declined"' in declined.text
+        assert "<h1>Authorization declined</h1>" in declined.text
+        assert "Close this window and return to Wegent to try again." in declined.text
+        assert 'data-close-countdown=""' in declined.text
+        assert poll(first)["status"] == "declined"
+        return
+
+    completed = complete(first)
+    assert completed.status_code == 200
+    assert completed.headers["content-type"].startswith("text/html")
+    assert completed.headers["cache-control"] == "no-store"
+    assert 'data-testid="connector-oauth-result-success"' in completed.text
+    if desktop:
+        assert completed.headers["content-language"] == "zh-CN"
+        assert "<title>连接器已连接 · Wework</title>" in completed.text
+        assert "将在 {seconds} 秒后尝试关闭此标签页，请返回 Wework。" in completed.text
+        assert "请手动关闭此浏览器标签页，然后返回 Wework。" in completed.text
+    elif external:
+        assert completed.headers["content-language"] == "zh-CN"
+        assert "<h1>连接器已连接</h1>" in completed.text
+        assert "你可以关闭此窗口，返回 Wegent 继续使用。" in completed.text
+        assert 'data-close-countdown=""' in completed.text
+    else:
+        assert completed.headers["content-language"] == "en"
+        assert "<h1>Connector is connected</h1>" in completed.text
+        assert "You can close this window and return to Wegent." in completed.text
+        assert 'data-close-countdown=""' in completed.text
+    assert poll(first)["status"] == "success"
+    assert poll(first)["connection"]["external_account_name"] == "octocat"
+
+    if mode == "disconnect_before_late_callback":
+        disconnect()
+        late = pending[1]
+        assert complete(late).status_code == 409
+        assert poll(late)["status"] == "failed"
+        assert poll(late)["error"] == "Connector was disconnected during authorization"
+        assert (
+            connector_connection_service.get(
+                test_db, slug=app.slug, user_id=test_user.id
+            )
+            is None
+        )
+
+        restarted = test_client.post(path, headers=headers, json=payload)
+        assert restarted.status_code == 200
+        assert complete(restarted.json()).status_code == 200
+        assert poll(restarted.json())["connection"]["external_account_name"] == (
+            "reauthorized-account"
+        )
+    elif external:
+        late = pending[1]
+        assert complete(late).status_code == 200
+        result = poll(late)
+        assert result["status"] == "success"
+        assert result["connection"]["external_account_name"] == "octocat"
+        reused = test_client.post(path, headers=headers, json=payload)
+        assert reused.status_code == 409
+        assert reused.json()["detail"]["error_code"] == "CONNECTOR_ALREADY_AUTHORIZED"
+
+    disconnect()
+
+
+@pytest.mark.parametrize(
+    ("claim_overrides", "expected_status"),
+    [
+        ({"user_id": -1}, 403),
+        ({"app_id": -1}, 400),
+        ({"slug": "another-connector"}, 400),
+        ({"exp": 1}, 400),
+        ({"aud": "other-purpose"}, 400),
+    ],
+)
+def test_external_authorization_ticket_is_bound_to_the_user_and_app(
+    test_client: TestClient,
+    test_db: Session,
+    test_admin_user: User,
+    test_user: User,
+    test_token: str,
+    claim_overrides: dict[str, str | int],
+    expected_status: int,
+):
+    app = _create_app(test_db, test_admin_user, auth_type="oauth2")
+    response = test_client.post(
+        f"/api/connector-apps/{app.slug}/oauth/sessions",
         headers=_admin_headers(test_token),
+        json={
+            "authorization_ticket": _external_ticket(
+                app.id, app.slug, test_user.id, claim_overrides
+            )
+        },
     )
-    assert disconnect_response.status_code == 204
+    assert response.status_code == expected_status
+
+
+def _external_ticket(
+    app_id: int, slug: str, user_id: int, overrides: dict[str, str | int] | None = None
+) -> str:
+    key = hmac.digest(
+        settings.SECRET_KEY.encode(),
+        b"wegent:external-connector-authorization:v1",
+        "sha256",
+    )
+    claims = {
+        "aud": "wegent-external-connector-authorization",
+        "user_id": user_id,
+        "app_id": app_id,
+        "slug": slug,
+        "exp": int(time.time()) + 600,
+        **(overrides or {}),
+    }
+    return jwt.encode(claims, key, algorithm="HS256")
 
 
 def test_role_visibility_is_enforced_for_user_catalog(
@@ -417,6 +572,7 @@ def test_role_visibility_is_enforced_for_user_catalog(
     test_admin_user: User,
     test_user: User,
     test_token: str,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     _create_app(
         test_db,
@@ -433,6 +589,7 @@ def test_role_visibility_is_enforced_for_user_catalog(
         name="Admin only",
         visibility="roles",
         allowed_roles=["admin"],
+        auth_type="oauth2",
         tool_allowlist=[],
     )
 
@@ -446,6 +603,20 @@ def test_role_visibility_is_enforced_for_user_catalog(
     # The settings search relies on real keywords from the user projection.
     assert response.json()[0]["keywords"] == ["tickets", "工单"]
     assert test_user.role != "admin"
+
+    def unexpected_catalog_read(*args, **kwargs):
+        pytest.fail("Single-connector authorization loaded the full catalog")
+
+    monkeypatch.setattr(connector_app_service, "list_all_apps", unexpected_catalog_read)
+    headers = _admin_headers(test_token)
+    hidden = test_client.post(
+        "/api/connector-apps/admin-app/oauth/sessions", headers=headers
+    )
+    public = test_client.post(
+        "/api/connector-apps/public-app/oauth/sessions", headers=headers
+    )
+    assert hidden.status_code == 404
+    assert public.status_code == 422
 
 
 def test_deleting_app_hard_deletes_kind_and_user_connections(
@@ -675,6 +846,59 @@ def test_apps_projection_lists_and_reads_callable_connector(
     )
 
 
+def test_app_projection_batches_grant_and_registration_queries(
+    test_client, test_db, test_admin_user, test_user, test_token, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        "app.api.endpoints.connector_app_projection._tool_summaries_by_app",
+        AsyncMock(return_value={}),
+    )
+    for slug in ("batch-a", "batch-b"):
+        app = _create_app(test_db, test_admin_user, slug=slug, auth_type="oauth2")
+        registration = save_registration(
+            test_db, app, slug, {"client_id": slug, "resource": app.mcp_url}
+        )
+        connector_connection_service.save_oauth_connection(
+            test_db,
+            slug=slug,
+            user_id=test_user.id,
+            access_token="access",
+            refresh_token="refresh",
+            token_type="bearer",
+            granted_scopes=[],
+            external_account_name=None,
+            expires_at=None,
+            oauth_registration_id=registration["registration_id"],
+        )
+
+    queries = []
+
+    def capture(_conn, _cursor, _statement, parameters, _context, _many):
+        for kind in (CONNECTOR_CONNECTION_KIND, "ConnectorOAuthRegistration"):
+            if kind in parameters:
+                queries.append(kind)
+
+    bind = test_db.get_bind()
+    event.listen(bind, "before_cursor_execute", capture)
+    try:
+        for limit in (1, 2):
+            queries.clear()
+            response = test_client.get(
+                "/api/apps/list",
+                params={"limit": limit},
+                headers=_admin_headers(test_token),
+            )
+            assert response.status_code == 200
+            assert len(response.json()["data"]) == limit
+            assert queries == [CONNECTOR_CONNECTION_KIND, "ConnectorOAuthRegistration"]
+    finally:
+        event.remove(bind, "before_cursor_execute", capture)
+
+
+@pytest.mark.parametrize(
+    ("refresh_token", "valid_registration"),
+    [("refresh-token", True), ("refresh-token", False), (None, False)],
+)
 def test_expired_oauth_connector_remains_visible_but_not_callable(
     test_client: TestClient,
     test_db: Session,
@@ -682,6 +906,8 @@ def test_expired_oauth_connector_remains_visible_but_not_callable(
     test_user: User,
     test_token: str,
     monkeypatch,
+    refresh_token: str | None,
+    valid_registration: bool,
 ):
     app = _create_app(
         test_db,
@@ -691,30 +917,40 @@ def test_expired_oauth_connector_remains_visible_but_not_callable(
         auth_type="oauth2",
         tool_allowlist=[],
     )
-    app.row.json["spec"]["oauthClientEncrypted"] = encrypt_sensitive_data(
-        json.dumps(
-            {
-                "issuer": "https://oauth.example.test",
-                "resource": "https://mcp.example.test",
-                "token_endpoint": "https://oauth.example.test/token",
-                "client_id": "client-id",
-            }
-        )
+    registration = save_registration(
+        test_db,
+        app,
+        "expired-oauth",
+        {
+            "issuer": "https://oauth.example.test",
+            "resource": app.mcp_url,
+            "token_endpoint": "https://oauth.example.test/token",
+            "client_id": "client-id",
+        },
     )
-    test_db.commit()
     connection = connector_connection_service.save_oauth_connection(
         test_db,
         slug=app.slug,
         user_id=test_user.id,
         access_token="expired-token",
-        refresh_token="refresh-token",
+        refresh_token=refresh_token,
         token_type="bearer",
         granted_scopes=["user"],
         external_account_name="dingtalk-user",
         expires_at=datetime.now(timezone.utc).replace(tzinfo=None)
         - timedelta(seconds=1),
+        oauth_registration_id=(
+            registration["registration_id"] if valid_registration else 999999
+        ),
     )
     assert connection is not None
+    reply = httpx.Response(429)
+    monkeypatch.setattr(
+        "app.services.connector_oauth.create_connector_http_client",
+        lambda **kwargs: httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _: reply), **kwargs
+        ),
+    )
 
     installed_response = test_client.get(
         "/api/apps/list", headers=_admin_headers(test_token)
@@ -726,31 +962,26 @@ def test_expired_oauth_connector_remains_visible_but_not_callable(
     assert installed["connection"]["status"] == "expired"
     assert installed["callable"] is False
 
-    class Response:
-        def raise_for_status(self) -> None:
-            return None
+    catalog = test_client.get("/api/connector-apps", headers=_admin_headers(test_token))
+    assert catalog.status_code == 200
+    listed = next(item for item in catalog.json() if item["slug"] == app.slug)
+    assert listed["connection"]["status"] == "expired"
+    assert listed["can_refresh"] is valid_registration
+    available, pending = connector_app_service.split_by_availability(test_db, test_user)
+    assert (app.slug in {entry.slug for entry in available}) is valid_registration
+    assert (app.slug in {entry.slug for entry in pending}) is not valid_registration
 
-        def json(self) -> dict:
-            return {
-                "access_token": "refreshed-token",
-                "refresh_token": "next-refresh-token",
-                "expires_in": 7200,
-                "token_type": "bearer",
-            }
+    if not valid_registration:
+        return
 
-    class Client:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return None
-
-        async def post(self, *_args, **_kwargs):
-            return Response()
-
-    monkeypatch.setattr(
-        "app.services.connector_oauth.create_connector_http_client",
-        lambda **_kwargs: Client(),
+    reply = httpx.Response(
+        200,
+        json={
+            "access_token": "refreshed-token",
+            "refresh_token": "next-refresh-token",
+            "expires_in": 7200,
+            "token_type": "bearer",
+        },
     )
     # The route is Rust-owned and cannot be exercised through the Python ASGI
     # client. Verify the same refresh boundary; the Rust refresh handler has
@@ -759,6 +990,7 @@ def test_expired_oauth_connector_remains_visible_but_not_callable(
         ConnectorOAuthService.refresh_connection(test_db, connection)
     )
     assert refreshed is not None
+    assert refreshed.oauth_registration_id == registration["registration_id"]
     assert connector_connection_service.response(refreshed).status == "connected"
 
 
@@ -862,3 +1094,56 @@ def test_admin_can_test_a_connector_app_restricted_to_other_roles(
 
     assert response.status_code == 200
     assert response.json()["is_error"] is False
+
+
+def test_connector_apps_catalog_accepts_device_key_while_oauth_remains_jwt_only(
+    test_client: TestClient,
+    test_db: Session,
+    test_admin_user: User,
+    test_api_key,
+):
+    raw_key, _ = test_api_key
+    _create_app(
+        test_db,
+        test_admin_user,
+        slug="dingtalk_docs",
+        name="DingTalk Docs",
+        auth_type="oauth2",
+        tool_allowlist=[],
+    )
+    _create_app(
+        test_db,
+        test_admin_user,
+        slug="admin-only",
+        name="Admin Only",
+        visibility="roles",
+        allowed_roles=["admin"],
+        tool_allowlist=[],
+    )
+    headers = _admin_headers(raw_key)
+
+    catalog_response = test_client.get("/api/connector-apps", headers=headers)
+    invalid_key_response = test_client.get(
+        "/api/connector-apps", headers=_admin_headers("wg-invalid-key")
+    )
+    oauth_session_response = test_client.post(
+        "/api/connector-apps/dingtalk_docs/oauth/sessions", headers=headers
+    )
+    oauth_poll_response = test_client.get(
+        "/api/connector-apps/oauth/sessions/session-1/poll",
+        params={"poll_token": "tok"},
+        headers=headers,
+    )
+    disconnect_response = test_client.delete(
+        "/api/connector-apps/dingtalk_docs/connection", headers=headers
+    )
+
+    assert catalog_response.status_code == 200
+    assert [item["slug"] for item in catalog_response.json()] == ["dingtalk_docs"]
+    assert catalog_response.json()[0]["auth_type"] == "oauth2"
+    assert catalog_response.json()[0]["connection"]["status"] == "disconnected"
+    assert invalid_key_response.status_code == 401
+    assert invalid_key_response.json()["detail"] == "Invalid or expired API key"
+    assert oauth_session_response.status_code == 401
+    assert oauth_poll_response.status_code == 401
+    assert disconnect_response.status_code == 401

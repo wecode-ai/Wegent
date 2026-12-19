@@ -1,17 +1,74 @@
-import { WorkbenchOwnerLeaseContext, WorkbenchQueueActionsContext } from './workbenchContexts'
+import {
+  RuntimeTaskRemindersContext,
+  WorkbenchOwnerLeaseContext,
+  WorkbenchQueueActionsContext,
+  WorkbenchSidebarRemindersContext,
+} from './workbenchContexts'
+import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
+import { useRuntimeTaskReminders, type RuntimeTaskReminderState } from './runtimeTaskReminders'
 import { AttachmentDownloadProvider } from '@/components/chat/AttachmentDownloadProvider'
+import { AttachmentPreviewProvider } from '@/components/chat/AttachmentPreviewProvider'
 import { WorkspaceFileReaderProvider } from '@/components/chat/WorkspaceFileReaderProvider'
 import { DesktopGitAccountConfigurationProvider } from '@/components/settings/DesktopGitAccountConfigurationProvider'
 import { QuestionDiscussionScope } from '@/features/notifications/QuestionDiscussionScope'
 import { WorkbenchCloudDeviceRestarts } from '@/features/cloud-devices/WorkbenchCloudDeviceRestarts'
 import {
   RuntimeTaskLifecycleProvider,
+  useRuntimeTaskLifecycleStoreSnapshot,
   type RuntimeTaskLifecycleStore,
+  type RuntimeTaskLifecycleStoreSnapshot,
 } from './runtimeTaskLifecycle'
 import { WorkbenchContext, WorkbenchPaneContext } from './useWorkbench'
 import type { WorkbenchContextValue, WorkbenchPaneContextValue } from './workbenchContextTypes'
 import type { WorkbenchSessionOperations } from './workbenchSessionOperations'
-import { useMemo, type ReactNode } from 'react'
+import { memo, useDeferredValue, useMemo, type ReactNode } from 'react'
+
+interface WorkbenchReminderProps {
+  runtimeWork: WorkbenchContextValue['state']['runtimeWork']
+  lifecycleStore: RuntimeTaskLifecycleStore
+  services: WorkbenchPaneContextValue['services']
+  publish: (reminders: RuntimeTaskReminderState) => void
+  children: ReactNode
+}
+
+function WorkbenchReminderProvider(props: WorkbenchReminderProps) {
+  const lifecycleSnapshot = useDeferredValue(useRuntimeTaskLifecycleStoreSnapshot())
+  return <WorkbenchReminderProjection {...props} lifecycleSnapshot={lifecycleSnapshot} />
+}
+
+// The urgent pass of a deferred lifecycle update still has the old snapshot.
+// Keep the reminder hooks and context tree out of that pass.
+const WorkbenchReminderProjection = memo(function WorkbenchReminderProjection({
+  runtimeWork,
+  lifecycleStore,
+  lifecycleSnapshot,
+  services,
+  publish,
+  children,
+}: WorkbenchReminderProps & { lifecycleSnapshot: RuntimeTaskLifecycleStoreSnapshot }) {
+  const runtimeTaskReminders = useRuntimeTaskReminders({
+    runtimeWork,
+    lifecycleStore,
+    lifecycleSnapshot,
+    standInApi: services.standInApi,
+    runtimeApi: services.runtimeWorkApi,
+    publish,
+  })
+  const { unreadTaskKeys, unreadMessageCounts, markRuntimeTaskRead, unreadKeySource } =
+    runtimeTaskReminders
+  const sidebarReminders = useMemo(
+    () => ({ unreadTaskKeys, unreadMessageCounts, markRuntimeTaskRead, unreadKeySource }),
+    [unreadTaskKeys, unreadMessageCounts, markRuntimeTaskRead, unreadKeySource]
+  )
+  return (
+    <RuntimeTaskRemindersContext.Provider value={runtimeTaskReminders}>
+      <WorkbenchSidebarRemindersContext.Provider value={sidebarReminders}>
+        {children}
+      </WorkbenchSidebarRemindersContext.Provider>
+    </RuntimeTaskRemindersContext.Provider>
+  )
+})
+
 export function WorkbenchContextProviders({
   value,
   paneValue,
@@ -19,6 +76,7 @@ export function WorkbenchContextProviders({
   lifecycleStore,
   refreshDevicesAfterRestart,
   retainOwner,
+  publishTaskReminders,
   children,
 }: {
   value: WorkbenchContextValue
@@ -27,8 +85,10 @@ export function WorkbenchContextProviders({
   lifecycleStore: RuntimeTaskLifecycleStore
   refreshDevicesAfterRestart: WorkbenchSessionOperations['refreshDevicesAfterRestart']
   retainOwner: () => () => void
+  publishTaskReminders: (reminders: RuntimeTaskReminderState) => void
   children: ReactNode
 }) {
+  recordComponentRenderDiagnostic('workbench-context-providers')
   const { forceStartRuntimeTask, reorderQueuedRuntimeTask, setWorkbenchError } = value
   const queueActions = useMemo(
     () => ({ forceStartRuntimeTask, reorderQueuedRuntimeTask, setWorkbenchError }),
@@ -51,7 +111,16 @@ export function WorkbenchContextProviders({
                     refreshDevices={refreshDevicesAfterRestart}
                   >
                     <WorkbenchQueueActionsContext.Provider value={queueActions}>
-                      <QuestionDiscussionScope>{children}</QuestionDiscussionScope>
+                      <WorkbenchReminderProvider
+                        runtimeWork={value.state.runtimeWork}
+                        lifecycleStore={lifecycleStore}
+                        services={paneValue.services}
+                        publish={publishTaskReminders}
+                      >
+                        <AttachmentPreviewProvider>
+                          <QuestionDiscussionScope>{children}</QuestionDiscussionScope>
+                        </AttachmentPreviewProvider>
+                      </WorkbenchReminderProvider>
                     </WorkbenchQueueActionsContext.Provider>
                   </WorkbenchCloudDeviceRestarts>
                 </DesktopGitAccountConfigurationProvider>

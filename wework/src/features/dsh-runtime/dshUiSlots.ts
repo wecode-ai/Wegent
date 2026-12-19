@@ -2,7 +2,9 @@ export const WEWORK_DSH_SLOTS = {
   action: 'wework.action',
   app: 'wework.app',
   pluginsAction: 'wework.plugins.action',
+  browserPage: 'wework.browser.page',
   boardCardStatus: 'wework.board.card.status',
+  composerPrediction: 'wework.composer.prediction',
   composerAction: 'wework.composer.action',
   conversationSummary: 'wework.conversation.summary',
   home: 'wework.home',
@@ -30,6 +32,7 @@ export interface WeworkDshSlotEntry {
   id: string
   label?: string
   order?: number
+  presentation?: 'section'
   requiredHostServices?: readonly string[]
   when?: import('../../../dsh/app-wework/client').WeworkContextExpression
   [key: string]: unknown
@@ -59,6 +62,7 @@ export function getDshSlotEntries<T extends WeworkDshSlotEntry>(
 ): readonly T[] {
   const entries = window.__WEWORK_DSH_UI__?.getEntries(slotName) ?? EMPTY_ENTRIES
   const previous = entrySnapshots.get(slotName)
+  if (entries === previous) return entries as readonly T[]
   if (
     previous &&
     previous.length === entries.length &&

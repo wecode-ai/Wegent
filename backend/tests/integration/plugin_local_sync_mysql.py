@@ -1,4 +1,4 @@
-"""Verify recovery using only existing Kind tables and an unchanged migration head."""
+"""Verify plugin recovery uses existing Kind rows across schema upgrades."""
 
 import os
 import uuid
@@ -22,7 +22,6 @@ from app.services.device.plugin_sync_protocol import (
 from app.services.plugin_local_sync import _guard_intent_order
 from app.services.plugin_local_sync import _lookup_operation as lookup_operation
 from app.services.plugin_write_coordination import configure_plugin_session
-from tests.integration.secure_share_tokens_mysql import create_legacy_share_links
 
 
 def verify_ordering(engine):
@@ -80,18 +79,12 @@ def verify(engine, url):
     with patch.object(
         settings, "DATABASE_URL", url.render_as_string(hide_password=False)
     ):
-        # Include the historical table consumed by later share-token migrations;
-        # a two-table fixture stamped at an old head is not a valid upgrade input.
-        User.__table__.create(engine)
-        Kind.__table__.create(engine)
-        create_legacy_share_links(engine)
-        command.stamp(config, "f3a7c9e1b2d4")
-        tables = set(inspect(engine).get_table_names())
         command.upgrade(config, "head")
-        assert set(inspect(engine).get_table_names()) == tables
+        tables = set(inspect(engine).get_table_names())
         assert "plugin_local_sync_operations" not in tables
         assert "plugin_sync_outbox" not in tables
-        verify_ordering(engine)
+        # Use the complete schema before the runtime and portable-history migrations.
+        command.downgrade(config, "b1c2d3e4f5a6")
         original = {
             "operationId": "uncertain-operation",
             "intentOrder": 7,
@@ -107,6 +100,9 @@ def verify(engine, url):
                 "spec": {"generation": 0, "localIntents": {"native": {"17": original}}}
             }
             db.commit()
+        command.upgrade(config, "head")
+        assert set(inspect(engine).get_table_names()) == tables
+        verify_ordering(engine)
         command.upgrade(config, "head")
         with Session(engine) as db:
             assert lookup_operation(db, 1, "native", "uncertain-operation") == original

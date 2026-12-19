@@ -286,6 +286,27 @@ class SubtaskListResponse(BaseModel):
     items: list[SubtaskInDB]
 
 
+class TaskHistoryPageItem(SubtaskInDB):
+    """A message from the task or its fork history."""
+
+    bots: list[dict[str, Any]]
+    inherited: bool
+    origin_task_id: int
+    origin_subtask_id: int
+
+    @field_serializer("prompt")
+    def clean_prompt(self, value: Optional[str]) -> Optional[str]:
+        # The task detail serializer already extracted the display prompt.
+        return value
+
+
+class TaskHistoryPageResponse(BaseModel):
+    """A page of messages older than the supplied cursor."""
+
+    items: list[TaskHistoryPageItem]
+    has_more: bool
+
+
 class PollMessagesResponse(BaseModel):
     """Response model for polling new messages"""
 

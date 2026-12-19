@@ -55,11 +55,18 @@ pub fn extract_claude_mcp_templates(
     extract_mcp_templates(request, global_mcps, normalize_mcp_server_for_claude)
 }
 
-pub fn extract_codex_mcp_templates(
+pub fn extract_raw_mcp_templates(
     request: &ExecutionRequest,
     global_mcps: &BTreeMap<String, Value>,
 ) -> BTreeMap<String, Value> {
     extract_mcp_templates(request, global_mcps, Value::clone)
+}
+
+/// Extract a single authorized Bot's definitions without resolving names from credentials.
+pub fn raw_bot_mcp_definitions(bot: &Value) -> BTreeMap<String, Value> {
+    let mut servers = Vec::new();
+    append_mcp_servers(&mut servers, bot_mcp_servers(bot));
+    convert_mcp_servers_to_dict_with(&Value::Array(servers), Value::clone)
 }
 
 fn extract_mcp_templates(
@@ -106,13 +113,7 @@ fn collect_mcp_servers_for_claude(
 ) -> Vec<Value> {
     let mut collected = Vec::new();
 
-    if request_mode(request).is_some_and(|mode| mode == "coordinate") {
-        if let Some(bots) = request.bot.as_array() {
-            for bot in bots {
-                append_mcp_servers(&mut collected, bot_mcp_servers(bot));
-            }
-        }
-    } else if let Some(bot) = primary_bot {
+    if let Some(bot) = primary_bot {
         append_mcp_servers(&mut collected, bot_mcp_servers(bot));
     }
 
@@ -276,8 +277,11 @@ pub fn normalize_mcp_server_for_claude(server: &Value) -> Value {
             if let Some(url) = config.get("url").or_else(|| config.get("base_url")) {
                 normalized.insert("url".to_owned(), url.clone());
             }
+            // Request-level MCP servers carry auth headers under 'auth'; Claude
+            // expects them under 'headers'.
             if let Some(headers) = config
                 .get("headers")
+                .or_else(|| config.get("auth"))
                 .filter(|headers| headers.as_object().is_some_and(|object| !object.is_empty()))
             {
                 normalized.insert("headers".to_owned(), headers.clone());
@@ -375,16 +379,6 @@ fn primary_bot(request: &ExecutionRequest) -> Option<&Value> {
         Value::Object(_) => Some(&request.bot),
         _ => None,
     }
-}
-
-fn request_mode(request: &ExecutionRequest) -> Option<String> {
-    request
-        .extra
-        .get("mode")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_ascii_lowercase)
 }
 
 #[cfg(test)]

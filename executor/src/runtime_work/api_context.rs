@@ -68,6 +68,14 @@ pub(super) fn inject_current_session(
         .insert("additionalContext".to_owned(), Value::Object(additional));
 }
 
+pub(super) fn has_context_beyond_current_session(request: &ExecutionRequest) -> bool {
+    request.extra.get("additionalContext").is_some_and(|value| {
+        !value
+            .as_object()
+            .is_some_and(|context| context.len() == 1 && context.contains_key(CONTEXT_KEY))
+    })
+}
+
 pub(super) fn bind_task_identity(
     request: &mut ExecutionRequest,
     device_id: &str,
@@ -154,7 +162,6 @@ mod tests {
         assert!(!request.extra.contains_key("additionalContext"));
         for origin in [
             json!({"dispatchRole":"executor","cloudProjectId":"space","loopItemId":"issue"}),
-            json!({"type":"stand_in_identity"}),
             json!({"type":"connection_work"}),
             json!({"type":"project_coordinator"}),
         ] {
@@ -163,6 +170,10 @@ mod tests {
             assert_eq!(request.extra["origin"], origin);
             assert!(crate::workbench_control::ControlContext::from_request(&request).is_none());
         }
+        request
+            .extra
+            .insert("origin".into(), json!({"type":"stand_in_identity"}));
+        assert!(crate::workbench_control::ControlContext::from_request(&request).is_some());
     }
 
     fn context(request: &ExecutionRequest) -> Value {

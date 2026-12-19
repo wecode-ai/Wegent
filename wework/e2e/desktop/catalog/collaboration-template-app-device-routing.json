@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 9907,
+      "max": 14861
+    },
+    "mysqlRowsExamined": {
+      "expected": 14595,
+      "max": 21893
+    },
+    "redisCommands": {
+      "expected": 21492,
+      "max": 32238
+    },
+    "reason": "Observed in Wework E2E run 46487411607, including background work."
+  },
   "order": 28500,
   "scenario": "./scenarios/collaboration-template-offline-device-routing.scenario.mjs",
   "scenarioOnly": true,

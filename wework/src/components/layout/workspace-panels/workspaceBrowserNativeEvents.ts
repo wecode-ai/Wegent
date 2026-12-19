@@ -1,8 +1,8 @@
 import {
-  listenEmbeddedBrowserAnnotationState,
-  listenEmbeddedBrowserAgentState,
   listenEmbeddedBrowserAnnotationRequests,
   listenEmbeddedBrowserCloseRequests,
+  listenEmbeddedBrowserFindRequests,
+  listenEmbeddedBrowserResizeRequests,
   listenEmbeddedBrowserInvalidTlsCertificates,
   listenEmbeddedBrowserLocalFilePreview,
   listenEmbeddedBrowserPageStateChanges,
@@ -13,6 +13,29 @@ import { subscribeEmbeddedBrowserDownloadEvents } from '@/lib/embedded-browser-d
 import { track } from '@/telemetry/client'
 import { resetElectronEmbeddedBrowserView } from './electronEmbeddedBrowserHost'
 import type { BrowserSessionModel } from './workspaceBrowserSessionTypes'
+
+export function observeBrowserFindRequests(model: BrowserSessionModel) {
+  return listenEmbeddedBrowserFindRequests(model.options.label, request => {
+    if (!model.observed || !model.options.active) return
+    if (
+      request.label !== model.options.label ||
+      (model.runtime.nativeLabel !== null && request.nativeLabel !== model.runtime.nativeLabel)
+    ) {
+      return
+    }
+    if (!model.canUsePageFind || (model.state.annotationMode && !model.internalExtensionPage)) {
+      return
+    }
+    if (request.action === 'open') {
+      model.actions.openFindBar()
+    } else if (model.state.findOpen) {
+      if (request.action === 'close') model.actions.closeFindBar()
+      else if (request.action === 'next') model.actions.stepFind(1)
+      else if (request.action === 'previous') model.actions.stepFind(-1)
+    }
+  })
+}
+
 export function observeBrowserNativeEvents(model: BrowserSessionModel) {
   let listening = true
   let pageStateFrame: number | null = null
@@ -71,13 +94,6 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
     })
   )
   retain(
-    listenEmbeddedBrowserAgentState(event => {
-      if (!model.observed) return
-      if (event.label !== model.options.label) return
-      model.set('agentState', event)
-    })
-  )
-  retain(
     listenEmbeddedBrowserAgentCursor(event => {
       if (!model.observed) return
       if (event.label !== model.options.label) return
@@ -102,6 +118,23 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
     })
   )
   retain(
+    listenEmbeddedBrowserResizeRequests(request => {
+      if (
+        !model.observed ||
+        request.label !== model.options.label ||
+        (model.runtime.nativeLabel !== null && request.nativeLabel !== model.runtime.nativeLabel)
+      ) {
+        return
+      }
+      model.runtime.viewportResizeRequest = request
+      if (request.size) {
+        model.actions.handleDeviceDimensionsChange(request.size.width, request.size.height, true)
+      } else {
+        model.actions.updateDeviceToolbar({ isEnabled: false })
+      }
+    })
+  )
+  retain(
     listenEmbeddedBrowserCloseRequests(event => {
       if (!model.observed) return
       if (event.label !== model.options.label || event.nativeLabel !== model.runtime.nativeLabel) {
@@ -116,6 +149,7 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
       model.runtime.nativeGeneration += 1
       model.runtime.nativeBrowserOpen = false
       model.runtime.nativeLabel = null
+      model.runtime.viewportResizeRequest = null
       model.runtime.adoptedDownloadOwnerLabel = null
       model.runtime.activeDownloadIds = new Set()
       model.options.onNativeLabelChange?.(null)
@@ -174,7 +208,6 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
       })
     })
   )
-  retain(listenEmbeddedBrowserAnnotationState(model.actions.applyAnnotationState))
   retain(
     listenEmbeddedBrowserAnnotationRequests(request => {
       if (!model.observed) return

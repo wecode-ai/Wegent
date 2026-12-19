@@ -4,7 +4,33 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
+import { checkSqliteBudget } from '../test-support/sqlite-budget.mjs'
 import { SqliteSyncOutbox } from './outbox.js'
+
+test('replaces a revoked portable receipt without shifting subsequent source sequences', t => {
+  const outbox = new SqliteSyncOutbox(':memory:')
+  t.after(() => outbox.close())
+  const taskId = 'continued-task'
+  const first = { taskId, receiptId: 'first', turnId: 'native-1' }
+  const oldSecond = { taskId, receiptId: 'old-second', turnId: 'native-2', turnSequence: 2 }
+  const newSecond = { ...oldSecond, receiptId: 'new-second', turnId: 'native-2-replacement' }
+  const third = { taskId, receiptId: 'third', turnId: 'native-3', turnSequence: 3 }
+  outbox.ingestPortablePage([first, oldSecond, third], 'old')
+  assert.equal(outbox.ingestPortablePage([newSecond], 'conflict'), true)
+  assert.equal(outbox.portableReceiptAt(taskId, 2), oldSecond.receiptId)
+  assert.equal(outbox.hasPortableReceipt(newSecond.receiptId), false)
+  assert.equal(
+    outbox.ingestPortablePage([newSecond], 'replacement', new Set([oldSecond.receiptId])),
+    false
+  )
+  assert.equal(outbox.portableReceiptAt(taskId, 2), newSecond.receiptId)
+  assert.equal(outbox.hasPortableReceipt(oldSecond.receiptId), false)
+  outbox.removePortablePending(outbox.firstForSession(`portable:${taskId}`))
+  const subsequent = outbox.firstForSession(`portable:${taskId}`)
+  assert.equal(subsequent.baseSequence, 1)
+  assert.equal(subsequent.cloudSequence, 2)
+  assert.equal(outbox.portableReceiptAt(taskId, 3), third.receiptId)
+})
 
 test('stores only durable turn locators across a month of intensive offline use', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'wework-sync-outbox-'))
@@ -300,4 +326,34 @@ test('upgrades an existing locator outbox without copying transcript bodies', as
 
   assert.equal(outbox.first().executorTurnId, 'executor-turn-1')
   outbox.close()
+})
+
+test('bounds SQLite requests when appending and forking a sparse offline queue', t => {
+  for (const size of [2, 64]) {
+    const outbox = new SqliteSyncOutbox(':memory:')
+    try {
+      const turn = index => ({
+        transcriptId: 'original',
+        sessionId: 'session',
+        taskId: 'task',
+        sequence: index * 3,
+        turnId: String(index),
+      })
+      outbox.enqueue(turn(0))
+      for (let i = 1; i < size; i++) outbox.enqueue(turn(i))
+      checkSqliteBudget(t, 'append', { reads: 3, writes: 1 }, () => outbox.enqueue(turn(size)))
+      checkSqliteBudget(t, 'fork', { reads: 0, writes: 2 }, () => outbox.fork(turn(1), 'fork', 8))
+      const [prefix, ...suffix] = outbox.list()
+      assert.equal(prefix.transcriptId, 'original')
+      assert.equal(suffix.length, size)
+      for (const [index, item] of suffix.entries()) {
+        assert.equal(item.turnId, String(index + 1))
+        assert.equal(item.transcriptId, 'fork')
+        assert.equal(item.baseSequence, index)
+        assert.equal(item.cloudSequence, index + 1)
+      }
+    } finally {
+      outbox.close()
+    }
+  }
 })

@@ -13,6 +13,8 @@ from app.models.delivery import CloudProject, LoopItem
 from app.models.resource_member import ResourceMember
 from app.models.user import User
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 def test_tag_count_boundary_rejects_writes_without_changing_data(
     test_client: TestClient, test_token: str

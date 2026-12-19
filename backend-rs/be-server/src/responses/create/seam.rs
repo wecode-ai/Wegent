@@ -6,21 +6,15 @@
 //! (`openapi_responses.py:_create_non_streaming_response_unified` /
 //! `_create_streaming_response_unified` + `execution/dispatcher.py`).
 //!
-//! After `setup_chat_session` and `build_execution_request`, the create flow
-//! routes the request (`ExecutionRouter.route`) and branches on whether the
-//! target streams:
-//!
-//! * a non-SSE (executor) target is dispatched fire-and-forget and the caller
-//!   receives the `queued` `ResponseObject` immediately;
-//! * an SSE (chat-shell) target blocks: with `stream=True` it returns the SSE
-//!   framing (`text/event-stream`), otherwise it consumes the chat-shell
-//!   stream ([`super::sse_sync`]) and renders the completed response from the
-//!   persisted assistant turn. A transport or terminal failure renders the
-//!   source's `500 {"detail": "LLM request failed: <message>"}`.
-//!
-//! The chat-shell upstream is the deployment's `CHAT_SHELL_URL`.
+//! Route the prepared turn to its executor, video worker, or SSE runtime.
+//! Synchronous SSE requests render their result from the persisted turn.
+mod background;
+mod chat;
 mod device;
+mod video;
 
+pub(crate) use chat::{PipelineAcceptance, PreparedPipelineDispatch};
+use chat::{chat_shell_job, chat_target};
 use device::{dispatch_device_turn, resolve_device_route_id};
 pub(crate) use device::{
     dispatch_responses_device, enqueue_responses_device, settle_responses_device_failure,
@@ -109,6 +103,12 @@ pub struct DispatchInput<'a> {
     /// The current owned device connection route, resolved before session setup.
     pub device_id: Option<String>,
     pub previous_response_id: Option<String>,
+    /// `pipeline:confirm` on a next stage with a different bot starts a new
+    /// session (`new_session`); every other create keeps the reused session.
+    pub new_session: bool,
+    /// The request is a `wegent_options.action = "pipeline:confirm"` turn, so
+    /// the new-session fallback stays off (as in the Socket.IO confirmation).
+    pub pipeline_confirm: bool,
     /// The caller's model string (echoed in the response).
     pub model_string: &'a str,
     /// The Task row's `project_id` (`_merge_project_workspace`).
@@ -134,6 +134,7 @@ pub struct DispatchInput<'a> {
     pub reasoning: Option<&'a super::reasoning::ReasoningConfig>,
     /// The request's validated attachment ids, in caller-defined order.
     pub attachment_ids: &'a [i64],
+    pub generation: Option<&'a Value>,
 }
 
 /// Which response branch one routed create request takes.
@@ -211,10 +212,12 @@ pub async fn dispatch_create(
             executor_name: input.executor_name,
             executor_namespace: input.executor_namespace,
             executor_deleted: input.setup.assistant_executor_deleted,
-            new_session: false,
-            allow_new_session_fallback: input.previous_response_id.is_some(),
+            new_session: input.new_session,
+            allow_new_session_fallback: input.previous_response_id.is_some()
+                && !input.pipeline_confirm,
         },
         input.preload_skills,
+        input.generation,
     )
     .await
     {
@@ -228,6 +231,7 @@ pub async fn dispatch_create(
                 input.setup.task_id,
                 input.setup.assistant_subtask_id,
                 build_failure_message(&error),
+                None,
             )
             .await;
             return Err(error);
@@ -236,21 +240,29 @@ pub async fn dispatch_create(
 
     let shell_type = request_shell_type(&request);
     let chat_shell_mode = routing::chat_shell_mode();
-    let chat_shell = chat_shell_url();
+    let chat_shell = chat_execution_url(&request, &chat_shell_url());
     let executor_manager = executor_manager_url();
     let model_protocol = request.model_config.get("protocol").and_then(Value::as_str);
+    let is_video = request.model_config["modelType"] == "video";
     let target = routing::route(&RouteInputs {
         shell_type: &shell_type,
         chat_shell_mode: &chat_shell_mode,
         chat_shell_url: &chat_shell,
         executor_manager_url: &executor_manager,
         device_id: input.device_id.as_deref(),
-        model_is_video: false,
+        model_is_video: is_video,
         model_protocol,
     });
+    if is_video && target.mode == routing::CommunicationMode::Polling {
+        video::validate_response_mode(state, &request, input.stream, input.background).await?;
+    }
 
+    let streams_image = target.mode == routing::CommunicationMode::Inprocess
+        && request.model_config["modelType"] == "image"
+        && input.stream
+        && !input.background;
     let branch = create_branch(
-        routing::supports_streaming(&target),
+        routing::supports_streaming(&target) || streams_image,
         input.stream,
         input.background,
     );
@@ -290,9 +302,12 @@ pub async fn dispatch_create(
         // `queued`.
         if let Some(device_route) = input.device_id.as_deref() {
             dispatch_responses_device(state, &mut request, device_route, false).await?;
+        } else if is_video && target.mode == routing::CommunicationMode::Polling {
+            video::enqueue(state, request).await?;
         } else if let Some(url) = target.url.as_deref() {
             if target.mode == routing::CommunicationMode::Inprocess {
-                enqueue_chat_shell_dispatch(state, Some(url), request.clone(), input.request_id);
+                background::enqueue_chat_shell(state, Some(url), request.clone(), input.request_id)
+                    .await?;
             } else {
                 // The non-streaming OpenAPI path creates no Task of its own,
                 // so its START carries no `task:created` frame.
@@ -340,7 +355,8 @@ pub async fn dispatch_create(
     }
 
     if branch == CreateBranch::ChatShellBackground {
-        enqueue_chat_shell_dispatch(state, target.url.as_deref(), request, input.request_id);
+        background::enqueue_chat_shell(state, target.url.as_deref(), request, input.request_id)
+            .await?;
         // `openapi_responses.py:985-1006`: after starting the background work
         // the source queries the task's subtasks (`_query_subtasks`) and renders
         // the in-progress response from the current assistant turn. The
@@ -483,7 +499,13 @@ fn build_failure_message(error: &FastApiError) -> &str {
 /// terminal result, then persist the FAILED subtask/task state and clean the
 /// streaming state up. The callback pipeline runs the same collect + persist
 /// work (`internal_callback/pipeline.rs`), so reuse those helpers.
-async fn persist_build_failure(state: &AppState, task_id: i64, subtask_id: i64, message: &str) {
+async fn persist_build_failure(
+    state: &AppState,
+    task_id: i64,
+    subtask_id: i64,
+    message: &str,
+    error_code: Option<&str>,
+) {
     let Some(redis) = state.redis.as_ref() else {
         return;
     };
@@ -501,7 +523,7 @@ async fn persist_build_failure(state: &AppState, task_id: i64, subtask_id: i64, 
         "FAILED",
         None,
         Some(message),
-        None,
+        error_code,
     )
     .await
     .inspect_err(|error| {
@@ -515,7 +537,7 @@ async fn persist_build_failure(state: &AppState, task_id: i64, subtask_id: i64, 
         "FAILED",
         result.as_ref(),
         Some(message),
-        None,
+        error_code,
         None,
         None,
     )
@@ -536,6 +558,7 @@ async fn persist_dispatch_start_failure(
             request.task_id,
             request.subtask_id,
             build_failure_message(error),
+            None,
         )
         .await;
     }
@@ -604,7 +627,7 @@ pub(super) async fn dispatch_executor_after_subscribe(
                 persist_dispatch_start_failure(state, request, &error).await;
                 return Err(error);
             }
-            enqueue_chat_shell_dispatch(state, Some(url), request.clone(), request_id);
+            background::enqueue_chat_shell(state, Some(url), request.clone(), request_id).await?;
         } else {
             // The OpenAPI streaming path creates no Task of its own, so its
             // START carries no `task:created` frame.
@@ -662,55 +685,12 @@ pub(super) fn enqueue_executor_dispatch(
     request: &ExecutionRequest,
     created_task: Option<crate::internal_callback::emitter::CreatedTask>,
 ) {
-    let url = super::executor_client::executor_responses_url(target_url);
-    state
-        .responses_dispatch
-        .submit(crate::responses::dispatch::DefaultDispatchJob::Executor {
-            consumer: Box::new(crate::responses::dispatch::ConsumerState::from_app(state)),
-            task_id: request.task_id,
-            subtask_id: request.subtask_id,
-            user_id: request.user_id,
-            message_id: request.message_id,
-            url,
-            body: crate::responses::dispatch::ExecutorDispatchBody::Recover(Box::new(
-                request.clone(),
-            )),
-            start: state
-                .redis
-                .clone()
-                .map(|redis| crate::responses::dispatch::start_event(redis, request, created_task)),
-        });
-}
-
-/// Admit the fire-and-forget chat-shell consumer for the background response.
-///
-/// The job carries the resolved request and the consumer handles; the
-/// supervisor runs `sse_sync::collect` after the response is returned.
-fn enqueue_chat_shell_dispatch(
-    state: &AppState,
-    target_url: Option<&str>,
-    request: ExecutionRequest,
-    request_id: &str,
-) {
-    let Some(url) = target_url else {
-        return;
-    };
-    let job = crate::responses::dispatch::ChatShellJob {
-        task_id: request.task_id,
-        subtask_id: request.subtask_id,
-        consumer: crate::responses::dispatch::ConsumerState::from_app(state),
-        target_url: url.to_string(),
-        request,
-        request_id: request_id.to_string(),
-        forward: false,
-        start_data: serde_json::Value::Null,
-        created_task: None,
-    };
-    state
-        .responses_dispatch
-        .submit(crate::responses::dispatch::DefaultDispatchJob::ChatShell(
-            Box::new(job),
-        ));
+    state.responses_dispatch.submit(chat::executor_job(
+        state,
+        target_url,
+        request.clone(),
+        created_task,
+    ));
 }
 
 /// A JSON response whose media type matches the source's `JSONResponse`.
@@ -769,22 +749,7 @@ pub(crate) async fn dispatch_chat_turn(
     // before the subtask turns RUNNING.
     let resolved_device = resolve_device_route_id(state, request, device_id).await?;
     let shell = routing::shell_type(request);
-    let chat_shell_mode = routing::chat_shell_mode();
-    let chat_shell = chat_shell_url();
-    let executor_manager = executor_manager_url();
-    let target = routing::route(&RouteInputs {
-        shell_type: &shell,
-        chat_shell_mode: &chat_shell_mode,
-        chat_shell_url: &chat_shell,
-        executor_manager_url: &executor_manager,
-        device_id: resolved_device.as_deref(),
-        model_is_video: request
-            .model_config
-            .get("modelType")
-            .and_then(Value::as_str)
-            == Some("video"),
-        model_protocol: request.model_config.get("protocol").and_then(Value::as_str),
-    });
+    let target = chat_target(request, &shell, resolved_device.as_deref());
     if target.mode == routing::CommunicationMode::HttpCallback {
         let Some(url) = target.url.as_deref() else {
             return Err(FastApiError::internal());
@@ -820,32 +785,19 @@ pub(crate) async fn dispatch_chat_turn(
     };
     if routing::supports_streaming(&target) || target.mode == routing::CommunicationMode::Inprocess
     {
-        let mut start_data = serde_json::Map::new();
-        start_data.insert("shell_type".into(), Value::String(shell.clone()));
-        if !request.bot_name.trim().is_empty() {
-            start_data.insert("bot_name".into(), Value::String(request.bot_name.clone()));
-        }
-        let job = crate::responses::dispatch::ChatShellJob {
-            task_id: request.task_id,
-            subtask_id: request.subtask_id,
-            consumer: crate::responses::dispatch::ConsumerState::from_app(state),
-            target_url: chat_turn_stream_url(request, url),
-            request: request.clone(),
-            request_id: request_id.to_string(),
-            forward: true,
-            start_data: Value::Object(start_data),
+        state.responses_dispatch.submit(chat_shell_job(
+            state,
+            url,
+            request.clone(),
+            request_id,
+            &shell,
             created_task,
-        };
-        state
-            .responses_dispatch
-            .submit(crate::responses::dispatch::DefaultDispatchJob::ChatShell(
-                Box::new(job),
-            ));
+        ));
     }
     Ok(())
 }
 
-fn chat_turn_stream_url(request: &ExecutionRequest, chat_shell_url: &str) -> String {
+pub(crate) fn chat_execution_url(request: &ExecutionRequest, chat_shell_url: &str) -> String {
     if request.model_config["modelType"] == "image" {
         super::package_runtime::image_url()
     } else {
@@ -858,10 +810,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chat_turn_routes_images_to_python_and_chat_to_the_configured_shell() {
+    fn chat_execution_routes_images_to_python_and_chat_to_the_configured_shell() {
         let chat_shell = "http://chat-shell:8100";
         let mut request = ExecutionRequest::default();
-        assert_eq!(chat_turn_stream_url(&request, chat_shell), chat_shell);
+        assert_eq!(chat_execution_url(&request, chat_shell), chat_shell);
 
         request.model_config = serde_json::json!({
             "modelType": "image",
@@ -869,7 +821,7 @@ mod tests {
             "model_id": "image-model"
         });
         assert_eq!(
-            chat_turn_stream_url(&request, chat_shell),
+            chat_execution_url(&request, chat_shell),
             super::super::package_runtime::image_url()
         );
     }

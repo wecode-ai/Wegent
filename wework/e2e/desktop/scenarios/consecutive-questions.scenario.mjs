@@ -21,8 +21,12 @@ import {
   responseCreated,
   selectTool,
 } from '../modules/response-protocol.mjs'
+import { withTimeout } from '../modules/wait.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
-import { verifyPendingInteractionsTab } from '../modules/pending-interactions-tab.mjs'
+import {
+  readPendingProjectCount,
+  verifyPendingInteractionsTab,
+} from '../modules/pending-interactions-tab.mjs'
 import {
   answerWithNativeReplyStorageFailure,
   NATIVE_RECOVERY_TEXT,
@@ -48,14 +52,9 @@ export function createDesktopScenario({
   restartDesktopApp,
 }) {
   let active = false
-  let releaseFirst
-  const firstReady = new Promise(resolve => {
-    releaseFirst = resolve
-  })
-  let releaseSecond
-  const secondReady = new Promise(resolve => {
-    releaseSecond = resolve
-  })
+  const firstRequest = Promise.withResolvers()
+  const { promise: firstReady, resolve: releaseFirst } = Promise.withResolvers()
+  const { promise: secondReady, resolve: releaseSecond } = Promise.withResolvers()
   return {
     cleanup() {
       active = false
@@ -79,6 +78,7 @@ export function createDesktopScenario({
       const id = `consecutive-${Date.now()}`
       let events
       if (!requestContainsToolOutput(body, 'consecutive-first')) {
+        firstRequest.resolve()
         await firstReady
         const tool = selectTool(body, 'request_user_input_async', {
           questions: [{ title: FIRST }],
@@ -109,7 +109,7 @@ export function createDesktopScenario({
       response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
       return true
     },
-    async verify(control) {
+    async verify(control, cloudProject) {
       active = true
       await setNativeCatalogOverride(
         control,
@@ -117,16 +117,24 @@ export function createDesktopScenario({
         {
           experimental_supported_tools: ['request_user_input_async'],
         },
-        workbenchReadyTimeoutMs
+        workbenchReadyTimeoutMs,
+        cloudProject?.rpc
       )
-      await control.command('waitFor', '[data-testid="new-chat-button"]', {
-        timeoutMs: workbenchReadyTimeoutMs,
-      })
-      await control.command('click', '[data-testid="new-chat-button"]')
-      const workspace = join(workspacePath, 'consecutive-questions')
-      await mkdir(workspace, { recursive: true })
-      await createSingleRootLocalProject(control, workspace, 'Consecutive questions')
+      const open =
+        cloudProject?.open ?? (() => control.command('click', '[data-testid="new-chat-button"]'))
+      if (cloudProject) {
+        await open()
+      } else {
+        await control.command('waitFor', '[data-testid="new-chat-button"]', {
+          timeoutMs: workbenchReadyTimeoutMs,
+        })
+        await open()
+        const workspace = join(workspacePath, 'consecutive-questions')
+        await mkdir(workspace, { recursive: true })
+        await createSingleRootLocalProject(control, workspace, 'Consecutive questions')
+      }
       await selectE2EModel(control)
+      const projectCount = await readPendingProjectCount(control)
       await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: PROMPT })
       await control.command(
         'waitFor',
@@ -140,14 +148,33 @@ export function createDesktopScenario({
           'The first question must belong to a real runtime task',
           workbenchReadyTimeoutMs
         )
-        const firstTaskId = firstTask.workbench.currentRuntimeTask.taskId
+        const address = firstTask.workbench.currentRuntimeTask
+        const firstTaskId = address.taskId
+        if (cloudProject) {
+          assert.equal(address.deviceId, cloudProject.deviceId)
+          // The renderer publishes an optimistic address before runtime.tasks.create finishes.
+          await withTimeout(
+            firstRequest.promise,
+            workbenchReadyTimeoutMs,
+            'Cloud task did not reach the first question request'
+          )
+          const { task } = await cloudProject.rpc('runtime.tasks.get', { address })
+          assert.equal(task?.taskId, firstTaskId, 'Cloud Executor did not own the question task')
+        }
         // A question already visible in the focused pane intentionally creates no notice.
-        await control.command('click', '[data-testid="new-chat-button"]')
+        await open()
         await waitForWorkbenchDebugState(
           control,
           snapshot => snapshot.workbench?.currentRuntimeTask === null,
           'The question-producing task must be offscreen before its response is released',
           workbenchReadyTimeoutMs
+        )
+        await control.command('focusMainWindow', 'body')
+        const focus = JSON.parse(await control.command('getWindowFocusSnapshot', 'body'))
+        assert.equal(
+          focus.mainFocused,
+          true,
+          'The offscreen question must target a focused main window'
         )
         releaseFirst()
         await control.command('waitFor', '[data-testid="runtime-interaction-notice"]', {
@@ -254,6 +281,8 @@ export function createDesktopScenario({
         )
         const recovery = await answerWithNativeReplyStorageFailure(control, {
           electronUserDataDirectory,
+          remoteDeviceId: cloudProject?.deviceId,
+          taskAnswerText: ANSWER,
           question: FIRST,
           submit: () =>
             control.command('click', `${CARD} [data-testid="request-user-input-submit-button"]`),
@@ -277,6 +306,7 @@ export function createDesktopScenario({
         )
         const taskId = settled.workbench?.currentRuntimeTask?.taskId
         assert.ok(taskId, 'The answered conversation must retain its Runtime task')
+        if (cloudProject) assert.equal(taskId, firstTaskId)
         assert.equal(Number(await control.command('getElementCount', CARD)), 0)
         const readyCount = control.readyCount
         await control.command('reloadMainWindow', 'body')
@@ -292,27 +322,12 @@ export function createDesktopScenario({
           0,
           'Answered questions must remain settled after reloading'
         )
-        await verifyPendingInteractionsTab(control, 0)
-        await control.command('click', '[data-testid="workspace-tab-select-pending-interactions"]')
-        const pendingPage = '[data-testid="runtime-interactions-page"]'
-        await control.command(
-          'waitFor',
-          `${pendingPage} [data-testid="interactions-pending-count"]`,
-          {
-            text: '0',
-            visible: true,
-          }
+        await verifyNativeReplyRecoveryAfterReload(
+          control,
+          recovery,
+          projectCount,
+          restartDesktopApp
         )
-        for (const testId of ['interaction-list-item', 'request-user-input-card']) {
-          assert.equal(
-            Number(
-              await control.command('getElementCount', `${pendingPage} [data-testid="${testId}"]`)
-            ),
-            0,
-            'Reopening pending work must not restore an answered question'
-          )
-        }
-        await verifyNativeReplyRecoveryAfterReload(control, recovery, restartDesktopApp)
       } finally {
         active = false
         releaseFirst()

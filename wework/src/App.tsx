@@ -4,12 +4,14 @@ import { AppearanceProvider } from '@/features/appearance'
 import { AuthProvider } from '@/features/auth/AuthProvider'
 import { CloudConnectionProvider } from '@/features/cloud-connection/CloudConnectionProvider'
 import { ComputerUseActivityIndicator } from '@/features/computer-use/ComputerUseActivityIndicator'
-import { DshContributionSlotSurface } from '@/features/dsh-runtime/DshContributionSlotSurface'
+import { DshRouteSurface } from '@/features/dsh-runtime/DshRouteSurface'
+import { useDshSlotEntries } from '@/features/dsh-runtime/useDshSlotEntries'
+import type { WeworkDshRoute } from '@/features/dsh-runtime/dshRoutes'
+import { useTranslation } from '@/hooks/useTranslation'
 import { DshSlotSurface } from '@/features/dsh-runtime/DshSlotSurface'
 import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { SystemDragPanel } from '@/features/system-drag/SystemDragPanel'
 import { isDesktopRuntime } from '@/lib/runtime-environment'
-import { ProcessExplorerPage } from '@/pages/ProcessExplorerPage'
 import { TelemetryBridge } from '@/telemetry/TelemetryBridge'
 import type { ReactNode } from 'react'
 import { AppShell } from './AppShell'
@@ -23,7 +25,7 @@ export default function App() {
     isDesktopRuntime() && path === '/system-drag' ? (
       <SystemDragPanel />
     ) : isDesktopRuntime() && path === '/process-explorer' ? (
-      <ProcessExplorerPage />
+      <StandaloneRoute path={path} />
     ) : (
       <MainApp />
     )
@@ -38,14 +40,22 @@ export default function App() {
       {content}
       <ComputerUseActivityIndicator />
       <DshSlotSurface className="contents" slot={WEWORK_DSH_SLOTS.shellAfter} />
-      <div className="pointer-events-none fixed inset-0 z-system-popover">
-        <DshContributionSlotSurface
-          attachedClassName="contents"
-          slot={WEWORK_DSH_SLOTS.shellOverlay}
-        />
-      </div>
     </AppEnvironment>
   )
+}
+
+function StandaloneRoute({ path }: { path: string }) {
+  const { t } = useTranslation('common')
+  const routes = useDshSlotEntries<WeworkDshRoute>(WEWORK_DSH_SLOTS.route)
+  const route = routes.find(entry => entry.path === path)
+  if (!route) {
+    return (
+      <p className="p-4 text-sm text-text-secondary" data-testid="standalone-route-unavailable">
+        {t('workbench.extension_unavailable')}
+      </p>
+    )
+  }
+  return <DshRouteSurface route={route} search={window.location.search} workspaceTabId={path} />
 }
 
 function MainApp() {

@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { createRequire } from 'node:module'
 import { cp, lstat, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
@@ -17,6 +18,28 @@ import { temporaryDirectory, testNodeEnvironment } from './test-helpers.js'
 import { prepareElectronNodeRuntime } from './electron-node-runtime.js'
 
 vi.mock('node:child_process', { spy: true })
+
+test('isolates a failed user plugin through launch entries while preserving its configuration', async () => {
+  const fixture = await createFixture({ failedPlugins: new Set(['dsh-alpha']) })
+  try {
+    const before = await fixture.manifest()
+    await writeFile(
+      join(fixture.profileRoot, 'node_modules', 'dsh-alpha', 'cordis.patch.yml'),
+      '- insert:\n    - id: alpha-ui\n      name: dsh-alpha\n    - id: core\n      name: "@wegent/dsh-app-wework"\n'
+    )
+    const manager = fixture.manager()
+    await expect(manager.startupPluginEntries('dsh-alpha')).resolves.toEqual([
+      { id: 'alpha-ui', name: 'dsh-alpha', disabled: true },
+    ])
+    await expect(manager.startupPluginEntries('@wegent/dsh-app-wework')).resolves.toEqual([])
+    expect(await manager.list()).toContainEqual(
+      expect.objectContaining({ name: 'dsh-alpha', enabled: true, loadFailed: true })
+    )
+    expect(await fixture.manifest()).toEqual(before)
+  } finally {
+    await fixture.remove()
+  }
+})
 
 describe('CoreDshPluginManager', () => {
   test.runIf(process.platform === 'win32')(
@@ -407,6 +430,34 @@ try {
     }
   )
 
+  test('checks the approved connector digest after native confirmation and before pnpm', async () => {
+    const runCommand = vi.fn(async () => ({ stdout: '', stderr: '' }))
+    const contents = 'Prepared package'
+    const expected = {
+      name: 'dsh-new',
+      version: '1.0.0',
+      sha256: createHash('sha256').update(contents).digest('hex'),
+    }
+    let archive: string
+    const approve = vi.fn(async () => {
+      await writeFile(archive, 'Different package')
+      return true
+    })
+    const fixture = await createFixture({ runCommand, confirmInstall: approve })
+    try {
+      archive = join(fixture.root, 'connection.tgz')
+      await writeFile(archive, contents)
+      await expect(fixture.manager().install(archive, expected)).rejects.toThrow('approved SHA-256')
+      expect(approve).toHaveBeenCalledWith({
+        action: 'install',
+        spec: `dsh-new@1.0.0 SHA-256 ${expected.sha256}`,
+      })
+      expect(runCommand).not.toHaveBeenCalled()
+    } finally {
+      await fixture.remove()
+    }
+  })
+
   test('waits for a fresh native decision before every update and keeps the queue usable', async () => {
     const runCommand = vi.fn(async () => ({ stdout: '', stderr: '' }))
     let decide!: (allowed: boolean) => void
@@ -615,6 +666,34 @@ try {
       await fixture.remove()
     }
   })
+
+  test('notifies mutation listeners before reading inventory so repaired plugins clear loadFailed', async () => {
+    const failedPlugins = new Set(['dsh-alpha'])
+    const mutated: string[] = []
+    const fixture = await createFixture({
+      failedPlugins,
+      onPluginMutated: name => {
+        mutated.push(name)
+        failedPlugins.delete(name)
+      },
+    })
+    try {
+      const manager = fixture.manager()
+      const before = await manager.list()
+      expect(before.find(item => item.name === 'dsh-alpha')?.loadFailed).toBe(true)
+
+      const afterEnable = await manager.setEnabled('dsh-alpha', true)
+      expect(mutated).toEqual(['dsh-alpha'])
+      expect(afterEnable.find(item => item.name === 'dsh-alpha')?.loadFailed).toBeUndefined()
+
+      failedPlugins.add('dsh-alpha')
+      const afterUpdate = await manager.update('dsh-alpha')
+      expect(mutated).toEqual(['dsh-alpha', 'dsh-alpha'])
+      expect(afterUpdate.find(item => item.name === 'dsh-alpha')?.loadFailed).toBeUndefined()
+    } finally {
+      await fixture.remove()
+    }
+  })
 })
 
 async function createFixture(
@@ -622,6 +701,8 @@ async function createFixture(
     environment?: NodeJS.ProcessEnv
     realCommands?: boolean
     confirmInstall?: ((request: CoreDshPluginInstallRequest) => Promise<boolean>) | null
+    failedPlugins?: ReadonlySet<string>
+    onPluginMutated?: (name: string) => void
     runCommand?: (
       command: string,
       args: string[],
@@ -699,6 +780,8 @@ async function createFixture(
           options.confirmInstall === null
             ? undefined
             : (options.confirmInstall ?? (async () => true)),
+        failedPlugins: options.failedPlugins,
+        onPluginMutated: options.onPluginMutated,
         runCommand: options.realCommands
           ? undefined
           : (options.runCommand ??

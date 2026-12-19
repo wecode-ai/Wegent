@@ -20,6 +20,7 @@ from app.core.config import settings
 from app.db.session import SessionLocal
 from app.mcp_server.auth import MCPAuthInfo
 from app.mcp_server.tools.decorator import mcp_tool
+from app.mcp_server.tools.wework_space_assignment import prepare_manager_handoff
 from app.models.cloud_project import LoopItemTaskBinding
 from app.models.delivery import (
     CloudProject,
@@ -114,6 +115,26 @@ def _manager_board_context(db: Session, token_info: MCPAuthInfo) -> dict[str, st
     if token_info.auth_type != "task" or token_info.task_id is None:
         raise ValueError("Dispatch management requires Task authentication")
     context = _board_context(db, token_info)
+    labels = _task_labels(db, token_info)
+    execution_id = labels.get("projectRobotExecutionId")
+    if execution_id:
+        from app.models.loop_item_execution import LoopItemExecution
+
+        execution = db.get(LoopItemExecution, int(execution_id))
+        if (
+            execution is None
+            or execution.optional_backend_task_id != token_info.task_id
+            or execution.executor_owner_user_id != token_info.user_id
+        ):
+            raise ValueError("Authenticated Task is not bound to this execution")
+        origin = execution.runtime_origin_context
+        context.update(
+            space_id=str(execution.cloud_project_id),
+            item_id=execution.loop_item_id,
+            dispatch_role=origin.get("dispatch_role", ""),
+            dispatch_id=origin.get("dispatch_id", ""),
+            manager_agent_id=origin.get("manager_agent_id", ""),
+        )
     if context.get("dispatch_role") != "manager":
         raise ValueError("Authenticated Task is not a dispatch manager")
     return context
@@ -154,6 +175,7 @@ def _project_view(project: CloudProject) -> dict[str, Any]:
         "task_provider": metadata.get("task_provider", "local"),
         "tags": metadata.get("tags", []),
         "version": project.version,
+        "membership_mode": project.membership_mode,
     }
 
 
@@ -322,6 +344,35 @@ def get_current_context(token_info: MCPAuthInfo) -> dict[str, Any]:
 
 
 @mcp_tool(server="wework_space")
+def submit_workflow_plan(
+    token_info: MCPAuthInfo, plan: dict[str, Any]
+) -> dict[str, Any]:
+    """Assign a round of Issue work from the authenticated manager Task."""
+    from app.api.endpoints.loop_item_executions import admit_collaboration_batch
+    from app.schemas.project_chat import LoopItemExecutionBatchCreate
+
+    with SessionLocal() as db:
+        context = _manager_board_context(db, token_info)
+        values = LoopItemExecutionBatchCreate(
+            loop_item_id=context["item_id"],
+            dispatch_id=context["dispatch_id"],
+            round_id=plan.get("round_id"),
+            items=plan.get("items"),
+            manager_agent_id=context["manager_agent_id"],
+            manager_runtime_task_id=str(token_info.subtask_id),
+        )
+        return admit_collaboration_batch(
+            db,
+            int(context["space_id"]),
+            values,
+            _user(db, token_info.user_id),
+            signed_in=False,
+            task_id=token_info.task_id,
+            subtask_id=token_info.subtask_id,
+        )
+
+
+@mcp_tool(server="wework_space")
 def update_issue_status(
     token_info: MCPAuthInfo,
     idempotency_key: str,
@@ -341,6 +392,8 @@ def update_issue_status(
             user_id=token_info.user_id,
             dispatch_id=context["dispatch_id"],
             manager_agent_id=context["manager_agent_id"],
+            task_id=token_info.task_id,
+            subtask_id=token_info.subtask_id,
             idempotency_key=idempotency_key,
             target_status=target_status,
             reason=reason,
@@ -383,6 +436,10 @@ def update_space(
 
     with SessionLocal() as db:
         resolved = _space_id(db, token_info, space_id)
+        if "membership_mode" in project:
+            from app.services.board_tools.members import require_personal_context
+
+            require_personal_context(db, token_info)
         updated = cloud_project_service.update(
             db,
             int(resolved),
@@ -548,16 +605,29 @@ async def assign_board_item(
         project = _project(db, _space_id(db, token_info, space_id), token_info.user_id)
         resolved_item_id = _item_id(db, token_info, item_id)
         current = _read_item(db, project, resolved_item_id, token_info.user_id)
+        runner, handoff = (
+            prepare_manager_handoff(
+                db, token_info, project.id, resolved_item_id, assignee_id
+            )
+            if assignee_type == "agent"
+            else (None, None)
+        )
         values = LoopItemAssign(
             version=int(current["version"]),
+            runner_selection=runner,
             assignee_type=assignee_type,
             assignee_id=assignee_id,
             notify_assignee=notify_assignee,
             notify_self=True,
         )
+        hooks = {"on_agent_enqueued": handoff} if handoff else {}
         if project.task_provider in {"github", "gitlab"}:
             external_loop_item_provider.assign(
-                db, resolved_item_id, token_info.user_id, values
+                db,
+                resolved_item_id,
+                token_info.user_id,
+                values,
+                **hooks,
             )
         else:
             loop_item_service.assign(
@@ -566,6 +636,15 @@ async def assign_board_item(
                 item_id=resolved_item_id,
                 user_id=token_info.user_id,
                 values=values,
+                **hooks,
+            )
+        if handoff and handoff.completed:
+            from app.services.loop_item_executions.service import (
+                loop_item_execution_service,
+            )
+
+            loop_item_execution_service.publish_terminal_projection(
+                db, handoff.completed
             )
         return _read_item(db, project, resolved_item_id, token_info.user_id)
 

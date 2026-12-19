@@ -51,6 +51,7 @@ struct RuntimeTaskCreateV2 {
 enum RuntimeName {
     Codex,
     ClaudeCode,
+    Acp,
 }
 
 #[derive(Debug, Deserialize)]

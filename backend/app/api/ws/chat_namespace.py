@@ -67,7 +67,7 @@ from app.services.chat.access import (
     verify_jwt_token,
 )
 from app.services.chat.config import get_team_first_bot_shell_type
-from app.services.chat.guidance_queue import guidance_queue
+from app.services.chat.guidance_queue import GuidanceAdmission, guidance_queue
 from app.services.chat.operations import (
     call_executor_cancel,
     extract_model_override_info,
@@ -450,14 +450,30 @@ class ChatNamespace(socketio.AsyncNamespace):
             if not subtask:
                 return ChatGuideAck(error="Subtask not found").model_dump()
 
-            item = await guidance_queue.enqueue(
+            item, admission = await guidance_queue.enqueue(
                 task_id=payload.task_id,
                 subtask_id=payload.subtask_id,
                 team_id=payload.team_id,
                 user_id=user_id,
                 message=payload.message,
                 guidance_id=payload.client_guidance_id,
+                active=subtask.status in (SubtaskStatus.PENDING, SubtaskStatus.RUNNING),
+                cancelled=subtask.status == SubtaskStatus.CANCELLED
+                or await session_manager.is_cancelled(payload.subtask_id),
             )
+            if admission in (GuidanceAdmission.CLOSED, GuidanceAdmission.CANCELLED):
+                cancelled = admission == GuidanceAdmission.CANCELLED
+                return {
+                    "guidance_id": None,
+                    "error": (
+                        "The turn was cancelled"
+                        if cancelled
+                        else "No active turn to guide"
+                    ),
+                    "code": "turn_cancelled" if cancelled else "no_active_turn",
+                }
+            if admission == GuidanceAdmission.DUPLICATE:
+                return ChatGuideAck(guidance_id=item.guidance_id).model_dump()
             logger.info(
                 "[guidance] enqueued: task_id=%s subtask_id=%s guidance_id=%s",
                 payload.task_id,
@@ -1740,6 +1756,11 @@ class ChatNamespace(socketio.AsyncNamespace):
             return dispatch_args_or_error
 
         try:
+            await guidance_queue.reopen(
+                task_id=payload.task_id,
+                subtask_id=dispatch_args_or_error["assistant_subtask"].id,
+                cancelled=dispatch_args_or_error.pop("retry_cancelled", False),
+            )
             await trigger_ai_response_unified(
                 namespace=self,
                 **dispatch_args_or_error,
@@ -2142,6 +2163,7 @@ def _prepare_chat_retry_dispatch(
     )
 
     dispatch_args = {
+        "retry_cancelled": current_status == SubtaskStatus.CANCELLED.value,
         "task": task,
         "assistant_subtask": failed_ai_subtask,
         "team": team,

@@ -4,8 +4,7 @@ const { mkdtemp, readFile, rm, rmdir } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 
-// Exercise the same bootstrap binary and protocol used before Electron is ready.
-module.exports = async function verifyWindowsMigrationLock(context) {
+async function verifyWindowsMigrationExecutorChecksum(context) {
   if (context.electronPlatformName !== 'win32') return
   const resources = join(context.appOutDir, 'resources')
   const executor = join(resources, 'bin', 'wegent-executor.exe')
@@ -16,9 +15,14 @@ module.exports = async function verifyWindowsMigrationLock(context) {
   if (digest !== manifest.components?.executor?.sha256) {
     throw new Error('Packaged Windows migration executor checksum mismatch')
   }
+}
+
+// Probe the shared staged executor once before the builders copy it into each package.
+async function verifyWindowsMigrationLock(executor) {
   const directory = await mkdtemp(join(tmpdir(), 'wework-packaged-migration-'))
   const lockFile = join(directory, 'startup.lock')
   try {
+    const startedAt = performance.now()
     const result = spawnSync(
       executor,
       ['--workbench-lock', JSON.stringify([lockFile]), '--version', '--workbench-lock-wait'],
@@ -39,11 +43,23 @@ module.exports = async function verifyWindowsMigrationLock(context) {
       result.status !== 0 ||
       result.stdout.trim() !== '{"protocol_version":1,"locked":true}'
     ) {
-      throw new Error('Packaged Windows migration executor failed the startup lock check')
+      const details = {
+        elapsedMs: Math.round(performance.now() - startedAt),
+        error: result.error?.code,
+        status: result.status,
+        signal: result.signal,
+        stdout: result.stdout?.trim().slice(0, 512),
+        stderr: result.stderr?.trim().slice(0, 512),
+      }
+      throw new Error(
+        `Staged Windows migration executor failed the startup lock check: ${JSON.stringify(details)}`
+      )
     }
-    console.log('Verified packaged Windows startup migration lock and executor checksum')
+    console.log('Verified staged Windows startup migration lock')
   } finally {
     await rm(lockFile, { force: true })
     await rmdir(directory)
   }
 }
+
+module.exports = { verifyWindowsMigrationExecutorChecksum, verifyWindowsMigrationLock }

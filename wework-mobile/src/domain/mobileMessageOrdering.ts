@@ -35,8 +35,11 @@ export function bindStreamUser(
 export function uniqueMessages(messages: ChatMessage[]): ChatMessage[] {
   const unique = new Map<string, ChatMessage>()
   for (const message of messages) {
-    const attachments = message.attachments ?? unique.get(message.id)?.attachments
-    unique.set(message.id, attachments ? { ...message, attachments } : message)
+    const attachments = unique.get(message.id)?.attachments
+    unique.set(
+      message.id,
+      !message.attachments && attachments ? { ...message, attachments } : message
+    )
   }
   return [...unique.values()]
 }
@@ -74,7 +77,7 @@ export function updateStreamAssistant(
     ? state.findIndex(
         message =>
           ownsTurn(message) &&
-          (message.textItems?.some(item => item.id === identity.itemId) ||
+          (message.runtimeDisplayItems?.some(item => item.id === identity.itemId) ||
             message.blocks?.some(block => block.id === identity.itemId))
       )
     : -1

@@ -11,6 +11,7 @@ import {
   dragCollaborationIssueToColumn,
   enableLegacyBoardGrouping,
   showAllProjectIssues,
+  waitForIssueDrawerToSettle,
   webApi,
 } from '../../utils/collaboration-test-support'
 
@@ -41,6 +42,77 @@ projectTest(
     await page.reload()
     await expect(page).toHaveURL(`${path}?view=milestones`)
     await expect(page.getByTestId(`milestone-${milestone.id}`)).toContainText(title)
+  }
+)
+
+projectTest(
+  'keeps the Milestone Issue table and create dialog compact',
+  async ({ page, scheduledProject: { path } }) => {
+    const projectId = path.split('/').at(-1)!
+    const projectApi = `/api/v1/cloud-projects/${projectId}`
+    const milestone = await webApi<Resource>(page, `${projectApi}/milestones`, {
+      method: 'POST',
+      body: { title: 'Filter controls' },
+    })
+    const issue = await webApi<Resource>(page, `${projectApi}/loop-items`, {
+      method: 'POST',
+      body: { title: 'Milestone Issue', milestone_id: milestone.id, status: 'completed' },
+    })
+    await page.goto(`${path}?view=milestones`)
+    await page.getByTestId(`milestone-open-${milestone.id}`).click()
+
+    const row = page.getByTestId(`collaboration-issue-table-row-${issue.id}`)
+    await expect(row).toBeVisible()
+    for (const [filter, sort] of [
+      ['status', 'status'],
+      ['assignee', 'assignee'],
+      ['tag', 'tags'],
+    ]) {
+      const trigger = page.getByTestId(`collaboration-issue-table-${filter}-filter`)
+      const header = page
+        .getByRole('columnheader')
+        .filter({ has: page.getByTestId(`collaboration-issue-table-sort-${sort}`) })
+      await expect(trigger).toBeVisible()
+      await expect(trigger).toHaveCSS('border-top-width', '0px')
+      await expect(header.locator('svg')).toHaveCount(2)
+      const label = header.getByTestId(`collaboration-issue-table-sort-${sort}`).locator('span')
+      await expect
+        .poll(() => label.evaluate(element => element.scrollWidth <= element.clientWidth))
+        .toBe(true)
+    }
+
+    const status = page.getByTestId('collaboration-issue-table-status-filter')
+    await chooseCollaborationOption(page, status, { value: 'pending' })
+    await expect(row).toBeHidden()
+    await chooseCollaborationOption(page, status, { value: '' })
+    await expect(row).toBeVisible()
+
+    await page.getByTestId('collaboration-issue-table-create').click()
+    const dialog = page.getByTestId('cloud-todo-create-panel')
+    const title = dialog.getByTestId('cloud-todo-title')
+    const description = dialog.getByTestId('cloud-todo-detail-description')
+    const assignee = dialog.getByTestId('cloud-todo-create-assignee')
+    const milestonePicker = dialog.getByTestId('issue-milestone')
+    const attachments = dialog
+      .locator('section')
+      .filter({ has: page.getByTestId('cloud-todo-attachment-input') })
+    await expect(title).toBeVisible()
+    await expect(milestonePicker).toBeEnabled()
+    await expect(milestonePicker).toHaveAttribute('data-value', milestone.id)
+    await expect(assignee).toHaveCSS('border-top-width', '1px')
+    await expect(assignee.locator('..')).toHaveCSS('border-top-width', '0px')
+    const tagInput = dialog.getByTestId('cloud-todo-create-tag-input')
+    await expect(tagInput).toBeVisible()
+    await tagInput.fill('regression')
+    await tagInput.press('Enter')
+    await expect(dialog.getByTestId('cloud-todo-create-tag-tag-regression')).toBeVisible()
+    await dialog.getByTestId('cloud-todo-create-tag-tag-remove-regression').click()
+    await expect(dialog.getByTestId('cloud-todo-create-tag-tag-regression')).toHaveCount(0)
+    await expect(attachments).toBeVisible()
+    const descriptionBox = (await description.boundingBox())!
+    expect(descriptionBox.height).toBeGreaterThanOrEqual(160)
+    const attachmentsBox = (await attachments.boundingBox())!
+    expect(attachmentsBox.y - (descriptionBox.y + descriptionBox.height)).toBeLessThan(64)
   }
 )
 
@@ -191,7 +263,7 @@ projectTest(
     await page.goto(path)
     await dragIssueToLane(page, created.id, 'inbox', 'in_progress')
     await expect(page.getByTestId('collaboration-board').getByRole('alert')).toContainText(
-      /项目设置 → 执行环境|Project settings → Execution environments/
+      /项目设置 → 运行安排|Project settings → Run settings/
     )
     await expect(
       page.getByTestId('cloud-todo-column-inbox').getByTestId(`cloud-todo-card-${created.id}`)
@@ -213,7 +285,7 @@ projectTest(
       value: 'in_progress',
     })
     await expect(page.getByTestId('cloud-todo-save-error')).toContainText(
-      /项目授权|project-authorized/
+      /获项目授权的运行设备|device authorized for this project/
     )
     await expect(page.getByTestId('cloud-todo-detail-status')).toHaveAttribute(
       'data-value',
@@ -243,11 +315,18 @@ projectTest(
     const list = section.getByTestId('cloud-todo-task-list')
     const toggle = section.getByTestId('cloud-todo-toggle-tasks')
     await expect(section.getByTestId('cloud-todo-execution-task-count')).toHaveText('9')
-    await expect(list.getByRole('button')).toHaveCount(2)
+    const rows = list.getByTestId(/^cloud-todo-open-task-conversation-/)
+    const showAll = section.getByTestId('cloud-todo-toggle-tasks-show-all')
     await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(list).toBeHidden()
+    await expect(rows).toHaveCount(0)
     await toggle.click()
-    await expect(list.getByRole('button')).toHaveCount(9)
     await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    await expect(rows).toHaveCount(2)
+    await expect(showAll).toHaveAttribute('aria-expanded', 'false')
+    await showAll.click()
+    await expect(rows).toHaveCount(9)
+    await expect(showAll).toHaveAttribute('aria-expanded', 'true')
 
     const geometry = () =>
       list.evaluate(element => ({
@@ -259,7 +338,7 @@ projectTest(
     expect(before.height).toBeGreaterThan(0)
     expect(before.height).toBeLessThanOrEqual(280)
     expect(before.contentHeight).toBeGreaterThan(before.height)
-    const last = list.getByRole('button').last()
+    const last = rows.last()
     await list.hover()
     await page.mouse.wheel(0, before.contentHeight)
     await expect.poll(async () => (await geometry()).scrollTop).toBeGreaterThan(0)
@@ -267,9 +346,11 @@ projectTest(
     expect((await geometry()).height).toBe(before.height)
     await expect(toggle).toBeInViewport()
 
-    await toggle.click()
-    await expect(list.getByRole('button')).toHaveCount(2)
-    await toggle.click()
+    await showAll.click()
+    await expect(rows).toHaveCount(2)
+    await expect(showAll).toHaveAttribute('aria-expanded', 'false')
+    await showAll.click()
+    await expect(rows).toHaveCount(9)
     expect((await geometry()).scrollTop).toBe(0)
   }
 )
@@ -890,19 +971,7 @@ for (const view of ['calendar', 'gantt'] as const) {
       await page.reload()
       await expect(page).toHaveURL(`${path}/issues/${issueId}?view=${view}`)
       await expect(page.getByTestId('collaboration-issue-detail')).toBeVisible()
-      // CI traces show a successful click at a stale point during the entry transition.
-      // Visibility alone does not mean the Close button has reached its final position.
-      await expect
-        .poll(() =>
-          page
-            .getByTestId('issue-conversation-drawers')
-            .evaluate(element =>
-              element
-                .getAnimations()
-                .every(animation => ['finished', 'idle'].includes(animation.playState))
-            )
-        )
-        .toBe(true)
+      await waitForIssueDrawerToSettle(page)
       await page.getByTestId('cloud-todo-detail-close').click()
       await expect(page).toHaveURL(`${path}?view=${view}`)
       await expect(page.getByTestId(`collaboration-${view}`)).toBeVisible()

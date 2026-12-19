@@ -38,11 +38,6 @@ async def test_app_stream_revocation_and_record_scoped_identity(
     monkeypatch.setattr(device_namespace, "run_sync_in_executor", persist)
     monkeypatch.setattr("app.services.wework_api.events.publish_runtime_event", publish)
     monkeypatch.setattr(namespace, "_notify_runtime_event", AsyncMock())
-    monkeypatch.setattr(
-        namespace._local_task_responses,
-        "forward_runtime_event_to_channels",
-        AsyncMock(),
-    )
     data = {
         "event": "response.output_text.delta",
         "payload": {

@@ -2,6 +2,7 @@
 
 import json
 import uuid
+from datetime import datetime
 
 import pytest
 from fastapi import HTTPException
@@ -437,7 +438,13 @@ async def test_offline_root_and_early_reply_are_durable_and_keep_one_session(
             .values(metadata={"runner_binding": {"environment_id": str(other.id)}})
         )
         test_db.commit()
+    reply.dispatch_device_id = 80
+    reply.next_dispatch_at = datetime(2099, 1, 1)
+    test_db.commit()
     assert loop_item_execution_service.prepare_queued_assignments(test_db) == 1
+    test_db.refresh(reply)
+    assert reply.dispatch_device_id == 0
+    assert reply.next_dispatch_at == datetime(1970, 1, 1)
     claimed_reply = loop_item_execution_service.claim_next_for_device(
         test_db,
         execution_device_id=device.name,

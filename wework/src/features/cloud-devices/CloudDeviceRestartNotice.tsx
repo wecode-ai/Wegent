@@ -3,10 +3,12 @@ import { cn } from '@/lib/utils'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { AlertCircle, Check, Loader2 } from 'lucide-react'
 import type { DeviceLifecyclePhase } from './useDeviceOfflineLifecycleAction'
+import { Tooltip } from '@/components/ui/tooltip'
 
 export function CloudDeviceRestartNotice({
   deviceId,
   error,
+  upgrade,
   phase,
   compact = false,
   onRefresh,
@@ -14,6 +16,7 @@ export function CloudDeviceRestartNotice({
 }: {
   deviceId: string
   error: string | null
+  upgrade?: boolean
   phase: DeviceLifecyclePhase
   compact?: boolean
   onRefresh: () => void
@@ -36,7 +39,7 @@ export function CloudDeviceRestartNotice({
           : isRecovered
             ? t(`${keyPrefix}_recovered`)
             : isTimeout
-              ? t(`${keyPrefix}_timeout`)
+              ? t(upgrade ? 'workbench.cloud_upgrade_timeout' : `${keyPrefix}_timeout`)
               : t(`${keyPrefix}_failed`, { error: error ?? '' })
 
   return (
@@ -56,22 +59,24 @@ export function CloudDeviceRestartNotice({
               : 'bg-muted text-text-secondary'
       )}
     >
-      <span className="flex min-w-0 items-center gap-2" title={compact ? message : undefined}>
-        {isRecovered ? (
-          <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        ) : isError || isTimeout ? (
-          <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        ) : (
-          <Loader2
-            className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none"
-            aria-hidden="true"
-          />
-        )}
-        <span className={compact ? 'sr-only' : undefined}>{message}</span>
-        {compact && !isError && !isTimeout && !isRecovered && (
-          <span aria-hidden="true">{t('workbench.connection_status_restarting')}</span>
-        )}
-      </span>
+      <Tooltip label={(compact ? message : undefined) ?? ''} onlyWhenTruncated="not-full">
+        <span className="flex min-w-0 items-center gap-2">
+          {isRecovered ? (
+            <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          ) : isError || isTimeout ? (
+            <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          ) : (
+            <Loader2
+              className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none"
+              aria-hidden="true"
+            />
+          )}
+          <span className={compact ? 'sr-only' : undefined}>{message}</span>
+          {compact && !isError && !isTimeout && !isRecovered && (
+            <span aria-hidden="true">{t('workbench.connection_status_restarting')}</span>
+          )}
+        </span>
+      </Tooltip>
       {isError || isTimeout ? (
         <ControlButton
           variant="unstyled"

@@ -9,6 +9,7 @@
 //! `app/services/plugin_marketplace_service.py` of the source service.
 use std::collections::HashMap;
 use wegent_backend_persistence::mysql_query::MysqlQuery;
+use wegent_backend_persistence::sql_support::quote_sql_literal;
 
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 
@@ -135,7 +136,6 @@ pub struct PluginReleaseRow {
     #[allow(dead_code)]
     pub storage_key: String,
     #[mysql(rename = "plugin_releases_sha256")]
-    #[allow(dead_code)]
     pub sha256: String,
     #[mysql(rename = "plugin_releases_size_bytes")]
     #[allow(dead_code)]
@@ -366,6 +366,36 @@ pub const GRANT_COLUMNS: &str = "resource_members.id AS resource_members_id, \
      resource_members_requested_at, resource_members.created_at AS \
      resource_members_created_at, resource_members.updated_at AS resource_members_updated_at";
 const NAMESPACE_COLUMNS: &str = "namespace.id AS namespace_id, namespace.name AS namespace_name";
+
+/// `list_user_namespaces`: the source's PyMySQL driver inlines the string
+/// `entity_id` predicate, so the statement stays one text `COM_QUERY` with no
+/// `COM_STMT_PREPARE`.
+fn namespace_membership_statement(user_id: i64) -> String {
+    let entity_id = quote_sql_literal(&user_id.to_string());
+    format!(
+        "SELECT {NAMESPACE_COLUMNS} FROM namespace INNER JOIN resource_members ON \
+         resource_members.resource_type = 'Namespace' AND \
+         resource_members.resource_id = namespace.id WHERE \
+         resource_members.entity_type = 'user' AND resource_members.entity_id = {entity_id} \
+         AND resource_members.status IN ('approved', 'APPROVED') AND \
+         namespace.is_active IS true"
+    )
+}
+
+/// `list_namespaces_by_ids`: the source's PyMySQL driver inlines the integer
+/// ids, so the statement stays one text `COM_QUERY` with no placeholders.
+fn namespaces_by_ids_statement(ids: &[i64]) -> String {
+    let id_list = ids
+        .iter()
+        .map(i64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "SELECT {NAMESPACE_COLUMNS} FROM namespace WHERE namespace.id IN \
+         ({id_list}) AND namespace.is_active IS true"
+    )
+}
+
 pub const DEVICE_COLUMNS: &str = "plugin_device_installations.id AS \
      plugin_device_installations_id, plugin_device_installations.installed_kind_id AS \
      plugin_device_installations_installed_kind_id, plugin_device_installations.user_id AS \
@@ -379,6 +409,22 @@ pub const DEVICE_COLUMNS: &str = "plugin_device_installations.id AS \
      plugin_device_installations_attempt_count, plugin_device_installations.last_sync_at AS \
      plugin_device_installations_last_sync_at, plugin_device_installations.updated_at AS \
      plugin_device_installations_updated_at";
+
+/// `resource_members` single-plugin grant read. `_plugin_grants` orders the
+/// rows; `_can_access_plugin`'s inline read does not.
+fn plugin_grants_statement(ordered: bool) -> String {
+    let ordering = if ordered {
+        " ORDER BY resource_members.entity_type, resource_members.entity_display_name"
+    } else {
+        ""
+    };
+    format!(
+        "SELECT {GRANT_COLUMNS} FROM resource_members WHERE \
+         resource_members.resource_type IN ('Plugin', 'PLUGIN') AND \
+         resource_members.resource_id = ? AND resource_members.status IN \
+         ('approved', 'APPROVED'){ordering}"
+    )
+}
 
 /// Query helpers for the marketplace listing.
 pub struct UserRepository;
@@ -416,6 +462,99 @@ impl UserRepository {
                      plugins.featured_rank DESC, plugins.id DESC"
                 ),
                 (),
+            )
+            .await
+    }
+
+    /// `db.get(Plugin, plugin_id)`: one plugin by primary key, unfiltered.
+    pub async fn find_plugin_by_id<M>(mysql: &M, plugin_id: i64) -> MysqlResult<Option<PluginRow>>
+    where
+        M: Mysql,
+    {
+        mysql
+            .fetch_optional(
+                format!("SELECT {PLUGIN_COLUMNS} FROM plugins WHERE plugins.id = ?"),
+                (plugin_id,),
+            )
+            .await
+    }
+
+    /// `db.get(PluginRelease, release_id)`.
+    pub async fn find_release_by_id<M>(
+        mysql: &M,
+        release_id: i64,
+    ) -> MysqlResult<Option<PluginReleaseRow>>
+    where
+        M: Mysql,
+    {
+        mysql
+            .fetch_optional(
+                format!(
+                    "SELECT {RELEASE_COLUMNS} FROM plugin_releases WHERE plugin_releases.id = ?"
+                ),
+                (release_id,),
+            )
+            .await
+    }
+
+    /// `db.get(User, user_id)`: one user by primary key.
+    pub async fn find_user_by_id<M>(mysql: &M, user_id: i64) -> MysqlResult<Option<UserRow>>
+    where
+        M: Mysql,
+    {
+        mysql
+            .fetch_optional(
+                format!("SELECT {USER_COLUMNS} FROM users WHERE users.id = ?"),
+                (user_id,),
+            )
+            .await
+    }
+
+    /// `_plugin_grants`: single-plugin approved grants (`resource_id == id`),
+    /// ordered by entity type and display name.
+    pub async fn list_plugin_grants_for_plugin<M>(
+        mysql: &M,
+        plugin_id: i64,
+    ) -> MysqlResult<Vec<ResourceMemberRow>>
+    where
+        M: Mysql,
+    {
+        mysql
+            .fetch_all(plugin_grants_statement(true), (plugin_id,))
+            .await
+    }
+
+    /// `_can_access_plugin`'s inline grant read: the same filters without the
+    /// `_plugin_grants` ordering.
+    pub async fn list_plugin_grants_for_plugin_unordered<M>(
+        mysql: &M,
+        plugin_id: i64,
+    ) -> MysqlResult<Vec<ResourceMemberRow>>
+    where
+        M: Mysql,
+    {
+        mysql
+            .fetch_all(plugin_grants_statement(false), (plugin_id,))
+            .await
+    }
+
+    /// `list_releases`: ready, scan-passed releases newest first.
+    pub async fn list_releases_for_plugin<M>(
+        mysql: &M,
+        plugin_id: i64,
+    ) -> MysqlResult<Vec<PluginReleaseRow>>
+    where
+        M: Mysql,
+    {
+        mysql
+            .fetch_all(
+                format!(
+                    "SELECT {RELEASE_COLUMNS} FROM plugin_releases WHERE \
+                     plugin_releases.plugin_id = ? AND plugin_releases.status = 'ready' AND \
+                     plugin_releases.scan_status = 'passed' ORDER BY \
+                     plugin_releases.published_at DESC, plugin_releases.id DESC"
+                ),
+                (plugin_id,),
             )
             .await
     }
@@ -480,6 +619,22 @@ impl UserRepository {
             .await
     }
 
+    /// `_device_installation`'s `db.get(Kind, installed_kind_id)`.
+    pub async fn find_kind_by_id<M>(
+        mysql: &M,
+        kind_id: i64,
+    ) -> MysqlResult<Option<InstalledKindRow>>
+    where
+        M: Mysql,
+    {
+        mysql
+            .fetch_optional(
+                format!("SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.id = ?"),
+                (kind_id,),
+            )
+            .await
+    }
+
     /// Load approved plugin grants grouped by plugin ID.
     pub async fn list_plugin_grants<M>(
         mut mysql: &M,
@@ -540,17 +695,7 @@ impl UserRepository {
         Q: MysqlQuery,
     {
         mysql
-            .fetch_all(
-                format!(
-                    "SELECT {NAMESPACE_COLUMNS} FROM namespace INNER JOIN resource_members ON \
-                     resource_members.resource_type = 'Namespace' AND \
-                     resource_members.resource_id = namespace.id WHERE \
-                     resource_members.entity_type = 'user' AND resource_members.entity_id = ? \
-                     AND resource_members.status IN ('approved', 'APPROVED') AND \
-                     namespace.is_active IS true"
-                ),
-                (user_id.to_string(),),
-            )
+            .fetch_all(namespace_membership_statement(user_id), ())
             .await
     }
 
@@ -575,16 +720,7 @@ impl UserRepository {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let placeholders = vec!["?"; ids.len()].join(", ");
-        mysql
-            .fetch_all(
-                format!(
-                    "SELECT {NAMESPACE_COLUMNS} FROM namespace WHERE namespace.id IN \
-                     ({placeholders}) AND namespace.is_active IS true"
-                ),
-                ids.to_vec(),
-            )
-            .await
+        mysql.fetch_all(namespaces_by_ids_statement(ids), ()).await
     }
 
     /// Load all device installations owned by one user.
@@ -624,4 +760,53 @@ pub async fn list_release_rows_by_ids_on<Q: MysqlQuery>(
     query.fetch_all(format!(
         "SELECT {RELEASE_COLUMNS} FROM plugin_releases WHERE plugin_releases.id IN ({placeholders})"
     ), ids.to_vec()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{namespace_membership_statement, namespaces_by_ids_statement};
+
+    /// The source's PyMySQL driver inlines the string `entity_id` predicate,
+    /// so the membership read is one text `COM_QUERY` with no placeholder.
+    #[test]
+    fn namespace_membership_inlines_the_user_entity_id() {
+        let sql = namespace_membership_statement(2);
+        assert!(!sql.contains('?'), "{sql}");
+        assert!(sql.contains("resource_members.entity_id = '2'"), "{sql}");
+        assert!(sql.ends_with("namespace.is_active IS true"), "{sql}");
+    }
+
+    /// The id list is inlined as decimal literals, not `?` placeholders.
+    #[test]
+    fn namespaces_by_ids_inlines_the_integer_ids() {
+        let sql = namespaces_by_ids_statement(&[277]);
+        assert!(!sql.contains('?'), "{sql}");
+        assert!(sql.contains("namespace.id IN (277)"), "{sql}");
+
+        let sql = namespaces_by_ids_statement(&[277, 480]);
+        assert!(!sql.contains('?'), "{sql}");
+        assert!(sql.contains("namespace.id IN (277, 480)"), "{sql}");
+    }
+
+    /// `_plugin_grants` orders the rows; `_can_access_plugin`'s inline read
+    /// keeps the same filters without an ordering.
+    #[test]
+    fn plugin_grant_statements_differ_only_by_ordering() {
+        let ordered = super::plugin_grants_statement(true);
+        let unordered = super::plugin_grants_statement(false);
+        assert!(
+            ordered.contains("ORDER BY resource_members.entity_type"),
+            "{ordered}"
+        );
+        assert!(!unordered.contains("ORDER BY"), "{unordered}");
+        assert!(
+            unordered.contains("resource_members.resource_id = ?"),
+            "{unordered}"
+        );
+        assert!(unordered.contains("IN ('Plugin', 'PLUGIN')"), "{unordered}");
+        assert!(
+            unordered.contains("IN ('approved', 'APPROVED')"),
+            "{unordered}"
+        );
+    }
 }

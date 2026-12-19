@@ -170,10 +170,11 @@ async function collectLogFiles(
   }
 
   for (const entry of entries) {
+    if (!LOG_FILE_NAME_PATTERN.test(entry)) continue
     const path = join(directory, entry)
     try {
       const metadata = await lstat(path)
-      if (metadata.isFile() && LOG_FILE_NAME_PATTERN.test(entry)) {
+      if (metadata.isFile()) {
         files.push({ mtimeMs: metadata.mtimeMs, path, size: metadata.size })
       }
     } catch (error) {

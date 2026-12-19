@@ -63,6 +63,7 @@ const getServerOptions = () => null
 function createScheduleViewStore(key: string | null) {
   let snapshot =
     typeof window === 'undefined' ? null : readPersonalScheduleViewOptions(window.localStorage, key)
+  let restoring: Promise<void> | undefined
   const listeners = new Set<() => void>()
   return {
     getSnapshot: () => snapshot,
@@ -72,7 +73,19 @@ function createScheduleViewStore(key: string | null) {
         listeners.delete(listener)
       }
     },
+    async restore(refresh: () => Promise<void>) {
+      if (restoring) return
+      const request = refresh()
+      restoring = request
+      try {
+        await request
+        if (restoring === request && listeners.size) this.set(null)
+      } finally {
+        if (restoring === request) restoring = undefined
+      }
+    },
     set(options: ScheduleViewOptions | null) {
+      restoring = undefined
       snapshot = options
       if (typeof window !== 'undefined')
         writePersonalScheduleViewOptions(window.localStorage, key, options)
@@ -117,5 +130,6 @@ export function useProjectScheduleViewOptions(project: CollaborationProject | nu
     hasPersonalOverride,
     options,
     resetOptions,
+    restore: (refresh: () => Promise<void>) => store.restore(refresh),
   }
 }
