@@ -4752,6 +4752,64 @@ class TestSandboxManager:
             finish.set()
             await asyncio.wait_for(original, timeout=2)
 
+    @pytest.mark.parametrize("docker_status", ["not_found", "exited", "error"])
+    async def test_gc_checks_bound_docker_id_after_archive_failure(
+        self,
+        sandbox_manager_with_mock_redis: SandboxManager,
+        sample_sandbox: Sandbox,
+        mocker: MockerFixture,
+        docker_status: str,
+    ) -> None:
+        manager = sandbox_manager_with_mock_redis
+        sandbox = sample_sandbox
+        sandbox.last_activity_at = time.time() - 4 * manager._config.timeout.redis_ttl
+        container_id = "a" * 64
+        binding = {
+            "container_id": container_id,
+            "executor_name": sandbox.container_name,
+        }
+        mocker.patch(
+            "executor_manager.services.sandbox.manager.EXECUTOR_DISPATCHER_MODE",
+            "docker",
+        )
+        executor = mocker.patch(
+            "executor_manager.services.sandbox.manager.ExecutorDispatcher.get_executor"
+        ).return_value
+        executor.get_container_status.return_value = {"status": docker_status}
+        mocker.patch.object(manager, "_sandbox_cleanup_binding", return_value=binding)
+        mocker.patch.object(manager._repository, "load_sandbox", return_value=sandbox)
+        mocker.patch.object(
+            manager._repository,
+            "get_sandbox_activity_score",
+            return_value=sandbox.last_activity_at,
+        )
+        mocker.patch.object(
+            manager,
+            "_archive_sandbox_before_cleanup",
+            return_value=_SandboxArchiveOutcome.FAILED,
+        )
+        extend = mocker.patch.object(manager._repository, "extend_session_hash_ttl")
+        revoke = mocker.patch.object(
+            manager._repository, "revoke_executor_binding", return_value=True
+        )
+        remove = mocker.patch.object(manager._repository, "delete_sandbox_if_current")
+
+        await manager._terminate_expired_sandbox(sandbox.sandbox_id)
+
+        executor.get_container_status.assert_called_once_with(container_id, timeout=10)
+        executor.delete_executor.assert_not_called()
+        executor.delete_executor_by_task_id.assert_not_called()
+        if docker_status == "not_found":
+            extend.assert_not_called()
+            assert revoke.call_args.kwargs["expected_container_id"] == container_id
+            remove.assert_called_once_with(
+                sandbox.sandbox_id, sandbox, lease_owner=mocker.ANY
+            )
+        else:
+            extend.assert_called_once()
+            revoke.assert_not_called()
+            remove.assert_not_called()
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "change", ["renewed", "replaced", "new_execution", "lookup_failed"]
