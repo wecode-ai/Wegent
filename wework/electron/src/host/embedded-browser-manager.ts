@@ -968,6 +968,9 @@ export class EmbeddedBrowserManager {
           history.removeEntryAtIndex(0)
         }
       }
+      // Revoke on commit, including a reload of the same URL. A navigation
+      // converted to an attachment starts but never commits a document.
+      this.downloads.revokeWatch(entry.nativeLabel)
       syncDirtyHistory(url, inPage)
       // A committed main-frame navigation means a page is on screen again, so
       // any failure recorded by a superseded load is now stale.
@@ -999,6 +1002,7 @@ export class EmbeddedBrowserManager {
       )
         return
       entry.navigationRevision++
+      this.downloads.revokeWatch(entry.nativeLabel)
       entry.dirty = false
       entry.dirtyHistory?.clear()
       entry.dirtyHistory = undefined

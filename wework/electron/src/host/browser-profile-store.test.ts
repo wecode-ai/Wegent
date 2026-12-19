@@ -1632,6 +1632,7 @@ test('checks a delayed agent attachment independently of a manual download of th
     const approved = manager.downloads.watchNext(tab)
     try {
       manager.emitAgentState('tab', 'running', { action: 'click' })
+      page.emit('did-start-navigation', {}, url, false, true)
       start(7)
       start(6)
       expect(finish(5)).toBe(true)
@@ -1651,8 +1652,8 @@ test('checks a delayed agent attachment independently of a manual download of th
       approved.release()
     }
 
-    for (const change of ['permission', 'page']) {
-      const initial = change === 'permission' ? origin : source
+    for (const change of ['permission', 'page', 'reload', 'return']) {
+      const initial = change === 'page' ? source : origin
       page.commitUrl(initial)
       if (change === 'page')
         await manager.setSiteRule({ origin, permission: 'download', decision: 'ask' })
@@ -1670,7 +1671,17 @@ test('checks a delayed agent attachment independently of a manual download of th
           start(11)
           if (change === 'permission') {
             await manager.setSiteRule({ origin, permission: 'download', decision: 'ask' })
-          } else page.commitUrl(origin)
+          } else if (change === 'page') page.commitUrl(origin)
+          else {
+            for (const destination of change === 'reload' ? [origin] : [source, origin]) {
+              page.emit('did-start-navigation', {}, destination, false, true)
+              page.commitUrl(destination)
+              page.emit('did-navigate', {}, destination)
+            }
+            expect(manager.downloads.watchId(tab)).toBeUndefined()
+            start(12)
+            expect(finish(12)).toBe(false)
+          }
           expect(finish(11)).toBe(true)
           return { ok: true }
         },

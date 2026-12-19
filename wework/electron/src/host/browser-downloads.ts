@@ -59,6 +59,7 @@ function isCorruptDatabase(error: unknown): boolean {
 export type DownloadResult = { record: BrowserDownloadRecord; cancelled: boolean } | 'blocked'
 interface PendingDownload {
   id: string
+  revoked?: boolean
   expectedUrl?: string
   accepts?: (item: DownloadItem) => boolean
   block: () => void
@@ -115,7 +116,15 @@ export class BrowserDownloads {
   }
 
   watchId(nativeLabel: string) {
-    return this.pending.get(nativeLabel)?.id
+    const pending = this.pending.get(nativeLabel)
+    return pending?.revoked ? undefined : pending?.id
+  }
+
+  // Keep the ID to reject the original in-flight response. New requests
+  // from the replacement document must never be tagged with the old ID.
+  revokeWatch(nativeLabel: string) {
+    const pending = this.pending.get(nativeLabel)
+    if (pending) pending.revoked = true
   }
 
   matchWatch(
@@ -147,9 +156,8 @@ export class BrowserDownloads {
     const initial = item.getURLChain()[0] ?? item.getURL()
     if (pending?.expectedUrl !== initial && initial.includes(this.exportFragment)) return false
     if (!pending || pending.id !== watchId) return true
-    if (!pending.accepts) return true
     try {
-      if (pending.accepts(item)) return true
+      if (!pending.revoked && (!pending.accepts || pending.accepts(item))) return true
     } catch {
       // The tab or permission store may no longer be available.
     }
