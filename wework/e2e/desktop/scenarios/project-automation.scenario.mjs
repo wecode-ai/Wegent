@@ -68,16 +68,16 @@ function scoped(selector) {
   return `${ACTIVE_WORKBENCH_SELECTOR} ${selector}`
 }
 
-async function configureAgent(control, { teamId, name, collaborator, timeoutMs }) {
+async function configureAgent(control, { leaderId, name, collaborator, timeoutMs }) {
   const form = '[data-testid="collaboration-group-form"]'
   await control.command(
     'clickWhenEnabled',
-    scoped(`[data-testid="project-leader-configure-agent:${teamId}"]`),
+    scoped(`[data-testid="project-leader-configure-agent:${leaderId}"]`),
     { visible: true, timeoutMs }
   )
   await control.command(
     'waitFor',
-    `${form} [data-testid="collaboration-group-leader-agent-${teamId}"]`,
+    `${form} [data-testid="collaboration-group-leader-agent-${leaderId}"]`,
     {
       visible: true,
       timeoutMs,
@@ -812,7 +812,7 @@ export function createDesktopScenario({
         )
         assert.equal(projectGroup.owner_type, 'project')
         assert.equal(projectGroup.leader.kind, 'agent')
-        assert.equal(projectGroup.leader.id, String(projectAgent.wegentTeamId))
+        assert.equal(projectGroup.leader.id, projectAgent.id)
         await waitForId(`collaboration-group-detail-${projectGroup.id}`, {
           text: PROJECT_GROUP_NAME,
         })
@@ -883,7 +883,7 @@ export function createDesktopScenario({
         await capture(control, 'project-automation-05-project-groups-removed.png')
 
         await configureAgent(control, {
-          teamId: projectAgent.wegentTeamId,
+          leaderId: projectAgent.id,
           name: DELETABLE_GROUP_NAME,
           timeoutMs: uiTimeoutMs,
         })
@@ -895,7 +895,7 @@ export function createDesktopScenario({
           uiTimeoutMs
         )
         assert.equal(deletableGroup.leader.kind, 'agent')
-        assert.equal(deletableGroup.leader.id, String(projectAgent.wegentTeamId))
+        assert.equal(deletableGroup.leader.id, projectAgent.id)
         await waitForId(`collaboration-group-detail-${deletableGroup.id}`, {
           text: DELETABLE_GROUP_NAME,
         })
@@ -948,7 +948,7 @@ export function createDesktopScenario({
           { timeoutMs: uiTimeoutMs }
         )
         await configureAgent(control, {
-          teamId: agent.team_id,
+          leaderId: agent.team_id,
           name: WORKSPACE_AGENT_RENAMED_NAME,
           collaborator: creator.id,
           timeoutMs: uiTimeoutMs,

@@ -319,6 +319,9 @@ export function createLocalWorkspaceApi(
     Boolean(agent.sourceProjectId && agent.sourceProjectId !== agent.projectId)
   const toProjectAgent = (agent: LocalProjectChatAgent) => ({
     ...agent,
+    ...(agent.sourceProjectId === DEFAULT_WORK_ITEM_PROJECT_ID
+      ? { owner_type: 'workspace' as const, owner_id: LOCAL_WORKSPACE_ID }
+      : {}),
     agent_id: agent.name,
     deletable: isProjectBinding(agent) || !isDefaultLocalAgent(agent),
     can_edit: !isProjectBinding(agent),

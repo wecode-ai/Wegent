@@ -15,6 +15,7 @@ import type {
 import { isTagNameTooLong, MAX_TAG_LENGTH } from '../tagging'
 import { boardPriorities } from '../project-board/projectBoardSorting'
 import { defaultBoardViewId } from '../project-board/projectBoardViews'
+import { selectTemplateAgents } from './agentSelection'
 
 const MAX_FILE_BYTES = 1024 * 1024
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/
@@ -434,28 +435,25 @@ export function templateFromProject(
   locale: CollaborationLocale = 'en',
   projectAgents: WorkspaceProjectAgent[] = []
 ): CollaborationTemplate {
-  const used = new Set(
-    groups
-      .flatMap(group => [group.leader, ...group.members])
-      .filter(member => member.kind === 'agent')
-      .map(member => member.id)
+  const { selected, resolve } = selectTemplateAgents(projectAgents, groups)
+  const portable = new Map(
+    selected.map((agent, index) => [
+      agent.id,
+      {
+        key: `agent-${index + 1}`,
+        name: agent.name,
+        runtime: agent.runtime,
+        systemPrompt: agent.systemPrompt ?? '',
+        ...(agent.executionMode ? { executionMode: agent.executionMode } : {}),
+        ...(agent.workspacePolicy ? { workspacePolicy: agent.workspacePolicy } : {}),
+        ...(agent.maxConcurrentExecutions
+          ? { maxConcurrentExecutions: agent.maxConcurrentExecutions }
+          : {}),
+        capabilityDescription:
+          typeof agent.capabilityDescription === 'string' ? agent.capabilityDescription : '',
+      },
+    ])
   )
-  const portable = projectAgents
-    .filter(agent => used.has(String(agent.team_id ?? agent.id)))
-    .map((agent, index) => ({
-      id: String(agent.team_id ?? agent.id),
-      key: `agent-${index + 1}`,
-      name: agent.name,
-      runtime: agent.runtime,
-      systemPrompt: agent.systemPrompt ?? '',
-      ...(agent.executionMode ? { executionMode: agent.executionMode } : {}),
-      ...(agent.workspacePolicy ? { workspacePolicy: agent.workspacePolicy } : {}),
-      ...(agent.maxConcurrentExecutions
-        ? { maxConcurrentExecutions: agent.maxConcurrentExecutions }
-        : {}),
-      capabilityDescription:
-        typeof agent.capabilityDescription === 'string' ? agent.capabilityDescription : '',
-    }))
   const converted = groups.map((group, index): TemplateGroup => {
     const participants = [
       group.leader,
@@ -477,8 +475,8 @@ export function templateFromProject(
       instructions: group.instructions ?? '',
       leaderRole: 'role-0',
       roles: participants.map((member, index) => {
-        const agent =
-          member.kind === 'agent' ? portable.find(agent => agent.id === member.id) : undefined
+        const binding = member.kind === 'agent' ? resolve(group, member.id) : undefined
+        const agent = binding && portable.get(binding.id)
         return {
           key: `role-${index}`,
           name:
@@ -553,7 +551,7 @@ export function templateFromProject(
               : {}),
             ...(board ? { board } : {}),
           },
-          ...(portable.length ? { agents: portable.map(({ id: _, ...agent }) => agent) } : {}),
+          ...(portable.size ? { agents: [...portable.values()] } : {}),
           groups: converted,
         },
       },

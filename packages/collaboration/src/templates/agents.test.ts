@@ -206,6 +206,39 @@ describe('self-contained template Agents', () => {
     ).rejects.toBeInstanceOf(PartialTemplateApplyError)
   })
 
+  it('exports the right Agent when a project binding and a workspace Team share an ID', async () => {
+    const agents = [
+      { id: '9007199254741001', team_id: 12, name: 'Curator', runtime: 'wegent' },
+      { id: '12', team_id: 23, name: 'Editor', runtime: 'wegent' },
+    ]
+    const leader = { kind: 'agent' as const, id: '12', responsibility: '' }
+    const groups = (['project', 'workspace'] as const).map(
+      owner_type =>
+        ({
+          owner_type,
+          name: owner_type,
+          description: '',
+          leader,
+          members: [leader],
+          stages: [],
+        }) as CollaborationGroup
+    )
+    const definitions = await readTemplateAgents(agents, groups, async teamId => ({
+      name: teamId === 12 ? 'Curator' : 'Editor',
+      runtime: 'codex',
+      systemPrompt: 'Review the catalogue',
+      capabilityDescription: '',
+    }))
+    const project = { name: 'Library', description: '' }
+    const saved = templateFromProject(project, groups, 'catalogue', 'en', definitions)
+    const result = importTemplate(exportTemplate(saved)).spec.resources.collaboration
+    const names = new Map(result.agents?.map(agent => [agent.key, agent.name]))
+    expect(result.groups.map(group => names.get(group.roles[0].agentKey!))).toEqual([
+      'Editor',
+      'Curator',
+    ])
+  })
+
   it('exports original prompts with portable references and recreates them in another account', async () => {
     const { document, drafts, api } = fixture()
     const result = await materializeTemplateAgents(
