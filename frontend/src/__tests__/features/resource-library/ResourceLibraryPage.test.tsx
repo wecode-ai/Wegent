@@ -5,7 +5,7 @@
 import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 
 import { listGroups } from '@/apis/groups'
 import { listSkillMarketProviders } from '@/apis/skillMarketplace'
@@ -225,7 +225,12 @@ jest.mock('@/features/resource-library/components/FeaturedScenarios', () => ({
   FeaturedScenarios: () => <div data-testid="featured-scenarios">系统智能体</div>,
 }))
 
+let mockSkillAccountKey = 'anonymous'
+
 jest.mock('@/features/resource-library/components/InstalledResources', () => ({
+  SharedSkillActionsProvider: ({ children }: { children: ReactNode }) => (
+    <Fragment key={mockSkillAccountKey}>{children}</Fragment>
+  ),
   InstalledResources: ({
     resourceType,
     keyword,
@@ -916,6 +921,38 @@ describe('ResourceLibraryPage', () => {
     expect(screen.queryByTestId('installed-resources')).not.toBeInTheDocument()
   })
 
+  it('keeps the skill search when changing the team filter', async () => {
+    const user = userEvent.setup()
+    mockSearchParams = new URLSearchParams('tab=mine&type=skill&source=group&keyword=review')
+    render(<ResourceLibraryPage />)
+
+    await waitFor(() =>
+      expect(screen.getByTestId('installed-resources')).toHaveAttribute('data-keyword', 'review')
+    )
+    await user.click(screen.getByTestId('resource-library-team-select'))
+    await user.click(await screen.findByTestId('resource-library-team-platform-option'))
+    expect(mockReplace).toHaveBeenCalledWith(
+      '/resource-library?tab=mine&type=skill&source=group&keyword=review&group=platform',
+      { scroll: false }
+    )
+  })
+
+  it('does not reload the team catalog when the account-specific list remounts', async () => {
+    mockSearchParams = new URLSearchParams('tab=mine&type=skill&source=group')
+    const { rerender } = render(<ResourceLibraryPage />)
+    expect(await screen.findByTestId('installed-resources')).toBeVisible()
+    expect(mockedListGroups).toHaveBeenCalledTimes(1)
+
+    mockSkillAccountKey = 'signed-in'
+    try {
+      rerender(<ResourceLibraryPage />)
+      expect(screen.getByTestId('installed-resources')).toBeVisible()
+      expect(mockedListGroups).toHaveBeenCalledTimes(1)
+    } finally {
+      mockSkillAccountKey = 'anonymous'
+    }
+  })
+
   it('truncates a long selected team name and exposes the full name as a tooltip', async () => {
     const longGroupName = '这是一个很长的子组名字---001'
     mockedListGroups.mockResolvedValueOnce({
@@ -994,6 +1031,18 @@ describe('ResourceLibraryPage', () => {
       'platform'
     )
     expect(screen.getByTestId('resource-library-team-current-button')).toBeInTheDocument()
+  })
+
+  it('keeps the selected team skill list open when the team picker request fails', async () => {
+    mockedListGroups.mockRejectedValueOnce(new Error('group failure'))
+    mockSearchParams = new URLSearchParams('tab=mine&type=skill&source=group&group=platform')
+    render(<ResourceLibraryPage />)
+
+    expect(await screen.findByTestId('team-resources-error')).toBeVisible()
+    expect(screen.getByTestId('installed-resources')).toHaveAttribute(
+      'data-group-namespaces',
+      'platform'
+    )
   })
 
   it('does not offer team additions to read-only team members', async () => {

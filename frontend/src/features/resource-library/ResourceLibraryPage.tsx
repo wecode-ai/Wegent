@@ -47,7 +47,7 @@ import type { Team } from '@/types/api'
 import { listSkillMarketProviders, type SkillMarketProvider } from '@/apis/skillMarketplace'
 import { DiscoverResources } from './components/DiscoverResources'
 import { FeaturedScenarios } from './components/FeaturedScenarios'
-import { InstalledResources } from './components/InstalledResources'
+import { InstalledResources, SharedSkillActionsProvider } from './components/InstalledResources'
 import { McpMarketplace } from './components/McpMarketplace'
 import { MyResources } from './components/MyResources'
 import { PublishedResources } from './components/PublishedResources'
@@ -606,8 +606,8 @@ function ResourceLibraryContent() {
       )
     }
     if (effectiveSource === 'group' && supportsInstalledSource) {
-      if (teamGroupState.status === 'error') {
-        return (
+      const groupError =
+        teamGroupState.status === 'error' ? (
           <div
             className="flex min-h-[260px] flex-col items-center justify-center gap-3 rounded-lg border border-border bg-surface p-6 text-center"
             data-testid="team-resources-error"
@@ -624,7 +624,9 @@ function ResourceLibraryContent() {
               {t('actions.retry')}
             </Button>
           </div>
-        )
+        ) : null
+      if (groupError && (!selectedGroupName || managedResourceType === 'agent')) {
+        return groupError
       }
       if (!selectedGroupName && teamGroupState.status === 'loading') {
         return (
@@ -655,6 +657,7 @@ function ResourceLibraryContent() {
       }
       return (
         <div data-testid="team-skill-resources">
+          {groupError}
           <InstalledResources
             resourceType="skill"
             keyword={keywordParam}
@@ -896,7 +899,7 @@ function ResourceLibraryContent() {
                       onValueChange={value =>
                         replaceParams({
                           group: value === 'all' ? null : value,
-                          keyword: null,
+                          ...(managedResourceType === 'skill' ? {} : { keyword: null }),
                           teamAction: null,
                         })
                       }
@@ -961,7 +964,7 @@ function ResourceLibraryContent() {
         </section>
 
         <section className="pt-3" data-testid="resource-library-content">
-          {renderContent()}
+          <SharedSkillActionsProvider>{renderContent()}</SharedSkillActionsProvider>
         </section>
       </div>
 

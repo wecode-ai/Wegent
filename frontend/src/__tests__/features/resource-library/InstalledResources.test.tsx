@@ -3,7 +3,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import '@testing-library/jest-dom'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  render as renderComponent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from 'react'
 
 import { resourceLibraryApi } from '@/apis/resourceLibrary'
@@ -13,12 +20,16 @@ import {
   fetchMyDefaultSkillBindings,
   fetchSkillReferences,
   getSkill,
+  removeSkillReferences,
   removeSingleSkillReference,
   removeSkillFromMyDefault,
   updateSkillFromGit,
 } from '@/apis/skills'
 import type { Skill } from '@/types/api'
-import { InstalledResources } from '@/features/resource-library/components/InstalledResources'
+import {
+  InstalledResources,
+  SharedSkillActionsProvider,
+} from '@/features/resource-library/components/InstalledResources'
 import type {
   ResourceLibraryInstall,
   ResourceLibraryListing,
@@ -27,6 +38,10 @@ import type {
 const mockPush = jest.fn()
 const mockToast = jest.fn()
 let mockUserId = 1
+
+function render(view: ReactNode) {
+  return renderComponent(view, { wrapper: SharedSkillActionsProvider })
+}
 
 jest.mock('@/features/common/UserContext', () => ({
   useUser: () => ({ user: { id: mockUserId } }),
@@ -50,6 +65,8 @@ jest.mock('@/apis/skills', () => ({
   fetchMyDefaultSkillBindings: jest.fn(),
   fetchSkillReferences: jest.fn(),
   getSkill: jest.fn(),
+  parseSkillReferenceError: jest.requireActual('@/apis/skills').parseSkillReferenceError,
+  removeSkillReferences: jest.fn(),
   removeSkillFromMyDefault: jest.fn(),
   removeSingleSkillReference: jest.fn(),
   updateSkillFromGit: jest.fn(),
@@ -761,7 +778,7 @@ describe('InstalledResources', () => {
   })
 
   it.each(['menu', 'editor'])(
-    'keeps Git updates from the %s locked across team filters',
+    'keeps Git updates from the %s locked when leaving and reopening the list',
     async entry => {
       let completeUpdate: (response: Awaited<ReturnType<typeof updateSkillFromGit>>) => void
       jest.mocked(updateSkillFromGit).mockImplementationOnce(
@@ -807,6 +824,7 @@ describe('InstalledResources', () => {
       }
       expect(second).toBeDisabled()
       fireEvent.click(second)
+      rerender(<div>Personal skills</div>)
       rerender(<InstalledResources resourceType="skill" groupNamespaces={['product']} />)
       const selected = await screen.findByTestId('update-skill-from-git-button-92')
       expect(selected).toBeDisabled()
@@ -944,6 +962,55 @@ describe('InstalledResources', () => {
     await waitFor(() => expect(screen.queryByText('First agent')).not.toBeInTheDocument())
     expect(screen.getByText('Second agent')).toBeVisible()
     expect(removeSingleSkillReference).toHaveBeenCalledWith(92, 7)
+  })
+
+  it('retries only deletion after references were cleared successfully', async () => {
+    mockedListGroupInstallsBatch.mockResolvedValue({
+      items: [
+        makeInstall('skill', {
+          skill_actions: {
+            can_edit: true,
+            can_edit_share_scope: true,
+            can_update_from_git: false,
+            can_download: true,
+            can_enable_default: true,
+          },
+        }),
+      ],
+      total: 1,
+      page: 1,
+      limit: 100,
+    })
+    jest
+      .mocked(deleteSkill)
+      .mockRejectedValueOnce(
+        new Error(
+          JSON.stringify({
+            code: 'SKILL_REFERENCED',
+            referenced_ghosts: [{ id: 7, name: 'First agent', namespace: 'engineering' }],
+          })
+        )
+      )
+      .mockRejectedValueOnce(new Error('Delete temporarily unavailable'))
+      .mockResolvedValueOnce(undefined)
+    jest.mocked(removeSkillReferences).mockResolvedValue({
+      removed_count: 1,
+      affected_ghosts: ['First agent'],
+    })
+    render(<InstalledResources resourceType="skill" groupNamespaces={['engineering']} />)
+
+    fireEvent.click(await screen.findByTestId('delete-skill-button-92'))
+    fireEvent.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'actions.delete' })
+    )
+    expect(await screen.findByText('First agent')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'skills.remove_all_and_delete' }))
+    const confirmation = await screen.findByRole('alertdialog')
+    expect(screen.queryByText('First agent')).not.toBeInTheDocument()
+    fireEvent.click(within(confirmation).getByRole('button', { name: 'actions.delete' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(deleteSkill).toHaveBeenCalledTimes(3)
+    expect(removeSkillReferences).toHaveBeenCalledTimes(1)
   })
 
   it('opens the requested configuration after an unrelated shared-skill refresh', async () => {
@@ -1121,6 +1188,9 @@ describe('InstalledResources', () => {
 
     expect(await screen.findByText('Group Page One')).toBeInTheDocument()
     expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('pagination-page-1')).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByTestId('pagination-next')).toHaveClass('h-11', 'w-11')
+    expect(screen.getByTestId('pagination-next')).toHaveAccessibleName('common:common.next')
     expect(mockedListGroupInstallsBatch).toHaveBeenNthCalledWith(1, ['engineering'], {
       resourceType: 'skill',
       page: 1,

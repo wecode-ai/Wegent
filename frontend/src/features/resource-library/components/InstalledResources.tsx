@@ -5,12 +5,15 @@
 'use client'
 
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type ReactNode,
   type RefObject,
 } from 'react'
 import { useRouter } from 'next/navigation'
@@ -187,12 +190,18 @@ async function loadAllInstallPages(
   return installs
 }
 
-export function InstalledResources(props: InstalledResourcesProps) {
+const SharedSkillActionsContext = createContext<SharedSkillActions | null>(null)
+
+export function SharedSkillActionsProvider({ children }: { children: ReactNode }) {
   const { user } = useUser()
-  return <AccountInstalledResources key={user?.id ?? 'anonymous'} {...props} />
+  return (
+    <AccountSkillActionsProvider key={user?.id ?? 'anonymous'}>
+      {children}
+    </AccountSkillActionsProvider>
+  )
 }
 
-function AccountInstalledResources(props: InstalledResourcesProps) {
+function AccountSkillActionsProvider({ children }: { children: ReactNode }) {
   const pendingGitSkillIds = useRef(new Set<number>())
   const [updatingGitSkillIds, setUpdatingGitSkillIds] = useState<ReadonlySet<number>>(
     () => new Set()
@@ -243,6 +252,44 @@ function AccountInstalledResources(props: InstalledResourcesProps) {
     []
   )
 
+  const actions = useMemo(
+    () => ({
+      activeSkillRefresh,
+      refreshSharedSkills,
+      activeDefaultChange,
+      updatingDefault,
+      updateSharedSkillDefault,
+      updatingGitSkillIds,
+      updateSharedSkillFromGit,
+    }),
+    [
+      refreshSharedSkills,
+      updatingDefault,
+      updateSharedSkillDefault,
+      updatingGitSkillIds,
+      updateSharedSkillFromGit,
+    ]
+  )
+  return (
+    <SharedSkillActionsContext.Provider value={actions}>
+      {children}
+    </SharedSkillActionsContext.Provider>
+  )
+}
+
+interface SharedSkillActions {
+  activeSkillRefresh: RefObject<((skillId?: number) => void) | null>
+  refreshSharedSkills: (skillId?: number) => void
+  activeDefaultChange: RefObject<((skillId: number, enabled: boolean) => void) | null>
+  updatingDefault: boolean
+  updateSharedSkillDefault: (skillId: number, enabled: boolean) => Promise<boolean>
+  updatingGitSkillIds: ReadonlySet<number>
+  updateSharedSkillFromGit: (skillId: number, update?: () => Promise<unknown>) => Promise<boolean>
+}
+
+export function InstalledResources(props: InstalledResourcesProps) {
+  const actions = useContext(SharedSkillActionsContext)
+  if (!actions) throw new Error('InstalledResources requires SharedSkillActionsProvider')
   return (
     <InstalledResourceList
       key={JSON.stringify([
@@ -253,25 +300,9 @@ function AccountInstalledResources(props: InstalledResourcesProps) {
           : null,
       ])}
       {...props}
-      activeSkillRefresh={activeSkillRefresh}
-      refreshSharedSkills={refreshSharedSkills}
-      activeDefaultChange={activeDefaultChange}
-      updatingDefault={updatingDefault}
-      updateSharedSkillDefault={updateSharedSkillDefault}
-      updatingGitSkillIds={updatingGitSkillIds}
-      updateSharedSkillFromGit={updateSharedSkillFromGit}
+      {...actions}
     />
   )
-}
-
-interface InstalledResourceListProps extends InstalledResourcesProps {
-  activeSkillRefresh: RefObject<((skillId?: number) => void) | null>
-  refreshSharedSkills: (skillId?: number) => void
-  activeDefaultChange: RefObject<((skillId: number, enabled: boolean) => void) | null>
-  updatingDefault: boolean
-  updateSharedSkillDefault: (skillId: number, enabled: boolean) => Promise<boolean>
-  updatingGitSkillIds: ReadonlySet<number>
-  updateSharedSkillFromGit: (skillId: number, update?: () => Promise<unknown>) => Promise<boolean>
 }
 
 function InstalledResourceList({
@@ -286,7 +317,7 @@ function InstalledResourceList({
   updateSharedSkillDefault,
   updatingGitSkillIds,
   updateSharedSkillFromGit,
-}: InstalledResourceListProps) {
+}: InstalledResourcesProps & SharedSkillActions) {
   const router = useRouter()
   const { t } = useTranslation('resource-library')
   const { t: tSettings } = useTranslation('settings')
@@ -781,6 +812,7 @@ function InstalledResourceList({
           totalCount={total}
           pageSize={INSTALLS_PAGE_LIMIT}
           showPageSizeSelector={false}
+          touchFriendly
           disabled={isLoading}
           onGoToPage={nextPage => {
             if (nextPage === page && nextPage !== loadedInstalls.page) {

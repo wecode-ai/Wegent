@@ -309,7 +309,20 @@ export function SharedSkillCardActions({
           mode={dialog.type}
           onRemoveAllReferences={async () => {
             await removeSkillReferences(id)
-            if (dialog.type === 'delete_conflict') await deleteSkill(id)
+            if (dialog.type !== 'delete_conflict') return
+            try {
+              await deleteSkill(id)
+            } catch (error) {
+              const latestConflict = parseSkillReferenceError(
+                error instanceof Error ? error.message : ''
+              )
+              setDialog(
+                latestConflict
+                  ? { type: 'delete_conflict', references: latestConflict.referenced_ghosts }
+                  : { type: 'delete' }
+              )
+              throw error
+            }
           }}
           onRemoveSingleReference={async ghostId => {
             await removeSingleSkillReference(id, ghostId)
