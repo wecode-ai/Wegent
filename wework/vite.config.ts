@@ -138,7 +138,8 @@ export default defineConfig({
       preset: 'auto',
       autoPresets: ['office', 'lite', 'engineering'],
       copyAssets: process.env.VITEST !== 'true',
-      chunkStrategy: 'renderer',
+      // Grouping by renderer pulls lazy PDF and 3D engines into the workbench entry.
+      chunkStrategy: 'none',
     }),
   ],
   define: {
@@ -155,8 +156,7 @@ export default defineConfig({
   },
   build: {
     sourcemap: process.env.VITE_WEWORK_E2E === 'true',
-    // File-viewer renderers are split into dedicated chunks; the desktop shell
-    // intentionally remains a single entry bundle.
+    // The desktop shell intentionally remains a single entry bundle.
     chunkSizeWarningLimit: 5_000,
     rolldownOptions: {
       input: {
