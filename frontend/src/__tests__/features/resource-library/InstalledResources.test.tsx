@@ -57,10 +57,31 @@ jest.mock('@/apis/skills', () => ({
 
 jest.mock('@/features/settings/components/skills/SkillUploadModal', () => ({
   __esModule: true,
-  default: ({ skill, onClose }: { skill: Skill; onClose: (saved: boolean) => void }) => (
-    <button type="button" onClick={() => onClose(false)}>
-      {`Close editor: ${skill.metadata.name} ${skill.spec.source?.type} ${skill.spec.source?.skill_path}`}
-    </button>
+  default: ({
+    skill,
+    onClose,
+    runGitUpdate,
+  }: {
+    skill: Skill
+    onClose: (saved: boolean) => void
+    runGitUpdate: (update: () => Promise<unknown>) => Promise<boolean>
+  }) => (
+    <>
+      <button type="button" onClick={() => onClose(false)}>
+        {`Close editor: ${skill.metadata.name} ${skill.spec.source?.type} ${skill.spec.source?.skill_path}`}
+      </button>
+      <button
+        type="button"
+        onClick={async () => {
+          const { updateSkillFromGit } = jest.requireMock('@/apis/skills')
+          if (await runGitUpdate(() => updateSkillFromGit(Number(skill.metadata.labels?.id)))) {
+            onClose(true)
+          }
+        }}
+      >
+        Save Git source
+      </button>
+    </>
   ),
 }))
 
@@ -739,53 +760,67 @@ describe('InstalledResources', () => {
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
   })
 
-  it('keeps Git updates locked across team filters and refreshes the active list on success', async () => {
-    let completeUpdate: (response: Awaited<ReturnType<typeof updateSkillFromGit>>) => void
-    jest.mocked(updateSkillFromGit).mockImplementationOnce(
-      () =>
-        new Promise(resolve => {
-          completeUpdate = resolve
-        })
-    )
-    mockedListGroupInstallsBatch.mockImplementation(async namespaces => ({
-      items: namespaces.map((namespace, index) =>
-        makeInstall('skill', {
-          id: 31 + index,
-          installed_reference: { skill_id: 92, namespace },
-          skill_actions: {
-            can_edit: true,
-            can_edit_share_scope: true,
-            can_update_from_git: true,
-            can_download: true,
-            can_enable_default: true,
-          },
-        })
-      ),
-      total: namespaces.length,
-      page: 1,
-      limit: 100,
-    }))
-    const { rerender } = render(
-      <InstalledResources resourceType="skill" groupNamespaces={['engineering', 'product']} />
-    )
+  it.each(['menu', 'editor'])(
+    'keeps Git updates from the %s locked across team filters',
+    async entry => {
+      let completeUpdate: (response: Awaited<ReturnType<typeof updateSkillFromGit>>) => void
+      jest.mocked(updateSkillFromGit).mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            completeUpdate = resolve
+          })
+      )
+      mockedListGroupInstallsBatch.mockImplementation(async namespaces => ({
+        items: namespaces.map((namespace, index) =>
+          makeInstall('skill', {
+            id: 31 + index,
+            installed_reference: { skill_id: 92, namespace },
+            skill_actions: {
+              can_edit: true,
+              can_edit_share_scope: true,
+              can_update_from_git: true,
+              can_download: true,
+              can_enable_default: true,
+            },
+          })
+        ),
+        total: namespaces.length,
+        page: 1,
+        limit: 100,
+      }))
+      const { rerender } = render(
+        <InstalledResources resourceType="skill" groupNamespaces={['engineering', 'product']} />
+      )
 
-    const [first, second] = await screen.findAllByTestId('update-skill-from-git-button-92')
-    fireEvent.click(first)
-    expect(second).toBeDisabled()
-    fireEvent.click(second)
-    rerender(<InstalledResources resourceType="skill" groupNamespaces={['product']} />)
-    const selected = await screen.findByTestId('update-skill-from-git-button-92')
-    expect(selected).toBeDisabled()
-    fireEvent.click(selected)
-    expect(updateSkillFromGit).toHaveBeenCalledTimes(1)
-    await act(async () => completeUpdate({ id: 92, name: 'skill-resource' }))
-    await waitFor(() => expect(selected).toBeEnabled())
-    expect(mockedListGroupInstallsBatch.mock.calls.map(([namespaces]) => namespaces)).toEqual([
-      ['engineering', 'product'],
-      ['product'],
-      ['product'],
-    ])
-  })
+      const [first, second] = await screen.findAllByTestId('update-skill-from-git-button-92')
+      if (entry === 'editor') {
+        jest.mocked(getSkill).mockResolvedValue({
+          kind: 'Skill',
+          apiVersion: 'agent.wecode.io/v1',
+          metadata: { name: 'skill-resource', namespace: 'engineering', labels: { id: '92' } },
+          spec: { description: '' },
+        })
+        fireEvent.click(screen.getByTestId('edit-shared-skill-31-button'))
+        fireEvent.click(await screen.findByRole('button', { name: 'Save Git source' }))
+      } else {
+        fireEvent.click(first)
+      }
+      expect(second).toBeDisabled()
+      fireEvent.click(second)
+      rerender(<InstalledResources resourceType="skill" groupNamespaces={['product']} />)
+      const selected = await screen.findByTestId('update-skill-from-git-button-92')
+      expect(selected).toBeDisabled()
+      fireEvent.click(selected)
+      expect(updateSkillFromGit).toHaveBeenCalledTimes(1)
+      await act(async () => completeUpdate({ id: 92, name: 'skill-resource' }))
+      await waitFor(() => expect(selected).toBeEnabled())
+      expect(mockedListGroupInstallsBatch.mock.calls.map(([namespaces]) => namespaces)).toEqual([
+        ['engineering', 'product'],
+        ['product'],
+        ['product'],
+      ])
+    }
+  )
 
   it('does not refresh a loaded team that does not contain the updated skill', async () => {
     let completeUpdate: (response: Awaited<ReturnType<typeof updateSkillFromGit>>) => void
@@ -944,6 +979,7 @@ describe('InstalledResources', () => {
     render(<InstalledResources resourceType="skill" groupNamespaces={['engineering']} />)
 
     fireEvent.click(await screen.findByTestId('configure-personal-skill-92'))
+    expect(mockedFetchMyDefaultSkillBindings).toHaveBeenLastCalledWith(92)
     fireEvent.click(screen.getByTestId('update-skill-from-git-button-93'))
     await waitFor(() => expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(2))
     await act(async () => finishBindingLookup(defaultBindings))
@@ -951,6 +987,29 @@ describe('InstalledResources', () => {
       'data-skill-id',
       '92'
     )
+  })
+
+  it('discards the requested configuration if the same default binding is removed', async () => {
+    const defaultBindings = await mockedFetchMyDefaultSkillBindings()
+    let finishBindingLookup: (bindings: typeof defaultBindings) => void
+    mockedFetchMyDefaultSkillBindings.mockImplementationOnce(
+      () => new Promise(resolve => (finishBindingLookup = resolve))
+    )
+    mockedListGroupInstallsBatch.mockResolvedValue({
+      items: [makeInstall('skill', { listing: makeListing('skill', { is_installed: true }) })],
+      total: 1,
+      page: 1,
+      limit: 100,
+    })
+    render(<InstalledResources resourceType="skill" groupNamespaces={['engineering']} />)
+
+    fireEvent.click(await screen.findByTestId('configure-personal-skill-92'))
+    fireEvent.click(screen.getByTestId('remove-skill-default-button-92'))
+    expect(await screen.findByTestId('add-skill-default-button-92')).toBeEnabled()
+    await act(async () => finishBindingLookup(defaultBindings))
+
+    expect(screen.queryByTestId('added-skill-config-dialog')).not.toBeInTheDocument()
+    expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(1)
   })
 
   it.each(['all', 'selected'] as const)(

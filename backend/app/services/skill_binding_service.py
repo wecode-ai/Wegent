@@ -407,20 +407,30 @@ class SkillBindingService:
             db.refresh(binding)
         return binding
 
-    def list_user_default_bindings(self, db: Session, user_id: int) -> list[Kind]:
+    def list_user_default_bindings(
+        self, db: Session, user_id: int, *, skill_id: int | None = None
+    ) -> list[Kind]:
         """Return active SkillBinding rows for a user's default enabled Skills."""
         target_id = self.get_user_default_target_id(user_id)
-        bindings = (
-            db.query(Kind)
-            .filter(
-                Kind.user_id == user_id,
-                Kind.kind == SKILL_BINDING_KIND,
-                Kind.namespace == SKILL_BINDING_NAMESPACE,
-                Kind.is_active == True,
+        if skill_id is not None:
+            binding = self._get_user_default_binding(
+                db, user_id=user_id, skill_id=skill_id, include_inactive=False
             )
-            .order_by(Kind.created_at.desc())
-            .all()
-        )
+            if not binding or self._extract_skill_id(binding) != skill_id:
+                return []
+            bindings = [binding]
+        else:
+            bindings = (
+                db.query(Kind)
+                .filter(
+                    Kind.user_id == user_id,
+                    Kind.kind == SKILL_BINDING_KIND,
+                    Kind.namespace == SKILL_BINDING_NAMESPACE,
+                    Kind.is_active == True,
+                )
+                .order_by(Kind.created_at.desc())
+                .all()
+            )
         bindings = [
             binding
             for binding in bindings

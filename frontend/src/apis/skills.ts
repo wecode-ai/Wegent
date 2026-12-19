@@ -456,11 +456,11 @@ export async function fetchPublicSkillsList(params?: {
   return data.map(normalizeSkillAvailability)
 }
 
-export async function fetchMyDefaultSkillBindings(): Promise<SkillBinding[]> {
+export async function fetchMyDefaultSkillBindings(skillId?: number): Promise<SkillBinding[]> {
   const token = getToken()
   if (!token) throw new Error('No authentication token')
 
-  const url = `${getApiUrl()}/v1/kinds/skills/bindings/me`
+  const url = `${getApiUrl()}/v1/kinds/skills/bindings/me${skillId === undefined ? '' : `?skill_id=${skillId}`}`
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${token}` },
   })

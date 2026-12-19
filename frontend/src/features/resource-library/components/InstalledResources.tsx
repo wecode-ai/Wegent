@@ -226,22 +226,22 @@ function AccountInstalledResources(props: InstalledResourcesProps) {
     }
   }, [])
 
-  const updateSharedSkillFromGit = useCallback(async (skillId: number) => {
-    const updating = pendingGitSkillIds.current
-    if (updating.has(skillId)) return false
-    updating.add(skillId)
-    setUpdatingGitSkillIds(new Set(updating))
-    try {
-      await updateSkillFromGit(skillId)
-      const refresh = activeSkillRefresh.current
-      if (!refresh) return false
-      refresh(skillId)
-      return true
-    } finally {
-      updating.delete(skillId)
+  const updateSharedSkillFromGit = useCallback(
+    async (skillId: number, update?: () => Promise<unknown>) => {
+      const updating = pendingGitSkillIds.current
+      if (updating.has(skillId)) return false
+      updating.add(skillId)
       setUpdatingGitSkillIds(new Set(updating))
-    }
-  }, [])
+      try {
+        await (update ? update() : updateSkillFromGit(skillId))
+        return activeSkillRefresh.current !== null
+      } finally {
+        updating.delete(skillId)
+        setUpdatingGitSkillIds(new Set(updating))
+      }
+    },
+    []
+  )
 
   return (
     <InstalledResourceList
@@ -271,7 +271,7 @@ interface InstalledResourceListProps extends InstalledResourcesProps {
   updatingDefault: boolean
   updateSharedSkillDefault: (skillId: number, enabled: boolean) => Promise<boolean>
   updatingGitSkillIds: ReadonlySet<number>
-  updateSharedSkillFromGit: (skillId: number) => Promise<boolean>
+  updateSharedSkillFromGit: (skillId: number, update?: () => Promise<unknown>) => Promise<boolean>
 }
 
 function InstalledResourceList({
@@ -309,7 +309,7 @@ function InstalledResourceList({
   const [pendingRemoval, setPendingRemoval] = useState<InstalledResource | null>(null)
   const [removingInstallId, setRemovingInstallId] = useState<number | null>(null)
   const requestGenerationRef = useRef(0)
-  const configureRequestRef = useRef<symbol | null>(null)
+  const configureRequestRef = useRef<{ skillId: number } | null>(null)
   const pendingDefaultChanges = useRef<{ scope: string; skills: Map<number, boolean> } | null>(null)
   const isGroupMode = groupNamespaces !== undefined
   const paginatesSkills = isGroupMode && resourceType === 'skill'
@@ -454,6 +454,10 @@ function InstalledResourceList({
   useLayoutEffect(() => {
     if (!paginatesSkills) return
     activeDefaultChange.current = (skillId, enabled) => {
+      if (!enabled) {
+        if (configureRequestRef.current?.skillId === skillId) configureRequestRef.current = null
+        setConfiguringSkill(current => (current?.id === skillId ? null : current))
+      }
       if (pendingDefaultChanges.current?.scope === scope) {
         pendingDefaultChanges.current.skills.set(skillId, enabled)
       }
@@ -538,13 +542,13 @@ function InstalledResourceList({
   }
 
   const handleConfigureSharedSkill = async (install: InstalledResource) => {
-    const request = Symbol()
+    const skillId = install.installed_reference.skill_id
+    if (typeof skillId !== 'number') return
+    const request = { skillId }
     configureRequestRef.current = request
-    const bindings = await fetchMyDefaultSkillBindings()
+    const [binding] = await fetchMyDefaultSkillBindings(skillId)
     if (configureRequestRef.current !== request) return
-    const binding = bindings.find(
-      item => item.skill_ref.skill_id === install.installed_reference.skill_id
-    )
+    configureRequestRef.current = null
     if (!binding) {
       void loadInstalls()
       return

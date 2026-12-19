@@ -12,6 +12,30 @@ from app.services.adapters.skill_kinds import skill_kinds_service
 from app.services.git_skill.service import GitSkillService
 
 
+def test_saved_git_update_rejects_incomplete_location_before_fetching(monkeypatch):
+    db = MagicMock()
+    db.query.return_value.filter.return_value.first.return_value = SimpleNamespace(
+        name="current-skill",
+        json={
+            "spec": {
+                "source": {"type": "git", "repo_url": "https://example.com/org/repo"}
+            }
+        },
+    )
+    download = MagicMock()
+    monkeypatch.setattr("app.services.git_skill.service.download_repo_zip", download)
+    service = GitSkillService()
+
+    with pytest.raises(
+        HTTPException, match="source information is incomplete"
+    ) as exc_info:
+        service.update_skill_from_git(42, 7, db)
+    assert exc_info.value.status_code == 400
+    result = service.batch_update_skills_from_git([42], 7, db)
+    assert result.skipped[0]["reason"] == exc_info.value.detail
+    download.assert_not_called()
+
+
 def test_update_skill_from_repository_updates_the_exact_skill(monkeypatch):
     db = MagicMock()
     db.query.return_value.filter.return_value.first.return_value = SimpleNamespace(

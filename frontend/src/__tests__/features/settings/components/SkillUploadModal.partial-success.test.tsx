@@ -93,6 +93,12 @@ describe('SkillUploadModal partial success', () => {
 
   it('updates the exact skill from a selected Git repository path', async () => {
     const onClose = jest.fn()
+    const runGitUpdate = jest
+      .fn(async (update: () => Promise<unknown>) => {
+        await update()
+        return true
+      })
+      .mockResolvedValueOnce(false)
     const user = userEvent.setup()
     ;(scanGitRepoSkills as jest.Mock).mockResolvedValue({
       repo_url: 'https://git.example.com/team/skills',
@@ -120,6 +126,7 @@ describe('SkillUploadModal partial success', () => {
       <SkillUploadModal
         open
         onClose={onClose}
+        runGitUpdate={runGitUpdate}
         skill={{
           id: 42,
           name: 'current-skill',
@@ -141,6 +148,13 @@ describe('SkillUploadModal partial success', () => {
     await screen.findByText('current-skill')
     expect(screen.queryByText('other-skill')).not.toBeInTheDocument()
 
+    fireEvent.click(screen.getByTestId('git-import-submit'))
+    await waitFor(() => {
+      expect(runGitUpdate).toHaveBeenCalledTimes(1)
+      expect(screen.getByTestId('git-import-submit')).toBeEnabled()
+    })
+    expect(updateSkillFromGitRepository).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
     fireEvent.click(screen.getByTestId('git-import-submit'))
 
     await waitFor(() => {

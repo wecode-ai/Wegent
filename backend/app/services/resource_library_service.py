@@ -60,6 +60,7 @@ from app.services.capability_reference_service import (
     has_personal_capability_reference,
     sync_group_capability_references,
 )
+from app.services.git_skill.utils import get_saved_git_location
 from app.services.group_member_helper import iter_user_groups_with_roles
 from app.services.group_permission import (
     check_group_permission,
@@ -1288,8 +1289,7 @@ class ResourceLibraryService:
                     or (owner and skill.namespace == "default")
                 ),
                 can_update_from_git=manageable
-                and isinstance(source, dict)
-                and source.get("type") == "git",
+                and get_saved_git_location(source) is not None,
                 can_download=skill.user_id != 0,
                 can_enable_default=skill.id in default_scope,
             )

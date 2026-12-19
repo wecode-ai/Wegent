@@ -1308,11 +1308,20 @@ def test_group_skill_actions_apply_to_the_canonical_skill(
     with pytest.raises(HTTPException) as denied:
         get_skill(private_skill.id, test_user, test_db, for_edit=True)
     assert denied.value.status_code == 403
+    group_skill.json["spec"]["tags"] = {"legacy": "old-schema"}
+    flag_modified(group_skill, "json")
+    test_db.commit()
     editable = get_skill(group_skill.id, test_user, test_db, for_edit=True)
     assert editable.metadata.labels["id"] == str(group_skill.id)
     assert editable.spec.source.repo_url == "https://example.com/team/repo"
     assert editable.spec.source.skill_path == "skills/review"
     assert editable.spec.mcpServers is None
+    group_skill.json["spec"]["source"]["skill_path"] = " "
+    flag_modified(group_skill, "json")
+    test_db.commit()
+    broken_git = list_skills([group])[group_skill.id]
+    assert broken_git.skill_actions.can_edit
+    assert not broken_git.skill_actions.can_update_from_git
 
 
 def test_group_skill_install_pages_omit_hidden_skills(test_db, test_user):

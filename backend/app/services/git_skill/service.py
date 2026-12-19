@@ -28,6 +28,7 @@ from app.services.git_skill.utils import (
     extract_zip_safely,
     find_repo_root,
     get_auth_for_repo,
+    get_saved_git_location,
     package_skill_directory,
     parse_repo_url,
     scan_skills_in_directory,
@@ -332,21 +333,20 @@ class GitSkillService:
 
         # Check if skill has git source
         source = skill_kind.json.get("spec", {}).get("source")
-        if not source or source.get("type") != "git":
+        if not isinstance(source, dict) or source.get("type") != "git":
             raise HTTPException(
                 status_code=400,
                 detail="Skill was not imported from Git repository",
             )
 
-        repo_url = source.get("repo_url")
-        skill_path = source.get("skill_path")
-
-        if not repo_url or not skill_path:
+        location = get_saved_git_location(source)
+        if location is None:
             raise HTTPException(
                 status_code=400,
                 detail="Skill source information is incomplete",
             )
 
+        repo_url, skill_path = location
         return self._update_skill_from_repository_source(
             skill_id=skill_id,
             skill_owner_user_id=user_id,
@@ -535,7 +535,7 @@ class GitSkillService:
 
             # Check if skill has git source
             source = skill_kind.json.get("spec", {}).get("source")
-            if not source or source.get("type") != "git":
+            if not isinstance(source, dict) or source.get("type") != "git":
                 result.skipped.append(
                     {
                         "id": skill_id,
@@ -545,10 +545,8 @@ class GitSkillService:
                 )
                 continue
 
-            repo_url = source.get("repo_url")
-            skill_path = source.get("skill_path")
-
-            if not repo_url or not skill_path:
+            location = get_saved_git_location(source)
+            if location is None:
                 result.skipped.append(
                     {
                         "id": skill_id,
@@ -558,6 +556,7 @@ class GitSkillService:
                 )
                 continue
 
+            repo_url, skill_path = location
             # Group by repo_url
             if repo_url not in repo_skills_map:
                 repo_skills_map[repo_url] = []

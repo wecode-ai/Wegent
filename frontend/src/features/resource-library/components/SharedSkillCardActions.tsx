@@ -57,7 +57,7 @@ interface SharedSkillCardActionsProps {
   name: string
   groups: Group[]
   gitUpdating: boolean
-  onUpdateFromGit: (skillId: number) => Promise<boolean>
+  onUpdateFromGit: (skillId: number, update?: () => Promise<unknown>) => Promise<boolean>
   onConfigure?: () => Promise<void>
   onChanged: (skillId?: number) => void
   children: ReactNode
@@ -109,6 +109,7 @@ export function SharedSkillCardActions({
   const update = () =>
     run('skills.failed_update_from_git', async () => {
       if (!(await onUpdateFromGit(id))) return
+      onChanged(id)
       toast.success(t('skills.success_update_from_git', { skillName }))
     })
   const download = () =>
@@ -248,6 +249,7 @@ export function SharedSkillCardActions({
           open
           skill={dialog.skill}
           namespace={dialog.skill.metadata.namespace}
+          runGitUpdate={update => onUpdateFromGit(id, update)}
           onClose={saved => {
             setDialog(null)
             if (saved) onChanged(id)

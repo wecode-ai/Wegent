@@ -73,6 +73,7 @@ interface SkillUploadModalProps {
   open: boolean
   onClose: (saved: boolean, skillId?: number) => void
   skill?: Skill | UnifiedSkill | null
+  runGitUpdate?: (update: () => Promise<unknown>) => Promise<boolean>
   namespace?: string // Namespace for the skill (default: 'default', group name for group skills)
   isPublic?: boolean // Whether this is for public skill management (admin)
   createTarget?: ResourceCreateTarget
@@ -130,6 +131,7 @@ export default function SkillUploadModal({
   open,
   onClose,
   skill,
+  runGitUpdate,
   namespace: propNamespace,
   isPublic = false,
   createTarget = { scope: 'personal' },
@@ -482,6 +484,12 @@ export default function SkillUploadModal({
     setSelectedSkillPaths(newSelected)
   }
 
+  const applyGitUpdate = async (update: () => Promise<unknown>) => {
+    if (runGitUpdate) return runGitUpdate(update)
+    await update()
+    return true
+  }
+
   const handleImportSkills = async () => {
     if (selectedSkillPaths.size === 0) return
     if (!isEditMode && publishTarget === 'team' && targetGroupNames.length === 0) {
@@ -507,8 +515,11 @@ export default function SkillUploadModal({
     try {
       if (isEditMode && skill) {
         const [skillPath] = Array.from(selectedSkillPaths)
-        await updateSkillFromGitRepository(getSkillId(skill), gitUrl.trim(), skillPath)
-        onClose(true, getSkillId(skill))
+        const skillId = getSkillId(skill)
+        const updated = await applyGitUpdate(() =>
+          updateSkillFromGitRepository(skillId, gitUrl.trim(), skillPath)
+        )
+        if (updated) onClose(true, skillId)
         return
       }
 
@@ -620,16 +631,13 @@ export default function SkillUploadModal({
     setGitError(null)
     try {
       const skillId = getSkillId(skill)
-      if (
-        !isPublic &&
-        repoUrl === source.repo_url?.trim() &&
-        skillPath === source.skill_path?.trim()
-      ) {
-        await updateSkillFromGit(skillId)
-      } else {
-        await updateSkillFromGitRepository(skillId, repoUrl, skillPath)
-      }
-      onClose(true, skillId)
+      const useSavedSource =
+        !isPublic && repoUrl === source.repo_url?.trim() && skillPath === source.skill_path?.trim()
+      const update = () =>
+        useSavedSource
+          ? updateSkillFromGit(skillId)
+          : updateSkillFromGitRepository(skillId, repoUrl, skillPath)
+      if (await applyGitUpdate(update)) onClose(true, skillId)
     } catch (err) {
       setGitError(err instanceof Error ? err.message : t('skills.failed_update_from_git'))
     } finally {
