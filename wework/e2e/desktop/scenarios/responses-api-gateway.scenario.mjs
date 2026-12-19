@@ -34,9 +34,9 @@ export function createDesktopScenario({
   const modelRequests = []
   const evidence = { checkpoint: 'responses-api-gateway', hostCheckpoint: checkpoint }
 
-  async function request(path, body, token = cloud.authToken) {
+  async function request(path, body, token = cloud.authToken, method = body ? 'POST' : 'GET') {
     const response = await fetch(`${cloud.backendUrl}/api${path}`, {
-      method: body ? 'POST' : 'GET',
+      method,
       headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(body?.input ? modelResponseTimeoutMs : uiTimeoutMs),
@@ -110,10 +110,73 @@ export function createDesktopScenario({
     evidence.auth = { rejected: 4, before, after: await databaseCounts() }
   }
 
-  async function verifyChat() {
+  async function verifyHistoricalDefaultModel() {
+    const name = `${TEAM}-legacy-empty-model`
+    const bot = await request('/bots', { name, shell_name: 'Chat', agent_config: {} })
+    const [unbound] = await cloud.queryDatabase(
+      "SELECT JSON_TYPE(JSON_EXTRACT(json, '$.spec.modelRef')) AS modelRefType FROM kinds " +
+        "WHERE id = %s AND user_id = %s AND kind = 'Bot'",
+      [bot.id, user.id]
+    )
+    assert.ok(unbound, 'The unbound Bot was not persisted')
+    assert.ok([null, 'NULL'].includes(unbound.modelRefType), 'The Bot acquired a default Model')
+    const [models] = await cloud.queryDatabase(
+      "SELECT COUNT(*) AS total FROM kinds WHERE kind = 'Model' AND name = %s AND user_id = %s",
+      [`${name}-model`, user.id]
+    )
+    assert.equal(Number(models.total), 0, 'Bot creation created an empty private Model')
+    await request('/teams', {
+      name,
+      bots: [{ bot_id: bot.id, role: 'worker' }],
+      bind_mode: ['chat'],
+      namespace: 'default',
+      is_active: true,
+      requires_workspace: false,
+    })
+    // Seed the legacy persisted shape after verifying that the current writer
+    // can no longer produce it.
+    const modelName = `${name}-model`
+    const legacyModel = await cloud.executeDatabase(
+      `INSERT INTO kinds (user_id, kind, namespace, name, json, is_active, created_at, updated_at)
+       VALUES (%s, 'Model', 'default', %s, %s, 1, NOW(), NOW())`,
+      [
+        user.id,
+        modelName,
+        JSON.stringify({
+          apiVersion: 'agent.wecode.io/v1',
+          kind: 'Model',
+          metadata: { name: modelName, namespace: 'default' },
+          spec: { isCustomConfig: true, modelConfig: {} },
+        }),
+      ]
+    )
+    assert.equal(legacyModel.affected, 1, 'The historical Model fixture was not persisted')
+    await request(
+      `/bots/${bot.id}`,
+      { agent_config: { bind_model: modelName, bind_model_type: 'user' } },
+      cloud.authToken,
+      'PUT'
+    )
+    const before = await databaseCounts()
+    const response = await fetch(`${cloud.backendUrl}/api/v1/responses`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: `default#${name}`, input: CHAT_PROMPT, stream: true }),
+      signal: AbortSignal.timeout(uiTimeoutMs),
+    })
+    assert.equal(response.status, 400)
+    assert.match((await response.json()).detail, /specify model_id/)
+    assert.deepEqual(await databaseCounts(), before, 'An invalid default Model created a Task')
+    evidence.historicalDefault = {
+      rejected: response.status,
+      explicitResponseId: await verifyChat(`default#${name}#desktop-e2e-cloud-chat`),
+    }
+  }
+
+  async function verifyChat(model = `default#${TEAM}`) {
     const created = await request(
       '/v1/responses',
-      { model: `default#${TEAM}`, input: CHAT_PROMPT, background: true },
+      { model, input: CHAT_PROMPT, background: true },
       apiKey
     )
     // The shared environment's package mode dispatches asynchronously.
@@ -470,6 +533,7 @@ export function createDesktopScenario({
         const model = models.data.find(candidate => candidate.name === CLOUD_PUBLIC_MODEL_NAME)
         assert.ok(model, 'The real API model catalog did not expose the native model fixture')
         await verifyRejectedCreates(device.device_id, model.id)
+        await verifyHistoricalDefaultModel()
         const responseId = await verifyChat()
         await verifyRuntime(device.device_id, model.id)
         await verifyRouting(responseId)

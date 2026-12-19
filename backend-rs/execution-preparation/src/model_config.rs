@@ -310,10 +310,7 @@ pub fn extract_model_config(model_spec: &Value) -> Result<Map<String, Value>, Mo
         .get("modelConfig")
         .cloned()
         .unwrap_or(Value::Object(Map::new()));
-    let env = model_config
-        .get("env")
-        .filter(|value| is_non_empty_object(value))
-        .ok_or(ModelConfigError::NoEnv)?;
+    let env = model_env(&model_config).ok_or(ModelConfigError::NoEnv)?;
 
     let env_str = |key: &str| {
         env.get(key)
@@ -544,6 +541,12 @@ use brz_json::adapters::python_truthy as is_truthy;
 /// Whether `value` is a JSON object with at least one key.
 fn is_non_empty_object(value: &Value) -> bool {
     value.as_object().is_some_and(|map| !map.is_empty())
+}
+
+pub(crate) fn model_env(model_config: &Value) -> Option<&Value> {
+    model_config
+        .get("env")
+        .filter(|value| is_non_empty_object(value))
 }
 
 /// A `DEFAULT_HEADERS` value: an object, or a JSON string of an object.
