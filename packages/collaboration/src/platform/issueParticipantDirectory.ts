@@ -4,7 +4,11 @@
 import { createRequestCache } from '@wegent/chat-core/request-cache'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationGroup, CollaborationProject } from '../types'
-import { participantKey, type IssueParticipant } from './issueParticipants'
+import {
+  participantNameIndex,
+  participantKey,
+  type IssueParticipant,
+} from './issueParticipants'
 import type { IssueResourceInvitation } from './personalIssuesApi'
 import { marketPermissions } from './agentMarketModel'
 
@@ -15,23 +19,16 @@ export interface IssueResourceCandidate extends IssueParticipant {
 }
 
 export function identifyParticipants(people: IssueParticipant[]) {
-  const names = new Map<string, string>()
-  const duplicates = new Set<string>()
-  for (const person of people) {
-    const name = `${person.kind}:${person.name}`
-    const previous = names.get(name)
-    if (previous && previous !== person.key) duplicates.add(name)
-    names.set(name, person.key)
-  }
+  const { duplicate } = participantNameIndex(people)
   return (person: IssueParticipant) =>
-    duplicates.has(`${person.kind}:${person.name}`) ? { ...person, needsIdentifier: true } : person
+    duplicate(person) ? { ...person, needsIdentifier: true } : person
 }
 
 /** A picker and its assignee preview share the dialog's current permission scope. */
 export function createIssueDirectory(
   api: SharedWorkspaceApi | undefined,
   userId: number,
-  project?: Pick<CollaborationProject, 'id'>,
+  project?: Pick<CollaborationProject, 'id'>
 ) {
   const cache = createRequestCache()
   return {
@@ -70,13 +67,13 @@ async function listIssueResources(
   kind: IssueResourceInvitation['kind'],
   userId: number,
   project?: Pick<CollaborationProject, 'id'>,
-  groupId?: number,
+  groupId?: number
 ) {
   const candidates = new Map<string, IssueResourceCandidate>()
   const add = (
     id: number,
     name: string,
-    details: Partial<Pick<IssueResourceCandidate, 'group' | 'example' | 'fixedRouting'>>,
+    details: Partial<Pick<IssueResourceCandidate, 'group' | 'example' | 'fixedRouting'>>
   ) => {
     if (!Number.isSafeInteger(id) || id <= 0) return
     const key = participantKey({ kind, id })

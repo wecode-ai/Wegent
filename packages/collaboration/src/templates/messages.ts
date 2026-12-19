@@ -40,9 +40,19 @@ export const templateMessages = {
     export: '导出配置（YAML）',
     details: '查看模板',
     delete: '删除模板',
+    cloudVersion: '云端版本',
+    cloudDraftConflict:
+      '本机有同名草稿。请先移除草稿再使用云端版本。如需保留修改，可先另存为副本。',
+    discardDraft: '仅移除本机草稿',
+    deleteBoth: '删除草稿和云端模板',
+    deleteBothHint:
+      '“{name}”的本机草稿与云端版本有冲突。可以仅移除本机草稿，也可以同时删除两份。此操作不可撤销。',
+    deleteCloudHint: '删除“{name}”的云端版本？本机草稿会保留。删除后无法恢复云端版本。',
     deleteHint:
       '删除“{name}”？此操作不可撤销，不会影响已创建的项目和智能体。已同步的模板将同时从账号和本机移除。',
     deleteConnectionRequired: '请连接云端后删除已同步的模板。',
+    deletePendingSync: '上次上传结果尚未确认，草稿已保留。请联网重试同步后再删除。',
+    deleteChanged: '模板已变更，未删除。请返回列表，核对最新内容后再删除。',
     createFromTemplate: '从模板创建',
     clearSelection: '移除模板',
     configureSelection: '配置协作成员',
@@ -84,6 +94,14 @@ export const templateMessages = {
     published: '模板已发布',
     importTitle: '导入协作模板',
     importHint: '打开共享的 YAML，预览后保存到“我的模板”。',
+    repairTitle: '修正模板筛选条件',
+    repairHint:
+      '请修改 taskAssignment 中的筛选条件。标签最多 32 个字符，首尾不能有空格。优先级可填 urgent、high、medium、low 或 none。请保留原有 metadata。',
+    repairSave: '保存修改',
+    repairVersion: '此模板已同步，请将 spec.version 改为新版本号后再保存。',
+    repairCopy: '修正后会保存为个人副本，原模板保持不变。',
+    saveCopy: '另存为个人副本',
+    saveCopyHint: '可修改 YAML 后另存为新模板。本地草稿和云端原模板都会保留。',
     file: '选择 YAML 文件',
     preview: '模板预览',
     invalid: '模板格式不正确，请检查配置内容。',
@@ -92,7 +110,11 @@ export const templateMessages = {
     retry: '重试',
     more: '加载更多',
     failed: '操作未完成，请检查连接后重试。',
+    storageFull: '本机存储空间不足，未能保存模板。请释放空间后重试。',
     syncConflict: '模板尚未同步。请检查冲突，或另存为副本。',
+    syncFailed: '暂时无法同步模板，请稍后重试。',
+    syncStorageFailed: '无法在本机保存同步进度。草稿已保留，请检查存储空间后重试。',
+    syncUnauthorized: '草稿已保存在本机，请重新登录后再同步。',
     bindingsTitle: '确认协作配置',
     bindingsHint: '请确认每个角色的分工和成员。',
     embeddedAgents: '应用时自动创建模板智能体。模板不包含设备和模型的使用授权。',
@@ -128,6 +150,8 @@ export const templateMessages = {
     duplicateGroup: '项目中已有这个分工名称，请换一个名称。',
     existingHint:
       '项目已有 Leader 时保留原有层级。可选择已有智能体，或在项目 Leader 下新建智能体。同名智能体不会自动合并。',
+    externalBoardDraft:
+      '本地项目使用 GitHub、GitLab 或钉钉多维表格看板时，无法启用事项事件规则。模板中的新事项分配规则会保存为停用草稿。',
     selected: '已选择模板',
     projectTemplates: '项目模板',
     configuration: '配置共享',
@@ -178,9 +202,22 @@ export const templateMessages = {
     export: 'Export configuration (YAML)',
     details: 'View template',
     delete: 'Delete template',
+    cloudVersion: 'Cloud version',
+    cloudDraftConflict:
+      'Remove the conflicting local draft before using the cloud version. Save a copy first to keep your edits.',
+    discardDraft: 'Remove local draft only',
+    deleteBoth: 'Delete both',
+    deleteBothHint:
+      'Your local draft of “{name}” conflicts with the cloud version. You can remove just the draft or delete both versions. This cannot be undone.',
+    deleteCloudHint:
+      'Delete the cloud version of “{name}”? Your local draft will be kept. This cannot be undone.',
     deleteHint:
       'Delete “{name}”? This cannot be undone. Existing projects and agents are not affected. Synced templates will be removed from your account and this device.',
     deleteConnectionRequired: 'Connect to delete a synced template.',
+    deletePendingSync:
+      'The last upload is unconfirmed. Your draft was kept. Reconnect and retry sync before deleting it.',
+    deleteChanged:
+      'The template changed and was kept. Review the latest version in the list before deleting it.',
     createFromTemplate: 'Create from template',
     clearSelection: 'Remove template',
     configureSelection: 'Configure collaborators',
@@ -222,6 +259,15 @@ export const templateMessages = {
     published: 'Template published',
     importTitle: 'Import collaboration template',
     importHint: 'Open a shared YAML file, preview it, then save to My templates.',
+    repairTitle: 'Update template filters',
+    repairHint:
+      'Edit the filters in taskAssignment. Tags can have up to 32 characters with no surrounding whitespace. Use urgent, high, medium, low or none for priority. Keep the original metadata.',
+    repairSave: 'Save changes',
+    repairVersion: 'This template is synced. Change spec.version to a new version before saving.',
+    repairCopy: 'Saving creates a personal copy and leaves the original unchanged.',
+    saveCopy: 'Save a personal copy',
+    saveCopyHint:
+      'Edit the YAML and save a new template. Your local draft and the cloud original will stay unchanged.',
     file: 'Choose YAML file',
     preview: 'Template preview',
     invalid: 'Invalid template. Please check the configuration.',
@@ -230,7 +276,12 @@ export const templateMessages = {
     retry: 'Retry',
     more: 'Load more',
     failed: 'The operation could not finish. Check your connection and try again.',
+    storageFull: 'Could not save the template. Free up local storage and try again.',
     syncConflict: 'Template not synced. Resolve the conflict or save a copy.',
+    syncFailed: 'Could not sync this template. Try again later.',
+    syncStorageFailed:
+      'Could not save sync progress. Your drafts are saved locally. Check storage and try again.',
+    syncUnauthorized: 'Your drafts are saved locally. Sign in again to sync them.',
     embeddedAgents:
       'Applying the template creates its agents. Device and model permissions are not included.',
     agentsCount: 'Agents to create and bind to roles: {count}.',
@@ -258,7 +309,7 @@ export const templateMessages = {
     unsupportedAgent:
       'This Agent runtime or multi-Bot configuration cannot be fully represented in a template. Adjust the Agent configuration first.',
     unavailableAgent:
-      'Cannot read a group Agent definition. Check its availability and your access.',
+      'Cannot read the Agent configuration. Check its availability and your access.',
     unsupportedPolicy:
       'Cloud groups cannot preserve the template execution settings. Apply it directly to a project instead.',
     autoCreate: 'Created automatically',
@@ -275,6 +326,8 @@ export const templateMessages = {
     duplicateGroup: 'A workflow already uses this name. Choose another name.',
     existingHint:
       'The project keeps its existing lead. Choose an existing agent or create one under the lead. Matching names do not merge agents.',
+    externalBoardDraft:
+      'Local projects using GitHub, GitLab or DingTalk AI Table cannot enable issue event rules. The template saves the new issue assignment rule as a disabled draft.',
     selected: 'Template selected',
     projectTemplates: 'Project templates',
     configuration: 'Configuration sharing',
@@ -293,6 +346,8 @@ export const templateMessages = {
 export function templateFailureMessage(error: unknown, locale: 'zh-CN' | 'en'): string {
   const code = error instanceof Error ? error.message : ''
   const m = templateMessages[locale]
+  if (typeof error === 'object' && error && 'name' in error && error.name === 'QuotaExceededError')
+    return m.storageFull
   if (code === 'template_model_default_unavailable') return m.defaultModelRequired
   if (code === 'template_model_selection_required') return m.acpModelSelectionRequired
   if (code === 'template_model_unavailable') return m.modelUnavailable

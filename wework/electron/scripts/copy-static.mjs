@@ -7,11 +7,25 @@ import { fileURLToPath } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // Sandboxed preloads cannot require adjacent modules. Bundle only the client and its pure helpers.
 const annotationLocales = {}
+const feedback = JSON.parse(
+  await readFile(resolve(root, '../../shared/rust/protocol/src/feedback.json'), 'utf8')
+)
+const reviewLabels = new Set([
+  ...Object.keys(feedback.profiles).map(id => 'assistant_schedule_native_profile_' + id),
+  ...Object.keys(feedback.messages.review.title).map(
+    id => 'assistant_schedule_native_locale_' + id
+  ),
+])
 // Native decisions consume the same immutable translations as the workbench.
 for (const language of ['en', 'zh-CN']) {
   const { workbench } = JSON.parse(
     await readFile(resolve(root, `../src/i18n/locales/${language}/common.json`), 'utf8')
   )
+  for (const key of reviewLabels) {
+    if (typeof workbench[key] !== 'string' || !workbench[key].trim()) {
+      throw new Error(`Missing ${language} review label for ${key}`)
+    }
+  }
   const labels = {}
   for (const [key, value] of Object.entries(workbench)) {
     if (key.startsWith('browser_editor_')) labels[key.slice('browser_editor_'.length)] = value
@@ -25,6 +39,8 @@ for (const language of ['en', 'zh-CN']) {
         key.startsWith('browser_ext_') ||
         key.startsWith('browser_perm_') ||
         key.startsWith('browser_device_request_') ||
+        (key.startsWith('assistant_schedule_native_') &&
+          (!/^assistant_schedule_native_(profile|locale)_/.test(key) || reviewLabels.has(key))) ||
         key.startsWith('core_dsh_plugins_') ||
         key.startsWith('feedback_submit_native_') ||
         key.startsWith('component_cache_') ||

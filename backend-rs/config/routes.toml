@@ -1504,6 +1504,10 @@ methods = ["POST"]
 path = "/api/v1/cloud-projects/:project_id/loop-items/:item_id/assign"
 
 [[routes]]
+methods = ["POST"]
+path = "/api/v1/cloud-projects/:project_id/loop-items/:item_id/feedback-classification"
+
+[[routes]]
 methods = ["GET"]
 path = "/api/v1/cloud-projects/:project_id/task-attachments"
 

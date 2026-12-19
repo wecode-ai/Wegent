@@ -12,8 +12,10 @@ import type {
   TemplateRoleAssignments,
   TemplateGroup,
 } from './types'
-import { isTagNameTooLong } from '../tagging'
+import { isTagNameTooLong, MAX_TAG_LENGTH } from '../tagging'
+import { boardPriorities } from '../project-board/projectBoardSorting'
 import { defaultBoardViewId } from '../project-board/projectBoardViews'
+import { selectTemplateAgents } from './agentSelection'
 
 const MAX_FILE_BYTES = 1024 * 1024
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/
@@ -45,6 +47,65 @@ function array(value: unknown, path: string, max: number): unknown[] {
 
 function unique(values: string[], path: string): void {
   if (new Set(values).size !== values.length) throw new Error(path)
+}
+
+const assignmentFilters = ['tags', 'priorities', 'sources'] as const
+type AssignmentFilter = (typeof assignmentFilters)[number]
+
+/** Only issue filters travel between projects. Live bindings never enter the template. */
+export function portableAssignmentFilters(config: Record<string, unknown> = {}) {
+  const filters: Record<string, unknown> = {}
+  for (const field of assignmentFilters) {
+    if (config?.[field] !== undefined) filters[field] = config[field]
+  }
+  return filters
+}
+
+function validAssignmentFilter(field: AssignmentFilter, item: unknown): item is string {
+  // Match Rust str::trim and reject unpaired surrogates before sending JSON to the executor.
+  if (typeof item !== 'string' || !/\P{White_Space}/u.test(item) || /\p{Surrogate}/u.test(item))
+    return false
+  if (field === 'tags')
+    return (
+      !/^\p{White_Space}|\p{White_Space}$/u.test(item) && Array.from(item).length <= MAX_TAG_LENGTH
+    )
+  if (field === 'priorities') return boardPriorities.some(priority => priority === item)
+  return Array.from(item).length <= 100
+}
+
+export function templateNeedsRepair(document: CollaborationTemplate): boolean {
+  const assignment = document.spec.resources.collaboration.project.taskAssignment
+  return assignmentFilters.some(field =>
+    assignment?.[field]?.some(item => !validAssignmentFilter(field, item))
+  )
+}
+
+export function validateTemplateAssignment(value: unknown, groups: TemplateGroup[]) {
+  return parseTemplateAssignment(value, groups, false)
+}
+
+function parseTemplateAssignment(value: unknown, groups: TemplateGroup[], stored: boolean) {
+  const assignment = object(value, 'project.taskAssignment', [
+    'enabled',
+    'groupKey',
+    ...assignmentFilters,
+  ])
+  if (typeof assignment.enabled !== 'boolean') throw new Error('project.taskAssignment.enabled')
+  const groupKey = key(assignment.groupKey, 'project.taskAssignment.groupKey')
+  if (!groups.some(group => group.key === groupKey))
+    throw new Error('project.taskAssignment.groupKey')
+  const filters: Partial<Record<AssignmentFilter, string[]>> = {}
+  for (const field of assignmentFilters) {
+    if (assignment[field] === undefined) continue
+    const path = `project.taskAssignment.${field}`
+    filters[field] = Array.from(array(assignment[field], path, 100), item => {
+      if (validAssignmentFilter(field, item)) return item
+      // Before sources were supported, stored tags and priorities were nonblank strings.
+      if (stored && assignment.sources === undefined) return text(item, path, true, 100)
+      throw new Error(path)
+    })
+  }
+  return { enabled: assignment.enabled, groupKey, ...filters }
 }
 
 function group(value: unknown, index: number): TemplateGroup {
@@ -138,8 +199,17 @@ function group(value: unknown, index: number): TemplateGroup {
   }
 }
 
-/** Whitelist the portable schema: credentials, ownership and live bindings are rejected. */
 export function validateTemplate(value: unknown): CollaborationTemplate {
+  return parseTemplate(value, false)
+}
+
+/** Read older filters verbatim for repair. Imports, exports and application stay strict. */
+export function validateStoredTemplate(value: unknown): CollaborationTemplate {
+  return parseTemplate(value, true)
+}
+
+/** Whitelist the portable schema: credentials, ownership and live bindings are rejected. */
+function parseTemplate(value: unknown, stored: boolean): CollaborationTemplate {
   const root = object(value, 'document', ['apiVersion', 'kind', 'metadata', 'spec'])
   if (root.apiVersion !== 'agent.wecode.io/v1' || root.kind !== 'Template')
     throw new Error('apiVersion/kind')
@@ -244,25 +314,7 @@ export function validateTemplate(value: unknown): CollaborationTemplate {
   const settings: Partial<CollaborationTemplate['spec']['resources']['collaboration']['project']> =
     {}
   if (project.taskAssignment !== undefined) {
-    const assignment = object(project.taskAssignment, 'project.taskAssignment', [
-      'enabled',
-      'groupKey',
-      'tags',
-      'priorities',
-    ])
-    if (typeof assignment.enabled !== 'boolean') throw new Error('project.taskAssignment.enabled')
-    const groupKey = key(assignment.groupKey, 'project.taskAssignment.groupKey')
-    if (!groups.some(group => group.key === groupKey))
-      throw new Error('project.taskAssignment.groupKey')
-    settings.taskAssignment = { enabled: assignment.enabled, groupKey }
-    for (const field of ['tags', 'priorities'] as const) {
-      if (assignment[field] !== undefined)
-        settings.taskAssignment[field] = array(
-          assignment[field],
-          `project.taskAssignment.${field}`,
-          100
-        ).map(value => text(value, `project.taskAssignment.${field}`, true, 100))
-    }
+    settings.taskAssignment = parseTemplateAssignment(project.taskAssignment, groups, stored)
   }
   if (project.board !== undefined) {
     const board = object(project.board, 'project.board', ['name', 'tags'])
@@ -328,16 +380,19 @@ export function bindTemplate(
   return document.spec.resources.collaboration.groups.map(group => {
     const selected = bindings[group.key] ?? {}
     if (group.roles.some(role => !selected[role.key])) throw new Error('unbound_roles')
-    const leader = { ...selected[group.leaderRole], responsibility: '' }
+    const leader = { ...selected[group.leaderRole] }
     const memberKey = (member: CollaborationGroupMember) => `${member.kind}:${member.id}`
     const members = new Map<string, CollaborationGroupMember>([[memberKey(leader), leader]])
     for (const role of group.roles) {
+      if (role.key === group.leaderRole) {
+        leader.responsibility = role.responsibility
+        continue
+      }
       const participant = selected[role.key]
-      if (role.key !== group.leaderRole && memberKey(participant) === memberKey(leader))
-        throw new Error('leader_executor')
-      if (role.key === group.leaderRole) continue
-      const existing = members.get(memberKey(participant))
-      members.set(memberKey(participant), {
+      const identity = memberKey(participant)
+      const existing = members.get(identity)
+      if (existing === leader) throw new Error('leader_executor')
+      members.set(identity, {
         ...participant,
         responsibility: [existing?.responsibility, role.responsibility].filter(Boolean).join('\n'),
       })
@@ -380,28 +435,25 @@ export function templateFromProject(
   locale: CollaborationLocale = 'en',
   projectAgents: WorkspaceProjectAgent[] = []
 ): CollaborationTemplate {
-  const used = new Set(
-    groups
-      .flatMap(group => [group.leader, ...group.members])
-      .filter(member => member.kind === 'agent')
-      .map(member => member.id)
+  const { selected, resolve } = selectTemplateAgents(projectAgents, groups)
+  const portable = new Map(
+    selected.map((agent, index) => [
+      agent.id,
+      {
+        key: `agent-${index + 1}`,
+        name: agent.name,
+        runtime: agent.runtime,
+        systemPrompt: agent.systemPrompt ?? '',
+        ...(agent.executionMode ? { executionMode: agent.executionMode } : {}),
+        ...(agent.workspacePolicy ? { workspacePolicy: agent.workspacePolicy } : {}),
+        ...(agent.maxConcurrentExecutions
+          ? { maxConcurrentExecutions: agent.maxConcurrentExecutions }
+          : {}),
+        capabilityDescription:
+          typeof agent.capabilityDescription === 'string' ? agent.capabilityDescription : '',
+      },
+    ])
   )
-  const portable = projectAgents
-    .filter(agent => used.has(String(agent.team_id ?? agent.id)))
-    .map((agent, index) => ({
-      id: String(agent.team_id ?? agent.id),
-      key: `agent-${index + 1}`,
-      name: agent.name,
-      runtime: agent.runtime,
-      systemPrompt: agent.systemPrompt ?? '',
-      ...(agent.executionMode ? { executionMode: agent.executionMode } : {}),
-      ...(agent.workspacePolicy ? { workspacePolicy: agent.workspacePolicy } : {}),
-      ...(agent.maxConcurrentExecutions
-        ? { maxConcurrentExecutions: agent.maxConcurrentExecutions }
-        : {}),
-      capabilityDescription:
-        typeof agent.capabilityDescription === 'string' ? agent.capabilityDescription : '',
-    }))
   const converted = groups.map((group, index): TemplateGroup => {
     const participants = [
       group.leader,
@@ -423,15 +475,15 @@ export function templateFromProject(
       instructions: group.instructions ?? '',
       leaderRole: 'role-0',
       roles: participants.map((member, index) => {
-        const agent =
-          member.kind === 'agent' ? portable.find(agent => agent.id === member.id) : undefined
+        const binding = member.kind === 'agent' ? resolve(group, member.id) : undefined
+        const agent = binding && portable.get(binding.id)
         return {
           key: `role-${index}`,
           name:
             agent?.name ??
             (index === 0
               ? locale === 'zh-CN'
-                ? '小组负责人'
+                ? '负责人'
                 : 'Coordinator'
               : locale === 'zh-CN'
                 ? `协作成员 ${index}`
@@ -493,18 +545,13 @@ export function templateFromProject(
                   taskAssignment: {
                     enabled: rule.enabled,
                     groupKey: converted[targetIndex].key,
-                    ...(Array.isArray(rule.eventConfig?.tags)
-                      ? { tags: rule.eventConfig.tags }
-                      : {}),
-                    ...(Array.isArray(rule.eventConfig?.priorities)
-                      ? { priorities: rule.eventConfig.priorities }
-                      : {}),
+                    ...portableAssignmentFilters(rule.eventConfig),
                   },
                 }
               : {}),
             ...(board ? { board } : {}),
           },
-          ...(portable.length ? { agents: portable.map(({ id: _, ...agent }) => agent) } : {}),
+          ...(portable.size ? { agents: [...portable.values()] } : {}),
           groups: converted,
         },
       },

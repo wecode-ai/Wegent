@@ -30,17 +30,37 @@ impl Catalog {
     }
 }
 
-// Only the two context-independent catalogs can share an encoded result. The
+// Only context-independent catalogs can share an encoded result. The
 // authenticated request still determines visibility and supplies the RPC ID.
 enum ToolList {
     Shared(&'static Catalog),
     Scoped(Vec<Value>),
 }
 
+fn delegated_space_tool(tool: &Value) -> Value {
+    let mut scoped = tool.clone();
+    if scoped["name"] == "assign_board_item" {
+        scoped["description"]=json!("Assign an Issue to an allowed member or agent. Use the assignee IDs returned by get_assignment_candidates.");
+        if let Some(properties) = scoped["inputSchema"]["properties"].as_object_mut() {
+            properties.remove("with_collaborators");
+            properties.remove("assignment_id");
+        }
+    }
+    scoped
+}
+
 fn select(context: &SpaceMcpRequestContext) -> ToolList {
     static CONTROL: LazyLock<Catalog> =
         LazyLock::new(|| Catalog::new(crate::workbench_control::tools()));
     static SPACE: LazyLock<Catalog> = LazyLock::new(|| Catalog::new(tools()));
+    static LIMITED_TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
+        tools()
+            .iter()
+            .filter(|tool| !project_config::handles(tool["name"].as_str().unwrap()))
+            .map(delegated_space_tool)
+            .collect()
+    });
+    static LIMITED: LazyLock<Catalog> = LazyLock::new(|| Catalog::new(&LIMITED_TOOLS));
     match context.surface {
         WeworkMcpSurface::StandIn => ToolList::Scoped(stand_in::tools(context)),
         WeworkMcpSurface::Control => ToolList::Shared(&CONTROL),
@@ -51,19 +71,30 @@ fn select(context: &SpaceMcpRequestContext) -> ToolList {
                 .cloned()
                 .collect(),
         ),
-        WeworkMcpSurface::ProjectSpace if is_role_bound(context.grant()) => ToolList::Scoped(
-            tools()
-                .iter()
-                .filter(|tool| {
-                    tool["name"]
-                        .as_str()
-                        .and_then(board_tool_category)
-                        .is_some_and(|category| grant_allows(context.grant(), category))
-                })
-                .cloned()
-                .collect(),
-        ),
-        WeworkMcpSurface::ProjectSpace => ToolList::Shared(&SPACE),
+        WeworkMcpSurface::ProjectSpace
+            if is_role_bound(context.grant()) || feedback::available(context) =>
+        {
+            ToolList::Scoped(
+                LIMITED_TOOLS
+                    .iter()
+                    .filter(|tool| {
+                        if !is_role_bound(context.grant()) {
+                            return true;
+                        }
+                        tool["name"]
+                            .as_str()
+                            .and_then(board_tool_category)
+                            .is_some_and(|category| grant_allows(context.grant(), category))
+                    })
+                    .cloned()
+                    .chain(feedback::available(context).then(|| feedback::tool(context)))
+                    .collect(),
+            )
+        }
+        WeworkMcpSurface::ProjectSpace if project_config::allowed(context) => {
+            ToolList::Shared(&SPACE)
+        }
+        WeworkMcpSurface::ProjectSpace => ToolList::Shared(&LIMITED),
     }
 }
 

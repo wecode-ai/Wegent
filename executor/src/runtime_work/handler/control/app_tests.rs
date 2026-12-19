@@ -1,7 +1,10 @@
-use super::tests::{context, seed, EnvGuard};
+use super::tests::{context_for_device, seed, EnvGuard};
 use super::*;
 use crate::task_runtime::mcp::{handle_request_with_context, SpaceMcpRequestContext};
 use crate::task_runtime::{LocalTaskStore, TaskRuntime};
+
+// Interaction tests resolve their handler through the process-wide device registry.
+const DEVICE: &str = "control-interaction-test-device";
 
 async fn rpc(
     runtime: &TaskRuntime,
@@ -57,7 +60,7 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
             let _sidebar_home = EnvGuard::set("CODEX_HOME", root.path().to_str().unwrap());
             let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", root.path().to_str().unwrap());
             let _claude_home = EnvGuard::set("WEGENT_CLAUDE_HOME", root.path().to_str().unwrap());
-            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            let handler = RuntimeWorkRpcHandler::new(DEVICE, "/bin/false");
             seed(&handler, "caller");
             let mut target = seed(&handler, "candidate");
             target.thread_id = None;
@@ -65,7 +68,7 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
             let runtime =
                 TaskRuntime::new(LocalTaskStore::open(root.path().join("contracts.sqlite")).unwrap())
                     .unwrap();
-            let context = SpaceMcpRequestContext::control(context("caller"));
+            let context = SpaceMcpRequestContext::control(context_for_device(DEVICE, "caller"));
             let discovered = tool(&runtime, &context, "list_capabilities", json!({})).await;
             let definitions = discovered["capabilities"].as_array().unwrap();
             let names: Vec<_> = definitions
@@ -107,8 +110,8 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
                 }
             }
             let current = tool(&runtime, &context, "get_control_context", json!({})).await;
-            assert_eq!(current["device_id"], "control-test-device");
-            let address = json!({"conversation_id":crate::workbench_control::conversation_id("control-test-device","candidate")});
+            assert_eq!(current["device_id"], DEVICE);
+            let address = json!({"conversation_id":crate::workbench_control::conversation_id(DEVICE,"candidate")});
             let renamed = tool(
                 &runtime,
                 &context,
@@ -172,7 +175,7 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
             let goal = tool(&runtime, &context, "get_conversation_goal", address.clone()).await;
             assert!(goal["goal"].is_null());
             tool(&runtime, &context, "clear_conversation_goal", address).await;
-            let reloaded = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            let reloaded = RuntimeWorkRpcHandler::new(DEVICE, "/bin/false");
             assert_eq!(
                 reloaded.store.get_task("candidate").unwrap().title,
                 "Selectable candidate"
@@ -190,11 +193,11 @@ fn generated_interaction_uses_existing_operations_and_real_persistence() {
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());
-            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            let handler = RuntimeWorkRpcHandler::new(DEVICE, "/bin/false");
             seed(&handler, "app-caller");
             let runtime =
                 TaskRuntime::new(LocalTaskStore::open(root.path().join("app.sqlite")).unwrap()).unwrap();
-            let context = SpaceMcpRequestContext::control(context("app-caller"));
+            let context = SpaceMcpRequestContext::control(context_for_device(DEVICE, "app-caller"));
             let initialized = rpc(&runtime, &context, "initialize", json!({})).await;
             assert!(initialized["result"]["capabilities"]["resources"].is_object());
             assert_eq!(
@@ -307,7 +310,7 @@ fn generated_interaction_uses_existing_operations_and_real_persistence() {
             .await;
             assert_eq!(enabled["automation"]["enabled"], true);
             assert!(enabled["automation"]["nextRunAt"].is_string());
-            let reloaded = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            let reloaded = RuntimeWorkRpcHandler::new(DEVICE, "/bin/false");
             assert_eq!(
                 reloaded.automation_store.get(id).unwrap().name,
                 "Edited in app"
@@ -337,7 +340,7 @@ async fn generated_interaction_resources_do_not_cross_mcp_surfaces_or_accept_arb
     let root = tempfile::tempdir().unwrap();
     let runtime =
         TaskRuntime::new(LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap()).unwrap();
-    let personal = SpaceMcpRequestContext::control(context("source"));
+    let personal = SpaceMcpRequestContext::control(context_for_device(DEVICE, "source"));
     for uri in [
         "file:///etc/passwd",
         "ui://wework-control/../interaction.html",
@@ -389,7 +392,7 @@ fn generated_interaction_restore_uses_native_unarchive_and_preserves_failures() 
             fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
             let (event_tx, mut event_rx) = broadcast::channel(8);
             let handler = RuntimeWorkRpcHandler::with_event_sender(
-                "control-test-device",
+                DEVICE,
                 binary.to_str().unwrap(),
                 event_tx,
             );
@@ -404,12 +407,12 @@ fn generated_interaction_restore_uses_native_unarchive_and_preserves_failures() 
                 }
                 handler.store.upsert_task(link);
             }
-            let context = context("caller");
+            let context = context_for_device(DEVICE, "caller");
             let args = |device: &str, task: &str| json!({"conversation_id":crate::workbench_control::conversation_id(device,task)});
             let restored = crate::workbench_control::call(
                 &context,
                 "unarchive_conversation",
-                args("control-test-device", "archived"),
+                args(DEVICE, "archived"),
             )
             .await;
             assert_eq!(restored["isError"], false, "{restored}");
@@ -423,7 +426,7 @@ fn generated_interaction_restore_uses_native_unarchive_and_preserves_failures() 
                 .unwrap();
             assert_eq!(changed["payload"]["taskId"], "archived");
             assert_eq!(changed["payload"]["data"]["archived"], false);
-            let reloaded = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            let reloaded = RuntimeWorkRpcHandler::new(DEVICE, "/bin/false");
             let link = reloaded.store.get_task("archived").unwrap();
             assert_eq!(link.status, "active");
             assert!(link.continuable);
@@ -433,7 +436,7 @@ fn generated_interaction_restore_uses_native_unarchive_and_preserves_failures() 
                 .control_operation(
                     &context,
                     "unarchive_conversation",
-                    args("control-test-device", "rejected"),
+                    args(DEVICE, "rejected"),
                 )
                 .await
                 .unwrap();
@@ -446,7 +449,7 @@ fn generated_interaction_restore_uses_native_unarchive_and_preserves_failures() 
             assert!(!std::iter::from_fn(|| event_rx.try_recv().ok())
                 .any(|event| event["event"] == "runtime.work.changed"));
             for (device, task, code) in [
-                ("control-test-device", "restricted", "permission_denied"),
+                (DEVICE, "restricted", "permission_denied"),
                 ("other-device", "archived", "wrong_device"),
             ] {
                 let error = handler

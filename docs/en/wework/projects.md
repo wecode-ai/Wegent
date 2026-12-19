@@ -88,8 +88,8 @@ Select a card under **I maintain** to edit an agent. Creation and editing share 
 
 - In **Basic profile**, enter a name, category and public description. Owners can also configure instructions, skills and tools. New agents have no fixed device or model. You can offer resources separately to each recipient. After saving, select **Delegate work** if available.
 - Expand **Skills and tools** and select **Bind to Agent**. Under **MCP services**, select **Add service** and enter a name and HTTP or HTTPS URL. To add several services, choose **JSON configuration**. Select **Apply** and save the agent. Edit or remove existing services individually.
-- Open the agent details and select **Manage → Assistants**. This agent leads the work and appears at the root of the tree. It can work alone or delegate parts of an issue to assistants before delivering the result. If the agent has no project or existing workspace binding, select **Invite to project** and choose a project you manage. Then configure the collaborators for that project on the agent page.
-- If you can manage roles, select **Add role**. Enter a **Role name** and **Deliverables**. Choose a colleague or another agent as the default assignee, or keep **Assign in project**. Select **Save role** to apply the change. Confirming removal also clears related stage assignments.
+- Open the agent details and select **Manage → Assistants**. This agent leads the work and appears at the root of the tree. It can work alone or delegate parts of an issue to collaborators before delivering the result. If the agent has no project or existing workspace binding, select **Invite to project** and choose a project you manage. Then configure the collaborators for that project on the agent page.
+- If you can manage roles, select **Add collaborator** under **Collaborators**. Enter a **Role name** and **Deliverables**. Choose a colleague or another agent as the default assignee, or keep **Unassigned**. Select **Add collaborator** for a new role or **Save role** when editing one. Confirming removal also clears related stage assignments.
 - **Projects and versions** shows linked workspaces and the current version. If authorized, you can also invite the agent to a project here.
 
 ### Give someone access or add a maintainer
@@ -181,6 +181,8 @@ When supported for a cloud group, use the create action under **Group settings �
 Credentials are shown only this time. Do not put their values in chat, documents or screenshots; retain them through your organization's secure process before closing. Removing a public group environment revokes its credentials. Registration does not prove the process started, and cloud connection status does not establish Runner availability.
 
 ## Collaboration templates and configuration sharing
+
+See [Develop Wework with Wework](./self-iteration.md) for an example of product, engineering, testing and analytics agents handling feedback, verifying changes and following PRs.
 
 <a id="collaboration-template-models"></a>
 
@@ -407,7 +409,7 @@ Expand **Advanced settings** to edit the description or task source; the collaps
 
 ### Create a cloud collaboration project from a template
 
-Choose **Discover templates** when creating a project. In **Configure collaborators**, review the lead agent and the assistants beneath it. Applying the template adds the lead agent with its assigned roles. Use **Add collaborators** to add people or agents. Changing template roles preserves collaborators you added manually.
+When creating a project, select **Discover**, choose a template and select **View template → Use template**. Review the lead agent and collaborators in **Confirm collaboration setup**. To reopen it from the project form, select **Configure collaborators**. Applying the template adds the lead agent with its assigned roles. Use **Add collaborators** to add people or agents. Changing template roles preserves collaborators you added manually.
 
 **Runtime (optional)** starts collapsed below collaborators. It lists online, usable devices; selecting one shares it with the parent group and grants it to the project. Creating a project or importing a template does not require a device or model. You may retry a failed inventory load or configure it later.
 
@@ -611,13 +613,13 @@ Open **Project settings → Project members** to check the device and model for 
 
 When you switch settings pages in the same project, unsaved drafts on visited pages are retained, including project details, repositories and setup steps. Switching does not save changes or run setup commands. Save on the relevant page before leaving project settings, switching projects or reloading the app.
 
-On the **Agents** page, open **All projects** and select a project. Under **Project agents**, find the lead agent and select **Add role** to assign assistants or **Edit roles** to change existing responsibilities. Expand the rows for members, rules, execution requirements and sharing to edit them. Select **Discard changes** to restore the saved settings or **Save** to submit changes.
+On the **Agents** page, open **All projects** and select a project. Under **Project agents**, find the lead agent and select **Add collaborator** to set up roles or **Edit roles** to change existing responsibilities. Expand the rows for members, rules, execution requirements and sharing to edit them. Select **Discard changes** to restore the saved settings or **Save** to submit changes.
 
 Reference stages have a **Stage description** and an **Executor**. Selecting **Back to agents** with unsaved changes offers **Continue editing** or **Discard and return**. Sharing uses the last saved version. Save first to include recent changes.
 
 Use the back button at the top left of the invitation page to return to the previous page. With the search box empty, you can also press Esc. Project dialogs for assigning roles and configuring automatic rules keep Tab / Shift+Tab inside the active dialog. Escape closes the topmost layer and focus returns to its trigger. Deleting an automatic rule requires confirmation. Canceling preserves it. Users without project management access can inspect rules through a read-only editor.
 
-Under **Project settings → Automatic processing**, choose **Agent** and select the agent responsible for the issue. If it has assistants, the lead coordinates their work. Each agent uses its own run settings. In the processing-target list, use arrow keys or Home / End to move focus and Enter to confirm. Escape closes the list and returns focus to its trigger. When the server rejects a Cron expression, the editor preserves the draft, opens advanced settings and focuses the invalid field. Correct the expression and save again.
+Under **Project settings → Automatic processing**, choose **Agent** and select the agent responsible for the issue. For an agent with collaborators, choose **Run alone** to assign only that agent or **Run with collaborators** to let the lead coordinate the work. Each agent uses its own run settings. In the processing-target list, use arrow keys or Home / End to move focus and Enter to confirm. Escape closes the list and returns focus to its trigger. When the server rejects a Cron expression, the editor preserves the draft, opens advanced settings and focuses the invalid field. Correct the expression and save again.
 
 In narrow windows, **Collaboration navigation** above project settings expands Home, projects and the other collaboration entries. Selecting a location collapses it again to leave room for configuration.
 

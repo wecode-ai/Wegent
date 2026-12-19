@@ -145,6 +145,10 @@ shared_protocol="${warmup_all_false/docker=false/docker=true}"
 shared_protocol="${shared_protocol/wework_target=false/wework_target=true}"
 assert_warmup_case "Shared protocol warms runtime images and desktop sidecar" "$shared_protocol" \
   "shared/protocol/runtime_task_create_request_v2.schema.json"
+for template in shared/data/collaboration-templates.json shared/data/collaboration-templates.en.json; do
+  assert_warmup_case "Embedded collaboration templates warm desktop, Executor and Web: $template" \
+    "${shared_protocol/node=false/node=true}" "$template"
+done
 
 shared_rust="${executor_lock/backend_rs_rust=false/backend_rs_rust=true}"
 assert_warmup_case "Shared Rust warms both runtimes" "$shared_rust" \
@@ -155,11 +159,15 @@ fi
 
 if ! ruby - "$workflow_dir" "$script_dir/../.." <<'RUBY'
 workflow_dir, root = ARGV
+templates = %w[shared/data/collaboration-templates.json shared/data/collaboration-templates.en.json]
 ['ci-cache-warmup.yml', 'wework-e2e.yml', 'e2e-tests.yml'].each do |name|
   File.read(File.join(workflow_dir, name)).scan(/hashFiles\([^)]*\)/).each do |expression|
     next unless expression.include?("'executor/src/")
     abort "#{name} omits vendored Executor dependencies from its source digest" unless expression.include?("'executor/vendor/**'")
     abort "#{name} omits shared Executor protocols from its source digest" unless expression.include?("'shared/protocol/**'")
+    templates.each do |path|
+      abort "#{name} omits #{path} from its Executor source digest" unless expression.include?("'#{path}'")
+    end
   end
 end
 [
@@ -173,9 +181,14 @@ end
   build = lines.index { |line| line.include?('cargo build') }
   abort "#{name} must copy Executor dependencies before compiling" unless copy && build && copy < build
   source = lines.index { |line| line.start_with?('COPY executor/src ') }
-  protocol = lines.index { |line| line.start_with?('COPY shared/protocol ') }
   source_build = lines.each_index.find { |index| index > source && lines[index].include?('cargo build') }
-  abort "#{name} must copy shared protocols before compiling Executor source" unless protocol && source_build && protocol < source_build
+  abort "#{name} has no Executor source build" unless source_build
+  # The standalone image also copies shared inputs into earlier Web stages.
+  stage = lines[0...source].rindex { |line| line.start_with?('FROM ') }
+  inputs = lines[stage...source_build]
+  ['shared/protocol', *templates].each do |path|
+    abort "#{name} must copy #{path} before compiling Executor source" unless inputs.any? { |line| line.start_with?("COPY #{path} ") }
+  end
 end
 RUBY
 then

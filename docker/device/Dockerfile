@@ -69,6 +69,8 @@ COPY sdk/plugin-auth /build/sdk/plugin-auth
 COPY sdk/plugin-creator /build/sdk/plugin-creator
 COPY shared/assets /build/shared/assets
 COPY shared/protocol /build/shared/protocol
+COPY shared/data/collaboration-templates.json /build/shared/data/collaboration-templates.json
+COPY shared/data/collaboration-templates.en.json /build/shared/data/collaboration-templates.en.json
 RUN if [ -n "$CARGO_REGISTRIES_CRATES_IO_INDEX" ]; then \
         export CARGO_REGISTRIES_CRATES_IO_INDEX; \
     fi; \

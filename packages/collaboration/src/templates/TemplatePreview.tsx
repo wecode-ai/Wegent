@@ -51,6 +51,7 @@ export function TemplatePreview({
             {(leader?.agentKey && agents.get(leader.agentKey)) || leader?.name}
           </p>
         )}
+        {resources.project.taskAssignment && <p>{m.externalBoardDraft}</p>}
         {document.spec.resources.collaboration.project.board && (
           <p>
             {locale === 'zh-CN' ? '阶段看板：' : 'Stage board: '}

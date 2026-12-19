@@ -180,6 +180,7 @@ export interface WorkspaceBoardSnapshot extends CollaborationBoardSnapshot {
 export interface WorkspaceIssueCreateInput {
   requestId?: string;
   personalTask?: boolean;
+  assignmentPending?: boolean;
   milestoneId?: string | null;
   title: string;
   description?: string;
@@ -1105,7 +1106,7 @@ export interface SharedWorkspaceAutomationsApi {
   list(projectId: string): Promise<WorkspaceAutomationRule[]>;
   create(
     projectId: string,
-    input: WorkspaceAutomationInput,
+    input: WorkspaceAutomationInput & { onUnavailableModel?: "save_disabled" },
   ): Promise<WorkspaceAutomationRule>;
   migrateWorkflow(
     projectId: string,
