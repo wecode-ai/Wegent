@@ -135,7 +135,24 @@ export async function browserTrigger(
   try {
     if (expect === 'download') {
       guard()
-      return await watchDownload(browser, label, trigger, remaining(), signal)
+      // Recheck the page and rules that authorized the click. An attachment
+      // navigation can increment navigationRevision without committing a page.
+      const source = page.getURL()
+      const version = browser.profile.version
+      return await watchDownload(
+        browser,
+        label,
+        trigger,
+        remaining(),
+        signal,
+        undefined,
+        () =>
+          !signal.aborted &&
+          !page.isDestroyed() &&
+          !browser.handoff(label) &&
+          browser.profile.version === version &&
+          page.getURL() === source
+      )
     }
     if (!['chooser', 'dialog', 'navigation'].includes(String(expect)))
       throw new Error('Invalid expected browser event')

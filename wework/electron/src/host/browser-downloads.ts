@@ -142,10 +142,11 @@ export class BrowserDownloads {
   }
 
   // Check a guarded response before applying a path or exposing it to download history.
-  acceptResponse(nativeLabel: string | undefined, item: DownloadItem) {
-    const initial = item.getURLChain()[0] ?? item.getURL()
+  acceptResponse(nativeLabel: string | undefined, item: DownloadItem, watchId?: string) {
     const pending = nativeLabel ? this.pending.get(nativeLabel) : undefined
-    if (pending?.expectedUrl !== initial) return !initial.includes(this.exportFragment)
+    const initial = item.getURLChain()[0] ?? item.getURL()
+    if (pending?.expectedUrl !== initial && initial.includes(this.exportFragment)) return false
+    if (!pending || pending.id !== watchId) return true
     if (!pending.accepts) return true
     try {
       if (pending.accepts(item)) return true

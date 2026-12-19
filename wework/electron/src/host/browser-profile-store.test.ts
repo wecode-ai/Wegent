@@ -12,6 +12,7 @@ import { installDevicePermissions } from './browser-device-permissions.js'
 import { DirtyHistoryIndex } from './browser-dirty-history.js'
 import { buildLibrarySearchIndexes, libraryRows } from './browser-library-search.js'
 import { canReadSite, checkSiteAccess } from './browser-site-access.js'
+import { browserTrigger } from './browser-trigger-events.js'
 import { openBrowserWindow, trackStandaloneBrowserContents } from './browser-window.js'
 import { EmbeddedBrowserBridge } from './embedded-browser-bridge.js'
 import { EmbeddedBrowserManager, type BrowserHostEvent } from './embedded-browser-manager.js'
@@ -1648,6 +1649,38 @@ test('checks a delayed agent attachment independently of a manual download of th
     } finally {
       manager.emitAgentState('tab', 'idle', { action: 'click' })
       approved.release()
+    }
+
+    for (const change of ['permission', 'page']) {
+      const initial = change === 'permission' ? origin : source
+      page.commitUrl(initial)
+      if (change === 'page')
+        await manager.setSiteRule({ origin, permission: 'download', decision: 'ask' })
+      await manager.setSiteRule({ origin: initial, permission: 'download', decision: 'inherit' })
+      const signal = new AbortController().signal
+      const options = { expect: 'download' }
+      const access = await checkSiteAccess(manager, 'tab', { action: 'click', options }, signal)
+      expect(access.failure).toBeUndefined()
+      const result = await browserTrigger(
+        manager,
+        'tab',
+        options,
+        async () => {
+          manager.markInteraction('tab', 'agent')
+          start(11)
+          if (change === 'permission') {
+            await manager.setSiteRule({ origin, permission: 'download', decision: 'ask' })
+          } else page.commitUrl(origin)
+          expect(finish(11)).toBe(true)
+          return { ok: true }
+        },
+        signal,
+        () => {
+          if (!access.valid?.()) throw new Error('Expected initial site access')
+        }
+      )
+      expect(result).toMatchObject({ ok: false, error: { code: 'download_blocked' } })
+      expect(manager.downloads.watchId(tab)).toBeUndefined()
     }
   } finally {
     await manager.stop()

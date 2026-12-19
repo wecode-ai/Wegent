@@ -385,14 +385,14 @@ export class EmbeddedBrowserManager {
     )
     browserSession.on('will-download', (event, item, webContents) => {
       const entry = this.tabs.byGuest(webContents.id)?.tab as BrowserEntry | undefined
-      if (!this.downloads.acceptResponse(entry?.nativeLabel, item)) {
-        event.preventDefault()
-        return
-      }
       const agentActiveAtResponse = Boolean(entry && this.agentOwnsInteraction(entry))
       const request = downloadAttribution(item)
       const agent = request?.agent ?? agentActiveAtResponse
       const watchId = entry && this.downloads.matchWatch(entry.nativeLabel, item, request, agent)
+      if (!this.downloads.acceptResponse(entry?.nativeLabel, item, watchId)) {
+        event.preventDefault()
+        return
+      }
       const denyDownload = () => {
         event.preventDefault()
         if (entry && watchId) this.downloads.rejectExpected(entry.nativeLabel, watchId)
