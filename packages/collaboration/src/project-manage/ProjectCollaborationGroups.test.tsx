@@ -172,6 +172,17 @@ describe('project collaboration-group loading', () => {
     expect(view.props!.members[0].user_name).toBe('Bob')
   })
 
+  it('keeps project groups available without parent workspace access', async () => {
+    const api = apiFor()
+    api.workspaces = {
+      listCollaborationGroups: vi.fn().mockRejectedValue({ status: 404 }),
+    } as unknown as SharedWorkspaceApi['workspaces']
+    await render(api)
+    expect(view.props!.collectionState).toBe('ready')
+    expect(view.props!.groups).toEqual([group])
+    expect(view.props!.availableGroups).toEqual([])
+  })
+
   it('distinguishes a failed collection from an empty result and recovers with a read-only retry', async () => {
     const api = apiFor()
     vi.mocked(api.projects.listCollaborationGroups!)

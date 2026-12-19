@@ -59,7 +59,13 @@ function ScopedProjectCollaborationGroups({
             throw new Error('Project collaboration group API is unavailable')
           const [workspaceGroups, groups, agents] = await Promise.all([
             workspaceId && api.workspaces?.listCollaborationGroups
-              ? api.workspaces.listCollaborationGroups(workspaceId)
+              ? api.workspaces.listCollaborationGroups(workspaceId).catch((error: unknown) => {
+                  // A direct project member may have no access to the parent workspace.
+                  const status =
+                    error && typeof error === 'object' && 'status' in error ? error.status : null
+                  if (status === 403 || status === 404) return []
+                  throw error
+                })
               : Promise.resolve([]),
             api.projects.listCollaborationGroups(projectId),
             api.agents.list(projectId),

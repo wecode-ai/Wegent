@@ -178,6 +178,7 @@ export function createCloudTodoBoardSlots(
           startAtLabel={t('todo.start_date', '开始时间')}
           dueAtLabel={t('todo.end_date', '结束时间')}
           executionLabel={t('todo.execution_status', '执行状态')}
+          translate={boardTranslate}
           updatedLabel={t('todo.updated_at', '更新时间')}
           projectKey={selectedProject.project_key}
           searchPlaceholder={t('todo.search_issues', '搜索事项')}

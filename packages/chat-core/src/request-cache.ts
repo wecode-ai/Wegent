@@ -30,11 +30,20 @@ export function createRequestCache(scope: () => unknown = () => undefined) {
   }
 
   return {
-    get<T>(key: string, load: () => Promise<T>, maxAgeMs = 60_000): Promise<T> {
+    // Zero refreshes the cached value. In-flight reads only share an outstanding request.
+    get<T>(
+      key: string,
+      load: () => Promise<T>,
+      maxAgeMs: number | 'in-flight' = 60_000
+    ): Promise<T> {
       synchronize()
       const previous = entries.get(key)
       if (previous?.pending) return previous.pending as Promise<T>
-      if (previous?.loadedAt !== undefined && Date.now() - previous.loadedAt < maxAgeMs) {
+      if (
+        maxAgeMs !== 'in-flight' &&
+        previous?.loadedAt !== undefined &&
+        Date.now() - previous.loadedAt < maxAgeMs
+      ) {
         return Promise.resolve(previous.value as T)
       }
       const entry: Entry = { value: previous?.value }
@@ -44,7 +53,10 @@ export function createRequestCache(scope: () => unknown = () => undefined) {
         .then(
           value => {
             synchronize()
-            if (entries.get(key) === entry) {
+            if (entries.get(key) !== entry) return value
+            if (maxAgeMs === 'in-flight') {
+              entries.delete(key)
+            } else {
               entry.value = value
               entry.loadedAt = Date.now()
               entry.pending = undefined
@@ -58,6 +70,10 @@ export function createRequestCache(scope: () => unknown = () => undefined) {
         )
       entry.pending = pending
       return pending
+    },
+    invalidateKey(key: string) {
+      synchronize()
+      entries.delete(key)
     },
     invalidate(prefix = '') {
       synchronize()

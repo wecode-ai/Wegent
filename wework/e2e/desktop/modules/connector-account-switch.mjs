@@ -35,7 +35,7 @@ export async function verifyConnectorAccountSwitch({
     // The shared switch observes the workbench sidebar, not the settings sidebar.
     await control.command('navigate', 'body', { value: '/' })
     await switchPersonalPluginAccount(control, cloud)
-    await control.command('navigate', 'body', { value: '/settings/connections' })
+    await control.command('navigate', 'body', { value: '/settings/external-systems' })
   }
   try {
     const login = await api('/api/auth/login', {
@@ -75,7 +75,7 @@ export async function verifyConnectorAccountSwitch({
     })
     restrictedId = restricted.id
     await api(`/api/connector-apps/${slug}/connection`, { method: 'DELETE' })
-    await control.command('navigate', 'body', { value: '/settings/connections' })
+    await control.command('navigate', 'body', { value: '/settings/external-systems' })
     await authorizeFromSettings()
     await until(
       status,
@@ -87,7 +87,7 @@ export async function verifyConnectorAccountSwitch({
     // below proves that the new account really finished its own synchronization.
     await api(`/api/connector-apps/${slug}/connection`, { method: 'DELETE' })
     await control.command('navigate', 'body', { value: '/' })
-    await control.command('navigate', 'body', { value: '/settings/connections' })
+    await control.command('navigate', 'body', { value: '/settings/external-systems' })
     await control.command('waitFor', `[data-testid="connector-authorize-${slug}"]`)
     await control.command('holdLocalExecutorRequests', 'body', {
       value: JSON.stringify({

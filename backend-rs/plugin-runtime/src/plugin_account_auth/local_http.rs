@@ -6,8 +6,8 @@ mod state;
 mod timing;
 
 use crate::plugins_installed::write_coordination::{
-    self, NativeAdmissionError, NativeAdmissionTiming, NativeWriteAdmission, PluginWriteLease,
-    complete_native_write, complete_plugin_write,
+    self, ActivePluginWriteGuard, NativeAdmissionError, NativeAdmissionTiming,
+    NativeWriteAdmission, PluginWriteLease, complete_native_write, complete_plugin_write,
 };
 use crate::{PluginState, http_compat::FastApiError};
 use brz_http_server::{HttpResponse, StatusCode};
@@ -98,16 +98,25 @@ async fn exchange(
         && !read_only(&body.operation, &body.data);
     let timing = ExchangeTiming::new(request_id, &body.operation, short_admission);
     if short_admission {
+        let tracker = Arc::clone(&app.write_tracker);
         let app = Arc::clone(app);
         let capability = ResultCapability::from_header(result_capability);
-        complete_native_write(|liveness| async move {
+        complete_native_write(&tracker, move |liveness, guard| async move {
             let is_cancelled = || liveness.is_closed();
-            execute_exchange(&app, body, Some(&is_cancelled), capability, timing).await
+            execute_exchange(
+                &app,
+                body,
+                Some(&is_cancelled),
+                capability,
+                timing,
+                Some(&guard),
+            )
+            .await
         })
         .await
         .map_err(|_| safe_error(fail("plugin_write_unavailable")))?
     } else {
-        execute_exchange(app, body, None, ResultCapability::Legacy, timing).await
+        execute_exchange(app, body, None, ResultCapability::Legacy, timing, None).await
     }
 }
 
@@ -117,9 +126,10 @@ async fn execute_exchange(
     is_cancelled: Option<&(dyn Fn() -> bool + Sync)>,
     capability: ResultCapability,
     mut timing: ExchangeTiming,
+    guard: Option<&ActivePluginWriteGuard>,
 ) -> Result<HttpResponse<Value>, FastApiError> {
     if body.operation != "session" {
-        return exchange_authorization(app, body, is_cancelled, capability, timing).await;
+        return exchange_authorization(app, body, is_cancelled, capability, timing, guard).await;
     }
     let result = if crate::plugins_installed::local_sync_enabled() {
         session::open(app, body.data, &mut timing)
@@ -184,6 +194,7 @@ async fn exchange_authorization(
     is_cancelled: Option<&(dyn Fn() -> bool + Sync)>,
     capability: ResultCapability,
     mut timing: ExchangeTiming,
+    guard: Option<&ActivePluginWriteGuard>,
 ) -> Result<HttpResponse<Value>, FastApiError> {
     let action = body
         .operation
@@ -191,7 +202,7 @@ async fn exchange_authorization(
         .unwrap_or("")
         .replace('.', "_");
     let (principal, admission) =
-        match prepare_authorization(app, &body, &action, is_cancelled, &mut timing).await {
+        match prepare_authorization(app, &body, &action, is_cancelled, guard, &mut timing).await {
             Ok(prepared) => prepared,
             Err(error) => return finish_exchange(Err(error), capability, &timing),
         };
@@ -200,9 +211,10 @@ async fn exchange_authorization(
     } else if admission.is_some() {
         exchange_write(app, &principal, &body, &action, admission, &mut timing).await
     } else {
+        let tracker = Arc::clone(&app.write_tracker);
         let app = Arc::clone(app);
         // Legacy writes keep their lease through cancellation once admitted here.
-        return complete_plugin_write(async move {
+        return complete_plugin_write(&tracker, async move {
             let result = exchange_write(&app, &principal, &body, &action, None, &mut timing).await;
             Ok(finish_exchange(result, capability, &timing))
         })
@@ -217,6 +229,7 @@ async fn prepare_authorization<'a>(
     body: &ExchangeRequest,
     action: &str,
     is_cancelled: Option<&'a (dyn Fn() -> bool + Sync)>,
+    guard: Option<&'a ActivePluginWriteGuard>,
     timing: &mut ExchangeTiming,
 ) -> Result<(session::Principal, Option<NativeWriteAdmission<'a>>), ExchangeFailure> {
     timing.failure_stage = Some("validate_request");
@@ -228,6 +241,7 @@ async fn prepare_authorization<'a>(
     let admission = is_cancelled.map(|is_cancelled| NativeWriteAdmission {
         deadline: Instant::now() + SHORT_ADMISSION_BUDGET,
         is_cancelled,
+        guard,
     });
     let deadline = admission.map(|admission| admission.deadline);
     timing.failure_stage = Some("verify_active_mysql");

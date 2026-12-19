@@ -27,6 +27,10 @@ struct Card {
     model: Option<String>,
 }
 const LIVE: &str = "p.resource_type='project' AND p.status='active' AND (p.deleted_at IS NULL OR p.deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))";
+// Numeric project keys must use the indexed column's collation, even when the
+// connection has another default. Reject noncanonical text after the lookup.
+const PROJECT_KEY: &str = "p.id=CONCAT(CAST(r.entity_id AS SIGNED))
+    AND CAST(p.id AS BINARY)=CAST(r.entity_id AS BINARY)";
 const PAGE: usize = 25;
 
 #[brz_http_server::get("/api/v1/agent-project-agreements",group=project_coordination)]
@@ -61,7 +65,7 @@ async fn list(
     if q.view == "count" {
         let rows:Vec<(i64,)>=tx.fetch_all(format!("SELECT c.id FROM kinds c FORCE INDEX (ix_kinds_user_kind_ns_active)
           JOIN resource_members r ON r.id=CAST(c.name AS SIGNED) AND {relation} AND r.status='pending'
-          {live} JOIN loop_items p ON p.id=CAST(r.entity_id AS CHAR) AND {LIVE}
+          {live} JOIN loop_items p ON {PROJECT_KEY} AND {LIVE}
           WHERE c.user_id=? AND c.kind='AgentProjectTerms' AND c.namespace='unread' AND c.is_active=1 LIMIT 100"),(user,)).await.map_err(internal_error)?;
         return Ok(json!({"count":rows.len()}));
     }
@@ -116,7 +120,7 @@ async fn list(
         CAST(c.namespace='unread' AS SIGNED) unread,d.name device,m.name model"
     );
     let joins = format!(
-        "{live} JOIN loop_items p ON p.id=CAST(r.entity_id AS CHAR) AND {LIVE}
+        "{live} JOIN loop_items p ON {PROJECT_KEY} AND {LIVE}
         JOIN users u ON u.id=r.invited_by_user_id
         LEFT JOIN kinds d ON d.id=CAST(NULLIF(c.json->>'$.device','null') AS SIGNED)
         LEFT JOIN kinds m ON m.id=CAST(NULLIF(c.json->>'$.model','null') AS SIGNED)"

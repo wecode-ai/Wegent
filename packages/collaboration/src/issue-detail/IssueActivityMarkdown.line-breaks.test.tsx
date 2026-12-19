@@ -114,6 +114,24 @@ it('keeps streamed list rows mounted when inline Markdown arrives', async () => 
   expect(container.querySelector('li')?.getAttribute('data-source-line')).toBe('1')
 })
 
+it('filters link protocols when a streamed plain list gains links', async () => {
+  const render = (content: string) =>
+    act(async () => root.render(<AssistantMarkdown content={content} isStreaming />))
+
+  const list = '- First item\n\n- Second item'
+  for (const suffix of ['links', 'more links']) {
+    await render(list)
+    expect(container.querySelector('a')).toBeNull()
+    await render(`${list} [${suffix}](https://example.com) [unsafe](javascript%3Abad)`)
+    const links = container.querySelectorAll('a')
+    expect(links).toHaveLength(2)
+    expect(links[0].textContent).toBe(suffix)
+    expect(links[0].getAttribute('href')).toBe('https://example.com')
+    expect(links[1].textContent).toBe('unsafe')
+    expect(links[1].hasAttribute('href')).toBe(false)
+  }
+})
+
 it('preserves code lines without adding HTML breaks inside code blocks', async () => {
   await act(async () =>
     root.render(<IssueActivityMarkdown content={'```ts\nconst first = 1\nconst second = 2\n```'} />)

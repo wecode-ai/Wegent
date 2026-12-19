@@ -13,6 +13,7 @@ interface TaskDetailScrollAreaProps {
   defaultEmbeddedBrowserLabel: string
   frameClassName?: string
   frameStyle?: CSSProperties
+  findSurfaceRef?: RefObject<HTMLDivElement | null>
   hasConversation: boolean
   layoutResizing?: boolean
   overlay?: ReactNode
@@ -27,6 +28,7 @@ export function TaskDetailScrollArea({
   defaultEmbeddedBrowserLabel,
   frameClassName,
   frameStyle,
+  findSurfaceRef,
   hasConversation,
   layoutResizing = false,
   overlay,
@@ -40,8 +42,10 @@ export function TaskDetailScrollArea({
   const lockViewportWidth = hasConversation && viewportWidth !== null && viewportWidth > 0
   return (
     <ScrollArea
+      ref={findSurfaceRef}
       type="auto"
       data-testid="desktop-workbench-scroll-frame"
+      data-conversation-find-surface={hasConversation ? '' : undefined}
       className={frameClassName}
       style={frameStyle}
     >

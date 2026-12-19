@@ -1300,6 +1300,33 @@ export function createDesktopScenario({
       })
       assert.equal(page.sessionThreadId, retentionThread)
 
+      const findShortcut = process.platform === 'darwin' ? 'Meta+F' : 'Control+F'
+      const findBar = '[data-testid="conversation-find-bar"]'
+      const findInput = '[data-testid="conversation-find-input"]'
+      const settledFindCount =
+        '[data-testid="conversation-find-bar"]:has([data-testid="conversation-find-input"]:not([aria-busy="true"])) [data-testid="conversation-find-count"]'
+      await control.command('nativePress', editor, { key: findShortcut })
+      await control.command('waitFor', findInput, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('fill', findInput, { value: SEGMENT_SEARCH_TERM })
+      await control.command('waitFor', settledFindCount, { text: '1 / 1', timeoutMs: uiTimeoutMs })
+      assert.match(
+        (await control.command('getText', settledFindCount)).trim(),
+        /^1 \/ 1 (?:results|个结果)$/,
+        'Assistant historical search must find exactly one match'
+      )
+      assert.equal(
+        Number(await control.command('getElementCount', '[data-testid="conversation-find-retry"]')),
+        0,
+        'Assistant historical search should resolve without retry errors'
+      )
+      await control.command('waitFor', `${CHAT} [data-testid="message-assistant"]`, {
+        text: SEGMENT_DECISION,
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('nativePress', findInput, { key: 'Escape' })
+      await control.command('waitFor', findBar, { visible: false, timeoutMs: uiTimeoutMs })
+
       await restartDesktopApp({
         appEnvironmentOverrides: { WEWORK_E2E_ASSISTANT_SEGMENT_RETENTION_MS: '10000' },
       })

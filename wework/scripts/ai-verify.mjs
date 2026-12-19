@@ -155,19 +155,19 @@ const SELECTOR_OPTIONAL_COMMANDS = new Set([
 ])
 
 function usage() {
-  console.error(`Usage:
-  pnpm --filter wework ai:verify bombadil --base origin/main --plan true
-  pnpm --filter wework ai:verify bombadil --suite workbench --seconds 30
-  pnpm --filter wework ai:verify start
-  pnpm --filter wework ai:verify start --packaged true
-  pnpm --filter wework ai:verify start --record true
-  pnpm --filter wework ai:verify record-start --session PATH
-  pnpm --filter wework ai:verify record-stop --session PATH
-  pnpm --filter wework ai:verify devtools --session PATH --value '{"action":"targets"}'
-  pnpm --filter wework ai:verify devtools --session PATH --value '{"action":"command","target":ID,"method":"Network.enable"}'
-  pnpm --filter wework ai:verify performance-start --session PATH --target ID
-  pnpm --filter wework ai:verify performance-stop --session PATH --target ID --output report.json
-  pnpm --filter wework ai:verify <${Object.keys(AI_VERIFY_ACTIONS).join('|')}|status|stop> --session PATH [options]
+  console.error(`Usage (alias: ai:verify):
+  pnpm --filter wework wework:control bombadil --base origin/main --plan true
+  pnpm --filter wework wework:control bombadil --suite workbench --seconds 30
+  pnpm --filter wework wework:control start
+  pnpm --filter wework wework:control start --packaged true
+  pnpm --filter wework wework:control start --record true
+  pnpm --filter wework wework:control record-start --session PATH
+  pnpm --filter wework wework:control record-stop --session PATH
+  pnpm --filter wework wework:control devtools --session PATH --value '{"action":"targets"}'
+  pnpm --filter wework wework:control devtools --session PATH --value '{"action":"command","target":ID,"method":"Network.enable"}'
+  pnpm --filter wework wework:control performance-start --session PATH --target ID
+  pnpm --filter wework wework:control performance-stop --session PATH --target ID --output report.json
+  pnpm --filter wework wework:control <${Object.keys(AI_VERIFY_ACTIONS).join('|')}|status|stop> --session PATH [options]
 
 Options:
   --codex-home-initialization true
@@ -478,9 +478,16 @@ export function resolveHostTarget(platform = process.platform, arch = process.ar
 export async function buildSourceRuntimeEnvironment(
   platform = process.platform,
   arch = process.arch,
-  withoutCodex = false
+  withoutCodex = false,
+  resourcesRoot = join(electronDir, 'resources')
 ) {
   const target = resolveHostTarget(platform, arch)
+  // Use the fingerprint generated with this build, as the development launchers do.
+  const { components } = JSON.parse(await readFile(join(resourcesRoot, 'components.json'), 'utf8'))
+  const fingerprint = components.weworkCorePlugins.sha256
+  if (typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint)) {
+    throw new Error('Invalid prepared core plugin fingerprint')
+  }
   let codexPath
   if (!withoutCodex) {
     const lock = JSON.parse(await readFile(join(weworkDir, 'codex-binaries.lock.json'), 'utf8'))
@@ -502,8 +509,9 @@ export async function buildSourceRuntimeEnvironment(
       'debug',
       platform === 'win32' ? 'wegent-executor.exe' : 'wegent-executor'
     ),
-    WEWORK_COMPONENT_RESOURCES_ROOT: join(electronDir, 'resources'),
-    WEWORK_CORE_PLUGIN_ROOT: join(electronDir, 'resources', 'wework-core-plugins'),
+    WEWORK_COMPONENT_RESOURCES_ROOT: resourcesRoot,
+    WEWORK_CORE_PLUGIN_ROOT: join(resourcesRoot, 'wework-core-plugins'),
+    WEWORK_CORE_PLUGINS_SHA256: fingerprint,
     WEWORK_HARNESS_RUNTIME_ROOT: join(weworkDir, 'node_modules', '.cache', 'harness-runtime-dev'),
   }
 }
@@ -742,6 +750,10 @@ async function runServer(sessionPath, token) {
     sessionDirectory: session.directory,
   })
   environment.WEWORK_AI_VERIFY_AUTH_OWNER = session.authCleanup.ownerId
+  environment.WEWORK_AI_VERIFY_DEV_CLOUD =
+    session.launchMode === 'source' && !session.bombadil && !session.verifyCodexHomeInitialization
+      ? '1'
+      : '0'
   const sourceEnvironment =
     session.launchMode === 'source'
       ? await buildSourceRuntimeEnvironment(process.platform, process.arch, session.withoutCodex)
@@ -816,6 +828,7 @@ export async function waitForFreshControlClient(
 
 async function main() {
   const { command, options } = parseArgs(process.argv.slice(2))
+  if (command === '--help' || command === '-h') return usage()
   if (command === 'bombadil') return (await import('./ai-verify-bombadil.mjs')).runBombadil(options)
   if (command === 'serve') return runServer(options.session, options.token)
   if (command === 'start') {
@@ -1068,7 +1081,9 @@ async function main() {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   main().catch(error => {
-    console.error(`ai:verify: ${error.message ?? error}`)
+    console.error(
+      `${process.env.npm_lifecycle_event || 'wework:control'}: ${error.message ?? error}`
+    )
     process.exitCode = 1
   })
 }

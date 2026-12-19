@@ -7,6 +7,7 @@
 //! Read active execution identities before requesting their current snapshots
 //! from the registered Executor. Commit aggregate and activity changes together.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 
 use brz_json::adapters::python_truthy;
@@ -17,8 +18,8 @@ use serde_json::Value;
 use crate::ProjectionActivities;
 use crate::device_online_state::read_online_state;
 use crate::execution_aggregate::{
-    DEFAULT_LEASE_SECONDS, EPOCH_TIME, ERROR_LIMIT, ExecutionRow, NOTE_LIMIT,
-    set_automation_run_status, transition_terminal,
+    AUTHORIZATION_REVOKED, DEFAULT_LEASE_SECONDS, EPOCH_TIME, ERROR_LIMIT, ExecutionRow,
+    NOTE_LIMIT, set_automation_run_status, transition_terminal,
 };
 use crate::execution_intent::{retry_execution_payload, retry_runtime_task_id};
 use crate::loop_tasks::loop_repository::EXECUTION_COLUMNS;
@@ -47,7 +48,65 @@ pub struct ReconcileJob {
     pub needs_confirmation_only: bool,
 }
 
+const MAX_RECONCILE_CURSORS: usize = 1024;
+type CursorKey = (i64, String);
+
+#[derive(Default)]
+struct CursorPages {
+    pages: BTreeMap<CursorKey, (i64, u64)>,
+    activity: BTreeMap<u64, CursorKey>,
+    sequence: u64,
+}
+
+/// Continue full pages on the next heartbeat. Evict the least recently
+/// advanced page so that inactive devices cannot displace active ones.
+#[derive(Default)]
+pub struct ReconcileCursors(std::sync::Mutex<CursorPages>);
+
+impl ReconcileCursors {
+    fn after(&self, user: i64, device: &str) -> i64 {
+        let cursors = self.0.lock().expect("reconciliation cursors");
+        if cursors.pages.is_empty() {
+            return 0;
+        }
+        cursors
+            .pages
+            .get(&(user, device.to_owned()))
+            .map_or(0, |(id, _)| *id)
+    }
+
+    fn advance(&self, user: i64, device: &str, after: i64, next: Option<i64>) {
+        if after == 0 && next.is_none() {
+            return;
+        }
+        let mut cursors = self.0.lock().expect("reconciliation cursors");
+        let key = (user, device.to_owned());
+        let previous = cursors.pages.get(&key).copied();
+        if previous.map_or(0, |(id, _)| id) != after {
+            return;
+        }
+        if let Some((_, sequence)) = previous {
+            cursors.activity.remove(&sequence);
+        }
+        let Some(next) = next else {
+            cursors.pages.remove(&key);
+            return;
+        };
+        if previous.is_none()
+            && cursors.pages.len() >= MAX_RECONCILE_CURSORS
+            && let Some((_, oldest)) = cursors.activity.pop_first()
+        {
+            cursors.pages.remove(&oldest);
+        }
+        cursors.sequence += 1;
+        let sequence = cursors.sequence;
+        cursors.activity.insert(sequence, key.clone());
+        cursors.pages.insert(key, (next, sequence));
+    }
+}
+
 pub struct ReconcileServices<'a> {
+    pub cursors: &'a ReconcileCursors,
     pub mysql: &'a MysqlService,
     pub transport: RuntimeRpcServices<'a>,
 }
@@ -70,7 +129,7 @@ pub async fn reconcile_after_register<F, Fut>(
         state.mysql,
         user_id,
         device_id,
-        needs_confirmation_only,
+        needs_confirmation_only.then_some(state.cursors),
     )
     .await
     {
@@ -103,6 +162,14 @@ pub async fn reconcile_after_register<F, Fut>(
                 )
             })
             .unwrap_or(("missing", false, None));
+        // Pending cancellations stay in the heartbeat batch until the device
+        // confirms a stop. Avoid a write transaction on each live observation.
+        if needs_confirmation_only
+            && reference.cancel_requested
+            && !confirms_stop(runtime_status, running, turn_status)
+        {
+            continue;
+        }
         let member_result = snapshot.and_then(|snapshot| snapshot.member_result(&reference));
         match reconcile_one(
             state,
@@ -137,16 +204,24 @@ pub async fn reconcile_after_register<F, Fut>(
 #[derive(Debug, PartialEq, Eq)]
 struct ReconcileExecution {
     id: i64,
+    issue_id: Option<String>,
     task_id: String,
     owner_id: Option<i64>,
     device_id: Option<String>,
     attempt_no: Option<i64>,
     member_turn_id: Option<String>,
+    cancel_requested: bool,
+    revoked: bool,
 }
 
 impl ReconcileExecution {
+    fn requested_outcome(&self) -> Option<&str> {
+        self.member_turn_id.as_deref().filter(|_| !self.revoked)
+    }
+
     fn matches(&self, row: &ExecutionRow) -> bool {
-        row.runtime_task_id.as_deref() == Some(self.task_id.as_str())
+        row.loop_item_id == self.issue_id
+            && row.runtime_task_id.as_deref() == Some(self.task_id.as_str())
             && row.executor_owner_user_id == self.owner_id
             && row.runtime_device_id == self.device_id
             && row.attempt_no == self.attempt_no
@@ -161,6 +236,9 @@ fn reconcile_execution_refs(executions: &[ExecutionRow]) -> Vec<ReconcileExecuti
         .iter()
         .map(|row| ReconcileExecution {
             id: row.id,
+            issue_id: row.loop_item_id.clone(),
+            cancel_requested: row.status_or_empty() == "cancel_requested",
+            revoked: row.authorization_revoked(),
             task_id: row.runtime_task_id.clone().unwrap_or_default(),
             owner_id: row.executor_owner_user_id,
             device_id: row.runtime_device_id.clone(),
@@ -176,17 +254,18 @@ async fn read_reconciliation_rows(
     mysql: &MysqlService,
     user_id: i64,
     device_id: &str,
-    needs_confirmation_only: bool,
+    heartbeat: Option<&ReconcileCursors>,
 ) -> MysqlResult<Vec<ExecutionRow>> {
-    let confirmation = if needs_confirmation_only {
-        "AND (sync_state='stale' OR (status='claimed' AND observed_state='accepted'))"
+    let after = heartbeat.map_or(0, |cursors| cursors.after(user_id, device_id));
+    let confirmation = if heartbeat.is_some() {
+        "AND (sync_state='stale' OR status='cancel_requested' OR (status='claimed' AND observed_state='accepted'))"
     } else {
         ""
     };
-    mysql.fetch_all(
+    let rows: Vec<ExecutionRow> = mysql.fetch_all(
         format!(
             "SELECT {EXECUTION_COLUMNS} FROM loop_item_executions
-             WHERE executor_owner_user_id=? AND runtime_device_id=?
+             WHERE executor_owner_user_id=? AND runtime_device_id=? AND id>?
              AND status IN ('running','claimed','cancel_requested') AND runtime_task_id<>''
              AND CAST(COALESCE(JSON_UNQUOTE(
                  CASE WHEN JSON_TYPE(JSON_EXTRACT(IF(JSON_VALID(execution_payload),
@@ -197,8 +276,14 @@ async fn read_reconciliation_rows(
                      '$.executor_kind') END),'') AS BINARY) <> CAST('collaboration_group_dispatch' AS BINARY)
              {confirmation} ORDER BY id LIMIT {RECONCILE_LIMIT}"
         ),
-        (user_id, device_id),
-    ).await
+        (user_id, device_id, after),
+    ).await?;
+    if let Some(cursors) = heartbeat {
+        // A lookahead can scan the entire remaining history for one extra row.
+        let next = (rows.len() == RECONCILE_LIMIT).then(|| rows[RECONCILE_LIMIT - 1].id);
+        cursors.advance(user_id, device_id, after, next);
+    }
+    Ok(rows)
 }
 
 /// `device_service.get_device_online_info` followed by the truthy
@@ -241,6 +326,11 @@ async fn reconcile_one(
     state
         .mysql
         .with_transaction(async |transaction| {
+            runtime_projection::lifecycle::lock_issue_version(
+                transaction,
+                reference.issue_id.as_deref(),
+            )
+            .await?;
             let Some(row) = runtime_projection::reload_execution(transaction, reference.id).await?
             else {
                 return Ok(None);
@@ -303,6 +393,30 @@ async fn apply_runtime_observation<T: MysqlTransaction>(
     let now = Utc::now().naive_utc();
     let normalized = runtime_status.to_lowercase().trim().to_owned();
     let normalized_turn = turn_status.unwrap_or("").to_lowercase().trim().to_owned();
+    if row.authorization_revoked() {
+        if !confirms_stop(&normalized, running, Some(&normalized_turn)) {
+            return Ok(None);
+        }
+        let observed = match terminal_status(&normalized, &normalized_turn) {
+            Some("completed") => "succeeded",
+            Some("failed") => "failed",
+            _ => "cancelled",
+        };
+        return terminal(
+            transaction,
+            activities,
+            row,
+            "cancelled",
+            "",
+            None,
+            None,
+            row.version,
+            AUTHORIZATION_REVOKED,
+            observed,
+            now,
+        )
+        .await;
+    }
     if normalized == "missing" && row.status.as_deref() == Some("cancel_requested") {
         return confirm_runtime_cancelled(transaction, activities, row, now).await;
     }
@@ -397,6 +511,19 @@ async fn restore_active_activity<T: MysqlTransaction>(
         messages,
         settled_reply: None,
     }))
+}
+
+fn confirms_stop(status: &str, running: bool, turn: Option<&str>) -> bool {
+    let status = status.trim().to_ascii_lowercase();
+    if running || matches!(status.as_str(), "running" | "in_progress") {
+        return false;
+    }
+    status == "missing"
+        || terminal_status(
+            &status,
+            &turn.unwrap_or_default().trim().to_ascii_lowercase(),
+        )
+        .is_some()
 }
 
 /// `terminal_observations` mapping: the first matching family wins.
@@ -663,7 +790,9 @@ async fn fail_reconciled<T: MysqlTransaction>(
         return Ok(None);
     }
     let effects = project_terminal(transaction, activities, row, "failed", error, now).await?;
-    if row.retry_attempt.unwrap_or(0) < row.max_retries.unwrap_or(0) {
+    if row.status_or_empty() != "cancel_requested"
+        && row.retry_attempt.unwrap_or(0) < row.max_retries.unwrap_or(0)
+    {
         let retry_id = insert_retry_attempt(transaction, row, now).await?;
         set_automation_run_status(transaction, row.automation_run_id.as_deref(), "queued").await?;
         let runtime_task_id = retry_runtime_task_id(row.execution_payload.as_deref(), retry_id);
@@ -793,9 +922,10 @@ async fn project_terminal<T: MysqlTransaction>(
     now: NaiveDateTime,
 ) -> MysqlResult<Effects> {
     let before = runtime_projection::lifecycle::item_version(tx, Some(row)).await?;
-    if runtime_projection::linked_activity(tx, row)
-        .await?
-        .is_none()
+    if !row.authorization_revoked()
+        && runtime_projection::linked_activity(tx, row)
+            .await?
+            .is_none()
     {
         runtime_projection::open_accepted_activity(tx, row.id, false).await?;
     }

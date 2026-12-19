@@ -43,7 +43,7 @@ export function WorkspaceTitleTab({
       data-testid={testId}
       aria-controls={controls}
       className={cn(
-        'border-b-0 px-0 md:min-h-7 group/tab relative flex h-11 min-w-0 max-w-[200px] shrink-0 cursor-pointer items-stretch rounded-lg text-left text-xs font-medium transition-colors focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus pointer-events-auto md:h-7 [@media(pointer:coarse)]:h-11',
+        'border-b-0 px-0 md:min-h-7 group/tab relative flex h-11 min-w-0 max-w-[200px] only:shrink cursor-pointer items-stretch rounded-lg text-left text-xs font-medium transition-colors focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus pointer-events-auto md:h-7 [@media(pointer:coarse)]:h-11',
         active
           ? 'bg-muted text-text-primary'
           : 'text-text-secondary hover:bg-muted hover:text-text-primary'
@@ -55,7 +55,7 @@ export function WorkspaceTitleTab({
       <Tooltip label={title ?? label} side="bottom" onlyWhenTruncated="not-full">
         <ControlButton
           variant="ghost"
-          size="sm"
+          size={null}
           type="button"
           tabIndex={-1}
           data-testid={testId ? `${testId}-select-button` : undefined}

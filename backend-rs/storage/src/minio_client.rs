@@ -260,6 +260,16 @@ pub async fn get_object(
     config: &MinioConfig,
     key: &str,
 ) -> Result<Vec<u8>, StorageError> {
+    get_object_limited(client, config, key, usize::MAX).await
+}
+
+/// Read an object without buffering past the caller's byte budget.
+pub async fn get_object_limited(
+    client: &impl MinioHttp,
+    config: &MinioConfig,
+    key: &str,
+    limit: usize,
+) -> Result<Vec<u8>, StorageError> {
     let host = config.host();
     let uri = format!("/{}/{}", config.bucket, encode_object_path(key));
     let url = format!("{}://{host}{uri}", config.scheme());
@@ -282,7 +292,7 @@ pub async fn get_object(
         .header("x-amz-content-sha256", signed.content_sha256)
         .header("x-amz-date", signed.amz_date)
         .header("user-agent", "MinIO (Linux; x86_64) minio-py/7.2.20");
-    let response = request
+    let mut response = request
         .send()
         .await
         .map_err(|_| StorageError::Unavailable)?;
@@ -293,11 +303,24 @@ pub async fn get_object(
             Err(StorageError::Unavailable)
         };
     }
-    let body = response
-        .bytes()
+    if response
+        .content_length()
+        .is_some_and(|len| len > limit as u64)
+    {
+        return Err(StorageError::Unavailable);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|_| StorageError::Unavailable)?;
-    Ok(body.to_vec())
+        .map_err(|_| StorageError::Unavailable)?
+    {
+        if chunk.len() > limit - body.len() {
+            return Err(StorageError::Unavailable);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 /// `MinIOStorageBackend.exists(key)` / minio-py `stat_object`:

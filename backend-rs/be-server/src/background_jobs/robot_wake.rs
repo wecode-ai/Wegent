@@ -419,10 +419,10 @@ async fn routed_candidates(
 }
 
 #[derive(Default)]
-struct CancellationTargets<'a>(std::collections::HashSet<(i64, &'a str, &'a str)>);
+struct CancellationTargets(std::collections::HashSet<(i64, String, String)>);
 
-impl<'a> CancellationTargets<'a> {
-    fn insert(
+impl CancellationTargets {
+    fn insert<'a>(
         &mut self,
         owner: i64,
         device: &'a str,
@@ -437,52 +437,149 @@ impl<'a> CancellationTargets<'a> {
         if owner == 0 || task.is_empty() || target.is_empty() {
             return None;
         }
-        self.0.insert((owner, target, task)).then_some(target)
+        self.0
+            .insert((owner, target.to_owned(), task.to_owned()))
+            .then_some(target)
     }
 }
 
-pub(super) async fn cancels(app: &AppState, rows: &[Execution]) {
-    let mut seen = CancellationTargets::default();
-    for row in rows {
-        let Some(target) = seen.insert(
-            row.executor_owner_user_id,
-            &row.execution_device_id,
-            &row.runtime_device_id,
-            &row.runtime_task_id,
-        ) else {
-            continue;
-        };
-        // The caller's deadline is shorter than the RPC acknowledgement window.
-        // A timeout leaves the durable cancellation request for the next sweep.
-        let result = tokio::time::timeout(
-            Duration::from_secs(5),
-            runtime_rpc::call(
-                app,
-                row.executor_owner_user_id,
-                target,
-                "runtime.tasks.cancel",
-                json!({"taskId":row.runtime_task_id,"deviceId":row.runtime_device_id}),
-                Duration::from_secs(15),
-            ),
+// Queue immutable RPC routes only. A full channel leaves the outstanding
+// stops in the existing durable queue until the single post-scan read.
+type CancellationRoute = (i64, i64, String, String, String);
+
+async fn pending_stops(app: &AppState) -> Result<Vec<CancellationRoute>> {
+    Ok(app
+        .mysql
+        .fetch_all(
+            "SELECT id, COALESCE(executor_owner_user_id,0), COALESCE(execution_device_id,''), \
+         COALESCE(runtime_device_id,''), COALESCE(runtime_task_id,'') \
+         FROM loop_item_executions WHERE status='cancel_requested'",
+            (),
         )
-        .await;
-        match result {
-            Ok(Ok(value)) if value["accepted"] == true || value["success"] == true => {
-                // An ACK accepts the request; it is not proof the process ended.
-                tracing::info!(
-                    execution_id = row.id,
-                    "Robot cancellation request accepted by Runtime"
-                );
-            }
-            Ok(Ok(_)) => tracing::warn!(
-                execution_id = row.id,
-                "Robot cancellation request was not accepted"
-            ),
-            Err(_) | Ok(Err(_)) => tracing::warn!(
-                execution_id = row.id,
-                "Robot cancellation transport failed; durable intent retained"
-            ),
+        .await?)
+}
+
+async fn send_fresh(app: &AppState, mut seen: CancellationTargets) -> Result<()> {
+    let (stops, mut fresh) = tokio::sync::mpsc::channel::<CancellationRoute>(100);
+    let revalidate = async move {
+        let mut overflow = false;
+        authority::sweep(app, |row| {
+            let route = (
+                row.id,
+                row.executor_owner_user_id,
+                row.execution_device_id,
+                row.runtime_device_id,
+                row.runtime_task_id,
+            );
+            overflow |= stops.try_send(route).is_err();
+        })
+        .await?;
+        Ok::<_, anyhow::Error>(overflow)
+    };
+    let deliver = async {
+        while let Some(route) = fresh.recv().await {
+            seen.send_route(app, route).await;
         }
+    };
+    let (overflow, _) = tokio::join!(revalidate, deliver);
+    if overflow? {
+        for route in pending_stops(app).await? {
+            seen.send_route(app, route).await;
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn sweep_cancellations(app: &AppState) -> Result<()> {
+    let rows = pending_stops(app).await?;
+    let mut seen = CancellationTargets::default();
+    let mut pending = Vec::new();
+    for (id, owner, device, runtime_device, task) in &rows {
+        if let Some(target) = seen.insert(*owner, device, runtime_device, task) {
+            pending.push((*id, *owner, target, runtime_device, task));
+        }
+    }
+    let replay = async {
+        for (id, owner, target, runtime_device, task) in pending {
+            send_cancel(app, id, owner, target, runtime_device, task).await;
+        }
+    };
+    let (_, result) = tokio::join!(replay, send_fresh(app, seen));
+    result
+}
+
+pub(super) async fn cancels(app: &AppState, rows: &[Execution]) {
+    CancellationTargets::default().send_new(app, rows).await;
+}
+
+impl CancellationTargets {
+    async fn send_route(&mut self, app: &AppState, route: CancellationRoute) {
+        let (id, owner, device, runtime_device, task) = route;
+        if let Some(target) = self.insert(owner, &device, &runtime_device, &task) {
+            send_cancel(app, id, owner, target, &runtime_device, &task).await;
+        }
+    }
+
+    async fn send_new(mut self, app: &AppState, rows: &[Execution]) {
+        for row in rows {
+            if let Some(target) = self.insert(
+                row.executor_owner_user_id,
+                &row.execution_device_id,
+                &row.runtime_device_id,
+                &row.runtime_task_id,
+            ) {
+                send_cancel(
+                    app,
+                    row.id,
+                    row.executor_owner_user_id,
+                    target,
+                    &row.runtime_device_id,
+                    &row.runtime_task_id,
+                )
+                .await;
+            }
+        }
+    }
+}
+
+async fn send_cancel(
+    app: &AppState,
+    id: i64,
+    owner: i64,
+    target: &str,
+    runtime_device: &str,
+    task: &str,
+) {
+    // The caller's deadline is shorter than the RPC acknowledgement window.
+    // A timeout leaves the durable cancellation request for the next sweep.
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        runtime_rpc::call(
+            app,
+            owner,
+            target,
+            "runtime.tasks.cancel",
+            json!({"taskId":task,"deviceId":runtime_device}),
+            Duration::from_secs(15),
+        ),
+    )
+    .await;
+    match result {
+        Ok(Ok(value)) if value["accepted"] == true || value["success"] == true => {
+            // An ACK accepts the request; it is not proof the process ended.
+            tracing::info!(
+                execution_id = id,
+                "Robot cancellation request accepted by Runtime"
+            );
+        }
+        Ok(Ok(_)) => tracing::warn!(
+            execution_id = id,
+            "Robot cancellation request was not accepted"
+        ),
+        Err(_) | Ok(Err(_)) => tracing::warn!(
+            execution_id = id,
+            "Robot cancellation transport failed; durable intent retained"
+        ),
     }
 }
 

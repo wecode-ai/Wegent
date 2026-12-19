@@ -163,7 +163,9 @@ export function TaskIssueShare({
     const { messages, turns } = readTranscript()
     setLinksOpen(false)
     setProjectIssue(null)
-    const sourceTitle = Array.from(title.trim()).slice(0, 255).join('')
+    const sourceTitle = Array.from((selection ?? title).trim().slice(0, 510))
+      .slice(0, 255)
+      .join('')
     const sourceMessages = context?.messages ?? messages
     const sourceTurns = context?.turns ?? turns
     const excerpts = shareExcerpts(messages, turns)

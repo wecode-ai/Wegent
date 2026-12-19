@@ -20,6 +20,7 @@ interface DesktopEmptyTaskLauncherProps {
   composerInputTestId?: string
   compact?: boolean
   searchActive?: boolean
+  searchShortcutsActive?: boolean
   /** Home contributions render translucent surfaces when the workbench background is visible. */
   showWorkbenchBackground?: boolean
 }
@@ -33,11 +34,15 @@ export function DesktopEmptyTaskLauncher({
   composerInputTestId = 'chat-message-input',
   compact = false,
   searchActive = false,
+  searchShortcutsActive,
   showWorkbenchBackground = false,
 }: DesktopEmptyTaskLauncherProps) {
   const { t } = useTranslation('common')
-  const find = useConversationFind(EMPTY_CONVERSATION, searchActive)
   const launcherRef = useRef<HTMLElement>(null)
+  const find = useConversationFind(
+    { ...EMPTY_CONVERSATION, findSurfaceRef: launcherRef, shortcutsActive: searchShortcutsActive },
+    searchActive
+  )
   const composerInputSelector = `[data-testid="${composerInputTestId}"]`
 
   const focusComposer = useCallback(() => {
@@ -93,6 +98,7 @@ export function DesktopEmptyTaskLauncher({
   return (
     <section
       ref={attachLauncher}
+      data-conversation-find-surface
       data-testid="desktop-empty-composer-frame"
       className={
         compact

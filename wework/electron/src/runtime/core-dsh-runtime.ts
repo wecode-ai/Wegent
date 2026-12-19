@@ -478,7 +478,18 @@ async function prepareProfile(options: {
         .map(async name => {
           const destination = join(profileRoot, 'node_modules', ...name.split('/'))
           await rm(destination, { recursive: true, force: true })
-          await copyManagedPlugin(options.runtime.pluginRoots[name], destination)
+          const source = options.runtime.pluginRoots[name]
+          if (name !== '@wegent/dsh-app-wework' || process.platform === 'win32')
+            return copyManagedPlugin(source, destination)
+          // Keep the package web path usable without duplicating the bundle. Windows
+          // requires owned files because pnpm cleanup can traverse junctions.
+          await mkdir(destination, { recursive: true, mode: 0o700 })
+          for (const entry of await readdir(source)) {
+            const from = join(source, entry)
+            const to = join(destination, entry)
+            if (entry === 'web') await symlink(resolve(from), to, 'dir')
+            else await copyManagedPlugin(from, to)
+          }
         })
     )
     const failure = results.find(result => result.status === 'rejected')

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useId, useMemo, useState, useSyncExternalStore, type RefObject } from 'react'
 import {
   createTranscriptSearchResource,
   createMatchHydrationResource,
@@ -11,7 +11,8 @@ import {
 } from './conversationSearchInput'
 import { getIdleResourceSnapshot, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { useDeadlineExpired } from '@wegent/collaboration/clock'
-import { useWindowEvent } from '@wegent/collaboration/dom-events'
+import { useDOMEvent } from '@wegent/collaboration/dom-events'
+import { useWorkbenchPaneHost } from '@/components/layout/workbenchPanePresentation'
 import type {
   ConversationSearchTarget,
   ScrollableMessageAreaProps,
@@ -27,6 +28,10 @@ import {
 } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import { useConversationSnapshot, type LiveTranscript } from './useConversationSnapshot'
 import { getPlatform } from '@/lib/platform'
+import {
+  CONVERSATION_FIND_OPENED_EVENT,
+  EMBEDDED_BROWSER_FIND_OPENED_EVENT,
+} from '@/lib/embedded-browser'
 import { isImeComposingEvent } from '@/lib/ime'
 import {
   conversationMatchKey,
@@ -60,6 +65,7 @@ type LocationFailure = { request: SearchRequest; selection: Selection; key: stri
 const EMPTY_RESULT: SearchResult = { matches: [], totalMatches: 0, isCapped: false }
 
 function sameSearchResult(left: SearchResult, right: SearchResult) {
+  if (left === right) return true
   return (
     left.totalMatches === right.totalMatches &&
     left.isCapped === right.isCapped &&
@@ -125,13 +131,37 @@ export function useConversationFind(
       match: RuntimeTranscriptSearchMatch,
       signal: AbortSignal
     ) => Promise<void>
+    findSurfaceRef?: RefObject<HTMLElement | null>
+    requireFindFocus?: boolean
+    shortcutsActive?: boolean
   },
   active: boolean
 ) {
+  const { findSurfaceRef, requireFindFocus, shortcutsActive = true } = props
   const [conversationKey, setConversationKey] = useState(props.conversationKey)
   const [open, setOpen] = useState(false)
-  const liveSnapshot = useConversationSnapshot(open && active ? props.transcript : undefined)
-  const messages = liveSnapshot?.messages ?? props.messages
+  const ownerId = useId()
+  const paneHost = useWorkbenchPaneHost()
+  const visible = open && active && shortcutsActive
+  const liveSnapshot = useConversationSnapshot(visible ? props.transcript : undefined)
+  // Keep the last message set for the hidden search. The list subscribes independently
+  // until the pane regains focus, then search catches up with the current transcript.
+  const [pausedSnapshot, setPausedSnapshot] = useState<{
+    messages: WorkbenchMessage[]
+    searchMessages?: WorkbenchMessage[]
+    loading?: boolean
+  } | null>(null)
+  const paused = open && active && !shortcutsActive && conversationKey === props.conversationKey
+  const snapshot = paused
+    ? (pausedSnapshot ?? {
+        messages: props.transcript?.getSnapshot().messages ?? props.messages,
+        searchMessages: props.searchMessages,
+        loading: props.loading,
+      })
+    : null
+  if (snapshot !== pausedSnapshot) setPausedSnapshot(snapshot)
+  const messages = snapshot?.messages ?? liveSnapshot?.messages ?? props.messages
+  const { searchMessages, loading } = snapshot ?? props
   const input = useMemo(
     () => createConversationSearchInput(props.conversationKey),
     [props.conversationKey]
@@ -139,10 +169,10 @@ export function useConversationFind(
   const releaseSearchPage = props.onReleaseSearchPage
   const subscribeInput = useCallback(
     (listener: () => void) =>
-      open && active
+      visible
         ? input.subscribeActive(listener, releaseSearchPage)
-        : input.subscribe(listener, releaseSearchPage),
-    [input, open, active, releaseSearchPage]
+        : input.subscribe(listener, paused ? undefined : releaseSearchPage),
+    [input, visible, paused, releaseSearchPage]
   )
   const { request: searchRequest, completed: completedRequest } = useSyncExternalStore(
     subscribeInput,
@@ -181,11 +211,11 @@ export function useConversationFind(
   const queryPending = hasQuery && searchRequest !== completedRequest
   const enabled = open && active && hasQuery
   const { onSearchTranscript, onEnsureSearchMatch } = props
-  const indexReady = open && active && Boolean(completedRequest.query.trim()) && !props.loading
+  const indexReady = open && active && Boolean(completedRequest.query.trim()) && !loading
   const searchIndex = useMemo(() => {
     if (!indexReady) return []
     return measureSearch('search-index', { messageCount: messages.length }, () => {
-      const pageMessages = props.searchMessages ?? []
+      const pageMessages = searchMessages ?? []
       const liveReplies = conversationReplyQuestions(messages)
       const pageReplies = conversationReplyQuestions(pageMessages)
       return deduplicateConversationSearchIndex(
@@ -207,7 +237,7 @@ export function useConversationFind(
         })
       )
     })
-  }, [indexReady, onSearchTranscript, messages, props.searchMessages])
+  }, [indexReady, onSearchTranscript, messages, searchMessages])
   const transcriptSource = useMemo(
     () =>
       createTranscriptSearchResource(conversationKey, completedRequest.query, onSearchTranscript),
@@ -221,8 +251,10 @@ export function useConversationFind(
     getIdleResourceSnapshot
   )
 
+  // Keep an in-flight reply in the resource, but defer matching and page loads until focus returns.
+  const deferMatching = queryPending || (paused && publishedSnapshot.request !== completedRequest)
   const candidateResult = useMemo(() => {
-    if (!indexReady || queryPending) return null
+    if (!indexReady || deferMatching) return null
     if (onSearchTranscript && remoteSearch.status !== 'ready') return null
     return measureSearch(
       'search-match',
@@ -235,31 +267,28 @@ export function useConversationFind(
           onSearchTranscript ? remoteSearch.data : undefined
         )
     )
-  }, [indexReady, queryPending, onSearchTranscript, remoteSearch, completedRequest, searchIndex])
-  if (
-    candidateResult &&
-    (publishedSnapshot.request !== completedRequest ||
-      !sameSearchResult(publishedSnapshot.result, candidateResult))
-  ) {
+  }, [indexReady, deferMatching, onSearchTranscript, remoteSearch, completedRequest, searchIndex])
+  const resultChanged = useMemo(
+    () => candidateResult && !sameSearchResult(publishedSnapshot.result, candidateResult),
+    [publishedSnapshot.result, candidateResult]
+  )
+  if (candidateResult && (publishedSnapshot.request !== completedRequest || resultChanged)) {
     setPublishedSnapshot({ request: completedRequest, result: candidateResult })
   }
   const searchResult = enabled ? publishedSnapshot.result : EMPTY_RESULT
   const { matches, totalMatches, isCapped } = searchResult
   const index = selected.index < matches.length ? selected.index : 0
   if (selected.index !== index) setSelected({ index })
-  const match = matches[index]
-  const matchKey = match ? conversationMatchKey(match) : ''
+  const { match, matchKey } = useMemo(() => {
+    const match = matches[index]
+    return { match, matchKey: match ? conversationMatchKey(match) : '' }
+  }, [matches, index])
   const resolvedMatch = useMemo(
     () =>
       match
-        ? resolveConversationMatch(
-            match,
-            messages,
-            publishedSnapshot.request.query,
-            props.searchMessages
-          )
+        ? resolveConversationMatch(match, messages, publishedSnapshot.request.query, searchMessages)
         : null,
-    [match, messages, props.searchMessages, publishedSnapshot.request]
+    [match, messages, searchMessages, publishedSnapshot.request]
   )
   const hydrationEnabled =
     enabled && !queryPending && publishedSnapshot.request === completedRequest
@@ -270,7 +299,7 @@ export function useConversationFind(
     hydrationRequest.key === matchKey &&
     hydrationRequest.load === onEnsureSearchMatch &&
     hydrationRequest.conversationKey === conversationKey
-  if (hydrationEnabled && match?.cursor && !resolvedMatch && !sameHydrationScope) {
+  if (visible && hydrationEnabled && match?.cursor && !resolvedMatch && !sameHydrationScope) {
     setHydrationRequest({
       request: publishedSnapshot.request,
       selection: selected,
@@ -301,7 +330,8 @@ export function useConversationFind(
     getIdleResourceSnapshot
   )
   const projectionExpired = useDeadlineExpired(
-    hydrationEnabled &&
+    visible &&
+      hydrationEnabled &&
       sameHydrationScope &&
       !resolvedMatch &&
       hydrationQuery.status === 'ready' &&
@@ -337,7 +367,7 @@ export function useConversationFind(
         match,
         messages,
         publishedSnapshot.request.query,
-        props.searchMessages
+        searchMessages
       )
       if (target)
         counts.set(
@@ -346,7 +376,7 @@ export function useConversationFind(
         )
     }
     return counts
-  }, [matches, messages, props.searchMessages, publishedSnapshot.request])
+  }, [matches, messages, searchMessages, publishedSnapshot.request])
   const candidateTarget = useMemo(() => {
     if (
       publishedSnapshot.request !== completedRequest ||
@@ -367,10 +397,11 @@ export function useConversationFind(
     index,
   ])
   // Only a changed hit or an explicit selection should restart navigation.
-  if (
-    navigationTarget.selection !== selected ||
-    !sameSearchTarget(navigationTarget.target, candidateTarget)
+  const targetChanged = useMemo(
+    () => !sameSearchTarget(navigationTarget.target, candidateTarget),
+    [navigationTarget.target, candidateTarget]
   )
+  if (navigationTarget.selection !== selected || targetChanged)
     setNavigationTarget({ selection: selected, target: candidateTarget })
   const searchTarget = navigationTarget.target
   const reportNavigationFailure = useCallback(
@@ -410,16 +441,36 @@ export function useConversationFind(
     },
     [input]
   )
-  const close = useCallback(() => {
-    setOpen(false)
-    const request = input.change('')
-    setPublishedSnapshot({ request, result: EMPTY_RESULT })
-    setSelected({ index: 0 })
-    const element = focusOwner.element
-    setFocusOwner({ conversationKey, element: null })
-    if (focusOwner.conversationKey === conversationKey && element?.isConnected)
-      element.focus({ preventScroll: true })
-  }, [conversationKey, focusOwner, input])
+  const dismiss = useCallback(
+    (restoreFocus: boolean) => {
+      setOpen(false)
+      const request = input.change('')
+      setPublishedSnapshot({ request, result: EMPTY_RESULT })
+      setSelected({ index: 0 })
+      const element = focusOwner.element
+      setFocusOwner({ conversationKey, element: null })
+      if (restoreFocus && focusOwner.conversationKey === conversationKey && element?.isConnected)
+        element.focus({ preventScroll: true })
+    },
+    [conversationKey, focusOwner, input]
+  )
+  const close = useCallback(() => dismiss(true), [dismiss])
+  const handleBrowserFindOpened = useCallback(() => {
+    if (open) dismiss(false)
+  }, [dismiss, open])
+  const handleConversationFindOpened = useCallback(
+    (event: Event) => {
+      const detail = (event as CustomEvent<{ owner?: string }>).detail
+      if (open && detail?.owner && detail.owner !== ownerId) dismiss(false)
+    },
+    [dismiss, open, ownerId]
+  )
+  useDOMEvent('window', EMBEDDED_BROWSER_FIND_OPENED_EVENT, handleBrowserFindOpened, {
+    enabled: open,
+  })
+  useDOMEvent('window', CONVERSATION_FIND_OPENED_EVENT, handleConversationFindOpened, {
+    enabled: open,
+  })
   const step = useCallback(
     (direction: 1 | -1) => {
       if (matches.length)
@@ -438,20 +489,58 @@ export function useConversationFind(
     },
     [query, input, publishedSnapshot.request, step]
   )
-  useWindowEvent(
-    'keydown',
-    event => {
+  const handleKeyDown = useCallback(
+    (event: KeyboardEvent) => {
       if (event.defaultPrevented || isImeComposingEvent(event)) return
-      const target = event.target instanceof HTMLElement ? event.target : null
+      const platform = getPlatform()
+      const primary =
+        platform === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+      const openShortcut =
+        primary && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f'
+      const stepShortcut =
+        open &&
+        ((primary && !event.altKey && event.key.toLowerCase() === 'g') ||
+          (platform !== 'mac' &&
+            !event.metaKey &&
+            !event.ctrlKey &&
+            !event.altKey &&
+            event.key === 'F3'))
+      const closeShortcut = open && event.key === 'Escape'
+      if (!openShortcut && !stepShortcut && !closeShortcut) return
+      // Browser chrome owns its shortcuts even when page find is unavailable.
+      const target = event.target instanceof Element ? event.target : document.activeElement
       if (
         target?.closest(
-          '.cm-editor, .xterm, [data-editor-search-surface], [data-pierre-editor-surface], dialog[open], [role="dialog"], [data-testid="workspace-browser-find-bar"]'
+          '.cm-editor, .xterm, [data-editor-search-surface], [data-pierre-editor-surface], dialog[open], [role="dialog"], [data-testid="workspace-browser-panel"], [data-testid="collaboration-embedded-browser-panel"], [data-testid="workspace-browser-find-bar"]'
         )
       )
         return
-      const primary =
-        getPlatform() === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
-      if (primary && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+      const findBarTarget = target?.closest('[data-testid="conversation-find-bar"]')
+      if (findBarTarget && !open) return
+      const surface = findSurfaceRef?.current
+      // Keyboard navigation can enter another pane without a pointer event. Only
+      // a direct find request from its focused surface may activate that pane.
+      if (
+        !shortcutsActive &&
+        (!openShortcut ||
+          !surface ||
+          target !== document.activeElement ||
+          !surface.contains(target))
+      )
+        return
+      if (surface && !findBarTarget) {
+        const targetSurface = target?.closest<HTMLElement>('[data-conversation-find-surface]')
+        const activeElement = document.activeElement
+        const activeSurface =
+          activeElement instanceof HTMLElement
+            ? activeElement.closest<HTMLElement>('[data-conversation-find-surface]')
+            : null
+        const eventSurface = targetSurface ?? activeSurface
+        if (eventSurface && eventSurface !== surface) return
+        // A pane title belongs to its main conversation, not the docked side chat.
+        if (openShortcut && requireFindFocus && !eventSurface) return
+      }
+      if (openShortcut) {
         event.preventDefault()
         event.stopPropagation()
         if (!open)
@@ -463,14 +552,36 @@ export function useConversationFind(
         if (selection && !/[\r\n]/.test(selection)) changeQuery(selection)
         setOpen(true)
         setFocusRequest(current => current + 1)
-      } else if (open && event.key === 'Escape') {
+        const owner = surface ?? window
+        owner.dispatchEvent(
+          new CustomEvent(CONVERSATION_FIND_OPENED_EVENT, {
+            bubbles: true,
+            detail: { owner: ownerId },
+          })
+        )
+      } else if (stepShortcut) {
+        event.preventDefault()
+        event.stopPropagation()
+        submit(event.shiftKey ? -1 : 1)
+      } else if (closeShortcut) {
         event.preventDefault()
         event.stopPropagation()
         close()
       }
     },
-    { enabled: active }
+    [
+      changeQuery,
+      close,
+      conversationKey,
+      findSurfaceRef,
+      open,
+      ownerId,
+      requireFindFocus,
+      shortcutsActive,
+      submit,
+    ]
   )
+  useDOMEvent(shortcutsActive ? 'window' : paneHost, 'keydown', handleKeyDown, { enabled: active })
 
   const searchFailed = !queryPending && remoteSearch.status === 'error'
   const failure =
@@ -500,7 +611,8 @@ export function useConversationFind(
   )
   const isLoading = enabled && (queryPending || historyLoading || Boolean(props.loading))
   return {
-    open: open && active,
+    open: visible,
+    barMounted: open && active,
     liveSnapshot,
     query,
     queryPending,
@@ -510,7 +622,7 @@ export function useConversationFind(
     step,
     submit,
     navigationRequest: selected,
-    searchTarget,
+    searchTarget: visible ? searchTarget : null,
     reportNavigationFailure,
     result: { matches: totalMatches, active: matches.length ? index + 1 : 0, isCapped },
     isLoading,
@@ -531,6 +643,8 @@ export function useConversationFind(
     },
   }
 }
+
+export type ConversationFindController = ReturnType<typeof useConversationFind>
 
 // Diagnostic timing never participates in the memoized search result.
 function measureSearch<T>(

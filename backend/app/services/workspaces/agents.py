@@ -44,7 +44,6 @@ class WorkspaceAgentService:
                 ResourceMember.entity_id == str(workspace_id),
                 ResourceMember.status == "approved",
                 Kind.kind == "Team",
-                supported_team(db),
                 Kind.is_active.is_(True),
             )
             .order_by(ResourceMember.created_at, ResourceMember.id)

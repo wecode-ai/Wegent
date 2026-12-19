@@ -727,3 +727,57 @@ fn mentions_and_assignments_respect_the_same_device_reservation_without_a_curren
         "An established reservation takes precedence over an older local alias"
     );
 }
+
+#[tokio::test]
+async fn reassigned_project_conversation_can_only_follow_its_own_issue() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, mut origin, mut settings) = paused_issue_fixture(root.path());
+    settings["roles"][0]["enabled"] = json!(true);
+    settings["roles"][0]["collaboration"]["policy"]["automatic"] = json!(true);
+    let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+    origin["deviceId"] = json!("mac");
+    origin["trigger"] = json!("assignment");
+    handler.store.update_task("issue-chat", |link| {
+        link.runtime_handle = json!({"origin":origin,"executionRequest":{"user_id":7,"runtime_command_id":"turn"}});
+    });
+    let link = handler.local_task_link("issue-chat").unwrap();
+    let binding = super::stand_in_task_permissions::issue_conversation_identity(&origin);
+    handler
+        .store
+        .bind_issue_conversation(&binding, "issue-chat")
+        .unwrap();
+    let project = origin["cloudProjectId"].as_str().unwrap();
+    let issue = origin["loopItemId"].as_str().unwrap();
+    let version = store.get_task(project, issue).unwrap().version;
+    let mut request = ExecutionRequest::default();
+    request.extra.insert("origin".into(), origin.clone());
+    let identity = crate::task_runtime::mcp::stand_in_identity(&request).unwrap();
+    store
+        .update_task(
+            project,
+            issue,
+            serde_json::from_value(json!({"version":version,"assignee_user_id":8})).unwrap(),
+        )
+        .unwrap();
+    let error = handler
+        .validate_followup_role(&store, 7, &settings["roles"][0], &link)
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, "Issue is no longer assigned to you");
+    let mut args = json!({"projectStore":"local","projectId":project,"issueId":issue});
+    let result = handler
+        .issue_follow_operation(&identity, "follow_issue", &args, Some("turn"))
+        .await
+        .unwrap();
+    assert_eq!(result["follow"]["taskId"], "issue-chat");
+    assert_eq!(result["follow"]["source"]["id"], issue);
+    args["issueId"] = json!("other");
+    assert_eq!(
+        handler
+            .issue_follow_operation(&identity, "follow_issue", &args, Some("turn"))
+            .await
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+}

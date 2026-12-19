@@ -35,7 +35,9 @@ use wegent_project_coordination::{
         },
         loop_repository::{CommentRow, assignment_comments_query, is_related_item_on},
     },
-    project_issues::{issue_status_event, update_change_request_source},
+    project_issues::{
+        ISSUE_NUMBER_LIMIT, issue_status_event, reserve_issue_numbers, update_change_request_source,
+    },
 };
 
 use self::input::Input;
@@ -207,7 +209,9 @@ pub(crate) async fn create_board(
         }
         result => result,
     }
-    .map_err(HttpError::internal)?;
+    .map_err(|error| {
+        issue_number_conflict(&error).unwrap_or_else(|| HttpError::internal(error).into())
+    })?;
     let mut saved = match created {
         Created::External(mut value, notices, user) => {
             notices.deliver(state).await;
@@ -248,6 +252,11 @@ pub(crate) async fn create_board(
         serde_json::to_vec(&response).map_err(|_| FastApiError::internal())?,
     )
     .content_type("application/json"))
+}
+
+pub(crate) fn issue_number_conflict(error: &brz_mysql::MysqlError) -> Option<FastApiError> {
+    matches!(error, brz_mysql::MysqlError::InvalidQuery { reason } if reason == ISSUE_NUMBER_LIMIT)
+        .then(|| FastApiError::detail(StatusCode::CONFLICT, ISSUE_NUMBER_LIMIT))
 }
 
 #[derive(PartialEq)]
@@ -316,7 +325,7 @@ async fn write_issue(
         default_security
     };
 
-    let project = repository::lock_project(tx, project_id).await?;
+    let mut project = repository::lock_project(tx, project_id).await?;
     if let Some(request_id) = input.request_id.as_deref()
         && let Some((id, deleted)) =
             repository::existing_issue(tx, project_id, user.id, request_id).await?
@@ -378,24 +387,18 @@ async fn write_issue(
         )
     };
 
-    let mut issue = NewIssue {
-        id: format!("{}-{}", project.key, project.next_item_number),
-        actor: user.id,
+    let mut metadata = initial_metadata(
+        input,
+        user.id,
         assignee,
         status,
-        metadata: initial_metadata(
-            input,
-            user.id,
-            assignee,
-            status,
-            bucket_name,
-            parent_security,
-        ),
-    };
+        bucket_name,
+        parent_security,
+    );
     match workflow::resolve(tx, input, definition, user.id).await? {
-        Ok(Some(value)) => issue.metadata["workflow"] = value,
+        Ok(Some(value)) => metadata["workflow"] = value,
         Ok(None) => {
-            issue.metadata.as_object_mut().unwrap().remove("workflow");
+            metadata.as_object_mut().unwrap().remove("workflow");
         }
         Err(error) => return Ok(Err(error)),
     }
@@ -406,17 +409,41 @@ async fn write_issue(
         .filter(|_| implicit_robot)
     {
         match workflow::robot_config(tx, state, &project.id, id, user.id).await? {
-            Ok(config) => issue.metadata["execution_config"] = config,
+            Ok(config) => metadata["execution_config"] = config,
             Err(error) => return Ok(Err(error)),
         }
     }
     if !input.is_local_human_assignment() {
-        issue
-            .metadata
+        metadata
             .as_object_mut()
             .unwrap()
             .remove("assignment_history");
     }
+    match reserve_issue_numbers(
+        tx,
+        &project.id,
+        &project.name,
+        &mut project.key,
+        project.next_item_number,
+        1,
+    )
+    .await
+    {
+        Err(error) if error.database_code() == Some(1062) => {
+            return Ok(Err(FastApiError::detail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Could not generate project key",
+            )));
+        }
+        result => result?,
+    };
+    let issue = NewIssue {
+        id: format!("{}-{}", project.key, project.next_item_number),
+        actor: user.id,
+        assignee,
+        status,
+        metadata,
+    };
     let schema = LoopNodeSchema::load(tx).await?;
     repository::insert_issue(tx, &schema, &project, &issue, input).await?;
     if !input.is_local_human_assignment() {
@@ -663,7 +690,6 @@ async fn response_body(
         number: project_id,
         visibility: &access.project.visibility(),
         provider_is_local: true,
-        created_by_user_id: access.project.created_by_user_id,
         default_issue_security: access.project.default_issue_security(),
     };
     let reads = LoopItemReads {
@@ -711,8 +737,145 @@ fn submit_participation_notice(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) async fn verify_legacy_project_creation(
+        mysql: &brz_mysql::MysqlService,
+    ) -> anyhow::Result<()> {
+        mysql.execute(
+            "INSERT INTO loop_items (id, resource_type, cloud_project_id, sequence_number,
+                description, status, metadata, created_at, updated_at, deleted_at)
+             VALUES ('previous-item','task','1001',12,'','completed',JSON_OBJECT(),NOW(),NOW(),NOW()),
+                    ('LEGACY-14','task','1001',NULL,'','completed',JSON_OBJECT(),NOW(),NOW(),NOW()),
+                    ('OLD-3000000000','task','1001',NULL,'','completed',JSON_OBJECT(),NOW(),NOW(),NOW())",
+            (),
+        ).await?;
+        mysql.execute(
+            "UPDATE users SET git_info=JSON_OBJECT(),created_at=NOW(),updated_at=NOW() WHERE id=7",
+            (),
+        ).await?;
+        let owner = mysql
+            .fetch_one(crate::auth::USER_BY_NAME_QUERY, ("qa-owner",))
+            .await?;
+        let creator = Creator::User(Arc::new(owner));
+        let app = crate::app_test_support::app(mysql.clone());
+        let context = brz_http_server::Context::default();
+        let http = app.attachment_http.with_context(&context);
+        let rejected = Box::pin(create_board(
+            &app,
+            &http,
+            1001,
+            creator.clone(),
+            json!({"title":"Rejected link", "assignee_user_id":7,"workbench_link":{}}),
+        ))
+        .await
+        .expect_err("reject malformed link");
+        assert!(rejected.status().is_client_error());
+        let unchanged: i64 = mysql
+            .fetch_one(
+                "SELECT COUNT(*) FROM loop_items WHERE id='1001'
+               AND project_key IS NULL AND next_item_number IS NULL
+               AND created_by_user_id IS NULL AND name IS NULL",
+                (),
+            )
+            .await?;
+        assert_eq!(unchanged, 1);
+        let create = |title: &str| {
+            Box::pin(create_board(
+                &app,
+                &http,
+                1001,
+                creator.clone(),
+                json!({"title":title, "description":"", "assignee_user_id":7}),
+            ))
+        };
+        let (first, second) = tokio::join!(create("Concurrent first"), create("Concurrent second"));
+        assert_eq!(first.unwrap().status().as_u16(), 201);
+        assert_eq!(second.unwrap().status().as_u16(), 201);
+        let (key, next): (String, i64) = mysql
+            .fetch_one(
+                "SELECT project_key, next_item_number FROM loop_items WHERE id='1001'",
+                (),
+            )
+            .await?;
+        let ids: Vec<String> = mysql
+            .fetch_all(
+                "SELECT id FROM loop_items WHERE cloud_project_id='1001' AND resource_type='task'
+               AND title LIKE 'Concurrent %' ORDER BY sequence_number",
+                (),
+            )
+            .await?;
+        assert!(key.starts_with("PRJ") && key.len() == 9);
+        assert_eq!(next, 17);
+        assert_eq!(ids, [format!("{key}-15"), format!("{key}-16")]);
+        let projects =
+            wegent_project_coordination::cloud_projects::collaboration_access::authorized_projects(
+                mysql,
+                7,
+                Some(1001),
+                None,
+            )
+            .await?;
+        assert_eq!(projects.len(), 1);
+        verify_scheduled_issue_number(mysql, &key).await?;
+        mysql
+            .execute(
+                "UPDATE loop_items SET next_item_number=2147483647 WHERE id='1001'",
+                (),
+            )
+            .await?;
+        let exhausted = create("Exhausted").await.expect_err("exhausted counter");
+        assert_eq!(exhausted.status(), StatusCode::CONFLICT);
+        Ok(())
+    }
+
+    async fn verify_scheduled_issue_number(
+        mysql: &brz_mysql::MysqlService,
+        key: &str,
+    ) -> anyhow::Result<()> {
+        use wegent_project_coordination::{project_issues as issues, project_store};
+        // A provider index can omit the sequence. Only this project's prefix counts.
+        mysql
+            .execute(
+                "UPDATE loop_items SET next_item_number=1 WHERE id='1001'",
+                (),
+            )
+            .await?;
+        mysql
+            .execute(
+                "UPDATE loop_items SET sequence_number=NULL WHERE id=?",
+                (format!("{key}-16"),),
+            )
+            .await?;
+        mysql.execute(
+            "INSERT INTO loop_items (id,resource_type,cloud_project_id,description,created_at,updated_at)
+                VALUES ('OTHER-73','task','1001','',NOW(),NOW())", ()
+        ).await?;
+        let project = project_store::get(mysql, "project", "1001").await?.unwrap();
+        let issue = issues::create(
+            &issues::IssueStore {
+                mysql,
+                credential_key: "",
+            },
+            &project,
+            7,
+            "Scheduled",
+            "",
+            &[],
+            &json!({}),
+        )
+        .await?;
+        assert_eq!(issue.id, format!("{key}-17"));
+        let next: i64 = mysql
+            .fetch_one(
+                "SELECT next_item_number FROM loop_items WHERE id='1001'",
+                (),
+            )
+            .await?;
+        assert_eq!(next, 18);
+        Ok(())
+    }
 
     #[test]
     fn runner_creation_preserves_explicit_and_terminal_status() {

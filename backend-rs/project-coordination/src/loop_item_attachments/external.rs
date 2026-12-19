@@ -658,7 +658,6 @@ mod tests {
             project_key: Some("WEWORKPROJ".to_string()),
             name: None,
             description: None,
-            created_by_user_id: 6177,
             status: "active".to_string(),
             version: 1,
             created_at: None,

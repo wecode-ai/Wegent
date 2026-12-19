@@ -1207,6 +1207,11 @@ async fn call_individual_tool(
         && auth_token.is_some()
         && (matches!(name, "create_space" | "send_notification")
             || (requested_project_id.is_some() && !is_locally_routed));
+    if matches!(name, "create_board_item" | "update_board_item")
+        && collaborators::writes_participants(&arguments)
+    {
+        return text_result(collaborators::INVITATION_GUIDE.into(), true);
+    }
     if matches!(
         name,
         collaborators::SEARCH | collaborators::LIST | collaborators::ADD | collaborators::REMOVE
@@ -3367,7 +3372,7 @@ fn build_tools() -> Vec<Value> {
         ),
         tool(
             "create_board_item",
-            "Create a project Issue (事项) on a project-space board. This creates a board item, not a standalone personal task or conversation.",
+            "Create a project Issue (事项) on a project-space board, not a standalone personal task or conversation. Invite users separately after creation with add_board_item_collaborator.",
             json!({
                 "type": "object",
                 "properties": {
@@ -3432,7 +3437,7 @@ fn build_tools() -> Vec<Value> {
         ),
         tool(
             "update_board_item",
-            "Update an item on a project-space board",
+            &format!("Update Issue fields, not participants (参与者). {}", collaborators::INVITATION_GUIDE),
             json!({
                 "type": "object",
                 "properties": {

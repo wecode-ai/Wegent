@@ -543,6 +543,7 @@ pub(super) fn fixture_plugin_state(
         socketio_rpc: None,
         socketio_redis: None,
         builtin_history: Default::default(),
+        write_tracker: std::sync::Arc::default(),
     }
 }
 

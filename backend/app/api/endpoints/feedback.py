@@ -23,6 +23,8 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import get_db
 from app.core.config import settings
 from app.core.rate_limit import get_limiter
+from app.core.security import get_current_user_optional
+from app.models.user import User
 from app.schemas.feedback import FeedbackCreate, FeedbackResponse
 from app.services.feedback_service import feedback_service
 
@@ -42,7 +44,12 @@ def submit_feedback(
     bundle: UploadFile | None = File(None),
     expected_project_id: str | None = Form(None),
     db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_current_user_optional),
 ) -> FeedbackResponse | Response:
+    if "authorization" in request.headers and current_user is None:
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED, "Invalid feedback credentials"
+        )
     if preview:
         project_id = feedback_service.destination(db)
         return JSONResponse(
@@ -66,4 +73,6 @@ def submit_feedback(
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, "context must be an object"
         )
-    return feedback_service.submit(db, values, bundle, expected_project_id)
+    return feedback_service.submit(
+        db, values, bundle, expected_project_id, reporter=current_user
+    )

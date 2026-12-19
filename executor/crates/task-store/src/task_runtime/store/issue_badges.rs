@@ -187,6 +187,14 @@ mod tests {
             store.get_task(&project.id, &task.id).unwrap().version,
             version
         );
+        store
+            .delete_comment(&project.id, &task.id, &comment.message_id)
+            .unwrap();
+        let task = store.get_task(&project.id, &task.id).unwrap();
+        assert_eq!(task.metadata["badges"], json!([]));
+        assert!(task.metadata["badge_sources"]
+            .get(format!("comment:{}", comment.message_id))
+            .is_none());
         {
             let connection = store.connection().unwrap();
             connection

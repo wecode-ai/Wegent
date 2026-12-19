@@ -51,6 +51,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 创建项目并选择协作者 | 协作 → 个人分组或业务分组 → … → 新建项目 → 项目协作者 → 添加协作者 | 可选人员或智能体。见[项目与工作区](./projects.md#workspace-resource-controls) |
 | 新建任务 / 新对话               | 左侧栏 → 新建任务                                                                          | [快速开始](./getting-started.md)                                                                                                                                                                                                                                |
 | 搜索历史任务                    | 左侧栏上方 → 放大镜                                                                        | 左侧栏展开后查找搜索图标                                                                                                                                                                                                                                        |
+| 当前对话内查找 | 任务、临时聊天或助理对话 → 按 `⌘F`（Windows / Linux 为 `Ctrl+F`）；内置浏览器 → 工具栏 … → 查找 | 焦点决定查找目标，但内置浏览器全宽展开时，即使焦点不在浏览器内也会由 `⌘F` / `Ctrl+F` 打开页内查找；浏览器内 macOS 用 `⌘G` / `Shift+⌘G`，Windows / Linux 用 `Ctrl+G` / `Shift+Ctrl+G` 或 `F3` / `Shift+F3` 切换匹配项，按 `Esc` 关闭。见[工作台](./workbench.md)、[内置浏览器](./browser.md)和[个人助理](./personal-stand-in.md)。 |
 | 编辑最近发送的消息 | 会话 → 悬停最后一条可编辑的普通用户消息 → 铅笔 → 修改后点向上箭头发送 | 按 Esc 取消，见[消息操作](./workbench.md#message-actions)。 |
 | 修正已发送的引导 | 会话 → 回复结束后悬停最后一条引导 → 修改后继续 → 向上箭头发送修正 | [消息操作](./workbench.md#message-actions) |
 | 按编号打开 Issue | 协作 → 我的工作 → 查找事项，或协作标题旁的放大镜 | 输入编号后回车。也可按 ⌘K / Ctrl+K。见[按编号打开 Issue](./projects.md#open-issue-by-reference) |
@@ -275,6 +276,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 个人 → 快捷短语     | 管理常用提示词                                                                        | `/settings/personal/quick-phrases`      |
 | 个人 → Runtime      | 管理运行配置及项目默认配置                                                            | `/settings/personal/runtimes`           |
 | 个人 → 关于         | 应用版本与信息                                                                        | `/settings/about`                       |
+| 集成 → 外部系统 | 管理应用连接及已授权的外部系统 | `/settings/external-systems` |
 | 集成 → 应用快照     | 应用快照配置；仅桌面                                                                  | `/settings/appshots`                    |
 | 集成 → 电脑操控     | 电脑操控配置；仅桌面                                                                  | `/settings/computer-use`                |
 | 集成 → 插件         | Codex 插件运行配置，见[插件与 Skills](./plugins-and-skills.md)                        | `/settings/plugins`                     |
@@ -304,6 +306,8 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 启动时出现恢复中心或本机服务提示时，操作入口与限制见[启动故障与恢复](./getting-started.md#startup-recovery)。**检查 Codex 配置 → 重试** 在配置读取尚未完成或失败时可见，用于重新读取状态。
 
 个人分组的 **… → 分组设置** 管理当前账户实际拥有的个人分组；项目标题及项目行右侧不再提供加号。见[项目入口](./projects.md#workspace-resource-controls)。
+
+协作 → 打开事项详情 → 动态 → **从新到旧**，点击可切换为 **从旧到新**。此按钮仅在「动态」分区显示。
 
 Issue → 附件 → 图片缩略图，打开后可用左右箭头切换多张图片。Issue 动态中的图片、Markdown 和文件链接可打开附件预览，失败后可重试并下载原文件。见[附件与文档预览](./projects.md#issue-resource-preview)。
 

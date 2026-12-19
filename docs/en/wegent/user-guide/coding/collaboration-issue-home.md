@@ -28,9 +28,11 @@ Open **Collaboration → Home** on the web to see **My work**. In **Record issue
 
 New local and cloud collaboration projects include only the current user by default. Agents are added only when you select them through the collaborator picker. You can also create the project first and add Agents from its settings. Importing a local code project does not automatically add the current-device Agent.
 
+When you create an Issue in an older native cloud project, the system restores any missing prefix or counter before assigning the new Issue number. Existing Issue numbers stay the same.
+
 ## Change an existing Issue's owner
 
-In a cloud project, you can assign an Issue to a Wegent Agent enabled for the project that you have permission to use. Project administrators can also select an authorized workspace Agent in Issue details. Saving the assignment binds the Agent to the project. Chat Shell runs Chat Agents. Agents that include a Dify or Agno Bot are unavailable for collaboration.
+In a cloud project, you can assign an Issue to a Wegent Agent enabled for the project that you have permission to use. Project administrators can also select an authorized workspace Agent in Issue details. Saving the assignment binds the Agent to the project. Chat Shell runs Chat Agents. Agents that include a Dify or Agno Bot appear in the catalog, but you cannot bind them to a project or use them to run collaboration tasks.
 
 After selecting or clearing an owner in Issue details, select **Save assignment** beside the owner. The header does not show a duplicate save action. Saving also submits other pending detail edits. If saving fails, the draft and save action remain available for correction and resubmission.
 
@@ -57,6 +59,10 @@ Open an assigned native cloud Issue from Inbox or its project board. Wework send
 Users with editing permission can start, complete, or restart an Issue directly through the detail status selector or board dragging. Status changes require no additional information or submission form. Communicate progress, results, and feedback through comments, replies, and attachments. Status history records each change.
 
 For AI assistance, use **New task** in Issue details to create a linked task. The task retains its assignment binding. View its Delivery from the linked task; AI does not change the Issue status on the person's behalf.
+
+When you resume a desktop conversation, the app keeps its assigned execution device. If an older conversation only recorded a local alias, the app looks up the device automatically. If the device is offline, you can resend your message when it reconnects.
+
+If authorization is revoked during a run, the system requests a stop. The project marks the run as cancelled even if the device later reports success. The device keeps its run record. The project does not publish the result or advance the Issue.
 
 ## Start a collaboration-group task from the activity timeline
 

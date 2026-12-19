@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Weibo, Inc.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Shared catalog predicate for the Python and Rust collaboration stores."""
+"""Shared runtime authorization predicate for the Python and Rust collaboration stores."""
 
 from importlib.resources import files
 
@@ -30,17 +30,6 @@ _SQLITE = (
 )
 
 
-def supported_team(db: Session, *, direct_only: bool = False) -> ColumnElement:
-    """The lightweight catalog can certify direct Shells without reading grants."""
-    sql = _SQLITE if db.get_bind().dialect.name == "sqlite" else _MYSQL
-    if direct_only:
-        members, _, _ = sql.partition("LEFT JOIN namespace")
-        _, _, blocked = sql.rpartition(") IN (")
-        # Missing or empty types need the full lookup, even for a personal Shell.
-        sql = (
-            members
-            + "WHERE COALESCE(personal.json ->> '$.spec.shellType', "
-            + "personal.json ->> '$.spec.runtime', '') IN ('', "
-            + blocked
-        )
-    return literal_column(sql)
+def supported_team(db: Session) -> ColumnElement:
+    """Check runtime support when granting or using a Team."""
+    return literal_column(_SQLITE if db.get_bind().dialect.name == "sqlite" else _MYSQL)
