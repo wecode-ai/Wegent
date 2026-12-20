@@ -567,8 +567,12 @@ class SandboxManager(metaclass=SingletonMeta):
             and existing_sandbox is not None
             and existing_sandbox.status is SandboxStatus.PENDING
         ):
-            # Another interrupted activation must not replace an archive target.
-            sandbox.container_name = existing_sandbox.container_name
+            # Keep submitted names. Rebuild a placeholder from the current user
+            # name so GC can still recognize it if this retry is interrupted.
+            if existing_sandbox.container_name != Sandbox.provisional_container_name(
+                existing_sandbox.sandbox_id, existing_sandbox.user_name
+            ):
+                sandbox.container_name = existing_sandbox.container_name
             sandbox.last_activity_at = existing_sandbox.last_activity_at
             retry_pending_docker = True
 

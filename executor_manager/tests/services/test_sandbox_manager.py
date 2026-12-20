@@ -1658,6 +1658,7 @@ class TestSandboxManager:
         ready.assert_not_awaited()
 
         args["metadata"]["subtask_id"] = 999
+        args["user_name"] = "renamed-user"
         sandbox, error = await manager.create_sandbox(**args)
         if issue == "ownership":
             assert error and "Docker name is in use" in error
@@ -1672,6 +1673,10 @@ class TestSandboxManager:
             assert stored.status is SandboxStatus.PENDING
             assert stored.last_activity_at == prior_activity
             bind.assert_not_awaited()
+            if issue == "redis":
+                assert manager._docker_binding_matches_session(
+                    stored, binding["executor_name"], container_id
+                )
             if issue in {"redis", "stopped", "inspect_recovery"}:
                 ready.assert_not_awaited()
             else:
