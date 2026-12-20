@@ -5,13 +5,17 @@
 """Exercise GC handoff with independent managers, Redis and a loopback archiver."""
 
 import asyncio
+import json
 import os
 import time
 from collections.abc import Iterator
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
+import httpx
 import pytest
 import redis
+from pytest_httpx import HTTPXMock
 from pytest_mock import MockerFixture
 
 from executor_manager.common.config import get_config
@@ -180,6 +184,7 @@ async def test_gc_retries_absent_docker_metadata_cleanup_on_real_redis(
         sandbox_manager.ExecutorDispatcher, "get_executor"
     ).return_value
     executor.get_container_status.return_value = {"status": "not_found"}
+    executor.verify_started_sandbox.return_value = False
     executor.task_containers_absent.return_value = True
     archive = mocker.patch.object(
         sandbox_manager.SandboxManager,
@@ -209,7 +214,7 @@ async def test_gc_retries_absent_docker_metadata_cleanup_on_real_redis(
         )
         assert successor_client.zscore(index, task_id) is None
         assert successor_client.get(f"{binding_key}:owner") is None
-        archive.assert_awaited_once()
+        archive.assert_not_awaited()
         if has_binding:
             executor.get_container_status.assert_called_once_with(
                 container_id, timeout=10
@@ -223,6 +228,132 @@ async def test_gc_retries_absent_docker_metadata_cleanup_on_real_redis(
     finally:
         client.delete(session_key, binding_key, f"{binding_key}:owner")
         client.zrem(index, task_id)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "running",
+        "wrong_owner",
+        "binding_replaced",
+        "delete_retry",
+        "binding_lost_absent",
+        "binding_lost_running",
+    ],
+)
+async def test_gc_archives_the_verified_runtime_after_interrupted_startup(
+    gc_redis_clients: tuple[redis.Redis, redis.Redis],
+    mocker: MockerFixture,
+    httpx_mock: HTTPXMock,
+    case: str,
+) -> None:
+    client, _ = gc_redis_clients
+    manager = _new_manager(client)
+    repository = manager._repository
+    task_id = 12348
+    real_name = "submitted-docker-runtime"
+    container_id = "a" * 64
+    session_key = f"{SESSION_HASH_PREFIX}{task_id}"
+    index = repository.active_sandboxes_zset
+    binding_key = repository._executor_binding_key(task_id, True)
+    sandbox = Sandbox.create(
+        "ClaudeCode", 100, "gc-test", metadata={"task_id": task_id}
+    )
+    sandbox.last_activity_at = time.time() - manager._config.timeout.redis_ttl - 1
+    assert repository.save_sandbox(sandbox)
+    client.zadd(index, {str(task_id): sandbox.last_activity_at})
+    assert repository.save_executor_binding(
+        task_id,
+        real_name,
+        sandbox=True,
+        callback_token="b" * 64,
+        container_id=container_id,
+    )
+
+    mocker.patch.object(sandbox_manager, "EXECUTOR_DISPATCHER_MODE", "docker")
+    mocker.patch.object(sandbox_manager, "TASK_API_DOMAIN", "http://archive.test")
+    executor = object.__new__(docker_executor.DockerExecutor)
+    owner = "other-owner" if case == "wrong_owner" else docker_executor.CONTAINER_OWNER
+    executor.subprocess = SimpleNamespace(
+        run=mocker.Mock(
+            return_value=SimpleNamespace(
+                returncode=0,
+                stdout=f"{container_id} /{real_name} true {owner} {task_id} sandbox",
+            )
+        )
+    )
+    mocker.patch.object(
+        sandbox_manager.ExecutorDispatcher, "get_executor", return_value=executor
+    )
+    status_probe = mocker.patch.object(
+        executor, "get_container_status", return_value={"status": "running"}
+    )
+    retry = case == "delete_retry" or case.startswith("binding_lost")
+    delete = mocker.patch.object(
+        docker_executor,
+        "delete_container",
+        side_effect=(
+            [{"status": "failed"}, {"status": "success"}]
+            if retry
+            else [{"status": "success"}]
+        ),
+    )
+
+    def archive(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content)["executor_name"] == container_id
+        delete.assert_not_called()
+        if case == "binding_replaced":
+            assert repository.save_executor_binding(
+                task_id,
+                real_name,
+                sandbox=True,
+                callback_token="c" * 64,
+                container_id="d" * 64,
+            )
+        return httpx.Response(
+            200, json={"success": True, "archive": {"storageKey": "backup"}}
+        )
+
+    if case != "wrong_owner":
+        httpx_mock.add_callback(
+            archive,
+            method="POST",
+            url=f"http://archive.test/api/internal/workspace-archives/{task_id}/archive-sandbox",
+        )
+    try:
+        await manager._terminate_expired_sandbox(str(task_id))
+        if case in {"wrong_owner", "binding_replaced"}:
+            delete.assert_not_called()
+            retained = repository.load_sandbox(str(task_id))
+            assert (
+                retained is not None
+                and retained.container_name == sandbox.container_name
+            )
+            assert len(httpx_mock.get_requests()) == (0 if case == "wrong_owner" else 1)
+        else:
+            if retry:
+                retained = repository.load_sandbox(str(task_id))
+                assert retained is not None and retained.container_name == real_name
+                assert retained.status is SandboxStatus.TERMINATING
+                if case.startswith("binding_lost"):
+                    client.delete(binding_key, f"{binding_key}:owner")
+                    if case == "binding_lost_absent":
+                        status_probe.return_value = {"status": "not_found"}
+                await manager._terminate_expired_sandbox(str(task_id))
+            assert delete.call_args_list == [mocker.call(container_id)] * (
+                2 if case == "delete_retry" else 1
+            )
+            assert len(httpx_mock.get_requests()) == 1
+            kept = case == "binding_lost_running"
+            assert (repository.load_sandbox(str(task_id)) is not None) == kept
+            assert (client.zscore(index, str(task_id)) is not None) == kept
+            if case.startswith("binding_lost"):
+                status_probe.assert_called_once_with(container_id, timeout=10)
+        for call in executor.subprocess.run.call_args_list:
+            assert call.args[0][-1] == container_id
+    finally:
+        client.delete(session_key, binding_key, f"{binding_key}:owner")
+        client.zrem(index, str(task_id))
 
 
 @pytest.mark.parametrize("has_session", [False, True])

@@ -84,6 +84,7 @@ SANDBOX_READY_INTERVAL = float(os.getenv("SANDBOX_READY_INTERVAL", "1"))
 SANDBOX_TASK_LOCK_TTL = int(os.getenv("SANDBOX_TASK_LOCK_TTL", "60"))
 SANDBOX_GC_LOCK_TTL = 300
 _ABSENT_DOCKER_CONTAINER_ID = "absent_docker_container_id"
+_ARCHIVED_DOCKER_CONTAINER_ID = "archived_docker_container_id"
 SANDBOX_TASK_LOCK_WAIT_TIMEOUT = float(
     os.getenv("SANDBOX_TASK_LOCK_WAIT_TIMEOUT", "80")
 )
@@ -114,6 +115,12 @@ class _SandboxArchiveOutcome(Enum):
 @dataclass(frozen=True)
 class _AbsentDockerRuntime:
     container_id: str | None
+
+
+@dataclass(frozen=True)
+class _VerifiedDockerRuntime:
+    container_name: str
+    container_id: str
 
 
 class SandboxLifecycleUnavailable(str):
@@ -1335,6 +1342,20 @@ class SandboxManager(metaclass=SingletonMeta):
             target = self._docker_sandbox_deletion_target(
                 executor, sandbox.container_name, binding
             )
+            archived_id = sandbox.metadata.get(_ARCHIVED_DOCKER_CONTAINER_ID)
+            if archived_id is not None:
+                if (
+                    EXECUTOR_DISPATCHER_MODE != "docker"
+                    or not isinstance(archived_id, str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", archived_id)
+                    or (binding and target.get("expected_container_id") != archived_id)
+                ):
+                    return False
+                if not binding:
+                    return self._docker_container_is_absent(executor, archived_id) and (
+                        self._revoke_sandbox_cleanup_binding(task_id, binding, lease)
+                    )
+                target = {"expected_container_id": archived_id}
             result = executor.delete_executor(
                 sandbox.container_name,
                 can_delete=lambda: self._renew_deletion_lease(lease),
@@ -2797,7 +2818,7 @@ class SandboxManager(metaclass=SingletonMeta):
             f"[SandboxManager] Terminating expired sandbox: {sandbox.sandbox_id}, "
             f"last_activity={sandbox.last_activity_at}"
         )
-        disposition: bool | _AbsentDockerRuntime = True
+        disposition: bool | _AbsentDockerRuntime | _VerifiedDockerRuntime = True
         absent_id = sandbox.metadata.get(_ABSENT_DOCKER_CONTAINER_ID)
         if (
             sandbox.cleanup_container_removed
@@ -2863,6 +2884,18 @@ class SandboxManager(metaclass=SingletonMeta):
                         )
                     )
                 else:
+                    if isinstance(disposition, _VerifiedDockerRuntime):
+                        assert archive is not None
+                        refreshed = await asyncio.to_thread(
+                            self._checkpoint_recovered_docker_archive,
+                            refreshed,
+                            disposition,
+                            lease,
+                            archive,
+                            idle_before,
+                        )
+                        if refreshed is None or gc_lease.lost.is_set():
+                            return
                     await self._terminate_sandbox_locked(
                         task_id_str, lease, refreshed, archive
                     )
@@ -3023,9 +3056,72 @@ class SandboxManager(metaclass=SingletonMeta):
             pass
         return True
 
+    def _recover_docker_archive_runtime(
+        self, sandbox: Sandbox, expected: _VerifiedDockerRuntime | None = None
+    ) -> _VerifiedDockerRuntime | None:
+        try:
+            task_id = int(sandbox.sandbox_id)
+            binding = self._sandbox_cleanup_binding(task_id)
+            name, container_id = binding.get("executor_name"), binding.get(
+                "container_id"
+            )
+            if (
+                isinstance(name, str)
+                and name
+                and isinstance(container_id, str)
+                and re.fullmatch(r"[0-9a-f]{64}", container_id)
+            ):
+                runtime = _VerifiedDockerRuntime(name, container_id)
+                if expected is not None and runtime != expected:
+                    return None
+                executor = ExecutorDispatcher.get_executor("docker")
+                if executor.verify_started_sandbox(task_id, name, container_id) is True:
+                    return runtime
+        except (RedisError, ValueError, OSError, subprocess.SubprocessError):
+            logger.warning(
+                "Could not verify Docker archive target for task %s", sandbox.sandbox_id
+            )
+        return None
+
+    def _checkpoint_recovered_docker_archive(
+        self,
+        sandbox: Sandbox,
+        runtime: _VerifiedDockerRuntime,
+        lease: _TaskLifecycleLease,
+        archive: _SandboxArchiveOutcome,
+        idle_before: float,
+    ) -> Sandbox | None:
+        # The upload ran without the foreground lease. Confirm the same Docker
+        # runtime still owns the scoped binding before authorizing deletion.
+        if (
+            lease.lost.is_set()
+            or self._recover_docker_archive_runtime(sandbox, expected=runtime) is None
+        ):
+            return None
+        activity = self._repository.get_sandbox_activity_score(sandbox.sandbox_id)
+        if activity is None or activity > idle_before:
+            return None
+        current = replace(
+            sandbox,
+            container_name=runtime.container_name,
+            cleanup_archive=archive.name,
+            metadata={
+                **sandbox.metadata,
+                _ARCHIVED_DOCKER_CONTAINER_ID: runtime.container_id,
+            },
+        )
+        current.set_terminating()
+        if self._repository.save_sandbox(
+            current,
+            lease_owner=(lease.lock_name, lease.owner_token),
+            previous_runtime=sandbox,
+        ):
+            return current
+        return None
+
     async def _archive_before_terminate(
         self, sandbox: Sandbox
-    ) -> bool | _AbsentDockerRuntime:
+    ) -> bool | _AbsentDockerRuntime | _VerifiedDockerRuntime:
         """Archive the sandbox workspace so the task stays resumable.
 
         Expired sandboxes used to be deleted without an archive, which left the
@@ -3045,7 +3141,25 @@ class SandboxManager(metaclass=SingletonMeta):
                 sandbox.sandbox_id,
             )
             return True
-        archive = await self._archive_sandbox_before_cleanup(sandbox)
+        runtime = None
+        if (
+            EXECUTOR_DISPATCHER_MODE == "docker"
+            and sandbox.status is SandboxStatus.PENDING
+            and sandbox.container_name
+            == Sandbox.provisional_container_name(sandbox.sandbox_id, sandbox.user_name)
+        ):
+            runtime = await asyncio.to_thread(
+                self._recover_docker_archive_runtime, sandbox
+            )
+            archive = (
+                await self._archive_sandbox_before_cleanup(
+                    replace(sandbox, container_name=runtime.container_id)
+                )
+                if runtime
+                else _SandboxArchiveOutcome.FAILED
+            )
+        else:
+            archive = await self._archive_sandbox_before_cleanup(sandbox)
 
         if archive is _SandboxArchiveOutcome.EMPTY:
             sandbox.cleanup_archive = archive.name
@@ -3053,14 +3167,14 @@ class SandboxManager(metaclass=SingletonMeta):
                 "[SandboxManager] No workspace data to archive before terminating sandbox %s",
                 sandbox.sandbox_id,
             )
-            return True
+            return runtime or True
         if archive is _SandboxArchiveOutcome.ARCHIVED:
             sandbox.cleanup_archive = archive.name
             logger.info(
                 "[SandboxManager] Archived workspace before terminating sandbox %s",
                 sandbox.sandbox_id,
             )
-            return True
+            return runtime or True
         retained = False
         if (
             EXECUTOR_DISPATCHER_MODE == "docker"

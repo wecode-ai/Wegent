@@ -4700,6 +4700,12 @@ class TestSandboxManager:
             from executor_manager.models.sandbox import SandboxStatus
 
             sample_sandbox.status = SandboxStatus.PENDING
+            if disabled:
+                # Explicit disable still applies to an already submitted runtime.
+                sample_sandbox.container_name = "submitted-docker-runtime"
+            mocker.patch(
+                "executor_manager.services.sandbox.manager.ExecutorDispatcher.get_executor"
+            )
             mocker.patch.object(
                 manager,
                 "_sandbox_cleanup_binding",
