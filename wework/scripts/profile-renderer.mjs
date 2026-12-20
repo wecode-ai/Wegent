@@ -47,7 +47,6 @@ import {
   readRendererCatalogActivity,
   readRendererCpuDiagnostics,
   resolveRendererLongFrames,
-  resolveRendererSingleTaskHotspots,
   resolveSingleTaskTraceSources,
   sanitizeRendererCpuProfile,
   rendererCpuFrame,
@@ -56,6 +55,7 @@ import {
   sampleNativeProcess,
 } from './renderer-profile-diagnostics.mjs'
 
+import { resolveRendererSingleTaskHotspots } from './renderer-profile-turns.mjs'
 import { measureBoundRefresh, seedIssueHistory } from './profile-renderer-bound-refresh.mjs'
 import {
   concurrentPercent,

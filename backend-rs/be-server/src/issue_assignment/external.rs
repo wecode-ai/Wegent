@@ -231,13 +231,13 @@ pub(super) async fn assign(
     else {
         return Ok(Err(HttpError::insufficient_permission().into_fastapi()));
     };
-    // Serialize direct owner changes before reading the provider. A concurrent
-    // assignment must observe the preceding write, even if the local journal
-    // still has an active event for someone the provider removed.
-    let existing = if input.direct_user() && members::has_permission(role, "Developer") {
+    // Read the current assignment under the same Issue-before-execution lock
+    // order as device claims. This also serializes provider label changes and
+    // prevents two delegates from admitting the same version under different keys.
+    let existing = if members::has_permission(role, "Developer") {
         store::locked_existing(tx, "task", item_id).await?
     } else {
-        store::get_on(&mut &mut *tx, "task", item_id).await?
+        None
     };
     let issue = match get_issue(http, &state.auth.jwt_key, &project, number).await {
         Ok(issue) => issue,
@@ -296,6 +296,7 @@ pub(super) async fn assign(
                 &input.assignee_id,
                 i64::from(actor.id),
                 runner::context(input),
+                groups::AdmissionPolicy::OnAssignmentChange,
             )
             .await
             {
@@ -374,10 +375,6 @@ pub(super) async fn assign(
 
 fn update_metadata(meta: &mut Value, actor: i32, kind: &str, id: &str, name: &str) {
     meta["external_index"] = json!(true);
-    if let Some(fields) = meta.as_object_mut() {
-        fields.remove("collaboration_group");
-        fields.remove("collaboration_group_assignment_key");
-    }
     assignments::history(meta, i64::from(actor), kind, id, name);
 }
 
@@ -426,6 +423,13 @@ async fn persist(
 ) -> MysqlResult<Effects> {
     let previous = node.assignee_user_id;
     node.assignee_user_id = 0;
+    let next_key = match &recipient {
+        Recipient::Group(pair) => Some(pair.1.key.as_str()),
+        _ => None,
+    };
+    let changed =
+        groups::replace_dispatch_on(tx, scope.project, scope.issue, &node.metadata.0, next_key)
+            .await?;
     match &mut recipient {
         Recipient::Group(pair) => {
             let (project, assignment) = pair.as_mut();
@@ -433,8 +437,11 @@ async fn persist(
             node.metadata.0["collaboration_group"] = assignment.group.clone();
             assignment.issue = node;
             save_index(tx, &assignment.issue, exists, true).await?;
-            groups::record_coordination_on(tx, project, assignment).await?;
-            return runner::finish_group(tx, state, project, assignment, input, None, None).await;
+            if changed {
+                groups::record_coordination_on(tx, project, assignment).await?;
+            }
+            return runner::finish_group(tx, state, project, assignment, input, None, changed)
+                .await;
         }
         Recipient::Human(id, _) => node.assignee_user_id = i64::from(*id),
         Recipient::Runner(target) => {
@@ -481,7 +488,7 @@ async fn persist(
                 tx,
                 &node,
                 None,
-                &format!("project_{origin}:{}", node.id),
+                queue::IntentScope::Reusable(&format!("project_{origin}:{}", node.id)),
                 target.admission.as_ref().ok_or(MysqlError::RowNotFound)?,
             )
             .await?;

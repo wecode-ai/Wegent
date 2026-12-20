@@ -30,6 +30,7 @@ from app.utils.schedule_time import normalize_schedule_datetime
 class LoopItemCreate(BaseModel):
     request_id: str | None = Field(default=None, min_length=1, max_length=64)
     personal_task: bool = False
+    assignment_pending: bool = False
     runner_selection: RunnerSelection | None = None
     notify_assignee: bool = True
     title: str = Field(min_length=1, max_length=255)
@@ -62,8 +63,10 @@ class LoopItemCreate(BaseModel):
                 self.assignee_team_id,
             )
         )
-        if selected > 1:
+        if selected + int(self.assignment_pending) > 1:
             raise ValueError("Only one assignee may be selected")
+        if self.assignment_pending and self.personal_task:
+            raise ValueError("Personal work already has an assignee")
         if (
             self.start_at
             and self.due_at

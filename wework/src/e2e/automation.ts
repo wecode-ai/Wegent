@@ -2628,7 +2628,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         apiBaseUrl: window.location.origin,
         socketBaseUrl: window.location.origin,
         socketPath: '/socket.io',
-        token: '',
+        getToken: () => '',
         user: LOCAL_USER,
       })
       const reader = services.standInApi
@@ -4379,6 +4379,15 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       return moveDesktopControlPointer(command)
     case 'press': {
       return pressDesktopControlKey(command.selector, command.key ?? '')
+    }
+    case 'projectWorkbenchControl': {
+      const result = await invokeDesktopHost('e2e.projectWorkbenchFrame', {
+        windowLabel: getDesktopWindowLabel(),
+        action: command.target ?? 'inspect',
+        testId: command.selector,
+        value: command.value,
+      })
+      return JSON.stringify(result)
     }
     case 'nativePress': {
       return pressNativeDesktopControlKey(

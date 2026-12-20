@@ -1,0 +1,117 @@
+export function collectRendererHotspots(report) {
+  const { singleTaskWindowUs: window, traceEvents } = report
+  if (!window) return []
+  const rendererThreads = new Set(
+    traceEvents
+      .filter(event => event.name === 'thread_name' && event.args.name === 'CrRendererMain')
+      .map(event => `${event.pid}:${event.tid}`)
+  )
+  const locations = new Map()
+  for (const event of traceEvents) {
+    if (
+      event.name !== 'FunctionCall' ||
+      !event.bundle ||
+      !event.tdur ||
+      !rendererThreads.has(`${event.pid}:${event.tid}`) ||
+      event.ts < window.start ||
+      event.ts + event.dur > window.end
+    )
+      continue
+    const key = JSON.stringify([event.bundle, event.line, event.column])
+    const location = locations.get(key) ?? {
+      bundle: event.bundle,
+      line: event.line,
+      column: event.column,
+      cpuUs: 0,
+      calls: 0,
+    }
+    location.cpuUs += event.tdur
+    location.calls++
+    locations.set(key, location)
+  }
+  return [...locations.values()].sort((a, b) => b.cpuUs - a.cpuUs).slice(0, 8)
+}
+
+export async function resolveRendererSingleTaskHotspots(report, getMap) {
+  const hottest = report.hotspots ?? collectRendererHotspots(report)
+  return Promise.all(
+    hottest.map(async location => {
+      const map = await getMap(location.bundle)
+      const entry = map?.findEntry(location.line - 1, location.column - 1)
+      return {
+        ...location,
+        originalSource: entry?.originalSource || undefined,
+        originalLine: entry?.originalLine,
+        originalColumn: entry?.originalColumn,
+      }
+    })
+  )
+}
+
+// Count trace activity in fixed bins during the callback with the largest wall/CPU gap.
+// A quiet bin means no observed starts, not proof that a process was suspended.
+// Never export raw event names, arguments, URLs or identifiers from other processes.
+export function summarizeTurnStalls(turns, sanitizedEvents, events) {
+  const stalls = []
+  const seen = new Set()
+  for (const { task } of turns) {
+    if (!task || !(task.dur >= 50_000)) continue
+    const key = `${task.pid}:${task.tid}:${task.ts}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    let callback
+    let gapUs = 0
+    for (const event of sanitizedEvents) {
+      if (
+        event.pid === task.pid &&
+        event.tid === task.tid &&
+        event.name === 'FunctionCall' &&
+        event.ph === 'X' &&
+        event.ts >= task.ts &&
+        event.ts + event.dur <= task.ts + task.dur &&
+        event.tdur >= 0 &&
+        event.dur - event.tdur > gapUs
+      ) {
+        callback = event
+        gapUs = event.dur - event.tdur
+      }
+    }
+    if (!callback) continue
+    const bins = Array.from({ length: 10 }, () => ({
+      main: 0,
+      otherRendererThreads: 0,
+      otherProcesses: 0,
+    }))
+    for (const event of events) {
+      const offset = event.ts - callback.ts
+      if (
+        event.ph !== 'X' ||
+        !(offset >= 0 && offset < callback.dur) ||
+        (offset === 0 &&
+          event.tid === task.tid &&
+          event.pid === task.pid &&
+          event.name === 'FunctionCall' &&
+          event.dur === callback.dur)
+      )
+        continue
+      const bin = bins[Math.min(9, Math.floor((10 * offset) / callback.dur))]
+      if (event.pid !== task.pid) bin.otherProcesses++
+      else if (event.tid !== task.tid) bin.otherRendererThreads++
+      else bin.main++
+    }
+    stalls.push({
+      taskStartUs: task.ts,
+      callbackStartUs: callback.ts,
+      wallUs: callback.dur,
+      threadCpuUs: callback.tdur,
+      ...(callback.bundle && {
+        bundle: callback.bundle,
+        line: callback.line,
+        column: callback.column,
+      }),
+      gapUs,
+      sliceStartsByDecile: bins,
+    })
+  }
+  return stalls
+}

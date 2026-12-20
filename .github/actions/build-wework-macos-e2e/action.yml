@@ -233,8 +233,23 @@ runs:
         INCLUDE_BACKEND: ${{ inputs.include-backend }}
         EXECUTOR_OPT_LEVEL: ${{ steps.macos-source.outputs.executor-opt-level }}
         WARM_EXECUTOR_TARGET: ${{ steps.macos-executor-target-cache.outputs.cache-hit }}
+        PREPARE_SIMULATOR_IMAGES: ${{ runner.environment == 'github-hosted' && inputs.optimized-executor == 'true' }}
       run: |
         children=()
+        # actool starts CoreSimulator during icon packaging. Discover installed disk
+        # images alongside the build so first-use mounts don't overlap renderer timing.
+        if [[ "$PREPARE_SIMULATOR_IMAGES" == "true" ]]; then
+          node -e '
+            const { spawnSync } = require("node:child_process")
+            const result = spawnSync("xcrun", ["simctl", "list", "runtimes"], {
+              timeout: 15000, killSignal: "SIGKILL", stdio: ["ignore", "ignore", "inherit"]
+            })
+            if (result.status !== 0) {
+              console.warn("Simulator discovery did not finish early:", result.error?.code ?? result.signal ?? result.status)
+            }
+          ' &
+          children+=("$!")
+        fi
         runtime_root="$HOME/.cache/wegent/wework-macos-e2e-runtimes"
         if [[ ! -x "$runtime_root/wegent-executor" ]]; then
           echo "executor-opt-level=$EXECUTOR_OPT_LEVEL" >> "$GITHUB_OUTPUT"

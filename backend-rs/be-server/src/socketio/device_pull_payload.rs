@@ -90,11 +90,7 @@ pub(super) async fn compile_request(
         queue::validate_non_secret_plugins(&request["projectPlugins"])?;
         prepared.intent["runtime_request"] = request.clone();
     }
-    let actor = if execution.routed() || context.get("project_coordination").is_some() {
-        row.assigner_user_id
-    } else {
-        command.owner_user_id
-    };
+    let actor = runtime_rpc::dispatch_actor(&execution, &context, command.owner_user_id);
     let continuing = context["comment_continue_task_id"]
         .as_str()
         .is_some_and(|id| !id.is_empty());
@@ -131,6 +127,10 @@ pub(super) async fn compile_request(
             row.assigner_user_id,
             row.id,
         ),
+        (context["feedback_classification"] == true
+            && execution.owns_automation_run()
+            && !continuing)
+            .then_some(row.id),
     )
     .await?;
     if group_dispatch {
@@ -217,6 +217,7 @@ fn execution_identity(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn compile_wire(
     app: &AppState,
     command: &super::device_pull::PullCommand<'_>,
@@ -225,6 +226,7 @@ async fn compile_wire(
     prepared: &ClaimPreparation,
     offer: &crate::loop_item_executions::agent_offer::AgentOffer,
     identity: ExecutionIdentity,
+    feedback_execution_id: Option<i64>,
 ) -> Result<Value> {
     let continuing = context["comment_continue_task_id"]
         .as_str()
@@ -278,6 +280,7 @@ async fn compile_wire(
         project_group_execution,
         offer,
         None,
+        feedback_execution_id,
     )
     .await?;
     if project_group_execution {
@@ -514,6 +517,7 @@ async fn dispatch_profiles(
                 actor,
                 manager_execution_id: None,
             },
+            None,
         )
         .await?;
         let name = [&agent.title, &agent.name]

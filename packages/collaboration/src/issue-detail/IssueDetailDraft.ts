@@ -128,6 +128,21 @@ export function parseIssueAssigneeTarget(target: IssueAssigneeTarget): {
   }
 }
 
+/** Project Agents and groups need a persisted Issue for runner selection and assignment. */
+export function issueCreationAssignment(
+  target: IssueAssigneeTarget,
+  projectId: string,
+  notifyAssignee: boolean
+) {
+  const { assigneeUserId, assigneeAgentId, assigneeGroupId } = parseIssueAssigneeTarget(target)
+  if (assigneeUserId != null)
+    return { assignee_user_id: assigneeUserId, notify_assignee: notifyAssignee }
+  if (projectId && (assigneeAgentId || assigneeGroupId)) return { assignment_pending: true }
+  if (assigneeAgentId) return { assignee_agent_id: assigneeAgentId }
+  if (assigneeGroupId) return { assignee_group_id: assigneeGroupId }
+  return {}
+}
+
 function equalTags(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every((tag, index) => tag === right[index])
 }

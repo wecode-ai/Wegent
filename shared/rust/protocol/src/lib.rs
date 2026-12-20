@@ -19,6 +19,7 @@ pub mod connection_events;
 pub mod connector;
 pub mod dispatch;
 mod execution;
+pub mod feedback;
 pub use execution::is_runtime_read_method;
 mod openai;
 pub mod pipeline;

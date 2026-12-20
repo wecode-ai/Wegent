@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": { "types": "./wegent.d.ts", "import": "./wegent.js" }
+    ".": { "types": "./wegent.d.ts", "import": "./wegent.js" },
+    "./integration": { "types": "./integration.d.ts", "import": "./integration.js" }
   },
   "scripts": {
     "test": "node --test *.test.mjs"

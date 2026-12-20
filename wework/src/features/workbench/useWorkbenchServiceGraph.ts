@@ -15,41 +15,69 @@ import {
 } from '@/features/plugins/pluginDeviceApi'
 import { createPluginApi } from '@/api/plugins'
 import { createHttpClient } from '@/api/http'
+
+// A token refresh must not replace the API objects that own an open project or its draft.
+export function useResolvedWorkbenchServices(
+  identity: User | null | undefined,
+  connection: ReturnType<typeof useOptionalCloudConnection>,
+  services?: WorkbenchServices
+) {
+  const {
+    isConnected,
+    backendUrl,
+    apiBaseUrl,
+    socketBaseUrl,
+    socketPath,
+    getTokenForAccount,
+    accountSession,
+  } = connection
+  const userId = identity?.id
+  const name = identity?.user_name
+  const email = identity?.email
+  const fixedToken = getTokenForAccount ? null : connection.token
+  return useMemo(() => {
+    if (services) return services
+    return createDefaultWorkbenchServices({
+      isConnected,
+      backendUrl,
+      apiBaseUrl,
+      socketBaseUrl,
+      socketPath,
+      account: accountSession,
+      getToken: () => {
+        if (accountSession?.signal.aborted) return null
+        return getTokenForAccount ? getTokenForAccount(apiBaseUrl, userId) : fixedToken
+      },
+      user:
+        userId === undefined
+          ? undefined
+          : { id: userId, user_name: name ?? '', email: email ?? '' },
+    })
+  }, [
+    services,
+    isConnected,
+    backendUrl,
+    apiBaseUrl,
+    socketBaseUrl,
+    socketPath,
+    accountSession,
+    getTokenForAccount,
+    fixedToken,
+    userId,
+    name,
+    email,
+  ])
+}
+
 export function useWorkbenchServiceGraph(
   workbenchIdentity: User,
   cloudConnection: ReturnType<typeof useOptionalCloudConnection>,
   services?: WorkbenchServices
 ) {
-  const runtimeServiceUser = useMemo<User>(
-    () => ({
-      id: workbenchIdentity.id,
-      user_name: workbenchIdentity.user_name,
-      email: workbenchIdentity.email,
-    }),
-    [workbenchIdentity.email, workbenchIdentity.id, workbenchIdentity.user_name]
-  )
-  const resolvedServices = useMemo(
-    () =>
-      services ??
-      createDefaultWorkbenchServices({
-        isConnected: cloudConnection.isConnected,
-        backendUrl: cloudConnection.backendUrl,
-        apiBaseUrl: cloudConnection.apiBaseUrl,
-        socketBaseUrl: cloudConnection.socketBaseUrl,
-        socketPath: cloudConnection.socketPath,
-        token: cloudConnection.token,
-        user: runtimeServiceUser,
-      }),
-    [
-      cloudConnection.apiBaseUrl,
-      cloudConnection.backendUrl,
-      cloudConnection.isConnected,
-      cloudConnection.socketBaseUrl,
-      cloudConnection.socketPath,
-      cloudConnection.token,
-      runtimeServiceUser,
-      services,
-    ]
+  const resolvedServices = useResolvedWorkbenchServices(
+    workbenchIdentity,
+    cloudConnection,
+    services
   )
   const executorClient = useMemo(() => {
     return createExecutorClientForWorkbenchServices(resolvedServices)

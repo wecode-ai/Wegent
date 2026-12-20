@@ -577,7 +577,7 @@ impl TaskRuntime {
                 start_at,
                 due_at,
                 personal_task,
-                request_id: None,
+                ..Default::default()
             },
         )
         .await
@@ -589,26 +589,14 @@ impl TaskRuntime {
         input: TaskCreate,
         options: super::TaskCreateOptions,
     ) -> Result<LoopItem, TaskRuntimeError> {
-        let super::TaskCreateOptions {
-            start_at,
-            due_at,
-            personal_task,
-            request_id,
-        } = options;
         let project = self.local_store.get_project(project_id)?;
+        let scheduled = options.start_at.is_some() || options.due_at.is_some();
         match task_provider(&project)? {
-            TaskProviderKind::Local => self.local_store.create_task_with_options(
-                project_id,
-                input,
-                super::TaskCreateOptions {
-                    start_at,
-                    due_at,
-                    personal_task,
-                    request_id,
-                },
-            ),
+            TaskProviderKind::Local => self
+                .local_store
+                .create_task_with_options(project_id, input, options),
             provider @ (TaskProviderKind::Github | TaskProviderKind::Gitlab) => {
-                if start_at.is_some() || due_at.is_some() {
+                if scheduled {
                     return Err(TaskRuntimeError::UnsupportedProvider(format!(
                         "{provider:?} scheduling"
                     )));
@@ -619,7 +607,7 @@ impl TaskRuntime {
                     .await
             }
             TaskProviderKind::DingtalkAitable => {
-                if start_at.is_some() || due_at.is_some() {
+                if scheduled {
                     return Err(TaskRuntimeError::UnsupportedProvider(
                         "DingtalkAitable scheduling".to_owned(),
                     ));
@@ -992,8 +980,11 @@ impl TaskRuntime {
         project_id: &str,
         rule_id: &str,
     ) -> Result<Vec<Value>, TaskRuntimeError> {
+        // The shared recent-runs dialog displays the same first page as cloud
+        // projects. Fetch it by the history index before crossing IPC.
         self.local_store
-            .list_project_automation_runs(project_id, rule_id)
+            .project_automation_run_page(project_id, rule_id, None, 100)
+            .map(|(runs, _)| runs)
     }
 
     pub fn list_executions(

@@ -529,7 +529,7 @@ classify_path() {
       packages/collaboration/src/templates/* | \
       backend-rs/be-server/src/collaboration_templates/* | \
       backend-rs/init_data/04-collaboration-templates.yaml | \
-      shared/data/collaboration-templates.json)
+      shared/data/collaboration-templates*.json)
       select_target "core:collaboration-templates"
       select_target "core:collaboration-shared-core"
       select_target "core:collaboration-templates"

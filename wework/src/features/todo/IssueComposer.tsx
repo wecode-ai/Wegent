@@ -365,7 +365,7 @@ export function IssueComposer({
       ...(status !== 'inbox' ? { status } : {}),
       ...(priority !== 'none' ? { priority } : {}),
       ...(submittedTags.length ? { tags: submittedTags } : {}),
-      ...(assigneeUserId ? { assigneeUserId } : {}),
+      ...(assigneeUserId != null ? { assigneeUserId } : {}),
     })
     if (
       created !== false &&

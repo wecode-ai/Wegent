@@ -11,11 +11,17 @@ mod writes;
 
 const SCHEMA: &str = include_str!("../../../../shared/protocol/wework_space_tools_v2.json");
 
-pub(super) fn tools() -> Vec<Value> {
-    serde_json::from_str::<Value>(SCHEMA).expect("checked-in board schema")["tools"]
-        .as_array()
-        .expect("tool array")
-        .clone()
+pub(super) fn tools() -> &'static [Value] {
+    static TOOLS: std::sync::LazyLock<Vec<Value>> = std::sync::LazyLock::new(|| {
+        #[derive(Deserialize)]
+        struct Schema {
+            tools: Vec<Value>,
+        }
+        serde_json::from_str::<Schema>(SCHEMA)
+            .expect("checked-in board schema")
+            .tools
+    });
+    &TOOLS
 }
 
 pub(super) fn contains(name: &str) -> bool {
@@ -49,7 +55,7 @@ pub(super) fn hash(value: &Value) -> String {
     )
 }
 
-fn owner(runtime: &TaskRuntime, context: &SpaceMcpRequestContext) -> String {
+pub(super) fn owner(runtime: &TaskRuntime, context: &SpaceMcpRequestContext) -> String {
     hash(&json!([
         runtime.stand_in_store().path(),
         context.backend_url,
@@ -87,7 +93,7 @@ pub(super) fn device(context: &SpaceMcpRequestContext) -> Result<String, String>
         .ok_or_else(|| "Current Executor device identity is unavailable".into())
 }
 
-async fn authorize(
+pub(super) async fn authorize(
     runtime: &TaskRuntime,
     context: &SpaceMcpRequestContext,
     target: &Value,
@@ -213,7 +219,7 @@ pub(super) async fn cloud(
     Ok(result)
 }
 
-fn validate(schema: &Value, value: &Value) -> Result<(), String> {
+pub(super) fn validate(schema: &Value, value: &Value) -> Result<(), String> {
     if let Some(options) = schema["oneOf"].as_array() {
         if options
             .iter()
@@ -345,7 +351,7 @@ pub(super) async fn call(
 ) -> Value {
     let result = async {
         let tool = tools()
-            .into_iter()
+            .iter()
             .find(|tool| tool["name"] == name)
             .ok_or("Unknown board tool")?;
         validate(&tool["inputSchema"], &arguments)?;

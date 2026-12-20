@@ -69,6 +69,8 @@ COPY sdk/plugin-auth /build/sdk/plugin-auth
 COPY sdk/plugin-creator /build/sdk/plugin-creator
 COPY shared/assets /build/shared/assets
 COPY shared/protocol /build/shared/protocol
+COPY shared/data/collaboration-templates.json /build/shared/data/collaboration-templates.json
+COPY shared/data/collaboration-templates.en.json /build/shared/data/collaboration-templates.en.json
 RUN if [ -n "$CARGO_REGISTRIES_CRATES_IO_INDEX" ]; then \
         export CARGO_REGISTRIES_CRATES_IO_INDEX; \
     fi; \
@@ -148,7 +150,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends build-essential
     && rm -rf /var/lib/apt/lists/* \
     && npm install -g --registry "$NPM_REGISTRY" pnpm@11.7.0
 WORKDIR /build/wework
-RUN npm install --prefix /build/wework --ignore-scripts --no-save --registry "$NPM_REGISTRY" tar@7.5.20
+RUN npm install --prefix /build --ignore-scripts --no-save --registry "$NPM_REGISTRY" \
+    tar@7.5.20 esbuild@0.28.1 @noble/hashes@2.0.1 @jitl/quickjs-singlefile-browser-release-sync@0.32.0 quickjs-emscripten-core@0.32.0
 COPY wework/harness-runtime ./harness-runtime
 COPY wework/scripts/prepare-harness-runtime.mjs wework/scripts/child-process-command.mjs ./scripts/
 COPY wework/scripts/lib ./scripts/lib
@@ -156,6 +159,9 @@ ENV WEWORK_HARNESS_RUNTIME_CACHE_ROOT=/build/runtime-cache
 RUN npm_config_registry="$NPM_REGISTRY" node scripts/prepare-harness-runtime.mjs --materialize
 COPY wework/scripts/package-connection-runtime.mjs ./scripts/
 COPY wework/dsh ./dsh
+COPY wework/collectors ./collectors
+COPY packages/collaboration/src /build/packages/collaboration/src
+COPY packages/smart-app-sdk/integration.js /build/packages/smart-app-sdk/integration.js
 RUN node scripts/package-connection-runtime.mjs \
       /build/runtime-cache/harness-runtime-dev /usr/local/bin/node /opt/wegent/connection-runtime
 

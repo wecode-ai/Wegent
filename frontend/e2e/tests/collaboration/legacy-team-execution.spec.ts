@@ -483,9 +483,9 @@ test('runs one legacy two-Bot Team directly, as Issue assignee and as a dispatch
     await page.reload({ waitUntil: 'domcontentloaded' })
     await selectCollaborationProjectView(page, 'manage')
     const group = await createCollaborationGroup(page, projectId, 'Release review', {
-      agentIds: [String(leader.wegentTeamId), String(team.id)],
+      agents: [leader, agent],
       humanId: '',
-      leader: { id: String(leader.wegentTeamId), type: 'agent' },
+      leader: { id: leader.id, type: 'agent' },
     })
     const groupDetail = page.getByTestId(`collaboration-group-detail-${group}`)
     await capture(groupDetail, testInfo, '04a-group-configuration')

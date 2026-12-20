@@ -31,10 +31,9 @@ def discover(
 ) -> list[dict[str, Any]]:
     from app.mcp_server.tools import wework_space as single
 
-    projects = single.cloud_project_service.list_accessible(db, token.user_id)
     context = single._board_context(db, token)
-    if context.get("dispatch_role") == "executor":
-        raise failure("scope_violation", "Executor cannot enumerate projects", 403)
+    access.require_action(context, "list_spaces")
+    projects = single.cloud_project_service.list_accessible(db, token.user_id)
     result = []
     for row in projects:
         if context and str(row.id) != context["space_id"]:

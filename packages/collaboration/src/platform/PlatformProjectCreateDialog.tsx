@@ -155,7 +155,7 @@ export function renderPlatformProjectCreateDialog({
             configure: async (project, selection) => {
               creation.assertProjectCreationActive()
               if (selection.template) {
-                await prepareTemplateProject(api, project.id, selection.template, locale)
+                await prepareTemplateProject(api, project.id, selection.template, locale, project)
               }
               creation.assertProjectCreationActive()
               const existingMembers = await api.members.list(project.id)
@@ -300,7 +300,8 @@ export function renderPlatformProjectCreateDialog({
                   selection.template,
                   templateGroups,
                   locale,
-                  resolvedTemplate.createdBindings
+                  resolvedTemplate.createdBindings,
+                  project
                 )
                 return api.projects.get(project.id)
               }

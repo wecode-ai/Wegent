@@ -1,3 +1,4 @@
+import { Check } from 'lucide-react'
 import { WorkbenchPreview } from './WorkbenchPreview'
 import type { PreparePreview } from './preview'
 import { InvocationBindings } from './InvocationBindings'
@@ -8,7 +9,8 @@ import { DialogForm } from '../controls/DialogForm'
 import { TextField } from '../controls/TextField'
 import { SelectField } from '../controls/SelectField'
 import { Button } from '../markdown/Button'
-import type { Installation, Release, WorkbenchParams } from './client'
+import { type Installation, type Release, type WorkbenchParams } from './client'
+import type { DiscoverConnectors } from './feeds/bindings'
 import type { Labels } from './messages'
 
 export interface Editor {
@@ -93,12 +95,14 @@ function Setting({
 
 export function InstallationForm({
   prepare,
+  discoverConnectors,
   editor,
   labels,
   onSubmit,
   onCancel,
 }: {
   prepare: PreparePreview
+  discoverConnectors?: DiscoverConnectors
   editor: Editor
   labels: Labels
   onSubmit(input: WorkbenchParams): void
@@ -114,7 +118,7 @@ export function InstallationForm({
   const { manifest } = release
   const fields = manifest.settingsSchema as SettingsSchema | undefined
   const properties = Object.entries(fields?.properties ?? {}).filter(
-    ([key]) => key !== 'connectors' && key !== 'agentIds',
+    ([key]) => key !== 'connectors' && key !== 'agentIds'
   )
   const [settings, setSettings] = useState<WorkbenchParams>(() =>
     Object.fromEntries(
@@ -123,19 +127,19 @@ export function InstallationForm({
         installation?.settings[key] ??
           field.default ??
           (field.type === 'boolean' ? false : undefined),
-      ]),
-    ),
+      ])
+    )
   )
   const [selected, setSelected] = useState(() => new Set(installation?.approved))
   const [invalid, setInvalid] = useState(false)
   const optional = manifest.optional ?? []
   const approved = [...manifest.required, ...optional.filter(item => selected.has(item))]
   const renderPermission = (permission: string) => (
-    <span className="break-all">
+    <span className="min-w-0 break-words">
       {Object.hasOwn(labels.permissionNames, permission) ? (
         <>
           {labels.permissionNames[permission]}{' '}
-          <span className="ml-1 text-xs text-text-secondary">{permission}</span>
+          <span className="ml-1 break-all text-xs text-text-secondary">{permission}</span>
         </>
       ) : (
         permission
@@ -155,7 +159,7 @@ export function InstallationForm({
           !name.trim() ||
           (Array.isArray(fields?.required) &&
             fields.required.some(
-              key => typeof key !== 'string' || settings[key] == null || settings[key] === '',
+              key => typeof key !== 'string' || settings[key] == null || settings[key] === ''
             ))
         ) {
           setInvalid(true)
@@ -189,7 +193,7 @@ export function InstallationForm({
       <WorkbenchPreview
         labels={labels}
         manifest={manifest}
-        prepare={() => prepare({ action: 'preview', releaseId: release.id })}
+        prepare={signal => prepare({ action: 'preview', releaseId: release.id }, signal)}
       />
       <label className="grid gap-1">
         {labels.name}
@@ -212,18 +216,24 @@ export function InstallationForm({
         </div>
       )}
       {manifest.required.length > 0 && (
-        <div className="grid gap-1">
-          <span className="text-text-secondary">{labels.required}</span>
+        <div className="grid gap-2 border-t border-border pt-4">
+          <h4 className="font-medium">{labels.required}</h4>
           {manifest.required.map(permission => (
-            <div key={permission}>{renderPermission(permission)}</div>
+            <div key={permission} className="flex items-start gap-2">
+              <Check className="mt-0.5 size-4 shrink-0 text-text-secondary" aria-hidden />
+              {renderPermission(permission)}
+            </div>
           ))}
         </div>
       )}
       {optional.length > 0 && (
-        <div className="grid gap-1">
-          <span className="text-text-secondary">{labels.optional}</span>
+        <div className="grid gap-2 border-t border-border pt-4">
+          <h4 className="font-medium">{labels.optional}</h4>
           {optional.map(permission => (
-            <label key={permission} className="flex items-center gap-2">
+            <label
+              key={permission}
+              className="flex cursor-pointer items-center gap-2 max-md:min-h-11"
+            >
               <Checkbox
                 data-testid={'workbench-permission-' + permission}
                 checked={selected.has(permission)}
@@ -239,7 +249,13 @@ export function InstallationForm({
           ))}
         </div>
       )}
-      <InvocationBindings approved={approved} labels={labels} initial={installation?.settings} />
+      <InvocationBindings
+        approved={approved}
+        labels={labels}
+        initial={installation?.settings}
+        readOperations={manifest.readOperations}
+        discover={manifest.readOperations ? discoverConnectors : undefined}
+      />
       {properties.length > 0 && (
         <div className="grid gap-3">
           <p className="text-text-secondary">{labels.secrets}</p>

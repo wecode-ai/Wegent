@@ -1,3 +1,4 @@
+import { ProjectProgramProvider } from '@/features/todo/ProjectProgramProvider'
 import { AppPreferencesProvider } from '@/features/app-preferences/AppPreferencesProvider'
 import { AppUpdateProvider } from '@/features/app-update/AppUpdateProvider'
 import { AppearanceProvider } from '@/features/appearance'
@@ -64,7 +65,9 @@ function MainApp() {
       <CloudConnectionProvider>
         <AuthProvider>
           <TelemetryBridge />
-          <AppShell />
+          <ProjectProgramProvider>
+            <AppShell />
+          </ProjectProgramProvider>
         </AuthProvider>
       </CloudConnectionProvider>
     </AppUpdateProvider>
