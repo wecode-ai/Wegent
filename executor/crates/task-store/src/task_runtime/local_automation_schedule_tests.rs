@@ -169,6 +169,88 @@ fn enabling_validates_all_changed_roles_in_one_read_and_does_not_block_emergency
     validate(&metadata, json!([schedule, other]), 0).unwrap();
 }
 
+fn claim(store: &LocalTaskStore) -> LocalExecution {
+    let catalog = json!({"models":[{"runtime":"codex","provider":"test","model_id":"model-a","local_model_id":"native-model"}]});
+    store
+        .claim_next_execution_with_catalog(Some("runner-a"), "instance", 300, Some(&catalog))
+        .unwrap()
+        .unwrap()
+}
+
+fn dispatch_allowed(store: &LocalTaskStore, run: &LocalExecution, at: &str) -> bool {
+    let mut connection = store.connection().unwrap();
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    let allowed =
+        local_automation::enforce_execution_workday(&transaction, run, at.parse().unwrap())
+            .unwrap();
+    transaction.commit().unwrap();
+    allowed
+}
+
+#[test]
+fn queued_workday_execution_revalidates_actual_dispatch_and_manual_runs_bypass() {
+    let (_directory, store, project) = setup();
+    let agent = agent(&store, &project);
+    let mut rule = workday_rule();
+    rule["targetKind"] = json!("agent");
+    rule["targetId"] = json!(agent.id);
+    set_rules(&store, &project, json!([rule]));
+    let task = issue(&store, &project, "inbox");
+    set_due(&store, &project, "2026-09-30T01:00:00Z");
+    store
+        .tick_project_automations_at("2026-09-30T01:00:00Z".parse().unwrap())
+        .unwrap();
+    let execution = store
+        .list_executions(&project.id, None, None, true)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(execution.loop_item_id, task.id);
+    let current = || execution_row(&store.connection().unwrap(), execution.id).unwrap();
+    let comments = || store.list_comments(&project.id, &task.id, 0).unwrap();
+    assert!(!dispatch_allowed(
+        &store,
+        &execution,
+        "2028-01-01T01:00:00Z"
+    ));
+    let waiting = current();
+    assert_eq!(waiting.status, "queued");
+    assert!(waiting.error_message.contains("2028"));
+    assert_eq!(comments()[0].status, "pending");
+    assert!(dispatch_allowed(&store, &waiting, "2026-10-10T01:00:00Z"));
+    assert!(!dispatch_allowed(&store, &waiting, "2026-10-01T01:00:00Z"));
+    let cancelled = current();
+    assert_eq!(cancelled.status, "cancelled");
+    let activity = &comments()[0];
+    assert_eq!(activity.status, "cancelled");
+    assert_eq!(activity.content, cancelled.error_message);
+    assert_eq!(activity.content, cancelled.execution_note);
+    assert_eq!(activity.updated_at, cancelled.updated_at);
+    assert!(!dispatch_allowed(&store, &waiting, "2026-10-01T01:00:00Z"));
+    assert!(!dispatch_allowed(&store, &waiting, "2028-01-01T01:00:00Z"));
+    assert_eq!(current().version, cancelled.version);
+
+    let run_id = execution.execution_payload.as_ref().unwrap()["automation_run_id"]
+        .as_str()
+        .unwrap();
+    store
+        .retry_project_automation_run(&project.id, run_id)
+        .unwrap();
+    let retry = claim(&store);
+    assert!(dispatch_allowed(&store, &retry, "2028-01-01T01:00:00Z"));
+    store
+        .complete_execution(retry.id, Some("Done"))
+        .unwrap()
+        .unwrap();
+    let history = comments();
+    assert_eq!(history[0].status, "cancelled");
+    assert_eq!(history[1].status, "completed");
+    let issue = store.get_task(&project.id, &task.id).unwrap();
+    assert_eq!(issue.status.as_deref(), Some("in_review"));
+}
+
 #[test]
 fn run_history_excludes_failed_attempts_superseded_by_retries() {
     let (_directory, store, project) = setup();
@@ -182,21 +264,14 @@ fn run_history_excludes_failed_attempts_superseded_by_retries() {
     store
         .run_project_automation(&project.id, "workdays", None)
         .unwrap();
-    let catalog = json!({"models":[{"runtime":"codex","provider":"test","model_id":"model-a","local_model_id":"native-model"}]});
-    let claim = || {
-        store
-            .claim_next_execution_with_catalog(Some("runner-a"), "instance", 300, Some(&catalog))
-            .unwrap()
-            .unwrap()
-    };
-    let first = claim();
+    let first = claim(&store);
     let retry = store
         .fail_execution(first.id, "temporary", true)
         .unwrap()
         .unwrap();
     assert_eq!(retry.previous_execution_id, Some(first.id));
     assert_eq!(runs(&store, &project, "workdays")[0]["status"], "queued");
-    let claimed = claim();
+    let claimed = claim(&store);
     assert_eq!(claimed.id, retry.id);
     store
         .complete_execution(claimed.id, Some("Complete"))

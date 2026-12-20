@@ -64,26 +64,31 @@ pub(in crate::task_runtime) enum WorkdayBlock {
 impl WorkdayBlock {
     pub(in crate::task_runtime) fn apply(
         self,
-        connection: &Connection,
+        connection: &rusqlite::Transaction<'_>,
     ) -> Result<(), TaskRuntimeError> {
         match self {
             Self::Holiday { id, weight } => {
-                connection.execute(
+                let timestamp = now();
+                let reason = "scheduled execution skipped on a China non-workday";
+                let changed = connection.execute(
                     "UPDATE loop_item_executions
                      SET status='cancelled', observed_state='cancelled', sync_state='in_sync',
                          observed_at=?1, termination_reason='cancelled_before_start',
-                         error_message='scheduled execution skipped on a China non-workday',
+                         error_message=?4, execution_note=?4, lease_expires_at=NULL,
                          completed_at=?1, updated_at=?1, priority_weight=?3, version=version+1
-                     WHERE id=?2",
-                    params![now(), id, weight],
+                     WHERE id=?2 AND status IN ('queued','claimed') AND start_requested_at IS NULL",
+                    params![timestamp, id, weight, reason],
                 )?;
+                if changed == 1 {
+                    update_agent_comment(connection, id, "cancelled", reason, &timestamp)?;
+                }
             }
             Self::CalendarUnavailable { id, error } => {
                 // Preserve pending work until an offline calendar update covers this date.
                 connection.execute(
                     "UPDATE loop_item_executions
                      SET status='queued', error_message=?1, updated_at=?2, version=version+1
-                     WHERE id=?3",
+                     WHERE id=?3 AND status IN ('queued','claimed') AND start_requested_at IS NULL",
                     params![error, now(), id],
                 )?;
             }
@@ -112,7 +117,7 @@ pub(in crate::task_runtime) fn workday_block(
 }
 
 pub(in crate::task_runtime) fn enforce_execution_workday(
-    connection: &Connection,
+    connection: &rusqlite::Transaction<'_>,
     execution: &LocalExecution,
     at: chrono::DateTime<Utc>,
 ) -> Result<bool, TaskRuntimeError> {
