@@ -18,6 +18,7 @@ from app.api.dependencies import get_db
 from app.core.config import settings
 from app.core.shutdown import shutdown_manager
 from app.core.socketio import socketio_ack_ready
+from app.services.auth.internal_service_token import verify_internal_service_token
 
 router = APIRouter()
 probe_router = APIRouter()
@@ -104,7 +105,9 @@ def readiness_check(response: Response, db: Session = Depends(get_db)):
         }
 
 
-@router.post("/shutdown/initiate")
+@router.post(
+    "/shutdown/initiate", dependencies=[Depends(verify_internal_service_token)]
+)
 async def initiate_shutdown():
     """
     Manually initiate graceful shutdown.
@@ -220,7 +223,7 @@ async def wait_for_shutdown():
         }
 
 
-@router.post("/shutdown/reset")
+@router.post("/shutdown/reset", dependencies=[Depends(verify_internal_service_token)])
 def reset_shutdown():
     """
     Reset shutdown state to restore normal operation.

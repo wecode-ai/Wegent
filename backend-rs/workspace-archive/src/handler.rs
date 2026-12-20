@@ -11,8 +11,7 @@
 //!   the stored archive (`restore_sandbox_workspace`).
 //!
 //! Both load the active task through `_get_active_task` (404 `Task not found`
-//! when absent). The router carries no authentication dependency, so the routes
-//! are public at the application layer, matching the source.
+//! when absent). Both routes require an internal-service credential.
 use brz_http_server::StatusCode;
 use brz_mysql::Json;
 use serde::Serialize;
@@ -113,12 +112,12 @@ struct SandboxRestoreResponse {
 /// `POST /api/internal/workspace-archives/{task_id}/restore-sandbox`.
 #[brz_http_server::post(
     "/api/internal/workspace-archives/:task_id/restore-sandbox",
-    group = workspace_archive,
-    access = public
+    group = workspace_archive
 )]
 async fn restore_sandbox(
     #[inject(state)] state: &ArchiveState,
     task_id: i64,
+    #[auth] _service: wegent_identity::internal_auth::InternalService,
     body: Value,
 ) -> Result<SandboxRestoreResponse, FastApiError> {
     let request = SandboxArchiveRequest::from_value(body)?;
@@ -171,14 +170,14 @@ struct ManualArchiveResponse {
 /// `POST /api/internal/workspace-archives/{task_id}/archive-sandbox`.
 #[brz_http_server::post(
     "/api/internal/workspace-archives/:task_id/archive-sandbox",
-    group = workspace_archive,
-    access = public
+    group = workspace_archive
 )]
 async fn archive_sandbox(
     #[inject(state)] state: &ArchiveState,
     #[inject(storage_http)] storage_http: brz_http::RequestHttp<'_>,
     #[inject(executor_archive_http)] executor_http: brz_http::RequestHttp<'_>,
     task_id: i64,
+    #[auth] _service: wegent_identity::internal_auth::InternalService,
     body: Value,
 ) -> Result<ManualArchiveResponse, FastApiError> {
     let request = SandboxArchiveRequest::from_value(body)?;

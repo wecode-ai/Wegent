@@ -42,7 +42,11 @@ from executor_manager.common.distributed_lock import (
     get_distributed_lock,
 )
 from executor_manager.common.singleton import SingletonMeta
-from executor_manager.config.config import EXECUTOR_DISPATCHER_MODE, TASK_API_DOMAIN
+from executor_manager.config.config import (
+    EXECUTOR_DISPATCHER_MODE,
+    TASK_API_DOMAIN,
+    get_internal_service_token,
+)
 from executor_manager.executors.dispatcher import ExecutorDispatcher
 from executor_manager.executors.docker.executor import DockerExecutor
 from executor_manager.models.sandbox import (
@@ -1859,12 +1863,16 @@ class SandboxManager(metaclass=SingletonMeta):
         sandbox: Sandbox,
     ) -> Dict[str, Any] | None:
         """Post a sandbox archive/restore request to backend without raising."""
+        token = get_internal_service_token()
         try:
             async with httpx.AsyncClient(timeout=130.0) as client:
                 response = await client.post(
                     url,
                     json=payload,
-                    headers={"Content-Type": "application/json"},
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {token}",
+                    },
                 )
                 response.raise_for_status()
                 data = response.json()
