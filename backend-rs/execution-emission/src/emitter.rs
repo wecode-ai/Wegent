@@ -570,6 +570,9 @@ pub async fn emit_terminal_frames<R: Redis>(
     emit_task_status_frame(local, redis, event, user_id, status).await
 }
 
+pub use block_frames::guidance_created_payloads;
+
+#[allow(clippy::too_many_arguments)]
 pub async fn emit_terminal_frames_once<R: Redis>(
     redis: &R,
     event: &ExecutionEvent,
@@ -578,6 +581,7 @@ pub async fn emit_terminal_frames_once<R: Redis>(
     (task_status, progress): (&str, Option<i64>),
     contexts: Option<&Value>,
     attempt: Option<&str>,
+    guidance: Option<Vec<Value>>,
 ) -> RedisResult<()> {
     let room = format!("task:{}", event.task_id);
     let publish = async |name: &str, room: &str, step: &str, payload: Value| {
@@ -593,11 +597,20 @@ pub async fn emit_terminal_frames_once<R: Redis>(
         "error" => ("chat:error", error_payload(event)),
         "cancelled" => ("chat:cancelled", cancelled_payload(event)),
         _ => {
-            for (index, payload) in
-                block_frames::guidance_created_payloads(event.task_id, event.subtask_id, result)
+            let guidance = match guidance {
+                Some(blocks) => blocks
                     .into_iter()
-                    .enumerate()
-            {
+                    .map(|block| {
+                        json!({
+                            "task_id": event.task_id,
+                            "subtask_id": event.subtask_id,
+                            "block": block,
+                        })
+                    })
+                    .collect(),
+                None => guidance_created_payloads(event.task_id, event.subtask_id, result),
+            };
+            for (index, payload) in guidance.into_iter().enumerate() {
                 publish(
                     "chat:block_created",
                     &room,

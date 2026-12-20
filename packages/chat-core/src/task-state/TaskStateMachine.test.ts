@@ -680,6 +680,25 @@ describe('TaskStateMachine', () => {
     })
   })
 
+  it('keeps a separately delivered guidance block when DONE supplies only reply blocks', () => {
+    const machine = new TaskStateMachine(100, createRuntimeActions())
+    machine.handleChatStart(42, 'Chat', 7)
+    machine.handleChatBlockUpdated(42, {
+      id: 'guidance-1',
+      type: 'guidance',
+      guidance_id: 'g1',
+      content: 'Keep the example short.',
+      status: 'done',
+    })
+    machine.handleChatDone(42, 'Final answer.', {
+      blocks: [{ id: 'reply', type: 'text', content: 'Final answer.', status: 'done' }],
+    })
+
+    const blocks = machine.getState().messages.get('ai-42')?.result?.blocks ?? []
+    expect(blocks.map(block => block.id)).toEqual(['reply', 'guidance-1'])
+    expect(blocks[1]).toMatchObject({ type: 'guidance', guidance_id: 'g1' })
+  })
+
   it('finalizes streaming blocks on chat done without event result', () => {
     const machine = new TaskStateMachine(100, {
       joinTask: vi.fn(),

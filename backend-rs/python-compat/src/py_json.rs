@@ -16,6 +16,8 @@
 //!   task-streaming status object).
 //! - [`python_dumps_utf8`] mirrors `json.dumps(value, ensure_ascii=False)`,
 //!   the CLI OIDC callback's `users.preferences` rendering.
+use std::fmt::Write;
+
 use serde_json::{Number, Value};
 
 /// `json.dumps(value)` with CPython's default separators and ASCII escaping.
@@ -23,6 +25,42 @@ pub fn python_dumps(value: &Value) -> String {
     let mut out = String::new();
     write_python_with(&mut out, value, write_python_string, python_number, false);
     out
+}
+
+/// Byte length of [`python_dumps`] without allocating the encoded document.
+pub fn python_dumps_size(value: &Value) -> usize {
+    match value {
+        Value::Null | Value::Bool(true) => 4,
+        Value::Bool(false) => 5,
+        Value::Number(number) => python_number(number).len(),
+        Value::String(text) => 2 + python_string_body_size(text),
+        Value::Array(items) => {
+            2 + 2 * items.len().saturating_sub(1)
+                + items.iter().map(python_dumps_size).sum::<usize>()
+        }
+        Value::Object(map) => {
+            2 + 2 * map.len().saturating_sub(1)
+                + map
+                    .iter()
+                    .map(|(key, item)| 4 + python_string_body_size(key) + python_dumps_size(item))
+                    .sum::<usize>()
+        }
+    }
+}
+
+/// Encoded length within a [`python_dumps`] string, excluding the quotes.
+pub fn python_string_body_size(text: &str) -> usize {
+    text.chars().map(python_char_size).sum()
+}
+
+/// Encoded length of one Unicode scalar within a [`python_dumps`] string.
+pub fn python_char_size(ch: char) -> usize {
+    match ch {
+        '"' | '\\' | '\u{08}' | '\u{0c}' | '\n' | '\r' | '\t' => 2,
+        ' '..='~' => 1,
+        ch if (ch as u32) <= 0xffff => 6,
+        _ => 12,
+    }
 }
 
 /// Python-style ASCII escaping and spacing with serde_json's number spelling.
@@ -175,14 +213,14 @@ fn write_compact_string(out: &mut String, text: &str) {
 fn write_unicode_escape(out: &mut String, ch: char) {
     let code = ch as u32;
     if code <= 0xffff {
-        out.push_str(&format!("\\u{code:04x}"));
+        write!(out, "\\u{code:04x}").expect("writing to String cannot fail");
     } else {
         // Encode a non-BMP scalar as its UTF-16 surrogate pair, exactly like
         // CPython's ASCII-escaping JSON encoder.
         let adjusted = code - 0x1_0000;
         let high = 0xd800 + (adjusted >> 10);
         let low = 0xdc00 + (adjusted & 0x3ff);
-        out.push_str(&format!("\\u{high:04x}\\u{low:04x}"));
+        write!(out, "\\u{high:04x}\\u{low:04x}").expect("writing to String cannot fail");
     }
 }
 
@@ -235,6 +273,18 @@ mod tests {
     #[test]
     fn python_dumps_keeps_astral_surrogate_pairs() {
         assert_eq!(python_dumps(&json!("\u{1f600}")), "\"\\ud83d\\ude00\"");
+    }
+
+    #[test]
+    fn encoded_size_matches_python_dumps() {
+        for value in [
+            json!({}),
+            json!([]),
+            json!({"键😀": [null, true, false, 1, 1.0, 1e-7, {"nested": " \u{7f}"}]}),
+            json!("\"\\\n\t\r\u{8}\u{c}\0中😀"),
+        ] {
+            assert_eq!(python_dumps_size(&value), python_dumps(&value).len());
+        }
     }
 
     #[test]

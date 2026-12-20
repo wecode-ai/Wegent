@@ -17,6 +17,7 @@ use wegent_task_store::task_store::TaskStore;
 pub mod chat_metrics;
 pub mod collect;
 pub mod delivery;
+mod delivery_snapshot;
 pub mod lease_receipt;
 pub mod metrics;
 pub mod persist;

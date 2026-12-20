@@ -10,11 +10,12 @@ from datetime import datetime
 from time import perf_counter
 from typing import Any, Callable, Generator, Iterator, Literal, Optional, Sequence
 
-from sqlalchemy import and_, exists, func, or_, select, text, tuple_, union_all
+from sqlalchemy import and_, delete, exists, func, or_, select, text, tuple_, union_all
 from sqlalchemy.orm import Query, Session
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.sql.selectable import Subquery
 
+from app.models.kind import Kind
 from app.models.resource_member import MemberStatus, ResourceMember
 from app.models.share_link import ResourceType
 from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
@@ -1662,6 +1663,31 @@ class SqlAlchemyTaskStore:
     def soft_delete_task(
         self, db: Session, *, task: TaskResource, payload: dict[str, Any]
     ) -> TaskResource:
+        metadata = payload.get("metadata")
+        labels = metadata.get("labels") if isinstance(metadata, dict) else None
+        if isinstance(labels, dict):
+            # Rust keeps reduced terminal delivery payloads in inactive Kind rows.
+            snapshots = {
+                name
+                for label, name in labels.items()
+                if label.startswith(
+                    ("terminal-delivery-callback-", "terminal-delivery-device-")
+                )
+                and label.endswith("-snapshot")
+                and isinstance(name, str)
+                and name.startswith(f"{task.id}:")
+            }
+            if snapshots:
+                db.execute(
+                    delete(Kind)
+                    .where(
+                        Kind.kind == "TerminalDeliverySnapshot",
+                        Kind.is_active.is_(False),
+                        Kind.name.in_(snapshots),
+                        Kind.namespace.in_(("terminal-guidance", "terminal-source")),
+                    )
+                    .execution_options(synchronize_session=False)
+                )
         task.json = payload
         task.updated_at = datetime.now()
         task.is_active = TaskResource.STATE_DELETED

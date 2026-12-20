@@ -237,14 +237,20 @@ function mergeDoneBlocksWithBackendOrder(
     existingBlocks.filter(block => block.type !== 'text').map(block => [block.id, block])
   )
 
-  return incomingBlocks.map(incomingBlock => {
-    if (incomingBlock.type === 'text') {
-      return incomingBlock
-    }
-
+  const merged = incomingBlocks.map(incomingBlock => {
     const existingBlock = existingToolBlocksMap.get(incomingBlock.id)
-    return existingBlock ? mergeMessageBlock(existingBlock, incomingBlock) : incomingBlock
+    existingToolBlocksMap.delete(incomingBlock.id)
+    return existingBlock && incomingBlock.type !== 'text'
+      ? mergeMessageBlock(existingBlock, incomingBlock)
+      : incomingBlock
   })
+  // Terminal delivery can send guidance separately from the capped DONE result.
+  for (const block of existingToolBlocksMap.values()) {
+    if (block.type === 'guidance') {
+      merged.push(block)
+    }
+  }
+  return merged
 }
 
 function hasDuplicateBlockContent(

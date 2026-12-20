@@ -30,6 +30,7 @@ pub(crate) async fn emit_terminal_frames<R: Redis>(
     emitter::emit_terminal_frames(&ProcessLocalEmit, redis, event, user_id, result, contexts).await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn emit_terminal_frames_once<R: Redis>(
     redis: &R,
     event: &ExecutionEvent,
@@ -38,6 +39,7 @@ pub(crate) async fn emit_terminal_frames_once<R: Redis>(
     task: &CollaborationStatus,
     contexts: Option<&Value>,
     attempt: Option<&str>,
+    guidance: Option<Vec<Value>>,
 ) -> RedisResult<()> {
     emitter::emit_terminal_frames_once(
         redis,
@@ -47,6 +49,7 @@ pub(crate) async fn emit_terminal_frames_once<R: Redis>(
         (&task.status, task.progress),
         contexts,
         attempt,
+        guidance,
     )
     .await
 }

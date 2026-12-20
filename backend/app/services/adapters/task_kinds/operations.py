@@ -785,9 +785,30 @@ class TaskOperationsMixin:
         self._cleanup_task_runtime_for_refs(
             task_id, user_id, executor_refs, require_complete=False
         )
+        # Runtime cleanup can race a terminal write. Read the current delivery
+        # receipts under the same task lock that terminal persistence uses.
+        task = task_stores.task_store.get_by_id_for_update(
+            db, task_id=task_id, owner_user_id=user_id
+        )
+        if (
+            task is None
+            or task.kind != "Task"
+            or (client_origin and task.client_origin != client_origin)
+        ):
+            db.rollback()
+            raise HTTPException(404, "Task not found")
+        if task.is_active == TaskResource.STATE_DELETED:
+            db.rollback()
+            return True
+        if task.is_active not in (
+            TaskResource.STATE_ACTIVE,
+            TaskResource.STATE_ARCHIVED,
+        ):
+            db.rollback()
+            raise HTTPException(409, "Task deletion is already in progress")
         self._mark_task_deleted(db, task)
-        self._cleanup_task_memories(task.user_id, task_id)
         db.commit()
+        self._cleanup_task_memories(user_id, task_id)
         return True
 
     def _cleanup_task_runtime_for_refs(

@@ -10,9 +10,10 @@ use serde_json::{Map, Value, json};
 
 use super::sql;
 use super::{
-    CollaborationStatus, Delivery, collaboration_status, complete_task_model, delivery,
-    local_datetime, local_isoformat, render_task_crd, subtask_column, task_column,
+    CollaborationStatus, collaboration_status, complete_task_model, local_datetime,
+    local_isoformat, render_task_crd, subtask_column, task_column,
 };
+use crate::delivery::{self, PendingDelivery};
 use wegent_python_compat::py_json::python_dumps;
 use wegent_task_store::task_store_statements::assistant_subtasks_by_task_statement;
 use wegent_task_store::task_store_subscription_reads::{
@@ -81,7 +82,7 @@ pub(crate) async fn update_task_status_on<T: MysqlTransaction>(
     .map(|task| task.auto_advance))
 }
 
-pub(super) async fn lock_task<T: MysqlTransaction>(
+pub(crate) async fn lock_task<T: MysqlTransaction>(
     mysql: &mut T,
     task_table: &str,
     task_id: i64,
@@ -101,7 +102,7 @@ pub(super) async fn update_locked_task_status<T: MysqlTransaction>(
     task: MysqlRow,
     task_id: i64,
     changed_subtask_id: i64,
-    pending_delivery: Option<(Delivery<'_>, Option<&Value>)>,
+    pending_delivery: Option<PendingDelivery<'_>>,
     terminal: bool,
     advance_only: bool,
     required_status: Option<&str>,
@@ -229,18 +230,23 @@ pub(super) async fn update_locked_task_status<T: MysqlTransaction>(
     if terminal {
         wegent_task_store::settle_pipeline_handoff(&mut document, changed_subtask_id);
     }
-    if let Some((pending, payload)) = pending_delivery
+    if let Some(pending) = pending_delivery
         && (!advance_only || decision.auto_advance)
     {
-        let marker = if decision.auto_advance {
-            "advance"
-        } else {
-            "notify"
-        };
-        delivery::labels(&mut document)[pending.label(changed_subtask_id)] = match payload {
-            Some(payload) => json!({"kind": marker, "event": payload}).to_string().into(),
-            None => json!(marker),
-        };
+        let labels = delivery::labels(&mut document);
+        let snapshot_label = pending.delivery.snapshot_label(changed_subtask_id);
+        // A new execution attempt can complete the same subtask. Its receipt
+        // must never replay the previous attempt's snapshot.
+        let replaced = labels
+            .as_object_mut()
+            .and_then(|labels| labels.shift_remove(&snapshot_label));
+        if let Some(name) = replaced.as_ref().and_then(Value::as_str) {
+            crate::delivery_snapshot::remove(mysql, name, task_id, changed_subtask_id).await?;
+        }
+        if let Some(snapshot) = pending.snapshot {
+            labels[snapshot_label] = json!(snapshot);
+        }
+        labels[pending.delivery.label(changed_subtask_id)] = pending.marker(decision.auto_advance);
     }
     let json_text = python_dumps(&document);
     let row_updated_at = local_datetime();
