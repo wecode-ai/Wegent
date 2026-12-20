@@ -128,8 +128,11 @@ async def test_gc_handoff_serializes_archive_on_real_redis(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("write_failure", ["binding_revocation", "session_deletion"])
 async def test_gc_retries_absent_docker_metadata_cleanup_on_real_redis(
-    gc_redis_clients: tuple[redis.Redis, redis.Redis], mocker: MockerFixture
+    gc_redis_clients: tuple[redis.Redis, redis.Redis],
+    mocker: MockerFixture,
+    write_failure: str,
 ) -> None:
     client, successor_client = gc_redis_clients
     manager = _new_manager(client)
@@ -147,7 +150,7 @@ async def test_gc_retries_absent_docker_metadata_cleanup_on_real_redis(
     client.zadd(index, {task_id: sandbox.last_activity_at})
     assert repository.save_executor_binding(
         12346,
-        sandbox.container_name,
+        "submitted-docker-runtime",
         sandbox=True,
         callback_token="b" * 64,
         container_id=container_id,
@@ -162,22 +165,27 @@ async def test_gc_retries_absent_docker_metadata_cleanup_on_real_redis(
         "_archive_sandbox_before_cleanup",
         return_value=sandbox_manager._SandboxArchiveOutcome.FAILED,
     )
-    # Lose only the session deletion. The TERMINATING checkpoint and
-    # binding revocation both run against Redis and must survive the handoff.
-    mocker.patch.object(repository, "delete_sandbox_if_current", return_value=False)
+    failed_write = (
+        "revoke_executor_binding"
+        if write_failure == "binding_revocation"
+        else "delete_sandbox_if_current"
+    )
+    mocker.patch.object(repository, failed_write, return_value=False)
     try:
         await manager._terminate_expired_sandbox(task_id)
         intermediate = successor._repository.load_sandbox(task_id)
         assert intermediate is not None
         assert intermediate.status is SandboxStatus.TERMINATING
         assert intermediate.cleanup_container_removed
+        binding = successor._repository.load_executor_binding_full(12346, sandbox=True)
+        assert (binding is None) == (write_failure == "session_deletion")
+
+        await successor._terminate_expired_sandbox(task_id)
+        assert successor._repository.load_sandbox(task_id) is None
         assert (
             successor._repository.load_executor_binding_full(12346, sandbox=True)
             is None
         )
-
-        await successor._terminate_expired_sandbox(task_id)
-        assert successor._repository.load_sandbox(task_id) is None
         assert successor_client.zscore(index, task_id) is None
         assert successor_client.get(f"{binding_key}:owner") is None
         archive.assert_awaited_once()

@@ -2934,6 +2934,23 @@ class SandboxManager(metaclass=SingletonMeta):
             == "not_found"
         )
 
+    @staticmethod
+    def _docker_binding_matches_session(
+        sandbox: Sandbox, binding_name: Any, container_id: str
+    ) -> bool:
+        if not isinstance(binding_name, str) or not binding_name:
+            return False
+        if binding_name == sandbox.container_name:
+            return True
+        if sandbox.container_name != sandbox.provisional_container_name(
+            sandbox.sandbox_id, sandbox.user_name
+        ):
+            return False
+        return sandbox.status is SandboxStatus.PENDING or (
+            sandbox.cleanup_container_removed
+            and sandbox.metadata.get(_ABSENT_DOCKER_CONTAINER_ID) == container_id
+        )
+
     def _clear_absent_docker_session(
         self,
         task_id: str,
@@ -2944,7 +2961,9 @@ class SandboxManager(metaclass=SingletonMeta):
         binding = self._sandbox_cleanup_binding(int(task_id))
         if binding and (
             binding.get("container_id") != runtime.container_id
-            or binding.get("executor_name") != sandbox.container_name
+            or not self._docker_binding_matches_session(
+                sandbox, binding.get("executor_name"), runtime.container_id
+            )
         ):
             return
         owner = (lease.lock_name, lease.owner_token)
@@ -2970,7 +2989,9 @@ class SandboxManager(metaclass=SingletonMeta):
             container_id = binding.get("container_id")
             if not container_id:
                 return False
-            if binding.get("executor_name") == sandbox.container_name and (
+            if self._docker_binding_matches_session(
+                sandbox, binding.get("executor_name"), container_id
+            ) and (
                 self._docker_container_is_absent(
                     ExecutorDispatcher.get_executor("docker"), container_id
                 )

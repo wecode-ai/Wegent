@@ -4752,21 +4752,46 @@ class TestSandboxManager:
             finish.set()
             await asyncio.wait_for(original, timeout=2)
 
-    @pytest.mark.parametrize("docker_status", ["not_found", "exited", "error"])
+    @pytest.mark.parametrize(
+        "docker_status, session_name",
+        [
+            ("not_found", "submitted"),
+            ("not_found", "provisional"),
+            ("not_found", "different"),
+            ("exited", "provisional"),
+            ("error", "provisional"),
+        ],
+    )
     async def test_gc_checks_bound_docker_id_after_archive_failure(
         self,
         sandbox_manager_with_mock_redis: SandboxManager,
         sample_sandbox: Sandbox,
         mocker: MockerFixture,
         docker_status: str,
+        session_name: str,
     ) -> None:
         manager = sandbox_manager_with_mock_redis
         sandbox = sample_sandbox
+        if session_name != "submitted":
+            from executor_manager.models.sandbox import SandboxStatus
+
+            sandbox.status = SandboxStatus.PENDING
+            sandbox.container_name = (
+                sandbox.provisional_container_name(
+                    sandbox.sandbox_id, sandbox.user_name
+                )
+                if session_name == "provisional"
+                else "another-submitted-runtime"
+            )
         sandbox.last_activity_at = time.time() - 4 * manager._config.timeout.redis_ttl
         container_id = "a" * 64
         binding = {
             "container_id": container_id,
-            "executor_name": sandbox.container_name,
+            "executor_name": (
+                sandbox.container_name
+                if session_name == "submitted"
+                else "submitted-docker-runtime"
+            ),
         }
         mocker.patch(
             "executor_manager.services.sandbox.manager.EXECUTOR_DISPATCHER_MODE",
@@ -4796,12 +4821,21 @@ class TestSandboxManager:
 
         await manager._terminate_expired_sandbox(sandbox.sandbox_id)
 
-        executor.get_container_status.assert_called_once_with(container_id, timeout=10)
+        if session_name == "different":
+            executor.get_container_status.assert_not_called()
+        else:
+            executor.get_container_status.assert_called_once_with(
+                container_id, timeout=10
+            )
         executor.delete_executor.assert_not_called()
         executor.delete_executor_by_task_id.assert_not_called()
-        if docker_status == "not_found":
+        if docker_status == "not_found" and session_name != "different":
             extend.assert_not_called()
             assert revoke.call_args.kwargs["expected_container_id"] == container_id
+            assert (
+                revoke.call_args.kwargs["expected_executor_name"]
+                == binding["executor_name"]
+            )
             remove.assert_called_once_with(
                 sandbox.sandbox_id, sandbox, lease_owner=mocker.ANY
             )
