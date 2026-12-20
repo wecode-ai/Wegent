@@ -330,7 +330,7 @@ impl LocalTaskStore {
             &transaction,
             CollaborationGroupExecutionInput {
                 item_id: &issue.id,
-                project_id: &project.id,
+                project: &project,
                 group: &group,
                 issue_title: issue.title.as_deref().unwrap_or(&issue.id),
                 issue_description: &issue.description,

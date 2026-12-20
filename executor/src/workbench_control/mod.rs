@@ -30,7 +30,7 @@ pub(crate) const INSTRUCTIONS: &str = concat!(
     "- Distinguish collaboration Issues (事项, Issue, 看板事项) from standalone personal tasks (个人任务) and conversations (会话). Project-space board items are Issues managed through wework_space, not conversation search results. In a project context, an unqualified request such as 查一下事项 means that project's Issues; preserve explicit requests for personal tasks or conversations and use wework_control. Without a project context, use wework_space to discover accessible projects for an Issue request; clarify only when the intended object or project remains ambiguous. A linked execution conversation and its Issue remain separate objects.\n",
     "- Use wework_control for Wework conversation discovery, native history, cross-conversation continuation, confirmed PR bindings and personal schedules. Discovery and history queries cover this device, cloud history and other owned devices by default. Native conversation continuation supports other owned devices through the desktop's existing send API and device policy.\n",
     "- Standalone Wework tasks are conversations, including archived tasks. For a missing, archived or accidentally deleted task, first call list_conversations with include_archived:true, or search_conversations with include_archived:true when a query is known. A title or deletion time is not required for listing candidates. Inspect actual results and coverage before claiming absence or inability to recover; offer matching candidates and restoration using the user's preferred presentation instead of only directing the user to Settings. Permanent deletion and archival are different states; these tools restore archived conversations.\n",
-    "- Task creation routing (choose one): (1) handle short context-bound work directly in this conversation. (2) use create_conversation for a user-owned independent task that the user opens and continues directly. (3) use wework_stand_in.create_task, when available, for assistant-owned delegated work whose result returns to this conversation, and delegate_role_task when that work belongs to a configured specialist role. (4) use wework_stand_in.schedule_task, when available, for the personal assistant's future or recurring work. Use create_automation when the user explicitly requests a generic Wework automation, including when schedule_task is available; it is also the fallback when assistant scheduling is unavailable. Backend task REST endpoints, including device-chat task endpoints, remain outside this routing. Creating a project Issue records work and does not start execution.\n",
+    "- Task creation routing (choose one): (1) handle short context-bound work directly in this conversation. (2) use create_conversation for a user-owned independent task that the user opens and continues directly. (3) use wework_stand_in.create_task, when available, for assistant-owned delegated work whose result returns to this conversation, and delegate_role_task when that work belongs to a configured specialist role. (4) use wework_stand_in.schedule_task, when available, for the personal assistant's future or recurring work. For a named independent assistant, check list_assistants and list_assistant_schedules before using its calendar. propose_assistant requires owner review before the role is available. Use create_automation when the user explicitly requests a generic Wework automation. Keep project agents, collaborators, event triggers and schedules in wework_space. Never substitute a generic timer for an assistant or project rule. Backend task REST endpoints, including device-chat task endpoints, remain outside this routing. Creating a project Issue may trigger a configured project rule.\n",
     "- Resolve each user intent with one independent read. Use list_devices when the user asks which personal devices exist, list_projects for code project names and workspace paths, and resolve_model when they name a model. Use wework_space list_spaces for project spaces. Do not preload unrelated projects, models or skills. create_conversation accepts composer options and an explicit target device/model; remote creation uses existing Backend device policy. Omit project_space for a standalone task and include it only when binding to a project or Issue. Use the native conversation_id returned by discovery for remote continuation; cloud-history references without a Runtime address are read-only.\n",
     "- Read get_control_context and discover capabilities when needed. Continue the exact conversation_id returned by the tools. Use a stable request_key per user instruction or CI failure (repository, PR, head SHA, run ID and attempt), and pass the same request_key when retrying create_conversation. Check get_operation after delivery; accepted is not completed.\n",
     "- Interactive HTML is optional. Respect explicit user preferences for text, direct execution or an interactive page. For a clear, fully specified request, direct tool execution and a concise reply are valid. Choose present_interaction when selection, editable inputs, multiple results or ongoing management help the user. These choices apply equally to every capability.\n",
@@ -151,6 +151,50 @@ pub(crate) fn restricted_request(request: &ExecutionRequest) -> bool {
     restricted_control(request.extra.get("origin"), external_work_kind(request))
 }
 
+// Running a rule, accepting an assignment or receiving external input cannot confer
+// authority to change future executions. Recheck the saved origin on control calls.
+pub(crate) fn direct_configuration_request(request: &ExecutionRequest) -> bool {
+    !request.project_group_execution()
+        && external_work_kind(request).is_none()
+        && direct_configuration_origin(request.extra.get("origin"), |key| {
+            request.extra.contains_key(key)
+        })
+        && task_authority(request)
+            .is_none_or(|authority| !authority.delegated && authority.personal_runtime_control)
+}
+
+pub(crate) fn direct_configuration_origin(
+    origin: Option<&Value>,
+    has: impl Fn(&str) -> bool,
+) -> bool {
+    !restricted_control(origin, None)
+        && !["automation_info", "standInSchedule", "standInDelegation"]
+            .into_iter()
+            .any(has)
+        && origin.is_none_or(|origin| {
+            !matches!(
+                origin["type"].as_str(),
+                Some(
+                    "issue_dispatch"
+                        | "board_comment"
+                        | "stand_in_schedule"
+                        | "stand_in_task"
+                        | "stand_in_coordinator"
+                        | "stand_in_identity"
+                )
+            ) && origin["conversationScope"].is_null()
+                // A personal conversation can point at an Issue. A robot
+                // execution on that Issue can have no dispatch ID or role.
+                && ["executionId", "execution_id", "runId", "run_id"]
+                    .iter()
+                    .all(|key| origin[*key].is_null())
+                && !matches!(
+                    origin["initiatedBy"].as_str(),
+                    Some("stand_in" | "stand_in_identity" | "stand_in_coordinator")
+                )
+        })
+}
+
 pub(crate) fn restricted_control(
     origin: Option<&Value>,
     external_work: Option<ExternalWorkKind>,
@@ -233,18 +277,36 @@ pub(crate) trait ControlService: Send + Sync {
     ) -> BoxFuture<'a, Result<Option<ConnectionConfig>, AppIpcError>> {
         Box::pin(async { Ok(None) })
     }
+
+    fn configuration_connection<'a>(
+        &'a self,
+        _context: &'a ControlContext,
+    ) -> BoxFuture<'a, Result<Option<ConnectionConfig>, AppIpcError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+fn device_service(context: &ControlContext) -> Result<Arc<dyn ControlService>, AppIpcError> {
+    services()
+        .lock()
+        .map_err(|_| AppIpcError::new("unavailable", "Control service unavailable"))?
+        .get(&context.device_id)
+        .cloned()
+        .ok_or_else(|| AppIpcError::new("unavailable", "The owning Runtime is unavailable"))
 }
 
 pub(crate) async fn personal_account_connection(
     context: &ControlContext,
 ) -> Result<Option<ConnectionConfig>, AppIpcError> {
-    let service = services()
-        .lock()
-        .map_err(|_| AppIpcError::new("unavailable", "Control service unavailable"))?
-        .get(&context.device_id)
-        .cloned()
-        .ok_or_else(|| AppIpcError::new("unavailable", "The owning Runtime is unavailable"))?;
-    service.account_connection(context).await
+    device_service(context)?.account_connection(context).await
+}
+
+pub(crate) async fn configuration_connection(
+    context: &ControlContext,
+) -> Result<Option<ConnectionConfig>, AppIpcError> {
+    device_service(context)?
+        .configuration_connection(context)
+        .await
 }
 
 fn services() -> &'static Mutex<HashMap<String, Arc<dyn ControlService>>> {
@@ -312,12 +374,7 @@ pub(crate) async fn call(context: &ControlContext, name: &str, mut arguments: Va
                 .unwrap_or_else(|| json!({}));
         }
         validate_arguments(&operation, &arguments)?;
-        let service = services()
-            .lock()
-            .map_err(|_| AppIpcError::new("unavailable", "Control service unavailable"))?
-            .get(&context.device_id)
-            .cloned()
-            .ok_or_else(|| AppIpcError::new("unavailable", "The owning Runtime is unavailable"))?;
+        let service = device_service(context)?;
         let value = service.call(context, &operation, arguments).await?;
         if !catalog::matches_schema(&output_schema::capability(&operation), &value) {
             crate::logging::log_executor_event(

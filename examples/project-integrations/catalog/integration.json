@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "id": "catalog",
+  "name": "设备目录 · 同源接口",
+  "sources": [
+    {
+      "id": "devices",
+      "kind": "browser",
+      "url": "http://127.0.0.1:47640/sample/desk",
+      "access": "site"
+    }
+  ],
+  "issues": true
+}

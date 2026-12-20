@@ -32,6 +32,7 @@ from app.services.project_event_polling import (
     PolledInput,
     poller_for,
 )
+from app.services.project_event_queue import PYTHON_READY_PREFIX
 
 MAX_SCAN_PAGES = 20
 POLL_LEASE_SECONDS = 300
@@ -287,6 +288,7 @@ class ProjectEventPollingService:
             db.add(
                 ProjectIncomingEvent(
                     public_id=public_id,
+                    storage_prefix=PYTHON_READY_PREFIX + public_id,
                     cloud_project_id=str(hook.cloud_project_id),
                     parent_id=str(hook.id),
                     title=item.title[:255],

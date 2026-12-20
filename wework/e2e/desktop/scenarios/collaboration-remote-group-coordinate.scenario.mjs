@@ -323,12 +323,15 @@ async function createCoordinateGroup(control, request, projectId, timeoutMs) {
     'Wework UI did not persist the collaboration group and its rules',
     timeoutMs
   )
-  return {
-    id: persisted.id,
-    leaderId,
-    collectorId: collectorTestId.slice('collaboration-group-create-member-agent-'.length),
-    reviewerId: reviewerTestId.slice('collaboration-group-create-member-agent-'.length),
-  }
+  const collectorId = collectorTestId.slice('collaboration-group-create-member-agent-'.length)
+  const reviewerId = reviewerTestId.slice('collaboration-group-create-member-agent-'.length)
+  assert.equal(persisted.leader.kind, 'agent')
+  assert.equal(persisted.leader.id, leaderId)
+  assert.deepEqual(
+    persisted.members.map(member => `${member.kind}:${member.id}`).sort(),
+    [leaderId, collectorId, reviewerId].map(id => `agent:${id}`).sort()
+  )
+  return { id: persisted.id, leaderId, collectorId, reviewerId }
 }
 
 async function createIssue(control, request, projectId, timeoutMs, title = ISSUE) {
@@ -352,10 +355,6 @@ async function createIssue(control, request, projectId, timeoutMs, title = ISSUE
     'Wework UI did not persist the collaboration Issue',
     timeoutMs
   )
-}
-
-function collaborationGroupAgentId(agent) {
-  return agent.wegentTeamId ?? agent.wegent_team_id ?? agent.teamId ?? agent.team_id ?? agent.id
 }
 
 async function waitForActivityText(control, text, timeoutMs) {
@@ -697,9 +696,9 @@ export async function createDesktopScenario({
         'fixed'
       )
       const group = await createCoordinateGroup(control, request, project.id, uiTimeoutMs)
-      assert.equal(String(group.leaderId), String(collaborationGroupAgentId(leader)))
-      assert.equal(String(group.collectorId), String(collaborationGroupAgentId(collector)))
-      assert.equal(String(group.reviewerId), String(collaborationGroupAgentId(reviewer)))
+      assert.equal(group.leaderId, leader.id)
+      assert.equal(group.collectorId, collector.id)
+      assert.equal(group.reviewerId, reviewer.id)
       collectorAgentId = group.collectorId
       reviewerAgentId = group.reviewerId
       const creationStartedAt = Date.now()

@@ -207,6 +207,7 @@ async fn put_command(
         group_id,
         actor_id,
         json!({"project_coordination":context}),
+        groups::AdmissionPolicy::Independent,
     )
     .await
     .map_err(group_error)?;
@@ -376,11 +377,12 @@ async fn admit_command_on(
 ) -> brz_mysql::MysqlResult<Result<CommandResult, FastApiError>> {
     groups::apply_assignment_on(tx, project, assignment).await?;
     let plan = assignment.admission.as_ref().unwrap();
-    let execution = queue::enqueue_intent_on(tx, &assignment.issue, None, scope, plan).await?;
-    let payload = json!({"schema_version":2,"runtime_selection":plan.runtime_selection,"origin_context":plan.context,"dispatch_request":{"kind":"collaboration_group"}});
-    tx.execute(
-        "UPDATE loop_item_executions SET execution_payload=? WHERE id=?",
-        (payload.to_string(), execution.id),
+    let execution = queue::enqueue_intent_on(
+        tx,
+        &assignment.issue,
+        None,
+        queue::IntentScope::Reusable(scope),
+        plan,
     )
     .await?;
     Ok(Ok(CommandResult {

@@ -42,6 +42,14 @@ impl BoardWriteReceipt {
 
 fn read(connection: &Connection, id: &str, owner: &str) -> Result<Option<Value>, TaskRuntimeError> {
     prune(connection, owner)?;
+    lookup(connection, id, owner)
+}
+
+fn lookup(
+    connection: &Connection,
+    id: &str,
+    owner: &str,
+) -> Result<Option<Value>, TaskRuntimeError> {
     let value = connection.query_row(
         "SELECT metadata FROM loop_items WHERE id=?1 AND resource_type='node' AND kind='board_operation' AND name=?2",
         params![id, owner], |row| row.get::<_,String>(0),
@@ -108,6 +116,15 @@ impl LocalTaskStore {
         value: &Value,
     ) -> Result<(), TaskRuntimeError> {
         save(&*self.connection()?, id, owner, value)
+    }
+
+    /// Read a non-expiring claim by primary key without pruning unrelated operations.
+    pub fn claimed_board_operation(
+        &self,
+        id: &str,
+        owner: &str,
+    ) -> Result<Option<Value>, TaskRuntimeError> {
+        lookup(&*self.connection()?, id, owner)
     }
 
     pub fn claim_board_operation(

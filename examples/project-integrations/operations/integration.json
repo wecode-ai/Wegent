@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "id": "operations",
+  "name": "运营值班 · 实时 MCP",
+  "sources": [
+    {
+      "id": "summary",
+      "kind": "mcp",
+      "url": "http://127.0.0.1:47635/mcp",
+      "tool": "read_operations"
+    }
+  ],
+  "issues": true
+}

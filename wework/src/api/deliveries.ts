@@ -3,7 +3,7 @@ import type { IssueAttachmentContext } from '@wegent/collaboration'
 import type { CollaborationAssignmentReceipt as IssueAssignmentReceipt } from '@wegent/collaboration'
 import type { RunnerSelection } from '@wegent/collaboration'
 import { deliveryUpdateForm } from '@wegent/collaboration'
-import { getClientRequestCache } from '@wegent/chat-core/request-cache'
+import { getClientRequestCache, withRequestDeadline } from '@wegent/chat-core/request-cache'
 import { createIssueTaskBindingApi } from '@wegent/chat-core/issue-task-binding-api'
 import { ApiError, type HttpClient } from './http'
 import type { ProjectChatAgent } from './projectChatAgents'
@@ -712,17 +712,26 @@ function cloudProjectReadKey(projectId: CloudProjectIdInput) {
   return `cloud-project:${projectId}`
 }
 
+function cancellation(signal?: AbortSignal): [{ signal: AbortSignal }] | [] {
+  return signal ? [{ signal }] : []
+}
+
 export function readCloudProject(
   client: HttpClient,
-  projectId: CloudProjectId
+  projectId: CloudProjectId,
+  signal?: AbortSignal
 ): Promise<CloudProject> {
   return getClientRequestCache(client).get(
     cloudProjectReadKey(projectId),
     () =>
-      client.get<CloudProject>(`/v1/cloud-projects/${encodeURIComponent(projectId)}`, {
-        cache: 'no-store',
-      }),
-    'in-flight'
+      withRequestDeadline(transport =>
+        client.get<CloudProject>(`/v1/cloud-projects/${encodeURIComponent(projectId)}`, {
+          cache: 'no-store',
+          signal: transport,
+        })
+      ),
+    'in-flight',
+    signal
   )
 }
 
@@ -735,8 +744,8 @@ export function createDeliveryApi(client: HttpClient) {
     listCloudProjects(): Promise<{ items: CloudProject[] }> {
       return client.get('/v1/cloud-projects', { cache: 'no-store' })
     },
-    getCloudProject(projectId: CloudProjectId): Promise<CloudProject> {
-      return readCloudProject(client, projectId)
+    getCloudProject(projectId: CloudProjectId, signal?: AbortSignal): Promise<CloudProject> {
+      return readCloudProject(client, projectId, signal)
     },
     createCloudProject(data: {
       project_key?: string
@@ -981,8 +990,15 @@ export function createDeliveryApi(client: HttpClient) {
     ): Promise<{ id: number; status: string }> {
       return client.post(`/v1/cloud-projects/${projectId}/executions/${executionId}/stop`)
     },
-    async getLoopItem(itemId: string, projectId?: CloudProjectId): Promise<CloudLoopItem> {
-      const item = await client.get<CloudLoopItem>(`/v1/loop-items/${encodeURIComponent(itemId)}`)
+    async getLoopItem(
+      itemId: string,
+      projectId?: CloudProjectId,
+      signal?: AbortSignal
+    ): Promise<CloudLoopItem> {
+      const item = await client.get<CloudLoopItem>(
+        `/v1/loop-items/${encodeURIComponent(itemId)}`,
+        ...cancellation(signal)
+      )
       if (projectId !== undefined && item.cloud_project_id !== projectId) {
         throw new Error('Issue project does not match the request')
       }
@@ -1083,14 +1099,20 @@ export function createDeliveryApi(client: HttpClient) {
         local_project_id?: number | null
         local_project_name?: string | null
         automation_rule_id?: string | null
+        assignment_pending?: boolean
         assignee_user_id?: number | null
         assignee_group_id?: string | null
         assignee_agent_id?: string | null
         notify_assignee?: boolean
         personal_task?: boolean
-      }
+      },
+      signal?: AbortSignal
     ): Promise<CloudLoopItem> {
-      return client.post('/v1/loop-items', { project_id: String(projectId), issue: data })
+      return client.post(
+        '/v1/loop-items',
+        { project_id: String(projectId), issue: data },
+        ...cancellation(signal)
+      )
     },
     updateLoopItem(
       itemId: string,
@@ -1117,9 +1139,14 @@ export function createDeliveryApi(client: HttpClient) {
         notify_assignee?: boolean
         redeliver?: boolean
         position?: { beforeItemId: string | null }
-      }
+      },
+      signal?: AbortSignal
     ): Promise<CloudLoopItem> {
-      return client.patch(`/v1/loop-items/${encodeURIComponent(itemId)}`, data)
+      return client.patch(
+        `/v1/loop-items/${encodeURIComponent(itemId)}`,
+        data,
+        ...cancellation(signal)
+      )
     },
     assignLoopItem(
       projectId: CloudProjectIdInput,

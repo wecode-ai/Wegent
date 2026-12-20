@@ -62,6 +62,12 @@ end
   "docker/backend/Dockerfile" => "/app"
 }.each do |path, workspace|
   content = File.read(File.join(root, path))
+  signals = "shared/rust"
+  signal_root = workspace == "/workspace" ? "/source" : workspace
+  signal_copy = "COPY #{signals} #{signal_root}/#{signals}"
+  unless content.include?(signal_copy) && content.index(signal_copy) < content.rindex("cargo build")
+    raise "#{path} must copy the shared Rust protocol before compiling the server"
+  end
   calendar_copy = "COPY shared/assets/calendars #{workspace}/shared/assets/calendars"
   unless content.include?(calendar_copy) && content.index(calendar_copy) < content.index("cargo build")
     raise "#{path} must copy the offline calendar before compiling shared crates"

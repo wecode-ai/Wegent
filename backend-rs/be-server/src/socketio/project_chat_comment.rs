@@ -292,7 +292,7 @@ pub(super) async fn enqueue_root(
             config: Value::Null, requires_approval: false, waiting_runtime: false,
         };
         let scope = format!("comment:{}", trigger.message_id);
-        let execution = queue::enqueue_intent_on(tx, &issue, None, &scope, &plan).await?;
+        let execution = queue::enqueue_intent_on(tx, &issue, None, queue::IntentScope::Reusable(&scope), &plan).await?;
         let message_id = messages::uuid4();
         let mut response_metadata = json!({"execution_id":execution.id,"run_status":execution.status});
         if let Some(id) = human_request_id {

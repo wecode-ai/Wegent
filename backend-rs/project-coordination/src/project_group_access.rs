@@ -235,17 +235,16 @@ async fn resolve_agent_on(query: &mut impl MysqlQuery, project_id: &str, id: &st
     query.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE} AND CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS CHAR)=? LIMIT 1"),(project_id,id)).await?.context("Collaboration group member Agent is unavailable")
 }
 
-pub async fn apply_assignment_on(
+/// The caller holds the Issue row lock through assignment and admission.
+pub async fn apply_locked_assignment_on(
     tx: &mut impl MysqlTransaction,
     project: &Node,
+    current: &Node,
     issue: &Node,
     actor: i64,
     automation: &Value,
 ) -> brz_mysql::MysqlResult<()> {
-    let current = store::locked(tx, "task", &issue.id)
-        .await?
-        .ok_or(brz_mysql::MysqlError::RowNotFound)?;
-    if current.version != issue.version {
+    if current.id != issue.id || current.version != issue.version {
         return Err(brz_mysql::MysqlError::InvalidQuery {
             reason: "Issue changed before group assignment".into(),
         });

@@ -1508,6 +1508,10 @@ methods = ["POST"]
 path = "/api/v1/cloud-projects/:project_id/loop-items/:item_id/assign"
 
 [[routes]]
+methods = ["POST"]
+path = "/api/v1/cloud-projects/:project_id/loop-items/:item_id/feedback-classification"
+
+[[routes]]
 methods = ["GET"]
 path = "/api/v1/cloud-projects/:project_id/task-attachments"
 
@@ -1526,34 +1530,6 @@ path = "/api/v1/cloud-projects/:project_id/workbenches/:installation_id/actions"
 [[routes]]
 methods = ["POST"]
 path = "/api/v1/workbench-sessions/:session_id/operations"
-
-[[routes]]
-methods = ["GET"]
-path = "/api/v1/workbench-assets/:ticket/:filename"
-
-[[routes]]
-methods = ["GET"]
-path = "/api/v1/workbench-assets/:ticket/:folder/:filename"
-
-[[routes]]
-methods = ["GET"]
-path = "/api/v1/workbench-assets/:ticket/:folder/:subfolder/:filename"
-
-[[routes]]
-methods = ["GET"]
-path = "/api/v1/workbench-assets/:ticket/:folder/:subfolder/:nested/:filename"
-
-[[routes]]
-methods = ["GET"]
-path = "/api/v1/workbench-preview-assets/:ticket/:folder/:filename"
-
-[[routes]]
-methods = ["GET"]
-path = "/api/v1/workbench-preview-assets/:ticket/:folder/:subfolder/:filename"
-
-[[routes]]
-methods = ["GET"]
-path = "/api/v1/workbench-preview-assets/:ticket/:folder/:subfolder/:nested/:filename"
 
 [[routes]]
 methods = ["GET"]

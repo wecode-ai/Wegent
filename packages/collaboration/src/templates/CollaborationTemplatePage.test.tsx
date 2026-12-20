@@ -7,10 +7,9 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { CollaborationTemplatePage } from './CollaborationTemplatePage'
 import { createTemplatePageNavigation, templatePageDetail } from './templatePageNavigation'
-import { CollaborationTemplateStore } from './store'
+import { browserTemplatePersistence, CollaborationTemplateStore } from './store'
 import { builtinCollaborationTemplates } from './builtins'
-import type { CollaborationTemplateRemote, TemplateRecord } from './types'
-import { TemplateBindings } from './TemplateBindings'
+import type { CollaborationTemplateRemote, TemplatePersistence, TemplateRecord } from './types'
 import { TemplateDialog } from './TemplateDialog'
 
 let root: Root
@@ -44,6 +43,29 @@ function remote(): CollaborationTemplateRemote {
   }
 }
 
+function pageStore(
+  remote?: CollaborationTemplateRemote,
+  records: TemplateRecord[] = [],
+  write: TemplatePersistence['write'] = async () => undefined
+) {
+  return new CollaborationTemplateStore({
+    scope: remote ? 'backend:7' : 'local:7',
+    ownerId: 7,
+    remote,
+    persistence: { read: async () => [...records], write },
+  })
+}
+
+async function renderEmbedded(store: CollaborationTemplateStore) {
+  const navigation = createTemplatePageNavigation(store)
+  await act(async () =>
+    root.render(
+      <CollaborationTemplatePage store={store} locale="en" embedded navigation={navigation} />
+    )
+  )
+  return navigation
+}
+
 it('cancels only the nested template dialog and restores its trigger', async () => {
   const parentClosed = vi.fn()
   const childClosed = vi.fn()
@@ -66,7 +88,11 @@ it('cancels only the nested template dialog and restores its trigger', async () 
   const nested = container.ownerDocument.querySelectorAll('[role="dialog"]')[1]
   await act(async () =>
     nested.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      })
     )
   )
   expect(childClosed).toHaveBeenCalledOnce()
@@ -87,11 +113,7 @@ async function click(testId: string) {
 }
 
 it('browses template details within the existing picker dialog and returns without losing the library', async () => {
-  const store = new CollaborationTemplateStore({
-    scope: 'local:7',
-    ownerId: 7,
-    persistence: { read: async () => [], write: async () => undefined },
-  })
+  const store = pageStore()
   const navigation = createTemplatePageNavigation(store)
   await act(async () =>
     root.render(
@@ -119,11 +141,7 @@ it('browses template details within the existing picker dialog and returns witho
 })
 
 it('retains its own Back action when the inline picker has no host navigation', async () => {
-  const store = new CollaborationTemplateStore({
-    scope: 'local:7',
-    ownerId: 7,
-    persistence: { read: async () => [], write: async () => undefined },
-  })
+  const store = pageStore()
   await act(async () =>
     root.render(
       <TemplateDialog title="Choose template" closeLabel="Close" onClose={vi.fn()}>
@@ -175,12 +193,11 @@ function pendingRemoteDetail() {
     hasMore: false,
     nextCursor: null,
   })
-  const store = new CollaborationTemplateStore({
-    scope: 'backend:7',
-    ownerId: 7,
-    remote: backend,
-    persistence: { read: async () => [], write: vi.fn(async () => undefined) },
-  })
+  const store = pageStore(
+    backend,
+    [],
+    vi.fn(async () => undefined)
+  )
   return { backend, record, store, resolve, reject }
 }
 
@@ -298,12 +315,7 @@ it.each(['en', 'zh-CN'] as const)(
       revision: '1',
     }
     const write = vi.fn(async () => undefined)
-    const store = new CollaborationTemplateStore({
-      scope: 'backend:7',
-      ownerId: 7,
-      remote: backend,
-      persistence: { read: async () => [record], write },
-    })
+    const store = pageStore(backend, [record], write)
     await act(async () => root.render(<CollaborationTemplatePage store={store} locale={locale} />))
     expect(
       container.ownerDocument.querySelector('[data-testid="template-delete-product-lifecycle"]')
@@ -328,7 +340,7 @@ it.each(['en', 'zh-CN'] as const)(
     ).not.toBeNull()
     expect(write).not.toHaveBeenCalled()
     await click('template-delete-confirm')
-    expect(backend.delete).toHaveBeenCalledWith(42)
+    expect(backend.delete).toHaveBeenCalledWith(42, '1')
     expect(
       container.ownerDocument.querySelector('[role="dialog"], [role="alertdialog"]')
     ).toBeNull()
@@ -338,18 +350,97 @@ it.each(['en', 'zh-CN'] as const)(
   }
 )
 
+it.each(['personal', 'downloaded', 'conflict'] as const)(
+  'edits a %s template without overwriting a shared source or conflicting draft',
+  async scenario => {
+    const conflict = scenario === 'conflict'
+    const source = scenario === 'downloaded' ? 'downloaded' : 'personal'
+    const record: TemplateRecord = {
+      ...structuredClone(builtinCollaborationTemplates()[0]),
+      source,
+      ownerId: source === 'personal' ? 7 : 8,
+      ...(conflict ? { id: 42, revision: '2', pendingSync: true, syncError: 'HTTP 409' } : {}),
+    }
+    record.document.metadata = { name: 'legacy', namespace: 'default' }
+    record.document.spec.resources.collaboration.project.taskAssignment!.priorities = [
+      conflict ? 'high' : 'normal',
+    ]
+    const write = vi.fn(async (_records: TemplateRecord[]) => undefined)
+    const store = pageStore(undefined, [record], write)
+    await act(async () => root.render(<CollaborationTemplatePage store={store} locale="en" />))
+    await click('template-details-legacy')
+    if (conflict) await click('template-save-copy')
+    const editor = document.querySelector<HTMLTextAreaElement>(
+      '[data-testid="template-repair-yaml"]'
+    )!
+    if (conflict) editor.value = editor.value.replace('- high', '- normal')
+    expect(editor.value).toContain('- normal')
+    expect(document.querySelector('[data-testid="template-use"]')).toBeNull()
+    await click('template-import-save')
+    expect(write).not.toHaveBeenCalled()
+    expect(document.querySelector('[role="alert"]')).not.toBeNull()
+    editor.value = editor.value.replace('- normal', '- medium')
+    await click('template-import-save')
+    const saved = write.mock.calls[0][0]
+    const repaired = saved.find(item => item.source === 'personal' && item.id === null)!
+    expect(
+      repaired.document.spec.resources.collaboration.project.taskAssignment?.priorities
+    ).toEqual(['medium'])
+    if (scenario !== 'personal') {
+      expect(saved).toContainEqual(record)
+      expect(repaired.document.metadata.name).not.toBe('legacy')
+    } else {
+      expect(saved).toHaveLength(1)
+      expect(repaired.document.metadata).toEqual(record.document.metadata)
+    }
+  }
+)
+
+it('keeps edited YAML available as a new personal copy after another editor wins', async () => {
+  const source = structuredClone(builtinCollaborationTemplates()[0])
+  source.source = 'personal'
+  source.ownerId = 7
+  source.document.metadata = { name: 'concurrent', namespace: 'default' }
+  source.document.spec.resources.collaboration.project.taskAssignment!.priorities = ['normal']
+  const store = pageStore(undefined, [source])
+  await act(async () => root.render(<CollaborationTemplatePage store={store} locale="en" />))
+  await click('template-details-concurrent')
+  const editor = document.querySelector<HTMLTextAreaElement>(
+    '[data-testid="template-repair-yaml"]'
+  )!
+  editor.value = editor.value.replace('- normal', '- medium')
+  const other = structuredClone(source.document)
+  other.spec.resources.collaboration.project.taskAssignment!.priorities = ['high']
+  await act(async () => {
+    await store.save(other, 7, source, source)
+  })
+  await click('template-import-save')
+  expect(document.querySelector('[role="alert"]')).not.toBeNull()
+  expect(document.querySelector('[data-testid="template-import-save"]')?.textContent).toContain(
+    'Save a personal copy'
+  )
+  expect(editor.value).toContain('- medium')
+  await click('template-import-save')
+  const personal = store.getSnapshot().records.filter(record => record.source === 'personal')
+  expect(personal).toHaveLength(2)
+  expect(new Set(personal.map(record => record.document.metadata.name)).size).toBe(2)
+  const priority = (record: TemplateRecord) =>
+    record.document.spec.resources.collaboration.project.taskAssignment!.priorities
+  expect(
+    priority(personal.find(record => record.document.metadata.name === 'concurrent')!)
+  ).toEqual(['high'])
+  expect(
+    priority(personal.find(record => record.document.metadata.name !== 'concurrent')!)
+  ).toEqual(['medium'])
+})
+
 it('never offers deletion of other users’ downloaded templates', async () => {
   const record = structuredClone(builtinCollaborationTemplates()[0])
   record.ownerId = 8
   record.id = 42
   record.source = 'downloaded'
   record.document.metadata = { name: 'someone-else', namespace: 'default' }
-  const store = new CollaborationTemplateStore({
-    scope: 'backend:7',
-    ownerId: 7,
-    remote: remote(),
-    persistence: { read: async () => [record], write: vi.fn() },
-  })
+  const store = pageStore(remote(), [record], vi.fn())
   await act(async () => root.render(<CollaborationTemplatePage store={store} locale="en" />))
   expect(
     container.ownerDocument.querySelector('[data-testid="template-card-someone-else"]')
@@ -357,58 +448,76 @@ it('never offers deletion of other users’ downloaded templates', async () => {
   expect(container.ownerDocument.querySelector('[data-testid^="template-delete-"]')).toBeNull()
 })
 
-it('deletes account-only templates and invalidates their list metadata', async () => {
-  const backend = remote()
-  const document = structuredClone(builtinCollaborationTemplates()[0].document)
-  document.metadata = { name: 'account-only', namespace: 'default' }
-  vi.mocked(backend.get).mockResolvedValue({
-    id: 42,
-    ownerId: 7,
-    document,
-    source: 'personal',
-    revision: '1',
-  })
-  vi.mocked(backend.list).mockResolvedValue([
-    {
+it.each(['account-only', 'removed on another device'])(
+  'deletes a template (%s) and invalidates its list metadata',
+  async scenario => {
+    const backend = remote()
+    const document = structuredClone(builtinCollaborationTemplates()[0].document)
+    document.metadata = { name: 'account-only', namespace: 'default' }
+    vi.mocked(backend.get).mockResolvedValue({
       id: 42,
       ownerId: 7,
-      namespace: 'default',
-      name: 'account-only',
-      displayName: 'Account only',
-      description: '',
-      version: '1.0.0',
+      document,
+      source: 'personal',
       revision: '1',
-    },
-    {
-      id: 43,
+    })
+    vi.mocked(backend.list).mockResolvedValue([
+      {
+        id: 42,
+        ownerId: 7,
+        namespace: 'default',
+        name: 'account-only',
+        displayName: 'Account only',
+        description: '',
+        version: '1.0.0',
+        revision: '1',
+      },
+      {
+        id: 43,
+        ownerId: 7,
+        namespace: 'shared-space',
+        name: 'shared-workflow',
+        displayName: 'Shared workflow',
+        description: '',
+        version: '1.0.0',
+        revision: '1',
+      },
+    ])
+    const prior: TemplateRecord = {
+      id: 42,
       ownerId: 7,
-      namespace: 'shared-space',
-      name: 'shared-workflow',
-      displayName: 'Shared workflow',
-      description: '',
-      version: '1.0.0',
-      revision: '1',
-    },
-  ])
-  const store = new CollaborationTemplateStore({
-    scope: 'backend:7',
-    ownerId: 7,
-    remote: backend,
-    persistence: { read: async () => [], write: vi.fn() },
-  })
-  await act(async () => root.render(<CollaborationTemplatePage store={store} locale="en" />))
-  await act(async () => {
-    await new Promise(resolve => setTimeout(resolve, 250))
-  })
-  await click('template-tab-mine')
-  expect(container.ownerDocument.querySelector('[data-testid="template-delete-43"]')).toBeNull()
-  await click('template-delete-42')
-  vi.mocked(backend.list).mockResolvedValue([])
-  await click('template-delete-confirm')
-  expect(backend.get).toHaveBeenCalledWith(42)
-  expect(backend.delete).toHaveBeenCalledWith(42)
-  expect(container.ownerDocument.querySelector('[data-testid="template-card-42"]')).toBeNull()
-})
+      document,
+      source: 'personal',
+      revision: '0',
+      pendingSync: false,
+    }
+    const missing = scenario === 'removed on another device'
+    const persistence = { read: async () => (missing ? [prior] : []), write: vi.fn() }
+    const store = new CollaborationTemplateStore({
+      scope: 'backend:7',
+      ownerId: 7,
+      remote: backend,
+      persistence,
+    })
+    await act(async () => root.render(<CollaborationTemplatePage store={store} locale="en" />))
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 250))
+    })
+    await click('template-tab-mine')
+    expect(container.ownerDocument.querySelector('[data-testid="template-delete-43"]')).toBeNull()
+    await click('template-delete-42')
+    if (missing) vi.mocked(backend.get).mockRejectedValueOnce({ status: 404 })
+    vi.mocked(backend.list).mockResolvedValue([])
+    await click('template-delete-confirm')
+    expect(backend.get).toHaveBeenCalledWith(42)
+    if (missing) {
+      expect(backend.delete).not.toHaveBeenCalled()
+      expect(persistence.write).toHaveBeenCalledWith([])
+      expect(store.getRecord('7:default:account-only')).toBeUndefined()
+    } else expect(backend.delete).toHaveBeenCalledWith(42, '1')
+    expect(container.ownerDocument.querySelector('[data-testid="template-card-42"]')).toBeNull()
+  }
+)
 
 it('keeps the use action available after adding a marketplace template to the account', async () => {
   const backend = remote()
@@ -419,12 +528,7 @@ it('keeps the use action available after adding a marketplace template to the ac
     source: 'downloaded',
   }
   record.document.metadata = { name: 'shared-workflow', namespace: 'default' }
-  const store = new CollaborationTemplateStore({
-    scope: 'backend:7',
-    ownerId: 7,
-    remote: backend,
-    persistence: { read: async () => [record], write: async () => {} },
-  })
+  const store = pageStore(backend, [record])
   const onUse = vi.fn()
   await act(async () =>
     root.render(
@@ -439,48 +543,6 @@ it('keeps the use action available after adding a marketplace template to the ac
   )
   await click('template-use')
   expect(onUse).toHaveBeenCalledWith(record)
-})
-
-it('preconfigures a new Agent coordinator instead of requiring an existing Agent', async () => {
-  const document = builtinCollaborationTemplates()[0].document
-  await act(async () =>
-    root.render(
-      <TemplateBindings
-        document={document}
-        locale="zh-CN"
-        currentUserId={7}
-        candidates={[
-          { kind: 'human', id: '7', label: '我', responsibility: '' },
-          {
-            kind: 'agent',
-            id: 'coordinator',
-            label: '负责人智能体',
-            responsibility: '',
-          },
-          {
-            kind: 'agent',
-            id: 'executor',
-            label: '执行智能体',
-            responsibility: '',
-          },
-        ]}
-        onChange={vi.fn()}
-      />
-    )
-  )
-  expect(
-    container.ownerDocument.querySelector('[data-testid="template-role-main-role-0"]')
-  ).toBeNull()
-  const customize = container.ownerDocument.querySelector<HTMLElement>(
-    '[data-slot="collapsible-trigger"]'
-  )!
-  await act(async () => customize.click())
-  expect(container.ownerDocument.querySelector('[data-testid="template-roster-main"]')).toBeNull()
-  expect(
-    container.ownerDocument
-      .querySelector('[data-testid="template-role-main-role-0"]')!
-      .getAttribute('data-value')
-  ).toBe('agent:template-agent:main-role-0')
 })
 
 it('downloads the version shown in preview instead of using an older cached definition', async () => {
@@ -513,15 +575,11 @@ it('downloads the version shown in preview instead of using an older cached defi
     hasMore: false,
     nextCursor: null,
   })
-  const store = new CollaborationTemplateStore({
-    scope: 'backend:7',
-    ownerId: 7,
-    remote: backend,
-    persistence: {
-      read: async () => [old],
-      write: vi.fn(async () => undefined),
-    },
-  })
+  const store = pageStore(
+    backend,
+    [old],
+    vi.fn(async () => undefined)
+  )
   const onUse = vi.fn()
   await act(async () =>
     root.render(<CollaborationTemplatePage store={store} locale="en" onUse={onUse} />)
@@ -538,15 +596,44 @@ it('downloads the version shown in preview instead of using an older cached defi
   )
 })
 
+it('uses a refreshed conflict preview but rejects an identical recreated draft', async () => {
+  const scope = 'preview:7'
+  const backend = remote()
+  vi.mocked(backend.save).mockRejectedValue(new Error('HTTP 409'))
+  const store = new CollaborationTemplateStore({
+    scope,
+    ownerId: 7,
+    remote: backend,
+    persistence: browserTemplatePersistence(scope, sessionStorage),
+  })
+  const template = structuredClone(builtinCollaborationTemplates()[0].document)
+  template.metadata = { name: 'draft', namespace: 'default' }
+  const draft = await store.save(template, 7)
+  const onUse = vi.fn()
+  await act(async () =>
+    root.render(<CollaborationTemplatePage store={store} locale="en" onUse={onUse} />)
+  )
+  await click('template-details-draft')
+  await act(() => store.refresh())
+  expect(document.querySelector('[data-testid="template-use"]')?.textContent).toBe('Use template')
+  await click('template-use')
+  expect(onUse).toHaveBeenCalledWith(draft)
+
+  await click('template-details-draft')
+  await act(async () => {
+    await store.discardConflict(draft)
+    await store.save(template, 7)
+    await store.refresh()
+  })
+  await click('template-use')
+  expect(onUse).toHaveBeenCalledOnce()
+  expect(document.querySelector('[role="dialog"] [role="alert"]')).not.toBeNull()
+})
+
 it('keeps cached templates usable when independent discovery requests fail', async () => {
   const backend = remote()
   vi.mocked(backend.discover).mockRejectedValue(new Error('discovery unavailable'))
-  const store = new CollaborationTemplateStore({
-    scope: 'backend:7',
-    ownerId: 7,
-    remote: backend,
-    persistence: { read: async () => [], write: async () => undefined },
-  })
+  const store = pageStore(backend)
   const onUse = vi.fn()
   await act(async () =>
     root.render(<CollaborationTemplatePage store={store} locale="en" onUse={onUse} />)
@@ -577,12 +664,7 @@ it.each(['desktop', 'marketplace'] as const)(
         revision: '1',
       },
     ])
-    const store = new CollaborationTemplateStore({
-      scope: 'backend:7',
-      ownerId: 7,
-      remote: backend,
-      persistence: { read: async () => [], write: async () => undefined },
-    })
+    const store = pageStore(backend)
     await act(async () =>
       root.render(<CollaborationTemplatePage store={store} locale="en" mode={mode} />)
     )
@@ -596,69 +678,58 @@ it.each(['desktop', 'marketplace'] as const)(
   }
 )
 
-it('uses a private template update advertised by account metadata instead of an older local copy', async () => {
-  const backend = remote()
-  const previous: TemplateRecord = {
-    ...builtinCollaborationTemplates()[0],
-    id: 42,
-    ownerId: 7,
-    source: 'personal',
+it.each(['version', 'id', 'revision'])(
+  'uses the previewed private template when the account reports a different %s',
+  async change => {
+    const backend = remote()
+    const previous = structuredClone(builtinCollaborationTemplates()[0])
+    previous.id = 42
+    previous.ownerId = 7
+    previous.revision = '1'
+    previous.source = 'personal'
+    previous.document.metadata = { name: 'private-workflow', namespace: 'default' }
+    const id = change === 'id' ? 43 : 42
+    const revision = change === 'revision' ? '3' : '1'
+    const updated = { ...structuredClone(previous), id, revision }
+    if (change === 'version') updated.document.spec.version = '2.0.0'
+    updated.document.spec.description = 'Updated workflow'
+    vi.mocked(backend.get).mockResolvedValue(updated)
+    vi.mocked(backend.list).mockResolvedValue([
+      {
+        id,
+        revision,
+        ownerId: 7,
+        ...updated.document.metadata,
+        displayName: 'Private workflow',
+        description: updated.document.spec.description,
+        version: updated.document.spec.version,
+      },
+    ])
+    const write = vi.fn(async () => undefined)
+    const store = pageStore(backend, [previous], write)
+    const onUse = vi.fn()
+    const page = <CollaborationTemplatePage store={store} locale="en" onUse={onUse} />
+    vi.useFakeTimers()
+    try {
+      await act(async () => root.render(page))
+      await act(async () => vi.advanceTimersByTimeAsync(200))
+    } finally {
+      vi.useRealTimers()
+    }
+    await click('template-tab-mine')
+    await click(`template-details-${id}`)
+    await click('template-use')
+    expect(onUse).toHaveBeenCalledWith({ ...updated, pendingSync: false })
+    expect(write).toHaveBeenCalledWith([{ ...updated, pendingSync: false }])
+    expect(backend.install).not.toHaveBeenCalled()
   }
-  previous.document = structuredClone(previous.document)
-  previous.document.metadata = {
-    name: 'private-workflow',
-    namespace: 'default',
-  }
-  const updated = structuredClone(previous)
-  updated.document.spec.version = '2.0.0'
-  vi.mocked(backend.get).mockResolvedValue(updated)
-  vi.mocked(backend.list).mockResolvedValue([
-    {
-      id: 42,
-      ownerId: 7,
-      namespace: 'default',
-      name: 'private-workflow',
-      displayName: 'Private workflow',
-      description: '',
-      version: '2.0.0',
-      revision: '2',
-    },
-  ])
-  const store = new CollaborationTemplateStore({
-    scope: 'backend:7',
-    ownerId: 7,
-    remote: backend,
-    persistence: { read: async () => [previous], write: async () => undefined },
-  })
-  const onUse = vi.fn()
-  await act(async () =>
-    root.render(<CollaborationTemplatePage store={store} locale="en" onUse={onUse} />)
-  )
-  await act(async () => {
-    await new Promise(resolve => setTimeout(resolve, 250))
-  })
-  await click('template-tab-mine')
-  await click('template-details-42')
-  await click('template-use')
-  expect(onUse).toHaveBeenCalledWith(expect.objectContaining({ document: updated.document }))
-  expect(backend.install).not.toHaveBeenCalled()
-})
+)
 
 it('cancels embedded import in place without writing and restores its trigger', async () => {
   const backend = remote()
   const write = vi.fn(async () => undefined)
-  const store = new CollaborationTemplateStore({
-    scope: 'backend:7',
-    ownerId: 7,
-    remote: backend,
-    persistence: { read: async () => [], write },
-  })
-  const navigation = createTemplatePageNavigation(store)
-  await act(async () =>
-    root.render(
-      <CollaborationTemplatePage store={store} locale="en" embedded navigation={navigation} />
-    )
-  )
+  const store = pageStore(backend, [], write)
+  const navigation = await renderEmbedded(store)
   const trigger = container.ownerDocument.querySelector<HTMLButtonElement>(
     '[data-testid="template-import-open"]'
   )!
@@ -686,18 +757,8 @@ it('cancels embedded deletion in place without deleting and restores its trigger
   record.source = 'personal'
   record.document.metadata = { name: 'owned-template', namespace: 'default' }
   const write = vi.fn(async () => undefined)
-  const store = new CollaborationTemplateStore({
-    scope: 'backend:7',
-    ownerId: 7,
-    remote: backend,
-    persistence: { read: async () => [record], write },
-  })
-  const navigation = createTemplatePageNavigation(store)
-  await act(async () =>
-    root.render(
-      <CollaborationTemplatePage store={store} locale="en" embedded navigation={navigation} />
-    )
-  )
+  const store = pageStore(backend, [record], write)
+  const navigation = await renderEmbedded(store)
   await click('template-tab-mine')
   const trigger = container.ownerDocument.querySelector<HTMLButtonElement>(
     '[data-testid="template-delete-owned-template"]'
@@ -734,18 +795,8 @@ it('keeps embedded deletion open while its write is in progress', async () => {
   record.ownerId = 7
   record.source = 'personal'
   record.document.metadata = { name: 'owned-template', namespace: 'default' }
-  const store = new CollaborationTemplateStore({
-    scope: 'backend:7',
-    ownerId: 7,
-    remote: backend,
-    persistence: { read: async () => [record], write: async () => {} },
-  })
-  const navigation = createTemplatePageNavigation(store)
-  await act(async () =>
-    root.render(
-      <CollaborationTemplatePage store={store} locale="en" embedded navigation={navigation} />
-    )
-  )
+  const store = pageStore(backend, [record])
+  const navigation = await renderEmbedded(store)
   await click('template-tab-mine')
   await click('template-delete-owned-template')
   await click('template-delete-confirm')

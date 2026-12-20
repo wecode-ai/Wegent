@@ -1,5 +1,6 @@
-import { SearchableSelect } from '../controls/SearchableSelect'
-import { TextField as ControlInput } from '../controls/TextField'
+import { useMemo, useState } from 'react'
+import { SearchableSelect, type SearchableSelectOption } from '../controls/SearchableSelect'
+import { Textarea as ControlTextarea } from '../controls/Textarea'
 import { Button as ControlButton } from '../markdown/Button'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 //
@@ -8,6 +9,8 @@ import { Button as ControlButton } from '../markdown/Button'
 import { Bot, Copy, Plus, UserRound, X } from 'lucide-react'
 import type { CollaborationGroup } from '../types'
 import { CollaborationGroupRoster } from './CollaborationGroupRoster'
+import { participantKey } from './agentTeamRoles'
+import { groupCandidateIndex } from './groupCandidateIndex'
 
 export type GroupCandidate = {
   value: string
@@ -59,23 +62,47 @@ const copy = {
 }
 
 function ParticipantPicker({
-  candidates,
+  candidatesByKey,
+  leader,
   selected,
   locale,
   onSelect,
   agentActions = [],
 }: {
-  candidates: GroupCandidate[]
+  candidatesByKey: ReturnType<typeof groupCandidateIndex>
+  leader: string
   selected: string[]
   locale: keyof typeof copy
   onSelect(candidate: GroupCandidate, selected: boolean): void
   agentActions?: GroupAgentAction[]
 }) {
   const messages = copy[locale]
+  const [open, setOpen] = useState(false)
+  const options = useMemo(() => {
+    const choices: SearchableSelectOption[] = []
+    if (!open) return choices
+    for (const { candidate, label } of candidatesByKey.values()) {
+      if (candidate.value === leader) continue
+      const Icon = candidate.kind === 'agent' ? Bot : UserRound
+      choices.push({
+        value: candidate.value,
+        label,
+        accessibleLabel: label,
+        group: messages[candidate.kind],
+        testId: `collaboration-group-create-member-${candidate.kind}-${candidate.id}`,
+        icon: <Icon aria-hidden="true" className="h-4 w-4" />,
+      })
+    }
+    return choices
+  }, [candidatesByKey, leader, messages, open])
+  const first = candidatesByKey.get(selected[0])
   return (
     <SearchableSelect
       multiple
+      open={open}
+      onOpenChange={setOpen}
       value={selected}
+      triggerTitle={first && `${messages[first.candidate.kind]} · ${first.label}`}
       testId="collaboration-group-create-add-members"
       searchTestId="collaboration-group-members-search"
       accessibleLabel={messages.add}
@@ -87,23 +114,17 @@ function ParticipantPicker({
           {messages.add}
         </>
       }
-      options={candidates.map(candidate => ({
-        value: candidate.value,
-        label: candidate.name,
-        group: messages[candidate.kind],
-        testId: `collaboration-group-create-member-${candidate.kind}-${candidate.id}`,
-        icon:
-          candidate.kind === 'agent' ? (
-            <Bot aria-hidden="true" className="h-4 w-4" />
-          ) : (
-            <UserRound aria-hidden="true" className="h-4 w-4" />
-          ),
-      }))}
+      options={options}
       onChange={next => {
-        for (const candidate of candidates) {
-          const wasSelected = selected.includes(candidate.value)
-          const isSelected = next.includes(candidate.value)
-          if (wasSelected !== isSelected) onSelect(candidate, isSelected)
+        const removed = new Set(selected)
+        for (const value of next) {
+          if (removed.delete(value)) continue
+          const entry = candidatesByKey.get(value)
+          if (entry) onSelect(entry.candidate, true)
+        }
+        for (const value of removed) {
+          const entry = candidatesByKey.get(value)
+          if (entry) onSelect(entry.candidate, false)
         }
       }}
       actions={agentActions.map(action => ({
@@ -151,30 +172,45 @@ export function GroupParticipantsEditor({
   agentActions?: GroupAgentAction[]
 }) {
   const messages = copy[locale]
-  const selectedParticipants = candidates
-    .filter(
-      candidate =>
-        candidate.value === leader ||
-        members.some(member => `${member.kind}:${member.id}` === candidate.value)
-    )
-    .sort((left, right) => {
-      if (left.value === leader) return -1
-      if (right.value === leader) return 1
-      return 0
-    })
-  const selectedMembers = selectedParticipants.filter(candidate => candidate.value !== leader)
-  const selectedValues = selectedMembers.map(candidate => candidate.value)
-  const responsibility = (candidate: GroupCandidate) => (
+  const candidatesByKey = groupCandidateIndex(candidates, locale)
+  const selectedParticipants = useMemo(() => {
+    const duties = new Map(members.map(member => [participantKey(member), member.responsibility]))
+    if (leader) duties.set(leader, '')
+    const rows = []
+    for (const [key, responsibility] of duties) {
+      const entry = candidatesByKey.get(key)
+      if (!entry) continue
+      const { candidate, label, order } = entry
+      rows.push({
+        candidate,
+        kind: candidate.kind,
+        id: candidate.id,
+        name: label,
+        order,
+        leader: key === leader,
+        responsibility,
+        className: 'collaboration-group-person-card',
+      })
+    }
+    return rows.sort((left, right) => left.order - right.order)
+  }, [candidatesByKey, members, leader])
+  const selectedValues = selectedParticipants
+    .filter(row => !row.leader)
+    .map(row => row.candidate.value)
+  const renderResponsibility = ({
+    candidate,
+    name,
+    responsibility,
+  }: (typeof selectedParticipants)[number]) => (
     <label className="collaboration-group-person-responsibility">
       <span>{messages.responsibility}</span>
-      <ControlInput
+      <ControlTextarea
+        rows={1}
+        className="max-h-36 min-h-8 resize-y rounded-[7px] bg-base px-[9px] py-[5px] text-xs [field-sizing:content] md:min-h-8"
         data-testid={`collaboration-group-create-responsibility-${candidate.kind}-${candidate.id}`}
-        aria-label={`${candidate.name} ${messages.responsibility}`}
+        aria-label={`${name} ${messages.responsibility}`}
         disabled={readOnly}
-        value={
-          members.find(member => `${member.kind}:${member.id}` === candidate.value)
-            ?.responsibility ?? ''
-        }
+        value={responsibility ?? ''}
         placeholder={messages.responsibilityPlaceholder}
         onChange={event => onResponsibilityChange(candidate, event.target.value)}
       />
@@ -203,7 +239,8 @@ export function GroupParticipantsEditor({
           </div>
           {!readOnly ? (
             <ParticipantPicker
-              candidates={candidates.filter(candidate => candidate.value !== leader)}
+              candidatesByKey={candidatesByKey}
+              leader={leader}
               selected={selectedValues}
               locale={locale}
               onSelect={onMemberChange}
@@ -214,23 +251,17 @@ export function GroupParticipantsEditor({
         <div className="collaboration-group-selected-people">
           <CollaborationGroupRoster
             locale={locale}
-            participants={selectedParticipants.map(candidate => ({
-              ...candidate,
-              leader: candidate.value === leader,
-              className: 'collaboration-group-person-card',
-            }))}
-            renderResponsibility={candidate =>
-              candidate.leader ? null : responsibility(candidate)
-            }
-            renderActions={candidate =>
-              candidate.leader || readOnly ? null : (
+            participants={selectedParticipants}
+            renderResponsibility={row => (row.leader ? null : renderResponsibility(row))}
+            renderActions={({ candidate, name, leader: isLeader }) =>
+              isLeader || readOnly ? null : (
                 <span className="collaboration-group-person-actions">
                   {!fixedLeader && (!agentLeadOnly || candidate.kind === 'agent') && (
                     <ControlButton
                       variant="unstyled"
                       type="button"
                       className="collaboration-group-people-action collaboration-group-make-leader"
-                      aria-label={`${messages.makeLeader} ${messages[candidate.kind]} ${candidate.name}`}
+                      aria-label={`${messages.makeLeader} ${messages[candidate.kind]} ${name}`}
                       data-testid={`collaboration-group-leader-${candidate.kind}-${candidate.id}`}
                       onClick={() => onLeaderChange(candidate)}
                     >
@@ -242,7 +273,7 @@ export function GroupParticipantsEditor({
                     variant="unstyled"
                     type="button"
                     className="collaboration-group-people-action"
-                    aria-label={`${messages.remove} ${messages[candidate.kind]} ${candidate.name}`}
+                    aria-label={`${messages.remove} ${messages[candidate.kind]} ${name}`}
                     data-testid={`collaboration-group-remove-member-${candidate.kind}-${candidate.id}`}
                     onClick={() => onMemberChange(candidate, false)}
                   >

@@ -256,6 +256,9 @@ impl RuntimeWorkRpcHandler {
                     .await
                 }
             }),
+            "runtime.project_programs.manage" => {
+                boxed_rpc(move || async move { self.project_program_command(payload).await })
+            }
             "runtime.connections.email.accounts" => boxed_rpc(move || async move {
                 let mut payload = payload;
                 if !matches!(payload["action"].as_str(), Some("list" | "save" | "remove")) {
