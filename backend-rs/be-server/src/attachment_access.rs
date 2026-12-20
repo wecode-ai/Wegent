@@ -15,13 +15,14 @@ use wegent_http_compat::FastApiError;
 
 use crate::state::AppState;
 
-pub(crate) fn build_state(app: &Arc<AppState>) -> AttachmentState {
-    AttachmentState {
+pub(crate) fn build_state(app: &Arc<AppState>) -> anyhow::Result<AttachmentState> {
+    Ok(AttachmentState {
         mysql: app.mysql.clone(),
         task_store: Arc::clone(&app.task_store),
         auth: app.auth.clone(),
         frontend_url: app.oidc_config.frontend_url.clone(),
         attachment_http: app.attachment_http.clone(),
+        generated_video_http: wegent_attachments::generated_video_client()?,
         attachment_upload: Arc::clone(&app.attachment_upload),
         media_policy: Arc::clone(&app.media_policy),
         external_media: Arc::clone(&app.external_media),
@@ -35,7 +36,7 @@ pub(crate) fn build_state(app: &Arc<AppState>) -> AttachmentState {
             mysql: app.mysql.clone(),
             task_store: Arc::clone(&app.task_store),
         }),
-    }
+    })
 }
 
 pub(crate) fn upload_services(app: &AppState) -> UploadServices<'_> {

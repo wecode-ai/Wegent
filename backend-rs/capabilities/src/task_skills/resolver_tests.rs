@@ -401,3 +401,18 @@ fn a_binding_without_force_preload_stays_out_of_the_preloaded_sets() {
     assert!(preload_skill_refs.is_empty());
     assert_eq!(skill_refs["binding-only-tool"].content_hash, None);
 }
+
+#[tokio::test]
+async fn foreign_skill_checks_membership_in_candidate_namespace_and_ancestors() {
+    let mysql = crate::sql_test_support::KindQueryCapture::default();
+    let resolvers = crate::permissions::EntityResolvers::public(
+        brz_mysql::MysqlService::connect_lazy("mysql://test:test@127.0.0.1:1/test").unwrap(),
+    );
+    let mut store = capture_store(&mysql);
+    store.resolvers = Some(&resolvers);
+    let foreign = skill_row_in_namespace(166, "a/b", serde_json::json!({"kind":"Skill","spec":{}}));
+    assert!(!can_user_access_skill(&store, &foreign, 7).await.unwrap());
+    let queries = mysql.queries();
+    assert!(queries[0].sql.contains("FROM resource_members"));
+    assert!(queries[0].sql.contains("namespace.name IN ('a', 'a/b')"));
+}

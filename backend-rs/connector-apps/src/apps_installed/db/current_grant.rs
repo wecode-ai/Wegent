@@ -1,0 +1,236 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+//! Read the grant, registration and current app under one database snapshot.
+//! MySQL coerces JSON scalars in joins, so the projected JSON types must also
+//! pass the checks in connector_oauth_registrations.current_grant.
+
+use super::super::connection::ConnectorConnection;
+use super::{KIND_COLUMNS, KindRow, quote_sql_literal};
+use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlRow};
+use serde_json::Value;
+use wegent_python_compat::json_compat::{python_str, python_truthy};
+
+fn statement(slug: &str, user_id: i64, app_id: i64) -> String {
+    let slug = quote_sql_literal(slug);
+    let field = |table: &str, key: &str| {
+        format!(r#"JSON_EXTRACT(JSON_EXTRACT({table}.json, '$.\"spec\"'), '$.\"{key}\"')"#)
+    };
+    let owner = field("kinds_1", "appId");
+    let epoch = field("kinds_1", "epoch");
+    let current = field("kinds_2", "oauthClientEpoch");
+    let enabled = field("kinds_2", "enabled");
+    let url = field("kinds_2", "mcpUrl");
+    let registration = field("kinds", "oauthRegistrationId");
+    let auth = field("kinds_2", "authType");
+    format!(
+        "SELECT {KIND_COLUMNS}, kinds_1.id AS kinds_1_id, {owner} AS anon_1, {epoch} AS anon_2, \
+         {current} AS anon_3, {enabled} AS anon_4, {url} AS anon_5 \n\
+         FROM kinds INNER JOIN kinds AS kinds_1 ON kinds_1.id = CASE {registration} WHEN 'null' THEN NULL \
+         ELSE CAST({registration} AS SIGNED INTEGER) END INNER JOIN kinds AS kinds_2 ON kinds_2.id = {app_id} \n\
+         WHERE kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' AND kinds.name = {slug} \
+         AND kinds.user_id = {user_id} AND kinds.is_active = 1 AND kinds_1.kind = 'ConnectorOAuthRegistration' \
+         AND kinds_1.namespace = 'system' AND kinds_1.user_id = 0 AND kinds_1.is_active = 1 \
+         AND kinds_2.kind = 'ConnectorApp' AND kinds_2.namespace = 'system' AND kinds_2.user_id = 0 \
+         AND kinds_2.name = {slug} AND kinds_2.is_active = 1 AND CASE {auth} WHEN 'null' THEN NULL \
+         ELSE JSON_UNQUOTE({auth}) END = 'oauth2' \n LIMIT 1"
+    )
+}
+
+struct Binding {
+    registration_id: i64,
+    owner: Value,
+    registered_epoch: Value,
+    current_epoch: Value,
+    enabled: Value,
+    resource: Value,
+}
+
+impl Binding {
+    fn read(row: &MysqlRow) -> MysqlResult<Self> {
+        let field = |name: &str| -> MysqlResult<Value> {
+            Ok(row
+                .get::<Json<Value>>(name)?
+                .map_or(Value::Null, |json| json.0))
+        };
+        Ok(Self {
+            registration_id: row.get_required("kinds_1_id")?,
+            owner: field("anon_1")?,
+            registered_epoch: field("anon_2")?,
+            current_epoch: field("anon_3")?,
+            enabled: field("anon_4")?,
+            resource: field("anon_5")?,
+        })
+    }
+
+    fn matches(&self, grant_id: Option<i64>, app_id: i64, resource: &str) -> bool {
+        let epoch = if python_truthy(&self.current_epoch) {
+            python_str(&self.current_epoch)
+        } else {
+            String::new()
+        };
+        // Python's membership test against (None, True) also accepts numeric 1.
+        let enabled = self.enabled.is_null()
+            || self.enabled.as_bool() == Some(true)
+            || self.enabled.as_f64() == Some(1.0);
+        grant_id == Some(self.registration_id)
+            && self.owner.as_i64() == Some(app_id)
+            && self.registered_epoch.as_str() == Some(epoch.as_str())
+            && enabled
+            && self.resource.as_str() == Some(resource)
+    }
+}
+
+pub(super) async fn load<M: Mysql>(
+    mysql: &M,
+    slug: &str,
+    user_id: i64,
+    app_id: i64,
+    resource: &str,
+) -> MysqlResult<Option<KindRow>> {
+    let Some(row): Option<MysqlRow> = mysql
+        .fetch_optional(statement(slug, user_id, app_id), ())
+        .await?
+    else {
+        return Ok(None);
+    };
+    let binding = Binding::read(&row)?;
+    let grant = KindRow::from_mysql_row(row)?;
+    if grant.kinds_user_id != user_id
+        || grant.kinds_name != slug
+        || grant.kinds_kind != "ConnectorConnection"
+        || grant.kinds_namespace != "system"
+        || !grant.kinds_is_active
+    {
+        return Ok(None);
+    }
+    let id = ConnectorConnection::from_row(&grant).oauth_registration_id;
+    Ok(binding.matches(id, app_id, resource).then_some(grant))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Row, Value as Sql};
+    use serde_json::json;
+
+    const RESOURCE: &str = "https://example.test/mcp";
+
+    fn grant(id: Value) -> Row {
+        let doc = json!({"spec":{"oauthRegistrationId":id,"status":"connected"}});
+        vec![
+            ("kinds_id", Sql::I64(4)),
+            ("kinds_user_id", Sql::I64(42)),
+            ("kinds_kind", Sql::Text("ConnectorConnection".into())),
+            ("kinds_name", Sql::Text("sample".into())),
+            ("kinds_namespace", Sql::Text("system".into())),
+            ("kinds_json", Sql::Text(doc.to_string())),
+            ("kinds_is_active", Sql::I8(1)),
+            ("kinds_created_at", Sql::DateTime),
+            ("kinds_updated_at", Sql::DateTime),
+            ("kinds_1_id", Sql::I64(7)),
+            ("anon_1", Sql::Text("11".into())),
+            ("anon_2", Sql::Text(json!("").to_string())),
+            ("anon_3", Sql::Null),
+            ("anon_4", Sql::Text("true".into())),
+            ("anon_5", Sql::Text(json!(RESOURCE).to_string())),
+        ]
+    }
+
+    #[tokio::test]
+    async fn runtime_reads_current_grant_then_separate_schema_and_tool_snapshots() {
+        let fixture = MysqlRows::start_results(|sql| {
+            let mut row = grant(json!(7));
+            if !sql.contains("INNER JOIN") {
+                row.truncate(9)
+            }
+            (row.clone(), vec![row])
+        })
+        .await;
+        let mysql = &fixture.mysql;
+        assert!(
+            super::super::find_bound_app_connection(mysql, "sample", 42, Some((11, RESOURCE)))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        for _ in 0..2 {
+            assert!(
+                super::super::find_connector_connection(mysql, "sample", 42)
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let sql = fixture.queries();
+        assert_eq!(sql.len(), 3);
+        assert_eq!(sql[0].matches("INNER JOIN kinds AS").count(), 2);
+        assert!(sql[0].contains("kinds_2.id = 11"));
+        assert!(sql[0].contains("kinds.user_id = 42"));
+        assert!(sql[0].contains("kinds_1.user_id = 0"));
+        assert!(sql[0].contains("kinds_2.user_id = 0"));
+        assert!(sql[0].contains("END = 'oauth2'"));
+        assert!(sql[0].contains(r#"'$.\"oauthRegistrationId\"'"#));
+        assert!(!sql[0].contains('?'));
+        assert!(!sql[1].contains("JOIN"));
+        assert_eq!(sql[1], sql[2]);
+    }
+
+    #[tokio::test]
+    async fn rejects_coerced_registration_ids_and_cross_account_grants() {
+        for id in [json!("7"), json!(7.0), json!(true), json!(8), Value::Null] {
+            let fixture = MysqlRows::start_results(move |_| {
+                let row = grant(id.clone());
+                (row.clone(), vec![row])
+            })
+            .await;
+            assert!(
+                load(&fixture.mysql, "sample", 42, 11, RESOURCE)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let fixture = MysqlRows::start_results(|_| {
+            let row = grant(json!(7));
+            (row.clone(), vec![row])
+        })
+        .await;
+        assert!(
+            load(&fixture.mysql, "sample", 41, 11, RESOURCE)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn registration_owner_epoch_and_resource_must_match_current_app() {
+        let mut binding = Binding {
+            registration_id: 7,
+            owner: json!(11),
+            registered_epoch: json!("v1"),
+            current_epoch: json!("v1"),
+            enabled: Value::Null,
+            resource: json!(RESOURCE),
+        };
+        assert!(binding.matches(Some(7), 11, RESOURCE));
+        assert!(!binding.matches(Some(7), 12, RESOURCE));
+        assert!(!binding.matches(Some(7), 11, "https://example.test/MCP"));
+        for enabled in [json!(false), json!("true"), json!(0)] {
+            binding.enabled = enabled;
+            assert!(!binding.matches(Some(7), 11, RESOURCE));
+        }
+        binding.enabled = json!(true);
+        for owner in [json!("11"), json!(11.0), json!(true)] {
+            binding.owner = owner;
+            assert!(!binding.matches(Some(7), 11, RESOURCE));
+        }
+        binding.owner = json!(11);
+        binding.current_epoch = json!("V1");
+        assert!(!binding.matches(Some(7), 11, RESOURCE));
+        binding.registered_epoch = Value::Null;
+        binding.current_epoch = Value::Null;
+        assert!(!binding.matches(Some(7), 11, RESOURCE));
+    }
+}

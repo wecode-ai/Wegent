@@ -32,7 +32,7 @@ use crate::ResourceLibraryState;
 use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
 use crate::skills::skills_unified::effective_role_in_group;
-use wegent_access::group_membership::{ErpContext, has_permission};
+use wegent_access::group_membership::ErpContext;
 
 use super::agent_bindings_sync::sync_bindings;
 use super::repository::{
@@ -146,18 +146,7 @@ async fn get_agent_bindings(
     let agent_id = agent_id
         .parse::<i64>()
         .map_err(|_| validation_error(agent_id))?;
-    let erp = ErpContext {
-        erp: state.erp.as_ref(),
-        redis: state.redis.as_ref(),
-    };
-    get_bindings(
-        &state.mysql,
-        &erp,
-        agent_id,
-        i64::from(user.0.id),
-        &user.0.role,
-    )
-    .await
+    get_bindings(state, agent_id, i64::from(user.0.id), &user.0.role).await
 }
 
 /// `PUT /api/resource-library/agents/{agent_id}/bindings`.
@@ -172,13 +161,8 @@ async fn sync_agent_bindings(
         .parse::<i64>()
         .map_err(|_| validation_error(agent_id))?;
     let update = parse_update(&body)?;
-    let erp = ErpContext {
-        erp: state.erp.as_ref(),
-        redis: state.redis.as_ref(),
-    };
     sync_bindings(
-        &state.mysql,
-        &erp,
+        state,
         agent_id,
         i64::from(user.0.id),
         &update.group_names,
@@ -220,38 +204,7 @@ where
     .map_err(internal_error)
 }
 
-/// `_require_publish_permission` / `_can_publish`.
-pub(super) async fn require_publish_permission<M>(
-    mysql: &M,
-    erp: &ErpContext<'_, impl brz_redis::Redis>,
-    source: &KindRow,
-    user_id: i64,
-    user_role: &str,
-) -> Result<(), FastApiError>
-where
-    M: Mysql,
-{
-    // Admin bypass, then a `default`-namespace owner.
-    if user_role == "admin"
-        || (source.kinds_user_id == user_id && source.kinds_namespace == "default")
-    {
-        return Ok(());
-    }
-    if source.kinds_namespace != "default" {
-        // `GroupRole.Developer` for a Team Kind.
-        let role = effective_role(mysql, erp, user_id, &source.kinds_namespace).await?;
-        if role
-            .as_deref()
-            .is_some_and(|role| has_permission(role, "Developer"))
-        {
-            return Ok(());
-        }
-    }
-    Err(FastApiError::detail(
-        StatusCode::FORBIDDEN,
-        "Publish permission denied",
-    ))
-}
+pub(super) use super::service::require_publish_permission;
 
 /// `_agent_bindings_response`.
 pub(super) async fn bindings_response<M>(
@@ -319,18 +272,15 @@ pub(super) fn normalize_group_names(values: Vec<String>) -> Vec<String> {
 }
 
 /// `get_agent_bindings`.
-async fn get_bindings<M>(
-    mysql: &M,
-    erp: &ErpContext<'_, impl brz_redis::Redis>,
+async fn get_bindings(
+    state: &ResourceLibraryState,
     agent_id: i64,
     user_id: i64,
     user_role: &str,
-) -> Result<AgentBindings, FastApiError>
-where
-    M: Mysql,
-{
+) -> Result<AgentBindings, FastApiError> {
+    let mysql = &state.mysql;
     let source = fetch_team_source(mysql, agent_id).await?;
-    require_publish_permission(mysql, erp, &source, user_id, user_role).await?;
+    require_publish_permission(state, &source, user_id, user_role).await?;
     bindings_response(mysql, &source, user_id)
         .await
         .map_err(internal_error)

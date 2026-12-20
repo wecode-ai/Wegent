@@ -80,7 +80,7 @@ pub(crate) async fn has_current_grant<M: Mysql>(
     Ok(db::oauth_registration_owners(mysql, vec![id])
         .await?
         .into_iter()
-        .any(|owner| owner.app_id == app.id))
+        .any(|owner| owner.registration_id == id && owner.app_id == app.id))
 }
 
 fn lookup_failed(error: MysqlError) -> FastApiError {

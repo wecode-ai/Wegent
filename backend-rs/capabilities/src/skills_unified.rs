@@ -640,8 +640,20 @@ pub async fn group_skill_ids_for_namespaces<M>(
 where
     M: Mysql,
 {
+    Ok(ordered_group_skill_ids(mysql, namespaces)
+        .await?
+        .into_iter()
+        .collect())
+}
+
+/// Preserve Python set iteration at both SQL boundaries for the skill picker.
+pub async fn ordered_group_skill_ids<M: Mysql>(
+    mysql: &M,
+    namespaces: &[String],
+) -> MysqlResult<Vec<i32>> {
+    use brz_collections::BrzHashSet;
     if namespaces.is_empty() {
-        return Ok(HashSet::new());
+        return Ok(Vec::new());
     }
     let list = namespaces
         .iter()
@@ -655,19 +667,17 @@ where
          AND kinds.is_active = 1"
     );
     let bindings = fetch_kinds(mysql, sql.as_str()).await?;
-    let mut candidates: Vec<i32> = Vec::new();
+    let mut candidates = BrzHashSet::new();
     for binding in &bindings {
         let input = binding.input();
         if is_group_binding(input, &binding.kinds_namespace)
             && let Some(id) = extract_skill_id(input)
         {
-            candidates.push(id);
+            candidates.insert(i64::from(id));
         }
     }
-    candidates.sort_unstable();
-    candidates.dedup();
     if candidates.is_empty() {
-        return Ok(HashSet::new());
+        return Ok(Vec::new());
     }
     // Confirm the candidate Skills are still active (one inline IN query).
     let list = candidates
@@ -689,7 +699,13 @@ where
             (),
         )
         .await?;
-    Ok(rows.into_iter().map(|row| row.kinds_id).collect())
+    Ok(rows
+        .into_iter()
+        .map(|row| i64::from(row.kinds_id))
+        .collect::<BrzHashSet<_>>()
+        .into_iter()
+        .map(|id| id as i32)
+        .collect())
 }
 
 /// GET /api/v1/kinds/skills/unified: the unified-skills free function,

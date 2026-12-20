@@ -38,6 +38,7 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
         plugin_write_tracker: Arc::default(),
         recovery_mode: Default::default(),
         user_info_extension: Arc::new(crate::user_profile::NoUserInfoExtension),
+        project_service: std::sync::OnceLock::new(),
         completion_app: std::sync::OnceLock::new(),
         issue_page_cache: Default::default(),
         issue_creation_notices: Default::default(),
@@ -47,7 +48,6 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
             crate::background_jobs::config::BackgroundJobsConfig {
                 scheduler_enabled: true,
                 worker_enabled: true,
-                job_allowlist: Default::default(),
                 shutdown_grace: std::time::Duration::from_secs(30),
             },
         ),
@@ -56,14 +56,12 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
         seed_tasks: crate::new_user_resources::default_tasks(mysql.clone()),
         user_profile: Arc::new(crate::user_profile::DefaultUserViewExtension),
         user_git_info: Arc::new(crate::user_profile::StoredGitInfo),
+        dingtalk_channels: Default::default(),
         user_git_info_mask: Arc::new(crate::user_profile::NoGitInfoMasking),
         media_policy: Arc::new(crate::media_policy::DefaultMediaPolicy),
         external_media: Arc::new(crate::attachments::external_media::NoExternalMediaRelay),
         attachment_upload: Arc::new(crate::attachments::upload::MySqlStorageBackend),
         external_playback: Arc::new(crate::attachments::external_media::NoExternalPlaybackResolver),
-        document_download_policy: Arc::new(
-            crate::knowledge_download_policy::DefaultDocumentDownloadPolicy,
-        ),
         task_store: Arc::new(crate::task_store::DefaultTaskStore::new(mysql.clone())),
         workspace_repository: Arc::new(crate::subscription_workspaces::BaseWorkspaceRepository),
         user_reader: Arc::new(crate::user_reader::PublicUserReader::new(mysql.clone())),
@@ -76,6 +74,7 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
             attachment_inject_max_chars: 32_000,
         },
         mysql,
+        kind_cache_redis: None,
         admin_password_setup_required_at_startup: None,
         redis: None,
         socketio_redis: None,
@@ -87,6 +86,8 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
         shutdown: Arc::new(crate::shutdown_state::ShutdownState::default()),
         attachment_http: wegent_storage::minio_client::build_client().unwrap(),
         decision_http: wegent_model_decisions::build_client().unwrap(),
+        model_discovery_http: crate::models_available::client().unwrap(),
+        image_http: crate::mcp::image::client().unwrap(),
         url_metadata_http: wegent_web_content::build_client().unwrap(),
         erp: Arc::new(crate::erp_provider::NoopErpProvider),
         issue_im_recipient: None,
@@ -96,6 +97,7 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
         skill_market: crate::skill_market::SkillMarketRegistry::default(),
         mcp_providers: Arc::default(),
         interactive_form: crate::InteractiveFormRegistry::default(),
+        card_tools: crate::CardTools::default(),
         executor_version: crate::executor_version::ExecutorVersionService::from_redis(None)
             .unwrap(),
         executor_manager: crate::executor_manager::ExecutorManager::new("http://127.0.0.1:1")
@@ -110,7 +112,6 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
             crate::git_repositories::GitRepositoriesService::new(None).unwrap(),
         ),
         token_issuer_extra_claims: Arc::new(crate::token_issuers::NoExtraClaims),
-        external_knowledge_auth: Arc::new(crate::PersonalApiKeyAuth),
         responses_dispatch: Arc::new(crate::responses::dispatch::spawn()),
     })
 }

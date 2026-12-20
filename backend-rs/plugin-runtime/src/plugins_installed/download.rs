@@ -8,13 +8,7 @@
 //! (router `APIRouter(tags=["plugins"])` mounted at `/plugins`), with the
 //! `security.get_current_user_jwt_apikey_tasktoken` dependency.
 //!
-//! Session topology of the recorded dependency sequence: the authentication
-//! helper commits its `last_used_at` write, reloads the two expired ORM rows
-//! on the same connection, and that connection closes with a `ROLLBACK`; the
-//! endpoint then resolves the package on a second connection, ending with its
-//! own `ROLLBACK`. The recreation keeps that split: [`authenticate`] uses the
-//! pooled statement path and rolls its write back, and [`resolve_package`]
-//! reads inside one request transaction.
+//! Commit the API key usage update before reloading the key and owner in the endpoint.
 //!
 //! Behavior:
 //! 1. `verify_api_key`: the personal `api_keys` row by SHA-256 hash (expiry and
@@ -28,7 +22,7 @@
 //!    must equal `release.sha256` (409 `Plugin package checksum mismatch`), and
 //!    the filename is `<slug>-<version>.zip` (or `plugin-<version>.zip` when
 //!    the owning plugin row is gone).
-//! 3. On that path's `404`, `installed_plugin_service.package_data_for_download`:
+//! 3. On an unpinned download's `404`, `installed_plugin_service.package_data_for_download`:
 //!    the same kind row again, then the first `skill_binaries` row by
 //!    `kind_id`; a missing row or empty payload is 404 `Plugin package not
 //!    found`, and the filename is the stored `file_name` or
@@ -39,12 +33,12 @@
 //! RFC 5987 `Content-Disposition`.
 
 use brz_http_server::{Binary, HttpResponse, StatusCode};
-use brz_mysql::{FromMysqlRow, MysqlResult};
+use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction};
 use sha2::{Digest, Sha256};
 
 use crate::PluginState;
 use crate::http_compat::FastApiError;
-use crate::plugins_marketplace::db::PLUGIN_COLUMNS;
+use crate::plugins_marketplace::db::{PLUGIN_COLUMNS, RELEASE_COLUMNS};
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_storage::minio_client;
 use wegent_storage::plugin_package::plugin_storage_config;
@@ -87,16 +81,6 @@ const SKILL_BINARY_COLUMNS: &str = "skill_binaries.id AS skill_binaries_id, \
      skill_binaries.file_name AS skill_binaries_file_name, \
      skill_binaries.created_at AS skill_binaries_created_at";
 
-/// `db.get(PluginRelease, release_id)`'s labeled projection.
-const RELEASE_COLUMNS: &str = "plugin_releases.id AS plugin_releases_id, \
-     plugin_releases.plugin_id AS plugin_releases_plugin_id, \
-     plugin_releases.version AS plugin_releases_version, \
-     plugin_releases.storage_key AS plugin_releases_storage_key, \
-     plugin_releases.sha256 AS plugin_releases_sha256, \
-     plugin_releases.size_bytes AS plugin_releases_size_bytes, \
-     plugin_releases.status AS plugin_releases_status, \
-     plugin_releases.scan_status AS plugin_releases_scan_status";
-
 /// The verified caller of one download request.
 ///
 /// An API-key request defers the post-commit ORM reloads: the source's commit
@@ -116,7 +100,6 @@ enum AuthRejection {
     MissingCredentials,
     InvalidApiKey,
     InvalidCredentials,
-    UserNotActivated,
     Dependency,
 }
 
@@ -136,19 +119,14 @@ impl AuthRejection {
     }
 
     fn into_error(self) -> FastApiError {
+        // Each source rejection is `HTTPException(401, headers={"WWW-Authenticate": "Bearer"})`.
         match self {
-            Self::MissingCredentials => FastApiError::detail(
-                StatusCode::UNAUTHORIZED,
-                "Missing authentication credentials",
-            ),
-            Self::InvalidApiKey => {
-                FastApiError::detail(StatusCode::UNAUTHORIZED, "Invalid or expired API key")
+            Self::MissingCredentials => {
+                FastApiError::unauthorized("Missing authentication credentials")
             }
+            Self::InvalidApiKey => FastApiError::unauthorized("Invalid or expired API key"),
             Self::InvalidCredentials => {
-                FastApiError::detail(StatusCode::UNAUTHORIZED, "Could not validate credentials")
-            }
-            Self::UserNotActivated => {
-                FastApiError::detail(StatusCode::UNAUTHORIZED, "User not activated")
+                FastApiError::unauthorized("Could not validate credentials")
             }
             Self::Dependency => FastApiError::unhandled(),
         }
@@ -228,7 +206,6 @@ struct OwnerRecord {
 
 const DOWNLOAD_MISSING: &str = "Wegent-Installed-Download-Missing";
 const DOWNLOAD_INVALID_API_KEY: &str = "Wegent-Installed-Download-Invalid-Api-Key";
-const DOWNLOAD_USER_NOT_ACTIVATED: &str = "Wegent-Installed-Download-User-Not-Activated";
 
 impl brz_http_server::Authenticator<DownloadUser> for crate::auth::AppAuthenticator {
     async fn authenticate<'a>(
@@ -255,9 +232,6 @@ impl brz_http_server::Authenticator<DownloadUser> for crate::auth::AppAuthentica
                 AuthRejection::InvalidApiKey => {
                     brz_http_server::AuthFailure::invalid_credentials(DOWNLOAD_INVALID_API_KEY)
                 }
-                AuthRejection::UserNotActivated => {
-                    brz_http_server::AuthFailure::invalid_credentials(DOWNLOAD_USER_NOT_ACTIVATED)
-                }
                 AuthRejection::Dependency => brz_http_server::AuthFailure::Internal,
                 AuthRejection::InvalidCredentials => {
                     brz_http_server::AuthFailure::invalid_credentials("Bearer")
@@ -283,9 +257,6 @@ impl brz_http_server::Authenticator<DownloadUser> for crate::auth::AppAuthentica
             brz_http_server::AuthFailure::InvalidCredentials {
                 challenge: DOWNLOAD_INVALID_API_KEY,
             } => AuthRejection::invalid_api_key().into_error(),
-            brz_http_server::AuthFailure::InvalidCredentials {
-                challenge: DOWNLOAD_USER_NOT_ACTIVATED,
-            } => FastApiError::detail(StatusCode::UNAUTHORIZED, "User not activated"),
             brz_http_server::AuthFailure::Internal | brz_http_server::AuthFailure::Unavailable => {
                 FastApiError::unhandled()
             }
@@ -295,14 +266,102 @@ impl brz_http_server::Authenticator<DownloadUser> for crate::auth::AppAuthentica
     }
 }
 
+#[derive(Default, serde::Deserialize)]
+struct DownloadQuery {
+    /// Captured as text so a non-integer value is the source's `422` request
+    /// validation error rather than the router's bare `400` rejection.
+    expected_release_id: Option<String>,
+}
+
+/// Pydantic's lax `int` query parsing. A value outside `i128` still parses in
+/// Python (arbitrary precision) and can never match a stored release id, so
+/// the sign's extreme sentinel keeps the later comparison correct.
+fn parse_expected_release_id(raw: Option<&str>) -> Result<Option<i128>, FastApiError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    parse_pydantic_int(raw).map(Some).ok_or_else(|| {
+        FastApiError::request_validation([serde_json::json!({
+            "type": "int_parsing",
+            "loc": ["query", "expected_release_id"],
+            "msg": "Input should be a valid integer, unable to parse string as an integer",
+            "input": raw,
+        })])
+    })
+}
+
+fn parse_pydantic_int(raw: &str) -> Option<i128> {
+    let normalized = strip_digit_underscores(raw.trim())?;
+    let (negative, unsigned) = match normalized.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (
+            false,
+            normalized.strip_prefix('+').unwrap_or(normalized.as_str()),
+        ),
+    };
+    let whole = match unsigned.split_once('.') {
+        Some((whole, fraction)) if !fraction.is_empty() && fraction.bytes().all(|b| b == b'0') => {
+            whole
+        }
+        Some(_) => return None,
+        None => unsigned,
+    };
+    if whole.is_empty() || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    match whole.parse::<i128>() {
+        Ok(value) if negative => Some(-value),
+        Ok(value) => Some(value),
+        Err(_) if negative => Some(i128::MIN),
+        Err(_) => Some(i128::MAX),
+    }
+}
+
+/// Python's single underscores between digits; any other placement is not an
+/// integer.
+fn strip_digit_underscores(text: &str) -> Option<String> {
+    if !text.contains('_') {
+        return Some(text.to_owned());
+    }
+    let bytes = text.as_bytes();
+    let mut normalized = String::with_capacity(text.len());
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte == b'_' {
+            let previous_is_digit = index > 0 && bytes[index - 1].is_ascii_digit();
+            let next_is_digit = index + 1 < bytes.len() && bytes[index + 1].is_ascii_digit();
+            if !previous_is_digit || !next_is_digit {
+                return None;
+            }
+        } else {
+            normalized.push(*byte as char);
+        }
+    }
+    Some(normalized)
+}
+
+fn check_release(actual: Option<i64>, expected: Option<i128>) -> Result<(), FastApiError> {
+    if let Some(expected) = expected
+        && actual.map(i128::from) != Some(expected)
+    {
+        return Err(FastApiError::detail(
+            StatusCode::CONFLICT,
+            "RELEASE_CHANGED",
+        ));
+    }
+    Ok(())
+}
+
 /// GET /api/plugins/installed/{installed_id}/download.
 #[brz_http_server::get("/api/plugins/installed/:installed_id/download")]
 async fn download_installed_plugin(
     #[inject(state)] state: &PluginState,
+    #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
     #[auth] user: DownloadUser,
     installed_id: i64,
+    query: brz_http_server::Query<DownloadQuery>,
 ) -> Result<HttpResponse<Binary>, FastApiError> {
-    let package = resolve_package(state, &user, installed_id).await;
+    let expected = parse_expected_release_id(query.expected_release_id.as_deref())?;
+    let package = resolve_package(state, &http, &user, installed_id, expected).await;
     let (bytes, filename) = match package {
         Ok(package) => package,
         Err(error) => return Err(error),
@@ -340,11 +399,56 @@ async fn authenticate(
     if is_api_key(&credential) {
         return verify_api_key(mysql, &credential).await;
     }
-    verify_session_user(auth, mysql, &credential).await
+    match verify_session_user(auth, mysql, &credential).await {
+        Ok(user) => Ok(user),
+        // The source falls back to a task token after any session-JWT failure.
+        Err(_) => verify_task_token_user(auth, mysql, &credential).await,
+    }
 }
 
-/// `verify_api_key` plus the post-commit ORM reloads and the session's
-/// trailing `ROLLBACK`.
+/// `verify_task_token` plus the source's `db.query(User).filter(User.id ==
+/// user_id).first()` lookup.
+///
+/// The token contract is the shared `wegent_identity::task_token` one: the
+/// `type=task_token` claim, the required `task_id`/`subtask_id`/`user_id`/
+/// `user_name` claims, and signature/`exp` validation with the active then
+/// legacy keys. A decode failure is a credential problem; a failed user
+/// lookup is a dependency failure, exactly like the source, where the query
+/// error propagates instead of becoming a 401.
+async fn verify_task_token_user(
+    auth: &crate::config::AuthConfig,
+    mysql: &brz_mysql::MysqlService,
+    token: &str,
+) -> AuthResult<DownloadUser> {
+    let identity =
+        task_token_identity(auth, token).ok_or_else(AuthRejection::invalid_credentials)?;
+    let owner: Option<OwnerRecord> = mysql
+        .fetch_optional(
+            format!(
+                "SELECT {USER_COLUMNS} \nFROM users \nWHERE users.id = {} \n LIMIT 1",
+                identity.user_id
+            ),
+            (),
+        )
+        .await
+        .map_err(|error| dependency_rejection("task token user lookup", error))?;
+    match owner {
+        Some(owner) if owner.is_active => Ok(DownloadUser {
+            user_id: owner.id,
+            api_key_id: None,
+        }),
+        _ => Err(AuthRejection::invalid_credentials()),
+    }
+}
+
+/// The shared task-token verification (`app.services.auth.task_token`).
+fn task_token_identity(
+    auth: &crate::config::AuthConfig,
+    token: &str,
+) -> Option<wegent_identity::task_token::TaskTokenIdentity> {
+    wegent_identity::task_token::verify_credential(auth, token)
+}
+
 async fn verify_api_key(
     mysql: &brz_mysql::MysqlService,
     api_key: &str,
@@ -393,56 +497,30 @@ async fn verify_api_key(
         .naive_utc()
         .format("%Y-%m-%d %H:%M:%S%.6f")
         .to_string();
+    let update = format!(
+        "UPDATE api_keys SET last_used_at='{now}', updated_at=now() WHERE api_keys.id = {}",
+        record.id
+    );
     mysql
-        .execute(
-            format!(
-                "UPDATE api_keys SET last_used_at='{now}', updated_at=now() \
-                 WHERE api_keys.id = {}",
-                record.id
-            ),
-            (),
-        )
+        .with_transaction(async |transaction| {
+            transaction.execute(update.as_str(), ()).await.map(|_| ())
+        })
         .await
         .map_err(|error| dependency_rejection("api key update", error))?;
-    mysql
-        .execute("COMMIT", ())
-        .await
-        .map_err(|error| dependency_rejection("api key commit", error))?;
-
-    // The commit expires both ORM objects; the trailing `logger.debug`
-    // f-string reads `api_key_record.name` and `user.user_name`, so both rows
-    // are re-selected by primary key before the session closes.
-    let _: Option<ApiKeyRecord> = mysql
-        .fetch_optional(
-            format!(
-                "SELECT {API_KEY_COLUMNS} \nFROM api_keys \nWHERE api_keys.id = {}",
-                record.id
-            ),
-            (),
-        )
-        .await
-        .map_err(|error| dependency_rejection("api key reload", error))?;
-    let _: Option<OwnerRecord> = mysql
-        .fetch_optional(
-            format!(
-                "SELECT {USER_COLUMNS} \nFROM users \nWHERE users.id = {}",
-                owner.id
-            ),
-            (),
-        )
-        .await
-        .map_err(|error| dependency_rejection("user reload", error))?;
-    // `db.close()` on the dependency's own session.
-    let _ = mysql.execute("ROLLBACK", ()).await;
 
     Ok(DownloadUser {
         user_id: owner.id,
-        api_key_id: None,
+        api_key_id: Some(record.id),
     })
 }
 
 /// The user-session JWT branch: decode the token, then load the active user by
 /// `user_name` (`verify_jwt_token_with_db`).
+///
+/// The source's helper catches every lookup failure and returns `None`, so the
+/// dependency then falls through to the task-token branch. A lookup error or an
+/// inactive owner is therefore not a final 401 here; only a failed task-token
+/// check is.
 async fn verify_session_user(
     auth: &crate::config::AuthConfig,
     mysql: &brz_mysql::MysqlService,
@@ -457,26 +535,28 @@ async fn verify_session_user(
             (user_name.as_str(),),
         )
         .await
-        .map_err(|error| dependency_rejection("session user lookup", error))?;
-    let Some(owner) = owner else {
-        return Err(AuthRejection::invalid_credentials());
-    };
-    if !owner.is_active {
-        return Err(AuthRejection::UserNotActivated);
+        .map_err(|error| {
+            tracing::warn!(%error, "session user lookup fell through to the task token");
+            AuthRejection::invalid_credentials()
+        })?;
+    match owner {
+        Some(owner) if owner.is_active => Ok(DownloadUser {
+            user_id: owner.id,
+            api_key_id: None,
+        }),
+        _ => Err(AuthRejection::invalid_credentials()),
     }
-    Ok(DownloadUser {
-        user_id: owner.id,
-        api_key_id: None,
-    })
 }
 
 /// `release_package_for_install`, falling back to `package_data_for_download`
-/// on its 404s. A 409 checksum mismatch and the 503 storage failures
+/// on unpinned 404s. A changed release returns 409. Checksum and storage errors
 /// propagate unchanged.
 async fn resolve_package(
     state: &PluginState,
+    http: &brz_http::RequestHttp<'_>,
     user: &DownloadUser,
     installed_id: i64,
+    expected: Option<i128>,
 ) -> Result<(Vec<u8>, String), FastApiError> {
     let mut session = &state.mysql;
     if let Some(api_key_id) = user.api_key_id {
@@ -510,11 +590,21 @@ async fn resolve_package(
     let Some(installed) = installed else {
         return Err(not_found("Installed plugin not found"));
     };
-    let outcome = match release_package_for_install(&mut session, state, &installed)
+    let release_id = installed
+        .json
+        .0
+        .to_value()
+        .pointer("/spec/releaseId")
+        .and_then(serde_json::Value::as_i64);
+    check_release(release_id, expected)?;
+    match release_package_for_install(&mut session, http, release_id)
         .await
         .map_err(dependency_error)?
     {
         Ok(package) => Ok(package),
+        Err(ReleaseFailure::Unavailable) if expected.is_some() => {
+            Err(not_found("Plugin release not available"))
+        }
         Err(ReleaseFailure::Unavailable) => {
             package_data_for_download(&mut session, user_id, installed_id)
                 .await
@@ -528,11 +618,7 @@ async fn resolve_package(
             StatusCode::SERVICE_UNAVAILABLE,
             "Plugin package storage unavailable",
         )),
-    };
-    // The endpoint session's `db.close()`: SQLAlchemy rolls back the idle
-    // transaction the request session opened.
-    let _ = state.mysql.execute("ROLLBACK", ()).await;
-    outcome
+    }
 }
 
 /// Why `release_package_for_install` had no package.
@@ -548,14 +634,9 @@ enum ReleaseFailure {
 /// `release_package_for_install`.
 async fn release_package_for_install<Q: MysqlQuery>(
     session: &mut Q,
-    state: &PluginState,
-    installed: &KindRecord,
+    http: &brz_http::RequestHttp<'_>,
+    release_id: Option<i64>,
 ) -> MysqlResult<Result<(Vec<u8>, String), ReleaseFailure>> {
-    let json = installed.json.0.to_value();
-    let release_id = json
-        .get("spec")
-        .and_then(|spec| spec.get("releaseId"))
-        .and_then(serde_json::Value::as_i64);
     let Some(release_id) = release_id else {
         return Ok(Err(ReleaseFailure::Unavailable));
     };
@@ -576,12 +657,10 @@ async fn release_package_for_install<Q: MysqlQuery>(
     }
 
     let config = plugin_storage_config();
-    let package =
-        match minio_client::get_object(&state.attachment_http, &config, &release.storage_key).await
-        {
-            Ok(bytes) => bytes,
-            Err(_) => return Ok(Err(ReleaseFailure::Storage)),
-        };
+    let package = match minio_client::get_object(http, &config, &release.storage_key).await {
+        Ok(bytes) => bytes,
+        Err(_) => return Ok(Err(ReleaseFailure::Storage)),
+    };
     let actual = format!("{:x}", Sha256::digest(&package));
     if actual != release.sha256 {
         return Ok(Err(ReleaseFailure::Checksum));
@@ -653,7 +732,7 @@ async fn package_data_for_download<Q: MysqlQuery>(
     else {
         return Ok(Err(not_found("Plugin package not found")));
     };
-    let Some(binary_data) = package.binary_data else {
+    let Some(binary_data) = non_empty_payload(package.binary_data) else {
         return Ok(Err(not_found("Plugin package not found")));
     };
     let filename = match package.file_name {
@@ -661,6 +740,12 @@ async fn package_data_for_download<Q: MysqlQuery>(
         _ => fallback_filename(&row),
     };
     Ok(Ok((binary_data, filename)))
+}
+
+/// The source tests `not package.binary_data`, so a NULL **and** an empty blob
+/// are both "Plugin package not found".
+fn non_empty_payload(data: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    data.filter(|bytes| !bytes.is_empty())
 }
 
 /// `_fallback_filename`: `spec.sourcePayload.filename`, else `<name>.zip`.

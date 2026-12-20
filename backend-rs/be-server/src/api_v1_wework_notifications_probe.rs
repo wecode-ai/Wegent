@@ -49,18 +49,10 @@ mod tests {
     }
 
     #[test]
-    fn route_table_defers_the_registered_doubled_prefix_post_handler() {
+    fn registered_doubled_prefix_post_handler() {
         const PATH: &str = "/api/api/v1/wework-notifications";
         // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
         const POST: u16 = 1 << 5;
-
-        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let config = crate::hybrid::load_routes_config(&file).expect("routes file loads");
-        let table = crate::RouteTable::compile(config).expect("routes compile");
-        assert!(!table.matches(&http::Method::POST, PATH));
-        for method in [http::Method::GET, http::Method::PUT, http::Method::DELETE] {
-            assert!(!table.matches(&method, PATH));
-        }
 
         let registered =
             brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>

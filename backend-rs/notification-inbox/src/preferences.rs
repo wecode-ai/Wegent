@@ -31,7 +31,6 @@ use brz_http_server::StatusCode;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use brz_mysql::MysqlService;
 use wegent_http_compat::FastApiError;
 use wegent_identity::auth::SessionUser;
 
@@ -54,12 +53,13 @@ const USER_PREFERENCES_UPDATE_SQL: &str =
 const VALIDATION_FAILED: &str = "Request parameter validation failed";
 
 /// The two inbox categories whose unread rows are marked read when `in_app` is
-/// disabled. `tasks` is excluded by the source.
+/// disabled. `tasks` and `stand_in` are excluded by the source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Category {
     Tasks,
     Collaboration,
     General,
+    StandIn,
 }
 
 impl Category {
@@ -68,6 +68,7 @@ impl Category {
             Self::Tasks => "tasks",
             Self::Collaboration => "collaboration",
             Self::General => "general",
+            Self::StandIn => "stand_in",
         }
     }
 }
@@ -164,6 +165,7 @@ impl NotificationPreferences {
             Category::Tasks => self.tasks,
             Category::Collaboration => self.collaboration,
             Category::General => self.general,
+            Category::StandIn => self.stand_in,
         }
     }
 
@@ -177,6 +179,7 @@ impl NotificationPreferences {
             Category::Tasks => self.tasks.set_channel(channel, value),
             Category::Collaboration => self.collaboration.set_channel(channel, value),
             Category::General => self.general.set_channel(channel, value),
+            Category::StandIn => self.stand_in.set_channel(channel, value),
         }
     }
 }
@@ -239,7 +242,7 @@ fn merged_preferences_document(
         PREFERENCE_KEY.to_owned(),
         serde_json::to_value(preferences).expect("preferences serialize"),
     );
-    serde_json::to_string(&Value::Object(stored)).expect("preference document serializes")
+    wegent_python_compat::json_compat::python_json_value(&Value::Object(stored))
 }
 
 /// `datetime.now(timezone.utc).replace(tzinfo=None)`.
@@ -248,12 +251,13 @@ fn utc_naive_now() -> chrono::NaiveDateTime {
 }
 
 /// The kind predicate for marking unread rows read, only for the two inbox
-/// categories and only when the source would touch them. `None` for `tasks`.
+/// categories and only when the source would touch them. `None` for `tasks`
+/// and `stand_in`.
 fn read_reset_predicate(category: Category) -> Option<&'static str> {
     match category {
         Category::Collaboration => Some(COLLABORATION_KIND_IN),
         Category::General => Some(GENERAL_KIND_IN),
-        Category::Tasks => None,
+        Category::Tasks | Category::StandIn => None,
     }
 }
 
@@ -266,8 +270,7 @@ fn write_failure(error: brz_mysql::MysqlError) -> FastApiError {
 /// `update_notification_preferences(db, user=user, values=values)`: reject an
 /// unavailable channel, apply the toggle, persist the document, and reset the
 /// category's unread rows for an `in_app` disable.
-async fn write_preferences<M: brz_mysql::Mysql>(
-    mysql: &M,
+fn updated_preferences(
     user: &SessionUser,
     update: &PreferencesUpdate,
 ) -> Result<NotificationPreferences, FastApiError> {
@@ -288,6 +291,16 @@ async fn write_preferences<M: brz_mysql::Mysql>(
     }
     preferences.set_channel(update.category, update.channel, update.enabled);
 
+    Ok(preferences)
+}
+
+async fn persist_preferences(
+    mut mysql: impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    user_reader: &dyn wegent_identity::user_reader::UserByIdReader,
+    user: &SessionUser,
+    update: &PreferencesUpdate,
+    preferences: NotificationPreferences,
+) -> brz_mysql::MysqlResult<()> {
     let document = merged_preferences_document(&user.preferences, &preferences);
     let user_id = i64::from(user.id);
 
@@ -302,17 +315,28 @@ async fn write_preferences<M: brz_mysql::Mysql>(
         );
         mysql
             .execute(sql.as_str(), (true, utc_naive_now(), user_id))
-            .await
-            .map_err(write_failure)?;
+            .await?;
     }
 
-    mysql
-        .execute(USER_PREFERENCES_UPDATE_SQL, (document.as_str(), user_id))
+    {
+        mysql
+            .execute(USER_PREFERENCES_UPDATE_SQL, (document.as_str(), user_id))
+            .await?;
+    }
+    // `CachedUserReader.on_change` (`User.after_update` in the source's
+    // `db.commit()` flush): delete the user:v2 document and name index before
+    // the transaction commits. The public reader keeps no cache, so its
+    // implementation is a no-op.
+    user_reader
+        .invalidate_user_cache(i64::from(user.id), &user.user_name)
         .await
-        .map_err(write_failure)?;
-    mysql.execute("COMMIT", ()).await.map_err(write_failure)?;
-
-    Ok(preferences)
+        .map_err(|error| {
+            tracing::error!(%error, "wework notification preferences cache invalidation failed");
+            brz_mysql::MysqlError::InvalidQuery {
+                reason: "user cache invalidation failed".into(),
+            }
+        })?;
+    Ok(())
 }
 
 /// GET /api/v1/wework-notifications/preferences: the read free function.
@@ -327,12 +351,32 @@ async fn read_notification_preferences(
 /// injecting the process-lifetime application state.
 #[brz_http_server::put("/api/v1/wework-notifications/preferences")]
 async fn write_notification_preferences(
-    #[inject(state)] mysql: &MysqlService,
+    #[inject(state)] state: &crate::NotificationInboxState,
     #[auth] user: SessionUser,
     body: Value,
 ) -> Result<NotificationPreferences, FastApiError> {
     let update = PreferencesUpdate::from_value(body)?;
-    write_preferences(mysql, &user, &update).await
+    #[derive(brz_mysql::FromMysqlRow)]
+    struct Refreshed {
+        preferences: Option<String>,
+    }
+    let preferences = updated_preferences(&user, &update)?;
+    state
+        .mysql
+        .with_transaction(async |tx| {
+            persist_preferences(tx, state.user_reader.as_ref(), &user, &update, preferences).await
+        })
+        .await
+        .map_err(write_failure)?;
+    let query = { "SELECT users.preferences FROM users WHERE users.id = ?" };
+    let refreshed: Refreshed = state
+        .mysql
+        .fetch_one(query.replacen('?', &user.id.to_string(), 1), ())
+        .await
+        .map_err(write_failure)?;
+    Ok(notification_preferences(
+        refreshed.preferences.as_deref().unwrap_or_default(),
+    ))
 }
 
 /// `NotificationPreferencesUpdate` (`extra="forbid"`) decoded from the body.
@@ -373,14 +417,15 @@ impl PreferencesUpdate {
     }
 }
 
-/// `category: Literal["tasks", "collaboration", "general"]`.
+/// `category: Literal["tasks", "collaboration", "general", "stand_in"]`.
 fn parse_category(object: &Map<String, Value>) -> Result<Category, FastApiError> {
-    const MESSAGE: &str = "Input should be 'tasks', 'collaboration' or 'general'";
+    const MESSAGE: &str = "Input should be 'tasks', 'collaboration', 'general' or 'stand_in'";
     match object.get("category") {
         Some(Value::String(text)) => match text.as_str() {
             "tasks" => Ok(Category::Tasks),
             "collaboration" => Ok(Category::Collaboration),
             "general" => Ok(Category::General),
+            "stand_in" => Ok(Category::StandIn),
             _ => Err(literal_error("category", MESSAGE, object)),
         },
         Some(other) => Err(validation_error(
@@ -467,8 +512,25 @@ fn validation_error(location: Vec<&str>, kind: &str, message: &str, input: Value
 }
 
 #[cfg(test)]
+#[path = "preferences_reader_tests.rs"]
+mod reader_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn write_preferences(
+        mysql: &wegent_backend_test_support::KindQueryCapture,
+        reader: &RecordingReader,
+        user: &SessionUser,
+        update: &PreferencesUpdate,
+    ) -> Result<NotificationPreferences, FastApiError> {
+        let preferences = updated_preferences(user, update)?;
+        persist_preferences(mysql, reader, user, update, preferences)
+            .await
+            .map_err(write_failure)?;
+        Ok(preferences)
+    }
 
     /// The recorded `GET` body for a user with no stored preferences.
     const RECORDED_DEFAULT_BODY: &str = "{\"tasks\":{\"in_app\":true,\"system\":false,\
@@ -500,6 +562,32 @@ mod tests {
 
     fn rendered(preferences: NotificationPreferences) -> String {
         serde_json::to_string(&preferences).unwrap()
+    }
+
+    use super::reader_tests::RecordingReader;
+
+    #[tokio::test]
+    async fn cache_error_aborts_the_transaction_callback() {
+        let mysql = wegent_backend_test_support::KindQueryCapture::writing();
+        let reader = RecordingReader {
+            fail: true,
+            ..Default::default()
+        };
+        let update = PreferencesUpdate {
+            category: Category::General,
+            channel: Channel::InApp,
+            enabled: false,
+        };
+        let user = user("{}");
+        let prefs = updated_preferences(&user, &update).unwrap();
+        assert!(
+            persist_preferences(&mysql, &reader, &user, &update, prefs)
+                .await
+                .is_err()
+        );
+        let writes = mysql.writes();
+        assert_eq!(writes.len(), 2);
+        assert!(writes.iter().all(|w| w.sql.starts_with("UPDATE ")));
     }
 
     #[test]
@@ -680,6 +768,26 @@ mod tests {
     }
 
     #[test]
+    fn stand_in_is_a_toggleable_category() {
+        // `NotificationPreferencesUpdate.category` also accepts `stand_in`;
+        // its `in_app`/`system` channels are selectable and `im` stays null.
+        let update = PreferencesUpdate::from_value(json!({
+            "category": "stand_in",
+            "channel": "system",
+            "enabled": false,
+        }))
+        .unwrap();
+        assert_eq!(update.category, Category::StandIn);
+        let mut preferences = NotificationPreferences::default();
+        assert_eq!(preferences.channel(Category::StandIn, Channel::Im), None);
+        preferences.set_channel(update.category, update.channel, update.enabled);
+        assert_eq!(preferences.stand_in.system, Some(false));
+        assert_eq!(preferences.stand_in.in_app, Some(true));
+        // Only collaboration/general reset unread rows for an in_app disable.
+        assert_eq!(read_reset_predicate(Category::StandIn), None);
+    }
+
+    #[test]
     fn merging_back_the_new_document_round_trips() {
         // Applying a toggle then re-reading the persisted document reproduces
         // the in-memory preferences (the source's `db.refresh` re-read).
@@ -700,6 +808,9 @@ mod tests {
         let user = user(r#"{"send_key": "enter"}"#);
         let preferences = notification_preferences(&user.preferences);
         let document = merged_preferences_document(&user.preferences, &preferences);
+        assert!(
+            document.starts_with(r#"{"send_key": "enter", "wework_notification_preferences": "#)
+        );
         let stored: Value = serde_json::from_str(&document).unwrap();
         assert_eq!(stored["send_key"], json!("enter"));
         assert!(stored[PREFERENCE_KEY].is_object());
@@ -715,13 +826,20 @@ mod tests {
             channel: Channel::Im,
             enabled: true,
         };
-        let error = write_preferences(&mysql, &user, &update).await.unwrap_err();
+        let reader = RecordingReader::default();
+        let error = write_preferences(&mysql, &reader, &user, &update)
+            .await
+            .unwrap_err();
         assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(
             error.validation_detail(),
             "\"im notifications are unavailable for tasks\""
         );
         assert!(mysql.writes().is_empty(), "no write on rejection");
+        assert!(
+            reader.calls().is_empty(),
+            "no invalidation before the write"
+        );
     }
 
     #[tokio::test]
@@ -733,22 +851,30 @@ mod tests {
             channel: Channel::System,
             enabled: false,
         };
-        let preferences = write_preferences(&mysql, &user, &update).await.unwrap();
+        let reader = RecordingReader::default();
+        let preferences = write_preferences(&mysql, &reader, &user, &update)
+            .await
+            .unwrap();
         assert_eq!(preferences.collaboration.system, Some(false));
 
         let writes = mysql.writes();
         let statements: Vec<&str> = writes.iter().map(|write| write.sql.as_str()).collect();
-        // No `in_app` disable, so only the user row update and the commit.
+        // No `in_app` disable, so only the user row update inside the transaction.
         assert_eq!(
             statements,
-            vec![
-                "UPDATE users SET preferences=?, updated_at=now() WHERE users.id = ?",
-                "COMMIT",
-            ]
+            vec!["UPDATE users SET preferences=?, updated_at=now() WHERE users.id = ?",]
         );
         assert_eq!(writes[0].args, 2);
         // The first bound value is the preferences text document, not an id.
         assert_eq!(writes[0].first_integer, None);
+        // The source `User.after_update` listener deletes user:v2:data and
+        // user:v2:idx:name for this row; the invalidation runs after the
+        // UPDATE and before the COMMIT.
+        assert_eq!(
+            reader.calls(),
+            vec![(2671, "haochuan".to_owned())],
+            "user cache invalidation"
+        );
     }
 
     #[tokio::test]
@@ -760,10 +886,13 @@ mod tests {
             channel: Channel::InApp,
             enabled: false,
         };
-        write_preferences(&mysql, &user, &update).await.unwrap();
+        let reader = RecordingReader::default();
+        write_preferences(&mysql, &reader, &user, &update)
+            .await
+            .unwrap();
 
         let writes = mysql.writes();
-        assert_eq!(writes.len(), 3, "{:?}", writes.iter().map(|w| &w.sql));
+        assert_eq!(writes.len(), 2, "{:?}", writes.iter().map(|w| &w.sql));
         assert_eq!(
             writes[0].sql,
             "UPDATE wework_notifications SET is_read=?, read_status_changed_at=? \
@@ -773,7 +902,6 @@ mod tests {
         );
         assert_eq!(writes[0].args, 3);
         assert_eq!(writes[1].sql, USER_PREFERENCES_UPDATE_SQL);
-        assert_eq!(writes[2].sql, "COMMIT");
     }
 
     #[tokio::test]
@@ -792,9 +920,12 @@ mod tests {
         ] {
             let mysql = wegent_backend_test_support::KindQueryCapture::writing();
             let user = user("{}");
-            write_preferences(&mysql, &user, &update).await.unwrap();
+            let reader = RecordingReader::default();
+            write_preferences(&mysql, &reader, &user, &update)
+                .await
+                .unwrap();
             let writes = mysql.writes();
-            assert_eq!(writes.len(), 2, "{:?}", writes.iter().map(|w| &w.sql));
+            assert_eq!(writes.len(), 1, "{:?}", writes.iter().map(|w| &w.sql));
             assert_eq!(writes[0].sql, USER_PREFERENCES_UPDATE_SQL);
         }
     }
@@ -821,7 +952,10 @@ mod tests {
             channel: Channel::InApp,
             enabled: false,
         };
-        write_preferences(&mysql, &user, &update).await.unwrap();
+        let reader = RecordingReader::default();
+        write_preferences(&mysql, &reader, &user, &update)
+            .await
+            .unwrap();
         assert_eq!(
             mysql.writes()[0].sql,
             "UPDATE wework_notifications SET is_read=?, read_status_changed_at=? \

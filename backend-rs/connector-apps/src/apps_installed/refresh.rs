@@ -36,6 +36,8 @@ mod diagnostics;
 use diagnostics::{TokenExchangeLog, TokenResponseMetadata};
 #[path = "refresh_lease.rs"]
 mod lease;
+#[path = "refresh_save.rs"]
+mod save;
 
 /// `DISCOVERY_TIMEOUT_SECONDS`: the source bounds the token exchange with it.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -253,13 +255,49 @@ pub(crate) async fn refresh_with<M>(
 where
     M: Mysql,
 {
+    refresh_impl(mysql, app, user_id, config, None).await
+}
+
+pub(super) async fn refresh_observed<M: Mysql>(
+    mysql: &M,
+    app: &ConnectorApp,
+    user_id: i64,
+    row: Option<&KindRow>,
+) -> Result<RefreshOutcome, RefreshError> {
+    refresh_impl(
+        mysql,
+        app,
+        user_id,
+        &OAuthConfig::from_env(),
+        row.filter(|_| app.slug != GITHUB_SLUG),
+    )
+    .await
+}
+
+async fn refresh_impl<M: Mysql>(
+    mysql: &M,
+    app: &ConnectorApp,
+    user_id: i64,
+    config: &OAuthConfig,
+    observed: Option<&KindRow>,
+) -> Result<RefreshOutcome, RefreshError> {
+    let automatic = observed.is_some();
     let started_at = Instant::now();
     let lock = RefreshLock::for_grant(user_id, &app.slug);
-    let mut pending = lock.mutex.lock().await;
-    // Re-read after waiting: another request may have refreshed or revoked the
-    // grant. Never exchange a credential again just because the caller saw it expire.
-    let row = load_refresh_row(mysql, app, user_id).await?;
-    let previous = ConnectorConnection::from_row(&row);
+    // Waiting invalidates the observed grant. Otherwise the lease checks the
+    // observed ciphertext atomically before any exchange with the provider.
+    let (mut pending, observed) = match lock.mutex.try_lock() {
+        Ok(guard) => (guard, observed),
+        Err(_) => (lock.mutex.lock().await, None),
+    };
+    let loaded;
+    let row = if let Some(row) = observed {
+        row
+    } else {
+        loaded = load_refresh_row(mysql, app, user_id).await?;
+        &loaded
+    };
+    let previous = ConnectorConnection::from_row(row);
     match connection::response(Some(&previous)).status.as_str() {
         "connected" => {
             return Ok(RefreshOutcome {
@@ -288,7 +326,11 @@ where
     let refresh_token = previous
         .refresh_token()
         .ok_or(RefreshError::Crypto(CryptoError::Unreadable))?;
-    let (request, registration) = token_request(mysql, app, &previous, config).await?;
+    let (request, registration) = if automatic {
+        bound_request(mysql, app, &previous).await?
+    } else {
+        token_request(mysql, app, &previous, config).await?
+    };
     let owner = if app.slug == GITHUB_SLUG {
         None
     } else {
@@ -329,7 +371,7 @@ where
             );
             let may_have_rotated = matches!(error, RefreshError::ProviderUncertain(_));
             let result = if matches!(error, RefreshError::Rejected) {
-                reject_grant(mysql, &row, expected, app, user_id).await
+                reject_grant(mysql, row, expected, app, user_id).await
             } else {
                 Err(error)
             };
@@ -343,6 +385,37 @@ where
     };
 
     let document = connection_payload(&app.slug, &previous, &grant, &refresh_token)?;
+    if automatic {
+        let disposition = save::save(
+            mysql,
+            app,
+            user_id,
+            row,
+            &document,
+            expected,
+            &previous.access_token_encrypted,
+            registration,
+        )
+        .await?;
+        // The automatic flow resumes the authenticated request after commit.
+        let current: Option<db::UserRow> = mysql
+            .fetch_optional(
+                format!(
+                    "SELECT {} FROM users WHERE users.id = {user_id}",
+                    db::USER_COLUMNS
+                ),
+                (),
+            )
+            .await
+            .map_err(RefreshError::Database)?;
+        if !current.is_some_and(|u| u.users_is_active) {
+            return Err(RefreshError::Unavailable);
+        }
+        return Ok(RefreshOutcome {
+            connection: reload(mysql, app, user_id).await?,
+            disposition,
+        });
+    }
     let rows_affected = write_json_if_grant(
         mysql,
         row.kinds_id,
@@ -478,6 +551,50 @@ async fn token_request<M: Mysql>(
     ))
 }
 
+async fn bound_request<M: Mysql>(
+    mysql: &M,
+    app: &ConnectorApp,
+    connection: &ConnectorConnection,
+) -> Result<(TokenRequest, Option<(i64, i64)>), RefreshError> {
+    let row = db::find_connector_app_by_slug(mysql, &app.slug)
+        .await
+        .map_err(RefreshError::Database)?
+        .ok_or(RefreshError::Unavailable)?;
+    let fresh = super::service::row_to_app(&row);
+    if !fresh.enabled
+        || fresh.id != app.id
+        || fresh.auth_type != "oauth2"
+        || fresh.oauth_epoch != app.oauth_epoch
+        || fresh.mcp_url != app.mcp_url
+    {
+        return Err(RefreshError::Unavailable);
+    }
+    let id = connection
+        .oauth_registration_id
+        .ok_or(RefreshError::Unavailable)?;
+    let registration: KindRow = mysql
+        .fetch_optional(crate::oauth::registration::by_id(id), ())
+        .await
+        .map_err(RefreshError::Database)?
+        .ok_or(RefreshError::Unavailable)?;
+    let document = registration.kinds_json.0.to_value();
+    let spec = &document["spec"];
+    if spec["appId"].as_i64() != Some(app.id)
+        || spec["epoch"].as_str() != Some(app.oauth_epoch.as_str())
+    {
+        return Err(RefreshError::Unavailable);
+    }
+    let client = stored_client(
+        spec["clientEncrypted"]
+            .as_str()
+            .ok_or(RefreshError::Unavailable)?,
+    )?;
+    if client.client_id.is_empty() || client.resource.as_deref() != Some(app.mcp_url.as_str()) {
+        return Err(RefreshError::Unavailable);
+    }
+    Ok((TokenRequest::Dynamic(client), Some((app.id, id))))
+}
+
 fn github_token_request(config: &OAuthConfig) -> Result<TokenRequest, RefreshError> {
     if config.github_client_id.is_empty() || config.github_client_key.is_empty() {
         return Err(RefreshError::Unavailable);
@@ -488,268 +605,11 @@ fn github_token_request(config: &OAuthConfig) -> Result<TokenRequest, RefreshErr
     })
 }
 
-/// The refresh request body, in the order the source sends it.
-fn refresh_form<'a>(client: &'a StoredClient, refresh_token: &'a str) -> Vec<(&'a str, &'a str)> {
-    let mut form = vec![
-        ("client_id", client.client_id.as_str()),
-        ("grant_type", "refresh_token"),
-        ("refresh_token", refresh_token),
-    ];
-    if let Some(resource) = client.resource.as_deref().filter(|value| !value.is_empty()) {
-        form.push(("resource", resource));
-    }
-    form
-}
-
-/// POST the form to the token endpoint.
-///
-/// Configuration errors and malformed responses do not revoke a grant.
-async fn request_tokens(
-    connector: &str,
-    endpoint: &str,
-    form: &[(&str, &str)],
-) -> Result<TokenGrant, RefreshError> {
-    let exchange = TokenExchangeLog::new(connector, endpoint, form);
-    let response = match send_token_request(endpoint, form, connector != GITHUB_SLUG).await {
-        Ok(response) => response,
-        Err(stage) => {
-            exchange.failure(None, None, stage, None);
-            return Err(if matches!(stage, "request_timeout" | "send_request") {
-                RefreshError::ProviderUncertain(stage.into())
-            } else {
-                RefreshError::Provider(stage.into())
-            });
-        }
-    };
-    parse_token_response(response, &exchange).await
-}
-
-async fn parse_token_response(
-    response: Response,
-    exchange: &TokenExchangeLog<'_>,
-) -> Result<TokenGrant, RefreshError> {
-    let status = response.status();
-    let metadata = TokenResponseMetadata::from_response(&response);
-    let status_error = || RefreshError::Provider(format!("token endpoint answered {status}"));
-    if !status.is_success() && !status.is_client_error() {
-        exchange.failure(Some(&metadata), None, "http_status", None);
-        return Err(if status.is_server_error() {
-            RefreshError::ProviderUncertain(format!("token endpoint answered {status}"))
-        } else {
-            status_error()
-        });
-    }
-
-    let body_result = if status == StatusCode::TOO_MANY_REQUESTS {
-        // Look for rotation evidence without waiting on a stalled throttle response.
-        match tokio::time::timeout(Duration::from_secs(1), read_token_response(response)).await {
-            Ok(result) => result,
-            Err(_) => Err("response_timeout"),
-        }
-    } else {
-        read_token_response(response).await
-    };
-    let body = match body_result {
-        Ok(body) => body,
-        Err(stage) => {
-            exchange.failure(Some(&metadata), None, stage, None);
-            if status == StatusCode::TOO_MANY_REQUESTS && stage == "response_timeout" {
-                return Err(RefreshError::ProviderUncertain(format!(
-                    "token endpoint answered {status}"
-                )));
-            }
-            // An incomplete body can hide a replacement refresh token even on a 4xx.
-            return Err(if status.is_success() || stage != "decode_response" {
-                RefreshError::ProviderUncertain(stage.into())
-            } else {
-                status_error()
-            });
-        }
-    };
-    let has_replacement = body
-        .get("refresh_token")
-        .is_some_and(|value| !value.is_null());
-    if has_replacement
-        && (!status.is_success() || body.get("error").is_some_and(|value| !value.is_null()))
-    {
-        exchange.failure(Some(&metadata), Some(&body), "invalid_grant_payload", None);
-        return Err(RefreshError::ProviderUncertain(
-            "OAuth response contains an error and a refresh token".into(),
-        ));
-    }
-    if status != StatusCode::TOO_MANY_REQUESTS
-        && let Some(code) = rejected_grant(&body)
-    {
-        exchange.failure(Some(&metadata), Some(&body), "rejected_grant", Some(code));
-        return Err(RefreshError::Rejected);
-    }
-    if !status.is_success() {
-        exchange.failure(Some(&metadata), Some(&body), "http_status", None);
-        return Err(status_error());
-    }
-    parse_grant(&body).map_err(|error| {
-        exchange.failure(Some(&metadata), Some(&body), "invalid_grant_payload", None);
-        match error {
-            RefreshError::Provider(message)
-                if !body
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .is_some_and(|value| !value.trim().is_empty()) =>
-            {
-                RefreshError::ProviderUncertain(message)
-            }
-            error => error,
-        }
-    })
-}
-
-/// Count decoded bytes, including chunked and transparently decompressed bodies.
-/// The request deadline remains active until the body is fully read.
-async fn read_token_response(mut response: Response) -> Result<Value, &'static str> {
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| {
-        if error.is_timeout() {
-            "response_timeout"
-        } else {
-            "read_response"
-        }
-    })? {
-        if chunk.len() > MAX_TOKEN_RESPONSE_BYTES - body.len() {
-            return Err("response_too_large");
-        }
-        body.extend_from_slice(&chunk);
-    }
-    serde_json::from_slice(&body).map_err(|_| "decode_response")
-}
-
-async fn send_token_request(
-    endpoint: &str,
-    form: &[(&str, &str)],
-    dynamic: bool,
-) -> Result<Response, &'static str> {
-    use brz_http::reqwest::redirect::Policy;
-
-    let followed = Arc::new(AtomicBool::new(false));
-    let policy = if dynamic {
-        let followed = Arc::clone(&followed);
-        Policy::custom(move |attempt| {
-            let url = attempt.url();
-            if matches!(
-                attempt.status(),
-                StatusCode::TEMPORARY_REDIRECT | StatusCode::PERMANENT_REDIRECT
-            ) && attempt.previous().len() <= 3
-                && attempt
-                    .previous()
-                    .first()
-                    .is_some_and(|original| original.origin() == url.origin())
-                && url.username().is_empty()
-                && url.password().is_none()
-            {
-                followed.store(true, Ordering::Relaxed);
-                attempt.follow()
-            } else {
-                attempt.stop()
-            }
-        })
-    } else {
-        Policy::none()
-    };
-    let client = HttpClient::builder()
-        .connect_timeout(REFRESH_TIMEOUT)
-        .read_timeout(REFRESH_TIMEOUT)
-        .configure(|builder| builder.redirect(policy))
-        .build()
-        .map_err(|_| "build_client")?;
-    // Breeze's slow request log includes the serialized request body.
-    let request = client
-        .as_reqwest()
-        .post(endpoint)
-        .header("accept", "application/json")
-        .header("user-agent", super::SOURCE_USER_AGENT)
-        .timeout(REFRESH_TIMEOUT)
-        .form(form)
-        .build()
-        .map_err(|_| "build_request")?;
-    client.as_reqwest().execute(request).await.map_err(|error| {
-        // Only the initial connection can fail before any POST reaches the provider.
-        if error.is_connect() && !followed.load(Ordering::Relaxed) {
-            "connect"
-        } else if error.is_timeout() {
-            "request_timeout"
-        } else {
-            "send_request"
-        }
-    })
-}
-
-fn rejected_grant(payload: &Value) -> Option<&'static str> {
-    match payload.get("error").and_then(Value::as_str) {
-        Some("invalid_grant") => Some("invalid_grant"),
-        Some("bad_refresh_token") => Some("bad_refresh_token"),
-        _ => None,
-    }
-}
-
-/// Read a grant without mistaking protocol/configuration faults for revocation.
-fn parse_grant(payload: &Value) -> Result<TokenGrant, RefreshError> {
-    if payload.get("error").is_some_and(|error| !error.is_null()) {
-        return Err(RefreshError::Provider("OAuth token endpoint error".into()));
-    }
-    let access_token = payload
-        .get("access_token")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if access_token.is_empty() {
-        return Err(RefreshError::Provider(
-            "OAuth access token is missing".into(),
-        ));
-    }
-    let refresh_token = match payload.get("refresh_token") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
-        _ => {
-            return Err(RefreshError::Provider(
-                "OAuth refresh token is invalid".into(),
-            ));
-        }
-    };
-    let expires_at = match payload.get("expires_in") {
-        None | Some(Value::Null) => None,
-        Some(value) => Some(
-            value
-                .as_i64()
-                .or_else(|| value.as_str().and_then(|value| value.trim().parse().ok()))
-                .filter(|seconds| *seconds >= 0)
-                .and_then(ChronoDuration::try_seconds)
-                .and_then(|duration| Utc::now().naive_utc().checked_add_signed(duration))
-                .filter(|date| date.year() <= 9999)
-                .ok_or_else(|| RefreshError::Provider("OAuth token expiry is invalid".into()))?,
-        ),
-    };
-    Ok(TokenGrant {
-        access_token: access_token.to_string(),
-        refresh_token,
-        token_type: payload
-            .get("token_type")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned),
-        granted_scopes: payload
-            .get("scope")
-            .and_then(Value::as_str)
-            .map(parse_scope),
-        expires_at,
-    })
-}
-
-/// `scope.replace(",", " ").split()` with empties dropped.
-fn parse_scope(value: &str) -> Vec<String> {
-    value
-        .replace(',', " ")
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect()
-}
+#[path = "refresh_exchange.rs"]
+mod exchange;
+#[cfg(test)]
+use exchange::parse_grant;
+use exchange::{refresh_form, request_tokens};
 
 /// `save_oauth_connection`: the replacement `kinds.json` document.
 fn connection_payload(

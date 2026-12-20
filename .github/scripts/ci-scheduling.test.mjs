@@ -99,7 +99,7 @@ test('a mixed PR keeps feature, catalog and permission checks across modules', t
   const outputPath = workflowOutput(t)
   const paths = [
     'executor/src/agents/codex.rs',
-    'backend-rs/config/routes.toml',
+    'backend-rs/be-server/src/startup/routes.rs',
     'wework/src/features/todo/TaskActivityView.tsx',
     'wework/src/features/cloud-connection/CloudConnectionProvider.tsx',
     'wework/e2e/desktop/modules/task-flow-main.mjs',

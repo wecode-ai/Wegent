@@ -54,6 +54,13 @@ impl AppState {
         scheduler::process(&AutomationGateway::new(self).scheduler(), id).await
     }
 
+    pub(crate) async fn process_claimed_issue(
+        &self,
+        event: scheduler::ClaimedEvent,
+    ) -> Result<usize> {
+        scheduler::process_claimed(&AutomationGateway::new(self).scheduler(), event).await
+    }
+
     pub(crate) fn project_issues(&self) -> issues::IssueStore<'_> {
         issues::IssueStore {
             mysql: &self.mysql,

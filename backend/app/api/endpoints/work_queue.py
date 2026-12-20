@@ -20,6 +20,7 @@ from fastapi import (
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core import security
 from app.core.exceptions import ConflictException, ForbiddenException, NotFoundException
 from app.models.user import User
@@ -76,7 +77,7 @@ async def create_work_queue(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
 
 
-@router.get("", response_model=WorkQueueListResponse)
+@standalone_route(router.get("", response_model=WorkQueueListResponse))
 async def list_work_queues(
     current_user: User = Depends(_ingest_auth),
 ):
@@ -153,7 +154,9 @@ async def regenerate_invite_code(
 # ==================== Queue Messages ====================
 
 
-@router.get("/{queue_id}/messages", response_model=QueueMessageListResponse)
+@standalone_route(
+    router.get("/{queue_id}/messages", response_model=QueueMessageListResponse)
+)
 async def list_queue_messages(
     queue_id: int,
     message_status: Optional[QueueMessageStatus] = Query(None, alias="status"),
@@ -350,7 +353,9 @@ async def get_queue_message(
     return message
 
 
-@messages_router.patch("/{message_id}/status", response_model=QueueMessageResponse)
+@standalone_route(
+    messages_router.patch("/{message_id}/status", response_model=QueueMessageResponse)
+)
 async def update_message_status(
     message_id: int,
     data: QueueMessageStatusUpdate,

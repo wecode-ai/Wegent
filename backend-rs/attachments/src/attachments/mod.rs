@@ -56,6 +56,7 @@ pub mod executor_download;
 pub mod external_media;
 pub mod handler;
 pub use wegent_storage::minio_client;
+pub(crate) mod open_download;
 pub mod playback;
 pub use wegent_storage::s3_signing;
 pub mod share_token;

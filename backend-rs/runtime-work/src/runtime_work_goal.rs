@@ -15,6 +15,78 @@ use crate::{CallFailure, NormalizedAddress, RuntimeRequestServices, RuntimeWorkS
 
 const CONTROL_TIMEOUT_SECONDS: i64 = 30;
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CancelResponse {
+    accepted: bool,
+    task_id: String,
+    workspace_path: Option<String>,
+    error: Option<String>,
+}
+
+fn cancellation(address: NormalizedAddress, reply: &Value) -> CancelResponse {
+    let failed = reply["success"] == false;
+    let task_id = reply["taskId"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .unwrap_or(address.task_id);
+    let workspace_path = reply["workspacePath"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .or(address.workspace_path);
+    let mut error = reply["error"].as_str().map(str::to_owned);
+    if failed && error.as_deref().is_none_or(str::is_empty) {
+        error = Some("Runtime cancel failed".into())
+    }
+    CancelResponse {
+        // `bool(result.get("accepted", True))`: a numeric or string truthy
+        // value is accepted, not only the JSON boolean.
+        accepted: !failed
+            && reply
+                .get("accepted")
+                .is_none_or(crate::json_compat::python_truthy),
+        task_id,
+        workspace_path,
+        error,
+    }
+}
+
+#[brz_http_server::post("/api/runtime-work/cancel")]
+async fn cancel_task(
+    #[inject(state)] state: &RuntimeWorkState,
+    #[auth] user: SessionUser,
+    body: Value,
+) -> Result<CancelResponse, FastApiError> {
+    let address = decode_request::<TaskControlAddress>(body)?.normalize()?;
+    let reply = call_task_control(
+        state,
+        user.id,
+        &address,
+        "runtime.tasks.cancel",
+        address.payload(),
+    )
+    .await?;
+    Ok(cancellation(address, &reply))
+}
+
+#[test]
+fn cancel_reports_failure_and_preserves_original_task() {
+    let addr = NormalizedAddress::new("d".into(), Some("/a"), " t ", None);
+    let response = cancellation(
+        NormalizedAddress::new("d".into(), Some("/a"), " t ", None),
+        &json!({"success":false}),
+    );
+    assert_eq!(
+        json!(response),
+        json!({"accepted":false,"taskId":"t","workspacePath":"/a","error":"Runtime cancel failed"})
+    );
+    // The source coerces `accepted` with `bool(...)`, so a numeric truthy value
+    // is accepted rather than treated as a missing boolean.
+    assert!(cancellation(addr, &json!({"accepted":1})).accepted);
+}
+
 #[brz_http_server::post("/api/runtime-work/goal/get")]
 async fn get_goal(
     #[inject(state)] state: &RuntimeWorkState,

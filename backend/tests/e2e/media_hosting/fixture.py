@@ -246,7 +246,6 @@ class HostingFixture(unittest.TestCase):
             ATTACHMENT_S3_SECRET_KEY=cls.secret_key,
             ATTACHMENT_S3_REGION="us-east-1",
             WEGENT_BACKEND_RS_ENV_FILE=str(empty_env),
-            WEGENT_RS_ROUTES_FILE=str(ROOT / "backend-rs/config/routes.toml"),
             WEGENT_RS_LISTEN_HOST="127.0.0.1",
             WEGENT_RS_LISTEN_PORT=str(rust_port),
             WEGENT_PYTHON_UPSTREAM_URL=f"http://127.0.0.1:{python_port}",
@@ -288,7 +287,13 @@ class HostingFixture(unittest.TestCase):
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             try:
-                if cls.client.get("/api/health").status_code == 200:
+                if (
+                    cls.client.get("/api/health").status_code == 200
+                    and cls.client.get(
+                        f"http://127.0.0.1:{python_port}/health"
+                    ).status_code
+                    == 200
+                ):
                     return
             except httpx.TransportError:
                 pass

@@ -49,6 +49,9 @@ pub(super) struct Position {
 /// to `notify_assignee`, so this handler never consults the caller's value.
 #[derive(Debug, Deserialize)]
 pub(super) struct AssignmentInput {
+    /// Set only by the combined PATCH writer. Clients cannot bypass status handling.
+    #[serde(skip)]
+    pub(super) preserve_status: bool,
     #[serde(alias = "runnerSelection")]
     pub(super) runner_selection: Option<Value>,
     #[serde(default = "notify_by_default", alias = "notifyAssignee")]

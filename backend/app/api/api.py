@@ -171,6 +171,11 @@ api_router.include_router(groups.router, prefix="/groups", tags=["groups"])
 api_router.include_router(im_sessions.im_router, prefix="/im", tags=["im"])
 api_router.include_router(projects.router, prefix="/projects", tags=["projects"])
 api_router.include_router(
+    cloud_projects.cloud_only_router,
+    prefix="/v1/cloud-projects",
+    tags=["cloud-projects"],
+)
+api_router.include_router(
     cloud_projects.router, prefix="/v1/cloud-projects", tags=["cloud-projects"]
 )
 api_router.include_router(

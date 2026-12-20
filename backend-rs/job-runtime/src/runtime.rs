@@ -23,7 +23,7 @@ impl BackgroundJobsRuntime {
         client: &BackgroundJobsClient,
     ) -> Result<Self> {
         let config = &client.config;
-        let (handlers, schedules, policies, startup) = registry.build(config)?;
+        let (handlers, schedules, policies, startup) = registry.build()?;
         let (stop, _) = watch::channel(false);
         let (failure_tx, failure) = mpsc::unbounded_channel();
         let mut runtime = Self {
@@ -31,23 +31,31 @@ impl BackgroundJobsRuntime {
             tasks: Vec::new(),
             failure,
         };
-        if config.job_allowlist.is_empty() {
+        if policies.is_empty() || !config.enabled() {
             return Ok(runtime);
         }
         let redis = wegent_backend_config::RedisConfig::from_env()?;
-        let provider = Arc::new(
-            brz_schedule_redis::RedisProvider::connect(brz_schedule_redis::RedisConfig {
-                endpoint: redis.endpoint(),
-                password: redis.password.clone(),
-                namespace: "wegent:rs:schedule:v1".to_owned(),
-                ..Default::default()
-            })
-            .await
-            .context("failed to connect durable background-job provider")?,
-        );
-        let jobs: Arc<dyn brz_schedule::JobProvider> = provider.clone();
-        let locks: Arc<dyn brz_schedule::LockProvider> =
-            Arc::new(provider.locks(brz_schedule_redis::LockKeyPolicy::Raw));
+        let (jobs, locks): (
+            Arc<dyn brz_schedule::JobProvider>,
+            Arc<dyn brz_schedule::LockProvider>,
+        ) = {
+            let provider = Arc::new(
+                brz_schedule_redis::RedisProvider::connect(brz_schedule_redis::RedisConfig {
+                    endpoint: redis.endpoint(),
+                    password: redis.password.clone(),
+                    namespace: "wegent:rs:schedule:v1".to_owned(),
+                    ..Default::default()
+                })
+                .await
+                .context("failed to connect durable background-job provider")?,
+            );
+            let locks = provider.locks(brz_schedule_redis::LockKeyPolicy::Raw);
+            (provider, Arc::new(locks))
+        };
+        let kinds = policies
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
         client.bind_providers(jobs.clone(), locks, policies)?;
         if config.scheduler_enabled {
             for (name, delay) in startup {
@@ -59,32 +67,31 @@ impl BackgroundJobsRuntime {
             let scheduler = Scheduler::new(
                 jobs.clone(),
                 SchedulerOptions {
-                    allowed_kinds: Some(config.job_allowlist.clone()),
+                    allowed_kinds: Some(kinds.clone()),
                     ..Default::default()
                 },
             )?;
             for schedule in schedules {
                 scheduler.register(schedule).await?;
             }
-            let receiver = runtime.stop.subscribe();
-            runtime.tasks.push(spawn(failure_tx.clone(), async move {
-                run_provider_task(
-                    || scheduler.run_until(stopped(receiver.clone())),
-                    receiver.clone(),
-                )
-                .await
-            }));
+            {
+                let receiver = runtime.stop.subscribe();
+                runtime.tasks.push(spawn(failure_tx.clone(), async move {
+                    run_provider_task(
+                        || scheduler.run_until(stopped(receiver.clone())),
+                        receiver.clone(),
+                    )
+                    .await
+                }));
+            }
         }
         if config.worker_enabled {
-            let worker = Worker::new(
-                jobs,
-                handlers,
-                WorkerOptions {
-                    name: format!("wegent-rs-{}", std::process::id()),
-                    shutdown_grace: config.shutdown_grace,
-                    ..Default::default()
-                },
-            )?;
+            let options = WorkerOptions {
+                name: format!("wegent-rs-{}", std::process::id()),
+                shutdown_grace: config.shutdown_grace,
+                ..Default::default()
+            };
+            let worker = Worker::new(jobs, handlers, options)?;
             let receiver = runtime.stop.subscribe();
             runtime.tasks.push(spawn(failure_tx, async move {
                 run_provider_task(
@@ -95,7 +102,7 @@ impl BackgroundJobsRuntime {
             }));
         }
         tracing::info!(scheduler=config.scheduler_enabled, worker=config.worker_enabled,
-            jobs=?config.job_allowlist, "Rust background job runtime started");
+            jobs=?kinds, "Rust background job runtime started");
         Ok(runtime)
     }
 
@@ -145,7 +152,7 @@ impl Drop for BackgroundJobsRuntime {
     }
 }
 
-async fn stopped(mut receiver: watch::Receiver<bool>) {
+pub(crate) async fn stopped(mut receiver: watch::Receiver<bool>) {
     let _ = receiver.wait_for(|stopped| *stopped).await;
 }
 
@@ -193,13 +200,12 @@ mod tests {
         BackgroundJobsConfig {
             scheduler_enabled: false,
             worker_enabled: false,
-            job_allowlist: Default::default(),
             shutdown_grace: Duration::from_secs(1),
         }
     }
 
     #[tokio::test]
-    async fn empty_allowlist_never_initializes_a_provider_or_spawns_tasks() {
+    async fn empty_registry_never_initializes_a_provider_or_spawns_tasks() {
         for enabled in [false, true] {
             let mut config = disabled();
             config.scheduler_enabled = enabled;
@@ -214,18 +220,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn unknown_allowed_kind_fails_even_when_both_runners_are_disabled() {
-        let mut config = disabled();
-        config.job_allowlist.insert("misspelled".to_owned());
-        let client = BackgroundJobsClient::new(config);
-        assert!(
-            BackgroundJobsRuntime::start(BackgroundJobRegistry::default(), &client)
-                .await
-                .is_err()
-        );
-        assert!(client.providers.get().is_none());
-    }
     #[tokio::test]
     async fn provider_outage_recovers_without_reporting_runtime_failure() {
         use std::sync::atomic::{AtomicUsize, Ordering};

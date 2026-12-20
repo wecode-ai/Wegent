@@ -180,12 +180,16 @@ pub async fn response_values(
 
 #[path = "item_response_context.rs"]
 mod item_response_context;
+#[path = "unlinked_detail.rs"]
+mod unlinked;
 use item_response_context::SharedContext;
+pub(crate) use item_response_context::personal_work_views;
 #[cfg(test)]
 use item_response_context::{batch_agent_ids, batch_user_ids};
 pub use item_response_context::{
     response_values_for_invited_item, response_values_many, response_values_many_with_role,
 };
+pub use unlinked::unlinked_detail;
 
 /// The single-item path's newest-run override: `response_values` resolves the
 /// run itself, so it is not in a page-wide map.
@@ -199,38 +203,23 @@ struct SingleItem<'a> {
 /// (the source passes the same `CloudProjectAccess` into `response_values`).
 pub async fn detail_values(
     state: &LoopItemReads<'_>,
-    item: &TaskItemFullRow,
+    item: TaskItemFullRow,
     current_user: &UserRow,
     project: &ProjectFacts<'_>,
     role: &str,
 ) -> Result<LoopItemDetailResponse, HttpError> {
-    let mut responses = response_values_many_with_role(
-        state,
-        std::slice::from_ref(item),
-        current_user,
-        project,
-        role,
-    )
-    .await?;
-    let base = responses.pop().ok_or_else(HttpError::internal_detail)?;
-    detail_from_response(state, item, base, current_user, project, role).await
-}
-
-/// [`detail_values`] once the base body is projected.
-async fn detail_from_response(
-    state: &LoopItemReads<'_>,
-    item: &TaskItemFullRow,
-    base: LoopItemResponse,
-    current_user: &UserRow,
-    project: &ProjectFacts<'_>,
-    role: &str,
-) -> Result<LoopItemDetailResponse, HttpError> {
-    // `detail_values` projects `related_issues` only when `can_view_detail`;
-    // otherwise the pydantic `[]` default stands. `edit_context` is only set
-    // for an item without a project, which this project-scoped route never
-    // resolves.
+    // Resolve the main issue and its relatives in a single read context.
+    let mut items = LoopItemRepository::new(state.mysql)
+        .related_task_items(&item)
+        .await
+        .map_err(HttpError::internal)?;
+    items.insert(0, item);
+    let mut responses = response_values_many_with_role(state, &items, current_user, project, role)
+        .await?
+        .into_iter();
+    let base = responses.next().ok_or_else(HttpError::internal_detail)?;
     let related_issues = if base.can_view_detail {
-        related_issue_values(state, item, current_user, project, role).await?
+        responses.filter(|issue| issue.can_view_detail).collect()
     } else {
         Vec::new()
     };
@@ -239,32 +228,6 @@ async fn detail_from_response(
         edit_context: None,
         related_issues,
     })
-}
-
-/// `LoopItemService.detail_values`'s related-issue read: the sibling/child
-/// rows ordered `created_at, id`, projected with a shared read context and
-/// gated by `LoopItemReadContext.visible_ids` (the projection's
-/// `can_view_detail`).
-async fn related_issue_values(
-    state: &LoopItemReads<'_>,
-    item: &TaskItemFullRow,
-    current_user: &UserRow,
-    project: &ProjectFacts<'_>,
-    role: &str,
-) -> Result<Vec<LoopItemResponse>, HttpError> {
-    let related = LoopItemRepository::new(state.mysql)
-        .related_task_items(item)
-        .await
-        .map_err(HttpError::internal)?;
-    if related.is_empty() {
-        return Ok(Vec::new());
-    }
-    let responses =
-        response_values_many_with_role(state, &related, current_user, project, role).await?;
-    Ok(responses
-        .into_iter()
-        .filter(|response| response.can_view_detail)
-        .collect())
 }
 
 /// `_human_binding_items`' metadata guard
@@ -385,7 +348,7 @@ async fn response_values_with_execution(
     reason = "mirrors the source projection parameters"
 )]
 async fn response_values_in_context(
-    state: &LoopItemReads<'_>,
+    state: &LoopItemReads<'_, impl brz_mysql::Mysql>,
     item: &TaskItemFullRow,
     current_user: &UserRow,
     project: &ProjectFacts<'_>,
@@ -408,7 +371,10 @@ async fn response_values_in_context(
     // user_id, RestrictedAnalyst)`.
     let resolved_access;
     let invited_only = context.invited_item_id.as_deref() == Some(item.id.as_str());
+    // Personal issue detail has already checked direct participation before projection.
+    let personal = item.cloud_project_id.is_empty() && context.is_related(&item.id);
     let role = match (access_role, invited_only) {
+        (None, false) if personal => "",
         (Some(role), _) => role,
         (None, true) => "Developer",
         (None, false) => {
@@ -425,7 +391,11 @@ async fn response_values_in_context(
 
     // `item_security(item, access.project)` (`app.services.loop_items.access`):
     // the item's own `security_level` when set, else the project default.
-    let security_level = item_security_level(item, project.default_issue_security);
+    let security_level = if personal {
+        "related"
+    } else {
+        item_security_level(item, project.default_issue_security)
+    };
 
     // `_item_permissions` -> `can_view_item`: maintainers and up always see
     // the item; otherwise an `open` item or an item related to the caller.
@@ -445,7 +415,16 @@ async fn response_values_in_context(
 
     // `issue_permissions(access, issue_creator_user_id=item.created_by_user_id,
     // user_id=user_id)`: an invitation grants Issue management only.
-    let permissions = issue_permissions(role, invited_only);
+    let permissions = if personal {
+        Permissions {
+            edit_content: true,
+            comment: true,
+            assign: true,
+            execute: false,
+        }
+    } else {
+        issue_permissions(role, invited_only)
+    };
 
     // `db.get(User, item.assignee_user_id)`: the source identity map already
     // holds the session user, so the session name is used without a query.
@@ -825,9 +804,12 @@ fn resource_participants(metadata: &ItemMetadata, can_view_detail: bool) -> Vec<
 mod item_response_execution;
 pub use item_response_execution::metadata_security_level;
 use item_response_execution::*;
+pub(crate) use item_response_execution::{
+    execution_human_waiting_since, execution_processing_actor,
+};
 
 /// `content_revision`: the metadata revision when it is an integer >= 1.
-fn content_revision(metadata: &ItemMetadata) -> i64 {
+pub fn content_revision(metadata: &ItemMetadata) -> i64 {
     metadata
         .content_revision
         .as_ref()
@@ -838,7 +820,7 @@ fn content_revision(metadata: &ItemMetadata) -> i64 {
 
 /// `is_unread`: whether the caller's read revision trails the content
 /// revision.
-fn is_unread(metadata: &ItemMetadata, user_id: i32) -> bool {
+pub fn is_unread(metadata: &ItemMetadata, user_id: i32) -> bool {
     let revision = content_revision(metadata);
     let Some(Value::Object(read_revisions)) = metadata.read_revisions.as_ref() else {
         return true;

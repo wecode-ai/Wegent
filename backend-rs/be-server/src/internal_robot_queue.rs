@@ -728,18 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn registered_route_is_selected_for_rust() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let table = crate::RouteTable::compile(crate::load_routes_config(&path).unwrap()).unwrap();
-        assert!(table.matches(
-            &http::Method::POST,
-            "/api/internal/robot-queue/emit-runtime-rpc"
-        ));
-        assert!(!table.matches(
-            &http::Method::GET,
-            "/api/internal/robot-queue/emit-runtime-rpc"
-        ));
-
+    fn route_is_registered() {
         // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
         const POST: u16 = 1 << 5;
         let registered =

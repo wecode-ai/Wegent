@@ -19,6 +19,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core import security
 from app.core.exceptions import CustomHTTPException
 from app.models.user import User
@@ -179,7 +180,7 @@ async def set_default_device(
     return {"message": f"Device '{device_id}' set as default"}
 
 
-@router.delete("/records/{record_id}")
+@standalone_route(router.delete("/records/{record_id}"))
 async def delete_device_by_record(
     record_id: int,
     db: Session = Depends(get_db),
@@ -205,7 +206,7 @@ async def delete_device_by_record(
     return {"message": "Device registration removed"}
 
 
-@router.delete("/{device_id}")
+@standalone_route(router.delete("/{device_id}"))
 async def delete_device(
     device_id: str,
     db: Session = Depends(get_db),
@@ -297,7 +298,9 @@ async def update_device_alias(
     }
 
 
-@router.post("/{device_id}/upgrade", response_model=DeviceUpgradeResponse)
+@standalone_route(
+    router.post("/{device_id}/upgrade", response_model=DeviceUpgradeResponse)
+)
 async def trigger_device_upgrade(
     device_id: str,
     request: DeviceUpgradeRequest,
@@ -491,10 +494,12 @@ def _runtime_settings_response(
     )
 
 
-@router.get(
-    "/{device_id}/runtime-settings",
-    response_model=DeviceRuntimeSettingsResponse,
-    response_model_exclude_none=True,
+@standalone_route(
+    router.get(
+        "/{device_id}/runtime-settings",
+        response_model=DeviceRuntimeSettingsResponse,
+        response_model_exclude_none=True,
+    )
 )
 async def get_device_runtime_settings(
     device_id: str,
@@ -558,7 +563,9 @@ async def update_device_runtime_settings(
     return _runtime_settings_response(device_id, result)
 
 
-@router.post("/{device_id}/commands", response_model=DeviceCommandResponse)
+@standalone_route(
+    router.post("/{device_id}/commands", response_model=DeviceCommandResponse)
+)
 async def execute_device_command(
     device_id: str,
     request: DeviceCommandRequest,
@@ -623,9 +630,11 @@ async def execute_device_command(
     return DeviceCommandResponse(**result)
 
 
-@router.put(
-    "/{device_id}/git-accounts",
-    response_model=DeviceGitAccountSyncResponse,
+@standalone_route(
+    router.put(
+        "/{device_id}/git-accounts",
+        response_model=DeviceGitAccountSyncResponse,
+    )
 )
 async def sync_device_git_accounts(
     device_id: str,
@@ -712,7 +721,9 @@ class DeviceSessionCreate(BaseModel):
     )
 
 
-@router.post("/{device_id}/terminal", response_model=DeviceSessionResponse)
+@standalone_route(
+    router.post("/{device_id}/terminal", response_model=DeviceSessionResponse)
+)
 async def start_device_terminal(
     device_id: str,
     payload: DeviceSessionCreate | None = Body(default=None),
@@ -758,7 +769,9 @@ async def start_device_terminal(
     )
 
 
-@router.post("/{device_id}/code-server", response_model=DeviceSessionResponse)
+@standalone_route(
+    router.post("/{device_id}/code-server", response_model=DeviceSessionResponse)
+)
 async def start_device_code_server(
     device_id: str,
     payload: DeviceSessionCreate | None = Body(default=None),

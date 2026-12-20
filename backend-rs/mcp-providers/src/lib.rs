@@ -21,19 +21,21 @@ pub mod user_mcp_oauth;
 mod users_me_mcps_providers_services;
 
 pub struct ProviderState {
+    pub http: brz_http::Client,
     pub mysql: brz_mysql::MysqlService,
     pub mcp_providers: Arc<mcp_providers::McpProviderRegistry>,
 }
 
 brz_http_server::registry!(
-    dependencies(state: Arc<ProviderState>),
+    dependencies(state: Arc<ProviderState>, http: brz_http::Client),
     auth = auth::AppAuthenticator
 );
 
 pub fn routes(
     state: Arc<ProviderState>,
 ) -> Result<brz_http_server::Router<auth::AppAuthenticator>, brz_http_server::RegistryError> {
-    brz_http_server::handlers!(state = state)
+    let http = state.http.clone();
+    brz_http_server::handlers!(state, http)
 }
 
 pub fn registered_routes() -> Vec<(&'static str, u16)> {

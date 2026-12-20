@@ -13,6 +13,7 @@ use wegent_identity::{auth, user_reader};
 use wegent_python_compat::json_compat;
 
 pub mod admin_users;
+mod email;
 mod managed_plugins;
 pub mod state;
 pub mod user_profile;

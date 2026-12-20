@@ -2,17 +2,11 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Current user's pet for `GET /api/users/me/pet`.
-//!
-//! Mirrors `app.api.endpoints.pet.get_current_user_pet`: authenticate the
-//! bearer token, load the active pet `Kind` row
-//! (`pet_service.get_or_create_pet` — the recorded case found an existing
-//! pet, so no INSERT/UPDATE was issued), and render `PetResponse` from the
-//! `spec` object inside the `kinds.json` column
-//! (`pet_service.to_response`).
-//!
-//! Field order matches the pydantic model declaration order, and dates and
-//! datetimes render pydantic-style (`2026-03-17`, `2026-03-17T19:16:00`).
+//! Current user's pet settings. GET creates a missing pet and PUT updates
+//! only supplied settings on an existing pet. Both render the stored Kind.
+
+mod settings;
+
 use crate::json_compat::OptionalOpaqueJsonExt;
 use brz_http_server::{Bytes, EphemeralBytesArena, Response, StatusCode};
 use brz_json::RawJson;
@@ -165,9 +159,13 @@ fn streak_multiplier(current_streak: i64) -> f64 {
 }
 
 /// pydantic datetime serialization for the `Kind` row timestamps:
-/// `YYYY-MM-DDTHH:MM:SS` (no space, no sub-second digits).
+/// `YYYY-MM-DDTHH:MM:SS`, with six-digit microseconds only when present.
 fn pydantic_datetime(value: chrono::NaiveDateTime) -> String {
-    value.format("%Y-%m-%dT%H:%M:%S").to_string()
+    if value.and_utc().timestamp_subsec_micros() == 0 {
+        value.format("%Y-%m-%dT%H:%M:%S").to_string()
+    } else {
+        value.format("%Y-%m-%dT%H:%M:%S%.6f").to_string()
+    }
 }
 
 /// Build the `PetResponse` JSON (`pet_service.to_response` + pydantic
@@ -236,7 +234,18 @@ async fn get_current_user_pet(
     #[header("origin")] origin: Option<&str>,
     #[auth] user: TransactionSessionUser,
 ) -> Response {
-    let (result, lease) = pet(state, user.user_name).await;
+    let (result, lease) = pet(state, user.user_name, None).await;
+    render_pet_response(result, origin, |bytes| lease.hold(bytes))
+}
+
+#[brz_http_server::put("/api/users/me/pet")]
+async fn update_current_user_pet(
+    #[inject(state)] state: &AppState,
+    #[header("origin")] origin: Option<&str>,
+    #[auth] user: TransactionSessionUser,
+    body: serde_json::Value,
+) -> Response {
+    let (result, lease) = pet(state, user.user_name, Some(body)).await;
     render_pet_response(result, origin, |bytes| lease.hold(bytes))
 }
 
@@ -264,15 +273,16 @@ fn render_pet_response(
 
 enum PetLookup {
     Existing(Box<PetResponse>),
-    Created(i64),
+    Refresh { id: i64, invalid_settings: bool },
 }
 
 /// Both FastAPI dependencies share the endpoint's database session. The read
-/// path rolls back after sending the response. Pet creation commits first and
+/// path rolls back after sending the response. A write commits first and
 /// then refreshes the row in the next transaction.
 async fn pet(
     state: &AppState,
     user_name: String,
+    update: Option<serde_json::Value>,
 ) -> (Result<PetResponse, FastApiError>, ResponseBodyLease) {
     let (lookup, lease) = run_until_response(
         &state.mysql,
@@ -281,6 +291,11 @@ async fn pet(
                 let user = session_user_in_transaction(tx, &user_name)
                     .await
                     .map_err(session_auth_error)?;
+                if let Some(body) = update {
+                    return settings::write(tx, user.id, body)
+                        .await
+                        .map(Completion::Commit);
+                }
                 let row: Option<PetKindRow> = tx
                     .fetch_optional(pet_kind_query(user.id), ())
                     .await
@@ -296,9 +311,10 @@ async fn pet(
                     .execute(INSERT_PET_QUERY, (user.id, brz_mysql::Json(resource)))
                     .await
                     .map_err(dependency_error)?;
-                Ok(Completion::Commit(PetLookup::Created(
-                    inserted.last_insert_id as i64,
-                )))
+                Ok(Completion::Commit(PetLookup::Refresh {
+                    id: inserted.last_insert_id as i64,
+                    invalid_settings: false,
+                }))
             })
         },
         internal_error,
@@ -308,20 +324,26 @@ async fn pet(
     match lookup {
         Ok(PetLookup::Existing(body)) => (Ok(*body), lease),
         Err(error) => (Err(error), lease),
-        Ok(PetLookup::Created(id)) => {
+        Ok(PetLookup::Refresh {
+            id,
+            invalid_settings,
+        }) => {
             drop(lease);
             run_until_response(
                 &state.mysql,
                 move |tx| {
                     Box::pin(async move {
                         let row: RefreshedPetKindRow = tx
-                            .fetch_optional(REFRESH_PET_QUERY, (id,))
+                            .fetch_optional(REFRESH_PET_QUERY.replacen('?', &id.to_string(), 1), ())
                             .await
                             .map_err(dependency_error)?
                             .ok_or_else(|| {
-                                tracing::error!(id, "pet Kind row missing after create");
+                                tracing::error!(id, "pet Kind row missing after write");
                                 internal_error()
                             })?;
+                        if invalid_settings {
+                            return Err(internal_error());
+                        }
                         Ok(Completion::Rollback(pet_response(&row.into())))
                     })
                 },
@@ -443,14 +465,92 @@ mod tests {
     fn the_pet_route_is_registered_once() {
         // `method_bit`: GET.
         const GET: u16 = 1 << 1;
-        let methods: Vec<u16> =
+        let mut methods: Vec<u16> =
             brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>
                 .into_iter()
                 .flat_map(|entry| (entry.0.routes)())
                 .filter(|route| route.path == "/api/users/me/pet")
                 .map(|route| route.methods)
                 .collect();
-        assert_eq!(methods, [GET], "the pet endpoint is registered once");
+        const PUT: u16 = 1 << 6;
+        methods.sort_unstable();
+        assert_eq!(methods, [GET, PUT], "each pet method is registered once");
+    }
+
+    fn auth_row(active: i8) -> crate::sql_test_support::mysql_rows::Row {
+        use crate::sql_test_support::mysql_rows::Value as Db;
+        vec![
+            ("users_id", Db::I32(42)),
+            ("users_user_name", Db::Text("pet-test".into())),
+            ("users_password_hash", Db::Text(String::new())),
+            ("users_email", Db::Null),
+            ("users_git_info", Db::Text("[]".into())),
+            ("users_is_active", Db::I8(active)),
+            ("users_role", Db::Text("user".into())),
+            ("users_auth_source", Db::Text("local".into())),
+            ("users_preferences", Db::Text("{}".into())),
+            ("users_created_at", Db::DateTime),
+            ("users_updated_at", Db::DateTime),
+        ]
+    }
+
+    #[tokio::test]
+    async fn pet_update_writes_the_authorized_kind_and_refreshes_it() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Db};
+        let fixture = MysqlRows::start_results_with_text_updates(|sql| {
+            let row = if sql.contains("FROM users") {
+                auth_row(1)
+            } else if sql == pet_kind_query(42) {
+                vec![
+                    ("kinds_id", Db::I64(43)),
+                    (
+                        "kinds_json",
+                        Db::Text(
+                            json!({"spec":{"isVisible":true,"experience":13},"other":42})
+                                .to_string(),
+                        ),
+                    ),
+                ]
+            } else if sql.starts_with("UPDATE kinds SET") {
+                return (vec![], vec![]);
+            } else {
+                assert!(sql.ends_with("WHERE kinds.id = 43"));
+                vec![
+                    ("id", Db::I64(43)),
+                    ("user_id", Db::I64(42)),
+                    (
+                        "json",
+                        Db::Text(
+                            json!({"spec":{"isVisible":false,"experience":13},"other":42})
+                                .to_string(),
+                        ),
+                    ),
+                    ("created_at", Db::DateTime),
+                    ("updated_at", Db::DateTime),
+                ]
+            };
+            (row.clone(), vec![row])
+        })
+        .await;
+        let app = crate::app_test_support::app(fixture.mysql.clone());
+        let (body, lease) = pet(
+            &app,
+            "pet-test".into(),
+            Some(json!({"is_visible":false,"experience":0})),
+        )
+        .await;
+        let response = render_pet_response(body, None, |bytes| lease.hold(bytes));
+        assert_eq!(response.status(), StatusCode::OK);
+        let payload: Value = serde_json::from_slice(body_bytes(&response)).unwrap();
+        assert_eq!(payload["is_visible"], false);
+        assert_eq!(payload["experience"], 13);
+        let queries = fixture.queries();
+        assert_eq!(queries.len(), 4);
+        assert!(queries[2].contains(r#""isVisible": false"#));
+        assert!(queries[2].contains(r#""experience": 13"#));
+        assert!(queries[2].contains(r#""other": 42"#));
+        assert!(queries[2].contains(", updated_at='"));
+        assert!(queries[2].ends_with("WHERE kinds.id = 43"));
     }
 
     #[tokio::test]
@@ -460,19 +560,7 @@ mod tests {
         for active in [0, 1] {
             let fixture = MysqlRows::start(move |sql| {
                 if sql.contains("FROM users") {
-                    return vec![
-                        ("users_id", Db::I32(42)),
-                        ("users_user_name", Db::Text("pet-test".into())),
-                        ("users_password_hash", Db::Text(String::new())),
-                        ("users_email", Db::Null),
-                        ("users_git_info", Db::Text("[]".into())),
-                        ("users_is_active", Db::I8(active)),
-                        ("users_role", Db::Text("user".into())),
-                        ("users_auth_source", Db::Text("local".into())),
-                        ("users_preferences", Db::Text("{}".into())),
-                        ("users_created_at", Db::DateTime),
-                        ("users_updated_at", Db::DateTime),
-                    ];
+                    return auth_row(active);
                 }
                 assert_eq!(sql, pet_kind_query(42));
                 vec![
@@ -492,7 +580,7 @@ mod tests {
             })
             .await;
             let app = crate::app_test_support::app(fixture.mysql.clone());
-            let (body, lease) = pet(&app, "pet-test".into()).await;
+            let (body, lease) = pet(&app, "pet-test".into(), None).await;
             let response = render_pet_response(body, None, |bytes| lease.hold(bytes));
             let queries = fixture.queries();
             assert!(queries[0].contains("WHERE users.user_name = 'pet-test'"));
@@ -642,11 +730,15 @@ mod tests {
     }
 
     #[test]
-    fn pydantic_datetime_has_no_fraction() {
+    fn pydantic_datetime_preserves_nonzero_microseconds() {
         let dt = NaiveDate::from_ymd_opt(2026, 1, 2)
             .unwrap()
             .and_hms_micro_opt(3, 4, 5, 678901)
             .unwrap();
-        assert_eq!(pydantic_datetime(dt), "2026-01-02T03:04:05");
+        assert_eq!(pydantic_datetime(dt), "2026-01-02T03:04:05.678901");
+        assert_eq!(
+            pydantic_datetime(dt.date().and_hms_opt(3, 4, 5).unwrap()),
+            "2026-01-02T03:04:05"
+        );
     }
 }

@@ -158,7 +158,10 @@ pub async fn build_task_detail(
     subtasks_ordered_in_sql: bool,
 ) -> anyhow::Result<TaskDetailOutcome> {
     let mysql = &state.mysql;
-    let kinds = KindStore::<_, brz_redis::RedisService>::sql(mysql);
+    let kinds = KindStore {
+        mysql,
+        redis: state.redis.as_ref(),
+    };
     // `resolve_task_ref_team`'s `kindReader.get_by_name_and_namespace` branch
     // resolves the Team through the same clients the cached reader uses.
     let team_access = KindCacheStore::new(
@@ -170,15 +173,16 @@ pub async fn build_task_detail(
 
     // `get_task_by_id`: active non-deleted task, `is_member`'s accessible
     // check, then the member-row check for non-owners.
-    let Some(task) =
+    let Some(task) = (if client_origin.is_none() {
+        super::repository::active_detail(state, task_id)
+            .await?
+            .filter(|row| !super::repository::json_status_is_delete(&row.json))
+    } else {
         get_active_non_deleted_task(&*state.task_store, task_id, client_origin).await?
-    else {
+    }) else {
         anyhow::bail!(TaskNotFound);
     };
-    if get_accessible_task_owner(&*state.task_store, task_id)
-        .await?
-        .is_none()
-    {
+    if get_accessible_task_owner(state, task_id).await?.is_none() {
         anyhow::bail!(TaskNotFound);
     }
     if task.user_id != user_id && !is_approved_member(mysql, task_id, user_id).await? {
@@ -252,11 +256,11 @@ pub async fn build_task_detail(
     // again inside `get_task_detail` (requesting user); both use the public
     // direct SQL reader.
     let task_user = cached_user(state, task.user_id).await;
-    let detail_user = cached_user(state, user_id).await;
 
     // Requested skills: raw task load with the owner filter, then label
     // parsing (`requestedSkillRefs`).
-    let skills_task = get_task_by_id_with_owner(&*state.task_store, task_id, task.user_id).await?;
+    let skills_task = get_task_by_id_with_owner(state, task_id, task.user_id).await?;
+    let detail_user = cached_user(state, user_id).await;
     let requested_skills = requested_skills_from_labels(skills_task.as_ref());
 
     // Team detail, in the source's order: `kindReader.get_by_id` first, then —
@@ -274,11 +278,11 @@ pub async fn build_task_detail(
     let team_value = match resolved_team_id {
         Some(team_id) => {
             let team_detail = kinds
-                .get_by_id("Team", team_id)
+                .get_by_id_text("Team", team_id)
                 .await
                 .map_err(|error| anyhow::anyhow!("{error:?}"))?;
             match team_detail {
-                Some(team) => match get_accessible_task_owner(&*state.task_store, task_id).await? {
+                Some(team) => match get_accessible_task_owner(state, task_id).await? {
                     Some(owner_id) => {
                         let redact = should_redact_team_for_user(
                             mysql,
@@ -327,7 +331,7 @@ pub async fn build_task_detail(
         // `_lineage_task` for the current chain node: depth 0 resolves the
         // task itself, deeper nodes resolve the fork source task.
         let lineage_task = get_task_by_id_with_owner(
-            &*state.task_store,
+            state,
             *lineage_task_ids.last().expect("nonempty"),
             task.user_id,
         )
@@ -353,13 +357,17 @@ pub async fn build_task_detail(
     for (index, lineage_task_id) in lineage_task_ids.iter().enumerate() {
         // `list_by_task_ordered` runs the new-format owner guard itself, so
         // an unowned task contributes no subtasks.
-        let listing = list_subtasks_by_task(
-            &*state.task_store,
-            *lineage_task_id,
-            task.user_id,
-            subtasks_ordered_in_sql,
-        )
-        .await?;
+        let listing = if !subtasks_ordered_in_sql && lineage_task_ids.len() == 1 {
+            super::repository::recent_history(state, *lineage_task_id, task.user_id).await?
+        } else {
+            list_subtasks_by_task(
+                &*state.task_store,
+                *lineage_task_id,
+                task.user_id,
+                subtasks_ordered_in_sql,
+            )
+            .await?
+        };
         if index > 0 {
             inherited_task_ids.push(*lineage_task_id);
         }
@@ -410,83 +418,7 @@ pub async fn build_task_detail(
     // `get_bots_for_subtasks`: bot ids through the public reader, then each
     // bot's model/shell refs (resolved with the bot owner's user id).
     let bot_ids = bot_probe_order(&subtasks);
-    let bots = kinds
-        .get_by_ids("Bot", &bot_ids)
-        .await
-        .map_err(|error| anyhow::anyhow!("{error:?}"))?;
-    let mut bot_summaries = Vec::new();
-    // The model cache is keyed by `(bot.user_id, namespace, name)`. The
-    // model cache keeps `None` for a ref that resolved to no row, which is
-    // distinct from a public model owned by user 0.
-    let mut model_cache: std::collections::HashMap<(i64, String, String), Option<i64>> =
-        std::collections::HashMap::new();
-    let shell_refs: Vec<_> = bots
-        .iter()
-        .filter_map(|bot| {
-            let crd = CrdDocument::project(&bot.json.0);
-            let (name, namespace) = crd.spec.as_ref()?.shell_ref.as_ref()?.nonempty_parts()?;
-            Some((bot.user_id, name, namespace))
-        })
-        .collect();
-    let shells = wegent_capabilities::shell_lookup::resolve_shells(
-        mysql,
-        &state.entity_resolvers,
-        state.redis.as_ref(),
-        &shell_refs,
-    )
-    .await?;
-    for bot in &bots {
-        let bot_crd = CrdDocument::project(&bot.json.0);
-        let bot_spec = bot_crd.spec.as_ref();
-        // `get_bots_for_subtasks` (task_detail_helpers): the model lookup
-        // only decides `bind_model_type` (`public` only when a row was found
-        // and its owner is user_id 0, otherwise `user`, including a ref that
-        // resolves to no row); `agent_config` is always the bind_model pair,
-        // even for custom-config models. Both refs resolve with the bot
-        // owner's user id.
-        let mut agent_config = SubtaskAgentConfig::default();
-        if let Some((name, namespace)) = bot_spec
-            .and_then(|spec| spec.model_ref.as_ref())
-            .and_then(|reference| reference.nonempty_parts())
-        {
-            let key = (bot.user_id, namespace.clone(), name.clone());
-            let model_owner = match model_cache.get(&key) {
-                Some(owner) => *owner,
-                None => {
-                    let model = kinds
-                        .get_by_name_and_namespace(bot.user_id, "Model", &namespace, &name)
-                        .await
-                        .map_err(|error| anyhow::anyhow!("{error:?}"))?;
-                    let owner = model.as_ref().map(|model| model.user_id);
-                    model_cache.insert(key, owner);
-                    owner
-                }
-            };
-            agent_config.bind_model = Some(name);
-            agent_config.bind_model_type = Some(bind_model_type(model_owner));
-        }
-        let mut shell_type = String::new();
-        if let Some((name, namespace)) = bot_spec
-            .and_then(|spec| spec.shell_ref.as_ref())
-            .and_then(|reference| reference.nonempty_parts())
-        {
-            shell_type = shells
-                .get(&(bot.user_id, name, namespace))
-                .and_then(|shell| shell_type_of(&shell.json.0))
-                .unwrap_or_default()
-                .to_owned();
-        }
-        bot_summaries.push(SubtaskBotResponse {
-            id: bot.id,
-            user_id: bot.user_id,
-            name: bot.name.clone(),
-            shell_type,
-            agent_config: brz_json::to_raw_value(&agent_config).expect("agent config serializes"),
-            is_active: bot.is_active != 0,
-            created_at: iso_timestamp(bot.created_at),
-            updated_at: iso_timestamp(bot.updated_at),
-        });
-    }
+    let bot_summaries = subtask_bots(state, &kinds, &bot_ids).await?;
 
     let subtasks_value =
         subtask_responses(&subtasks, &contexts, &bot_summaries, &inherited_task_ids)
@@ -521,6 +453,94 @@ pub async fn build_task_detail(
     );
     refresh_result_urls(state, &mut outcome.body).await?;
     Ok(outcome)
+}
+
+/// Shared bot enrichment for task detail and fork-aware history.
+pub(crate) async fn subtask_bots(
+    state: &TaskViewsState,
+    kinds: &KindStore<'_, brz_mysql::MysqlService, brz_redis::RedisService>,
+    bot_ids: &[i64],
+) -> anyhow::Result<Vec<SubtaskBotResponse>> {
+    let mysql = &state.mysql;
+    let bots = kinds
+        .get_by_ids("Bot", bot_ids)
+        .await
+        .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+    let mut bot_summaries = Vec::new();
+    // The model cache is keyed by `(bot.user_id, namespace, name)`. The
+    // model cache keeps `None` for a ref that resolved to no row, which is
+    // distinct from a public model owned by user 0.
+    let mut model_cache: std::collections::BTreeMap<(i64, String, String), Option<i64>> =
+        std::collections::BTreeMap::new();
+    let shell_refs: Vec<_> = bots
+        .iter()
+        .filter_map(|bot| {
+            let crd = CrdDocument::project(&bot.json.0);
+            let (name, namespace) = crd.spec.as_ref()?.shell_ref.as_ref()?.nonempty_parts()?;
+            Some((bot.user_id, name, namespace))
+        })
+        .collect();
+    let shells = wegent_capabilities::shell_lookup::resolve_shells(
+        mysql,
+        &state.entity_resolvers,
+        state.redis.as_ref(),
+        &shell_refs,
+    )
+    .await?;
+    for bot in &bots {
+        let bot_crd = CrdDocument::project(&bot.json.0);
+        let bot_spec = bot_crd.spec.as_ref();
+        // `get_bots_for_subtasks` (task_detail_helpers): the model lookup
+        // only decides `bind_model_type` (`public` only when a row was found
+        // and its owner is user_id 0, otherwise `user`, including a ref that
+        // resolves to no row); `agent_config` is always the bind_model pair,
+        // even for custom-config models. Both refs resolve with the bot
+        // owner's user id.
+        let mut agent_config = SubtaskAgentConfig::default();
+        if let Some((name, namespace)) = bot_spec
+            .and_then(|spec| spec.model_ref.as_ref())
+            .and_then(|reference| reference.nonempty_parts())
+        {
+            let key = (bot.user_id, namespace.clone(), name.clone());
+            let model_owner = match model_cache.get(&key) {
+                Some(owner) => *owner,
+                None => {
+                    let model = kinds
+                        .get_by_name_and_namespace_text(bot.user_id, "Model", &namespace, &name)
+                        .await
+                        .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+                    let owner = model.as_ref().map(|model| model.user_id);
+                    model_cache.insert(key, owner);
+                    owner
+                }
+            };
+            agent_config.bind_model = Some(name);
+            agent_config.bind_model_type = Some(bind_model_type(model_owner));
+        }
+        let mut shell_type = String::new();
+        if let Some((name, namespace)) = bot_spec
+            .and_then(|spec| spec.shell_ref.as_ref())
+            .and_then(|reference| reference.nonempty_parts())
+        {
+            shell_type = shells
+                .get(&(bot.user_id, name, namespace))
+                .and_then(|shell| shell_type_of(&shell.json.0))
+                .unwrap_or_default()
+                .to_owned();
+        }
+        bot_summaries.push(SubtaskBotResponse {
+            id: bot.id,
+            user_id: bot.user_id,
+            name: bot.name.clone(),
+            shell_type,
+            agent_config: brz_json::to_raw_value(&agent_config).expect("agent config serializes"),
+            is_active: bot.is_active != 0,
+            created_at: iso_timestamp(bot.created_at),
+            updated_at: iso_timestamp(bot.updated_at),
+        });
+    }
+
+    Ok(bot_summaries)
 }
 
 /// `refresh_extended_video_result_urls`: the registered video integration

@@ -12,19 +12,19 @@ use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+/// Validate inbound credentials at the request instant during managed replay.
+/// In ordinary builds the SDK never supplies a timestamp.
+fn request_seconds() -> i64 {
+    jsonwebtoken::get_current_timestamp() as i64
+}
+
 /// Decode with the active key followed by legacy decode-only keys.
 pub fn decode_jose<T: DeserializeOwned>(
     token: &str,
     keys: impl IntoIterator<Item = impl AsRef<[u8]>>,
     algorithm: Algorithm,
 ) -> Option<T> {
-    decode_at(
-        token,
-        keys,
-        algorithm,
-        jsonwebtoken::get_current_timestamp() as i64,
-        jose_claims_valid,
-    )
+    decode_at(token, keys, algorithm, request_seconds(), jose_claims_valid)
 }
 
 /// PyJWT 2.10 defaults for task and Skill identity tokens. Unlike python-jose,
@@ -34,13 +34,17 @@ pub fn decode_pyjwt<T: DeserializeOwned>(
     keys: impl IntoIterator<Item = impl AsRef<[u8]>>,
     algorithm: Algorithm,
 ) -> Option<T> {
-    decode_at(
-        token,
-        keys,
-        algorithm,
-        jsonwebtoken::get_current_timestamp() as i64,
-        pyjwt_claims_valid,
-    )
+    decode_pyjwt_at(token, keys, algorithm, request_seconds())
+}
+
+/// Apply the same signature and claim checks at a trusted request clock instant.
+pub fn decode_pyjwt_at<T: DeserializeOwned>(
+    token: &str,
+    keys: impl IntoIterator<Item = impl AsRef<[u8]>>,
+    algorithm: Algorithm,
+    now: i64,
+) -> Option<T> {
+    decode_at(token, keys, algorithm, now, pyjwt_claims_valid)
 }
 
 /// Match verify_task_token's required dictionary fields before user lookup.
@@ -71,7 +75,7 @@ pub(crate) fn decode_task_with_key_index(
     if claims.get("type").and_then(Value::as_str) != Some("task_token") {
         return Err(Invalid);
     }
-    validate_pyjwt_claims(&claims, jsonwebtoken::get_current_timestamp() as i64)?;
+    validate_pyjwt_claims(&claims, request_seconds())?;
     if ["task_id", "subtask_id", "user_id", "user_name"]
         .iter()
         .any(|field| claims.get(field).is_none())

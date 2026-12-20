@@ -13,6 +13,11 @@ use crate::erp_types::{EmployeeInfo, EmployeeSearchOutcome};
 /// with a directory can supply an implementation at startup.
 #[async_trait]
 pub trait ErpProvider<R: brz_redis::Redis = brz_redis::RedisService>: Send + Sync {
+    /// Resolve the corporate mailbox of a provider-verified staff identifier.
+    async fn staff_email(&self, _staff_id: &str) -> Option<String> {
+        None
+    }
+
     /// Read an employee identifier from the configured directory.
     async fn employee_id(&self, _user_id: i64) -> brz_mysql::MysqlResult<Option<String>> {
         Ok(None)

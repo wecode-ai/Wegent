@@ -6,12 +6,48 @@ use serde_json::{Value, json};
 
 pub(crate) const EXECUTION_COLUMNS: &str = "id,user_id,subscription_id,task_id,inbox_message_id,trigger_type,trigger_reason,prompt,status,result_summary,error_message,retry_attempt,version,started_at,completed_at,created_at,updated_at";
 
+fn projection(table: &str, columns: &str, labeled: bool) -> String {
+    columns
+        .split(',')
+        .map(|name| {
+            if labeled {
+                format!("{table}.{name} AS {table}_{name}")
+            } else {
+                format!("{table}.{name}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+pub(crate) fn execution_projection() -> String {
+    projection("background_executions", EXECUTION_COLUMNS, true)
+}
+pub(crate) fn kind_projection() -> String {
+    projection("kinds", KIND_COLUMNS, true)
+}
+
+// Both ORM entity loads and explicit column reads feed these models.
+fn field<T: brz_mysql::FromMysqlCol>(
+    row: &brz_mysql::MysqlRow,
+    table: &str,
+    name: &str,
+) -> brz_mysql::MysqlResult<T> {
+    let index = row
+        .columns()
+        .position(|c| {
+            c == name || c.strip_prefix(table).and_then(|s| s.strip_prefix('_')) == Some(name)
+        })
+        .ok_or_else(|| brz_mysql::MysqlError::ColumnNotFound(name.into()))?;
+    row.get_at(index)
+}
+
 /// `_find_execution_by_task_id`'s active-execution read
 /// (`app/services/subscription/task_completion_handler.py:208-222`): the newest
 /// execution of one task that has not reached a terminal state.
 pub(crate) fn execution_running_by_task() -> String {
+    let columns = execution_projection();
     format!(
-        "SELECT {EXECUTION_COLUMNS} \nFROM background_executions \n\
+        "SELECT {columns} \nFROM background_executions \n\
          WHERE background_executions.task_id = ? \
          AND background_executions.status IN ('PENDING', 'RUNNING') \n\
          ORDER BY background_executions.id DESC \n LIMIT 1"
@@ -22,19 +58,24 @@ pub(crate) fn execution_running_by_task() -> String {
 /// (`task_completion_handler.py:229-236`): the newest execution of one task,
 /// whatever its status.
 pub(crate) fn execution_latest_by_task() -> String {
+    let columns = execution_projection();
     format!(
-        "SELECT {EXECUTION_COLUMNS} \nFROM background_executions \n\
+        "SELECT {columns} \nFROM background_executions \n\
          WHERE background_executions.task_id = ? \n\
          ORDER BY background_executions.id DESC \n LIMIT 1"
     )
 }
 
-/// `recover_scheduled_execution_for_task`'s primary-key load
-/// (`app/services/knowledge/code_wiki/subscription_integration.py:71`), which
-/// `db.get` renders without column aliases.
+/// Explicit refresh fetches the mapped columns without aliases.
+pub(crate) fn execution_refresh() -> String {
+    let columns = projection("background_executions", EXECUTION_COLUMNS, false);
+    format!("SELECT {columns} FROM background_executions WHERE background_executions.id = ?")
+}
+
 pub(crate) fn execution_by_id() -> String {
+    let columns = execution_projection();
     format!(
-        "SELECT {EXECUTION_COLUMNS} \nFROM background_executions \n\
+        "SELECT {columns} \nFROM background_executions \n\
          WHERE background_executions.id = ?"
     )
 }
@@ -43,31 +84,43 @@ pub(crate) fn execution_by_id() -> String {
 /// (`app/services/subscription/execution.py:820-824`): the ORM entity read by
 /// primary key through `db.query(...).first()`, so it ends in `LIMIT 1`.
 pub(crate) fn execution_status_read() -> String {
+    let columns = execution_projection();
     format!(
-        "SELECT {EXECUTION_COLUMNS} \nFROM background_executions \n\
+        "SELECT {columns} \nFROM background_executions \n\
          WHERE background_executions.id = ? \n LIMIT 1"
     )
 }
-#[derive(Clone, Debug, FromMysqlRow)]
+#[derive(Clone, Debug)]
 pub(crate) struct Subscription {
     pub id: i64,
     pub user_id: i64,
     pub name: String,
+    pub namespace: String,
     pub json: Json<Value>,
-    pub is_active: i64,
+}
+impl FromMysqlRow for Subscription {
+    fn from_mysql_row(row: brz_mysql::MysqlRow) -> brz_mysql::MysqlResult<Self> {
+        Ok(Self {
+            id: field(&row, "kinds", "id")?,
+            user_id: field(&row, "kinds", "user_id")?,
+            name: field(&row, "kinds", "name")?,
+            namespace: field(&row, "kinds", "namespace")?,
+            json: field(&row, "kinds", "json")?,
+        })
+    }
 }
 
 /// The `kinds` entity projection `db.query(Kind)` renders
 /// (`app/models/kind.py`), in the mapper's column order.
 pub(crate) const KIND_COLUMNS: &str =
     "id,user_id,kind,name,namespace,json,is_active,created_at,updated_at";
-pub(crate) const SUBSCRIPTION_COLUMNS: &str = KIND_COLUMNS;
 
 /// One subscription read as the source renders it: the full `kinds` entity,
 /// filtered by id and kind, optionally restricted to an active row.
 pub(crate) fn subscription_statement(active: bool) -> String {
+    let columns = kind_projection();
     format!(
-        "SELECT {SUBSCRIPTION_COLUMNS} FROM kinds WHERE kinds.id = ? \
+        "SELECT {columns} FROM kinds WHERE kinds.id = ? \
          AND kinds.kind = 'Subscription'{} LIMIT 1",
         if active {
             " AND kinds.is_active = true"
@@ -81,7 +134,8 @@ pub(crate) fn subscription_statement(active: bool) -> String {
 /// `_is_code_wiki_scheduled_update` issues it: the entity projection by primary
 /// key, without a kind filter and without `LIMIT`.
 pub(crate) fn kind_by_id_statement() -> String {
-    format!("SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.id = ?")
+    let columns = kind_projection();
+    format!("SELECT {columns} FROM kinds WHERE kinds.id = ?")
 }
 
 /// `_dispatch_notifications`'s team display-name read
@@ -89,8 +143,9 @@ pub(crate) fn kind_by_id_statement() -> String {
 /// namespace, kind and `is_active`, in the source's filter order. The source
 /// builds a display string from it that it never uses.
 pub(crate) fn team_display_statement() -> String {
+    let columns = kind_projection();
     format!(
-        "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.name = ? \
+        "SELECT {columns} FROM kinds WHERE kinds.name = ? \
          AND kinds.namespace = ? AND kinds.kind = 'Team' AND kinds.is_active = true LIMIT 1"
     )
 }
@@ -99,8 +154,9 @@ pub(crate) fn team_display_statement() -> String {
 /// (`app/services/subscription/execution.py:285-296`): the Team named by a
 /// subscription's `teamRef`, read without an owner filter.
 pub(crate) fn team_by_ref_statement() -> String {
+    let columns = kind_projection();
     format!(
-        "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.kind = 'Team' \
+        "SELECT {columns} FROM kinds WHERE kinds.kind = ? \
          AND kinds.name = ? AND kinds.namespace = ? LIMIT 1"
     )
 }
@@ -109,23 +165,23 @@ pub(crate) fn team_by_ref_statement() -> String {
 /// (`app/services/subscription/notification_dispatcher.py`): the full
 /// `subscription_follows` entity of one subscription.
 pub(crate) fn accepted_followers_statement() -> String {
-    "SELECT subscription_follows.id, subscription_follows.subscription_id, \
-     subscription_follows.follower_user_id, subscription_follows.follow_type, \
-     subscription_follows.invited_by_user_id, subscription_follows.invitation_status, \
-     subscription_follows.invited_at, subscription_follows.responded_at, \
-     subscription_follows.created_at, subscription_follows.updated_at, \
-     subscription_follows.config FROM subscription_follows \
-     WHERE subscription_follows.subscription_id = ? \
-     AND subscription_follows.invitation_status = 'accepted'"
-        .to_string()
+    let columns = projection(
+        "subscription_follows",
+        "id,subscription_id,follower_user_id,follow_type,invited_by_user_id,invitation_status,invited_at,responded_at,created_at,updated_at,config",
+        true,
+    );
+    format!(
+        "SELECT {columns} FROM subscription_follows WHERE subscription_follows.subscription_id = ? AND subscription_follows.invitation_status = 'accepted'"
+    )
 }
-#[derive(Clone, Debug, FromMysqlRow)]
+#[derive(Clone, Debug)]
 pub(crate) struct Execution {
     pub id: i64,
     pub user_id: i64,
     pub subscription_id: i64,
     pub task_id: i64,
     pub inbox_message_id: i64,
+    pub trigger_type: String,
     pub trigger_reason: String,
     pub prompt: String,
     pub status: String,
@@ -140,6 +196,29 @@ pub(crate) struct Execution {
     pub created_at: NaiveDateTime,
     pub updated_at: NaiveDateTime,
 }
+impl FromMysqlRow for Execution {
+    fn from_mysql_row(row: brz_mysql::MysqlRow) -> brz_mysql::MysqlResult<Self> {
+        Ok(Self {
+            id: field(&row, "background_executions", "id")?,
+            user_id: field(&row, "background_executions", "user_id")?,
+            subscription_id: field(&row, "background_executions", "subscription_id")?,
+            task_id: field(&row, "background_executions", "task_id")?,
+            inbox_message_id: field(&row, "background_executions", "inbox_message_id")?,
+            trigger_type: field(&row, "background_executions", "trigger_type")?,
+            trigger_reason: field(&row, "background_executions", "trigger_reason")?,
+            prompt: field(&row, "background_executions", "prompt")?,
+            status: field(&row, "background_executions", "status")?,
+            result_summary: field(&row, "background_executions", "result_summary")?,
+            error_message: field(&row, "background_executions", "error_message")?,
+            version: field(&row, "background_executions", "version")?,
+            started_at: field(&row, "background_executions", "started_at")?,
+            completed_at: field(&row, "background_executions", "completed_at")?,
+            created_at: field(&row, "background_executions", "created_at")?,
+            updated_at: field(&row, "background_executions", "updated_at")?,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct Execute {
     pub subscription_id: i64,
@@ -158,7 +237,11 @@ pub(crate) fn enabled(name: &str, default: bool) -> bool {
         .unwrap_or(default)
 }
 pub(crate) fn iso(now: NaiveDateTime) -> String {
-    now.format("%Y-%m-%dT%H:%M:%S%.f").to_string()
+    if now.and_utc().timestamp_subsec_micros() == 0 {
+        now.format("%Y-%m-%dT%H:%M:%S").to_string()
+    } else {
+        now.format("%Y-%m-%dT%H:%M:%S%.6f").to_string()
+    }
 }
 pub(crate) fn datetime(raw: &Value) -> Option<NaiveDateTime> {
     let raw = raw.as_str()?;
@@ -201,15 +284,13 @@ pub(crate) fn trigger_config(value: &Value) -> Value {
         .as_str()
         .or(value["spec"]["trigger"]["type"].as_str())
         .unwrap_or("");
-    value["_internal"]
-        .get("trigger_config")
+    value["spec"]["trigger"]
+        .get(kind)
         .filter(|v| v.is_object())
-        .cloned()
-        .unwrap_or_else(|| value["spec"]["trigger"][kind].clone())
+        .unwrap_or(&value["_internal"]["trigger_config"])
+        .clone()
 }
-pub(crate) fn valid_trigger(value: &Value) -> bool {
-    let trigger = &value["spec"]["trigger"];
-    let min = setting("SUBSCRIPTION_MIN_INTERVAL_MINUTES", 15) as i64;
+pub(crate) fn valid_trigger(trigger: &Value, min: i64) -> bool {
     match trigger["type"].as_str() {
         Some("interval") if trigger["interval"]["unit"] == "minutes" => {
             trigger["interval"]["value"].as_i64().unwrap_or(1) >= min
@@ -238,17 +319,25 @@ pub(crate) fn reason(row: &Subscription, kind: &str) -> String {
             c["value"].as_i64().unwrap_or(1),
             c["unit"].as_str().unwrap_or("hours")
         ),
-        "one_time" => "Scheduled (one-time)".into(),
-        _ => format!("Scheduled ({kind})"),
+        "one_time" => "One-time scheduled execution".into(),
+        _ => "Scheduled execution".into(),
     }
 }
-pub(crate) fn prompt(template: &str, name: &str, now: DateTime<chrono::Local>) -> Result<String> {
-    let result = template
-        .replace("{{date}}", &now.format("%Y-%m-%d").to_string())
-        .replace("{{time}}", &now.format("%H:%M:%S").to_string())
-        .replace("{{datetime}}", &now.format("%Y-%m-%d %H:%M:%S").to_string())
-        .replace("{{timestamp}}", &now.timestamp().to_string())
-        .replace("{{subscription_name}}", name);
+pub(crate) async fn prompt(template: &str, name: &str) -> Result<String> {
+    let mut result = template.to_owned();
+    // Each distinct clock variable samples once, regardless of how often it occurs.
+    for (variable, format) in [
+        ("{{date}}", "%Y-%m-%d"),
+        ("{{time}}", "%H:%M:%S"),
+        ("{{datetime}}", "%Y-%m-%d %H:%M:%S"),
+        ("{{timestamp}}", "%s"),
+    ] {
+        if result.contains(variable) {
+            let now = chrono::Local::now();
+            result = result.replace(variable, &now.format(format).to_string());
+        }
+    }
+    let result = result.replace("{{subscription_name}}", name);
     (!result.trim().is_empty())
         .then_some(result)
         .context("Prompt template resolved to empty string")
@@ -325,22 +414,25 @@ mod tests {
         assert_eq!(ordinary["status"]["executionCount"], 1);
         assert!(ordinary["status"]["successCount"].is_null());
     }
-    #[test]
-    fn templates_preserve_unknown_variables_and_unicode() {
-        let now = Utc::now().with_timezone(&chrono::Local);
+    #[tokio::test]
+    async fn templates_preserve_unknown_variables_and_unicode() {
         assert_eq!(
-            prompt("{{subscription_name}} {{custom}}", "日报", now).unwrap(),
+            prompt("{{subscription_name}} {{custom}}", "日报")
+                .await
+                .unwrap(),
             "日报 {{custom}}"
         );
-        assert!(prompt("  ", "x", now).is_err());
+        assert!(prompt("  ", "x").await.is_err());
     }
     #[test]
     fn short_cron_and_interval_are_rejected_without_rejecting_hourly() {
         assert!(!valid_trigger(
-            &json!({"spec":{"trigger":{"type":"cron","cron":{"expression":"*/5 * * * *"}}}})
+            &json!({"type":"cron","cron":{"expression":"*/5 * * * *"}}),
+            15
         ));
         assert!(valid_trigger(
-            &json!({"spec":{"trigger":{"type":"cron","cron":{"expression":"0 * * * *"}}}})
+            &json!({"type":"cron","cron":{"expression":"0 * * * *"}}),
+            15
         ));
     }
 }

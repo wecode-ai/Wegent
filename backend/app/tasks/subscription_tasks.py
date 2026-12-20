@@ -817,6 +817,23 @@ def _dispatch_scheduled_execution(
     execute_code_wiki_scheduled_update.delay(subscription.id, execution.id)
 
 
+def _wiki_subscription():
+    """Only Code Wiki schedules remain on the Python scheduler."""
+    from app.models.kind import Kind
+
+    return Kind.json["spec"]["codeWikiRef"]["id"].as_integer() > 0
+
+
+def _wiki_execution(execution):
+    from sqlalchemy import select
+
+    from app.models.kind import Kind
+
+    return execution.subscription_id.in_(
+        select(Kind.id).where(Kind.kind == "Subscription", _wiki_subscription())
+    )
+
+
 def _iter_active_subscription_id_batches(
     db: Session,
     batch_size: int = SUBSCRIPTION_BATCH_SIZE,
@@ -832,6 +849,7 @@ def _iter_active_subscription_id_batches(
                 Kind.kind == "Subscription",
                 Kind.is_active == True,
                 Kind.id > last_seen_id,
+                _wiki_subscription(),
             )
             .order_by(Kind.id)
             .limit(batch_size)
@@ -1052,7 +1070,8 @@ def check_due_subscriptions(self):
 
     # Acquire distributed lock to prevent multiple instances from processing
     with distributed_lock.acquire_context(
-        "check_due_subscriptions", expire_seconds=CHECK_DUE_SUBSCRIPTIONS_LOCK_TIMEOUT
+        "check_due_code_wiki_subscriptions",
+        expire_seconds=CHECK_DUE_SUBSCRIPTIONS_LOCK_TIMEOUT,
     ) as acquired:
         if not acquired:
             logger.info(
@@ -1127,7 +1146,7 @@ def check_due_subscriptions(self):
                         current_time = time.time()
                         if current_time - last_lock_extend_time >= LOCK_EXTEND_INTERVAL:
                             distributed_lock.extend(
-                                "check_due_subscriptions",
+                                "check_due_code_wiki_subscriptions",
                                 expire_seconds=CHECK_DUE_SUBSCRIPTIONS_LOCK_TIMEOUT,
                             )
                             last_lock_extend_time = current_time
@@ -1262,6 +1281,7 @@ def _recover_stale_pending_executions(db: Session) -> int:
         stale_executions = (
             db.query(BackgroundExecution)
             .filter(
+                _wiki_execution(BackgroundExecution),
                 BackgroundExecution.status == BackgroundExecutionStatus.PENDING.value,
                 BackgroundExecution.created_at < stale_threshold,
                 BackgroundExecution.task_id == 0,  # Never linked to a task
@@ -1426,6 +1446,7 @@ def _cleanup_stale_running_executions(db: Session) -> int:
         stale_executions = (
             db.query(BackgroundExecution)
             .filter(
+                _wiki_execution(BackgroundExecution),
                 BackgroundExecution.status == BackgroundExecutionStatus.RUNNING.value,
                 BackgroundExecution.started_at < stale_threshold,
             )

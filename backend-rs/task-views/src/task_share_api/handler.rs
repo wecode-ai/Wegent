@@ -10,14 +10,16 @@
 //! The route reads the caller's membership, then re-reads the task to reuse its
 //! owner for the persisted opaque share token. Every task read is the active-task
 //! projection (`id = ? AND kind = 'Task' AND is_active IN (1, 2)`): the access
-//! store's `_get_accessible_task` and the store's `get_task_by_states` render
+//! store's `_get_active_task_any_owner` and the store's `get_task_by_states` render
 //! the same statement, so this handler reuses
-//! [`TaskStore::get_accessible_task`](wegent_task_store::task_store::TaskStore::get_accessible_task)
+//! [`TaskStore::get_active_task_any_owner`](wegent_task_store::task_store::TaskStore::get_active_task_any_owner)
 //! for both.
 
 use brz_http_server::StatusCode;
+use brz_mysql::MysqlTransaction;
 use chrono::Duration;
 use tracing::warn;
+use wegent_backend_persistence::sql_support::quote_sql_literal as quote;
 
 use crate::TaskViewsState;
 use wegent_http_compat::FastApiError;
@@ -43,7 +45,15 @@ const APPROVED_MEMBERSHIP_QUERY: &str = "SELECT resource_members.id AS resource_
 const INSERT_SHARE_LINK_QUERY: &str = "INSERT INTO share_links \
      (resource_type, resource_id, share_token, token_hash, token_version, require_approval, \
      default_role, expires_at, created_by_user_id, is_active, created_at, updated_at) \
-     VALUES ('TaskShare', ?, ?, ?, 2, false, 'Reporter', ?, ?, true, NOW(6), NOW(6))";
+     VALUES ('TaskShare', ";
+
+const REFRESH_LINK: &str = "SELECT share_links.id AS share_links_id, share_links.resource_type AS share_links_resource_type, \
+share_links.resource_id AS share_links_resource_id, share_links.share_token AS share_links_share_token, \
+share_links.token_hash AS share_links_token_hash, share_links.token_version AS share_links_token_version, \
+share_links.require_approval AS share_links_require_approval, share_links.default_role AS share_links_default_role, \
+share_links.expires_at AS share_links_expires_at, share_links.created_by_user_id AS share_links_created_by_user_id, \
+share_links.is_active AS share_links_is_active, share_links.created_at AS share_links_created_at, \
+share_links.updated_at AS share_links_updated_at FROM share_links WHERE share_links.id = ";
 
 /// `task_member_service.is_member` over `task_access_store.is_member`: the
 /// viewer owns the active task, or holds an approved membership in it.
@@ -54,14 +64,18 @@ pub(crate) async fn is_member(
     user_id: i64,
 ) -> Result<bool, FastApiError> {
     let task = task_store
-        .get_accessible_task(task_id)
+        .get_active_task_any_owner(task_id)
         .await
         .map_err(|error| internal(&error))?;
     let Some(task) = task else {
         return Ok(false);
     };
     let owner: i64 = task
-        .get_required("user_id")
+        .get_required(
+            task.columns()
+                .find(|label| label.ends_with("_user_id"))
+                .unwrap_or("user_id"),
+        )
         .map_err(|error| internal(&error))?;
     if owner == user_id {
         return Ok(true);
@@ -97,30 +111,42 @@ pub(super) async fn share_task(
     // the task owner's user id, not the viewer's.
     let task = state
         .task_store
-        .get_accessible_task(task_id)
+        .get_active_task_any_owner(task_id)
         .await
         .map_err(|error| internal(&error))?;
     let Some(task) = task else {
         return Err(not_found(TASK_NOT_FOUND));
     };
     let owner: i64 = task
-        .get_required("user_id")
-        .map_err(|error| internal(&error))?;
-    let share_token = generate_share_token().map_err(|()| FastApiError::unhandled())?;
-    let expires_at = chrono::Utc::now().naive_utc() + Duration::days(365 * 100);
-    state
-        .mysql
-        .execute(
-            INSERT_SHARE_LINK_QUERY,
-            (
-                task_id,
-                share_token.as_str(),
-                token_hash(&share_token),
-                expires_at,
-                owner,
-            ),
+        .get_required(
+            task.columns()
+                .find(|label| label.ends_with("_user_id"))
+                .unwrap_or("user_id"),
         )
+        .map_err(|error| internal(&error))?;
+    let candidate = generate_share_token().map_err(|()| FastApiError::unhandled())?;
+    let share_token = candidate;
+    let issued = chrono::Utc::now();
+    let expires_at = issued.naive_utc() + Duration::days(365 * 100);
+    let sql = format!(
+        "{INSERT_SHARE_LINK_QUERY}{task_id}, {}, {}, 2, 0, 'Reporter', '{}', {owner}, 1, now(), now())",
+        quote(&share_token),
+        quote(&token_hash(&share_token)),
+        expires_at.format("%Y-%m-%d %H:%M:%S%.6f")
+    );
+    let id = state
+        .mysql
+        .with_transaction(async |tx| Ok(tx.execute(sql, ()).await?.last_insert_id))
         .await
+        .map_err(|error| internal(&error))?;
+    let saved: Option<brz_mysql::MysqlRow> = state
+        .mysql
+        .fetch_optional(format!("{REFRESH_LINK}{id}"), ())
+        .await
+        .map_err(|error| internal(&error))?;
+    let share_token: String = saved
+        .ok_or_else(FastApiError::unhandled)?
+        .get_required("share_links_share_token")
         .map_err(|error| internal(&error))?;
     let share_url = generate_share_url(&share_token);
     Ok(TaskShareResponse {

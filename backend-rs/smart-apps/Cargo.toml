@@ -7,6 +7,9 @@ license.workspace = true
 description = "Smart App marketplace discovery and authorized artifact download"
 
 [dependencies]
+wegent-plugin-package.workspace = true
+semver = "1"
+wegent-python-compat.workspace = true
 base64.workspace = true
 brz-http.workspace = true
 brz-http-server = { workspace = true, features = ["macros"] }

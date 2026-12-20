@@ -86,7 +86,7 @@ async fn compiled_config(
         &project.to_string(),
         workspace,
         team_id,
-        config["authorization_version"] == 3,
+        Some(&agent.id),
     )
     .await
     .map_err(internal_error)?
