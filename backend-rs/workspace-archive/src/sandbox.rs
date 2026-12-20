@@ -18,7 +18,6 @@ use chrono::{SecondsFormat, SubsecRound as _, Utc};
 use serde::Serialize;
 use serde_json::{Value, json};
 use wegent_executor_manager::executor_manager::{ArchiveOutcome, ExecutorManager};
-use wegent_python_compat::json_compat::python_truthy;
 
 use super::save::number;
 use super::storage::ArchiveStorage;
@@ -125,7 +124,7 @@ async fn archive(
             tracing::info!(task_id, "sandbox has no data");
             return Ok(SandboxArchiveOutcome::EmptySandbox);
         }
-        Ok(ArchiveOutcome::Archived(result)) if python_truthy(&result) => result,
+        Ok(ArchiveOutcome::Archived(result)) if reported_archive_size(&result).is_some() => result,
         // The executor may have uploaded the file before its response failed;
         // `_try_recover_archive` stats the object so a successful upload is
         // not discarded.
@@ -148,7 +147,7 @@ async fn archive(
         storage_key,
         archived_at: archive_timestamp(now),
         expires_at: archive_timestamp(expires),
-        size_bytes: result.get("size_bytes").and_then(Value::as_i64),
+        size_bytes: reported_archive_size(&result),
         // `archive_result.get("session_file_included", False)` /
         // `archive_result.get("git_included", False)`.
         session_file_included: result
@@ -162,21 +161,26 @@ async fn archive(
     }))
 }
 
-/// `_try_recover_archive`: `archive_exists` then `stat_object`, returning the
-/// uploaded object's size when it exists.
+fn reported_archive_size(result: &Value) -> Option<i64> {
+    result
+        .get("size_bytes")
+        .and_then(Value::as_i64)
+        .filter(|size| *size > 0)
+}
+
+/// A failed or incomplete response can be recovered only from a nonempty upload.
 async fn recover_archived_size(
     http: &brz_http::RequestHttp<'_>,
     storage: &ArchiveStorage,
     storage_key: &str,
 ) -> anyhow::Result<Option<i64>> {
-    if !storage.archive_exists(http, storage_key).await? {
-        return Ok(None);
-    }
-    let size = storage
+    storage
         .archive_size(http, storage_key)
         .await?
-        .ok_or_else(|| anyhow::anyhow!("archive object disappeared before its size was read"))?;
-    Ok(Some(i64::try_from(size)?))
+        .filter(|size| *size > 0)
+        .map(i64::try_from)
+        .transpose()
+        .map_err(Into::into)
 }
 
 /// Both sandbox and executor archiving use the same default-on boolean setting.
@@ -214,6 +218,18 @@ fn archive_timestamp(value: chrono::DateTime<chrono_tz::Tz>) -> String {
 mod tests {
     use super::*;
     use chrono::{TimeZone as _, Timelike as _};
+
+    #[test]
+    fn archive_receipt_requires_a_positive_size() {
+        for receipt in [
+            json!({"size_bytes": 0}),
+            json!({"size_bytes": -1}),
+            json!({"success": true}),
+        ] {
+            assert_eq!(reported_archive_size(&receipt), None);
+        }
+        assert_eq!(reported_archive_size(&json!({"size_bytes": 23})), Some(23));
+    }
 
     #[test]
     fn archive_switch_defaults_on_and_accepts_boolean_spellings() {
