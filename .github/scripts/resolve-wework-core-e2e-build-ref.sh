@@ -28,6 +28,7 @@ git -c "safe.directory=$PWD" ls-files -s -- \
   packages/chat-core \
   packages/collaboration \
   packages/process-explorer \
+  packages/smart-app-sdk/integration.js \
   patches \
   shared/assets \
   shared/data \

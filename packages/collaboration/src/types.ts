@@ -607,6 +607,7 @@ export type ProjectSettingsSectionId =
   | "members"
   | "environments"
   | "workbenches"
+  | "integrations"
   | "automatic-processing";
 
 export interface CollaborationLocation {
@@ -624,6 +625,7 @@ export type IssueCreateDialogOptions = Pick<
 
 export interface CollaborationHostAdapter {
   onInvitedIssueViewed?(): void;
+  integrationDevice?: () => Promise<import("./project-integrations/contract").IntegrationDevice>;
   workbenchSettings?: { label: string; content: ReactNode };
   settingsPages?: ComponentType<ProjectSettingsPagesProps>;
   capabilities: CollaborationCapabilities;

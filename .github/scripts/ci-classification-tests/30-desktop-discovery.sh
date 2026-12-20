@@ -25,6 +25,10 @@ wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
   "wework/e2e/desktop/scenarios/project-space-tool-discovery.scenario.mjs"
 
+assert_desktop_case "iteration steps reuse project-space discovery" \
+  "$(GITHUB_OUTPUT=/dev/stdout "$desktop_classifier" wework/e2e/desktop/catalog/project-space-tool-discovery.json)" \
+  "wework/e2e/desktop/modules/project-iteration-tools.mjs"
+
 assert_desktop_case "Windows background policy runs its native checkpoint" \
   'wework_desktop_e2e=true
 wework_desktop_core_e2e=true

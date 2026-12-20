@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "id": "restock",
+  "name": "低库存提醒 · 原生 JavaScript",
+  "sources": [
+    {
+      "id": "stock",
+      "kind": "http",
+      "url": "http://127.0.0.1:47632/stock"
+    }
+  ],
+  "issues": true,
+  "program": "async ({ call, state }) => {\n  const { units } = await call('sources.read', { id: 'stock' })\n  const minimum = 5\n  const tracked = new Set(state.tracked || [])\n  const issues = []\n  for (const [sku, count] of Object.entries(units)) {\n    if (!Number.isSafeInteger(count) || count < 0) throw new Error('Invalid inventory')\n    if (count >= minimum && !tracked.has(sku)) continue\n    tracked.add(sku)\n    issues.push({\n      key: sku,\n      title: '补货跟踪 · ' + sku,\n      description: '可用 ' + count + ' 件，安全库存 ' + minimum + ' 件。' + (count < minimum ? '请补货 ' + (minimum - count) + ' 件。' : '库存已恢复。'),\n      status: count < minimum ? 'pending' : 'completed'\n    })\n  }\n  return { issues, state: { tracked: [...tracked] } }\n}"
+}

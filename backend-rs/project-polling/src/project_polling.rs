@@ -162,6 +162,7 @@ async fn persist_page(
             if exists.is_some(){continue;}
             let payload=payload_bytes(&input.payload);
             store::insert(tx,"incoming_event",json!({"public_id":public_id,"cloud_project_id":hook.cloud_project_id,
+                "storage_prefix":store::ordinary_event_key(&public_id),
                 "parent_id":hook.id,"title":input.title.chars().take(255).collect::<String>(),"source":source,"status":"received",
                 "created_by_user_id":hook.created_by_user_id,"metadata":{"schema_version":1,"collection_mode":"poll","attempt_count":0,
                     "poll_identity":input.identity,"occurred_at":input.occurred_at,"payload":input.payload,

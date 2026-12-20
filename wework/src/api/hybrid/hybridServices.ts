@@ -36,6 +36,7 @@ import {
 import { mergeRuntimeWorkLists as mergeRuntimeWorkPair } from '@/features/workbench/runtimeWorkMerge'
 import { createBackendWorkbenchServices } from '@/api/backend/backendServices'
 import { createRequestCache } from '@wegent/chat-core/request-cache'
+import type { SocketAccount } from '@wegent/chat-core'
 import { runtimeExecutionSnapshot } from '@wegent/chat-core/runtime-execution-snapshot'
 import { indexRuntimeDevices } from './runtimeDeviceDirectory'
 import { logRuntimeExecutionProjection } from './runtimeExecutionProjectionDiagnostics'
@@ -67,6 +68,7 @@ import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import {
   notifyWorkbenchArchivesChanged,
   notifyWorkbenchCloudSearchResults,
+  rememberSearchResults,
   notifyWorkbenchAutomationsChanged,
 } from '@/features/workbench/workbenchCloudDataEvents'
 import { requestCloudModelCatalogSync } from '@/features/model-settings/cloudModelCatalogSyncRequest'
@@ -149,7 +151,8 @@ export interface HybridWorkbenchServicesOptions {
   apiBaseUrl: string
   socketBaseUrl: string
   socketPath: string
-  token: string
+  getToken: () => string | null
+  account?: SocketAccount
   user: User
 }
 
@@ -351,51 +354,64 @@ function projectCloudRuntimeEventDeviceId(
 export function createHybridWorkbenchServices(
   options: HybridWorkbenchServicesOptions
 ): WorkbenchServices {
+  const { getToken, account } = options
   const cloudRuntimeTransport = createCloudRuntimeIpcClient({
+    account,
     socketBaseUrl: options.socketBaseUrl,
     socketPath: options.socketPath,
-    token: options.token,
+    getToken,
   })
   const cloudRuntimeIpc = {
     ...cloudRuntimeTransport,
-    request: <T>(
+    request: async <T>(
       method: string,
       params?: Record<string, unknown>,
       deviceId?: string,
       timeoutMs?: number
-    ): Promise<T> =>
-      isNativeModelRuntimeMethod(method) && hasNativeModelReference(params)
-        ? invokeDesktopHost<T>('modelConfiguration.requestRuntime', {
-            method,
-            params,
-            deviceId,
-            timeoutMs,
-            expectedUserId: options.user.id,
-            target: {
-              apiBaseUrl: options.apiBaseUrl,
-              socketBaseUrl: options.socketBaseUrl,
-              socketPath: options.socketPath,
+    ): Promise<T> => {
+      account?.signal.throwIfAborted()
+      return isNativeModelRuntimeMethod(method) && hasNativeModelReference(params)
+        ? invokeDesktopHost<T>(
+            'modelConfiguration.requestRuntime',
+            {
+              method,
+              params,
+              deviceId,
+              timeoutMs,
+              expectedUserId: options.user.id,
+              target: {
+                apiBaseUrl: options.apiBaseUrl,
+                socketBaseUrl: options.socketBaseUrl,
+                socketPath: options.socketPath,
+              },
             },
-          })
+            account?.signal
+          )
         : cloudRuntimeTransport.request<T>(
             method,
             params,
             deviceId,
             ...(timeoutMs === undefined ? [] : [timeoutMs])
-          ),
+          )
+    },
   }
   const cloudServices = createBackendWorkbenchServices({
+    account,
     apiBaseUrl: options.apiBaseUrl,
     socketBaseUrl: options.socketBaseUrl,
     socketPath: options.socketPath,
-    getToken: () => options.token,
+    getToken,
     redirectOnUnauthorized: false,
     transportKind: 'backend-relay',
     runtimeIpc: cloudRuntimeIpc,
   })
   const cloudModelGateway = {
     baseUrl: `${options.apiBaseUrl.replace(/\/+$/, '')}/runtime-work/llm-responses-proxy`,
-    apiKey: options.token,
+    get apiKey() {
+      const token = getToken()
+      if (!token) throw new ApiError('Cloud authorization expired', 401)
+      return token
+    },
     ...(options.backendUrl ? { backendUrl: options.backendUrl } : {}),
   }
   const materializeRuntimeTask = async (request: RuntimeTaskCreateRequest) => {
@@ -415,17 +431,21 @@ export function createHybridWorkbenchServices(
       cloudServices.modelApi.getModel!(name, type, 'wework', 'llm'),
     user: options.user,
   })
-  const connectionDependencyProfile = { apiBaseUrl: options.apiBaseUrl, token: options.token }
   const connectionDependencyPlugins = createLocalDevicePluginApi(
     createPluginApi(
       createHttpClient({
         baseUrl: options.apiBaseUrl,
-        getToken: () => options.token,
+        getToken,
+        signal: account?.signal,
         redirectOnUnauthorized: false,
       }),
       options.apiBaseUrl
     ),
-    deviceId => resolveLocalPluginDeviceRouteId(deviceId, connectionDependencyProfile)
+    deviceId =>
+      resolveLocalPluginDeviceRouteId(deviceId, {
+        apiBaseUrl: options.apiBaseUrl,
+        token: getToken(),
+      })
   )
   const identityRequests = createRequestCache()
   const localServices = createLocalAppServices({
@@ -1014,7 +1034,8 @@ export function createHybridWorkbenchServices(
     if (cloudSearchRequests.has(key)) return
     const pending = searchCloudRuntimeWork(request)
       .then(response => {
-        rememberedCloudSearch.set(key, response)
+        if (account?.signal.aborted) return
+        rememberSearchResults(rememberedCloudSearch, key, response)
         notifyWorkbenchCloudSearchResults({ request, response })
       })
       .catch(error => {

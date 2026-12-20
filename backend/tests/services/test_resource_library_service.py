@@ -1324,6 +1324,53 @@ def test_group_skill_actions_apply_to_the_canonical_skill(
     assert not broken_git.skill_actions.can_update_from_git
 
 
+def test_namespace_grant_preserves_catalog_and_binding_access_boundaries(
+    test_db, test_user
+):
+    owner = _create_user(test_db, "delegated-skill-owner")
+    member_group = _create_group_with_member(test_db, test_user, name="member-team")
+    shared_group = _create_group_with_member(
+        test_db, owner, role="Owner", name="shared-team"
+    )
+    namespaces = dict(test_db.query(Namespace.name, Namespace.id).all())
+    test_db.add(
+        ResourceMember(
+            resource_type="Namespace",
+            resource_id=namespaces[shared_group],
+            entity_type="namespace",
+            entity_id=str(namespaces[member_group]),
+            role="Reporter",
+            status=MemberStatus.APPROVED.value,
+            invited_by_user_id=owner.id,
+            share_link_id=0,
+            reviewed_by_user_id=owner.id,
+            copied_resource_id=0,
+        )
+    )
+    test_db.commit()
+    skill = _create_skill(test_db, user_id=owner.id, name="delegated-skill")
+    skill_binding_service.add_group_skill(
+        test_db, group_namespace=shared_group, skill_id=skill.id, created_by=owner.id
+    )
+    owned = _create_skill(
+        test_db, user_id=owner.id, name="delegated-team-skill", namespace=shared_group
+    )
+
+    result = resource_library_service.list_group_installs_batch(
+        test_db,
+        group_namespaces=[shared_group],
+        current_user=test_user,
+        resource_type="skill",
+        page=1,
+        limit=20,
+        keyword="delegated",
+    )
+
+    assert [item.listing_id for item in result.items] == [owned.id]
+    assert not result.items[0].skill_actions.can_edit
+    assert not result.items[0].skill_actions.can_enable_default
+
+
 def test_group_skill_install_pages_omit_hidden_skills(test_db, test_user):
     group = _create_group_with_member(test_db, test_user)
     visible = _create_skill(test_db, user_id=test_user.id, name="listed-skill")

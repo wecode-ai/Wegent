@@ -32,6 +32,8 @@ pub(crate) mod assignments;
 #[path = "project_groups.rs"]
 pub(crate) mod groups;
 pub(crate) use wegent_project_coordination::project_issues as issues;
+#[path = "project_incoming.rs"]
+pub(crate) mod incoming;
 #[cfg(test)]
 #[path = "project_mysql_tests.rs"]
 mod mysql_tests;
@@ -49,7 +51,7 @@ use wegent_project_scheduler::{
 
 impl AppState {
     pub(crate) async fn process_issue_automation(&self, id: &str) -> Result<usize> {
-        scheduler::process(&AutomationGateway(self).scheduler(), id).await
+        scheduler::process(&AutomationGateway::new(self).scheduler(), id).await
     }
 
     pub(crate) fn project_issues(&self) -> issues::IssueStore<'_> {
@@ -60,13 +62,19 @@ impl AppState {
     }
 }
 
-struct AutomationGateway<'a>(&'a AppState);
+pub(crate) struct AutomationGateway<'a> {
+    state: &'a AppState,
+}
 
-impl AutomationGateway<'_> {
+impl<'a> AutomationGateway<'a> {
+    pub(crate) fn new(state: &'a AppState) -> Self {
+        Self { state }
+    }
+
     fn scheduler(&self) -> Scheduler<'_> {
         Scheduler {
-            mysql: &self.0.mysql,
-            credential_key: &self.0.auth.jwt_key,
+            mysql: &self.state.mysql,
+            credential_key: &self.state.auth.jwt_key,
             host: self,
         }
     }
@@ -74,6 +82,21 @@ impl AutomationGateway<'_> {
 
 #[async_trait::async_trait]
 impl AutomationHost for AutomationGateway<'_> {
+    async fn handoff_feedback(
+        &self,
+        event: &scheduler::AutomationEvent,
+        source_rule: &str,
+        revision: &str,
+    ) -> Result<scheduler::FeedbackHandoff> {
+        crate::cloud_projects::issue_creation::handoff_feedback(
+            self.state,
+            event,
+            source_rule,
+            revision,
+        )
+        .await
+    }
+
     async fn assign(
         &self,
         project: &store::Node,
@@ -83,7 +106,16 @@ impl AutomationHost for AutomationGateway<'_> {
         context: Value,
         instructions: &str,
     ) -> Result<()> {
-        assignments::assign(self.0, project, rule, run, target, context, instructions).await
+        assignments::assign(
+            self.state,
+            project,
+            rule,
+            run,
+            target,
+            context,
+            instructions,
+        )
+        .await
     }
 
     async fn assign_group(
@@ -94,12 +126,12 @@ impl AutomationHost for AutomationGateway<'_> {
         group_id: &str,
         context: Value,
     ) -> Result<()> {
-        groups::assign(self.0, project, rule, run, group_id, context).await
+        groups::assign(self.state, project, rule, run, group_id, context).await
     }
 
     async fn finish_dispatch(&self, run_id: &str, status: DispatchStatus<'_>) -> Result<()> {
-        let mysql = &self.0.mysql;
-        match (self.0.redis.as_ref(), status) {
+        let mysql = &self.state.mysql;
+        match (self.state.redis.as_ref(), status) {
             (Some(redis), DispatchStatus::Failed(error)) => {
                 completion::dispatch_failed(mysql, redis, run_id, error).await?;
             }
@@ -117,13 +149,55 @@ impl AutomationHost for AutomationGateway<'_> {
         Ok(())
     }
 
-    async fn continue_task(
+    fn wake_continuation(&self, receipt_id: String) {
+        crate::cloud_projects::issue_creation::delivery::submit_event(self.state, receipt_id);
+    }
+
+    async fn device_alias_revision(&self, owner: i64) -> Option<String> {
+        crate::device_identity_lock::alias_revision(self.state.redis.as_ref()?, owner).await
+    }
+
+    async fn continuation_hint(&self, key: &str) -> Option<String> {
+        use brz_redis::Redis;
+        self.state
+            .redis
+            .as_ref()?
+            .get::<_, String>(key)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    async fn remember_continuation(&self, keys: &[String], run: &str, ttl_seconds: i64) {
+        use brz_redis::Redis;
+        let Some(redis) = self.state.redis.as_ref() else {
+            return;
+        };
+        // One bounded write for this device's aliases. The keys share a
+        // cluster slot. Missed or expired hints use ordinary device resolution.
+        let _: Result<i64, _> = redis.eval(
+            "for _, key in ipairs(KEYS) do redis.call('SET', key, ARGV[1], 'EX', ARGV[2]) end return 1",
+            keys.to_vec(), [run, ttl_seconds.to_string().as_str()],
+        ).await;
+    }
+
+    async fn prepare_continuation(
         &self,
         binding: &store::Node,
+        device: &wegent_project_scheduler::ContinuationDevice,
         prompt: &str,
         selection: Option<&Value>,
+    ) -> Result<Value> {
+        runtime_rpc::prepare_continuation(self.state, binding, device, prompt, selection).await
+    }
+
+    async fn send_continuation(
+        &self,
+        binding: &store::Node,
+        device: &wegent_project_scheduler::ContinuationDevice,
+        payload: Value,
     ) -> Result<()> {
-        runtime_rpc::continue_task(self.0, binding, prompt, selection).await
+        runtime_rpc::send_continuation(self.state, binding, device, payload).await
     }
 }
 
@@ -152,6 +226,8 @@ pub(crate) fn workbench_prometheus() -> String {
 }
 
 pub(super) const WORKBENCH_ACTIONS: &str = "project_workbench_actions";
+const ALL_INCOMING: &str =
+    "app.tasks.project_automation_tasks.check_pending_project_incoming_events";
 
 pub(crate) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState>) -> Result<()> {
     let interval = crate::config::env_or_dotenv("FLOW_SCHEDULER_INTERVAL_SECONDS")
@@ -184,10 +260,8 @@ pub(crate) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState
             0,
             "app.tasks.project_automation_tasks.check_due_project_automations",
         ),
-        (
-            1,
-            "app.tasks.project_automation_tasks.check_pending_project_incoming_events",
-        ),
+        (1, ALL_INCOMING),
+        (3, incoming::RECOVER),
         (
             2,
             "app.tasks.project_automation_tasks.check_due_project_event_subscriptions",
@@ -198,14 +272,15 @@ pub(crate) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState
             let state = Arc::clone(&state);
             async move {
                 let count = match kind {
-                    0 => scheduler::check(&AutomationGateway(&state).scheduler()).await?,
-                    1 => AutomationGateway(&state).process_pending().await?,
+                    0 => scheduler::check(&AutomationGateway::new(&state).scheduler()).await?,
+                    1 => AutomationGateway::new(&state).process_pending().await?,
+                    3 => incoming::recover(&state).await?,
                     _ => {
                         wegent_project_polling::check(&PollingState {
                             mysql: &state.mysql,
                             http: &state.decision_http,
                             credential_key: &state.auth.jwt_key,
-                            pending_events: &AutomationGateway(&state),
+                            pending_events: &AutomationGateway::new(&state),
                         })
                         .await?
                     }
@@ -225,7 +300,7 @@ pub(crate) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState
                     .as_str()
                     .ok_or_else(|| anyhow::anyhow!("event_id is required"))?;
                 Ok(serde_json::json!(
-                    scheduler::process(&AutomationGateway(&state).scheduler(), id).await?
+                    scheduler::process(&AutomationGateway::new(&state).scheduler(), id).await?
                 ))
             }
         },

@@ -18,6 +18,7 @@ mod linked_create;
 pub use linked_create::link_created_issue;
 mod links;
 mod transport;
+pub(super) use transport::inference_configured;
 use transport::{Gateway, local_inference};
 
 type ResultValue = Result<Value, FastApiError>;

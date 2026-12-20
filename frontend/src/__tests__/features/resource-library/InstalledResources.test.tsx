@@ -805,6 +805,63 @@ describe('InstalledResources', () => {
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
   })
 
+  it.each(['default', 'git'] as const)(
+    'refreshes the same-account installed view after a pending %s update in the team view',
+    async action => {
+      const install = makeInstall('skill', {
+        installed_reference: { skill_id: 92, namespace: 'engineering' },
+        skill_actions: {
+          can_edit: true,
+          can_edit_share_scope: true,
+          can_update_from_git: true,
+          can_download: true,
+          can_enable_default: true,
+        },
+      })
+      mockedListGroupInstallsBatch.mockResolvedValue({
+        items: [install],
+        total: 1,
+        page: 1,
+        limit: 100,
+      })
+      const update = action === 'default' ? addSkillToMyDefault : updateSkillFromGit
+      let completeUpdate: () => void = () => undefined
+      ;(update as jest.Mock).mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            completeUpdate = () => resolve({})
+          })
+      )
+      mockedListMyInstalls
+        .mockResolvedValueOnce({
+          items: action === 'git' ? [install] : [],
+          total: action === 'git' ? 1 : 0,
+          page: 1,
+          limit: 100,
+        })
+        .mockResolvedValueOnce({
+          items: [{ ...install, listing: { ...install.listing!, display_name: 'Updated skill' } }],
+          total: 1,
+          page: 1,
+          limit: 100,
+        })
+      const { rerender } = render(
+        <InstalledResources key="group" resourceType="skill" groupNamespaces={['engineering']} />
+      )
+      fireEvent.click(
+        await screen.findByTestId(
+          action === 'default' ? 'add-skill-default-button-92' : 'update-skill-from-git-button-92'
+        )
+      )
+      expect(update).toHaveBeenCalledWith(92)
+      rerender(<InstalledResources key="installed" resourceType="skill" />)
+      await waitFor(() => expect(mockedListMyInstalls).toHaveBeenCalledTimes(1))
+      await act(async () => completeUpdate())
+      expect(await screen.findByText('Updated skill')).toBeVisible()
+      expect(mockedListMyInstalls).toHaveBeenCalledTimes(2)
+    }
+  )
+
   it.each(['menu', 'editor'])(
     'keeps Git updates from the %s locked when leaving and reopening the list',
     async entry => {
@@ -1257,6 +1314,15 @@ describe('InstalledResources', () => {
     await act(async () => rejectNewPage(new Error('second page unavailable')))
     expect(screen.getByTestId('installed-resources-error')).toBeVisible()
     expect(screen.getByText('Group Page Two')).toBeVisible()
+
+    mockedListGroupInstallsBatch
+      .mockResolvedValueOnce({ items: [], total: 99, page: 2, limit: 100 })
+      .mockRejectedValueOnce(new Error('clamped page unavailable'))
+    fireEvent.click(screen.getByTestId('installed-resources-retry-button'))
+    await waitFor(() => expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(7))
+    expect(await screen.findByTestId('installed-resources-error')).toBeVisible()
+    expect(screen.getByText('Group Page Two')).toBeVisible()
+    expect(screen.getByTestId('pagination-page-2')).toHaveAttribute('aria-current', 'page')
   })
 
   it('ignores stale results after the resource type and group selection change', async () => {

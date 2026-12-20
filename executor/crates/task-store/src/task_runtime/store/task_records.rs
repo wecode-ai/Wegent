@@ -31,6 +31,26 @@ fn decode_board_json<T: serde::de::DeserializeOwned>(
     })
 }
 
+pub(super) enum TaskOrigin<'a> {
+    Board(Option<&'a board_receipts::BoardWriteReceipt>),
+    Automation(&'a str),
+}
+
+fn validate_assignment_target(
+    user: Option<i64>,
+    agent: Option<&str>,
+    group: Option<&str>,
+    pending: bool,
+) -> Result<(), TaskRuntimeError> {
+    let targets = [user.is_some(), agent.is_some(), group.is_some(), pending];
+    if targets.into_iter().filter(|selected| *selected).count() > 1 {
+        return Err(TaskRuntimeError::Invalid(
+            "Issue can only be assigned to one target".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 impl LocalTaskStore {
     pub fn list_tasks(&self, project_id: &str) -> Result<Vec<LoopItem>, TaskRuntimeError> {
         self.list_project_tasks(&self.get_project(project_id)?)
@@ -209,7 +229,7 @@ impl LocalTaskStore {
                 start_at,
                 due_at,
                 personal_task,
-                request_id: None,
+                ..Default::default()
             },
         )
     }
@@ -250,41 +270,58 @@ impl LocalTaskStore {
         options: super::super::TaskCreateOptions,
         receipt: Option<&board_receipts::BoardWriteReceipt>,
     ) -> Result<LoopItem, TaskRuntimeError> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let item = Self::insert_task_on(
+            &transaction,
+            project_id,
+            input,
+            options,
+            TaskOrigin::Board(receipt),
+        )?;
+        transaction.commit()?;
+        Ok(item)
+    }
+
+    pub(super) fn insert_task_on(
+        transaction: &rusqlite::Transaction<'_>,
+        project_id: &str,
+        input: TaskCreate,
+        options: super::super::TaskCreateOptions,
+        origin: TaskOrigin<'_>,
+    ) -> Result<LoopItem, TaskRuntimeError> {
         let super::super::TaskCreateOptions {
             start_at,
             due_at,
             personal_task,
+            assignment_pending,
             request_id,
         } = options;
         validate_name(&input.title, "task title")?;
         validate_priority(&input.priority)?;
         crate::task_runtime::tagging::validate_tags(&input.tags)?;
         validate_schedule_range(start_at.as_deref(), due_at.as_deref())?;
-        let mut connection = self.connection()?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(receipt) = receipt {
-            if let Some(result) = receipt.replay(&transaction)? {
+        if let TaskOrigin::Board(Some(receipt)) = origin {
+            if let Some(result) = receipt.replay(transaction)? {
                 return Ok(result);
             }
         }
-        let project = get_item_from(&transaction, project_id, "project")?
+        let project = get_item_from(transaction, project_id, "project")?
             .ok_or(TaskRuntimeError::ProjectNotFound)?;
         project_status::validate(&project.metadata, &input.status)?;
         if task_provider(&project)? != TaskProviderKind::Local {
             return Err(TaskRuntimeError::UnsupportedProvider("external".to_owned()));
         }
-        let assignee_count = usize::from(input.assignee_user_id.is_some())
-            + usize::from(input.assignee_agent_id.is_some())
-            + usize::from(input.assignee_group_id.is_some());
-        if assignee_count > 1 {
-            return Err(TaskRuntimeError::Invalid(
-                "Issue can only be assigned to one target".to_owned(),
-            ));
-        }
+        validate_assignment_target(
+            input.assignee_user_id,
+            input.assignee_agent_id.as_deref(),
+            input.assignee_group_id.as_deref(),
+            assignment_pending,
+        )?;
         let assigned_agent = input
             .assignee_agent_id
             .as_deref()
-            .map(|agent_id| collaboration_agent(&transaction, project_id, agent_id))
+            .map(|agent_id| collaboration_agent(transaction, project_id, agent_id))
             .transpose()?;
         let assigned_group = input
             .assignee_group_id
@@ -292,7 +329,7 @@ impl LocalTaskStore {
             .map(|group_id| collaboration_group(&project, group_id))
             .transpose()?;
         if let Some(parent_id) = input.parent_id.as_deref() {
-            require_parent(&transaction, project_id, parent_id, None)?;
+            require_parent(transaction, project_id, parent_id, None)?;
         }
         if let Some(request_id) = request_id.as_deref() {
             if request_id.is_empty() || request_id.len() > 64 {
@@ -305,7 +342,7 @@ impl LocalTaskStore {
                 params![project_id, request_id], |row| row.get(0),
             ).optional()?;
             if let Some(id) = existing {
-                return get_item_from(&transaction, &id, "task")?
+                return get_item_from(transaction, &id, "task")?
                     .ok_or(TaskRuntimeError::TaskNotFound);
             }
         }
@@ -323,8 +360,11 @@ impl LocalTaskStore {
             input.status
         };
         let completed_at = (status == "completed").then(|| now.clone());
-        milestones::require_milestone(&transaction, project_id, input.milestone_id.as_deref())?;
+        milestones::require_milestone(transaction, project_id, input.milestone_id.as_deref())?;
         let mut metadata = json!({"tags": input.tags});
+        if let TaskOrigin::Automation(rule_id) = origin {
+            metadata["automation"] = json!({"rule_id": rule_id});
+        }
         if let Some(request_id) = request_id {
             metadata["creation_request_id"] = json!(request_id);
         }
@@ -347,8 +387,6 @@ impl LocalTaskStore {
         }
         if let Some(group) = assigned_group.as_ref() {
             metadata["collaboration_group"] = group.clone();
-        }
-        if let Some(group) = assigned_group.as_ref() {
             record_assignment_change(
                 &mut metadata,
                 project.created_by_user_id,
@@ -414,13 +452,13 @@ impl LocalTaskStore {
                 input.assignee_user_id,
             ],
         )?;
-        assignment_receipts::sync_assignment_receipt(&transaction, project_id, &id, &metadata)?;
+        assignment_receipts::sync_assignment_receipt(transaction, project_id, &id, &metadata)?;
         if let Some(group) = assigned_group.as_ref() {
             dispatch_collaboration_group_assignment(
-                &transaction,
+                transaction,
                 CollaborationGroupExecutionInput {
                     item_id: &id,
-                    project_id,
+                    project: &project,
                     group,
                     issue_title: &input.title,
                     issue_description: &input.description,
@@ -432,7 +470,7 @@ impl LocalTaskStore {
             )?;
         } else if let Some(agent) = assigned_agent.as_ref() {
             create_local_execution(
-                &transaction,
+                transaction,
                 &id,
                 project_id,
                 &agent.id,
@@ -442,20 +480,32 @@ impl LocalTaskStore {
             )?;
         }
         if let Some(parent_id) = parent_id.as_deref() {
-            refresh_runtime_projection_additional_context(&transaction, parent_id)?;
+            refresh_runtime_projection_additional_context(transaction, parent_id)?;
         }
-        local_automation::on_event(
-            &transaction,
-            project_id,
-            &id,
-            local_automation::AutomationEvent::Created,
-        )?;
+        // Schedules, explicit assignments and bound workflows already own dispatch.
+        if matches!(origin, TaskOrigin::Board(_))
+            && !assignment_pending
+            && input.assignee_user_id.is_none()
+            && assigned_agent.is_none()
+            && assigned_group.is_none()
+            && metadata["workflow"]["stage_mode"] != "dag"
+            && metadata["workflow"]["advancement_policy"] != "ai"
+        {
+            local_automation::on_project_event(
+                transaction,
+                &project,
+                &id,
+                local_automation::AutomationEvent::Created {
+                    priority: &input.priority,
+                    tags: &metadata["tags"],
+                },
+            )?;
+        }
         let item =
-            get_item_from(&transaction, &id, "task")?.ok_or(TaskRuntimeError::TaskNotFound)?;
-        if let Some(receipt) = receipt {
-            receipt.record(&transaction, &item)?;
+            get_item_from(transaction, &id, "task")?.ok_or(TaskRuntimeError::TaskNotFound)?;
+        if let TaskOrigin::Board(Some(receipt)) = origin {
+            receipt.record(transaction, &item)?;
         }
-        transaction.commit()?;
         Ok(item)
     }
 
@@ -568,26 +618,41 @@ impl LocalTaskStore {
         if let Some(title) = input.title.as_deref() {
             validate_name(title, "task title")?;
         }
-        if let Some(status) = input.status.as_deref() {
-            let project = get_item_from(&transaction, project_id, "project")?
-                .ok_or(TaskRuntimeError::ProjectNotFound)?;
-            project_status::validate(&project.metadata, status)?;
-        }
         if let Some(priority) = input.priority.as_deref() {
             validate_priority(priority)?;
         }
         if let Some(tags) = input.tags.as_ref() {
             crate::task_runtime::tagging::validate_tags(tags)?;
         }
-        let selected_agent = input
-            .assignee_agent_id
-            .as_ref()
-            .and_then(|agent_id| agent_id.as_deref())
+        let requested_agent_id = input.assignee_agent_id.as_ref().and_then(Option::as_deref);
+        let requested_group_id = input.assignee_group_id.as_ref().and_then(Option::as_deref);
+        validate_assignment_target(
+            input.assignee_user_id.flatten(),
+            requested_agent_id,
+            requested_group_id,
+            false,
+        )?;
+        let selected_agent = requested_agent_id
             .map(|agent_id| collaboration_agent(&transaction, project_id, agent_id))
             .transpose()?;
-        if let Some(Some(parent_id)) = input.parent_id.as_ref() {
-            require_parent(&transaction, project_id, parent_id, Some(task_id))?;
-        }
+        let assigning_person = input.assignee_user_id.flatten().is_some();
+        let assignee_agent_id = match &selected_agent {
+            Some(agent) => Some(agent.id.as_str()),
+            None if input.assignee_agent_id.is_some()
+                || assigning_person
+                || requested_group_id.is_some() =>
+            {
+                None
+            }
+            None => current.assignee_agent_id.as_deref(),
+        };
+        let assignee_user_id = if assignee_agent_id.is_some() || requested_group_id.is_some() {
+            None
+        } else {
+            input.assignee_user_id.unwrap_or(current.assignee_user_id)
+        };
+        let assignee_changed = assignee_agent_id != current.assignee_agent_id.as_deref();
+        let user_changed = assignee_user_id != current.assignee_user_id;
         let added_tags = input
             .tags
             .as_ref()
@@ -604,6 +669,26 @@ impl LocalTaskStore {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        let project_record = if input.status.is_some()
+            || !added_tags.is_empty()
+            || requested_group_id.is_some()
+            || (assignee_changed && selected_agent.is_some())
+        {
+            get_item_from(&transaction, project_id, "project")?
+        } else {
+            None
+        };
+        let project = || {
+            project_record
+                .as_ref()
+                .ok_or(TaskRuntimeError::ProjectNotFound)
+        };
+        if let Some(status) = input.status.as_deref() {
+            project_status::validate(&project()?.metadata, status)?;
+        }
+        if let Some(Some(parent_id)) = input.parent_id.as_ref() {
+            require_parent(&transaction, project_id, parent_id, Some(task_id))?;
+        }
         let previous_parent_id = current.parent_id.clone();
         let content_updated = input.title.is_some() || input.description.is_some();
         let title = input.title.or(current.title);
@@ -611,20 +696,22 @@ impl LocalTaskStore {
         let mut status = input.status.or_else(|| current.status.clone());
         let priority = input.priority.clone().or_else(|| current.priority.clone());
         let parent_id = input.parent_id.unwrap_or(current.parent_id);
-        let previous_group_id = current.metadata["collaboration_group"]["id"]
-            .as_str()
-            .map(ToOwned::to_owned);
-        let requested_group_id = input.assignee_group_id.as_ref().cloned().flatten();
-        let collaboration_group_changed = input.assignee_group_id.is_some()
-            && previous_group_id.as_deref() != requested_group_id.as_deref();
-        let selected_collaboration_group =
-            if let Some(Some(group_id)) = input.assignee_group_id.as_ref() {
-                let project = get_item_from(&transaction, project_id, "project")?
-                    .ok_or(TaskRuntimeError::ProjectNotFound)?;
-                Some(collaboration_group(&project, group_id)?)
-            } else {
-                None
-            };
+        let selected_collaboration_group = requested_group_id
+            .map(|group_id| collaboration_group(project()?, group_id))
+            .transpose()?;
+        // An explicit assignment adopts the current roster, even if its ID is
+        // unchanged. Older local rosters may have no revision. Unrelated edits
+        // must keep the Issue and its pending execution on the same snapshot.
+        let previous_group = &current.metadata["collaboration_group"];
+        let collaboration_group_changed = match &selected_collaboration_group {
+            Some(group) => previous_group != group,
+            None => {
+                previous_group["id"].is_string()
+                    && (input.assignee_group_id.is_some()
+                        || assigning_person
+                        || selected_agent.is_some())
+            }
+        };
         let mut metadata = current.metadata;
         if let Some(milestone_id) = input.milestone_id {
             milestones::require_milestone(&transaction, project_id, milestone_id.as_deref())?;
@@ -641,22 +728,9 @@ impl LocalTaskStore {
                 &format!("{}\n{}", title.as_deref().unwrap_or_default(), description),
             );
         }
-        if let Some(group_id) = &input.assignee_group_id {
-            metadata["collaboration_group"] = if group_id.is_some() {
-                selected_collaboration_group
-                    .clone()
-                    .expect("selected collaboration group was validated")
-            } else {
-                Value::Null
-            };
-        } else if input.assignee_user_id.flatten().is_some()
-            || input
-                .assignee_agent_id
-                .as_ref()
-                .and_then(|id| id.as_ref())
-                .is_some()
-        {
-            metadata["collaboration_group"] = Value::Null;
+        if collaboration_group_changed {
+            metadata["collaboration_group"] =
+                selected_collaboration_group.clone().unwrap_or(Value::Null);
         }
         if let Some(tags) = input.tags {
             metadata["tags"] = json!(tags);
@@ -671,120 +745,58 @@ impl LocalTaskStore {
             metadata["due_at"] = due_at.map_or(Value::Null, Value::String);
         }
         validate_schedule_range(metadata["start_at"].as_str(), metadata["due_at"].as_str())?;
-        if collaboration_group_changed {
-            if let (Some(group_id), Some(group)) = (
-                requested_group_id.as_deref(),
-                selected_collaboration_group.as_ref(),
-            ) {
+        if let Some(group) = &selected_collaboration_group {
+            if collaboration_group_changed {
                 record_assignment_change(
                     &mut metadata,
                     current.created_by_user_id,
                     Some("group"),
-                    Some(group_id),
-                    group.get("name").and_then(Value::as_str),
-                );
-            } else {
-                record_assignment_change(
-                    &mut metadata,
-                    current.created_by_user_id,
-                    None,
-                    None,
-                    None,
+                    requested_group_id,
+                    group["name"].as_str(),
                 );
             }
-        } else if let Some(agent_id) = input.assignee_agent_id.as_ref() {
-            if agent_id.is_some() {
-                let agent = selected_agent
-                    .as_ref()
-                    .expect("selected agent was validated");
+        } else if let Some(agent) = &selected_agent {
+            if assignee_changed {
                 super::collaboration::record_agent_assignment(
                     &mut metadata,
                     current.created_by_user_id,
                     agent,
                 );
-            } else {
+            }
+        } else if let Some(Some(user_id)) = input.assignee_user_id {
+            let target = user_id.to_string();
+            let same_assignment = metadata["assignment_history"]
+                .as_array()
+                .and_then(|history| history.last())
+                .is_some_and(|entry| {
+                    entry["to_type"] == "user" && entry["to_id"].as_str() == Some(target.as_str())
+                });
+            if current.assignee_user_id != Some(user_id) || !same_assignment {
                 record_assignment_change(
                     &mut metadata,
                     current.created_by_user_id,
-                    None,
-                    None,
-                    None,
-                );
-            }
-        } else if let Some(user_id) = input.assignee_user_id {
-            if let Some(user_id) = user_id {
-                let target = user_id.to_string();
-                let same_assignment = metadata["assignment_history"]
-                    .as_array()
-                    .and_then(|history| history.last())
-                    .is_some_and(|entry| {
-                        entry["to_type"] == "user"
-                            && entry["to_id"].as_str() == Some(target.as_str())
-                    });
-                if current.assignee_user_id != Some(user_id) || !same_assignment {
-                    record_assignment_change(
-                        &mut metadata,
-                        current.created_by_user_id,
-                        Some("user"),
-                        Some(&target),
-                        None,
-                    );
-                }
-            } else {
-                record_assignment_change(
-                    &mut metadata,
-                    current.created_by_user_id,
-                    None,
-                    None,
+                    Some("user"),
+                    Some(&target),
                     None,
                 );
             }
-        }
-        let assignee_agent_id = match input.assignee_agent_id.as_ref() {
-            Some(Some(_)) => selected_agent.as_ref().map(|agent| agent.id.as_str()),
-            Some(None) => None,
-            None if input.assignee_user_id.flatten().is_some()
-                || input
-                    .assignee_group_id
-                    .as_ref()
-                    .and_then(|id| id.as_ref())
-                    .is_some() =>
-            {
-                None
-            }
-            None => current.assignee_agent_id.as_deref(),
-        };
-        let assignee_user_id = if assignee_agent_id.is_some()
-            || input
-                .assignee_group_id
-                .as_ref()
-                .and_then(|id| id.as_ref())
-                .is_some()
-        {
-            None
-        } else {
-            input.assignee_user_id.unwrap_or(current.assignee_user_id)
-        };
-        let assignee_changed = assignee_agent_id != current.assignee_agent_id.as_deref();
-        if assignee_changed
-            || collaboration_group_changed
-            || assignee_user_id != current.assignee_user_id
-        {
-            metadata
-                .as_object_mut()
-                .unwrap()
-                .remove("human_coordination_dispatch");
-            metadata
-                .as_object_mut()
-                .unwrap()
-                .remove("collaboration_group_assignment_key");
+        } else if collaboration_group_changed || assignee_changed || user_changed {
+            record_assignment_change(&mut metadata, current.created_by_user_id, None, None, None);
         }
         let starts_runtime_dispatch = (collaboration_group_changed
             && selected_collaboration_group.is_some())
             || (assignee_changed && assignee_agent_id.is_some());
+        // With no replacement run, a coordination command loses its authority
+        // here. Its reconciler must still see the claim to notify the runtime.
+        let revoke_coordination =
+            !starts_runtime_dispatch && metadata["collaboration_group_assignment_key"].is_string();
+        if assignee_changed || collaboration_group_changed || user_changed {
+            let object = metadata.as_object_mut().unwrap();
+            object.remove("human_coordination_dispatch");
+            object.remove("collaboration_group_assignment_key");
+        }
         if starts_runtime_dispatch {
-            let project = get_item_from(&transaction, project_id, "project")?
-                .ok_or(TaskRuntimeError::ProjectNotFound)?;
+            let project = project()?;
             status = status.map(|status| {
                 project_status::robot_assignment_status(&project.metadata, &status).to_owned()
             });
@@ -840,10 +852,11 @@ impl LocalTaskStore {
                 refresh_runtime_projection_additional_context(&transaction, parent_id)?;
             }
         }
-        if assignee_changed || collaboration_group_changed {
+        if (assignee_changed || collaboration_group_changed) && !revoke_coordination {
             cancel_active_executions(
                 &transaction,
                 task_id,
+                current.priority.as_deref(),
                 "Assignee changed before the run finished",
                 "Stop the active Runtime task before changing its robot assignee",
             )?;
@@ -852,7 +865,7 @@ impl LocalTaskStore {
                     &transaction,
                     CollaborationGroupExecutionInput {
                         item_id: task_id,
-                        project_id,
+                        project: project()?,
                         group,
                         issue_title: title.as_deref().unwrap_or(task_id),
                         issue_description: &description,
@@ -862,34 +875,38 @@ impl LocalTaskStore {
                         payload: input.execution_payload.unwrap_or(Value::Null),
                     },
                 )?;
-            } else if requested_group_id.is_none() {
-                if let Some(agent) = selected_agent.as_ref() {
-                    create_local_execution(
-                        &transaction,
-                        task_id,
-                        project_id,
-                        &agent.id,
-                        agent,
-                        current.priority.as_deref().unwrap_or("none"),
-                        input.execution_payload.unwrap_or(Value::Null),
-                    )?;
-                }
+            } else if let Some(agent) = selected_agent.as_ref() {
+                create_local_execution(
+                    &transaction,
+                    task_id,
+                    project_id,
+                    &agent.id,
+                    agent,
+                    priority.as_deref().unwrap_or("none"),
+                    input.execution_payload.unwrap_or(Value::Null),
+                )?;
             }
         }
         if status_changed {
-            local_automation::on_status_changed(
+            let updated = get_item_from(&transaction, task_id, "task")?
+                .ok_or(TaskRuntimeError::TaskNotFound)?;
+            local_automation::on_task_status_changed(
                 &transaction,
-                task_id,
+                project_record.as_ref(),
+                &updated,
                 current.status.as_deref(),
                 None,
             )?;
         }
         if !added_tags.is_empty() {
-            local_automation::on_event(
+            local_automation::on_project_event(
                 &transaction,
-                project_id,
+                project()?,
                 task_id,
-                local_automation::AutomationEvent::TagsAdded(&added_tags),
+                local_automation::AutomationEvent::TagsAdded {
+                    priority: priority.as_deref().unwrap_or("none"),
+                    added_tags: &added_tags,
+                },
             )?;
         }
         let item =

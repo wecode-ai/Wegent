@@ -1020,21 +1020,41 @@ class ResourceLibraryService:
     ) -> ResourceLibraryInstallList:
         installs: list[ResourceLibraryInstall] = []
         unique_namespaces = list(dict.fromkeys(group_namespaces))
-        effective_roles = get_effective_roles_in_groups(
-            db,
-            current_user.id,
-            unique_namespaces,
-        )
         if resource_type == "skill":
+            memberships = self._group_skill_memberships(
+                db, current_user.id, unique_namespaces
+            )
+            discovery_roles = get_effective_roles_in_groups(
+                db, current_user.id, unique_namespaces, memberships=memberships
+            )
+            binding_roles = get_effective_roles_in_groups(
+                db,
+                current_user.id,
+                unique_namespaces,
+                memberships=[row for row in memberships if row[2] != "namespace"],
+            )
             readable_namespaces = [
                 name
-                for name in unique_namespaces
-                if name in effective_roles
-                and has_permission(effective_roles[name], GroupRole.Reporter)
+                for name, role in discovery_roles.items()
+                if has_permission(role, GroupRole.Reporter)
             ]
             return self._list_group_skill_installs_batch(
-                db, readable_namespaces, current_user, page, limit, keyword
+                db,
+                readable_namespaces,
+                [
+                    name
+                    for name in readable_namespaces
+                    if name in binding_roles
+                    and has_permission(binding_roles[name], GroupRole.Reporter)
+                ],
+                current_user,
+                page,
+                limit,
+                keyword,
             )
+        effective_roles = get_effective_roles_in_groups(
+            db, current_user.id, unique_namespaces
+        )
         for group_namespace in unique_namespaces:
             role = effective_roles.get(group_namespace)
             if role is None or not has_permission(role, GroupRole.Reporter):
@@ -1050,11 +1070,13 @@ class ResourceLibraryService:
         return self._paginate_installs(installs, page=page, limit=limit)
 
     @staticmethod
-    def _group_skill_management_roles(
-        db: Session, user_id: int, namespaces: list[str]
-    ) -> dict[str, GroupRole]:
+    def _group_skill_memberships(
+        db: Session,
+        user_id: int,
+        namespaces: list[str],
+    ) -> list[tuple[str, str, str | None, str | None]]:
         if not namespaces:
-            return {}
+            return []
         ancestors = sorted(
             {
                 "/".join(name.split("/")[:depth])
@@ -1062,20 +1084,15 @@ class ResourceLibraryService:
                 for depth in range(1, name.count("/") + 2)
             }
         )
-        memberships = iter_user_groups_with_roles(
+        return iter_user_groups_with_roles(
             db, user_id, deduplicate=False, group_names=ancestors
-        )
-        return get_effective_roles_in_groups(
-            db,
-            user_id,
-            namespaces,
-            memberships=[row for row in memberships if row[2] != "namespace"],
         )
 
     def _list_group_skill_installs_batch(
         self,
         db: Session,
         namespaces: list[str],
+        binding_namespaces: list[str],
         current_user: User,
         page: int,
         limit: int,
@@ -1083,19 +1100,8 @@ class ResourceLibraryService:
     ) -> ResourceLibraryInstallList:
         if not namespaces:
             return ResourceLibraryInstallList(items=[], total=0, page=page, limit=limit)
-        binding_roles = self._group_skill_management_roles(
-            db, current_user.id, namespaces
-        )
         candidates = self._group_skill_install_candidates(
-            db,
-            namespaces,
-            [
-                name
-                for name in namespaces
-                if name in binding_roles
-                and has_permission(binding_roles[name], GroupRole.Reporter)
-            ],
-            keyword,
+            db, namespaces, binding_namespaces, keyword
         )
         query = db.query(candidates)
         has_keyword = bool(keyword and keyword.strip())
@@ -1127,11 +1133,23 @@ class ResourceLibraryService:
         sources = {
             row.skill_id: by_id[row.skill_id] for row in rows if row.skill_id in by_id
         }
+        source_namespaces = sorted(
+            {skill.namespace for skill in sources.values()} - {"default"}
+        )
+        source_memberships = self._group_skill_memberships(
+            db, current_user.id, source_namespaces
+        )
+        source_roles = get_effective_roles_in_groups(
+            db,
+            current_user.id,
+            source_namespaces,
+            memberships=[row for row in source_memberships if row[2] != "namespace"],
+        )
         default_scope = self._group_default_skill_scope(
-            db, sources.values(), current_user.id
+            sources.values(), current_user.id, source_roles
         )
         actions = self._group_skill_actions(
-            db, sources.values(), current_user, default_scope
+            sources.values(), current_user, default_scope, source_roles
         )
         listings = self._group_skill_install_listings(
             db, sources, current_user.id, default_scope
@@ -1254,7 +1272,7 @@ class ResourceLibraryService:
         return owned.union_all(bound).subquery()
 
     def _group_default_skill_scope(
-        self, db: Session, skills: Iterable[Kind], user_id: int
+        self, skills: Iterable[Kind], user_id: int, roles: dict[str, GroupRole]
     ) -> set[int]:
         direct = set()
         team_sources = {}
@@ -1263,11 +1281,6 @@ class ResourceLibraryService:
                 direct.add(skill.id)
             elif skill.namespace != "default":
                 team_sources[skill.id] = skill.namespace
-        if not team_sources:
-            return direct
-        roles = self._group_skill_management_roles(
-            db, user_id, sorted(set(team_sources.values()))
-        )
         return direct | {
             skill_id
             for skill_id, namespace in team_sources.items()
@@ -1277,18 +1290,12 @@ class ResourceLibraryService:
 
     def _group_skill_actions(
         self,
-        db: Session,
         skills: Iterable[Kind],
         current_user: User,
         default_scope: set[int],
+        roles: dict[str, GroupRole],
     ) -> dict[int, ResourceLibrarySkillActions]:
         is_admin = current_user.role == "admin"
-        namespaces = sorted({skill.namespace for skill in skills} - {"default"})
-        roles = (
-            {}
-            if is_admin
-            else self._group_skill_management_roles(db, current_user.id, namespaces)
-        )
         actions_by_id = {}
         for skill in skills:
             owner = skill.user_id == current_user.id

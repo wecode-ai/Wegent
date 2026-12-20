@@ -6,7 +6,9 @@ use std::collections::HashSet;
 
 use wegent_http_compat::FastApiError;
 use wegent_project_coordination::loop_node_storage;
-use wegent_project_coordination::loop_tasks::loop_repository::{CommentRow, item_comments_query};
+use wegent_project_coordination::loop_tasks::loop_repository::{
+    CommentRow, locked_assignment_comments_query,
+};
 use wegent_project_coordination::loop_tasks::{
     assignment_events::active_events, item_access::assignment_error as internal,
 };
@@ -81,12 +83,12 @@ pub async fn refresh_active_index<T: MysqlTransaction>(
 ) -> MysqlResult<()> {
     let marker = index_id("assignment-index", item_id);
     let comments: Vec<CommentRow> = tx
-        .fetch_all(format!("{} FOR UPDATE", item_comments_query()), (item_id,))
+        .fetch_all(locked_assignment_comments_query(), (item_id,))
         .await?;
     let required = loop_node_storage::required_columns(tx).await?;
     let (marker_insert, assignment_insert) = index_insert_statements(&required);
     tx.execute(
-        "DELETE FROM loop_items WHERE parent_id = ? AND resource_type = 'assignment_index'",
+        "DELETE /*+ JOIN_INDEX(loop_items idx_loop_items_parent_type) */ FROM loop_items WHERE parent_id = ? AND resource_type = 'assignment_index'",
         (item_id,),
     )
     .await?;

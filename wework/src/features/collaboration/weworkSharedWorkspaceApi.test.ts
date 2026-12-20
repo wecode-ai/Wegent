@@ -523,6 +523,11 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
       title: 'Child issue',
       parent_id: null,
     })
+    await api.issues.create('project-1', { title: 'Choose a runner', assignmentPending: true })
+    expect(deliveryApi.createLoopItem).toHaveBeenLastCalledWith('project-1', {
+      title: 'Choose a runner',
+      assignment_pending: true,
+    })
 
     await api.issues.update('issue-1', {
       version: 5,
@@ -1183,7 +1188,20 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
     })
 
     await expect(api.projects.get('project/1')).resolves.toBe(project)
-    expect(client.get).toHaveBeenCalledWith('/v1/cloud-projects/project%2F1', { cache: 'no-store' })
+    expect(client.get).toHaveBeenCalledWith('/v1/cloud-projects/project%2F1', {
+      cache: 'no-store',
+      signal: expect.any(AbortSignal),
+    })
+
+    const cancellation = new AbortController()
+    client.get.mockImplementationOnce(async (_url: string, options?: { signal?: AbortSignal }) => {
+      await Promise.resolve()
+      options?.signal?.throwIfAborted()
+      return project
+    })
+    const pending = api.projects.get('project/1', cancellation.signal)
+    cancellation.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
 
     await expect(
       api.projects.importMessages('project/1', {

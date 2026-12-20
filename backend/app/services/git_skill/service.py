@@ -382,6 +382,11 @@ class GitSkillService:
         if not skill_kind:
             raise HTTPException(status_code=404, detail="Skill not found")
 
+        source = skill_kind.json.get("spec", {}).get("source")
+        saved_location = get_saved_git_location(source)
+        if saved_location and repo_url == sanitize_skill_source(source).get("repo_url"):
+            repo_url = saved_location[0]
+
         return self._update_skill_from_repository_source(
             skill_id=skill_id,
             skill_owner_user_id=skill_owner_user_id,
@@ -716,7 +721,7 @@ class GitSkillService:
                     "id": int(updated_skill.metadata.labels.get("id", 0)),
                     "name": updated_skill.metadata.name,
                     "version": updated_skill.spec.version,
-                    "source": source_info,
+                    "source": sanitize_skill_source(source_info),
                 }
             )
 

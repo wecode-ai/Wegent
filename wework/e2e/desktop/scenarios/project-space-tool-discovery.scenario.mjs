@@ -6,6 +6,7 @@ import {
   selectE2EModel,
 } from '../modules/shared.mjs'
 import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
+import { projectIterationSteps } from '../modules/project-iteration-tools.mjs'
 import { requestJson } from '../modules/collaboration-cloud-story-checks.mjs'
 import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
 import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
@@ -133,6 +134,7 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
         },
         { name: 'get_current_context', args: () => ({}), verify: assertUnbound },
       ]
+      steps.push(...projectIterationSteps(() => space))
       if (target.member) {
         let memberId
         steps.push(
@@ -141,7 +143,10 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
             args: () => ({ ...args(), query: target.member.user_name }),
             verify: value => {
               const matches = value.users.filter(user => user.user_name === target.member.user_name)
-              assert.deepEqual(matches.map(user => user.id), [target.member.id])
+              assert.deepEqual(
+                matches.map(user => user.id),
+                [target.member.id]
+              )
               memberId = matches[0].id
             },
           },

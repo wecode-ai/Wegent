@@ -16,7 +16,10 @@ import { blurE2EWindow, focusE2EWindow } from './e2e-window-focus.js'
 import { setE2EWindowSize } from './e2e-window-size.js'
 import { withDebuggerSession } from './debugger-session.js'
 import { McpDiscoveryNetworkFault } from './e2e-mcp-discovery-fault.js'
-import { controlInlineVisualizationFrame } from './e2e-inline-visualization.js'
+import {
+  controlInlineVisualizationFrame,
+  controlProjectWorkbenchFrame,
+} from './e2e-inline-visualization.js'
 import {
   app,
   BrowserWindow,
@@ -818,6 +821,18 @@ export function createElectronCapabilityRouter(
   router.register('browser.removeRequestHeaderRule', params =>
     browser.removeRequestHeaderRule(stringParam(params, 'id'))
   )
+  router.register('browser.projectPage', async (params, context) => {
+    const { projectPage } = await import('./project-source-browser.js')
+    return projectPage(params, context.principal)
+  })
+  router.register('browser.readProjectTable', async params => {
+    const { readProjectTable } = await import('./project-source-table.js')
+    return readProjectTable(
+      stringParam(params, 'url'),
+      numberParam(params, 'table'),
+      params.headersOnly === true
+    )
+  })
   router.register('browser.createBackgroundPage', params =>
     browser.createBackgroundPage(stringParam(params, 'id'))
   )
@@ -1332,6 +1347,13 @@ export function createElectronCapabilityRouter(
     if (!contents) throw new Error('MCP App host is unavailable')
     mcpDiscoveryFault ??= new McpDiscoveryNetworkFault(contents.session)
     return mcpDiscoveryFault.configure(params.enabled)
+  })
+  router.register('e2e.projectWorkbenchFrame', params => {
+    assertE2EEnabled('Project workbench controls')
+    return controlProjectWorkbenchFrame(
+      e2eHost.captureTarget(optionalStringParam(params, 'windowLabel') ?? 'main'),
+      params
+    )
   })
   router.register('e2e.inlineVisualizationFrame', params =>
     controlInlineVisualizationFrame(

@@ -91,7 +91,7 @@ export function hasIssueComposerDraft(snapshot: IssueComposerSnapshot): boolean 
     snapshot.title.trim() ||
     snapshot.content.trim() ||
     snapshot.tags.length ||
-    snapshot.assigneeUserId ||
+    snapshot.assigneeUserId != null ||
     snapshot.status !== 'inbox' ||
     snapshot.priority !== 'none' ||
     snapshot.stagedAttachments.length

@@ -326,10 +326,10 @@ function InstalledResourceList({
   const [loadedInstalls, setLoadedInstalls] = useState({
     scope: '',
     page: 1,
+    total: 0,
     items: EMPTY_INSTALLS,
   })
   const [page, setPage] = useState(1)
-  const [total, setTotal] = useState(0)
   const [skillBindings, setSkillBindings] = useState<SkillBinding[]>([])
   const [configuringSkill, setConfiguringSkill] = useState<UnifiedSkill | null>(null)
   const [isLoading, setIsLoading] = useState(true)
@@ -351,6 +351,7 @@ function InstalledResourceList({
   ).join('\u0000')
   const scope = JSON.stringify([user?.id, resourceType, isGroupMode, groupNamespacesKey])
   const installs = loadedInstalls.scope === scope ? loadedInstalls.items : EMPTY_INSTALLS
+  const total = loadedInstalls.scope === scope ? loadedInstalls.total : 0
   const installedSkillIds = useMemo(
     () => new Set(installs.map(install => install.installed_reference.skill_id)),
     [installs]
@@ -363,7 +364,7 @@ function InstalledResourceList({
     setIsLoading(true)
     setHasError(false)
     setLoadedInstalls(current =>
-      current.scope === scope ? current : { scope, page: 1, items: EMPTY_INSTALLS }
+      current.scope === scope ? current : { scope, page: 1, total: 0, items: EMPTY_INSTALLS }
     )
 
     try {
@@ -401,7 +402,6 @@ function InstalledResourceList({
       if (requestGeneration === requestGenerationRef.current) {
         const items = Array.isArray(results) ? results : results.items
         if (!Array.isArray(results)) {
-          setTotal(results.total)
           const lastPage = Math.max(1, Math.ceil(results.total / INSTALLS_PAGE_LIMIT))
           if (page > lastPage) {
             setPage(lastPage)
@@ -411,6 +411,7 @@ function InstalledResourceList({
         setLoadedInstalls({
           scope,
           page,
+          total: Array.isArray(results) ? items.length : results.total,
           items: normalizeInstalls(items, requestDefaultChanges.skills),
         })
         if (!isGroupMode) setSkillBindings(bindings)
@@ -440,13 +441,11 @@ function InstalledResourceList({
   useLayoutEffect(() => {
     activeSkillRefresh.current = skillId => {
       if (
-        isGroupMode &&
         resourceType === 'skill' &&
         (skillId === undefined ||
           isLoading ||
           hasError ||
-          groupKeyword ||
-          total > INSTALLS_PAGE_LIMIT ||
+          (paginatesSkills && (groupKeyword || total > INSTALLS_PAGE_LIMIT)) ||
           installedSkillIds.has(skillId))
       ) {
         if (hasError && page !== loadedInstalls.page) {
@@ -464,11 +463,11 @@ function InstalledResourceList({
     groupKeyword,
     hasError,
     installedSkillIds,
-    isGroupMode,
     isLoading,
     loadInstalls,
     loadedInstalls.page,
     page,
+    paginatesSkills,
     resourceType,
     total,
   ])
@@ -485,8 +484,12 @@ function InstalledResourceList({
   }, [installs, keyword, paginatesSkills])
 
   useLayoutEffect(() => {
-    if (!paginatesSkills) return
+    if (resourceType !== 'skill') return
     activeDefaultChange.current = (skillId, enabled) => {
+      if (!paginatesSkills) {
+        void loadInstalls()
+        return
+      }
       if (!enabled) {
         if (configureRequestRef.current?.skillId === skillId) configureRequestRef.current = null
         setConfiguringSkill(current => (current?.id === skillId ? null : current))
@@ -510,7 +513,7 @@ function InstalledResourceList({
     return () => {
       activeDefaultChange.current = null
     }
-  }, [activeDefaultChange, paginatesSkills, scope])
+  }, [activeDefaultChange, loadInstalls, paginatesSkills, resourceType, scope])
 
   const handleUse = (listing: ResourceLibraryListing) => {
     if (listing.resource_type !== 'agent') return
@@ -735,6 +738,7 @@ function InstalledResourceList({
                 install.skill_actions?.can_enable_default &&
                 resourceType === 'skill' && (
                   <Switch
+                    className="relative h-11 w-11 border-0 shadow-none before:absolute before:inset-x-1 before:top-1/2 before:h-5 before:-translate-y-1/2 before:rounded-full data-[state=checked]:bg-transparent data-[state=unchecked]:bg-transparent data-[state=checked]:before:bg-primary data-[state=unchecked]:before:bg-border [&>span]:relative [&>span]:ml-1.5 md:h-5 md:w-9 md:before:inset-x-0 md:[&>span]:ml-0.5"
                     checked={install.inMyDefault}
                     onCheckedChange={enabled =>
                       void toggleSharedSkillDefault(groupSkillId, enabled)

@@ -276,6 +276,7 @@ export function TemplateBindings({
 export function TemplateBindingsDialog({
   document,
   locale,
+  issueRuleDraftOnly,
   candidates,
   currentUserId,
   existingNames = [],
@@ -286,6 +287,7 @@ export function TemplateBindingsDialog({
 }: {
   document: CollaborationTemplate
   locale: CollaborationLocale
+  issueRuleDraftOnly?: boolean
   candidates: TemplateParticipant[]
   currentUserId?: number
   existingNames?: string[]
@@ -411,6 +413,11 @@ export function TemplateBindingsDialog({
       }
     >
       <p className="collaboration-template-muted">{m.existingHint}</p>
+      {issueRuleDraftOnly && document.spec.resources.collaboration.project.taskAssignment && (
+        <p role="status" className="collaboration-template-muted">
+          {m.externalBoardDraft}
+        </p>
+      )}
       <TemplateBindings
         document={document}
         locale={locale}

@@ -1,0 +1,10 @@
+{
+  "revision": "842a63fbd19e",
+  "parents": [
+    "319ab98f54f1",
+    "e58a37b2904c"
+  ],
+  "source": "20261220_842a63fbd19e_merge_skill_search_and_runtime_profiles.py",
+  "upgrade": [],
+  "downgrade": []
+}

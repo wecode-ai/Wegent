@@ -20,7 +20,6 @@ import {
   GitSkillInfo,
   GitImportResponse,
   addSkillToGroups,
-  updateSkillFromGit,
   updateSkillFromGitRepository,
 } from '@/apis/skills'
 import { Button } from '@/components/ui/button'
@@ -631,12 +630,7 @@ export default function SkillUploadModal({
     setGitError(null)
     try {
       const skillId = getSkillId(skill)
-      const useSavedSource =
-        !isPublic && repoUrl === source.repo_url?.trim() && skillPath === source.skill_path?.trim()
-      const update = () =>
-        useSavedSource
-          ? updateSkillFromGit(skillId)
-          : updateSkillFromGitRepository(skillId, repoUrl, skillPath)
+      const update = () => updateSkillFromGitRepository(skillId, repoUrl, skillPath)
       if (await applyGitUpdate(update)) onClose(true, skillId)
     } catch (err) {
       setGitError(err instanceof Error ? err.message : t('skills.failed_update_from_git'))

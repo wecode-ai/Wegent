@@ -43,9 +43,9 @@ export function useCollaborationTemplates() {
           requireScope()
           return apiClient.put<T>(path, body)
         },
-        delete<T>(path: string) {
+        delete<T>(path: string, data: undefined, options: { headers: HeadersInit }) {
           requireScope()
-          return apiClient.delete<T>(path)
+          return apiClient.delete<T>(path, data, options)
         },
       })
       scoped = new CollaborationTemplateStore({
