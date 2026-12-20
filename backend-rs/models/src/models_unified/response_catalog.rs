@@ -41,12 +41,13 @@ pub async fn list_candidates<M: Mysql>(
     user_name: &str,
     shell_type: &str,
 ) -> anyhow::Result<Vec<String>> {
-    let (sql, args) = catalog_query(user_id, user_name, shell_type);
-    let rows: Vec<ModelCandidate> = mysql.fetch_all(sql, args).await?;
-    Ok(candidate_names(rows, shell_type))
+    let rows: Vec<ModelCandidate> = mysql
+        .fetch_all(catalog_query(shell_type), (user_id, user_id.to_string()))
+        .await?;
+    Ok(candidate_names(rows, user_name, shell_type))
 }
 
-fn candidate_names(rows: Vec<ModelCandidate>, shell_type: &str) -> Vec<String> {
+fn candidate_names(rows: Vec<ModelCandidate>, user_name: &str, shell_type: &str) -> Vec<String> {
     rows.into_iter()
         .filter(|row| !row.name.is_empty() && !row.name.contains('#'))
         .filter_map(|row| {
@@ -59,24 +60,34 @@ fn candidate_names(rows: Vec<ModelCandidate>, shell_type: &str) -> Vec<String> {
                 return None;
             }
             let model = extract_model_info(&row.model.0);
-            matches_shell(&model, shell_type).then_some(row.name)
+            (matches_shell(&model, shell_type) && allowlist_matches(&row.model.0, user_name))
+                .then_some(row.name)
         })
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
 }
 
-fn catalog_query(user_id: i32, user_name: &str, shell_type: &str) -> (String, Vec<String>) {
+fn allowlist_matches(candidate: &Value, user_name: &str) -> bool {
+    match &candidate["allowedUsers"] {
+        Value::Null => true,
+        Value::Array(names) if !user_name.is_empty() => names
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|name| name.trim() == user_name),
+        _ => false,
+    }
+}
+
+fn catalog_query(shell_type: &str) -> String {
     let active = "kinds.kind = 'Model' AND kinds.is_active = 1";
     let incompatible = match shell_type {
         "Codex" => "<> 'llm'",
         "Chat" => "= 'decision'",
         _ => "IN ('decision', 'image', 'video')",
     };
-    // Put the category guard inside CASE so rejected rows never evaluate the allowlist.
-    let eligible =
-        format!("CASE WHEN {MODEL_CATEGORY} {incompatible} THEN FALSE ELSE {CALLER_ALLOWLIST} END");
-    let mut sql = format!(
+    let eligible = format!("NOT ({MODEL_CATEGORY} {incompatible})");
+    format!(
         "SELECT kinds.name, {MODEL_METADATA} AS model FROM kinds \
          WHERE {active} AND kinds.namespace = 'default' AND kinds.user_id = ? \
          AND {eligible} \
@@ -86,29 +97,26 @@ fn catalog_query(user_id: i32, user_name: &str, shell_type: &str) -> (String, Ve
              GROUP BY CAST(kinds.name AS BINARY) \
          ) AS public_model INNER JOIN kinds ON kinds.id = public_model.id \
          WHERE NOT (JSON_EXTRACT(kinds.json, '$.spec.isVisible') <=> CAST('false' AS JSON)) \
-         AND {eligible}"
-    );
-    let mut args = vec![
-        user_id.to_string(),
-        user_name.to_owned(),
-        user_name.to_owned(),
-    ];
-    let shared = format!(
-        " UNION ALL SELECT kinds.name, {MODEL_METADATA} AS model FROM resource_members AS member \
+         AND {eligible} \
+         UNION ALL SELECT kinds.name, {MODEL_METADATA} AS model FROM resource_members AS member \
          USE INDEX (idx_resource_members_entity_lookup, idx_resource_members_resource_status) \
          INNER JOIN kinds ON kinds.id = member.resource_id \
          WHERE {active} AND kinds.user_id != 0 AND member.resource_type = 'Model' \
-         AND member.status = 'approved'"
-    );
-    sql.push_str(&format!(
-        "{shared} AND member.entity_type = 'user' AND member.entity_id = ? AND {eligible}"
-    ));
-    args.extend([user_id.to_string(), user_name.to_owned()]);
-    (sql, args)
+         AND member.status = 'approved' \
+         AND member.entity_type = 'user' AND member.entity_id = ? AND {eligible}"
+    )
 }
 
-// Project compatibility metadata only. Provider credentials and the allowlist stay in MySQL.
-const MODEL_METADATA: &str = "JSON_OBJECT('spec', JSON_OBJECT(
+// Project metadata and active allowlists only. Null means disabled; an empty list denies access.
+const MODEL_METADATA: &str = "JSON_OBJECT(
+    'allowedUsers', CASE
+        WHEN JSON_EXTRACT(kinds.json, '$.spec.allowedUsersEnabled') <=> CAST('true' AS JSON)
+            THEN CASE WHEN JSON_TYPE(JSON_EXTRACT(kinds.json, '$.spec.allowedUsers')) = 'ARRAY'
+                THEN JSON_EXTRACT(kinds.json, '$.spec.allowedUsers')
+                ELSE JSON_ARRAY() END
+        ELSE CAST('null' AS JSON)
+    END,
+    'spec', JSON_OBJECT(
     'modelType', JSON_EXTRACT(kinds.json, '$.spec.modelType'),
     'protocol', JSON_EXTRACT(kinds.json, '$.spec.protocol'),
     'apiFormat', JSON_EXTRACT(kinds.json, '$.spec.apiFormat'),
@@ -129,23 +137,6 @@ const MODEL_CATEGORY: &str = "CAST(CASE
         THEN JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.spec.modelConfig.modelType'))
     ELSE 'llm'
 END AS BINARY)";
-
-const CALLER_ALLOWLIST: &str = "(
-    CASE WHEN JSON_EXTRACT(kinds.json, '$.spec.allowedUsersEnabled') <=> CAST('true' AS JSON)
-    THEN EXISTS (
-        SELECT 1 FROM JSON_TABLE(
-            CASE WHEN JSON_TYPE(JSON_EXTRACT(kinds.json, '$.spec.allowedUsers')) = 'ARRAY'
-                THEN JSON_EXTRACT(kinds.json, '$.spec.allowedUsers')
-                ELSE JSON_ARRAY() END,
-            '$[*]' COLUMNS(position FOR ORDINALITY)
-        ) AS allowed_user
-        WHERE JSON_TYPE(JSON_EXTRACT(kinds.json, CONCAT('$.spec.allowedUsers[', allowed_user.position - 1, ']'))) = 'STRING'
-          AND CAST(NULLIF(REGEXP_REPLACE(
-              JSON_UNQUOTE(JSON_EXTRACT(kinds.json, CONCAT('$.spec.allowedUsers[', allowed_user.position - 1, ']'))),
-              '^[[:space:]]+|[[:space:]]+$', ''
-          ), '') AS BINARY) = CAST(? AS BINARY)
-    ) ELSE TRUE END
-)";
 
 #[cfg(test)]
 mod tests {
@@ -176,16 +167,16 @@ mod tests {
             ]
         };
         assert_eq!(
-            candidate_names(models(), "Codex"),
+            candidate_names(models(), "alice", "Codex"),
             ["chat-completions", "responses"]
         );
         assert_eq!(
-            candidate_names(models(), "ClaudeCode"),
+            candidate_names(models(), "alice", "ClaudeCode"),
             ["claude", "responses", "speech", "transcription", "vectors"]
         );
-        assert!(candidate_names(Vec::new(), "Codex").is_empty());
+        assert!(candidate_names(Vec::new(), "alice", "Codex").is_empty());
         assert!(
-            candidate_names(models(), "Chat")
+            candidate_names(models(), "alice", "Chat")
                 .iter()
                 .any(|name| name == "image")
         );
@@ -209,6 +200,28 @@ mod tests {
                 }}),
             ),
         ];
-        assert_eq!(candidate_names(rows, "Codex"), ["default-llm"]);
+        assert_eq!(candidate_names(rows, "alice", "Codex"), ["default-llm"]);
+    }
+
+    #[test]
+    fn candidates_require_exact_caller_membership_when_allowlisted() {
+        let model = |name: &str, allowed_users| ModelCandidate {
+            name: name.to_owned(),
+            model: Json(json!({
+                "spec": {"modelConfig": {"env": {"model": "openai"}}},
+                "allowedUsers": allowed_users,
+            })),
+        };
+        let rows = vec![
+            model("unrestricted", Value::Null),
+            model("allowed", json!([42, null, " alice "])),
+            model("wrong-case", json!(["Alice"])),
+            model("empty", json!([])),
+            model("malformed", json!("alice")),
+        ];
+        assert_eq!(
+            candidate_names(rows, "alice", "Codex"),
+            ["allowed", "unrestricted"]
+        );
     }
 }
