@@ -550,7 +550,7 @@ class DockerExecutor(Executor):
         container_id = binding.get("container_id")
         if not container_id:
             return None
-        running = self._inspect_owned_sandbox_running(
+        running = self.inspect_owned_sandbox_running(
             task_id, executor_name, container_id
         )
         return (container_id, running) if running is not None else None
@@ -559,11 +559,11 @@ class DockerExecutor(Executor):
         self, task_id: int, executor_name: str, container_id: str
     ) -> bool:
         return (
-            self._inspect_owned_sandbox_running(task_id, executor_name, container_id)
+            self.inspect_owned_sandbox_running(task_id, executor_name, container_id)
             is True
         )
 
-    def _inspect_owned_sandbox_running(
+    def inspect_owned_sandbox_running(
         self, task_id: int, executor_name: str, container_id: str
     ) -> Optional[bool]:
         """Return the running state of the verified container, or None if unmatched."""

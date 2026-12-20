@@ -184,7 +184,7 @@ async def test_gc_retries_absent_docker_metadata_cleanup_on_real_redis(
         sandbox_manager.ExecutorDispatcher, "get_executor"
     ).return_value
     executor.get_container_status.return_value = {"status": "not_found"}
-    executor.verify_started_sandbox.return_value = False
+    executor.inspect_owned_sandbox_running.return_value = None
     executor.task_containers_absent.return_value = True
     archive = mocker.patch.object(
         sandbox_manager.SandboxManager,
@@ -239,6 +239,11 @@ async def test_gc_retries_absent_docker_metadata_cleanup_on_real_redis(
         "delete_retry",
         "binding_lost_absent",
         "binding_lost_running",
+        "stopped_disabled",
+        "stopped_within_grace",
+        "stopped_archive_failed",
+        "stopped_binding_replaced",
+        "stopped_wrong_owner",
     ],
 )
 async def test_gc_archives_the_verified_runtime_after_interrupted_startup(
@@ -259,7 +264,11 @@ async def test_gc_archives_the_verified_runtime_after_interrupted_startup(
     sandbox = Sandbox.create(
         "ClaudeCode", 100, "gc-test", metadata={"task_id": task_id}
     )
-    sandbox.last_activity_at = time.time() - manager._config.timeout.redis_ttl - 1
+    stopped = case.startswith("stopped_")
+    beyond_grace = stopped and case != "stopped_within_grace"
+    sandbox.last_activity_at = (
+        time.time() - (4 if beyond_grace else 1) * manager._config.timeout.redis_ttl - 1
+    )
     assert repository.save_sandbox(sandbox)
     client.zadd(index, {str(task_id): sandbox.last_activity_at})
     assert repository.save_executor_binding(
@@ -273,12 +282,14 @@ async def test_gc_archives_the_verified_runtime_after_interrupted_startup(
     mocker.patch.object(sandbox_manager, "EXECUTOR_DISPATCHER_MODE", "docker")
     mocker.patch.object(sandbox_manager, "TASK_API_DOMAIN", "http://archive.test")
     executor = object.__new__(docker_executor.DockerExecutor)
-    owner = "other-owner" if case == "wrong_owner" else docker_executor.CONTAINER_OWNER
+    wrong_owner = case in {"wrong_owner", "stopped_wrong_owner"}
+    owner = "other-owner" if wrong_owner else docker_executor.CONTAINER_OWNER
+    running = "false" if stopped else "true"
     executor.subprocess = SimpleNamespace(
         run=mocker.Mock(
             return_value=SimpleNamespace(
                 returncode=0,
-                stdout=f"{container_id} /{real_name} true {owner} {task_id} sandbox",
+                stdout=f"{container_id} /{real_name} {running} {owner} {task_id} sandbox",
             )
         )
     )
@@ -286,7 +297,9 @@ async def test_gc_archives_the_verified_runtime_after_interrupted_startup(
         sandbox_manager.ExecutorDispatcher, "get_executor", return_value=executor
     )
     status_probe = mocker.patch.object(
-        executor, "get_container_status", return_value={"status": "running"}
+        executor,
+        "get_container_status",
+        return_value={"status": "exited" if stopped else "running"},
     )
     retry = case == "delete_retry" or case.startswith("binding_lost")
     delete = mocker.patch.object(
@@ -299,10 +312,22 @@ async def test_gc_archives_the_verified_runtime_after_interrupted_startup(
         ),
     )
 
+    if case == "stopped_disabled":
+
+        def delete_without_archive(archived_id: str) -> dict[str, str]:
+            assert archived_id == container_id
+            checkpoint = repository.load_sandbox(str(task_id))
+            assert checkpoint is not None and checkpoint.cleanup_archive is None
+            return {"status": "success"}
+
+        delete.side_effect = delete_without_archive
+
     def archive(request: httpx.Request) -> httpx.Response:
         assert json.loads(request.content)["executor_name"] == container_id
         delete.assert_not_called()
-        if case == "binding_replaced":
+        if case == "stopped_archive_failed":
+            return httpx.Response(500, json={"detail": "Failed to archive sandbox"})
+        if case in {"binding_replaced", "stopped_binding_replaced"}:
             assert repository.save_executor_binding(
                 task_id,
                 real_name,
@@ -310,11 +335,13 @@ async def test_gc_archives_the_verified_runtime_after_interrupted_startup(
                 callback_token="c" * 64,
                 container_id="d" * 64,
             )
+        if stopped:
+            return httpx.Response(409, json={"detail": "workspace_archive_disabled"})
         return httpx.Response(
             200, json={"success": True, "archive": {"storageKey": "backup"}}
         )
 
-    if case != "wrong_owner":
+    if not wrong_owner:
         httpx_mock.add_callback(
             archive,
             method="POST",
@@ -322,14 +349,19 @@ async def test_gc_archives_the_verified_runtime_after_interrupted_startup(
         )
     try:
         await manager._terminate_expired_sandbox(str(task_id))
-        if case in {"wrong_owner", "binding_replaced"}:
+        if wrong_owner or case in {
+            "binding_replaced",
+            "stopped_binding_replaced",
+            "stopped_within_grace",
+            "stopped_archive_failed",
+        }:
             delete.assert_not_called()
             retained = repository.load_sandbox(str(task_id))
             assert (
                 retained is not None
                 and retained.container_name == sandbox.container_name
             )
-            assert len(httpx_mock.get_requests()) == (0 if case == "wrong_owner" else 1)
+            assert len(httpx_mock.get_requests()) == (0 if wrong_owner else 1)
         else:
             if retry:
                 retained = repository.load_sandbox(str(task_id))

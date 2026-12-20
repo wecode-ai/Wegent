@@ -84,6 +84,7 @@ SANDBOX_READY_INTERVAL = float(os.getenv("SANDBOX_READY_INTERVAL", "1"))
 SANDBOX_TASK_LOCK_TTL = int(os.getenv("SANDBOX_TASK_LOCK_TTL", "60"))
 SANDBOX_GC_LOCK_TTL = 300
 _ABSENT_DOCKER_CONTAINER_ID = "absent_docker_container_id"
+# Keep the persisted key used by existing in-progress Docker cleanups.
 _ARCHIVED_DOCKER_CONTAINER_ID = "archived_docker_container_id"
 SANDBOX_TASK_LOCK_WAIT_TIMEOUT = float(
     os.getenv("SANDBOX_TASK_LOCK_WAIT_TIMEOUT", "80")
@@ -3057,7 +3058,11 @@ class SandboxManager(metaclass=SingletonMeta):
         return True
 
     def _recover_docker_archive_runtime(
-        self, sandbox: Sandbox, expected: _VerifiedDockerRuntime | None = None
+        self,
+        sandbox: Sandbox,
+        expected: _VerifiedDockerRuntime | None = None,
+        *,
+        allow_stopped: bool = False,
     ) -> _VerifiedDockerRuntime | None:
         try:
             task_id = int(sandbox.sandbox_id)
@@ -3075,7 +3080,10 @@ class SandboxManager(metaclass=SingletonMeta):
                 if expected is not None and runtime != expected:
                     return None
                 executor = ExecutorDispatcher.get_executor("docker")
-                if executor.verify_started_sandbox(task_id, name, container_id) is True:
+                running = executor.inspect_owned_sandbox_running(
+                    task_id, name, container_id
+                )
+                if running is True or (allow_stopped and running is False):
                     return runtime
         except (RedisError, ValueError, OSError, subprocess.SubprocessError):
             logger.warning(
@@ -3095,7 +3103,12 @@ class SandboxManager(metaclass=SingletonMeta):
         # runtime still owns the scoped binding before authorizing deletion.
         if (
             lease.lost.is_set()
-            or self._recover_docker_archive_runtime(sandbox, expected=runtime) is None
+            or self._recover_docker_archive_runtime(
+                sandbox,
+                expected=runtime,
+                allow_stopped=archive is _SandboxArchiveOutcome.DISABLED,
+            )
+            is None
         ):
             return None
         activity = self._repository.get_sandbox_activity_score(sandbox.sandbox_id)
@@ -3104,7 +3117,9 @@ class SandboxManager(metaclass=SingletonMeta):
         current = replace(
             sandbox,
             container_name=runtime.container_name,
-            cleanup_archive=archive.name,
+            cleanup_archive=(
+                None if archive is _SandboxArchiveOutcome.DISABLED else archive.name
+            ),
             metadata={
                 **sandbox.metadata,
                 _ARCHIVED_DOCKER_CONTAINER_ID: runtime.container_id,
@@ -3128,7 +3143,8 @@ class SandboxManager(metaclass=SingletonMeta):
         task bound to a missing executor and made every follow-up unrecoverable.
         Archiving is retried on each GC run; a sandbox idle far past the TTL is
         still deleted so a broken archive cannot pin Pods forever. Docker
-        workspaces survive the grace period unless the runtime is absent.
+        workspaces survive the grace period unless the runtime is absent or
+        the backend explicitly disabled archiving.
         """
         idle_seconds = time.time() - (sandbox.last_activity_at or 0)
         grace_seconds = self._config.timeout.redis_ttl * 3
@@ -3149,7 +3165,7 @@ class SandboxManager(metaclass=SingletonMeta):
             == Sandbox.provisional_container_name(sandbox.sandbox_id, sandbox.user_name)
         ):
             runtime = await asyncio.to_thread(
-                self._recover_docker_archive_runtime, sandbox
+                self._recover_docker_archive_runtime, sandbox, allow_stopped=True
             )
             archive = (
                 await self._archive_sandbox_before_cleanup(
@@ -3185,6 +3201,10 @@ class SandboxManager(metaclass=SingletonMeta):
                 return probe
             retained = probe
         if idle_seconds >= grace_seconds and not retained:
+            if archive is _SandboxArchiveOutcome.DISABLED and runtime is not None:
+                # Pin deletion to the verified ID without recording a backup.
+                sandbox.cleanup_archive = archive.name
+                return runtime
             logger.error(
                 "[SandboxManager] Workspace archive failed for sandbox %s after "
                 "%.0fs idle; terminating anyway to avoid pinning the Pod",
