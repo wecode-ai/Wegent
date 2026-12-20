@@ -1,5 +1,5 @@
 {
-  "revision": "d72be4c081af",
+  "revision": "319ab98f54f1",
   "tables": [
     {
       "table": "background_executions",
@@ -34,6 +34,26 @@
         "CREATE INDEX ix_kinds_kind ON kinds (kind)",
         "CREATE INDEX ix_kinds_kind_ns_active ON kinds (kind, namespace, is_active)",
         "CREATE INDEX ix_kinds_user_kind_ns_active ON kinds (user_id, kind, namespace, is_active)"
+      ]
+    },
+    {
+      "table": "skill_search_documents",
+      "statements": [
+        "CREATE TABLE skill_search_documents (\n\tskill_id INTEGER NOT NULL, \n\tsearch_text LONGTEXT NOT NULL, \n\tPRIMARY KEY (skill_id), \n\tFOREIGN KEY(skill_id) REFERENCES kinds (id) ON DELETE CASCADE\n)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_bin"
+      ]
+    },
+    {
+      "table": "skill_search_prefixes",
+      "statements": [
+        "CREATE TABLE skill_search_prefixes (\n\tprefix VARBINARY(48) NOT NULL, \n\tskill_id INTEGER NOT NULL, \n\tPRIMARY KEY (prefix, skill_id), \n\tFOREIGN KEY(skill_id) REFERENCES skill_search_documents (skill_id) ON DELETE CASCADE\n)ENGINE=InnoDB",
+        "CREATE INDEX ix_skill_search_prefixes_skill ON skill_search_prefixes (skill_id)"
+      ]
+    },
+    {
+      "table": "skill_search_bindings",
+      "statements": [
+        "CREATE TABLE skill_search_bindings (\n\tbinding_id INTEGER NOT NULL, \n\tskill_id INTEGER NOT NULL, \n\tPRIMARY KEY (binding_id), \n\tFOREIGN KEY(binding_id) REFERENCES kinds (id) ON DELETE CASCADE\n)ENGINE=InnoDB",
+        "CREATE INDEX ix_skill_search_bindings_skill_id ON skill_search_bindings (skill_id)"
       ]
     },
     {

@@ -700,6 +700,7 @@ describe('InstalledResources', () => {
     render(<InstalledResources resourceType="skill" groupNamespaces={[]} />)
 
     expect(await screen.findByTestId('installed-resources-empty')).toHaveTextContent('暂无资源')
+    expect(screen.getByTestId('team-skill-resources-empty')).toBeVisible()
     expect(mockedListGroupInstallsBatch).not.toHaveBeenCalled()
     expect(mockedListMyInstalls).not.toHaveBeenCalled()
   })
@@ -770,6 +771,7 @@ describe('InstalledResources', () => {
       const list = <InstalledResources resourceType="skill" groupNamespaces={['engineering']} />
       const { rerender } = render(list)
       expect(screen.getByTestId('installed-resources-loading')).toBeVisible()
+      expect(screen.getByTestId('team-skill-resources-loading')).toBeVisible()
       expect(mockedListGroupInstallsBatch).not.toHaveBeenCalled()
 
       mockUserId = 1

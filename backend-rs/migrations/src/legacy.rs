@@ -102,5 +102,8 @@ pub async fn execute(
             }
         }
     }
+    if revision.revision == "319ab98f54f1" && !down {
+        super::skill_search::backfill(tx).await?;
+    }
     Ok(())
 }

@@ -25,7 +25,6 @@ from sqlalchemy import (
     cast,
     func,
     literal,
-    literal_column,
     or_,
     select,
 )
@@ -38,6 +37,7 @@ from app.models.marketplace_resource import MarketplaceResource
 from app.models.namespace import Namespace
 from app.models.resource_member import MemberStatus, ResourceMember
 from app.models.share_link import ResourceType
+from app.models.skill_search import PREFIX_LENGTH, bindings, documents, prefixes
 from app.models.user import User
 from app.schemas.base_role import BaseRole, has_permission
 from app.schemas.namespace import GroupRole
@@ -107,45 +107,53 @@ def _escape_sql_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _group_skill_search_text(db: Session):
-    spec = Kind.json["spec"]
-    display_name = func.coalesce(
-        case(
-            (
-                Kind.user_id != 0,
-                func.nullif(spec["capability"]["displayName"].as_string(), ""),
-            ),
-        ),
-        func.nullif(spec["displayName"].as_string(), ""),
-        func.nullif(Kind.json["metadata"]["displayName"].as_string(), ""),
-        Kind.name,
+def _group_skill_search_matches(keyword: str, is_mysql: bool):
+    # UTF-8 never ends in 0xff. Incrementing the final byte gives the exclusive
+    # upper bound for every indexed suffix starting with this prefix.
+    prefix = keyword[:PREFIX_LENGTH].encode()
+    upper = prefix[:-1] + bytes([prefix[-1] + 1])
+    low_key = func.unhex(prefix.hex()) if is_mysql else prefix
+    high_key = func.unhex(upper.hex()) if is_mysql else upper
+    matches = select(prefixes.c.skill_id).where(
+        prefixes.c.prefix >= low_key, prefixes.c.prefix < high_key
     )
-    if db.get_bind().dialect.name == "mysql":
-        tags = literal_column(
-            "(SELECT GROUP_CONCAT(tag.value ORDER BY tag.position SEPARATOR ' ') "
-            "FROM JSON_TABLE(CASE WHEN JSON_TYPE(JSON_EXTRACT(kinds.json, '$.spec.tags')) "
-            "= 'ARRAY' THEN JSON_EXTRACT(kinds.json, '$.spec.tags') "
-            "ELSE JSON_ARRAY() END, '$[*]' COLUMNS ("
-            "position FOR ORDINALITY, value LONGTEXT PATH '$')) AS tag)"
+    if len(keyword) > PREFIX_LENGTH:
+        matches = matches.join(documents, documents.c.skill_id == prefixes.c.skill_id)
+        exact = func.unhex(keyword.encode().hex()) if is_mysql else keyword.encode()
+        matches = matches.where(
+            func.instr(cast(documents.c.search_text, LargeBinary), exact) > 0
         )
+    # The semijoin can begin with the team index for a narrow scope and a
+    # common prefix, or with the prefix index when the keyword is selective.
+    return matches
+
+
+def _group_skill_binding_source(binding, is_mysql: bool):
+    spec = binding.json["spec"]
+    ref = spec["skillRef"]
+    source_key = func.trim(
+        func.coalesce(ref["skillId"].as_string(), ref["skill_id"].as_string())
+    )
+    source_path = case(
+        (ref["skillId"].as_string().is_not(None), "$.spec.skillRef.skillId"),
+        else_="$.spec.skillRef.skill_id",
+    )
+    # Older bindings can contain fractional JSON numbers but not decimal strings.
+    if is_mysql:
+        source_type = func.json_type(func.json_extract(binding.json, source_path))
+        fractional = source_type.in_(("DOUBLE", "DECIMAL"))
+        truncated = cast(func.truncate(source_key, 0), Integer)
     else:
-        tag_array = case(
-            (
-                func.json_type(Kind.json, "$.spec.tags") == "array",
-                func.json_extract(Kind.json, "$.spec.tags"),
-            ),
-            else_="[]",
-        )
-        tag = func.json_each(tag_array).table_valued("key", "value")
-        tags = (
-            select(func.group_concat(tag.c.value, " "))
-            .correlate(Kind)
-            .scalar_subquery()
-        )
-    text = Kind.name + literal(" ") + cast(display_name, String)
-    for field in (spec["description"].as_string(), spec["author"].as_string(), tags):
-        text = text + func.coalesce(literal(" ") + cast(field, String), "")
-    return text
+        fractional = func.json_type(binding.json, source_path) == "real"
+        truncated = cast(cast(source_key, Float), Integer)
+    source_id = case((fractional, truncated), else_=cast(source_key, Integer))
+    valid = (
+        cast(spec["targetType"].as_string(), LargeBinary) == b"group",
+        cast(spec["targetId"].as_string(), LargeBinary)
+        == cast(binding.namespace, LargeBinary),
+        or_(fractional, source_key.regexp_match("^[+]?[0-9]+$")),
+    )
+    return source_id, valid
 
 
 def _marketplace_config(source: Kind) -> dict[str, Any]:
@@ -1091,17 +1099,11 @@ class ResourceLibraryService:
         )
         query = db.query(candidates)
         has_keyword = bool(keyword and keyword.strip())
-        # Search expands tags for every matching candidate. Count the same result
-        # set as the page instead of repeating that work in a separate query.
+        # Count the matched result set in the page query.
         page_query = query
         count_query = db.query(func.count()).select_from(candidates)
         if has_keyword:
             page_query = query.add_columns(func.count().over().label("search_total"))
-            # MySQL otherwise defaults to 1024 bytes for GROUP_CONCAT, hiding
-            # trailing tags on older skills. This setting is local to the statement.
-            hint = "/*+ SET_VAR(group_concat_max_len=4294967295) */"
-            page_query = page_query.prefix_with(hint, dialect="mysql")
-            count_query = count_query.prefix_with(hint, dialect="mysql")
         total = 0 if has_keyword else count_query.scalar()
         rows = (
             page_query.order_by(
@@ -1177,12 +1179,6 @@ class ResourceLibraryService:
             )
 
         normalized_keyword = (keyword or "").strip().lower()
-        if normalized_keyword:
-            pattern = f"%{_escape_sql_like(normalized_keyword)}%"
-            visible = visible & func.lower(_group_skill_search_text(db)).like(
-                pattern, escape="\\"
-            )
-
         owned = db.query(
             Kind.id.label("install_id"),
             Kind.id.label("skill_id"),
@@ -1193,28 +1189,20 @@ class ResourceLibraryService:
             Kind.namespace.in_(namespaces),
             visible,
         )
+        if normalized_keyword:
+            matches = _group_skill_search_matches(normalized_keyword, is_mysql)
+            return self._searched_group_skill_candidates(
+                db,
+                owned.filter(Kind.id.in_(matches)),
+                matches,
+                binding_namespaces,
+                visible,
+                is_mysql,
+            )
         if not binding_namespaces:
             return owned.subquery()
         binding = aliased(Kind)
-        spec = binding.json["spec"]
-        ref = spec["skillRef"]
-        source_key = func.trim(
-            func.coalesce(ref["skillId"].as_string(), ref["skill_id"].as_string())
-        )
-        source_path = case(
-            (ref["skillId"].as_string().is_not(None), "$.spec.skillRef.skillId"),
-            else_="$.spec.skillRef.skill_id",
-        )
-        # Old bindings can contain a JSON number with a fractional part.
-        # Do not interpret JSON strings containing decimals as IDs.
-        if is_mysql:
-            source_type = func.json_type(func.json_extract(binding.json, source_path))
-            fractional = source_type.in_(("DOUBLE", "DECIMAL"))
-            truncated = cast(func.truncate(source_key, 0), Integer)
-        else:
-            fractional = func.json_type(binding.json, source_path) == "real"
-            truncated = cast(cast(source_key, Float), Integer)
-        source_id = case((fractional, truncated), else_=cast(source_key, Integer))
+        source_id, valid = _group_skill_binding_source(binding, is_mysql)
         bound = (
             db.query(binding.id, Kind.id, binding.updated_at)
             .select_from(binding)
@@ -1223,14 +1211,44 @@ class ResourceLibraryService:
                 binding.kind == SKILL_BINDING_KIND,
                 binding.is_active.is_(True),
                 binding.namespace.in_(binding_namespaces),
-                cast(spec["targetType"].as_string(), LargeBinary) == b"group",
-                cast(spec["targetId"].as_string(), LargeBinary)
-                == cast(binding.namespace, LargeBinary),
-                or_(fractional, source_key.regexp_match("^[+]?[0-9]+$")),
+                *valid,
                 Kind.kind == "Skill",
                 Kind.is_active.is_(True),
                 visible,
                 Kind.namespace != binding.namespace,
+            )
+        )
+        return owned.union_all(bound).subquery()
+
+    def _searched_group_skill_candidates(
+        self,
+        db: Session,
+        owned,
+        matches,
+        binding_namespaces: list[str],
+        visible,
+        is_mysql: bool,
+    ) -> Subquery:
+        if not binding_namespaces:
+            return owned.subquery()
+        binding = aliased(Kind)
+        source_id, valid = _group_skill_binding_source(binding, is_mysql)
+        bound = (
+            db.query(binding.id, Kind.id, binding.updated_at)
+            .select_from(binding)
+            .join(bindings, bindings.c.binding_id == binding.id)
+            .join(Kind, Kind.id == bindings.c.skill_id)
+            .filter(
+                binding.kind == SKILL_BINDING_KIND,
+                binding.is_active.is_(True),
+                binding.namespace.in_(binding_namespaces),
+                source_id == Kind.id,
+                *valid,
+                Kind.kind == "Skill",
+                Kind.is_active.is_(True),
+                Kind.id.in_(matches),
+                Kind.namespace != binding.namespace,
+                visible,
             )
         )
         return owned.union_all(bound).subquery()

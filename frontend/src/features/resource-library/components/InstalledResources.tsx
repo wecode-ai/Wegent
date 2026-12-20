@@ -621,7 +621,7 @@ function InstalledResourceList({
   }
 
   if ((isLoading || loadedInstalls.scope !== scope) && filteredInstalls.length === 0) {
-    return (
+    const skeleton = (
       <div
         className={getResourceGridClassName(true)}
         aria-label={t('states.loading')}
@@ -631,6 +631,11 @@ function InstalledResourceList({
           <Skeleton key={index} className="h-[180px] rounded-lg" />
         ))}
       </div>
+    )
+    return paginatesSkills ? (
+      <div data-testid="team-skill-resources-loading">{skeleton}</div>
+    ) : (
+      skeleton
     )
   }
 
@@ -655,7 +660,7 @@ function InstalledResourceList({
 
   if (filteredInstalls.length === 0) {
     if (retry) return retry
-    return (
+    const empty = (
       <div
         className="flex min-h-[260px] items-center justify-center rounded-lg border border-border bg-surface p-6 text-sm text-text-secondary"
         data-testid="installed-resources-empty"
@@ -663,6 +668,7 @@ function InstalledResourceList({
         {t('states.empty')}
       </div>
     )
+    return paginatesSkills ? <div data-testid="team-skill-resources-empty">{empty}</div> : empty
   }
 
   return (
