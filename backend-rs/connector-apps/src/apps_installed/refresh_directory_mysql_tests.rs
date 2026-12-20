@@ -107,8 +107,19 @@ async fn http_refresh_replaces_cached_definitions_and_preserves_the_grant() {
     let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS").unwrap();
     assert!(address.starts_with("127.0.0.1:"));
     let (admin, mysql, name) = connect(&address).await;
+    let (replica_admin, replica, replica_name) = connect(&address).await;
+    let database_url = |schema: &str| format!("mysql://root@{address}/{schema}?ssl-mode=disabled");
+    let split = MysqlService::connect_read_write_with_options(
+        &database_url(&name),
+        &database_url(&replica_name),
+        Default::default(),
+    )
+    .await
+    .unwrap();
     let result = tokio::spawn({
         let mysql = mysql.clone();
+        let split = split.clone();
+        let snapshot = format!("INSERT INTO {replica_name}.kinds SELECT * FROM kinds");
         async move {
             seed_current_grant(&mysql).await;
             mysql
@@ -149,7 +160,8 @@ async fn http_refresh_replaces_cached_definitions_and_preserves_the_grant() {
                 (SLUG, crate::json_compat::python_json_value(&document)),
             ).await.unwrap();
 
-            let response = super::super::refresh_endpoint::refresh_for(&mysql, &user(), SLUG)
+            mysql.execute(snapshot, ()).await.unwrap();
+            let response = super::super::refresh_endpoint::refresh_for(&split, &user(), SLUG)
                 .await.unwrap();
             assert_eq!(response.status, "connected");
             assert_eq!(response.tool_count, 1);
@@ -165,7 +177,9 @@ async fn http_refresh_replaces_cached_definitions_and_preserves_the_grant() {
             );
         }
     }).await;
+    split.close().await;
     disconnect(admin, mysql, &name).await;
+    disconnect(replica_admin, replica, &replica_name).await;
     result.unwrap();
 }
 

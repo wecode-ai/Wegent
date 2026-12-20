@@ -6,6 +6,68 @@ use super::*;
 
 #[tokio::test]
 #[ignore = "requires disposable loopback MySQL; included by the existing Rust CI job"]
+async fn mcp_session_uses_the_renewed_grant_while_the_replica_lags() {
+    let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS").unwrap();
+    assert!(address.starts_with("127.0.0.1:"));
+    let (writer_admin, writer, writer_name) = connect(&address).await;
+    let (replica_admin, replica, replica_name) = connect(&address).await;
+    let url = |name: &str| format!("mysql://root@{address}/{name}?ssl-mode=disabled");
+    let mysql = MysqlService::connect_read_write_with_options(
+        &url(&writer_name),
+        &url(&replica_name),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    let result = tokio::spawn(assert_mcp_session_uses_renewed_grant(
+        mysql.clone(),
+        writer.clone(),
+        replica.clone(),
+    ))
+    .await;
+    mysql.close().await;
+    disconnect(writer_admin, writer, &writer_name).await;
+    disconnect(replica_admin, replica, &replica_name).await;
+    result.unwrap();
+}
+
+async fn assert_mcp_session_uses_renewed_grant(
+    mysql: MysqlService,
+    writer: MysqlService,
+    replica: MysqlService,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/token", listener.local_addr().unwrap());
+    let mut app = oauth_app();
+    app.id = 9001;
+    for database in [&writer, &replica] {
+        seed_current_grant(database).await;
+        expire_refresh_fixture(database).await;
+        bind_registration(database, &app, &endpoint).await;
+    }
+
+    let provider = async {
+        let mut stream = read_refresh_request(&listener, "R0").await;
+        drop(listener);
+        respond_refresh(&mut stream, true, "A1", "R1").await;
+    };
+    let caller = user();
+    let (session, ()) = tokio::join!(service::session_headers(&mysql, &app, &caller), provider);
+    let (headers, _) = session.expect("MCP discovery must get the committed credential");
+    assert!(headers.contains(&("Authorization".to_string(), "Bearer A1".to_string())));
+    assert_eq!(
+        read_spec(&replica).await["expiresAt"],
+        "2020-01-01T00:00:00"
+    );
+    // A second discovery while the reader is still behind must reuse A1.
+    let (headers, _) = service::session_headers(&mysql, &app, &caller)
+        .await
+        .expect("MCP discovery must reuse the writer's current credential");
+    assert!(headers.contains(&("Authorization".to_string(), "Bearer A1".to_string())));
+}
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; included by the existing Rust CI job"]
 async fn refresh_keeps_its_lease_when_the_client_changes_mid_exchange() {
     let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS").unwrap();
     assert!(address.starts_with("127.0.0.1:"));

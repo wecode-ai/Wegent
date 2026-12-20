@@ -110,17 +110,18 @@ pub(crate) async fn find_bound_app_connection<M: Mysql>(
     user_id: i64,
     app: Option<(i64, &str)>,
 ) -> MysqlResult<Option<KindRow>> {
-    let (app_id, resource) = match app {
-        Some((id, resource)) => (Some(id), Some(resource)),
-        None => (None, None),
-    };
+    let (app_id, resource) = app.unzip();
     mysql
         .fetch_optional(
-            format!("SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
-             kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
-             kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
-             kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
-             kinds.updated_at AS kinds_updated_at \
+            bound_app_connection_statement(),
+            (slug, user_id, app_id, resource),
+        )
+        .await
+}
+
+pub(super) fn bound_app_connection_statement() -> String {
+    format!(
+        "SELECT {KIND_COLUMNS} \
              FROM kinds WHERE kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' \
              AND kinds.name = ? AND kinds.user_id = ? AND kinds.is_active = 1 \
              AND EXISTS (SELECT 1 FROM kinds AS registration JOIN kinds AS app ON app.id = CASE \
@@ -133,10 +134,8 @@ pub(crate) async fn find_bound_app_connection<M: Mysql>(
                  AND app.id = COALESCE(?, app.id) \
                  AND BINARY COALESCE(?, JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.mcpUrl'))) \
                      = BINARY JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.mcpUrl')) \
-                 AND {REGISTRATION_OWNER}) LIMIT 1"),
-            (slug, user_id, app_id, resource),
-        )
-        .await
+                 AND {REGISTRATION_OWNER}) LIMIT 1"
+    )
 }
 
 #[derive(FromMysqlRow)]
@@ -448,19 +447,20 @@ where
     M: Mysql,
 {
     mysql
-        .fetch_optional(
-            &format!(
-                "SELECT {KIND_COLUMNS} \
+        .fetch_optional(connector_connection_statement(slug, user_id), ())
+        .await
+}
+
+pub(super) fn connector_connection_statement(slug: &str, user_id: i64) -> String {
+    format!(
+        "SELECT {KIND_COLUMNS} \
                  FROM kinds \
                  WHERE kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' \
                  AND kinds.name = {} AND kinds.user_id = {} AND kinds.is_active = 1 \
                  LIMIT 1",
-                quote_sql_literal(slug),
-                user_id
-            ),
-            (),
-        )
-        .await
+        quote_sql_literal(slug),
+        user_id
+    )
 }
 
 #[cfg(test)]

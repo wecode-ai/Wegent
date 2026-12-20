@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use brz_http::{Client as HttpClient, StatusCode, reqwest::Response};
-use brz_mysql::{Mysql, MysqlError};
+use brz_mysql::{Mysql, MysqlError, MysqlTransaction};
 use chrono::{Datelike, Duration as ChronoDuration, NaiveDateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -256,9 +256,9 @@ where
     let started_at = Instant::now();
     let lock = RefreshLock::for_grant(user_id, &app.slug);
     let mut pending = lock.mutex.lock().await;
-    // Re-read after waiting: another request may have refreshed or revoked the
-    // grant. Never exchange a credential again just because the caller saw it expire.
-    let row = load_refresh_row(mysql, app, user_id).await?;
+    // A replica may still show the old token after a peer rotated or revoked it.
+    // Check the writer before starting another exchange.
+    let row = load_refresh_row_from_writer(mysql, app, user_id).await?;
     let previous = ConnectorConnection::from_row(&row);
     match connection::response(Some(&previous)).status.as_str() {
         "connected" => {
@@ -355,7 +355,9 @@ where
     // If another attempt rotated or revoked this grant, its state is authoritative.
     // A failed app guard can also leave the consumed token and its lease in place.
     Ok(RefreshOutcome {
-        connection: reload(mysql, app, user_id).await?,
+        connection: ConnectorConnection::from_row(
+            &load_refresh_row_from_writer(mysql, app, user_id).await?,
+        ),
         disposition: if rows_affected > 0 {
             RefreshDisposition::Persisted
         } else {
@@ -426,7 +428,9 @@ where
         "rejected connector refresh token cleanup completed"
     );
     if rows_affected == 0 {
-        let current = reload(mysql, app, user_id).await?;
+        let current = ConnectorConnection::from_row(
+            &load_refresh_row_from_writer(mysql, app, user_id).await?,
+        );
         return if super::connection::is_usable(Some(&current)) {
             Ok(RefreshOutcome {
                 connection: current,
@@ -1086,15 +1090,34 @@ async fn load_refresh_row<M: Mysql>(
         .ok_or(RefreshError::Unavailable)
 }
 
-/// `db.refresh(connection.row)` after the commit.
-async fn reload<M: Mysql>(
+/// Read the authoritative grant when a replica can still show an expired or
+/// superseded credential.
+pub(super) async fn load_refresh_row_from_writer<M: Mysql>(
     mysql: &M,
     app: &ConnectorApp,
     user_id: i64,
-) -> Result<ConnectorConnection, RefreshError> {
-    Ok(ConnectorConnection::from_row(
-        &load_refresh_row(mysql, app, user_id).await?,
-    ))
+) -> Result<KindRow, RefreshError> {
+    let row: Option<KindRow> = mysql
+        .with_transaction(async |tx| {
+            if app.slug == GITHUB_SLUG {
+                tx.fetch_optional(db::connector_connection_statement(&app.slug, user_id), ())
+                    .await
+            } else {
+                tx.fetch_optional(
+                    db::bound_app_connection_statement(),
+                    (
+                        app.slug.as_str(),
+                        user_id,
+                        Some(app.id),
+                        Some(app.mcp_url.as_str()),
+                    ),
+                )
+                .await
+            }
+        })
+        .await
+        .map_err(RefreshError::Database)?;
+    row.ok_or(RefreshError::Unavailable)
 }
 
 #[cfg(test)]
