@@ -4369,6 +4369,7 @@ class TestSandboxManager:
         )
         lock.release_owned.assert_called_once_with("sandbox_gc", "collector-owner")
 
+    @pytest.mark.parametrize("became_active", [False, True])
     async def test_collect_expired_sandboxes_terminates_old(
         self,
         sandbox_manager_with_mock_redis,
@@ -4376,16 +4377,20 @@ class TestSandboxManager:
         sample_sandbox_redis_data,
         mocker,
         sample_sandbox,
+        became_active: bool,
     ):
         """Test terminates sandboxes older than 24 hours."""
         manager = sandbox_manager_with_mock_redis
         mock_redis_client.zrangebyscore.return_value = ["12345"]
+        sample_sandbox.last_activity_at = time.time() - (
+            0 if became_active else manager._config.timeout.redis_ttl + 60
+        )
 
         # Mock repository.load_sandbox to return a sandbox
         mocker.patch.object(
             manager._repository, "load_sandbox", return_value=sample_sandbox
         )
-        mocker.patch.object(
+        mock_archive = mocker.patch.object(
             manager,
             "_archive_before_terminate",
             new_callable=AsyncMock,
@@ -4401,6 +4406,11 @@ class TestSandboxManager:
         )
 
         await manager._collect_expired_sandboxes()
+
+        if became_active:
+            mock_archive.assert_not_awaited()
+            mock_terminate.assert_not_awaited()
+            return
 
         mock_terminate.assert_awaited_once_with(
             "12345", mocker.ANY, sample_sandbox, None

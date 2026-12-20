@@ -2790,6 +2790,9 @@ class SandboxManager(metaclass=SingletonMeta):
                 await self._release_task_lifecycle_lease(lease)
             return
 
+        if gc_lease.lost.is_set() or sandbox.last_activity_at > idle_before:
+            return
+
         logger.info(
             f"[SandboxManager] Terminating expired sandbox: {sandbox.sandbox_id}, "
             f"last_activity={sandbox.last_activity_at}"
