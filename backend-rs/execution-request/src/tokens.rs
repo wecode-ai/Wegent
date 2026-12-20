@@ -51,6 +51,27 @@ pub fn create_scoped_task_token(
     device_manager_execution_id: Option<i64>,
     project_group_execution: bool,
 ) -> Result<String, FastApiError> {
+    let claims = scoped_task_claims(
+        task_id,
+        subtask_id,
+        user_id,
+        user_name,
+        device_manager_execution_id,
+        project_group_execution,
+    );
+    sign(auth, &claims, "the task token")
+}
+
+/// Device dispatch can bind an operation to the admitted execution before
+/// signing. Keep expiration and the existing resource restrictions identical.
+pub fn scoped_task_claims(
+    task_id: i64,
+    subtask_id: i64,
+    user_id: i64,
+    user_name: &str,
+    device_manager_execution_id: Option<i64>,
+    project_group_execution: bool,
+) -> Value {
     let expire = chrono::Utc::now().timestamp() + 24 * 60 * 60;
     let mut claims = serde_json::json!({
         "task_id": task_id,
@@ -69,7 +90,7 @@ pub fn create_scoped_task_token(
     if let Some(id) = device_manager_execution_id {
         claims["device_manager_execution_id"] = Value::from(id);
     }
-    sign(auth, &claims, "the task token")
+    claims
 }
 
 /// `create_skill_identity_token` (`app/services/auth/skill_identity_token.py`).

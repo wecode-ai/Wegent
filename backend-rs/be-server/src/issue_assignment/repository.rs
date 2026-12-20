@@ -15,7 +15,7 @@ use wegent_project_coordination::{
 };
 
 use crate::{
-    background_jobs::project::{assignments, store},
+    background_jobs::project::{assignments, groups, store},
     http_compat::FastApiError,
     issue_write_schema::{LoopNodeSchema, json_literal},
     project_activity_comments::project_access_details_on,
@@ -178,6 +178,14 @@ pub(super) async fn update_on(
     sort_order: Option<i64>,
     status: Option<&str>,
 ) -> MysqlResult<bool> {
+    groups::replace_dispatch_on(
+        tx,
+        &item.entity.cloud_project_id,
+        &item.entity.id,
+        &item.metadata,
+        None,
+    )
+    .await?;
     let user = assignee.user.map_or_else(
         || schema.unset("assignee_user_id", "0").into(),
         |id| id.to_string(),

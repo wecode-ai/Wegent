@@ -10,11 +10,12 @@ import json
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Iterable, Iterator, Literal, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from sqlalchemy import String, cast, or_
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.core.config import settings
 from app.models.delivery import (
@@ -50,22 +51,35 @@ from app.services.loop_items.provider_router import loop_item_provider_router
 from app.services.loop_items.service import loop_item_service
 from app.services.project_automation_domain import (
     TERMINAL_RUN_STATUSES,
+    CreationAssignmentChanged,
     ProjectAutomationEvent,
     integer,
     metadata,
     permits_scheduled_run,
     project_agent,
+    require_creation_assignment,
     runnable_wegent_team,
     runtime_config,
+    subscription_rule_path,
     text,
     utcnow,
 )
 from app.services.project_change_request_bindings import (
     project_change_request_binding_service,
 )
+from app.services.project_change_request_index import (
+    requeue_check_retry,
+    requires_rust_check_rule,
+)
 from app.services.project_chat.push import push_project_chat_message
 from app.services.project_chat.service import project_chat_service
-from app.services.project_event_sources import supported_event_type
+from app.services.project_event_sources import github_repository, supported_event_type
+from app.services.project_event_wakeup import notify_native_events
+from app.services.project_internal_events import (
+    creation_subscriptions,
+    requeue_feedback_retry,
+    rule_subscription_id,
+)
 from shared.telemetry.decorators import trace_async
 
 logger = logging.getLogger(__name__)
@@ -146,6 +160,28 @@ class ProjectAutomationExecution:
                 run=run,
                 dispatch_target=dispatch_target,
             )
+        except CreationAssignmentChanged:
+            # A concurrent delivery may already have admitted an execution
+            # awaiting approval or a new retry version of this run.
+            admitted = db.query(LoopItemExecution.id).filter(
+                LoopItemExecution.automation_run_id == run.id
+            )
+            db.query(ProjectAutomationRun).filter(
+                ProjectAutomationRun.id == run.id,
+                ProjectAutomationRun.status == "pending",
+                ProjectAutomationRun.version == run.version,
+                ~admitted.exists(),
+            ).update(
+                {
+                    "status": "skipped",
+                    "description": "Issue assignment changed after creation",
+                    "completed_at": utcnow(),
+                    "version": run.version + 1,
+                },
+                synchronize_session=False,
+            )
+            db.commit()
+            db.expire(run)
         except Exception as exc:
             db.rollback()
             logger.exception(
@@ -259,32 +295,17 @@ class ProjectAutomationExecution:
                 or owner.id
             ),
         }
-        item = db.get(LoopItem, run.task_id)
-        if item is not None:
-            loop_item_service.assign(
-                db,
-                project_id=int(str(rule.cloud_project_id)),
-                item_id=item.id,
-                user_id=owner.id,
-                values=LoopItemAssign(
-                    assignee_type="agent",
-                    assignee_id=agent.id,
-                    version=item.version,
-                ),
-                automation_context=robot_context,
-                instruction=instruction,
-            )
-        elif external_loop_item_provider.is_external_item(db, run.task_id):
-            external_loop_item_provider.assign(
-                db,
-                run.task_id,
-                owner.id,
-                LoopItemAssign(assignee_type="agent", assignee_id=agent.id, version=1),
-                automation_context=robot_context,
-                instruction=instruction,
-            )
-        else:
-            raise RuntimeError("Automation task carrier is unavailable")
+        self._apply_assignment(
+            db,
+            owner=owner,
+            rule=rule,
+            run=run,
+            values=LoopItemAssign(
+                assignee_type="agent", assignee_id=agent.id, version=1
+            ),
+            context=robot_context,
+            instruction=instruction,
+        )
         execution = self._execution_for_run(db, str(run.id))
         if execution is None:
             raise RuntimeError("Project robot execution was not created")
@@ -486,9 +507,42 @@ class ProjectAutomationExecution:
             version=1,
             trigger="automation",
         )
-        instruction = ProjectAutomationExecution._run_instruction(rule, run)
+        ProjectAutomationExecution._apply_assignment(
+            db,
+            owner=owner,
+            rule=rule,
+            run=run,
+            values=values,
+            context=context,
+            instruction=ProjectAutomationExecution._run_instruction(rule, run),
+        )
+
+    @staticmethod
+    def _apply_assignment(
+        db: Session,
+        *,
+        owner: User,
+        rule: ProjectAutomationRule,
+        run: ProjectAutomationRun,
+        values: LoopItemAssign,
+        context: dict[str, Any],
+        instruction: str,
+    ) -> None:
+        event = context.get("event") or {}
+        # Only the initial creation event owns a snapshot. Explicit retries
+        # are separately authorized against the failed run.
+        payload = event.get("payload")
+        snapshot = (
+            payload
+            if event.get("type") == "task.created"
+            and event.get("subject_id") == run.task_id
+            and isinstance(payload, dict)
+            and "assignee_user_id" in payload
+            and "retry_execution_floor_id" not in (run.metadata_json or {})
+            else None
+        )
         item = db.get(LoopItem, run.task_id)
-        if item is not None:
+        if item is not None and not (item.metadata_json or {}).get("external_index"):
             loop_item_service.assign(
                 db,
                 project_id=int(str(rule.cloud_project_id)),
@@ -497,17 +551,20 @@ class ProjectAutomationExecution:
                 values=values.model_copy(update={"version": item.version}),
                 automation_context=context,
                 instruction=instruction,
+                creation_snapshot=snapshot,
             )
             return
         if external_loop_item_provider.is_external_item(db, run.task_id):
-            current = external_loop_item_provider.get(db, run.task_id, owner.id)
+            if item is not None and snapshot is not None:
+                require_creation_assignment(item, snapshot)
             external_loop_item_provider.assign(
                 db,
                 run.task_id,
                 owner.id,
-                values.model_copy(update={"version": int(current.get("version") or 1)}),
+                values,
                 automation_context=context,
                 instruction=instruction,
+                creation_snapshot=snapshot,
             )
             return
         raise RuntimeError("Automatic processing Issue is unavailable")
@@ -856,27 +913,79 @@ class ProjectAutomationProcessor:
         event: ProjectAutomationEvent,
         *,
         automation_id: str | None = None,
+        creation: Literal["preview", "insert"] | None = None,
     ) -> list[ProjectAutomationRule]:
         """Return enabled rules that match one supported project event."""
 
         if not supported_event_type(event.event_type):
             return []
+        project = db.get(CloudProject, event.project_id)
+        if project is None:
+            return []
+        candidates = self.event_candidates(
+            db,
+            event,
+            automation_ids={automation_id} if automation_id else None,
+            creation=creation,
+        )
+        return self.filter_candidates(project, event, candidates)
+
+    @classmethod
+    def event_candidates(
+        cls,
+        db: Session,
+        event: ProjectAutomationEvent,
+        *,
+        automation_ids: set[str] | None,
+        creation: Literal["preview", "insert"] | None = None,
+    ) -> Iterator[ProjectAutomationRule]:
+        """Resolve project, event and subscription scope before matching each payload."""
+        meta = ProjectAutomationRule.metadata_json
         query = db.query(ProjectAutomationRule).filter(
             ProjectAutomationRule.cloud_project_id == event.project_id,
             ProjectAutomationRule.status == "enabled",
             loop_datetime_is_unset(ProjectAutomationRule.deleted_at),
+            meta["trigger_type"].as_string() == "event",
+            meta["event_type"].as_string() == event.event_type,
         )
-        if automation_id:
-            query = query.filter(ProjectAutomationRule.id == automation_id)
-        project = db.get(CloudProject, event.project_id)
-        if project is None:
-            return []
-        workflow = event.payload.get("workflow")
-        deferred_automation_id = (
-            str(workflow.get("ai_automation_rule_id") or "")
-            if isinstance(workflow, dict) and workflow.get("advancement_policy") == "ai"
-            else ""
-        )
+        if automation_ids and len(automation_ids) == 1:
+            query = query.filter(ProjectAutomationRule.id == next(iter(automation_ids)))
+        elif automation_ids is not None:
+            query = query.filter(ProjectAutomationRule.id.in_(automation_ids))
+        elif event.event_type.startswith("task."):
+            # Both implicit and scoped task rules have an empty path. They
+            # can be selected before the default internal hook exists.
+            path = ProjectAutomationRule.path
+            query = query.filter(or_(path.is_(None), path == ""))
+        elif not creation:
+            rule = ProjectAutomationRule
+            subscription = event.subscription_id or ""
+            route = subscription_rule_path(event.event_type, subscription)
+            # The old nullable and sentinel schemas both stored the rule
+            # without a parent or path. Keep the two index ranges disjoint.
+            stored = cast(meta["event_config"]["subscription_id"].as_string(), String)
+            legacy = query.filter(
+                or_(rule.parent_id.is_(None), rule.parent_id == ""),
+                or_(rule.path.is_(None), rule.path == ""),
+                or_(
+                    stored.is_(None),
+                    stored.in_(
+                        ("", "0", "0.0", "false", "null", "[]", "{}", subscription)
+                    ),
+                ),
+            )
+            query = query.filter(rule.path == route).union_all(legacy)
+        if creation:
+            query = query.options(
+                load_only(
+                    ProjectAutomationRule.id,
+                    ProjectAutomationRule.cloud_project_id,
+                    ProjectAutomationRule.title,
+                    ProjectAutomationRule.metadata_json,
+                )
+            ).populate_existing()
+            if creation == "insert":
+                query = query.with_for_update(read=True)
         candidate_rules = query.all()
         logger.info(
             "[ProjectAutomation] Evaluating event rules project=%s subject=%s "
@@ -900,25 +1009,47 @@ class ProjectAutomationProcessor:
                 for rule in candidate_rules
             ],
         )
-        matches: list[ProjectAutomationRule] = []
+        subscriptions = (
+            creation_subscriptions(db, event.project_id, candidate_rules)
+            if creation and event.subscription_id is None
+            else {event.subscription_id, None}
+        )
         for rule in candidate_rules:
+            rule_metadata = metadata(rule)
+            if rule_metadata.get("trigger_type") != "event":
+                continue
+            if rule_metadata.get("event_type") != event.event_type:
+                continue
+            if requires_rust_check_rule(rule_metadata):
+                continue
+            config = rule_metadata.get("event_config") or {}
+            if creation and not cls._matches_source(config, event):
+                continue
+            if rule_subscription_id(rule) not in subscriptions:
+                continue
+            yield rule
+
+    def filter_candidates(
+        self,
+        project: CloudProject,
+        event: ProjectAutomationEvent,
+        candidates: Iterable[ProjectAutomationRule],
+    ) -> list[ProjectAutomationRule]:
+        workflow = event.payload.get("workflow")
+        deferred_automation_id = (
+            str(workflow.get("ai_automation_rule_id") or "")
+            if isinstance(workflow, dict) and workflow.get("advancement_policy") == "ai"
+            else ""
+        )
+        matches: list[ProjectAutomationRule] = []
+        for rule in candidates:
             if deferred_automation_id and str(rule.id) == deferred_automation_id:
                 continue
             if event.event_type == "task.status_changed" and str(
                 rule.id
             ) == event.payload.get("caused_by_automation_rule_id"):
                 continue
-            rule_metadata = metadata(rule)
-            if rule_metadata.get("trigger_type") != "event":
-                continue
-            if rule_metadata.get("event_type") != event.event_type:
-                continue
-            subscription_id = str(
-                (rule_metadata.get("event_config") or {}).get("subscription_id") or ""
-            )
-            if subscription_id and subscription_id != str(event.subscription_id or ""):
-                continue
-            if self._matches(rule_metadata.get("event_config"), event, project):
+            if self._matches(rule.metadata_json.get("event_config"), event, project):
                 matches.append(rule)
         return matches
 
@@ -966,11 +1097,26 @@ class ProjectAutomationProcessor:
             .scalar()
             or 0
         )
-        rule = db.get(ProjectAutomationRule, run.parent_id)
+        run_metadata = metadata(run)
+        if "feedback_handoff_status" in run_metadata:
+            rule = db.get(
+                ProjectAutomationRule,
+                run.parent_id,
+                populate_existing=True,
+                with_for_update={"read": True},
+            )
+        else:
+            rule = db.get(ProjectAutomationRule, run.parent_id)
         if rule is None or str(rule.cloud_project_id) != str(run.cloud_project_id):
             raise RuntimeError("Automation rule is unavailable")
 
-        run_metadata = metadata(run)
+        try:
+            if requeue_check_retry(db, rule, run):
+                receipt_id = str(run_metadata["event"]["receipt_id"])
+            else:
+                receipt_id = requeue_feedback_retry(db, rule, run)
+        except ValueError as exc:
+            raise AutomationRunNotRetryable(str(exc)) from exc
         run_metadata.pop("activity_message_id", None)
         run_metadata.update(
             {
@@ -986,13 +1132,18 @@ class ProjectAutomationProcessor:
         run.completed_at = loop_unset_datetime_for_connection(
             db.connection(), "completed_at"
         )
-        run.backend_task_id = 0
-        run.assignee_agent_id = ""
-        run.device_id = ""
+        if not receipt_id:
+            # The model supplies the sentinel only on NOT NULL schemas.
+            run.backend_task_id = None
+            run.assignee_agent_id = ""
+            run.device_id = ""
         run.version += 1
         db.commit()
+        if receipt_id:
+            await notify_native_events([receipt_id])
+            db.refresh(run)
+            return run
         db.refresh(run)
-
         await project_automation_execution.dispatch(db, rule, run)
         db.refresh(run)
         return run
@@ -1212,7 +1363,7 @@ class ProjectAutomationProcessor:
     ) -> bool:
         return (
             run.status == "pending"
-            and event.source == "wework"
+            and (event.internal or event.source == "wework")
             and event.event_type
             in {"task.created", "task.tag_added", "task.status_changed"}
         )
@@ -1475,15 +1626,29 @@ class ProjectAutomationProcessor:
         ).hexdigest()[:36]
 
     @staticmethod
+    def _matches_source(config: dict[str, Any], event: ProjectAutomationEvent) -> bool:
+        sources = config.get("sources")
+        return (
+            not isinstance(sources, list)
+            or not sources
+            or event.source in sources
+            or (
+                event.event_type == "task.created"
+                and event.source == "wework"
+                and "local" in sources
+            )
+        )
+
+    @classmethod
     def _matches(
+        cls,
         config: object,
         event: ProjectAutomationEvent,
         project: CloudProject,
     ) -> bool:
         if not isinstance(config, dict):
             return True
-        sources = config.get("sources")
-        if isinstance(sources, list) and sources and event.source not in sources:
+        if not cls._matches_source(config, event):
             return False
         target_branches = config.get("target_branches")
         subject = event.payload.get("subject")
@@ -1495,12 +1660,15 @@ class ProjectAutomationProcessor:
         ):
             return False
         repositories = config.get("repositories")
-        if (
-            isinstance(repositories, list)
-            and repositories
-            and subject.get("repository") not in repositories
-        ):
-            return False
+        if isinstance(repositories, list) and repositories:
+            if event.source == "github":
+                repo = github_repository(subject.get("repository"))
+                if not repo or not any(
+                    github_repository(item) == repo for item in repositories
+                ):
+                    return False
+            elif subject.get("repository") not in repositories:
+                return False
         if event.event_type == "task.status_changed":
             transition = config.get("transition")
             if transition not in {"entered_processing", "any"}:

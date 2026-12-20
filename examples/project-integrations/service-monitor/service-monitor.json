@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "serviceMonitor",
+  "name": "双服务巡检",
+  "sdk": true,
+  "sources": [
+    {
+      "id": "primary",
+      "kind": "mcp",
+      "url": "http://127.0.0.1:47644/mcp",
+      "tool": "system_health"
+    },
+    {
+      "id": "secondary",
+      "kind": "http",
+      "url": "http://127.0.0.1:8001/health"
+    }
+  ],
+  "model": true,
+  "issues": true,
+  "program": "async ({ sources, state, issues, project, model, debug }) => {\n  const primary = await sources.read('primary')\n  let secondary\n  try {\n    secondary = await sources.read('secondary')\n  } catch (error) {\n    if (error.code !== 'read') throw error\n    secondary = { status: 'unreachable' }\n  }\n  const pair = [primary.status, secondary.status]\n  if (!pair.every(value => typeof value === 'string' && value.length > 0 && value.length <= 80)) {\n    throw Error('Missing status')\n  }\n  await debug('本轮采集', { MCP: pair[0], HTTP: pair[1], at: primary.at })\n  state.set('runs', (state.get('runs') ?? 0) + 1)\n  state.set('observedAt', primary.at)\n  if (!state.changed('signature', JSON.stringify(pair))) return\n\n  const summary = await model.generate(\n    '用一句中文说明两项服务的状态。unreachable 表示当前设备读取失败，不能据此断定故障原因。只输出正文。',\n    { 服务甲: pair[0], 服务乙: pair[1] }\n  )\n  const key = 'service-health'\n  const current = await issues.get(key)\n  issues.upsert(key, {\n    title: '双服务巡检',\n    description: 'MCP · ' + pair[0] + '\\nHTTP · ' + pair[1] + '\\n\\n' + summary,\n    status: current?.status ?? project.statuses[0]\n  })\n  state.set('summary', summary)\n}"
+}

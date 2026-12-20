@@ -4659,6 +4659,14 @@ exit 1
     )
     .unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        crate::test_env::verify_codex_fixture_catalog(&binary);
+        // Start observation with an empty marker so even a catalog-only launch is visible.
+        let marker = binary.with_extension("launched");
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "--bundled");
+        fs::remove_file(marker).unwrap();
+    }
     handler.codex_app_server =
         CodexAppServerClient::isolated_for_test(binary.display().to_string(), root.join("codex"));
     let (events, mut receiver) = broadcast::channel(16);

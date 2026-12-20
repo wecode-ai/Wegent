@@ -60,6 +60,7 @@ enum MessageDispatch {
 pub(super) enum TaskStartInput {
     Owner,
     Activity,
+    DesktopCreate,
     PersonalControl(ControlAccountScope),
     Other,
 }
@@ -656,6 +657,21 @@ impl RuntimeWorkRpcHandler {
             .unwrap_or_else(|| local_task_id.clone());
         let mut request = execution_request(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "executionRequest is required"))?;
+        let input = if matches!(input, TaskStartInput::DesktopCreate) {
+            // Only the app IPC entry point can request this check. Unverified chats
+            // remain ordinary tasks and never acquire a personal control grant.
+            if failed_start.is_none()
+                && super::runtime_rpc::desktop_personal_create(&payload, &request, &self.device_id)
+            {
+                self.desktop_create_scope()
+                    .await
+                    .map_or(TaskStartInput::Other, TaskStartInput::PersonalControl)
+            } else {
+                TaskStartInput::Other
+            }
+        } else {
+            input
+        };
         apply_runtime_payload_metadata(&mut request, &payload);
         if is_codex_runtime(&runtime)
             && !request.ephemeral

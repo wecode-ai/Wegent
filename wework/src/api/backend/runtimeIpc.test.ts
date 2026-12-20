@@ -17,16 +17,21 @@ vi.mock('@wegent/chat-core', () => ({
 
 describe('desktop runtime IPC adapter', () => {
   it('uses the shared client with the desktop socket configuration and token', () => {
+    let token: string | null = 'desktop-token'
     const client = createCloudRuntimeIpcClient({
       socketBaseUrl: 'https://cloud.example.com',
       socketPath: '/socket.io',
-      token: 'desktop-token',
+      getToken: () => token,
     })
     const shared = vi.mocked(createSharedCloudRuntimeIpcClient)
     const options = shared.mock.calls[0][0]
     expect(options.socketBaseUrl).toBe('https://cloud.example.com')
     expect(options.socketPath).toBe('/socket.io')
     expect(options.getToken()).toBe('desktop-token')
+    token = 'refreshed'
+    expect(options.getToken()).toBe('refreshed')
+    token = null
+    expect(options.getToken()).toBeNull()
     expect(client).toBe(shared.mock.results[0].value)
     expect(RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS).toBe(15_000)
   })
@@ -41,7 +46,7 @@ describe('desktop runtime IPC adapter', () => {
       const client = createCloudRuntimeIpcClient({
         socketBaseUrl: 'https://cloud.example.com',
         socketPath: '/socket.io',
-        token: 'desktop-token',
+        getToken: () => 'desktop-token',
       })
       const method = 'runtime.mcp_apps.request'
       const params = { method: 'initialize', callId: 'call-1', sessionId: 'session-1' }
@@ -83,7 +88,7 @@ describe('desktop runtime IPC adapter', () => {
       const client = createCloudRuntimeIpcClient({
         socketBaseUrl: 'https://cloud.example.com',
         socketPath: '/socket.io',
-        token: 'desktop-token',
+        getToken: () => 'desktop-token',
       })
       const method = 'runtime.tasks.send'
       const params = { taskId: 'task-1' }
@@ -122,7 +127,7 @@ describe('desktop runtime IPC adapter', () => {
       const client = createCloudRuntimeIpcClient({
         socketBaseUrl: 'https://cloud.example.com',
         socketPath: '/socket.io',
-        token: 'desktop-token',
+        getToken: () => 'desktop-token',
       })
       const method = 'runtime.tasks.send'
       const params = { taskId: 'task-1' }

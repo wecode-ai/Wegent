@@ -180,6 +180,7 @@ export interface WorkspaceBoardSnapshot extends CollaborationBoardSnapshot {
 export interface WorkspaceIssueCreateInput {
   requestId?: string;
   personalTask?: boolean;
+  assignmentPending?: boolean;
   milestoneId?: string | null;
   title: string;
   description?: string;
@@ -556,7 +557,7 @@ export interface SharedWorkspaceProjectsApi {
   /** Identifies local project reads even when the list is empty or unavailable. */
   location?: "local" | "cloud";
   list(workspaceId?: string): Promise<CollaborationProject[]>;
-  get(projectId: string): Promise<CollaborationProject>;
+  get(projectId: string, signal?: AbortSignal): Promise<CollaborationProject>;
   create(input: WorkspaceProjectCreateInput): Promise<CollaborationProject>;
   update(
     projectId: string,
@@ -670,14 +671,17 @@ export interface SharedWorkspaceIssuesApi {
     WorkspacePage<CollaborationIssue> & { taskBindings: WorkspaceTaskBinding[] }
   >;
   getBoardSnapshot(projectId: string): Promise<WorkspaceBoardSnapshot>;
-  get(issueId: string): Promise<CollaborationIssue>;
+  get(issueId: string, signal?: AbortSignal, projectId?: string): Promise<CollaborationIssue>;
+  batchNotifications?<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T>;
   create(
     projectId: string,
     input: WorkspaceIssueCreateInput,
+    signal?: AbortSignal,
   ): Promise<CollaborationIssue>;
   update(
     issueId: string,
     input: WorkspaceIssueUpdateInput,
+    signal?: AbortSignal,
   ): Promise<CollaborationIssue>;
   assign(
     projectId: string,
@@ -1105,7 +1109,7 @@ export interface SharedWorkspaceAutomationsApi {
   list(projectId: string): Promise<WorkspaceAutomationRule[]>;
   create(
     projectId: string,
-    input: WorkspaceAutomationInput,
+    input: WorkspaceAutomationInput & { onUnavailableModel?: "save_disabled" },
   ): Promise<WorkspaceAutomationRule>;
   migrateWorkflow(
     projectId: string,

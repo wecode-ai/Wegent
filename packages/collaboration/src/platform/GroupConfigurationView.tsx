@@ -17,6 +17,7 @@ import { GroupCreationDialog } from './GroupCreationDialog'
 import { GroupParticipantsEditor } from './GroupParticipantsEditor'
 import { GroupRulesSection } from './GroupRulesSection'
 import { GroupSettingsSection } from './GroupSettingsSection'
+import { participantKey, stageAssignee } from './agentTeamRoles'
 import { PanelFeedback } from './usePanelData'
 import type { GroupConfigurationModel } from './WorkspaceResourceConfiguration'
 
@@ -41,12 +42,12 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
     draftInstructions,
     draftLeader,
     draftMembers,
+    draftMembersByKey,
     draftName,
     draftRequiredEnvironmentTags,
     draftStages,
     environmentTagInput,
     error,
-    executableDraftMemberIds,
     formOpen,
     groupAgentActions,
     groups,
@@ -68,10 +69,8 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
     setCopyAgentOpen,
     setDraftDescription,
     setDraftLeader,
-    setDraftMembers,
     setDraftName,
     setDraftRequiredEnvironmentTags,
-    setDraftStages,
     setEnvironmentTagInput,
     setError,
     setFormOpen,
@@ -81,6 +80,7 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
     showGroupCollection,
     templateStore,
     translate,
+    updateMemberResponsibility,
     updateMemberSelection,
     withCandidateName,
     workspace,
@@ -185,7 +185,7 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
             className="collaboration-group-detail-form"
             onSubmit={event => {
               event.preventDefault()
-              const leader = draftMembers.find(member => member.kind + ':' + member.id === draftLeader)
+              const leader = draftMembersByKey.get(draftLeader)
               if (
                 !commands.updateCollaborationGroup ||
                 !draftName.trim() ||
@@ -212,17 +212,24 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
                       name: persistedMemberName(leader.kind, leader.id, previousLeader?.name),
                       responsibility: previousLeader?.responsibility ?? '',
                     },
-                    members: draftMembers.map(withCandidateName),
+                    // Only commit a promotion after the user finishes selecting the leader.
+                    members: draftMembers.map(member => {
+                      if (participantKey(member) !== draftLeader) return withCandidateName(member)
+                      return withCandidateName({
+                        ...stageAssignee(member),
+                        responsibility: previousLeader ? member.responsibility : '',
+                      })
+                    }),
                   }),
                   coordinationMode: 'manager',
-                  stages: draftStages.map(stage => ({
-                    ...stage,
-                    assignee:
-                      stage.assignee &&
-                      executableDraftMemberIds.has(`${stage.assignee.kind}:${stage.assignee.id}`)
-                        ? stage.assignee
-                        : null,
-                  })),
+                  // A partial directory cannot invalidate an existing roster member.
+                  stages: draftStages.map(stage => {
+                    if (!stage.assignee) return stage
+                    const key = participantKey(stage.assignee)
+                    return key !== draftLeader && draftMembersByKey.has(key)
+                      ? stage
+                      : { ...stage, assignee: null }
+                  }),
                   executionRequirements: {
                     requiredTags: draftRequiredEnvironmentTags,
                   },
@@ -288,33 +295,10 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
                   agentActions={canManage && !sourceManaged && !agentActionBusy ? groupAgentActions : []}
                   onLeaderChange={candidate => {
                     updateMemberSelection(candidate, true)
-                    setDraftMembers(current =>
-                      current.map(member =>
-                        member.kind === candidate.kind && member.id === candidate.id
-                          ? { ...member, responsibility: '' }
-                          : member
-                      )
-                    )
                     setDraftLeader(candidate.value)
-                    setDraftStages(current =>
-                      current.map(stage =>
-                        stage.assignee?.kind === candidate.kind &&
-                        stage.assignee.id === candidate.id
-                          ? { ...stage, assignee: null }
-                          : stage
-                      )
-                    )
                   }}
                   onMemberChange={updateMemberSelection}
-                  onResponsibilityChange={(candidate, responsibility) =>
-                    setDraftMembers(current =>
-                      current.map(member =>
-                        member.kind === candidate.kind && member.id === candidate.id
-                          ? { ...member, responsibility }
-                          : member
-                      )
-                    )
-                  }
+                  onResponsibilityChange={updateMemberResponsibility}
                 />
               </GroupSettingsSection>
 

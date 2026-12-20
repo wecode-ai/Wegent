@@ -94,12 +94,12 @@ pub(super) fn seed(handler: &RuntimeWorkRpcHandler, task: &str) -> RuntimeTaskLi
 }
 
 pub(super) fn context(task: &str) -> ControlContext {
+    context_for_device("control-test-device", task)
+}
+
+pub(super) fn context_for_device(device: &str, task: &str) -> ControlContext {
     let mut request = ExecutionRequest::default();
-    crate::runtime_work::api_context::inject_current_session(
-        &mut request,
-        "control-test-device",
-        task,
-    );
+    crate::runtime_work::api_context::inject_current_session(&mut request, device, task);
     ControlContext::from_request(&request).unwrap()
 }
 

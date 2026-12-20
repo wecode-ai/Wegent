@@ -11,13 +11,21 @@ import {
   useSyncExternalStore,
   type ComponentProps,
 } from 'react'
-import { Layers3, RefreshCw } from 'lucide-react'
+import { RefreshCw } from 'lucide-react'
 import type { CollaborationLocale } from '../i18n'
-import { templateIdentity, type TemplateRecord } from './types'
-import type { CollaborationTemplateStore } from './store'
+import {
+  templateIdentity,
+  type TemplateListing,
+  type TemplateRecord,
+  type TemplateSummary,
+} from './types'
+import { hasTemplateConflict, type CollaborationTemplateStore } from './store'
+import { TemplateCacheConflict } from './templatePersistence'
 import { useTemplateRecords } from './context'
 import { localizeBuiltinTemplateRecord } from './builtins'
+import { templateNeedsRepair } from './document'
 import { templateMessages } from './messages'
+import { cloudConflict, TemplateCatalogGrid } from './TemplateCatalogCards'
 import { TemplatePanel } from './TemplatePanel'
 import { TemplateImportDialog } from './TemplateImportDialog'
 import { TemplatePreview } from './TemplatePreview'
@@ -25,9 +33,220 @@ import { createTemplateCatalogResource } from './templateCatalogResource'
 import { useFocusRequest } from '../dom-events'
 import {
   createTemplatePageNavigation,
+  type TemplateDeleteTarget,
   type TemplatePageNavigation,
   type TemplatePageCard,
 } from './templatePageNavigation'
+
+function localCard(record: TemplateRecord, locale: CollaborationLocale): TemplatePageCard {
+  const { metadata, spec } = localizeBuiltinTemplateRecord(record, locale).document
+  return {
+    key: templateIdentity(record),
+    record,
+    id: record.id,
+    ownerId: record.ownerId,
+    namespace: metadata.namespace,
+    name: spec.displayName,
+    description: spec.description,
+    version: spec.version,
+  }
+}
+
+function createLocalCardReader(locale: CollaborationLocale) {
+  // An edit, synchronization or refresh replaces the record even if its name is unchanged.
+  const cards = new WeakMap<TemplateRecord, TemplatePageCard>()
+  return (record: TemplateRecord) => {
+    const cached = cards.get(record)
+    if (cached) return cached
+    const card = localCard(record, locale)
+    cards.set(record, card)
+    return card
+  }
+}
+
+const searchIndex = new WeakMap<
+  TemplatePageCard,
+  { text: string; keyword: string; matches: boolean }
+>()
+
+function matchesSearch(card: TemplatePageCard, keyword: string) {
+  const cached = searchIndex.get(card)
+  if (cached?.keyword === keyword) return cached.matches
+  const text = cached?.text ?? `${card.name} ${card.description}`.toLocaleLowerCase()
+  const matches = text.includes(keyword)
+  searchIndex.set(card, { text, keyword, matches })
+  return matches
+}
+
+/** Called after matching owner, namespace and name. Bundled releases have no server id. */
+function matchesRelease(cached: TemplateRecord, id: number, version: string, revision?: string) {
+  return (
+    cached.document.spec.version === version &&
+    (cached.source === 'builtin' ||
+      (cached.id === id && (revision === undefined || cached.revision === revision)))
+  )
+}
+
+function listingRevision(listing: TemplateListing, version: string, summary?: TemplateSummary) {
+  return summary?.version === version &&
+    summary.ownerId === listing.publisher_user_id &&
+    summary.namespace === listing.publisher_namespace &&
+    summary.name === listing.name
+    ? summary.revision
+    : undefined
+}
+
+function mergeCloudCard(
+  item: TemplateListing | TemplateSummary,
+  cards: Map<string, TemplatePageCard>,
+  previous?: ReadonlyMap<string, TemplatePageCard>,
+  summaries?: ReadonlyMap<number, TemplateSummary>
+) {
+  const listing = 'publisher_user_id' in item
+  const { id } = item
+  const ownerId = listing ? item.publisher_user_id : item.ownerId
+  const namespace = listing ? item.publisher_namespace : item.namespace
+  const key = `${ownerId}:${namespace}:${item.name}`
+  const local = cards.get(key)
+  const cached = local?.record ?? (listing ? local?.cached : undefined)
+  if (cached?.pendingSync && !hasTemplateConflict(cached)) return
+  const version = listing ? (item.current_version?.version ?? '1.0.0') : item.version
+  const revision = listing ? listingRevision(item, version, summaries?.get(id)) : item.revision
+  const record =
+    cached && !cached.pendingSync && matchesRelease(cached, id, version, revision)
+      ? cached
+      : undefined
+  if (!listing && record) return
+  const builtin = record?.source === 'builtin' ? local : undefined
+  const name = listing ? (builtin?.name ?? item.display_name) : item.displayName
+  const description = listing ? (builtin?.description ?? item.description ?? '') : item.description
+  const installed = listing ? item.is_installed : true
+  const prior = previous?.get(key)
+  if (
+    prior &&
+    prior.cached === cached &&
+    prior.record === record &&
+    prior.id === id &&
+    prior.ownerId === ownerId &&
+    prior.namespace === namespace &&
+    prior.name === name &&
+    prior.description === description &&
+    prior.version === version &&
+    prior.revision === revision &&
+    prior.installed === installed
+  ) {
+    cards.set(key, prior)
+    return
+  }
+  cards.set(key, {
+    key,
+    cached,
+    record,
+    id,
+    ownerId,
+    namespace,
+    name,
+    description,
+    version,
+    revision,
+    installed,
+  })
+}
+
+function createCatalogMerger(readLocalCard: (record: TemplateRecord) => TemplatePageCard) {
+  // A refresh returns new objects even for unchanged rows. Retain only the last snapshot.
+  let previous: ReadonlyMap<string, TemplatePageCard> | undefined
+  let ordered: TemplatePageCard[] = []
+  return (
+    local: TemplatePageCard[],
+    remote: TemplateListing[] | TemplateSummary[],
+    summaries?: ReadonlyMap<number, TemplateSummary>,
+    ownerId?: number
+  ) => {
+    if (!remote.length) {
+      previous = undefined
+      ordered = local
+      return local
+    }
+    const cards = new Map<string, TemplatePageCard>()
+    for (const card of local) cards.set(card.key, card)
+    for (const item of remote) {
+      if (ownerId !== undefined && (!('ownerId' in item) || item.ownerId !== ownerId)) continue
+      mergeCloudCard(item, cards, previous, summaries)
+    }
+    previous = cards
+    const result: TemplatePageCard[] = []
+    let changed = false
+    const append = (card: TemplatePageCard) => {
+      if (ordered[result.length] !== card) changed = true
+      result.push(card)
+    }
+    for (const card of cards.values()) {
+      const conflict = cloudConflict(card)
+      if (conflict) append(readLocalCard(conflict))
+      append(card)
+    }
+    if (changed || ordered.length !== result.length) ordered = result
+    return ordered
+  }
+}
+
+function createPublishedVersionIndex() {
+  let versions = new Map<number, string | undefined>()
+  return (listings: TemplateListing[]) => {
+    const next = new Map<number, string | undefined>()
+    let changed = false
+    for (const { id, current_version } of listings) {
+      const version = current_version?.version
+      next.set(id, version)
+      if (versions.get(id) !== version || !versions.has(id)) changed = true
+    }
+    if (changed || versions.size !== next.size) versions = next
+    return versions
+  }
+}
+
+function httpStatus(cause: unknown) {
+  return typeof cause === 'object' && cause !== null && 'status' in cause ? cause.status : undefined
+}
+
+async function readDeleteTarget(store: CollaborationTemplateStore, card: TemplatePageCard) {
+  if (card.id === null || !store.library.remote) throw new Error('connection_required')
+  let record: TemplateRecord
+  try {
+    record = await store.library.remote.get(card.id)
+  } catch (cause) {
+    if (httpStatus(cause) === 404) return null
+    throw cause
+  }
+  if (
+    record.id !== card.id ||
+    templateIdentity(record) !== card.key ||
+    !record.revision ||
+    (card.revision === undefined
+      ? record.document.spec.version !== card.version
+      : record.revision !== card.revision)
+  )
+    throw new TemplateCacheConflict()
+  return record
+}
+
+function cachedPreview(store: CollaborationTemplateStore, selected: TemplateRecord) {
+  // Drafts are local even after refresh decodes a new object. Check their generation on use.
+  if (selected.pendingSync) return selected
+  const cached = store.getRecord(templateIdentity(selected))
+  if (cached === selected) return cached
+  if (
+    !cached ||
+    cached.pendingSync ||
+    selected.id === null ||
+    cached.id !== selected.id ||
+    cached.revision !== selected.revision ||
+    cached.document.spec.version !== selected.document.spec.version
+  )
+    return undefined
+  return cached
+}
 
 export function CollaborationTemplatePage(
   props: ComponentProps<typeof ScopedCollaborationTemplatePage>
@@ -72,6 +291,15 @@ function ScopedCollaborationTemplatePage({
   const remote = useSyncExternalStore(catalog.subscribe, catalog.getSnapshot, catalog.getSnapshot)
   const { listings, mine, nextCursor, error: remoteError, loading: remoteLoading } = remote
   const refresh = catalog.refresh
+  const refreshLibrary = useCallback(() => {
+    void store.refresh().catch(() => undefined)
+    void refresh()
+  }, [refresh, store])
+  const synchronize = () =>
+    void store
+      .synchronize()
+      .then(refresh)
+      .catch(() => undefined)
   const navigation = useMemo(
     () => hostNavigation ?? createTemplatePageNavigation(store),
     [hostNavigation, store]
@@ -88,15 +316,16 @@ function ScopedCollaborationTemplatePage({
   )
   const { selected: rawSelected, deleting, importOpen, busy, importBusy } = detailState
   const { setSelected, setDeleting, setImportOpen, setBusy, setImportBusy } = navigation
-  const current = () => navigation.owner === store && navigation.hasPage(pageOwner)
+  const current = useCallback(
+    () => navigation.owner === store && navigation.hasPage(pageOwner),
+    [navigation, store, pageOwner]
+  )
   const selected = useMemo(
     () => rawSelected && localizeBuiltinTemplateRecord(rawSelected, locale),
     [rawSelected, locale]
   )
-  const localizedRecords = useMemo(
-    () => local.records.map(record => localizeBuiltinTemplateRecord(record, locale)),
-    [local.records, locale]
-  )
+  const copy = !!(detailState.copying && selected && hasTemplateConflict(selected))
+  const repair = selected && (copy || templateNeedsRepair(selected.document)) ? selected : undefined
   const [selectedInstalled, setSelectedInstalled] = useState(false)
   const [status, setStatus] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -124,99 +353,127 @@ function ScopedCollaborationTemplatePage({
       !importBusy &&
       detailState.focusRequest > 0,
   })
-  const publishedVersions = useMemo(
-    () => new Map(listings.map(item => [item.id, item.current_version?.version])),
-    [listings]
+  const indexVersions = useMemo(createPublishedVersionIndex, [])
+  const publishedVersions = useMemo(() => indexVersions(listings), [indexVersions, listings])
+  const summaries = useMemo(() => {
+    if (tab !== 'discover') return undefined
+    const byId = new Map<number, TemplateSummary>()
+    for (const summary of mine) byId.set(summary.id, summary)
+    return byId
+  }, [mine, tab])
+  const readLocalCard = useMemo(() => createLocalCardReader(locale), [locale])
+  const personalOnly = tab === 'mine'
+  const localCards = useMemo(() => {
+    const cards: TemplatePageCard[] = []
+    for (const record of local.records) {
+      if (!personalOnly || record.source === 'personal') cards.push(readLocalCard(record))
+    }
+    return cards
+  }, [local.records, personalOnly, readLocalCard])
+  const mergeCatalog = useMemo(() => createCatalogMerger(readLocalCard), [readLocalCard])
+  const cloud = tab === 'discover' ? listings : mine
+  const ownerId = personalOnly ? store.library.ownerId : undefined
+  const candidates = useMemo(
+    () => mergeCatalog(localCards, cloud, summaries, ownerId),
+    [mergeCatalog, localCards, cloud, summaries, ownerId]
   )
-  const cards = new Map<string, TemplatePageCard>()
-  for (const [index, record] of localizedRecords.entries()) {
-    if (tab === 'mine' && record.source !== 'personal') continue
-    cards.set(templateIdentity(record), {
-      key: templateIdentity(record),
-      record: local.records[index],
-      id: record.id,
-      ownerId: record.ownerId,
-      namespace: record.document.metadata.namespace,
-      name: record.document.spec.displayName,
-      description: record.document.spec.description,
-      version: record.document.spec.version,
-    })
-  }
-  if (tab === 'discover')
-    for (const listing of listings) {
-      const cached = local.records.find(
-        record =>
-          record.id === listing.id ||
-          (record.ownerId === 0 &&
-            record.document.metadata.namespace === 'system' &&
-            listing.publisher_namespace === 'system' &&
-            listing.publisher_user_id === 0 &&
-            record.document.metadata.name === listing.name)
+  const visible = useMemo(() => {
+    if (!search) return candidates
+    const keyword = search.toLocaleLowerCase()
+    return candidates.filter(card => matchesSearch(card, keyword))
+  }, [candidates, search])
+  const choose = useCallback(
+    async (card: TemplatePageCard) => {
+      setError(null)
+      setStatus(null)
+      setSelectedInstalled(
+        !!card.installed || card.ownerId === 0 || card.ownerId === store.library.ownerId
       )
-      const key = cached ? templateIdentity(cached) : `listing:${listing.id}`
-      const version = listing.current_version?.version ?? '1.0.0'
-      const localizedCached =
-        cached?.document.spec.version === version
-          ? localizeBuiltinTemplateRecord(cached, locale)
-          : undefined
-      const localizedBuiltin = localizedCached && localizedCached !== cached
-      cards.set(key, {
-        key,
-        record:
-          cached?.document.spec.version === version ? { ...cached, id: listing.id } : undefined,
-        id: listing.id,
-        ownerId: cached?.ownerId ?? listing.publisher_user_id,
-        namespace: cached?.document.metadata.namespace ?? listing.publisher_namespace,
-        name: localizedBuiltin ? localizedCached.document.spec.displayName : listing.display_name,
-        description: localizedBuiltin
-          ? localizedCached.document.spec.description
-          : (listing.description ?? ''),
-        version,
-        installed: listing.is_installed,
-      })
-    }
-  if (tab === 'mine' || tab === 'available')
-    for (const summary of mine.filter(
-      item => tab === 'available' || item.ownerId === store.library.ownerId
-    )) {
-      const key = `${summary.ownerId}:${summary.namespace}:${summary.name}`
-      const cached = cards.get(key)?.record
-      if (!cached || (!cached.pendingSync && cached.document.spec.version !== summary.version))
-        cards.set(key, {
-          key,
-          id: summary.id,
-          ownerId: summary.ownerId,
-          namespace: summary.namespace,
-          name: summary.displayName,
-          description: summary.description,
-          version: summary.version,
-          installed: true,
-        })
-    }
-  const visible = [...cards.values()].filter(card =>
-    `${card.name} ${card.description}`.toLocaleLowerCase().includes(search.toLocaleLowerCase())
+      if (card.record) {
+        setSelected(card.record, card.cached ?? card.record)
+        return
+      }
+      if (!card.id || !store.library.remote) return
+      setBusy(true)
+      try {
+        const record = await navigation.getRecord(card.id)
+        if (current()) setSelected(record, card.cached ?? store.getRecord(templateIdentity(record)))
+      } catch {
+        setError(m.failed)
+      } finally {
+        if (current()) setBusy(false)
+      }
+    },
+    [current, m, navigation, setBusy, setSelected, store]
   )
-  const choose = async (card: TemplatePageCard) => {
-    setError(null)
-    setStatus(null)
-    setSelectedInstalled(
-      !!card.installed || card.ownerId === 0 || card.ownerId === store.library.ownerId
-    )
-    if (card.record) {
-      setSelected(card.record)
-      return
-    }
-    if (!card.id || !store.library.remote) return
-    setBusy(true)
-    try {
-      const record = await navigation.getRecord(card.id)
-      if (current()) setSelected(record)
-    } catch {
-      setError(m.failed)
-    } finally {
-      if (current()) setBusy(false)
-    }
-  }
+  const deleteTemplate = useCallback(
+    async (card: TemplateDeleteTarget, action: 'open' | 'confirm' | 'discard') => {
+      setError(null)
+      if (action === 'open' && (card.record || card.revision !== undefined)) {
+        setDeleting(card)
+        return
+      }
+      setBusy(true)
+      try {
+        if (action === 'discard') {
+          if (!card.record) throw new TemplateCacheConflict()
+          await store.discardConflict(card.record)
+          if (current()) setDeleting(null)
+          return
+        }
+        const record = card.record ?? card.verified ?? (await readDeleteTarget(store, card))
+        if (!current() || !catalog.hasSubscribers()) return
+        if (action === 'open' && (record || card.cached)) {
+          // A missing listing can still have a local copy. Confirm before removing it.
+          setDeleting({ ...card, verified: record ?? undefined })
+          return
+        }
+        if (record) {
+          if (!card.record && card.cached) await store.delete(record, card.cached)
+          else await store.delete(record)
+        } else if (action === 'confirm' && card.id !== null) {
+          // Another device or an earlier DELETE with a lost response removed it.
+          await store.confirmCloudRemoval(card.key, card.id, card.cached)
+        }
+        catalog.remove(card.id, card.key)
+        if (current()) setDeleting(null)
+        void refresh()
+      } catch (cause) {
+        if (!current()) return
+        // Another window may have uploaded the draft while this dialog was open.
+        const latest = store.getRecord(card.key)
+        if (cause instanceof Error && cause.message === 'template_upload_unconfirmed')
+          setError(m.deletePendingSync)
+        else if (
+          cause instanceof Error &&
+          cause.message === 'connection_required' &&
+          latest?.id != null
+        )
+          setDeleting({ ...card, id: latest.id, record: latest })
+        else if (cause instanceof TemplateCacheConflict || httpStatus(cause) === 412) {
+          setError(m.deleteChanged)
+          refreshLibrary()
+        } else setError(m.failed)
+      } finally {
+        if (current()) setBusy(false)
+      }
+    },
+    [catalog, current, m, refresh, refreshLibrary, setBusy, setDeleting, store]
+  )
+
+  const openCard = useCallback<ComponentProps<typeof TemplateCatalogGrid>['onOpen']>(
+    (trigger, card, action) => {
+      if (navigation.getSnapshot().busy) return
+      returnTrigger.current = trigger
+      if (action === 'delete') return void deleteTemplate(card, 'open')
+      if (action === 'copy' && card.record) return setSelected(card.record, undefined, true)
+      void choose(card)
+    },
+    [choose, deleteTemplate, navigation, setSelected]
+  )
+  const catalogHidden = embedded && Boolean(selected || deleting || importOpen)
+  const discardable =
+    deleting?.record && deleting.id !== null && hasTemplateConflict(deleting.record)
 
   return (
     <section
@@ -225,9 +482,9 @@ function ScopedCollaborationTemplatePage({
       data-testid="collaboration-template-page"
     >
       <div
-        hidden={embedded && Boolean(selected || deleting || importOpen)}
+        hidden={catalogHidden}
         style={{
-          display: embedded && (selected || deleting || importOpen) ? 'none' : 'contents',
+          display: catalogHidden ? 'none' : 'contents',
         }}
       >
         <header className="collaboration-template-page-heading">
@@ -242,7 +499,7 @@ function ScopedCollaborationTemplatePage({
               data-testid="template-refresh"
               aria-label={m.refresh}
               disabled={remoteLoading}
-              onClick={() => void refresh()}
+              onClick={refreshLibrary}
             >
               <RefreshCw aria-hidden="true" />
             </ControlButton>
@@ -284,15 +541,18 @@ function ScopedCollaborationTemplatePage({
             onChange={event => setSearch(event.target.value)}
           />
         </div>
-        {(remoteError || local.error) && (
+        {(remoteError || local.error || local.refreshFailed) && (
           <p role="alert">
-            {m.failed}{' '}
+            {local.error && !local.refreshFailed ? m[local.error] : m.failed}{' '}
             <ControlButton
               variant="unstyled"
               type="button"
               data-testid="template-retry"
+              disabled={Boolean(local.error && local.syncing)}
               onClick={() => {
-                void store.load().catch(() => undefined)
+                if (local.refreshFailed) return refreshLibrary()
+                if (local.error && store.library.remote) return synchronize()
+                if (local.error) void store.load().catch(() => undefined)
                 void refresh()
               }}
             >
@@ -305,7 +565,7 @@ function ScopedCollaborationTemplatePage({
             {error}
           </p>
         )}
-        {local.records.some(record => record.pendingSync) && (
+        {local.canSynchronize && (
           <div className="collaboration-template-notice">
             <span>{m.pending}</span>
             <ControlButton
@@ -313,89 +573,21 @@ function ScopedCollaborationTemplatePage({
               type="button"
               data-testid="template-sync"
               disabled={!store.library.remote || local.syncing}
-              onClick={() =>
-                void store
-                  .synchronize()
-                  .then(refresh)
-                  .catch(() => setError(m.failed))
-              }
+              onClick={synchronize}
             >
               {m.sync}
             </ControlButton>
           </div>
         )}
-        <div className="collaboration-template-grid">
-          {visible.map(card => (
-            <article
-              key={card.key}
-              className="collaboration-template-card"
-              data-testid={`template-card-${card.record?.document.metadata.name ?? card.id}`}
-            >
-              <div className="collaboration-template-card-header">
-                <Layers3 aria-hidden="true" />
-                <span>
-                  {card.record?.pendingSync
-                    ? m.pending
-                    : card.id != null &&
-                        publishedVersions.get(card.id) === card.version &&
-                        card.ownerId === store.library.ownerId
-                      ? m.published
-                      : card.record?.source === 'builtin'
-                        ? m.builtin
-                        : card.record?.source === 'personal'
-                          ? m.personal
-                          : card.record
-                            ? m.downloaded
-                            : card.installed
-                              ? m.accountAvailable
-                              : ''}
-                </span>
-              </div>
-              <h3>{card.name}</h3>
-              <p>{card.description}</p>
-              <footer>
-                <span>
-                  {m.version} {card.version}
-                </span>
-                {card.ownerId === store.library.ownerId &&
-                  card.namespace === 'default' &&
-                  (!card.record || card.record.source === 'personal') && (
-                    <ControlButton
-                      variant="unstyled"
-                      type="button"
-                      className="collaboration-danger-button"
-                      data-testid={`template-delete-${card.record?.document.metadata.name ?? card.id}`}
-                      disabled={busy || local.syncing}
-                      onClick={event => {
-                        returnTrigger.current = event.currentTarget
-                        setError(null)
-                        setDeleting(card)
-                      }}
-                    >
-                      {m.delete}
-                    </ControlButton>
-                  )}
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid={`template-details-${card.record?.document.metadata.name ?? card.id}`}
-                  disabled={busy}
-                  onClick={event => {
-                    returnTrigger.current = event.currentTarget
-                    void choose(card)
-                  }}
-                >
-                  {m.details}
-                </ControlButton>
-              </footer>
-              {card.record?.syncError && (
-                <p role="alert" className="collaboration-template-error">
-                  {m.syncConflict}
-                </p>
-              )}
-            </article>
-          ))}
-        </div>
+        <TemplateCatalogGrid
+          busy={busy && !catalogHidden}
+          cards={visible}
+          locale={locale}
+          store={store}
+          syncing={local.syncing}
+          publishedVersions={publishedVersions}
+          onOpen={openCard}
+        />
         {!visible.length && !remoteLoading && !local.loading && (
           <p className="collaboration-template-empty">{m.noResults}</p>
         )}
@@ -411,7 +603,7 @@ function ScopedCollaborationTemplatePage({
           </ControlButton>
         )}
       </div>
-      {selected && (
+      {rawSelected && selected && !repair && (
         <TemplatePanel
           embedded={embedded}
           footerTarget={footerTarget}
@@ -430,6 +622,17 @@ function ScopedCollaborationTemplatePage({
                   onClick={() => setSelected(null)}
                 >
                   {embedded ? m.backToTemplates : m.cancel}
+                </ControlButton>
+              )}
+              {hasTemplateConflict(selected) && (
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid="template-save-copy"
+                  disabled={busy}
+                  onClick={() => setSelected(selected, undefined, true)}
+                >
+                  {m.saveCopy}
                 </ControlButton>
               )}
               {mode === 'marketplace' ? (
@@ -471,14 +674,28 @@ function ScopedCollaborationTemplatePage({
                   disabled={busy || (!onUse && !!status)}
                   onClick={async () => {
                     setBusy(true)
+                    setError(null)
                     try {
-                      const cached = local.records.find(
-                        record =>
-                          templateIdentity(record) === templateIdentity(selected) &&
-                          record.document.spec.version === selected.document.spec.version
-                      )
-                      const record = cached ?? (await store.download(selected.id!))
+                      let record = cachedPreview(store, rawSelected)
+                      if (!record) {
+                        const cached = detailState.selectedCache
+                        if (cached && cached !== rawSelected && hasTemplateConflict(cached)) {
+                          setError(m.cloudDraftConflict)
+                          return
+                        }
+                        if (
+                          rawSelected.id === null ||
+                          rawSelected === cached ||
+                          cached?.pendingSync
+                        )
+                          throw new TemplateCacheConflict()
+                        record = await store.download(rawSelected.id, {
+                          record: rawSelected,
+                          cached,
+                        })
+                      }
                       if (!current() || !catalog.hasSubscribers()) return
+                      store.assertCurrent(record)
                       if (onUse) {
                         setSelected(null)
                         onUse(localizeBuiltinTemplateRecord(record, locale))
@@ -493,12 +710,7 @@ function ScopedCollaborationTemplatePage({
                   }}
                 >
                   {(mode === 'marketplace' ? null : status) ??
-                    (selected.source === 'builtin' ||
-                    local.records.some(
-                      record => templateIdentity(record) === templateIdentity(selected)
-                    )
-                      ? m.use
-                      : m.download)}
+                    (cachedPreview(store, rawSelected) ? m.use : m.download)}
                 </ControlButton>
               )}
             </>
@@ -536,52 +748,62 @@ function ScopedCollaborationTemplatePage({
                   {m.cancel}
                 </ControlButton>
               )}
+              {discardable && (
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  className="collaboration-danger-button"
+                  data-testid="template-discard-conflict-confirm"
+                  disabled={busy}
+                  onClick={() => void deleteTemplate(deleting, 'discard')}
+                >
+                  {m.discardDraft}
+                </ControlButton>
+              )}
               <ControlButton
                 variant="unstyled"
                 type="button"
                 className="collaboration-danger-button"
                 data-testid="template-delete-confirm"
                 disabled={busy || (deleting.id !== null && !store.library.remote)}
-                onClick={async () => {
-                  setBusy(true)
-                  setError(null)
-                  try {
-                    const record =
-                      deleting.record ?? (await store.library.remote!.get(deleting.id!))
-                    await store.delete(record)
-                    catalog.remove(record.id, deleting.key)
-                    if (current()) setDeleting(null)
-                    void refresh()
-                  } catch {
-                    setError(m.failed)
-                  } finally {
-                    if (current()) setBusy(false)
-                  }
-                }}
+                onClick={() => void deleteTemplate(deleting, 'confirm')}
               >
-                {m.delete}
+                {discardable ? m.deleteBoth : m.delete}
               </ControlButton>
             </>
           }
         >
-          <p>{m.deleteHint.replace('{name}', deleting.name)}</p>
-          {deleting.id !== null && !store.library.remote && <p>{m.deleteConnectionRequired}</p>}
+          <p>
+            {(discardable
+              ? m.deleteBothHint
+              : cloudConflict(deleting)
+                ? m.deleteCloudHint
+                : m.deleteHint
+            ).replace('{name}', deleting.name)}
+          </p>
+          {deleting.id !== null && !store.library.remote && (
+            <p role="alert">{m.deleteConnectionRequired}</p>
+          )}
           {error && <p role="alert">{error}</p>}
         </TemplatePanel>
       )}
-      {importOpen && (
+      {(importOpen || repair) && (
         <TemplateImportDialog
+          repair={repair}
+          copy={copy}
+          cachedAtOpen={detailState.selectedCache}
           embedded={embedded}
           footerTarget={footerTarget}
           onBusyChange={value => {
-            if (current()) setImportBusy(value)
+            if (current()) (repair ? setBusy : setImportBusy)(value)
           }}
           store={store}
           locale={locale}
-          onClose={() => setImportOpen(false)}
+          onClose={navigation.closeDetail}
           onSaved={() => {
             if (!current()) return
-            setImportOpen(false)
+            if (repair) setSelected(null)
+            else setImportOpen(false)
             setTab('mine')
             void refresh()
           }}

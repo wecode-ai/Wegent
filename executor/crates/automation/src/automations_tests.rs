@@ -246,6 +246,41 @@ fn recurring_calendar_intake_keeps_new_occurrences_while_earlier_events_are_pend
     assert_eq!(second.status, AutomationRunStatus::Pending);
     assert_ne!(first.id, second.id);
     assert_eq!(store.list_runs(Some("calendar")).len(), 2);
+
+    let scoped = store.for_assistant_calendar(7);
+    let latest = scoped.recent_calendar_runs("calendar", "@primary", 1);
+    assert_eq!(latest.len(), 1);
+    assert_eq!(latest[0].id, second.id);
+    let mut entry = scoped.get("calendar").unwrap();
+    entry.task_request["standInOwner"]["roleId"] = json!("recap");
+    let mut entry = scoped.update(entry).unwrap();
+    assert!(scoped.list_calendar_for_role("@primary").is_empty());
+    assert_eq!(scoped.list_calendar_for_role("recap").len(), 1);
+    assert!(scoped
+        .recent_calendar_runs("calendar", "@primary", 1)
+        .is_empty());
+    assert!(scoped
+        .recent_calendar_runs("calendar", "recap", 1)
+        .is_empty());
+    let next = entry.next_run_at.unwrap();
+    let third = store.due(next).unwrap().pop().unwrap().1;
+    assert_eq!(
+        scoped.recent_calendar_runs("calendar", "recap", 1)[0].id,
+        third.id
+    );
+    entry.task_request["standInOwner"]["roleId"] = json!("@primary");
+    scoped.update(entry).unwrap();
+    drop(scoped);
+    drop(store);
+
+    let reopened =
+        AutomationStore::new(root.path().join("automations.json")).for_assistant_calendar(7);
+    assert!(reopened.list_calendar_for_role("recap").is_empty());
+    assert_eq!(reopened.list_calendar_for_role("@primary").len(), 1);
+    let latest = reopened.recent_calendar_runs("calendar", "@primary", 1);
+    assert_eq!(latest.len(), 1);
+    assert_eq!(latest[0].id, second.id);
+    assert_eq!(reopened.list_runs(Some("calendar")).len(), 3);
 }
 
 #[test]
@@ -681,6 +716,12 @@ fn schedule_write_failure_retains_memory_disk_and_retry_version() {
 
     assert!(store.update(edited.clone()).is_err());
     assert!(store.delete("daily").is_err());
+    let scoped = store.for_assistant_calendar(7);
+    assert!(scoped.create(memory_review(7, "mac").unwrap()).is_err());
+    let retained = scoped.list_calendar_for_role("@primary");
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].id, original.id);
+    drop(scoped);
 
     for handle in [&store, &shared] {
         assert_eq!(

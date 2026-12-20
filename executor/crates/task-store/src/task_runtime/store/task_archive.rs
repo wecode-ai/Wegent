@@ -14,27 +14,30 @@ impl LocalTaskStore {
             )
             .optional()?
             .ok_or(TaskRuntimeError::TaskNotFound)?;
-        let subtree_ids: Vec<String> = {
+        let subtree: Vec<(String, Option<String>)> = {
             let mut statement = transaction.prepare(
-                "WITH RECURSIVE task_tree(id) AS (
-                 SELECT id FROM loop_items
+                "WITH RECURSIVE task_tree(id, priority) AS (
+                 SELECT id, priority FROM loop_items
                  WHERE id = ?1 AND resource_type = 'task'
                    AND cloud_project_id = ?2 AND deleted_at IS NULL
                  UNION ALL
-                 SELECT child.id FROM loop_items child
+                 SELECT child.id, child.priority FROM loop_items child
                  JOIN task_tree parent ON child.parent_id = parent.id
                  WHERE child.resource_type = 'task'
                    AND child.cloud_project_id = ?2 AND child.deleted_at IS NULL
              )
-             SELECT id FROM task_tree",
+             SELECT id, priority FROM task_tree",
             )?;
-            let rows = statement.query_map(params![task_id, project_id], |row| row.get(0))?;
+            let rows = statement.query_map(params![task_id, project_id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
-        for id in subtree_ids {
+        for (id, priority) in subtree {
             cancel_active_executions(
                 &transaction,
                 &id,
+                priority.as_deref(),
                 "Issue was archived before the run finished",
                 "Stop the active Runtime task before archiving this Issue",
             )?;

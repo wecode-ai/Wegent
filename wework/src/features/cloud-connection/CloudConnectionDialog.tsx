@@ -15,6 +15,7 @@ import type { FormEvent } from 'react'
 import { useCallback, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { normalizeCloudBackendUrl } from './cloudConnectionStorage'
+import { CLOUD_AUTHORIZATION_EXPIRED } from './CloudConnectionContext'
 import { useOptionalCloudConnection } from './useCloudConnection'
 
 interface CloudConnectionDialogProps {
@@ -67,6 +68,7 @@ export function CloudConnectionDialog({
 
   const isConnected = cloud.isConnected
   const canDisconnect = cloud.status === 'error' || cloud.status === 'expired'
+  const authorizationExpired = (error || cloud.error) === CLOUD_AUTHORIZATION_EXPIRED
   const host = displayHost(cloud.backendUrl)
   const cloudError =
     cloud.error === 'Cloud login has expired'
@@ -308,24 +310,28 @@ export function CloudConnectionDialog({
                   <p className="font-medium">{t('workbench.cloud_connection_login_failed')}</p>
                   <p className="mt-1 text-text-secondary">
                     {t(
-                      !error && cloud.status === 'expired'
-                        ? 'workbench.cloud_connection_relogin_required'
-                        : 'workbench.cloud_connection_recovery'
+                      authorizationExpired
+                        ? 'workbench.cloud_connection_authorization_expired'
+                        : !error && cloud.status === 'expired'
+                          ? 'workbench.cloud_connection_relogin_required'
+                          : 'workbench.cloud_connection_recovery'
                     )}
                   </p>
-                  <CollapsibleRoot data-testid="cloud-connection-error-details" className="mt-1">
-                    <CollapsibleTrigger
-                      data-testid="cloud-connection-error-details-toggle"
-                      className="inline-flex min-h-11 cursor-pointer items-center text-text-primary md:min-h-7"
-                    >
-                      {t('workbench.cloud_connection_error_details')}
-                    </CollapsibleTrigger>
-                    <CollapsiblePanel>
-                      <p className="break-words text-xs text-text-secondary">
-                        {error || cloudError}
-                      </p>
-                    </CollapsiblePanel>
-                  </CollapsibleRoot>
+                  {!authorizationExpired && (
+                    <CollapsibleRoot data-testid="cloud-connection-error-details" className="mt-1">
+                      <CollapsibleTrigger
+                        data-testid="cloud-connection-error-details-toggle"
+                        className="inline-flex min-h-11 cursor-pointer items-center text-text-primary md:min-h-7"
+                      >
+                        {t('workbench.cloud_connection_error_details')}
+                      </CollapsibleTrigger>
+                      <CollapsiblePanel>
+                        <p className="break-words text-xs text-text-secondary">
+                          {error || cloudError}
+                        </p>
+                      </CollapsiblePanel>
+                    </CollapsibleRoot>
+                  )}
                 </div>
               </div>
             )}
@@ -362,7 +368,7 @@ export function CloudConnectionDialog({
                       <Loader2 className="h-4 w-4 animate-spin" />
                       {t(
                         'workbench.cloud_connection_waiting_authorization',
-                        '请在弹出窗口中完成 Wework 授权'
+                        '请在系统浏览器中确认 Wework 授权'
                       )}
                     </>
                   ) : (

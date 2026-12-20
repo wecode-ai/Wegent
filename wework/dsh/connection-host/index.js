@@ -225,6 +225,24 @@ export async function apply(ctx) {
             })
           })
         : null
+    const projects = ctx.inject?.(['weworkRequestSecurity', 'weworkDesktop'], inner =>
+      inner.effect(
+        () =>
+          inner.webServer.register({
+            kind: 'exact',
+            path: '/wework/connections/v1/project',
+            handler: inner.weworkRequestSecurity.wrap(
+              async (req, res) => {
+                const { serveProject } = await import('./project-bridge.js')
+                const storage = inner.get?.('weworkSecureStorage')?.scope('project-mcp')
+                return serveProject(req, res, inner.profileContext.dir, storage)
+              },
+              { rpc: true }
+            ),
+          }),
+        'wework-connection-host: project programs'
+      )
+    )
     const unregister = ctx.webServer.register({
       kind: 'exact',
       path: BASE_PATH,
@@ -560,6 +578,7 @@ export async function apply(ctx) {
       void Promise.resolve(runtimeRegistration?.dispose?.()).catch(() => {})
       runtime.dispose()
       unregister()
+      void projects?.dispose?.()
       void remoteTemporary.dispose()
       account.dispose().catch(() => {
         console.warn('[wework-connections] account package disposal failed')

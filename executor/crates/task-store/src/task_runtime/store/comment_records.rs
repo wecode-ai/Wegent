@@ -464,7 +464,7 @@ impl LocalTaskStore {
         let changed = connection.execute(
             "UPDATE loop_item_comments
              SET status = ?1, content = ?2, updated_at = ?3
-             WHERE deleted_at IS NULL
+             WHERE deleted_at IS NULL AND json_valid(metadata)
                AND json_extract(metadata, '$.execution_id') = ?4",
             params![status, content, now(), execution_id],
         )?;
@@ -475,14 +475,14 @@ impl LocalTaskStore {
             connection.execute(
                 "UPDATE loop_item_comments
                  SET metadata = json_set(metadata, '$.runtime_address', json(?1))
-                 WHERE deleted_at IS NULL
+                 WHERE deleted_at IS NULL AND json_valid(metadata)
                    AND json_extract(metadata, '$.execution_id') = ?2",
                 params![address.to_string(), execution_id],
             )?;
         }
         let message_id = connection.query_row(
             "SELECT message_id FROM loop_item_comments
-             WHERE deleted_at IS NULL
+             WHERE deleted_at IS NULL AND json_valid(metadata)
                AND json_extract(metadata, '$.execution_id') = ?1
              ORDER BY id ASC LIMIT 1",
             params![execution_id],

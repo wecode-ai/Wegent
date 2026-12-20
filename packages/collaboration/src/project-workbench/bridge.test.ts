@@ -5,7 +5,9 @@ import { panelTitle, forIssue } from './issuePanel'
 import { invokeConnector } from './connector'
 import { negotiateCapabilities, permitsOperation } from './protocol'
 import { describe, it, expect } from 'vitest'
-import { acceptsHandshake, frameUrl, validLocation } from './bridge'
+import { acceptsHandshake, validLocation } from './bridge'
+import { sandboxUrl } from './sandbox'
+import { prepareFiles } from './sandboxFiles'
 import { packageFiles } from './bundle'
 
 describe('isolated project application', () => {
@@ -52,7 +54,7 @@ describe('isolated project application', () => {
   )
 
   const host = 'https://wegent.example.org'
-  const origin = 'https://app.sandbox.example.net'
+  const origin = 'null'
 
   it('accepts a single origin, window, nonce and protocol version for the active frame', () => {
     const source = {} as Window
@@ -62,33 +64,78 @@ describe('isolated project application', () => {
       nonce: 'new',
     }
     const request = { data, source, origin } as MessageEvent
-    expect(acceptsHandshake(request, source, origin, 'new')).toBe(true)
-    expect(acceptsHandshake(request, {} as Window, origin, 'new')).toBe(false)
-    expect(acceptsHandshake(request, source, host, 'new')).toBe(false)
-    expect(acceptsHandshake(request, source, origin, 'old')).toBe(false)
-    expect(acceptsHandshake(request, null, origin, 'new')).toBe(false)
+    expect(acceptsHandshake(request, source, 'new')).toBe(true)
+    const boot = {
+      ...request,
+      data: { ...data, type: 'wegent.workbench.bootstrap' },
+    }
+    expect(acceptsHandshake(boot as MessageEvent, source, 'new')).toBe(false)
+    expect(
+      acceptsHandshake({ ...boot, ports: [{}] } as MessageEvent, source, 'new'),
+    ).toBe(true)
+    expect(acceptsHandshake(request, {} as Window, 'new')).toBe(false)
+    expect(acceptsHandshake({ ...request, origin: host }, source, 'new')).toBe(
+      false,
+    )
+    expect(acceptsHandshake(request, source, 'old')).toBe(false)
+    expect(acceptsHandshake(request, null, 'new')).toBe(false)
     expect(
       acceptsHandshake(
         { ...request, data: { ...data, protocolMajor: 2 } },
         source,
-        origin,
         'new',
       ),
     ).toBe(false)
   })
   it('keeps the handshake challenge out of network requests and rejects unsafe entries', () => {
-    const url = frameUrl(origin + '/index.html', 'random', host)
-    expect(url.href).toBe(origin + '/index.html#wegentNonce=random')
+    const url = new URL(sandboxUrl('a'.repeat(48)))
+    expect(url.protocol).toBe('data:')
+    expect(url.origin).toBe('null')
+    expect(url.hash).toBe('#wegentNonce=' + 'a'.repeat(48))
+    expect(() => sandboxUrl('"><script>')).toThrow()
     for (const entry of [
       host + '/untrusted.html',
       'data:text/html,hello',
       'http://example.net',
       'https://user@app.example.net',
+      'dist/../escape.html',
     ]) {
-      expect(() => frameUrl(entry, 'nonce', host)).toThrow()
+      expect(() =>
+        prepareFiles({ entry, files: { [entry]: 'YQ==' } }, entry),
+      ).toThrow()
     }
     expect(validLocation('画布/41?layer=1')).toBe(true)
     expect(validLocation('invalid\nposition')).toBe(false)
+  })
+  it('resolves local modules without evaluating scripts or rewriting text and comments', () => {
+    const entry = 'dist/index.html'
+    const source = [
+      "import { app } from '../sdk.js'",
+      "export { app } from '../sdk.js'",
+      "const next = () => import('./more.mjs')",
+      "// import 'https://external.invalid'",
+      'const literal = "import \'./fake.js\'"',
+      "throw new Error('Never executed by host')",
+    ].join('\n')
+    const files = {
+      [entry]: btoa('<script type="module" src="./js/main.js"></script>'),
+      'dist/js/main.js': btoa(source),
+      'dist/sdk.js': btoa("import './js/main.js'"),
+      'dist/js/more.mjs': btoa('export default 1'),
+    }
+    const prepared = prepareFiles({ entry, files }, entry)
+    const read = (path: string) =>
+      new TextDecoder().decode(prepared.message.files.get(path)!.data)
+    expect(read('dist/js/main.js')).toBe(
+      source
+        .replaceAll('../sdk.js', '@wb/2')
+        .replace("'./more.mjs'", '"@wb/3"'),
+    )
+    expect(read('dist/sdk.js')).toBe("import '@wb/1'")
+    expect(() => prepareFiles({ entry, files }, 'dist/other.html')).toThrow()
+    expect(() =>
+      prepareFiles({ entry, files: { ...files, 'dist/x.js': '!' } }, entry),
+    ).toThrow()
   })
   it('uploads the manifest entry and built assets without reading authoring files or traversal paths', async () => {
     const source = (path: string, content: string) => ({
@@ -314,7 +361,6 @@ describe('capability negotiation', () => {
         expect(issueId).toBe('42')
         return {
           sessionId: 's',
-          entryUrl: 'app',
           expiresAt: '',
           context: { ...context, ...change },
         }
