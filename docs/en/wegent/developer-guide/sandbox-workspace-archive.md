@@ -75,7 +75,7 @@ Early executor archives did not use the `home/` and `workspace/` roots: workspac
 
 Sandbox archive and restore are best effort:
 
-- Idle GC retains a Docker workspace with an existing container binding when its archive fails. When archiving is explicitly disabled with `WORKSPACE_ARCHIVE_ENABLED=false`, idle GC can clean it up after the grace period.
+- After a failed archive, idle GC retains the Docker workspace if the container still exists or its absence cannot be confirmed. If the binding is missing, GC checks for managed containers for the task, including stopped containers and containers without a type label. When archiving is explicitly disabled with `WORKSPACE_ARCHIVE_ENABLED=false`, idle GC can clean up containers that still have a session after the grace period.
 - The archive HTTP endpoint requires a running Docker container. On the Docker host, find the full container ID in the task binding and verify its name, task ownership, and Sandbox scope. Run `docker start <container-id>` to start that same container. When it is healthy, request the archive again and verify the receipt before cleanup. If it cannot start, retain the container and its mounts for workspace recovery.
 - Each Sandbox archive attempt uses a distinct object key. Configure object expiration for the `workspace-archives/` prefix with a lifetime at least as long as `WORKSPACE_ARCHIVE_RETENTION_DAYS` to reclaim older or uncommitted uploads.
 - On a fresh activation with no pending restore, an archive-only failure is logged and the Sandbox remains available.

@@ -1992,6 +1992,14 @@ class DockerExecutor(Executor):
 
         return get_container_task_id(executor_name)
 
+    def task_containers_absent(self, task_id: str) -> bool:
+        """Confirm no managed Docker container exists for the task."""
+        result = get_running_task_details(
+            label_selector=f"task_id={task_id}", include_stopped=True
+        )
+        # Older containers may lack a type label. Keep them discoverable too.
+        return result.get("status") == "success" and not result["containers"]
+
     def delete_executor_by_task_id(
         self,
         task_id: str,

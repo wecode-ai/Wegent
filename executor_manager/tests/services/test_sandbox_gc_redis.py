@@ -16,6 +16,7 @@ from pytest_mock import MockerFixture
 
 from executor_manager.common.config import get_config
 from executor_manager.common.distributed_lock import LOCK_KEY_PREFIX, DistributedLock
+from executor_manager.executors.docker import executor as docker_executor
 from executor_manager.models.sandbox import Sandbox, SandboxStatus
 from executor_manager.services.sandbox import manager as sandbox_manager
 from executor_manager.services.sandbox.repository import (
@@ -128,11 +129,19 @@ async def test_gc_handoff_serializes_archive_on_real_redis(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("write_failure", ["binding_revocation", "session_deletion"])
+@pytest.mark.parametrize(
+    "write_failure, has_binding",
+    [
+        ("binding_revocation", True),
+        ("session_deletion", True),
+        ("session_deletion", False),
+    ],
+)
 async def test_gc_retries_absent_docker_metadata_cleanup_on_real_redis(
     gc_redis_clients: tuple[redis.Redis, redis.Redis],
     mocker: MockerFixture,
     write_failure: str,
+    has_binding: bool,
 ) -> None:
     client, successor_client = gc_redis_clients
     manager = _new_manager(client)
@@ -148,18 +157,20 @@ async def test_gc_retries_absent_docker_metadata_cleanup_on_real_redis(
     assert not client.exists(session_key, binding_key, f"{binding_key}:owner")
     assert repository.save_sandbox(sandbox)
     client.zadd(index, {task_id: sandbox.last_activity_at})
-    assert repository.save_executor_binding(
-        12346,
-        "submitted-docker-runtime",
-        sandbox=True,
-        callback_token="b" * 64,
-        container_id=container_id,
-    )
+    if has_binding:
+        assert repository.save_executor_binding(
+            12346,
+            "submitted-docker-runtime",
+            sandbox=True,
+            callback_token="b" * 64,
+            container_id=container_id,
+        )
     mocker.patch.object(sandbox_manager, "EXECUTOR_DISPATCHER_MODE", "docker")
     executor = mocker.patch.object(
         sandbox_manager.ExecutorDispatcher, "get_executor"
     ).return_value
     executor.get_container_status.return_value = {"status": "not_found"}
+    executor.task_containers_absent.return_value = True
     archive = mocker.patch.object(
         sandbox_manager.SandboxManager,
         "_archive_sandbox_before_cleanup",
@@ -189,9 +200,95 @@ async def test_gc_retries_absent_docker_metadata_cleanup_on_real_redis(
         assert successor_client.zscore(index, task_id) is None
         assert successor_client.get(f"{binding_key}:owner") is None
         archive.assert_awaited_once()
-        executor.get_container_status.assert_called_once_with(container_id, timeout=10)
+        if has_binding:
+            executor.get_container_status.assert_called_once_with(
+                container_id, timeout=10
+            )
+            executor.task_containers_absent.assert_not_called()
+        else:
+            executor.get_container_status.assert_not_called()
+            executor.task_containers_absent.assert_called_once_with(task_id)
         executor.delete_executor.assert_not_called()
         executor.delete_executor_by_task_id.assert_not_called()
     finally:
         client.delete(session_key, binding_key, f"{binding_key}:owner")
+        client.zrem(index, task_id)
+
+
+@pytest.mark.parametrize("has_session", [False, True])
+@pytest.mark.parametrize(
+    "inventory", ["stopped", "unclassified", "unavailable", "absent"]
+)
+async def test_gc_preserves_unbound_docker_workspace(
+    gc_redis_clients: tuple[redis.Redis, redis.Redis],
+    mocker: MockerFixture,
+    has_session: bool,
+    inventory: str,
+) -> None:
+    client, _ = gc_redis_clients
+    manager = _new_manager(client)
+    repository = manager._repository
+    task_id = "12347"
+    index = repository.active_sandboxes_zset
+    session_key = f"{SESSION_HASH_PREFIX}{task_id}"
+    idle_at = time.time() - 4 * manager._config.timeout.redis_ttl
+    if has_session:
+        sandbox = Sandbox.create(
+            "ClaudeCode", 100, "gc-test", metadata={"task_id": int(task_id)}
+        )
+        sandbox.last_activity_at = idle_at
+        assert repository.save_sandbox(sandbox)
+    client.zadd(index, {task_id: idle_at})
+
+    mocker.patch.object(sandbox_manager, "EXECUTOR_DISPATCHER_MODE", "docker")
+    mocker.patch.object(
+        sandbox_manager.ExecutorDispatcher,
+        "get_executor",
+        return_value=object.__new__(docker_executor.DockerExecutor),
+    )
+    lookup = mocker.patch.object(
+        docker_executor,
+        "get_running_task_details",
+        return_value={
+            "status": "failed" if inventory == "unavailable" else "success",
+            "containers": (
+                [
+                    {
+                        "task_type": "sandbox",
+                        "container_id": "c" * 64,
+                        "container_name": "stopped-sandbox",
+                    }
+                ]
+                if inventory == "stopped"
+                else (
+                    [{"task_type": "online", "container_id": "d" * 64}]
+                    if inventory == "unclassified"
+                    else []
+                )
+            ),
+        },
+    )
+    delete = mocker.patch.object(docker_executor, "delete_container")
+    delete_by_name = mocker.patch.object(
+        docker_executor.DockerExecutor, "delete_executor"
+    )
+    mocker.patch.object(
+        manager,
+        "_archive_sandbox_before_cleanup",
+        return_value=sandbox_manager._SandboxArchiveOutcome.FAILED,
+    )
+    try:
+        await manager._terminate_expired_sandbox(task_id)
+        lookup.assert_called_once_with(
+            label_selector=f"task_id={task_id}", include_stopped=True
+        )
+        delete.assert_not_called()
+        delete_by_name.assert_not_called()
+        retained = inventory != "absent"
+        assert (client.zscore(index, task_id) is not None) == retained
+        assert (repository.load_sandbox(task_id) is not None) == (
+            retained and has_session
+        )
+    finally:
+        client.delete(session_key)
         client.zrem(index, task_id)

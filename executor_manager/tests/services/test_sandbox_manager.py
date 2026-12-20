@@ -4577,6 +4577,10 @@ class TestSandboxManager:
         from executor_manager.executors.base import Executor
 
         manager = sandbox_manager_with_mock_redis
+        mocker.patch(
+            "executor_manager.services.sandbox.manager.EXECUTOR_DISPATCHER_MODE",
+            "local",
+        )
         mock_redis_client.zrangebyscore.return_value = ["12345"]
         mock_redis_client.hget.return_value = None
         mock_redis_client.zscore.return_value = 1.0
@@ -4657,7 +4661,7 @@ class TestSandboxManager:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "pending_docker, disabled",
-        [(None, False), (False, False), (True, False), (True, True)],
+        [(None, False), (True, False), (True, True)],
     )
     async def test_collect_expired_sandboxes_deletes_after_archive_grace(
         self,
@@ -4672,18 +4676,18 @@ class TestSandboxManager:
         manager = sandbox_manager_with_mock_redis
         mock_redis_client.zrangebyscore.return_value = ["12345"]
         sample_sandbox.last_activity_at = time.time() - 100 * 3600
+        mocker.patch(
+            "executor_manager.services.sandbox.manager.EXECUTOR_DISPATCHER_MODE",
+            "docker" if pending_docker else "local",
+        )
         if pending_docker is not None:
             from executor_manager.models.sandbox import SandboxStatus
 
             sample_sandbox.status = SandboxStatus.PENDING
-            mocker.patch(
-                "executor_manager.services.sandbox.manager.EXECUTOR_DISPATCHER_MODE",
-                "docker",
-            )
             mocker.patch.object(
                 manager,
                 "_sandbox_cleanup_binding",
-                return_value={"container_id": "a" * 64} if pending_docker else {},
+                return_value={"container_id": "a" * 64},
             )
         mocker.patch.object(
             manager._repository, "load_sandbox", return_value=sample_sandbox

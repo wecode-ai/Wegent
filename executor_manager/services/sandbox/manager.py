@@ -113,7 +113,7 @@ class _SandboxArchiveOutcome(Enum):
 
 @dataclass(frozen=True)
 class _AbsentDockerRuntime:
-    container_id: str
+    container_id: str | None
 
 
 class SandboxLifecycleUnavailable(str):
@@ -2792,7 +2792,10 @@ class SandboxManager(metaclass=SingletonMeta):
         )
         disposition: bool | _AbsentDockerRuntime = True
         absent_id = sandbox.metadata.get(_ABSENT_DOCKER_CONTAINER_ID)
-        if sandbox.cleanup_container_removed and absent_id:
+        if (
+            sandbox.cleanup_container_removed
+            and _ABSENT_DOCKER_CONTAINER_ID in sandbox.metadata
+        ):
             disposition = _AbsentDockerRuntime(absent_id)
         elif not sandbox.cleanup_container_removed:
             disposition = await self._await_lifecycle_operation(
@@ -2862,7 +2865,7 @@ class SandboxManager(metaclass=SingletonMeta):
     def _delete_orphaned_executor(
         self, task_id: str, lease: _TaskLifecycleLease, idle_before: float
     ) -> None:
-        """Delete a Pod whose sandbox record is gone but is still tracked.
+        """Reconcile a runtime whose sandbox record is gone but is still tracked.
 
         Keep the active-set entry on failure so the next sweep can retry.
         """
@@ -2876,10 +2879,17 @@ class SandboxManager(metaclass=SingletonMeta):
             if not self._renew_deletion_lease(lease):
                 return
             container_id = binding.get("container_id")
-            if EXECUTOR_DISPATCHER_MODE == "docker" and container_id:
-                if not self._docker_container_is_absent(executor, container_id):
+            if EXECUTOR_DISPATCHER_MODE == "docker":
+                absent = (
+                    self._docker_container_is_absent(executor, container_id)
+                    if container_id
+                    else executor.task_containers_absent(task_id)
+                )
+                if not absent:
                     return
-                result = {"status": "not_found", "container_id": container_id}
+                result = {"status": "not_found"}
+                if container_id:
+                    result["container_id"] = container_id
             else:
                 result = executor.delete_executor_by_task_id(
                     task_id,
@@ -2960,7 +2970,8 @@ class SandboxManager(metaclass=SingletonMeta):
     ) -> None:
         binding = self._sandbox_cleanup_binding(int(task_id))
         if binding and (
-            binding.get("container_id") != runtime.container_id
+            runtime.container_id is None
+            or binding.get("container_id") != runtime.container_id
             or not self._docker_binding_matches_session(
                 sandbox, binding.get("executor_name"), runtime.container_id
             )
@@ -2986,15 +2997,18 @@ class SandboxManager(metaclass=SingletonMeta):
         """Find a missing immutable target, or report whether deletion must wait."""
         try:
             binding = self._sandbox_cleanup_binding(int(sandbox.sandbox_id))
+            executor = ExecutorDispatcher.get_executor("docker")
+            if not binding:
+                if executor.task_containers_absent(sandbox.sandbox_id):
+                    return _AbsentDockerRuntime(None)
+                return True
             container_id = binding.get("container_id")
-            if not container_id:
-                return False
-            if self._docker_binding_matches_session(
-                sandbox, binding.get("executor_name"), container_id
-            ) and (
-                self._docker_container_is_absent(
-                    ExecutorDispatcher.get_executor("docker"), container_id
+            if (
+                container_id
+                and self._docker_binding_matches_session(
+                    sandbox, binding.get("executor_name"), container_id
                 )
+                and self._docker_container_is_absent(executor, container_id)
             ):
                 return _AbsentDockerRuntime(container_id)
         except Exception:
@@ -3010,8 +3024,8 @@ class SandboxManager(metaclass=SingletonMeta):
         Expired sandboxes used to be deleted without an archive, which left the
         task bound to a missing executor and made every follow-up unrecoverable.
         Archiving is retried on each GC run; a sandbox idle far past the TTL is
-        still deleted so a broken archive cannot pin Pods forever. A Docker
-        binding can identify a workspace that must survive the grace period.
+        still deleted so a broken archive cannot pin Pods forever. Docker
+        workspaces survive the grace period unless the runtime is absent.
         """
         idle_seconds = time.time() - (sandbox.last_activity_at or 0)
         grace_seconds = self._config.timeout.redis_ttl * 3
