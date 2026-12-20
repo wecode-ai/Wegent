@@ -370,6 +370,9 @@ def list_project_tasks_endpoint(
     include_total: bool = Query(
         True, description="Whether to count all matching tasks"
     ),
+    include_pending_cleanup: bool = Query(
+        False, description="Include the owner's tasks awaiting deletion cleanup"
+    ),
     deletion_scope: Literal["count", "ids", "status"] | None = Query(
         None, description="Preview, capture, or verify deletion as project owner"
     ),
@@ -410,6 +413,7 @@ def list_project_tasks_endpoint(
         title=title,
         client_origin=client_origin,
         include_total=include_total,
+        include_pending_cleanup=include_pending_cleanup,
     )
 
 

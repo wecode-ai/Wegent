@@ -11,6 +11,7 @@ const RETRY_BATCH_INTERVAL_MS = 1_000
 const PROGRESS_REFRESH_MS = 5_000
 const MAX_RETRY_DELAY_MS = 30_000
 const MAX_STATUS_CHECK_IDS = 50
+const FINAL_STATUS_CHECK_MS = 10_000
 const MAX_FAILED_REQUEST_GAP_MS = 5_000
 const REJECTED_REQUEST_STATUSES = new Set([400, 401, 403, 404, 405, 410, 413, 415, 422])
 
@@ -140,10 +141,12 @@ export async function runProjectDeletionBatches({
   let retryDelay = PROGRESS_REFRESH_MS
   let requestFailureGap = 0
   let requestRejected = false
+  let lastUncertainBatch: string[] = []
+  let finishing = false
   publish()
   const progressTimer = setInterval(() => {
     publish()
-    if (checking || !canSend() || !unconfirmed.size) return
+    if (finishing || checking || !canSend() || !unconfirmed.size) return
     const ids: string[] = []
     for (const id of unconfirmed.keys()) {
       ids.push(id)
@@ -195,6 +198,7 @@ export async function runProjectDeletionBatches({
         }
         if (!isCurrent()) break
 
+        if (!result) lastUncertainBatch = batch
         const deleted = new Set(result?.deleted_task_ids)
         const failed = new Set([
           ...(result?.failed_task_ids ?? []),
@@ -235,6 +239,28 @@ export async function runProjectDeletionBatches({
         pendingIds.size < remainingBeforePass
           ? PROGRESS_REFRESH_MS
           : Math.min(retryDelay * 2, MAX_RETRY_DELAY_MS)
+    }
+    finishing = true
+    if (canSend() && !requestRejected && unconfirmed.size) {
+      const timeout = setTimeout(() => verification.abort(), FINAL_STATUS_CHECK_MS)
+      try {
+        if (checking) await waitForStatusCheck(checking, verification.signal)
+        if (canSend() && !verification.signal.aborted) {
+          const ids = new Set<string>()
+          for (const id of lastUncertainBatch) {
+            if (unconfirmed.has(id)) ids.add(id)
+          }
+          for (const [id, attempt] of unconfirmed) {
+            if (ids.size === MAX_STATUS_CHECK_IDS) break
+            if (!attempt.checked) ids.add(id)
+          }
+          if (ids.size) {
+            await waitForStatusCheck(startStatusCheck([...ids]), verification.signal)
+          }
+        }
+      } finally {
+        clearTimeout(timeout)
+      }
     }
   } finally {
     clearInterval(progressTimer)

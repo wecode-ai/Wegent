@@ -117,6 +117,26 @@ def test_deletion_scope_returns_a_bounded_list_for_each_confirmation(
     assert set(next_scope["task_ids"]).isdisjoint(seen)
 
 
+def test_owner_folder_page_can_include_pending_cleanup(
+    client: TestClient, test_db: Session, project: Project
+) -> None:
+    active = _task(test_db, project)
+    pending = _task(test_db, project, is_active=TaskResource.STATE_PROJECT_DELETING)
+    _task(test_db, project, is_active=TaskResource.STATE_DELETED)
+    test_db.commit()
+    url = f"/api/projects/{project.id}/tasks"
+    assert [item["task_id"] for item in client.get(url).json()["items"]] == [active.id]
+    response = client.get(url, params={"include_pending_cleanup": "true"}).json()
+    assert response["total"] == 2
+    assert {
+        item["task_id"]: item.get("pending_cleanup", False)
+        for item in response["items"]
+    } == {
+        active.id: False,
+        pending.id: True,
+    }
+
+
 def test_deletion_status_only_confirms_deleted_tasks_in_scope(
     client: TestClient, test_db: Session, project: Project
 ) -> None:

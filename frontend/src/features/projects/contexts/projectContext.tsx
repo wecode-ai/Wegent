@@ -202,14 +202,17 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
 
   // Fetch projects
   const refreshProjects = useCallback(
-    async (preserveTaskPages: boolean = false, requestScope?: unknown) => {
+    async (
+      preserveTaskPages: boolean = false,
+      recovery?: { scope: unknown; deletedProjectId: number }
+    ) => {
       const request = ++refreshRequestRef.current
       const requestAccount = accountRef.current
       if (!requestAccount) return
       const ownsRefresh = () =>
         request === refreshRequestRef.current && accountRef.current === requestAccount
       const isCurrent = () =>
-        ownsRefresh() && (requestScope === undefined || apiClient.getCacheScope() === requestScope)
+        ownsRefresh() && (!recovery || apiClient.getCacheScope() === recovery.scope)
       const preserveTasks = preserveTaskPages && metadataAccountRef.current === requestAccount
       if (!preserveTasks) {
         resetProjectTasks()
@@ -244,6 +247,9 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
           return expanded
         })
         metadataAccountRef.current = requestAccount
+        if (recovery && !response.items.some(project => project.id === recovery.deletedProjectId)) {
+          dispatchProjectTasksChangedEvent()
+        }
         if (!preserveTasks) await resolveSelectedTask(true)
       } catch (err) {
         if (!isCurrent()) return
@@ -251,7 +257,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
         setError(message)
         console.error('[ProjectContext] Failed to load projects:', err)
       } finally {
-        if (ownsRefresh()) setIsLoading(false)
+        if (isCurrent()) setIsLoading(false)
       }
     },
     [resetProjectTasks, resolveSelectedTask, updateProjects]
@@ -335,7 +341,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
         }
         if (!isCurrentRequest()) {
           if (accountRef.current === requestAccount) {
-            void refreshProjects(true, apiClient.getCacheScope())
+            void refreshProjects(true, { scope: apiClient.getCacheScope(), deletedProjectId: id })
           }
           return false
         }

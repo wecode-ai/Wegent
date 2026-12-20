@@ -9,7 +9,11 @@ import { ApiError, apiClient } from '@/apis/client'
 import { projectApis } from '@/apis/projects'
 import { taskApis } from '@/apis/tasks'
 import { ProjectProvider, useProjectContext } from '@/features/projects/contexts/projectContext'
-import { PROJECT_DELETED_EVENT, ProjectDeletedEventDetail } from '@/features/projects/events'
+import {
+  PROJECT_DELETED_EVENT,
+  PROJECT_TASKS_CHANGED_EVENT,
+  ProjectDeletedEventDetail,
+} from '@/features/projects/events'
 import type { ProjectWithTasks } from '@/types/api'
 import type { TaskEventHandlers } from '@/contexts/SocketContext'
 
@@ -223,8 +227,10 @@ describe('ProjectContext delete project behavior', () => {
         })
       )
       const deletedListener = jest.fn()
+      const historyListener = jest.fn()
       const onComplete = jest.fn()
       window.addEventListener(PROJECT_DELETED_EVENT, deletedListener)
+      window.addEventListener(PROJECT_TASKS_CHANGED_EVENT, historyListener)
       try {
         render(
           <ProjectProvider>
@@ -245,9 +251,11 @@ describe('ProjectContext delete project behavior', () => {
         if (sessionChangesAgain) expect(screen.getByText(projectFixture.name)).toBeInTheDocument()
         else expect(screen.queryByText(projectFixture.name)).not.toBeInTheDocument()
         expect(deletedListener).not.toHaveBeenCalled()
+        expect(historyListener).toHaveBeenCalledTimes(sessionChangesAgain ? 0 : 1)
         expect(toastMock).not.toHaveBeenCalled()
       } finally {
         window.removeEventListener(PROJECT_DELETED_EVENT, deletedListener)
+        window.removeEventListener(PROJECT_TASKS_CHANGED_EVENT, historyListener)
         requestScope.mockRestore()
       }
     }

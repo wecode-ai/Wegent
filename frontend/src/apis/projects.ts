@@ -103,12 +103,13 @@ export const projectApis = {
     projectId: number,
     limit: number = 50,
     cursor?: string,
-    options?: { title?: string; includeTotal?: boolean }
+    options?: { title?: string; includeTotal?: boolean; includePendingCleanup?: boolean }
   ): Promise<ProjectTaskListResponse> => {
     const query = new URLSearchParams({ limit: String(limit) })
     if (cursor) query.set('cursor', cursor)
     if (options?.title) query.set('title', options.title)
     if (options?.includeTotal === false) query.set('include_total', 'false')
+    if (options?.includePendingCleanup) query.set('include_pending_cleanup', 'true')
     return apiClient.get(`/projects/${projectId}/tasks?${query}`)
   },
 

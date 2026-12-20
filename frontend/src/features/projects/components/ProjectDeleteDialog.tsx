@@ -269,7 +269,7 @@ function ProjectDeleteConfirmation({
       ? t('delete.confirmLimited', { count: MAX_TASKS_PER_DELETION })
       : t('delete.confirmAll', { count: taskCount ?? 0 })
   const skippedCount = progress ? progress.total - progress.remaining - progress.deleted : 0
-  const unconfirmedCount = deletionEnded ? (progress?.unconfirmed ?? 0) : 0
+  const unconfirmedCount = progress?.unconfirmed ?? 0
   const progressPercent = progress?.total
     ? ((progress.deleted + skippedCount) / progress.total) * 100
     : 0

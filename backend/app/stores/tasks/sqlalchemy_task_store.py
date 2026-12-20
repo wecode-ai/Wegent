@@ -1195,6 +1195,7 @@ class SqlAlchemyTaskStore:
         owner_user_id: Optional[int] = None,
         client_origin: Optional[str] = None,
         title: Optional[str] = None,
+        include_pending_cleanup: bool = False,
     ) -> int:
         sources = self._task_query_sources(
             db, owner_user_ids=[owner_user_id] if owner_user_id is not None else None
@@ -1207,6 +1208,7 @@ class SqlAlchemyTaskStore:
                 owner_user_id=owner_user_id,
                 client_origin=client_origin,
                 title=title,
+                include_pending_cleanup=include_pending_cleanup,
             ).filter(model.project_id == project_id)
             total += int(query.with_entities(func.count(model.id)).scalar() or 0)
         return total
@@ -1223,6 +1225,7 @@ class SqlAlchemyTaskStore:
         before: Optional[tuple[datetime, int]] = None,
         title: Optional[str] = None,
         sort_by: Literal["updated_at", "created_at"] = "updated_at",
+        include_pending_cleanup: bool = False,
     ) -> list[ProjectTaskSummary]:
         if before is not None and sort_by != "created_at":
             raise ValueError("Project task cursors require created_at ordering")
@@ -1237,6 +1240,7 @@ class SqlAlchemyTaskStore:
                 owner_user_id=owner_user_id,
                 client_origin=client_origin,
                 title=title,
+                include_pending_cleanup=include_pending_cleanup,
             ).filter(model.project_id == project_id)
             tasks.extend(
                 list_project_task_summaries(
@@ -1412,10 +1416,16 @@ class SqlAlchemyTaskStore:
         client_origin: Optional[str] = None,
         title: Optional[str] = None,
         model: type = TaskResource,
+        include_pending_cleanup: bool = False,
     ) -> Query:
+        visible_state = model.is_active == TaskResource.STATE_ACTIVE
+        if include_pending_cleanup:
+            visible_state = model.is_active.in_(
+                (TaskResource.STATE_ACTIVE, TaskResource.STATE_PROJECT_DELETING)
+            )
         query = query.filter(
             model.kind == "Task",
-            model.is_active == TaskResource.STATE_ACTIVE,
+            visible_state,
             func.coalesce(model.json["status"]["status"].as_string(), "") != "DELETE",
         )
         if owner_user_id is not None:

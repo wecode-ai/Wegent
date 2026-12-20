@@ -117,6 +117,7 @@
     "requestRejected": "The server rejected the deletion request. The folder and remaining tasks were kept.",
     "requestRejectedUnconfirmed": "The server rejected the deletion request. The folder was kept.",
     "pendingCleanup": "Some tasks are waiting for cleanup. Confirm deletion to retry them.",
+    "pendingTask": "Cleanup pending",
     "previewChanged": "The deletion scope changed. Review the updated action before confirming.",
     "preparing": "Preparing deletion…",
     "confirmedScope_one": "{{count, number}} task confirmed for deletion",

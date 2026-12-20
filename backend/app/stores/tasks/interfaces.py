@@ -80,6 +80,7 @@ class ProjectTaskSummary:
     project_id: int
     created_at: datetime
     updated_at: datetime
+    is_active: int
     json: dict[str, Any]
 
 
@@ -482,6 +483,7 @@ class TaskStore(Protocol):
         owner_user_id: Optional[int] = None,
         client_origin: Optional[str] = None,
         title: Optional[str] = None,
+        include_pending_cleanup: bool = False,
     ) -> int: ...
 
     def list_active_project_tasks(
@@ -496,6 +498,7 @@ class TaskStore(Protocol):
         before: Optional[tuple[datetime, int]] = None,
         title: Optional[str] = None,
         sort_by: Literal["updated_at", "created_at"] = "updated_at",
+        include_pending_cleanup: bool = False,
     ) -> list[ProjectTaskSummary]: ...
 
     def iter_project_task_ids_for_deletion(

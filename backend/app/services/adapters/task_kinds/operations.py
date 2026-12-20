@@ -1255,8 +1255,7 @@ class TaskOperationsMixin:
             return future.result(timeout=timeout)
         except TimeoutError as exc:
             future.cancel()
-            # The owner route lookup may still be running in a worker thread.
-            # Stop this batch instead of starting it again for the next task.
+            # The batch's shared owner route lookup can outlive this waiter.
             raise ProjectCleanupUnavailable("Device session cleanup timed out") from exc
         except (RedisError, ConnectionError) as exc:
             raise ProjectCleanupUnavailable("Device cleanup Redis unavailable") from exc

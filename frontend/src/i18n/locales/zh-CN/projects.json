@@ -117,6 +117,7 @@
     "requestRejected": "删除请求被服务端拒绝。分组和剩余任务已保留。",
     "requestRejectedUnconfirmed": "删除请求被服务端拒绝，分组已保留。",
     "pendingCleanup": "部分任务仍待清理。请确认删除以重试这些任务。",
+    "pendingTask": "待清理",
     "previewChanged": "删除范围已变化，请核对更新后的删除操作再确认。",
     "preparing": "正在准备删除…",
     "confirmedScope_one": "本次确认删除 {{count, number}} 个任务",
