@@ -3096,7 +3096,7 @@ class SandboxManager(metaclass=SingletonMeta):
         Uses repository to efficiently find sandboxes whose last_activity_timestamp
         is older than the configured TTL.
         """
-        lock_name = "sandbox_gc"
+        lock_name = f"sandbox_gc:{self._repository.active_sandboxes_zset}"
         ttl_seconds = SANDBOX_GC_LOCK_TTL
         owner = await self._acquire_lifecycle_owner(lock_name, ttl_seconds)
         if owner is None:

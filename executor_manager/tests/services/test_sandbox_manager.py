@@ -4363,11 +4363,12 @@ class TestSandboxManager:
         await asyncio.wait_for(manager._collect_expired_sandboxes(), timeout=2)
 
         terminate.assert_awaited_once_with("12345")
+        lock_name = f"sandbox_gc:{manager._repository.active_sandboxes_zset}"
         assert (
             lock.renew_owned.call_args_list
-            == [mocker.call("sandbox_gc", "collector-owner", 300)] * 2
+            == [mocker.call(lock_name, "collector-owner", 300)] * 2
         )
-        lock.release_owned.assert_called_once_with("sandbox_gc", "collector-owner")
+        lock.release_owned.assert_called_once_with(lock_name, "collector-owner")
 
     @pytest.mark.parametrize("became_active", [False, True])
     async def test_collect_expired_sandboxes_terminates_old(

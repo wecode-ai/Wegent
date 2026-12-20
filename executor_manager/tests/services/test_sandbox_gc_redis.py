@@ -51,15 +51,20 @@ def gc_redis_clients() -> Iterator[tuple[redis.Redis, redis.Redis]]:
 async def test_gc_handoff_serializes_archive_on_real_redis(
     gc_redis_clients: tuple[redis.Redis, redis.Redis],
     monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
 ) -> None:
     first_client, successor_client = gc_redis_clients
     first = _new_manager(first_client)
     successor = _new_manager(successor_client)
     task_id = "12345"
-    global_key = f"{LOCK_KEY_PREFIX}sandbox_gc"
     task_key = f"{LOCK_KEY_PREFIX}sandbox-gc-task:{task_id}"
     session_key = f"{SESSION_HASH_PREFIX}{task_id}"
     index = first._repository.active_sandboxes_zset
+    global_key = f"{LOCK_KEY_PREFIX}sandbox_gc:{index}"
+    other = _new_manager(successor_client)
+    other._repository._active_sandboxes_zset = f"{index}-other"
+    other_index = other._repository.active_sandboxes_zset
+    other_terminate = mocker.patch.object(other, "_terminate_expired_sandbox")
     assert not first_client.exists(global_key, task_key, session_key, index)
     monkeypatch.setattr(sandbox_manager, "EXECUTOR_DISPATCHER_MODE", "local")
 
@@ -67,6 +72,7 @@ async def test_gc_handoff_serializes_archive_on_real_redis(
     sandbox.last_activity_at = time.time() - first._config.timeout.redis_ttl - 1
     assert first._repository.save_sandbox(sandbox)
     first_client.zadd(index, {task_id: sandbox.last_activity_at})
+    successor_client.zadd(other_index, {"98765": sandbox.last_activity_at})
 
     started = asyncio.Event()
     finish = asyncio.Event()
@@ -108,6 +114,9 @@ async def test_gc_handoff_serializes_archive_on_real_redis(
             await asyncio.wait_for(started.wait(), timeout=5)
             task_owner = successor_client.get(task_key)
             assert task_owner
+            await asyncio.wait_for(other._collect_expired_sandboxes(), timeout=5)
+            other_terminate.assert_awaited_once_with("98765")
+            assert successor_client.get(global_key)
             assert successor_client.pexpireat(global_key, 1)
             assert successor_client.get(global_key) is None
             await asyncio.wait_for(successor._collect_expired_sandboxes(), timeout=5)
@@ -126,6 +135,7 @@ async def test_gc_handoff_serializes_archive_on_real_redis(
             finally:
                 first_client.delete(session_key)
                 first_client.zrem(index, task_id)
+                successor_client.zrem(other_index, "98765")
 
 
 @pytest.mark.asyncio
