@@ -41,7 +41,7 @@ pub async fn list_candidates<M: Mysql>(
     user_name: &str,
     shell_type: &str,
 ) -> anyhow::Result<Vec<String>> {
-    let (sql, args) = catalog_query(user_id, user_name);
+    let (sql, args) = catalog_query(user_id, user_name, shell_type);
     let rows: Vec<ModelCandidate> = mysql.fetch_all(sql, args).await?;
     Ok(candidate_names(rows, shell_type))
 }
@@ -51,11 +51,11 @@ fn candidate_names(rows: Vec<ModelCandidate>, shell_type: &str) -> Vec<String> {
         .filter(|row| !row.name.is_empty() && !row.name.contains('#'))
         .filter_map(|row| {
             let spec = &row.model.0["spec"];
-            if spec["modelType"]
+            let category = spec["modelType"]
                 .as_str()
                 .or_else(|| spec["modelConfig"]["modelType"].as_str())
-                == Some("decision")
-            {
+                .unwrap_or("llm");
+            if category == "decision" || (shell_type == "Codex" && category != "llm") {
                 return None;
             }
             let model = extract_model_info(&row.model.0);
@@ -66,19 +66,27 @@ fn candidate_names(rows: Vec<ModelCandidate>, shell_type: &str) -> Vec<String> {
         .collect()
 }
 
-fn catalog_query(user_id: i32, user_name: &str) -> (String, Vec<String>) {
+fn catalog_query(user_id: i32, user_name: &str, shell_type: &str) -> (String, Vec<String>) {
     let active = "kinds.kind = 'Model' AND kinds.is_active = 1";
+    let incompatible = match shell_type {
+        "Codex" => "<> 'llm'",
+        "Chat" => "= 'decision'",
+        _ => "IN ('decision', 'image', 'video')",
+    };
+    // Put the category guard inside CASE so rejected rows never evaluate the allowlist.
+    let eligible =
+        format!("CASE WHEN {MODEL_CATEGORY} {incompatible} THEN FALSE ELSE {CALLER_ALLOWLIST} END");
     let mut sql = format!(
         "SELECT kinds.name, {MODEL_METADATA} AS model FROM kinds \
          WHERE {active} AND kinds.namespace = 'default' AND kinds.user_id = ? \
-         AND {CALLER_ALLOWLIST} \
+         AND {eligible} \
          UNION ALL SELECT kinds.name, {MODEL_METADATA} AS model FROM ( \
              SELECT MIN(kinds.id) AS id FROM kinds \
              WHERE {active} AND kinds.namespace = 'default' AND kinds.user_id = 0 \
              GROUP BY CAST(kinds.name AS BINARY) \
          ) AS public_model INNER JOIN kinds ON kinds.id = public_model.id \
          WHERE NOT (JSON_EXTRACT(kinds.json, '$.spec.isVisible') <=> CAST('false' AS JSON)) \
-         AND {CALLER_ALLOWLIST}"
+         AND {eligible}"
     );
     let mut args = vec![
         user_id.to_string(),
@@ -93,7 +101,7 @@ fn catalog_query(user_id: i32, user_name: &str) -> (String, Vec<String>) {
          AND member.status = 'approved'"
     );
     sql.push_str(&format!(
-        "{shared} AND member.entity_type = 'user' AND member.entity_id = ? AND {CALLER_ALLOWLIST}"
+        "{shared} AND member.entity_type = 'user' AND member.entity_id = ? AND {eligible}"
     ));
     args.extend([user_id.to_string(), user_name.to_owned()]);
     (sql, args)
@@ -112,6 +120,15 @@ const MODEL_METADATA: &str = "JSON_OBJECT('spec', JSON_OBJECT(
         'env', JSON_OBJECT('model', JSON_EXTRACT(kinds.json, '$.spec.modelConfig.env.model'))
     )
 ))";
+
+// Match the Rust category field precedence and compare without database collation.
+const MODEL_CATEGORY: &str = "CAST(CASE
+    WHEN JSON_TYPE(JSON_EXTRACT(kinds.json, '$.spec.modelType')) = 'STRING'
+        THEN JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.spec.modelType'))
+    WHEN JSON_TYPE(JSON_EXTRACT(kinds.json, '$.spec.modelConfig.modelType')) = 'STRING'
+        THEN JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.spec.modelConfig.modelType'))
+    ELSE 'llm'
+END AS BINARY)";
 
 const CALLER_ALLOWLIST: &str = "(
     CASE WHEN JSON_EXTRACT(kinds.json, '$.spec.allowedUsersEnabled') <=> CAST('true' AS JSON)
@@ -153,6 +170,9 @@ mod tests {
                 model("chat-completions", "llm", "openai", "openai-chat"),
                 model("image", "image", "openai", "gpt-image"),
                 model("decision", "decision", "openai", "openai-responses"),
+                model("vectors", "embedding", "openai", "openai-responses"),
+                model("speech", "tts", "openai", "openai-responses"),
+                model("transcription", "stt", "openai", "openai-responses"),
             ]
         };
         assert_eq!(
@@ -161,7 +181,7 @@ mod tests {
         );
         assert_eq!(
             candidate_names(models(), "ClaudeCode"),
-            ["claude", "responses"]
+            ["claude", "responses", "speech", "transcription", "vectors"]
         );
         assert!(candidate_names(Vec::new(), "Codex").is_empty());
         assert!(
@@ -169,5 +189,26 @@ mod tests {
                 .iter()
                 .any(|name| name == "image")
         );
+    }
+
+    #[test]
+    fn codex_uses_legacy_category_fallback() {
+        let row = |name: &str, spec| ModelCandidate {
+            name: name.to_owned(),
+            model: Json(json!({"spec": spec})),
+        };
+        let rows = vec![
+            row(
+                "default-llm",
+                json!({"modelConfig": {"env": {"model": "openai"}}}),
+            ),
+            row(
+                "nested-embedding",
+                json!({"modelType": null, "modelConfig": {
+                    "modelType": "embedding", "env": {"model": "openai"}
+                }}),
+            ),
+        ];
+        assert_eq!(candidate_names(rows, "Codex"), ["default-llm"]);
     }
 }
