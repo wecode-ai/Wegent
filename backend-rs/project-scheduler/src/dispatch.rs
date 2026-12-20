@@ -349,12 +349,12 @@ async fn latest_execution(
     aliases: &[String],
     app_record: Option<i64>,
 ) -> Result<(bool, Option<String>)> {
-    // InnoDB appends the primary key to the index. Probe its last entry per
-    // alias so a long history never needs to be scanned or sorted across aliases.
-    const LATEST: &str = "(SELECT id,CAST(? AS SIGNED) AS verified
-        FROM loop_item_executions FORCE INDEX (idx_exec_runtime_continuation)
+    // Take one maximum per alias so MySQL can use the implicit primary-key
+    // suffix of the matching index before combining the candidates.
+    const LATEST: &str = "SELECT MAX(id) AS id, CAST(? AS SIGNED) AS verified
+        FROM loop_item_executions
         WHERE runtime_task_id=? AND executor_owner_user_id=? AND loop_item_id=?
-          AND cloud_project_id=? AND runtime_device_id=? ORDER BY id DESC LIMIT 1)";
+          AND cloud_project_id=? AND runtime_device_id=?";
     let candidates = vec![LATEST; aliases.len()].join(" UNION ALL ");
     let mut args = Vec::with_capacity(6 * aliases.len());
     for alias in aliases {
