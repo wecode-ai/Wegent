@@ -70,7 +70,8 @@ export async function runProjectDeletionBatches({
   const targetIds = Array.from(new Set(taskIds))
   const pendingIds = new Set(targetIds)
   const retrying = new Set<string>()
-  const unconfirmed = new Map<string, { checked: boolean }>()
+  const unconfirmed = new Map<string, symbol>()
+  const uncheckedIds = new Set<string>()
   const batchWait = new AbortController()
   const progress: ProjectDeletionProgress = {
     total: targetIds.length,
@@ -90,6 +91,7 @@ export async function runProjectDeletionBatches({
   const settle = (id: string) => {
     retrying.delete(id)
     unconfirmed.delete(id)
+    uncheckedIds.delete(id)
     const settled = pendingIds.delete(id)
     if (!pendingIds.size) batchWait.abort()
     return settled
@@ -100,7 +102,7 @@ export async function runProjectDeletionBatches({
     if (confirmed.length) onDeleted(confirmed)
   }
   const verification = new AbortController()
-  const needsCheck = (id: string) => unconfirmed.get(id)?.checked === false
+  const needsCheck = (id: string) => uncheckedIds.has(id)
   const stopWaiting = () => {
     verification.abort()
     batchWait.abort()
@@ -126,7 +128,7 @@ export async function runProjectDeletionBatches({
       // The scoped retry still rechecks each ID if this status read fails.
     } finally {
       for (const [id, attempt] of attempts) {
-        if (attempt && unconfirmed.get(id) === attempt) attempt.checked = true
+        if (attempt && unconfirmed.get(id) === attempt) uncheckedIds.delete(id)
       }
     }
   }
@@ -208,7 +210,10 @@ export async function runProjectDeletionBatches({
         const confirmedDeleted: string[] = []
         for (const id of batch) {
           if (!pendingIds.has(id)) continue
-          if (!result) unconfirmed.set(id, { checked: false })
+          if (!result) {
+            unconfirmed.set(id, Symbol())
+            uncheckedIds.add(id)
+          }
           if (!deleted.has(id) && (!result || failed.has(id))) {
             nextPass.push(id)
             retrying.add(id)
@@ -250,9 +255,9 @@ export async function runProjectDeletionBatches({
           for (const id of lastUncertainBatch) {
             if (unconfirmed.has(id)) ids.add(id)
           }
-          for (const [id, attempt] of unconfirmed) {
+          for (const id of uncheckedIds) {
             if (ids.size === MAX_STATUS_CHECK_IDS) break
-            if (!attempt.checked) ids.add(id)
+            ids.add(id)
           }
           if (ids.size) {
             await waitForStatusCheck(startStatusCheck([...ids]), verification.signal)
