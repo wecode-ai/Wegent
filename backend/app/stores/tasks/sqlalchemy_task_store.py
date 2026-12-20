@@ -1292,6 +1292,30 @@ class SqlAlchemyTaskStore:
                 counts[project_id] = counts.get(project_id, 0) + count
         return counts
 
+    def list_deleted_project_task_ids(
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        user_id: int,
+        client_origin: str | None,
+        task_ids: Sequence[int],
+    ) -> list[int]:
+        if not task_ids:
+            return []
+        deleted_ids = []
+        for model, query in self._task_query_sources(db, owner_user_ids=[user_id]):
+            rows = query.with_entities(model.id).filter(
+                model.id.in_(task_ids),
+                model.user_id == user_id,
+                model.project_id == project_id,
+                model.client_origin == client_origin,
+                model.kind == "Task",
+                model.is_active == TaskResource.STATE_DELETED,
+            )
+            deleted_ids.extend(db.scalars(rows.statement))
+        return deleted_ids
+
     def iter_project_task_ids_for_deletion(
         self,
         db: Session,

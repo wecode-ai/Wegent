@@ -160,7 +160,9 @@ def test_deletion_status_only_confirms_deleted_tasks_in_scope(
         response = client.get(url, params=params)
     assert response.status_code == 200
     assert response.json() == {"deleted_task_ids": [str(confirmed.id)]}
-    assert sum("FROM tasks" in sql for sql in statements) == 1
+    task_queries = [sql for sql in statements if "FROM tasks" in sql]
+    assert len(task_queries) == 1
+    assert "tasks.json" not in task_queries[0]
     assert client.get(url, params={"deletion_scope": "status"}).status_code == 422
     assert (
         client.get(url, params={**params, "task_id": [confirmed.id] * 51}).status_code

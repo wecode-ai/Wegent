@@ -501,6 +501,16 @@ class TaskStore(Protocol):
         include_pending_cleanup: bool = False,
     ) -> list[ProjectTaskSummary]: ...
 
+    def list_deleted_project_task_ids(
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        user_id: int,
+        client_origin: str | None,
+        task_ids: Sequence[int],
+    ) -> list[int]: ...
+
     def iter_project_task_ids_for_deletion(
         self,
         db: Session,
