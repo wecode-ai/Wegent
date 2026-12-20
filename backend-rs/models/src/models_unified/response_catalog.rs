@@ -3,8 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::BTreeSet;
+use std::{future::poll_fn, pin::Pin};
 
-use brz_mysql::{FromMysqlRow, Json, Mysql};
+use brz_http_server::Stream;
+use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 use serde_json::Value;
 
 use super::models::{
@@ -41,31 +43,39 @@ pub async fn list_candidates<M: Mysql>(
     user_name: &str,
     shell_type: &str,
 ) -> anyhow::Result<Vec<String>> {
-    let rows: Vec<ModelCandidate> = mysql
-        .fetch_all(catalog_query(shell_type), (user_id, user_id.to_string()))
-        .await?;
-    Ok(candidate_names(rows, user_name, shell_type))
+    let mut rows = candidate_rows(mysql, user_id, shell_type);
+    let mut names = BTreeSet::new();
+    while let Some(row) = poll_fn(|cx| rows.as_mut().poll_next(cx)).await {
+        if let Some(name) = candidate_name(row?, user_name, shell_type) {
+            names.insert(name);
+        }
+    }
+    Ok(names.into_iter().collect())
 }
 
-fn candidate_names(rows: Vec<ModelCandidate>, user_name: &str, shell_type: &str) -> Vec<String> {
-    rows.into_iter()
-        .filter(|row| !row.name.is_empty() && !row.name.contains('#'))
-        .filter_map(|row| {
-            let spec = &row.model.0["spec"];
-            let category = spec["modelType"]
-                .as_str()
-                .or_else(|| spec["modelConfig"]["modelType"].as_str())
-                .unwrap_or("llm");
-            if category == "decision" || (shell_type == "Codex" && category != "llm") {
-                return None;
-            }
-            let model = extract_model_info(&row.model.0);
-            (matches_shell(&model, shell_type) && allowlist_matches(&row.model.0, user_name))
-                .then_some(row.name)
-        })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
+fn candidate_rows<'a, M: Mysql>(
+    mysql: &'a M,
+    user_id: i32,
+    shell_type: &str,
+) -> Pin<Box<dyn Stream<Item = MysqlResult<ModelCandidate>> + Send + 'a>> {
+    Box::pin(mysql.fetch(catalog_query(shell_type), (user_id, user_id.to_string())))
+}
+
+fn candidate_name(row: ModelCandidate, user_name: &str, shell_type: &str) -> Option<String> {
+    if row.name.is_empty() || row.name.contains('#') {
+        return None;
+    }
+    let spec = &row.model.0["spec"];
+    let category = spec["modelType"]
+        .as_str()
+        .or_else(|| spec["modelConfig"]["modelType"].as_str())
+        .unwrap_or("llm");
+    if category == "decision" || (shell_type == "Codex" && category != "llm") {
+        return None;
+    }
+    let model = extract_model_info(&row.model.0);
+    (matches_shell(&model, shell_type) && allowlist_matches(&row.model.0, user_name))
+        .then_some(row.name)
 }
 
 fn allowlist_matches(candidate: &Value, user_name: &str) -> bool {
@@ -142,6 +152,18 @@ END AS BINARY)";
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn candidate_names(
+        rows: Vec<ModelCandidate>,
+        user_name: &str,
+        shell_type: &str,
+    ) -> Vec<String> {
+        rows.into_iter()
+            .filter_map(|row| candidate_name(row, user_name, shell_type))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
 
     #[test]
     fn candidates_follow_shell_type_and_deduplicate_model_names() {
