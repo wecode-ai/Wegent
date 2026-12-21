@@ -8,6 +8,11 @@ import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 const TOGGLE_TESTID = '[data-testid="developer-command-toggle-window-activation-logs"]'
 const SHORTCUT_KEY = 'Meta+Alt+Shift+P'
 const PREFERENCE_WRITE_TIMEOUT_MS = 15_000
+// The composer is the readiness signal, but the ProseMirror editor cannot
+// reliably take programmatic focus after menu interactions; press keys on the
+// always-focusable workspace tab button instead. The shortcut listener lives
+// on the window, so any focused element dispatches it.
+const KEYBOARD_TARGET = '[data-testid="workspace-tab-select-fixed-task"]'
 
 function preferencesPath(electronUserDataDirectory) {
   return join(electronUserDataDirectory, 'app-preferences.json')
@@ -42,9 +47,9 @@ async function readMainLog(electronUserDataDirectory) {
 
 async function openDeveloperCommandMenu(control, timeoutMs) {
   // The composer appears only after the task view finishes loading; pressing
-  // the shortcut before that fails with an unavailable keyboard target.
+  // the shortcut before that races the workbench startup.
   await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, { timeoutMs })
-  await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: SHORTCUT_KEY })
+  await control.command('nativePress', KEYBOARD_TARGET, { key: SHORTCUT_KEY })
   await control.command('waitFor', TOGGLE_TESTID)
 }
 
@@ -92,7 +97,7 @@ async function waitForStableMainLog(electronUserDataDirectory, timeoutMs) {
 async function readToggleLabel(control, timeoutMs) {
   await openDeveloperCommandMenu(control, timeoutMs)
   const label = await control.command('getText', TOGGLE_TESTID)
-  await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: 'Escape' })
+  await control.command('nativePress', KEYBOARD_TARGET, { key: 'Escape' })
   return label
 }
 
