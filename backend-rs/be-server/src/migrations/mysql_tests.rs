@@ -240,6 +240,13 @@ async fn verify_status_index(mysql: &MysqlService) -> Result<()> {
         "SELECT CAST(INDEX_NAME AS CHAR) AS name FROM information_schema.STATISTICS
         WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_items' AND COLUMN_NAME='status'
         AND SEQ_IN_INDEX=1";
+    // Roll back the untouched bootstrap schema before installing custom indexes.
+    downgrade(mysql, PARENT).await?;
+    let names: Vec<Name> = mysql.fetch_all(INDEXES, ()).await?;
+    assert_eq!(names.len(), 1);
+    assert_eq!(names[0].name, "ix_loop_items_status");
+    upgrade(mysql).await?;
+
     // MySQL ignores trailing spaces in string comparisons. Only exact markers
     // belong to this migration, even if a pre-existing comment looks similar.
     mysql

@@ -5,7 +5,7 @@
 
 import secrets
 from datetime import datetime
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from sqlalchemy import (
     JSON,
@@ -26,9 +26,12 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.engine import Connection
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import column_property
+from sqlalchemy.schema import CreateIndex
 from sqlalchemy.sql import func
+from sqlalchemy.sql.compiler import DDLCompiler
 
 from app.core.provider_credentials import mask_provider_config
 from app.db.base import Base
@@ -58,6 +61,19 @@ def project_parent_relationships(project_id: int | None = None):
     if project_id is not None:
         parents = parents.where(ResourceMember.resource_id == project_id)
     return parents
+
+
+_STATUS_INDEX = Index("idx_loop_items_status", "status")
+
+
+@compiles(CreateIndex, "mysql")
+def _compile_mysql_index(ddl: CreateIndex, compiler: DDLCompiler, **kwargs: Any) -> str:
+    sql = compiler.visit_create_index(ddl, **kwargs)
+    # Fresh databases stamp head without running the migration. Only the
+    # bootstrap index should roll back to the name required by older workers.
+    if ddl.element is _STATUS_INDEX:
+        return sql + " COMMENT 'a48dce2fe173:replaced'"
+    return sql
 
 
 class LoopNode(Base):
@@ -185,7 +201,7 @@ class LoopNode(Base):
             "id",
             "cloud_project_id",
         ).ddl_if(dialect="mysql"),
-        Index("idx_loop_items_status", "status"),
+        _STATUS_INDEX,
         Index("idx_loop_items_project_type", "cloud_project_id", "resource_type"),
         Index("idx_loop_items_parent_type", "parent_id", "resource_type", "sort_order"),
         Index(
