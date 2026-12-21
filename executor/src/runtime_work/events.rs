@@ -220,12 +220,11 @@ pub(crate) fn emit_shell_response_event(
             }
         }
     }
-    if let Some(generated_user_message) = request.extra.get("runtime_generated_user_message") {
-        if let Some(payload_object) = payload.get_mut("payload").and_then(Value::as_object_mut) {
-            payload_object.insert(
-                "runtimeGeneratedUserMessage".to_owned(),
-                generated_user_message.clone(),
-            );
+    // Both stream consumers read the opening message only on start. Copying
+    // it into every output delta would multiply the cost of long summaries.
+    if matches!(event, "response.created" | "response.in_progress") {
+        if let Some(message) = request.extra.get("runtime_generated_user_message") {
+            payload["payload"]["runtimeGeneratedUserMessage"] = message.clone();
         }
     }
     let receiver_count = event_tx.receiver_count();
@@ -294,7 +293,7 @@ fn emit_runtime_work_changed_inner(
     }));
 }
 
-fn is_terminal_response_event(event: &str) -> bool {
+pub(super) fn is_terminal_response_event(event: &str) -> bool {
     matches!(
         event,
         "response.completed" | "response.failed" | "response.incomplete"

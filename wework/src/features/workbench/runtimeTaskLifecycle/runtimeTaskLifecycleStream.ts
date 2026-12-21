@@ -7,6 +7,7 @@ import {
   hasRuntimeTranscriptAuthority,
 } from '../runtimeConversationCacheStore'
 import { synchronizeRuntimeConversation } from '../runtimeConversationSynchronization'
+import { hasSettledRuntimeReply } from '@wegent/chat-core/runtime-stream-handlers'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import { isRuntimeChatStreamDebugEnabled } from '@/stream/runtimeStreamDiagnostics'
 import { isStandInIdentityTask } from '@/lib/runtime-task-visibility'
@@ -19,6 +20,7 @@ import {
   beginRuntimeGoalSnapshot,
   getRuntimeConversationMetadata,
   getRuntimeConversationQueuedMessages,
+  getRuntimeConversationTurns,
   isRuntimeGoalSnapshotCurrent,
   reconcileRuntimeConversationQueueAfterTransportReplacement,
   runtimeConversationKey,
@@ -669,9 +671,19 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       onChatStart: payload => {
         const address = matchingLifecycleAddress(store, payload)
         if (!address) return
+        const turnId = payload.subtaskId?.trim() || null
+        if (turnId && payload.runtimeGeneratedUserMessage && !payload.task?.executionState) {
+          const turn = store.getTask(address)?.turn
+          if (
+            (turn?.latestId === turnId && turn.outcome) ||
+            (turn?.latestId !== turnId && store.isPriorTurn(address, turnId)) ||
+            hasSettledRuntimeReply(getRuntimeConversationTurns(address), turnId)
+          )
+            return
+        }
         store.batch(() => {
           if (payload.task) store.syncRuntimeTask(address, payload.task)
-          store.turnStarted(address, payload.subtaskId?.trim() || null, payload.clientUserMessageId)
+          store.turnStarted(address, turnId, payload.clientUserMessageId)
         })
         watchActiveTurnSettlement(address)
       },

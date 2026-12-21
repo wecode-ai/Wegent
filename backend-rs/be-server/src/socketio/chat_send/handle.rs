@@ -42,7 +42,7 @@ pub async fn handle(
         return Ok(Reply::payload(ack));
     }
 
-    let turn = match persist_turn(state, user_id, session.user_name(), payload, false).await {
+    let turn = match persist_turn(state, user_id, session.user_name(), payload, false, None).await {
         Ok(turn) => turn,
         Err(ack) => return Ok(Reply::payload(ack)),
     };
@@ -67,6 +67,7 @@ pub(super) async fn persist_turn(
     user_name: &str,
     payload: ChatSendPayload,
     device_rest: bool,
+    echo_task: Option<i64>,
 ) -> Result<ChatTurn, Value> {
     let references =
         match chat_references::validate(state, user_id, payload.task_id, payload.context_items())
@@ -277,14 +278,12 @@ pub(super) async fn persist_turn(
                 }
             }
 
-            // `should_trigger_ai_response`: group chats only run on an @team
-            // mention.
-            let should_trigger_ai = confirming_pipeline || should_trigger_ai_response(
-                &scope.task_json,
-                &payload.message,
-                &team.name,
-                payload.is_group_chat,
-            );
+            let should_trigger_ai = confirming_pipeline || match payload.trigger_reply(
+                &scope.task_json, &team.name, echo_task,
+            ) {
+                Ok(trigger) => trigger,
+                Err(ack) => return Ok(Completion::Rollback(Err(ack))),
+            };
 
             let rag_prompt = match process_context_and_rag(
                 state,
@@ -448,7 +447,7 @@ pub(super) async fn persist_turn(
                 return Ok(Completion::Rollback(Err(error_ack("Project not found"))));
             }
             let generation = payload.generation_options();
-            let user_result = payload.image_result(generation.as_ref());
+            let user_result = payload.user_result(generation.as_ref(), echo_task);
             let initial = if device_rest && continuation.is_none() {
                 Some(session::InitialSession::new(should_trigger_ai).await.map_err(|_| FastApiError::internal())?)
             } else {

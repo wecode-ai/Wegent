@@ -9,9 +9,9 @@
 //! `_agent_response_for_runtime`, `_finish_activity`) and
 //! `app/api/ws/wework_runtime_namespace.py`.
 
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{Json, MysqlTransaction as _};
 use serde_json::{Map, Value, json};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_project_coordination::project_chat_message::{INSERT_MESSAGE_SQL, insert_message_args};
 
 use super::project_chat_events::ack_error;
@@ -69,7 +69,7 @@ pub(crate) enum HistoryPage {
 
 /// Read messages in sequence order after the caller has authorized the exact scope.
 pub(crate) async fn fetch_history(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     task_id: Option<&str>,
     message_id: Option<&str>,

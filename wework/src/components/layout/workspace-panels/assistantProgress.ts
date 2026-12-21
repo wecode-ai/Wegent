@@ -66,7 +66,12 @@ function liveActivity(
   const sameTurn = previous?.id === turn.id
   const live = coalesced || (action && 'subtaskId' in action && action.subtaskId === turn.id)
   if (!tail || tail.type === 'user_message') {
-    if (live && (action?.type === 'assistant_started' || action?.type === 'assistant_bound'))
+    if (
+      live &&
+      (action?.type === 'assistant_started' ||
+        action?.type === 'assistant_bound' ||
+        action?.type === 'user_added')
+    )
       return 'thinking'
     // Hydration can replace the optimistic user item without starting a new turn.
     return sameTurn && (!before || before.type === 'user_message') ? 'retain' : null

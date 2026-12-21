@@ -35,7 +35,7 @@ pub(crate) async fn require_execution_binding(
 }
 
 pub(crate) async fn require_execution_binding_on(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     project_id: &str,
     actor: i64,
     origin: &Value,

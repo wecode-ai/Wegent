@@ -21,7 +21,7 @@ use crate::PluginState;
 use crate::device_identity::plugin_device_id_on;
 use crate::json_compat::{python_json_value, python_str};
 use crate::plugins_marketplace::db::{InstalledKindRow, KIND_COLUMNS};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 
 use super::desired_capabilities::{BuildError, build_desired_capabilities_for_registration_on};
 use super::write_coordination::{PluginWriteLease, coordination_error};
@@ -197,7 +197,7 @@ impl PluginSyncState {
 /// Callers compare the metadata revision when publishing their snapshot or
 /// watermark. No account-wide plugin lease is held while loading desired state.
 /// Duplicate state rows abort the caller's transaction.
-pub async fn lock_plugin_sync_state<Q: MysqlQuery>(
+pub async fn lock_plugin_sync_state<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
 ) -> MysqlResult<PluginSyncState> {
@@ -253,7 +253,7 @@ pub fn plugin_snapshot_watermark(document: &Value, device_id: &str, installed_id
 /// Merge an issued receipt against the live row at the flush boundary.
 /// Unrelated plugins can advance the account revision without invalidating
 /// this receipt. A newer dispatch for this target still requires revalidation.
-pub async fn merge_local_receipt_watermark<Q: MysqlQuery>(
+pub async fn merge_local_receipt_watermark<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     state: &PluginSyncState,
@@ -370,7 +370,7 @@ pub fn advance_plugin_snapshot_watermark(
 
 /// Store one state document: update the existing row, or insert the missing
 /// one. SQLAlchemy flushes nothing when the document did not change.
-pub(crate) async fn write_sync_state<Q: MysqlQuery>(
+pub(crate) async fn write_sync_state<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     state: &PluginSyncState,
@@ -391,7 +391,7 @@ pub(crate) async fn write_sync_state<Q: MysqlQuery>(
 ///
 /// Request a CAS when metadata changes or dependent device writes need a
 /// commit fence. An unchanged document with no dependent writes needs no UPDATE.
-pub(crate) async fn write_sync_state_document<Q: MysqlQuery>(
+pub(crate) async fn write_sync_state_document<Q: MysqlExecutor>(
     query: &mut Q,
     state_id: Option<i64>,
     user_id: i64,
@@ -423,7 +423,7 @@ pub(crate) async fn write_sync_state_document<Q: MysqlQuery>(
     Ok(())
 }
 
-pub(crate) async fn touch_desired_state<Q: MysqlQuery>(
+pub(crate) async fn touch_desired_state<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
 ) -> MysqlResult<()> {
@@ -467,7 +467,7 @@ pub(crate) enum VersionedSnapshotKind<'a> {
 /// share one transaction: a higher generation can then never describe older
 /// state, and the `InstalledSkill` read happens after `PluginSyncState`. The
 /// guard runs the source's `before_flush` lease check before the write.
-pub(crate) async fn build_versioned_snapshot<Q: MysqlQuery>(
+pub(crate) async fn build_versioned_snapshot<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,

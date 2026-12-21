@@ -7,10 +7,10 @@ use crate::plugins_installed::{
 };
 use crate::plugins_marketplace::db::{InstalledKindRow, KIND_COLUMNS};
 use brz_mysql::Mysql;
+use brz_mysql::MysqlExecutor;
 use brz_redis::Redis;
 use std::collections::BTreeMap;
 use tokio::time::Instant;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -262,7 +262,7 @@ async fn record_one<M: Mysql, R: Redis + Sync>(
 }
 
 /// A matching canonical row cannot prove that the device's aliases converged.
-async fn has_legacy_device_rows<Q: MysqlQuery>(
+async fn has_legacy_device_rows<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
@@ -285,7 +285,7 @@ async fn has_legacy_device_rows<Q: MysqlQuery>(
     Ok(false)
 }
 
-async fn device_aliases<Q: MysqlQuery>(
+async fn device_aliases<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,

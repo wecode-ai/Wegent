@@ -8,8 +8,25 @@ import {
   mergeRuntimeConversationTurn,
 } from "./runtime-turn-merge";
 import type { RuntimePaneMessageAction } from "./runtime-conversation";
-import { copyHistory, lastHistoryIndex as findLastIndex } from './runtime-history-pages'
-import { retainHistoryForReplacement, TurnAliasChanges } from './runtime-history-index'
+import { retainLivePrefix } from './runtime-turn-projection'
+import {
+  appendHistory,
+  copyHistory,
+  lastHistoryIndex as findLastIndex,
+  historyPrefix,
+  replaceHistoryRow,
+} from './runtime-history-pages'
+import {
+  findClientUserTurn,
+  findHistoryTurn,
+  hasBoundHistory,
+  hasHistoryUserMessage,
+  hasRuntimeConversationUserIdentity,
+  retainHistoryForAppend,
+  retainHistoryForReplacement,
+  retainHistoryForMerge,
+  TurnAliasChanges,
+} from './runtime-history-index'
 
 import type { TurnFileChangesSummary } from "./runtime";
 import {
@@ -34,12 +51,7 @@ export function seedRuntimeConversationTurns(
   let turns = currentTurns;
   for (const message of messages) {
     if (message.role !== "user") continue;
-    const existing = turns.some((turn) =>
-      hasRuntimeConversationUserIdentity(turn, message.id),
-    );
-    if (!existing) {
-      turns = appendOptimisticUser(turns, message);
-    }
+    turns = appendOptimisticUser(turns, message);
   }
   return turns;
 }
@@ -51,11 +63,7 @@ export function appendAcceptedRuntimeConversationUser(
   turnIdsBeforeSend: ReadonlySet<string>,
 ): RuntimeConversationTurn[] {
   if (message.role !== "user") return appendOptimisticUser(turns, message);
-  if (
-    turns.some((turn) => hasRuntimeConversationUserIdentity(turn, message.id))
-  ) {
-    return turns;
-  }
+  if (hasHistoryUserMessage(turns, message.id)) return turns;
 
   const activeTurnIndex =
     activeTurnId && !turnIdsBeforeSend.has(activeTurnId)
@@ -79,8 +87,21 @@ export function appendAcceptedRuntimeConversationUser(
   const acceptedTurn = turns[acceptedTurnIndex];
   const acceptedTurnId = acceptedTurn.id;
   if (!acceptedTurnId) return appendOptimisticUser(turns, message);
-  return replaceTurn(turns, acceptedTurnIndex, {
-    ...acceptedTurn,
+  return replaceTurn(
+    turns,
+    acceptedTurnIndex,
+    withBoundUser(acceptedTurn, acceptedTurnId, message),
+  );
+}
+
+function withBoundUser(
+  turn: RuntimeConversationTurn,
+  turnId: string,
+  message: WorkbenchMessage,
+): RuntimeConversationTurn {
+  return {
+    ...turn,
+    id: turnId,
     clientUserMessageId: message.id,
     items: [
       {
@@ -89,24 +110,13 @@ export function appendAcceptedRuntimeConversationUser(
         message: {
           ...message,
           role: "user",
-          subtaskId: acceptedTurnId,
-          turnId: acceptedTurnId,
+          subtaskId: turnId,
+          turnId,
         },
       },
-      ...acceptedTurn.items,
+      ...turn.items,
     ],
-  });
-}
-
-function hasRuntimeConversationUserIdentity(
-  turn: RuntimeConversationTurn,
-  id: string,
-): boolean {
-  return turn.items.some(
-    (item) =>
-      item.type === "user_message" &&
-      (item.id === id || item.message.id === id),
-  );
+  };
 }
 
 export function hasRuntimeConversationUser(
@@ -120,27 +130,20 @@ export function appendOptimisticUser(
   message: WorkbenchMessage,
 ): RuntimeConversationTurn[] {
   if (message.role !== "user") return turns;
-  if (
-    turns.some((turn) => hasRuntimeConversationUserIdentity(turn, message.id))
-  ) {
-    return turns;
-  }
-  return [
-    ...turns,
-    {
-      id: null,
-      clientUserMessageId: message.id,
-      items: [
-        {
-          id: message.id,
-          type: "user_message",
-          message: { ...message, role: "user" },
-        },
-      ],
-      status: "pending",
-      startedAt: runtimeMessageTimestamp(message),
-    },
-  ];
+  if (hasHistoryUserMessage(turns, message.id)) return turns;
+  return appendTurn(turns, {
+    id: null,
+    clientUserMessageId: message.id,
+    items: [
+      {
+        id: message.id,
+        type: "user_message",
+        message: { ...message, role: "user" },
+      },
+    ],
+    status: "pending",
+    startedAt: runtimeMessageTimestamp(message),
+  });
 }
 
 export function bindAssistantTurn(
@@ -149,33 +152,57 @@ export function bindAssistantTurn(
     Extract<RuntimePaneMessageAction, { type: "assistant_bound" }>,
     "subtaskId" | "clientUserMessageId"
   >,
+  generatedUser?: WorkbenchMessage,
 ): RuntimeConversationTurn[] {
   if (!action.subtaskId || !action.clientUserMessageId) return turns;
-  const existingIndex = turns.findIndex((turn) => turn.id === action.subtaskId);
-  const userIndex = turns.findIndex(
-    (turn) =>
-      turn.clientUserMessageId === action.clientUserMessageId ||
-      hasRuntimeConversationUserIdentity(turn, action.clientUserMessageId!),
-  );
+  const recent = addressedTurnIndexes.get(turns);
+  if (
+    recent?.turnId === action.subtaskId &&
+    recent.boundUserId === action.clientUserMessageId
+  )
+    return turns;
+  const existingIndex = addressedTurnIndex(turns, action.subtaskId);
+  const userIndex = findClientUserTurn(turns, action.clientUserMessageId);
   // A late binding must not move a previous native turn into the new turn.
   const userTurnId = userIndex < 0 ? null : turns[userIndex].id;
   const identityConflict = userTurnId !== null && userTurnId !== action.subtaskId;
   if (identityConflict && existingIndex >= 0) return turns;
+  if (generatedUser && !identityConflict) {
+    const current = turns[existingIndex];
+    if (
+      generatedUser.role !== "user" ||
+      (current?.clientUserMessageId && current.clientUserMessageId !== generatedUser.id) ||
+      (current && hasRuntimeConversationUserIdentity(current, generatedUser.id))
+    )
+      return turns;
+    // A restored pending turn can have the client ID but no message item yet.
+    const pending = turns[userIndex];
+    if (!pending || !hasRuntimeConversationUserIdentity(pending, generatedUser.id)) {
+      const bound = withBoundUser(
+        pending ?? current ?? {
+          id: action.subtaskId,
+          items: [],
+          status: "pending",
+          startedAt: runtimeMessageTimestamp(generatedUser),
+        },
+        action.subtaskId,
+        generatedUser,
+      );
+      return placeBoundTurn(turns, userIndex, existingIndex, bound, generatedUser.id);
+    }
+  }
   if (userIndex < 0 || identityConflict) {
     // The RPC identity can arrive before the native start. Keep the join without
     // claiming that execution or assistant content has started.
     return existingIndex < 0
-      ? [
-          ...turns,
-          {
-            id: action.subtaskId,
-            clientUserMessageId: identityConflict
-              ? undefined
-              : action.clientUserMessageId,
-            items: [],
-            status: "pending",
-          },
-        ]
+      ? appendTurn(turns, {
+          id: action.subtaskId,
+          clientUserMessageId: identityConflict
+            ? undefined
+            : action.clientUserMessageId,
+          items: [],
+          status: "pending",
+        })
       : replaceTurn(turns, existingIndex, {
           ...turns[existingIndex],
           clientUserMessageId: action.clientUserMessageId,
@@ -198,19 +225,46 @@ export function bindAssistantTurn(
         : item,
     ),
   };
-  const merged =
-    existingIndex >= 0 && existingIndex !== userIndex
-      ? mergeRuntimeConversationTurn(bound, turns[existingIndex])
-      : bound;
-  const target =
-    existingIndex < 0 ? userIndex : Math.min(userIndex, existingIndex);
-  return turns.flatMap((turn, index) =>
-    index === target
-      ? [merged]
-      : index === existingIndex || index === userIndex
-        ? []
-        : [turn],
-  );
+  return placeBoundTurn(turns, userIndex, existingIndex, bound);
+}
+
+function appendTurn(turns: RuntimeConversationTurn[], turn: RuntimeConversationTurn) {
+  const next = turns.length > 1 ? appendHistory(turns, [turn]) : [...turns, turn]
+  retainHistoryForAppend(turns, next, turn)
+  retainLivePrefix(turns, next)
+  if (turn.id) addressedTurnIndexes.set(next, { turnId: turn.id, index: turns.length })
+  return next
+}
+
+function placeBoundTurn(
+  turns: RuntimeConversationTurn[],
+  userIndex: number,
+  existingIndex: number,
+  bound: RuntimeConversationTurn,
+  boundUserId?: string,
+): RuntimeConversationTurn[] {
+  if (userIndex < 0 || existingIndex < 0 || userIndex === existingIndex) {
+    const index = Math.max(userIndex, existingIndex);
+    const next = index < 0 ? appendTurn(turns, bound) : replaceTurn(turns, index, bound);
+    if (bound.id) {
+      addressedTurnIndexes.set(next, {
+        turnId: bound.id,
+        index: index < 0 ? turns.length : index,
+        boundUserId,
+      });
+    }
+    return next;
+  }
+  const merged = mergeRuntimeConversationTurn(bound, turns[existingIndex]);
+  const target = Math.min(userIndex, existingIndex);
+  const removed = Math.max(userIndex, existingIndex)
+  const changed = turns.slice(target)
+  changed[0] = merged
+  changed.splice(removed - target, 1)
+  const next = appendHistory(historyPrefix(turns, target), changed)
+  retainHistoryForMerge(turns, next, target, removed)
+  retainLivePrefix(turns, next, target)
+  return next
 }
 
 export function updateStartedTurn(
@@ -219,7 +273,7 @@ export function updateStartedTurn(
 ): RuntimeConversationTurn[] {
   if (!action.subtaskId) return turns;
   turns = bindAssistantTurn(turns, action);
-  const existingIndex = turns.findIndex((turn) => turn.id === action.subtaskId);
+  const existingIndex = addressedTurnIndex(turns, action.subtaskId);
   if (existingIndex >= 0) {
     if (turns[existingIndex].status === "cancelled") return turns;
     return replaceTurn(turns, existingIndex, {
@@ -236,7 +290,7 @@ export function updateStartedTurn(
     });
   }
   const optimisticIndex =
-    action.clientUserMessageId === undefined
+    action.clientUserMessageId === undefined && !hasBoundHistory(turns)
       ? findLastIndex(
           turns,
           (turn) =>
@@ -281,16 +335,13 @@ export function updateStartedTurn(
       ),
     });
   }
-  return [
-    ...turns,
-    {
-      id: action.subtaskId,
-      clientUserMessageId: action.clientUserMessageId ?? undefined,
-      items: [],
-      status: "streaming",
-      startedAt: action.startedAt ?? Date.now(),
-    },
-  ];
+  return appendTurn(turns, {
+    id: action.subtaskId,
+    clientUserMessageId: action.clientUserMessageId ?? undefined,
+    items: [],
+    status: "streaming",
+    startedAt: action.startedAt ?? Date.now(),
+  });
 }
 
 function runtimeMessageTimestamp(
@@ -311,14 +362,14 @@ function runtimeMessageTimestampFromTurn(
 
 const addressedTurnIndexes = new WeakMap<
   RuntimeConversationTurn[],
-  { turnId: string; index: number }
+  { turnId: string; index: number; boundUserId?: string }
 >();
 
 function addressedTurnIndex(turns: RuntimeConversationTurn[], turnId: string) {
   const previous = addressedTurnIndexes.get(turns)
   return previous?.turnId === turnId
     ? previous.index
-    : turns.findIndex(turn => turn.id === turnId)
+    : findHistoryTurn(turns, turnId)
 }
 
 export function updateTurn(
@@ -336,7 +387,7 @@ export function updateTurn(
   const updated = update(turn, edits)
   if (turn === updated) return turns;
   const next = replaceTurn(turns, index, updated, edits)
-  if (updated.id === turnId) {
+  if (updated.id === turnId && !addressedTurnIndexes.has(next)) {
     // The same turn keeps its position across successive streaming revisions.
     addressedTurnIndexes.set(next, { turnId, index });
   }
@@ -890,8 +941,17 @@ function replaceTurn(
   turn: RuntimeConversationTurn,
   edits?: TurnAliasChanges
 ) {
-  const next = replaceAt(turns, index, turn)
+  const next = replaceHistoryRow(turns, index, turn)
   retainHistoryForReplacement(turns, next, index, edits)
+  retainLivePrefix(turns, next, index)
+  const addressed = addressedTurnIndexes.get(turns)
+  if (addressed?.index === index && addressed.turnId === turn.id) {
+    // An opening notification can repeat after text has started streaming.
+    const previous = turns[index]
+    const sameUser =
+      previous.clientUserMessageId === turn.clientUserMessageId && previous.items[0] === turn.items[0]
+    addressedTurnIndexes.set(next, sameUser ? addressed : { turnId: addressed.turnId, index })
+  }
   return next
 }
 

@@ -264,6 +264,8 @@ pub struct ExecutionRequest {
     #[serde(skip)]
     pub device_execution_attempt_id: Option<String>,
     #[serde(skip)]
+    pub device_chat_user_message: Option<String>,
+    #[serde(skip)]
     pub device_project_id: i64,
     #[serde(skip)]
     pub device_task_mode: String,
@@ -377,6 +379,7 @@ impl Default for ExecutionRequest {
             history_limit: None,
             stateless: false,
             device_execution_attempt_id: None,
+            device_chat_user_message: None,
             device_project_id: 0,
             device_task_mode: String::new(),
             device_timezone: DEVICE_TIMEZONE.to_string(),
@@ -922,6 +925,22 @@ mod tests {
         assert_eq!(MODEL_CONFIG_KEY_ORDER[13], "supports_developer_role");
         assert_eq!(MODEL_CONFIG_KEY_ORDER[17], "reasoning");
     }
+    #[test]
+    fn device_only_echoes_the_original_message_without_the_compiled_prompt() {
+        let request = ExecutionRequest {
+            prompt: serde_json::json!("summary with model context"),
+            device_chat_user_message: Some("summary".into()),
+            ..ExecutionRequest::default()
+        };
+        let payload = device_execution_payload(&request, "local");
+        assert_eq!(payload["device_chat_user_message"], "summary");
+        assert_eq!(payload["prompt"], request.prompt);
+        assert!(serde_json::to_value(&request)
+            .unwrap()
+            .get("device_chat_user_message")
+            .is_none());
+    }
+
     #[test]
     fn the_device_payload_matches_the_canonical_contract_order() {
         let request = ExecutionRequest {

@@ -23,7 +23,7 @@ use crate::plugins_marketplace::db::{
     InstalledKindRow, KIND_COLUMNS, NamespaceRow, PLUGIN_COLUMNS, PluginReleaseRow, PluginRow,
     ResourceMemberRow, UserRepository,
 };
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 
 use super::auth;
 use super::write_coordination::{
@@ -615,7 +615,7 @@ pub(super) async fn load_access_context_on<Q, R>(
     grants_by_plugin_id: &HashMap<i64, Vec<ResourceMemberRow>>,
 ) -> MysqlResult<Option<AccessContext>>
 where
-    Q: MysqlQuery + crate::permissions::EntityQuery,
+    Q: MysqlExecutor + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
 {
     let user_namespaces = UserRepository::list_user_namespaces_on(mysql, user_id).await?;

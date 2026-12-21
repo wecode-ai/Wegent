@@ -13,7 +13,7 @@ import type {
 } from '@wegent/chat-core/runtime-conversation'
 import { getRuntimeMessageActiveThinking } from '@wegent/chat-core/runtime-thinking'
 import { ChevronDown } from 'lucide-react'
-import { Fragment, useMemo, useState, type ReactNode } from 'react'
+import { createContext, Fragment, use, useMemo, useState, type ReactNode } from 'react'
 import type { AttachmentImageServices } from '../issue-detail/AttachmentImageView'
 import { AssistantMarkdown, type AssistantMarkdownProps } from '../markdown/AssistantMarkdown'
 import { Button as ControlButton } from '../markdown/Button'
@@ -184,6 +184,8 @@ function createAssistantMessageProjector() {
   }
 }
 
+export const BatchedAssistantMessageContext = createContext<string | null>(null)
+
 export function AssistantMessage(props: AssistantMessageProps) {
   recordComponentRenderDiagnostic('assistant-message')
   const { message } = props
@@ -269,6 +271,8 @@ function AssistantMessageContent({
     hasBlocks || message.blocks?.some(block => block.type === 'thinking')
   const hasVisibleContent = Boolean(visibleContent.trim())
   const isStreaming = !isHistoricalTurn && !isCancelled && message.status === 'streaming'
+  // Only the live row subscribes. History must not rerender when a text batch ends.
+  const textBatched = isStreaming && use(BatchedAssistantMessageContext) === message.id
   // Prose and reasoning deltas reuse the projected tool history.
   const { hasRunningBlocks, hasPlanResponse, mcpBlocks } = useMemo(
     () => ({
@@ -438,11 +442,12 @@ function AssistantMessageContent({
         )
       })
     : null
-  const renderMessageContent = (content: string) => (
+  const renderMessageContent = (content: string, isTail: boolean) => (
     <MarkdownOutputActionContext.Provider value={interactions.onOutputAction}>
       <AssistantMarkdown
         content={contentBySource.get(content) ?? content}
         isStreaming={isStreaming}
+        textBatched={isTail && textBatched}
         preserveLineBreaks={message.source?.source === 'assistant_message'}
         onOpenFile={onOpenWorkspaceFile}
         renderVisualization={renderMessageVisualization}
@@ -460,14 +465,14 @@ function AssistantMessageContent({
               data-testid="assistant-message-content"
               data-search-region-id={segment.id}
             >
-              {renderMessageContent(segment.content)}
+              {renderMessageContent(segment.content, segmentIndex === orderedRuntimeSegments.length - 1)}
             </div>
           )
         }
 
         const segments = orderedProcessingSegments[segmentIndex]
         return (
-          <Fragment key={`processing:${segment.id}`}>
+          <div key={`processing:${segment.id}`} className="contents">
             {segments.map((processingSegment, processingIndex) => (
               <ToolBlocksDisplay
                 key={`${processingSegment.kind}:${processingSegment.blocks[0]?.id}`}
@@ -506,7 +511,7 @@ function AssistantMessageContent({
                 hiddenRequestUserInputIds={hiddenRequestUserInputIds}
               />
             ))}
-          </Fragment>
+          </div>
         )
       })
     : null
@@ -615,7 +620,7 @@ function AssistantMessageContent({
               data-testid="assistant-message-content"
               data-search-region-id={renderProjection.finalRegion.id}
             >
-              {renderMessageContent(visibleContent)}
+              {renderMessageContent(visibleContent, true)}
             </div>
           ) : null}
           {canShowFinalArtifacts && hasVisibleContent && webSearchSources.length > 0 && (
@@ -665,6 +670,7 @@ function AssistantMessageContent({
           (hasVisibleContent || message.status === 'failed') && (
             <MessageHoverActions
               message={message}
+              forwardContent={visibleContent}
               align="left"
               visible={areHoverActionsVisible}
               onFork={onFork}

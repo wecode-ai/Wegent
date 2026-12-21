@@ -1122,6 +1122,7 @@
     "workspace_tab_subagents": "Subagents",
     "share_selection_as_issue": "Share with others",
     "add_selection_to_conversation": "Add to conversation",
+    "add_to_main_composer": "Add to main chat draft",
     "ask_selection_in_sidebar": "Ask in sidebar",
     "workspace_tab_new": "Open new tab",
     "workspace_tab_fixed": "Fixed tab",

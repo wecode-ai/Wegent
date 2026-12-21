@@ -2,10 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{InstalledKindRow, KIND_COLUMNS, MysqlQuery, MysqlResult};
+use super::{InstalledKindRow, KIND_COLUMNS, MysqlExecutor, MysqlResult};
 
 /// One `db.query(Kind).filter(user_id, kind, namespace='default')` read.
-pub(super) async fn installed_kind_rows<Q: MysqlQuery>(
+pub(super) async fn installed_kind_rows<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     kind: &'static str,
@@ -19,7 +19,7 @@ pub(super) async fn installed_kind_rows<Q: MysqlQuery>(
 
 /// One `db.query(Kind).filter(user_id, kind, namespace='default', id IN ids)`
 /// read, with SQLAlchemy's empty-list guard.
-pub(super) async fn dispatched_kind_rows<Q: MysqlQuery>(
+pub(super) async fn dispatched_kind_rows<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     kind: &'static str,
@@ -43,7 +43,7 @@ pub(super) async fn dispatched_kind_rows<Q: MysqlQuery>(
 
 /// One `db.query(Kind).filter(user_id, kind, namespace='default', id IN ids)`
 /// read, with SQLAlchemy's empty-list guard.
-pub(super) async fn installed_kind_rows_for_ids<Q: MysqlQuery>(
+pub(super) async fn installed_kind_rows_for_ids<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     kind: &'static str,

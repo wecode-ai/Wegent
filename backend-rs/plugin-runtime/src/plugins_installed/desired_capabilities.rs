@@ -24,7 +24,7 @@ use crate::device_identity::{DeviceBinding, DeviceIdentitySnapshot};
 use crate::plugins_marketplace::db::{
     DEVICE_COLUMNS, InstalledKindRow, KIND_COLUMNS, PluginReleaseRow, RELEASE_COLUMNS,
 };
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 use wegent_plugin_store::{PluginDeviceInstallationRow, coalesce_plugin_device_rows_resolved};
 use wegent_storage::s3_presign;
 
@@ -77,7 +77,7 @@ pub(crate) async fn build_desired_capabilities_on<Q>(
     binding: Option<&DeviceBinding>,
 ) -> Result<Value, BuildError>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     let skills = load_installed_skills(query, user_id).await?;
     let plugins = load_installed_plugins(query, user_id, device_id, binding).await?;
@@ -104,7 +104,7 @@ pub(crate) async fn build_desired_capabilities_for_registration_on<Q>(
     binding: Option<&DeviceBinding>,
 ) -> Result<Value, BuildError>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     let skills = load_installed_skills(query, user_id).await?;
     let plugins = if include_plugins {
@@ -136,7 +136,7 @@ pub(crate) async fn build_desired_plugins_on<Q>(
     binding: Option<&DeviceBinding>,
 ) -> Result<Value, BuildError>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     let plugins = load_installed_plugins(query, user_id, device_id, binding).await?;
     let mut payload = Map::new();
@@ -148,7 +148,7 @@ where
 
 /// Read the account's managed plugins on the caller's primary transaction.
 /// Device overrides and object-store signing do not participate in local HTTP sync.
-pub(super) async fn build_local_plugins<Q: MysqlQuery>(
+pub(super) async fn build_local_plugins<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
 ) -> Result<(Value, Value), BuildError> {
@@ -187,7 +187,7 @@ pub(crate) use legacy::DispatchClock;
 use legacy::{Issue, dispatch_time};
 pub(super) use legacy::{PackageKeys, build_persisted};
 
-async fn render_plugin_batch<Q: MysqlQuery>(
+async fn render_plugin_batch<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     prepared: Vec<plugin_payload::PreparedPluginPayload>,
@@ -215,7 +215,7 @@ async fn render_plugin_batch<Q: MysqlQuery>(
 
 /// Restrict a mutation to one owned installation; full reconciliation remains
 /// responsible for discovering unrelated account changes and implicit removals.
-pub(super) async fn restrict_local_plugin<Q: MysqlQuery>(
+pub(super) async fn restrict_local_plugin<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     installed_id: i64,
@@ -337,7 +337,7 @@ mod installed_reads;
 use installed_reads::{installed_kind_rows, installed_kind_rows_for_ids};
 
 /// `db.get(PluginRelease, id)`.
-pub(super) async fn get_release<Q: MysqlQuery>(
+pub(super) async fn get_release<Q: MysqlExecutor>(
     query: &mut Q,
     id: i64,
 ) -> MysqlResult<Option<PluginReleaseRow>> {
@@ -347,7 +347,7 @@ pub(super) async fn get_release<Q: MysqlQuery>(
 }
 
 /// Source `_load_enabled_installed_skills`.
-async fn load_installed_skills<Q: MysqlQuery>(
+async fn load_installed_skills<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
 ) -> Result<Vec<Value>, BuildError> {
@@ -458,7 +458,7 @@ fn skill_payload(skill: &ResolvedSkill) -> Value {
 /// and only afterwards renders each payload: `_get_user_kind` per id, then the
 /// per-plugin ownership and release reads inside `_plugin_payload`. Keep that
 /// statement order; batching the reads changes the recorded dependency stream.
-async fn load_installed_plugins<Q: MysqlQuery>(
+async fn load_installed_plugins<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
@@ -471,7 +471,7 @@ async fn load_installed_plugins<Q: MysqlQuery>(
 /// `_load_installed_plugins(only_ids=...)`: the same desired-plugin payloads
 /// restricted to one id list, used by the versioned recording.
 #[allow(dead_code)]
-pub(crate) async fn load_installed_plugins_for_ids<Q: MysqlQuery>(
+pub(crate) async fn load_installed_plugins_for_ids<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
@@ -484,7 +484,7 @@ pub(crate) async fn load_installed_plugins_for_ids<Q: MysqlQuery>(
 
 /// `_load_installed_plugins(only_ids=...)` reusing a preloaded device identity
 /// snapshot so per-installation receipt persistence avoids per-plugin device scans.
-pub(crate) async fn load_installed_plugins_for_ids_with_devices<Q: MysqlQuery>(
+pub(crate) async fn load_installed_plugins_for_ids_with_devices<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
@@ -498,7 +498,7 @@ pub(crate) async fn load_installed_plugins_for_ids_with_devices<Q: MysqlQuery>(
 
 /// `_device_release_overrides`: preserve an exhausted retry's actual release.
 #[allow(clippy::too_many_arguments)]
-async fn device_release_overrides<Q: MysqlQuery>(
+async fn device_release_overrides<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
@@ -603,7 +603,7 @@ async fn device_release_overrides<Q: MysqlQuery>(
 /// The source resolves every installed id first and only then renders the
 /// payload comprehension, so the recorded stream has all `kinds` reads and
 /// afterwards the per-plugin ownership and release reads.
-async fn resolve_plugin_payloads<Q: MysqlQuery>(
+async fn resolve_plugin_payloads<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
@@ -667,7 +667,7 @@ async fn resolve_plugin_payloads<Q: MysqlQuery>(
 /// The source builds the payload, checks personal ownership (`owns_personal_
 /// plugin`) when a cloud catalog id is present, and only then reads the release
 /// row; each of those is one recorded read per plugin.
-async fn plugin_payload<Q: MysqlQuery>(
+async fn plugin_payload<Q: MysqlExecutor>(
     query: &mut Q,
     installed: &InstalledKindRow,
     release_id_override: Option<i64>,
@@ -771,7 +771,7 @@ fn plugin_payload_name(
 }
 
 /// `_load_enabled_installed_mcps`.
-async fn load_installed_mcps<Q: MysqlQuery>(
+async fn load_installed_mcps<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
 ) -> Result<Vec<Value>, BuildError> {
@@ -917,7 +917,7 @@ mod batch_mysql_tests;
 mod local_plugin_tests;
 
 /// A delta includes tombstones only for owned, visible installs that no longer have a payload.
-pub(super) async fn load_delta_plugins<Q: MysqlQuery>(
+pub(super) async fn load_delta_plugins<Q: MysqlExecutor>(
     query: &mut Q,
     user: i64,
     device: &str,
@@ -938,7 +938,7 @@ pub(super) async fn load_delta_plugins<Q: MysqlQuery>(
     .await
 }
 
-pub(super) async fn build_delta<Q: MysqlQuery>(
+pub(super) async fn build_delta<Q: MysqlExecutor>(
     query: &mut Q,
     user: i64,
     device: &str,
