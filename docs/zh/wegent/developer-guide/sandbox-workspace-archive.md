@@ -16,6 +16,12 @@ sidebar_position: 19
 
 普通 executor Pod 仍使用 code task 恢复链路。调用不传 `runtime_type` 时默认按 executor 行为处理。
 
+## 内部服务鉴权
+
+手动归档、沙箱归档和恢复请求都需要携带 `Authorization: Bearer <INTERNAL_SERVICE_TOKEN>`。Backend 和 Executor Manager 必须使用相同的 `INTERNAL_SERVICE_TOKEN`。Docker Compose 从根目录的 `.env` 读取该配置。
+
+滚动升级时，先配置并升级所有 Executor Manager 实例，再升级 Backend。旧版 Manager 不发送凭证，升级后的 Backend 会拒绝这些回调并返回 401。
+
 ## 架构
 
 归档路径：

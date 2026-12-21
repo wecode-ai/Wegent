@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import get_db
 from app.models.task import TaskResource
 from app.schemas.kind import ArchiveInfo
+from app.services.auth.internal_service_token import verify_internal_service_token
 from app.services.workspace_archive import archive_service
 from app.services.workspace_archive.archive_service import ArchiveOutcome
 from app.services.workspace_archive.storage import archive_storage_service
@@ -65,7 +66,11 @@ def _get_active_task(db: Session, task_id: int) -> TaskResource:
     return task
 
 
-@router.post("/{task_id}/archive", response_model=ManualArchiveResponse)
+@router.post(
+    "/{task_id}/archive",
+    response_model=ManualArchiveResponse,
+    dependencies=[Depends(verify_internal_service_token)],
+)
 async def archive_task_workspace(
     task_id: int,
     db: Session = Depends(get_db),

@@ -41,7 +41,10 @@ def _new_manager(client: redis.Redis) -> sandbox_manager.SandboxManager:
 
 
 @pytest.fixture
-def gc_redis_clients() -> Iterator[tuple[redis.Redis, redis.Redis]]:
+def gc_redis_clients(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[tuple[redis.Redis, redis.Redis]]:
+    monkeypatch.setattr(sandbox_manager, "INTERNAL_SERVICE_TOKEN", "archive-test-token")
     url = os.getenv("WEGENT_TEST_SANDBOX_GC_REDIS_URL")
     if not url:
         pytest.skip("requires an isolated loopback Redis fixture")
@@ -323,6 +326,7 @@ async def test_gc_archives_the_verified_runtime_after_interrupted_startup(
         delete.side_effect = delete_without_archive
 
     def archive(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer archive-test-token"
         assert json.loads(request.content)["executor_name"] == container_id
         delete.assert_not_called()
         if case == "stopped_archive_failed":

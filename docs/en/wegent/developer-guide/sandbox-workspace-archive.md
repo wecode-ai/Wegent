@@ -16,6 +16,12 @@ This feature covers Sandbox runtime lifecycle recovery:
 
 Regular executor Pods continue to use the code task recovery flow. Calls that omit `runtime_type` use the default executor behavior.
 
+## Internal service authentication
+
+Manual archive, sandbox archive, and sandbox restore requests require `Authorization: Bearer <INTERNAL_SERVICE_TOKEN>`. Backend and Executor Manager must use the same `INTERNAL_SERVICE_TOKEN`. Docker Compose reads it from the root `.env` file.
+
+For rolling upgrades, configure and upgrade all Executor Manager instances before upgrading Backend. Older managers omit the credentials and will receive 401 responses from the upgraded Backend.
+
 ## Architecture
 
 Archive flow:
