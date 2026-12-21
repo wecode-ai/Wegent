@@ -133,7 +133,10 @@ pub(super) fn register(registry: &mut BackgroundJobRegistry, app: Arc<AppState>)
     }
     let configured_scheduler = crate::config::env_or_dotenv("ROBOT_QUEUE_SCHEDULER_ENABLED");
     let scheduler_enabled = scheduler_enabled(configured_scheduler.as_deref());
-    managed_jobs::register(registry, app.clone(), Duration::from_secs_f64(interval))?;
+    // Pause both managed Issue scan and execute. They have no Python producer
+    // and were not exercised by replay. Keep queue refresh and the migrated
+    // robot scan below active. The task routing fix alone does not enable them.
+    // managed_jobs::register(registry, app.clone(), Duration::from_secs_f64(interval))?;
     let ready_app = app.clone();
     registry.register(REFRESH_READY, move |context, _| {
         let app = ready_app.clone();
