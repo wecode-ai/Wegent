@@ -225,7 +225,14 @@ async fn send(
         }
     }
     if continuation || asynchronous {
-        let history = crate::owned_transcript(state, account.id, device, task, true).await?;
+        let history = crate::owned_transcript(
+            state,
+            account.id,
+            device,
+            task,
+            crate::TranscriptPurpose::Continuation,
+        )
+        .await?;
         let handle = continuation_handle(&history, address.runtime_handle.as_ref(), continuation)?;
         if handle["origin"]["projectStore"] != "local" && !handle["cloudProjectId"].is_null() {
             use wegent_python_compat::json_compat::python_str;
@@ -277,7 +284,7 @@ async fn send(
         "runtime.tasks.send",
         Value::Object(payload),
         600,
-        false,
+        crate::runtime_rpc_policy::TaskScope::Personal,
         None,
         None,
         continuation,
