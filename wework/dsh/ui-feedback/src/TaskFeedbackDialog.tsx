@@ -579,7 +579,7 @@ function TaskFeedbackDialogContent({
             </ControlButton>
           </div>
         ) : phase === 'done' && submitted ? (
-          <div className="mt-6 shrink-0">
+          <div data-testid="task-feedback-submitted" className="mt-6 shrink-0">
             <div className="flex items-center gap-2 text-sm font-medium">
               <Check className="h-4 w-4 text-success" />
               {t('workbench.feedback_submitted')}
@@ -850,6 +850,7 @@ function TaskFeedbackDialogContent({
                     size="sm"
                     type="button"
                     data-testid="task-feedback-submit-button"
+                    data-outcome={outcome?.state}
                     disabled={busy}
                     onClick={event => {
                       // A double-click on Preview must not also send the report.

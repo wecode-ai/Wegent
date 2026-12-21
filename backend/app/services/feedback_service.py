@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from hashlib import sha256
 
 from fastapi import HTTPException, UploadFile, status
@@ -34,6 +35,8 @@ logger = logging.getLogger(__name__)
 
 CHANNEL_ERROR = "反馈通道异常，请联系开发者"
 EXTERNAL_PROVIDERS = {"github", "gitlab"}
+# Allow recovery after a worker dies, without holding a lock during network I/O.
+UPLOAD_LEASE_SECONDS = 300
 
 
 class FeedbackService:
@@ -65,14 +68,10 @@ class FeedbackService:
         if provider == "github":
             receipt.attachment_error = "unsupported"
             return receipt
-        # The upload owns the row until commit or rollback. A disconnected worker
-        # releases it automatically, so a lost response cannot strand a retry.
-        db.refresh(index, with_for_update=True)
-        if index.status == "attached":
+        claim = self._claim_upload(db, index)
+        if claim is None:
             return receipt
         try:
-            # The local attachment writer commits its own transaction.
-            index.status = "attached"
             self._ensure_bundle(
                 db,
                 project,
@@ -81,10 +80,16 @@ class FeedbackService:
                 user_id,
                 receipt.report_id,
                 bundle,
+                claim,
             )
-            db.commit()
         except Exception as error:
             db.rollback()
+            reason = (
+                "too_large"
+                if isinstance(error, HTTPException) and error.status_code == 413
+                else "failed"
+            )
+            self._finish_upload(db, claim, reason)
             if receipt_token is None:
                 # Older clients do not understand a partial receipt.
                 raise
@@ -93,12 +98,76 @@ class FeedbackService:
                 values.report_id,
                 type(error).__name__,
             )
-            receipt.attachment_error = (
-                "too_large"
-                if isinstance(error, HTTPException) and error.status_code == 413
-                else "failed"
-            )
+            receipt.attachment_error = reason
         return receipt
+
+    @staticmethod
+    def _upload_active(index: FeedbackReceiptIndex) -> bool:
+        return (
+            index.status == "uploading"
+            and index.metadata_json["upload_until"] > time.time()
+        )
+
+    def _claim_upload(
+        self, db: Session, index: FeedbackReceiptIndex
+    ) -> tuple[str, int] | None:
+        db.refresh(index, with_for_update=True)
+        if index.status == "attached":
+            db.commit()
+            return None
+        if self._upload_active(index):
+            db.rollback()
+            # The client will check the existing receipt instead of resubmitting.
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE, "Attachment upload in progress"
+            )
+        index.version += 1
+        index.status = "uploading"
+        index.metadata_json = {
+            **index.metadata_json,
+            "upload_until": time.time() + UPLOAD_LEASE_SECONDS,
+        }
+        claim = (index.id, index.version)
+        db.commit()
+        return claim
+
+    @staticmethod
+    def _renew_upload(db: Session, claim: tuple[str, int]) -> None:
+        # Revalidate ownership before publishing an external link. A worker
+        # that lost its lease must not edit the issue after another retry.
+        key, version = claim
+        index = db.get(
+            FeedbackReceiptIndex, key, populate_existing=True, with_for_update=True
+        )
+        if index is None or index.version != version or index.status != "uploading":
+            db.rollback()
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE, "Upload claim expired"
+            )
+        index.metadata_json = {
+            **index.metadata_json,
+            "upload_until": time.time() + UPLOAD_LEASE_SECONDS,
+        }
+        db.commit()
+
+    @staticmethod
+    def _finish_upload(
+        db: Session, claim: tuple[str, int], outcome: str, *, commit: bool = True
+    ) -> None:
+        # Only the worker that owns this attempt may publish its result.
+        key, version = claim
+        updated = (
+            db.query(FeedbackReceiptIndex)
+            .filter_by(id=key, version=version, status="uploading")
+            .update({"status": outcome}, synchronize_session="evaluate")
+        )
+        if not updated:
+            db.rollback()
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE, "Upload claim expired"
+            )
+        if commit:
+            db.commit()
 
     def _issue_receipt(
         self,
@@ -155,7 +224,9 @@ class FeedbackService:
                 user_id=user_id,
                 metadata_json={"proof": proof} if proof else {},
                 status=(
-                    "pending" if with_bundle and provider != "github" else "submitted"
+                    ("unsupported" if provider == "github" else "pending")
+                    if with_bundle
+                    else "submitted"
                 ),
             )
             item_id, internal_item = self._commit_issue(
@@ -236,13 +307,11 @@ class FeedbackService:
             result["accepts_bundle"] = False
         if report_id and expected_project_id and receipt_token:
             key = self._receipt_key(project, user.id, report_id)
-            # An in-flight upload is still unknown. Never offer a concurrent retry.
-            index = db.get(
-                FeedbackReceiptIndex, key, with_for_update={"skip_locked": True}
-            )
+            index = db.get(FeedbackReceiptIndex, key)
             if (
                 index
                 and index.name
+                and not self._upload_active(index)
                 and index.metadata_json.get("proof") == self._proof(receipt_token)
             ):
                 result["item_id"] = index.name
@@ -252,6 +321,12 @@ class FeedbackService:
                         db, index.name, f"wework-feedback-{report_id}.zip"
                     )
                 )
+                if not result["attached"]:
+                    result["attachment_error"] = (
+                        index.status
+                        if index.status in {"too_large", "unsupported"}
+                        else "failed"
+                    )
         return result
 
     @staticmethod
@@ -328,10 +403,12 @@ class FeedbackService:
         user_id: int,
         report_id: str,
         bundle: UploadFile,
+        claim: tuple[str, int],
     ) -> None:
         filename = f"wework-feedback-{report_id}.zip"
         if internal_item is not None:
             if loop_item_service.has_attachment(db, internal_item.id, filename):
+                FeedbackService._finish_upload(db, claim, "attached")
                 return
             loop_item_service.add_feedback_attachment(
                 db,
@@ -340,9 +417,12 @@ class FeedbackService:
                 filename,
                 bundle.content_type or "application/zip",
                 bundle.file,
+                before_commit=lambda: FeedbackService._finish_upload(
+                    db, claim, "attached", commit=False
+                ),
             )
         elif project.task_provider == "gitlab":
-            external_loop_item_provider.attach_gitlab_upload(
+            attachment = external_loop_item_provider.attach_gitlab_upload(
                 db,
                 item_id,
                 user_id,
@@ -350,9 +430,17 @@ class FeedbackService:
                 bundle.content_type or "application/zip",
                 bundle.file,
                 settings.WEWORK_FEEDBACK_MAX_BUNDLE_SIZE_MB * 1024 * 1024,
+                before_publish=lambda: FeedbackService._renew_upload(db, claim),
             )
-        # GitHub Issues have no generic file-upload API. The Issue is still
-        # created, but its diagnostic bundle is intentionally not persisted.
+            if not attachment or not attachment.get("id"):
+                raise HTTPException(
+                    status.HTTP_502_BAD_GATEWAY, "Missing GitLab attachment"
+                )
+            FeedbackService._finish_upload(db, claim, "attached")
+        else:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "Unsupported feedback provider"
+            )
 
     @staticmethod
     def _find_existing(

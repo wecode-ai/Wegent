@@ -202,3 +202,26 @@ test('a gateway failure can be resolved from the original receipt without a seco
     report_id: 'WF-2',
   })
 })
+
+test.each(['too_large', 'unsupported', 'failed'])(
+  'recovers the attachment error %s without another upload',
+  async reason => {
+    const { channel, request } = setup()
+    const target = await review(channel)
+    request.mockResolvedValueOnce(
+      Response.json({
+        state: 'configured',
+        project_id: '42',
+        item_id: 'FB-1',
+        attached: false,
+        attachment_error: reason,
+      })
+    )
+    expect(await channel.lookup(target, 'WF-1')).toMatchObject({
+      state: 'partial',
+      item_id: 'FB-1',
+      attachment_error: reason,
+    })
+    expect((request.mock.calls[1][1]?.body as FormData).has('bundle')).toBe(false)
+  }
+)

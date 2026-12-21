@@ -6,7 +6,7 @@
 import io
 import json
 import uuid
-from typing import BinaryIO
+from typing import BinaryIO, Callable
 from unittest.mock import Mock
 
 import pytest
@@ -19,7 +19,12 @@ from sqlalchemy.orm import Session
 from app.api.endpoints import feedback as feedback_endpoint
 from app.core.config import settings
 from app.core.security import create_access_token
-from app.models.delivery import CloudProject, LoopItem
+from app.models.delivery import (
+    CloudProject,
+    FeedbackReceiptIndex,
+    LoopItem,
+    LoopItemAttachment,
+)
 from app.models.kind import Kind
 from app.models.resource_member import ResourceMember
 from app.models.user import User
@@ -506,7 +511,9 @@ def test_submit_feedback_uses_gitlab_issue_provider_and_uploads_bundle(
         content_type: str,
         source: BinaryIO,
         max_size_bytes: int,
-    ) -> None:
+        *,
+        before_publish: Callable[[], None],
+    ) -> dict[str, str]:
         uploaded.update(
             item_id=item_id,
             user_id=user_id,
@@ -515,6 +522,8 @@ def test_submit_feedback_uses_gitlab_issue_provider_and_uploads_bundle(
             content=source.read(),
             max_size_bytes=max_size_bytes,
         )
+        before_publish()
+        return {"id": "gitlab-upload"}
 
     monkeypatch.setattr(external_loop_item_provider, "attach_gitlab_upload", attach)
 
@@ -537,6 +546,7 @@ def test_submit_feedback_uses_gitlab_issue_provider_and_uploads_bundle(
     )
 
     assert response.status_code == 201
+    assert "attachment_error" not in response.json()
     assert response.json()["item_id"] == "GLFEEDBACK-7"
     assert "created_by_user_id" not in response.json()
     assert uploaded == {
@@ -682,7 +692,9 @@ def test_gitlab_feedback_bundle_uses_project_upload_and_updates_issue(
     monkeypatch.setattr(
         external_loop_item_provider,
         "_get_issue",
-        lambda _project, _number: {"description": "Feedback report: WF-UPLOAD"},
+        lambda _project, _number: {
+            "description": "Feedback report: WF-UPLOAD\nMissing wework-feedback-WF-UPLOAD.zip"
+        },
     )
     monkeypatch.setattr(
         external_loop_item_provider, "_repository", lambda _project: "group/project"
@@ -692,6 +704,9 @@ def test_gitlab_feedback_bundle_uses_project_upload_and_updates_issue(
     def upload(
         _project: CloudProject, method: str, path: str, **kwargs: object
     ) -> dict:
+        assert (
+            not test_db.in_transaction()
+        ), "GitLab uploads must release the database connection"
         files = kwargs["files"]
         assert isinstance(files, dict)
         filename, source, content_type = files["file"]
@@ -711,6 +726,7 @@ def test_gitlab_feedback_bundle_uses_project_upload_and_updates_issue(
         "_update_issue",
         lambda _project, number, payload: updates.append((number, payload)),
     )
+    test_db.commit()
     attachment = external_loop_item_provider.attach_gitlab_upload(
         test_db,
         "GLFEEDBACK-7",
@@ -719,6 +735,7 @@ def test_gitlab_feedback_bundle_uses_project_upload_and_updates_issue(
         "application/zip",
         io.BytesIO(b"diagnostics"),
         1024,
+        before_publish=lambda: None,
     )
 
     assert request == {
@@ -730,7 +747,9 @@ def test_gitlab_feedback_bundle_uses_project_upload_and_updates_issue(
     }
     assert updates[0][0] == 7
     description = str(updates[0][1]["description"])
-    assert description.startswith("Feedback report: WF-UPLOAD\n\n")
+    assert description.startswith(
+        "Feedback report: WF-UPLOAD\nMissing wework-feedback-WF-UPLOAD.zip\n\n"
+    )
     assert "[wework-feedback-WF-UPLOAD.zip](/uploads/bundle.zip)" in description
     assert "<!-- wegent-attachment:gitlab-" in description
     assert list(feedback_storage.objects.values()) == [b"diagnostics"]
@@ -802,3 +821,108 @@ def test_anonymous_receipt_requires_proof_and_retries_only_the_attachment(
         == 1
     )
     assert list(feedback_storage.objects.values()) == [b"diagnostics"]
+
+
+def test_feedback_receipt_retains_size_error_after_lost_response(
+    test_client: TestClient,
+    feedback_project: CloudProject,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id = str(feedback_project.id)
+    monkeypatch.setattr(settings, "WEWORK_FEEDBACK_PROJECT_ID", project_id)
+    monkeypatch.setattr(settings, "WEWORK_FEEDBACK_MAX_BUNDLE_SIZE_MB", 0)
+    form = {
+        "expected_project_id": project_id,
+        "report_id": "WF-SIZE",
+        "receipt_token": "a" * 64,
+    }
+    result = test_client.post(
+        "/api/v1/feedback",
+        data={**form, "title": "Too large"},
+        files={"bundle": ("feedback.zip", b"diagnostics", "application/zip")},
+    )
+    assert result.status_code == 201
+    assert result.json()["attachment_error"] == "too_large"
+    receipt = test_client.post("/api/v1/feedback?preview=true", data=form).json()
+    assert receipt["item_id"] == result.json()["item_id"]
+    assert receipt["attached"] is False
+    assert receipt["attachment_error"] == "too_large"
+
+
+def test_feedback_upload_claim_expires_and_fences_late_results(
+    test_db: Session, feedback_project: CloudProject
+) -> None:
+    service = feedback_endpoint.feedback_service
+    index = FeedbackReceiptIndex(
+        id=uuid.uuid4().hex,
+        cloud_project_id=feedback_project.id,
+        name="FEEDBACK-1",
+        status="pending",
+        metadata_json={},
+    )
+    test_db.add(index)
+    test_db.commit()
+    first = service._claim_upload(test_db, index)
+    assert first is not None and not test_db.in_transaction()
+    with pytest.raises(HTTPException) as busy:
+        service._claim_upload(test_db, index)
+    assert busy.value.status_code == 503
+    index.metadata_json = {"upload_until": 0}
+    test_db.commit()
+    retry = service._claim_upload(test_db, index)
+    assert retry is not None and retry != first
+    with pytest.raises(HTTPException) as publish:
+        service._renew_upload(test_db, first)
+    assert publish.value.status_code == 503
+    service._finish_upload(test_db, retry, "attached")
+    with pytest.raises(HTTPException) as stale:
+        service._finish_upload(test_db, first, "failed")
+    assert stale.value.status_code == 503
+    test_db.refresh(index)
+    assert index.status == "attached"
+
+
+def test_expired_upload_cannot_publish_a_second_attachment(
+    test_client: TestClient,
+    test_db: Session,
+    feedback_project: CloudProject,
+    feedback_storage: FeedbackStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id = str(feedback_project.id)
+    monkeypatch.setattr(settings, "WEWORK_FEEDBACK_PROJECT_ID", project_id)
+    form = {"report_id": "WF-SLOW", "title": "Slow upload", "receipt_token": "c" * 64}
+    original_put = feedback_storage.put_stream
+
+    def take_over(key: str, stream: BinaryIO, length: int, content_type: str) -> None:
+        assert not test_db.in_transaction()
+        original_put(key, stream, length, content_type)
+        # A different worker acquires the expired lease before this PUT returns.
+        index = (
+            test_db.query(FeedbackReceiptIndex)
+            .filter_by(cloud_project_id=project_id)
+            .one()
+        )
+        index.metadata_json = {**index.metadata_json, "upload_until": 0}
+        test_db.commit()
+        assert feedback_endpoint.feedback_service._claim_upload(test_db, index)
+
+    monkeypatch.setattr(feedback_storage, "put_stream", take_over)
+    response = test_client.post(
+        "/api/v1/feedback",
+        data=form,
+        files={"bundle": ("feedback.zip", b"stale", "application/zip")},
+    )
+    assert response.status_code == 503
+    assert not feedback_storage.objects
+    assert (
+        test_db.query(LoopItemAttachment).filter_by(loop_item_id="FEEDBACK-1").count()
+        == 0
+    )
+    assert (
+        test_db.query(FeedbackReceiptIndex)
+        .filter_by(cloud_project_id=project_id)
+        .one()
+        .status
+        == "uploading"
+    )

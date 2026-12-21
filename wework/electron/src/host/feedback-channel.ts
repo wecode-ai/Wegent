@@ -49,6 +49,10 @@ function diagnosticKind(error: unknown): string {
   return error.name
 }
 
+function attachmentError(value: unknown) {
+  return value === 'too_large' || value === 'unsupported' ? value : 'failed'
+}
+
 export class FeedbackChannel {
   private checking?: Promise<FeedbackDestination>
   private readonly receiptKey = randomBytes(32)
@@ -153,7 +157,11 @@ export class FeedbackChannel {
       }
       return result.attached
         ? { ...receipt, state: 'submitted' }
-        : { ...receipt, state: 'partial', attachment_error: 'failed' }
+        : {
+            ...receipt,
+            state: 'partial',
+            attachment_error: attachmentError(result.attachment_error),
+          }
     } catch (error) {
       return failure(error)
     }
@@ -211,7 +219,7 @@ export class FeedbackChannel {
         return {
           ...receipt,
           state: 'partial',
-          attachment_error: issue === 'too_large' || issue === 'unsupported' ? issue : 'failed',
+          attachment_error: attachmentError(issue),
         }
       return { ...receipt, state: 'submitted' }
     } catch (error) {
