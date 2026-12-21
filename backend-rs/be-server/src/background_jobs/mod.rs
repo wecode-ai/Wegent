@@ -15,6 +15,7 @@ mod stale_executor;
 pub(crate) mod stalled_sweep;
 pub use stale_executor::cleanup_stale_task_executor;
 pub(crate) mod robot;
+pub use robot::register_managed_issues;
 pub(crate) mod subscription;
 
 pub(crate) mod plugins;
@@ -33,6 +34,12 @@ pub(crate) fn register_public_jobs(
     registry: &mut BackgroundJobRegistry,
     state: Arc<crate::AppState>,
 ) -> anyhow::Result<()> {
+    // The previous deployment enabled only robot_queue.refresh_ready in Rust.
+    // Keep it and the migrated Python workers. Removing the old job filter must
+    // not also activate unrelated maintenance, deliveries or workbench actions.
+    // Re-enable these registrations only after independent worker validation.
+    // The standalone entrypoint separately registers managed Issue execution.
+    // register_native_jobs(registry, state.clone())?;
     maintenance::register(registry, state.clone())?;
     cleanup::register(registry, state.clone())?;
     let stalled = state.clone();
@@ -53,15 +60,65 @@ pub(crate) fn register_public_jobs(
         true,
     )?;
     device::register(registry, state.clone())?;
-    wegent_runtime_observations::register_jobs(
-        registry,
-        Arc::new(crate::runtime_observations::job_state(state.clone())),
-    )?;
     project::register(registry, state.clone())?;
-    crate::external_agents::register_jobs(registry, state.clone())?;
     robot::register(registry, state.clone())?;
     subscription::register(registry, state.clone())?;
     plugins::register(registry, state.clone())?;
     video::register(registry, state)?;
+    Ok(())
+}
+
+#[allow(dead_code)]
+fn register_native_jobs(
+    registry: &mut BackgroundJobRegistry,
+    state: Arc<crate::AppState>,
+) -> anyhow::Result<()> {
+    maintenance::register_native(registry, state.clone())?;
+    cleanup::register_native(registry, state.clone())?;
+    device::register_native(registry, state.clone())?;
+    project::register_workbench(registry, state.clone())?;
+    wegent_runtime_observations::register_jobs(
+        registry,
+        Arc::new(crate::runtime_observations::job_state(state.clone())),
+    )?;
+    crate::external_agents::register_jobs(registry, state.clone())?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cutover_keeps_queue_refresh_and_migrated_jobs_only() -> anyhow::Result<()> {
+    let mysql = crate::migrations::connect("mysql://root@127.0.0.1:1/unused?ssl-mode=disabled")?;
+    let mut registry = BackgroundJobRegistry::default();
+    let state = crate::app_test_support::app(mysql);
+    register_public_jobs(&mut registry, state.clone())?;
+    let mut names = registry.registered_names().collect::<Vec<_>>();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "app.tasks.plugin_marketplace_tasks.sync_plugin_upstreams",
+            "app.tasks.project_automation_tasks.check_due_project_automations",
+            "app.tasks.project_automation_tasks.check_due_project_event_subscriptions",
+            "app.tasks.project_automation_tasks.check_pending_project_incoming_events",
+            "app.tasks.project_automation_tasks.execute_managed_project_automation",
+            "app.tasks.project_automation_tasks.process_project_incoming_event",
+            "app.tasks.robot_queue_tasks.scan_robot_queue",
+            "app.tasks.subscription_tasks.check_due_subscriptions",
+            "app.tasks.subscription_tasks.execute_subscription_task",
+            "app.tasks.video_tasks.poll_video_job",
+            "device_heartbeat_monitor",
+            "executor.stalled_sweep",
+            "executor_cleanup",
+            "repository_update",
+            "robot_queue.refresh_ready",
+            "video.recover_jobs",
+        ]
+    );
+    let shared_count = names.len();
+    register_managed_issues(&mut registry, state)?;
+    let standalone = registry.registered_names().collect::<Vec<_>>();
+    assert_eq!(standalone.len(), shared_count + 2);
+    assert!(standalone.contains(&"wegent.managed_issue.scan"));
+    assert!(standalone.contains(&"wegent.managed_issue.execute"));
     Ok(())
 }
