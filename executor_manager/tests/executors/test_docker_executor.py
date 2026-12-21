@@ -572,6 +572,50 @@ class TestDockerExecutor:
             assert credential not in validation.call_args.kwargs["message"]
             assert credential not in validation.call_args.kwargs["error_message"]
 
+    @pytest.mark.parametrize(
+        "diagnostic, stage",
+        [
+            ("manifest for demo:v2 not found: manifest unknown", "image_not_found"),
+            ("failed to resolve reference demo:v2: not found", "image_not_found"),
+            ("unexpected status: 403 Forbidden", "image_pull_denied"),
+            (
+                "pull access denied for demo, repository does not exist or may require authorization",
+                "image_unavailable",
+            ),
+            ("Unable to find image 'demo:v2' locally\ni/o timeout", None),
+        ],
+    )
+    def test_validation_reports_safe_registry_error(
+        self, executor, mock_subprocess, sample_task, mocker, diagnostic, stage
+    ):
+        sample_task.update(type="validation", validation_params={"validation_id": "v1"})
+        mocker.patch.object(
+            executor, "_get_base_image_from_task", return_value="demo:v2"
+        )
+        mocker.patch.object(executor, "_ensure_executor_binary_updated")
+        mocker.patch.object(
+            executor, "_prepare_docker_command", return_value=["docker", "run"]
+        )
+        client = mocker.patch.object(
+            docker_executor_module, "traced_sync_client"
+        ).return_value.__enter__.return_value
+        client.post.return_value.status_code = 200
+        mock_subprocess.run.side_effect = subprocess.CalledProcessError(
+            125, ["docker", "run"], stderr=f"{diagnostic} (private diagnostic)"
+        )
+
+        with pytest.raises(RuntimeError, match="exited with status 125"):
+            executor.create_instance(sample_task, {"task_id": 123}, "executor-1")
+
+        payload = client.post.call_args.kwargs["json"]
+        assert payload["status"] == "completed" and payload["valid"] is False
+        assert "private diagnostic" not in str(payload)
+        if stage:
+            assert payload["stage"] == stage
+            assert "exited with status" not in payload["errorMessage"]
+        else:
+            assert "exited with status 125" in payload["errorMessage"]
+
     @pytest.mark.parametrize("options", [{}, {"timeout": 0.5}])
     def test_get_container_status_forwards_timeout(self, executor, mocker, options):
         lookup = mocker.patch.object(
