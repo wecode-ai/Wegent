@@ -15,6 +15,7 @@ mod stale_executor;
 pub(crate) mod stalled_sweep;
 pub use stale_executor::cleanup_stale_task_executor;
 pub(crate) mod robot;
+pub use robot::register_managed_issues;
 pub(crate) mod subscription;
 
 pub(crate) mod plugins;
@@ -37,7 +38,7 @@ pub(crate) fn register_public_jobs(
     // Keep it and the migrated Python workers. Removing the old job filter must
     // not also activate unrelated maintenance, deliveries or workbench actions.
     // Re-enable these registrations only after independent worker validation.
-    // Managed Issue and native event recovery are paused at their own call sites.
+    // The standalone entrypoint separately registers managed Issue execution.
     // register_native_jobs(registry, state.clone())?;
     maintenance::register(registry, state.clone())?;
     cleanup::register(registry, state.clone())?;
@@ -88,7 +89,8 @@ fn register_native_jobs(
 async fn cutover_keeps_queue_refresh_and_migrated_jobs_only() -> anyhow::Result<()> {
     let mysql = crate::migrations::connect("mysql://root@127.0.0.1:1/unused?ssl-mode=disabled")?;
     let mut registry = BackgroundJobRegistry::default();
-    register_public_jobs(&mut registry, crate::app_test_support::app(mysql))?;
+    let state = crate::app_test_support::app(mysql);
+    register_public_jobs(&mut registry, state.clone())?;
     let mut names = registry.registered_names().collect::<Vec<_>>();
     names.sort_unstable();
     assert_eq!(
@@ -112,5 +114,11 @@ async fn cutover_keeps_queue_refresh_and_migrated_jobs_only() -> anyhow::Result<
             "video.recover_jobs",
         ]
     );
+    let shared_count = names.len();
+    register_managed_issues(&mut registry, state)?;
+    let standalone = registry.registered_names().collect::<Vec<_>>();
+    assert_eq!(standalone.len(), shared_count + 2);
+    assert!(standalone.contains(&"wegent.managed_issue.scan"));
+    assert!(standalone.contains(&"wegent.managed_issue.execute"));
     Ok(())
 }

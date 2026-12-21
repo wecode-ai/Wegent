@@ -11,7 +11,6 @@ use crate::AppState;
 pub(crate) const SCAN: &str = "wegent.managed_issue.scan";
 pub(crate) const EXECUTE: &str = "wegent.managed_issue.execute";
 
-#[allow(dead_code)] // Registration is paused during the Python worker cutover.
 pub(super) fn register(
     registry: &mut BackgroundJobRegistry,
     app: Arc<AppState>,
