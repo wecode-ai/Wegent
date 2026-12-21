@@ -369,7 +369,7 @@ export default function SearchDialog({
             <div className="text-center py-8 text-sm text-text-muted">
               {t('common:tasks.no_search_results')}
             </div>
-          ) : visibleTasks.length > 0 ? (
+          ) : visibleTasks.length > 0 || (showProjectTaskList && moreTasks) ? (
             <div className="space-y-1">
               {visibleTasks.map(task => (
                 <button

@@ -152,10 +152,12 @@ async fn guarded_deletion_keeps_links_and_checks_pending_tasks() {
 #[tokio::test]
 async fn deletion_preview_checks_the_owner_and_rejects_expired_scopes() {
     let (db, state) = database(false).await;
-    for (scope, cursor, status) in [
-        ("ids", Some(""), StatusCode::GONE),
-        ("all", None, StatusCode::UNPROCESSABLE_ENTITY),
-        ("count", None, StatusCode::NOT_FOUND),
+    for (scope, cursor, ids, status) in [
+        ("ids", Some(""), vec![], StatusCode::GONE),
+        ("all", None, vec![], StatusCode::UNPROCESSABLE_ENTITY),
+        ("count", None, vec![], StatusCode::NOT_FOUND),
+        ("status", None, vec!["1".into()], StatusCode::NOT_FOUND),
+        ("status", None, vec![], StatusCode::UNPROCESSABLE_ENTITY),
     ] {
         let error = list_project_tasks(
             &state,
@@ -167,14 +169,16 @@ async fn deletion_preview_checks_the_owner_and_rejects_expired_scopes() {
             None,
             None,
             Some(scope.into()),
+            ids,
             None,
         )
         .await
         .unwrap_err();
         assert_eq!(error.status(), status);
     }
-    assert_eq!(db.queries().len(), 1);
-    assert!(!db.queries()[0].contains("resource_members"));
+    let queries = db.queries();
+    assert_eq!(queries.len(), 2);
+    assert!(queries.iter().all(|sql| !sql.contains("resource_members")));
 }
 
 #[tokio::test]
@@ -188,6 +192,8 @@ async fn deletion_preview_reads_counts_and_numerically_sorted_ids() {
             } else if sql.contains("anon_1.id") {
                 let row = vec![("id", Cell::I64(20))];
                 return (row.clone(), vec![row, vec![("id", Cell::I64(3))]]);
+            } else if sql.contains("tasks.is_active = 0") {
+                vec![("id", Cell::I64(20))]
             } else {
                 let row = vec![("tasks_id", Cell::I64(20))];
                 if !pending {
@@ -212,6 +218,7 @@ async fn deletion_preview_reads_counts_and_numerically_sorted_ids() {
             None,
             Some("false".into()),
             Some("count".into()),
+            Vec::new(),
             None,
         )
         .await
@@ -232,6 +239,7 @@ async fn deletion_preview_reads_counts_and_numerically_sorted_ids() {
             None,
             None,
             Some("ids".into()),
+            Vec::new(),
             None,
         )
         .await
@@ -246,6 +254,28 @@ async fn deletion_preview_reads_counts_and_numerically_sorted_ids() {
         assert!(sql[1].contains("tasks.project_id = 8 AND tasks.user_id = 4 AND tasks.kind = 'Task' AND tasks.is_active IN (1, 3, 4)"));
         assert!(sql[2].contains("AND tasks.is_active = 4"));
         assert!(sql[4].contains("anon_1.id"));
+        let status = list_project_tasks(
+            &state,
+            user(),
+            8,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some("status".into()),
+            vec!["20".into(), "30".into()],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(status).unwrap(),
+            json!({"deleted_task_ids":["20"]})
+        );
+        let sql = db.queries();
+        assert_eq!(sql.len(), 7);
+        assert!(sql[6].contains("tasks.id IN (20, 30)"));
     }
 }
 

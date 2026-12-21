@@ -141,14 +141,24 @@ impl Deletion {
 
     fn task_ids(&self, source: &ProjectDeletionSource, alias: &str) -> String {
         let table = &source.table;
+        let mut sql = self.scoped_task_ids(source, alias);
+        sql.push_str(&format!(
+            " AND {table}.is_active IN (1, 3, 4) AND {table}.client_origin = {}",
+            quote_sql_literal(&self.origin)
+        ));
+        sql
+    }
+
+    fn scoped_task_ids(&self, source: &ProjectDeletionSource, alias: &str) -> String {
+        let table = &source.table;
         let mut sql = format!("SELECT {table}.id AS {alias} \nFROM {table} \nWHERE ");
         if let Some(filter) = &source.filter {
             sql.push_str(filter);
             sql.push_str(" AND ");
         }
         sql.push_str(&format!(
-            "{table}.project_id = {} AND {table}.user_id = {} AND {table}.kind = 'Task' AND {table}.is_active IN (1, 3, 4) AND {table}.client_origin = {}",
-            self.project, self.owner, quote_sql_literal(&self.origin)
+            "{table}.project_id = {} AND {table}.user_id = {} AND {table}.kind = 'Task'",
+            self.project, self.owner
         ));
         sql
     }
