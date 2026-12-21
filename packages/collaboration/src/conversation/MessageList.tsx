@@ -59,6 +59,7 @@ import {
   useConversationVirtualizer,
   type ConversationVirtualizer,
 } from './useConversationVirtualizer'
+import { ConversationMeasurements } from './conversationMeasurements'
 import { useMessageRowMeasure, useMessageRowMeasurements } from './useMessageRowMeasurements'
 import {
   createMarkdownWindowingScope,
@@ -428,13 +429,21 @@ export const MessageList = memo(function MessageList({
     (range: VirtualRange) => {
       const indexes = defaultRangeExtractor(range)
       const forcedIndexes = [
-        ...new Set([forcedVirtualMessageIndex, streamingVirtualMessageIndex, editingVirtualMessageIndex]),
+        ...new Set([
+          forcedVirtualMessageIndex,
+          streamingVirtualMessageIndex,
+          editingVirtualMessageIndex,
+        ]),
       ].filter(index => index >= 0 && !indexes.includes(index))
       return [...indexes, ...forcedIndexes].sort((left, right) => left - right)
     },
     [forcedVirtualMessageIndex, streamingVirtualMessageIndex, editingVirtualMessageIndex]
   )
   const [viewportPort] = useState(createMessageListViewportPort)
+  const [measurementCoordinator] = useState(() => new ConversationMeasurements())
+  useLayoutEffect(() => {
+    measurementCoordinator.advanceLayoutVersion()
+  }, [conversationKey, layoutKey, measurementCoordinator, virtualLayoutReady])
   const recordMeasurement = useCallback(
     (row: HTMLElement, width: number, size: number) => {
       viewportPort.recordMeasurement(row, width, size, layoutWidth, measurementLayout)
@@ -468,6 +477,7 @@ export const MessageList = memo(function MessageList({
     listRef,
     virtualizerRef,
     onScrollAdjustment: onVirtualScrollAdjustment,
+    measurementCoordinator,
   })
   messageVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = virtualScrollAdjustmentEnabled
     ? undefined
@@ -478,6 +488,7 @@ export const MessageList = memo(function MessageList({
     listRef,
     messageVirtualizer,
     virtualLayoutReady,
+    measurementCoordinator,
     hasReaderAnchor
   )
   const markdownWindowingState = useMemo(() => {
@@ -817,10 +828,7 @@ function shouldRenderMessage(message: WorkbenchMessage, allowEmptyStreaming = tr
   return getDisplayProcessingBlocks(message.blocks).length > 0
 }
 
-function editableLastUserMessageIndex(
-  messages: WorkbenchMessage[],
-  canEdit: boolean
-): number {
+function editableLastUserMessageIndex(messages: WorkbenchMessage[], canEdit: boolean): number {
   if (!canEdit) return -1
 
   const lastUserIndex = findLastIndex(messages, message => message.role === 'user')

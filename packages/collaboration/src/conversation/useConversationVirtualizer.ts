@@ -1,7 +1,6 @@
 import {
   elementScroll,
   measureElement,
-  observeElementOffset,
   observeElementRect,
   useVirtualizer,
   type Virtualizer,
@@ -17,10 +16,10 @@ import {
 } from 'react'
 import {
   CONVERSATION_SCROLL_WRITE_SOURCE,
-  observeConversationScrollWrites,
   recordConversationScrollWrite,
-  SCROLLBAR_DRAG_POSITION_EVENT,
 } from './conversationScrollWrite'
+import { cachedRowSize, type ConversationMeasurements } from './conversationMeasurements'
+import { observeConversationScrollOffset } from './conversationScrollOffset'
 import { onLayoutResizingSettled } from '../layoutResizing'
 
 export type ConversationVirtualizer = Virtualizer<HTMLDivElement, HTMLElement>
@@ -39,6 +38,7 @@ interface Options extends Omit<
   initialDistanceFromBottomPx: number
   onScrollAdjustment?: (delta: number) => void
   scrollTailHeight?: number
+  measurementCoordinator: ConversationMeasurements
 }
 
 /** Normal DOM coordinates. The list sizer excludes chrome already present in flow. */
@@ -49,6 +49,7 @@ export function useConversationVirtualizer({
   initialDistanceFromBottomPx,
   onScrollAdjustment,
   scrollTailHeight = 0,
+  measurementCoordinator,
   ...options
 }: Options) {
   const [measurements] = useState(createListMeasurements)
@@ -87,7 +88,7 @@ export function useConversationVirtualizer({
       const viewport = instance.scrollElement
       if (viewport?.dataset.layoutResizing === 'true') {
         const index = Number(element.dataset.index)
-        const cached = instance.measurementsCache[index]?.size
+        const cached = cachedRowSize(instance, index)
         if (cached !== undefined) {
           if (!cancelRowMeasureSettleRef.current) {
             cancelRowMeasureSettleRef.current = onLayoutResizingSettled(viewport, () => {
@@ -98,10 +99,24 @@ export function useConversationVirtualizer({
           return cached
         }
       }
+      // A queued observer can run before the next measurement frame. Keep its
+      // size unchanged and re-read the row with the rest of the pending batch.
+      const rows = measurementCoordinator.batch?.rows
+      if (entry && rows?.size) {
+        const cached = cachedRowSize(instance, Number(element.dataset.index))
+        if (cached !== undefined) {
+          rows.add(element)
+          return cached
+        }
+      }
       // External scroll writes can precede native event delivery and row measurements.
-      if (viewport && viewport.scrollTop !== instance.scrollOffset)
-        readOffsetRef.current?.(viewport.scrollTop)
-      return (options.measureElement ?? measureElement)(element, entry, instance)
+      const offset = viewport?.scrollTop
+      if (offset !== undefined && offset !== instance.scrollOffset) readOffsetRef.current?.(offset)
+      const measured = (options.measureElement ?? measureElement)(element, entry, instance)
+      // TanStack immediately applies this entry with resizeItem, outside the list batch.
+      if (entry && cachedRowSize(instance, Number(element.dataset.index)) !== measured)
+        measurementCoordinator.progress++
+      return measured
     },
     observeElementRect: (instance, callback) => {
       const element = instance.scrollElement
@@ -134,83 +149,8 @@ export function useConversationVirtualizer({
         dispose?.()
       }
     },
-    observeElementOffset: (instance, callback) => {
-      let acknowledgedOffset: number | undefined
-      let pendingOffset: number | undefined
-      let settleObserver: MutationObserver | null = null
-      const element = instance.scrollElement
-      const deferUntilSettled = () => {
-        if (!element || settleObserver || typeof MutationObserver === 'undefined') return
-        const observer = new MutationObserver(() => {
-          if (element.dataset.layoutResizing === 'true') return
-          observer.disconnect()
-          if (settleObserver === observer) settleObserver = null
-          acknowledgedOffset = undefined
-          acknowledge(element.scrollTop)
-          instance.measure()
-        })
-        settleObserver = observer
-        observer.observe(element, {
-          attributes: true,
-          attributeFilter: ['data-layout-resizing'],
-        })
-      }
-      const acknowledge = (offset: number) => {
-        if (element?.dataset.layoutResizing === 'true') {
-          deferUntilSettled()
-          return
-        }
-        if (acknowledgedOffset === offset) return
-        acknowledgedOffset = offset
-        callback(offset, false)
-      }
-      readOffsetRef.current = acknowledge
-      const dispose = observeElementOffset(instance, (offset, scrolling) => {
-        if (element?.dataset.layoutResizing === 'true') {
-          deferUntilSettled()
-          return
-        }
-        // A native echo of an instant write must not start another scroll cycle.
-        if (acknowledgedOffset === offset) return
-        acknowledgedOffset = undefined
-        callback(offset, scrolling)
-      })
-      const updateDragOffset = () => {
-        pendingOffset = undefined
-        acknowledgedOffset = undefined
-        if (element) callback(element.scrollTop, true)
-      }
-      element?.addEventListener(SCROLLBAR_DRAG_POSITION_EVENT, updateDragOffset)
-      const stopObservingWrites = element
-        ? observeConversationScrollWrites(element, offset => {
-            if (element.dataset.layoutResizing === 'true') {
-              deferUntilSettled()
-              return
-            }
-            // A single layout commit can restore a distance and then correct
-            // to an anchor. Publish only the settled position after the commit.
-            const scheduled = pendingOffset !== undefined
-            pendingOffset = offset
-            if (scheduled) return
-            queueMicrotask(() => {
-              const settledOffset = pendingOffset
-              pendingOffset = undefined
-              if (settledOffset !== undefined && settledOffset === element.scrollTop) {
-                acknowledge(settledOffset)
-              }
-            })
-          })
-        : undefined
-      return () => {
-        readOffsetRef.current = null
-        pendingOffset = undefined
-        settleObserver?.disconnect()
-        settleObserver = null
-        element?.removeEventListener(SCROLLBAR_DRAG_POSITION_EVENT, updateDragOffset)
-        stopObservingWrites?.()
-        dispose?.()
-      }
-    },
+    observeElementOffset: (instance, callback) =>
+      observeConversationScrollOffset(instance, callback, measurementCoordinator, readOffsetRef),
     initialOffset: () =>
       Math.max(
         0,
@@ -232,7 +172,8 @@ export function useConversationVirtualizer({
           element,
           CONVERSATION_SCROLL_WRITE_SOURCE.virtualizerOffset,
           offset + (settings.adjustments ?? 0),
-          () => elementScroll(offset, settings, instance)
+          () => elementScroll(offset, settings, instance),
+          settings.behavior
         )
       const after = element?.scrollTop ?? before
       // Attribute our write before offset observers can synchronously restore a reader anchor.

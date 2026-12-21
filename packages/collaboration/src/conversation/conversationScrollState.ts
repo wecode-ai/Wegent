@@ -7,6 +7,7 @@ import {
 import {
   getDistanceFromBottom,
   isConversationScrollInput,
+  scrollToControllerBottom,
   setDistanceFromBottom,
 } from './conversationViewportScroll'
 import {
@@ -30,10 +31,7 @@ import type { ConversationVirtualizer } from './useConversationVirtualizer'
 import { getMessageLayoutSignature } from './messagePretextLayout'
 import { runtimeTranscriptGapKey } from './RuntimeTranscriptGapMarker'
 import { recordConversationScrollDiagnostic } from './conversationDiagnostics'
-import {
-  CONVERSATION_SCROLL_WRITE_SOURCE,
-  recordConversationScrollWrite,
-} from './conversationScrollWrite'
+import { notifyConversationScrollIntentReset } from './conversationScrollWrite'
 import { getSelfLayoutResizingHost, onLayoutResizingSettled } from '../layoutResizing'
 import {
   requestSafeAnimationFrame,
@@ -246,15 +244,7 @@ export function createConversationScrollState(
     }
     command = true
     try {
-      recordConversationScrollWrite(
-        viewport,
-        CONVERSATION_SCROLL_WRITE_SOURCE.controllerBottom,
-        top,
-        () => {
-          if (typeof viewport.scrollTo === 'function') viewport.scrollTo({ top, behavior })
-          else viewport.scrollTop = top
-        }
-      )
+      scrollToControllerBottom(viewport, top, behavior)
     } finally {
       command = false
     }
@@ -388,7 +378,7 @@ export function createConversationScrollState(
       save(0)
     } else {
       followMotion = { viewport, end }
-      viewport.scrollTo({ top: end, behavior: 'smooth' })
+      scrollToControllerBottom(viewport, end, 'smooth')
     }
     publish({ showScrollButton: false })
   }
@@ -733,6 +723,7 @@ export function createConversationScrollState(
     if (event instanceof PointerEvent && !scrollbarPointer) return
     const sample = state.mode === 'read' ? restoreReaderPositionFromLayout() : undefined
     cancelMotion()
+    notifyConversationScrollIntentReset(viewport)
     restoring = null
     inputActive = true
     inputDirection =
@@ -858,6 +849,7 @@ export function createConversationScrollState(
   const handleScrollToBottom = () => {
     if (!owned()) return
     cancelMotion()
+    notifyConversationScrollIntentReset(scrollRef.current)
     clearAnchor()
     restoring = null
     inputActive = false
