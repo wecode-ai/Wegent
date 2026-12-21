@@ -5,6 +5,7 @@
 
 import secrets
 from datetime import datetime
+from typing import NamedTuple
 
 from sqlalchemy import (
     JSON,
@@ -109,7 +110,7 @@ class LoopNode(Base):
     user_id = Column(Integer, nullable=True, index=True)
     added_by_user_id = Column(Integer, nullable=True)
     source = Column(String(20), nullable=True)
-    status = Column(String(32), nullable=True, index=True)
+    status = Column(String(32), nullable=True)
     priority = Column(String(20), nullable=True)
     start_at = Column(DateTime, nullable=True)
     due_at = Column(DateTime, nullable=True)
@@ -184,6 +185,7 @@ class LoopNode(Base):
             "id",
             "cloud_project_id",
         ).ddl_if(dialect="mysql"),
+        Index("idx_loop_items_status", "status"),
         Index("idx_loop_items_project_type", "cloud_project_id", "resource_type"),
         Index("idx_loop_items_parent_type", "parent_id", "resource_type", "sort_order"),
         Index(
@@ -703,13 +705,18 @@ def adapt_loop_node_values_for_dialect(
     return adapted
 
 
-def loop_node_non_nullable_attributes(connection: Connection) -> frozenset[str]:
-    """Return model attributes backed by NOT NULL columns in this MySQL schema."""
+class LoopNodeSchema(NamedTuple):
+    non_nullable: frozenset[str] = frozenset()
+    generated_prefix: bool = False
+
+
+def loop_node_schema(connection: Connection) -> LoopNodeSchema:
+    """Share one reflection per MySQL connection across queue reads and writes."""
     if connection.dialect.name != "mysql":
-        return frozenset()
-    cache_key = "loop_node_non_nullable_attributes"
+        return LoopNodeSchema()
+    cache_key = "loop_node_schema"
     cached = connection.info.get(cache_key)
-    if isinstance(cached, frozenset):
+    if isinstance(cached, LoopNodeSchema):
         return cached
     columns = {
         column["name"]: column
@@ -722,8 +729,14 @@ def loop_node_non_nullable_attributes(connection: Connection) -> frozenset[str]:
             "nullable"
         ]
     )
-    connection.info[cache_key] = attributes
-    return attributes
+    generated = columns.get("unique_storage_prefix")
+    schema = LoopNodeSchema(attributes, bool(generated and generated.get("computed")))
+    connection.info[cache_key] = schema
+    return schema
+
+
+def loop_node_non_nullable_attributes(connection: Connection) -> frozenset[str]:
+    return loop_node_schema(connection).non_nullable
 
 
 def loop_datetime_is_unset(column: object) -> object:

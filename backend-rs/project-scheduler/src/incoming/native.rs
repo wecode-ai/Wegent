@@ -125,16 +125,17 @@ impl NativeRecovery {
         // Python backlog out of both native wake-up and deadline recovery.
         const SHARED: &str = "evt:due:0:py:";
         const TIMED: &str = "evt:due:1:";
+        let key = super::prefix_lookup(state).await?;
         let scope = if reassigned {
             String::new()
         } else {
-            format!("AND (storage_prefix<'{SHARED}' OR storage_prefix>='{TIMED}')")
+            format!("AND ({key}<'{SHARED}' OR {key}>='{TIMED}')")
         };
         let query = format!(
             "SELECT storage_prefix, CASE WHEN resource_type='incoming_event' AND {DUE} AND {LIVE} AND {NATIVE}
                 THEN id ELSE NULL END AS ready, IF(resource_type='incoming_event' AND {TERMINAL},1,0) AS finished
-             FROM loop_items e FORCE INDEX (storage_prefix)
-             WHERE storage_prefix>? AND storage_prefix<? {scope} ORDER BY storage_prefix LIMIT {PAGE}"
+             FROM loop_items e
+             WHERE {key}>? AND {key}<? {scope} ORDER BY {key} LIMIT {PAGE}"
         );
         let now = Utc::now().naive_utc();
         let start = if after.is_empty() {
@@ -168,7 +169,7 @@ impl NativeRecovery {
         // there by the new worker. A concurrent requeue must win.
         if !finished.is_empty() {
             let sql = format!(
-                "UPDATE loop_items SET storage_prefix=NULL WHERE storage_prefix IN ({})
+                "UPDATE loop_items SET storage_prefix=DEFAULT WHERE {key} IN ({})
                  AND resource_type='incoming_event' AND {TERMINAL}",
                 vec!["?"; finished.len()].join(",")
             );
@@ -191,7 +192,7 @@ async fn index_page(
     // differences on legacy tables whose DATETIME stores whole seconds.
     let missing = format!(
         "resource_type='incoming_event' AND {LIVE}
-         AND (storage_prefix IS NULL
+         AND (NULLIF(storage_prefix,'') IS NULL
             OR (status='received' AND storage_prefix NOT LIKE '{QUEUE}0:%')
             OR (status='processing' AND (due_at IS NULL OR due_at<='1970-01-02'))
             OR (status IN ('processing','failed') AND due_at>'1970-01-02'
@@ -212,7 +213,7 @@ async fn index_page(
            CASE WHEN status='received' OR due_at>'1970-01-02' THEN ''
                 WHEN status='processing' THEN JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.processing_started_at')) END
          END) COLLATE utf8mb4_unicode_ci AS repair
-         FROM loop_items FORCE INDEX (ix_loop_items_status)
+         FROM loop_items
          WHERE status=? AND id>? ORDER BY id LIMIT {PAGE}"
     );
     let page: Vec<(String, i64, Option<String>)> =

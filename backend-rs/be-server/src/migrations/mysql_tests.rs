@@ -234,10 +234,63 @@ async fn verify_tables(mysql: &MysqlService) -> Result<()> {
     Ok(())
 }
 
+async fn verify_status_index(mysql: &MysqlService) -> Result<()> {
+    const PARENT: &str = "e58a37b2904c";
+    const INDEXES: &str =
+        "SELECT CAST(INDEX_NAME AS CHAR) AS name FROM information_schema.STATISTICS
+        WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_items' AND COLUMN_NAME='status'
+        AND SEQ_IN_INDEX=1";
+    // MySQL ignores trailing spaces in string comparisons. Only exact markers
+    // belong to this migration, even if a pre-existing comment looks similar.
+    mysql
+        .execute(
+            "ALTER TABLE loop_items DROP INDEX idx_loop_items_status,
+         ADD INDEX idx_loop_items_status (status) COMMENT 'a48dce2fe173:added '",
+            (),
+        )
+        .await?;
+    downgrade(mysql, PARENT).await?;
+    upgrade(mysql).await?;
+    downgrade(mysql, PARENT).await?;
+    let names: Vec<Name> = mysql.fetch_all(INDEXES, ()).await?;
+    assert_eq!(names.len(), 1);
+    assert_eq!(names[0].name, "idx_loop_items_status");
+
+    mysql
+        .execute(
+            "ALTER TABLE loop_items DROP INDEX idx_loop_items_status,
+             ADD INDEX ix_loop_items_status (status)",
+            (),
+        )
+        .await?;
+    for original in [Some("ix_loop_items_status"), None] {
+        upgrade(mysql).await?;
+        let names: Vec<Name> = mysql.fetch_all(INDEXES, ()).await?;
+        assert_eq!(names.len(), 1);
+        assert_eq!(names[0].name, "idx_loop_items_status");
+        downgrade(mysql, PARENT).await?;
+        let names: Vec<Name> = mysql.fetch_all(INDEXES, ()).await?;
+        assert_eq!(
+            names
+                .iter()
+                .map(|row| row.name.as_str())
+                .collect::<Vec<_>>(),
+            original.as_slice()
+        );
+        if original.is_some() {
+            mysql
+                .execute("DROP INDEX ix_loop_items_status ON loop_items", ())
+                .await?;
+        }
+    }
+    upgrade(mysql).await
+}
+
 async fn verify(mysql: &MysqlService) -> Result<()> {
     upgrade(mysql).await?;
     check(mysql).await?;
     verify_tables(mysql).await?;
+    verify_status_index(mysql).await?;
     upgrade(mysql).await?;
     // Exercise JSON/permission, plugin-publication, merge, notification and transcript migrations.
     downgrade(mysql, "d47dd270f4b6").await?;
