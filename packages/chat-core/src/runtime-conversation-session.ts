@@ -106,6 +106,7 @@ export function createRuntimeConversationSession(
     const owner = generation;
     const pending = client
       .subscribe(address, {
+        getTurns: () => turns,
         onContextUsageUpdated(usage) {
           if (listening && owner === generation)
             contextUsageStore.receiveLive(usage);

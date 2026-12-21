@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 const DEFAULT_CACHE_IDLE_TTL_MS = 300_000
 
-async function readCachedMessages(control, address) {
+export async function readCachedMessages(control, address) {
   return JSON.parse(
     await control.command('getRuntimeConversationMessages', 'body', {
       value: JSON.stringify(address),

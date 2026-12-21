@@ -743,6 +743,7 @@ struct ActiveLocalExecution {
     )>,
     execution_id: u64,
     request: Option<ExecutionRequest>,
+    generated_user_start: Option<Arc<std::sync::Once>>,
     stop_requested: bool,
     stop_acknowledged: bool,
     cancel: oneshot::Sender<()>,

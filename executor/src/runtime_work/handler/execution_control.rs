@@ -250,6 +250,7 @@ impl RuntimeWorkRpcHandler {
             platform_task,
             execution_id,
             request: None,
+            generated_user_start: None,
             stop_requested: false,
             stop_acknowledged: false,
             cancel,

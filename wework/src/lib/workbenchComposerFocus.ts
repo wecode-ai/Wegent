@@ -19,6 +19,7 @@ export interface NewWorkbenchChatOptions {
 
 interface PendingWorkbenchComposerFocus {
   scopeKey: string
+  appendRevision?: number
   consumers: Set<symbol>
   expiresAt: number | null
 }
@@ -83,9 +84,13 @@ export function requestNewChatComposerFocus(workspaceTabId?: string) {
   })
 }
 
-export function requestWorkbenchComposerFocus(scopeKey: string) {
+export function requestWorkbenchComposerFocus(
+  scopeKey: string,
+  options?: { appendRevision: number }
+) {
   const pending: PendingWorkbenchComposerFocus = {
     scopeKey,
+    appendRevision: options?.appendRevision,
     consumers: new Set<symbol>(),
     expiresAt: Date.now() + WORKBENCH_COMPOSER_FOCUS_TTL_MS,
   }
@@ -105,13 +110,12 @@ export function dispatchPendingWorkbenchComposerFocusRequest() {
 
 export function consumeWorkbenchComposerFocusRequest(scopeKey: string, consumerId: symbol) {
   const pending = getPendingWorkbenchComposerFocus()
-  if (!pending || pending.scopeKey !== scopeKey) return false
-  if (pending.consumers.has(consumerId)) return false
+  if (!pending || pending.scopeKey !== scopeKey || pending.consumers.has(consumerId)) return
   pending.consumers.add(consumerId)
   if (pending.consumers.size > 1) {
     pendingWorkbenchComposerFocus = null
   }
-  return true
+  return { appendRevision: pending.appendRevision }
 }
 
 export function hasWorkbenchComposerFocusRequest(scopeKey: string, consumerId: symbol) {
