@@ -64,6 +64,7 @@ from app.services.knowledge.external_document_providers import (
     ExternalImportLostWriteError,
 )
 from app.services.knowledge.external_refresh_snapshot import (
+    StagedWebRefresh,
     get_external_refresh_snapshot,
     stage_external_refresh_attachment,
 )
@@ -1107,6 +1108,7 @@ class KnowledgeOrchestrator:
         exempt_calls_before_check: Optional[int] = None,
         multimodal_update_fields: Optional[Dict[str, Any]] = None,
         dingtalk_auto_sync_enabled: Optional[bool] = None,
+        web_auto_update_enabled: Optional[bool] = None,
         kb_type: Optional[Literal["notebook", "classic"]] = None,
     ) -> KnowledgeBaseResponse:
         """
@@ -1162,6 +1164,8 @@ class KnowledgeOrchestrator:
             )
         if dingtalk_auto_sync_enabled is not None:
             update_fields["dingtalk_auto_sync_enabled"] = dingtalk_auto_sync_enabled
+        if web_auto_update_enabled is not None:
+            update_fields["web_auto_update_enabled"] = web_auto_update_enabled
         if summary_enabled is not None:
             update_fields["summary_enabled"] = summary_enabled
         if summary_model_ref is not None:
@@ -1219,6 +1223,7 @@ class KnowledgeOrchestrator:
         direct_access_requirement: Literal["read", "edit"] = "read",
         allow_document_download: Optional[bool] = None,
         dingtalk_auto_sync_enabled: bool = False,
+        web_auto_update_enabled: bool = False,
         summary_enabled: bool = False,
         rag_config_mode: Literal["auto", "disabled"] = "auto",
         # REST API scenario: pass complete config
@@ -1332,6 +1337,7 @@ class KnowledgeOrchestrator:
             generation_strategy=generation_strategy,
             retrieval_config=resolved_retrieval_config,
             dingtalk_auto_sync_enabled=dingtalk_auto_sync_enabled,
+            web_auto_update_enabled=web_auto_update_enabled,
             summary_enabled=summary_enabled,
             summary_model_ref=resolved_summary_model_ref,
             execution_model_ref=execution_model_ref,
@@ -1394,6 +1400,7 @@ class KnowledgeOrchestrator:
         multimodal_analysis_video_prompt: Optional[str] = None,
         multimodal_analysis_image_prompt: Optional[str] = None,
         dingtalk_auto_sync_enabled: bool = False,
+        web_auto_update_enabled: bool = False,
         guided_questions: Optional[List[str]] = None,
         max_calls_per_conversation: Optional[int] = None,
         exempt_calls_before_check: Optional[int] = None,
@@ -1460,6 +1467,7 @@ class KnowledgeOrchestrator:
             direct_access_requirement=direct_access_requirement,
             allow_document_download=allow_document_download,
             dingtalk_auto_sync_enabled=dingtalk_auto_sync_enabled,
+            web_auto_update_enabled=web_auto_update_enabled,
             summary_enabled=summary_enabled,
             rag_config_mode=rag_config_mode,
             retrieval_config=retrieval_config,
@@ -1717,6 +1725,7 @@ class KnowledgeOrchestrator:
         doc_data = KnowledgeDocumentCreate(
             name=name,
             source_type=source_type,
+            source_config={"url": url} if source_type == "web" else {},
             attachment_id=attachment.id,
             file_extension=normalized_ext,
             file_size=len(binary_data),
@@ -2406,6 +2415,7 @@ class KnowledgeOrchestrator:
         force_reconvert: bool = False,
         caller_user_id: int | None = None,
         trigger: str = "upload",
+        staged_web_refresh: StagedWebRefresh | None = None,
     ) -> Dict[str, Any]:
         """
         Schedule RAG indexing for a document via Celery.
@@ -2438,6 +2448,7 @@ class KnowledgeOrchestrator:
         from app.services.knowledge.index_state_machine import (
             mark_document_index_enqueue_failed,
             prepare_document_index_enqueue,
+            prepare_external_refresh_enqueue,
         )
         from app.tasks.knowledge_tasks import index_document_task
         from shared.event_reporting.catalogs.knowledge import (
@@ -2527,13 +2538,21 @@ class KnowledgeOrchestrator:
 
         event_kb_id = knowledge_base.id
         event_document_id = document.id
-        enqueue_decision = prepare_document_index_enqueue(
-            db=db,
-            document_id=document.id,
-            allow_if_success=allow_if_success,
-            replace_active=replace_active,
-            expected_generation=expected_generation,
-        )
+        if staged_web_refresh is not None:
+            enqueue_decision = prepare_external_refresh_enqueue(
+                db,
+                document.id,
+                expected_generation=expected_generation,
+                staged_web_refresh=staged_web_refresh,
+            )
+        else:
+            enqueue_decision = prepare_document_index_enqueue(
+                db=db,
+                document_id=document.id,
+                allow_if_success=allow_if_success,
+                replace_active=replace_active,
+                expected_generation=expected_generation,
+            )
         if not enqueue_decision.should_enqueue:
             logger.info(
                 f"[Orchestrator] Skipping Celery enqueue for document {document.id}: "
@@ -2580,8 +2599,13 @@ class KnowledgeOrchestrator:
             # to the source attachment; the converted branch may replace it so
             # the enqueue log reflects what really enters the RAG pipeline.
             source_attachment_id = document.attachment_id
+            if staged_web_refresh is not None:
+                normalized_extension = "md"
+                converted_id = None
+                source_attachment_id = staged_web_refresh.attachment_id
             dispatched_attachment_id = source_attachment_id
-            pipeline = conversion_pipeline(normalized_extension, settings)
+            if staged_web_refresh is None:
+                pipeline = conversion_pipeline(normalized_extension, settings)
 
             if converted_id and not (force_reconvert and pipeline == "multimodal"):
                 # Already converted — index directly using the converted attachment,
@@ -2648,7 +2672,9 @@ class KnowledgeOrchestrator:
                 )
                 dispatched_attachment_id = document.attachment_id
 
-            elif settings.needs_conversion(normalized_extension):
+            elif staged_web_refresh is None and settings.needs_conversion(
+                normalized_extension
+            ):
                 dispatch_event_type = "knowledge.conversion.dispatch.finished"
                 # File type requires conversion before indexing
                 # Task is dispatched to knowledge_doc_converter microservice
@@ -3149,233 +3175,62 @@ class KnowledgeOrchestrator:
         trigger_indexing: bool = True,
         trigger_summary: bool = False,
     ) -> Dict[str, Any]:
-        """
-        Refresh a web document by re-scraping its URL.
+        """Check the manual caller, then use the shared webpage refresh flow."""
+        from redis.exceptions import RedisError
 
-        Flow:
-        1. Get the document and its source URL
-        2. Re-scrape the web page
-        3. Update the attachment content using context_service
-        4. Update the document metadata
-        5. Re-trigger RAG indexing via Celery
-
-        Args:
-            db: Database session
-            user: Current user
-            document_id: Document ID to refresh
-            trigger_indexing: Whether to trigger RAG re-indexing
-            trigger_summary: Whether to trigger summary generation
-
-        Returns:
-            Dict with success status and document info
-
-        Raises:
-            ValueError: If document not found, not a web document, or refresh fails
-        """
-        from app.models.knowledge import DocumentIndexStatus, KnowledgeDocument
-        from app.models.subtask_context import SubtaskContext
-        from app.schemas.knowledge import DocumentSourceType
-        from app.services.context import context_service
-        from app.services.web_scraper import get_web_scraper_service
-
-        logger.info(f"[Orchestrator] Refreshing web document {document_id}")
-
-        # Get the document and verify it's a web document
-        document = KnowledgeService.get_document(
-            db=db,
-            document_id=document_id,
-            user_id=user.id,
+        from app.core.distributed_lock import DistributedLockUnavailableError
+        from app.services.knowledge.content_scope import assert_user_content_is_mutable
+        from app.services.knowledge.web_refresh import (
+            WebRefreshDeferred,
+            refresh_web_page,
         )
 
+        document = KnowledgeService.get_document(db, document_id, user.id)
         if not document:
             return {
                 "success": False,
-                "document": None,
                 "error_code": "NOT_FOUND",
                 "error_message": "Document not found or access denied",
             }
-
-        from app.services.knowledge.content_scope import assert_user_content_is_mutable
-
-        assert_user_content_is_mutable(getattr(document, "origin", "user"))
-
-        # Verify manage permission before mutating content
-        from app.models.kind import Kind
-
-        kb = (
-            db.query(Kind)
-            .filter(Kind.id == document.kind_id, Kind.kind == "KnowledgeBase")
-            .first()
-        )
-        if not kb:
+        assert_user_content_is_mutable(document.origin)
+        kb = db.get(Kind, document.kind_id)
+        if kb is None or kb.kind != "KnowledgeBase":
             return {
                 "success": False,
-                "document": None,
                 "error_code": "KB_NOT_FOUND",
                 "error_message": "Knowledge base not found for document",
             }
         KnowledgeService._assert_can_manage_document(db, kb, document, user.id)
-
         if document.source_type != DocumentSourceType.WEB.value:
             return {
                 "success": False,
-                "document": None,
                 "error_code": "INVALID_TYPE",
                 "error_message": "Only web documents can be refreshed",
             }
 
-        # Get the source URL from source_config
-        source_config = document.source_config or {}
-        url = source_config.get("url")
-
-        if not url:
-            return {
-                "success": False,
-                "document": None,
-                "error_code": "NO_URL",
-                "error_message": "Document has no source URL",
-            }
-
-        # Re-scrape the web page (async)
-        service = get_web_scraper_service()
-        result = await service.scrape_url(url)
-
-        if not result.success:
-            logger.warning(
-                f"[Orchestrator] Scrape failed for {url}: {result.error_code} - {result.error_message}"
-            )
-            return {
-                "success": False,
-                "document": None,
-                "error_code": result.error_code,
-                "error_message": result.error_message,
-            }
-
-        # Update or create attachment using context_service
-        content_bytes = result.content.encode("utf-8")
-        content_size = len(content_bytes)
-
-        if document.attachment_id:
-            # Try to overwrite existing attachment
-            try:
-                # A legacy reference does not authorize modifying another owner's body.
-                context_service.get_context(
-                    db=db,
-                    context_id=document.attachment_id,
-                    user_id=document.user_id,
-                )
-                attachment, _ = context_service.overwrite_attachment_internal(
-                    db=db,
-                    context_id=document.attachment_id,
-                    filename=document.name,
-                    reason="web_refresh",
-                    binary_data=content_bytes,
-                )
-                logger.info(
-                    f"[Orchestrator] Updated attachment {attachment.id} for web document"
-                )
-            except Exception as e:
-                logger.warning(
-                    f"[Orchestrator] Failed to overwrite attachment {document.attachment_id}: {e}, "
-                    f"creating new one"
-                )
-                # Create new attachment if overwrite fails
-                attachment, _ = context_service.upload_attachment(
-                    db=db,
-                    user_id=document.user_id,
-                    filename=document.name,
-                    binary_data=content_bytes,
-                    subtask_id=0,
-                )
-                document.attachment_id = attachment.id
-                logger.info(
-                    f"[Orchestrator] Created new attachment {attachment.id} for web document"
-                )
-        else:
-            # Create new attachment if no attachment_id exists
-            attachment, _ = context_service.upload_attachment(
-                db=db,
-                user_id=document.user_id,
-                filename=document.name,
-                binary_data=content_bytes,
-                subtask_id=0,
-            )
-            document.attachment_id = attachment.id
-            logger.info(
-                f"[Orchestrator] Created new attachment {attachment.id} for web document"
-            )
-
-        # Update document metadata
-        document.file_size = content_size
-        source_config = dict(document.source_config or {})
-        source_config.update(
-            {
-                "url": result.url,
-                "scraped_at": result.scraped_at.isoformat(),
-                "title": result.title,
-                "description": result.description,
-            }
-        )
-        document.source_config = source_config
-        document.clear_processing_error_payload()
-        # Reset is_active to False, will be set to True after re-indexing
-        document.is_active = False
-
         try:
-            db.commit()
-            db.refresh(document)
-            logger.info(f"[Orchestrator] Updated web document {document.id} metadata")
-
-            from shared.event_reporting.catalogs.knowledge import loaded_scalar, observe
-
-            observe(
-                "knowledge.document.content.updated",
-                lambda: {
-                    "kb_id": loaded_scalar(document, "kind_id"),
-                    "document_id": document_id,
-                    "data": {
-                        "trigger": "web_refresh",
-                        "content_bytes": content_size,
-                        "reindex_requested": trigger_indexing,
-                    },
-                },
+            return await refresh_web_page(
+                db,
+                document,
+                kb,
+                caller=user,
+                trigger_indexing=trigger_indexing,
+                trigger_summary=trigger_summary,
             )
-
-            # Trigger RAG re-indexing via Celery if enabled
-            if trigger_indexing:
-                knowledge_base, has_access = KnowledgeService.get_knowledge_base(
-                    db=db,
-                    knowledge_base_id=document.kind_id,
-                    user_id=user.id,
-                )
-                if knowledge_base and has_access:
-                    self._schedule_indexing_celery(
-                        db=db,
-                        knowledge_base=knowledge_base,
-                        document=document,
-                        user=user,
-                        caller_user_id=user.id,
-                        trigger_summary=trigger_summary,
-                        allow_if_success=True,
-                        replace_active=True,
-                        trigger="web_refresh",
-                    )
-
-            return {
-                "success": True,
-                "document": KnowledgeDocumentResponse.model_validate(document),
-                "error_code": None,
-                "error_message": None,
-            }
-
-        except Exception as e:
-            db.rollback()
-            logger.error(f"[Orchestrator] Failed to refresh web document: {e}")
+        except WebRefreshDeferred:
             return {
                 "success": False,
-                "document": None,
+                "error_code": "REFRESH_IN_PROGRESS",
+                "error_message": "A webpage refresh is already in progress or the domain was checked recently",
+            }
+        except (RedisError, DistributedLockUnavailableError):
+            logger.warning(
+                "Web refresh coordination unavailable for document %s", document_id
+            )
+            return {
+                "success": False,
                 "error_code": "REFRESH_FAILED",
-                "error_message": str(e),
+                "error_message": "Webpage refresh is temporarily unavailable",
             }
 
     @trace_async(span_name="knowledge.retrieve", tracer_name="backend.services")

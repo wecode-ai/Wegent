@@ -64,3 +64,20 @@ def test_dingtalk_sync_runs_daily_at_0200_beijing_time(monkeypatch) -> None:
     assert isinstance(cron, crontab)
     assert cron.hour == {18}
     assert cron.minute == {0}
+
+
+def test_web_refresh_runs_daily_at_0300_beijing_time_when_enabled(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "SCHEDULED_TASKS_ENABLED", True)
+    monkeypatch.setattr(settings, "WEB_AUTO_UPDATE_SCHEDULE_ENABLED", False)
+    assert "refresh-web-documents" not in build_beat_schedule()
+
+    monkeypatch.setattr(settings, "WEB_AUTO_UPDATE_SCHEDULE_ENABLED", True)
+    schedule = build_beat_schedule()["refresh-web-documents"]
+    module = "app.tasks.web_auto_update_tasks"
+    importlib.import_module(module)
+    assert module in celery_app.conf.include
+    assert schedule["task"] == f"{module}.scan_web_documents"
+    assert schedule["task"] in celery_app.tasks
+    assert schedule["schedule"].hour == {19}
+    assert schedule["schedule"].minute == {0}
+    assert schedule["options"] == {"expires": 24 * 60 * 60}

@@ -607,6 +607,7 @@ class TestKnowledgeServiceDeleteDocument:
         document = SimpleNamespace(
             id=8,
             kind_id=10,
+            source_type="file",
             attachment_id=20,
             user_id=42,
             converted_attachment_id=None,
@@ -707,6 +708,7 @@ class TestKnowledgeServiceDeleteDocument:
         document = SimpleNamespace(
             id=8,
             kind_id=10,
+            source_type="file",
             attachment_id=None,
             user_id=42,
             converted_attachment_id=None,
@@ -792,6 +794,7 @@ class TestKnowledgeServiceDeleteDocument:
         document = SimpleNamespace(
             id=8,
             kind_id=10,
+            source_type="file",
             attachment_id=20,
             user_id=42,
             converted_attachment_id=None,
@@ -866,6 +869,7 @@ class TestKnowledgeServiceDeleteDocument:
         document = SimpleNamespace(
             id=8,
             kind_id=10,
+            source_type="file",
             attachment_id=None,
             user_id=42,
             converted_attachment_id=None,
@@ -932,6 +936,7 @@ class TestKnowledgeServiceDeleteDocument:
         document = SimpleNamespace(
             id=8,
             kind_id=10,
+            source_type="file",
             attachment_id=None,
             user_id=42,
             converted_attachment_id=None,
@@ -1006,6 +1011,7 @@ class TestKnowledgeServiceDeleteDocument:
         document = SimpleNamespace(
             id=9,
             kind_id=10,
+            source_type="file",
             attachment_id=30,
             user_id=42,
             converted_attachment_id=99,
@@ -1087,6 +1093,7 @@ class TestKnowledgeServiceDeleteDocument:
         document = SimpleNamespace(
             id=8,
             kind_id=10,
+            source_type="file",
             attachment_id=None,
             user_id=42,
             converted_attachment_id=None,
