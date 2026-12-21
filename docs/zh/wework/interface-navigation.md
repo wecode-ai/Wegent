@@ -160,6 +160,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 查看版本 / 检查更新             | 左下角账户菜单 → 关于 / 检查更新                                                           | 检查更新与关于是不同操作，见[设置与数据](./settings.md)                                                                                                                                                                                                         |
 | 查看剩余额度                    | 左下角账户菜单 → Codex 剩余额度 / Antigravity 剩余额度 / 云端额度                          | Codex 额度在本地订阅开启时显示，Antigravity 额度在登录官方账号且未启用自定义网关时按模型分组显示，见[账户菜单的额度查询](./settings.md#account-menu-quota-details)                                                                                      |
 | 按顺序发送消息 | 个人任务输入区 → 快捷短语 → 按顺序发送… | 编辑并确认一组消息，可用模式取决于会话工具。见[按顺序发送消息](./tasks.md#sequential-messages)。 |
+| 诊断窗口意外获得焦点 | 按 Cmd+Option+Shift+P / Ctrl+Alt+Shift+P → 开启窗口激活日志 | 隐藏的 Developer Commands 菜单；仅桌面客户端。默认关闭，按安装持久化；记录是哪条代码路径呈现了窗口。见[窗口激活日志](./developer-guide/wework-performance-diagnostics.md#window-activation-logs)。 |
 
 输入框上方的红色错误条可通过右侧 **关闭提示** 收起，见[输入区逐项操作](./tasks.md#task-controls)。
 

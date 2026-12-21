@@ -7661,5 +7661,15 @@
     "unavailable": "Project migration is unavailable. Reconnect this device and try again.",
     "sourceChanged": "The source changed during migration and has been retained. Review it before retrying.",
     "failed": "Migration failed. The source project has been retained."
+  },
+  "developerCommands": {
+    "windowActivationLogs": {
+      "toggle": "Toggle Window Activation Logs",
+      "enable": "Enable Window Activation Logs",
+      "disable": "Disable Window Activation Logs",
+      "descriptionUnknown": "Read and toggle main-process window activation attribution logs ([window-activation] in wework-main.log).",
+      "descriptionEnabled": "Main-process window activation attribution logs are currently enabled.",
+      "descriptionDisabled": "Main-process window activation attribution logs are currently disabled."
+    }
   }
 }
