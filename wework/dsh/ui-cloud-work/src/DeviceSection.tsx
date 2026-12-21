@@ -1,9 +1,10 @@
 import { useProjectDeviceVisibility } from '@/features/cloud-devices/useProjectDeviceVisibility'
 import { SettingsSwitch } from '@/components/settings/settings-ui'
+import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
+import { copyTextToClipboard } from '@/lib/clipboard'
 import { ApiError } from '@/api/http'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
-import { RemoteTerminal } from '@/components/layout/workspace-panels/RemoteTerminal'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { CloudDeviceRestartProgress } from '@/features/cloud-devices/WorkbenchCloudDeviceRestarts'
 import {
@@ -24,7 +25,7 @@ import {
 import { openExternalUrl } from '@/lib/external-links'
 import { isImeEnterEvent } from '@/lib/ime'
 import { cn } from '@/lib/utils'
-import type { DeviceInfo, DeviceSessionResponse } from '@/types/devices'
+import type { DeviceInfo } from '@/types/devices'
 import { deviceSurfaceExtension } from '@extensions/device-surface'
 import {
   createAsyncResource,
@@ -37,6 +38,10 @@ import { TextField as ControlInput } from '@wegent/collaboration/controls/TextFi
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   AlertCircle,
+  FolderGit2,
+  Cloud,
+  Monitor,
+  Server,
   Check,
   Code2,
   Copy,
@@ -52,19 +57,24 @@ import type { ComponentType } from 'react'
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { DeviceActionButton } from './DeviceActionButton'
 import { DeviceVersionBadge } from './DeviceVersionBadge'
-import {
-  createSettingsDeviceApi,
-  createSettingsRemoteTerminalClientFactory,
-} from '@/components/settings/settings-cloud-api'
+import { createSettingsDeviceApi } from '@/components/settings/settings-cloud-api'
 import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
+import { DeviceTerminalPanel, type DeviceTerminal } from './DeviceTerminalPanel'
+import { createDeviceSessionStarts } from './deviceSessionStarts'
+import cloudArtwork from './cloud-device.webp'
+import { deviceDisplayName } from './cloudWorkInventory'
 
 const DeviceSurfaceDeviceAction = deviceSurfaceExtension.DeviceAction
 const keepConnectionsSettingsOpen = () => undefined
 
-function StatusPill({
+export function StatusPill({
+  dotOnly = false,
   status,
+  compact,
   pendingLabel,
 }: {
+  dotOnly?: boolean
+  compact: boolean
   status: DeviceInfo['status']
   pendingLabel: string | null
 }) {
@@ -80,41 +90,33 @@ function StatusPill({
 
   return (
     <span
-      data-testid="connection-device-status"
+      data-testid={compact && !dotOnly ? 'cloud-work-detail-status' : 'connection-device-status'}
       className={cn(
-        'inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-0.5 text-xs',
-        pendingLabel
-          ? 'bg-warning/10 text-warning wework:bg-amber-500/10 wework:text-amber-700 wework:dark:text-amber-400'
-          : isConnected
-            ? 'bg-primary/10 text-primary'
-            : 'bg-muted text-text-muted'
+        'inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs',
+        !compact && 'rounded-full px-1.5 py-0.5',
+        compact && !pendingLabel
+          ? 'text-text-secondary'
+          : pendingLabel
+            ? 'bg-warning/10 text-warning wework:bg-amber-500/10 wework:text-amber-700 wework:dark:text-amber-400'
+            : isConnected
+              ? 'bg-primary/10 text-primary'
+              : 'bg-muted text-text-muted'
       )}
     >
       {pendingLabel ? (
         <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
       ) : (
         <span
-          className={cn('h-1.5 w-1.5 rounded-full', isConnected ? 'bg-primary' : 'bg-text-muted')}
+          className={cn(
+            'h-1.5 w-1.5 rounded-full',
+            isConnected ? (compact ? 'bg-success' : 'bg-primary') : 'bg-text-muted'
+          )}
           aria-hidden="true"
         />
       )}
-      {label}
+      <span className={dotOnly ? 'sr-only' : undefined}>{label}</span>
     </span>
   )
-}
-
-function deviceDisplayName(device: DeviceInfo): string {
-  const name = device.name?.trim()
-  const defaultNames = [
-    device.device_id,
-    device.cloud_config?.deviceName,
-    device.remote_config?.deviceName,
-  ]
-    .map(value => value?.trim())
-    .filter(Boolean)
-
-  if (name && !defaultNames.includes(name)) return name
-  return device.client_ip?.trim() || name || device.device_id
 }
 
 function ConfirmDeleteDeviceDialog({
@@ -204,100 +206,128 @@ function CloudDeviceConnectionInfoDialog({
   device: DeviceInfo
   onClose: () => void
 }) {
+  const { t } = useTranslation('common')
+  const [copyFailed, setCopyFailed] = useState(false)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const info = getCloudDeviceConnectionInfo(device)
 
   const copyValue = async (key: string, value: string) => {
-    await navigator.clipboard?.writeText(value)
-    setCopiedKey(key)
+    setCopyFailed(false)
+    setCopiedKey(null)
+    try {
+      await copyTextToClipboard(value)
+      setCopiedKey(key)
+    } catch {
+      setCopyFailed(true)
+    }
   }
 
   const rows = [
     { key: 'sandbox-id', label: 'Sandbox ID', value: info.sandboxId },
     { key: 'device-id', label: 'Device ID', value: info.deviceId },
-    { key: 'username', label: '用户名', value: info.username },
-    { key: 'password', label: '密码', value: info.password },
+    { key: 'username', label: t('workbench.login_username'), value: info.username },
+    { key: 'password', label: t('workbench.login_password'), value: info.password },
   ]
 
   return (
-    <div
-      className="fixed inset-0 z-modal flex items-center justify-center bg-black/35"
-      onClick={e => {
-        if (e.target === e.currentTarget) onClose()
-      }}
+    <DialogSurface
+      inline={false}
+      onClose={onClose}
+      onOutsidePress={onClose}
+      render={
+        <div
+          aria-label={t('workbench.connection_info_action')}
+          data-testid="connection-info-dialog"
+          className="z-modal w-[calc(100%_-_2rem)] max-w-md overflow-y-auto rounded-2xl border border-border bg-popover p-5 shadow-xl"
+        />
+      }
     >
-      <div
-        data-testid="connection-info-dialog"
-        className="w-[460px] rounded-lg border border-border bg-popover p-5 shadow-[0_18px_50px_rgba(0,0,0,0.28)]"
-        onClick={e => e.stopPropagation()}
-      >
-        <div className="flex items-start gap-3">
-          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-muted text-text-secondary">
-            <Info className="h-4 w-4" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <h2 className="text-sm font-semibold text-text-primary">连接信息</h2>
-            <p className="mt-1.5 text-xs leading-5 text-text-secondary">
-              用于连接云设备的初始化信息。用户名固定为 ubuntu。
-            </p>
-          </div>
+      <div className="flex items-start gap-3">
+        <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-muted text-text-secondary">
+          <Info className="h-4 w-4" />
         </div>
-
-        <div className="mt-4 space-y-2">
-          {rows.map(row => (
-            <div
-              key={row.key}
-              className="flex items-center gap-3 rounded-md border border-border bg-background px-3 py-2"
-            >
-              <div className="w-20 shrink-0 text-xs text-text-secondary">{row.label}</div>
-              <div className="min-w-0 flex-1 truncate font-mono text-xs text-text-primary">
-                {row.value}
-              </div>
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid={`copy-connection-info-${row.key}`}
-                onClick={() => copyValue(row.key, row.value)}
-                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-text-secondary hover:bg-muted hover:text-text-primary"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                <span>{copiedKey === row.key ? '已复制' : '复制'}</span>
-              </ControlButton>
-            </div>
-          ))}
-        </div>
-
-        <div className="mt-5 flex justify-end gap-2">
-          <ControlButton
-            variant="unstyled"
-            type="button"
-            onClick={onClose}
-            className="h-8 rounded-md px-3 text-sm text-text-secondary hover:bg-muted hover:text-text-primary"
-          >
-            关闭
-          </ControlButton>
-          <ControlButton
-            variant="unstyled"
-            type="button"
-            data-testid="copy-connection-info-all"
-            onClick={() => copyValue('all', formatCloudDeviceConnectionInfo(info))}
-            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-text-primary px-3 text-sm font-medium text-background hover:opacity-90"
-          >
-            <Copy className="h-3.5 w-3.5" />
-            {copiedKey === 'all' ? '已复制' : '复制全部'}
-          </ControlButton>
+        <div className="min-w-0 flex-1">
+          <h2 className="text-sm font-semibold text-text-primary">
+            {t('workbench.connection_info_action')}
+          </h2>
+          <p className="mt-1.5 text-xs leading-5 text-text-secondary">
+            {t('workbench.cloud_work_info_help')}
+          </p>
         </div>
       </div>
-    </div>
+
+      <div className="mt-4 space-y-2">
+        {rows.map(row => (
+          <div
+            key={row.key}
+            className="flex items-center gap-3 rounded-md border border-border bg-background px-3 py-2"
+          >
+            <div className="w-20 shrink-0 text-xs text-text-secondary">{row.label}</div>
+            <div className="min-w-0 flex-1 truncate font-mono text-xs text-text-primary">
+              {row.value}
+            </div>
+            <ControlButton
+              variant="unstyled"
+              type="button"
+              data-testid={`copy-connection-info-${row.key}`}
+              onClick={() => copyValue(row.key, row.value)}
+              className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-text-secondary hover:bg-muted hover:text-text-primary"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              <span>
+                {t(
+                  copiedKey === row.key
+                    ? 'workbench.remote_docker_copied'
+                    : 'workbench.remote_docker_copy'
+                )}
+              </span>
+            </ControlButton>
+          </div>
+        ))}
+      </div>
+
+      {copyFailed && (
+        <p className="mt-3 text-sm text-destructive" role="alert">
+          {t('workbench.cloud_work_copy_failed')}
+        </p>
+      )}
+      <div className="mt-5 flex justify-end gap-2">
+        <ControlButton
+          variant="unstyled"
+          type="button"
+          data-testid="connection-info-close"
+          onClick={onClose}
+          className="h-8 rounded-md px-3 text-sm text-text-secondary hover:bg-muted hover:text-text-primary"
+        >
+          {t('workbench.close_dialog')}
+        </ControlButton>
+        <ControlButton
+          variant="unstyled"
+          type="button"
+          data-testid="copy-connection-info-all"
+          onClick={() => copyValue('all', formatCloudDeviceConnectionInfo(info))}
+          className="inline-flex h-8 items-center gap-1.5 rounded-md bg-text-primary px-3 text-sm font-medium text-background hover:opacity-90"
+        >
+          <Copy className="h-3.5 w-3.5" />
+          {t(
+            copiedKey === 'all' ? 'workbench.remote_docker_copied' : 'workbench.cloud_work_copy_all'
+          )}
+        </ControlButton>
+      </div>
+    </DialogSurface>
   )
 }
 
-function DeviceCard({
+export function DeviceCard({
   device,
   onChanged,
   isCurrentComputer,
   visibility,
+  onOpenTerminal,
+  starts,
 }: {
+  starts: ReturnType<typeof createDeviceSessionStarts>
+  onOpenTerminal?: (terminal: DeviceTerminal) => void
   visibility: ReturnType<typeof useProjectDeviceVisibility>
   device: DeviceInfo
   isCurrentComputer: boolean
@@ -307,17 +337,6 @@ function DeviceCard({
   const cloudConnection = useOptionalCloudConnection()
   const cloudRestarts = useWorkbenchCloudDeviceRestarts()
   const remindOnUse = useCloudDeviceUpgradeReminder()
-  const remoteTerminalClientFactory = useMemo(
-    () =>
-      cloudConnection.isConnected &&
-      cloudConnection.socketBaseUrl &&
-      cloudConnection.socketPath &&
-      cloudConnection.token
-        ? createSettingsRemoteTerminalClientFactory(cloudConnection)
-        : null,
-    [cloudConnection]
-  )
-  const [sessionLoading, setSessionLoading] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
   const [editName, setEditName] = useState(device.name)
   const [saving, setSaving] = useState(false)
@@ -326,13 +345,19 @@ function DeviceCard({
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [connectionInfoOpen, setConnectionInfoOpen] = useState(false)
-  const [terminalSession, setTerminalSession] = useState<DeviceSessionResponse | null>(null)
-  const [sessionError, setSessionError] = useState<string | null>(null)
+  const [inlineTerminal, setInlineTerminal] = useState<DeviceTerminal | null>(null)
+  const detail = Boolean(onOpenTerminal)
   const inputRef = useRef<HTMLInputElement>(null)
   useFocusRequest(inputRef, undefined, { enabled: editing, selectAll: true })
   const restart = cloudRestarts?.progress[cloudDeviceRestartKey(device)]
   const isRestartTarget = restart?.device.device_id === device.device_id
   const { device_id: deviceId } = device
+  const session = useSyncExternalStore(
+    useCallback(notify => starts.subscribe(deviceId, notify), [starts, deviceId]),
+    () => starts.read(deviceId),
+    () => starts.read(deviceId)
+  )
+  const sessionError = session.error
   const { apiBaseUrl, isConnected, serviceKey, token } = cloudConnection
   const metricsResource = useMemo(
     () =>
@@ -341,7 +366,10 @@ function DeviceCard({
         async signal => {
           await Promise.resolve()
           signal.throwIfAborted()
-          return createSettingsDeviceApi({ apiBaseUrl, isConnected, token }).getMetrics(deviceId)
+          return createSettingsDeviceApi({ apiBaseUrl, isConnected, token }).getMetrics(
+            deviceId,
+            signal
+          )
         },
         {
           refreshOnSubscribe: true,
@@ -353,7 +381,7 @@ function DeviceCard({
       ),
     [apiBaseUrl, deviceId, isConnected, serviceKey, token]
   )
-  const metricsEnabled = supportsDeviceMetrics(device) && device.status !== 'offline'
+  const metricsEnabled = isConnected && supportsDeviceMetrics(device) && device.status !== 'offline'
   const metricsSnapshot = useSyncExternalStore(
     metricsEnabled ? metricsResource.subscribe : subscribeIdleResource,
     metricsResource.getSnapshot,
@@ -363,6 +391,7 @@ function DeviceCard({
   const isOnline = device.status === 'online'
   const isCloud = isCloudDevice(device)
   const isRemote = isRemoteDevice(device)
+  const DeviceIcon = isCloud ? Cloud : isRemote ? Server : Monitor
   const isRegisteredComputer = device.device_type === 'app' || device.device_type === 'local'
   const canDeleteOfflineDevice = !isCloud && !isCurrentComputer && device.status === 'offline'
   const canUseCloudSessions = supportsCloudSessions(device)
@@ -371,70 +400,58 @@ function DeviceCard({
   const terminalSessionEnabled = isDeviceInteractiveSessionEnabled(device, 'terminal')
   const codeServerSessionEnabled = isDeviceInteractiveSessionEnabled(device, 'codeServer')
 
-  const handleStartTerminal = useCallback(async () => {
-    if (!isOnline || !terminalSessionEnabled) return
-    remindOnUse?.(device.device_id)
-    setSessionLoading('terminal')
-    setSessionError(null)
-    try {
-      const result = await createSettingsDeviceApi(cloudConnection).startTerminal(device.device_id)
-      if (result.url) {
-        await openExternalUrl(result.url)
-        return
-      }
-      if (!remoteTerminalClientFactory) {
-        throw new Error('Cloud terminal connection is unavailable')
-      }
-      setTerminalSession(result)
-    } catch (e) {
-      console.error('Failed to start terminal:', e)
-      setSessionError(
-        e instanceof Error ? e.message : t('workbench.connection_session_start_failed')
-      )
-    } finally {
-      setSessionLoading(null)
-    }
-  }, [
-    cloudConnection,
-    device,
-    isOnline,
-    remoteTerminalClientFactory,
-    t,
-    terminalSessionEnabled,
-    remindOnUse,
-  ])
+  const startSession = (operation: 'terminal' | 'ide') => {
+    if (
+      !isOnline ||
+      lifecyclePending ||
+      !(operation === 'terminal' ? terminalSessionEnabled : codeServerSessionEnabled)
+    )
+      return
+    void starts.run(
+      deviceId,
+      operation,
+      async () => {
+        remindOnUse?.(deviceId)
+        if (operation === 'terminal') {
+          const result = await createSettingsDeviceApi(cloudConnection).startTerminal(
+            device.device_id
+          )
+          if (result.url) {
+            await openExternalUrl(result.url)
+            return
+          }
+          if (
+            !cloudConnection.isConnected ||
+            !cloudConnection.socketBaseUrl ||
+            !cloudConnection.socketPath ||
+            !cloudConnection.token
+          ) {
+            throw new Error(t('workbench.connection_session_start_failed'))
+          }
+          const openTerminal = onOpenTerminal ?? setInlineTerminal
+          openTerminal({ device, session: result })
 
-  const handleStartIde = useCallback(async () => {
-    if (!isOnline || !codeServerSessionEnabled) return
-    remindOnUse?.(device.device_id)
-    setSessionLoading('code-server')
-    setSessionError(null)
-    try {
-      const result = await createSettingsDeviceApi(cloudConnection).startCodeServer(
-        device.device_id
-      )
-      if (!result.url) {
-        throw new Error(t('workbench.connection_ide_url_missing'))
-      }
-      try {
-        const opened = await openExternalUrl(result.url, { target: 'system' })
-        if (!opened) {
-          throw new Error('Unsupported IDE URL')
+          return
         }
-      } catch (error) {
-        console.error('Failed to open device IDE in the system browser:', error)
-        throw new Error(t('workbench.connection_ide_open_failed'), { cause: error })
-      }
-    } catch (e) {
-      console.error('Failed to start IDE:', e)
-      setSessionError(
-        e instanceof Error ? e.message : t('workbench.connection_session_start_failed')
-      )
-    } finally {
-      setSessionLoading(null)
-    }
-  }, [cloudConnection, codeServerSessionEnabled, device.device_id, isOnline, t, remindOnUse])
-
+        const result = await createSettingsDeviceApi(cloudConnection).startCodeServer(
+          device.device_id
+        )
+        if (!result.url) {
+          throw new Error(t('workbench.connection_ide_url_missing'))
+        }
+        try {
+          const opened = await openExternalUrl(result.url, { target: 'system' })
+          if (!opened) {
+            throw new Error('Unsupported IDE URL')
+          }
+        } catch (error) {
+          console.error('Failed to open device IDE in the system browser:', error)
+          throw new Error(t('workbench.connection_ide_open_failed'), { cause: error })
+        }
+      },
+      t('workbench.connection_session_start_failed')
+    )
+  }
   const handleStartEdit = () => {
     setEditName(displayName)
     setRenameError(false)
@@ -522,301 +539,355 @@ function DeviceCard({
     ? t('workbench.connection_status_restarting')
     : null
 
+  const nameField = editing ? (
+    <div className="flex min-w-0 items-center gap-1">
+      <ControlInput
+        ref={inputRef}
+        data-testid={`connection-rename-input-${deviceId}`}
+        aria-label={t('workbench.connection_device_name')}
+        maxLength={100}
+        type="text"
+        value={editName}
+        onChange={e => setEditName(e.target.value)}
+        onKeyDown={e => {
+          if (isImeEnterEvent(e)) return
+          if (e.key === 'Enter') handleSaveEdit()
+          if (e.key === 'Escape' && !saving) handleCancelEdit()
+        }}
+        disabled={saving}
+        className="h-11 w-48 min-w-0 rounded border border-primary bg-background px-1.5 text-sm text-text-primary focus-visible:ring-1 focus-visible:ring-primary md:h-8"
+      />
+      <ControlButton
+        variant="unstyled"
+        type="button"
+        onClick={handleSaveEdit}
+        disabled={saving || !editName.trim()}
+        data-testid={`connection-rename-save-${deviceId}`}
+        aria-label={t('common.save')}
+        className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded text-text-primary hover:bg-muted disabled:opacity-50 md:h-8 md:w-8"
+      >
+        <Check className="h-3.5 w-3.5" />
+      </ControlButton>
+      <ControlButton
+        variant="unstyled"
+        type="button"
+        onClick={handleCancelEdit}
+        disabled={saving}
+        data-testid={`connection-rename-cancel-${deviceId}`}
+        aria-label={t('common.cancel')}
+        className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded text-text-secondary hover:bg-muted disabled:opacity-50 md:h-8 md:w-8"
+      >
+        <X className="h-3.5 w-3.5" />
+      </ControlButton>
+    </div>
+  ) : (
+    <div className="flex min-w-0 items-center gap-1">
+      {detail ? (
+        <h2 className="min-w-0 break-words text-heading-md font-medium">{displayName}</h2>
+      ) : (
+        <Tooltip label={displayName} onlyWhenTruncated="not-full">
+          <h3 className="truncate text-sm font-semibold">{displayName}</h3>
+        </Tooltip>
+      )}
+      <ControlButton
+        variant="unstyled"
+        type="button"
+        onClick={handleStartEdit}
+        data-testid={`connection-rename-button-${deviceId}`}
+        aria-label={t('workbench.connection_rename_action')}
+        className="inline-flex size-11 shrink-0 items-center justify-center rounded text-text-secondary hover:bg-muted hover:text-text-primary md:size-8"
+      >
+        <Pencil className="h-3 w-3" />
+      </ControlButton>
+    </div>
+  )
+  const metadata = (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-text-secondary">
+      <StatusPill compact={detail} status={device.status} pendingLabel={lifecyclePendingLabel} />
+      {isCurrentComputer && <span>{t('workbench.cloud_work_this_computer')}</span>}
+      {detail && isRemote && device.remote_config?.provider === 'docker' && <span>Docker</span>}
+      <DeviceVersionBadge
+        compact={detail}
+        device={device}
+        disabled={lifecyclePending || !isOnline}
+        onRestart={requestRestart}
+      />
+    </div>
+  )
+  const actions = (
+    <div className="flex flex-wrap items-center gap-2 empty:hidden">
+      {canUseDeviceSessions && (
+        <DeviceActionButton
+          testId={`connection-terminal-button-${device.device_id}`}
+          icon={Terminal}
+          label={t('workbench.cloud_work_terminal')}
+          onClick={() => startSession('terminal')}
+          disabled={lifecyclePending || !isOnline || !terminalSessionEnabled || session.terminal}
+          title={
+            !terminalSessionEnabled
+              ? t('workbench.project_terminal_unavailable_tooltip')
+              : undefined
+          }
+        />
+      )}
+      {canUseDeviceSessions && (
+        <>
+          <DeviceActionButton
+            testId={`connection-code-server-button-${device.device_id}`}
+            icon={Code2}
+            label="IDE"
+            onClick={() => startSession('ide')}
+            disabled={lifecyclePending || !isOnline || !codeServerSessionEnabled || session.ide}
+            title={
+              !codeServerSessionEnabled ? t('workbench.project_ide_unavailable_tooltip') : undefined
+            }
+          />
+          {deviceSurfaceExtension.available && deviceSurfaceExtension.supportsDevice(device) && (
+            <DeviceSurfaceDeviceAction
+              deviceId={device.device_id}
+              disabled={lifecyclePending || !isOnline}
+              onOpened={keepConnectionsSettingsOpen}
+            />
+          )}
+        </>
+      )}
+      {canUseCloudLifecycleActions && (
+        <ActionMenu
+          testId={`connection-more-button-${device.device_id}`}
+          menuTestId={`connection-more-menu-${device.device_id}`}
+          ariaLabel={t('workbench.connection_more_actions')}
+          placement="bottom-end"
+          disabled={lifecyclePending || deleting}
+          triggerClassName="inline-flex h-11 w-11 md:h-8 md:w-8 items-center justify-center rounded-md border border-border bg-background text-text-secondary hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
+          items={[
+            {
+              testId: `connection-info-menu-item-${device.device_id}`,
+              label: t('workbench.connection_info_action'),
+              icon: Info,
+              onSelect: openConnectionInfo,
+            },
+            {
+              testId: `connection-restart-menu-item-${device.device_id}`,
+              label: t('workbench.connection_restart_action'),
+              icon: RotateCcw,
+              onSelect: requestRestart,
+            },
+            {
+              testId: `connection-delete-menu-item-${device.device_id}`,
+              label: t('workbench.connection_delete_action'),
+              icon: Trash2,
+              danger: true,
+              onSelect: openDeleteDialog,
+            },
+          ]}
+        />
+      )}
+      {canDeleteOfflineDevice && (
+        <DeleteIconButton
+          type="button"
+          density="compact"
+          data-testid={`connection-delete-button-${device.device_id}`}
+          aria-label={t('workbench.connection_delete_action')}
+          onClick={openDeleteDialog}
+          disabled={deleting}
+        />
+      )}
+    </div>
+  )
+  const visibilityControl = !isCurrentComputer && (
+    <div className={detail ? 'border-t border-border pt-3' : 'mt-2 w-full'}>
+      <label className="flex min-h-11 items-center gap-3 text-sm md:min-h-8">
+        {detail && <FolderGit2 className="size-4 shrink-0 text-text-secondary" aria-hidden />}
+        <span className="flex-1">{t('workbench.show_device_projects')}</span>
+        <SettingsSwitch
+          data-testid={`show-device-projects-${deviceId}`}
+          aria-label={t('workbench.show_named_device_projects', { name: displayName })}
+          checked={!visibility.hidden.has(deviceId)}
+          disabled={savingVisibility}
+          onCheckedChange={async visible => {
+            setSavingVisibility(true)
+            setVisibilityError(false)
+            try {
+              await visibility.setVisible(deviceId, visible)
+            } catch {
+              setVisibilityError(true)
+            } finally {
+              setSavingVisibility(false)
+            }
+          }}
+        />
+      </label>
+      {visibilityError && (
+        <p role="alert" className="text-sm text-destructive">
+          {t('workbench.show_device_projects_failed')}
+        </p>
+      )}
+    </div>
+  )
+  const metricsPanel = supportsDeviceMetrics(device) && (
+    <div className={detail ? 'border-t border-border pt-5' : 'mt-3 border-t border-border pt-3'}>
+      {detail && (
+        <h3 className="mb-3 text-sm font-medium">{t('workbench.cloud_work_resources')}</h3>
+      )}
+      <div
+        data-testid={'connection-device-metrics-' + deviceId}
+        className="grid grid-cols-3 gap-3 md:gap-5"
+      >
+        {[
+          { key: 'cpu', label: 'CPU', value: metrics?.cpu_usage },
+          {
+            key: 'memory',
+            label: t('workbench.cloud_work_memory'),
+            value: metrics?.memory_usage,
+          },
+          { key: 'disk', label: t('workbench.cloud_work_disk'), value: metrics?.disk_usage },
+        ].map(metric => {
+          const value =
+            typeof metric.value === 'number'
+              ? Math.min(100, Math.max(0, Math.round(metric.value)))
+              : null
+          return (
+            <div key={metric.key} className="min-w-0">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-text-secondary">{metric.label}</span>
+                <span
+                  data-testid={`connection-device-metric-${metric.key}-${device.device_id}`}
+                  className="tabular-nums text-text-primary"
+                >
+                  {value === null ? '-' : `${value}%`}
+                </span>
+              </div>
+              <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-muted">
+                <div
+                  className={cn(
+                    'h-full rounded-full transition-[width] motion-reduce:transition-none',
+                    !detail
+                      ? 'bg-text-secondary'
+                      : metric.key === 'cpu'
+                        ? 'bg-blue-500/80'
+                        : metric.key === 'memory'
+                          ? 'bg-indigo-400'
+                          : 'bg-sky-500/80'
+                  )}
+                  style={{ width: `${value ?? 0}%` }}
+                />
+              </div>
+            </div>
+          )
+        })}
+      </div>
+      {metricsEnabled && metricsSnapshot.status === 'error' && (
+        <div
+          role="alert"
+          className="mt-2 flex items-center justify-between gap-2 text-xs text-destructive"
+        >
+          {t('workbench.cloud_work_metrics_error')}
+          <ControlButton
+            variant="outline"
+            size="sm"
+            data-testid={'connection-metrics-retry-' + deviceId}
+            onClick={() => void metricsResource.reload()}
+          >
+            {t('workbench.retry')}
+          </ControlButton>
+        </div>
+      )}
+    </div>
+  )
+  const feedback = (
+    <>
+      {editing && renameError && (
+        <p role="alert" className="mt-2 text-sm text-destructive">
+          {t('workbench.connection_rename_failed')}
+        </p>
+      )}
+      {isRemote && device.status !== 'offline' && device.update_available && (
+        <p
+          data-testid={`connection-remote-upgrade-hint-${device.device_id}`}
+          className="mt-2 text-xs text-text-secondary"
+        >
+          {t('workbench.connection_remote_upgrade_hint')}
+        </p>
+      )}
+      {isRestartTarget && <CloudDeviceRestartProgress device={device} />}
+      {sessionError && (
+        <div
+          data-testid={`connection-session-error-${device.device_id}`}
+          className="mt-3 flex items-start gap-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive wework:bg-red-500/10 wework:text-red-500"
+        >
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>{sessionError}</span>
+        </div>
+      )}
+    </>
+  )
   return (
     <>
-      <div
-        data-testid={`connection-device-${device.device_id}`}
-        className="rounded-lg border border-border bg-background p-3"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            {editing ? (
-              <div className="flex min-w-0 items-center gap-1">
-                <ControlInput
-                  ref={inputRef}
-                  data-testid={`connection-rename-input-${deviceId}`}
-                  aria-label={t('workbench.connection_device_name')}
-                  maxLength={100}
-                  type="text"
-                  value={editName}
-                  onChange={e => setEditName(e.target.value)}
-                  onKeyDown={e => {
-                    if (isImeEnterEvent(e)) return
-                    if (e.key === 'Enter') handleSaveEdit()
-                    if (e.key === 'Escape' && !saving) handleCancelEdit()
-                  }}
-                  disabled={saving}
-                  className="h-11 w-48 min-w-0 rounded border border-primary bg-background px-1.5 text-sm text-text-primary focus-visible:ring-1 focus-visible:ring-primary md:h-8"
-                />
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  onClick={handleSaveEdit}
-                  disabled={saving || !editName.trim()}
-                  data-testid={`connection-rename-save-${deviceId}`}
-                  aria-label={t('common.save')}
-                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded text-text-primary hover:bg-muted disabled:opacity-50 md:h-8 md:w-8"
-                >
-                  <Check className="h-3.5 w-3.5" />
-                </ControlButton>
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  onClick={handleCancelEdit}
-                  disabled={saving}
-                  data-testid={`connection-rename-cancel-${deviceId}`}
-                  aria-label={t('common.cancel')}
-                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded text-text-secondary hover:bg-muted disabled:opacity-50 md:h-8 md:w-8"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </ControlButton>
-              </div>
-            ) : (
-              <div className="flex min-w-0 items-center gap-1">
-                <Tooltip label={displayName ?? ''} onlyWhenTruncated="not-full">
-                  <h3 className="truncate text-sm font-semibold text-text-primary">
-                    {displayName}
-                  </h3>
-                </Tooltip>
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  onClick={handleStartEdit}
-                  data-testid={`connection-rename-button-${deviceId}`}
-                  aria-label={t('workbench.connection_rename_action')}
-                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded text-text-secondary hover:bg-muted hover:text-text-primary md:h-8 md:w-8"
-                >
-                  <Pencil className="h-3 w-3" />
-                </ControlButton>
-              </div>
-            )}
-            {isCurrentComputer && (
-              <span className="text-xs text-text-secondary">
-                {t('workbench.cloud_work_this_computer')}
-              </span>
-            )}
-            <DeviceVersionBadge
-              device={device}
-              disabled={lifecyclePending || !isOnline}
-              onRestart={requestRestart}
-            />
-            <StatusPill status={device.status} pendingLabel={lifecyclePendingLabel} />
-          </div>
-
-          <div className="flex shrink-0 gap-2">
-            {canUseDeviceSessions && (
-              <DeviceActionButton
-                testId={`connection-terminal-button-${device.device_id}`}
-                icon={Terminal}
-                label="终端"
-                onClick={handleStartTerminal}
-                disabled={
-                  lifecyclePending ||
-                  !isOnline ||
-                  !terminalSessionEnabled ||
-                  sessionLoading === 'terminal'
-                }
-                title={
-                  !terminalSessionEnabled
-                    ? t('workbench.project_terminal_unavailable_tooltip')
-                    : undefined
-                }
-              />
-            )}
-            {canUseDeviceSessions && (
-              <>
-                <DeviceActionButton
-                  testId={`connection-code-server-button-${device.device_id}`}
-                  icon={Code2}
-                  label="IDE"
-                  onClick={handleStartIde}
-                  disabled={
-                    lifecyclePending ||
-                    !isOnline ||
-                    !codeServerSessionEnabled ||
-                    sessionLoading === 'code-server'
-                  }
-                  title={
-                    !codeServerSessionEnabled
-                      ? t('workbench.project_ide_unavailable_tooltip')
-                      : undefined
-                  }
-                />
-                {deviceSurfaceExtension.available &&
-                  deviceSurfaceExtension.supportsDevice(device) && (
-                    <DeviceSurfaceDeviceAction
-                      deviceId={device.device_id}
-                      disabled={lifecyclePending || !isOnline}
-                      onOpened={keepConnectionsSettingsOpen}
-                    />
-                  )}
-              </>
-            )}
-            {canUseCloudLifecycleActions && (
-              <ActionMenu
-                testId={`connection-more-button-${device.device_id}`}
-                menuTestId={`connection-more-menu-${device.device_id}`}
-                ariaLabel={t('workbench.connection_more_actions')}
-                placement="bottom-end"
-                disabled={lifecyclePending || deleting}
-                triggerClassName="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border bg-background text-text-secondary hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
-                items={[
-                  {
-                    testId: `connection-info-menu-item-${device.device_id}`,
-                    label: t('workbench.connection_info_action'),
-                    icon: Info,
-                    onSelect: openConnectionInfo,
-                  },
-                  {
-                    testId: `connection-restart-menu-item-${device.device_id}`,
-                    label: t('workbench.connection_restart_action'),
-                    icon: RotateCcw,
-                    onSelect: requestRestart,
-                  },
-                  {
-                    testId: `connection-delete-menu-item-${device.device_id}`,
-                    label: t('workbench.connection_delete_action'),
-                    icon: Trash2,
-                    danger: true,
-                    onSelect: openDeleteDialog,
-                  },
-                ]}
-              />
-            )}
-            {canDeleteOfflineDevice && (
-              <DeleteIconButton
-                type="button"
-                density="compact"
-                data-testid={`connection-delete-button-${device.device_id}`}
-                aria-label={t('workbench.connection_delete_action')}
-                onClick={openDeleteDialog}
-                disabled={deleting}
-              />
-            )}
-          </div>
-        </div>
-        {!isCurrentComputer && (
-          <div className="mt-2">
-            <label className="flex min-h-11 items-center justify-between gap-3 text-sm text-text-secondary md:min-h-8">
-              {t('workbench.show_device_projects')}
-              <SettingsSwitch
-                data-testid={`show-device-projects-${deviceId}`}
-                aria-label={t('workbench.show_named_device_projects', { name: displayName })}
-                checked={!visibility.hidden.has(deviceId)}
-                disabled={savingVisibility}
-                onCheckedChange={async visible => {
-                  setSavingVisibility(true)
-                  setVisibilityError(false)
-                  try {
-                    await visibility.setVisible(deviceId, visible)
-                  } catch {
-                    setVisibilityError(true)
-                  } finally {
-                    setSavingVisibility(false)
-                  }
-                }}
-              />
-            </label>
-            {visibilityError && (
-              <p role="alert" className="text-sm text-destructive">
-                {t('workbench.show_device_projects_failed')}
-              </p>
-            )}
-          </div>
-        )}
-        {editing && renameError && (
-          <p role="alert" className="mt-2 text-sm text-destructive">
-            {t('workbench.connection_rename_failed')}
-          </p>
-        )}
-        {isRemote && device.status !== 'offline' && device.update_available && (
-          <p
-            data-testid={`connection-remote-upgrade-hint-${device.device_id}`}
-            className="mt-2 text-xs text-text-secondary"
-          >
-            {t('workbench.connection_remote_upgrade_hint')}
-          </p>
-        )}
-        {isRestartTarget && <CloudDeviceRestartProgress device={device} />}
-        {sessionError && (
-          <div
-            data-testid={`connection-session-error-${device.device_id}`}
-            className="mt-3 flex items-start gap-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive wework:bg-red-500/10 wework:text-red-500"
-          >
-            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>{sessionError}</span>
-          </div>
-        )}
-        {supportsDeviceMetrics(device) && (
-          <div
-            data-testid={`connection-device-metrics-${device.device_id}`}
-            className="mt-3 grid grid-cols-3 gap-3 border-t border-border pt-3"
-          >
-            {[
-              { key: 'cpu', label: 'CPU', value: metrics?.cpu_usage },
-              { key: 'memory', label: '内存', value: metrics?.memory_usage },
-              { key: 'disk', label: '磁盘', value: metrics?.disk_usage },
-            ].map(metric => {
-              const value =
-                typeof metric.value === 'number'
-                  ? Math.min(100, Math.max(0, Math.round(metric.value)))
-                  : null
-              return (
-                <div key={metric.key} className="min-w-0">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="text-text-secondary">{metric.label}</span>
-                    <span
-                      data-testid={`connection-device-metric-${metric.key}-${device.device_id}`}
-                      className="tabular-nums text-text-primary"
-                    >
-                      {value === null ? '-' : `${value}%`}
-                    </span>
-                  </div>
-                  <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-muted">
-                    <div
-                      className="h-full rounded-full bg-text-secondary transition-[width]"
-                      style={{ width: `${value ?? 0}%` }}
-                    />
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        )}
-      </div>
-
-      {terminalSession && remoteTerminalClientFactory && (
+      {detail ? (
         <section
-          data-testid="settings-device-terminal-panel"
-          className="mt-3 flex h-[360px] min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-background"
+          data-testid={'cloud-work-detail-' + deviceId}
+          className="flex min-w-0 flex-col justify-between gap-5 p-4 md:p-6 lg:px-8"
         >
-          <div className="flex h-10 shrink-0 items-center justify-between border-b border-border px-3">
-            <div className="flex min-w-0 items-center gap-2">
-              <Terminal className="h-4 w-4 shrink-0 text-text-secondary" />
-              <span className="truncate text-sm font-medium text-text-primary">{displayName}</span>
-              {terminalSession.path && (
-                <span className="truncate text-xs text-text-muted">{terminalSession.path}</span>
-              )}
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 space-y-1.5">
+              {nameField}
+              {metadata}
+              <div className="pt-3 empty:hidden">{actions}</div>
             </div>
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              data-testid="settings-device-terminal-close-button"
-              onClick={() => setTerminalSession(null)}
-              className="flex h-7 w-7 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary"
-              aria-label="关闭终端"
-            >
-              <X className="h-4 w-4" />
-            </ControlButton>
+            {isCloud ? (
+              <img
+                src={cloudArtwork}
+                alt=""
+                className="aspect-square w-1/4 max-w-36 shrink-0 object-contain"
+              />
+            ) : (
+              <div className="grid aspect-square w-1/5 max-w-24 shrink-0 place-items-center rounded-3xl bg-muted/60 text-text-secondary">
+                <DeviceIcon strokeWidth={1.3} aria-hidden className="size-1/2" />
+              </div>
+            )}
           </div>
-          <div className="min-h-0 flex-1">
-            <RemoteTerminal
-              sessionId={terminalSession.session_id}
-              clientFactory={remoteTerminalClientFactory}
-              active
-            />
-          </div>
+          {feedback}
+          {device.status === 'offline' && !lifecyclePending ? (
+            <p className="rounded-xl bg-surface p-4 text-sm text-text-secondary">
+              {t('workbench.cloud_work_disconnected')}
+            </p>
+          ) : (
+            metricsPanel || (
+              <dl className="space-y-3 border-t border-border pt-5 text-sm">
+                <div className="flex flex-wrap justify-between gap-2">
+                  <dt className="text-text-secondary">{t('workbench.cloud_work_device_id')}</dt>
+                  <dd className="min-w-0 select-text break-all">{deviceId}</dd>
+                </div>
+                {device.client_ip && (
+                  <div className="flex flex-wrap justify-between gap-2">
+                    <dt className="text-text-secondary">IP</dt>
+                    <dd className="select-text break-all">{device.client_ip}</dd>
+                  </div>
+                )}
+              </dl>
+            )
+          )}
+          {visibilityControl}
         </section>
+      ) : (
+        <div
+          data-testid={'connection-device-' + deviceId}
+          className="rounded-lg border border-border bg-background p-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              {nameField}
+              {metadata}
+            </div>
+            {actions}
+          </div>
+          {visibilityControl}
+          {feedback}
+          {metricsPanel}
+        </div>
+      )}
+      {inlineTerminal && (
+        <DeviceTerminalPanel terminal={inlineTerminal} onClose={() => setInlineTerminal(null)} />
       )}
 
       {confirmDelete && (
@@ -843,15 +914,14 @@ export function DeviceSection({
   devices,
   onChanged,
   icon: Icon,
-  currentRuntimeInstanceId,
 }: {
   title: string
   devices: DeviceInfo[]
   onChanged: (deletedRegistrationId?: number) => void | Promise<void>
   icon: ComponentType<{ className?: string }>
-  currentRuntimeInstanceId?: string | null
 }) {
   const visibility = useProjectDeviceVisibility()
+  const [starts] = useState(createDeviceSessionStarts)
   return (
     <section className="space-y-2.5">
       <div className="flex items-center justify-between">
@@ -864,13 +934,12 @@ export function DeviceSection({
       <div className="space-y-3">
         {devices.map(device => (
           <DeviceCard
+            starts={starts}
             visibility={visibility}
             key={device.device_id}
             device={device}
             onChanged={onChanged}
-            isCurrentComputer={Boolean(
-              currentRuntimeInstanceId && device.runtime_instance_id === currentRuntimeInstanceId
-            )}
+            isCurrentComputer={false}
           />
         ))}
       </div>

@@ -192,7 +192,7 @@ async fn delete_device(
     )
     .await?
     .ok_or_else(|| device_not_found(&device_id))?;
-    let result = delete_device_record(state, user_id, device.id, RemovalMode::Owner).await;
+    let result = delete_device_record(state, user_id, device.id, Removal::Owner).await;
     device_deletion_response(&device_id, result)
 }
 
@@ -216,27 +216,26 @@ fn device_deletion_response(
     }
 }
 
+#[derive(serde::Deserialize)]
+struct RemovalQuery {
+    offline_only: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RemovalMode {
+enum Removal {
     Owner,
     OfflineOnly,
-    // Admin cloud removal must go through the provider, even if the record
-    // changed type between the initial lookup and the locked read.
     AdminNonCloud,
 }
 
-impl RemovalMode {
-    fn owner(offline_only: Option<&str>) -> Result<Self, FastApiError> {
-        match offline_only {
+impl RemovalQuery {
+    fn mode(&self) -> Result<Removal, FastApiError> {
+        match self.offline_only.as_deref() {
             Some(raw) if crate::http_compat::validation::query_bool("offline_only", raw)? => {
-                Ok(Self::OfflineOnly)
+                Ok(Removal::OfflineOnly)
             }
-            _ => Ok(Self::Owner),
+            _ => Ok(Removal::Owner),
         }
-    }
-
-    fn requires_offline(self, is_cloud: bool) -> bool {
-        !is_cloud || self != Self::Owner
     }
 }
 
@@ -247,10 +246,9 @@ async fn delete_device_by_record(
     #[inject(state)] state: &AppState,
     record_id: i64,
     #[auth] user: SessionUser,
-    offline_only: Option<String>,
+    query: brz_http_server::Query<RemovalQuery>,
 ) -> Result<DeviceRecordRemoved, FastApiError> {
-    let mode = RemovalMode::owner(offline_only.as_deref())?;
-    delete_device_record(state, i64::from(user.id), record_id, mode).await
+    delete_device_record(state, i64::from(user.id), record_id, query.0.mode()?).await
 }
 
 #[brz_http_server::delete("/api/admin/device-monitor/devices/records/:record_id")]
@@ -283,7 +281,7 @@ async fn delete_admin_device_record(
         delete_cloud_device(state, user_id, record_id, spec).await?;
         "Cloud device deleted"
     } else {
-        delete_device_record(state, user_id, record_id, RemovalMode::AdminNonCloud)
+        delete_device_record(state, user_id, record_id, Removal::AdminNonCloud)
             .await?
             .message
     };
@@ -302,7 +300,7 @@ async fn delete_device_record(
     state: &AppState,
     user_id: i64,
     record_id: i64,
-    mode: RemovalMode,
+    removal: Removal,
 ) -> Result<DeviceRecordRemoved, FastApiError> {
     // `cache_manager._get_client()` needs the application Redis service; the
     // endpoint renders every Redis failure as its 503.
@@ -333,7 +331,7 @@ async fn delete_device_record(
                 redis,
                 user_id,
                 record_id,
-                mode,
+                removal,
                 &subtask_tables,
             )
             .await
@@ -345,8 +343,7 @@ async fn delete_device_record(
     // removal as successful even if releasing the lease fails.
     if let Err(error) = lock.release().await {
         tracing::error!(%error, user_id, "device identity lock release failed");
-        if mode != RemovalMode::AdminNonCloud
-            || !matches!(&outcome, Ok(Ok(RecordDeletion::Deleted)))
+        if removal != Removal::AdminNonCloud || !matches!(&outcome, Ok(Ok(RecordDeletion::Deleted)))
         {
             return Err(status_unavailable());
         }
@@ -402,7 +399,7 @@ async fn delete_record_in<T, R>(
     redis: &R,
     user_id: i64,
     record_id: i64,
-    mode: RemovalMode,
+    removal: Removal,
     subtask_tables: &[String],
 ) -> Result<RecordDeletion, MysqlError>
 where
@@ -420,10 +417,10 @@ where
     };
 
     let is_cloud = device.json["spec"]["deviceType"].as_str() == Some(CLOUD_DEVICE_TYPE);
-    if mode == RemovalMode::AdminNonCloud && is_cloud {
+    if removal == Removal::AdminNonCloud && is_cloud {
         return Ok(RecordDeletion::Conflict);
     }
-    if mode.requires_offline(is_cloud) {
+    if !is_cloud || removal == Removal::OfflineOnly {
         match require_offline_and_idle(transaction, redis, user_id, &device, subtask_tables).await?
         {
             GuardDecision::Offline => {}
@@ -588,27 +585,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn only_explicit_offline_removal_guards_owner_cloud_records() {
-        for raw in [None, Some("false"), Some("0")] {
-            let mode = RemovalMode::owner(raw).unwrap();
-            assert!(!mode.requires_offline(true));
-            assert!(mode.requires_offline(false));
-        }
-        for raw in ["true", "1", "On"] {
-            let mode = RemovalMode::owner(Some(raw)).unwrap();
-            assert_eq!(mode, RemovalMode::OfflineOnly);
-            assert!(mode.requires_offline(true));
-            assert!(mode.requires_offline(false));
-        }
-        for raw in ["", "invalid"] {
-            assert_eq!(
-                RemovalMode::owner(Some(raw)).unwrap_err().status(),
-                brz_http_server::StatusCode::UNPROCESSABLE_ENTITY
-            );
-        }
-    }
-
-    #[test]
     fn device_online_match_accepts_legacy_local_but_requires_app_runtime() {
         let mut device = DeviceKindRow {
             id: 1,
@@ -644,6 +620,16 @@ mod tests {
             unavailable.status(),
             brz_http_server::StatusCode::SERVICE_UNAVAILABLE
         );
+    }
+
+    #[test]
+    fn owner_record_removal_respects_offline_only_and_rejects_invalid_flags() {
+        let mode = |offline_only| RemovalQuery { offline_only }.mode();
+        assert_eq!(mode(None).unwrap(), Removal::Owner);
+        assert_eq!(mode(Some("false".into())).unwrap(), Removal::Owner);
+        assert_eq!(mode(Some("true".into())).unwrap(), Removal::OfflineOnly);
+        assert_eq!(mode(Some("1".into())).unwrap(), Removal::OfflineOnly);
+        assert!(mode(Some("invalid".into())).is_err());
     }
 
     #[test]

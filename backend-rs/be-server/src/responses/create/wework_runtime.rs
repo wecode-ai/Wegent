@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::models::ModelSelection;
-use super::models::cloud_model_config;
+use super::models::{base_cloud_model_config, cloud_model_config};
 use super::{RUNTIME_EXECUTION_ID_BASE, RUNTIME_EXECUTION_ID_SPAN, WeworkResponseCreate};
 use crate::auth::UserRow;
 use crate::background_jobs::project::runtime_rpc;

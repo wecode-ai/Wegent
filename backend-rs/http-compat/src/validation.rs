@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Request validation with application-level errors and Pydantic's input coercions.
+//! Body validation with application-level errors and Pydantic's input coercions.
 use super::FastApiError;
 use serde_json::{Value, json};
 
-fn lax_bool(raw: &str) -> Option<bool> {
-    match raw.to_ascii_lowercase().as_str() {
-        "1" | "y" | "yes" | "on" | "true" | "t" => Some(true),
-        "0" | "n" | "no" | "off" | "false" | "f" => Some(false),
+fn boolean_literal(value: &str) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" | "y" | "t" => Some(true),
+        "false" | "0" | "no" | "off" | "n" | "f" => Some(false),
         _ => None,
     }
 }
 
-/// FastAPI boolean query parsing with the same accepted literals as request bodies.
+/// FastAPI boolean query parsing (Pydantic v2 accepted literals).
 pub fn query_bool(name: &str, value: &str) -> Result<bool, FastApiError> {
-    lax_bool(value).ok_or_else(|| {
+    boolean_literal(value).ok_or_else(|| {
         FastApiError::request_validation(json!([{
             "type": "bool_parsing",
             "loc": ["query", name],
@@ -230,7 +230,7 @@ fn visit(value: &mut Value, rule: Rule, path: &mut Vec<Value>, errors: &mut Vec<
                 return;
             }
             let normalized = if let Some(s) = value.as_str() {
-                lax_bool(s)
+                boolean_literal(s)
             } else {
                 match value.as_f64() {
                     Some(1.0) => Some(true),

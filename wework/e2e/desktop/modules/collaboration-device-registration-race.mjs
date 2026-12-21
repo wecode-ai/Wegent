@@ -41,8 +41,8 @@ export async function verifyCloudRegistrationDeletionRace(cloud, ownerId) {
       Boolean,
       'Cloud registration did not lock its database-to-online transition'
     )
-    // Observe only attempts made after registration already owns the lease.
-    observer = await holdPluginCoordinationFault(cloud, 'observe-device-lock', ownerId)
+    // Subscribe after registration holds the lock and before deletion attempts to acquire it.
+    observer = await holdPluginCoordinationFault(cloud, 'observe-device-identity', ownerId)
     const requestId = `device-delete-race-${process.pid}-${recordId}`
     const response = fetch(
       `${cloud.backendUrl}/api/devices/records/${recordId}?offline_only=true`,
@@ -56,7 +56,7 @@ export async function verifyCloudRegistrationDeletionRace(cloud, ownerId) {
       value => ({ value }),
       error => ({ error })
     )
-    await observer.waitFor('device-lock-attempt', 3000)
+    await observer.waitFor('lease-set', 3000)
     // This negative observation window proves removal cannot finish while registration is held.
     const completedWhileHeld = await Promise.race([
       deletion.then(() => true),
@@ -69,6 +69,7 @@ export async function verifyCloudRegistrationDeletionRace(cloud, ownerId) {
       'Registration released its identity lock before publication'
     )
     await rowLock.release()
+    await observer.release()
     const result = await deletion
     if (result.error) throw result.error
     assert.equal(
@@ -92,6 +93,8 @@ export async function verifyCloudRegistrationDeletionRace(cloud, ownerId) {
       `[desktop-e2e] PASS device-cleanup-cloud-race: held registration, concurrent removal rejected, active online record preserved; durationMs=${Date.now() - startedAt}`
     )
   } finally {
-    await Promise.all([rowLock?.release(), observer?.release(), deletion])
+    await rowLock?.release()
+    await observer?.release()
+    if (deletion) await deletion
   }
 }

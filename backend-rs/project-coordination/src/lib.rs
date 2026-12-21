@@ -12,7 +12,6 @@ use wegent_backend_persistence::sql_support;
 #[cfg(test)]
 use wegent_backend_test_support::{self as json_contract_tests, self as sql_test_support};
 use wegent_http_compat as http_compat;
-pub(crate) use wegent_http_compat::validation::query_bool;
 use wegent_identity::{
     auth,
     user_reader::{self, UserByIdReader},
@@ -186,3 +185,5 @@ pub fn registered_routes() -> Vec<(&'static str, u16)> {
         })
         .collect()
 }
+
+use wegent_http_compat::validation::query_bool;

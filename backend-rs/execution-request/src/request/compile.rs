@@ -443,7 +443,7 @@ pub(super) async fn build_request_with_runtime(
         None
     };
     let built_agent_config = if let Some(runtime_model) = runtime_model.as_ref() {
-        serde_json::json!({"protocol": runtime_model["protocol"], "apiFormat": runtime_model["api_format"], "env": runtime_model})
+        serde_json::json!({"protocol": runtime_model.get("protocol"), "apiFormat": runtime_model.get("api_format"), "env": runtime_model})
     } else {
         build_agent_config(
             &agent_config,
