@@ -577,6 +577,11 @@ class TestDockerExecutor:
         [
             ("manifest for demo:v2 not found: manifest unknown", "image_not_found"),
             ("failed to resolve reference demo:v2: not found", "image_not_found"),
+            (
+                'failed to resolve reference "docker.io/library/demo:v2": '
+                "docker.io/library/demo:v2: not found",
+                "image_not_found",
+            ),
             ("unexpected status: 403 Forbidden", "image_pull_denied"),
             (
                 "pull access denied for demo, repository does not exist or may require authorization",

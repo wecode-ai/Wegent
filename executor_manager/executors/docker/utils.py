@@ -52,7 +52,7 @@ def validation_pull_failure(detail: str) -> tuple[str, str] | None:
     # A local cache miss is normal. Only a registry lookup can confirm absence.
     if re.search(
         r"manifest unknown|manifest_unknown|name unknown|manifest for \S+ not found"
-        r"|failed to resolve reference \S+: not found\b",
+        r"|failed to resolve reference \S+:(?: \S+:)? not found\b",
         detail,
     ):
         return "image_not_found", "Image not found. Check the repository and tag."
