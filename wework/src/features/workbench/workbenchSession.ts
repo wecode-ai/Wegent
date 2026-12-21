@@ -4,6 +4,11 @@ import { createWorkbenchOwnerObservations } from './workbenchOwnerObservations'
 import { createWorkbenchRouteNavigation } from './workbenchRouteNavigation'
 import { createHarnessAppLaunchActor } from '@/features/harness-apps/harnessAppLaunchActor'
 import {
+  registerFeedbackRemoteRuntimeProvider,
+  unregisterFeedbackRemoteRuntimeProvider,
+  type FeedbackRemoteRuntimeProvider,
+} from '@/components/layout/activePaneDiagnostics'
+import {
   createWorkbenchDebugPublisher,
   type WorkbenchDiagnosticInput,
 } from './workbenchDebugPublisher'
@@ -158,6 +163,26 @@ export function createWorkbenchSession(
   const routeNavigation = createWorkbenchRouteNavigation(state, operations.stableOpenRuntimeTask)
   const harnessLauncher = createHarnessAppLaunchActor()
   const diagnostics = createWorkbenchDebugPublisher()
+  const feedbackRemoteRuntime: FeedbackRemoteRuntimeProvider = {
+    getDevices: () =>
+      state.getSnapshot().state.devices.map(device => ({
+        deviceId: device.device_id,
+        name: device.name || device.device_id,
+        deviceType:
+          device.device_type === 'cloud' ||
+          device.device_type === 'remote' ||
+          device.device_type === 'app'
+            ? device.device_type
+            : 'local',
+        status: device.status,
+        executorVersion: device.executor_version ?? null,
+      })),
+    tailDeviceLogs: (deviceId, options) => {
+      const tail = input?.services.tailRemoteDeviceLogs
+      if (!tail) return Promise.reject(new Error('Remote device diagnostics are unavailable'))
+      return tail(deviceId, options)
+    },
+  }
   const coreDshModels = createCoreDshModelPublisher()
   const workbenchTelemetry = createWorkbenchTelemetry(state)
   const ownerObservations = createWorkbenchOwnerObservations(state, tabId)
@@ -174,6 +199,7 @@ export function createWorkbenchSession(
     routeNavigation.stop()
     harnessLauncher.dispose()
     diagnostics.suspend()
+    unregisterFeedbackRemoteRuntimeProvider(feedbackRemoteRuntime)
     notifications.release()
     suspendAppshots()
     if (!running) return
@@ -344,6 +370,8 @@ export function createWorkbenchSession(
     }
     reconcile()
     diagnostics.update(isHeld() ? next.debugSnapshot : null)
+    if (isHeld()) registerFeedbackRemoteRuntimeProvider(feedbackRemoteRuntime)
+    else unregisterFeedbackRemoteRuntimeProvider(feedbackRemoteRuntime)
     updateNotificationSource()
     let released = false
     return () => {
@@ -356,6 +384,7 @@ export function createWorkbenchSession(
           if (observerVersion !== version || observers) return
           routeNavigation.stop()
           diagnostics.suspend()
+          unregisterFeedbackRemoteRuntimeProvider(feedbackRemoteRuntime)
           notifications.release()
           suspendAppshots()
           ownerObservations.suspend()

@@ -12,8 +12,13 @@
   },
   "paths": [
     "wework/e2e/desktop/modules/repair-wework.mjs",
+    "wework/e2e/desktop/modules/feedback-diagnostics-export.mjs",
     "wework/electron/src/host/diagnostics-mcp.ts",
+    "wework/electron/src/host/feedback-bundle-manager.ts",
+    "wework/electron/src/host/feedback-log-collector.ts",
+    "wework/electron/src/runtime/log-redaction.ts",
     "wework/electron/src/host/live-*-diagnostics.ts",
+    "wework/src/lib/feedbackDiagnostics.ts",
     "executor/src/runtime_work/handler/live_diagnostics.rs"
   ]
 }

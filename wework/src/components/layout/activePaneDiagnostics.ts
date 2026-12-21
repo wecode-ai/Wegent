@@ -9,6 +9,56 @@ export interface ActivePaneDiagnostics {
   conversationReference?: string
 }
 
+export interface FeedbackRemoteDevice {
+  deviceId: string
+  name: string
+  deviceType: 'cloud' | 'remote' | 'app' | 'local'
+  status: string
+  executorVersion?: string | null
+}
+
+export interface FeedbackRemoteDeviceLogResult {
+  deviceId: string
+  executorVersion?: string | null
+  os?: string | null
+  arch?: string | null
+  logs: Array<{
+    name: string
+    content: string
+    truncated?: boolean
+    sourceBytes?: number
+  }>
+}
+
+export interface FeedbackRemoteRuntimeProvider {
+  getDevices: () => FeedbackRemoteDevice[]
+  tailDeviceLogs?: (
+    deviceId: string,
+    options?: { maxBytes?: number; timeoutMs?: number }
+  ) => Promise<FeedbackRemoteDeviceLogResult>
+}
+
+const registeredRemoteRuntimeProviders: FeedbackRemoteRuntimeProvider[] = []
+
+export function registerFeedbackRemoteRuntimeProvider(
+  provider: FeedbackRemoteRuntimeProvider
+): void {
+  const existing = registeredRemoteRuntimeProviders.lastIndexOf(provider)
+  if (existing >= 0) registeredRemoteRuntimeProviders.splice(existing, 1)
+  registeredRemoteRuntimeProviders.push(provider)
+}
+
+export function unregisterFeedbackRemoteRuntimeProvider(
+  provider: FeedbackRemoteRuntimeProvider
+): void {
+  const index = registeredRemoteRuntimeProviders.lastIndexOf(provider)
+  if (index >= 0) registeredRemoteRuntimeProviders.splice(index, 1)
+}
+
+export function captureFeedbackRemoteRuntimeProvider(): FeedbackRemoteRuntimeProvider | null {
+  return registeredRemoteRuntimeProviders[registeredRemoteRuntimeProviders.length - 1] ?? null
+}
+
 type PaneDiagnosticsProvider = () => ActivePaneDiagnostics
 
 const EMPTY_DIAGNOSTICS: ActivePaneDiagnostics = {
@@ -22,9 +72,10 @@ interface PaneDiagnosticsRegistration {
   provider: PaneDiagnosticsProvider
 }
 
-let registeredContext: PaneDiagnosticsRegistration | null = null
+const registeredContexts: PaneDiagnosticsRegistration[] = []
 export function captureActivePaneDiagnostics(): ActivePaneDiagnostics {
-  return registeredContext?.provider() ?? EMPTY_DIAGNOSTICS
+  const top = registeredContexts[registeredContexts.length - 1]
+  return top?.provider() ?? EMPTY_DIAGNOSTICS
 }
 
 /**
@@ -33,9 +84,10 @@ export function captureActivePaneDiagnostics(): ActivePaneDiagnostics {
  */
 function registerPaneDiagnostics(provider: PaneDiagnosticsProvider): () => void {
   const registration: PaneDiagnosticsRegistration = { provider }
-  registeredContext = registration
+  registeredContexts.push(registration)
   return () => {
-    if (registeredContext === registration) registeredContext = null
+    const index = registeredContexts.lastIndexOf(registration)
+    if (index >= 0) registeredContexts.splice(index, 1)
   }
 }
 
@@ -47,8 +99,9 @@ export function useActivePaneDiagnostics(active: boolean, request: ActivePaneDia
   const requestRef = useRef(request)
 
   useLayoutEffect(() => {
+    if (!active) return
     requestRef.current = request
-  }, [request])
+  }, [active, request])
 
   useLayoutEffect(() => {
     if (!active) return

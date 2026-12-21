@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { verifyLocalFeedbackDiagnosticsExport } from '../modules/feedback-diagnostics-export.mjs'
 import { verifyPerformanceRecording } from '../modules/performance-recording.mjs'
 import { createRepairWeWorkFlow } from '../modules/repair-wework.mjs'
 
@@ -44,6 +45,7 @@ async function verifyComposerDraftRecovery({ control, restartDesktopApp, uiTimeo
 
 export async function createDesktopScenario({
   electronUserDataDirectory,
+  executorHome,
   workspacePath,
   restartDesktopApp,
   uiTimeoutMs,
@@ -118,6 +120,11 @@ export async function createDesktopScenario({
       await verifyPerformanceRecording(control, {
         electronUserDataDirectory,
         restartDesktopApp,
+        uiTimeoutMs,
+      })
+      await verifyLocalFeedbackDiagnosticsExport(control, {
+        electronUserDataDirectory,
+        executorHome,
         uiTimeoutMs,
       })
       await repairFlow.verify(control)

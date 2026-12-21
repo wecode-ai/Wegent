@@ -1,4 +1,10 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { extractZipFixture } from './zip-fixtures.mjs'
+
+const REMOTE_SELECT = '[data-testid="task-feedback-remote-device-select"]'
+const REMOTE_LOCAL_ONLY = '[data-testid="task-feedback-remote-device-select-option-__local_only__"]'
 
 async function feedbackActions(control, primary) {
   const selector = ['back', primary]
@@ -112,5 +118,171 @@ export async function assertFeedbackModelSnapshot(control, identity, expectedMod
     await control.command('waitFor', '[data-testid="task-feedback-dialog-overlay"]', {
       visible: false,
     })
+  }
+}
+
+export async function assertCloudFeedbackDiagnosticsExport(
+  control,
+  { cloud, deviceId, electronUserDataDirectory, proxy, uiTimeoutMs }
+) {
+  const remoteArchivePath = `logs/remote/${deviceId}/executor.log`
+  const extractionDirectory = await mkdtemp(
+    join(electronUserDataDirectory, '.cloud-feedback-export-')
+  )
+  try {
+    // 1. Active cloud task auto-preselects the cloud device and exports real remote executor logs.
+    await control.command('clickWhenEnabled', '[data-testid="topnav-feedback-button"]')
+    await control.command('clickWhenEnabled', '[data-testid="task-feedback-manual-button"]')
+    await control.command('waitFor', REMOTE_SELECT, { visible: true, timeoutMs: uiTimeoutMs })
+    assert.equal(
+      await control.command('getAttribute', REMOTE_SELECT, { value: 'data-value' }),
+      deviceId,
+      'Feedback dialog must auto-preselect the active cloud task device'
+    )
+    await control.command('fill', '[data-testid="task-feedback-note"]', {
+      value: 'Cloud feedback diagnostics E2E: export active cloud executor logs.',
+    })
+    await control.command('clickWhenEnabled', '[data-testid="task-feedback-export-button"]')
+    await control.command('waitFor', '[data-testid="task-feedback-preview-list"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('clickWhenEnabled', '[data-testid="task-feedback-preview-category-logs"]')
+    await control.command(
+      'waitFor',
+      `[data-testid="task-feedback-preview-entry-${remoteArchivePath}"]`,
+      { timeoutMs: uiTimeoutMs }
+    )
+    await control.command('clickWhenEnabled', '[data-testid="task-feedback-confirm-button"]')
+    await control.command('waitFor', '[data-testid="task-feedback-cancel-button"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    const exportedPath = (
+      await control.command('getText', '[data-testid="task-feedback-dialog-overlay"] p.break-all')
+    ).trim()
+    await extractZipFixture(exportedPath, extractionDirectory)
+    const remoteLog = await readFile(join(extractionDirectory, remoteArchivePath), 'utf8')
+    assert.ok(
+      remoteLog.startsWith('# remote-device '),
+      `Remote log header missing: ${remoteLog.slice(0, 120)}`
+    )
+    assert.ok(remoteLog.trim().split('\n').length > 1, 'Cloud executor log archive is empty')
+    if (cloud.authToken) {
+      assert.equal(
+        remoteLog.includes(cloud.authToken),
+        false,
+        'Cloud executor log archive leaked the auth token'
+      )
+    }
+    const networkDiagPath = join(extractionDirectory, 'logs/webview/network-diagnostics.json')
+    const rawNetworkDiag = await readFile(networkDiagPath, 'utf8').catch(error =>
+      error?.code === 'ENOENT' ? null : Promise.reject(error)
+    )
+    if (rawNetworkDiag) {
+      const parsedNetworkDiag = JSON.parse(rawNetworkDiag)
+      assert.equal(parsedNetworkDiag.schemaVersion, 1)
+      assert.ok(Array.isArray(parsedNetworkDiag.events))
+      for (const event of parsedNetworkDiag.events) {
+        assert.equal(
+          String(event.path ?? '').includes('?'),
+          false,
+          `Network diagnostic path leaked query params: ${event.path}`
+        )
+      }
+    }
+    await control.command('clickWhenEnabled', '[data-testid="task-feedback-cancel-button"]')
+    await control.command('waitFor', '[data-testid="task-feedback-dialog-overlay"]', {
+      visible: false,
+      timeoutMs: uiTimeoutMs,
+    })
+
+    // 2. Switching to local-only excludes remote executor logs from the preview.
+    await control.command('clickWhenEnabled', '[data-testid="topnav-feedback-button"]')
+    await control.command('clickWhenEnabled', '[data-testid="task-feedback-manual-button"]')
+    await control.command('waitFor', REMOTE_SELECT, { visible: true, timeoutMs: uiTimeoutMs })
+    await control.command('clickWhenEnabled', REMOTE_SELECT)
+    await control.command('waitFor', REMOTE_LOCAL_ONLY, { visible: true, timeoutMs: uiTimeoutMs })
+    await control.command('clickWhenEnabled', REMOTE_LOCAL_ONLY)
+    assert.equal(
+      await control.command('getAttribute', REMOTE_SELECT, { value: 'data-value' }),
+      '__local_only__'
+    )
+    await control.command('fill', '[data-testid="task-feedback-note"]', {
+      value: 'Cloud feedback diagnostics E2E: local-only mode skips remote device logs.',
+    })
+    await control.command('clickWhenEnabled', '[data-testid="task-feedback-export-button"]')
+    await control.command('waitFor', '[data-testid="task-feedback-preview-list"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('clickWhenEnabled', '[data-testid="task-feedback-preview-category-logs"]')
+    assert.equal(
+      Number(
+        await control.command(
+          'getElementCount',
+          `[data-testid="task-feedback-preview-entry-${remoteArchivePath}"]`
+        )
+      ),
+      0,
+      'Local-only selection must omit remote executor logs'
+    )
+    await control.command('clickWhenEnabled', '[data-testid="task-feedback-close-button"]')
+    await control.command('waitFor', '[data-testid="task-feedback-dialog-overlay"]', {
+      visible: false,
+      timeoutMs: uiTimeoutMs,
+    })
+
+    // 3. Non-task surface (/plugins) still exposes the selector and degrades gracefully when offline.
+    await control.command('navigate', 'body', { value: '/plugins' })
+    await control.command('waitFor', '[data-testid="topnav-feedback-button"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('clickWhenEnabled', '[data-testid="topnav-feedback-button"]')
+    await control.command('clickWhenEnabled', '[data-testid="task-feedback-manual-button"]')
+    await control.command('waitFor', REMOTE_SELECT, { visible: true, timeoutMs: uiTimeoutMs })
+    const remoteOption = `[data-testid="task-feedback-remote-device-select-option-${deviceId}"]`
+    await control.command('clickWhenEnabled', REMOTE_SELECT)
+    await control.command('waitFor', remoteOption, { visible: true, timeoutMs: uiTimeoutMs })
+    await control.command('clickWhenEnabled', remoteOption)
+    await control.command('fill', '[data-testid="task-feedback-note"]', {
+      value: 'Cloud feedback diagnostics E2E: unreachable remote device degrades with warning.',
+    })
+
+    proxy.disconnectWebSockets(true)
+    try {
+      await control.command('clickWhenEnabled', '[data-testid="task-feedback-export-button"]')
+      await control.command('waitFor', '[data-testid="task-feedback-preview-list"]', {
+        timeoutMs: Math.max(uiTimeoutMs, 12_000),
+      })
+      await control.command('waitFor', '[data-testid="task-feedback-warnings-notice"]', {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      const warningsText = await control.command(
+        'getText',
+        '[data-testid="task-feedback-warnings-notice"]'
+      )
+      assert.ok(
+        warningsText.includes(`Remote device ${deviceId}`),
+        `Expected remote device degradation warning; got: ${warningsText}`
+      )
+    } finally {
+      proxy.disconnectWebSockets(false)
+    }
+
+    await control.command('clickWhenEnabled', '[data-testid="task-feedback-close-button"]')
+    await control.command('waitFor', '[data-testid="task-feedback-dialog-overlay"]', {
+      visible: false,
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('navigate', 'body', { value: '/' })
+    const reconnectDeadline = Date.now() + uiTimeoutMs
+    while (proxy.websockets.size === 0 && Date.now() < reconnectDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    assert.ok(proxy.websockets.size > 0, 'Cloud socket did not reconnect after feedback test')
+    console.log(
+      '[desktop-e2e] PASS cloud feedback diagnostics: auto-preselect, real remote log tail, local-only switch, and offline warning degradation'
+    )
+  } finally {
+    await rm(extractionDirectory, { recursive: true, force: true })
   }
 }

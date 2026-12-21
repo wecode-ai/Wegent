@@ -1,9 +1,26 @@
+// @vitest-environment node
+
 import { FeedbackChannel } from './feedback-channel.js'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, test, vi } from 'vitest'
-import { FeedbackBundleManager } from './feedback-bundle-manager.js'
+import { afterEach, describe, expect, it, test, vi } from 'vitest'
+import { FeedbackBundleManager, redact } from './feedback-bundle-manager.js'
+
+const tempDirs: string[] = []
+
+async function createTempDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'wework-feedback-test-'))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()
+    if (dir) await rm(dir, { recursive: true, force: true })
+  }
+})
 
 async function previewFixture() {
   const dir = await mkdtemp(join(tmpdir(), 'feedback-logs-'))
@@ -64,4 +81,212 @@ test('missing log roots are optional, while read failures give one path-free war
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+describe('FeedbackBundleManager', () => {
+  it('tails oversized log files and budgets rotated families newest-first without failing export', async () => {
+    const root = await createTempDir()
+    const logDir = join(root, 'logs')
+    await mkdir(logDir, { recursive: true })
+
+    const oldPrefix = `FIRST_START_LINE_OMITTED\n${'OLD_PREFIX_LINE\n'.repeat(120)}`
+    const recentTail = 'RECENT_TAIL_LINE_OK\n'
+    await writeFile(join(logDir, 'executor.log'), `${oldPrefix}${recentTail}`, 'utf8')
+    await writeFile(join(logDir, 'executor.log.1'), 'ROTATED_1_LINE\n'.repeat(40), 'utf8')
+    await writeFile(join(logDir, 'executor.log.2'), 'ROTATED_2_SHOULD_BE_OMITTED\n', 'utf8')
+
+    // Also verify a symlink in logs/ is ignored safely.
+    const secretOutside = join(root, 'secret.log')
+    await writeFile(secretOutside, 'OUTSIDE_SECRET_CONTENT\n', 'utf8')
+    await symlink(secretOutside, join(logDir, 'linked.log'))
+
+    const manager = new FeedbackBundleManager({
+      appVersion: () => '1.0.0-test',
+      cacheDirectory: join(root, 'cache'),
+      downloadsDirectory: () => join(root, 'downloads'),
+      logDirectories: [logDir],
+      captureScreenshot: async () => null,
+      channel: new FeedbackChannel(),
+      maxLogFamilyBytes: 512,
+    })
+
+    const preview = await manager.preview({
+      includeRuntimeLogs: true,
+      includeTaskInfo: false,
+      includeScreenshot: false,
+      includeSystemInfo: true,
+      note: 'Oversized log family test',
+      taskContext: null,
+      composerDiagnostics: null,
+      attachments: [],
+    })
+
+    const executorEntry = preview.entries.find(e => e.archivePath === 'logs/executor/executor.log')
+    expect(executorEntry).toBeDefined()
+    expect(executorEntry?.content).toContain('[truncated: omitted ')
+    expect(executorEntry?.content).toContain('RECENT_TAIL_LINE_OK')
+    expect(executorEntry?.content).not.toContain('FIRST_START_LINE_OMITTED')
+    expect(preview.entries.some(e => e.archivePath.includes('executor.log.1'))).toBe(false)
+    expect(preview.entries.some(e => e.archivePath.includes('executor.log.2'))).toBe(false)
+    expect(preview.entries.some(e => e.archivePath.includes('linked.log'))).toBe(false)
+    expect(preview.warnings.some(w => w.includes('truncated to the latest'))).toBe(true)
+    expect(preview.warnings.some(w => w.includes('Skipped') && w.includes('older rotated'))).toBe(
+      true
+    )
+    await manager.discard(preview.stagingId)
+  })
+
+  it('collects diagnostics subdirectories, subprocess logs, remote logs, and truncates oversized webview diagnostics', async () => {
+    const root = await createTempDir()
+    const logDir = join(root, 'logs')
+    const diagDir = join(root, 'diagnostics', 'process-snapshot')
+    const codexLogDir = join(root, 'codex', 'log')
+    await mkdir(logDir, { recursive: true })
+    await mkdir(diagDir, { recursive: true })
+    await mkdir(codexLogDir, { recursive: true })
+
+    await writeFile(join(diagDir, 'summary.json'), '{"status":"ok","user":"alice@example.com"}\n')
+    await writeFile(
+      join(codexLogDir, 'codex.log'),
+      'Authorization: Bearer secret-codex-token\npath=/Users/alice/work\n'
+    )
+
+    const manyEvents = Array.from({ length: 1800 }, (_, index) => ({
+      sequence: index + 1,
+      kind: 'http_error',
+      path: `/api/items/${index}`,
+      message: 'x'.repeat(180),
+    }))
+
+    const manager = new FeedbackBundleManager({
+      appVersion: () => '1.0.0-test',
+      cacheDirectory: join(root, 'cache'),
+      downloadsDirectory: () => join(root, 'downloads'),
+      logDirectories: [logDir],
+      captureScreenshot: async () => null,
+      channel: new FeedbackChannel(),
+      diagnosticsDirectories: [join(root, 'diagnostics')],
+      childLogDirectories: [{ prefix: 'codex', directory: codexLogDir }],
+    })
+
+    const preview = await manager.preview({
+      includeRuntimeLogs: true,
+      includeTaskInfo: false,
+      includeScreenshot: false,
+      includeSystemInfo: false,
+      note: 'Diagnostics, subprocesses, and remote logs',
+      taskContext: null,
+      composerDiagnostics: null,
+      networkDiagnostics: {
+        schemaVersion: 1,
+        capturedAtUnixMs: Date.now(),
+        droppedEventCount: 0,
+        events: manyEvents,
+      },
+      runtimeErrorDiagnostics: {
+        schemaVersion: 1,
+        capturedAtUnixMs: Date.now(),
+        droppedEventCount: 0,
+        events: [{ sequence: 1, source: 'window.error', message: 'boom at /Users/alice/app.ts' }],
+      },
+      remoteDeviceLogs: [
+        {
+          deviceId: 'cloud-dev-1',
+          deviceName: 'Cloud Runner',
+          executorVersion: '0.8.0',
+          os: 'linux',
+          arch: 'x86_64',
+          logs: [
+            {
+              name: '../executor.log',
+              content:
+                'token=raw-remote-secret email=bob@example.com path=/home/runner/work/project\n',
+              truncated: true,
+              sourceBytes: 12345,
+            },
+          ],
+          warning: 'partial logs for bob@example.com',
+        },
+      ],
+      attachments: [],
+    })
+
+    const diagEntry = preview.entries.find(
+      e => e.archivePath === 'logs/diagnostics/process-snapshot/summary.json'
+    )
+    expect(diagEntry?.content).toContain('[REDACTED_EMAIL]')
+    expect(diagEntry?.content).not.toContain('alice@example.com')
+
+    const codexEntry = preview.entries.find(
+      e => e.archivePath === 'logs/subprocesses/codex/codex.log'
+    )
+    expect(codexEntry?.content).toContain('[REDACTED]')
+    expect(codexEntry?.content).toContain('~/work')
+    expect(codexEntry?.content).not.toContain('secret-codex-token')
+
+    const remoteEntry = preview.entries.find(
+      e => e.archivePath === 'logs/remote/cloud-dev-1/executor.log'
+    )
+    expect(remoteEntry?.content).toContain(
+      '# remote-device deviceName=Cloud Runner executorVersion=0.8.0'
+    )
+    expect(remoteEntry?.content).toContain('[truncated: remote log tail]')
+    expect(remoteEntry?.content).not.toContain('raw-remote-secret')
+    expect(remoteEntry?.content).not.toContain('bob@example.com')
+    expect(remoteEntry?.content).toContain('~/work/project')
+    expect(
+      preview.warnings.some(
+        w => w.includes('Remote device cloud-dev-1:') && w.includes('[REDACTED_EMAIL]')
+      )
+    ).toBe(true)
+
+    const netEntry = preview.entries.find(
+      e => e.archivePath === 'logs/webview/network-diagnostics.json'
+    )
+    expect(netEntry).toBeDefined()
+    expect(netEntry?.sizeBytes).toBeLessThanOrEqual(256 * 1024)
+    expect(netEntry?.content).toContain('"truncated": true')
+    expect(
+      preview.warnings.some(w =>
+        w.includes('Network diagnostics exceeded 256 KB and were truncated')
+      )
+    ).toBe(true)
+
+    const runtimeErrEntry = preview.entries.find(
+      e => e.archivePath === 'logs/webview/runtime-errors.json'
+    )
+    expect(runtimeErrEntry?.content).toContain('~/app.ts')
+    await manager.discard(preview.stagingId)
+  })
+
+  it('redacts tokens, cookies, quoted secrets, JWTs, prefixed keys, sensitive query params, emails, and home paths', () => {
+    const sample = [
+      'Authorization: Bearer abc.def.ghi',
+      'Cookie: theme=dark; session=opaque-cookie-secret',
+      '{"cookie":"theme=dark; session=quoted-cookie-secret","token":"quoted secret \\"value\\""}',
+      'x-acs-dingtalk-access-token: ding-secret-123',
+      'jwt=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturePayload1234',
+      'openai=sk-1234567890abcdefghijklmnop github=ghp_1234567890abcdefghijklmnop',
+      'GET /callback?code=opaque-code-123&page=2',
+      'url=https://api.example.com/hook?access_token=secret123&page=2',
+      'contact=dev@example.org',
+      'mac=/Users/alex/repo linux=/home/alex/repo win=C:\\Users\\alex\\repo',
+    ].join('\n')
+
+    const sanitized = redact(sample)
+    expect(sanitized).not.toContain('abc.def.ghi')
+    expect(sanitized).not.toContain('opaque-cookie-secret')
+    expect(sanitized).not.toContain('quoted-cookie-secret')
+    expect(sanitized).not.toContain('quoted secret')
+    expect(sanitized).not.toContain('ding-secret-123')
+    expect(sanitized).not.toContain('signaturePayload1234')
+    expect(sanitized).not.toContain('sk-1234567890abcdefghijklmnop')
+    expect(sanitized).not.toContain('ghp_1234567890abcdefghijklmnop')
+    expect(sanitized).not.toContain('opaque-code-123')
+    expect(sanitized).not.toContain('secret123')
+    expect(sanitized).toContain('page=2')
+    expect(sanitized).not.toContain('dev@example.org')
+    expect(sanitized).toContain('~/repo')
+    expect(sanitized).toContain('~\\repo')
+  })
 })

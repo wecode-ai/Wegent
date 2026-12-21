@@ -521,9 +521,53 @@ export function useDesktopPaneContext({
     contextView.getSnapshot
   )
   const currentRuntimeConversationSource = contextSnapshot.currentRuntimeConversationSource
+  const workItemContextAvailable = Boolean(
+    currentProjectSpaceRuntimeTask && boundCloudProject && boundCloudItem && boundProjectSpaceApi
+  )
+  const issueExecutionReadOnly = Boolean(currentProjectSpaceRuntimeTask?.issueExecution)
+  const mcpAppConversationServices = useMemo(
+    () =>
+      createMcpAppConversationServices({
+        address: currentRuntimeTask,
+        api: services?.runtimeWorkApi,
+        readOnly: issueExecutionReadOnly,
+        sendMessage: sendRuntimePaneMessage,
+      }),
+    [currentRuntimeTask, services?.runtimeWorkApi, issueExecutionReadOnly, sendRuntimePaneMessage]
+  )
+  const supervisor = runtimeTaskSummary?.supervisor ?? null
+  const defaultEmbeddedBrowserLabel = getWorkbenchPaneBrowserLabel(pane)
+  const currentRuntimeTaskSupportsSupervisor = supportsRuntimeCapability(
+    runtimeTaskSummary?.runtime,
+    'supportsSupervisor'
+  )
+  const runtimeWorkApi = services?.runtimeWorkApi
+  const paneEnvironment = useWorkbenchPaneEnvironment({
+    pane,
+    projectWork,
+    presentationActive: paneVisible && workbenchVisible,
+    environmentRefreshActive: Boolean(currentRuntimeTask && paneSession.status.isBusy),
+  })
+  const {
+    workspaceProject,
+    workspaceTarget,
+    workspaceTargetError,
+    environmentInfo,
+    conversationSummaryIsGitRepository,
+    projectWork: paneProjectWork,
+    refreshEnvironmentInfo,
+    commitEnvironmentChanges,
+    commitAndPushEnvironmentChanges,
+    pushEnvironmentChanges,
+    loadEnvironmentDiff,
+    listEnvironmentBranches,
+    checkoutEnvironmentBranch,
+    createEnvironmentBranch,
+  } = paneEnvironment
   const paneDiagnostics: ActivePaneDiagnostics = {
     hasActiveTask: Boolean(currentRuntimeTask),
-    deviceId: currentRuntimeTask?.deviceId ?? null,
+    deviceId:
+      currentRuntimeTask?.deviceId ?? workspaceTarget?.deviceId ?? environmentInfo.deviceId ?? null,
     taskId: currentRuntimeTask?.taskId ?? null,
     conversationReference: currentRuntimeConversationSource
       ? createConversationMentionReference(
@@ -578,49 +622,6 @@ export function useDesktopPaneContext({
     },
   }
   useActivePaneDiagnostics(workbenchVisible && paneActive, paneDiagnostics)
-  const workItemContextAvailable = Boolean(
-    currentProjectSpaceRuntimeTask && boundCloudProject && boundCloudItem && boundProjectSpaceApi
-  )
-  const issueExecutionReadOnly = Boolean(currentProjectSpaceRuntimeTask?.issueExecution)
-  const mcpAppConversationServices = useMemo(
-    () =>
-      createMcpAppConversationServices({
-        address: currentRuntimeTask,
-        api: services?.runtimeWorkApi,
-        readOnly: issueExecutionReadOnly,
-        sendMessage: sendRuntimePaneMessage,
-      }),
-    [currentRuntimeTask, services?.runtimeWorkApi, issueExecutionReadOnly, sendRuntimePaneMessage]
-  )
-  const supervisor = runtimeTaskSummary?.supervisor ?? null
-  const defaultEmbeddedBrowserLabel = getWorkbenchPaneBrowserLabel(pane)
-  const currentRuntimeTaskSupportsSupervisor = supportsRuntimeCapability(
-    runtimeTaskSummary?.runtime,
-    'supportsSupervisor'
-  )
-  const runtimeWorkApi = services?.runtimeWorkApi
-  const paneEnvironment = useWorkbenchPaneEnvironment({
-    pane,
-    projectWork,
-    presentationActive: paneVisible && workbenchVisible,
-    environmentRefreshActive: Boolean(currentRuntimeTask && paneSession.status.isBusy),
-  })
-  const {
-    workspaceProject,
-    workspaceTarget,
-    workspaceTargetError,
-    environmentInfo,
-    conversationSummaryIsGitRepository,
-    projectWork: paneProjectWork,
-    refreshEnvironmentInfo,
-    commitEnvironmentChanges,
-    commitAndPushEnvironmentChanges,
-    pushEnvironmentChanges,
-    loadEnvironmentDiff,
-    listEnvironmentBranches,
-    checkoutEnvironmentBranch,
-    createEnvironmentBranch,
-  } = paneEnvironment
   const isBootstrapping = state.isBootstrapping
   const devices = state.devices
   const runtimeTaskWorkspacePath = useMemo(() => {

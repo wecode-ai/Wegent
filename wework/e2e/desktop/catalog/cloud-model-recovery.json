@@ -31,7 +31,12 @@
     "backend-rs/src/socketio/device_runtime_questions.rs",
     "backend/app/services/im/runtime_questions.py",
     "wework/dsh/ui-feedback/**",
-    "wework/e2e/desktop/modules/task-feedback-model-identity.mjs"
+    "wework/e2e/desktop/modules/task-feedback-model-identity.mjs",
+    "wework/electron/src/host/feedback-bundle-manager.ts",
+    "wework/electron/src/host/feedback-log-collector.ts",
+    "executor/src/runtime_work/handler/diagnostics_logs.rs",
+    "executor/crates/logging/src/lib.rs",
+    "backend-rs/runtime-work/src/runtime_rpc_policy.rs"
   ],
   "ci": {
     "cloud": {
