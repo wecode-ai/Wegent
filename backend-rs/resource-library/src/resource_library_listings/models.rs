@@ -266,6 +266,8 @@ pub struct KindMetadata {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct KindSpec {
+    pub author: Option<serde_json::Value>,
+    pub source: Option<serde_json::Value>,
     pub category: Option<JsonScalar>,
     #[serde(rename = "displayName")]
     pub display_name: Option<JsonScalar>,

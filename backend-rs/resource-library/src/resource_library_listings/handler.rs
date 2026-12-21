@@ -146,6 +146,19 @@ fn parse_params(query: &DiscoveryQuery) -> Result<DiscoveryParams, FastApiError>
 }
 
 /// FastAPI boolean decoding (`true/false`, `1/0`, `on/off`, `yes/no`, ...).
+pub(crate) fn parse_bool_query(
+    value: Option<&str>,
+    field: &'static str,
+) -> Result<bool, FastApiError> {
+    let mut errors = Vec::new();
+    let result = parse_bool(value, field, &mut errors, false);
+    if errors.is_empty() {
+        Ok(result)
+    } else {
+        Err(FastApiError::validation(errors))
+    }
+}
+
 fn parse_bool<'a>(
     value: Option<&'a str>,
     field: &'static str,

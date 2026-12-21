@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Authenticated reads of a single personal skill, public listings and prompts.
-use super::{FullRow, Skill, database_error};
+use super::{API_VERSION, FullRow, FullSpec, Labels, Metadata, Skill, SkillSpec, database_error};
 use crate::resource_library_listings::{
+    handler::parse_bool_query,
     models::format_datetime,
-    repository::{KIND_COLUMNS, quote_literal},
+    repository::{KIND_COLUMNS, KindRow, quote_literal},
     skill_bindings::default_skill_ids_for_user,
+};
+use crate::skills::{
+    sanitize_source,
+    update::{manageable, owned},
 };
 use crate::{ResourceLibraryState, auth::SessionUser, http_compat::FastApiError};
 use brz_http_server::{Query, StatusCode};
@@ -13,12 +18,36 @@ use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+#[derive(Deserialize)]
+struct SkillQuery {
+    for_edit: Option<String>,
+}
+
 #[brz_http_server::get("/api/v1/kinds/skills/:skill_id")]
 async fn get_skill(
     #[inject(state)] state: &ResourceLibraryState,
     #[auth] user: SessionUser,
     skill_id: i64,
+    query: Query<SkillQuery>,
 ) -> Result<Skill, FastApiError> {
+    if parse_bool_query(query.for_edit.as_deref(), "for_edit")? {
+        let row = manageable(
+            state,
+            skill_id,
+            i64::from(user.id),
+            &user.role,
+            "You don't have permission to update this skill",
+        )
+        .await?;
+        if row.kinds_user_id == 0 {
+            return Err(FastApiError::detail(
+                StatusCode::FORBIDDEN,
+                "System skills use public management",
+            ));
+        }
+        let doc = owned(state, row.kinds_id, row.kinds_user_id).await?;
+        return Ok(edit_metadata(row, &doc["spec"]));
+    }
     let sql = format!(
         "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.id = {skill_id} AND kinds.user_id = {} AND kinds.kind = 'Skill' AND kinds.is_active = true LIMIT 1",
         user.id
@@ -30,6 +59,43 @@ async fn get_skill(
         .map_err(database_error)?;
     row.map(Skill::from)
         .ok_or_else(|| FastApiError::not_found("Skill not found"))
+}
+
+fn edit_metadata(row: KindRow, spec: &Value) -> Skill {
+    let description = spec["description"].as_str().unwrap_or_default().to_owned();
+    let source = spec
+        .get("source")
+        .and_then(Value::as_object)
+        .map(|source| {
+            Value::Object(
+                source
+                    .iter()
+                    .filter(|(_, value)| value.is_string())
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect(),
+            )
+        })
+        .and_then(|source| serde_json::from_value(sanitize_source(source)).ok());
+    Skill {
+        api_version: API_VERSION.to_owned(),
+        kind: "Skill",
+        metadata: Metadata {
+            name: row.kinds_name,
+            namespace: row.kinds_namespace,
+            display_name: (),
+            labels: Labels {
+                id: row.kinds_id.to_string(),
+                user_id: row.kinds_user_id.to_string(),
+            },
+        },
+        spec: SkillSpec::Full(Box::new(FullSpec {
+            description,
+            source,
+            visible: Some(true),
+            ..FullSpec::default()
+        })),
+        status: None,
+    }
 }
 
 #[derive(Deserialize)]
@@ -109,21 +175,6 @@ pub(in crate::skills) struct PublicSkill {
     kinds_json: Json<Value>,
     kinds_created_at: NaiveDateTime,
     kinds_updated_at: NaiveDateTime,
-}
-
-// Preserve the original URL spelling outside its credential-bearing authority.
-fn sanitize_source(mut source: Value) -> Value {
-    if let Some(Value::String(url)) = source.get_mut("repo_url") {
-        let start = url.find("://").map_or(0, |i| i + 3);
-        let authority = url[start..]
-            .split(['/', '?', '#'])
-            .next()
-            .unwrap_or_default();
-        if let Some(index) = authority.rfind('@') {
-            url.replace_range(start..=start + index, "");
-        }
-    }
-    source
 }
 
 impl PublicSkill {
@@ -220,12 +271,12 @@ mod tests {
     }
 
     #[test]
-    fn public_source_removes_userinfo_without_touching_path_or_query() {
+    fn public_source_removes_credentials_and_preserves_the_repository_path() {
         for prefix in ["https://", ""] {
             let source = json!({"repo_url":format!("{prefix}u:p@host:8443/team/a@b?x=@")});
             assert_eq!(
                 sanitize_source(source)["repo_url"],
-                format!("{prefix}host:8443/team/a@b?x=@")
+                format!("{prefix}host:8443/team/a@b")
             );
         }
     }

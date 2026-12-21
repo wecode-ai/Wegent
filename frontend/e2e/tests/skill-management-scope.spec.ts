@@ -876,6 +876,7 @@ test.describe('Agent skill management scope', () => {
     const prefix = `e2e-skill-scope-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     const fixture = await createSkillScopeFixture(request, prefix)
     const { context, page } = await openUserContext(browser, fixture.userToken)
+    let importedSkillId: number | undefined
     let colleagueId: number | undefined
     let colleagueContext: BrowserContext | undefined
 
@@ -916,9 +917,24 @@ test.describe('Agent skill management scope', () => {
         name: 'demo-skill',
       })
       fixture.createdSkillIds.push(imported.id)
+      importedSkillId = imported.id
       expect(imported.namespace).toBe(fixture.groupName)
 
-      await page.goto('/resource-library?tab=mine&type=skill&source=group')
+      const listParams = new URLSearchParams({
+        group_names: fixture.groupName,
+        resource_type: 'skill',
+        keyword: 'emo-skill',
+      })
+      const substring = await fixture.userApi.get<{ items: unknown[]; total: number }>(
+        `/api/resource-library/groups/installs?${listParams}`
+      )
+      expect(substring.status, 'the team skill search accepts the keyword').toBe(200)
+      expect(
+        substring.data,
+        'a non-prefix substring does not match the canonical skill name'
+      ).toMatchObject({ items: [], total: 0 })
+
+      await page.goto('/resource-library?tab=mine&type=skill&source=group&keyword=DEMO-')
       const visibleRepoUrl = SKILL_GIT_FIXTURE_REPO.replace(/^(https?:\/\/)?[^/?#]*@/i, '$1').split(
         /[?#]/,
         1
@@ -1009,6 +1025,11 @@ test.describe('Agent skill management scope', () => {
       await colleague.page.goto(teamSkillsUrl)
       await openColleagueMenu()
       await expect(colleagueUpdate).toHaveCount(0, { timeout: 3_000 })
+      const editorPath = `/api/v1/kinds/skills/${imported.id}?for_edit=true`
+      const deniedEditor = await colleagueApi.get(editorPath)
+      expect(deniedEditor.status, 'the real editor endpoint rejects a non-owner Developer').toBe(
+        403
+      )
       const denied = await colleagueApi.post(updatePath)
       expect(denied.status, 'the real update endpoint rejects a non-owner Developer').toBe(403)
 
@@ -1017,6 +1038,18 @@ test.describe('Agent skill management scope', () => {
       })
       expect(promoted.status, 'promote the same non-owner to Maintainer').toBe(200)
       await colleague.page.reload()
+      await colleagueCard.getByTestId(`edit-shared-skill-${imported.id}-button`).click({
+        timeout: 10_000,
+      })
+      const colleagueEditor = colleague.page.getByTestId('skill-upload-dialog')
+      await expect(colleagueEditor.getByTestId('skill-git-source-url')).toHaveValue(
+        visibleRepoUrl,
+        {
+          timeout: 5_000,
+        }
+      )
+      await colleague.page.keyboard.press('Escape')
+      await expect(colleagueEditor).toBeHidden({ timeout: 3_000 })
       await openColleagueMenu()
       const updateResponsePromise = colleague.page.waitForResponse(
         response =>
@@ -1036,6 +1069,12 @@ test.describe('Agent skill management scope', () => {
     } finally {
       await colleagueContext?.close()
       await context.close()
+      if (importedSkillId !== undefined) {
+        const params = new URLSearchParams({ group_name: fixture.groupName })
+        await fixture.adminApi.delete(
+          `/api/v1/kinds/skills/${importedSkillId}/bindings/groups?${params}`
+        )
+      }
       await fixture.cleanup()
       if (colleagueId !== undefined) {
         expect((await fixture.adminApi.adminDeleteUser(colleagueId)).status).toBe(204)

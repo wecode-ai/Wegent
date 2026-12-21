@@ -219,7 +219,7 @@ pub(crate) async fn invalidate_kind(
     }
 }
 
-async fn manageable(
+pub(super) async fn manageable(
     state: &ResourceLibraryState,
     skill_id: i64,
     uid: i64,
@@ -249,7 +249,7 @@ async fn manageable(
     }
     Ok(skill)
 }
-async fn owned(
+pub(super) async fn owned(
     state: &ResourceLibraryState,
     skill_id: i64,
     owner: i64,
