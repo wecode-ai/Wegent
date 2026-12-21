@@ -826,7 +826,7 @@ export function DeviceCard({
       {detail ? (
         <section
           data-testid={'cloud-work-detail-' + deviceId}
-          className="flex min-w-0 flex-col justify-between gap-5 p-4 md:p-6 lg:px-8"
+          className="flex min-w-0 flex-col justify-between gap-5 overflow-y-auto p-4 [contain:size] [scrollbar-gutter:stable] md:p-6 lg:px-8"
         >
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0 flex-1 space-y-1.5">
