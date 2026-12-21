@@ -46,23 +46,9 @@ mod tests {
         assert_eq!(error.validation_detail(), r#""Not Found""#);
     }
 
-    /// Unverified cutovers keep Python ownership while their handlers stay registered.
     #[test]
-    fn registered_route_keeps_python_ownership() {
+    fn route_is_registered() {
         const PATH: &str = "/api/stripe/webhook";
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let config = crate::hybrid::load_routes_config(&path).unwrap();
-        assert!(
-            !config
-                .routes
-                .iter()
-                .any(|rule| rule.path == PATH
-                    && rule.methods.iter().any(|method| method == "POST")),
-            "POST {PATH} must remain on Python until cutover"
-        );
-        let table = crate::RouteTable::compile(config).unwrap();
-        assert!(!table.matches(&http::Method::POST, PATH));
-        assert!(!table.matches(&http::Method::GET, PATH));
 
         // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
         const POST: u16 = 1 << 5;

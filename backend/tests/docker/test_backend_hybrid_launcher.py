@@ -32,7 +32,6 @@ signal.signal(signal.SIGUSR1, lambda *_: sys.exit(int(os.environ['FIXTURE_EXIT_C
 Path(os.environ['FIXTURE_RECORDS'], role + '.json').write_text(json.dumps({
     'pid': os.getpid(), 'cwd': os.getcwd(), 'args': args,
     'upstream': os.environ.get('WEGENT_PYTHON_UPSTREAM_URL'),
-    'routes': os.environ.get('WEGENT_RS_ROUTES_FILE'),
     'dotenv': os.environ.get('WEGENT_BACKEND_RS_ENV_FILE'),
     'db_owner': os.environ.get('DB_INITIALIZATION_OWNER'),
 }))
@@ -72,10 +71,9 @@ def _environment(tmp_path: Path, *, production: bool) -> dict[str, str]:
     repository = tmp_path / "repository"
     backend = tmp_path / "flat-app" if production else repository / "backend"
     rust = repository / "backend-rs"
-    for folder in [backend, rust / "config", repository / "shared"]:
+    for folder in [backend, rust, repository / "shared"]:
         folder.mkdir(parents=True)
     (backend / ".env.example").write_text("")
-    (rust / "config/routes.toml").write_text("")
     for role in ["python", "rust"]:
         executable = tmp_path / f"{role}-stub"
         executable.write_text(f"#!{sys.executable}\n{STUB}")
@@ -101,7 +99,6 @@ def _environment(tmp_path: Path, *, production: bool) -> dict[str, str]:
     for name in [
         "WEGENT_PYTHON_BACKEND_DIR",
         "WEGENT_PYTHON_RELOAD",
-        "WEGENT_RS_ROUTES_FILE",
         "WEGENT_BACKEND_RS_ENV_FILE",
     ]:
         env.pop(name, None)
@@ -239,9 +236,6 @@ def test_launcher_preserves_layout_modes_and_stops_both_children(
             rust["upstream"] == f"http://127.0.0.1:{env['WEGENT_PYTHON_UPSTREAM_PORT']}"
         )
         assert rust["dotenv"] == str(expected / ".env.example")
-        assert rust["routes"] == str(
-            tmp_path / "repository/backend-rs/config/routes.toml"
-        )
         if production:
             assert args[args.index("--timeout-graceful-shutdown") + 1] == "7"
         assert args[args.index("--log-level") + 1] == (

@@ -30,11 +30,16 @@ pub(crate) fn queue_item_changes(
         "version": recipients.version,
         "reason": reason,
     });
+    let context = brz_http_server::Context::current();
     tokio::spawn(async move {
-        for user_id in recipients.users {
-            let room = format!("wework-runtime:user:{user_id}");
-            publish(redis.as_ref(), LOOP_ITEM_CHANGED_EVENT, &room, &payload).await;
-        }
+        context
+            .scope(async move {
+                for user_id in recipients.users {
+                    let room = format!("wework-runtime:user:{user_id}");
+                    publish(redis.as_ref(), LOOP_ITEM_CHANGED_EVENT, &room, &payload).await;
+                }
+            })
+            .await
     });
 }
 

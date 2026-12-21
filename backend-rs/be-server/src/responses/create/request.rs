@@ -20,8 +20,10 @@ use request::execution_device_id;
 #[cfg(test)]
 use wegent_execution_preparation::resolution::KindRow;
 
-fn services(state: &AppState) -> RequestServices<'_> {
+pub(crate) fn services(state: &AppState) -> RequestServices<'_> {
     RequestServices {
+        device_caller: None,
+        kind_cache_redis: &state.kind_cache_redis,
         mysql: &state.mysql,
         redis: &state.redis,
         task_store: &state.task_store,
@@ -125,10 +127,36 @@ pub(crate) async fn build_chat_execution_request(
     model_options: Option<&Value>,
     created_git_repository: Option<&Value>,
 ) -> Result<ExecutionRequest, FastApiError> {
+    build_chat_for_caller(
+        state,
+        input,
+        is_subscription,
+        preload_skills,
+        generation,
+        model_options,
+        created_git_repository,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn build_chat_for_caller(
+    state: &AppState,
+    input: &BuildExecutionRequestInput<'_>,
+    is_subscription: bool,
+    preload_skills: &[Value],
+    generation: Option<&Value>,
+    model_options: Option<&Value>,
+    created_git_repository: Option<&Value>,
+    device_caller: Option<&crate::user_reader::UserRecord>,
+) -> Result<ExecutionRequest, FastApiError> {
     authorize_pipeline_turn(state, input).await?;
     let runtime_model = super::socket_runtime_model::resolve(state, input, model_options).await?;
+    let mut context = services(state);
+    context.device_caller = device_caller;
     request::build_chat_execution_request(
-        &services(state),
+        &context,
         input,
         is_subscription,
         preload_skills,

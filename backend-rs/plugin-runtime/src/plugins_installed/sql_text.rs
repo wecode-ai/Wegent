@@ -8,7 +8,7 @@
 
 /// `pymysql.converters.escape_string`: the recorded text protocol quotes and
 /// escapes every value the same way, including `"` and the control escapes.
-pub(super) fn quote(value: &str) -> String {
+pub(crate) fn quote(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('\'');
     for character in value.chars() {

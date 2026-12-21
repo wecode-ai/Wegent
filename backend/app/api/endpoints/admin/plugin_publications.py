@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Header, Query
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.security import get_admin_user
 from app.models.user import User
 from app.schemas.plugin_publication import (
@@ -27,7 +28,7 @@ from app.services.plugin_publication_service import plugin_publication_service
 router = APIRouter(prefix="/plugins/publication-requests")
 
 
-@router.get("", response_model=PluginPublicationRequestListResponse)
+@standalone_route(router.get("", response_model=PluginPublicationRequestListResponse))
 def list_plugin_publication_requests(
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=100),

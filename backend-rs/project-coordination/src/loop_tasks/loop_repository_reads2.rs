@@ -133,6 +133,7 @@ impl<'a, M: Mysql> LoopItemRepository<'a, M> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
+
         let placeholders = vec!["?"; ids.len()].join(", ");
         self.mysql
             .fetch_all(

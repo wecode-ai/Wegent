@@ -62,7 +62,7 @@ pub fn binding_response(binding: &BindingRow) -> BindingResponse {
     BindingResponse {
         stand_in_pending: binding.stand_in_pending(),
         id: binding.id.clone(),
-        cloud_project_id: binding.cloud_project_id.clone(),
+        cloud_project_id: binding.cloud_project_id.clone().unwrap_or_default(),
         loop_item_id: normalize_empty_text(binding.loop_item_id.as_deref()),
         task_user_id: binding.task_user_id,
         device_id: binding.device_id.clone(),
@@ -111,7 +111,7 @@ mod tests {
     fn binding_response_normalizes_null_and_zero_backend_task_ids() {
         let mut binding = BindingRow {
             id: "5336494559207636217".to_string(),
-            cloud_project_id: "p".to_string(),
+            cloud_project_id: None,
             loop_item_id: Some(String::new()),
             task_user_id: 52,
             device_id: None,
@@ -125,6 +125,7 @@ mod tests {
         };
         let value = serde_json::to_value(binding_response(&binding)).unwrap();
         assert_eq!(value["backend_task_id"], serde_json::Value::Null);
+        assert_eq!(binding_response(&binding).cloud_project_id, "");
         assert_eq!(value["device_id"], serde_json::Value::Null);
         assert_eq!(value["loop_item_id"], serde_json::Value::Null);
         assert_eq!(value["task_title"], serde_json::Value::Null);
@@ -147,7 +148,7 @@ mod tests {
         // the recorded board-snapshot body does not carry.
         let binding = BindingRow {
             id: "1".to_string(),
-            cloud_project_id: "p".to_string(),
+            cloud_project_id: Some("p".to_string()),
             loop_item_id: Some("item".to_string()),
             task_user_id: 1,
             device_id: Some("d".to_string()),
@@ -179,7 +180,7 @@ mod tests {
         // type is `null` (`isinstance(value, bool)`).
         let mut binding = BindingRow {
             id: "1".to_string(),
-            cloud_project_id: "p".to_string(),
+            cloud_project_id: Some("p".to_string()),
             loop_item_id: Some("item".to_string()),
             task_user_id: 1,
             device_id: Some("d".to_string()),
@@ -223,7 +224,7 @@ mod tests {
     fn binding_response_keeps_real_unlinked_at() {
         let mut binding = BindingRow {
             id: "1".to_string(),
-            cloud_project_id: "p".to_string(),
+            cloud_project_id: Some("p".to_string()),
             loop_item_id: Some("item".to_string()),
             task_user_id: 1,
             device_id: Some("d".to_string()),

@@ -26,6 +26,24 @@ pub struct Admission {
     pub waiting_runtime: bool,
 }
 
+impl Admission {
+    /// A native Agent can inherit a Team's Bot and grants without dispatching
+    /// a managed Team. Keep the binding for authorization and only persist the
+    /// executor identity when writing the execution row (zero means absent).
+    pub fn execution_team_id(&self) -> i64 {
+        if !self.agent_id.is_empty()
+            && matches!(
+                self.config["runtime"].as_str(),
+                Some("codex" | "claude_code" | "acp")
+            )
+        {
+            0
+        } else {
+            self.team_id
+        }
+    }
+}
+
 pub fn inherited(context: &Value) -> Option<Value> {
     let stage = &context["workflow_stage_input"];
     if stage["target_stage"]["workspace_policy"] != "inherit" {
@@ -483,6 +501,33 @@ pub async fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_agent_keeps_team_authority_without_dispatching_a_team() {
+        let mut plan = Admission {
+            owner: 7,
+            assigner: 7,
+            agent_id: "agent".into(),
+            team_id: 90,
+            environment: "local".into(),
+            device_id: String::new(),
+            context: json!({}),
+            runtime_selection: json!({}),
+            config: json!({}),
+            requires_approval: false,
+            waiting_runtime: false,
+        };
+        for runtime in ["codex", "claude_code", "acp"] {
+            plan.config["runtime"] = json!(runtime);
+            assert_eq!(plan.execution_team_id(), 0);
+            assert_eq!(plan.team_id, 90);
+        }
+        plan.config["runtime"] = json!("wegent");
+        assert_eq!(plan.execution_team_id(), 90);
+        plan.agent_id.clear();
+        plan.config = Value::Null;
+        assert_eq!(plan.execution_team_id(), 90);
+    }
 
     #[test]
     fn acp_issue_input_carries_only_the_assigned_issue_context_and_instruction() {

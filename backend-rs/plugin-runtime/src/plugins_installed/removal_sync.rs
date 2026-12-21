@@ -42,19 +42,10 @@ pub(super) async fn pending_removals_for_device(
     user_id: i64,
     device_id: &str,
 ) -> MysqlResult<bool> {
-    let now = chrono::Local::now().naive_local();
-    let cutoff = now - chrono::Duration::seconds(RETRY_INTERVAL_SECONDS);
-    let rows: Vec<MysqlRow> = mysql
-        .fetch_all(PENDING_REMOVALS_QUERY, (user_id, user_id, cutoff))
-        .await?;
-    let due_devices: BTreeSet<String> = rows
-        .iter()
-        .filter(|row| removal_retry_due(row, now))
-        .filter_map(|row| {
-            row.get("plugin_device_installations_device_id")
-                .ok()
-                .flatten()
-        })
+    let due_devices: BTreeSet<_> = due(mysql, user_id, false)
+        .await?
+        .into_iter()
+        .map(|(target, _)| target)
         .collect();
     if due_devices.is_empty() {
         return Ok(false);
@@ -64,6 +55,40 @@ pub(super) async fn pending_removals_for_device(
     Ok(due_devices
         .iter()
         .any(|device_id| plugin_device_id(&devices, device_id) == target))
+}
+
+pub(super) async fn due(
+    mysql: &impl Mysql,
+    user_id: i64,
+    account: bool,
+) -> MysqlResult<Vec<(String, i64)>> {
+    let now = if account {
+        scan_time("plugins.removal.scan").await?
+    } else {
+        chrono::Local::now().naive_local()
+    };
+    let cutoff = now - chrono::Duration::seconds(RETRY_INTERVAL_SECONDS);
+    let rows: Vec<MysqlRow> = mysql
+        .fetch_all(PENDING_REMOVALS_QUERY, (user_id, user_id, cutoff))
+        .await?;
+    let now = if account {
+        scan_time("plugins.removal.due").await?
+    } else {
+        now
+    };
+    rows.iter()
+        .filter(|row| removal_retry_due(row, now))
+        .map(|row| {
+            Ok((
+                row.get_required("plugin_device_installations_device_id")?,
+                row.get_required("plugin_device_installations_installed_kind_id")?,
+            ))
+        })
+        .collect()
+}
+
+async fn scan_time(_site: &'static str) -> MysqlResult<NaiveDateTime> {
+    Ok(chrono::Local::now().naive_local())
 }
 
 fn plugin_device_id(devices: &[DeviceKindRow], device_id: &str) -> String {

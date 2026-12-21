@@ -12,6 +12,23 @@
 //! matching the unpatched source.
 use async_trait::async_trait;
 
+/// Minimal data retained by a periodic refresh. Do not log or serialize credentials.
+#[derive(serde::Deserialize)]
+pub struct RepositoryCredential {
+    #[serde(rename = "type", default)]
+    pub provider: String,
+    #[serde(default)]
+    pub git_domain: String,
+    #[serde(default)]
+    pub git_token: String,
+}
+
+impl RepositoryCredential {
+    pub fn is_gitlab_placeholder(&self) -> bool {
+        self.provider == "gitlab" && self.git_token == "***"
+    }
+}
+
 /// Resolves a stored GitLab placeholder token before a provider request.
 ///
 /// The source wrapper (`_resolve_tokens_for_user`) runs before
@@ -22,6 +39,10 @@ use async_trait::async_trait;
 /// (`if token_result:`).
 #[async_trait]
 pub trait RepositoryTokenResolver: Send + Sync {
+    /// The periodic job loads credentials by user before visiting any provider.
+    /// Public installations retain the decrypted database values.
+    async fn prepare_snapshot(&self, _username: &str, _entries: &mut [RepositoryCredential]) {}
+
     /// The effective token for one entry. Returning the stored value keeps it
     /// unchanged.
     async fn resolve_gitlab_token(

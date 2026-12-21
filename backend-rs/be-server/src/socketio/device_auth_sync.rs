@@ -50,7 +50,7 @@ pub(crate) async fn run_worker(
         let job = tokio::select! {
             job = jobs.recv() => job,
             () = tokio::time::sleep(Duration::from_secs(1)) => {
-                if state.shutdown.is_shutting_down() {
+                if state.shutdown.is_terminating() {
                     return;
                 }
                 continue;
@@ -59,7 +59,7 @@ pub(crate) async fn run_worker(
         let Some(job) = job else {
             return;
         };
-        if state.shutdown.is_shutting_down() {
+        if state.shutdown.is_terminating() {
             return;
         }
         sync_after_heartbeat(&state, job.user_id, &job.device_id).await;

@@ -135,9 +135,11 @@ struct QueryValidationError<'a> {
     input: &'a str,
 }
 
-/// FastAPI-style 422 validation body for one query parameter.
+/// FastAPI-style 422 validation body for one query parameter. The
+/// application's `validation_exception_handler` wraps the entries as
+/// `{error_code, detail, errors}`.
 fn validation_error(field: &str, kind: &str, message: &str, input: &str) -> FastApiError {
-    FastApiError::validation([QueryValidationError {
+    FastApiError::request_validation([QueryValidationError {
         kind,
         loc: ["query", field],
         msg: message,
@@ -151,7 +153,7 @@ impl PublicBotsQuery {
         let page = match &self.page {
             None => 1,
             Some(raw) => {
-                let parsed: i64 = raw.parse().map_err(|_| {
+                let parsed: i64 = wegent_http_compat::validation::lax_i64(raw).map_err(|_| {
                     validation_error(
                         "page",
                         "int_parsing",
@@ -173,7 +175,7 @@ impl PublicBotsQuery {
         let limit = match &self.limit {
             None => 20,
             Some(raw) => {
-                let parsed: i64 = raw.parse().map_err(|_| {
+                let parsed: i64 = wegent_http_compat::validation::lax_i64(raw).map_err(|_| {
                     validation_error(
                         "limit",
                         "int_parsing",
@@ -398,53 +400,7 @@ async fn public_bots(
 
     let mut items = Vec::with_capacity(bots.len());
     for bot in &bots {
-        let document = bot.json.0.project::<BotDocument>().unwrap_or_default();
-
-        let ghost_name = reference_name(&document.spec.ghost_ref);
-        let shell_name = reference_name(&document.spec.shell_ref);
-        let model_name = reference_name(&document.spec.model_ref);
-        let secondary = document.spec.secondary_model_ref.value();
-        let secondary_model_name = secondary.and_then(|reference| reference.name.clone());
-        let secondary_model_namespace = secondary.map(|reference| {
-            reference
-                .namespace
-                .clone()
-                .unwrap_or_else(default_namespace)
-        });
-
-        let ghost = match ghost_name.as_deref().filter(|name| !name.is_empty()) {
-            Some(name) => {
-                let namespace = reference_namespace(&document.spec.ghost_ref);
-                mysql
-                    .fetch_optional(ghost_sql(), (name, namespace.as_str()))
-                    .await
-                    .map_err(database_error)?
-            }
-            None => None,
-        };
-        let model = match model_name.as_deref().filter(|name| !name.is_empty()) {
-            Some(name) => {
-                let namespace = reference_namespace(&document.spec.model_ref);
-                mysql
-                    .fetch_optional(model_sql(), (name, namespace.as_str()))
-                    .await
-                    .map_err(database_error)?
-            }
-            None => None,
-        };
-
-        items.push(build_item(
-            bot,
-            ghost.as_ref(),
-            model.as_ref(),
-            BotRefs {
-                ghost_name,
-                shell_name,
-                model_name,
-                secondary_model_name,
-                secondary_model_namespace,
-            },
-        ));
+        items.push(expand(state, bot).await?);
     }
 
     Ok(PublicBotListResponse {
@@ -663,3 +619,55 @@ fn database_error(error: MysqlError) -> FastApiError {
 #[cfg(test)]
 #[path = "admin_public_bots_tests.rs"]
 mod tests;
+
+async fn expand(state: &TeamsState, bot: &KindRow) -> Result<PublicBotItem, FastApiError> {
+    let mysql = &state.mysql;
+    let document = bot.json.0.project::<BotDocument>().unwrap_or_default();
+
+    let ghost_name = reference_name(&document.spec.ghost_ref);
+    let shell_name = reference_name(&document.spec.shell_ref);
+    let model_name = reference_name(&document.spec.model_ref);
+    let secondary = document.spec.secondary_model_ref.value();
+    let secondary_model_name = secondary.and_then(|reference| reference.name.clone());
+    let secondary_model_namespace = secondary.map(|reference| {
+        reference
+            .namespace
+            .clone()
+            .unwrap_or_else(default_namespace)
+    });
+
+    let ghost = match ghost_name.as_deref().filter(|name| !name.is_empty()) {
+        Some(name) => {
+            let namespace = reference_namespace(&document.spec.ghost_ref);
+            mysql
+                .fetch_optional(ghost_sql(), (name, namespace.as_str()))
+                .await
+                .map_err(database_error)?
+        }
+        None => None,
+    };
+    let model = match model_name.as_deref().filter(|name| !name.is_empty()) {
+        Some(name) => {
+            let namespace = reference_namespace(&document.spec.model_ref);
+            mysql
+                .fetch_optional(model_sql(), (name, namespace.as_str()))
+                .await
+                .map_err(database_error)?
+        }
+        None => None,
+    };
+
+    Ok(build_item(
+        bot,
+        ghost.as_ref(),
+        model.as_ref(),
+        BotRefs {
+            ghost_name,
+            shell_name,
+            model_name,
+            secondary_model_name,
+            secondary_model_namespace,
+        },
+    ))
+}
+mod mutations;

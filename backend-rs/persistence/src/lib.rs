@@ -10,6 +10,7 @@ pub mod request_sql;
 pub mod sql_support;
 pub mod task_routing;
 pub mod transaction_outcome;
+pub mod transaction_view;
 
 pub mod entity_query;
 

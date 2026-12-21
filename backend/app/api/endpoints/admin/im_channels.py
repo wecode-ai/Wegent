@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.security import get_admin_user
 from app.models.kind import Kind
 from app.models.user import User
@@ -152,7 +153,7 @@ class IMChannelAdapter:
         return f"<IMChannelAdapter(id={self.id}, name='{self.name}', type='{self.channel_type}')>"
 
 
-@router.get("/im-channels", response_model=IMChannelListResponse)
+@standalone_route(router.get("/im-channels", response_model=IMChannelListResponse))
 async def list_im_channels(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
@@ -528,7 +529,9 @@ async def toggle_im_channel(
     return _kind_to_response(channel)
 
 
-@router.post("/im-channels/{channel_id}/restart", response_model=IMChannelStatus)
+@standalone_route(
+    router.post("/im-channels/{channel_id}/restart", response_model=IMChannelStatus)
+)
 async def restart_im_channel(
     channel_id: int = Path(..., description="Channel ID"),
     db: Session = Depends(get_db),
@@ -597,7 +600,9 @@ async def restart_im_channel(
         )
 
 
-@router.get("/im-channels/{channel_id}/status", response_model=IMChannelStatus)
+@standalone_route(
+    router.get("/im-channels/{channel_id}/status", response_model=IMChannelStatus)
+)
 async def get_im_channel_status(
     channel_id: int = Path(..., description="Channel ID"),
     db: Session = Depends(get_db),

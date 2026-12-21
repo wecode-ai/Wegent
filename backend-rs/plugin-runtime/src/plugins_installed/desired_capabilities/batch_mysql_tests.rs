@@ -21,7 +21,7 @@ async fn local_plugins_batch_preserves_payload_order_and_snapshot() {
             let rows:Vec<InstalledKindRow>=observed.fetch_all(format!("SELECT {KIND_COLUMNS} FROM kinds WHERE user_id=7 AND kind='InstalledPlugin' ORDER BY id ASC"),()).await.unwrap();
             let mut expected=Vec::new();
             for row in &rows {
-                expected.push(plugin_payload(&mut &observed,row,None,true).await.unwrap());
+                expected.push(plugin_payload(&mut &observed,row,None,true,None).await.unwrap());
             }
             observed.take_reads();
             let (actual,revisions)=build_local_plugins(&mut &observed,7).await.unwrap();

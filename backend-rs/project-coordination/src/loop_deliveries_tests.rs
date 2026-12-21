@@ -14,6 +14,10 @@ fn datetime(value: &str) -> NaiveDateTime {
 
 fn delivery_row(metadata: Option<serde_json::Value>) -> DeliveryRow {
     DeliveryRow {
+        title: None,
+        version: 1,
+        markdown_object_key: Some("notes.md".into()),
+        chat_object_key: None,
         id: "d1".to_string(),
         loop_item_id: Some("i1".to_string()),
         created_by_user_id: Some(7),
@@ -26,7 +30,7 @@ fn delivery_row(metadata: Option<serde_json::Value>) -> DeliveryRow {
     }
 }
 
-/// The item lookup issues the source's `loop_items` task read with a bound
+/// The item lookup issues the source's `loop_items` task read with a quoted
 /// text id and an implicit `LIMIT 1`.
 #[tokio::test]
 async fn access_item_query_matches_source() {
@@ -37,10 +41,9 @@ async fn access_item_query_matches_source() {
     let queries = mysql.queries();
     assert_eq!(queries.len(), 1);
     assert!(queries[0].sql.contains(
-        "FROM loop_items WHERE loop_items.id = ? AND loop_items.resource_type IN ('task') LIMIT 1"
+        "FROM loop_items WHERE loop_items.id = 'V0F5773-20' AND loop_items.resource_type IN ('task') LIMIT 1"
     ));
-    assert_eq!(queries[0].args, 1);
-    // The item id binds as text, not an integer.
+    assert_eq!(queries[0].args, 0);
     assert_eq!(queries[0].first_integer, None);
 }
 
@@ -55,7 +58,7 @@ async fn deliveries_query_matches_source() {
     let queries = mysql.queries();
     assert_eq!(queries.len(), 1);
     assert!(queries[0].sql.contains(
-        "FROM loop_items WHERE loop_items.loop_item_id = ? AND loop_items.status = 'delivered' \
+        "FROM loop_items WHERE loop_items.loop_item_id = 'V0F5773-20' AND loop_items.status = 'delivered' \
          AND loop_items.resource_type IN ('delivery') ORDER BY loop_items.delivered_at DESC"
     ));
 }
@@ -71,7 +74,7 @@ async fn assets_query_matches_source() {
     let queries = mysql.queries();
     assert_eq!(queries.len(), 1);
     assert!(queries[0].sql.contains(
-        "FROM loop_items WHERE loop_items.delivery_id = ? \
+        "FROM loop_items WHERE loop_items.delivery_id = 'd1' \
          AND loop_items.resource_type IN ('delivery_asset') ORDER BY loop_items.relative_path"
     ));
 }
@@ -169,5 +172,30 @@ fn isoformat_unset_normalizes_sentinel() {
     assert_eq!(
         isoformat_unset(Some(datetime("2026-10-10 06:00:32"))),
         Some("2026-10-10T06:00:32".to_string())
+    );
+}
+
+#[tokio::test]
+async fn delivery_metadata_includes_correlation_only_after_publication() {
+    let mysql = KindQueryCapture::default();
+    let mut row = delivery_row(Some(json!({
+        "has_notes": true, "message_count": 3, "delivery_correlation_id": "correlation"
+    })));
+    let response = delivery_response(&mysql, &row).await.unwrap();
+    assert_eq!(response.title, "");
+    assert_eq!(response.version, 1);
+    assert_eq!(response.has_notes, Some(true));
+    assert_eq!(response.message_count, Some(3));
+    assert_eq!(
+        response.delivery_correlation_id.as_deref(),
+        Some("correlation")
+    );
+    row.status = Some("draft".into());
+    assert!(
+        delivery_response(&mysql, &row)
+            .await
+            .unwrap()
+            .delivery_correlation_id
+            .is_none()
     );
 }

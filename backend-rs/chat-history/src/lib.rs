@@ -17,6 +17,7 @@ mod chat_history_checkpoint;
 mod chat_history_window;
 mod chat_message_update;
 pub mod chat_repository;
+mod chat_subtask_list;
 mod chat_subtask_record;
 
 pub use chat_history::{HistoryQuery, HistoryResponse, get_chat_history_value, prior_subtasks};

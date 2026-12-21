@@ -5,13 +5,13 @@
 //! Response construction for `GET /api/teams/{team_id}`
 //! (`team_kinds_service.get_team_detail` -> `_convert_to_team_dict` ->
 //! `TeamDetail`).
-use brz_json::{OpaqueJson, RawJson, raw_null, to_raw_value};
+use brz_json::{OpaqueJson, RawJson, to_raw_value};
 use serde::Deserialize;
 
 use crate::bots::conversion::{BotItem, bot_spec};
 
 use super::super::team_conversion::{
-    TeamCrd, agent_type_from_shell, compact_fields, normalize_context_passing,
+    TeamCrd, agent_type_from_shell, normalize_context_passing,
     recommended_mode as source_recommended_mode,
 };
 use super::repository::KindRow;
@@ -43,6 +43,16 @@ pub(crate) struct DisplayConfig {
     pub show_final_answer_only: Option<bool>,
 }
 
+/// TeamDetail and TeamInDB revalidate the service's compact mode dictionary
+/// through ModeSpec. An omitted hiddenVideoParams is serialized as null.
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ModeSpec {
+    #[serde(default)]
+    allowed_model_categories: Vec<String>,
+    hidden_video_params: Option<Vec<String>>,
+}
+
 /// `TeamDetail` in the pydantic field declaration order.
 #[derive(serde::Serialize)]
 pub(crate) struct TeamDetail {
@@ -51,10 +61,11 @@ pub(crate) struct TeamDetail {
     #[serde(rename = "displayName")]
     pub display_name: Option<String>,
     pub description: Option<String>,
+    pub collaboration_category: Option<String>,
     pub bots: Vec<BotDetail>,
     pub workflow: TeamWorkflow,
     pub bind_mode: Option<Vec<String>>,
-    pub mode_spec: RawJson,
+    pub mode_spec: Option<ModeSpec>,
     pub is_active: bool,
     pub icon: Option<String>,
     pub display_config: DisplayConfig,
@@ -99,9 +110,10 @@ pub(crate) struct TeamConversion {
     pub name: String,
     pub display_name: Option<String>,
     pub description: Option<String>,
+    pub collaboration_category: Option<String>,
     pub workflow: TeamWorkflow,
     pub bind_mode: Option<Vec<String>>,
-    pub mode_spec: RawJson,
+    pub mode_spec: Option<ModeSpec>,
     pub icon: Option<String>,
     pub display_config: DisplayConfig,
     pub input_placeholder: RawJson,
@@ -139,13 +151,28 @@ struct DisplayConfigSpec {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct SpecProjection {
+    #[serde(rename = "modeSpec")]
+    mode_spec: Option<ModeSpec>,
     #[serde(rename = "displayConfig")]
     display_config: Option<DisplayConfigSpec>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
+struct Labels {
+    collaboration_category: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Metadata {
+    labels: Option<Labels>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct DocumentProjection {
+    metadata: Option<Metadata>,
     spec: Option<SpecProjection>,
 }
 
@@ -166,13 +193,17 @@ fn quick_phrases(phrases: &Option<Vec<Option<String>>>) -> Vec<String> {
 /// whose Bots the caller resolves.
 pub(crate) fn team_conversion(team: &KindRow) -> TeamConversion {
     let crd: TeamCrd = (&team.json.0).into();
-    let projection = team
+    let document = team
         .json
         .0
         .project::<DocumentProjection>()
-        .and_then(|document| document.spec)
         .unwrap_or_default();
-    let display_config = projection.display_config.unwrap_or_default();
+    let spec = document.spec.unwrap_or_default();
+    let display_config = spec.display_config.unwrap_or_default();
+    let collaboration_category = document
+        .metadata
+        .and_then(|metadata| metadata.labels)
+        .and_then(|labels| labels.collaboration_category);
 
     let mut members = Vec::new();
     for member in crd.members() {
@@ -209,18 +240,8 @@ pub(crate) fn team_conversion(team: &KindRow) -> TeamConversion {
         .flatten()
         .map(|items| items.into_iter().flatten().collect());
     let recommended_mode = source_recommended_mode(&raw_modes).to_string();
-    let mode_fields = compact_fields(&crd.input.mode_spec);
-    let mode_spec = if mode_fields.is_empty() {
-        raw_null()
-    } else {
-        to_raw_value(&mode_fields).expect("team configuration serializes")
-    };
-    let placeholder_fields = compact_fields(&crd.input.input_placeholder);
-    let input_placeholder = if placeholder_fields.is_empty() {
-        raw_null()
-    } else {
-        to_raw_value(&placeholder_fields).expect("team configuration serializes")
-    };
+    let input_placeholder =
+        to_raw_value(&crd.input.input_placeholder).expect("team configuration serializes");
 
     TeamConversion {
         name: team.name.clone(),
@@ -232,11 +253,12 @@ pub(crate) fn team_conversion(team: &KindRow) -> TeamConversion {
             .and_then(|value| value.project::<Option<String>>())
             .flatten(),
         description: string_value(&crd.input.description),
+        collaboration_category,
         workflow: TeamWorkflow {
             mode: crd.input.collaboration_model.clone(),
         },
         bind_mode,
-        mode_spec,
+        mode_spec: spec.mode_spec,
         icon: string_value(&crd.input.icon),
         display_config: DisplayConfig {
             show_final_answer_only: display_config.show_final_answer_only,
@@ -270,6 +292,7 @@ pub(crate) fn team_detail(
         name: conversion.name,
         display_name: conversion.display_name,
         description: conversion.description,
+        collaboration_category: conversion.collaboration_category,
         bots,
         workflow: conversion.workflow,
         bind_mode: conversion.bind_mode,
@@ -347,6 +370,55 @@ mod tests {
             is_active: 1,
             created_at: Default::default(),
             updated_at: Default::default(),
+        }
+    }
+
+    #[test]
+    fn detail_includes_category_even_without_labels() {
+        use serde_json::json;
+        for (metadata, expected) in [
+            (json!({}), json!(null)),
+            (json!({"labels":null}), json!(null)),
+            (json!({"labels":{"share_status":"2"}}), json!(null)),
+            (
+                json!({"labels":{"collaboration_category":"planning"}}),
+                json!("planning"),
+            ),
+        ] {
+            let row = team(json!({"metadata":metadata,"spec":{"members":[]}}));
+            let detail = team_detail(&row, team_conversion(&row), vec![], None, None, 0);
+            let body = serde_json::to_value(detail).unwrap();
+            assert_eq!(body.get("collaboration_category"), Some(&expected));
+        }
+    }
+
+    #[test]
+    fn detail_distinguishes_absent_mode_from_default_and_explicit_video_settings() {
+        use serde_json::json;
+        for (spec, expected) in [
+            (json!({}), json!(null)),
+            (json!({"modeSpec": null}), json!(null)),
+            (
+                json!({"modeSpec": {}}),
+                json!({"allowedModelCategories": [], "hiddenVideoParams": null}),
+            ),
+            (
+                json!({"modeSpec": {"allowedModelCategories": ["image", "video"]}}),
+                json!({"allowedModelCategories": ["image", "video"], "hiddenVideoParams": null}),
+            ),
+            (
+                json!({"modeSpec": {"hiddenVideoParams": [], "extra": true}}),
+                json!({"allowedModelCategories": [], "hiddenVideoParams": []}),
+            ),
+            (
+                json!({"modeSpec": {"hiddenVideoParams": ["duration", "size"]}}),
+                json!({"allowedModelCategories": [], "hiddenVideoParams": ["duration", "size"]}),
+            ),
+        ] {
+            let row = team(json!({"spec": spec}));
+            let detail = team_detail(&row, team_conversion(&row), vec![], None, None, 0);
+            let body = serde_json::to_value(detail).unwrap();
+            assert_eq!(body.get("mode_spec"), Some(&expected));
         }
     }
 

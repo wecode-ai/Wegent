@@ -2,15 +2,43 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! `GET /api/groups` — the current user's group list.
+//! `GET /api/groups` — the current user's group list — and
+//! `GET /api/groups/{group_name}` — one group with the caller's view role.
 //!
-//! Mirrors `app.api.endpoints.groups.list_groups` and
+//! The list mirrors `app.api.endpoints.groups.list_groups` and
 //! `app.services.group_service.list_user_groups`: resolve the user's group
 //! memberships (`iter_user_groups_with_roles`, including entity-derived
 //! memberships through the optional directory provider; admins
 //! additionally own every active organization namespace), query the active
 //! namespaces by name ordered by creation time descending, count the
 //! approved members of every group, and paginate.
+// GroupBase permits five path components. Keep the member suffixes literal
+// so each route retains its own authentication policy and unimplemented
+// write methods still reach the gateway fallback.
+macro_rules! nested_group_route {
+    ($verb:ident, $path:tt, $wrapper:ident, [$($level:ident),+],
+     $handler:ident, $auth:ident, [$($args:tt)*], [$($pass:ident),*], $result:ty) => {
+        #[brz_http_server::$verb($path)]
+        #[allow(clippy::too_many_arguments)]
+        async fn $wrapper(
+            #[inject(state)] state: &AppState,
+            #[auth] user: $auth,
+            $($level: &str,)+
+            $($args)*
+        ) -> Result<$result, FastApiError> {
+            $handler(state, user, &[$($level),+].join("/"), $($pass),*).await
+        }
+    }
+}
+
+mod add_member;
+mod batch_roles;
+mod detail;
+mod entity_members;
+mod members;
+mod remove_member;
+mod search;
+
 use std::collections::HashMap;
 
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
@@ -105,10 +133,10 @@ async fn groups_list(
     // invalid values surface as 422 without any dependency traffic.
     let (page, limit) = parse_paging(page_raw, limit_raw)?;
     let user_id = i64::from(user.id);
-    let user_role = &user.role;
+    let include_admin_orgs = user.role == "admin";
 
     let skip = (page - 1) * limit;
-    let group_roles = user_group_roles(state, user_id, user_role).await?;
+    let group_roles = user_group_roles(state, user_id, include_admin_orgs).await?;
     let names: Vec<String> = group_roles.iter().map(|(name, _)| name.clone()).collect();
     let namespaces = paged_namespaces(&state.mysql, &names, skip, limit)
         .await
@@ -130,7 +158,7 @@ async fn groups_list(
     let total = if page == 1 && (namespaces.len() as i64) < limit {
         namespaces.len() as i64
     } else {
-        let all_roles = user_group_roles(state, user_id, user_role).await?;
+        let all_roles = user_group_roles(state, user_id, include_admin_orgs).await?;
         let all_names: Vec<String> = all_roles.iter().map(|(name, _)| name.clone()).collect();
         paged_namespaces(&state.mysql, &all_names, 0, 1000)
             .await
@@ -139,30 +167,37 @@ async fn groups_list(
     };
 
     let items = namespaces
-        .iter()
+        .into_iter()
         .map(|row| {
             let my_role = group_roles
                 .iter()
                 .find(|(name, _)| *name == row.namespace_name)
                 .map(|(_, role)| role.clone());
-            GroupItem {
-                name: row.namespace_name.clone(),
-                display_name: row.namespace_display_name.clone(),
-                visibility: row.namespace_visibility.clone(),
-                description: row.namespace_description.clone(),
-                id: row.namespace_id,
-                owner_user_id: row.namespace_owner_user_id,
-                level: row.namespace_level.clone(),
-                is_active: row.namespace_is_active != 0,
-                created_at: pydantic_datetime(row.namespace_created_at),
-                updated_at: pydantic_datetime(row.namespace_updated_at),
-                my_role,
-                member_count: member_counts.get(&row.namespace_name).copied().unwrap_or(0),
-            }
+            let count = member_counts.get(&row.namespace_name).copied().unwrap_or(0);
+            row.into_item(my_role, count)
         })
         .collect();
 
     Ok(GroupListResponse { total, items })
+}
+
+impl NamespaceFullRow {
+    fn into_item(self, my_role: Option<String>, member_count: i64) -> GroupItem {
+        GroupItem {
+            name: self.namespace_name,
+            display_name: self.namespace_display_name,
+            visibility: self.namespace_visibility,
+            description: self.namespace_description,
+            id: self.namespace_id,
+            owner_user_id: self.namespace_owner_user_id,
+            level: self.namespace_level,
+            is_active: self.namespace_is_active != 0,
+            created_at: pydantic_datetime(self.namespace_created_at),
+            updated_at: pydantic_datetime(self.namespace_updated_at),
+            my_role,
+            member_count,
+        }
+    }
 }
 
 /// Parse the `page`/`limit` query parameters with the source `Query`
@@ -251,7 +286,7 @@ fn internal(error: brz_mysql::MysqlError) -> FastApiError {
 async fn user_group_roles(
     state: &AppState,
     user_id: i64,
-    user_role: &str,
+    include_admin_orgs: bool,
 ) -> Result<Vec<(String, String)>, FastApiError> {
     let erp = ErpContext {
         erp: state.erp.as_ref(),
@@ -265,7 +300,7 @@ async fn user_group_roles(
         .into_iter()
         .map(|membership| (membership.group_name, membership.role))
         .collect();
-    if user_role == "admin" {
+    if include_admin_orgs {
         let organization_names = organization_namespace_names(&state.mysql)
             .await
             .map_err(internal)?;
@@ -310,15 +345,11 @@ where
     mysql.fetch_all(sql.as_str(), names.to_vec()).await
 }
 
-/// `get_group_member_count`: the namespace id by name
-/// (`get_namespace_id_by_name`, `LIMIT 1`), then the approved-member count
-/// (any entity type) over the full `resource_members` projection wrapped in
-/// SQLAlchemy's `count(*)` subquery.
-async fn group_member_count<M>(mysql: &M, group_name: &str) -> MysqlResult<i64>
-where
-    M: Mysql,
-{
-    let namespace: Option<NamespaceIdRow> = mysql
+async fn namespace_by_name<M: Mysql>(
+    mysql: &M,
+    group_name: &str,
+) -> MysqlResult<Option<NamespaceIdRow>> {
+    mysql
         .fetch_optional(
             format!(
                 "SELECT {NAMESPACE_COLUMNS} \nFROM namespace \
@@ -327,7 +358,18 @@ where
             .as_str(),
             (group_name,),
         )
-        .await?;
+        .await
+}
+
+/// `get_group_member_count`: the namespace id by name
+/// (`get_namespace_id_by_name`, `LIMIT 1`), then the approved-member count
+/// (any entity type) over the full `resource_members` projection wrapped in
+/// SQLAlchemy's `count(*)` subquery.
+async fn group_member_count<M>(mysql: &M, group_name: &str) -> MysqlResult<i64>
+where
+    M: Mysql,
+{
+    let namespace = namespace_by_name(mysql, group_name).await?;
     let Some(namespace) = namespace else {
         return Ok(0);
     };
@@ -437,21 +479,11 @@ mod tests {
         assert_eq!(pydantic_datetime(dt), "2026-05-29T16:21:14");
     }
 
-    /// The cutover is real only when the route table selects the pattern the
-    /// handler registers. `config/routes.toml` lists `/api/groups`, and the
-    /// exact path must not capture the literal `/api/groups/search` sibling.
     #[test]
-    fn route_table_selects_the_registered_group_list_handler() {
+    fn registered_group_list_handler() {
         const PATH: &str = "/api/groups";
         // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
         const GET: u16 = 1 << 1;
-
-        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let config = crate::hybrid::load_routes_config(&file).expect("routes file loads");
-        let table = crate::RouteTable::compile(config).expect("routes compile");
-        assert!(table.matches(&http::Method::GET, "/api/groups"));
-        assert!(!table.matches(&http::Method::POST, "/api/groups"));
-        assert!(!table.matches(&http::Method::GET, "/api/groups/search"));
 
         let registered =
             brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>
@@ -460,4 +492,31 @@ mod tests {
                 .any(|route| route.path == PATH && route.methods & GET != 0);
         assert!(registered, "GET {PATH} must be registered by the router");
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn nested_group_routes_preserve_member_suffix_and_method_ownership() {
+    let db = crate::sql_test_support::mysql_rows::MysqlRows::start(|_| vec![]).await;
+    let state = crate::app_test_support::app(db.mysql.clone());
+    let routes = brz_http_server::handlers!(
+        state = state.clone(),
+        mysql = state.mysql.clone(),
+        attachment_http = state.attachment_http.clone()
+    )
+    .unwrap();
+    for group in ["org/team", "org/a/b", "org/a/b/c", "org/a/b/c/d"] {
+        for (method, suffix) in [
+            ("GET", ""),
+            ("GET", "/members"),
+            ("GET", "/entity-members"),
+            ("POST", "/members/by-username"),
+            ("PUT", "/members/batch/roles"),
+        ] {
+            let path = format!("/api/groups/{group}{suffix}");
+            assert!(routes.matches(method, &path), "{method} {path}");
+        }
+    }
+    assert!(!routes.matches("POST", "/api/groups/org/team/transfer-ownership"));
+    assert!(!routes.matches("PUT", "/api/groups/org/team/members/1"));
 }

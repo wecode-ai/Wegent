@@ -158,8 +158,22 @@ async fn require_project_item_access(
         .await
         .map_err(HttpError::internal)?;
     let role = access
+        .as_ref()
         .map(|access| role_for_priority(access.priority).ok_or_else(HttpError::internal_detail))
         .transpose()?;
+    // With no project role, only a live local project can grant Issue access.
+    // Reuse this project for the response if the invitation check succeeds.
+    let project = match access {
+        Some(access) => access.into_entity(),
+        None => mysql
+            .fetch_optional(
+                super::issue_invitation::invitation_project_statement(project_id),
+                (),
+            )
+            .await
+            .map_err(HttpError::internal)?
+            .ok_or_else(HttpError::cloud_project_not_found)?,
+    };
     require_project_item_access_on(
         &mut &*mysql,
         issue_id,
@@ -167,7 +181,7 @@ async fn require_project_item_access(
         security_level,
         user_id,
         role,
-        None,
+        Some(&project),
     )
     .await
 }
@@ -337,4 +351,34 @@ pub fn todo_not_found() -> FastApiError {
 pub fn assignment_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "loop-items assignments dependency failure");
     FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
+
+    #[tokio::test]
+    async fn absent_project_role_requires_live_native_project_before_invitation() {
+        let server =
+            MysqlRows::start_results(|_| (vec![("loop_items_id", Value::I64(0))], vec![])).await;
+        let error = require_project_item_access(&server.mysql, "TEST-2", "17", None, 5)
+            .await
+            .err()
+            .expect("an inactive project cannot grant Issue access")
+            .into_fastapi();
+        assert_eq!(error.status(), StatusCode::NOT_FOUND);
+        assert_eq!(error.validation_detail(), r#""Cloud project not found""#);
+        let statements = server.queries();
+        assert_eq!(statements.len(), 2);
+        assert!(
+            statements[1].contains("resource_members.resource_id = CAST('17' AS SIGNED INTEGER)")
+        );
+        assert!(statements[1].contains("loop_items.id = '17' AND loop_items.status = 'active'"));
+        assert!(
+            statements[1]
+                .contains("kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true")
+        );
+        assert!(statements[1].contains("END, 'local') = 'local'"));
+    }
 }

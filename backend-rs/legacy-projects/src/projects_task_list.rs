@@ -18,9 +18,9 @@ use wegent_backend_persistence::project_projection::PROJECT_COLUMNS;
 use wegent_backend_persistence::sql_support::quote_sql_literal;
 use wegent_task_store::task_store::ProjectTaskSummary;
 
+use super::delete::preview::{self, DeletionScope};
 use super::{
-    ProjectRow, ProjectTaskItem, dependency_error, parse_client_origin, parse_include_flag,
-    pydantic_datetime,
+    ProjectRow, ProjectTaskItem, parse_client_origin, parse_include_flag, pydantic_datetime,
 };
 use crate::ProjectsState;
 use crate::http_compat::FastApiError;
@@ -293,8 +293,24 @@ fn python_truthy_string(value: &serde_json::Value) -> Option<String> {
     }
 }
 
-/// GET /api/projects/{project_id}/tasks: one page of an accessible project's
-/// active tasks.
+#[derive(Debug, serde::Serialize)]
+#[serde(untagged)]
+pub(crate) enum ProjectTasksResponse {
+    List(ProjectTaskListResponse),
+    Count {
+        count: i64,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        has_pending_cleanup: bool,
+    },
+    Ids {
+        task_ids: Vec<String>,
+        count: usize,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        has_more_tasks: bool,
+    },
+}
+
+/// Readable projects support listing. Deletion previews are owner-only.
 #[allow(clippy::too_many_arguments)]
 #[brz_http_server::get("/api/projects/:project_id/tasks")]
 pub(crate) async fn list_project_tasks(
@@ -306,12 +322,41 @@ pub(crate) async fn list_project_tasks(
     cursor: Option<String>,
     title: Option<String>,
     include_total: Option<String>,
+    deletion_scope: Option<String>,
     client_origin: Option<String>,
-) -> Result<ProjectTaskListResponse, FastApiError> {
+) -> Result<ProjectTasksResponse, FastApiError> {
     // FastAPI validates the path/query parameters before the endpoint body.
     let params =
         ListProjectTasksParams::parse(page, limit, cursor, title, include_total, client_origin)?;
-    list_project_tasks_inner(state, &current_user, project_id, &params).await
+    if let Some(scope) = DeletionScope::parse(deletion_scope.as_deref())? {
+        if scope == DeletionScope::Ids && params.cursor.is_some() {
+            return Err(FastApiError::detail(
+                StatusCode::GONE,
+                "Task deletion scope expired",
+            ));
+        }
+        return preview::read(
+            state,
+            project_id,
+            i64::from(current_user.id),
+            params.client_origin,
+            scope,
+        )
+        .await;
+    }
+    list_project_tasks_inner(state, &current_user, project_id, &params)
+        .await
+        .map(ProjectTasksResponse::List)
+}
+
+/// Project and task reads propagate database failures to the application
+/// exception handler in `list_project_tasks_endpoint`.
+pub(super) fn task_list_error(error: brz_mysql::MysqlError) -> FastApiError {
+    tracing::error!(
+        mysql_code = error.database_code(),
+        "project task list database dependency failure"
+    );
+    FastApiError::unhandled()
 }
 
 /// Handler body for `GET /api/projects/{project_id}/tasks`.
@@ -329,7 +374,7 @@ async fn list_project_tasks_inner(
         .transpose()?;
     let project = query_readable_project(&state.mysql, project_id, user_id, &params.client_origin)
         .await
-        .map_err(dependency_error)?
+        .map_err(task_list_error)?
         .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))?;
 
     let total = if params.include_total {
@@ -343,7 +388,7 @@ async fn list_project_tasks_inner(
                     params.title.as_deref(),
                 )
                 .await
-                .map_err(dependency_error)?,
+                .map_err(task_list_error)?,
         )
     } else {
         None
@@ -377,10 +422,10 @@ async fn list_project_tasks_inner(
             before,
             params.title.as_deref(),
             skip,
-            params.limit + 1,
+            Some(params.limit + 1),
         )
         .await
-        .map_err(dependency_error)?;
+        .map_err(task_list_error)?;
 
     let limit = usize::try_from(params.limit).unwrap_or(usize::MAX);
     let has_more = summaries.len() > limit;

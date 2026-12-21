@@ -153,13 +153,27 @@ pub async fn authenticate<M: brz_mysql::Mysql>(
     let user = match identity {
         RuntimeModelIdentity::Inference(..) => return Err(AuthError::InvalidCredentials),
         RuntimeModelIdentity::Session(username) => {
-            mysql
-                .fetch_optional::<_, _, UserRow>(
-                    "SELECT id, user_name, email, git_info, is_active, role, auth_source, \
-             preferences FROM users WHERE user_name = ? LIMIT 1",
-                    (username.as_str(),),
-                )
+            let user = wegent_identity::auth::active_user_by_name(mysql, &username)
                 .await
+                .map_err(|failure| match failure {
+                    wegent_identity::auth::AuthFailure::Dependency => {
+                        AuthError::Internal("Model user lookup failed".into())
+                    }
+                    wegent_identity::auth::AuthFailure::UserNotActivated => {
+                        AuthError::UserNotActive
+                    }
+                    _ => AuthError::InvalidCredentials,
+                })?;
+            return Ok(AuthenticatedUser(UserRow {
+                id: user.id,
+                user_name: user.user_name,
+                email: user.email,
+                git_info: Some(user.git_info),
+                is_active: user.is_active != 0,
+                role: user.role,
+                auth_source: user.auth_source,
+                preferences: Some(user.preferences),
+            }));
         }
         RuntimeModelIdentity::PersonalKey(user_id) => {
             mysql

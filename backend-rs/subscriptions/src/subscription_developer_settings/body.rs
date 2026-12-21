@@ -25,6 +25,7 @@ const VALIDATION_FAILED: &str = "Request parameter validation failed";
 
 /// The validated `PUT` request body.
 pub(super) struct UpdateRequest {
+    pub(super) expected_channel_binding_revision: Option<i64>,
     pub(super) notification_level: String,
     pub(super) notification_channel_ids: Option<Vec<i64>>,
     pub(super) channel_binding_configs: Option<Vec<BindingInput>>,
@@ -123,7 +124,25 @@ impl UpdateRequest {
             }
         };
 
+        let expected_channel_binding_revision = object
+            .get("expected_channel_binding_revision")
+            .filter(|v| !v.is_null())
+            .map(|value| {
+                value
+                    .as_i64()
+                    .or_else(|| value.as_str()?.parse().ok())
+                    .ok_or_else(|| {
+                        validation_error(
+                            vec!["body", "expected_channel_binding_revision"],
+                            "int_type",
+                            "Input should be a valid integer",
+                            value.clone(),
+                        )
+                    })
+            })
+            .transpose()?;
         Ok(Self {
+            expected_channel_binding_revision,
             notification_level,
             notification_channel_ids,
             channel_binding_configs,

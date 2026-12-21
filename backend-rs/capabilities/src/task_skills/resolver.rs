@@ -640,15 +640,15 @@ where
     M: Mysql,
 {
     let published_public = CrdDocument::project_opaque(&skill.kinds_json.0).is_published_public();
-    crate::skills_unified::can_user_access_skill(
-        kinds.mysql,
-        &kinds.erp_context(),
-        user_id,
-        skill.kinds_user_id,
-        &skill.kinds_namespace,
-        published_public,
-    )
-    .await
+    if skill.kinds_user_id == user_id || skill.kinds_user_id == 0 || published_public {
+        return Ok(true);
+    }
+    if skill.kinds_namespace == "default" {
+        return Ok(false);
+    }
+    kinds
+        .has_group_reporter_role(&skill.kinds_namespace, user_id)
+        .await
 }
 
 /// `skill_binding_service.list_user_default_skill_ids`: the accessible

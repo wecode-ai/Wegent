@@ -315,12 +315,7 @@ async fn device_info_for_close_session(
     let Some(task) = task else {
         return Ok(Err(error_ack("Task not found")));
     };
-    let owner_user_id = task
-        .get::<i32>("user_id")
-        .map_err(|error| {
-            tracing::error!(%error, task_id, "task:close-session owner decode failed");
-            internal_error()
-        })?
+    let owner_user_id = wegent_task_store::projection::task_column::<i32>(&task, "user_id")
         .map(i64::from)
         .ok_or_else(internal_error)?;
     let is_owner = owner_user_id == user_id;

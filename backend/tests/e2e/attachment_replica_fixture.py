@@ -209,7 +209,11 @@ class ReplicaFixture:
         ]
 
     def assert_primary_refresh(
-        self, context_id: int, since: list[Counter[tuple[Any, ...]]], count: int = 1
+        self,
+        context_id: int,
+        since: list[Counter[tuple[Any, ...]]],
+        *,
+        python_callback: bool = False,
     ) -> None:
         """Prove committed refresh SELECTs execute on the primary, not the replica."""
         events = []
@@ -226,6 +230,14 @@ class ReplicaFixture:
 
         def refresh(event: Any) -> bool:
             sql = " ".join(event.argument.split())
+            if python_callback:
+                # Python refreshes the ORM instance via PyMySQL's text protocol.
+                return (
+                    event.command_type == "Query"
+                    and sql.startswith("SELECT subtask_contexts.id AS ")
+                    and " FROM subtask_contexts " in sql
+                    and sql.endswith(f"WHERE subtask_contexts.id = {context_id}")
+                )
             return (
                 event.command_type == "Execute"
                 and sql.startswith(
@@ -236,9 +248,7 @@ class ReplicaFixture:
             )
 
         primary = [event for event in events[0] if refresh(event)]
-        assert (
-            len(primary) == count
-        ), f"expected {count} primary refreshes, got {len(primary)}"
+        assert len(primary) == 1, f"expected one primary refresh, got {len(primary)}"
         assert not any(refresh(event) for event in events[1]), "refresh reached replica"
         assert any(
             event.argument.upper() == "COMMIT"
@@ -290,15 +300,6 @@ def gateway(fixture: ReplicaFixture, report: Path) -> Iterator[httpx.Client]:
     assert port != upstream
     empty_env = report / "gateway.env"
     empty_env.write_text("")
-    # This registered internal handler is not cut over in the default route
-    # table yet. Exercise its existing Rust upload caller without migrating it.
-    routes = report / "routes.toml"
-    routes.write_text(
-        "include = "
-        + json.dumps([str(repository / "backend-rs/config/routes.toml")])
-        + '\n[[routes]]\nmethods = ["POST"]\n'
-        + 'path = "/api/internal/conversion/callback/completed"\n'
-    )
     environment = {
         **os.environ,
         "DATABASE_URL": fixture.writer,
@@ -309,7 +310,6 @@ def gateway(fixture: ReplicaFixture, report: Path) -> Iterator[httpx.Client]:
         "WEGENT_PYTHON_UPSTREAM_PORT": str(upstream),
         "WEGENT_HYBRID_STATE_FILE": str(report / "hybrid.state"),
         "WEGENT_BACKEND_RS_ENV_FILE": str(empty_env),
-        "WEGENT_RS_ROUTES_FILE": str(routes),
         "BREEZE_LOG_DIR": str(report / "rust"),
         "LOG_DIR": str(report / "python"),
         "DB_AUTO_MIGRATE": "false",
@@ -337,13 +337,20 @@ def gateway(fixture: ReplicaFixture, report: Path) -> Iterator[httpx.Client]:
                 while True:
                     assert process.poll() is None, "gateway exited; inspect gateway.log"
                     try:
-                        if client.get("/api/health").is_success:
+                        # Rust owns /api/health and can answer before the Python
+                        # conversion callback is available on the upstream.
+                        if (
+                            client.get("/api/health").is_success
+                            and client.get(
+                                f"http://127.0.0.1:{upstream}/health"
+                            ).is_success
+                        ):
                             break
                     except httpx.TransportError:
                         pass
                     assert (
                         time.monotonic() < deadline
-                    ), "gateway readiness deadline exceeded"
+                    ), "gateway or Python upstream readiness deadline exceeded"
                     time.sleep(0.2)
                 yield client
         finally:

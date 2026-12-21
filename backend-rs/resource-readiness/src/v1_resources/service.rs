@@ -184,7 +184,7 @@ async fn agent_summaries_with_readiness(
 }
 
 /// Internal error projection.
-fn internal(error: brz_mysql::MysqlError) -> FastApiError {
+pub(super) fn internal(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "resource listing database dependency failure");
     FastApiError::unhandled()
 }

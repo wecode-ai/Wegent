@@ -55,8 +55,13 @@ pub(super) struct InitializeResult {
 pub(super) struct ToolsListResult {
     #[serde(default)]
     pub(super) tools: Vec<ToolDefinition>,
-    #[serde(default, rename = "nextCursor")]
+    #[serde(default, rename = "nextCursor", deserialize_with = "next_cursor")]
     pub(super) next_cursor: Option<String>,
+}
+
+// Python stops discovery on a missing, null or empty cursor.
+fn next_cursor<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(de)?.filter(|value| !value.is_empty()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -195,7 +200,7 @@ impl StreamableSession {
             .endpoint(url)
             .map_err(|error| McpError::Transport(error.to_string()))?;
 
-        let initialize_request = session_request(&endpoint, &initialize_body(), headers, None);
+        let initialize_request = session_request(&endpoint, &initialize_body(), headers, None)?;
         let (initialize_result, session_id): (InitializeResult, Option<String>) = decode_payload(
             initialize_request
                 .send()
@@ -227,7 +232,7 @@ impl StreamableSession {
             &initialized_notification_body(),
             &self.headers,
             self.session_id.as_deref(),
-        );
+        )?;
         if let Some(version) = self.protocol_version.as_deref() {
             notification_request = notification_request.header("mcp-protocol-version", version);
         }
@@ -264,7 +269,7 @@ impl StreamableSession {
             &body,
             &self.headers,
             self.session_id.as_deref(),
-        );
+        )?;
         if let Some(version) = self.protocol_version.as_deref() {
             request = request.header("mcp-protocol-version", version);
         }
@@ -453,9 +458,12 @@ fn session_request(
     body: &impl serde::Serialize,
     headers: &[(String, String)],
     session_id: Option<&str>,
-) -> brz_http::RequestBuilder {
+) -> Result<brz_http::RequestBuilder, McpError> {
     let mut request = endpoint
-        .post()
+        .client()
+        .with_context(&brz_ctx::Context::current())
+        .post(endpoint.url().clone())
+        .map_err(|error| McpError::Transport(error.to_string()))?
         .header("accept", "application/json, text/event-stream")
         .header("user-agent", super::SOURCE_USER_AGENT)
         .json(body);
@@ -465,7 +473,7 @@ fn session_request(
     for (name, value) in headers {
         request = request.header(name, value);
     }
-    request
+    Ok(request)
 }
 
 /// Read one JSON-RPC response and decode its `result`, returning the

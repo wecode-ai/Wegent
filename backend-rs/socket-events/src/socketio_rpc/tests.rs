@@ -14,6 +14,7 @@ fn registry() -> SocketIoRpc {
         next_ids: Mutex::new(HashMap::new()),
         in_flight: crate::callback_sequencer::InFlightRegistry::shared(),
         ack_failures: Arc::default(),
+        pending_probe: Mutex::default(),
         shutdown: watch::channel(false).0,
     }
 }
@@ -450,4 +451,116 @@ fn subscription_limit_is_per_frame_even_when_reads_are_coalesced() {
         let mut buf = BytesMut::from(frame);
         assert!(drain_subscription(&mut buf, 4, |_| panic!("oversized frame")).is_err());
     }
+}
+
+#[tokio::test]
+async fn delayed_probe_uses_existing_subscription_and_waits_for_its_callback() {
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let config = RedisConfig {
+        host: address.ip().to_string(),
+        port: address.port(),
+        db: 0,
+        password: None,
+        slave: None,
+    };
+    let limit = Duration::from_secs(2);
+    let rpc = SocketIoRpc::start_subscriber(
+        &config,
+        Some(SocketIoRedisConfig {
+            socket_timeout: limit,
+            connect_timeout: limit,
+            ack_probe_interval: Duration::from_millis(10),
+        }),
+    );
+    let (mut reader, _) = timeout(limit, listener.accept()).await.unwrap().unwrap();
+    const SUBSCRIBE: &[u8] = b"*2\r\n$9\r\nSUBSCRIBE\r\n$8\r\nsocketio\r\n";
+    let mut command = [0; SUBSCRIBE.len()];
+    timeout(limit, reader.read_exact(&mut command))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(command, SUBSCRIBE);
+    reader
+        .write_all(b"*3\r\n$9\r\nsubscribe\r\n$8\r\nsocketio\r\n:1\r\n")
+        .await
+        .unwrap();
+
+    // Echo each published callback on the already-established subscription.
+    let (send, mut messages) = tokio::sync::mpsc::channel(4);
+    let server = tokio::spawn(async move {
+        let mut peers = tokio::task::JoinSet::new();
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let send = send.clone();
+            peers.spawn(async move {
+                let mut buf = BytesMut::new();
+                while stream.read_buf(&mut buf).await.unwrap() != 0 {
+                    while let ParseResult::Complete { value, consumed } =
+                        parse_reply(&Bytes::copy_from_slice(&buf)).unwrap()
+                    {
+                        let _ = buf.split_to(consumed);
+                        let Value::Array(args) = value else {
+                            panic!("expected command")
+                        };
+                        let reply: &[u8] = match args.as_slice() {
+                            [
+                                Value::BulkString(cmd),
+                                Value::BulkString(channel),
+                                Value::BulkString(body),
+                            ] if cmd.as_ref() == b"PUBLISH" && channel.as_ref() == CHANNEL => {
+                                send.send(body.clone()).await.unwrap();
+                                b":1\r\n"
+                            }
+                            [Value::BulkString(cmd)] if cmd.as_ref() == b"PING" => b"+PONG\r\n",
+                            _ => panic!("unexpected probe command"),
+                        };
+                        stream.write_all(reply).await.unwrap();
+                    }
+                }
+            });
+        }
+    });
+    let service = timeout(limit, RedisService::single(address.to_string()))
+        .await
+        .unwrap()
+        .unwrap();
+    let probe = rpc.prepare_ack_probe(&service).await.unwrap().unwrap();
+    assert!(rpc.prepare_ack_probe(&service).await.unwrap().is_none());
+    let early = crate::socketio_emit::emit_message("chat:error", "[]", "/chat", "task:7");
+    let early: serde_json::Value = serde_json::from_str(&early).unwrap();
+    assert!(
+        timeout(Duration::from_millis(30), messages.recv())
+            .await
+            .is_err()
+    );
+    spawn(probe);
+    for id in 1..=2 {
+        let body = timeout(limit, messages.recv()).await.unwrap().unwrap();
+        let callback: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(early["host_id"], callback["host_id"]);
+        assert_eq!(
+            callback,
+            serde_json::json!({
+                "method": "callback", "host_id": crate::socketio_emit::host_id(),
+                "sid": socketio_ack_probe::sid(), "namespace": "/", "id": id, "args": [],
+            })
+        );
+        assert!(
+            timeout(Duration::from_millis(30), messages.recv())
+                .await
+                .is_err()
+        );
+        let header = format!(
+            "*3\r\n$7\r\nmessage\r\n$8\r\nsocketio\r\n${}\r\n",
+            body.len()
+        );
+        reader.write_all(header.as_bytes()).await.unwrap();
+        reader.write_all(&body).await.unwrap();
+        reader.write_all(b"\r\n").await.unwrap();
+    }
+    drop(rpc);
+    server.abort();
 }

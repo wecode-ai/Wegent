@@ -111,8 +111,14 @@ fn desktop_proof(path: &str) -> Value {
     let jwk = json!({"kty":"EC","crv":"P-256","x":"axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY","y":"T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"});
     let thumbprint =
         URL_SAFE_NO_PAD.encode(Sha256::digest(credentials::canonical(&jwk).as_bytes()));
-    let claims =
-        crate::wework_auth_tokens::refresh_claims(USER, OWNER as i32, &thumbprint).unwrap();
+    let claims = crate::wework_auth_tokens::refresh_claims(
+        USER,
+        OWNER as i32,
+        &thumbprint,
+        "refresh-test".to_owned(),
+        chrono::Utc::now(),
+    )
+    .unwrap();
     let refresh = signed(claims);
     let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES256);
     header.jwk = Some(serde_json::from_value(jwk).unwrap());

@@ -12,13 +12,6 @@
 //! local-intent write. Every other request keeps the legacy branch:
 //! `install(commit=True)` then `enrich_installed_list`.
 //!
-//! The recorded request for this endpoint re-delivers an operation id that the
-//! account's `PluginSyncState.localIntents` already holds, so the local branch
-//! resolves to `_current_result` and the current installed plugin, without
-//! mutating anything. The idempotent read order mirrors the source exactly:
-//! the `@operation:{instance}:{operation}` revision read, the state CAS read,
-//! and the `_current_result` kind-by-id read.
-
 use brz_http_server::{HttpResponse, StatusCode};
 use brz_mysql::{
     FromMysqlRow, MysqlError, MysqlIsolationLevel, MysqlResult, MysqlTransactionOptions,
@@ -34,6 +27,8 @@ use crate::plugins_marketplace::db::{
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 use super::auth;
+#[path = "local_mutation.rs"]
+mod local_mutation;
 use super::catalog_reconcile::plugin_can_access;
 use super::kind_to_item;
 use super::plugin_sync_protocol::{PluginSyncState, lock_plugin_sync_state};
@@ -76,14 +71,14 @@ const RELEASE_BY_ID_QUERY: &str = "SELECT {cols} FROM plugin_releases WHERE plug
 const INSERT_INSTALLED_QUERY: &str = "INSERT INTO kinds (user_id, kind, name, namespace, json, \
      is_active, created_at, updated_at) VALUES (?, 'InstalledPlugin', ?, 'default', ?, true, now(), now())";
 
-/// `app/api/endpoints/installed_plugins.py::PLUGIN_UPLOAD_CHUNK_SIZE_BYTES`
-/// has no bearing on this path, but the response headers are fixed strings.
 const HEADER_DELIVERY_MODE: &str = "X-Plugin-Delivery-Mode";
 const HEADER_OPERATION_ID: &str = "X-Plugin-Operation-Id";
 const HEADER_INTENT_ORDER: &str = "X-Plugin-Intent-Order";
 
 /// Query parameters of `install_marketplace_plugin`.
+#[derive(Clone)]
 struct InstallParams {
+    confirmation: Option<Value>,
     release_id: Option<i64>,
     device_id: Option<String>,
     source_device_id: Option<String>,
@@ -112,8 +107,11 @@ async fn install_marketplace_plugin(
     local_intent_order: Option<i64>,
     operation_id: Option<String>,
     restore_deleted: Option<bool>,
+    confirmed_version: Option<String>,
+    confirmed_sha256: Option<String>,
 ) -> Result<HttpResponse<Value>, FastApiError> {
     let params = InstallParams {
+        confirmation: legacy::confirmation(release_id, confirmed_version, confirmed_sha256)?,
         release_id,
         device_id,
         source_device_id,
@@ -160,6 +158,11 @@ fn validate_local_request(
         ));
     }
     Ok(true)
+}
+
+// An empty optional device does not identify an initiating device.
+fn valid_source_device(value: Option<&str>) -> bool {
+    value.is_none_or(|id| id.is_empty() || valid_identifier(id))
 }
 
 /// `_IDENTIFIER.fullmatch` over `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`.
@@ -244,8 +247,11 @@ async fn current_result<Q: MysqlQuery>(
 ) -> MysqlResult<Option<Value>> {
     let row: Option<InstalledKindRow> = query
         .fetch_optional(
-            CURRENT_RESULT_QUERY.replace("{cols}", KIND_COLUMNS),
-            (slot.installed_id, user_id),
+            CURRENT_RESULT_QUERY
+                .replace("{cols}", KIND_COLUMNS)
+                .replacen('?', &slot.installed_id.to_string(), 1)
+                .replacen('?', &user_id.to_string(), 1),
+            (),
         )
         .await?;
     let Some(row) = row else {
@@ -288,6 +294,7 @@ async fn resolve_operation<Q: MysqlQuery>(
     query: &mut Q,
     user_id: i64,
     op_name: &str,
+    lease: Option<&dyn wegent_plugin_store::LeaseCheck>,
     instance: &str,
     operation: &str,
     request_hash: &str,
@@ -302,8 +309,16 @@ async fn resolve_operation<Q: MysqlQuery>(
     // `_acquire_plugin_write_lock`: read_plugin_revisions(name) may be empty for
     // the `@operation:` scope and must not fail there.
     let _rows: Vec<RevisionRow> = query
-        .fetch_all(OPERATION_REVISIONS_QUERY, (user_id, op_name))
+        .fetch_all(
+            OPERATION_REVISIONS_QUERY
+                .replacen('?', &user_id.to_string(), 1)
+                .replacen('?', &super::sql_text::quote(op_name), 1),
+            (),
+        )
         .await?;
+    if let Some(lease) = lease {
+        lease.check().await?;
+    }
     let state = lock_plugin_sync_state(query, user_id).await?;
     match lookup_operation(&state.json, instance, operation)? {
         Some(slot) => {
@@ -346,9 +361,7 @@ async fn local_install(
             "INVALID_LOCAL_INTENT_ORDER",
         ));
     }
-    if let Some(source_device_id) = params.source_device_id.as_deref()
-        && !valid_identifier(source_device_id)
-    {
+    if !valid_source_device(params.source_device_id.as_deref()) {
         return Err(FastApiError::detail(
             StatusCode::UNPROCESSABLE_ENTITY,
             "INVALID_SOURCE_DEVICE_ID",
@@ -390,6 +403,7 @@ async fn local_install(
                     &mut query,
                     user_id,
                     &op_name_for_tx,
+                    Some(&lease),
                     &instance,
                     &operation,
                     &request_hash_for_tx,
@@ -421,12 +435,25 @@ async fn local_install(
         .await;
     lease.release().await;
 
-    let plugin = outcome.map_err(map_local_error)?.ok_or_else(|| {
-        // `install` always returns the installed plugin; an uninstall action can
-        // not reach this endpoint.
-        FastApiError::unhandled()
-    })?;
+    let plugin = match outcome {
+        Ok(Some(plugin)) => plugin,
+        Ok(None) => return Err(FastApiError::unhandled()),
+        Err(error) => {
+            // Only an unaccepted operation may be archived by the device.
+            let intent = local_mutation::LocalIntentRequest {
+                user: user_id,
+                name: &op_name,
+                instance: &instance,
+                operation: &operation,
+                hash: &request_hash,
+                target: marketplace_id,
+                order: intent_order,
+            };
+            return Err(intent.rejection(state, map_local_error(error)).await);
+        }
+    };
 
+    super::marketplace_broadcast::schedule(state, user_id, &plugin, source_device_id)?;
     let mut response = HttpResponse::new(json!({"plugin": plugin, "sync": Value::Null}));
     response = response
         .header(HEADER_DELIVERY_MODE, LOCAL_DELIVERY_MODE)
@@ -441,10 +468,7 @@ async fn local_install(
 }
 
 /// `mutate_local_plugin`'s new-operation path for `action="install"`.
-///
-/// Repairs stale catalog references, fences the intent order, installs the
-/// plugin without committing, records the local intent and commits the whole
-/// transaction, exactly like the source's single session.
+/// Fence stale intents before checking local sync or contacting the catalog.
 #[allow(clippy::too_many_arguments)]
 async fn fresh_install<Q, R>(
     query: &mut Q,
@@ -467,64 +491,25 @@ where
 {
     let _ = source_device_id;
     let _ = restore_deleted;
-    guard_existing_intent(
-        query,
-        user_id,
-        instance,
-        marketplace_id,
-        intent_order,
-        false,
-    )
-    .await?;
+    guard_existing_intent(query, user_id, instance, marketplace_id, intent_order).await?;
+    if !super::local_sync::enabled() {
+        return Err(coordination_error("LOCAL_SYNC_DISABLED"));
+    }
     super::catalog_reconcile::reconcile_installed_catalog_refs(
         query, redis, resolvers, user_id, None,
     )
     .await?;
     let installed =
         install_on(query, resolvers, user_id, marketplace_id, release_id, false).await?;
-    let installed_id = installed
-        .get("metadata")
-        .and_then(|metadata| metadata.get("labels"))
-        .and_then(|labels| labels.get("id"))
-        .and_then(Value::as_str)
-        .and_then(|id| id.parse::<i64>().ok())
-        .ok_or_else(|| coordination_error("plugin_write_conflict"))?;
-    guard_existing_intent(query, user_id, instance, installed_id, intent_order, true).await?;
-
-    // Write the local-intent slot into the account state and commit.
     let mut document = state_doc.json.clone();
-    let root = document
-        .as_object_mut()
-        .ok_or_else(|| coordination_error("plugin_write_conflict"))?;
-    let spec = root
-        .entry("spec".to_string())
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| coordination_error("plugin_write_conflict"))?;
-    let intents = spec
-        .entry("localIntents".to_string())
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| coordination_error("plugin_write_conflict"))?;
-    let local = intents
-        .entry(instance.to_string())
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| coordination_error("plugin_write_conflict"))?;
-    let row_revision = installed
-        .get("spec")
-        .and_then(|spec| spec.get("revision"))
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
-    let slot = json!({
-        "operationId": operation,
-        "requestHash": request_hash,
-        "installedId": installed_id,
-        "intentOrder": intent_order,
-        "installedRevision": row_revision,
-        "action": "install",
-    });
-    local.insert(installed_id.to_string(), slot);
+    let item = remember_install(
+        &mut document,
+        &installed,
+        instance,
+        operation,
+        intent_order,
+        request_hash,
+    )?;
     super::plugin_sync_protocol::write_sync_state_document(
         query,
         state_doc.id,
@@ -533,7 +518,49 @@ where
         true,
     )
     .await?;
-    Ok(Some(installed))
+    Ok(Some(item))
+}
+
+// The public item omits both revision counters. Persist the real revision and
+// the order watermark in the same account CAS before returning that item.
+fn remember_install(
+    document: &mut Value,
+    installed: &super::KindRow,
+    instance: &str,
+    operation: &str,
+    order: i64,
+    hash: &str,
+) -> MysqlResult<Value> {
+    let conflict = || coordination_error("plugin_write_conflict");
+    let revision = super::write_coordination::business_revision(&installed.json)?;
+    let spec = document
+        .get_mut("spec")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(conflict)?;
+    let id = installed.id;
+    let slot = json!({"operationId":operation,"requestHash":hash,"installedId":id,
+        "intentOrder":order,"installedRevision":revision,"action":"install"});
+    for (field, value) in [("localIntentOrders", json!(order)), ("localIntents", slot)] {
+        let local = spec
+            .entry(field)
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or_else(conflict)?
+            .entry(instance)
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or_else(conflict)?;
+        if field == "localIntentOrders"
+            && let Some(previous) = local.get(&id.to_string())
+        {
+            let previous = previous.as_i64().filter(|n| *n >= 0).ok_or_else(conflict)?;
+            if order <= previous {
+                return Err(coordination_error("INTENT_SUPERSEDED"));
+            }
+        }
+        local.insert(id.to_string(), value);
+    }
+    kind_to_item(installed).ok_or_else(conflict)
 }
 
 /// `_guard_existing_intent` for `action="install"`: resolve the owned
@@ -544,13 +571,12 @@ async fn guard_existing_intent<Q: MysqlQuery>(
     instance: &str,
     plugin_id: i64,
     order: i64,
-    advance: bool,
 ) -> MysqlResult<()> {
     let installed = find_installed(query, user_id, plugin_id).await?;
     let Some(installed) = installed else {
         return Ok(());
     };
-    guard_intent_order(query, user_id, instance, installed.id, order, advance).await
+    guard_intent_order(query, user_id, instance, installed.id, order).await
 }
 
 /// `_guard_intent_order`.
@@ -560,7 +586,6 @@ async fn guard_intent_order<Q: MysqlQuery>(
     instance: &str,
     installed_id: i64,
     order: i64,
-    advance: bool,
 ) -> MysqlResult<()> {
     let state = lock_plugin_sync_state(query, user_id).await?;
     let orders = state
@@ -586,37 +611,7 @@ async fn guard_intent_order<Q: MysqlQuery>(
     if order <= previous {
         return Err(coordination_error("INTENT_SUPERSEDED"));
     }
-    if !advance {
-        return Ok(());
-    }
-    let mut document = state.json.clone();
-    let root = document
-        .as_object_mut()
-        .ok_or_else(|| coordination_error("plugin_write_conflict"))?;
-    let spec = root
-        .entry("spec".to_string())
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| coordination_error("plugin_write_conflict"))?;
-    let orders = spec
-        .entry("localIntentOrders".to_string())
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| coordination_error("plugin_write_conflict"))?;
-    let local = orders
-        .entry(instance.to_string())
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| coordination_error("plugin_write_conflict"))?;
-    local.insert(installed_id.to_string(), Value::from(order));
-    super::plugin_sync_protocol::write_sync_state_document(
-        query,
-        state.id,
-        user_id,
-        &crate::json_compat::python_json_value(&document),
-        true,
-    )
-    .await
+    Ok(())
 }
 
 /// `plugin_marketplace_service._find_installed`: the owned installation for a
@@ -628,8 +623,10 @@ async fn find_installed<Q: MysqlQuery>(
 ) -> MysqlResult<Option<InstalledKindRow>> {
     let rows: Vec<InstalledKindRow> = query
         .fetch_all(
-            INSTALLED_KINDS_QUERY.replace("{cols}", KIND_COLUMNS),
-            (user_id,),
+            INSTALLED_KINDS_QUERY
+                .replace("{cols}", KIND_COLUMNS)
+                .replacen('?', &user_id.to_string(), 1),
+            (),
         )
         .await?;
     let mut selected: Option<InstalledKindRow> = None;
@@ -668,7 +665,7 @@ fn plugin_id_of(json: &Value) -> Option<i64> {
 }
 
 /// `plugin_marketplace_service.install(commit=...)` without the reconcile step
-/// (callers own reconcile). Returns the `InstalledPlugin` model document.
+/// (callers own reconcile). Keep internal revisions until the intent is recorded.
 async fn install_on<Q, R>(
     query: &mut Q,
     resolvers: &crate::permissions::EntityResolvers<R>,
@@ -676,7 +673,7 @@ async fn install_on<Q, R>(
     plugin_id: i64,
     release_id: Option<i64>,
     _restore_deleted: bool,
-) -> MysqlResult<Value>
+) -> MysqlResult<super::KindRow>
 where
     Q: MysqlQuery + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
@@ -714,11 +711,10 @@ where
                 .await?;
             let updated = updated.ok_or_else(|| coordination_error("plugin_write_conflict"))?;
             let json = updated.json.0.to_value();
-            Ok(kind_to_item(&super::KindRow {
+            Ok(super::KindRow {
                 id: updated.id,
                 json,
             })
-            .unwrap_or(Value::Null))
         }
         None => {
             let serialized = crate::json_compat::python_json_value(&payload);
@@ -728,11 +724,10 @@ where
                     (user_id, name.as_str(), serialized.as_str()),
                 )
                 .await?;
-            Ok(kind_to_item(&super::KindRow {
+            Ok(super::KindRow {
                 id: execution.last_insert_id as i64,
                 json: payload,
             })
-            .unwrap_or(Value::Null))
         }
     }
 }
@@ -744,8 +739,10 @@ async fn plugin_row<Q: MysqlQuery>(
 ) -> MysqlResult<Option<PluginRow>> {
     query
         .fetch_optional(
-            PLUGIN_BY_ID_QUERY.replace("{cols}", PLUGIN_COLUMNS),
-            (plugin_id,),
+            PLUGIN_BY_ID_QUERY
+                .replace("{cols}", PLUGIN_COLUMNS)
+                .replacen('?', &plugin_id.to_string(), 1),
+            (),
         )
         .await
 }
@@ -758,8 +755,11 @@ async fn find_installed_by_name<Q: MysqlQuery>(
 ) -> MysqlResult<Option<InstalledKindRow>> {
     query
         .fetch_optional(
-            INSTALLED_BY_NAME_QUERY.replace("{cols}", KIND_COLUMNS),
-            (user_id, name),
+            INSTALLED_BY_NAME_QUERY
+                .replace("{cols}", KIND_COLUMNS)
+                .replacen('?', &user_id.to_string(), 1)
+                .replacen('?', &super::sql_text::quote(name), 1),
+            (),
         )
         .await
 }
@@ -801,8 +801,10 @@ async fn installable_release<Q: MysqlQuery>(
     }
     let release: Option<PluginReleaseRow> = query
         .fetch_optional(
-            RELEASE_BY_ID_QUERY.replace("{cols}", RELEASE_COLUMNS),
-            (selected_id,),
+            RELEASE_BY_ID_QUERY
+                .replace("{cols}", RELEASE_COLUMNS)
+                .replacen('?', &selected_id.to_string(), 1),
+            (),
         )
         .await?;
     match release {
@@ -850,10 +852,11 @@ fn installed_release_payload(
 
 /// `_installed_payload`.
 fn installed_payload(plugin: &PluginRow, release: &PluginReleaseRow) -> Value {
-    let components = super::auto_update::components_with_manifest_account_auth(
+    let mut components = super::auto_update::components_with_manifest_account_auth(
         &release.scan_report_json.0.to_value(),
         &release.manifest_json.0.to_value(),
     );
+    legacy::order_connector_auth(&mut components);
     json!({
         "apiVersion": "agent.wecode.io/v1",
         "kind": "InstalledPlugin",
@@ -898,61 +901,9 @@ fn installed_payload(plugin: &PluginRow, release: &PluginReleaseRow) -> Value {
     })
 }
 
-/// The legacy branch: `install(commit=True)` then `enrich_installed_list`.
-///
-/// The recorded assignment only exercises the local branch; this branch keeps
-/// the source contract for callers that install to their account without the
-/// local intent protocol.
-async fn legacy_install(
-    state: &PluginState,
-    user: &auth::InstalledPluginsUser,
-    marketplace_id: i64,
-    params: &InstallParams,
-) -> Result<HttpResponse<Value>, FastApiError> {
-    let user_id = user.id;
-    let mysql = state.mysql.clone();
-    let redis = state.redis.clone();
-    let resolvers = state.entity_resolvers.clone();
-    let release_id = params.release_id;
-    let restore_deleted = params.restore_deleted;
-    let plugin = mysql
-        .with_transaction_options(
-            MysqlTransactionOptions::default()
-                .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
-            async |tx| {
-                let mut query = &mut *tx;
-                super::catalog_reconcile::reconcile_installed_catalog_refs(
-                    &mut query,
-                    redis.as_ref(),
-                    &resolvers,
-                    user_id,
-                    None,
-                )
-                .await?;
-                install_on(
-                    &mut query,
-                    &resolvers,
-                    user_id,
-                    marketplace_id,
-                    release_id,
-                    restore_deleted,
-                )
-                .await
-            },
-        )
-        .await
-        .map_err(map_install_error)?;
-    // `enrich_installed_list` adds device status; the recorded local response
-    // has `sync: null`, and the account branch returns the enriched item.
-    let mut items = vec![plugin];
-    super::enrich_installed_list(&state.mysql, &mut items, params.device_id.as_deref())
-        .await
-        .map_err(map_install_error)?;
-    let enriched = items.pop().unwrap_or(Value::Null);
-    Ok(HttpResponse::new(
-        json!({"plugin": enriched, "sync": Value::Null}),
-    ))
-}
+#[path = "marketplace_legacy.rs"]
+mod legacy;
+use legacy::legacy_install;
 
 /// `hashlib.sha256(json.dumps({action,target,payload,intentOrder}, sort_keys=True,
 /// separators=(",", ":")).encode()).hexdigest()`.
@@ -987,26 +938,37 @@ fn map_local_error(error: MysqlError) -> FastApiError {
     if let MysqlError::InvalidQuery { reason } = &error
         && matches!(
             reason.as_str(),
-            "INTENT_SUPERSEDED" | "IDEMPOTENCY_CONFLICT" | "plugin_write_conflict"
+            "INTENT_SUPERSEDED"
+                | "IDEMPOTENCY_CONFLICT"
+                | "plugin_write_conflict"
+                | "LOCAL_SYNC_DISABLED"
         )
     {
         return FastApiError::detail(StatusCode::CONFLICT, reason);
     }
-    http_error(error)
+    install_rejection(&error).unwrap_or_else(|| http_error(error))
 }
 
-/// The legacy branch's rejections are the source's `HTTPException` statuses.
-fn map_install_error(error: MysqlError) -> FastApiError {
-    if let MysqlError::InvalidQuery { reason } = &error {
-        let status = match reason.as_str() {
-            "MARKETPLACE_PLUGIN_NOT_FOUND" | "INSTALLABLE_RELEASE_NOT_FOUND" => {
-                Some(StatusCode::NOT_FOUND)
-            }
-            _ => None,
+fn install_rejection(error: &MysqlError) -> Option<FastApiError> {
+    if let MysqlError::InvalidQuery { reason } = error
+        && matches!(
+            reason.as_str(),
+            "MARKETPLACE_PLUGIN_NOT_FOUND" | "INSTALLABLE_RELEASE_NOT_FOUND"
+        )
+    {
+        let detail = if reason == "MARKETPLACE_PLUGIN_NOT_FOUND" {
+            "Marketplace plugin not found"
+        } else {
+            "Installable release not found"
         };
-        if let Some(status) = status {
-            return FastApiError::detail(status, reason);
-        }
+        return Some(FastApiError::detail(StatusCode::NOT_FOUND, detail));
+    }
+    None
+}
+
+fn map_install_error(error: MysqlError) -> FastApiError {
+    if let Some(rejection) = install_rejection(&error) {
+        return rejection;
     }
     if super::write_coordination::is_plugin_write_error(&error) {
         return http_error(error);

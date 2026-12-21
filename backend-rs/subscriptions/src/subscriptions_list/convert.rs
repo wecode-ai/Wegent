@@ -22,21 +22,21 @@ const MIN_INTERVAL_MINUTES: i64 = 15;
 /// conversion reads.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-struct SubscriptionJson {
-    spec: Option<SubscriptionSpecJson>,
+pub(crate) struct SubscriptionJson {
+    pub(crate) spec: Option<SubscriptionSpecJson>,
 }
 
 /// `spec` block of the subscription CRD.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-struct SubscriptionSpecJson {
+pub(crate) struct SubscriptionSpecJson {
     #[serde(rename = "displayName")]
-    display_name: Option<String>,
-    description: Option<String>,
+    pub(crate) display_name: Option<String>,
+    pub(crate) description: Option<String>,
     #[serde(rename = "taskType")]
-    task_type: Option<String>,
+    pub(crate) task_type: Option<String>,
     #[serde(rename = "visibility")]
-    visibility: Option<String>,
+    pub(crate) visibility: Option<String>,
     trigger: Option<Value>,
     #[serde(rename = "teamRef")]
     team_ref: Option<Value>,
@@ -110,7 +110,7 @@ pub(crate) struct SubscriptionItem {
     knowledge_base_refs: Option<Value>,
     notification_webhooks: Value,
     skill_refs: Option<Value>,
-    market_whitelist_user_ids: Vec<i64>,
+    market_whitelist_user_ids: Option<Vec<i64>>,
     pub(crate) id: i32,
     code_wiki_id: Option<i64>,
     user_id: i32,
@@ -251,7 +251,7 @@ pub(crate) fn convert_to_subscription_in_db(
             .clone()
             .unwrap_or_else(|| Value::Null),
         skill_refs: spec.skill_refs.clone(),
-        market_whitelist_user_ids,
+        market_whitelist_user_ids: Some(market_whitelist_user_ids),
         id: row.id,
         code_wiki_id: spec
             .code_wiki_ref
@@ -291,6 +291,42 @@ pub(crate) fn convert_to_subscription_in_db(
         is_expired,
         created_at: pydantic_datetime(row.created_at),
         updated_at: pydantic_datetime(row.updated_at),
+    }
+}
+
+/// The follow service builds SubscriptionInDB from a smaller field set than
+/// the owner's listing. Preserve the schema defaults for omitted fields.
+pub(crate) fn followed_subscription(
+    row: &KindRow,
+    repo: RepoFields,
+    followers_count: i64,
+    is_following: bool,
+    owner_username: Option<String>,
+) -> SubscriptionItem {
+    SubscriptionItem {
+        git_repo: repo.git_repo,
+        git_repo_id: repo.git_repo_id,
+        git_domain: repo.git_domain,
+        branch_name: repo.branch_name,
+        followers_count,
+        is_following,
+        owner_username,
+        notification_webhooks: Value::Null,
+        skill_refs: None,
+        market_whitelist_user_ids: None,
+        code_wiki_id: None,
+        last_execution_message: None,
+        is_rental: false,
+        source_subscription_id: None,
+        source_subscription_name: None,
+        source_subscription_display_name: None,
+        source_owner_username: None,
+        rental_count: 0,
+        trigger_config_valid: true,
+        trigger_config_error: None,
+        expires_at: None,
+        is_expired: false,
+        ..convert_to_subscription_in_db(row, &HashMap::new())
     }
 }
 

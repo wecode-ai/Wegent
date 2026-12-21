@@ -290,7 +290,6 @@ ENV MYSQL_PORT=3306
 ENV MYSQL_DATA_DIR=/app/data/mysql
 
 # Hybrid Backend configuration
-ENV WEGENT_RS_ROUTES_FILE=/app/backend-rs/config/routes.toml
 ENV WEGENT_BACKEND_RS_ENV_FILE=/app/backend/.env.example
 ENV WEGENT_PYTHON_UPSTREAM_PORT=8004
 ENV LOG_DIR=/app/data/logs/backend

@@ -6,9 +6,7 @@
 //! `Image.py:thumbnail`'s size rounding, `libImaging/Resample.c`'s coefficient
 //! precomputation and 8-bit two-pass convolution, and `libImaging/Reduce.c`.
 //!
-//! Pillow 13.0.0 runs the horizontal pass first unless the source height is
-//! scaled down more than twice as much as the width; both passes clip their
-//! intermediate to 8 bits, so the pass order is observable in the output.
+//! Pillow 12 runs horizontal first. Both passes quantize to 8 bits, so order matters.
 
 /// `PRECISION_BITS` in `libImaging/Resample.c`.
 const PRECISION_BITS: u32 = 32 - 8 - 2;
@@ -124,10 +122,6 @@ fn sinc(x: f64) -> f64 {
 
 /// The two-pass 8-bit resample: `Resample.c:ImagingResample`.
 ///
-/// Pillow 13.0.0 runs the horizontal pass first unless the source height is
-/// scaled down more than twice as much as the width; in that case the vertical
-/// pass runs first. Both passes clip through `clip8`, so the intermediate
-/// quantization makes the order observable.
 pub(super) fn resample(
     pixels: &[u8],
     width: usize,
@@ -149,7 +143,7 @@ pub(super) fn resample(
 
 /// `Resample.c:ImagingResample` with a source `box`: the horizontal and
 /// vertical coefficient sets are precomputed for the box, and the pass order
-/// follows Pillow 13.0.0.
+/// follows Pillow 12.0.0.
 pub(super) fn resample_box(
     pixels: &[u8],
     width: usize,
@@ -170,46 +164,17 @@ pub(super) fn resample_box(
     let horizontal_taps = need_horizontal.then(|| precompute_box(width, box_x0, box_x1, out_width));
     let vertical_taps = need_vertical.then(|| precompute_box(height, box_y0, box_y1, out_height));
 
-    if horizontal_first(width, height, out_width, out_height) {
-        let (intermediate, intermediate_width) = match horizontal_taps {
-            Some(taps) => {
-                let resampled = resample_horizontal(pixels, width, height, channels, &taps);
-                (resampled, out_width)
-            }
-            None => (pixels.to_vec(), width),
-        };
-        match vertical_taps {
-            Some(taps) => resample_vertical(&intermediate, intermediate_width, channels, &taps),
-            None => intermediate,
+    let (intermediate, intermediate_width) = match horizontal_taps {
+        Some(taps) => {
+            let resampled = resample_horizontal(pixels, width, height, channels, &taps);
+            (resampled, out_width)
         }
-    } else {
-        let (intermediate, intermediate_width, intermediate_height) = match vertical_taps {
-            Some(taps) => {
-                let resampled = resample_vertical(pixels, width, channels, &taps);
-                (resampled, width, out_height)
-            }
-            None => (pixels.to_vec(), width, height),
-        };
-        match horizontal_taps {
-            Some(taps) => resample_horizontal(
-                &intermediate,
-                intermediate_width,
-                intermediate_height,
-                channels,
-                &taps,
-            ),
-            None => intermediate,
-        }
+        None => (pixels.to_vec(), width),
+    };
+    match vertical_taps {
+        Some(taps) => resample_vertical(&intermediate, intermediate_width, channels, &taps),
+        None => intermediate,
     }
-}
-
-/// `Resample.c:ImagingResample`'s pass order (Pillow 13.0.0): "If height is
-/// being scaled down more than twice the amount the width is, run the vertical
-/// pass first, to make the horizontal pass faster."
-fn horizontal_first(width: usize, height: usize, out_width: usize, out_height: usize) -> bool {
-    let height_drop = height as i64 - out_height as i64;
-    let width_drop = width as i64 - out_width as i64;
-    !(height_drop > 0 && height_drop > width_drop * 2)
 }
 
 /// `Resample.c:ResampleHorizontal`: resample every source row into the output
@@ -336,10 +301,7 @@ mod tests {
     }
 
     #[test]
-    fn the_resample_pass_order_follows_pillow_13() {
-        // `Resample.c` (13.0.0): a height scaled down more than twice as much
-        // as the width runs the vertical pass first, so the 8-bit intermediate
-        // quantization differs from the horizontal-first result.
+    fn the_resample_pass_order_follows_pillow_12() {
         fn pixels(width: usize, height: usize) -> Vec<u8> {
             let mut data = Vec::with_capacity(width * height * 3);
             for y in 0..height {
@@ -362,11 +324,9 @@ mod tests {
         let resized = resample(&wide, 30, 12, 15, 6, 3);
         assert_eq!(fnv1a(&resized), 0xd891_f802_7597_8eec);
 
-        // 12x30 -> 6x15: the height drop (15) exceeds twice the width drop
-        // (6), so Pillow 13 runs the vertical pass first. Pillow 12.3.0, which
-        // always ran horizontal first, produces 0x6ae6_3107_8cbf_ceeb here.
+        // A tall portrait also runs horizontal first on Pillow 12.
         let tall = pixels(12, 30);
         let resized = resample(&tall, 12, 30, 6, 15, 3);
-        assert_eq!(fnv1a(&resized), 0x4b55_ba17_2ecc_6399);
+        assert_eq!(fnv1a(&resized), 0x6ae6_3107_8cbf_ceeb);
     }
 }
