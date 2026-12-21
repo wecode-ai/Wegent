@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
-import { ADMIN_USER } from '../../config/test-users'
+import { ADMIN_USER, REGULAR_USER } from '../../config/test-users'
 import { createApiClient } from '../../utils/api-client'
 import { scopedMockUrl } from '../../utils/mock-scope'
 
@@ -14,6 +14,26 @@ async function mediaTestHeaders(request: APIRequestContext) {
   return { Authorization: `Bearer ${token}` }
 }
 
+async function createMediaModel(
+  request: APIRequestContext,
+  headers: Record<string, string>,
+  cleanup: string[],
+  name: string,
+  spec: Record<string, unknown>
+) {
+  const response = await request.post(`${resources}/models`, {
+    headers,
+    data: {
+      apiVersion: 'agent.wecode.io/v1',
+      kind: 'Model',
+      metadata: { name, namespace: 'default' },
+      spec,
+    },
+  })
+  expect(response.ok(), await response.text()).toBe(true)
+  cleanup.unshift(`${resources}/models/${name}`)
+}
+
 async function createMediaAgent(
   request: APIRequestContext,
   type: 'image' | 'video',
@@ -22,19 +42,8 @@ async function createMediaAgent(
   pipeline?: { models: readonly [string, string]; baseUrl: string }
 ) {
   const name = `e2e-responses-${type}-${crypto.randomUUID().slice(0, 8)}`
-  const createModel = async (modelName: string, spec: Record<string, unknown>) => {
-    const response = await request.post(`${resources}/models`, {
-      headers,
-      data: {
-        apiVersion: 'agent.wecode.io/v1',
-        kind: 'Model',
-        metadata: { name: modelName, namespace: 'default' },
-        spec,
-      },
-    })
-    expect(response.ok(), await response.text()).toBe(true)
-    cleanup.unshift(`${resources}/models/${modelName}`)
-  }
+  const createModel = (modelName: string, spec: Record<string, unknown>) =>
+    createMediaModel(request, headers, cleanup, modelName, spec)
 
   const createBot = async (name: string, modelId: string) => {
     await createModel(name, {
@@ -92,6 +101,90 @@ async function createMediaAgent(
   cleanup.unshift(`${resources}/teams/${name}`)
   return `default#${name}`
 }
+
+test('lists models for a Shell type and applies the caller whitelist', async ({ request }) => {
+  const cleanup: string[] = []
+  const headers = await mediaTestHeaders(request)
+  const path = '/api/v1/shell-models'
+  const prefix = `e2e-shell-models-${crypto.randomUUID().slice(0, 8)}`
+  const model = (suffix: string, provider: string, fields: Record<string, unknown> = {}) =>
+    createMediaModel(request, headers, cleanup, `${prefix}-${suffix}`, {
+      modelType: 'llm',
+      protocol: provider === 'claude' ? 'anthropic' : 'openai-responses',
+      modelConfig: {
+        env: {
+          model: provider,
+          model_id: 'mock-model',
+          base_url: `${modelServer}/v1`,
+          api_key: 'mock-model-key',
+        },
+      },
+      ...fields,
+    })
+  try {
+    await model('claude', 'claude')
+    await model('allowed', 'openai', {
+      allowedUsersEnabled: true,
+      allowedUsers: [ADMIN_USER.username],
+    })
+    await model('denied', 'openai', {
+      allowedUsersEnabled: true,
+      allowedUsers: [REGULAR_USER.username],
+    })
+    await model('empty', 'openai', { allowedUsersEnabled: true, allowedUsers: [] })
+    await model('disabled', 'openai', { allowedUsers: [REGULAR_USER.username] })
+
+    const unauthenticated = await request.get(path, {
+      params: { shell_type: 'Codex' },
+      timeout: 3_000,
+    })
+    expect(unauthenticated.status()).toBe(401)
+
+    const missing = await request.get(path, {
+      headers,
+      params: { agent: 'default#old-client' },
+      timeout: 3_000,
+    })
+    expect(missing.status()).toBe(400)
+    expect(await missing.json()).toEqual({ detail: 'shell_type is required' })
+
+    const unknown = await request.get(path, {
+      headers,
+      params: { shell_type: 'unknown' },
+      timeout: 3_000,
+    })
+    expect(unknown.status()).toBe(400)
+    expect(await unknown.json()).toEqual({ detail: 'unsupported shell_type' })
+
+    const keyResponse = await request.post('/api/api-keys', {
+      headers,
+      data: { name: `Model catalog E2E ${prefix}` },
+      timeout: 3_000,
+    })
+    expect(keyResponse.status()).toBe(201)
+    const { id: keyId, key } = (await keyResponse.json()) as { id: number; key: string }
+    cleanup.unshift(`/api/api-keys/${keyId}`)
+    const candidates = async (shellType: string) => {
+      const listing = await request.get(path, {
+        headers: { 'X-API-Key': key },
+        params: { shell_type: shellType },
+        timeout: 3_000,
+      })
+      expect(listing.status()).toBe(200)
+      const body = (await listing.json()) as { models: string[] }
+      return body.models.filter(name => name.startsWith(prefix))
+    }
+
+    expect(await candidates('Codex')).toEqual([`${prefix}-allowed`, `${prefix}-disabled`])
+    expect(await candidates('ClaudeCode')).toEqual([
+      `${prefix}-allowed`,
+      `${prefix}-claude`,
+      `${prefix}-disabled`,
+    ])
+  } finally {
+    for (const url of cleanup) await request.delete(url, { headers })
+  }
+})
 
 test('streams generated image blocks through the Responses API', async ({ request }) => {
   const cleanup: string[] = []

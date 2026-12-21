@@ -13,6 +13,7 @@ pub(crate) use feedback::handoff_feedback;
 #[cfg(test)]
 pub(crate) use feedback::triage;
 mod input;
+pub(crate) use input::parse_issue_datetime;
 #[cfg(test)]
 mod mysql_tests;
 mod repository;

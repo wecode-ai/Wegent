@@ -494,6 +494,7 @@
       "types": "./src/controls/RangeSlider.tsx",
       "import": "./src/controls/RangeSlider.tsx"
     },
+    "./controls/ListPagination": "./src/controls/ListPagination.tsx",
     "./controls/SegmentedControl": {
       "types": "./src/controls/SegmentedControl.tsx",
       "import": "./src/controls/SegmentedControl.tsx"

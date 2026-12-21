@@ -25,7 +25,7 @@ pub async fn archive(
     let storage = ArchiveStorage::from_env()?;
     let context = brz_http_server::Context::current();
     let http = &http.with_context(&context);
-    let (url, key) = storage.generate_upload_url(http, task_id).await?;
+    let (url, key) = storage.generate_upload_url(http, task_id, None).await?;
     let max_size = number("WORKSPACE_ARCHIVE_MAX_SIZE_MB", 2048)?;
     let result = match executor_manager
         .archive_workspace(task_id, &url, executor, namespace, max_size, "executor")

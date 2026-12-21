@@ -1,3 +1,4 @@
+import { Bot, ChevronRight } from 'lucide-react'
 import type { PersonalAssistantAccount } from '@/api/personalAssistantAccount'
 import type { StandInBindingTarget } from '@/api/standIn'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
@@ -11,16 +12,19 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import type { DeviceInfo } from '@/types/api'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 
 type DeviceAssistantControlsProps = {
   services: WorkbenchServices
   userId: number
   backendUrl: string
   devices: DeviceInfo[]
+  locate: (id: string) => (() => void) | undefined
 }
 
-export function DeviceAssistantControls(props: DeviceAssistantControlsProps) {
+export const DeviceAssistantControls = memo(function DeviceAssistantControls(
+  props: DeviceAssistantControlsProps
+) {
   const { services, userId, backendUrl } = props
   const { t } = useTranslation('common')
   const api = services.personalAssistantAccountApi
@@ -69,12 +73,13 @@ export function DeviceAssistantControls(props: DeviceAssistantControlsProps) {
       readAccount={readAccount}
     />
   ) : null
-}
+})
 
 function AccountDeviceAssistantControls({
   services,
   userId,
   devices,
+  locate,
   backendUrl,
   account,
   publishAccount,
@@ -106,6 +111,17 @@ function AccountDeviceAssistantControls({
     () => new Set([localDeviceId, ...available.map(row => row.device_id)].filter(Boolean)),
     [available, localDeviceId]
   )
+  const status = binding?.status
+  const choices = useMemo(() => {
+    if (
+      !status ||
+      status === 'active' ||
+      status === 'activating' ||
+      (status === 'stopped' && target)
+    )
+      return []
+    return [...availableIds].filter(id => status !== 'stopping' || id !== target?.deviceId)
+  }, [status, target, availableIds])
   if (!binding) {
     return instance.error ? (
       <SettingsGroup>
@@ -122,18 +138,68 @@ function AccountDeviceAssistantControls({
     ) : null
   }
   const canStop = target && ['active', 'stopping', 'unavailable'].includes(binding.status)
-  const choices = [...availableIds].filter(
-    id => binding.status !== 'stopping' || id !== target?.deviceId
-  )
   const selectDevice = (deviceId: string) => instance.bind({ userId, deviceId, backendUrl })
-  if (binding.status === 'stopped' && target) {
-    return (
-      <SettingsGroup>
-        <SettingsRow
-          data-testid="stand-in-device-controls"
-          label={t('standIn.instance.device_controls')}
-          description={deviceName(target.deviceId)}
+  const active = binding.status === 'active' && target && !busy
+  const jump = target && locate(target.deviceId)
+  const heading = (
+    <div className="flex flex-wrap items-center gap-2">
+      {t('standIn.instance.device_controls')}
+      {active && (
+        <span
+          role="status"
+          className="inline-flex items-center gap-1.5 text-xs font-normal text-success"
+          data-testid={'stand-in-device-active-' + target.deviceId}
         >
+          <span className="size-1.5 rounded-full bg-success" aria-hidden />
+          {t('workbench.cloud_work_running')}
+        </span>
+      )}
+    </div>
+  )
+  const deviceLabel = target && (
+    <span className="block truncate">
+      {t('workbench.cloud_work_execution_device', { name: deviceName(target.deviceId) })}
+    </span>
+  )
+  const location = jump ? (
+    <Button
+      type="button"
+      variant="unstyled"
+      className="inline-flex max-w-full items-center gap-1 rounded hover:text-text-primary"
+      data-testid="stand-in-device-locate"
+      onClick={jump}
+    >
+      {deviceLabel}
+      <ChevronRight className="size-3 shrink-0" aria-hidden />
+    </Button>
+  ) : (
+    deviceLabel
+  )
+  return (
+    <SettingsGroup className="flex items-center gap-3 divide-y-0 border-focus/15 bg-focus/[0.035] px-4 py-3">
+      <span
+        aria-hidden
+        className="hidden size-10 shrink-0 items-center justify-center rounded-xl border border-border bg-background text-focus md:flex"
+      >
+        <Bot className="size-6" />
+      </span>
+      <SettingsRow
+        data-testid="stand-in-device-controls"
+        label={heading}
+        className="min-w-0 flex-1 gap-3 px-0 py-0 [&>div:last-child]:flex-wrap"
+        description={
+          <>
+            {location}
+            {binding.status === 'stopping' && (
+              <p role="status" data-testid="stand-in-device-stopping">
+                {t(busy ? 'standIn.instance.stopping' : 'standIn.instance.stop_pending')}
+              </p>
+            )}
+            {instance.error && <p role="alert">{instance.error}</p>}
+          </>
+        }
+      >
+        {binding.status === 'stopped' && target ? (
           <div data-testid="stand-in-device-stopped">
             <StandInStoppedRecovery
               key={target.deviceId}
@@ -146,38 +212,13 @@ function AccountDeviceAssistantControls({
               busy={busy}
               onBind={selectDevice}
             />
-            {instance.error && <p role="alert">{instance.error}</p>}
           </div>
-        </SettingsRow>
-      </SettingsGroup>
-    )
-  }
-  const canChoose = binding.status !== 'active' && binding.status !== 'activating'
-  return (
-    <SettingsGroup>
-      <SettingsRow
-        data-testid="stand-in-device-controls"
-        label={t('standIn.instance.device_controls')}
-        description={
-          <>
-            {target && <div>{deviceName(target.deviceId)}</div>}
-            {binding.status === 'active' && target && !busy && (
-              <p role="status" data-testid={`stand-in-device-active-${target.deviceId}`}>
-                {t('standIn.instance.device_active')}
-              </p>
-            )}
-            {binding.status === 'stopping' && (
-              <p role="status" data-testid="stand-in-device-stopping">
-                {t(busy ? 'standIn.instance.stopping' : 'standIn.instance.stop_pending')}
-              </p>
-            )}
-            {instance.error && <p role="alert">{instance.error}</p>}
-          </>
-        }
-      >
+        ) : null}
         {canStop && (
           <Button
             variant="outline"
+            size="sm"
+            className="h-auto whitespace-normal border-destructive/20 text-destructive hover:bg-destructive/5 hover:text-destructive"
             data-testid="stand-in-instance-stop"
             disabled={busy}
             onClick={() => setConfirmation({ target, version: binding.version })}
@@ -189,26 +230,25 @@ function AccountDeviceAssistantControls({
             )}
           </Button>
         )}
-        {canChoose &&
-          choices.map(id => (
-            <Button
-              key={id}
-              variant="outline"
-              data-testid={`stand-in-instance-bind-${userId}-${id}`}
-              disabled={busy}
-              onClick={() => {
-                void selectDevice(id).catch(cause => {
-                  console.warn('[Wework] Failed to select the assistant execution device', {
-                    code: cause instanceof Error ? cause.name : 'unknown',
-                  })
+        {choices.map(id => (
+          <Button
+            key={id}
+            variant="outline"
+            data-testid={`stand-in-instance-bind-${userId}-${id}`}
+            disabled={busy}
+            onClick={() => {
+              void selectDevice(id).catch(cause => {
+                console.warn('[Wework] Failed to select the assistant execution device', {
+                  code: cause instanceof Error ? cause.name : 'unknown',
                 })
-              }}
-            >
-              {id === target?.deviceId
-                ? t('standIn.instance.resume_device')
-                : t('standIn.instance.use_device', { device: deviceName(id) })}
-            </Button>
-          ))}
+              })
+            }}
+          >
+            {id === target?.deviceId
+              ? t('standIn.instance.resume_device')
+              : t('standIn.instance.use_device', { device: deviceName(id) })}
+          </Button>
+        ))}
       </SettingsRow>
       <ConfirmDialog
         open={confirmation !== null}
