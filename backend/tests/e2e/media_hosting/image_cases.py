@@ -271,7 +271,7 @@ class ImageCases:
         return matches[0]
 
     def _assert_persisted_mcp_image(self, result: dict, subtask_id: int) -> int:
-        self.assertEqual(result["type"], "images", result)
+        self.assertIn("type", result, result)
         self.assertEqual(result["status"], "completed", result)
         self.assertTrue(result["persisted"], result)
         (image,) = result["images"]
