@@ -41,7 +41,6 @@ def main() -> None:
     if user_id <= 0:
         raise ValueError("The lease fixture requires a positive user ID")
     name = os.environ.get("WEWORK_E2E_PLUGIN_NAME", "")
-    key = f"wegent:plugin-write:{user_id}:{name}"
     client = Redis.from_url(url, socket_connect_timeout=1, socket_timeout=2)
     if mode in {"user-row", "device-row", "plugin-row"}:
         options = json.loads(os.environ["WEWORK_E2E_PLUGIN_MYSQL"])
@@ -138,10 +137,14 @@ def main() -> None:
             client.close()
             emit("released")
         return
-    if mode not in {"lease", "observe-lease"}:
+    if mode == "observe-device-lock":
+        key = f"device:identity-lock:{user_id}"
+    elif mode in {"lease", "observe-lease"}:
+        if not name or name == "undefined":
+            raise ValueError("The fixture requires a plugin scope")
+        key = f"wegent:plugin-write:{user_id}:{name}"
+    else:
         raise ValueError("Unknown coordination fault")
-    if not name or name == "undefined":
-        raise ValueError("The fixture requires a plugin scope")
     lock = None
     if mode == "lease":
         lock = client.lock(key, timeout=30, blocking_timeout=10, thread_local=False)
@@ -160,6 +163,9 @@ def main() -> None:
                 if stopped.is_set():
                     return
                 if command["command"].startswith(f"SET {key} "):
+                    if mode == "observe-device-lock":
+                        emit("device-lock-attempt")
+                        return
                     emit("contended" if lock is not None else "lease-set")
                 elif lock is None and command["command"] == f"ECHO {key}:pause-barrier":
                     emit("pause-barrier")

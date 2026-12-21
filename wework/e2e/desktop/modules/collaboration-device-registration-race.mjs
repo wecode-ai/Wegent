@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import { CLOUD_DEVICE_ID, commandOutput, redisCliBinary, stopProcessGroup } from './shared.mjs'
 import { until } from './plugin-regression-fixture.mjs'
-import { holdDeviceRegistrationRow } from './plugin-write-lease.mjs'
+import { holdDeviceRegistrationRow, holdPluginCoordinationFault } from './plugin-write-lease.mjs'
 
 export async function verifyCloudRegistrationDeletionRace(cloud, ownerId) {
   const startedAt = Date.now()
@@ -28,6 +27,7 @@ export async function verifyCloudRegistrationDeletionRace(cloud, ownerId) {
       `device:identity-lock:${ownerId}`,
     ]).trim() === '1'
   let rowLock
+  let observer
   let deletion
   try {
     rowLock = await holdDeviceRegistrationRow(cloud, ownerId, recordId)
@@ -41,6 +41,8 @@ export async function verifyCloudRegistrationDeletionRace(cloud, ownerId) {
       Boolean,
       'Cloud registration did not lock its database-to-online transition'
     )
+    // Observe only attempts made after registration already owns the lease.
+    observer = await holdPluginCoordinationFault(cloud, 'observe-device-lock', ownerId)
     const requestId = `device-delete-race-${process.pid}-${recordId}`
     const response = fetch(
       `${cloud.backendUrl}/api/devices/records/${recordId}?offline_only=true`,
@@ -54,12 +56,7 @@ export async function verifyCloudRegistrationDeletionRace(cloud, ownerId) {
       value => ({ value }),
       error => ({ error })
     )
-    await until(
-      () => readFile(cloud.backendLogPath, 'utf8'),
-      log =>
-        log.split('\n').some(line => line.includes(requestId) && line.includes('request : DELETE')),
-      'The competing deletion never reached the real Python handler'
-    )
+    await observer.waitFor('device-lock-attempt', 3000)
     // This negative observation window proves removal cannot finish while registration is held.
     const completedWhileHeld = await Promise.race([
       deletion.then(() => true),
@@ -95,7 +92,6 @@ export async function verifyCloudRegistrationDeletionRace(cloud, ownerId) {
       `[desktop-e2e] PASS device-cleanup-cloud-race: held registration, concurrent removal rejected, active online record preserved; durationMs=${Date.now() - startedAt}`
     )
   } finally {
-    await rowLock?.release()
-    if (deletion) await deletion
+    await Promise.all([rowLock?.release(), observer?.release(), deletion])
   }
 }
