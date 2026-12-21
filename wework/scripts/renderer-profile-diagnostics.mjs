@@ -9,6 +9,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import {
   collectRendererHotspots,
   resolveRendererSingleTaskHotspots,
+  summarizeTurnTiming,
 } from './renderer-profile-turns.mjs'
 import { withTimeout } from '../e2e/desktop/modules/shared.mjs'
 
@@ -269,6 +270,7 @@ export function summarizeRendererPhaseTrace(formatted, phase) {
       atUs: mark.ts,
       task: task ?? null,
       ...(task && {
+        timing: summarizeTurnTiming(task, mark),
         threadCpu: threadCpuLowerBounds(events, { start: task.ts, end: task.ts + task.dur }),
       }),
     }

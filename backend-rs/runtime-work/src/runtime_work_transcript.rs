@@ -66,6 +66,7 @@ pub(crate) struct TranscriptServices<'a> {
     pub(crate) state: &'a RuntimeWorkState,
     pub(crate) mysql: RequestMysql<'a>,
     redis: Option<RequestRedis<'a>>,
+    im_question: bool,
 }
 
 impl<'a> ContextBinding<'a, RuntimeWorkState> for TranscriptServices<'a> {
@@ -73,6 +74,7 @@ impl<'a> ContextBinding<'a, RuntimeWorkState> for TranscriptServices<'a> {
         TranscriptServices {
             state,
             mysql: state.devices.mysql.with_ctx(context),
+            im_question: false,
             redis: state
                 .devices
                 .redis
@@ -124,7 +126,15 @@ pub fn require_personal_control(
     ))
 }
 
-/// Read an owned task for IM using the same authorized device route, chunk
+/// Only server-side callers can select the purpose of an owned task read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TranscriptPurpose {
+    Continuation,
+    /// Recheck a pending business question delivered to the verified IM sender.
+    ImQuestion,
+}
+
+/// Read an owned task using the same authorized device route, chunk
 /// assembly, digest and size checks as the transcript endpoint. No project
 /// session or cross-account address is accepted here.
 pub async fn owned_transcript(
@@ -132,10 +142,12 @@ pub async fn owned_transcript(
     user_id: i32,
     device_id: &str,
     task_id: &str,
-    identity_only: bool,
+    purpose: TranscriptPurpose,
 ) -> Result<crate::OwnedTranscript, FastApiError> {
     let context = Context::current();
-    let services = TranscriptServices::bind(state, &context);
+    let mut services = TranscriptServices::bind(state, &context);
+    services.im_question = purpose == TranscriptPurpose::ImQuestion;
+    let identity_only = purpose == TranscriptPurpose::Continuation;
     let mut request =
         TranscriptRequest::validated(&serde_json::json!({"deviceId":device_id,"taskId":task_id}))?;
     if identity_only {
@@ -352,7 +364,7 @@ async fn read_packet(
     if identity_only {
         payload["identityOnly"] = Value::Bool(true);
     }
-    let allow_app_device_task_reading = request.project_session.is_some();
+    let allow_app_device_task_reading = services.im_question || request.project_session.is_some();
     let result = call_transcript_rpc(
         services,
         rpc_user_id,

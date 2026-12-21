@@ -881,8 +881,8 @@ class LoopItemService:
             apply_project_workflow=can_edit,
             notify_creator=can_edit,
         )
+        # The caller commits the Issue and its reporter-scoped receipt together.
         item.metadata_json = {**item.metadata_json, "feedback_report_id": report_id}
-        db.commit()
         return item
 
     def _create(
@@ -1894,6 +1894,8 @@ class LoopItemService:
         display_name: str,
         content_type: str,
         source: BinaryIO,
+        *,
+        before_commit: Callable[[], None],
     ) -> LoopItemAttachment:
         metadata = item.metadata_json if isinstance(item.metadata_json, dict) else {}
         if item.created_by_user_id != user_id or not metadata.get("feedback_report_id"):
@@ -1912,6 +1914,7 @@ class LoopItemService:
             content_type,
             source,
             settings.WEWORK_FEEDBACK_MAX_BUNDLE_SIZE_MB,
+            before_commit=before_commit,
         )
 
     @staticmethod
@@ -1925,11 +1928,17 @@ class LoopItemService:
         source: BinaryIO,
         max_size_mb: int,
         metadata: dict[str, Any] | None = None,
+        *,
+        before_commit: Callable[[], None] | None = None,
     ) -> LoopItemAttachment:
 
         attachment_id = str(uuid.uuid4())
         prefix = f"projects/{project.public_id}/" if project else ""
-        object_key = f"{prefix}loop-items/{item.id}/attachments/{attachment_id}"
+        item_id = item.id
+        object_key = f"{prefix}loop-items/{item_id}/attachments/{attachment_id}"
+        if before_commit is not None:
+            # Feedback has finished reading permissions and the storage target.
+            db.commit()
         digest = hashlib.sha256()
         length = 0
         with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024) as staged:
@@ -1954,7 +1963,7 @@ class LoopItemService:
 
         attachment = LoopItemAttachment(
             id=attachment_id,
-            loop_item_id=item.id,
+            loop_item_id=item_id,
             display_name=display_name[:255],
             object_key=object_key,
             content_type=content_type,
@@ -1964,14 +1973,16 @@ class LoopItemService:
             metadata_json=metadata,
         )
         try:
+            if before_commit is not None:
+                before_commit()
             db.add(attachment)
             db.commit()
-            db.refresh(attachment)
-            return attachment
         except Exception:
             db.rollback()
             delivery_storage.remove_objects([object_key])
             raise
+        db.refresh(attachment)
+        return attachment
 
     def attachment_access_url(
         self, db: Session, attachment_id: str, user_id: int
