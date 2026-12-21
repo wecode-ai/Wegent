@@ -17,7 +17,7 @@ pub mod attachment_block;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Duration, Utc};
-use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode};
+use jsonwebtoken::Algorithm;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -76,17 +76,37 @@ pub fn generate_public_attachment_token(
     expires: Duration,
     now: DateTime<Utc>,
 ) -> anyhow::Result<String> {
+    sign_attachment_token(config, attachment_id, expires, now, random_nonce())
+}
+
+/// Sign a fresh, caller-generated download nonce with the usual attachment scope.
+pub fn sign_attachment_token(
+    config: &AuthConfig,
+    attachment_id: i64,
+    expires: Duration,
+    now: DateTime<Utc>,
+    nonce: String,
+) -> anyhow::Result<String> {
+    anyhow::ensure!(
+        nonce.len() == 22
+            && nonce
+                .bytes()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-' || ch == b'_'),
+        "invalid attachment nonce"
+    );
     let claims = PublicAttachmentClaims {
         attachment_id,
         purpose: PUBLIC_ATTACHMENT_PURPOSE,
-        nonce: random_nonce(),
+        nonce,
         iat: now.timestamp(),
         exp: (now + expires).timestamp(),
     };
-    let header = Header::new(algorithm(config));
-    let key = EncodingKey::from_secret(config.jwt_key.as_bytes());
-    jsonwebtoken::encode(&header, &claims, &key)
-        .map_err(|error| anyhow::anyhow!("public attachment token failed to sign: {error}"))
+    wegent_identity::wework_auth_tokens::sign_ordered_jwt(
+        &config.jwt_key,
+        &config.algorithm,
+        &serde_json::to_string(&claims)?,
+    )
+    .map_err(|_| anyhow::anyhow!("public attachment token failed to sign"))
 }
 
 /// `build_public_attachment_download_url`: the scoped token as a query
@@ -135,16 +155,12 @@ impl ShareClaims {
 /// key rotation). `exp` is validated when present (python-jose default) and
 /// no audience is required. Returns the verified `attachment_id`.
 pub fn verify_public_share_token(config: &AuthConfig, token: &str) -> Option<i64> {
-    let mut validation = Validation::new(algorithm(config));
-    // python-jose: `verify_aud` passes when the claim is absent; the token
-    // carries no audience, so no audience is required.
-    validation.validate_aud = false;
-    // `exp`/`iat`/`nbf` are validated only when present in the source.
-    validation.required_spec_claims.clear();
-    let key = DecodingKey::from_secret(config.jwt_key.as_bytes());
-    decode::<ShareClaims>(token, &key, &validation)
-        .ok()
-        .and_then(|token| token.claims.verified_attachment_id())
+    wegent_identity::jwt_compat::decode_jose::<ShareClaims>(
+        token,
+        [config.jwt_key.as_bytes()],
+        algorithm(config),
+    )?
+    .verified_attachment_id()
 }
 
 /// `secrets.token_urlsafe(16)`: 16 random bytes as URL-safe base64
@@ -154,7 +170,7 @@ pub fn verify_public_share_token(config: &AuthConfig, token: &str) -> Option<i64
 /// OS-seeded hasher is the same entropy source the request-id filter uses
 /// (`filters/request_id.rs`). The download verifier only requires the claim
 /// to be present and non-empty.
-fn random_nonce() -> String {
+pub fn random_nonce() -> String {
     static NEXT_NONCE: OnceLock<AtomicU32> = OnceLock::new();
     let counter = NEXT_NONCE
         .get_or_init(|| AtomicU32::new(0))
@@ -221,6 +237,12 @@ mod tests {
                 token_of(&url)
             )
         );
+        assert_eq!(
+            URL_SAFE_NO_PAD
+                .decode(token_of(&url).split('.').next().unwrap())
+                .unwrap(),
+            br#"{"alg":"HS256","typ":"JWT"}"#
+        );
         let claims = claims(token_of(&url));
         assert_eq!(claims["attachment_id"], 1_330_367);
         assert_eq!(claims["purpose"], PUBLIC_ATTACHMENT_PURPOSE);
@@ -280,6 +302,7 @@ mod tests {
 #[cfg(test)]
 mod verification_tests {
     use super::*;
+    use jsonwebtoken::EncodingKey;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn config() -> AuthConfig {
@@ -310,6 +333,15 @@ mod verification_tests {
             "exp": now + 7 * 24 * 60 * 60,
         }));
         assert_eq!(verify_public_share_token(&config(), &token), Some(1287754));
+    }
+
+    #[test]
+    fn rejects_expired_share_links_without_grace_period() {
+        let token = share_token(serde_json::json!({
+            "attachment_id": 1, "purpose": "public_attachment_download", "nonce": "n",
+            "exp": jsonwebtoken::get_current_timestamp()-1
+        }));
+        assert_eq!(verify_public_share_token(&config(), &token), None);
     }
 
     #[test]

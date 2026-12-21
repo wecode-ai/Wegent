@@ -18,7 +18,7 @@ mod streaming_block_index;
 mod terminal_storage;
 
 use brz_mysql::{Json, MysqlResult, MysqlRow};
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 use wegent_backend_rs::task_store::{
     DefaultTaskStore, TaskStore, TaskStoreCreate, assistant_subtasks_by_task_statement,
     order_assistant_subtasks, subtask_column_index,
@@ -275,11 +275,7 @@ async fn responses_mysql_large_json_preserves_message_order_and_owner_filter() {
         http_e2e::assert_http_reads(
             fixture.mysql.clone(),
             store,
-            http_e2e::runtime_config()
-                .with_routes_file(
-                    &Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml"),
-                )
-                .unwrap(),
+            http_e2e::runtime_config(),
             &[42],
             7,
             false,
@@ -303,11 +299,7 @@ async fn responses_mysql_long_conversation_exceeds_prepared_statement_limit() {
         http_e2e::assert_http_reads(
             fixture.mysql.clone(),
             store,
-            http_e2e::runtime_config()
-                .with_routes_file(
-                    &Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml"),
-                )
-                .unwrap(),
+            http_e2e::runtime_config(),
             &[42],
             7,
             true,

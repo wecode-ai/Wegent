@@ -10,8 +10,11 @@ pub mod internal_binary;
 pub mod skill_bindings;
 pub mod skill_download;
 
+mod skill_options;
 mod skills_api;
 
 pub use wegent_capabilities::skills_unified;
 
 mod input;
+mod update;
+pub(crate) use update::invalidate_kind;

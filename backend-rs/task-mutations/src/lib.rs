@@ -16,9 +16,16 @@ mod subtask_edit;
 mod task_mutation_api;
 
 pub use task_mutation_api::delete_task::delete_task;
-pub use task_mutation_api::{TaskUpdateBody, cancel_task, update_task};
+pub use task_mutation_api::{CancelledTaskPublisher, TaskUpdateBody, cancel_task, update_task};
+
+/// Render the Task document for stores using the same CRD as task mutations.
+pub fn dump_task_crd(document: &serde_json::Value) -> String {
+    task_mutation_api::task_crd::dump(document)
+}
 
 pub struct TaskMutationsState {
+    pub socketio_rpc: Option<Arc<wegent_socket_events::socketio_rpc::SocketIoRpc>>,
+    pub cancelled_tasks: std::sync::Weak<dyn CancelledTaskPublisher>,
     pub views: Arc<TaskViewsState>,
     pub executor_manager: ExecutorManager,
     pub user_reader: Arc<dyn UserByIdReader>,

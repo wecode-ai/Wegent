@@ -16,6 +16,7 @@ use wegent_plugin_store::coalesce_plugin_device_rows_resolved;
 
 /// Preserve the device view and marketplace comparison with at most three reads.
 #[tracing::instrument(name = "plugins_installed.enrich", skip_all)]
+#[cfg(test)]
 pub async fn enrich_installed_list<M: Mysql>(
     mysql: &M,
     items: &mut [Value],
@@ -198,4 +199,81 @@ fn marketplace_candidates(
         candidates.push((index, plugin_id));
     }
     candidates
+}
+
+/// A post-commit refresh has one known installation and owner. Keep the
+/// account's Device projection separate from the multi-owner list lookup.
+pub(super) async fn enrich_after_install<M: Mysql>(
+    mysql: &M,
+    user: i64,
+    installed_id: i64,
+    item: &mut Value,
+    device_id: Option<&str>,
+) -> MysqlResult<()> {
+    use crate::plugins_marketplace::db::DEVICE_COLUMNS;
+    use wegent_plugin_store::{PluginDeviceInstallationRow, plugin_device_snapshot};
+
+    let receipts: Vec<PluginDeviceInstallationRow> = mysql
+        .fetch_all(
+            format!(
+                "SELECT {DEVICE_COLUMNS} FROM plugin_device_installations \
+            WHERE plugin_device_installations.installed_kind_id IN ({installed_id}) \
+            ORDER BY plugin_device_installations.device_id"
+            ),
+            (),
+        )
+        .await?;
+    let receipts: Vec<_> = receipts
+        .into_iter()
+        .filter(|r| r.user_id == user)
+        .map(|r| DeviceInstallationRow {
+            installed_kind_id: r.installed_kind_id,
+            user_id: r.user_id,
+            device_id: r.device_id,
+            desired_release_id: r.desired_release_id,
+            actual_release_id: r.actual_release_id,
+            state: r.state,
+            error_code: r.error_code,
+            error_message: r.error_message,
+            attempt_count: r.attempt_count,
+            last_sync_at: r.last_sync_at,
+            updated_at: r.updated_at,
+        })
+        .collect();
+    let mut snapshot = if receipts.is_empty() {
+        DeviceIdentitySnapshot::default()
+    } else {
+        plugin_device_snapshot(&mut &*mysql, user).await?
+    };
+    let coalesced = coalesce_plugin_device_rows_resolved(receipts, |owner, id| {
+        snapshot.resolve_persisted(owner, id)
+    });
+    let items = std::slice::from_mut(item);
+    let matches = append_devices(
+        items,
+        &HashMap::from([(installed_id, 0)]),
+        &coalesced,
+        &mut snapshot,
+        device_id,
+    );
+    let Some((_, plugin_id)) = marketplace_candidates(items, &matches, device_id).pop() else {
+        return Ok(());
+    };
+    #[derive(brz_mysql::FromMysqlRow)]
+    struct Latest {
+        plugins_id: i64,
+        plugins_latest_release_id: i64,
+    }
+    let latest: Vec<Latest> = mysql.fetch_all(
+        format!("SELECT plugins.id AS plugins_id, plugins.latest_release_id AS plugins_latest_release_id \
+            FROM plugins WHERE plugins.id IN ({plugin_id})"), ()
+    ).await?;
+    if let Some(plugin) = latest.iter().find(|p| p.plugins_id == plugin_id)
+        && item["spec"]["releaseId"]
+            .as_i64()
+            .is_some_and(|r| r != plugin.plugins_latest_release_id)
+    {
+        set_install_state(item, "update_available");
+    }
+    Ok(())
 }

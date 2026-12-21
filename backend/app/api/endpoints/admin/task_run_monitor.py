@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.security import get_admin_user
 from app.models.user import User
 from app.schemas.admin_task_runs import TaskRunStatsResponse
@@ -17,7 +18,7 @@ from app.services.task_run_metrics import TaskRunMetricsUnavailable
 router = APIRouter(prefix="/task-runs")
 
 
-@router.get("/stats", response_model=TaskRunStatsResponse)
+@standalone_route(router.get("/stats", response_model=TaskRunStatsResponse))
 def get_admin_task_run_stats(
     hours: int = Query(24, ge=1, le=24 * 30),
     failure_reason_limit: int = Query(10, ge=1, le=50),

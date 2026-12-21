@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.schemas.resource_library import (
@@ -70,7 +71,9 @@ def search_managed_resources(
     )
 
 
-@router.get("/listings/{listing_id}", response_model=ResourceLibraryListing)
+@standalone_route(
+    router.get("/listings/{listing_id}", response_model=ResourceLibraryListing)
+)
 def get_resource_library_listing(
     listing_id: int,
     db: Session = Depends(get_db),
@@ -82,7 +85,11 @@ def get_resource_library_listing(
     )
 
 
-@router.get("/listings/{listing_id}/publication", response_model=ResourceLibraryListing)
+@standalone_route(
+    router.get(
+        "/listings/{listing_id}/publication", response_model=ResourceLibraryListing
+    )
+)
 def get_resource_library_publication(
     listing_id: int,
     db: Session = Depends(get_db),
@@ -96,7 +103,9 @@ def get_resource_library_publication(
     )
 
 
-@router.get("/publications/source", response_model=ResourceLibraryListing)
+@standalone_route(
+    router.get("/publications/source", response_model=ResourceLibraryListing)
+)
 def get_resource_library_publication_by_source(
     resource_type: str = Query(
         ..., pattern="^(agent|skill|model|shell|retriever|template)$"
@@ -116,7 +125,7 @@ def get_resource_library_publication_by_source(
     )
 
 
-@router.post("/listings", response_model=ResourceLibraryListing)
+@standalone_route(router.post("/listings", response_model=ResourceLibraryListing))
 def publish_resource_library_listing(
     request: ResourceLibraryCreateListingRequest,
     db: Session = Depends(get_db),
@@ -128,7 +137,11 @@ def publish_resource_library_listing(
     )
 
 
-@router.put("/listings/{listing_id}/publication", response_model=ResourceLibraryListing)
+@standalone_route(
+    router.put(
+        "/listings/{listing_id}/publication", response_model=ResourceLibraryListing
+    )
+)
 def update_resource_library_publication(
     listing_id: int,
     request: ResourceLibraryPublicationUpdateRequest,
@@ -144,7 +157,9 @@ def update_resource_library_publication(
     )
 
 
-@router.post("/listings/{listing_id}/archive", response_model=ResourceLibraryListing)
+@standalone_route(
+    router.post("/listings/{listing_id}/archive", response_model=ResourceLibraryListing)
+)
 def archive_resource_library_listing(
     listing_id: int,
     db: Session = Depends(get_db),
@@ -159,7 +174,9 @@ def archive_resource_library_listing(
     )
 
 
-@router.post("/listings/{listing_id}/install", response_model=ResourceLibraryInstall)
+@standalone_route(
+    router.post("/listings/{listing_id}/install", response_model=ResourceLibraryInstall)
+)
 def install_resource_library_listing(
     listing_id: int,
     request: ResourceLibraryInstallRequest,
@@ -229,7 +246,11 @@ def bind_agent_to_scope(
     )
 
 
-@router.get("/agents/{agent_id}/bindings", response_model=ResourceLibraryAgentBindings)
+@standalone_route(
+    router.get(
+        "/agents/{agent_id}/bindings", response_model=ResourceLibraryAgentBindings
+    )
+)
 def get_agent_bindings(
     agent_id: int,
     db: Session = Depends(get_db),
@@ -243,7 +264,11 @@ def get_agent_bindings(
     )
 
 
-@router.put("/agents/{agent_id}/bindings", response_model=ResourceLibraryAgentBindings)
+@standalone_route(
+    router.put(
+        "/agents/{agent_id}/bindings", response_model=ResourceLibraryAgentBindings
+    )
+)
 def sync_agent_bindings(
     agent_id: int,
     request: ResourceLibraryAgentBindingsUpdateRequest,
@@ -259,7 +284,9 @@ def sync_agent_bindings(
     )
 
 
-@router.get("/users/me/installs", response_model=ResourceLibraryInstallList)
+@standalone_route(
+    router.get("/users/me/installs", response_model=ResourceLibraryInstallList)
+)
 def list_my_resource_library_installs(
     resource_type: str | None = Query(
         default=None, pattern="^(agent|skill|model|shell|retriever|template)$"
@@ -279,7 +306,9 @@ def list_my_resource_library_installs(
     )
 
 
-@router.get("/groups/installs", response_model=ResourceLibraryInstallList)
+@standalone_route(
+    router.get("/groups/installs", response_model=ResourceLibraryInstallList)
+)
 def list_group_resource_library_installs_batch(
     group_names: str = Query(..., min_length=1, max_length=10000),
     resource_type: str | None = Query(

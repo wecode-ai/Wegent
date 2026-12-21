@@ -24,7 +24,7 @@ use crate::internal_callback::emitter::CreatedTask;
 use crate::internal_callback::publish_emit_in_room_skipping;
 use crate::request_sql::{RouteKey, fetch_optional_as};
 use crate::responses::create::contexts;
-use crate::responses::create::request::{BuildExecutionRequestInput, build_chat_execution_request};
+use crate::responses::create::request::{BuildExecutionRequestInput, build_chat_for_caller};
 use crate::responses::create::team_member_context;
 use crate::responses::create::{resolution, seam, subtask_bot};
 use crate::sql_support::StatementArg;
@@ -49,6 +49,7 @@ pub(crate) struct ChatTurn {
     pub assistant_message_id: i64,
     pub team_id: i64,
     pub bot_ids: Vec<i64>,
+    pub device_bot: Option<Arc<resolution::KindRow>>,
     pub new_session: bool,
     /// Continuations may start a fresh native session when no authenticated
     /// prior session evidence exists.
@@ -120,13 +121,34 @@ pub(crate) async fn after_commit(
     socket_id: &str,
 ) -> Result<(), FastApiError> {
     broadcast_user_message(state, turn, user_id, user_name, socket_id).await?;
+    schedule(state, turn, user_id, None);
+    Ok(())
+}
+
+struct TriggerContext {
+    team: resolution::KindRow,
+    user: crate::user_reader::UserRecord,
+}
+
+/// REST schedules a detached turn only after loading all four ORM entities.
+pub(crate) async fn schedule_device(
+    state: &Arc<AppState>,
+    turn: &ChatTurn,
+    user_id: i64,
+) -> Result<(), FastApiError> {
+    let context = refresh_trigger_context(state, turn, user_id, true).await?;
+    schedule(state, turn, user_id, Some(context));
+    Ok(())
+}
+
+fn schedule(state: &Arc<AppState>, turn: &ChatTurn, user_id: i64, context: Option<TriggerContext>) {
     if turn.assistant_subtask_id == 0 {
-        return Ok(());
+        return;
     }
     let state = Arc::clone(state);
     let turn = turn.clone();
     tokio::spawn(async move {
-        if let Err(error) = trigger_ai(&state, &turn, user_id).await {
+        if let Err(error) = trigger_ai(&state, &turn, user_id, context).await {
             tracing::error!(
                 ?error,
                 task_id = turn.task_id,
@@ -140,7 +162,6 @@ pub(crate) async fn after_commit(
             }
         }
     });
-    Ok(())
 }
 
 async fn finalize_trigger_failure(
@@ -343,17 +364,15 @@ pub(crate) async fn trigger_existing(
     turn: &ChatTurn,
     user_id: i64,
 ) -> Result<(), FastApiError> {
-    trigger_ai(state, turn, user_id).await
+    trigger_ai(state, turn, user_id, None).await
 }
 
-/// `_trigger_ai` + `trigger_ai_response_unified`: build the execution request
-/// and dispatch it with the socket emitter.
-///
-/// `_trigger_ai`'s leading `db.refresh(task)` / `db.refresh(assistant_subtask)`
-/// do not run here: `create_task_and_subtasks` refreshes that pair on the
-/// handler's admitted path before the ACK (`chat_send::handle`), so the
-/// spawned task must not repeat them.
-async fn trigger_ai(state: &AppState, turn: &ChatTurn, user_id: i64) -> Result<(), FastApiError> {
+async fn refresh_trigger_context(
+    state: &AppState,
+    turn: &ChatTurn,
+    user_id: i64,
+    device_rest: bool,
+) -> Result<TriggerContext, FastApiError> {
     // `chat_namespace.py:1237-1240`: `_trigger_ai` refreshes the Task and the
     // Team before the assistant/user reloads; both are custom-mapped
     // resources, so the refresh emits the flat projection
@@ -381,6 +400,16 @@ async fn trigger_ai(state: &AppState, turn: &ChatTurn, user_id: i64) -> Result<(
         return Err(FastApiError::internal());
     };
     let team: resolution::KindRow = team.into();
+    if device_rest {
+        super::chat_send::refresh_subtask_from_writer(
+            state,
+            turn.task_id,
+            turn.assistant_subtask_id,
+        )
+        .await
+        .map_err(dependency)?
+        .ok_or_else(FastApiError::internal)?;
+    }
     // `_trigger_ai`'s `db.refresh(user)` (`chat_namespace.py:1237-1240`); the
     // Task and assistant subtask refreshes already ran in the handler. The
     // recording renders this refresh with the bare entity projection
@@ -393,20 +422,40 @@ async fn trigger_ai(state: &AppState, turn: &ChatTurn, user_id: i64) -> Result<(
         tracing::error!(user_id, "chat:send trigger user row is missing");
         return Err(FastApiError::internal());
     };
-    // `_get_bot_for_subtask`: the subtask's first bot id, else the team's first
-    // member. The builder re-reads the same bot; this row feeds its fallback.
-    let bot = match subtask_bot::bot_by_id(&state.mysql, turn.bot_ids.first().copied())
-        .await
-        .map_err(dependency)?
-    {
-        Some(bot) => bot,
-        None => {
-            tracing::error!(
-                task_id = turn.task_id,
-                "chat:send trigger bot row is missing"
-            );
-            return Err(FastApiError::internal());
-        }
+    Ok(TriggerContext { team, user })
+}
+
+async fn trigger_ai(
+    state: &AppState,
+    turn: &ChatTurn,
+    user_id: i64,
+    context: Option<TriggerContext>,
+) -> Result<(), FastApiError> {
+    let device_rest = context.is_some();
+    let TriggerContext { team, user } = match context {
+        Some(context) => context,
+        None => refresh_trigger_context(state, turn, user_id, false).await?,
+    };
+    // Device REST already resolved the team's first available member.
+    // Leave the fresh subtask Bot lookup to the builder after its attachment reads.
+    let fallback = turn.device_bot.as_deref().filter(|bot| {
+        device_rest && bot.is_active == 1 && turn.bot_ids.first().copied() == Some(bot.id)
+    });
+    let resolved;
+    let bot = if let Some(bot) = fallback {
+        bot
+    } else {
+        resolved = subtask_bot::bot_by_id(&state.mysql, turn.bot_ids.first().copied())
+            .await
+            .map_err(dependency)?
+            .ok_or_else(|| {
+                tracing::error!(
+                    task_id = turn.task_id,
+                    "chat:send trigger bot row is missing"
+                );
+                FastApiError::internal()
+            })?;
+        &resolved
     };
     let (bot_role, team_member_prompt) =
         team_member_context(&team.json.0, &turn.task_json, &bot.name, &bot.namespace);
@@ -421,7 +470,7 @@ async fn trigger_ai(state: &AppState, turn: &ChatTurn, user_id: i64) -> Result<(
         .model_options
         .as_ref()
         .or(persisted_options.as_ref());
-    let mut request = build_chat_execution_request(
+    let mut request = build_chat_for_caller(
         state,
         &BuildExecutionRequestInput {
             user_id,
@@ -432,13 +481,13 @@ async fn trigger_ai(state: &AppState, turn: &ChatTurn, user_id: i64) -> Result<(
             assistant_subtask_id: turn.assistant_subtask_id,
             user_subtask_id: turn.user_subtask_id,
             team: &team,
-            bot: &bot,
+            bot,
             bot_role: &bot_role,
             team_member_prompt: team_member_prompt.as_deref(),
             bot_ids: &turn.bot_ids,
             message: &turn.message,
             reasoning: None,
-            enable_tools: true,
+            enable_tools: !device_rest || turn.options.enable_deep_thinking,
             enable_web_search: turn.options.enable_web_search,
             enable_deep_thinking: turn.options.enable_deep_thinking,
             task_json: &turn.task_json,
@@ -456,7 +505,7 @@ async fn trigger_ai(state: &AppState, turn: &ChatTurn, user_id: i64) -> Result<(
             // `request_preparation.py:751-755`: the frontend client origin
             // injects the web runtime guidance.
             web_runtime_guidance: turn.client_origin == CLIENT_ORIGIN_FRONTEND,
-            subtask_bot_resolved: true,
+            subtask_bot_resolved: fallback.is_none(),
             attachment_ids: &[],
         },
         turn.is_subscription,
@@ -464,12 +513,15 @@ async fn trigger_ai(state: &AppState, turn: &ChatTurn, user_id: i64) -> Result<(
         turn.options.generation.as_ref(),
         model_options,
         turn.created_git_repository.as_ref(),
+        device_rest.then_some(&user),
     )
     .await?;
-    request.device_execution_attempt_id = Some(device_attempt_id(
-        &turn.task_json,
-        turn.assistant_subtask_id,
-    ));
+    // Initial device REST turns use the subtask ID implicitly. Retries have
+    // an explicit attempt ID so late frames cannot settle a newer execution.
+    let attempt = device_attempt_id(&turn.task_json, turn.assistant_subtask_id);
+    if !device_rest || attempt != turn.assistant_subtask_id.to_string() {
+        request.device_execution_attempt_id = Some(attempt);
+    }
     request.enable_clarification = turn.options.enable_clarification;
     if let Some(options) = model_options.and_then(Value::as_object) {
         use crate::responses::create::wework::reasoning_from_model_options;

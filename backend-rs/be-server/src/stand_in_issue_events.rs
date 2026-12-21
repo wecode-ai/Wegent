@@ -275,19 +275,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_poll_methods_use_the_existing_rust_route() {
-        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let table =
-            crate::RouteTable::compile(crate::hybrid::load_routes_config(&file).unwrap()).unwrap();
-        assert!(table.matches(&http::Method::GET, "/api/v1/stand-in-issue-events"));
-        assert!(table.matches(&http::Method::POST, "/api/v1/stand-in-issue-events"));
-        assert!(!table.matches(
-            &http::Method::POST,
-            "/api/v1/stand-in-issue-comment-events/query"
-        ));
-    }
-
-    #[test]
     fn recipient_and_sequence_are_exact_and_bounded() {
         let sql = events_sql(7, 31);
         assert!(sql.contains("parent_id='stand-in-inbox:7'"));

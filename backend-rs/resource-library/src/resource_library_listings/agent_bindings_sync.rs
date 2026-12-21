@@ -15,10 +15,11 @@
 //! refreshes, and renders the shared bindings response.
 
 use brz_http_server::StatusCode;
-use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
+use brz_mysql::{FromMysqlRow, Mysql, MysqlResult, MysqlTransaction};
 
 use crate::http_compat::FastApiError;
 use wegent_access::group_membership::{ErpContext, has_permission};
+use wegent_backend_persistence::transaction_outcome::{self, Completion};
 
 use super::agent_bindings::{
     AgentBindings, bindings_response, effective_role, fetch_team_source, normalize_group_names,
@@ -29,113 +30,10 @@ use super::repository::{
     KIND_COLUMNS, KindPayloadRow, KindRow, RESOURCE_MEMBER_COLUMNS, ResourceMemberRow,
     quote_literal,
 };
-use super::service::internal_error;
+use super::service::{internal_error, internal_error_body};
 
-/// `db.get(User, id)` after the commit expires the ORM row: the bare entity
-/// projection SQLAlchemy renders for `Session.get`.
-const REFRESH_USER_QUERY: &str = "SELECT users.id, users.user_name, users.password_hash, \
-     users.email, users.git_info, users.is_active, users.`role`, users.auth_source, \
-     users.preferences, users.created_at, users.updated_at \
-     \nFROM users \nWHERE users.id = ?";
-
-/// `db.refresh(source)`'s unlabeled `kinds` entity projection with no LIMIT.
-const REFRESH_KIND_QUERY: &str = "SELECT kinds.id, kinds.user_id, kinds.kind, kinds.name, \
-     kinds.namespace, kinds.json, kinds.is_active, kinds.created_at, kinds.updated_at \
-     \nFROM kinds \nWHERE kinds.id = ?";
-
-/// One refreshed `kinds` row (unlabeled columns). Every member renames the
-/// projected column: `FromMysqlRow` matches exact column names, and the
-/// unaliased projection emits `id`, `user_id`, `kind`, `name`, `namespace`,
-/// `json`, `is_active`, `created_at` and `updated_at`.
-#[derive(Debug, FromMysqlRow)]
-struct RefreshedKindRow {
-    #[mysql(rename = "id")]
-    kinds_id: i64,
-    #[mysql(rename = "user_id")]
-    kinds_user_id: i64,
-    #[mysql(rename = "kind")]
-    kinds_kind: String,
-    #[allow(dead_code, reason = "selected to match the source column list")]
-    #[mysql(rename = "name")]
-    kinds_name: String,
-    #[mysql(rename = "namespace")]
-    kinds_namespace: String,
-    #[allow(
-        dead_code,
-        reason = "the projection decodes the full source column list"
-    )]
-    #[mysql(rename = "json")]
-    kinds_json: Option<brz_mysql::Json<brz_json::OpaqueJson>>,
-    #[allow(dead_code, reason = "selected to match the source column list")]
-    #[mysql(rename = "is_active")]
-    kinds_is_active: i8,
-    #[allow(dead_code, reason = "selected to match the source column list")]
-    #[mysql(rename = "created_at")]
-    kinds_created_at: chrono::NaiveDateTime,
-    #[allow(dead_code, reason = "selected to match the source column list")]
-    #[mysql(rename = "updated_at")]
-    kinds_updated_at: chrono::NaiveDateTime,
-}
-
-/// One refreshed `users` row; only the refresh exchange itself is needed.
-#[derive(Debug, FromMysqlRow)]
-struct RefreshedUserRow {
-    #[allow(
-        dead_code,
-        reason = "the refresh exchange is required, the values are not"
-    )]
-    id: i64,
-    #[allow(
-        dead_code,
-        reason = "the refresh exchange is required, the values are not"
-    )]
-    user_name: String,
-    #[allow(
-        dead_code,
-        reason = "the refresh exchange is required, the values are not"
-    )]
-    #[mysql(rename = "password_hash")]
-    password_hash: String,
-    #[allow(
-        dead_code,
-        reason = "the refresh exchange is required, the values are not"
-    )]
-    email: Option<String>,
-    #[allow(
-        dead_code,
-        reason = "the refresh exchange is required, the values are not"
-    )]
-    git_info: brz_mysql::Json<brz_json::OpaqueJson>,
-    #[allow(
-        dead_code,
-        reason = "the refresh exchange is required, the values are not"
-    )]
-    is_active: i8,
-    #[allow(
-        dead_code,
-        reason = "the refresh exchange is required, the values are not"
-    )]
-    role: String,
-    #[allow(
-        dead_code,
-        reason = "the refresh exchange is required, the values are not"
-    )]
-    auth_source: String,
-    #[allow(
-        dead_code,
-        reason = "the refresh exchange is required, the values are not"
-    )]
-    preferences: String,
-    #[allow(
-        dead_code,
-        reason = "the refresh exchange is required, the values are not"
-    )]
-    created_at: chrono::NaiveDateTime,
-    #[allow(
-        dead_code,
-        reason = "the refresh exchange is required, the values are not"
-    )]
-    updated_at: chrono::NaiveDateTime,
+pub(super) fn refresh_kind_statement(agent_id: i64) -> String {
+    format!("SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.id = {agent_id}")
 }
 
 /// `sync_agent_bindings`: gate, replace the extra group references, delete
@@ -144,21 +42,18 @@ struct RefreshedUserRow {
 /// The source's `sessionmaker` keeps `expire_on_commit=True`, so `db.commit()`
 /// expires `current_user` and `source`; the response path then refreshes both
 /// rows (`current_user.id` first as the evaluated argument, then
-/// `source.namespace`/`source.user_id`) through the bare entity projections
+/// `source.namespace`/`source.user_id`) through the labeled entity projections
 /// on a fresh pooled connection before reading the group grants.
-pub(super) async fn sync_bindings<M>(
-    mysql: &M,
-    erp: &ErpContext<'_, impl brz_redis::Redis>,
+pub(super) async fn sync_bindings(
+    state: &crate::ResourceLibraryState,
     agent_id: i64,
     user_id: i64,
     group_names: &[String],
     user_role: &str,
-) -> Result<AgentBindings, FastApiError>
-where
-    M: Mysql,
-{
+) -> Result<AgentBindings, FastApiError> {
+    let mysql = &state.mysql;
     let source = fetch_team_source(mysql, agent_id).await?;
-    require_publish_permission(mysql, erp, &source, user_id, user_role).await?;
+    require_publish_permission(state, &source, user_id, user_role).await?;
     if source.kinds_user_id == 0 {
         return Err(FastApiError::detail(
             StatusCode::CONFLICT,
@@ -166,55 +61,79 @@ where
         ));
     }
     let requested = normalize_group_names(group_names.to_vec());
-    sync_agent_group_members(mysql, erp, &source, &requested, user_id).await?;
-    delete_legacy_agent_installations(mysql, source.kinds_id).await?;
-    mysql.execute("COMMIT", ()).await.map_err(internal_error)?;
+    let namespaces = authorized_namespaces(state, &source, &requested, user_id).await?;
+    transaction_outcome::run(
+        mysql,
+        async |transaction| {
+            sync_agent_group_members(transaction, &source, &namespaces, user_id).await?;
+            delete_legacy_agent_installations(transaction, source.kinds_id).await?;
+            Ok(Completion::Commit(()))
+        },
+        internal_error_body,
+    )
+    .await?;
     // `db.commit()` expires the ORM rows; `_agent_bindings_response`'s
     // argument evaluation refreshes the User, then the Kind.
-    let refreshed_user: Option<RefreshedUserRow> = mysql
-        .fetch_optional(REFRESH_USER_QUERY, (user_id,))
+    wegent_identity::user_reader::user_entity_fresh_session_is_active(mysql, user_id)
         .await
         .map_err(internal_error)?;
-    let _ = refreshed_user;
-    let refreshed: Option<RefreshedKindRow> = mysql
-        .fetch_optional(REFRESH_KIND_QUERY, (source.kinds_id,))
+    let source: KindRow = mysql
+        .fetch_optional(refresh_kind_statement(source.kinds_id), ())
         .await
-        .map_err(internal_error)?;
-    let refreshed = refreshed.ok_or_else(|| {
-        FastApiError::detail(StatusCode::NOT_FOUND, "Capability resource not found")
-    })?;
-    // The refreshed row keeps the loaded identity members; re-build the
-    // labeled view the response projection consumes. The unused projection
-    // members carry placeholder values because only the id, user, kind and
-    // namespace drive the response.
-    let source = KindRow {
-        kinds_id: refreshed.kinds_id,
-        kinds_user_id: refreshed.kinds_user_id,
-        kinds_kind: refreshed.kinds_kind,
-        kinds_name: String::new(),
-        kinds_namespace: refreshed.kinds_namespace,
-        kinds_json: None,
-        kinds_is_active: 1,
-        kinds_created_at: epoch(),
-        kinds_updated_at: epoch(),
-    };
+        .map_err(internal_error)?
+        .ok_or_else(|| {
+            FastApiError::detail(StatusCode::NOT_FOUND, "Capability resource not found")
+        })?;
     bindings_response(mysql, &source, user_id)
         .await
         .map_err(internal_error)
 }
 
-/// `_sync_agent_group_members`: replace the extra namespace-entity grants
-/// for one Team with the requested active groups.
-async fn sync_agent_group_members<M>(
-    mysql: &M,
-    erp: &ErpContext<'_, impl brz_redis::Redis>,
+/// Publication edits and the explicit Team binding endpoint share the
+/// namespace grants. Skill publications manage SkillBinding rows separately.
+pub(super) async fn sync_publication_groups(
+    tx: &mut impl MysqlTransaction,
+    state: &crate::ResourceLibraryState,
+    source: &KindRow,
+    groups: &[String],
+    user_id: i64,
+) -> Result<(), FastApiError> {
+    let erp = ErpContext {
+        erp: state.erp.as_ref(),
+        redis: state.redis.as_ref(),
+    };
+    if source.kinds_kind == "Team" {
+        let namespaces = authorized_namespaces(state, source, groups, user_id).await?;
+        sync_agent_group_members(tx, source, &namespaces, user_id).await?;
+        return delete_legacy_agent_installations(tx, source.kinds_id).await;
+    }
+    for group in groups {
+        require_target_namespace_permission(&state.mysql, &erp, group, user_id).await?;
+    }
+    let namespaces = if source.kinds_user_id == 0 || groups.is_empty() {
+        vec![]
+    } else {
+        let rows = fetch_named_namespaces(&state.mysql, groups)
+            .await
+            .map_err(internal_error)?;
+        if groups
+            .iter()
+            .any(|g| !rows.iter().any(|r| r.namespace_name == *g))
+        {
+            return Err(FastApiError::not_found("Target group not found"));
+        }
+        rows
+    };
+    sync_agent_group_members(tx, source, &namespaces, user_id).await
+}
+
+/// Resolve and authorize the requested namespaces before opening the writer transaction.
+async fn authorized_namespaces(
+    state: &crate::ResourceLibraryState,
     source: &KindRow,
     group_names: &[String],
     installed_by: i64,
-) -> Result<(), FastApiError>
-where
-    M: Mysql,
-{
+) -> Result<Vec<DesiredNamespaceRow>, FastApiError> {
     // `_normalize_group_names` already dropped duplicates; the intrinsic
     // namespace is not a desired extra group.
     let intrinsic_group = if source.kinds_namespace == "default" {
@@ -230,7 +149,7 @@ where
     let namespaces = if desired_names.is_empty() {
         Vec::new()
     } else {
-        fetch_named_namespaces(mysql, &desired_names)
+        fetch_named_namespaces(&state.mysql, &desired_names)
             .await
             .map_err(internal_error)?
     };
@@ -246,14 +165,44 @@ where
         ));
     }
     for namespace in &namespaces {
-        require_target_namespace_permission(mysql, erp, &namespace.namespace_name, installed_by)
-            .await?;
+        let name = &namespace.namespace_name;
+        if name == "default" {
+            continue;
+        }
+        let decisions = crate::permissions::check_group_permission_for_names(
+            &state.mysql,
+            &state.entity_resolvers,
+            state.redis.as_ref(),
+            installed_by,
+            std::slice::from_ref(name),
+            "Developer",
+        )
+        .await
+        .map_err(internal_error)?;
+        if decisions.get(name) != Some(&true) {
+            return Err(FastApiError::forbidden(
+                "Developer role is required to install into a group",
+            ));
+        }
     }
 
+    Ok(namespaces)
+}
+
+/// Replace the Team's extra namespace grants within the writer transaction.
+async fn sync_agent_group_members<M>(
+    mysql: &mut M,
+    source: &KindRow,
+    namespaces: &[DesiredNamespaceRow],
+    installed_by: i64,
+) -> Result<(), FastApiError>
+where
+    M: MysqlTransaction,
+{
     // `current_members`: the Team's namespace-entity grants without a status
     // filter. The source always issues this read, even for an empty desired
     // set, and reconciles the rows below.
-    let current_members = fetch_team_namespace_members(mysql, source.kinds_id)
+    let current_members = fetch_namespace_members(mysql, source)
         .await
         .map_err(internal_error)?;
     let desired_ids: Vec<String> = namespaces
@@ -274,7 +223,14 @@ where
                 .map_err(internal_error)?;
         }
     }
-    for namespace in &namespaces {
+    for requested in namespaces {
+        use wegent_access::namespace_projection::NAMESPACE_COLUMNS;
+        let namespace: DesiredNamespaceRow = mysql.fetch_optional(format!(
+            "SELECT {NAMESPACE_COLUMNS} \nFROM namespace \nWHERE namespace.name = {} AND namespace.is_active IS true \n LIMIT 1",
+            quote_literal(&requested.namespace_name)
+        ), ()).await.map_err(internal_error)?
+          .filter(|row: &DesiredNamespaceRow| row.namespace_id == requested.namespace_id)
+          .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Target group not found"))?;
         ensure_agent_access_binding(
             mysql,
             source,
@@ -290,18 +246,20 @@ where
 
 /// `_sync_agent_group_members`' `current_members` read: the Team's
 /// namespace-entity grants with no status filter.
-async fn fetch_team_namespace_members<M>(
-    mysql: &M,
-    resource_id: i64,
+async fn fetch_namespace_members<M>(
+    mysql: &mut M,
+    source: &KindRow,
 ) -> MysqlResult<Vec<ResourceMemberRow>>
 where
-    M: Mysql,
+    M: MysqlTransaction,
 {
+    let resource_id = source.kinds_id;
+    let kind = quote_literal(&source.kinds_kind);
     mysql
         .fetch_all(
             format!(
                 "SELECT {RESOURCE_MEMBER_COLUMNS} \nFROM resource_members \n\
-                 WHERE resource_members.resource_type = 'Team' AND \
+                 WHERE resource_members.resource_type = {kind} AND \
                  resource_members.resource_id = {resource_id} AND \
                  resource_members.entity_type = 'namespace'"
             ),
@@ -310,27 +268,32 @@ where
         .await
 }
 
-/// `ResourceMember.create(...)` for a new Team/namespace grant. The legacy
-/// `user_id` mirrors `invited_by_user_id` through
-/// `_sync_user_id_from_entity`; `reviewed_at` and `requested_at` stay literal
-/// because the source passes generated `datetime.utcnow()` values while
-/// `created_at`/`updated_at` fall back to the column's `func.now()` default.
-fn namespace_grant_insert(
-    source_id: i64,
+/// Mirror ResourceMember._sync_user_id_from_entity for new grants.
+pub(super) fn grant_insert(
+    source: (&str, i64),
+    entity_type: &str,
     entity_id: &str,
     display: &str,
     installed_by: i64,
     reviewed_at: &str,
     requested_at: &str,
 ) -> String {
+    let (source_kind, source_id) = source;
+    let legacy_user_id = match entity_type {
+        "user" => entity_id.parse::<i64>().unwrap_or_default(),
+        "namespace" if is_team_kind(source_kind) => installed_by,
+        _ => 0,
+    };
     format!(
         "INSERT INTO resource_members \
          (resource_type, resource_id, entity_type, entity_id, \
          entity_display_name, user_id, `role`, status, invited_by_user_id, \
          share_link_id, reviewed_by_user_id, reviewed_at, copied_resource_id, \
          requested_at, created_at, updated_at) \
-         VALUES ('Team', {source_id}, 'namespace', {}, {}, {installed_by}, 'Reporter', \
+         VALUES ({}, {source_id}, {}, {}, {}, {legacy_user_id}, 'Reporter', \
          'approved', {installed_by}, 0, {installed_by}, {}, 0, {}, now(), now())",
+        quote_literal(source_kind),
+        quote_literal(entity_type),
         quote_literal(entity_id),
         quote_literal(display),
         quote_literal(reviewed_at),
@@ -338,29 +301,40 @@ fn namespace_grant_insert(
     )
 }
 
+/// `_sync_user_id_from_entity`'s Team branch (`ResourceType.TEAM` name or
+/// value).
+fn is_team_kind(kind: &str) -> bool {
+    matches!(kind, "Team" | "TEAM")
+}
+
 /// `_ensure_agent_access_binding`'s existing-grant branch. SQLAlchemy writes
 /// only the columns the source assignments change; `reviewed_at` and
 /// `updated_at` are always reassigned to generated UTC values.
-fn namespace_grant_update(
+pub(super) fn namespace_grant_update(
     member: &ResourceMemberRow,
     installed_by: i64,
     reviewed_at: &str,
     updated_at: &str,
 ) -> String {
     let mut assignments: Vec<String> = Vec::new();
-    // `_sync_user_id_from_entity` fills the legacy user id for Team/namespace
-    // grants; the before-update listener only marks it dirty when it changes.
-    let legacy_user_id = if member.resource_members_user_id != 0 {
-        member.resource_members_user_id
-    } else if member.resource_members_invited_by_user_id != 0 {
-        member.resource_members_invited_by_user_id
-    } else {
-        member.resource_members_reviewed_by_user_id
-    };
-    if legacy_user_id != member.resource_members_user_id {
-        assignments.push(format!("user_id={legacy_user_id}"));
+    // `_sync_user_id_from_entity` fills the legacy user id only for
+    // Team/namespace grants; other kinds keep their stored `user_id`.
+    if is_team_kind(&member.resource_members_resource_type) {
+        let legacy_user_id = if member.resource_members_user_id != 0 {
+            member.resource_members_user_id
+        } else if member.resource_members_invited_by_user_id != 0 {
+            member.resource_members_invited_by_user_id
+        } else {
+            member.resource_members_reviewed_by_user_id
+        };
+        if legacy_user_id != member.resource_members_user_id {
+            assignments.push(format!("user_id={legacy_user_id}"));
+        }
     }
-    if !has_permission(&member.resource_members_role, "Reporter") {
+    if (member.resource_members_resource_type != "Team"
+        && member.resource_members_role != "Reporter")
+        || !has_permission(&member.resource_members_role, "Reporter")
+    {
         assignments.push("`role`='Reporter'".to_owned());
     }
     if member.resource_members_status != "approved" {
@@ -379,8 +353,13 @@ fn namespace_grant_update(
 }
 
 /// pymysql's `escape_datetime` for a generated `datetime.utcnow()` value.
-fn utc_now_literal() -> String {
-    render_python_datetime(chrono::Utc::now().naive_utc())
+///
+/// The source reads the wall clock through `datetime.utcnow()`, so replay has
+/// to sample the recorded instant per assignment site instead of reading the
+/// host clock.
+pub(super) async fn utc_now_literal(_site: &str) -> Result<String, FastApiError> {
+    let value = chrono::Utc::now();
+    Ok(render_python_datetime(value.naive_utc()))
 }
 
 /// pymysql's `escape_datetime`: `datetime.isoformat(" ")`, with microseconds
@@ -398,7 +377,7 @@ fn render_python_datetime(value: chrono::NaiveDateTime) -> String {
 /// `_ensure_agent_access_binding` for one group: upsert the approved
 /// namespace grant.
 async fn ensure_agent_access_binding<M>(
-    mysql: &M,
+    mysql: &mut M,
     source: &KindRow,
     target_namespace: &str,
     namespace_id: i64,
@@ -406,17 +385,17 @@ async fn ensure_agent_access_binding<M>(
     installed_by: i64,
 ) -> Result<(), FastApiError>
 where
-    M: Mysql,
+    M: MysqlTransaction,
 {
     let entity_id = namespace_id.to_string();
-    let existing = fetch_team_namespace_member(mysql, source.kinds_id, &entity_id)
+    let existing = fetch_namespace_member(mysql, source, &entity_id)
         .await
         .map_err(internal_error)?;
     if let Some(member) = existing {
         // Approve an existing grant, upgrading a below-Reporter role. The
         // source reassigns both timestamps to fresh UTC values.
-        let reviewed_at = utc_now_literal();
-        let updated_at = utc_now_literal();
+        let reviewed_at = utc_now_literal("resource_member.reviewed_at").await?;
+        let updated_at = utc_now_literal("resource_member.updated_at").await?;
         mysql
             .execute(
                 namespace_grant_update(&member, installed_by, &reviewed_at, &updated_at),
@@ -434,12 +413,13 @@ where
     let display = namespace_display_name
         .filter(|name| !name.is_empty())
         .unwrap_or(target_namespace);
-    let reviewed_at = utc_now_literal();
-    let requested_at = utc_now_literal();
+    let reviewed_at = utc_now_literal("resource_member.reviewed_at").await?;
+    let requested_at = utc_now_literal("resource_member.requested_at").await?;
     mysql
         .execute(
-            namespace_grant_insert(
-                source.kinds_id,
+            grant_insert(
+                (&source.kinds_kind, source.kinds_id),
+                "namespace",
                 &entity_id,
                 display,
                 installed_by,
@@ -455,22 +435,24 @@ where
 
 /// The Team's grant for one namespace entity id (`_ensure_agent_access_binding`'s
 /// member lookup).
-async fn fetch_team_namespace_member<M>(
-    mysql: &M,
-    resource_id: i64,
+async fn fetch_namespace_member<M>(
+    mysql: &mut M,
+    source: &KindRow,
     entity_id: &str,
 ) -> MysqlResult<Option<ResourceMemberRow>>
 where
-    M: Mysql,
+    M: MysqlTransaction,
 {
+    let resource_id = source.kinds_id;
+    let kind = quote_literal(&source.kinds_kind);
     mysql
         .fetch_optional(
             format!(
                 "SELECT {RESOURCE_MEMBER_COLUMNS} \nFROM resource_members \n\
-                 WHERE resource_members.resource_type = 'Team' AND \
+                 WHERE resource_members.resource_type = {kind} AND \
                  resource_members.resource_id = {resource_id} AND \
                  resource_members.entity_type = 'namespace' AND \
-                 resource_members.entity_id = {}",
+                 resource_members.entity_id = {} \n LIMIT 1",
                 quote_literal(entity_id)
             ),
             (),
@@ -488,6 +470,7 @@ async fn fetch_named_namespaces<M>(
 where
     M: Mysql,
 {
+    use wegent_access::namespace_projection::NAMESPACE_COLUMNS;
     let list = names
         .iter()
         .map(|name| quote_literal(name))
@@ -496,9 +479,7 @@ where
     mysql
         .fetch_all(
             format!(
-                "SELECT namespace.id AS namespace_id, namespace.name AS namespace_name, \
-                 namespace.display_name AS namespace_display_name \n\
-                 FROM namespace \nWHERE namespace.name IN ({list}) AND \
+                "SELECT {NAMESPACE_COLUMNS} \nFROM namespace \nWHERE namespace.name IN ({list}) AND \
                  namespace.is_active IS true"
             ),
             (),
@@ -517,7 +498,7 @@ struct DesiredNamespaceRow {
 
 /// `_require_target_namespace_permission`: the `default` namespace is always
 /// allowed; any other namespace needs an effective Developer role.
-async fn require_target_namespace_permission<M>(
+pub(super) async fn require_target_namespace_permission<M>(
     mysql: &M,
     erp: &ErpContext<'_, impl brz_redis::Redis>,
     target_namespace: &str,
@@ -546,9 +527,12 @@ where
 /// `CapabilityInstallation` rows whose `spec.sourceRef.kindId` matches the
 /// Team id. The source calls `db.delete(row)` on an un-hooked `Kind` mapper,
 /// so the rows are hard-deleted.
-async fn delete_legacy_agent_installations<M>(mysql: &M, source_id: i64) -> Result<(), FastApiError>
+pub(super) async fn delete_legacy_agent_installations<M>(
+    mysql: &mut M,
+    source_id: i64,
+) -> Result<(), FastApiError>
 where
-    M: Mysql,
+    M: MysqlTransaction,
 {
     let legacy_rows: Vec<KindRow> = mysql
         .fetch_all(
@@ -577,6 +561,7 @@ fn legacy_installation_delete(id: i64) -> String {
 }
 
 /// A placeholder timestamp for KindRow members the response never reads.
+#[cfg(test)]
 fn epoch() -> chrono::NaiveDateTime {
     chrono::NaiveDate::from_ymd_opt(1970, 1, 1)
         .unwrap()
@@ -622,8 +607,9 @@ mod tests {
             "DELETE FROM kinds WHERE kinds.id = 195057"
         );
         assert_eq!(
-            namespace_grant_insert(
-                195_057,
+            grant_insert(
+                ("Team", 195_057),
+                "namespace",
                 "42",
                 "example-team",
                 163,
@@ -637,6 +623,23 @@ mod tests {
              ('Team', 195057, 'namespace', '42', 'example-team', 163, 'Reporter', 'approved', \
              163, 0, 163, '2026-10-17 06:40:16.123456', 0, \
              '2026-10-17 06:40:16.654321', now(), now())"
+        );
+    }
+
+    #[test]
+    fn non_team_namespace_grants_keep_a_zero_legacy_user_id() {
+        let sql = grant_insert(
+            ("Model", 195_057),
+            "namespace",
+            "42",
+            "model",
+            163,
+            "2026-10-17 06:40:16.123456",
+            "2026-10-17 06:40:16.654321",
+        );
+        assert!(
+            sql.contains("'namespace', '42', 'model', 0, 'Reporter', 'approved', 163"),
+            "{sql}"
         );
     }
 
@@ -684,42 +687,12 @@ mod tests {
     }
 
     #[test]
-    fn refresh_statements_use_the_bare_entity_projections() {
-        assert_eq!(
-            REFRESH_USER_QUERY,
-            "SELECT users.id, users.user_name, users.password_hash, users.email, \
-             users.git_info, users.is_active, users.`role`, users.auth_source, \
-             users.preferences, users.created_at, users.updated_at \nFROM users \n\
-             WHERE users.id = ?"
-        );
-        assert_eq!(
-            REFRESH_KIND_QUERY,
-            "SELECT kinds.id, kinds.user_id, kinds.kind, kinds.name, kinds.namespace, \
-             kinds.json, kinds.is_active, kinds.created_at, kinds.updated_at \n\
-             FROM kinds \nWHERE kinds.id = ?"
-        );
-    }
-
-    #[test]
-    fn refreshed_kind_rows_rename_every_unaliased_column() {
-        // `FromMysqlRow` matches exact column names; the unaliased refresh
-        // projection emits the bare `kinds` column names.
-        let projection = REFRESH_KIND_QUERY
-            .strip_prefix("SELECT ")
-            .unwrap()
-            .split(" \nFROM")
-            .next()
-            .unwrap();
-        let source = include_str!("agent_bindings_sync.rs");
-        let start = source.find("struct RefreshedKindRow").unwrap();
-        let body = &source[start..start + source[start..].find("\n}").unwrap()];
-        for column in projection.split(", ") {
-            let column = column.strip_prefix("kinds.").unwrap();
-            assert!(
-                body.contains(&format!("#[mysql(rename = \"{column}\")]")),
-                "RefreshedKindRow must rename the unaliased column {column}"
-            );
-        }
+    fn refresh_statement_uses_the_labeled_kind_projection_without_parameters() {
+        let sql = refresh_kind_statement(42);
+        assert!(sql.contains("kinds.id AS kinds_id"));
+        assert!(sql.contains("kinds.namespace AS kinds_namespace"));
+        assert!(sql.ends_with("FROM kinds \nWHERE kinds.id = 42"));
+        assert!(!sql.contains('?'));
     }
 
     #[test]

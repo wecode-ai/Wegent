@@ -287,9 +287,12 @@ async fn assert_status_update_tables(subtask_table: &str) {
         "{queries:?}"
     );
     assert!(
-        queries
-            .iter()
-            .any(|sql| sql.contains("FROM `tasks_0030`") && sql.contains("namespace != 'system'")),
+        queries.iter().any(
+            |sql| sql.contains("FROM tasks_0030 WHERE tasks_0030.id = ?")
+                && sql.contains(
+                    "tasks_0030.namespace != 'system' AND tasks_0030.is_active = 1 LIMIT 1"
+                )
+        ),
         "{queries:?}"
     );
     assert!(

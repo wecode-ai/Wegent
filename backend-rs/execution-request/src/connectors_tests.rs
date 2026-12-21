@@ -869,11 +869,11 @@ fn selected_provider_skill_gets_one_scope_and_supersedes_personal_mcp() {
         );
         assert_eq!(
             servers["wegent-connector-lazy-app"]["url"],
-            if shell == "Chat" {
-                "http://backend:8000/api/mcp/connectors/sse"
-            } else {
-                "${{backend_api_url}}/mcp/connectors/sse"
-            }
+            "${{backend_api_url}}/mcp/connectors/sse"
+        );
+        assert_eq!(
+            servers["wegent-connector-lazy-app"]["headers"]["Authorization"],
+            "Bearer ${{task_token}}"
         );
         assert!(request.mcp_servers.is_empty());
         if shell == "ClaudeCode" {
@@ -1038,13 +1038,13 @@ fn sql_kind(id: i64, slug: &str, kind: &str, spec: Value) -> Row {
 #[tokio::test]
 async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_probe() {
     let fixture = MysqlRows::start_results(|sql| {
-        if sql.contains("FROM kinds AS registration") {
-            assert!(sql.contains("registration.id IN (?,?)"));
-            assert!(sql.contains("registration.namespace = 'system' AND registration.user_id = 0"));
-            assert!(sql.contains("app.namespace = 'system' AND app.user_id = 0"));
-            let owner = |registration, app| vec![
-                ("registration_id", SqlValue::I64(registration)),
-                ("app_id", SqlValue::I64(app)),
+        if sql.contains("'ConnectorOAuthRegistration'") {
+            assert!(sql.contains("kinds.id IN (11, 12)"), "{sql}");
+            assert!(sql.contains("kinds.namespace = 'system' AND kinds.user_id = 0"));
+            let owner = |registration, app: i64| vec![
+                ("kinds_id", SqlValue::I64(registration)),
+                ("anon_1", SqlValue::Bytes(app.to_string().into_bytes())),
+                ("anon_2", SqlValue::Bytes(br#""""#.to_vec())),
             ];
             return (owner(11, 1), vec![owner(11, 1), owner(12, 2)]);
         }

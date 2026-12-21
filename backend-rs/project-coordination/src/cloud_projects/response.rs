@@ -440,6 +440,9 @@ pub fn project_response(
     CloudProjectBody {
         id: project.id.clone(),
         workspace_id: workspace.map(|workspace| workspace.id.clone()),
+        membership_mode: metadata
+            .map_or("inherit", |m| m.membership_mode())
+            .to_owned(),
         workspace_context: workspace.map(|workspace| WorkspaceContext {
             id: workspace.id.clone(),
             public_id: workspace.public_id.clone(),
@@ -506,6 +509,7 @@ pub fn project_response(
 pub struct CloudProjectBody {
     id: String,
     workspace_id: Option<String>,
+    membership_mode: String,
     workspace_context: Option<WorkspaceContext>,
     public_id: String,
     project_key: String,

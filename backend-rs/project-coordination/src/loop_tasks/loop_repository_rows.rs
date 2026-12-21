@@ -43,6 +43,10 @@ pub struct BindingMetadata {
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default)]
 pub struct ItemMetadata {
+    pub archived: Option<serde_json::Value>,
+    pub share: Option<serde_json::Value>,
+    pub assignee_resource: Option<serde_json::Value>,
+    pub due_at: Option<serde_json::Value>,
     pub milestone_id: Option<String>,
     pub content_revision: Option<serde_json::Value>,
     pub read_revisions: Option<serde_json::Value>,
@@ -205,50 +209,58 @@ pub fn cloud_context_binding_statement(
 /// `db.get(LoopItem, item_id)` row: the source's full 60-column labeled
 /// `loop_items` projection (`resource_type='task'`). The typed row consumes
 /// the fields `response_values` reads.
-#[derive(Debug, FromMysqlRow)]
+#[derive(Debug)]
 pub struct TaskItemFullRow {
-    #[mysql(rename = "loop_items_id")]
     pub id: String,
-    #[mysql(rename = "loop_items_cloud_project_id")]
     pub cloud_project_id: String,
-    #[mysql(rename = "loop_items_parent_id")]
     pub parent_id: Option<String>,
-    #[mysql(rename = "loop_items_title")]
     pub title: Option<String>,
-    #[mysql(rename = "loop_items_description")]
     pub description: Option<String>,
-    #[mysql(rename = "loop_items_sequence_number")]
     pub sequence_number: Option<i64>,
-    #[mysql(rename = "loop_items_status")]
     pub status: Option<String>,
-    #[mysql(rename = "loop_items_priority")]
     pub priority: Option<String>,
-    #[mysql(rename = "loop_items_start_at")]
     pub start_at: Option<NaiveDateTime>,
-    #[mysql(rename = "loop_items_due_at")]
     pub due_at: Option<NaiveDateTime>,
-    #[mysql(rename = "loop_items_sort_order")]
     pub sort_order: i64,
-    #[mysql(rename = "loop_items_created_by_user_id")]
     pub created_by_user_id: Option<i32>,
-    #[mysql(rename = "loop_items_assignee_user_id")]
     pub assignee_user_id: Option<i32>,
-    #[mysql(rename = "loop_items_assignee_agent_id")]
     pub assignee_agent_id: Option<String>,
-    #[mysql(rename = "loop_items_assignee_team_id")]
     pub assignee_team_id: Option<i32>,
-    #[mysql(rename = "loop_items_current_delivery_id")]
     pub current_delivery_id: Option<String>,
-    #[mysql(rename = "loop_items_version")]
     pub version: i64,
-    #[mysql(rename = "loop_items_created_at")]
     pub created_at: Option<NaiveDateTime>,
-    #[mysql(rename = "loop_items_updated_at")]
     pub updated_at: Option<NaiveDateTime>,
-    #[mysql(rename = "loop_items_completed_at")]
     pub completed_at: Option<NaiveDateTime>,
-    #[mysql(rename = "loop_items_metadata")]
     pub metadata: Option<Json<JsonProjection<ItemMetadata>>>,
+}
+
+impl FromMysqlRow for TaskItemFullRow {
+    fn from_mysql_row(row: brz_mysql::MysqlRow) -> brz_mysql::MysqlResult<Self> {
+        Ok(Self {
+            id: row.get_required("loop_items_id")?,
+            // Independent issues use either SQL NULL or the empty project key.
+            cloud_project_id: row.get("loop_items_cloud_project_id")?.unwrap_or_default(),
+            parent_id: row.get("loop_items_parent_id")?,
+            title: row.get("loop_items_title")?,
+            description: row.get("loop_items_description")?,
+            sequence_number: row.get("loop_items_sequence_number")?,
+            status: row.get("loop_items_status")?,
+            priority: row.get("loop_items_priority")?,
+            start_at: row.get("loop_items_start_at")?,
+            due_at: row.get("loop_items_due_at")?,
+            sort_order: row.get_required("loop_items_sort_order")?,
+            created_by_user_id: row.get("loop_items_created_by_user_id")?,
+            assignee_user_id: row.get("loop_items_assignee_user_id")?,
+            assignee_agent_id: row.get("loop_items_assignee_agent_id")?,
+            assignee_team_id: row.get("loop_items_assignee_team_id")?,
+            current_delivery_id: row.get("loop_items_current_delivery_id")?,
+            version: row.get_required("loop_items_version")?,
+            created_at: row.get("loop_items_created_at")?,
+            updated_at: row.get("loop_items_updated_at")?,
+            completed_at: row.get("loop_items_completed_at")?,
+            metadata: row.get("loop_items_metadata")?,
+        })
+    }
 }
 
 impl TaskItemFullRow {

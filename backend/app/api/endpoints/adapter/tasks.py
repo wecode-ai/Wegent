@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db, with_task_telemetry
 from app.api.endpoints.adapter.attachments import _build_content_disposition
+from app.api.router import standalone_route
 from app.core import security
 from app.core.config import settings
 from app.core.constants import (
@@ -80,7 +81,7 @@ ClientOriginQuery = Annotated[
 ]
 
 
-@router.post("", response_model=dict)
+@standalone_route(router.post("", response_model=dict))
 def create_task_id(
     current_user: User = Depends(security.get_current_user),
     db: Session = Depends(get_db),
@@ -193,7 +194,7 @@ def get_tasks_lite(
     return {"total": total, "items": items}
 
 
-@router.get("/lite/group", response_model=TaskLiteListResponse)
+@standalone_route(router.get("/lite/group", response_model=TaskLiteListResponse))
 def get_group_tasks_lite(
     page: int = Query(1, ge=1, description="Page number"),
     limit: int = Query(50, ge=1, le=100, description="Items per page"),
@@ -241,7 +242,7 @@ def get_personal_task_groups_lite(
     return {"total": total, "items": items}
 
 
-@router.get("/search", response_model=TaskListResponse)
+@standalone_route(router.get("/search", response_model=TaskListResponse))
 def search_tasks_by_title(
     title: str = Query(..., min_length=1, description="Search by task title keywords"),
     page: int = Query(1, ge=1, description="Page number"),
@@ -257,7 +258,7 @@ def search_tasks_by_title(
     return {"total": total, "items": items}
 
 
-@router.get("/archived", response_model=ArchivedTaskListResponse)
+@standalone_route(router.get("/archived", response_model=ArchivedTaskListResponse))
 def get_archived_tasks(
     page: int = Query(1, ge=1, description="Page number"),
     limit: int = Query(100, ge=1, le=200, description="Items per page"),
@@ -277,7 +278,7 @@ def get_archived_tasks(
     return {"total": total, "items": items}
 
 
-@router.delete("/archived", response_model=TaskArchiveBatchResponse)
+@standalone_route(router.delete("/archived", response_model=TaskArchiveBatchResponse))
 def delete_archived_tasks(
     client_origin: ClientOriginQuery = CLIENT_ORIGIN_FRONTEND,
     current_user: User = Depends(security.get_current_user),
@@ -290,8 +291,10 @@ def delete_archived_tasks(
     return {"message": "Archived chats deleted successfully", "count": count}
 
 
-@router.delete(
-    "/bulk", response_model=ProjectTaskBulkDeleteResponse | TaskArchiveBatchResponse
+@standalone_route(
+    router.delete(
+        "/bulk", response_model=ProjectTaskBulkDeleteResponse | TaskArchiveBatchResponse
+    )
 )
 @trace_sync("bulk_delete_tasks", "tasks.api")
 def bulk_delete_tasks(
@@ -373,7 +376,7 @@ def unarchive_task(
     return {"message": "Chat unarchived successfully", "task_id": task_id}
 
 
-@router.get("/{task_id}/remote-workspace/file")
+@standalone_route(router.get("/{task_id}/remote-workspace/file"))
 def get_remote_workspace_file(
     path: str = Query(..., description="Workspace file path"),
     disposition: str = Query(
@@ -440,7 +443,7 @@ def generate_task_prompt_draft(
         raise
 
 
-@router.post("/{task_id}/prompt-drafts/generate/stream")
+@standalone_route(router.post("/{task_id}/prompt-drafts/generate/stream"))
 async def generate_task_prompt_draft_stream(
     request: PromptDraftGenerateRequest,
     task_id: int = Depends(with_task_telemetry),
@@ -487,7 +490,7 @@ async def generate_task_prompt_draft_stream(
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
-@router.put("/{task_id}", response_model=TaskInDB)
+@standalone_route(router.put("/{task_id}", response_model=TaskInDB))
 def update_task(
     task_update: TaskUpdate,
     task_id: int = Depends(with_task_telemetry),
@@ -505,7 +508,7 @@ def update_task(
     )
 
 
-@router.delete("/{task_id}")
+@standalone_route(router.delete("/{task_id}"))
 def delete_task(
     task_id: int = Depends(with_task_telemetry),
     client_origin: ClientOriginQuery = CLIENT_ORIGIN_FRONTEND,
@@ -519,7 +522,7 @@ def delete_task(
     return {"message": "Task deleted successfully"}
 
 
-@router.post("/{task_id}/cancel")
+@standalone_route(router.post("/{task_id}/cancel"))
 async def cancel_task(
     background_tasks: BackgroundTasks,
     task_id: int = Depends(with_task_telemetry),
@@ -535,7 +538,7 @@ async def cancel_task(
     )
 
 
-@router.post("/{task_id}/share", response_model=TaskShareResponse)
+@standalone_route(router.post("/{task_id}/share", response_model=TaskShareResponse))
 def share_task(
     task_id: int,
     current_user: User = Depends(security.get_current_user_flexible_for_executor),
@@ -651,7 +654,7 @@ def sanitize_filename(name: str) -> str:
     return safe_name.strip("_")[:100]  # Limit length
 
 
-@router.get("/{task_id}/export/docx", summary="Export task as DOCX")
+@standalone_route(router.get("/{task_id}/export/docx", summary="Export task as DOCX"))
 async def export_task_docx(
     task_id: int,
     message_ids: Optional[str] = Query(
@@ -758,9 +761,11 @@ async def export_task_docx(
         raise HTTPException(status_code=500, detail="Failed to generate DOCX document")
 
 
-@router.post(
-    "/{task_id}/export/docx/download-url",
-    summary="Create a DOCX export download URL",
+@standalone_route(
+    router.post(
+        "/{task_id}/export/docx/download-url",
+        summary="Create a DOCX export download URL",
+    )
 )
 async def create_task_docx_export_download_url(
     task_id: int,

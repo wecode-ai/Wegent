@@ -216,6 +216,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn raw_utf8_is_rejected_before_app_headers_but_encoded_text_passes() {
+        for target in ["/api/検索", "/api/items?q=検索"] {
+            let raw = serve(&format!(
+                "GET {target} HTTP/1.1\r\nHost: localhost\r\nOrigin: https://example.org\r\nConnection: close\r\n\r\n"
+            )).await;
+            assert!(raw.starts_with("HTTP/1.1 400"), "{raw}");
+            assert_eq!(
+                header_of(&raw, "content-type:"),
+                "text/plain; charset=utf-8"
+            );
+            assert_eq!(header_of(&raw, "x-request-id:"), "");
+            assert_eq!(header_of(&raw, "access-control-allow-origin:"), "");
+            assert_eq!(
+                raw.split_once("\r\n\r\n").unwrap().1,
+                "Invalid HTTP request received."
+            );
+        }
+        let raw = serve(
+            "GET /api/items?q=%E6%A4%9C%E7%B4%A2 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        ).await;
+        assert!(raw.starts_with("HTTP/1.1 200"), "{raw}");
+        assert!(!header_of(&raw, "x-request-id:").is_empty());
+    }
+
+    #[tokio::test]
     async fn adds_fastapi_compatible_headers_and_preserves_handler_headers() {
         let raw = serve(
             "GET /api/devices HTTP/1.1\r\n\

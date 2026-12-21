@@ -44,7 +44,7 @@ async fn list(
     let mut responses = Vec::with_capacity(rows.len());
     for row in &rows {
         let app = apps_service::row_to_app(row);
-        let response = service::admin_response(&state.mysql, &app)
+        let response = service::admin_response(&state.mysql, row, &app)
             .await
             .map_err(|error| {
                 tracing::error!(%error, "connector app admin projection failed");

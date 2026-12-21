@@ -55,7 +55,6 @@ from app.services.auth.internal_service_token import (
     require_internal_service_token_configured,
 )
 from app.services.execution.package_runtime import IMAGE_EXECUTION_PATH
-from app.services.jobs import start_background_jobs, stop_background_jobs
 from app.services.plugin_write_resources import close_plugin_write_resources
 from shared.telemetry.context.large_data import log_json_body
 
@@ -454,18 +453,15 @@ async def _application_lifespan(app: FastAPI):
 
     # Load system initialization state once per process after startup data exists.
     _load_system_initialization_state(logger)
+    if settings.SERVICE_EXTENSION:
+        from app.services.readers.users import initialize_user_reader
+
+        await asyncio.to_thread(initialize_user_reader)
 
     from app.services.task_run_metric_hooks import task_run_metric_hooks
 
     task_run_metric_hooks.register()
     logger.info("✓ Task run metric transaction hooks registered")
-
-    if settings.SCHEDULED_TASKS_ENABLED:
-        logger.info("Starting background jobs...")
-        start_background_jobs(app)
-        logger.info("✓ Background jobs started")
-    else:
-        logger.info("Scheduled tasks are disabled; skipping background jobs")
 
     # Start scheduler backend (for Flow scheduling)
     # The scheduler backend is selected based on SCHEDULER_BACKEND config:
@@ -561,16 +557,6 @@ async def _application_lifespan(app: FastAPI):
     await get_pending_request_registry()
     logger.info("✓ PendingRequestRegistry initialized")
 
-    # Start device heartbeat monitor for local device support.
-    if settings.SCHEDULED_TASKS_ENABLED:
-        logger.info("Starting device heartbeat monitor...")
-        from app.services.device_monitor import start_device_monitor
-
-        start_device_monitor()
-        logger.info("✓ Device heartbeat monitor started")
-    else:
-        logger.info("Scheduled tasks are disabled; skipping device heartbeat monitor")
-
     # Initialize IM Channel Manager and start enabled channels
     # The Rust gateway starts DingTalk Stream independently.
     logger.info("Initializing IM Channel Manager...")
@@ -587,21 +573,6 @@ async def _application_lifespan(app: FastAPI):
         logger.warning(f"Failed to start IM channels: {e}")
     finally:
         db.close()
-
-    logger.info("Recovering in-progress video jobs...")
-    try:
-        from app.services.execution.agents.video.recovery import (
-            recover_video_jobs,
-            recover_video_jobs_after_stale_delay,
-        )
-
-        recovered_count = await recover_video_jobs()
-        logger.info("✓ Recovered %d in-progress video job(s)", recovered_count)
-        app.state.video_recovery_task = asyncio.create_task(
-            recover_video_jobs_after_stale_delay()
-        )
-    except Exception as e:
-        logger.warning("Failed to recover video jobs: %s", e, exc_info=True)
 
     logger.info("Starting terminal session invalidation listener...")
     from app.services.device.terminal_session_service import terminal_session_service
@@ -625,14 +596,6 @@ async def _application_lifespan(app: FastAPI):
         logger.info("=" * 60)
         logger.info("Graceful shutdown initiated...")
         logger.info("=" * 60)
-
-        video_recovery_task = getattr(app.state, "video_recovery_task", None)
-        if video_recovery_task and not video_recovery_task.done():
-            video_recovery_task.cancel()
-            try:
-                await video_recovery_task
-            except asyncio.CancelledError:
-                pass
 
         # Step 1: Initiate graceful shutdown (mark as shutting down)
         await shutdown_manager.initiate_shutdown()
@@ -674,10 +637,7 @@ async def _application_lifespan(app: FastAPI):
         stopped_count = await channel_manager.stop_all()
         logger.info(f"✓ IM Channel Manager stopped, {stopped_count} channels stopped")
 
-        # Step 4: Stop background jobs
-        await stop_background_jobs(app)
         task_run_metric_hooks.unregister()
-        logger.info("✓ Background jobs stopped")
 
         # Step 5: Stop scheduler backend
         from app.core.scheduler import get_active_scheduler, stop_scheduler
@@ -703,12 +663,6 @@ async def _application_lifespan(app: FastAPI):
         )
 
         external_loop_item_provider.close()
-
-        # Step 7: Stop device heartbeat monitor
-        from app.services.device_monitor import stop_device_monitor_async
-
-        await stop_device_monitor_async()
-        logger.info("✓ Device heartbeat monitor stopped")
 
         # Step 8: Shutdown OpenTelemetry
         from shared.telemetry.config import get_otel_config

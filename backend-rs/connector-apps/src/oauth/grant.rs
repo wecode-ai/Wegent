@@ -129,6 +129,7 @@ pub(super) async fn disconnect<M: Mysql>(
                 return Ok(Completion::Commit(None));
             };
             let disconnect_id = super::session::session_id()?.replace('-', "");
+
             let mut document = row.kinds_json.0.to_value();
             clear_grant(&mut document, disconnect_id);
             update_document(tx, &row, &document, false)
@@ -347,7 +348,7 @@ pub(super) async fn save_tool_summaries(
     Ok(())
 }
 
-fn decode_committed_row(row: &MysqlRow) -> MysqlResult<KindRow> {
+pub(crate) fn decode_committed_row(row: &MysqlRow) -> MysqlResult<KindRow> {
     Ok(KindRow {
         kinds_id: row.get_at(0)?,
         kinds_user_id: row.get_at(1)?,
@@ -361,7 +362,7 @@ fn decode_committed_row(row: &MysqlRow) -> MysqlResult<KindRow> {
     })
 }
 
-fn kind_by_id_statement(id: i64) -> String {
+pub(crate) fn kind_by_id_statement(id: i64) -> String {
     format!(
         "SELECT kinds.id, kinds.user_id, kinds.kind, kinds.name, kinds.namespace, \
          kinds.json, kinds.is_active, kinds.created_at, kinds.updated_at \

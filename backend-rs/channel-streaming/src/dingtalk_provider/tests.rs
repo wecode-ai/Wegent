@@ -120,6 +120,7 @@ async fn recovers_durable_receipts_and_drains_immediate_callbacks() {
     );
 
     let callback = ProviderCallback {
+        connected: Default::default(),
         channel_id: CHANNEL_ID,
         inbox: Arc::clone(&inbox),
         receipt,

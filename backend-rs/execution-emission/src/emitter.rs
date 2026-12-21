@@ -64,6 +64,13 @@ pub struct CreatedTask {
     pub project_id: i64,
 }
 
+async fn refresh_activity(redis: &impl Redis, task: i64, subtask: i64, started: &str) {
+    if let Err(error) = session::touch_task_streaming_activity(redis, task, subtask, started).await
+    {
+        tracing::warn!(%error, "callback streaming activity touch failed");
+    }
+}
+
 /// The wrapper that persists stream state before forwarding to Socket.IO.
 ///
 /// The emitter owns its Redis handle so a response-body stream can retain it
@@ -76,6 +83,7 @@ pub struct StatusUpdatingEmitter<R: Redis, L: crate::LocalEmit> {
     observed_started_at: String,
     buffer: Vec<BufferedStreamContent>,
     first_buffered_at: Option<Instant>,
+    flush_wait: Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send + Sync>>>,
     last_activity_touch: Option<Instant>,
     created_task: Option<CreatedTask>,
 }
@@ -96,6 +104,7 @@ impl<R: Redis, L: crate::LocalEmit> StatusUpdatingEmitter<R, L> {
             observed_started_at: utc_isoformat(chrono::Utc::now()),
             buffer: Vec::new(),
             first_buffered_at: None,
+            flush_wait: None,
             last_activity_touch: None,
             created_task: None,
         }
@@ -161,6 +170,21 @@ impl<R: Redis, L: crate::LocalEmit> StatusUpdatingEmitter<R, L> {
             .map(|first| first + STREAMING_STORAGE_FLUSH_INTERVAL)
     }
 
+    /// Keep the same timer when another SSE read wins the select.
+    pub async fn wait_for_flush(&mut self) {
+        let Some(at) = self.flush_deadline() else {
+            return std::future::pending().await;
+        };
+        let _id = self.subtask_id;
+        self.flush_wait
+            .get_or_insert_with(|| {
+                Box::pin(tokio::time::sleep(
+                    at.saturating_duration_since(Instant::now()),
+                ))
+            })
+            .await;
+    }
+
     /// `_flush_stream_storage_after_delay`: write the buffered content once the
     /// source's one-second debounce has elapsed.
     ///
@@ -177,57 +201,151 @@ impl<R: Redis, L: crate::LocalEmit> StatusUpdatingEmitter<R, L> {
     /// Persist buffered items in arrival order, retaining each identified text
     /// block's starting offset so Redis can discard only its replayed prefix.
     async fn flush_stream_storage(&mut self) {
-        self.first_buffered_at = None;
-        let pending = std::mem::take(&mut self.buffer);
-        if pending.is_empty() {
-            return;
+        if self.write_buffer().await {
+            self.touch_activity(Instant::now()).await;
         }
+    }
+
+    /// Detach the batch like Python's timer task. The reader may accept
+    /// another SSE chunk while these Redis writes are still outstanding.
+    pub fn take_delayed_batch(&mut self) -> impl Future<Output = ()> + Send + use<R, L>
+    where
+        R: Clone,
+    {
+        let pending = self.take_buffer();
+        let redis = self.redis.clone();
+        let subtask = self.subtask_id;
+        async move { Self::write_items(&redis, subtask, pending).await }
+    }
+
+    /// A boundary with no new deltas can refresh activity concurrently
+    /// with the timer task. Never start a second batch ahead of the first.
+    pub fn has_buffered_content(&self) -> bool {
+        !self.buffer.is_empty()
+    }
+
+    pub fn delayed_activity(&mut self) -> impl Future<Output = ()> + Send + use<R, L>
+    where
+        R: Clone,
+    {
+        let redis = self.redis.clone();
+        let (task, subtask) = (self.task_id, self.subtask_id);
+        let started = self.observed_started_at.clone();
+        self.last_activity_touch = Some(Instant::now());
+        async move { refresh_activity(&redis, task, subtask, &started).await }
+    }
+
+    /// A boundary can arrive after the timer took all pending deltas but
+    /// before their Redis writes finish. Keep the two activity updates
+    /// independent, then drain both before moving to another batch.
+    pub async fn finish_boundary_during_batch(
+        &mut self,
+        write: impl Future<Output = ()>,
+        event: &mut ExecutionEvent,
+        forward: bool,
+    ) -> RedisResult<()>
+    where
+        R: Clone,
+    {
+        let redis = self.redis.clone();
+        let (task, subtask) = (self.task_id, self.subtask_id);
+        let started = self.observed_started_at.clone();
+        let flush = async {
+            write.await;
+            let refreshed_at = Instant::now();
+            refresh_activity(&redis, task, subtask, &started).await;
+            refreshed_at
+        };
+        let boundary = async {
+            if forward {
+                self.emit(event).await
+            } else {
+                self.emit_persist_only(event).await
+            }
+        };
+        let (refreshed_at, result) = tokio::join!(flush, boundary);
+        self.last_activity_touch = Some(
+            self.last_activity_touch
+                .map_or(refreshed_at, |last| last.max(refreshed_at)),
+        );
+        result
+    }
+
+    /// Drain an earlier activity write before issuing another one. A boundary
+    /// may already have new buffered deltas while that earlier write is pending.
+    pub async fn finish_delayed_flush(&mut self, activity: impl Future<Output = ()>) {
+        let ((), wrote) = tokio::join!(activity, self.write_buffer());
+        if wrote {
+            self.touch_activity(Instant::now()).await;
+        }
+    }
+
+    pub fn is_stream_boundary(kind: &str) -> bool {
+        STREAM_BOUNDARY_EVENT_TYPES.contains(&kind)
+    }
+
+    fn take_buffer(&mut self) -> Vec<BufferedStreamContent> {
+        self.first_buffered_at = None;
+        self.flush_wait = None;
+        std::mem::take(&mut self.buffer)
+    }
+
+    async fn write_buffer(&mut self) -> bool {
+        let pending = self.take_buffer();
+        if pending.is_empty() {
+            return false;
+        }
+        Self::write_items(&self.redis, self.subtask_id, pending).await;
+        true
+    }
+
+    async fn write_items(redis: &R, subtask: i64, pending: Vec<BufferedStreamContent>) {
         for item in pending {
             let result = match item.content_type {
                 StreamContentType::Text => match item.block_id.as_deref() {
                     Some(block_id) => {
                         session::add_identified_text_content(
-                            &self.redis,
-                            self.subtask_id,
+                            redis,
+                            subtask,
                             &item.content,
                             block_id,
                             item.block_offset,
                         )
                         .await
                     }
-                    None => {
-                        session::add_text_content(&self.redis, self.subtask_id, &item.content).await
-                    }
+                    None => session::add_text_content(redis, subtask, &item.content).await,
                 },
                 StreamContentType::Thinking => {
-                    session::add_thinking_content(&self.redis, self.subtask_id, &item.content).await
+                    session::add_thinking_content(redis, subtask, &item.content).await
                 }
             };
             if let Err(error) = result {
                 tracing::warn!(%error, "callback stream content flush failed");
             }
         }
-        self.touch_activity(true).await;
     }
 
-    async fn touch_activity(&mut self, force: bool) {
-        if !force
-            && let Some(last) = self.last_activity_touch
-            && last.elapsed() < TASK_STREAMING_ACTIVITY_TOUCH_INTERVAL
-        {
-            return;
+    async fn touch_if_due(&mut self) -> RedisResult<()> {
+        let now = Instant::now();
+        if let Some(last) = self.last_activity_touch {
+            let elapsed = now.saturating_duration_since(last).as_micros() as i64;
+            if elapsed < TASK_STREAMING_ACTIVITY_TOUCH_INTERVAL.as_micros() as i64 {
+                return Ok(());
+            }
         }
-        if let Err(error) = session::touch_task_streaming_activity(
+        self.touch_activity(now).await;
+        Ok(())
+    }
+
+    async fn touch_activity(&mut self, now: Instant) {
+        refresh_activity(
             &self.redis,
             self.task_id,
             self.subtask_id,
             &self.observed_started_at,
         )
-        .await
-        {
-            tracing::warn!(%error, "callback streaming activity touch failed");
-        }
-        self.last_activity_touch = Some(Instant::now());
+        .await;
+        self.last_activity_touch = Some(now);
     }
 
     /// Emit one event: persist stream state, then forward to Socket.IO.
@@ -305,7 +423,7 @@ impl<R: Redis, L: crate::LocalEmit> StatusUpdatingEmitter<R, L> {
             }
             kind if STREAM_BOUNDARY_EVENT_TYPES.contains(&kind) => {
                 self.flush_stream_storage().await;
-                self.touch_activity(false).await;
+                self.touch_if_due().await?;
             }
             _ => {}
         }
@@ -441,6 +559,16 @@ impl<R: Redis, L: crate::LocalEmit> StatusUpdatingEmitter<R, L> {
             }
             _ => {}
         }
+        // Arm on the first delta, just as Python creates its delayed flush
+        // task. A tool boundary in the same SSE chunk may cancel this batch
+        // before the reader returns to its outer select.
+        if self.first_buffered_at.is_some() && self.flush_wait.is_none() {
+            tokio::select! {
+                biased;
+                _ = self.wait_for_flush() => self.flush_due().await,
+                _ = std::future::ready(()) => {}
+            }
+        }
         Ok(())
     }
 
@@ -562,7 +690,7 @@ pub async fn emit_terminal_frames<R: Redis>(
     contexts: Option<&Value>,
 ) -> RedisResult<()> {
     let (name, status, payload) = match event.event_type.as_str() {
-        "error" => ("chat:error", "FAILED", error_payload(event)),
+        "error" => ("chat:error", "FAILED", websocket_error_payload(event)),
         "cancelled" => ("chat:cancelled", "CANCELLED", cancelled_payload(event)),
         _ => return emit_done_frames(local, redis, event, user_id, result, None, contexts).await,
     };
@@ -611,13 +739,9 @@ pub async fn emit_terminal_frames_once<R: Redis>(
     };
     publish(name, &room, "result", payload).await?;
     if let Some(user_id) = user_id {
-        let mut payload = task_status_payload(event, task_status);
+        let mut payload = task_status_payload(event, task_status).await?;
         if matches!(task_status, "PENDING" | "RUNNING" | "PENDING_CONFIRMATION") {
             payload["progress"] = json!(progress);
-            payload
-                .as_object_mut()
-                .expect("task status payload")
-                .shift_remove("completed_at");
         }
         publish("task:status", &format!("user:{user_id}"), "status", payload).await?;
     }
@@ -695,7 +819,7 @@ async fn emit_task_status_frame<R: Redis>(
         redis,
         "task:status",
         &format!("user:{user_id}"),
-        task_status_payload(event, status),
+        task_status_payload(event, status).await?,
     )
     .await
     .map(|_| ())
@@ -703,6 +827,26 @@ async fn emit_task_status_frame<R: Redis>(
 
 /// `emit_chat_error`'s payload (`webpage_websocket_chat_emitter.py:207-215`):
 /// a fixed key order with the optional `type`/`message_id` omitted when unset.
+// The direct WebSocket emitter carries the supplied error type. The
+// resumable adapter below also publishes structured error classification.
+fn websocket_error_payload(event: &ExecutionEvent) -> Value {
+    if !matches!(
+        event.error_code.as_deref(),
+        Some("executor_not_started" | "executor_missing" | "executor_heartbeat_timeout")
+    ) {
+        return error_payload(event);
+    }
+    let mut payload =
+        json!({"subtask_id":event.subtask_id,"error":event.error,"task_id":event.task_id});
+    if let Some(code) = &event.error_code {
+        payload["type"] = json!(code);
+    }
+    if let Some(id) = event.message_id {
+        payload["message_id"] = json!(id);
+    }
+    payload
+}
+
 fn error_payload(event: &ExecutionEvent) -> Value {
     let error = event
         .error
@@ -743,21 +887,17 @@ fn cancelled_payload(event: &ExecutionEvent) -> Value {
 }
 
 /// `emit_task_status`'s payload (`webpage_websocket_chat_emitter.py:575-585`).
-fn task_status_payload(event: &ExecutionEvent, status: &str) -> Value {
+async fn task_status_payload(event: &ExecutionEvent, status: &str) -> RedisResult<Value> {
     let mut payload = Map::new();
     payload.insert("task_id".into(), json!(event.task_id));
     payload.insert("status".into(), Value::String(status.to_string()));
     payload.insert("progress".into(), Value::Null);
-    payload.insert(
-        "completed_at".into(),
-        Value::String(
-            chrono::Local::now()
-                .naive_local()
-                .format("%Y-%m-%dT%H:%M:%S%.6f")
-                .to_string(),
-        ),
-    );
-    Value::Object(payload)
+    if matches!(status, "COMPLETED" | "FAILED" | "CANCELLED") {
+        let clock = chrono::Local::now();
+        let stamp = clock.format("%Y-%m-%dT%H:%M:%S%.6f").to_string();
+        payload.insert("completed_at".into(), Value::String(stamp));
+    }
+    Ok(Value::Object(payload))
 }
 
 /// `app/utils/client_payload_sanitizer.py sanitize_client_payload`: drop the

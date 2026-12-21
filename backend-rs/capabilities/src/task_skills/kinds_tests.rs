@@ -502,3 +502,72 @@ async fn bot_cache_miss_reads_through_the_request_handle() {
     );
     assert!(mysql.queries().is_empty(), "{:?}", mysql.queries());
 }
+
+#[tokio::test]
+async fn background_member_uses_cache_then_escaped_text_for_missing_rows() {
+    let mysql = crate::sql_test_support::KindQueryCapture::default();
+    let redis = HitRedis {
+        entries: [
+            (
+                "kind:v2:idx:personal:Bot:17:default:agent".into(),
+                "99".into(),
+            ),
+            (
+                "kind:v2:data:Bot:99".into(),
+                serde_json::json!({
+                    "id":99, "user_id":17, "kind":"Bot", "name":"agent",
+                    "json":{"spec":{"ghostRef":{"name":"helper"}}}
+                })
+                .to_string(),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let reader = KindStore {
+        mysql: &mysql,
+        redis: Some(&redis),
+    };
+    let bot = reader
+        .get_by_name_and_namespace_text(17, "Bot", "default", "agent")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(bot.json.0["spec"]["ghostRef"]["name"], "helper");
+    assert!(mysql.queries().is_empty());
+
+    let reader: KindStore<'_, _, HitRedis> = KindStore::sql(&mysql);
+    assert!(
+        reader
+            .get_by_name_and_namespace_text(17, "Ghost", "default", r"g'\h")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let queries = mysql.queries();
+    assert_eq!(queries.len(), 2);
+    assert!(
+        queries[0]
+            .sql
+            .contains("kinds.user_id = 17 AND kinds.kind = 'Ghost'")
+    );
+    assert!(queries[1].sql.contains("kinds.user_id = 0"));
+    for q in queries {
+        assert_eq!(q.args, 0);
+        assert!(
+            q.sql
+                .ends_with(r"kinds.name = 'g\'\\h' AND kinds.is_active = true LIMIT 1")
+        );
+    }
+    assert!(
+        reader
+            .get_team_by_owner(0, "default", "example")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let queries = mysql.queries();
+    let team = queries.last().unwrap();
+    assert_eq!(team.args, 0);
+    assert!(team.sql.ends_with("kinds.user_id = 0 AND kinds.kind = 'Team' AND kinds.namespace = 'default' AND kinds.name = 'example' AND kinds.is_active = true LIMIT 1"));
+}

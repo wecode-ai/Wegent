@@ -20,6 +20,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core import security
 from app.core.config import settings
 from app.models.kind import Kind
@@ -1377,7 +1378,7 @@ def _get_model_for_wizard(
     )
 
 
-@router.post("/test-prompt/stream")
+@standalone_route(router.post("/test-prompt/stream"))
 async def test_system_prompt_stream(
     request: TestPromptRequest,
     db: Session = Depends(get_db),
@@ -1407,7 +1408,7 @@ async def test_system_prompt_stream(
     )
 
 
-@router.post("/iterate-prompt", response_model=IteratePromptResponse)
+@standalone_route(router.post("/iterate-prompt", response_model=IteratePromptResponse))
 async def iterate_system_prompt(
     request: IteratePromptRequest,
     db: Session = Depends(get_db),

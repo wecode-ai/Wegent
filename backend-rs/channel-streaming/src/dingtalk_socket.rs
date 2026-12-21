@@ -8,7 +8,7 @@ use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -16,7 +16,9 @@ use tokio::time::{Instant, interval_at, timeout};
 use yawc::{Frame as SocketFrame, OpCode, WebSocket, close::CloseCode};
 
 use crate::dingtalk_card::CardCredentials;
-use crate::dingtalk_gateway::{CallbackTopic, StreamGateway};
+use crate::dingtalk_gateway::{
+    CallbackTopic, StreamGateway, invalid_stream_configuration, is_invalid_stream_configuration,
+};
 
 mod handshake;
 mod protocol;
@@ -34,6 +36,7 @@ const SOCKET_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Receive callbacks for a single configured Messager.
 pub trait StreamCallback: Sync {
+    fn connection_changed(&self, _connected: bool) {}
     fn handle(&self, event: StreamEvent) -> impl Future<Output = CallbackResponse> + Send;
 }
 
@@ -45,10 +48,11 @@ pub async fn run_stream(
     credentials: &CardCredentials,
     callback: &impl StreamCallback,
 ) -> Result<()> {
-    ensure!(
-        !credentials.client_id.is_empty() && !credentials.client_secret.is_empty(),
-        "DingTalk Stream requires app credentials"
-    );
+    if credentials.client_id.is_empty() || credentials.client_secret.is_empty() {
+        return Err(invalid_stream_configuration(
+            "DingTalk Stream requires app credentials",
+        ));
+    }
     retry_sessions(channel_id, || async move {
         let ticket = gateway
             .open_stream(credentials, stream_local_ip()?, &CALLBACK_TOPICS)
@@ -56,7 +60,10 @@ pub async fn run_stream(
         let socket =
             handshake::upgrade(gateway.websocket_client(), ticket.into_websocket_url()).await?;
         tracing::info!(channel_id, "DingTalk Stream connected");
-        dispatch(channel_id, socket, callback).await
+        callback.connection_changed(true);
+        let result = dispatch(channel_id, socket, callback).await;
+        callback.connection_changed(false);
+        result
     })
     .await
 }
@@ -86,6 +93,12 @@ where
                 Duration::from_secs(1)
             }
             Err(error) => {
+                // The source stops on invalid Stream configuration (its
+                // InvalidURI/InvalidProxy branch) instead of reconnecting.
+                if is_invalid_stream_configuration(&error) {
+                    tracing::warn!(channel_id, %error, "DingTalk Stream configuration is invalid; not retrying");
+                    return Err(error);
+                }
                 failures += 1;
                 if failures > MAX_RETRIES {
                     return Err(error.context(format!(

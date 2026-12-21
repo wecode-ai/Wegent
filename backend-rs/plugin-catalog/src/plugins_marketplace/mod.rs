@@ -30,5 +30,6 @@ mod handler;
 pub mod models;
 mod ownership;
 pub mod service;
+mod submissions;
 
 pub use service::{MarketplaceQuery, list_plugins};

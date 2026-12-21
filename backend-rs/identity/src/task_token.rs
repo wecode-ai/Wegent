@@ -102,6 +102,14 @@ pub fn extract_token_from_header(authorization: &str) -> Option<&str> {
 /// `Authorization` header value. Any failure returns `None`.
 pub fn verify(config: &AuthConfig, authorization: Option<&str>) -> Option<TaskTokenIdentity> {
     let token = extract_token_from_header(authorization?)?;
+    verify_credential(config, token)
+}
+
+/// `verify_task_token` for an already extracted credential: the same decode,
+/// `type=task_token` check, and required `task_id`/`subtask_id`/`user_id`/
+/// `user_name` claims. Callers that receive a bare token (not an
+/// `Authorization` header) still share this exact contract.
+pub fn verify_credential(config: &AuthConfig, token: &str) -> Option<TaskTokenIdentity> {
     let claims = decode_task_token(config, token)?;
     if claims.token_type.as_deref() != Some(TASK_TOKEN_TYPE) {
         return None;

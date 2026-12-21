@@ -190,3 +190,21 @@ def test_download_file_uses_archive_friendly_timeout():
     client_factory.assert_called_once_with(
         timeout=REMOTE_WORKSPACE_FILE_TIMEOUT_SECONDS
     )
+
+
+def test_fetch_file_bytes_resolves_authorized_workspace_path_before_download():
+    service = RemoteWorkspaceService(executor_manager_url="http://executor-manager")
+    db = Mock()
+    with (
+        patch.object(
+            service,
+            "_resolve_request_path",
+            return_value=(None, "runtime", "/workspace", "/workspace/a.txt"),
+        ) as resolve,
+        patch.object(service, "_download_file", return_value=(b"ok", None)) as download,
+    ):
+        assert service.fetch_file_bytes(db, 1, 2, "a.txt") == (b"ok", "a.txt")
+    resolve.assert_called_once_with(db, 1, 2, "a.txt")
+    download.assert_called_once_with(
+        task_id=1, executor_name="runtime", path="/workspace/a.txt"
+    )

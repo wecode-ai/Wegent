@@ -78,7 +78,7 @@ select_shared_feature_checkpoints() {
       ;;
   esac
   case "$path" in
-    *[Aa]uth* | *[Cc]redential* | *[Pp]ermission* | *[Aa]ccess* | *[Pp]lugin* | backend-rs/config/routes.toml)
+    *[Aa]uth* | *[Cc]redential* | *[Pp]ermission* | *[Aa]ccess* | *[Pp]lugin* | backend-rs/be-server/src/startup/routes.rs)
       select_account_auth_checkpoints
       select_target "cloud:connector-oauth"
       select_target "core:human-interactions-device-scope"

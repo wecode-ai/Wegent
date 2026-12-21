@@ -245,6 +245,9 @@ mod tests {
                 let row = vec![
                     ("id", Value::I64(7)),
                     ("user_id", Value::I64(1)),
+                    ("kind", Value::Text("Task".into())),
+                    ("name", Value::Text("task".into())),
+                    ("namespace", Value::Text("default".into())),
                     (
                         "json",
                         Value::Text(r#"{"status":{"status":"RUNNING"}}"#.into()),

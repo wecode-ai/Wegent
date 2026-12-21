@@ -22,3 +22,5 @@ pub mod views;
 mod image_download_urls;
 mod models;
 mod team_access_policy;
+
+pub(crate) use models::SubtaskBotResponse;

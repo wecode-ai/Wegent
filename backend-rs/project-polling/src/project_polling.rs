@@ -18,17 +18,15 @@ mod tests;
 
 use crate::PollingState;
 use anyhow::Result;
-use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
+use brz_mysql::{Json, MysqlTransaction};
 use chrono::{Duration, NaiveDateTime, Utc};
 use http::{Input, PollError, object, text};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use wegent_project_coordination::project_store::{self as store, COLUMNS, LIVE, Node, UNSET, iso};
-
-#[derive(FromMysqlRow)]
-struct Id {
-    id: String,
-}
+use wegent_project_coordination::project_store::{
+    self as store, Node, UNSET, iso,
+    scheduled::{Candidates, DueScan},
+};
 
 struct Subscription {
     hook: Node,
@@ -37,39 +35,35 @@ struct Subscription {
 
 #[tracing::instrument(name = "project.poll_subscriptions", skip_all)]
 pub async fn check(state: &PollingState<'_>) -> Result<usize> {
-    let now = Utc::now().naive_utc();
-    let ids: Vec<Id> = state.mysql.fetch_all(
-        "SELECT h.id FROM loop_items h JOIN loop_items p ON p.id=h.cloud_project_id AND p.resource_type='project' WHERE p.status='active' AND h.resource_type='incoming_hook' AND h.status='active' AND h.due_at>'1970-01-02' AND h.due_at<=? AND (h.deleted_at IS NULL OR h.deleted_at<='1970-01-02') ORDER BY h.due_at ASC LIMIT 100", (now,)
-    ).await?;
+    let now = chrono::Utc::now().naive_utc();
+    let mut scan = DueScan::new(Candidates::Hooks, now);
     let mut discovered = 0;
-    for id in ids {
-        if let Some(subscription) = claim(state, &id.id, now).await? {
+    while let Some(claimed) = scan
+        .claim(state.mysql, async |tx, mut hook| {
+            let id = hook.id.as_str();
+            let mut metadata = hook.meta();
+            if !matches!(text(&metadata["collection_mode"]), "poll" | "hybrid") {
+                tx.execute("UPDATE loop_items SET due_at=? WHERE id=?", (UNSET, id)).await?;
+                return Ok(None);
+            }
+            let lease = iso(now);
+            let mut poll = object(&metadata["poll"]);
+            poll["lease_started_at"] = json!(lease);
+            metadata["poll"] = poll;
+            tx.execute(
+                "UPDATE loop_items SET metadata=?,due_at=?,version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",
+                (Json(metadata.clone()), now + Duration::seconds(300), id),
+            ).await?;
+            hook.metadata = Json(metadata);
+            Ok(Some(Subscription { hook, lease }))
+        })
+        .await?
+    {
+        if let Some(subscription) = claimed {
             discovered += poll(state, subscription).await?;
         }
     }
     Ok(discovered)
-}
-
-async fn claim(
-    state: &PollingState<'_>,
-    id: &str,
-    now: NaiveDateTime,
-) -> Result<Option<Subscription>> {
-    Ok(state.mysql.with_transaction(async |tx| {
-        let hook: Option<Node> = tx.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE id=? AND resource_type='incoming_hook' AND status='active' AND due_at>'1970-01-02' AND due_at<=? AND {LIVE} FOR UPDATE SKIP LOCKED"),(id,now)).await?;
-        let Some(mut hook)=hook else {return Ok(None)};
-        let mut metadata = hook.meta();
-        if !matches!(text(&metadata["collection_mode"]),"poll"|"hybrid") {
-            tx.execute("UPDATE loop_items SET due_at=? WHERE id=?",(UNSET,id)).await?;
-            return Ok(None);
-        }
-        let lease=iso(now);
-        let mut poll=object(&metadata["poll"]); poll["lease_started_at"]=json!(lease);
-        metadata["poll"]=poll;
-        tx.execute("UPDATE loop_items SET metadata=?,due_at=?,version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(Json(metadata.clone()),now+Duration::seconds(300),id)).await?;
-        hook.metadata=Json(metadata);
-        Ok(Some(Subscription{hook,lease}))
-    }).await?)
 }
 
 #[tracing::instrument(name="project.poll_subscription",skip_all,fields(hook_id=%subscription.hook.id))]
@@ -158,7 +152,7 @@ async fn persist_page(
         let mut created=0;
         for input in inputs {
             let public_id=wegent_storage::s3_signing::hex_sha256(format!("{}:{source}:{}",hook.id,input.identity).as_bytes())[..36].to_owned();
-            let exists: Option<Id>=tx.fetch_optional("SELECT id FROM loop_items WHERE public_id=?",(public_id.as_str(),)).await?;
+            let exists: Option<String>=tx.fetch_optional("SELECT id FROM loop_items WHERE public_id=?",(public_id.as_str(),)).await?;
             if exists.is_some(){continue;}
             let payload=payload_bytes(&input.payload);
             store::insert(tx,"incoming_event",json!({"public_id":public_id,"cloud_project_id":hook.cloud_project_id,

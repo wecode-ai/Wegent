@@ -48,6 +48,7 @@ fn subscription_routes_the_completed_report_and_keeps_ordinary_text_literal() {
         assert_eq!(result["value"], value);
 
         let event = TaskCompletedEvent {
+            dispatch_rejected: false,
             task_id,
             user_id: execution().user_id,
             status: "COMPLETED",
@@ -73,6 +74,7 @@ fn execution() -> model::Execution {
         subscription_id: 264_564,
         task_id: 501_652_180_355_339,
         inbox_message_id: 0,
+        trigger_type: "cron".to_string(),
         trigger_reason: String::new(),
         prompt: String::new(),
         status: "RUNNING".to_string(),
@@ -94,6 +96,7 @@ fn the_terminal_status_mapping_matches_the_source() {
     let task_id = execution().task_id;
     let silent = json!({"value": "done", "silent_exit": true});
     let silent_event = TaskCompletedEvent {
+        dispatch_rejected: false,
         task_id,
         user_id,
         status: "COMPLETED",
@@ -108,6 +111,7 @@ fn the_terminal_status_mapping_matches_the_source() {
 
     let directives = json!({"value": "Build finished\n\n【静默】【@列表：900101】"});
     let directive_result = terminal_result(&TaskCompletedEvent {
+        dispatch_rejected: false,
         result: Some(&directives),
         ..silent_event
     });
@@ -117,6 +121,7 @@ fn the_terminal_status_mapping_matches_the_source() {
     assert_eq!(report.mentions, ["900101"]);
 
     let event = TaskCompletedEvent {
+        dispatch_rejected: false,
         task_id,
         user_id,
         status: "COMPLETED",
@@ -126,11 +131,13 @@ fn the_terminal_status_mapping_matches_the_source() {
     };
     assert_eq!(terminal_result(&event).status, "COMPLETED");
     let failed = TaskCompletedEvent {
+        dispatch_rejected: false,
         status: "FAILED",
         ..event
     };
     assert_eq!(terminal_result(&failed).status, "FAILED");
     let cancelled = TaskCompletedEvent {
+        dispatch_rejected: false,
         status: "CANCELLED",
         ..event
     };
@@ -150,7 +157,7 @@ fn the_execution_lookup_keeps_the_recorded_task_reads() {
              WHERE background_executions.task_id = ? \
              AND background_executions.status IN ('PENDING', 'RUNNING') \
              ORDER BY background_executions.id DESC LIMIT 1",
-            model::EXECUTION_COLUMNS
+            model::execution_projection()
         ))
     );
     assert!(!running.contains("ORDER BY status IN"), "{running}");
@@ -159,7 +166,7 @@ fn the_execution_lookup_keeps_the_recorded_task_reads() {
     assert!(
         latest.starts_with(&format!(
             "SELECT {} FROM background_executions",
-            model::EXECUTION_COLUMNS
+            model::execution_projection()
         )),
         "{latest}"
     );
@@ -175,7 +182,7 @@ fn the_execution_lookup_keeps_the_recorded_task_reads() {
         normalize(&model::execution_by_id()),
         normalize(&format!(
             "SELECT {} FROM background_executions WHERE background_executions.id = ?",
-            model::EXECUTION_COLUMNS
+            model::execution_projection()
         ))
     );
     assert!(
@@ -242,6 +249,15 @@ fn inbox_execution(status: &str) -> Row {
 
 #[tokio::test]
 async fn redis_failure_does_not_drop_inbox_or_follower_delivery() {
+    check_follower_delivery(false).await;
+}
+
+#[tokio::test]
+async fn card_completion_uses_a_new_token_and_the_original_track_id() {
+    check_follower_delivery(true).await;
+}
+
+async fn check_follower_delivery(card: bool) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api = format!("http://{}", listener.local_addr().unwrap());
     let delivery = tokio::spawn(async move {
@@ -254,6 +270,33 @@ async fn redis_failure_does_not_drop_inbox_or_follower_delivery() {
         http_reply(&mut stream, r#"{"accessToken":"fixture-token"}"#).await;
         let (mut stream, _) = listener.accept().await.unwrap();
         let request = http_request(&mut stream).await;
+        if card {
+            assert!(request.starts_with("POST /v1.0/card/instances/createAndDeliver "));
+            let body = |request: &str| {
+                serde_json::from_str::<serde_json::Value>(request.split_once("\r\n\r\n").unwrap().1)
+                    .unwrap()
+            };
+            let created = body(&request);
+            assert!(created["outTrackId"].is_string());
+            http_reply(&mut stream, "{}").await;
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert!(
+                http_request(&mut stream)
+                    .await
+                    .starts_with("POST /v1.0/oauth2/accessToken ")
+            );
+            http_reply(&mut stream, r#"{"accessToken":"final-token"}"#).await;
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = http_request(&mut stream).await;
+            assert!(request.starts_with("PUT /v1.0/card/streaming "));
+            assert!(request.contains("final-token"));
+            let frame = body(&request);
+            assert_eq!(frame["outTrackId"], created["outTrackId"]);
+            assert!(frame["guid"].is_string());
+            assert_eq!(frame["isFinalize"], true);
+            http_reply(&mut stream, "{}").await;
+            return;
+        }
         assert!(request.starts_with("POST /v1.0/robot/oToMessages/batchSend "));
         assert!(request.contains("fixture-recipient") && request.contains("Data too long"));
         http_reply(&mut stream, "{}").await;
@@ -265,9 +308,9 @@ async fn redis_failure_does_not_drop_inbox_or_follower_delivery() {
                     inbox_execution("FAILED")
                 } else if sql.contains("FROM subscription_follows") {
                     vec![
-                        ("follower_user_id", SqlValue::I64(3650)),
+                        ("subscription_follows_follower_user_id", SqlValue::I64(3650)),
                         (
-                            "config",
+                            "subscription_follows_config",
                             SqlValue::Text(
                                 json!({
                                     "notification_level":"notify", "notification_channel_ids":[4]
@@ -278,7 +321,7 @@ async fn redis_failure_does_not_drop_inbox_or_follower_delivery() {
                     ]
                 } else if sql.contains("FROM users") {
                     vec![(
-                        "preferences",
+                        "users_preferences",
                         SqlValue::Text(
                             json!({
                                 "im_channels":{"4":{"sender_staff_id":"fixture-recipient"}}
@@ -287,8 +330,9 @@ async fn redis_failure_does_not_drop_inbox_or_follower_delivery() {
                         ),
                     )]
                 } else if sql.contains("FROM kinds") && sql.contains("Messager") {
-                    vec![("json", SqlValue::Bytes(serde_json::to_vec(&json!({
+                    vec![("kinds_json", SqlValue::Bytes(serde_json::to_vec(&json!({
                 "spec":{"channelType":"dingtalk","config":{
+                    "card_template_id":card.then_some("fixture-template"),
                     "client_id":"fixture-app", "client_secret":"***", "api_base_url":api
                 }}
             })).unwrap()))]
@@ -309,6 +353,7 @@ async fn redis_failure_does_not_drop_inbox_or_follower_delivery() {
     };
     let execution = execution();
     let event = TaskCompletedEvent {
+        dispatch_rejected: false,
         task_id: execution.task_id,
         user_id: execution.user_id,
         subtask_id: 0,
@@ -389,7 +434,7 @@ async fn held_delete_releases_the_only_connection_for_delivery_and_later_handler
         let page_reads = Arc::new(AtomicUsize::new(0));
         let state = committed.clone();
         let pages = page_reads.clone();
-        let server = MysqlRows::start_results(move |sql| {
+        let server = MysqlRows::start_results_with_text_updates(move |sql| {
             let row = if sql.contains("FROM background_executions") {
                 let row = inbox_execution(if state.load(Ordering::SeqCst) {
                     "COMPLETED"
@@ -491,6 +536,7 @@ async fn held_delete_releases_the_only_connection_for_delivery_and_later_handler
         let redis = NoRedis::default();
         let execution = execution();
         let event = TaskCompletedEvent {
+            dispatch_rejected: false,
             task_id: execution.task_id,
             user_id: execution.user_id,
             subtask_id: 42,
@@ -511,7 +557,7 @@ async fn held_delete_releases_the_only_connection_for_delivery_and_later_handler
         let (finished, delivered) = tokio::sync::oneshot::channel();
         tokio::join!(
             async {
-                subscription::handle_task_completed(&ctx, &event).await;
+                subscription::handle_task_completed(&ctx, &event, false).await;
                 code_wiki::conclude_code_wiki_run(&ctx, &event).await;
                 finished.send(()).unwrap();
             },
@@ -583,4 +629,149 @@ async fn held_delete_releases_the_only_connection_for_delivery_and_later_handler
         .await
         .expect("the owned cleanup commits flags after DELETE completes");
     }
+}
+
+#[tokio::test]
+async fn inline_cleanup_follows_inbox_and_commits_before_notification_reload() {
+    let server = MysqlRows::start_results_with_text_updates(|sql| {
+        let row = if sql.contains("FROM background_executions") {
+            inbox_execution("FAILED")
+        } else if sql.contains("FROM kinds") {
+            subscription_row()
+        } else if sql.contains("FROM tasks_0030") && sql.contains("is_active") {
+            let mut task = cleanup_task_row();
+            task.iter_mut().find(|(name, _)| *name == "json").unwrap().1 =
+                SqlValue::Text(r#"{"status":{"status":"FAILED"}}"#.into());
+            task
+        } else if sql.contains("FROM subtasks_0030") {
+            let binding = vec![
+                ("id", SqlValue::I64(42)),
+                ("user_id", SqlValue::I64(3650)),
+                ("task_id", SqlValue::I64(501_652_180_355_339)),
+                ("executor_namespace", SqlValue::Text("default".into())),
+                ("executor_name", SqlValue::Text("worker".into())),
+                ("executor_deleted_at", SqlValue::I8(0)),
+            ];
+            let rows = if sql.contains(".id >") {
+                vec![]
+            } else {
+                vec![binding.clone()]
+            };
+            return (binding, rows);
+        } else if sql.starts_with("UPDATE ") {
+            return (vec![], vec![]);
+        } else {
+            vec![("id", SqlValue::I64(501_652_180_355_339))]
+        };
+        (row.clone(), vec![row])
+    })
+    .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let manager = crate::executor_manager::ExecutorManager::new(format!(
+        "http://{}",
+        listener.local_addr().unwrap()
+    ))
+    .unwrap();
+    let http = tokio::spawn(async move {
+        for method in ["GET ", "DELETE "] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert!(http_request(&mut stream).await.starts_with(method));
+            http_reply(&mut stream, "{}").await;
+        }
+    });
+    let ctx = Completion {
+        app: None,
+        mysql: &server.mysql,
+        redis: &NoRedis::default(),
+        tables: Tables {
+            tasks: "tasks_0030",
+            subtasks: "subtasks_0030",
+        },
+        executor_manager: &manager,
+    };
+    let execution = execution();
+    let event = TaskCompletedEvent {
+        dispatch_rejected: true,
+        status: "FAILED",
+        error: Some("rejected"),
+        ..subscription::boundary_tests::completed_event(&execution)
+    };
+    after_status(&ctx, &event, &execution, &terminal_result(&event))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), http)
+        .await
+        .unwrap()
+        .unwrap();
+    let queries = server.queries();
+    let first = |pattern: &str| queries.iter().position(|q| q.contains(pattern)).unwrap();
+    let reload = queries
+        .iter()
+        .rposition(|q| q.contains("FROM background_executions"))
+        .unwrap();
+    assert!(first("FROM kinds") < first("UPDATE queue_messages"));
+    assert!(first("UPDATE queue_messages") < first("FROM tasks_0030"));
+    assert!(first("FROM subtasks_0030") < first("UPDATE subtasks_0030"));
+    assert!(first("UPDATE subtasks_0030") < reload);
+}
+
+#[tokio::test]
+async fn failed_older_attempt_checks_completed_parent_without_reloading_after_empty_page() {
+    let server = MysqlRows::start_results(|sql| {
+        let row = if sql.contains("FROM background_executions") {
+            execution_row("FAILED")
+        } else if sql.contains("FROM kinds") {
+            subscription_row()
+        } else if sql.contains("FROM tasks_0030") && sql.contains("is_active") {
+            cleanup_task_row()
+        } else {
+            vec![("id", SqlValue::I64(501_652_180_355_339))]
+        };
+        let rows = if sql.contains("FROM subtasks_0030") {
+            vec![]
+        } else {
+            vec![row.clone()]
+        };
+        (row, rows)
+    })
+    .await;
+    let ctx = Completion {
+        app: None,
+        mysql: &server.mysql,
+        redis: &NoRedis::default(),
+        tables: Tables {
+            tasks: "tasks_0030",
+            subtasks: "subtasks_0030",
+        },
+        executor_manager: &crate::executor_manager::ExecutorManager::new("http://127.0.0.1:1")
+            .unwrap(),
+    };
+    let execution = execution();
+    let event = TaskCompletedEvent {
+        dispatch_rejected: false,
+        status: "FAILED",
+        result: Some(&json!({"error_type":"executor_missing"})),
+        ..subscription::boundary_tests::completed_event(&execution)
+    };
+    assert_eq!(
+        after_status(&ctx, &event, &execution, &terminal_result(&event))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("FAILED")
+    );
+    let queries = server.queries();
+    assert_eq!(
+        queries
+            .iter()
+            .filter(|s| s.contains("FROM background_executions"))
+            .count(),
+        1
+    );
+    let page = queries
+        .iter()
+        .position(|s| s.contains("FROM subtasks_0030"))
+        .unwrap();
+    assert!(queries[page - 1].contains("tasks_0030.user_id = ?"));
+    assert!(queries[page + 1].contains("FROM kinds"));
 }
