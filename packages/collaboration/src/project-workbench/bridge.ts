@@ -1,3 +1,4 @@
+import { sandboxUrl } from './sandbox'
 import { invokeConnector, type ConfirmConnector } from './connector'
 import { negotiateCapabilities, permitsOperation } from './protocol'
 import { mutationEvent, subscribeToIssueChanges } from './events'
@@ -22,38 +23,18 @@ export interface FrameBindings {
   setDirty(value: boolean): void
 }
 
-export function frameUrl(entry: string, nonce: string, hostOrigin: string) {
-  const url = new URL(entry)
-  const local =
-    url.hostname.endsWith('.localhost') ||
-    url.hostname === 'localhost' ||
-    url.hostname === '127.0.0.1'
-  if (
-    (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) ||
-    url.username ||
-    url.password ||
-    url.origin === hostOrigin
-  )
-    throw new Error('UNSAFE_ORIGIN')
-  url.hash = new URLSearchParams({ wegentNonce: nonce }).toString()
-  return url
-}
-
 export function validLocation(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 2048 && !/[\u0000-\u001f\u007f]/.test(value)
 }
 
-export function acceptsHandshake(
-  event: MessageEvent,
-  source: Window | null,
-  origin: string,
-  nonce: string,
-) {
+export function acceptsHandshake(event: MessageEvent, source: Window | null, nonce: string) {
   return Boolean(
     source &&
     event.source === source &&
-    event.origin === origin &&
-    event.data?.type === 'wegent.workbench.ready' &&
+    nonce &&
+    event.origin === 'null' &&
+    (event.data?.type === 'wegent.workbench.ready' ||
+      (event.data?.type === 'wegent.workbench.bootstrap' && event.ports?.length === 1)) &&
     event.data.protocolMajor === 1 &&
     event.data.nonce === nonce,
   )
@@ -62,12 +43,42 @@ export function acceptsHandshake(
 const localMethods = new Set(['ui.openIssue', 'ui.selectMember', 'ui.openAssistant'])
 const requestLimit = 16
 
+export type WorkbenchFailure =
+  | 'failed'
+  | 'missingService'
+  | 'invalidBundle'
+  | 'temporarilyOffline'
+  | 'handshakeFailed'
+  | 'sessionExpired'
+
+export function launchFailure(error: unknown): { reason: WorkbenchFailure; status?: number } {
+  if (error instanceof Error && error.message === 'SESSION_EXPIRED')
+    return { reason: 'sessionExpired' }
+  const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined
+  if (typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599) {
+    if (status === 404) return { reason: 'missingService', status }
+    if (status === 400 || status === 413 || status === 422)
+      return { reason: 'invalidBundle', status }
+    if (status >= 500 || status === 429) return { reason: 'temporarilyOffline', status }
+    return { reason: 'failed', status }
+  }
+  if (error instanceof Error && error.message === 'INVALID_BUNDLE')
+    return { reason: 'invalidBundle' }
+  return { reason: 'failed' }
+}
+
+type PreparedFiles = ReturnType<typeof import('./sandboxFiles').prepareFiles>
+
 export class WorkbenchBridge {
+  failure: ReturnType<typeof launchFailure> = { reason: 'failed' }
   private requests = new AbortController()
   private port?: MessagePort
   private session?: WorkbenchSession
   private nonce = ''
-  private origin = ''
+  private control?: MessagePort
+  private assets?: PreparedFiles
+  private decoder?: Worker
+  private navigating = false
   private loaded = false
   private timeout?: number
   private lease?: number
@@ -144,7 +155,7 @@ export class WorkbenchBridge {
   }
 
   updateVisibility() {
-    if (this.session && Date.now() >= this.deadline) return this.fail()
+    if (this.session && Date.now() >= this.deadline) return this.expire()
     this.notify('context.changed', { visible: this.visible() })
   }
 
@@ -177,15 +188,33 @@ export class WorkbenchBridge {
     const revision = ++this.revision
     queueMicrotask(() => {
       if (revision !== this.revision) return
-      this.timeout = window.setTimeout(this.fail, 30000)
-      void this.launch(frame, revision).catch(() => {
-        if (this.revision === revision) this.fail()
+      this.timeout = window.setTimeout(() => {
+        if (revision !== this.revision) return
+        if (this.session && Date.now() >= this.deadline) return this.expire()
+        this.failure = { reason: this.navigating ? 'handshakeFailed' : 'temporarilyOffline' }
+        this.fail()
+      }, 30000)
+      void this.launch(frame, revision).catch(error => {
+        if (this.revision !== revision) return
+        this.failure = launchFailure(error)
+        this.fail()
       })
     })
     return () => this.close()
   }
 
   private async launch(frame: HTMLIFrameElement, revision: number) {
+    const decoder = new Worker(new URL('./sandboxFiles.worker.ts', import.meta.url), {
+      type: 'module',
+    })
+    this.decoder = decoder
+    const invalid = () => {
+      if (this.decoder !== decoder) return
+      this.failure = { reason: 'invalidBundle' }
+      this.fail()
+    }
+    decoder.onerror = invalid
+    decoder.onmessageerror = invalid
     const session = await this.client.launch(this.installation.id, this.requests.signal)
     if (revision !== this.revision) {
       this.endSession(session)
@@ -210,10 +239,18 @@ export class WorkbenchBridge {
     this.nonce = Array.from(crypto.getRandomValues(new Uint8Array(24)), byte =>
       byte.toString(16).padStart(2, '0'),
     ).join('')
-    const url = frameUrl(session.entryUrl, this.nonce, window.location.origin)
-    this.origin = url.origin
     this.scheduleRenewal(session, session.expiresAt)
-    frame.src = url.href
+    decoder.onmessage = ({ data }: MessageEvent<PreparedFiles | null>) => {
+      if (this.decoder !== decoder || session !== this.session) return
+      if (!data) return invalid()
+      decoder.terminate()
+      this.decoder = undefined
+      this.assets = data
+      this.navigating = true
+      frame.src = sandboxUrl(this.nonce)
+    }
+    decoder.postMessage({ bundle: session.bundle, entry: this.installation.release.manifest.entry })
+    delete session.bundle
   }
 
   private scheduleRenewal(session: WorkbenchSession, expiresAt: string) {
@@ -221,29 +258,37 @@ export class WorkbenchBridge {
     const remaining = expires - Date.now()
     if (!Number.isFinite(remaining) || remaining < 1000) throw new Error('SESSION_EXPIRED')
     window.clearTimeout(this.lease)
+    session.expiresAt = expiresAt
     this.deadline = expires
     window.clearTimeout(this.expiry)
-    this.expiry = window.setTimeout(this.fail, remaining)
+    this.expiry = window.setTimeout(this.expire, remaining)
     this.lease = window.setTimeout(
-      async () => {
-        try {
-          const renewed = (await this.client.call(
-            session.sessionId,
-            'session.renew',
-            {},
-            this.requests.signal,
-          )) as { expiresAt: string }
-          if (session === this.session) this.scheduleRenewal(session, renewed.expiresAt)
-        } catch {
-          if (session === this.session) this.fail()
-        }
-      },
+      () => void this.renew(session),
       Math.min(remaining * 0.7, 2147483647),
     )
   }
 
+  private async renew(session: WorkbenchSession) {
+    if (session !== this.session) return
+    if (Date.now() >= this.deadline) return this.expire()
+    try {
+      const renewed = (await this.client.call(
+        session.sessionId,
+        'session.renew',
+        {},
+        this.requests.signal,
+      )) as { expiresAt: string }
+      if (session === this.session) this.scheduleRenewal(session, renewed.expiresAt)
+    } catch (error) {
+      if (session !== this.session) return
+      if (Date.now() >= this.deadline) return this.expire()
+      this.failure = launchFailure(error)
+      this.fail()
+    }
+  }
+
   loadedDocument() {
-    if (!this.session) return
+    if (!this.session || !this.navigating) return
     if (this.loaded) this.fail()
     else this.loaded = true
   }
@@ -255,16 +300,31 @@ export class WorkbenchBridge {
       !current ||
       this.port ||
       !this.session ||
-      !acceptsHandshake(event, source, this.origin, this.nonce)
+      !acceptsHandshake(event, source, this.nonce)
     )
       return
+    if (event.data.type === 'wegent.workbench.bootstrap') {
+      if (!this.assets || this.control) return
+      const port = event.ports[0]
+      this.control = port
+      port.onmessageerror = this.fail
+      port.onmessage = () => {
+        if (port !== this.control) return
+        this.failure = { reason: 'invalidBundle' }
+        this.fail()
+      }
+      port.postMessage(this.assets.message, this.assets.buffers)
+      this.assets = undefined
+      return
+    }
+    if (!this.control) return
     const channel = new MessageChannel()
     this.port = channel.port1
     this.unsubscribe = this.subscribe(current.activity, this.session)
     channel.port1.onmessage = ({ data }) => void this.receive(data)
     channel.port1.onmessageerror = this.fail
     const { theme, locale, location } = current
-    source.postMessage(
+    this.control.postMessage(
       {
         type: 'wegent.workbench.connect',
         protocolMajor: 1,
@@ -277,9 +337,10 @@ export class WorkbenchBridge {
           visible: this.visible(),
         },
       },
-      this.origin,
       [channel.port2],
     )
+    this.control.close()
+    this.control = undefined
     window.clearTimeout(this.timeout)
     this.onStatus('active')
     void this.openResource(location.loc)
@@ -321,18 +382,9 @@ export class WorkbenchBridge {
       try {
         while (dirty && !stopped) {
           dirty = false
-          const result = (await this.client.call(
-            session.sessionId,
-            'session.renew',
-            {},
-            this.requests.signal,
-          )) as { expiresAt: string }
-          if (stopped) return
-          this.scheduleRenewal(session, result.expiresAt)
-          this.notify('events.resync', {})
+          await this.renew(session)
+          if (!stopped) this.notify('events.resync', {})
         }
-      } catch {
-        if (!stopped) this.fail()
       } finally {
         checking = false
       }
@@ -389,14 +441,14 @@ export class WorkbenchBridge {
     if (!permitsOperation(method, this.capabilities, this.bindings?.unsupportedCapabilities))
       return reject('FORBIDDEN')
     if (this.pending >= requestLimit) return reject('RATE_LIMITED')
-    if (Date.now() >= this.deadline) return this.fail()
+    if (Date.now() >= this.deadline) return this.expire()
     this.pending++
     try {
       const result = await this.dispatch(method, params as Record<string, unknown>, this.session)
       reply({ result: result ?? null })
     } catch (error) {
       const e = error as { status?: number; code?: string }
-      if (e?.status === 401 || e?.code === 'SESSION_EXPIRED') return this.fail()
+      if (e?.status === 401 || e?.code === 'SESSION_EXPIRED') return this.expire()
       reject(
         e?.status === 403
           ? 'FORBIDDEN'
@@ -466,6 +518,7 @@ export class WorkbenchBridge {
   }
 
   private endSession(session: WorkbenchSession) {
+    if (Date.parse(session.expiresAt) <= Date.now()) return
     void this.client.call(session.sessionId, 'session.close', {}).catch(() => {})
   }
 
@@ -481,9 +534,21 @@ export class WorkbenchBridge {
     this.notify('session.closed', {})
     this.port?.close()
     this.port = undefined
+    this.decoder?.terminate()
+    this.decoder = undefined
+    this.navigating = false
+    this.control?.close()
+    this.control = undefined
+    this.assets = undefined
+    this.nonce = ''
     if (this.session) this.endSession(this.session)
     this.session = undefined
     this.loaded = false
+  }
+
+  private expire = () => {
+    this.failure = { reason: 'sessionExpired' }
+    this.fail()
   }
 
   private fail = () => {

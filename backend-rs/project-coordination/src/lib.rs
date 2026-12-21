@@ -29,6 +29,7 @@ mod loop_items;
 pub mod loop_node_storage;
 pub mod loop_tasks;
 pub mod project_authority;
+pub mod project_change_requests;
 pub mod project_chat_message;
 pub mod project_device_access;
 pub mod project_execution;
@@ -41,7 +42,7 @@ pub mod project_store;
 
 mod cloud_files;
 mod cloud_project_automations;
-pub use cloud_project_automations::schedule as automation_schedule;
+pub use cloud_project_automations::{feedback_handoff, schedule as automation_schedule};
 mod cloud_projects_members;
 mod cloud_projects_runtime_default;
 mod loop_deliveries;

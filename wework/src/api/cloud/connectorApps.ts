@@ -1,3 +1,9 @@
+import {
+  connectorNames,
+  readOnlyConnectorTools,
+  connectorValue,
+  type RuntimeConnectorTool,
+} from '@wegent/collaboration/project-integrations/connector'
 import { beginOperation } from '@/telemetry/operationBus'
 import { pluginTelemetryIdentityFromParts } from '@/telemetry/pluginIdentity'
 import { observeOperation } from '@/telemetry/observeOperation'
@@ -121,9 +127,14 @@ function client(apiBaseUrl: string, token: string) {
 
 export function issueWegentConnectorToken(
   apiBaseUrl: string,
-  token: string
+  token: string,
+  signal?: AbortSignal
 ): Promise<WegentConnectorToken> {
-  return client(apiBaseUrl, token).post<WegentConnectorToken>('/connector-runtime/token')
+  return client(apiBaseUrl, token).post<WegentConnectorToken>(
+    '/connector-runtime/token',
+    undefined,
+    { signal }
+  )
 }
 
 export function listWegentConnectorApps(
@@ -131,6 +142,58 @@ export function listWegentConnectorApps(
   token: string
 ): Promise<WegentConnectorApp[]> {
   return client(apiBaseUrl, token).get<WegentConnectorApp[]>('/connector-apps')
+}
+
+/** Discover only the selected application's tools. Never expose the runtime
+ * credential to a workbench or probe other connected services. */
+export async function listReadOnlyConnectorTools(
+  apiBaseUrl: string,
+  token: string,
+  slug: string,
+  signal: AbortSignal
+) {
+  signal.throwIfAborted()
+  const { tools } = await readConnectorCatalog(apiBaseUrl, token, slug, signal)
+  return tools
+}
+
+async function readConnectorCatalog(
+  apiBaseUrl: string,
+  token: string,
+  slug: string,
+  signal: AbortSignal
+) {
+  const runtime = await issueWegentConnectorToken(apiBaseUrl, token, signal)
+  signal.throwIfAborted()
+  const { tools } = await client(apiBaseUrl, runtime.access_token).get<{
+    tools: RuntimeConnectorTool[]
+  }>('/connector-runtime/tools', { headers: { 'X-Connector-App': slug }, signal })
+  const allowed = readOnlyConnectorTools(slug, tools)
+  return { tools: allowed, runtime }
+}
+
+/** Share discovery inside one synchronization only. The guest sees just tool results. */
+export async function projectConnectorReader(
+  apiBaseUrl: string,
+  token: string,
+  slug: string,
+  signal: AbortSignal
+) {
+  signal.throwIfAborted()
+  const { runtime, tools } = await readConnectorCatalog(apiBaseUrl, token, slug, signal)
+  const names = connectorNames(tools)
+  const transport = client(apiBaseUrl, runtime.access_token)
+  return async (tool: string, args: Record<string, unknown>) => {
+    signal.throwIfAborted()
+    const name = names.get(tool)
+    if (!name) throw new ApiError('Read-only connector tool is not authorized', 403)
+    const result = await transport.post<Record<string, unknown>>(
+      '/connector-runtime/call',
+      { name, arguments: args },
+      { headers: { 'X-Connector-App': slug }, signal }
+    )
+    return connectorValue(result)
+  }
 }
 
 export function listWegentInstalledConnectorApps(

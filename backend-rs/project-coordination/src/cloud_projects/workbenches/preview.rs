@@ -1,30 +1,24 @@
-//! Short-lived static previews. Tickets have no entry in the session table.
+//! Short-lived previews never create a session or expose a public file route.
 use super::*;
-use base64::{Engine, engine::general_purpose::STANDARD};
 use brz_redis::Redis;
 use chrono::{Duration, Utc};
 
 const TTL: i64 = 300;
 
-// Reserve a bounded number of simultaneous uploads per actor atomically.
-// Both keys share a Redis cluster slot. Never create a hash without expiry.
-const STORE: &str = r#"
+// Reserve only a quota slot. The scanned bytes go directly to the authorized
+// caller and never need a second copy in Redis.
+const RESERVE: &str = r#"
 local now = tonumber(redis.call('TIME')[1])
-redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
-if redis.call('ZCARD', KEYS[2]) >= 8 then return 0 end
-redis.call('HSET', KEYS[1], unpack(ARGV, 2))
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+if redis.call('ZCARD', KEYS[1]) >= 8 then return 0 end
+redis.call('ZADD', KEYS[1], now + tonumber(ARGV[1]), ARGV[2])
 redis.call('EXPIRE', KEYS[1], ARGV[1])
-redis.call('ZADD', KEYS[2], now + tonumber(ARGV[1]), KEYS[1])
-redis.call('EXPIRE', KEYS[2], ARGV[1])
 return 1
 "#;
 
-fn keys(ticket: &str) -> Api<[String; 2]> {
-    if ticket.len() != 64 || !ticket.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(missing());
-    }
-    let prefix = format!("wb:preview:{{{}}}", &ticket[..24]);
-    Ok([format!("{prefix}:{ticket}"), format!("{prefix}:uploads")])
+fn quota(user: i32, key: &str) -> String {
+    let actor = format!("{:x}", Sha256::digest(format!("preview/{user}/{key}")));
+    format!("wb:preview:{{{}}}:uploads", &actor[..24])
 }
 
 const AVAILABLE: &str = " FROM loop_items r
@@ -32,15 +26,45 @@ const AVAILABLE: &str = " FROM loop_items r
  LEFT JOIN loop_items g ON g.resource_type='wb_grant' AND g.storage_prefix=CONCAT('wb:g:',?,':',r.metadata->>'$.app')
  WHERE r.resource_type='wb_release' AND r.id=? AND r.status='passed' AND r.metadata->>'$.report.digest'=r.sha256 AND (a.owner_user_id=? OR (g.status='enabled')=1)";
 
-#[derive(FromMysqlRow)]
-struct Entry {
-    path: String,
+async fn published(state: &ProjectState, user: i32, project: i64, release: &str) -> Api<Value> {
+    let sql = format!(
+        "WITH active_release AS (SELECT {} {AVAILABLE}) {} LIMIT {}",
+        assets::RELEASE,
+        assets::FILES,
+        assets::MAX_FILES + 1
+    );
+    let rows = state
+        .mysql
+        .fetch_all(sql, (project, release, user))
+        .await
+        .map_err(db)?;
+    assets::bundle(rows)
 }
+
 fn unavailable() -> FastApiError {
     FastApiError::detail(
         StatusCode::SERVICE_UNAVAILABLE,
         "Preview storage unavailable",
     )
+}
+
+async fn prepare_bundle(
+    state: &ProjectState,
+    user: i32,
+    project: Option<i64>,
+    body: Value,
+) -> Api<Value> {
+    if body.get("releaseId").is_some() {
+        if body.get("files").is_some() || body.get("manifest").is_some() {
+            return Err(invalid());
+        }
+        let release = field(&body, "releaseId", 64)?;
+        return published(state, user, project.ok_or_else(denied)?, release).await;
+    }
+    let (mut body, _) = scan::inspect(body).await?;
+    let mut bundle = json!({"entry":field(&body["manifest"], "entry", 255)?});
+    bundle["files"] = body["files"].take();
+    Ok(bundle)
 }
 
 pub(super) async fn prepare(
@@ -53,44 +77,11 @@ pub(super) async fn prepare(
         return Err(missing());
     }
     let redis = state.redis.as_ref().ok_or_else(unavailable)?;
-    let actor = format!(
-        "{:x}",
-        Sha256::digest(format!("preview/{user}/{}", state.jwt_key))
-    );
-    let ticket = format!("{}{}", &actor[..24], &fresh_id()[..40]);
-    let origin = assets::origin(&ticket)?;
-    let mut args = vec![TTL.to_string()];
-    let entry = if body.get("releaseId").is_some() {
-        if body.get("files").is_some() || body.get("manifest").is_some() {
-            return Err(invalid());
-        }
-        let release = field(&body, "releaseId", 64)?;
-        let project = project.ok_or_else(denied)?;
-        let entry: Entry = state
-            .mysql
-            .fetch_optional(
-                format!(
-                    "SELECT (r.metadata->>'$.manifest.entry') COLLATE utf8mb4_unicode_ci AS path {AVAILABLE}"
-                ),
-                (project, release, user),
-            )
-            .await
-            .map_err(db)?
-            .ok_or_else(missing)?;
-        args.extend(["release".to_string(), format!("{project}:{user}:{release}")]);
-        entry.path
-    } else {
-        let (body, _) = scan::inspect(body).await?;
-        let manifest = &body["manifest"];
-        for (path, value) in body["files"].as_object().ok_or_else(invalid)? {
-            let encoded = value.as_str().ok_or_else(invalid)?;
-            args.extend([path.clone(), encoded.to_owned()]);
-        }
-        field(manifest, "entry", 255)?.to_owned()
-    };
+    let key = quota(user, &state.jwt_key);
+    let slot = fresh_id();
     let expires = Utc::now() + Duration::seconds(TTL);
     let stored: i64 = redis
-        .eval(STORE, keys(&ticket)?, args)
+        .eval(RESERVE, [key.as_str()], [TTL.to_string(), slot.clone()])
         .await
         .map_err(|_| unavailable())?;
     if stored == 0 {
@@ -99,38 +90,21 @@ pub(super) async fn prepare(
             "Too many active previews",
         ));
     }
-    Ok(
-        json!({"entryUrl":format!("{origin}/api/v1/workbench-preview-assets/{ticket}/{entry}"),"expiresAt":expires.to_rfc3339()}),
-    )
-}
-
-pub(super) async fn load(state: &ProjectState, ticket: &str, path: &str) -> Api<Vec<u8>> {
-    let redis = state.redis.as_ref().ok_or_else(unavailable)?;
-    let [key, _] = keys(ticket)?;
-    let raw:Option<String>=redis.eval(
-        "local r=redis.call('HGET',KEYS[1],'release'); if r then return ':'..r end return redis.call('HGET',KEYS[1],ARGV[1])",
-        [key],[path]).await.map_err(|_|unavailable())?;
-    let value = raw.ok_or_else(missing)?;
-    let Some(reference) = value.strip_prefix(':') else {
-        return STANDARD.decode(value).map_err(|_| missing());
+    let bundle = match prepare_bundle(state, user, project, body).await {
+        Ok(value) => value,
+        Err(error) => {
+            let released: Result<i64, _> = redis
+                .eval("return redis.call('ZREM', KEYS[1], ARGV[1])", [key], [slot])
+                .await;
+            if released.is_err() {
+                tracing::warn!("Failed to release preview quota slot before expiry");
+            }
+            return Err(error);
+        }
     };
-    let mut fields = reference.split(':');
-    let project = fields
-        .next()
-        .and_then(|v| v.parse::<i64>().ok())
-        .ok_or_else(missing)?;
-    let user = fields
-        .next()
-        .and_then(|v| v.parse::<i32>().ok())
-        .ok_or_else(missing)?;
-    let release = fields.next().ok_or_else(missing)?;
-    if !member(state, project, user).await?.manage() {
-        return Err(missing());
-    }
-    let file:assets::File=state.mysql.fetch_optional(
-        format!("SELECT FROM_BASE64(f.metadata->>'$.content') AS content FROM loop_items f WHERE f.resource_type='wb_asset' AND f.storage_prefix=CONCAT('wb:f:',?,':',SHA2(?,256)) AND EXISTS (SELECT 1 {AVAILABLE})"),
-        (release,path,project,release,user)).await.map_err(db)?.ok_or_else(missing)?;
-    Ok(file.content)
+    let mut response = json!({"preview":true,"expiresAt":expires.to_rfc3339()});
+    response["bundle"] = bundle;
+    Ok(response)
 }
 
 #[cfg(test)]
@@ -138,14 +112,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quota_is_per_author_but_asset_keys_are_per_preview() {
-        let actor = "a".repeat(24);
-        let [first, quota] = keys(&format!("{actor}{}", "b".repeat(40))).unwrap();
-        let [next, same_quota] = keys(&format!("{actor}{}", "c".repeat(40))).unwrap();
-        assert_eq!(quota, same_quota);
-        assert_ne!(first, next);
-        assert_ne!(quota, keys(&"b".repeat(64)).unwrap()[1]);
-        assert!(keys(&format!("{{}}{}", "0".repeat(62))).is_err());
-        assert!(keys("").is_err());
+    fn quota_is_scoped_to_the_author_and_deployment() {
+        assert_eq!(quota(1, "one"), quota(1, "one"));
+        assert_ne!(quota(1, "one"), quota(2, "one"));
+        assert_ne!(quota(1, "one"), quota(1, "two"));
     }
 }

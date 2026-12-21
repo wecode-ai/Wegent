@@ -354,7 +354,7 @@ impl RuntimeWorkRpcHandler {
         let origin = &child.runtime_handle["origin"];
         // Review results remain in their original task. An ordinary parent turn
         // would restore tools outside the unattended memory-review allowlist.
-        if origin["type"] == "stand_in_schedule" && origin["memoryReview"] == true {
+        if crate::task_runtime::memory_policy::isolated_review_tools(origin).is_some() {
             return None;
         }
         let (status, completed) = stand_in_result_completion(child)?;

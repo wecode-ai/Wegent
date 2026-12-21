@@ -2,7 +2,7 @@ import { ProjectWorkbenchMenu } from '../project-shell/ProjectShell'
 import { AppFrame } from './AppFrame'
 import { NativeIssueHost } from './IssueWorkbenchLinks'
 import { negotiateCapabilities } from './protocol'
-import { useState, type ReactNode } from 'react'
+import { lazy, Suspense, useState, type ReactNode } from 'react'
 import { Check, Settings2 } from 'lucide-react'
 import { appIcon, viewIcon } from './icons'
 import { Popover, PopoverTrigger, PopoverContent } from '../controls/Popover'
@@ -12,8 +12,12 @@ import { leaveWorkbench } from './leave'
 import { Button } from '../markdown/Button'
 import { type FrameBindings, validLocation } from './bridge'
 import type { WorkbenchClient } from './client'
+import { eligibleFeed } from './feeds/bindings'
+import type { FeedDevice } from './feeds/deviceFeed'
 import { messages } from './messages'
 import { useRegistry } from './registry'
+
+const FeedControls = lazy(() => import('./feeds/FeedControls'))
 type View = { id: string; label: string }
 export interface ProjectWorkbenchHostProps extends Omit<
   FrameBindings,
@@ -21,6 +25,7 @@ export interface ProjectWorkbenchHostProps extends Omit<
 > {
   children: ReactNode
   client: WorkbenchClient
+  feedDevice?: FeedDevice
   nativeViews: View[]
   currentView?: string
   onNativeView(id: string): void
@@ -69,7 +74,7 @@ function SwitcherList({
         item =>
           item.enabled &&
           item.release.granted &&
-          option({ id: item.id, label: item.name }, false, item.release.manifest.icon),
+          option({ id: item.id, label: item.name }, false, item.release.manifest.icon)
       )}
       {registry.pending && (
         <span role="status" className="p-2 text-sm text-text-secondary">
@@ -196,6 +201,23 @@ export function ProjectWorkbenchHost(props: ProjectWorkbenchHostProps) {
           )}
         </PopoverContent>
       </Popover>
+      {state?.canManage &&
+        props.feedDevice &&
+        !incompatible &&
+        app &&
+        eligibleFeed(app.release.manifest) && (
+          <Suspense fallback={null}>
+            <FeedControls
+              key={key}
+              locale={locale}
+              client={client}
+              installation={app}
+              gatewayConfigured={state.modelGatewayConfigured === true}
+              device={props.feedDevice}
+              disabled={props.unsupportedCapabilities}
+            />
+          </Suspense>
+        )}
       {registry.failed && (
         <Button
           data-testid="workbench-read-retry"

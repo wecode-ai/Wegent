@@ -743,31 +743,29 @@ pub async fn assign_external(
     issue: &Node,
     kind: &str,
     target: &str,
-    _name: &str,
-    user: i64,
-) -> Result<()> {
+    only_if_unassigned: bool,
+) -> Result<bool> {
     let number = issue
         .id
         .rsplit('-')
         .next()
         .and_then(|v| v.parse::<i64>().ok())
         .context("TODO not found")?;
-    let value = provider_request(
-        state,
-        project,
-        "GET",
-        &issue_path(project, Some(number))?,
-        &Value::Null,
-    )
-    .await?;
-    let mut labels: Vec<String> = value["labels"]
+    let path = issue_path(project, Some(number))?;
+    let value = provider_request(state, project, "GET", &path, &Value::Null).await?;
+    let mut labels = Vec::new();
+    for label in value["labels"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|value| value.as_str().or_else(|| value["name"].as_str()))
-        .filter(|label| !label.starts_with("wegent:assignee:"))
-        .map(str::to_owned)
-        .collect();
+    {
+        if !label.starts_with("wegent:assignee:") {
+            labels.push(label.to_owned());
+        } else if only_if_unassigned {
+            return Ok(false);
+        }
+    }
     let encoded = if kind == "human" { "user" } else { kind };
     labels.push(format!("wegent:assignee:{encoded}:{target}"));
     if kind != "human" && issue.status != "completed" {
@@ -780,12 +778,11 @@ pub async fn assign_external(
         state,
         project,
         if github { "PATCH" } else { "PUT" },
-        &issue_path(project, Some(number))?,
+        &path,
         &body,
     )
     .await?;
-    let _ = user;
-    Ok(())
+    Ok(true)
 }
 
 /// Keep the automation source distinct from the user used for authorization.

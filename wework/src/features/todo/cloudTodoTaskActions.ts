@@ -110,7 +110,7 @@ export function createCloudTodoTaskActions(
     setIssueComposerBusy(true)
     setIssueComposerError(null)
     const notifyAssignee =
-      input.assigneeUserId &&
+      input.assigneeUserId != null &&
       input.assigneeUserId !== user.id &&
       targetProject.project_store === 'backend'
         ? await notificationChoice.request()
@@ -139,7 +139,7 @@ export function createCloudTodoTaskActions(
                   ...(input.priority ? { priority: input.priority } : {}),
                   ...(input.tags ? { tags: input.tags } : {}),
                   ...(input.automationRuleId ? { automationRuleId: input.automationRuleId } : {}),
-                  ...(input.assigneeUserId
+                  ...(input.assigneeUserId != null
                     ? {
                         assigneeUserId: input.assigneeUserId,
                         notifyAssignee,
@@ -166,6 +166,7 @@ export function createCloudTodoTaskActions(
               ...(input.priority ? { priority: input.priority } : {}),
               ...(input.tags ? { tags: input.tags } : {}),
               ...(input.automationRuleId ? { automation_rule_id: input.automationRuleId } : {}),
+              ...(input.assigneeUserId != null ? { assignee_user_id: input.assigneeUserId } : {}),
               parent_id: null,
               ...(issueLocalProjectInput
                 ? {
@@ -207,21 +208,6 @@ export function createCloudTodoTaskActions(
                   version: created.version,
                   description,
                 })
-        }
-      }
-      if (input.assigneeUserId && targetProject.location === 'local') {
-        if (typeof targetApi!.assignLoopItem === 'function') {
-          created = await targetApi!.assignLoopItem(targetProject.id, created.id, {
-            version: created.version,
-            assigneeType: 'user',
-            assigneeId: String(input.assigneeUserId),
-            notifyAssignee,
-          })
-        } else {
-          created = await targetApi!.updateLoopItem(created.id, {
-            version: created.version,
-            assignee_user_id: input.assigneeUserId,
-          })
         }
       }
       const locatedItem: LocatedLoopItem = {

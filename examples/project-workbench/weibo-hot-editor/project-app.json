@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "protocolMajor": 1,
+  "surface": "project",
+  "runtime": "web",
+  "name": "热搜选题台",
+  "version": "1.4.2",
+  "projectFeed": "dist/sync.js",
+  "feedCollections": ["hot_desk_v1", "hot_desk_state_v1"],
+  "feedImport": true,
+  "readOperations": {
+    "rankHistory": "trend_history",
+    "rising": "rising_terms",
+    "popular": "popular_posts"
+  },
+  "entry": "dist/index.html",
+  "required": ["project.context", "data.read"],
+  "optional": ["data.write", "members.read", "connectors.invoke", "agents.invoke", "events.subscribe"]
+}

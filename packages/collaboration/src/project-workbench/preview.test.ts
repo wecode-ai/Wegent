@@ -11,26 +11,54 @@ const manifest: Manifest = {
   protocolMajor: 1,
   required: ['issues.read', 'data.read', 'data.write', 'agents.invoke'],
 }
-const origin = 'https://wb-' + 'a'.repeat(40) + '.apps.example.net'
 const expiresAt = '2099-01-01T00:00:00Z'
 
-it('rejects production asset tickets and ignores server-supplied account and project context', async () => {
-  const runtime = (entryUrl: string) =>
+it('rejects live sessions and ignores server-supplied account and project context', async () => {
+  const bundle = {
+    entry: manifest.entry,
+    files: { [manifest.entry]: btoa('<p>test</p>') },
+  }
+  const runtime = (extra: object) =>
     previewRuntime(
       manifest,
-      async () => ({ entryUrl, expiresAt, context: { user: { id: 'real' } } }),
+      async () => ({
+        bundle,
+        expiresAt,
+        context: { user: { id: 'real' } },
+        ...extra,
+      }),
       'Example',
     ).client
   await expect(
-    runtime(origin + '/api/v1/workbench-assets/token/dist/index.html').launch(
-      'preview',
-    ),
+    runtime({ sessionId: 'live' }).launch('preview'),
   ).rejects.toThrow()
-  const session = await runtime(
-    origin + '/api/v1/workbench-preview-assets/token/dist/index.html',
-  ).launch('preview')
+  await expect(
+    runtime({ preview: true, sessionId: 'live' }).launch('preview'),
+  ).rejects.toThrow()
+  await expect(
+    runtime({ preview: true, bundle: null }).launch('preview'),
+  ).rejects.toThrow()
+  const session = await runtime({ preview: true }).launch('preview')
+  expect(session.bundle).toEqual(bundle)
   expect(session.context.user.id).toBe('sample-user')
   expect(session.context.project.id).toBe('preview')
+})
+
+it('cancels a pending preview upload when its frame closes', async () => {
+  const stop = new AbortController()
+  const { client } = previewRuntime(
+    manifest,
+    (signal) =>
+      new Promise((_, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason), {
+          once: true,
+        })
+      }),
+    'Example',
+  )
+  const launch = client.launch('preview', stop.signal)
+  stop.abort()
+  await expect(launch).rejects.toMatchObject({ name: 'AbortError' })
 })
 
 it('keeps preview state ephemeral and never dispatches real operations', async () => {

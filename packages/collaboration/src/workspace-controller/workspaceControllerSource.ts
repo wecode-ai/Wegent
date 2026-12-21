@@ -36,6 +36,7 @@ const unavailableCollaborationWorkspaceControllerCommands: CollaborationWorkspac
     refreshSelectedIssue: async () => undefined,
     refreshProjectAgents: async () => undefined,
     replaceProject: () => undefined,
+    mergeIssues: () => undefined,
     appendIssue: () => undefined,
     replaceIssue: () => undefined,
     replaceComments: () => undefined,

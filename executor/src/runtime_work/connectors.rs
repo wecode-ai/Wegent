@@ -165,6 +165,55 @@ impl ConnectorRuntime {
         Ok(json!({ "configured": false, "changed": changed }))
     }
 
+    /// A collector may use only the live gateway of this signed-in runtime.
+    /// Do not expose the gateway configuration to the program process.
+    pub(super) async fn project_request(
+        &self,
+        backend: &str,
+        slug: &str,
+        call: Option<(&str, Value)>,
+    ) -> Result<Value, &'static str> {
+        if !is_valid_slug(slug) {
+            return Err("permission");
+        }
+        let base =
+            crate::agents::runtime_capabilities::api_url(backend, "/api").map_err(|_| "auth")?;
+        let (config, revision) = {
+            let _guard = self.mutation.lock().await;
+            let version = self.revision.load(Ordering::Acquire);
+            // The restored file is not a live grant. Wait for the first gateway sync.
+            if version == 0 {
+                return Err("busy");
+            }
+            let cloud = self.cloud.read().await.clone().ok_or("auth")?;
+            if cloud.api_base_url != base {
+                return Err("auth");
+            }
+            (cloud, version.to_string())
+        };
+        let (method, path, body) = match call {
+            Some((version, params)) if version == revision => {
+                (reqwest::Method::POST, "call", Some(params))
+            }
+            // A refresh can occur after discovery. A new run must read the new
+            // catalog and check the tool's read-only declaration again.
+            Some(_) => return Err("busy"),
+            None => (reqwest::Method::GET, "tools", None),
+        };
+        let mut answer = config
+            .request_scoped(method, path, body, Some(slug), false)
+            .await
+            .map_err(|error| match error.code {
+                "connector_token_expired" => "busy",
+                "connector_cloud_disconnected" => "auth",
+                _ => "read",
+            })?;
+        if path == "tools" {
+            return Ok(json!({"tools":answer["tools"].take(), "revision":revision}));
+        }
+        Ok(answer)
+    }
+
     pub(super) async fn tools(&self) -> Result<Value, AppIpcError> {
         self.request(reqwest::Method::GET, "tools", None).await
     }

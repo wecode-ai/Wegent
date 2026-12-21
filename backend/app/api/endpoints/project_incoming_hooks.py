@@ -28,6 +28,7 @@ from app.schemas.project_incoming_hook import (
     ProjectIncomingReceipt,
 )
 from app.services.project_event_sources import event_source_catalog
+from app.services.project_event_wakeup import public_event_status
 from app.services.project_incoming_hooks import project_incoming_hook_service
 
 router = APIRouter()
@@ -137,7 +138,7 @@ def _event_view(event: ProjectIncomingEvent) -> ProjectIncomingEventView:
         subscription_id=str(event.parent_id),
         source_type=event.source or "unknown",
         collection_mode=str(metadata.get("collection_mode") or "unknown"),
-        status=event.status or "failed",
+        status=public_event_status(event.status),
         normalized_events=(
             [dict(item) for item in normalized_events if isinstance(item, dict)]
             if isinstance(normalized_events, list)

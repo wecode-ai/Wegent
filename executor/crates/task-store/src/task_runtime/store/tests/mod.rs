@@ -66,6 +66,51 @@ fn pool_repairs_a_migration_table_removed_from_the_current_database() {
     assert!(schema_is_current(&repaired.connection().unwrap()).unwrap());
 }
 
+#[test]
+fn opening_upgrades_execution_comments_without_rewriting_unreadable_history() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("tasks.sqlite");
+    {
+        let store = LocalTaskStore::open(&path).unwrap();
+        let connection = store.connection().unwrap();
+        connection
+            .execute_batch(
+                "DROP INDEX IF EXISTS ix_comment_execution;
+             INSERT INTO loop_item_comments
+                (message_id, project_id, task_id, sender_type, sender_id, sender_name,
+                 metadata, created_at, updated_at, deleted_at)
+             VALUES ('active','p','t','agent','a','A','{\"execution_id\":7}','t','t',NULL),
+                    ('broken','p','t','agent','a','A','{}','t','t',NULL),
+                    ('removed','p','t','agent','a','A','{\"execution_id\":7}','t','t','t');
+             UPDATE loop_item_comments SET metadata = '{bad' WHERE message_id = 'broken';",
+            )
+            .unwrap();
+        assert!(!store_is_current(&connection).unwrap());
+    }
+
+    let upgraded = LocalTaskStore::open(&path).unwrap();
+    let connection = upgraded.connection().unwrap();
+    assert!(store_is_current(&connection).unwrap());
+    let matched: String = connection
+        .query_row(
+            "SELECT message_id FROM loop_item_comments INDEXED BY ix_comment_execution
+         WHERE deleted_at IS NULL AND json_valid(metadata)
+           AND json_extract(metadata, '$.execution_id') = 7 AND task_id = 't'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(matched, "active");
+    let original: String = connection
+        .query_row(
+            "SELECT metadata FROM loop_item_comments WHERE message_id = 'broken'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(original, "{bad");
+}
+
 fn chat_agent_store() -> (TempDir, LocalTaskStore, LoopItem) {
     let directory = tempfile::tempdir().unwrap();
     let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();

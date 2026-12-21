@@ -325,12 +325,12 @@ pub(super) fn validate(manifest: &Value, files: &Value) -> MysqlResult<()> {
             .all(|c| c.is_ascii_alphanumeric() || b".-+".contains(&c))
         || !entry.ends_with(".html")
         || !files.contains_key(entry)
-        || files.len() > 512
+        || files.len() > assets::MAX_FILES
         || files
             .values()
             .map(|v| v.as_str().map_or(0, str::len))
             .sum::<usize>()
-            > 8 * 1024 * 1024
+            > assets::MAX_BYTES
         || files.keys().any(|path| assets::mime(path).is_none())
     {
         return Err(bad());

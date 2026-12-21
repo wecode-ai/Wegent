@@ -154,6 +154,20 @@ impl LocalTaskStore {
                 params![timestamp, error, execution_id],
             )?;
             let retry_id = transaction.last_insert_rowid();
+            if let Some(run_id) = current
+                .execution_payload
+                .as_ref()
+                .and_then(|data| data["automation_run_id"].as_str())
+            {
+                local_automation::history::record_attempt(
+                    &transaction,
+                    run_id,
+                    retry_id,
+                    &current.loop_item_id,
+                    &current.cloud_project_id,
+                    &timestamp,
+                )?;
+            }
             create_execution_comment(&transaction, retry_id, "pending", "")?;
             transaction.commit()?;
             return execution_row(&connection, retry_id).map(Some);
@@ -185,10 +199,10 @@ impl LocalTaskStore {
             "UPDATE loop_item_executions
              SET status = 'failed', completed_at = ?1, lease_expires_at = NULL,
                  sync_state = 'in_sync', error_message = ?2,
-                 termination_reason = 'runtime_preflight_failed',
+                 termination_reason = 'runtime_preflight_failed', priority_weight = ?4,
                  version = version + 1, updated_at = ?1
              WHERE id = ?3 AND status IN ('queued', 'claimed') AND start_requested_at IS NULL",
-            params![timestamp, error, execution_id],
+            params![timestamp, error, execution_id, current.priority_weight],
         )?;
         if changed != 1 {
             transaction.rollback()?;

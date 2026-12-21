@@ -35,6 +35,48 @@ afterEach(async () => {
   container.remove()
 })
 
+it('preconfigures a new Agent coordinator instead of requiring an existing Agent', async () => {
+  const document = builtinCollaborationTemplates()[0].document
+  await act(async () =>
+    root.render(
+      <TemplateBindings
+        document={document}
+        locale="zh-CN"
+        currentUserId={7}
+        candidates={[
+          { kind: 'human', id: '7', label: '我', responsibility: '' },
+          {
+            kind: 'agent',
+            id: 'coordinator',
+            label: '负责人智能体',
+            responsibility: '',
+          },
+          {
+            kind: 'agent',
+            id: 'executor',
+            label: '执行智能体',
+            responsibility: '',
+          },
+        ]}
+        onChange={vi.fn()}
+      />
+    )
+  )
+  expect(
+    container.ownerDocument.querySelector('[data-testid="template-role-main-role-0"]')
+  ).toBeNull()
+  const customize = container.ownerDocument.querySelector<HTMLElement>(
+    '[data-slot="collapsible-trigger"]'
+  )!
+  await act(async () => customize.click())
+  expect(container.ownerDocument.querySelector('[data-testid="template-roster-main"]')).toBeNull()
+  expect(
+    container.ownerDocument
+      .querySelector('[data-testid="template-role-main-role-0"]')!
+      .getAttribute('data-value')
+  ).toBe('agent:template-agent:main-role-0')
+})
+
 it.each([
   ['zh-CN', '还有角色未安排成员，请补充。'],
   ['en', 'Choose a member for every role.'],

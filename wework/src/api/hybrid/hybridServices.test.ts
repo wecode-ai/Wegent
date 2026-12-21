@@ -1,4 +1,8 @@
 import { afterEach, expect, test, vi } from 'vitest'
+import { renderHook } from '@testing-library/react'
+import * as runtimeMode from '@/lib/runtime-mode'
+import { DISCONNECTED_STATE } from '@/features/cloud-connection/CloudConnectionContext'
+import { useResolvedWorkbenchServices } from '@/features/workbench/useWorkbenchServiceGraph'
 import { createHybridWorkbenchServices } from './hybridServices'
 
 const { localModel, request, remoteRequest, status } = vi.hoisted(() => ({
@@ -44,12 +48,56 @@ afterEach(() => {
   vi.resetAllMocks()
 })
 
+test('keeps open projects through rotation and invalidates their services on re-login', async () => {
+  vi.spyOn(runtimeMode, 'isLocalFirstAppRuntime').mockReturnValue(true)
+  const user = { id: 1, email: 'tester@example.test', user_name: 'tester' }
+  let token = 'first'
+  const getTokenForAccount = () => token
+  const session = new AbortController()
+  const account = { signal: session.signal, onRefresh: () => () => {} }
+  const { result, rerender } = renderHook(
+    accountSession =>
+      useResolvedWorkbenchServices(user, {
+        ...DISCONNECTED_STATE,
+        status: 'connected',
+        isConnected: true,
+        apiBaseUrl: 'https://cloud.example.test/api',
+        backendUrl: 'https://cloud.example.test',
+        socketBaseUrl: 'https://cloud.example.test',
+        socketPath: '/socket.io',
+        accountSession,
+        user,
+        token,
+        getTokenForAccount,
+        serviceKey: token,
+        connectWithAuthorization: vi.fn(),
+        refreshUser: vi.fn(),
+        disconnect: vi.fn(),
+      }),
+    { initialProps: account }
+  )
+  const active = result.current.sharedWorkspaceApi!
+  token = 'second'
+  rerender(account)
+  expect(result.current.sharedWorkspaceApi).toBe(active)
+  vi.stubGlobal('fetch', async (_url: string, options: RequestInit) =>
+    new Headers(options.headers).get('Authorization') === 'Bearer second'
+      ? Response.json({ id: 'project-1' })
+      : new Response('{}', { status: 401 })
+  )
+  await expect(active.projects.get('project-1')).resolves.toMatchObject({ id: 'project-1' })
+  session.abort()
+  rerender({ ...account, signal: new AbortController().signal })
+  expect(result.current.sharedWorkspaceApi).not.toBe(active)
+  await expect(active.projects.get('project-1')).rejects.toMatchObject({ status: 401 })
+})
+
 function createServices() {
   return createHybridWorkbenchServices({
     apiBaseUrl: 'https://cloud.example.test/api',
     socketBaseUrl: 'https://cloud.example.test',
     socketPath: '/socket.io',
-    token: 'test-token',
+    getToken: () => 'test-token',
     user: { id: 1, user_name: 'tester', email: 'tester@example.test' },
   })
 }

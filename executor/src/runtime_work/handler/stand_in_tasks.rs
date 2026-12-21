@@ -448,6 +448,11 @@ impl RuntimeWorkRpcHandler {
         if name == "search_context" {
             return self.search_stand_in_context(&identity, &args).await;
         }
+        if name == "submit_review_conclusion" {
+            return self
+                .submit_review_conclusion(&identity, &args, caller_command)
+                .await;
+        }
         if matches!(name, "list_tasks" | "read_task") {
             return self
                 .read_stand_in_conversations(&identity, name, &args)

@@ -10,6 +10,7 @@ import { prepareIssueRuntimeTask } from './prepareIssueRuntimeTask'
 import { PersonalHomeIssuePanel } from './PersonalHomeIssuePanel'
 
 import { ProjectCoordinatorConversation } from './ProjectCoordinatorConversation'
+import { useProgramAccount } from './programAccount'
 import { ProjectSpaceChatSidebar } from './ProjectSpaceChatSidebar'
 import { ArrowUpRight, Maximize2, Minimize2, MessageSquare } from 'lucide-react'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -238,9 +239,25 @@ export function WeworkSharedProject({
       project.name,
     ]
   )
+  const account = useProgramAccount()
+  const integrationDevice = useMemo(() => {
+    if (!account) return
+    return async () => {
+      const { projectIntegrationDevice } = await import('./projectIntegrations')
+      account.throwIfAborted()
+      return projectIntegrationDevice({
+        project,
+        userId,
+        services,
+        account,
+        cloud: cloudConnection,
+      })
+    }
+  }, [account, project, userId, services, cloudConnection])
   const projectHost = useMemo<CollaborationHostAdapter>(
     () => ({
       settingsPages: DesktopProjectSettingsPages,
+      integrationDevice,
       workbenchSettings,
       issueCreateDialog: {
         suspended: workspaceActive === false,
@@ -366,6 +383,7 @@ export function WeworkSharedProject({
       workspaceActive,
       personalIssue,
       workbenchSettings,
+      integrationDevice,
       focusedItemId,
       devices,
       experimentalFeaturesEnabled,

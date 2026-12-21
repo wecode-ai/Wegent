@@ -43,7 +43,7 @@ use self::{
     request::{AssigneeType, AssignmentInput},
 };
 use crate::{
-    background_jobs::project::notifications,
+    background_jobs::project::{notifications, store},
     http_compat::FastApiError,
     issue_write_schema::LoopNodeSchema,
     project_activity_comments::{change_recipients_for_item_on, queue_item_changes},
@@ -90,9 +90,12 @@ async fn assign_loop_item(
     let project_number = parse_project_id(project_id)?;
     let input = AssignmentInput::parse(body)?;
     let assignment = &input;
+    // The Issue lock and version guard serialize an assignment. As with
+    // automated dispatch, do not gap-lock adjacent projects' queue entries.
+    let options = store::automation_write_options();
     let saved = state
         .mysql
-        .with_transaction(async move |tx| {
+        .with_transaction_options(options, async move |tx| {
             let actor = match flexible_user_in_transaction(tx, principal).await {
                 Ok(actor) => actor,
                 Err(error) => return Ok(Err(session_auth_error(error))),

@@ -6,6 +6,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import {
+  resolveRendererSingleTaskHotspots,
+  summarizeTurnStalls,
+} from './renderer-profile-turns.mjs'
+import {
   archiveRendererAssets,
   readIdleIpcMethods,
   readRendererAnimations,
@@ -705,4 +709,55 @@ test('reads E2E counters without scanning retained marks or importing renderer h
     failed: 0,
     pending: 0,
   })
+})
+
+test('reports early CPU hotspots and cross-thread activity before trace truncation', async () => {
+  const thread = { pid: 1, tid: 2 }
+  const task = { ...thread, name: 'RunTask', ph: 'X', ts: 0, dur: 102760, tdur: 4103 }
+  const callback = {
+    ...task,
+    name: 'FunctionCall',
+    ts: 2378,
+    dur: 99837,
+    tdur: 1759,
+    bundle: 'early.js',
+    line: 9,
+    column: 12,
+  }
+  const report = summarizeRendererPhaseTrace(
+    {
+      singleTaskWindowUs: { start: 0, end: 130000 },
+      traceEvents: [
+        { ...thread, name: 'thread_name', ph: 'M', args: { name: 'CrRendererMain' } },
+        callback,
+        ...Array.from({ length: 20000 }, (_, i) => ({ ...task, ts: 103000 + i, dur: 1, tdur: 1 })),
+      ],
+    },
+    'single-task'
+  )
+  expect(report.traceEvents).not.toContain(callback)
+  expect(await resolveRendererSingleTaskHotspots(report, () => null)).toMatchObject([
+    { bundle: 'early.js', cpuUs: 1759, calls: 1 },
+  ])
+  const stalls = summarizeTurnStalls(
+    [{ task }, { task: { ...task } }],
+    [task, callback],
+    [
+      task,
+      callback,
+      { ...task, ts: 3000, tid: 3, dur: 4 },
+      { ...task, ts: 102214, pid: 9, dur: 1, name: 'private' },
+    ]
+  )
+  expect(stalls).toHaveLength(1)
+  expect(stalls[0]).toMatchObject({
+    gapUs: 98078,
+    threadCpuUs: 1759,
+    bundle: 'early.js',
+    line: 9,
+    column: 12,
+  })
+  expect(stalls[0].sliceStartsByDecile[0].otherRendererThreads).toBe(1)
+  expect(stalls[0].sliceStartsByDecile[9].otherProcesses).toBe(1)
+  expect(JSON.stringify(stalls)).not.toContain('private')
 })

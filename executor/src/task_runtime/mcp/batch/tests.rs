@@ -161,8 +161,32 @@ async fn pages_and_aggregates_all_items_without_the_old_200_item_truncation() {
 #[tokio::test]
 async fn mutations_replay_after_restart_and_block_later_changes_after_a_conflict() {
     let (directory, runtime, context, space) = fixture();
-    let created = invoke(&runtime,&context,"batch_create_board_items",json!({"operation_key":"create","items":[{"request_id":"create","space":space,"item":{"title":"Original"}}]})).await;
+    let cloud_item = json!({"title":"Cloud only","automation_rule_id":"rule-1"});
+    let rejected = individual(
+        &runtime,
+        &context,
+        "create_board_item",
+        json!({"space_id":space["space_id"],"item":cloud_item}),
+    )
+    .await
+    .unwrap_err();
+    assert!(rejected.contains("automation_rule_id"), "{rejected}");
+    let created = invoke(
+        &runtime,
+        &context,
+        "batch_create_board_items",
+        json!({"operation_key":"create","items":[
+            {"request_id":"create","space":space,"item":{"title":"Original"}},
+            {"request_id":"cloud","space":space,"item":cloud_item}
+        ]}),
+    )
+    .await;
     assert_eq!(created["counts"]["succeeded"], 1, "{created}");
+    assert_eq!(created["results"][1]["committed"], false);
+    assert_eq!(
+        created["results"][1]["error"]["code"],
+        "unsupported_operation"
+    );
     let target = created["results"][0]["target"].clone();
     let values = json!({"operation_key":"update","items":[
         {"request_id":"first","target":target,"expected_version":1,"patch":{"title":"Reviewed"}},
@@ -386,7 +410,7 @@ async fn cloud_comment_batch_automation_provenance_is_only_on_native_write_trans
         Some(json!({"device_id":"verified-device","task_id":"logical-task"}));
     let mut request = json!({"operation_key":"comments","items":[{"request_id":"one","target":{"space":{"project_store":"backend","space_id":"42"},"item_id":"CLOUD-1"},"body":"Feedback"}]});
     let schema = tools()
-        .into_iter()
+        .iter()
         .find(|tool| tool["name"] == "batch_add_board_item_comments")
         .unwrap();
     let mut forged = request.clone();

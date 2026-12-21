@@ -33,9 +33,7 @@ export function confirmIssueRead(
 ): Record<string, ConfirmedIssueRead> {
   const confirmed = reads[confirmation.id]
   const updated = updatedReadCursor(confirmed, confirmation)
-  return updated && updated !== confirmed
-    ? { ...reads, [confirmation.id]: updated }
-    : reads
+  return updated && updated !== confirmed ? { ...reads, [confirmation.id]: updated } : reads
 }
 
 export function newestIssue<I extends CollaborationIssue>(
@@ -67,25 +65,16 @@ export function mergeIssueReadCursor<I extends CollaborationIssue>(
 ): I {
   if (!confirmed) return issue
   const isUnread =
-    issue.content_revision !== undefined &&
-    issue.content_revision <= confirmed.contentRevision
+    issue.content_revision !== undefined && issue.content_revision <= confirmed.contentRevision
       ? false
       : issue.is_unread
-  const activitySequence = Math.max(
-    issue.activity_read_sequence ?? 0,
-    confirmed.activitySequence,
-  )
-  if (
-    isUnread === issue.is_unread &&
-    activitySequence <= (issue.activity_read_sequence ?? 0)
-  )
+  const activitySequence = Math.max(issue.activity_read_sequence ?? 0, confirmed.activitySequence)
+  if (isUnread === issue.is_unread && activitySequence <= (issue.activity_read_sequence ?? 0))
     return issue
   return {
     ...issue,
     is_unread: isUnread,
-    ...(activitySequence > 0
-      ? { activity_read_sequence: activitySequence }
-      : {}),
+    ...(activitySequence > 0 ? { activity_read_sequence: activitySequence } : {}),
   }
 }
 
@@ -95,6 +84,90 @@ export interface IssueReadProjection {
   issues: CollaborationIssue[]
   myWork: CollaborationIssue[]
   projectItems: Record<string, CollaborationIssue[]>
+}
+
+// Keep the index alongside the immutable projection, never on the issue or in storage.
+const positions = new WeakMap<CollaborationIssue[], Map<string, number>>()
+
+function indexIssues(items: CollaborationIssue[]) {
+  const existing = positions.get(items)
+  if (existing) return existing
+  const index = new Map<string, number>()
+  items.forEach((item, offset) => index.set(item.id, offset))
+  positions.set(items, index)
+  return index
+}
+
+export function indexedIssue(items: CollaborationIssue[], id: string) {
+  const offset = indexIssues(items).get(id)
+  return offset === undefined ? undefined : items[offset]
+}
+
+export function projectIssueSnapshot(
+  existing: CollaborationIssue[],
+  incoming: CollaborationIssue[],
+) {
+  const previous = indexIssues(existing)
+  const index = new Map<string, number>()
+  const items = incoming.map((item, offset) => {
+    const id = item.id
+    index.set(id, offset)
+    const old = previous.get(id)
+    return newestIssue(old === undefined ? undefined : existing[old], item)
+  })
+  positions.set(items, index)
+  return items
+}
+
+// A cursor projection preserves IDs and order. Keep a single owner for each
+// mutable index so a later append cannot affect a branch of an older snapshot.
+function copyIssues<I extends CollaborationIssue>(items: I[]) {
+  const next = items.slice()
+  const index = positions.get(items)
+  if (index) {
+    positions.delete(items)
+    positions.set(next, index)
+  }
+  return next
+}
+
+export function mergeIssueBatch<T extends IssueReadProjection>(
+  state: T,
+  projectId: string,
+  issues: CollaborationIssue[],
+  active: boolean,
+): T {
+  let selectedIssue = state.selectedIssue
+  const merge = (prior: CollaborationIssue[]) => {
+    const index = indexIssues(prior)
+    let next = prior
+    for (const issue of issues) {
+      const offset = index.get(issue.id)
+      const old = offset === undefined ? undefined : next[offset]
+      const cursor = state.confirmedIssueReads[issue.id]
+      if (selectedIssue?.cloud_project_id === projectId && selectedIssue.id === issue.id) {
+        selectedIssue = mergeIssueReadCursor(newestIssue(selectedIssue, issue), cursor)
+      }
+      const item = mergeIssueReadCursor(newestIssue(old, issue), cursor)
+      if (old === item) continue
+      if (next === prior) next = copyIssues(prior)
+      if (offset === undefined) index.set(item.id, next.push(item) - 1)
+      else next[offset] = item
+    }
+    return next
+  }
+  const prior = state.projectItems[projectId] ?? []
+  const items = merge(prior)
+  const activeItems = !active ? state.issues : prior === state.issues ? items : merge(state.issues)
+  if (items === prior && activeItems === state.issues && selectedIssue === state.selectedIssue)
+    return state
+  return {
+    ...state,
+    selectedIssue,
+    issues: activeItems,
+    projectItems:
+      items === prior ? state.projectItems : { ...state.projectItems, [projectId]: items },
+  }
 }
 
 export function mergeIssueReadState<T extends IssueReadProjection>(
@@ -108,10 +181,28 @@ export function mergeIssueReadState<T extends IssueReadProjection>(
   const cursorChanged = confirmedIssueReads !== previous.confirmedIssueReads
   const mergeIssue = <I extends CollaborationIssue>(issue: I): I =>
     mergeIssueReadCursor(issue, confirmedIssueReads[issue.id])
-  const mergeList = <I extends CollaborationIssue>(
-    before: I[],
-    items: I[],
-  ): I[] => (!cursorChanged && before === items ? items : items.map(mergeIssue))
+  const mergeList = <I extends CollaborationIssue>(before: I[], items: I[]): I[] => {
+    if (!cursorChanged && before === items) return items
+    let result = items
+    function apply(item: I, offset: number) {
+      const updated = mergeIssue(item)
+      if (updated === item) return
+      if (result === items) result = copyIssues(items)
+      result[offset] = updated
+    }
+    const index = positions.get(items)
+    if (
+      index &&
+      before === items &&
+      confirmation &&
+      previous.confirmedIssueReads === next.confirmedIssueReads
+    ) {
+      const offset = index.get(confirmation.id)
+      if (offset !== undefined) apply(items[offset], offset)
+    } else items.forEach(apply)
+    return result
+  }
+  const issues = mergeList(previous.issues, next.issues)
   return {
     ...next,
     confirmedIssueReads,
@@ -121,7 +212,7 @@ export function mergeIssueReadState<T extends IssueReadProjection>(
         : next.selectedIssue
           ? mergeIssue(next.selectedIssue)
           : null,
-    issues: mergeList(previous.issues, next.issues),
+    issues,
     myWork: mergeList(previous.myWork, next.myWork),
     projectItems:
       !cursorChanged && previous.projectItems === next.projectItems
@@ -129,7 +220,9 @@ export function mergeIssueReadState<T extends IssueReadProjection>(
         : Object.fromEntries(
             Object.entries(next.projectItems).map(([projectId, items]) => [
               projectId,
-              mergeList(previous.projectItems[projectId] ?? [], items),
+              items === next.issues
+                ? issues
+                : mergeList(previous.projectItems[projectId] ?? [], items),
             ]),
           ),
   }

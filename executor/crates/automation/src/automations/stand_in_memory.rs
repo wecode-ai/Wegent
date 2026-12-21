@@ -137,8 +137,7 @@ impl AutomationStore {
             }
             review.version = 1;
             review.next_run_at = initial_next_run(&review.schedule, &review.timezone, Utc::now());
-            next.calendar_index.take();
-            next.automations.insert(review.id.clone(), review);
+            next.put_automation(review);
         }
         next.stand_in_memory_initialized.insert(user);
         self.write_state(&next)?;
