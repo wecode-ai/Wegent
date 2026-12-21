@@ -38,18 +38,21 @@ async function readMainLog(electronUserDataDirectory) {
   return ''
 }
 
-async function openDeveloperCommandMenu(control) {
+async function openDeveloperCommandMenu(control, timeoutMs) {
+  // The composer appears only after the task view finishes loading; pressing
+  // the shortcut before that fails with an unavailable keyboard target.
+  await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, { timeoutMs })
   await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: SHORTCUT_KEY })
   await control.command('waitFor', TOGGLE_TESTID)
 }
 
-async function clickWindowActivationToggle(control) {
-  await openDeveloperCommandMenu(control)
+async function clickWindowActivationToggle(control, timeoutMs) {
+  await openDeveloperCommandMenu(control, timeoutMs)
   await control.command('click', TOGGLE_TESTID)
 }
 
-async function readToggleLabel(control) {
-  await openDeveloperCommandMenu(control)
+async function readToggleLabel(control, timeoutMs) {
+  await openDeveloperCommandMenu(control, timeoutMs)
   const label = await control.command('getText', TOGGLE_TESTID)
   await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: 'Escape' })
   return label
@@ -60,6 +63,7 @@ export function createDesktopScenario(options) {
   assert.ok(electronUserDataDirectory, 'The diagnostics checkpoint needs the user data directory')
   return {
     async verify(control) {
+      const timeoutMs = workbenchReadyTimeoutMs
       const initial = await readPreferences(electronUserDataDirectory)
       assert.notEqual(
         initial.windowActivationDiagnosticsEnabled,
@@ -68,7 +72,7 @@ export function createDesktopScenario(options) {
       )
 
       // Enable through the real hidden Developer Commands menu and preference bridge.
-      await clickWindowActivationToggle(control)
+      await clickWindowActivationToggle(control, timeoutMs)
       const enabled = await readPreferences(electronUserDataDirectory)
       assert.equal(
         enabled.windowActivationDiagnosticsEnabled,
@@ -94,14 +98,14 @@ export function createDesktopScenario(options) {
       const english = (await control.command('getAttribute', 'html', { value: 'lang' })).startsWith(
         'en'
       )
-      const label = await readToggleLabel(control)
+      const label = await readToggleLabel(control, timeoutMs)
       assert.ok(
         label.includes(english ? 'Disable' : '关闭'),
         'The enabled toggle must offer to disable after a restart'
       )
 
       // Disable again through the menu and verify the persisted value flips back.
-      await clickWindowActivationToggle(control)
+      await clickWindowActivationToggle(control, timeoutMs)
       const disabled = await readPreferences(electronUserDataDirectory)
       assert.equal(disabled.windowActivationDiagnosticsEnabled, false)
 
