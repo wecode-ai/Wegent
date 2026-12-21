@@ -38,8 +38,8 @@ export function createDesktopDownloadNoticeSource(
     if (event.type !== 'desktopDownload.completed') return
     if (event.sequence <= lastSequence) return
 
-    const savePath = typeof event.payload.savePath === 'string' ? event.payload.savePath.trim() : ''
-    const filename = typeof event.payload.filename === 'string' ? event.payload.filename.trim() : ''
+    const savePath = typeof event.payload.savePath === 'string' ? event.payload.savePath : ''
+    const filename = typeof event.payload.filename === 'string' ? event.payload.filename : ''
     const windowLabel =
       typeof event.payload.windowLabel === 'string' && event.payload.windowLabel.trim()
         ? event.payload.windowLabel.trim()
@@ -47,7 +47,7 @@ export function createDesktopDownloadNoticeSource(
     const completedAtMs =
       typeof event.payload.completedAtMs === 'number' ? event.payload.completedAtMs : null
 
-    if (!savePath || !filename) return
+    if (!savePath.trim() || !filename.trim()) return
     const targetWindowLabel = currentWindowLabel() ?? 'main'
     if (windowLabel !== targetWindowLabel) return
     if (completedAtMs !== null && now() - completedAtMs > STALE_DOWNLOAD_EVENT_MAX_AGE_MS) return

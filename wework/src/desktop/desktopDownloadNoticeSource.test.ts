@@ -90,6 +90,23 @@ describe('createDesktopDownloadNoticeSource', () => {
     })
     expect(source.getSnapshot()).toBeNull()
 
+    // Exact paths and filenames with surrounding spaces are preserved verbatim.
+    emitHostEvent?.({
+      sequence: 5,
+      type: 'desktopDownload.completed',
+      payload: {
+        savePath: '/tmp/report.zip ',
+        filename: 'report.zip ',
+        windowLabel: 'main',
+        completedAtMs: nowMs,
+      },
+    })
+    expect(source.getSnapshot()).toEqual({
+      sequence: 5,
+      savePath: '/tmp/report.zip ',
+      filename: 'report.zip ',
+    })
+
     unsubscribe()
     expect(unsubscribeHost).toHaveBeenCalledTimes(1)
   })

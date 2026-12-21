@@ -623,6 +623,10 @@ async function verifyClearBrowserData(control, db, historyPath, fixtureUrl, down
     'Download controls should live under General settings rather than Browser settings'
   )
   await control.command('click', '[data-testid="settings-nav-general"]')
+  await control.command('waitFor', '[data-testid="general-settings-downloads-section"]', {
+    timeoutMs: 5_000,
+  })
+  await control.command('scrollIntoView', '[data-testid="general-settings-downloads-section"]')
   await control.command('waitFor', '[data-testid="general-settings-downloads-section"]', visible)
   await control.command('waitFor', '[data-testid="browser-download-location-change"]', visible)
   await control.command('waitFor', '[data-testid="browser-ask-before-download-toggle"]', visible)
@@ -841,7 +845,6 @@ export async function verifyBrowserDownloadPolicy({
       uiTimeoutMs,
       'main window direct download main-video.mp4'
     )
-    await assertNoNativeSaveDialog(control)
     await control.command('waitFor', '[data-testid="desktop-download-notice"]', {
       visible: true,
       text: 'main-video.mp4',
@@ -851,6 +854,7 @@ export async function verifyBrowserDownloadPolicy({
       visible: true,
       timeoutMs: uiTimeoutMs,
     })
+    await assertNoNativeSaveDialog(control)
     await control.command('waitFor', '[data-testid="desktop-download-notice"]', {
       visible: false,
       timeoutMs: 8_000,
