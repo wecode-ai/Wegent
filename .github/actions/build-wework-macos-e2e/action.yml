@@ -29,12 +29,12 @@ outputs:
   executor-bin:
     description: Shared macOS build result.
     value: ${{ steps.configure.outputs.executor-bin }}
-  executor-built-during-packaging:
-    description: Whether packaging compiled an Executor instead of using a restored binary.
-    value: ${{ steps.package.outputs.executor-built }}
+  executor-built:
+    description: Whether this build compiled the Executor.
+    value: ${{ steps.missing-runtimes.outputs.executor }}
   executor-opt-level:
-    description: Optimization level of an Executor compiled during packaging.
-    value: ${{ steps.package.outputs.executor-opt-level }}
+    description: Optimization level of the compiled Executor.
+    value: ${{ steps.native.outputs.executor-opt-level }}
   backend-rs-bin:
     description: Shared macOS build result.
     value: ${{ steps.configure.outputs.backend-rs-bin }}
@@ -58,7 +58,11 @@ runs:
     - name: Compute macOS runtime source digests
       shell: bash
       id: macos-source
+      env:
+        EXECUTOR_OPT_LEVEL: ${{ inputs.include-backend == 'true' && '3' || inputs.optimized-executor == 'true' && '1' || '0' }}
       run: |
+        echo "Executor optimization level on a cache miss: $EXECUTOR_OPT_LEVEL"
+        echo "executor-opt-level=$EXECUTOR_OPT_LEVEL" >> "$GITHUB_OUTPUT"
         executor_digest="$(node .github/scripts/macos-e2e-source-digest.mjs executor)"
         backend_digest="$(node .github/scripts/macos-e2e-source-digest.mjs backend-rs)"
         echo "executor=$executor_digest" >> "$GITHUB_OUTPUT"
@@ -72,14 +76,6 @@ runs:
         BACKEND_RS_SOURCE_DIGEST: ${{ steps.macos-source.outputs.backend-rs }}
       run: |
         node .github/scripts/macos-e2e-build.mjs restore .ci-artifacts/macos-complete
-
-    - name: Set up shared Rust toolchain and cache
-      if: steps.macos-build.outputs.cache-hit != 'true'
-      uses: ./.github/actions/setup-rust-cache
-      with:
-        manifest-path: executor/Cargo.toml
-        targets: ${{ inputs.targets }}
-        save-cache: ${{ inputs.save-cache }}
 
     - name: Set up pnpm
       if: steps.macos-build.outputs.cache-hit != 'true'
@@ -136,7 +132,7 @@ runs:
       if: steps.macos-build.outputs.cache-hit != 'true'
       env:
         INCLUDE_BACKEND: ${{ inputs.include-backend }}
-        OPTIMIZED_EXECUTOR: ${{ inputs.optimized-executor }}
+        EXECUTOR_OPT_LEVEL: ${{ steps.macos-source.outputs.executor-opt-level }}
         CACHE_PR_NUMBER: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.number || '' }}
         EXECUTOR_SOURCE_REF: ghcr.io/${{ github.repository_owner }}/wegent-wework-macos-e2e-runtime:executor-v1-${{ steps.macos-source.outputs.executor }}
         EXECUTOR_HEAD_REF: ghcr.io/${{ github.repository_owner }}/wegent-wework-macos-e2e-runtime:executor-head-${{ github.event.pull_request.head.sha || github.sha }}
@@ -145,16 +141,19 @@ runs:
       run: |
         runtime_root="$HOME/.cache/wegent/wework-macos-e2e-runtimes"
         executor_references=("$EXECUTOR_SOURCE_REF" "$EXECUTOR_HEAD_REF")
+        # A matching release is valid for every check. Restrict lighter builds
+        # to this PR and never use an unoptimized binary for performance gates.
         if [[ -n "$CACHE_PR_NUMBER" ]]; then
           executor_references+=("$EXECUTOR_SOURCE_REF-pr-$CACHE_PR_NUMBER")
-          if [[ "$INCLUDE_BACKEND" != "true" && "$OPTIMIZED_EXECUTOR" != "true" ]]; then
+          if [[ "$EXECUTOR_OPT_LEVEL" != 3 ]]; then
+            executor_references+=("$EXECUTOR_SOURCE_REF-opt1-pr-$CACHE_PR_NUMBER")
+          fi
+          if [[ "$EXECUTOR_OPT_LEVEL" == 0 ]]; then
             executor_references+=("$EXECUTOR_SOURCE_REF-opt0-pr-$CACHE_PR_NUMBER")
           fi
         fi
         .github/scripts/restore-macos-e2e-runtime-oci.sh \
-          "$runtime_root/wegent-executor" \
-          wegent-executor \
-          "${executor_references[@]}"
+          "$runtime_root/wegent-executor" wegent-executor "${executor_references[@]}"
         if [[ "$INCLUDE_BACKEND" == "true" ]]; then
           .github/scripts/restore-macos-e2e-runtime-oci.sh \
             "$runtime_root/wegent-backend-rs" \
@@ -167,13 +166,42 @@ runs:
       if: steps.macos-build.outputs.cache-hit != 'true'
       id: missing-runtimes
       shell: bash
+      env:
+        INCLUDE_BACKEND: ${{ inputs.include-backend }}
       run: |
         runtime_root="$HOME/.cache/wegent/wework-macos-e2e-runtimes"
-        for component in executor backend-rs; do
+        components=(executor)
+        if [[ "$INCLUDE_BACKEND" == true ]]; then
+          components+=(backend-rs)
+        fi
+        missing=false
+        for component in "${components[@]}"; do
           if [[ ! -x "$runtime_root/wegent-$component" ]]; then
             echo "$component=true" >> "$GITHUB_OUTPUT"
+            missing=true
           fi
         done
+        if [[ "$missing" == false ]]; then
+          # Packaging still invokes rustc for the launcher without a Cargo build.
+          toolchain="$(cat .github/ci/rust-toolchain)"
+          [[ "$toolchain" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "launcher-toolchain=$toolchain" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Set up pinned Rust for the launcher
+      if: steps.missing-runtimes.outputs.launcher-toolchain != ''
+      uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8
+      with:
+        toolchain: ${{ steps.missing-runtimes.outputs.launcher-toolchain }}
+        targets: ${{ inputs.targets }}
+
+    - name: Set up shared Rust toolchain and cache
+      if: steps.missing-runtimes.outputs.executor == 'true' || steps.missing-runtimes.outputs.backend-rs == 'true'
+      uses: ./.github/actions/setup-rust-cache
+      with:
+        manifest-path: executor/Cargo.toml
+        targets: ${{ inputs.targets }}
+        save-cache: ${{ inputs.save-cache }}
 
     - name: Restore macOS Executor build dependencies
       if: steps.missing-runtimes.outputs.executor == 'true'
@@ -196,18 +224,54 @@ runs:
           ${{ runner.os }}-${{ runner.arch }}-wework-backend-dev-target-v1-
 
     - name: Build native runtimes and install dependencies
+      id: native
       if: steps.macos-build.outputs.cache-hit != 'true'
       shell: bash
       env:
         WEWORK_EXECUTOR_TARGET_DIR: ${{ github.workspace }}/executor/target
         WEWORK_BACKEND_RS_TARGET_DIR: ${{ github.workspace }}/backend-rs/target
         INCLUDE_BACKEND: ${{ inputs.include-backend }}
+        EXECUTOR_OPT_LEVEL: ${{ steps.macos-source.outputs.executor-opt-level }}
+        WARM_EXECUTOR_TARGET: ${{ steps.macos-executor-target-cache.outputs.cache-hit }}
+        PREPARE_SIMULATOR_IMAGES: ${{ runner.environment == 'github-hosted' && inputs.optimized-executor == 'true' }}
       run: |
         children=()
+        # actool starts CoreSimulator during icon packaging. Discover installed disk
+        # images alongside the build so first-use mounts don't overlap renderer timing.
+        if [[ "$PREPARE_SIMULATOR_IMAGES" == "true" ]]; then
+          node -e '
+            const { spawnSync } = require("node:child_process")
+            const result = spawnSync("xcrun", ["simctl", "list", "runtimes"], {
+              timeout: 15000, killSignal: "SIGKILL", stdio: ["ignore", "ignore", "inherit"]
+            })
+            if (result.status !== 0) {
+              console.warn("Simulator discovery did not finish early:", result.error?.code ?? result.signal ?? result.status)
+            }
+          ' &
+          children+=("$!")
+        fi
+        runtime_root="$HOME/.cache/wegent/wework-macos-e2e-runtimes"
+        if [[ ! -x "$runtime_root/wegent-executor" ]]; then
+          echo "executor-opt-level=$EXECUTOR_OPT_LEVEL" >> "$GITHUB_OUTPUT"
+        fi
         if [[ "$INCLUDE_BACKEND" == "true" ]]; then
-          runtime_root="$HOME/.cache/wegent/wework-macos-e2e-runtimes"
           .github/scripts/build-macos-e2e-runtimes.sh \
             "$runtime_root/wegent-executor" "$runtime_root/wegent-backend-rs" &
+          children+=("$!")
+        elif [[ ! -x "$runtime_root/wegent-executor" ]]; then
+          # Compile alongside pnpm. Reuse the O3 dependency cache when warm,
+          # and keep the entry crate optimized for performance gates even
+          # when a new base commit has not yet been warmed.
+          (
+            if [[ "$EXECUTOR_OPT_LEVEL" == 0 && "$WARM_EXECUTOR_TARGET" != true ]]; then
+              export CARGO_PROFILE_RELEASE_OPT_LEVEL=0
+            fi
+            CARGO_TARGET_DIR="$WEWORK_EXECUTOR_TARGET_DIR" cargo build --release --locked \
+              --target aarch64-apple-darwin --manifest-path executor/Cargo.toml \
+              --bin wegent-executor --config "profile.release.package.wegent-executor.opt-level=$EXECUTOR_OPT_LEVEL" || exit $?
+            mkdir -p "$runtime_root"
+            cp "$WEWORK_EXECUTOR_TARGET_DIR/aarch64-apple-darwin/release/wegent-executor" "$runtime_root/"
+          ) &
           children+=("$!")
         fi
         pnpm install --frozen-lockfile --filter wework... &
@@ -227,6 +291,16 @@ runs:
         path: ${{ steps.pnpm-store.outputs.path }}
         key: ${{ steps.macos-pnpm-cache.outputs.cache-primary-key }}
 
+    # Reuse only the immutable archives. The existing package preparation
+    # validates the source fingerprint and SHA-256 before materialization.
+    - name: Restore macOS Harness runtime archives
+      if: steps.macos-build.outputs.cache-hit != 'true'
+      id: macos-harness-cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: ~/Library/Caches/wegent/harness-runtime/harness-runtime-assets
+        key: ${{ runner.os }}-${{ runner.arch }}-node24-harness-v1-${{ hashFiles('wework/harness-runtime/**', 'wework/scripts/prepare-harness-runtime.mjs', 'wework/scripts/lib/harness-runtime-pruning.mjs') }}
+
     - name: Build Wework Electron E2E application
       id: package
       shell: bash
@@ -234,18 +308,11 @@ runs:
       env:
         WEWORK_ELECTRON_DEPENDENCIES_READY: "true"
         WEWORK_EXECUTOR_PROFILE: release
-        # Performance checks must use the same optimization level on a cache miss.
-        CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ (inputs.optimized-executor == 'true' || inputs.include-backend == 'true' || steps.macos-executor-target-cache.outputs.cache-hit == 'true') && '3' || '0' }}
         WEWORK_EXECUTOR_TARGET_DIR: ${{ github.workspace }}/executor/target
       run: |
         runtime_root="$HOME/.cache/wegent/wework-macos-e2e-runtimes"
-        executor_runtime="$runtime_root/wegent-executor"
-        if [[ -x "$executor_runtime" ]]; then
-          export WEWORK_E2E_PREBUILT_EXECUTOR_PATH="$executor_runtime"
-        else
-          echo 'executor-built=true' >> "$GITHUB_OUTPUT"
-          echo "executor-opt-level=$CARGO_PROFILE_RELEASE_OPT_LEVEL" >> "$GITHUB_OUTPUT"
-        fi
+        export WEWORK_E2E_PREBUILT_EXECUTOR_PATH="$runtime_root/wegent-executor"
+        test -x "$WEWORK_E2E_PREBUILT_EXECUTOR_PATH"
 
         CARGO_BUILD_TARGET=aarch64-apple-darwin pnpm --filter wework ai:verify:electron:build
 
@@ -359,3 +426,10 @@ runs:
       with:
         path: ~/Library/Caches/electron
         key: ${{ steps.macos-electron-cache.outputs.cache-primary-key }}
+
+    - name: Save macOS Harness runtime archives
+      if: steps.macos-build.outputs.cache-hit != 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.macos-harness-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: ~/Library/Caches/wegent/harness-runtime/harness-runtime-assets
+        key: ${{ steps.macos-harness-cache.outputs.cache-primary-key }}

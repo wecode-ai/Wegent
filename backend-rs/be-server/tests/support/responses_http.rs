@@ -105,9 +105,10 @@ pub async fn assert_http_reads(
     assert_eq!(bootstrap, 0);
     let state = Arc::new(state);
     let application = Application::build(Arc::clone(&state)).await.unwrap();
+    let routes = Arc::new(application.routes);
     let server = wegent_backend_rs::http_server::Server::bind_with_authenticator(
         "127.0.0.1:0".parse().unwrap(),
-        application.routes,
+        Arc::clone(&routes),
         AppAuthenticator::new(state.authentication_services()),
     )
     .await
@@ -115,6 +116,8 @@ pub async fn assert_http_reads(
     let api_uri = format!("http://{}", server.local_addr().unwrap())
         .parse()
         .unwrap();
+    let mut config = config;
+    config.routes = RouteTable::from_router(routes, vec![]);
     for task_id in task_ids {
         assert!(config.selects_rust(
             &http::Method::GET,

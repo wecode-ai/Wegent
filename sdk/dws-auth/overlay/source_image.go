@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/DingTalk-Real-AI/dingtalk-workspace-cli/internal/helpers"
+	"github.com/DingTalk-Real-AI/dingtalk-workspace-cli/internal/shortcut/chat"
 )
 
 const (
@@ -71,11 +71,14 @@ func runSourceImage(ctx context.Context, directory string, args []string, token 
 	output := filepath.Join(directory, "source-image")
 	// Use the existing MCP request and response parser, replacing only the
 	// unbounded HTTP download while the private CLI command runs.
+	var image []byte
 	helpers.SetHTTPGetFile(func(_ context.Context, endpoint string, headers map[string]string, destination string) error {
-		if destination != output {
+		if destination != output || image != nil {
 			return denied
 		}
-		return downloadImageFile(ctx, endpoint, headers, output)
+		var err error
+		image, err = downloadSourceImageBytes(ctx, endpoint, headers)
+		return err
 	})
 	defer helpers.SetHTTPGetFile(nil)
 	// Upstream diagnostics can contain signed URLs. Only the image crosses
@@ -93,8 +96,7 @@ func runSourceImage(ctx context.Context, directory string, args []string, token 
 	if _, err := executeCLI(append(args, "--output="+output)); err != nil {
 		return denied
 	}
-	image, err := readSourceImage(output)
-	if err != nil || bytes.Contains(image, []byte(token)) {
+	if len(image) == 0 || bytes.Contains(image, []byte(token)) {
 		return denied
 	}
 	return json.NewEncoder(os.Stdout).Encode(struct {
@@ -102,14 +104,14 @@ func runSourceImage(ctx context.Context, directory string, args []string, token 
 	}{image})
 }
 
-func downloadImageFile(ctx context.Context, endpoint string, headers map[string]string, path string) error {
-	address, err := url.Parse(endpoint)
-	if err != nil || address.Scheme != "https" || address.Host == "" || address.User != nil {
-		return denied
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address.String(), nil)
+func downloadSourceImageBytes(ctx context.Context, endpoint string, headers map[string]string) ([]byte, error) {
+	address, err := chat.WegentResourceURL(endpoint)
 	if err != nil {
-		return denied
+		return nil, denied
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return nil, denied
 	}
 	for key, value := range headers {
 		request.Header.Set(key, value)
@@ -117,7 +119,7 @@ func downloadImageFile(ctx context.Context, endpoint string, headers map[string]
 	client := &http.Client{
 		Timeout: 30 * time.Second,
 		CheckRedirect: func(redirect *http.Request, via []*http.Request) error {
-			if len(via) >= 10 || redirect.URL.Scheme != address.Scheme || !strings.EqualFold(redirect.URL.Host, address.Host) || redirect.URL.User != nil {
+			if len(via) >= 10 || redirect.URL.Scheme != request.URL.Scheme || !strings.EqualFold(redirect.URL.Host, request.URL.Host) || redirect.URL.User != nil {
 				return denied
 			}
 			return nil
@@ -125,31 +127,13 @@ func downloadImageFile(ctx context.Context, endpoint string, headers map[string]
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return denied
+		return nil, denied
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK || response.ContentLength > maxSourceImageBytes {
-		return denied
-	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return denied
-	}
-	size, writeErr := io.Copy(file, io.LimitReader(response.Body, maxSourceImageBytes+1))
-	closeErr := file.Close()
-	if writeErr != nil || closeErr != nil || size > maxSourceImageBytes {
-		return denied
-	}
-	return nil
-}
-
-func readSourceImage(path string) ([]byte, error) {
-	file, err := os.Open(path)
-	if err != nil {
 		return nil, denied
 	}
-	defer file.Close()
-	image, err := io.ReadAll(io.LimitReader(file, maxSourceImageBytes+1))
+	image, err := io.ReadAll(io.LimitReader(response.Body, maxSourceImageBytes+1))
 	if err != nil || len(image) > maxSourceImageBytes {
 		return nil, denied
 	}

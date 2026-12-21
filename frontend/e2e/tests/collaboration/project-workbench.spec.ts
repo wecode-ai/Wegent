@@ -229,10 +229,25 @@ projectTest(
     await page.goto(path)
     const frame = page.getByTestId('project-workbench-frame')
     await expect(frame).toHaveAttribute('data-status', 'active', { timeout: 8000 })
-    await expect(frame).toHaveAttribute('sandbox', 'allow-scripts allow-same-origin')
-    expect(new URL((await frame.getAttribute('src'))!).origin).not.toBe(new URL(page.url()).origin)
+    await expect(frame).toHaveAttribute('sandbox', 'allow-scripts')
+    await expect(frame).toHaveAttribute('src', /^data:text\/html[;,]/)
+    expect(new URL((await frame.getAttribute('src'))!).origin).toBe('null')
     const heading = frame.contentFrame().getByTestId('project-name')
     await expect(heading).toHaveText(project.name, { timeout: 5000 })
+    expect(
+      await heading.evaluate(() => {
+        try {
+          void window.localStorage
+          return false
+        } catch (error) {
+          return (
+            window.origin === 'null' &&
+            error instanceof DOMException &&
+            error.name === 'SecurityError'
+          )
+        }
+      })
+    ).toBe(true)
     await expect(page.getByTestId('collaboration-board')).toHaveCount(0)
     await click('project-workbench-switcher')
     await click('project-workbench-switcher-option-native')

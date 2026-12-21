@@ -15,6 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.config import settings
 from app.core.shutdown import shutdown_manager
 from app.core.socketio import socketio_ack_ready
@@ -36,12 +37,16 @@ async def root() -> dict[str, str]:
 
 
 @probe_router.get("/health")
-async def health() -> dict[str, str]:
-    """Report process liveness for container and load balancer probes."""
+async def health(socketio: bool = False) -> dict[str, str]:
+    """Keep liveness independent of the optional hybrid ACK readiness check."""
+    if socketio and not settings.LEGACY_API_ONLY and not socketio_ack_ready():
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=503, detail="socketio_ack_unavailable")
     return {"status": "healthy"}
 
 
-@router.get("/health")
+@standalone_route(router.get("/health"))
 def health_check(db: Session = Depends(get_db)):
     """
     This endpoint checks if the application is alive and responding.
@@ -62,7 +67,7 @@ def health_check(db: Session = Depends(get_db)):
         return {"status": "unhealthy", "database": "error", "error": str(e)}
 
 
-@router.get("/ready")
+@standalone_route(router.get("/ready"))
 def readiness_check(response: Response, db: Session = Depends(get_db)):
     """
     This endpoint checks if the application is ready to receive traffic.
@@ -104,7 +109,7 @@ def readiness_check(response: Response, db: Session = Depends(get_db)):
         }
 
 
-@router.post("/shutdown/initiate")
+@standalone_route(router.post("/shutdown/initiate"))
 async def initiate_shutdown():
     """
     Manually initiate graceful shutdown.
@@ -136,7 +141,7 @@ async def initiate_shutdown():
     }
 
 
-@router.get("/shutdown/status")
+@standalone_route(router.get("/shutdown/status"))
 def shutdown_status(response: Response):
     """
     Report whether this instance can accept traffic.
@@ -150,13 +155,13 @@ def shutdown_status(response: Response):
             "status": "shutting_down",
             "message": "Service is shutting down, not accepting new traffic",
         }
-    if not socketio_ack_ready():
+    if not settings.LEGACY_API_ONLY and not socketio_ack_ready():
         response.status_code = 503
         return {"status": "socketio_ack_unavailable", "is_shutting_down": False}
     return {"is_shutting_down": False}
 
 
-@router.post("/shutdown/wait")
+@standalone_route(router.post("/shutdown/wait"))
 async def wait_for_shutdown():
     """
     Wait for all active streams to complete during graceful shutdown.
@@ -220,7 +225,7 @@ async def wait_for_shutdown():
         }
 
 
-@router.post("/shutdown/reset")
+@standalone_route(router.post("/shutdown/reset"))
 def reset_shutdown():
     """
     Reset shutdown state to restore normal operation.

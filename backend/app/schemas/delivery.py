@@ -16,6 +16,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.models.delivery import loop_datetime_value_is_unset
 from app.schemas.cloud_project import SnowflakeId
 from app.schemas.issue_workflow import IssueWorkflowInstance, WorkflowExecutionConfig
 from app.schemas.loop_item_position import LoopItemPosition
@@ -29,6 +30,7 @@ from app.utils.schedule_time import normalize_schedule_datetime
 class LoopItemCreate(BaseModel):
     request_id: str | None = Field(default=None, min_length=1, max_length=64)
     personal_task: bool = False
+    assignment_pending: bool = False
     runner_selection: RunnerSelection | None = None
     notify_assignee: bool = True
     title: str = Field(min_length=1, max_length=255)
@@ -61,8 +63,10 @@ class LoopItemCreate(BaseModel):
                 self.assignee_team_id,
             )
         )
-        if selected > 1:
+        if selected + int(self.assignment_pending) > 1:
             raise ValueError("Only one assignee may be selected")
+        if self.assignment_pending and self.personal_task:
+            raise ValueError("Personal work already has an assignee")
         if (
             self.start_at
             and self.due_at
@@ -378,9 +382,11 @@ class LoopItemResponse(BaseModel):
     @field_validator("start_at", "due_at", "completed_at", mode="before")
     @classmethod
     def normalize_unset_datetime(cls, value: object) -> object:
-        if isinstance(value, datetime) and value == datetime(1970, 1, 1, 0, 0, 1):
+        if isinstance(value, datetime) and loop_datetime_value_is_unset(value):
             return None
-        if isinstance(value, str) and value.startswith("1970-01-01 00:00:01"):
+        if isinstance(value, str) and value.startswith(
+            ("1970-01-01 00:00:00", "1970-01-01 00:00:01")
+        ):
             return None
         return value
 

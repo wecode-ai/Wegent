@@ -29,12 +29,15 @@ pub(super) fn stream(
     request: &ExecutionRequest,
     input: &BridgeInput<'_>,
 ) -> Result<seam::BodyStream, FastApiError> {
-    streaming::stream(
-        Box::new(GatewayBridge::new(state)),
-        state.redis.clone(),
-        request,
-        input,
-    )
+    let mut host = GatewayBridge::new(state);
+    // The detached bridge continues persisting images after client disconnect.
+    if input
+        .target_url
+        .is_some_and(super::package_runtime::is_image_target)
+    {
+        host._stream = Some(state.shutdown.register(request.subtask_id));
+    }
+    streaming::stream(Box::new(host), state.redis.clone(), request, input)
 }
 
 pub(super) fn stream_callback(
@@ -53,6 +56,7 @@ pub(super) fn stream_callback(
 }
 
 struct GatewayBridge {
+    _stream: Option<crate::shutdown_state::ActiveStream>,
     app: Weak<AppState>,
     mysql: MysqlService,
     redis: Option<RedisService>,
@@ -63,6 +67,7 @@ struct GatewayBridge {
 impl GatewayBridge {
     fn new(state: &AppState) -> Self {
         Self {
+            _stream: None,
             app: state.completion_app.get().cloned().unwrap_or_default(),
             mysql: state.mysql.clone(),
             redis: state.redis.clone(),

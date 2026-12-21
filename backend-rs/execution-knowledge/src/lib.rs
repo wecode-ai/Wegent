@@ -18,3 +18,4 @@ pub mod knowledge_prompt;
 pub mod selected_knowledge;
 pub mod task_default_knowledge_bases;
 mod team_access;
+pub use team_access::team_shared_for_use;

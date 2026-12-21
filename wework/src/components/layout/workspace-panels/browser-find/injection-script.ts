@@ -101,11 +101,11 @@ export function browserFindInjectionScript(): string {
       activeIndex = -1;
       return state();
     }
+    var previous = matches[activeIndex];
     activeIndex = ((index % matches.length) + matches.length) % matches.length;
-    for (var i = 0; i < matches.length; i++) {
-      matches[i].classList.toggle(ACTIVE_CLASS, i === activeIndex);
-    }
     var target = matches[activeIndex];
+    if (previous && previous !== target) previous.classList.remove(ACTIVE_CLASS);
+    target.classList.add(ACTIVE_CLASS);
     if (target && target.scrollIntoView) {
       target.scrollIntoView({ block: 'center', inline: 'nearest' });
     }

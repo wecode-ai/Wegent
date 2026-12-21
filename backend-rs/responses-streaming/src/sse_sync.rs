@@ -47,12 +47,12 @@ pub use crate::sse_protocol::Collected;
 use crate::sse_protocol::{
     Failure, RESPONSES_PATH, STREAM_TIMEOUT, SseFrames, TERMINAL_EVENT_TYPES,
 };
-use crate::transport::{drain_terminal_stream, stream_request, stream_transport_error};
+use crate::transport::{drain_terminal_stream, stream_request, stream_transport_failure};
 
 /// Side effects that require the gateway's execution completion and notifications.
 #[allow(async_fn_in_trait)]
 pub trait ExecutionLifecycle: Send + Sync {
-    async fn complete(&self, event: &ExecutionEvent) -> Result<(), Failure>;
+    async fn complete(&self, event: &ExecutionEvent, subscription: bool) -> Result<(), Failure>;
     async fn complete_failure(&self, request: &ExecutionRequest, failure: &Failure);
     async fn emit_package_event(&self, event: &ExecutionEvent) -> Result<(), Failure>;
 }
@@ -124,7 +124,7 @@ pub async fn collect<R: Redis + Clone, L: LocalEmit + Clone, H: ExecutionLifecyc
                 // A terminal image row makes its subtask ID available for retry.
                 // All old cancel-key operations must finish before that handoff.
                 ctx.host
-                    .complete(&event)
+                    .complete(&event, request.is_subscription)
                     .await
                     .map_err(|error| error.message)?;
                 if event.event_type == "error" {
@@ -164,7 +164,7 @@ enum StreamEnd {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn read_stream<R: Redis, L: LocalEmit, H: ExecutionLifecycle>(
+async fn read_stream<R: Redis + Clone, L: LocalEmit, H: ExecutionLifecycle>(
     ctx: &ConsumerContext<'_, R, L, H>,
     target_url: &str,
     request: &ExecutionRequest,
@@ -250,7 +250,7 @@ async fn read_stream<R: Redis, L: LocalEmit, H: ExecutionLifecycle>(
             } else {
                 emitter.close().await;
                 ctx.host
-                    .complete(&event)
+                    .complete(&event, request.is_subscription)
                     .await
                     .map(|()| (Collected { content }, None))
             }
@@ -288,7 +288,7 @@ async fn read_stream<R: Redis, L: LocalEmit, H: ExecutionLifecycle>(
 /// stays inside this future so the outer cancel race can interrupt it, exactly
 /// like the Source's `stream_task.cancel()`.
 #[allow(clippy::too_many_arguments)]
-async fn open_and_consume<R: Redis, L: LocalEmit, H: ExecutionLifecycle>(
+async fn open_and_consume<R: Redis + Clone, L: LocalEmit, H: ExecutionLifecycle>(
     ctx: &ConsumerContext<'_, R, L, H>,
     target_url: &str,
     request: &ExecutionRequest,
@@ -344,31 +344,50 @@ async fn open_and_consume<R: Redis, L: LocalEmit, H: ExecutionLifecycle>(
     }
     let mut frames = SseFrames::default();
     let mut event_count = 0_u64;
+    let mut batch: Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>>> = None;
+    let mut activity: Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>>> = None;
 
     loop {
         // `_flush_stream_storage_after_delay` wakes exactly one second after
         // the first buffered piece; the cancel-poll tick has its own phase and
         // would otherwise decide different batch boundaries.
-        let flush_at = emitter.flush_deadline();
         let chunk = tokio::select! {
-            chunk = response.chunk() => chunk,
-            _ = async {
-                match flush_at {
-                    Some(at) => {
-                        tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
-                    }
-                    None => std::future::pending::<()>().await,
-                }
-            } => {
+            // Once the batch is due, a simultaneously ready read belongs
+            // to the next batch. Continuous SSE input must not starve flushes.
+            biased;
+            _ = async { if let Some(write) = activity.as_mut() { write.await; } }, if activity.is_some() => {
+                activity = None;
+                continue;
+            }
+            _ = async { if let Some(write) = batch.as_mut() { write.await; } }, if batch.is_some() => {
+                batch = None;
+                activity = Some(Box::pin(emitter.delayed_activity()));
+                continue;
+            }
+            _ = emitter.wait_for_flush(), if activity.is_none() && batch.is_none() => {
                 // `_flush_stream_storage_after_delay` is a detached task that
                 // only writes the buffered batch; the cancellation poller owns
                 // the periodic `GET chat:cancel:*` reads.
-                emitter.flush_due().await;
+                batch = Some(Box::pin(emitter.take_delayed_batch()));
                 continue;
             }
+            chunk = response.chunk() => chunk,
         };
-        let chunk = chunk
-            .map_err(|error| Failure::persisted(stream_transport_error(&error, STREAM_TIMEOUT)))?;
+        let chunk = chunk.map_err(|error| {
+            let failure = stream_transport_failure(&error, STREAM_TIMEOUT);
+            tracing::warn!(
+                task_id = %request.task_id,
+                subtask_id = %request.subtask_id,
+                request_id,
+                event_count,
+                timeout = error.is_timeout(),
+                body = error.is_body(),
+                decode = error.is_decode(),
+                message = %failure.message,
+                "Chat Shell SSE stream transport failed"
+            );
+            Failure::classified(failure.message, failure.error_code)
+        })?;
         let Some(chunk) = chunk else { break };
         for event in frames.push(&chunk) {
             event_count += 1;
@@ -408,6 +427,32 @@ async fn open_and_consume<R: Redis, L: LocalEmit, H: ExecutionLifecycle>(
                 if parsed.event_type == "chunk" {
                     content.push_str(&parsed.content);
                 }
+                let boundary =
+                    StatusUpdatingEmitter::<R, L>::is_stream_boundary(&parsed.event_type);
+                if (boundary || terminal_status(&parsed.event_type).is_some())
+                    && let Some(write) = batch.take()
+                {
+                    // The timer has drained the buffer. Python's reader can
+                    // perform the boundary touch and block lookup while the
+                    // detached writer finishes. A later content batch must wait.
+                    if boundary && !emitter.has_buffered_content() && !ctx.package_mode {
+                        if let Err(error) = emitter
+                            .finish_boundary_during_batch(write, &mut parsed, ctx.forward)
+                            .await
+                        {
+                            tracing::warn!(%error, "chat-shell boundary persistence failed");
+                        }
+                        continue;
+                    }
+                    write.await;
+                    activity = Some(Box::pin(emitter.delayed_activity()));
+                }
+                if (terminal_status(&parsed.event_type).is_some()
+                    || StatusUpdatingEmitter::<R, L>::is_stream_boundary(&parsed.event_type))
+                    && let Some(write) = activity.take()
+                {
+                    emitter.finish_delayed_flush(write).await;
+                }
                 if terminal_status(&parsed.event_type).is_some() {
                     if image_stream {
                         return Ok(StreamEnd::ImageTerminal(response, Box::new(parsed)));
@@ -415,8 +460,10 @@ async fn open_and_consume<R: Redis, L: LocalEmit, H: ExecutionLifecycle>(
                     // `StatusUpdatingEmitter`'s terminal branch flushes the
                     // buffered stream content before completing the task.
                     emitter.close().await;
-                    ctx.host.complete(&parsed).await?;
-                    if parsed.event_type == "error" {
+                    ctx.host.complete(&parsed, request.is_subscription).await?;
+                    // A subscription error frame has already settled its execution.
+                    // Returning a dispatch failure would attempt a second transition.
+                    if parsed.event_type == "error" && !request.is_subscription {
                         // The FAILED state is already persisted; the caller
                         // drains the framing tail before reporting it.
                         return Ok(StreamEnd::ErrorTerminal(
@@ -444,6 +491,13 @@ async fn open_and_consume<R: Redis, L: LocalEmit, H: ExecutionLifecycle>(
                 }
             }
             if TERMINAL_EVENT_TYPES.contains(&event_type) {
+                if let Some(write) = batch.take() {
+                    write.await;
+                    activity = Some(Box::pin(emitter.delayed_activity()));
+                }
+                if let Some(write) = activity.take() {
+                    emitter.finish_delayed_flush(write).await;
+                }
                 // `_drain_terminal_stream`: the source keeps reading to EOF (up
                 // to one second) after a terminal event so the HTTP framing
                 // completes; the delivered terminal state is unchanged.
@@ -559,6 +613,10 @@ mod tests {
         assert_eq!(
             network.result(),
             Some(serde_json::json!({"error_type": "network_error"}))
+        );
+        assert_eq!(
+            Failure::classified("read failed".to_string(), "timeout_error").result(),
+            Some(serde_json::json!({"error_type": "timeout_error"}))
         );
         // A terminal error event was already persisted by its emitter, and a
         // failure without a classified code writes no result column.

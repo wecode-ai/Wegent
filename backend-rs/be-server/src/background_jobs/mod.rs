@@ -12,6 +12,7 @@ mod maintenance;
 pub mod notifications;
 
 mod stale_executor;
+pub(crate) mod stalled_sweep;
 pub use stale_executor::cleanup_stale_task_executor;
 pub(crate) mod robot;
 pub(crate) mod subscription;
@@ -34,6 +35,23 @@ pub(crate) fn register_public_jobs(
 ) -> anyhow::Result<()> {
     maintenance::register(registry, state.clone())?;
     cleanup::register(registry, state.clone())?;
+    let stalled = state.clone();
+    registry.register("executor.stalled_sweep", move |_, _| {
+        let state = stalled.clone();
+        async move {
+            stalled_sweep::sweep(&state).await?;
+            Ok(serde_json::Value::Null)
+        }
+    })?;
+    let seconds = crate::config::env_or_dotenv("TASK_STALLED_SWEEP_INTERVAL_SECONDS")
+        .map(|value| value.parse::<u64>())
+        .transpose()?
+        .unwrap_or(10800);
+    registry.interval(
+        "executor.stalled_sweep",
+        std::time::Duration::from_secs(seconds),
+        true,
+    )?;
     device::register(registry, state.clone())?;
     wegent_runtime_observations::register_jobs(
         registry,
@@ -43,21 +61,6 @@ pub(crate) fn register_public_jobs(
     crate::external_agents::register_jobs(registry, state.clone())?;
     robot::register(registry, state.clone())?;
     subscription::register(registry, state.clone())?;
-    wegent_knowledge_jobs::register(
-        registry,
-        Arc::new(wegent_knowledge_jobs::KnowledgeJobState {
-            mysql: state.mysql.clone(),
-            redis: state.redis.clone(),
-            background_jobs: state.background_jobs.clone(),
-            attachment_upload: Arc::clone(&state.attachment_upload),
-            entity_resolvers: state.entity_resolvers.clone(),
-            celery: state.celery.clone(),
-            jwt_key: state.auth.jwt_key.clone(),
-            jwt_algorithm: state.auth.algorithm.clone(),
-            attachment_http: state.attachment_http.clone(),
-            chat: Arc::new(execution::AppBackgroundChat(Arc::clone(&state))),
-        }),
-    )?;
     plugins::register(registry, state.clone())?;
     video::register(registry, state)?;
     Ok(())

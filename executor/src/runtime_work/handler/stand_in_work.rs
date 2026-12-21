@@ -134,6 +134,7 @@ impl RuntimeWorkRpcHandler {
         local_task_id: &str,
         request: &mut ExecutionRequest,
     ) -> Result<(), AppIpcError> {
+        request.verified_dingtalk_source = None;
         let Some(origin) = request.extra.get("origin") else {
             return Ok(());
         };
@@ -198,8 +199,9 @@ impl RuntimeWorkRpcHandler {
             origin["type"].as_str(),
             Some("dingtalk_work" | "connection_work")
         ) {
-            let confirm =
+            let (confirm, profile) =
                 self.connection_work_confirmation(&store, user, local_task_id, request)?;
+            request.verified_dingtalk_source = profile.map(|profile| (user, profile));
             let manual = request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true));
             request.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(confirm);
             request.extra.get_mut("origin").unwrap()["manual"] = json!(manual);
@@ -240,7 +242,7 @@ impl RuntimeWorkRpcHandler {
         user: i64,
         local_task_id: &str,
         request: &ExecutionRequest,
-    ) -> Result<bool, AppIpcError> {
+    ) -> Result<(bool, Option<String>), AppIpcError> {
         let unavailable = || {
             AppIpcError::new("source_removed", "The work's verified source binding is unavailable; start it again from its work entry")
         };
@@ -286,6 +288,9 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(unavailable)?;
         let manual = request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true));
         let mut confirm = manual;
+        let mut profile = messages
+            .first()
+            .and_then(|message| message["source"]["profile"].as_str());
         for (binding, message) in bindings.iter().zip(&messages) {
             if message["recordId"] != binding["recordId"]
                 || !message_visible_to_account(&settings, &work["roleId"], message)
@@ -297,6 +302,12 @@ impl RuntimeWorkRpcHandler {
             // The binding selects only records in this work; live settings, not
             // its captured source policy, determine the native reviewer.
             let source = stand_in_connection(role, &message["source"]).ok_or_else(unavailable)?;
+            if crate::task_runtime::personal_stand_in::source_provider(source)
+                != crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER
+                || source["profile"].as_str() != profile
+            {
+                profile = None;
+            }
             if is_primary_dingtalk(role, source)
                 && (source["delegated"] == true
                     || (!manual && requires_dingtalk_delegation(role, source)))
@@ -308,7 +319,7 @@ impl RuntimeWorkRpcHandler {
             }
             confirm |= source["policy"]["askBeforeAct"] != false;
         }
-        Ok(confirm)
+        Ok((confirm, profile.map(str::to_owned)))
     }
     pub(super) fn list_connection_stand_in_work(
         &self,
@@ -502,7 +513,7 @@ impl RuntimeWorkRpcHandler {
         let mut recovery = store.stand_in_work(user, work_id).map_err(settings_error)?;
         self.reconcile_connection_dispatch(&store, user, &mut recovery)?;
         let gate = self.task_send_gate(&format!("dingtalk-dispatch:{work_id}"));
-        let _guard = gate.lock().await;
+        let dispatch_guard = Arc::new(gate.lock_owned().await);
         let work = store.stand_in_work(user, work_id).map_err(settings_error)?;
         if let Some(role) = work["roleId"].as_str() {
             if store
@@ -629,9 +640,17 @@ impl RuntimeWorkRpcHandler {
             .update_stand_in_dispatch(user, work_id, &ids, "sending", None)
             .map_err(settings_error)?;
         let result = if self.local_task_link(task_id).is_some() {
-            self.send_message_from_event(payload.take()).await
+            let handler = self.clone();
+            // Cancellation requests an abort but the sender can still be writing
+            // its receipt. Exclude recovery until both sides have finished.
+            let sender_guard = Arc::clone(&dispatch_guard);
+            super::dispatch::isolated_admission(move || async move {
+                let _guard = sender_guard;
+                handler.send_message_from_event(payload).await
+            })
+            .await
         } else {
-            self.create_task(payload.take()).await
+            self.create_task(payload).await
         };
         if result.as_ref().is_ok_and(|value| value["pending"] == true) {
             store

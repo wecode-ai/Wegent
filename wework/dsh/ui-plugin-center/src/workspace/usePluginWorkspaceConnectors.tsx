@@ -537,7 +537,7 @@ export function usePluginWorkspaceConnectors({
         return
       }
       if (app.connection.status === 'connected') {
-        navigateTo('/settings/connections')
+        navigateTo('/settings/external-systems')
         return
       }
       if (app.connection.status === 'expired') {
@@ -546,7 +546,7 @@ export function usePluginWorkspaceConnectors({
           if (!detailIsCurrent()) return
           if (connection.status === 'connected') {
             notifyConnectorAuthorizationChanged()
-            navigateTo('/settings/connections')
+            navigateTo('/settings/external-systems')
             return
           }
         } catch {

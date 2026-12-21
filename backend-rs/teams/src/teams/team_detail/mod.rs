@@ -14,11 +14,14 @@
 //! Team read precedes the share checks, the member Bot lookup and its summary
 //! precede the owner read, and the per-Bot detail follows it.
 pub mod conversion;
+mod delete;
 pub mod repository;
+pub(crate) mod update;
+pub(crate) use update::can_edit_bot_through_team;
 
 use brz_json::OpaqueJson;
 use serde::Deserialize;
-use serde_json::Value;
+use wegent_identity::user_reader::UserRecord;
 
 use super::http_error::HttpError;
 use super::teams_repository::KindRow as ComponentRow;
@@ -65,7 +68,7 @@ async fn team_detail_response(
         else {
             continue;
         };
-        let shell_type = summary_shell_type(state, &bot).await?;
+        let (shell_type, _) = summary_components(state, &bot).await?;
         member_bots.push(TeamMemberBot {
             bot_id: bot.id,
             bot_prompt: member.prompt.clone(),
@@ -77,9 +80,10 @@ async fn team_detail_response(
     }
     let agent_type = first_agent_type(&member_bots);
 
-    // `userReader.get_by_id(db, team_owner_id)` — the deployment reader, with
-    // its read-through cache and write-back.
-    let user_document = user_cache::load_document(&state.mysql, state.redis.as_ref(), team.user_id)
+    // The public reader sees current author changes and deletions directly.
+    let author = state
+        .user_reader
+        .get_by_id(team.user_id)
         .await
         .map_err(|error| HttpError::internal(format!("{error:?}")))?;
 
@@ -103,15 +107,14 @@ async fn team_detail_response(
     } else {
         2
     };
-    let user = match user_document.as_deref() {
-        Some(document) => user_row_from_document(document, !is_author).map(|row| {
+    let user = author
+        .and_then(|record| user_row(record, !is_author))
+        .map(|row| {
             let extra = state
                 .user_profile
                 .cached_user_ext(Some(row.preferences.as_str()));
             wegent_backend_users::user_profile::render_user_with_extra(&row, extra)
-        }),
-        None => None,
-    };
+        });
 
     Ok(team_detail(
         &team,
@@ -287,11 +290,12 @@ async fn cached_kind(
     .map_err(|error| HttpError::internal(format!("{error:?}")))
 }
 
-/// `_get_bot_summary(bot, db, bot.user_id)`'s Shell type. The summary's
-/// `agent_config` only feeds the list projection, but its model lookup and the
-/// public-model whitelist read are part of this endpoint's dependency
-/// sequence, so both still run.
-async fn summary_shell_type(state: &TeamsState, bot: &KindRecord) -> Result<String, HttpError> {
+/// Resolve the shell and visible model for `_get_bot_summary`. GET needs the
+/// shell type, while PUT also returns the model configuration in BotSummary.
+async fn summary_components(
+    state: &TeamsState,
+    bot: &KindRecord,
+) -> Result<(String, Option<KindRecord>), HttpError> {
     let json = OpaqueJson::from_serializable(&bot.json.0);
     let shell_type = match bot_shell_ref(&json) {
         Some((name, namespace)) => {
@@ -303,14 +307,21 @@ async fn summary_shell_type(state: &TeamsState, bot: &KindRecord) -> Result<Stri
         None => String::new(),
     };
 
-    if let Some((model_name, model_namespace)) = bot_model_ref(&json) {
-        let model = cached_kind(state, bot.user_id, "Model", &model_namespace, &model_name).await?;
-        if let Some(model) = model.filter(|model| model.user_id == 0) {
-            let model_json = OpaqueJson::from_serializable(&model.json.0);
-            let _allowed = public_model_allowed(state, &model_json, bot.user_id).await?;
-        }
+    let Some((name, namespace)) = bot_model_ref(&json) else {
+        return Ok((shell_type, None));
+    };
+    let model = cached_kind(state, bot.user_id, "Model", &namespace, &name).await?;
+    if let Some(public) = model.as_ref().filter(|model| model.user_id == 0)
+        && !public_model_allowed(
+            state,
+            &OpaqueJson::from_serializable(&public.json.0),
+            bot.user_id,
+        )
+        .await?
+    {
+        return Ok((shell_type, None));
     }
-    Ok(shell_type)
+    Ok((shell_type, model))
 }
 
 /// `is_public_model_allowed_for_user_id`: the direct `users` read plus the
@@ -376,13 +387,26 @@ async fn detailed_bot(
         Some((name, namespace)) => get_shell_by_name(state, &name, bot.user_id, &namespace).await?,
         None => None,
     };
-    let model = match bot_model_ref(&bot_json) {
+    let model_component = match bot_model_ref(&bot_json) {
+        Some((name, namespace)) if namespace != "default" => {
+            let groups = wegent_access::permissions::user_groups(
+                &state.mysql,
+                &state.entity_resolvers,
+                state.redis.as_ref(),
+                bot.user_id,
+            )
+            .await
+            .map_err(internal)?;
+            crate::bots::detail::group_model(&state.mysql, &name, &namespace, groups)
+                .await
+                .map_err(internal)?
+        }
         Some((name, namespace)) => {
             let private = repo::model_by_owner(&state.mysql, &name, &namespace, bot.user_id)
                 .await
                 .map_err(internal)?;
             match private {
-                Some(model) => Some(model),
+                Some(model) => Some(model.component()),
                 None => {
                     match repo::public_model_by_name(&state.mysql, &name, &namespace)
                         .await
@@ -391,7 +415,7 @@ async fn detailed_bot(
                         Some(model)
                             if public_model_allowed(state, &model.json.0, bot.user_id).await? =>
                         {
-                            Some(model)
+                            Some(model.component())
                         }
                         _ => None,
                     }
@@ -403,7 +427,6 @@ async fn detailed_bot(
 
     let ghost_component: Option<ComponentRow> = ghost.as_ref().map(repo::KindRow::component);
     let shell_component: Option<ComponentRow> = shell.as_ref().map(repo::KindRow::component);
-    let model_component: Option<ComponentRow> = model.as_ref().map(repo::KindRow::component);
     Ok(bot_item(
         &bot.bot(),
         ghost_component.as_ref(),
@@ -415,7 +438,7 @@ async fn detailed_bot(
 /// `get_shell_by_name`: the personal Shell, then an approved reference, then a
 /// group namespace's Shell for a member, then the public Shell. The group
 /// branch is skipped for the `default` namespace.
-async fn get_shell_by_name(
+pub(crate) async fn get_shell_by_name(
     state: &TeamsState,
     name: &str,
     user_id: i64,
@@ -555,55 +578,26 @@ struct LabelsProjection {
     share_status: Option<String>,
 }
 
-/// The `users` document `userReader.get_by_id` returns (cached reader payload
-/// or SQL row serialization).
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct UserDocument {
-    id: i64,
-    user_name: String,
-    #[serde(rename = "password_hash")]
-    password_hash: String,
-    email: Option<String>,
-    git_info: Option<Value>,
-    is_active: bool,
-    role: String,
-    auth_source: String,
-    preferences: Option<String>,
-    created_at: String,
-    updated_at: String,
-}
-
-/// The source `UserInDB` renders the stored ORM row. The non-author branch
-/// replaces `git_info` with an empty list on the response copy only.
-fn user_row_from_document(
-    document: &str,
-    force_empty_git_info: bool,
-) -> Option<wegent_identity::auth::UserRow> {
-    let document: UserDocument = serde_json::from_str(document).ok()?;
-    let git_info = if force_empty_git_info {
+/// Redact Git credentials only in the response copy for a shared Team.
+fn user_row(record: UserRecord, redact: bool) -> Option<wegent_identity::auth::UserRow> {
+    let git_info = if redact {
         serde_json::json!([])
     } else {
-        document.git_info.unwrap_or(Value::Null)
+        record.git_info
     };
     Some(wegent_identity::auth::UserRow {
-        id: i32::try_from(document.id).ok()?,
-        user_name: document.user_name,
-        users_password_hash: document.password_hash,
-        email: document.email,
-        git_info: brz_mysql::Json(OpaqueJson::from_serializable(&git_info)),
-        is_active: if document.is_active { 1 } else { 0 },
-        role: document.role,
-        auth_source: document.auth_source,
-        preferences: document.preferences.unwrap_or_default(),
-        created_at: parse_document_time(&document.created_at)?,
-        updated_at: parse_document_time(&document.updated_at)?,
+        id: i32::try_from(record.id).ok()?,
+        user_name: record.user_name,
+        users_password_hash: record.password_hash,
+        email: record.email,
+        git_info: brz_mysql::Json(OpaqueJson::from(git_info)),
+        is_active: i8::from(record.is_active),
+        role: record.role,
+        auth_source: record.auth_source,
+        preferences: record.preferences,
+        created_at: record.created_at,
+        updated_at: record.updated_at,
     })
-}
-
-/// Parse the cached-reader `datetime.isoformat()` rendering.
-fn parse_document_time(value: &str) -> Option<chrono::NaiveDateTime> {
-    chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f").ok()
 }
 
 /// A `kinds` row from the cached kind reader, in the detail projection.
@@ -629,47 +623,47 @@ fn internal(error: impl std::fmt::Display) -> HttpError {
 mod tests {
     use super::*;
 
-    fn document(git_info: &str) -> String {
-        format!(
-            r#"{{"id": 2009, "user_name": "owner", "password_hash": "hash",
-               "email": "owner@example.invalid", "git_info": {git_info},
-               "is_active": true, "role": "user", "auth_source": "oidc",
-               "preferences": "{{\"send_key\": \"enter\"}}",
-               "created_at": "2025-12-24T17:42:56", "updated_at": "2026-09-08T19:18:00"}}"#
-        )
+    use serde_json::{Value, json};
+
+    fn author(git_info: Value) -> UserRecord {
+        UserRecord {
+            id: 2009,
+            user_name: "owner".into(),
+            password_hash: "hash".into(),
+            email: Some("owner@example.invalid".into()),
+            git_info,
+            is_active: true,
+            role: "user".into(),
+            auth_source: "oidc".into(),
+            preferences: r#"{"send_key": "enter"}"#.into(),
+            created_at: "2025-12-24T17:42:56".parse().unwrap(),
+            updated_at: "2026-09-08T19:18:00".parse().unwrap(),
+        }
     }
 
-    /// The author copy renders the stored `git_info` column.
     #[test]
     fn author_user_document_keeps_the_stored_git_info() {
-        let row = user_row_from_document(
-            &document(
-                r#"[{"git_domain": "git.example.invalid", "git_token": "***", "type": "gitlab"}]"#,
-            ),
-            false,
-        )
-        .unwrap();
+        let credentials =
+            json!([{"git_domain": "git.example.invalid", "git_token": "***", "type": "gitlab"}]);
+        let row = user_row(author(credentials.clone()), false).unwrap();
         assert_eq!(row.id, 2009);
         assert_eq!(row.user_name, "owner");
         assert_eq!(row.preferences, r#"{"send_key": "enter"}"#);
-        assert_eq!(
-            row.git_info.0.to_value(),
-            serde_json::json!([{"git_domain": "git.example.invalid", "git_token": "***", "type": "gitlab"}])
-        );
+        assert_eq!(row.git_info.0.to_value(), credentials);
         assert_eq!(row.created_at.to_string(), "2025-12-24 17:42:56");
     }
 
-    /// The non-author response copy replaces `git_info` with an empty list.
     #[test]
     fn shared_team_user_document_empties_git_info() {
-        let row = user_row_from_document(&document("null"), true).unwrap();
-        assert_eq!(row.git_info.0.to_value(), serde_json::json!([]));
+        let record = author(json!([{"git_token":"***"}]));
+        let row = user_row(record.clone(), true).unwrap();
+        assert_eq!(row.git_info.0.to_value(), json!([]));
+        assert_eq!(record.git_info, json!([{"git_token":"***"}]));
     }
 
-    /// A stored `null` `git_info` renders as the pydantic null.
     #[test]
     fn missing_git_info_renders_null() {
-        let row = user_row_from_document(&document("null"), false).unwrap();
+        let row = user_row(author(Value::Null), false).unwrap();
         assert_eq!(row.git_info.0.to_value(), Value::Null);
     }
 

@@ -105,18 +105,38 @@ pub(crate) async fn after_status<M: Mysql, R: Redis>(
     {
         tracing::warn!(%error, "subscription inbox result writeback failed")
     }
+    // A finished runtime must be released even when notifications are silent.
+    // The HTTP call runs outside the transactions on either side of cleanup.
+    let reload_execution = if event.inline_cleanup() {
+        match crate::internal_callback::completion::cleanup_inline_execution(ctx, event, &execution)
+            .await
+        {
+            Ok(committed) => committed || execution.inbox_message_id > 0,
+            Err(error) => {
+                tracing::warn!(%error, task_id=event.task_id, "subscription runtime cleanup failed");
+                // A cleanup rollback also expires the ORM instance.
+                true
+            }
+        }
+    } else {
+        true
+    };
     if result.silent || !matches!(status, "COMPLETED" | "FAILED") {
         return Ok(Some(status.into()));
     }
-    // The notification block touches the instance again, so it reloads once more
-    // before `_is_code_wiki_scheduled_update` runs
-    // (`task_completion_handler.py:169-176`).
-    let Some(execution): Option<Execution> = ctx
-        .mysql
-        .fetch_optional(model::execution_by_id(), (execution.id,))
-        .await?
-    else {
-        return Ok(Some(status.into()));
+    // An empty runtime page returns before db.commit(). In that case
+    // SQLAlchemy still has the execution loaded by the frontend emitter.
+    let execution = if reload_execution {
+        let Some(row): Option<Execution> = ctx
+            .mysql
+            .fetch_optional(model::execution_by_id(), (execution.id,))
+            .await?
+        else {
+            return Ok(Some(status.into()));
+        };
+        row
+    } else {
+        execution
     };
     // `_is_code_wiki_scheduled_update` (`task_completion_handler.py:193`):
     // `db.get(Kind, execution.subscription_id)`. A code-wiki schedule reports

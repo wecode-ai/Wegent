@@ -47,7 +47,7 @@ use wegent_protocol::dispatch::{self, ExecutionRequest};
 use super::sse_protocol::{CANCEL_POLL_INTERVAL, RESPONSES_PATH, STREAM_TIMEOUT, SseFrames};
 use super::sse_sync::{image_request_body, parse_image_event, persist_image_blocks};
 use super::streaming::framing_events;
-use super::transport::{drain_terminal_stream, stream_request, stream_transport_error};
+use super::transport::{drain_terminal_stream, stream_request, stream_transport_failure};
 
 pub use failure::{SUBTASK_NOT_DISPATCHABLE, is_subtask_not_dispatchable};
 pub use host::{BridgeHost, CallbackDispatch, CallbackSession, CommittedResult, TerminalUpdate};
@@ -313,15 +313,9 @@ impl Bridge {
             // after the first buffered piece. The cancel-poll tick has its own
             // phase, so it cannot drive the flush without changing the batch
             // boundaries persisted to Redis.
-            let flush_at = self
-                .emitter
-                .as_ref()
-                .and_then(StatusUpdatingEmitter::flush_deadline);
             let flush = async {
-                match flush_at {
-                    Some(at) => {
-                        tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
-                    }
+                match self.emitter.as_mut() {
+                    Some(emitter) => emitter.wait_for_flush().await,
                     None => std::future::pending::<()>().await,
                 }
             };
@@ -369,10 +363,20 @@ impl Bridge {
                     .await;
                 }
                 Step::Chunk(Err(error)) => {
-                    self.fail(BridgeFailure::from_message(stream_transport_error(
-                        &error,
-                        STREAM_TIMEOUT,
-                    )))
+                    let failure = stream_transport_failure(&error, STREAM_TIMEOUT);
+                    tracing::warn!(
+                        task_id = %self.task_id,
+                        subtask_id = %self.subtask_id,
+                        timeout = error.is_timeout(),
+                        body = error.is_body(),
+                        decode = error.is_decode(),
+                        message = %failure.message,
+                        "Chat Shell SSE stream transport failed"
+                    );
+                    self.fail(BridgeFailure::classified(
+                        failure.message,
+                        failure.error_code,
+                    ))
                     .await;
                 }
                 Step::Message(Ok(Some(message))) => {

@@ -110,10 +110,9 @@ pub async fn workspace_kind_on(
     let Some(workspace_id) = workspace_id else {
         return Ok(None);
     };
-    let sql = format!(
-        "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
-                 kinds.kind AS kinds_kind, kinds.namespace AS kinds_namespace, kinds.is_active AS kinds_is_active \nFROM kinds \nWHERE kinds.id = {workspace_id}"
-    );
+    let columns = "kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
+         kinds.kind AS kinds_kind, kinds.namespace AS kinds_namespace, kinds.is_active AS kinds_is_active";
+    let sql = format!("SELECT {columns} \nFROM kinds \nWHERE kinds.id = {workspace_id}");
     query.fetch_optional(sql, ()).await
 }
 
@@ -138,8 +137,9 @@ pub async fn approved_membership_on<Q>(
 where
     Q: wegent_backend_persistence::mysql_query::MysqlQuery,
 {
+    let columns = MEMBERSHIP_COLUMNS;
     let sql = format!(
-        "SELECT {MEMBERSHIP_COLUMNS} \n\
+        "SELECT {columns} \n\
          FROM resource_members \n\
          WHERE resource_members.resource_type = '{resource_type}' AND resource_members.resource_id = {resource_id} AND resource_members.entity_type = 'user' AND resource_members.entity_id = '{user_id}' AND resource_members.status = 'approved' AND resource_members.`role` IN {MEMBER_ROLES} \n LIMIT 1"
     );
@@ -165,14 +165,10 @@ pub struct ProjectEntityRow {
 /// `db.get(User, user_id)`'s activity outcome: `None` when the row is
 /// missing, otherwise `users.is_active != 0`.
 pub async fn user_entity_is_active<M: Mysql>(mysql: &M, user_id: i32) -> MysqlResult<Option<bool>> {
-    let row: Option<brz_mysql::MysqlRow> = mysql
-        .fetch_optional(
-            format!(
-                "SELECT users.is_active AS users_is_active FROM users WHERE users.id = {user_id}"
-            ),
-            (),
-        )
-        .await?;
+    let sql = {
+        format!("SELECT users.is_active AS users_is_active FROM users WHERE users.id = {user_id}")
+    };
+    let row: Option<brz_mysql::MysqlRow> = mysql.fetch_optional(sql, ()).await?;
     row.map(|row| {
         row.get_required::<i8>("users_is_active")
             .map(|active| active != 0)
@@ -199,9 +195,11 @@ pub async fn project_entity_on(
     query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
     project_id: i64,
 ) -> MysqlResult<Option<ProjectEntityRow>> {
+    let columns = {
+        "loop_items.id AS loop_items_id, loop_items.name AS loop_items_name, loop_items.metadata AS loop_items_metadata"
+    };
     let sql = format!(
-        "SELECT {WORKSPACE_ID_COLUMN}, loop_items.id AS loop_items_id, \
-         loop_items.name AS loop_items_name, loop_items.metadata AS loop_items_metadata \nFROM loop_items \n\
+        "SELECT {WORKSPACE_ID_COLUMN}, {columns} \nFROM loop_items \n\
          WHERE loop_items.id = '{project_id}' \n\
          AND loop_items.resource_type IN ('project')"
     );
@@ -286,6 +284,7 @@ pub struct MemberResponse {
 mod roster;
 pub(crate) use roster::active_project_participant_ids;
 pub use roster::active_project_participant_ids_on;
+pub use roster::invite_member;
 pub use roster::{list_project_members, list_project_members_on};
 
 #[cfg(test)]
@@ -381,6 +380,21 @@ mod tests {
              AND resource_members.`role` IN ('Owner', 'Maintainer', 'Developer', 'Viewer', 'Reporter')"
         ));
         assert!(sql.ends_with("LIMIT 1"));
+    }
+
+    #[tokio::test]
+    async fn project_projection_requires_replay_even_inside_entity_scope() {
+        let mysql = KindQueryCapture::default();
+        project_entity(&mysql, 42).await.unwrap();
+        let sql = normalize(&mysql.queries()[0].sql);
+        let (_, projection) = sql.split_once(" AS anon_1, ").unwrap();
+        let (fields, _) = projection.split_once(" FROM loop_items").unwrap();
+        {
+            assert_eq!(
+                fields,
+                "loop_items.id AS loop_items_id, loop_items.name AS loop_items_name, loop_items.metadata AS loop_items_metadata"
+            );
+        }
     }
 
     #[tokio::test]

@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.security import get_current_user
 from app.models.delivery import (
     ProjectIncomingEvent,
@@ -28,6 +29,7 @@ from app.schemas.project_incoming_hook import (
     ProjectIncomingReceipt,
 )
 from app.services.project_event_sources import event_source_catalog
+from app.services.project_event_wakeup import public_event_status
 from app.services.project_incoming_hooks import project_incoming_hook_service
 
 router = APIRouter()
@@ -137,7 +139,7 @@ def _event_view(event: ProjectIncomingEvent) -> ProjectIncomingEventView:
         subscription_id=str(event.parent_id),
         source_type=event.source or "unknown",
         collection_mode=str(metadata.get("collection_mode") or "unknown"),
-        status=event.status or "failed",
+        status=public_event_status(event.status),
         normalized_events=(
             [dict(item) for item in normalized_events if isinstance(item, dict)]
             if isinstance(normalized_events, list)
@@ -289,11 +291,13 @@ def list_incoming_events(
     ]
 
 
-@public_router.post(
-    "/{token}",
-    response_model=ProjectIncomingReceipt,
-    status_code=status.HTTP_202_ACCEPTED,
-    name="receive_project_incoming_hook",
+@standalone_route(
+    public_router.post(
+        "/{token}",
+        response_model=ProjectIncomingReceipt,
+        status_code=status.HTTP_202_ACCEPTED,
+        name="receive_project_incoming_hook",
+    )
 )
 async def receive_project_incoming_hook(
     token: str,

@@ -10,8 +10,8 @@
 pub mod app;
 pub mod database;
 mod entry_routes;
-mod site_department_membership;
 pub mod models_unified;
+mod site_department_membership;
 pub use wegent_backend_persistence::connection as mysql;
 pub mod prometheus;
 pub mod redis;

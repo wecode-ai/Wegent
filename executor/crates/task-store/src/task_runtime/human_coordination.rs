@@ -115,8 +115,10 @@ impl LocalTaskStore {
             && project_row.status.as_deref() == Some("active")
             && item.metadata["collaboration_group"]["id"] == snapshot["id"];
         let allowed = active
-            && leader["kind"] == "human"
-            && leader["id"].as_str() == Some(&actor.to_string());
+            && matches!(
+                collaboration::group_leader(snapshot),
+                Ok(collaboration::GroupLeader::Human(id)) if id == actor
+            );
         let member_identity = |m: &Value| {
             (
                 m["kind"].as_str().unwrap_or_default().to_owned(),
@@ -183,8 +185,7 @@ impl LocalTaskStore {
             return Err(TaskRuntimeError::VersionConflict);
         }
         if stored_dispatch.is_none() {
-            tx.execute("INSERT INTO loop_items(id,loop_item_id,resource_type,created_at,updated_at,metadata,assignee_user_id) VALUES (?1,?2,'issue_coordination',?3,?3,?4,?5)",params![dispatch,issue,now(),state.to_string(),actor])?;
-            tx.execute("UPDATE loop_items SET metadata=json_set(metadata,'$.human_coordination_dispatch',?1) WHERE id=?2",params![dispatch,issue])?;
+            collaboration::insert_human_coordination(&tx, issue, dispatch, actor, &state)?;
         }
         let sender_name = leader["name"].as_str().unwrap_or_default().to_owned();
         let (response, content, activity) = match action {

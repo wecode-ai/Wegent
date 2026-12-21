@@ -4,8 +4,10 @@
 
 use super::*;
 use crate::runtime_work::transcript_search_projection::search_ranges;
+#[cfg(test)]
+use crate::runtime_work::transcript_search_text::canonical_turn_search_regions;
 use crate::runtime_work::transcript_search_text::{
-    canonical_turn_search_regions, AsyncReplySearchProjection, SearchUserPresentations,
+    canonical_turn_search_regions_with_mode, AsyncReplySearchProjection, SearchUserPresentations,
 };
 
 const MAX_TRANSCRIPT_SEARCH_MATCHES: usize = 250;
@@ -41,6 +43,9 @@ impl RuntimeWorkRpcHandler {
         link: Option<&RuntimeTaskLink>,
     ) -> Result<Value, AppIpcError> {
         let query = string_field(payload, "query").unwrap_or_default();
+        let outcome_only = bool_field(payload, "outcomeOnly")
+            .or_else(|| bool_field(payload, "outcome_only"))
+            .unwrap_or(false);
         let limit = integer_field(payload, "limit")
             .and_then(|value| usize::try_from(value).ok())
             .filter(|value| *value > 0)
@@ -78,7 +83,12 @@ impl RuntimeWorkRpcHandler {
                 AppIpcError::new("runtime_storage_unavailable", error.to_string())
             })?;
             let messages = cached_search_messages(link, &revision_sources);
-            return Ok(search_cached_transcript(&messages, &query, limit));
+            return Ok(search_cached_transcript_with_mode(
+                &messages,
+                &query,
+                limit,
+                outcome_only,
+            ));
         }
         let Some(thread_id) = session_id else {
             return Ok(transcript_search_response(Vec::new(), 0, false));
@@ -95,13 +105,14 @@ impl RuntimeWorkRpcHandler {
             .filter(|_| !direct_thread_override)
             .map(search_user_presentations)
             .unwrap_or_default();
-        crate::runtime_work::codex_transcript_search::search_codex_transcript(
+        crate::runtime_work::codex_transcript_search::search_codex_transcript_with_mode(
             &client,
             &thread_id,
             &query,
             limit,
             &excluded_turn_ids,
             &presentations,
+            outcome_only,
         )
         .await
         .map_err(|error| AppIpcError::new("transcript_search_failed", error))
@@ -386,7 +397,17 @@ fn transcript_search_response(matches: Vec<Value>, total: usize, capped: bool) -
     })
 }
 
+#[cfg(test)]
 fn search_cached_transcript(messages: &[Value], query: &str, limit: usize) -> Value {
+    search_cached_transcript_with_mode(messages, query, limit, false)
+}
+
+fn search_cached_transcript_with_mode(
+    messages: &[Value],
+    query: &str,
+    limit: usize,
+    outcome_only: bool,
+) -> Value {
     if query.trim().is_empty() {
         return transcript_search_response(Vec::new(), 0, false);
     }
@@ -424,7 +445,7 @@ fn search_cached_transcript(messages: &[Value], query: &str, limit: usize) -> Va
     let mut matches = Vec::new();
     let mut total = 0;
     for turn in transcript_canonical_turns(&normalized, TranscriptTurnItemSource::CachedMessages) {
-        for region in canonical_turn_search_regions(&turn, &user_texts) {
+        for region in canonical_turn_search_regions_with_mode(&turn, &user_texts, outcome_only) {
             let Some(&source_index) = source_by_item.get(&region.id) else {
                 continue;
             };
@@ -845,5 +866,158 @@ mod tests {
                 false
             );
         }
+    }
+
+    #[test]
+    fn outcome_only_search_matches_assistant_outcome_bubbles_and_drops_later_commentary() {
+        let messages = vec![json!({
+            "id": "assistant-turn-1",
+            "turnId": "turn-1",
+            "role": "assistant",
+            "status": "done",
+            "content": "First needle\n\nSecond needle",
+            "runtimeItems": [
+                {"id": "ack", "type": "block", "block": {"id": "ack", "type": "text", "content": "Ack needle"}},
+                {"id": "tool-1", "type": "block", "block": {"id": "tool-1", "type": "tool", "toolName": "read", "status": "done", "content": "tool needle"}},
+                {"id": "hidden-commentary", "type": "block", "block": {"id": "hidden-commentary", "type": "text", "content": "Hidden commentary needle"}},
+                {"id": "reply-1", "type": "assistant_text", "content": "First needle"},
+                {"id": "reply-2", "type": "assistant_text", "content": "Second needle"}
+            ]
+        })];
+
+        let outcome = search_cached_transcript_with_mode(&messages, "needle", 250, true);
+        assert_eq!(outcome["totalMatches"], 3, "{outcome}");
+        let items: Vec<_> = outcome["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                (
+                    entry["regionId"].as_str().unwrap().to_owned(),
+                    entry["occurrence"].as_u64().unwrap(),
+                    entry["range"]["start"].as_u64().unwrap(),
+                    entry["range"]["end"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            items,
+            vec![
+                ("ack".to_owned(), 0, 4, 10),
+                ("reply-1".to_owned(), 0, 6, 12),
+                ("reply-2".to_owned(), 0, 7, 13),
+            ]
+        );
+    }
+
+    #[test]
+    fn outcome_only_search_keeps_earlier_bubble_when_final_reply_fails() {
+        let messages = vec![json!({
+            "id": "assistant-failed",
+            "turnId": "turn-failed",
+            "role": "assistant",
+            "status": "failed",
+            "error": "API error: needle",
+            "content": "API error: needle",
+            "runtimeItems": [
+                {"id": "ack", "type": "block", "block": {"id": "ack", "type": "text", "content": "Checking needle"}},
+                {"id": "final-err", "type": "assistant_text", "content": "API error: needle"}
+            ]
+        })];
+
+        let outcome = search_cached_transcript_with_mode(&messages, "needle", 250, true);
+        assert_eq!(outcome["totalMatches"], 1, "{outcome}");
+        assert_eq!(outcome["matches"][0]["regionId"], "ack");
+        assert_eq!(outcome["matches"][0]["occurrence"], 0);
+    }
+
+    #[test]
+    fn outcome_only_search_keeps_acknowledgement_after_directive_only_assistant_text() {
+        let messages = vec![json!({
+            "id": "assistant-directive",
+            "turnId": "turn-directive",
+            "role": "assistant",
+            "status": "done",
+            "content": "::archive-thread{}\nAck needle",
+            "runtimeItems": [
+                {"id": "directive", "type": "assistant_text", "content": "::archive-thread{}\n"},
+                {
+                    "id": "ack",
+                    "type": "block",
+                    "block": {"id": "ack", "type": "text", "content": "Ack needle"}
+                }
+            ]
+        })];
+
+        let outcome = search_cached_transcript_with_mode(&messages, "needle", 250, true);
+        assert_eq!(outcome["totalMatches"], 1, "{outcome}");
+        assert_eq!(outcome["matches"][0]["regionId"], "ack");
+        assert_eq!(
+            outcome["matches"][0]["range"],
+            json!({"start": 4, "end": 10})
+        );
+    }
+
+    #[test]
+    fn outcome_only_search_preserves_text_block_directives_but_strips_assistant_text_directives() {
+        let block_messages = vec![json!({
+            "id": "assistant-block",
+            "turnId": "turn-block",
+            "role": "assistant",
+            "status": "done",
+            "content": "::archive-thread{}\nAck needle",
+            "runtimeItems": [
+                {
+                    "id": "ack",
+                    "type": "block",
+                    "block": {
+                        "id": "ack",
+                        "type": "text",
+                        "content": "::archive-thread{}\nAck needle"
+                    }
+                }
+            ]
+        })];
+
+        let archive = search_cached_transcript_with_mode(&block_messages, "archive", 250, true);
+        assert_eq!(archive["totalMatches"], 1, "{archive}");
+        assert_eq!(archive["matches"][0]["regionId"], "ack");
+        assert_eq!(
+            archive["matches"][0]["range"],
+            json!({"start": 2, "end": 9})
+        );
+
+        let needle = search_cached_transcript_with_mode(&block_messages, "needle", 250, true);
+        assert_eq!(needle["totalMatches"], 1, "{needle}");
+        assert_eq!(needle["matches"][0]["regionId"], "ack");
+        assert_eq!(
+            needle["matches"][0]["range"],
+            json!({"start": 23, "end": 29})
+        );
+
+        let assistant_messages = vec![json!({
+            "id": "assistant-text",
+            "turnId": "turn-text",
+            "role": "assistant",
+            "status": "done",
+            "content": "::archive-thread{}\nAck needle",
+            "runtimeItems": [
+                {
+                    "id": "reply",
+                    "type": "assistant_text",
+                    "content": "::archive-thread{}\nAck needle"
+                }
+            ]
+        })];
+
+        assert_eq!(
+            search_cached_transcript_with_mode(&assistant_messages, "archive", 250, true)
+                ["totalMatches"],
+            0
+        );
+        let reply = search_cached_transcript_with_mode(&assistant_messages, "needle", 250, true);
+        assert_eq!(reply["totalMatches"], 1, "{reply}");
+        assert_eq!(reply["matches"][0]["regionId"], "reply");
+        assert_eq!(reply["matches"][0]["range"], json!({"start": 4, "end": 10}));
     }
 }

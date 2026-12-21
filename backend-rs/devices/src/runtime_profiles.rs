@@ -23,8 +23,9 @@
 //! default pays that reload, exactly like the source's `expire_on_commit`.
 use std::collections::HashSet;
 
-use brz_mysql::{FromMysqlRow, Json, MysqlRow};
+use brz_mysql::{FromMysqlRow, Json, MysqlRow, MysqlTransaction};
 use chrono::NaiveDateTime;
+use wegent_backend_persistence::sql_support::quote_sql_literal;
 
 use crate::DevicesState;
 use crate::auth::SessionUser;
@@ -218,24 +219,32 @@ fn list_sql() -> String {
 /// id, name/title, the owning user, the device id, and the metadata differ
 /// between rows; every other value is the model default or the MySQL NOT NULL
 /// sentinel (`1970-01-01 00:00:01`) the source's `before_insert` adapter writes.
-const INSERT_PROFILE_SQL: &str = "INSERT INTO loop_items (id, resource_type, \
+fn insert_profile_sql(profile: &NewProfile<'_>, id: &str, user_id: i32) -> String {
+    let id = quote_sql_literal(id);
+    let name = quote_sql_literal(profile.name);
+    let device_id = quote_sql_literal(profile.device_id);
+    let metadata = quote_sql_literal(profile.metadata);
+    format!(
+        "INSERT INTO loop_items (id, resource_type, \
      project_space, cloud_project_id, parent_id, loop_item_id, delivery_id, \
      public_id, project_key, name, title, description, storage_prefix, \
      sequence_number, next_item_number, created_by_user_id, updated_by_user_id, \
      assignee_user_id, user_id, added_by_user_id, source, status, priority, \
-     due_at, sort_order, current_delivery_id, local_project_id, device_id, \
+     start_at, due_at, sort_order, current_delivery_id, local_project_id, device_id, \
      is_default, task_user_id, assignee_agent_id, assignee_team_id, task_id, \
      task_title, backend_task_id, linked_by_user_id, linked_at, unlinked_at, \
      path, kind, display_name, relative_path, object_key, content_type, \
      size_bytes, sha256, source_task_binding_id, source_task_snapshot, \
      markdown_object_key, chat_object_key, manifest_object_key, metadata, \
      version, created_at, updated_at, completed_at, delivered_at, deleted_at) \
-     VALUES (?, 'runtime_profile', 'default', '', '', '', '', '', '', ?, ?, '', \
-     '', 0, 1, ?, ?, 0, ?, 0, '', 'active', '', '1970-01-01 00:00:01', 0, '', \
-     0, ?, 0, 0, '', 0, '', '', 0, 0, '1970-01-01 00:00:01', \
-     '1970-01-01 00:00:01', '', '', '', '', '', '', 0, '', '', '{}', '', '', \
-     '', ?, 1, now(), now(), '1970-01-01 00:00:01', '1970-01-01 00:00:01', \
-     '1970-01-01 00:00:01')";
+     VALUES ({id}, 'runtime_profile', 'default', '', '', '', '', '', '', {name}, {name}, '', \
+     '', 0, 1, {user_id}, {user_id}, 0, {user_id}, 0, '', 'active', '', '1970-01-01 00:00:01', '1970-01-01 00:00:01', 0, '', \
+     0, {device_id}, 0, 0, '', 0, '', '', 0, 0, '1970-01-01 00:00:01', \
+     '1970-01-01 00:00:01', '', '', '', '', '', '', 0, '', '', '{{}}', '', '', \
+     '', {metadata}, 1, now(), now(), '1970-01-01 00:00:01', '1970-01-01 00:00:01', \
+     '1970-01-01 00:00:01')"
+    )
+}
 
 /// The source `before_insert` adapter's one-shot table reflection
 /// (`loop_node_non_nullable_attributes` -> `inspect(connection).get_columns`),
@@ -354,34 +363,21 @@ async fn ensure_device_defaults(
     // reflects the table once, then each row is written, then the commit.
     state
         .mysql
-        .execute(SHOW_CREATE_TABLE_SQL, ())
+        .fetch_one::<_, _, brz_mysql::MysqlRow>(SHOW_CREATE_TABLE_SQL, ())
         .await
         .map_err(|error| listing_error("runtime-profiles reflection", error))?;
-    for profile in &pending {
-        let id = numeric_id();
-        state
-            .mysql
-            .execute(
-                INSERT_PROFILE_SQL,
-                (
-                    id.as_str(),
-                    profile.name,
-                    profile.name,
-                    user_id,
-                    user_id,
-                    user_id,
-                    profile.device_id,
-                    profile.metadata,
-                ),
-            )
-            .await
-            .map_err(|error| listing_error("runtime-profiles default insert", error))?;
-    }
     state
         .mysql
-        .execute("COMMIT", ())
+        .with_transaction(async |tx| {
+            for profile in &pending {
+                let id = numeric_id();
+                let sql = insert_profile_sql(profile, &id, user_id);
+                tx.execute(sql.as_str(), ()).await?;
+            }
+            Ok(())
+        })
         .await
-        .map_err(|error| listing_error("runtime-profiles default commit", error))?;
+        .map_err(|error| listing_error("runtime-profiles default insert", error))?;
     Ok(true)
 }
 
@@ -485,10 +481,17 @@ mod tests {
 
     #[test]
     fn insert_sql_matches_recorded_template() {
-        assert_eq!(INSERT_PROFILE_SQL.matches('?').count(), 8);
-        assert!(INSERT_PROFILE_SQL.starts_with("INSERT INTO loop_items (id, "));
-        assert!(INSERT_PROFILE_SQL.contains("'runtime_profile'"));
-        assert!(INSERT_PROFILE_SQL.contains("now(), now()"));
+        let profile = NewProfile {
+            name: "user's ?",
+            device_id: "dev",
+            metadata: LOCAL_METADATA_JSON,
+        };
+        let sql = insert_profile_sql(&profile, "100", 42);
+        assert!(sql.contains("priority, start_at, due_at"));
+        assert!(sql.contains(r"'user\'s ?', 'user\'s ?'"));
+        assert!(sql.starts_with("INSERT INTO loop_items (id, "));
+        assert!(sql.contains("'runtime_profile'"));
+        assert!(sql.contains("now(), now()"));
     }
 
     #[test]

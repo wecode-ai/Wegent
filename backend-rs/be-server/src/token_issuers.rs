@@ -11,7 +11,7 @@
 //! (`backend/app/services/auth/outbound_token_service.py:443`).
 //!
 //! Source dependency topology:
-//! 1. `get_current_user_jwt_apikey_tasktoken` — one `users` row by id.
+//! 1. `get_personal_resource_user` checks the user and legacy task scope.
 //! 2. `_get_kind_or_raise(db, "TokenIssuer", issuer_id)` — one `kinds` row
 //!    filtered by `id, kind, user_id=0, namespace='system'`.
 //! 3. `_resolve_signing_key_for_issuance` — one `kinds` row for the referenced
@@ -34,7 +34,7 @@ use jsonwebtoken::{Algorithm, EncodingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::attachments_task_all::auth::AuthenticatedUser;
+use crate::attachments_task_all::auth::{AuthenticatedUser, ExecutionScope};
 use crate::http_compat::FastApiError;
 use crate::state::AppState;
 
@@ -47,25 +47,18 @@ const TOKEN_ISSUER_KIND: &str = "TokenIssuer";
 /// `SIGNING_KEY_KIND` (`:43`).
 const SIGNING_KEY_KIND: &str = "SigningKey";
 
-/// `_get_kind_or_raise(db, TOKEN_ISSUER_KIND, issuer_id, ...)`: the source
-/// filter order is `id`, `kind`, `user_id`, `namespace`, then `LIMIT 1`.
-const TOKEN_ISSUER_BY_ID_QUERY: &str = "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
+/// Both issuer and signing key lookups use the same system-owned projection.
+fn system_kind_query(id: i64, kind: &'static str) -> String {
+    format!(
+        "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
      kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
      kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
      kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
      kinds.updated_at AS kinds_updated_at \nFROM kinds \n\
-     WHERE kinds.id = ? AND kinds.kind = 'TokenIssuer' \
-     AND kinds.user_id = ? AND kinds.namespace = ? \n LIMIT 1";
-
-/// `_resolve_signing_key_for_issuance` -> `_get_kind_or_raise(db,
-/// SIGNING_KEY_KIND, kindId, ...)`.
-const SIGNING_KEY_BY_ID_QUERY: &str = "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
-     kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
-     kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
-     kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
-     kinds.updated_at AS kinds_updated_at \nFROM kinds \n\
-     WHERE kinds.id = ? AND kinds.kind = 'SigningKey' \
-     AND kinds.user_id = ? AND kinds.namespace = ? \n LIMIT 1";
+     WHERE kinds.id = {id} AND kinds.kind = '{kind}' \
+     AND kinds.user_id = {SYSTEM_USER_ID} AND kinds.namespace = '{SYSTEM_NAMESPACE}' \n LIMIT 1"
+    )
+}
 
 /// One `kinds` row selected with the full labeled projection; only the fields
 /// the service reads are consumed.
@@ -220,6 +213,19 @@ async fn issue_outbound_token(
     #[auth] user: AuthenticatedUser,
     body: Value,
 ) -> Result<TokenIssueResponse, FastApiError> {
+    let group = match user.scope {
+        ExecutionScope::Personal => false,
+        ExecutionScope::ProjectGroup => true,
+        ExecutionScope::LegacyTask(task) => persisted_group(state, task, user.id)
+            .await
+            .map_err(|_| FastApiError::unhandled())?,
+    };
+    if group {
+        return Err(FastApiError::detail(
+            brz_http_server::StatusCode::FORBIDDEN,
+            "Personal resource access is unavailable",
+        ));
+    }
     let issuer_id = parse_int_path("issuer_id", issuer_id)?;
     let parsed = parse_issue_request(&body)?;
     issue_token(
@@ -230,6 +236,35 @@ async fn issue_outbound_token(
         Some(parsed.body),
     )
     .await
+}
+
+#[async_trait::async_trait]
+impl wegent_backend_users::state::RuntimeTaskScope for AppState {
+    async fn is_project_group(&self, task: i64, owner: i64) -> brz_mysql::MysqlResult<bool> {
+        persisted_group(self, task, owner).await
+    }
+}
+
+/// Legacy task tokens carry no execution scope. Read the owner-filtered task
+/// from the deployment-selected table before issuing personal grants.
+async fn persisted_group(state: &AppState, task: i64, owner: i64) -> brz_mysql::MysqlResult<bool> {
+    use wegent_task_store::{
+        sql_support::{StatementArg, render_source_text},
+        task_store::task_column_index,
+        task_store_statements::task_by_id_owned_labeled_statement,
+    };
+    let table = state.task_store.message_edit_tables(task).await?.tasks;
+    let sql = render_source_text(
+        &task_by_id_owned_labeled_statement(&table),
+        &[StatementArg::Int(task), StatementArg::Int(owner)],
+    )?;
+    let row: Option<brz_mysql::MysqlRow> = state.mysql.fetch_optional(sql, ()).await?;
+    let Some(row) = row else { return Ok(false) };
+    let doc: Option<Json<Value>> =
+        row.get_at(task_column_index("json").expect("mapped task JSON"))?;
+    Ok(doc.is_some_and(|doc| {
+        wegent_protocol::project_group_task_labels(&doc.0["metadata"]["labels"])
+    }))
 }
 
 /// The endpoint body: resolve the `TokenIssuer`, apply the TTL policy, resolve
@@ -243,10 +278,7 @@ async fn issue_token(
 ) -> Result<TokenIssueResponse, FastApiError> {
     let issuer_row: Option<KindRow> = state
         .mysql
-        .fetch_optional(
-            TOKEN_ISSUER_BY_ID_QUERY,
-            (issuer_id, SYSTEM_USER_ID, SYSTEM_NAMESPACE),
-        )
+        .fetch_optional(system_kind_query(issuer_id, TOKEN_ISSUER_KIND), ())
         .await
         .map_err(|error| {
             tracing::error!(%error, "token issuer lookup failed");
@@ -274,12 +306,8 @@ async fn issue_token(
     let signing_key_row: Option<KindRow> = state
         .mysql
         .fetch_optional(
-            SIGNING_KEY_BY_ID_QUERY,
-            (
-                issuer.signing_key_ref.kind_id,
-                SYSTEM_USER_ID,
-                SYSTEM_NAMESPACE,
-            ),
+            system_kind_query(issuer.signing_key_ref.kind_id, SIGNING_KEY_KIND),
+            (),
         )
         .await
         .map_err(|error| {
@@ -311,7 +339,8 @@ async fn issue_token(
 
     let issued_at = chrono::Utc::now().timestamp();
     let expires_at = issued_at + ttl;
-    let jti = crate::wework_auth_tokens::uuid4_hex()?;
+    let candidate = crate::wework_auth_tokens::uuid4_hex()?;
+    let jti = candidate;
     let mut claims = Map::new();
     claims.insert("iss".to_owned(), Value::String(issuer.issuer.clone()));
     claims.insert("sub".to_owned(), Value::String(format!("user:{}", user.id)));
@@ -521,7 +550,7 @@ fn pem_to_der(pem: &str) -> Option<Vec<u8>> {
 /// body like FastAPI's request validation.
 fn parse_issue_request(body: &Value) -> Result<ParsedIssueRequest<'_>, FastApiError> {
     let Value::Object(object) = body else {
-        return Err(FastApiError::validation([serde_json::json!({
+        return Err(FastApiError::request_validation([serde_json::json!({
             "type": "model_attributes_type",
             "loc": ["body"],
             "msg": "Input should be a valid dictionary or object to extract fields from",
@@ -530,56 +559,141 @@ fn parse_issue_request(body: &Value) -> Result<ParsedIssueRequest<'_>, FastApiEr
     };
     let expires_in = match object.get("expires_in") {
         None | Some(Value::Null) => None,
-        Some(Value::Number(number)) => match number.as_i64() {
-            Some(value) => Some(value),
-            None => {
+        Some(raw) => {
+            let value = pydantic_int_value(raw)?;
+            if value < 60 {
                 return Err(body_error(
-                    if number.as_f64().is_some() {
-                        "int_from_float"
-                    } else {
-                        "int_parsing"
-                    },
-                    "Input should be a valid integer",
+                    "greater_than_equal",
+                    "Input should be greater than or equal to 60",
                     "expires_in",
-                    Value::Number(number.clone()),
-                    None,
+                    raw.clone(),
+                    Some(serde_json::json!({"ge": 60})),
                 ));
             }
-        },
-        Some(other) => {
-            return Err(body_error(
-                "int_parsing",
-                "Input should be a valid integer",
-                "expires_in",
-                other.clone(),
-                None,
-            ));
+            if value > 86400 {
+                return Err(body_error(
+                    "less_than_equal",
+                    "Input should be less than or equal to 86400",
+                    "expires_in",
+                    raw.clone(),
+                    Some(serde_json::json!({"le": 86400})),
+                ));
+            }
+            Some(value)
         }
     };
-    if let Some(value) = expires_in {
-        if value < 60 {
-            return Err(body_error(
-                "greater_than_equal",
-                "Input should be greater than or equal to 60",
-                "expires_in",
-                Value::from(value),
-                Some(serde_json::json!({"ge": 60})),
-            ));
-        }
-        if value > 86400 {
-            return Err(body_error(
-                "less_than_equal",
-                "Input should be less than or equal to 86400",
-                "expires_in",
-                Value::from(value),
-                Some(serde_json::json!({"le": 86400})),
-            ));
-        }
-    }
     Ok(ParsedIssueRequest {
         request: TokenIssueRequest { expires_in },
         body: object,
     })
+}
+
+/// Pydantic's lax `int` coercion for one JSON value, rendered as the
+/// `expires_in` body error on failure.
+fn pydantic_int_value(raw: &Value) -> Result<i64, FastApiError> {
+    match raw {
+        Value::Bool(value) => Ok(i64::from(*value)),
+        Value::Number(number) => match number.as_i64() {
+            Some(value) => Ok(value),
+            None => {
+                let float = number.as_f64().unwrap_or(f64::NAN);
+                if float.is_finite() && float.fract() == 0.0 {
+                    if float >= -(2f64.powi(63)) && float < 2f64.powi(63) {
+                        return Ok(float as i64);
+                    }
+                    return Err(body_error(
+                        "int_parsing_size",
+                        "Unable to parse input string as an integer, exceeded maximum size",
+                        "expires_in",
+                        raw.clone(),
+                        None,
+                    ));
+                }
+                Err(body_error(
+                    "int_from_float",
+                    "Input should be a valid integer, got a number with a fractional part",
+                    "expires_in",
+                    raw.clone(),
+                    None,
+                ))
+            }
+        },
+        Value::String(text) => match parse_pydantic_int(text) {
+            Some(value) => i64::try_from(value).map_err(|_| {
+                body_error(
+                    "int_parsing_size",
+                    "Unable to parse input string as an integer, exceeded maximum size",
+                    "expires_in",
+                    raw.clone(),
+                    None,
+                )
+            }),
+            None => Err(body_error(
+                "int_parsing",
+                "Input should be a valid integer, unable to parse string as an integer",
+                "expires_in",
+                raw.clone(),
+                None,
+            )),
+        },
+        _ => Err(body_error(
+            "int_type",
+            "Input should be a valid integer",
+            "expires_in",
+            raw.clone(),
+            None,
+        )),
+    }
+}
+
+/// Pydantic's lax `int` parsing of a string: surrounding whitespace, a sign,
+/// digit-separating underscores, and an all-zero fractional part.
+fn parse_pydantic_int(text: &str) -> Option<i128> {
+    let normalized = strip_digit_underscores(text.trim())?;
+    let (negative, unsigned) = match normalized.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (
+            false,
+            normalized.strip_prefix('+').unwrap_or(normalized.as_str()),
+        ),
+    };
+    let whole = match unsigned.split_once('.') {
+        Some((whole, fraction)) if !fraction.is_empty() && fraction.bytes().all(|b| b == b'0') => {
+            whole
+        }
+        Some(_) => return None,
+        None => unsigned,
+    };
+    if whole.is_empty() || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    match whole.parse::<i128>() {
+        Ok(value) if negative => Some(-value),
+        Ok(value) => Some(value),
+        Err(_) if negative => Some(i128::MIN),
+        Err(_) => Some(i128::MAX),
+    }
+}
+
+/// Python's single underscores between digits.
+fn strip_digit_underscores(text: &str) -> Option<String> {
+    if !text.contains('_') {
+        return Some(text.to_owned());
+    }
+    let bytes = text.as_bytes();
+    let mut normalized = String::with_capacity(text.len());
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte == b'_' {
+            let previous_is_digit = index > 0 && bytes[index - 1].is_ascii_digit();
+            let next_is_digit = index + 1 < bytes.len() && bytes[index + 1].is_ascii_digit();
+            if !previous_is_digit || !next_is_digit {
+                return None;
+            }
+        } else {
+            normalized.push(*byte as char);
+        }
+    }
+    Some(normalized)
 }
 
 /// One FastAPI body-validation entry for `expires_in`.
@@ -599,24 +713,42 @@ fn body_error(
     if let Some(ctx) = ctx {
         entry["ctx"] = ctx;
     }
-    FastApiError::validation(Value::Array(vec![entry]))
+    FastApiError::request_validation(Value::Array(vec![entry]))
 }
 
 /// FastAPI's 422 for an unparsable integer path parameter.
 fn parse_int_path(field: &'static str, value: &str) -> Result<i64, FastApiError> {
-    value.parse().map_err(|_| {
-        FastApiError::validation([serde_json::json!({
+    match parse_pydantic_int(value) {
+        Some(parsed) => i64::try_from(parsed).map_err(|_| {
+            FastApiError::request_validation([serde_json::json!({
+                "type": "int_parsing_size",
+                "loc": ["path", field],
+                "msg": "Unable to parse input string as an integer, exceeded maximum size",
+                "input": value,
+            })])
+        }),
+        None => Err(FastApiError::request_validation([serde_json::json!({
             "type": "int_parsing",
             "loc": ["path", field],
             "msg": "Input should be a valid integer, unable to parse string as an integer",
             "input": value,
-        })])
-    })
+        })])),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_lookups_render_text_with_owner_and_namespace() {
+        for kind in [TOKEN_ISSUER_KIND, SIGNING_KEY_KIND] {
+            let sql = system_kind_query(42, kind);
+            assert!(sql.ends_with(&format!(
+                "WHERE kinds.id = 42 AND kinds.kind = '{kind}' AND kinds.user_id = 0 AND kinds.namespace = 'system' \n LIMIT 1"
+            )));
+        }
+    }
 
     fn user(id: i64, user_name: &str) -> crate::attachments_task_all::auth::CurrentUser {
         crate::attachments_task_all::auth::CurrentUser {
@@ -624,6 +756,7 @@ mod tests {
             user_name: user_name.to_owned(),
             preferences: "{}".to_owned(),
             subtask_id: None,
+            scope: ExecutionScope::Personal,
         }
     }
 
@@ -652,9 +785,8 @@ mod tests {
         assert_eq!(document.spec.private_key_encrypted, "ciphertext");
     }
 
-    /// Deferred APIs retain Python ownership and registered Rust implementations.
     #[test]
-    fn deferred_route_keeps_python_ownership_and_handler_registration() {
+    fn handler_is_registered() {
         const PATH: &str = "/api/v1/token-issuers/:issuer_id/issue";
         // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
         const POST: u16 = 1 << 5;
@@ -664,23 +796,6 @@ mod tests {
                 .flat_map(|entry| (entry.0.routes)())
                 .any(|route| route.path == PATH && route.methods & POST != 0);
         assert!(registered, "POST {PATH} must be registered by the router");
-
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let config = crate::hybrid::load_routes_config(&path).expect("the route file loads");
-        let table = crate::RouteTable::compile(config).expect("the route table compiles");
-        assert!(
-            !table.matches(&http::Method::POST, "/api/v1/token-issuers/402/issue"),
-            "POST {PATH} must remain on Python"
-        );
-        // Other methods also retain Python ownership.
-        for method in [
-            http::Method::GET,
-            http::Method::PUT,
-            http::Method::PATCH,
-            http::Method::DELETE,
-        ] {
-            assert!(!table.matches(&method, "/api/v1/token-issuers/402/issue"));
-        }
     }
 
     #[test]
@@ -742,36 +857,69 @@ mod tests {
             brz_http_server::StatusCode::UNPROCESSABLE_ENTITY
         );
         assert_eq!(
-            error.validation_detail(),
-            "[{\"type\":\"greater_than_equal\",\"loc\":[\"body\",\"expires_in\"],\
-             \"msg\":\"Input should be greater than or equal to 60\",\"input\":59,\
-             \"ctx\":{\"ge\":60}}]"
+            error.body_json()["detail"],
+            "Request parameter validation failed"
+        );
+        assert_eq!(
+            error.body_json()["errors"][0],
+            serde_json::json!({
+                "type": "greater_than_equal", "loc": ["body", "expires_in"],
+                "msg": "Input should be greater than or equal to 60",
+                "input": 59, "ctx": {"ge": 60},
+            })
         );
 
         let body = serde_json::json!({"expires_in": 86401});
         let error = parse_issue_request(&body).unwrap_err();
         assert_eq!(
-            error.validation_detail(),
-            "[{\"type\":\"less_than_equal\",\"loc\":[\"body\",\"expires_in\"],\
-             \"msg\":\"Input should be less than or equal to 86400\",\"input\":86401,\
-             \"ctx\":{\"le\":86400}}]"
+            error.body_json()["errors"][0],
+            serde_json::json!({
+                "type": "less_than_equal", "loc": ["body", "expires_in"],
+                "msg": "Input should be less than or equal to 86400",
+                "input": 86401, "ctx": {"le": 86400},
+            })
         );
 
-        let body = serde_json::json!({"expires_in": "300"});
+        let body = serde_json::json!({"expires_in": "abc"});
         let error = parse_issue_request(&body).unwrap_err();
         assert_eq!(
-            error.validation_detail(),
-            "[{\"type\":\"int_parsing\",\"loc\":[\"body\",\"expires_in\"],\
-             \"msg\":\"Input should be a valid integer\",\"input\":\"300\"}]"
+            error.body_json()["errors"][0],
+            serde_json::json!({
+                "type": "int_parsing", "loc": ["body", "expires_in"],
+                "msg": "Input should be a valid integer, unable to parse string as an integer",
+                "input": "abc",
+            })
         );
 
         let body = serde_json::json!([]);
         let error = parse_issue_request(&body).unwrap_err();
         assert_eq!(
-            error.validation_detail(),
-            "[{\"type\":\"model_attributes_type\",\"loc\":[\"body\"],\
-             \"msg\":\"Input should be a valid dictionary or object to extract fields from\",\
-             \"input\":[]}]"
+            error.body_json()["errors"][0],
+            serde_json::json!({
+                "type": "model_attributes_type", "loc": ["body"],
+                "msg": "Input should be a valid dictionary or object to extract fields from",
+                "input": [],
+            })
+        );
+    }
+
+    #[test]
+    fn pydantic_lax_expires_in_forms_are_accepted() {
+        for (raw, expected) in [
+            (serde_json::json!(60.0), 60),
+            (serde_json::json!(" 300 "), 300),
+            (serde_json::json!("3_00"), 300),
+        ] {
+            let body = serde_json::json!({"expires_in": raw});
+            assert_eq!(
+                parse_issue_request(&body).unwrap().request.expires_in,
+                Some(expected)
+            );
+        }
+        let body = serde_json::json!({"expires_in": true});
+        assert_eq!(
+            parse_issue_request(&body).err().unwrap().body_json()["errors"][0]["type"],
+            "greater_than_equal"
         );
     }
 
@@ -779,10 +927,12 @@ mod tests {
     fn unparsable_issuer_id_renders_the_fastapi_path_error() {
         let error = parse_int_path("issuer_id", "abc").unwrap_err();
         assert_eq!(
-            error.validation_detail(),
-            "[{\"type\":\"int_parsing\",\"loc\":[\"path\",\"issuer_id\"],\
-             \"msg\":\"Input should be a valid integer, unable to parse string as an integer\",\
-             \"input\":\"abc\"}]"
+            error.body_json()["errors"][0],
+            serde_json::json!({
+                "type": "int_parsing", "loc": ["path", "issuer_id"],
+                "msg": "Input should be a valid integer, unable to parse string as an integer",
+                "input": "abc",
+            })
         );
     }
 

@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { lazy, Suspense } from 'react'
+import { canManageSources } from './project-integrations/contract'
 import type {
   collaborationMessages,
   createCollaborationTranslator,
@@ -25,6 +27,8 @@ import {
   ProjectExecutionEnvironments,
   ProjectSettingsShell,
 } from './project-manage'
+
+const IntegrationSettings = lazy(() => import('./project-integrations/IntegrationSettings'))
 
 interface SettingsInput {
   api: SharedWorkspaceApi
@@ -89,6 +93,29 @@ export function renderCollaborationAppSettings({
             />
           ),
         },
+        ...(host.integrationDevice && canManageSources(project)
+          ? [
+              {
+                id: 'integrations',
+                testId: 'collaboration-project-settings-integrations',
+                label: locale === 'en' ? 'System integrations' : '系统接入',
+                content: (
+                  <Suspense fallback={null}>
+                    <IntegrationSettings
+                      load={host.integrationDevice}
+                      api={api}
+                      project={project}
+                      locale={locale}
+                      changed={commands.mergeIssues}
+                      openIssue={issueId =>
+                        host.navigate({ projectId: project.id, issueId, view: 'board' })
+                      }
+                    />
+                  </Suspense>
+                ),
+              },
+            ]
+          : []),
         ...(host.workbenchSettings
           ? [
               {

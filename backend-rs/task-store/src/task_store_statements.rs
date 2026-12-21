@@ -85,24 +85,17 @@ pub fn task_owner_statement(table: &str) -> String {
 /// `message_ids` filter, read from `table`. The ids are inlined as literals,
 /// as the source's own rendering does.
 pub fn subtasks_ordered_statement(table: &str, message_ids: &[i64]) -> String {
-    let mut sql = format!(
-        "SELECT id, user_id, task_id, team_id, title, bot_ids, `role`, \
-         executor_namespace, executor_name, executor_deleted_at, prompt, \
-         message_id, parent_id, status, progress, result, error_message, \
-         created_at, updated_at, completed_at, sender_type, sender_user_id, \
-         reply_to_subtask_id \
-         FROM `{table}` \
-         WHERE task_id = ?"
-    );
+    let projection = subtask_projection(table);
+    let mut sql = format!("SELECT {projection} \nFROM {table} \nWHERE {table}.task_id = ?");
     if !message_ids.is_empty() {
         let list = message_ids
             .iter()
             .map(|id| id.to_string())
             .collect::<Vec<_>>()
             .join(", ");
-        sql.push_str(&format!(" AND message_id IN ({list})"));
+        sql.push_str(&format!(" AND {table}.message_id IN ({list})"));
     }
-    sql.push_str(" ORDER BY id ASC");
+    sql.push_str(&format!(" ORDER BY {table}.id ASC"));
     sql
 }
 
@@ -222,6 +215,24 @@ pub fn update_subtask_completed_statement(table: &str) -> String {
 /// without a limit.
 pub fn subtask_by_id_refresh_statement(table: &str) -> String {
     format!("SELECT {SUBTASK_COLUMNS} \nFROM `{table}` \nWHERE {table}.id = ?")
+}
+
+/// Source text for a refresh on a routed table. Preserve the mapped order and
+/// qualify each column without adding the labels used by an expired entity.
+pub fn subtask_refresh_text(table: &str, id: i64) -> String {
+    let columns = SUBTASK_COLUMNS
+        .split(", ")
+        .map(|column| format!("{table}.{column}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("SELECT {columns} \nFROM {table} \nWHERE {table}.id = {id}")
+}
+
+/// Source orders full assistant entities in SQL, while live readers avoid
+/// sorting the large JSON projection in MySQL.
+pub fn ordered_assistants_text(table: &str, task_id: i64) -> String {
+    let query = assistant_subtasks_by_task_statement(table).replacen('?', &task_id.to_string(), 1);
+    format!("{query} ORDER BY {table}.message_id ASC")
 }
 
 /// `db.refresh(subtask)` on a session whose row was expired by a commit
@@ -615,7 +626,7 @@ pub fn subtasks_by_task_message_ordered_labeled_statement(table: &str) -> String
     let columns = SUBTASK_LABELED_COLUMNS.replace("{t}", table);
     format!(
         "SELECT {columns} \nFROM {table} \n\
-         WHERE {table}.task_id = ? ORDER BY {table}.message_id ASC, {table}.created_at ASC"
+         WHERE {table}.task_id = ? ORDER BY {table}.message_id ASC, {table}.created_at ASC, {table}.id ASC"
     )
 }
 
@@ -665,30 +676,22 @@ fn qualified_task_predicate(table: &str) -> String {
 /// is_active.in_((1, 3)))`): the 12-column `tasks` projection read from
 /// `table`. `client_origin` adds the source's optional origin filter.
 pub fn active_or_archived_task_statement(table: &str, client_origin: bool) -> String {
-    let mut sql = format!(
-        "SELECT id, user_id, kind, name, namespace, json, is_active, \
-         created_at, updated_at, project_id, client_origin, is_group_chat \
-         \nFROM `{table}` \nWHERE id = ? \
-         AND kind = 'Task' AND is_active IN (1, 3)"
-    );
-    if client_origin {
-        sql.push_str(" AND client_origin = ?");
-    }
-    sql.push_str(" \n LIMIT 1");
-    sql
+    task_with_origin(table, client_origin, 3)
 }
 
 /// `_handle_member_leave`'s `task_store.get_active_task`: the same projection
 /// as [`active_task_statement`] with the source's optional origin filter.
 pub fn active_task_for_origin_statement(table: &str, client_origin: bool) -> String {
+    task_with_origin(table, client_origin, 2)
+}
+
+fn task_with_origin(table: &str, client_origin: bool, other_state: u8) -> String {
     let mut sql = format!(
-        "SELECT id, user_id, kind, name, namespace, json, is_active, \
-         created_at, updated_at, project_id, client_origin, is_group_chat \
-         \nFROM `{table}` \nWHERE id = ? \
-         AND kind = 'Task' AND is_active IN (1, 2)"
+        "SELECT {} \nFROM {table} \nWHERE {table}.id = ? AND {table}.kind = 'Task' AND {table}.is_active IN (1, {other_state})",
+        task_projection(table)
     );
     if client_origin {
-        sql.push_str(" AND client_origin = ?");
+        sql.push_str(&format!(" AND {table}.client_origin = ?"));
     }
     sql.push_str(" \n LIMIT 1");
     sql
@@ -722,19 +725,13 @@ pub fn subtasks_by_task_unfiltered_statement(table: &str, owner_filter: bool) ->
             predicate = qualified_task_predicate(table)
         );
     }
-    format!("SELECT {SUBTASK_COLUMNS} \nFROM {table} \nWHERE task_id = ?")
+    format!(
+        "SELECT {} \nFROM {table} \nWHERE {table}.task_id = ?",
+        subtask_projection(table)
+    )
 }
 
-// Replay contract for the failed-assistant read below: `owner_filter` is set
-// only on the legacy-id path. The task id there is a legacy id resolved by the
-// sharded store through the base owner index and the migrated-copy probe, so
-// the read targets the base `subtasks` table and adds the
-// `task_id IN (SELECT tasks.id ...)` owner subquery. The nested SELECT
-// disables Replay's projection pass, so the owner-filtered variant keeps the
-// source ORM's token-exact rendering; the plain variant is matched through
-// the projection pass and keeps the compact rendering.
-/// `_queue_bulk_status_metrics`: the failed assistant subtasks of the task the
-/// caller is about to mark deleted, read from `table`.
+/// Read failed assistant rows before the bulk soft deletion.
 pub fn failed_assistant_subtasks_statement(table: &str, owner_filter: bool) -> String {
     if owner_filter {
         return format!(
@@ -744,9 +741,10 @@ pub fn failed_assistant_subtasks_statement(table: &str, owner_filter: bool) -> S
             predicate = qualified_task_predicate(table)
         );
     }
-    let mut sql = format!("SELECT {SUBTASK_COLUMNS} \nFROM {table} \nWHERE task_id = ?");
-    sql.push_str(" AND `role` = 'ASSISTANT' AND status = 'FAILED'");
-    sql
+    format!(
+        "{} AND {table}.`role` = 'ASSISTANT' AND {table}.status = 'FAILED'",
+        subtasks_by_task_unfiltered_statement(table, false)
+    )
 }
 
 /// `subtask_store.list_ids_by_task`: the task's subtask ids, read from `table`.
@@ -759,7 +757,7 @@ pub fn subtask_ids_for_update_statement(table: &str, owner_filter: bool) -> Stri
             predicate = qualified_task_predicate(table)
         );
     }
-    format!("SELECT id \nFROM {table} \nWHERE task_id = ?")
+    format!("SELECT {table}.id \nFROM {table} \nWHERE {table}.task_id = ?")
 }
 
 /// `subtask_store.mark_task_subtasks_deleted`: the bulk update that sets every
@@ -817,12 +815,11 @@ pub fn member_task_ids_statement(table: &str) -> String {
 /// `ShardedTaskStore._owned_active_task_query` with the group-chat list
 /// filters (`exclude_system_namespace=True`, `is_group_chat=True`): the full
 /// 12-column projection of one table.
-pub fn owned_active_group_chat_statement(table: &str) -> String {
+pub fn owned_active_group_chat_statement(table: &str, user_id: i64) -> String {
     format!(
-        "SELECT id, user_id, kind, name, namespace, json, is_active, \
-         created_at, updated_at, project_id, client_origin, is_group_chat \
-         \nFROM `{table}` \nWHERE user_id = ? AND kind = 'Task' AND is_active = 1 \
-         AND namespace != 'system' AND is_group_chat = true"
+        "SELECT {} FROM {table} WHERE {table}.user_id = {user_id} AND {table}.kind = 'Task' \
+         AND {table}.is_active = 1 AND {table}.namespace != 'system' AND {table}.is_group_chat = true",
+        task_projection(table)
     )
 }
 

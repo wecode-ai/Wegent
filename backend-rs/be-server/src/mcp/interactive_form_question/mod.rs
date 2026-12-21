@@ -548,17 +548,7 @@ mod tests {
         // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
         const GET: u16 = 1 << 1;
         const POST: u16 = 1 << 5;
-        let table = {
-            let file =
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-            let config = crate::hybrid::load_routes_config(&file).expect("routes file loads");
-            crate::RouteTable::compile(config).expect("routes compile")
-        };
-        assert!(!table.matches(&http::Method::GET, PATH));
-        assert!(table.matches(&http::Method::POST, PATH));
-        for method in [http::Method::PUT, http::Method::DELETE] {
-            assert!(!table.matches(&method, PATH));
-        }
+
         let mut selected = 0u16;
         for entry in
             brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>

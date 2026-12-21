@@ -1,13 +1,21 @@
+#[path = "subscription_page.rs"]
+mod page;
+
 use super::{
-    model::{self, EXECUTION_COLUMNS, Execution, SUBSCRIPTION_COLUMNS, Subscription},
+    model::{self, Execution, Subscription},
     state,
 };
 use crate::AppState;
+use crate::{
+    sql_support::{StatementArg, render_source_text},
+    transaction_outcome::{self, Completion},
+};
 use anyhow::Result;
-use brz_mysql::{Json, MysqlTransaction};
-use chrono::{NaiveDateTime, TimeZone, Utc};
+use brz_mysql::{MysqlResult, MysqlTransaction};
+use chrono::{NaiveDateTime, Utc};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
+use wegent_python_compat::py_json::python_dumps;
 
 pub(super) async fn scan(app: Arc<AppState>, ctx: brz_schedule::JobContext) -> Result<Value> {
     if !model::enabled("SUBSCRIPTION_SCHEDULER_ENABLED", true) {
@@ -25,71 +33,311 @@ pub(super) async fn scan(app: Arc<AppState>, ctx: brz_schedule::JobContext) -> R
         v.unwrap_or_else(|| json!({"status":"skipped","reason":"lock_held_by_another_instance"}))
     })
 }
-async fn scan_inner(app: &AppState) -> Result<Value> {
-    let recovered = recover(app).await?;
-    let cleaned = cleanup(app).await?;
-    let now = Utc::now().naive_utc();
-    let mut cursor = 0i64;
-    let (mut due, mut dispatched, mut invalid) = (0, 0, 0);
-    loop {
-        let rows:Vec<Subscription>=app.mysql.fetch_all(format!("SELECT {SUBSCRIPTION_COLUMNS} FROM kinds WHERE kind='Subscription' AND is_active=1 AND id>? ORDER BY id LIMIT 100"),(cursor,)).await?;
-        if rows.is_empty() {
-            break;
-        }
-        for row in rows {
-            cursor = row.id;
-            let internal = &row.json.0["_internal"];
-            if internal["enabled"] == false {
-                continue;
-            }
-            if let Some(expiry) = model::datetime(&internal["expires_at"])
-                && expiry <= now
-            {
-                app.mysql.with_transaction(async|tx|{tx.execute("UPDATE kinds SET json=JSON_SET(json,'$._internal.enabled',false),updated_at=? WHERE id=? AND kind='Subscription'",(now,row.id)).await?;Ok(())}).await?;
-                continue;
-            }
-            let kind = internal["trigger_type"].as_str().unwrap_or("");
-            if !matches!(kind, "cron" | "interval" | "one_time") {
-                continue;
-            }
-            if !model::valid_trigger(&row.json.0) {
-                invalid += 1;
-                continue;
-            }
-            if model::datetime(&internal["next_execution_time"]).is_none_or(|next| next > now) {
-                continue;
-            }
-            due += 1;
-            match create_due(app, &row, now).await {
-                Ok(Some((row, id))) => match dispatch(app, &row, id).await {
-                    Ok(()) => dispatched += 1,
-                    Err(error) => {
-                        state::transition(&app.mysql,app.redis.as_ref(),id,"FAILED",None,Some(&format!("Execution was not dispatched because dispatch failed after scheduler advanced next_execution_time: {error}"))).await?;
-                    }
-                },
-                Ok(None) => {}
+/// The first page shares the scheduler's transaction with empty stale scans.
+/// A page, rejection, or mutation ends the current transaction. Keep the
+/// projected candidates so later rows are re-read after that boundary.
+#[derive(Default)]
+struct Scan {
+    pending_checked: bool,
+    pending: std::vec::IntoIter<i64>,
+    refresh: Option<i64>,
+    recovered: usize,
+    running_checked: bool,
+    filter: Option<page::Filter>,
+    cursor: i64,
+    remaining: std::vec::IntoIter<page::Candidate>,
+    due: usize,
+    invalid: usize,
+}
+
+enum Step {
+    Cleanup(usize, Vec<(i64, i64)>),
+    Dispatch(i64),
+    Continue,
+    Finished,
+}
+
+impl Scan {
+    async fn step(
+        &mut self,
+        tx: &mut impl MysqlTransaction,
+        app: &AppState,
+    ) -> Result<Completion<Step>> {
+        let cache = app.kind_cache_redis.as_ref();
+        if let Some(id) = self.refresh.take() {
+            match dispatch_recovered(app, tx, id).await {
+                Ok(true) => self.recovered += 1,
+                Ok(false) => {}
                 Err(error) => {
-                    tracing::error!(subscription_id=row.id,%error,"subscription schedule failed")
+                    tracing::error!(id,%error,"Failed to dispatch recovered execution");
+                    return Ok(Completion::Rollback(Step::Continue));
                 }
             }
         }
+        let mut locked = Vec::new().into_iter();
+        if !self.pending_checked {
+            self.pending_checked = true;
+            let cutoff = chrono::Utc::now().naive_utc()
+                - chrono::Duration::hours(model::setting("FLOW_STALE_PENDING_HOURS", 2) as i64);
+            let pending: Vec<Execution> = tx.fetch_all(pending_query(cutoff)?, ()).await?;
+            locked = pending.into_iter();
+        }
+        // A commit releases the whole initial selection. Re-lock and recheck
+        // later rows before claiming them so concurrent changes win.
+        loop {
+            let execution = if let Some(row) = locked.next() {
+                row
+            } else if let Some(id) = self.pending.next() {
+                let sql = model::execution_by_id().replace('?', &id.to_string())
+                    + " FOR UPDATE SKIP LOCKED";
+                let Some(row): Option<Execution> = tx.fetch_optional(sql, ()).await? else {
+                    continue;
+                };
+                if row.status != "PENDING" || row.task_id != 0 {
+                    continue;
+                }
+                row
+            } else {
+                break;
+            };
+            let id = execution.id;
+            let result = claim_pending(tx, &execution).await;
+            if matches!(result, Ok(Claim::Skip)) {
+                continue;
+            }
+            if locked.len() > 0 {
+                self.pending = locked.map(|e| e.id).collect::<Vec<_>>().into_iter();
+            }
+            return Ok(match result {
+                Ok(dispatch) => {
+                    if let Claim::Running(id) = dispatch {
+                        self.refresh = Some(id)
+                    }
+                    Completion::Commit(Step::Continue)
+                }
+                Err(error) => {
+                    tracing::error!(id,%error,"Failed to recover stale pending execution");
+                    Completion::Rollback(Step::Continue)
+                }
+            });
+        }
+        if !self.running_checked {
+            self.running_checked = true;
+            let fallback = model::setting("FLOW_STALE_RUNNING_HOURS", 3) * 3600;
+            let now = chrono::Utc::now().naive_utc();
+            let cutoff = now - chrono::Duration::seconds(fallback as i64);
+            let running: Vec<Execution> = tx.fetch_all(running_query(cutoff)?, ()).await?;
+            if !running.is_empty() {
+                return Ok(Completion::Commit(
+                    cleanup(tx, running, now, fallback).await?,
+                ));
+            }
+        }
+        let filter = match self.filter {
+            Some(filter) => filter,
+            None => *self.filter.insert(page::Filter {
+                now: chrono::Utc::now().naive_utc(),
+                min_minutes: model::setting("SUBSCRIPTION_MIN_INTERVAL_MINUTES", 15) as i64,
+            }),
+        };
+        if self.remaining.len() == 0 {
+            let Some((last, candidates)) = page::load(tx, self.cursor, filter).await? else {
+                return Ok(Completion::Rollback(Step::Finished));
+            };
+            self.cursor = last;
+            self.remaining = candidates.into_iter();
+        }
+        self.process_page(tx, filter, cache).await
     }
-    Ok(
-        json!({"status":"success","due_count":due,"dispatched":dispatched,"recovered":recovered,"cleaned_running":cleaned,"skipped_invalid":invalid}),
+
+    async fn process_page(
+        &mut self,
+        tx: &mut impl MysqlTransaction,
+        filter: page::Filter,
+        cache: Option<&brz_redis::RedisService>,
+    ) -> Result<Completion<Step>> {
+        for candidate in self.remaining.by_ref() {
+            match page::resolve(tx, candidate, filter).await? {
+                None => continue,
+                Some(page::Action::Invalid) => self.invalid += 1,
+                Some(page::Action::Rejected(id, reason)) => {
+                    self.due += 1;
+                    tracing::error!(subscription_id=id, %reason, "subscription schedule failed");
+                    return Ok(Completion::Rollback(Step::Continue));
+                }
+                Some(page::Action::Expire(mut row)) => {
+                    row.json.0["_internal"]["enabled"] = json!(false);
+                    save_schedule(tx, &row, cache).await?;
+                    return Ok(Completion::Commit(Step::Continue));
+                }
+                Some(page::Action::Dispatch(mut row)) => {
+                    self.due += 1;
+                    let trigger_type = row.json.0["_internal"]["trigger_type"]
+                        .as_str()
+                        .unwrap_or("");
+                    let config = model::trigger_config(&row.json.0);
+                    if super::workday::cron_workday_only(trigger_type, &config) {
+                        match super::workday::is_china_workday(filter.now) {
+                            // Queued scheduled work that reached a China rest day
+                            // advances the schedule without creating an execution.
+                            Ok(false) => {
+                                let now = Utc::now().naive_utc();
+                                if let Err(error) = advance(&mut row, now) {
+                                    tracing::error!(
+                                        subscription_id = row.id,
+                                        %error,
+                                        "subscription schedule advance failed"
+                                    );
+                                    return Ok(Completion::Rollback(Step::Continue));
+                                }
+                                save_schedule(tx, &row, cache).await?;
+                                return Ok(Completion::Commit(Step::Continue));
+                            }
+                            // An unsupported calendar leaves the schedule due so a
+                            // calendar update can retry it.
+                            Err(error) => {
+                                tracing::error!(
+                                    subscription_id = row.id,
+                                    %error,
+                                    "subscription workday classification failed"
+                                );
+                                return Ok(Completion::Rollback(Step::Continue));
+                            }
+                            Ok(true) => {}
+                        }
+                    }
+                    // Revalidation already loaded the active row in this transaction.
+                    return Ok(match create_due(tx, &row).await {
+                        Ok(id) => Completion::Commit(Step::Dispatch(id)),
+                        Err(error) => {
+                            tracing::error!(subscription_id=row.id, %error, "subscription creation failed");
+                            Completion::Rollback(Step::Continue)
+                        }
+                    });
+                }
+            }
+        }
+        Ok(Completion::Commit(Step::Continue))
+    }
+}
+
+// Python owns Code Wiki schedules, including recovery of stale executions.
+const NON_WIKI: &str = "NOT EXISTS (SELECT 1 FROM kinds k WHERE k.id = background_executions.subscription_id AND k.kind = ? AND CAST(JSON_UNQUOTE(JSON_EXTRACT(k.json, ?)) AS SIGNED) > 0)";
+
+fn pending_query(cutoff: NaiveDateTime) -> MysqlResult<String> {
+    render_source_text(
+        &format!(
+            "SELECT {} \nFROM background_executions \n\
+             WHERE background_executions.status = ? AND background_executions.created_at < ? \
+             AND background_executions.task_id = 0 AND {NON_WIKI} \n LIMIT 50 FOR UPDATE SKIP LOCKED",
+            model::execution_projection()
+        ),
+        &[
+            StatementArg::Str("PENDING".into()),
+            StatementArg::DateTime(cutoff),
+            StatementArg::Str("Subscription".into()),
+            StatementArg::Str("$.spec.codeWikiRef.id".into()),
+        ],
     )
 }
-async fn create_due(
-    app: &AppState,
-    snapshot: &Subscription,
-    now: NaiveDateTime,
-) -> Result<Option<(Subscription, i64)>> {
-    // Resolve rental prompt before taking the scheduler row lock.
-    let source = if snapshot.json.0["_internal"]["is_rental"] == true {
-        if let Some(id) = snapshot.json.0["_internal"]["source_subscription_id"].as_i64() {
-            model::subscription(&app.mysql, id, true).await?
-        } else {
-            None
+
+fn running_query(cutoff: NaiveDateTime) -> MysqlResult<String> {
+    render_source_text(
+        &format!(
+            "SELECT {} \nFROM background_executions \n\
+             WHERE background_executions.status = ? AND background_executions.started_at < ? AND {NON_WIKI} \
+             ORDER BY background_executions.started_at ASC \n LIMIT 50",
+            model::execution_projection()
+        ),
+        &[
+            StatementArg::Str("RUNNING".into()),
+            StatementArg::DateTime(cutoff),
+            StatementArg::Str("Subscription".into()),
+            StatementArg::Str("$.spec.codeWikiRef.id".into()),
+        ],
+    )
+}
+
+async fn scan_inner(app: &AppState) -> Result<Value> {
+    let mut scan = Scan::default();
+    let (mut cleaned, mut dispatched) = (0, 0);
+    loop {
+        let step = transaction_outcome::run(
+            &app.mysql,
+            async |tx| scan.step(tx, app).await,
+            || anyhow::anyhow!("subscription scan transaction failed"),
+        )
+        .await?;
+        match step {
+            Step::Cleanup(count, cancellations) => {
+                cleaned = count;
+                for (task, runner) in cancellations {
+                    if let Err(error) = super::execution::cancel_task(app, task, runner).await {
+                        tracing::warn!(%error,"timed-out Code Wiki task cancellation failed");
+                    }
+                }
+            }
+            Step::Dispatch(id) => {
+                let result = match advance_due(app, id).await {
+                    Ok(row) => dispatch(app, &row, id).await.map_err(|error| format!(
+                        "Execution was not dispatched because dispatch failed after scheduler advanced next_execution_time: {error}"
+                    )),
+                    Err(error) => Err(format!("Execution was not dispatched because scheduler failed to advance next_execution_time: {error}")),
+                };
+                if let Err(message) = result {
+                    // Scheduler failures update the execution without a notification.
+                    app.mysql
+                        .with_transaction(async |tx| {
+                            state::transition_in(tx, id, "FAILED", None, Some(&message)).await
+                        })
+                        .await?;
+                } else {
+                    dispatched += 1;
+                }
+            }
+            Step::Continue => {}
+            Step::Finished => break,
         }
+    }
+    if scan.invalid > 0 {
+        tracing::warn!(
+            skipped_invalid = scan.invalid,
+            "Skipped subscriptions with invalid trigger configuration"
+        );
+    }
+    Ok(json!({
+        "due_subscriptions": scan.due,
+        "dispatched": dispatched,
+        "recovered_pending": scan.recovered,
+        "cleaned_running": cleaned,
+    }))
+}
+async fn create_due(tx: &mut impl MysqlTransaction, snapshot: &Subscription) -> Result<i64> {
+    create_execution(tx, snapshot, Trigger::Scheduled).await
+}
+
+pub(super) enum Trigger<'a> {
+    Scheduled,
+    Manual,
+    Webhook(&'a Value),
+}
+
+pub(super) async fn create_execution(
+    tx: &mut impl MysqlTransaction,
+    snapshot: &Subscription,
+    trigger: Trigger<'_>,
+) -> Result<i64> {
+    let internal = &snapshot.json.0["_internal"];
+    let source: Option<Subscription> = if internal["is_rental"] == true
+        && let Some(id) = internal["source_subscription_id"]
+            .as_i64()
+            .filter(|id| *id > 0)
+    {
+        tx.fetch_optional(
+            model::subscription_statement(true).replacen('?', &id.to_string(), 1),
+            (),
+        )
+        .await?
     } else {
         None
     };
@@ -101,73 +349,134 @@ async fn create_due(
         snapshot.json.0["spec"]["displayName"]
             .as_str()
             .unwrap_or(""),
-        chrono::Local::now(),
-    )?;
+    )
+    .await?;
+    let (kind, reason, prompt) = match trigger {
+        Trigger::Manual => ("manual", "Manually triggered by user".to_owned(), prompt),
+        Trigger::Webhook(payload) => (
+            "webhook",
+            "Triggered by webhook".to_owned(),
+            super::webhook::substitute(prompt, payload),
+        ),
+        Trigger::Scheduled => {
+            let kind = internal["trigger_type"].as_str().unwrap_or("");
+            (kind, model::reason(snapshot, kind), prompt)
+        }
+    };
+    anyhow::ensure!(!prompt.trim().is_empty(), "Empty subscription prompt");
     let prompt =
         super::directives::append_group_notification_instruction(&prompt, &snapshot.json.0);
-    Ok(app.mysql.with_transaction(async|tx|{
-        let row:Option<Subscription>=tx.fetch_optional(format!("SELECT {SUBSCRIPTION_COLUMNS} FROM kinds WHERE id=? AND kind='Subscription' AND is_active=1 FOR UPDATE"),(snapshot.id,)).await?;
-        let Some(mut row)=row else{return Ok(None)};if row.json.0["_internal"]["enabled"]==false||model::datetime(&row.json.0["_internal"]["next_execution_time"]).is_none_or(|next|next>now){return Ok(None)}
-        let kind=row.json.0["_internal"]["trigger_type"].as_str().unwrap_or("").to_owned();let reason=model::reason(&row,&kind);
-        let inserted=tx.execute("INSERT INTO background_executions (user_id,subscription_id,task_id,inbox_message_id,trigger_type,trigger_reason,prompt,status,result_summary,error_message,retry_attempt,version,started_at,completed_at,created_at,updated_at) VALUES (?,?,0,0,?,?,?,'PENDING','','',0,0,?,?,?,?)",(row.user_id,row.id,kind.clone(),reason,prompt.clone(),now,now,now,now)).await?;let id=inserted.last_insert_id as i64;
-        advance(&mut row,now);tx.execute("UPDATE kinds SET json=?,updated_at=? WHERE id=?",(Json(&row.json.0),now,row.id)).await?;Ok(Some((row,id)))
-    }).await?)
+    let started = Utc::now();
+    let completed = Utc::now();
+    let created = Utc::now();
+    let updated = Utc::now();
+    let statement = render_source_text(
+        "INSERT INTO background_executions (user_id, subscription_id, task_id, inbox_message_id, trigger_type, trigger_reason, prompt, status, result_summary, error_message, retry_attempt, version, started_at, completed_at, created_at, updated_at) VALUES (?, ?, 0, 0, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)",
+        &[
+            StatementArg::Int(snapshot.user_id),
+            StatementArg::Int(snapshot.id),
+            StatementArg::Str(kind.to_owned()),
+            StatementArg::Str(reason),
+            StatementArg::Str(prompt),
+            StatementArg::Str("PENDING".into()),
+            StatementArg::Str(String::new()),
+            StatementArg::Str(String::new()),
+            StatementArg::DateTime(started.naive_utc()),
+            StatementArg::DateTime(completed.naive_utc()),
+            StatementArg::DateTime(created.naive_utc()),
+            StatementArg::DateTime(updated.naive_utc()),
+        ],
+    )?;
+    Ok(tx.execute(statement, ()).await?.last_insert_id as i64)
 }
-pub(super) fn advance(row: &mut Subscription, now: NaiveDateTime) {
+
+async fn save_schedule(
+    tx: &mut impl MysqlTransaction,
+    row: &Subscription,
+    cache: Option<&brz_redis::RedisService>,
+) -> MysqlResult<()> {
+    let statement = render_source_text(
+        "UPDATE kinds SET json=?, updated_at=now() WHERE kinds.id = ?",
+        &[
+            StatementArg::Str(python_dumps(&row.json.0)),
+            StatementArg::Int(row.id),
+        ],
+    )?;
+    tx.execute(statement, ()).await?;
+    wegent_subscriptions::invalidate_kind_cache(
+        cache,
+        "Subscription",
+        row.id,
+        row.user_id,
+        &row.namespace,
+        &row.name,
+    )
+    .await;
+    Ok(())
+}
+
+fn kind_query(id: i64) -> String {
+    model::kind_by_id_statement().replacen('?', &id.to_string(), 1)
+}
+
+// Creation commits before the scheduler advances. Refresh both entities in
+// the new transaction, then dispatch using the committed subscription settings.
+async fn advance_due(app: &AppState, id: i64) -> Result<Subscription> {
+    let subscription_id = transaction_outcome::run(
+        &app.mysql,
+        async |tx| -> Result<_> {
+            let query = model::execution_refresh().replacen('?', &id.to_string(), 1);
+            let execution: Execution = tx.fetch_one(query, ()).await?;
+            let mut row: Subscription = tx
+                .fetch_one(kind_query(execution.subscription_id), ())
+                .await?;
+            anyhow::ensure!(
+                model::code_wiki_id(&row).is_none(),
+                "Code Wiki schedule excluded"
+            );
+            if row.json.0["_internal"]["trigger_type"] == "one_time" {
+                row.json.0["_internal"]["enabled"] = json!(false);
+                row.json.0["_internal"]["next_execution_time"] = Value::Null;
+                row.json.0["spec"]["enabled"] = json!(false);
+                wegent_subscriptions::normalize_subscription_document(&mut row.json.0);
+            } else {
+                let now = Utc::now();
+                advance(&mut row, now.naive_utc())?;
+            }
+            save_schedule(tx, &row, app.kind_cache_redis.as_ref()).await?;
+            Ok(Completion::Commit(row.id))
+        },
+        || anyhow::anyhow!("subscription schedule update failed"),
+    )
+    .await?;
+    Ok(app
+        .mysql
+        .with_transaction(async |tx| tx.fetch_one(kind_query(subscription_id), ()).await)
+        .await?)
+}
+
+pub(super) fn advance(row: &mut Subscription, now: NaiveDateTime) -> Result<()> {
     let kind = row.json.0["_internal"]["trigger_type"]
         .as_str()
         .unwrap_or("")
         .to_owned();
-    if model::code_wiki_id(row).is_some() {
-        let schedule = &row.json.0["_internal"]["schedule"];
-        let days = schedule["interval_days"].as_i64().unwrap_or(7).max(1);
-        let zone = schedule["timezone"]
-            .as_str()
-            .unwrap_or("UTC")
-            .parse::<chrono_tz::Tz>()
-            .unwrap_or(chrono_tz::UTC);
-        if let Some(stored) = model::datetime(&row.json.0["_internal"]["next_execution_time"]) {
-            let mut local = Utc
-                .from_utc_datetime(&stored)
-                .with_timezone(&zone)
-                .naive_local();
-            let mut utc = stored;
-            while utc <= now {
-                local += chrono::Duration::days(days);
-                utc = zone
-                    .from_local_datetime(&local)
-                    .earliest()
-                    .map(|v| v.with_timezone(&Utc).naive_utc())
-                    .unwrap_or(utc + chrono::Duration::days(days));
-            }
-            row.json.0["_internal"]["next_execution_time"] = json!(model::iso(utc));
-        }
-        return;
-    }
-    if kind == "one_time" {
-        row.json.0["_internal"]["enabled"] = json!(false);
-        row.json.0["_internal"]["next_execution_time"] = Value::Null;
-        return;
-    }
     let config = model::trigger_config(&row.json.0);
-    let next = wegent_subscriptions::calculate_next_execution_time(&kind, &config, now);
+    let next = wegent_subscriptions::calculate_next_execution_time_checked(&kind, &config, now)?;
     row.json.0["_internal"]["next_execution_time"] = next
         .map(model::iso)
         .map(Value::String)
         .unwrap_or(Value::Null);
+    Ok(())
 }
 pub(super) async fn dispatch(app: &AppState, row: &Subscription, id: i64) -> Result<()> {
     dispatch_with_key(app, row, id, format!("subscription_execution_{id}")).await
 }
-fn execution_kind(row: &Subscription) -> &'static str {
-    if model::code_wiki_id(row).is_some() {
-        super::CODE_WIKI
-    } else {
-        super::EXECUTE
-    }
-}
 async fn dispatch_with_key(app: &AppState, row: &Subscription, id: i64, key: String) -> Result<()> {
-    app.background_jobs.submit(execution_kind(row),json!({"subscription_id":row.id,"execution_id":id,"timeout_seconds":row.json.0["spec"]["timeoutSeconds"].as_u64().unwrap_or(model::setting("FLOW_DEFAULT_TIMEOUT_SECONDS",600))}),None,Some(key)).await?;
+    anyhow::ensure!(
+        model::code_wiki_id(row).is_none(),
+        "Code Wiki schedule excluded"
+    );
+    app.background_jobs.submit(super::EXECUTE,json!({"subscription_id":row.id,"execution_id":id,"timeout_seconds":row.json.0["spec"]["timeoutSeconds"].as_u64().unwrap_or(model::setting("FLOW_DEFAULT_TIMEOUT_SECONDS",600))}),None,Some(key)).await?;
     Ok(())
 }
 fn recovery_key(id: i64, version: i64, status: Option<&brz_schedule::JobStatus>) -> Option<String> {
@@ -178,116 +487,361 @@ fn recovery_key(id: i64, version: i64, status: Option<&brz_schedule::JobStatus>)
         None => Some(base),
     }
 }
-async fn recover(app: &AppState) -> Result<usize> {
-    let cutoff = Utc::now().naive_utc()
-        - chrono::Duration::hours(model::setting("FLOW_STALE_PENDING_HOURS", 2) as i64);
-    let rows:Vec<Execution>=app.mysql.fetch_all(format!("SELECT {EXECUTION_COLUMNS} FROM background_executions WHERE status='PENDING' AND created_at<? AND task_id=0 ORDER BY id LIMIT 50"),(cutoff,)).await?;
-    let mut recovered = 0;
-    for execution in rows {
-        let Some(subscription) =
-            model::subscription(&app.mysql, execution.subscription_id, true).await?
-        else {
-            state::transition(
-                &app.mysql,
-                app.redis.as_ref(),
-                execution.id,
-                "CANCELLED",
-                None,
-                Some("Subscription was deleted while execution was pending"),
-            )
-            .await?;
-            continue;
-        };
-        let base = format!("subscription_execution_{}", execution.id);
-        let record = app
-            .background_jobs
-            .snapshot(execution_kind(&subscription), &base)
-            .await?;
-        let Some(key) = recovery_key(
-            execution.id,
-            execution.version,
-            record.as_ref().map(|record| &record.status),
-        ) else {
-            continue;
-        };
-        // A retained queue terminal must not prevent business-driven recovery.
-        // Publish durably first so a provider failure leaves this row eligible.
-        dispatch_with_key(app, &subscription, execution.id, key).await?;
-        if state::transition(
-            &app.mysql,
-            app.redis.as_ref(),
-            execution.id,
-            "RUNNING",
-            None,
-            None,
-        )
-        .await?
-        {
-            recovered += 1
-        }
-    }
-    Ok(recovered)
+enum Claim {
+    Skip,
+    Cancelled,
+    Running(i64),
 }
-async fn cleanup(app: &AppState) -> Result<usize> {
-    let now = Utc::now().naive_utc();
-    let fallback = model::setting("FLOW_STALE_RUNNING_HOURS", 3) * 3600;
-    let rows:Vec<Execution>=app.mysql.fetch_all(format!("SELECT {EXECUTION_COLUMNS} FROM background_executions WHERE status='RUNNING' AND started_at<? ORDER BY started_at LIMIT 50"),(now-chrono::Duration::seconds(fallback as i64),)).await?;
-    let mut count = 0;
-    for execution in rows {
-        let subscription = model::subscription(&app.mysql, execution.subscription_id, true).await?;
-        let timeout = subscription
-            .as_ref()
-            .and_then(|s| s.json.0["spec"]["timeoutSeconds"].as_u64())
-            .unwrap_or(fallback);
-        let hours = (now - execution.started_at).num_seconds() as f64 / 3600.;
-        if (now - execution.started_at).num_seconds() <= timeout as i64 {
-            continue;
-        }
-        let message = format!(
-            "Execution timed out after {hours:.1} hour(s) (stuck in RUNNING state, exceeded subscription timeout {:.1}h)",
-            timeout as f64 / 3600.
-        );
-        if !state::transition(
-            &app.mysql,
-            app.redis.as_ref(),
-            execution.id,
-            "FAILED",
-            None,
-            Some(&message),
+async fn claim_pending(tx: &mut impl MysqlTransaction, execution: &Execution) -> Result<Claim> {
+    let subscription: Option<Subscription> = tx
+        .fetch_optional(
+            model::subscription_statement(true)
+                .replace('?', &execution.subscription_id.to_string()),
+            (),
         )
-        .await?
-        {
+        .await?;
+    let id = execution.id;
+    let Some(subscription) = subscription else {
+        let updated = Utc::now();
+        let sql = render_source_text(
+            "UPDATE background_executions SET status=?, error_message=?, updated_at=? WHERE background_executions.id = ?",
+            &[
+                StatementArg::Str("CANCELLED".into()),
+                StatementArg::Str("Subscription was deleted while execution was pending".into()),
+                StatementArg::DateTime(updated.naive_utc()),
+                StatementArg::Int(id),
+            ],
+        )?;
+        tx.execute(sql, ()).await?;
+        return Ok(Claim::Cancelled);
+    };
+    if model::code_wiki_id(&subscription).is_some() {
+        return Ok(Claim::Skip);
+    }
+    let started = Utc::now();
+    let updated = Utc::now();
+    let sql = render_source_text(
+        "UPDATE background_executions SET status=?, started_at=?, updated_at=? WHERE background_executions.id = ?",
+        &[
+            StatementArg::Str("RUNNING".into()),
+            StatementArg::DateTime(started.naive_utc()),
+            StatementArg::DateTime(updated.naive_utc()),
+            StatementArg::Int(id),
+        ],
+    )?;
+    tx.execute(sql, ()).await?;
+    Ok(Claim::Running(id))
+}
+
+async fn dispatch_recovered(
+    app: &AppState,
+    tx: &mut impl MysqlTransaction,
+    id: i64,
+) -> Result<bool> {
+    let execution: Execution = tx
+        .fetch_one(model::execution_by_id().replace('?', &id.to_string()), ())
+        .await?;
+    let subscription: Subscription = tx
+        .fetch_one(kind_query(execution.subscription_id), ())
+        .await?;
+    if execution.status != "RUNNING" || execution.task_id != 0 {
+        return Ok(false);
+    }
+    let base = format!("subscription_execution_{}", execution.id);
+    let record = app.background_jobs.snapshot(super::EXECUTE, &base).await?;
+    let Some(key) = recovery_key(
+        execution.id,
+        execution.version,
+        record.as_ref().map(|record| &record.status),
+    ) else {
+        return Ok(false);
+    };
+    dispatch_with_key(app, &subscription, execution.id, key).await?;
+    Ok(true)
+}
+fn timeout_seconds(spec: &Value, fallback: u64) -> u64 {
+    let Some(value) = spec.get("timeoutSeconds") else {
+        return 600;
+    };
+    value
+        .as_u64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
+        .filter(|value| (60..=86_400).contains(value))
+        .unwrap_or(fallback)
+}
+
+fn timeout_message(elapsed: chrono::Duration, timeout: u64) -> Option<String> {
+    if elapsed <= chrono::Duration::try_seconds(timeout.try_into().ok()?)? {
+        return None;
+    }
+    let hours = elapsed.as_seconds_f64() / 3600.0;
+    Some(format!(
+        "Execution timed out after {hours:.1} hour(s) (stuck in RUNNING state, exceeded subscription timeout {:.1}h)",
+        timeout as f64 / 3600.0
+    ))
+}
+
+// Use the scan's clock for eligibility and the actual write clocks for the
+// two audit fields. Flush changes in primary-key order, as the ORM does.
+async fn cleanup(
+    tx: &mut impl MysqlTransaction,
+    rows: Vec<Execution>,
+    now: NaiveDateTime,
+    fallback: u64,
+) -> Result<Step> {
+    let mut writes = Vec::new();
+    for execution in rows {
+        let id = execution.subscription_id.to_string();
+        let subscription: Option<Subscription> = tx
+            .fetch_optional(model::subscription_statement(true).replace('?', &id), ())
+            .await?;
+        let policy: Option<Subscription> = tx
+            .fetch_optional(model::kind_by_id_statement().replace('?', &id), ())
+            .await?;
+        let wiki = policy.as_ref().filter(|s| model::code_wiki_id(s).is_some());
+        let timeout = wiki
+            .or(subscription.as_ref())
+            .map_or(fallback, |s| timeout_seconds(&s.json.0["spec"], fallback));
+        let Some(message) = timeout_message(now - execution.started_at, timeout) else {
             continue;
-        }
-        count += 1;
-        if subscription
-            .as_ref()
-            .is_some_and(|s| model::code_wiki_id(s).is_some())
-            && execution.task_id > 0
-        {
-            let generation: Option<brz_mysql::MysqlRow> = app
-                .mysql
-                .fetch_optional(
-                    "SELECT user_id FROM wiki_generations WHERE task_id=? ORDER BY id DESC LIMIT 1",
-                    (execution.task_id,),
-                )
-                .await?;
-            let runner = generation
-                .map(|g| g.get_at::<i64>(0))
-                .transpose()?
-                .unwrap_or(execution.user_id);
-            if let Err(error) = super::execution::cancel_task(app, execution.task_id, runner).await
-            {
-                tracing::warn!(%error,"timed-out Code Wiki task cancellation failed");
-            }
+        };
+        let cancel =
+            if wiki.is_some() && execution.task_id > 0 {
+                let generation: Option<brz_mysql::MysqlRow> = tx.fetch_optional(
+                "SELECT user_id FROM wiki_generations WHERE task_id=? ORDER BY id DESC LIMIT 1",
+                (execution.task_id,),
+            ).await?;
+                let runner = generation
+                    .map(|g| g.get_at::<i64>(0))
+                    .transpose()?
+                    .unwrap_or(execution.user_id);
+                Some((execution.task_id, runner))
+            } else {
+                None
+            };
+        let completed = Utc::now();
+        let updated = Utc::now();
+        // A concurrent completion must win over this snapshot.
+        let sql = render_source_text(
+            "UPDATE background_executions SET status=?, error_message=?, version=?, completed_at=?, updated_at=? WHERE background_executions.id = ? AND background_executions.status = ? AND background_executions.version = ?",
+            &[
+                StatementArg::Str("FAILED".into()),
+                StatementArg::Str(message),
+                StatementArg::Int(execution.version + 1),
+                StatementArg::DateTime(completed.naive_utc()),
+                StatementArg::DateTime(updated.naive_utc()),
+                StatementArg::Int(execution.id),
+                StatementArg::Str("RUNNING".into()),
+                StatementArg::Int(execution.version),
+            ],
+        )?;
+        writes.push((execution.id, sql, cancel));
+    }
+    writes.sort_unstable_by_key(|(id, _, _)| *id);
+    let mut cancellations = Vec::new();
+    let mut cleaned = 0;
+    for (_, sql, cancel) in writes {
+        if tx.execute(sql, ()).await?.rows_affected > 0 {
+            cleaned += 1;
+            cancellations.extend(cancel);
         }
     }
-    Ok(count)
+    Ok(Step::Cleanup(cleaned, cancellations))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timeout_uses_the_scan_instant_including_fractional_seconds() {
+        assert_eq!(timeout_seconds(&json!({}), 10800), 600);
+        assert_eq!(
+            timeout_seconds(&json!({"timeoutSeconds":"3600"}), 10800),
+            3600
+        );
+        assert_eq!(
+            timeout_seconds(&json!({"timeoutSeconds":null}), 10800),
+            10800
+        );
+        assert_eq!(timeout_seconds(&json!({"timeoutSeconds":0}), 10800), 10800);
+        let boundary = chrono::Duration::seconds(600);
+        assert_eq!(timeout_message(boundary, 600), None);
+        assert!(timeout_message(boundary + chrono::Duration::microseconds(1), 600).is_some());
+        assert_eq!(
+            timeout_message(chrono::Duration::hours(3), 600).unwrap(),
+            "Execution timed out after 3.0 hour(s) (stuck in RUNNING state, exceeded subscription timeout 0.2h)"
+        );
+    }
+
+    #[test]
+    fn stale_scans_render_the_utc_cutoff_at_microsecond_precision() {
+        let at = "2025-07-02T00:00:00.000003".parse().unwrap();
+        let pending = pending_query(at).unwrap();
+        let running = running_query(at).unwrap();
+        for sql in [&pending, &running] {
+            assert!(sql.contains("background_executions.id AS background_executions_id,"));
+            assert!(sql.contains("< '2025-07-02 00:00:00.000003'"));
+            assert!(!sql.contains('?'));
+            assert!(sql.contains("NOT EXISTS (SELECT 1 FROM kinds"));
+            assert!(sql.contains("JSON_EXTRACT(k.json, '$.spec.codeWikiRef.id')"));
+        }
+        assert!(pending.contains("status = 'PENDING' AND background_executions.created_at"));
+        assert!(!pending.contains("ORDER BY"));
+        assert!(pending.ends_with("LIMIT 50 FOR UPDATE SKIP LOCKED"));
+        assert!(running.contains("status = 'RUNNING' AND background_executions.started_at"));
+        assert!(running.contains("ORDER BY background_executions.started_at ASC"));
+        assert!(running.ends_with("LIMIT 50"));
+    }
+
+    #[tokio::test]
+    async fn scan_commits_pages_and_rolls_back_each_rejected_dispatch_before_continuing() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value::*};
+        let fixture = MysqlRows::start_results(|sql| {
+            if sql.contains("JSON_EXTRACT") {
+                let projection = |id, trigger: Value| vec![
+                    ("kinds_id", I32(id)),
+                    ("enabled", Null),
+                    ("expires_at", Null),
+                    ("trigger_type", Text(trigger["type"].to_string())),
+                    ("next_execution_time", Text(r#""2001-01-01T00:00:00""#.into())),
+                    ("trigger", Text(trigger.to_string())),
+                    ("wiki_ref", Null)
+                ];
+                let schema = projection(1, json!({"type":"one_time"}));
+                let rows = if sql.contains("kinds.id > 0 ") {
+                    vec![projection(12, json!({"type":"interval","interval":{"unit":"minutes","value":0}}))]
+                } else if sql.contains("kinds.id > 12 ") {
+                    vec![projection(13, json!({"type":"one_time"})), projection(15, json!({"type":"one_time"}))]
+                } else {
+                    vec![]
+                };
+                return (schema, rows);
+            }
+            if sql.contains("AS kinds_json") {
+                let id = if sql.contains("kinds.id = 13 ") { 13 } else { 15 };
+                let mut doc = json!({
+                    "metadata":{"name":"sample"},
+                    "spec":{"displayName":"Demo","promptTemplate":"Hello","trigger":{"type":"one_time"}},
+                    "_internal":{"trigger_type":"one_time","next_execution_time":"2001-01-01T00:00:00"}
+                });
+                if id == 13 {
+                    doc["spec"]["teamRef"] = json!({"name":"team"});
+                    doc["spec"]["promptTemplate"] = json!("");
+                }
+                let row = vec![
+                    ("kinds_id", I32(id)), ("kinds_user_id", I32(1)), ("kinds_name", Text("sample".into())), ("kinds_namespace", Text("default".into())),
+                    ("kinds_json", Text(doc.to_string())), ("kinds_is_active", I8(1)),
+                ];
+                return (row.clone(), vec![row]);
+            }
+            (vec![("background_executions_id", I32(0))], vec![])
+        }).await;
+        let app = crate::app_test_support::app(fixture.mysql.clone());
+        let stats = scan_inner(&app).await.unwrap();
+        assert_eq!(
+            stats,
+            json!({
+                "due_subscriptions": 2,
+                "dispatched": 0,
+                "recovered_pending": 0,
+                "cleaned_running": 0,
+            })
+        );
+        let sql: Vec<_> = fixture
+            .requests()
+            .into_iter()
+            .map(|q| q.sql)
+            .skip_while(|s| s != "BEGIN")
+            .filter(|s| !s.starts_with("SET sql_mode="))
+            .collect();
+        let verbs: Vec<_> = sql
+            .iter()
+            .map(|s| s.split_whitespace().next().unwrap())
+            .collect();
+        assert_eq!(
+            verbs,
+            [
+                "BEGIN", "SELECT", "SELECT", "SELECT", "COMMIT", "BEGIN", "SELECT", "SELECT",
+                "ROLLBACK", "BEGIN", "SELECT", "ROLLBACK", "BEGIN", "SELECT", "ROLLBACK"
+            ]
+        );
+        assert!(sql[1].ends_with("FOR UPDATE SKIP LOCKED"));
+        assert!(sql[2].contains("status = 'RUNNING'"));
+        assert!(sql[3].contains("kinds.id > 0 "));
+        assert!(sql[6].contains("kinds.id > 12 "));
+        assert!(sql[7].contains("kinds.id = 13 "));
+        assert!(sql[10].contains("kinds.id = 15 "));
+        assert!(sql[13].contains("kinds.id > 15 "));
+    }
+
+    #[tokio::test]
+    async fn due_subscription_commits_creation_before_advancing_and_reloads_the_committed_settings()
+    {
+        use crate::internal_callback::completion::subscription::boundary_tests::execution_row;
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value::*};
+        let fixture = MysqlRows::start_results_with_text_updates(|sql| {
+            if sql.starts_with("UPDATE") {
+                return (vec![],vec![]);
+            }
+            let row = if sql.contains("FROM background_executions") {
+                execution_row("PENDING")
+            } else {
+                let doc = json!({
+                    "metadata":{"name":"job"},
+                    "spec":{"displayName":"Demo","promptTemplate":"Sam's {{custom}}","teamRef":{"name":"a"},
+                            "trigger":{"type":"interval","interval":{"value":45,"unit":"minutes"}}},
+                    "_internal":{"trigger_type":"interval","next_execution_time":"2001-01-01T00:00:00"}
+                });
+                vec![("kinds_id",I32(264_564)),("kinds_user_id", I32(3)), ("kinds_name",Text("job".into())),("kinds_namespace",Text("default".into())),("kinds_json",Text(doc.to_string())),("kinds_is_active",I8(1))]
+            };
+            (row.clone(),vec![row])
+        }).await;
+        let app = crate::app_test_support::app(fixture.mysql.clone());
+        let mut scan = Scan {
+            pending_checked: true,
+            running_checked: true,
+            remaining: vec![page::Candidate::Reload(264_564)].into_iter(),
+            ..Default::default()
+        };
+        let step = transaction_outcome::run(
+            &app.mysql,
+            async |tx| scan.step(tx, &app).await,
+            || anyhow::anyhow!("scan"),
+        )
+        .await
+        .unwrap();
+        let Step::Dispatch(id) = step else {
+            panic!("expected a pending execution");
+        };
+        let subscription = advance_due(&app, id).await.unwrap();
+        assert_eq!(subscription.name, "job");
+        let sql: Vec<_> = fixture
+            .requests()
+            .into_iter()
+            .map(|q| q.sql)
+            .skip_while(|s| s != "BEGIN")
+            .filter(|s| !s.starts_with("SET sql_mode="))
+            .collect();
+        let verbs: Vec<_> = sql
+            .iter()
+            .map(|q| q.split_whitespace().next().unwrap())
+            .collect();
+        assert_eq!(
+            verbs,
+            [
+                "BEGIN", "SELECT", "INSERT", "COMMIT", "BEGIN", "SELECT", "SELECT", "UPDATE",
+                "COMMIT", "BEGIN", "SELECT", "COMMIT"
+            ]
+        );
+        assert!(
+            sql[2].contains(r"'Scheduled (interval: 45 minutes)', 'Sam\'s {{custom}}', 'PENDING'")
+        );
+        assert!(sql[5].contains("FROM background_executions"));
+        assert!(sql[7].contains("updated_at=now() WHERE kinds.id = 264564"));
+        assert_eq!(sql[6], sql[10]);
+    }
+
     #[test]
     fn recovery_preserves_active_jobs_but_a_queue_terminal_does_not_finish_business_work() {
         use brz_schedule::JobStatus::*;
@@ -304,25 +858,5 @@ mod tests {
                 Some("subscription_execution_7:recovery_4")
             );
         }
-    }
-    #[test]
-    fn code_wiki_advances_local_calendar_across_dst() {
-        let mut row = Subscription {
-            id: 1,
-            user_id: 1,
-            name: "wiki".into(),
-            is_active: 1,
-            json: Json(
-                json!({"spec":{"codeWikiRef":{"id":2}},"_internal":{"trigger_type":"interval","next_execution_time":"2026-03-07T14:00:00","schedule":{"timezone":"America/New_York","interval_days":1}}}),
-            ),
-        };
-        advance(
-            &mut row,
-            model::datetime(&json!("2026-03-07T15:00:00")).unwrap(),
-        );
-        assert_eq!(
-            row.json.0["_internal"]["next_execution_time"],
-            "2026-03-08T13:00:00"
-        );
     }
 }

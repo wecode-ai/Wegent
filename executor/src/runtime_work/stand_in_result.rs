@@ -69,7 +69,7 @@ pub(super) fn pending_updated_at(task: &RuntimeTaskLink) -> Option<i64> {
     let origin = &task.runtime_handle["origin"];
     if task.status == "archived"
         || task.interaction_status.is_some()
-        || (origin["type"] == "stand_in_schedule" && origin["memoryReview"] == true)
+        || crate::task_runtime::memory_policy::isolated_review_tools(origin).is_some()
         || !has_result_recipient(task)
     {
         return None;

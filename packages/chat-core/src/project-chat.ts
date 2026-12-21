@@ -1,4 +1,4 @@
-import { createSocketClient, type AuthenticatedSocketClient } from './socket'
+import { createSocketClient, type AuthenticatedSocketClient, type SocketAccount } from './socket'
 import type { RuntimeTaskAddress } from './runtime'
 
 const NAMESPACE = '/wework-runtime'
@@ -162,6 +162,7 @@ export interface ProjectChatSubscribeOptions {
 }
 
 export interface ProjectChatClient {
+  deleteComment?(projectId: string, taskId: string, messageId: string): Promise<{ badges_changed: boolean }>
   publishAssistantMessage?: (input: {
     projectId: string
     taskId: string
@@ -266,6 +267,7 @@ interface ProjectChatClientOptions {
   socketBaseUrl: string | (() => string | Promise<string>)
   socketPath: string
   getToken: () => string | null
+  account?: SocketAccount
   clientOrigin?: 'wework' | 'web'
   requestRunnerSelection?: (request: unknown) => Promise<unknown>
 }
@@ -291,6 +293,7 @@ export function createProjectChatClient(
     path: options.socketPath,
     namespace: NAMESPACE,
     getToken: options.getToken,
+    account: options.account,
     auth: { client_origin: options.clientOrigin ?? 'wework' },
     logger: console,
   })

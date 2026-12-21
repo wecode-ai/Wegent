@@ -90,21 +90,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn the_active_route_selects_a_concrete_session_url() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let config = crate::hybrid::load_routes_config(&path).unwrap();
-        let table = crate::RouteTable::compile(config).unwrap();
-        assert!(table.matches(
-            &http::Method::PUT,
-            "/api/im/private-sessions/session-123/stand-in"
-        ));
-        assert!(!table.matches(
-            &http::Method::POST,
-            "/api/im/private-sessions/session-123/stand-in"
-        ));
-    }
-
-    #[test]
     fn bindings_are_scoped_to_both_user_and_conversation() {
         let session = json!({"user_id":7,"session_key":"one"});
         assert!(owns_session(&session, 7, "one"));

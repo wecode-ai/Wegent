@@ -64,7 +64,6 @@ pub(super) async fn list(
                     .and_then(|m| m.visibility.as_deref())
                     .unwrap_or("private"),
                 provider_is_local: true,
-                created_by_user_id: member.row.created_by_user_id,
                 default_issue_security: if default == Some("related") {
                     "related"
                 } else {

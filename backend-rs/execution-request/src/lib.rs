@@ -41,6 +41,9 @@ use wegent_execution_preparation::{
 use wegent_protocol::dispatch;
 
 pub struct RequestServices<'a> {
+    /// The freshly loaded principal for a detached REST device turn.
+    pub device_caller: Option<&'a wegent_identity::user_reader::UserRecord>,
+    pub kind_cache_redis: &'a Option<brz_redis::RedisService>,
     pub mysql: &'a brz_mysql::MysqlService,
     pub redis: &'a Option<brz_redis::RedisService>,
     pub task_store: &'a Arc<dyn TaskStore>,

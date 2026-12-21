@@ -866,7 +866,7 @@ export function createDesktopScenario({
         )
         await wait(control, `${projectSection} [data-virtualized="true"]`)
         const viewport = '[data-testid="personal-home"]'
-        const backendLog = join(resultDir, 'cloud-backend.log')
+        const backendLog = join(resultDir, 'backend-rs-logs', 'api.log')
         let logOffset = (await stat(backendLog)).size
         let partialLine = ''
         let requestCount = 0
@@ -881,13 +881,17 @@ export function createDesktopScenario({
             logOffset += chunk.length
             const lines = (partialLine + decoder.write(chunk)).split('\n')
             partialLine = lines.pop() ?? ''
-            requestCount += lines.filter(
-              line =>
-                line.includes('request : GET /api/v1/cloud-work-items/my-work ') &&
-                line.includes('scope=assigned') &&
-                line.includes('limit=30') &&
-                line.includes('cursor=')
-            ).length
+            // Rust caps logged request targets at 128 characters. The cursor can
+            // precede (and truncate) scope and limit, so check its visible prefix.
+            requestCount += lines.filter(line => {
+              const match = line.match(
+                /\[API\] GET (\/api\/v1\/cloud-work-items\/my-work\?\S+) 200 /
+              )
+              if (!match) return false
+              const params = new URL(match[1], cloud.backendUrl).searchParams
+              const cursor = params.get('cursor')
+              return cursor && firstPage.next_cursor.startsWith(cursor)
+            }).length
           }
           return requestCount
         }

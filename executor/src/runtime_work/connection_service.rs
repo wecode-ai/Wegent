@@ -149,6 +149,37 @@ impl Delivery {
     }
 }
 
+/// Run the delivered, first-party program service on a private pipe. It does not
+/// inherit the general Executor endpoint or the connection plugin read endpoint.
+pub(super) fn collector_command(root: &Path, account: &str, owner: i64) -> Result<Command, String> {
+    let executable = env::current_exe().map_err(|_| "Runtime executable is unavailable")?;
+    let dir = executable
+        .parent()
+        .ok_or("Runtime directory is unavailable")?
+        .join("connection-runtime");
+    let delivery = Delivery::load(dir.join("connection-runtime.json"))?;
+    let entry = dir.join("collectors/collector-service.mjs");
+    if !entry.is_file() || !dir.join("collectors/collector-isolate.mjs").is_file() {
+        return Err("Project collector service is unavailable".into());
+    }
+    let mut command = isolated_node(&delivery.node);
+    command
+        .arg(entry)
+        .arg(root)
+        .arg(account)
+        .arg(owner.to_string())
+        .arg(&executable)
+        .env("WEWORK_CONNECTION_RUNTIME_ROOT", &delivery.runtime_root)
+        .env("HOME", root)
+        .env("USERPROFILE", root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    crate::process::hide_windows_console(&mut command);
+    Ok(command)
+}
+
 fn isolated_node(node: &Path) -> Command {
     let mut command = Command::new(node);
     command.env_clear();

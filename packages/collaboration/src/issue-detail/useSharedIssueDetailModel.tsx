@@ -27,7 +27,7 @@ import {
   issueExecutionElapsedMinutes,
   isScheduleRangeInvalid,
   issueAssigneeTarget,
-  parseIssueAssigneeTarget,
+  issueCreationAssignment,
   useIssueDetailDraft,
   type DueDateSourceContext,
   type IssueDetailDraftValue,
@@ -107,6 +107,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   )
   const {
     draft: issueDraft,
+    getDescriptionBase,
     getDraft,
     setField: setIssueDraftField,
     dirty: issueDirty,
@@ -298,7 +299,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     projectMembers,
     projectAgents,
     projectGroups,
-    wegentTeams,
     refreshExecutionArtifacts,
     openDelivery,
   } = collections
@@ -647,20 +647,12 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     const creatorName =
       props.project.current_user_name ||
       memberNameById(projectMembers, props.project.current_user_id ?? null)
-    const createAssignee = parseIssueAssigneeTarget(assigneeTarget)
-    const hasHumanAssignee = assigneeTarget.startsWith('user:')
     Object.assign(createInput, {
       ...(createMilestoneId ? { milestone_id: createMilestoneId } : {}),
       ...(parentId ? { parent_id: parentId } : {}),
       ...(startAt ? { start_at: startAt } : {}),
       ...(dueAt ? { due_at: dueAt } : {}),
       ...(creatorName ? { creator_name: creatorName } : {}),
-      ...(hasHumanAssignee
-        ? {
-            assignee_user_id: createAssignee.assigneeUserId,
-            notify_assignee: notifyAssignee,
-          }
-        : {}),
     })
     const create = async (
       overrides: Partial<SharedIssueDetailCreateInput> = {}
@@ -669,13 +661,15 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
       if (!collections.isActive()) throw new Error('Issue editor scope changed')
       const progress = await creation.create(
         props.project.id,
-        { ...createInput, ...overrides },
+        {
+          ...createInput,
+          ...issueCreationAssignment(target, props.project.id, notifyAssignee),
+          ...overrides,
+        },
         Boolean(target)
       )
       let created = progress.issue
       if (!collections.isActive()) return created
-      // Human ownership must be part of creation so task.created automation
-      // cannot start AI work before a follow-up assignment reaches the server.
       if (progress.syncAssignee && target !== issueAssigneeTarget(created)) {
         try {
           created = await assigneeController.persistAssignee(created, target, notifyAssignee)
@@ -727,9 +721,12 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
 
   async function saveDetails() {
     if (!item || !editable || descriptionBodyMissing || !descriptionDirty || savingDescription) return
-    const updated = await fieldSaves.save('description', source =>
-      persistIssueDetailFields(source, { description }, editorPort.issues)
-    )
+    const base = getDescriptionBase()
+    const updated = await fieldSaves.save('description', source => {
+      const original =
+        base && source.description !== base.description ? { ...source, ...base } : source
+      return persistIssueDetailFields(original, { description }, editorPort.issues)
+    })
     if (updated && readFirst && getDraft().description === description) {
       setEditingContent(false)
       setDescriptionExpanded(false)
@@ -904,7 +901,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     projectMembers,
     projectAgents,
     projectGroups,
-    wegentTeams,
     refreshExecutionArtifacts,
     openDelivery,
     editingDelivery,

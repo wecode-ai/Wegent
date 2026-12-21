@@ -142,9 +142,13 @@ impl PreparedPluginPayload {
         self.release_id
     }
 
-    pub(super) fn render(
+    pub(super) fn render(self, release: Option<&PluginReleaseRow>) -> Result<Value, BuildError> {
+        self.render_at(release, None)
+    }
+    pub(super) fn render_at(
         mut self,
         release: Option<&PluginReleaseRow>,
+        issued: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<Value, BuildError> {
         if !self.has_package {
             return Ok(Value::Object(self.payload));
@@ -175,7 +179,10 @@ impl PreparedPluginPayload {
                     String::new(),
                 )
             } else {
-                presign_download(&release.storage_key)?
+                presign_download(
+                    &release.storage_key,
+                    issued.unwrap_or_else(chrono::Utc::now),
+                )?
             };
             self.payload
                 .insert("download_path".into(), Value::String(download_path));

@@ -59,6 +59,7 @@ export interface TemporaryChatPanelProps {
   markReadWhenActive?: boolean
   nativeConversation?: boolean
   allowExecutionToolSwitch?: boolean
+  allowConversationToolSelection?: boolean
   allowMessagesDuringApproval?: boolean
   modelControls?: ConversationModelControls
   allowInitialGoal?: boolean
@@ -70,6 +71,8 @@ export interface TemporaryChatPanelProps {
   /** Keep approvals and user-input cards interactive even when readOnly hides the composer. */
   allowRequestUserInput?: boolean
   active?: boolean
+  searchActive?: boolean
+  requireFindFocus?: boolean
   projectWork?: ProjectWorkControls
   showProjectWorkBar?: boolean
   projectWorkBarMiddleContext?: ReactNode

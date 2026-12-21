@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.security import get_admin_user
 from app.models.kind import Kind
 from app.models.user import User
@@ -76,7 +77,7 @@ def _model_to_response(model: Kind) -> PublicModelResponse:
     )
 
 
-@router.get("/public-models", response_model=PublicModelListResponse)
+@standalone_route(router.get("/public-models", response_model=PublicModelListResponse))
 async def list_public_models(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=1000),
@@ -115,10 +116,12 @@ async def list_public_models(
     )
 
 
-@router.post(
-    "/public-models",
-    response_model=PublicModelResponse,
-    status_code=status.HTTP_201_CREATED,
+@standalone_route(
+    router.post(
+        "/public-models",
+        response_model=PublicModelResponse,
+        status_code=status.HTTP_201_CREATED,
+    )
 )
 async def create_public_model(
     model_data: PublicModelCreate,
@@ -171,7 +174,9 @@ async def create_public_model(
     return _model_to_response(new_model)
 
 
-@router.put("/public-models/{model_id}", response_model=PublicModelResponse)
+@standalone_route(
+    router.put("/public-models/{model_id}", response_model=PublicModelResponse)
+)
 async def update_public_model(
     model_data: PublicModelUpdate,
     model_id: int = Path(..., description="Model ID"),
@@ -257,7 +262,9 @@ async def update_public_model(
     return _model_to_response(model)
 
 
-@router.delete("/public-models/{model_id}", status_code=status.HTTP_204_NO_CONTENT)
+@standalone_route(
+    router.delete("/public-models/{model_id}", status_code=status.HTTP_204_NO_CONTENT)
+)
 async def delete_public_model(
     model_id: int = Path(..., description="Model ID"),
     db: Session = Depends(get_db),

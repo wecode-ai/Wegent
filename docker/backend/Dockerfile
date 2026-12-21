@@ -38,6 +38,8 @@ COPY --exclude=be-server/src --exclude=be-server/examples --exclude=be-server/te
 COPY shared/rust /app/shared/rust
 COPY shared/assets/calendars /app/shared/assets/calendars
 COPY shared/data/builtin-connector-apps.json /app/shared/data/builtin-connector-apps.json
+COPY shared/protocol/wework_space_tools_v2.json /app/shared/protocol/wework_space_tools_v2.json
+COPY shared/data/collaboration-team.sql /app/shared/data/collaboration-team.sql
 COPY packages/smart-app-sdk/wegent.js /app/packages/smart-app-sdk/wegent.js
 COPY wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json /app/wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json
 RUN mkdir -p be-server/src \

@@ -2517,7 +2517,9 @@ flowchart LR
   Runtime[Visible runtime tasks and lifecycle read state] --> Tasks[Task updates]
   Cloud[Persistent cloud inbox and server read state] --> Collaboration[Collaboration]
   Cloud --> General[Other notifications]
+  Runtime --> Alerts[Stand-in alerts]
   Tasks --> Bell[Category popover and total badge]
+  Alerts --> Bell
   Collaboration --> Bell
   General --> Bell
   Bell --> Dock[macOS Dock count]
@@ -2531,7 +2533,7 @@ flowchart LR
 - Only visible runtime tasks count. A stored lifecycle key whose task has been
   removed from the runtime work list must not produce a notification or badge.
 - The bell opens a compact category index, inspired by message inboxes. Show
-  Task updates, Collaboration, and Other notifications as separate rows with
+  Task updates, Stand-in alerts, Collaboration, and Other notifications as separate rows with
   each category's unread count and latest title. Selecting a row opens only
   that category's entries; never interleave unrelated events in one list.
   Keep the popover approximately 374px wide, with one 48px header and compact
@@ -2545,7 +2547,9 @@ flowchart LR
   first page. Cloud `assignment`, `mention`, `execution` and
   `issue_dispatch_assignment` events
   belong to Collaboration; every other cloud kind belongs to Other notifications
-  until given an explicit category in the product contract.
+  until given an explicit category in the product contract. Stand-in messages and
+  local processing results count under Stand-in alerts. An unread cloud assignment
+  takes precedence over its local result until acknowledged.
 - Make the full notification entry open its destination, including the icon,
   padding, and empty space below the title. Inline actions and input controls
   handle their own interaction without navigating. Paint hover backgrounds
@@ -2588,7 +2592,7 @@ flowchart LR
   ```
 
 - The bell's settings view is the single notification-preference surface.
-  Preferences are account-scoped and grouped by Task updates, Collaboration,
+  Preferences are account-scoped and grouped by Task updates, Stand-in alerts, Collaboration,
   and Other notifications. Each category exposes only channels that it can
   actually deliver: in-app, system, and IM independently. Disabling in-app
   delivery prevents new unread items and acknowledges existing unread items in

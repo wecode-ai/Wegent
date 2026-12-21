@@ -1,6 +1,7 @@
 //! Real storage and permission transactions; the existing backend MySQL CI job invokes this suite.
 use super::*;
 use brz_mysql::{MysqlService, MysqlServiceOptions};
+use wegent_identity::flexible_auth::TransactionFlexibleUser;
 
 mod shared_agents;
 
@@ -119,12 +120,22 @@ async fn seed(mysql: &MysqlService) {
         .unwrap();
     mysql
         .execute(
-            "CREATE TABLE users (id INT PRIMARY KEY,user_name VARCHAR(100),is_active BOOL,preferences TEXT)",
+            "CREATE TABLE users (id INT PRIMARY KEY,user_name VARCHAR(100),is_active BOOL,
+             preferences TEXT, password_hash TEXT, email TEXT, git_info JSON, role TEXT,
+             auth_source TEXT, created_at DATETIME, updated_at DATETIME)",
             (),
         )
         .await
         .unwrap();
     mysql.execute("INSERT INTO users(id,user_name,is_active) VALUES (7,'Owner',true),(8,'Participant',true),(9,'Outsider',true),(10,'Inactive',false)",()).await.unwrap();
+    mysql
+        .execute(
+            "UPDATE users SET preferences='', password_hash='', git_info=JSON_OBJECT(),
+        role='user', auth_source='password', created_at=NOW(), updated_at=NOW()",
+            (),
+        )
+        .await
+        .unwrap();
     mysql.execute("CREATE TABLE kinds (id BIGINT PRIMARY KEY,user_id INT,name TEXT,kind VARCHAR(50),namespace VARCHAR(100),is_active BOOL,json JSON,created_at DATETIME,updated_at DATETIME) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",()).await.unwrap();
     mysql
         .execute(
@@ -212,9 +223,52 @@ async fn assert_comment_timestamp(
     );
 }
 
+async fn verify_assignment_auth(state: &std::sync::Arc<AppState>) -> anyhow::Result<()> {
+    let routes = brz_http_server::handlers!(
+        state = state.clone(),
+        mysql = state.mysql.clone(),
+        attachment_http = state.attachment_http.clone()
+    )?;
+    let server = crate::http_server::Server::bind_with_authenticator(
+        "127.0.0.1:0".parse()?,
+        routes,
+        crate::auth::AppAuthenticator::new(state.authentication_services()),
+    )
+    .await?;
+    let url = format!(
+        "http://{}/api/v1/cloud-projects/1001/loop-items/missing/assign",
+        server.local_addr()?
+    );
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let serving = tokio::spawn(server.serve_until(async {
+        let _ = stopped.await;
+    }));
+    let client = brz_http::Client::new();
+    // A valid credential reaches the Issue lookup. No assignment can be written.
+    for (lifetime, status) in [(300, 404), (-300, 401)] {
+        let token = jsonwebtoken::encode(
+            &jsonwebtoken::Header::default(),
+            &json!({"type":"task_token","task_id":42,"subtask_id":43,"user_id":7,
+                    "user_name":"Owner","exp":chrono::Utc::now().timestamp()+lifetime}),
+            &jsonwebtoken::EncodingKey::from_secret(state.auth.jwt_key.as_bytes()),
+        )?;
+        let response = client
+            .post(url.clone())?
+            .bearer_auth(token)
+            .json(&json!({"version":1,"assignee_type":"user","assignee_id":"8"}))
+            .send()
+            .await?;
+        assert_eq!(response.status().as_u16(), status);
+    }
+    let _ = stop.send(());
+    serving.await??;
+    Ok(())
+}
+
 async fn verify(mysql: MysqlService) {
     seed(&mysql).await;
     let state = crate::app_test_support::app(mysql.clone());
+    verify_assignment_auth(&state).await.unwrap();
     let private = create_issue(&state, user(7), input("Private by default", None, vec![]))
         .await
         .unwrap();
@@ -473,11 +527,14 @@ async fn verify(mysql: MysqlService) {
     let assignment = invited.metadata.0.assignment_id.as_deref().unwrap();
     let device = verify_assistant_reservation(&state, &private.id, assignment).await;
     let current = get_issue(&state, user(7), &private.id).await.unwrap();
-    for (actor, status) in [(8, StatusCode::FORBIDDEN), (9, StatusCode::NOT_FOUND)] {
+    for (actor, status) in [
+        ("Participant", StatusCode::FORBIDDEN),
+        ("Outsider", StatusCode::NOT_FOUND),
+    ] {
         assert_eq!(
             invitations::remove_collaborator(
                 &state,
-                user(actor),
+                TransactionFlexibleUser::Session(actor.into()),
                 &private.id,
                 8,
                 Query(Default::default())
@@ -489,9 +546,18 @@ async fn verify(mysql: MysqlService) {
             status
         );
     }
+    let denied = invitations::remove_collaborator(
+        &state,
+        TransactionFlexibleUser::Resolved(user(7).0),
+        &private.id,
+        8,
+        Query(Default::default()),
+    )
+    .await;
+    assert_eq!(denied.err().unwrap().status(), StatusCode::UNAUTHORIZED);
     let removed = invitations::remove_collaborator(
         &state,
-        user(7),
+        TransactionFlexibleUser::Session("Owner".into()),
         &private.id,
         8,
         Query(Default::default()),
@@ -936,7 +1002,11 @@ async fn verify(mysql: MysqlService) {
         }
     }
     verify_resource_invitations(&state).await;
-    shared_agents::verify(&state).await;
+    // Poll the nested project creation transactions outside this large fixture future.
+    let agent_state = state.clone();
+    tokio::spawn(async move { shared_agents::verify(&agent_state).await })
+        .await
+        .unwrap();
     verify_shared_attachment_record(&state).await;
     verify_issue_attachment_without_source(&state).await;
     verify_create_with_optional_project(&state).await;
@@ -1444,7 +1514,7 @@ async fn verify_project_collaborator_removal(state: &AppState) {
         .unwrap();
     let mismatch = invitations::remove_collaborator(
         state,
-        user(8),
+        TransactionFlexibleUser::Resolved(user(8).0),
         "project-guest-issue",
         8,
         Query(invitations::InvitationQuery {
@@ -1456,10 +1526,12 @@ async fn verify_project_collaborator_removal(state: &AppState) {
     let revoke = |actor| {
         invitations::remove_collaborator(
             state,
-            user(actor),
+            TransactionFlexibleUser::Resolved(user(actor).0),
             "project-guest-issue",
             8,
-            Query(Default::default()),
+            Query(invitations::InvitationQuery {
+                project_id: Some("1001".into()),
+            }),
         )
     };
     assert_eq!(
@@ -2273,9 +2345,15 @@ async fn verify_resource_invitations(state: &AppState) {
     let direct = update_issue(state, user(7), &row.id, grant).await.unwrap();
     assert_eq!(direct.metadata.0.direct_people(), &[8]);
     assert_eq!(collaborators(&state.mysql, &row.id).await, team_invitation);
-    invitations::remove_collaborator(state, user(7), &row.id, 8, Query(Default::default()))
-        .await
-        .unwrap();
+    invitations::remove_collaborator(
+        state,
+        TransactionFlexibleUser::Session("Owner".into()),
+        &row.id,
+        8,
+        Query(Default::default()),
+    )
+    .await
+    .unwrap();
     let row = get_issue(state, user(7), &row.id).await.unwrap();
     assert_eq!(row.version, direct.version + 1);
     assert!(row.metadata.0.direct_people().is_empty());

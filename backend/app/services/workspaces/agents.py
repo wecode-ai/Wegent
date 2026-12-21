@@ -4,6 +4,7 @@
 """Workspace Agent authorization management."""
 
 from fastapi import HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
@@ -19,6 +20,7 @@ from app.services.workspaces.storage import (
     ensure_resource_grant,
     resource_grant,
 )
+from app.services.workspaces.team_support import supported_team
 
 
 class WorkspaceAgentService:
@@ -109,6 +111,12 @@ class WorkspaceAgentService:
         team = team_share_service.get_resource(db, values.team_id, user_id)
         if team is None or team.kind != "Team" or not team.is_active:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Agent Team not found")
+        if not db.scalar(
+            select(Kind.id).where(Kind.id == values.team_id, supported_team(db))
+        ):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, "Unsupported Agent runtime"
+            )
         existing = resource_grant(
             db,
             workspace_id=workspace_id,

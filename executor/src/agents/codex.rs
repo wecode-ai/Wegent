@@ -745,10 +745,18 @@ impl CodexAppServerClient {
                 Some(process) => process.pending.lock().await.len(),
                 None => 0,
             };
-            let can_degrade = match state.active_threads.len() {
-                0 => true,
-                1 => thread_id.is_some_and(|id| state.active_threads.get(id) == Some(&1)),
-                _ => false,
+            let active_threads = state.active_threads_snapshot();
+            let can_degrade = if active_threads.is_empty() {
+                true
+            } else {
+                // A model action may restart its own thread only when it is the
+                // sole activity and has no native turn or Goal running.
+                may_restart_active_thread
+                    && thread_id.is_some_and(|expected| {
+                        active_threads.len() == 1
+                            && active_threads.get(expected) == Some(&1)
+                            && !state.thread_has_busy_native_work(expected)
+                    })
             };
             if !can_degrade {
                 return Ok(false);
@@ -1778,6 +1786,15 @@ impl CodexAppServerClient {
             .as_ref()
             .expect("persistent Codex app-server should be initialized")
             .handle())
+    }
+
+    async fn current_process_generation(&self) -> Option<u64> {
+        self.state
+            .lock()
+            .await
+            .process
+            .as_ref()
+            .map(|process| process.notifications.process_generation)
     }
 }
 
@@ -3103,6 +3120,7 @@ async fn drive_codex_turn(
         cancellation.as_mut(),
     )
     .await?;
+    let _source_lease = bind_dingtalk_source(&prepared.request, &mut launch_config.thread_config);
     let mut fields = task_fields(&prepared.request.task_id, &prepared.request.subtask_id);
     fields.push(("binary", client.binary.clone()));
     if let Some(cwd) = prepared.request.cwd() {
@@ -3141,10 +3159,13 @@ async fn drive_codex_turn(
         );
         // A new private process has no retained thread or subscription to unload.
         // Its writer gate is already held in the owner's registry.
-        let thread_admission = if private_owner.is_none() {
-            client.prepare_thread_admission(&thread_plan, request, &launch_config).await?
+        let (thread_admission, requested_thread_reloaded) = if private_owner.is_none() {
+            client
+                .prepare_thread_admission_with_decision(&thread_plan, request, &launch_config)
+                .await?
         } else {
-            None
+            // Isolated processes receive the current launch configuration directly.
+            (None, true)
         };
         if let Some(thread_id) = thread_id_to_activate_before_start(&thread_plan) {
             // Native resume may start an active Goal before returning its RPC
@@ -3171,7 +3192,19 @@ async fn drive_codex_turn(
             }
             CodexThreadStart::Direct(_) => None,
         };
+        let previous_task_identity = match subscribed_thread_id.as_deref() {
+            Some(thread_id) => {
+                let state = client.state.lock().await;
+                state
+                    .thread_context_configurations
+                    .get(thread_id)
+                    .map(mcp_reload::task_identity_configuration)
+            }
+            None => None,
+        };
+        let process_generation = client.current_process_generation().await;
         let mut resolved_model = (None, None);
+        let mut process_restarted = false;
         let thread_id = match thread_plan.start {
             CodexThreadStart::Direct(thread_id) => {
                 if let Some(process) = client.state.lock().await.process.as_ref() {
@@ -3193,8 +3226,8 @@ async fn drive_codex_turn(
                 thread_fields.push(("operation", operation.to_owned()));
                 thread_fields.extend(mcp_thread_config_fields(&params));
                 log_executor_event("codex shared thread request started", &thread_fields);
-                let response = client
-                    .request_for_launch_config_with_recovery(
+                let (response, restarted) = client
+                    .request_for_launch_config_with_recovery_decision(
                         operation,
                         params,
                         &launch_config,
@@ -3202,6 +3235,8 @@ async fn drive_codex_turn(
                         scoped_input_admission.as_ref(),
                     )
                     .await?;
+                process_restarted = restarted
+                    || client.current_process_generation().await != process_generation;
                 let thread_id = thread_id_from_response(
                     operation,
                     &response,
@@ -3251,12 +3286,18 @@ async fn drive_codex_turn(
             subscribed_thread_id = Some(thread_id.clone());
         }
         if let Some(mcp_configuration) = requested_thread_configuration {
+            let next_configuration = mcp_reload::thread_context_configuration_after_resume(
+                previous_task_identity.as_ref(),
+                mcp_configuration,
+                requested_thread_reloaded || process_restarted,
+            );
+            mcp_reload::log_thread_credential_record(&thread_id, &next_configuration);
             client
                 .state
                 .lock()
                 .await
                 .thread_context_configurations
-                .insert(thread_id.clone(), mcp_configuration);
+                .insert(thread_id.clone(), next_configuration);
         }
         drop(thread_admission);
         state.set_root_thread_id(thread_id.clone());
@@ -5382,9 +5423,7 @@ fn build_codex_launch_config_with_route_scope(
         external_work::configure(request, &mut launch_config, &codex_home)?;
     }
 
-    if memory_review::applies(request) {
-        memory_review::configure(&mut launch_config)?;
-    }
+    memory_review::configure(request, &mut launch_config)?;
     if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false)
         || memory_review::applies(request)
     {
@@ -5659,6 +5698,26 @@ fn explicit_codex_upstream(
     local_model_proxy::upstream_from_model_config(&config)
         .expect("explicit model config should be valid")
         .expect("explicit model config should produce an upstream")
+}
+
+pub(crate) fn bind_dingtalk_source(
+    request: &ExecutionRequest,
+    config: &mut Map<String, Value>,
+) -> Option<crate::plugin_account_auth::broker::SourceLease> {
+    let (user, profile) = request.verified_dingtalk_source.as_ref()?;
+    if request.project_group_execution()
+        || coordinate_team(request)
+        || !external_work::applies(request)
+        || request.extra.get("enable_tools") == Some(&Value::Bool(false))
+    {
+        return None;
+    }
+    crate::plugin_account_auth::broker::SourceLease::dingtalk(*user, profile, |key, value| {
+        config.insert(
+            toml_key_path(&["shell_environment_policy", "set", key]),
+            Value::String(value.to_owned()),
+        );
+    })
 }
 
 pub(crate) fn task_identity_thread_config(request: &ExecutionRequest) -> Map<String, Value> {

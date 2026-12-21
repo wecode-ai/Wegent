@@ -36,6 +36,35 @@ pub async fn group_roles_on<R: brz_redis::Redis>(
         return Ok((active, Vec::new()));
     }
 
+    let roles = roles_for_names(transaction, resolvers, redis, user_id, &active).await?;
+    Ok((active, roles))
+}
+
+/// Check publication permissions on the same snapshot as the binding writes.
+pub async fn check_group_permission_on<R: brz_redis::Redis>(
+    transaction: &mut MysqlTransactionService,
+    resolvers: &EntityResolvers<R>,
+    redis: Option<&R>,
+    user_id: i64,
+    group: &str,
+    permission: &str,
+) -> MysqlResult<bool> {
+    let names = [group.to_owned()];
+    let mut entries = roles_for_names(transaction, resolvers, redis, user_id, &names).await?;
+    entries.retain(|e| e.source_entity_type.as_deref() != Some("namespace"));
+    let roles = super::effective_roles_in_groups(&super::dedupe_group_roles(entries), &names);
+    Ok(roles
+        .iter()
+        .any(|(_, role)| crate::group_membership::has_permission(role, permission)))
+}
+
+async fn roles_for_names<R: brz_redis::Redis>(
+    transaction: &mut MysqlTransactionService,
+    resolvers: &EntityResolvers<R>,
+    redis: Option<&R>,
+    user_id: i64,
+    active: &[String],
+) -> MysqlResult<Vec<GroupRoleEntry>> {
     let scoped_names = active
         .iter()
         .flat_map(|group| {
@@ -80,7 +109,7 @@ pub async fn group_roles_on<R: brz_redis::Redis>(
         let members = keep_matched_entity_members(members, &matched);
         roles.extend(roles_for_members(transaction, entity_type, members).await?);
     }
-    Ok((active, roles))
+    Ok(roles)
 }
 
 async fn scoped_members(

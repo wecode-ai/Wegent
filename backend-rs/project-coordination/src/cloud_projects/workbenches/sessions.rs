@@ -58,9 +58,6 @@ async fn launch_workbench(
         None => None,
     };
     let id = fresh_id();
-    let ticket = fresh_id();
-    let origin = assets::origin(&ticket)?;
-    let entry = field(&launch.manifest.0, "entry", 255)?;
     let expires = expires();
     state
         .mysql
@@ -77,14 +74,13 @@ async fn launch_workbench(
         .map_err(db)?;
     state.mysql.execute(
         "INSERT INTO loop_items
-         (resource_type,description,created_at,updated_at,id,storage_prefix,parent_id,user_id,version,metadata,due_at,path,name)
-         VALUES ('wb_session','',NOW(),NOW(),?,CONCAT('wb:t:',?),?,?,?,JSON_OBJECT('grant',CAST(? AS SIGNED)),
+         (resource_type,description,created_at,updated_at,id,parent_id,user_id,version,metadata,due_at,path,name)
+         VALUES ('wb_session','',NOW(),NOW(),?,?,?,?,JSON_OBJECT('grant',CAST(? AS SIGNED)),
                  FROM_UNIXTIME(?),CONCAT('wb:expiry:',LPAD(UNIX_TIMESTAMP(due_at),12,'0')),?)",
-        (id.as_str(),ticket.as_str(),installation_id,m.user,launch.revision,launch.grant_revision,expires.timestamp(),issue_id.as_deref())
+        (id.as_str(),installation_id,m.user,launch.revision,launch.grant_revision,expires.timestamp(),issue_id.as_deref())
     ).await.map_err(db)?;
     let mut response = json!({
         "sessionId":id,"expiresAt":expires.to_rfc3339(),
-        "entryUrl":format!("{origin}/api/v1/workbench-assets/{ticket}/{entry}"),
         "context":{
             "project":{"id":project_id,"name":m.row.name.as_deref().unwrap_or_default()},
             "user":{"id":m.user.to_string(),"role":m.role},
@@ -92,6 +88,14 @@ async fn launch_workbench(
             "settings":launch.config.0["settings"],"capabilities":launch.config.0["approved"]
         }
     });
+    // Device synchronizers use the same authorized session but never render a frame.
+    if body["dataOnly"] != true {
+        response["bundle"] = assets::live(state, &id, m.user).await?;
+        if launch.manifest.0["projectFeed"].is_string() {
+            response["context"]["modelGatewayConfigured"] =
+                json!(operations::inference_configured());
+        }
+    }
     if let Some(issue) = issue_id {
         response["context"]["issueId"] = json!(issue);
         response["context"]["surface"] = json!("issuePanel");

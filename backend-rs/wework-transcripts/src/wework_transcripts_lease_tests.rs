@@ -43,13 +43,22 @@ fn now() -> NaiveDateTime {
 }
 
 #[test]
+fn lease_sql_matches_pymysql_datetime_precision() {
+    assert_eq!(sql_datetime(now()), "2026-10-10 05:58:00");
+    assert_eq!(
+        sql_datetime(now() + chrono::Duration::milliseconds(1)),
+        "2026-10-10 05:58:00.001000"
+    );
+}
+
+#[test]
 fn expired_lease_increments_the_fencing_token_and_writes_three_columns() {
     let plan = apply_lease_rules(&stored(), &request(), "", 0, now()).unwrap();
     assert_eq!(
         plan.set_clause,
         "writer_fencing_token=13297, \
-         writer_lease_expires_at='2026-10-10 06:03:00.000000', \
-         updated_at='2026-10-10 05:58:00.000000'"
+         writer_lease_expires_at='2026-10-10 06:03:00', \
+         updated_at='2026-10-10 05:58:00'"
     );
     assert_eq!(plan.row_id, 307);
 }
@@ -61,8 +70,8 @@ fn active_lease_for_the_same_client_writes_only_the_audit_columns() {
     let plan = apply_lease_rules(&stored, &request(), "", 0, now()).unwrap();
     assert_eq!(
         plan.set_clause,
-        "writer_lease_expires_at='2026-10-10 06:03:00.000000', \
-         updated_at='2026-10-10 05:58:00.000000'"
+        "writer_lease_expires_at='2026-10-10 06:03:00', \
+         updated_at='2026-10-10 05:58:00'"
     );
 }
 
@@ -79,8 +88,8 @@ fn changed_client_and_title_are_written_in_mapper_order() {
         "title='new', \
          writer_client_id='electron-716693d1-7392-4770-9212-bfc8bb04e2ea', \
          writer_fencing_token=13297, \
-         writer_lease_expires_at='2026-10-10 06:03:00.000000', \
-         updated_at='2026-10-10 05:58:00.000000'"
+         writer_lease_expires_at='2026-10-10 06:03:00', \
+         updated_at='2026-10-10 05:58:00'"
     );
 }
 
@@ -118,8 +127,8 @@ fn min_parent_sequence_limits_the_requested_fork_point() {
     assert_eq!(
         plan.set_clause,
         "writer_fencing_token=13297, \
-         writer_lease_expires_at='2026-10-10 06:03:00.000000', \
-         updated_at='2026-10-10 05:58:00.000000'"
+         writer_lease_expires_at='2026-10-10 06:03:00', \
+         updated_at='2026-10-10 05:58:00'"
     );
 }
 
@@ -174,6 +183,8 @@ fn response_renders_camel_case_with_the_source_field_order() {
         fencing_token: 13297,
         expires_at: "2026-10-10T06:03:00.056044".to_string(),
         current_sequence: 0,
+        portable_turn_format: PORTABLE_FORMAT,
+        portable_preview: false,
     })
     .unwrap();
     assert_eq!(body["transcriptId"], "runtime-255518794");
@@ -181,6 +192,8 @@ fn response_renders_camel_case_with_the_source_field_order() {
     assert_eq!(body["fencingToken"], 13297);
     assert_eq!(body["expiresAt"], "2026-10-10T06:03:00.056044");
     assert_eq!(body["currentSequence"], 0);
+    assert_eq!(body["portableTurnFormat"], "history-turn.v1.json.aes256gcm");
+    assert_eq!(body["portablePreview"], false);
 }
 
 #[test]
@@ -276,6 +289,8 @@ fn lease_body() -> TranscriptLeaseResponse {
         fencing_token: 13296,
         expires_at: "2026-11-11T05:03:18.000000".to_string(),
         current_sequence: 7,
+        portable_turn_format: PORTABLE_FORMAT,
+        portable_preview: false,
     }
 }
 
@@ -333,7 +348,7 @@ fn rendered_lease_response_keeps_the_model_bytes() {
     assert_eq!(rendered.status(), StatusCode::OK);
     assert_eq!(
         String::from_utf8_lossy(response_bytes(&rendered)).as_ref(),
-        "{\"transcriptId\":\"runtime-645857292\",\"clientId\":\"b51d310d-0c53-4d7d-86c6-5d5b0e0f2ea1\",\"fencingToken\":13296,\"expiresAt\":\"2026-11-11T05:03:18.000000\",\"currentSequence\":7}"
+        "{\"transcriptId\":\"runtime-645857292\",\"clientId\":\"b51d310d-0c53-4d7d-86c6-5d5b0e0f2ea1\",\"fencingToken\":13296,\"expiresAt\":\"2026-11-11T05:03:18.000000\",\"currentSequence\":7,\"portableTurnFormat\":\"history-turn.v1.json.aes256gcm\",\"portablePreview\":false}"
     );
 }
 
@@ -348,4 +363,146 @@ fn snake_case_fork_is_preserved_and_alias_wins() {
     assert_eq!(request.ttl_seconds, 120);
     assert_eq!(request.parent_transcript_id.as_deref(), Some("parent"));
     assert_eq!(request.forked_at_sequence, Some(2));
+}
+
+#[test]
+fn renewal_registers_put_and_validates_the_fencing_token_path() {
+    const PUT: u16 = 1 << 6;
+    assert!(
+        crate::registered_routes()
+            .iter()
+            .any(|(path, methods)| *path
+                == "/api/wework-transcripts/:transcript_id/lease/:fencing_token"
+                && methods & PUT != 0)
+    );
+    assert_eq!(parse_fencing_token("19").unwrap(), 19);
+    let err = parse_fencing_token("invalid").unwrap_err();
+    assert_eq!(err.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        err.body_json()["errors"][0]["loc"],
+        json!(["path", "fencing_token"])
+    );
+}
+
+async fn renewal_database() -> wegent_backend_test_support::mysql_rows::MysqlRows {
+    use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Sql};
+    MysqlRows::start_results_with_text_updates(|sql| {
+        if sql.contains("FROM users") {
+            let row = vec![
+                ("users_id", Sql::I32(7)),
+                ("users_user_name", Sql::Text("writer".into())),
+                ("users_password_hash", Sql::Text(String::new())),
+                ("users_email", Sql::Null),
+                ("users_git_info", Sql::Text("{}".into())),
+                ("users_is_active", Sql::I8(1)),
+                ("users_role", Sql::Text("user".into())),
+                ("users_auth_source", Sql::Text("local".into())),
+                ("users_preferences", Sql::Text("{}".into())),
+                ("users_created_at", Sql::DateTime),
+                ("users_updated_at", Sql::DateTime),
+            ];
+            return (row.clone(), vec![row]);
+        }
+        if sql.ends_with("FOR UPDATE") {
+            assert!(sql.contains("wework_transcripts.user_id = 7"));
+            let schema = vec![
+                ("wework_transcripts_id", Sql::I64(12)),
+                (
+                    "wework_transcripts_writer_client_id",
+                    Sql::Text("client".into()),
+                ),
+                ("wework_transcripts_writer_fencing_token", Sql::I64(19)),
+                ("wework_transcripts_writer_lease_expires_at", Sql::DateTime),
+            ];
+            if sql.contains("'missing'") {
+                return (schema, vec![]);
+            }
+            let mut row = schema.clone();
+            let expiry = if sql.contains("'expired'") {
+                "1970-01-01 00:00:00"
+            } else {
+                "9999-01-01 00:00:00"
+            };
+            row[3].1 = Sql::Text(expiry.into());
+            return (schema, vec![row]);
+        }
+        if sql.starts_with("UPDATE ") {
+            return (vec![], vec![]);
+        }
+        assert_eq!(sql, text_protocol::transcript_refresh_text_statement(12));
+        let row = vec![
+            ("transcript_id", Sql::Text("doc".into())),
+            ("writer_client_id", Sql::Text("client".into())),
+            ("writer_fencing_token", Sql::I64(19)),
+            ("writer_lease_expires_at", Sql::DateTime),
+            ("current_sequence", Sql::I64(5)),
+        ];
+        (row.clone(), vec![row])
+    })
+    .await
+}
+
+#[tokio::test]
+async fn renewal_updates_only_expiry_and_audit_then_refreshes() {
+    let db = renewal_database().await;
+    let before = Utc::now().naive_utc();
+    let body = json!({
+        "clientId": "client",
+        "ttlSeconds": 120,
+        "title": "unchanged",
+        "parentTranscriptId": "ignored"
+    });
+    let reply = renew_lease_impl(&db.mysql, "writer", "doc", "19", &body)
+        .await
+        .unwrap();
+    let after = Utc::now().naive_utc();
+    assert_eq!(reply.fencing_token, 19);
+    assert_eq!(reply.current_sequence, 5);
+    assert_eq!(reply.transcript_id, "doc");
+    let queries = db.queries();
+    assert_eq!(queries.len(), 4);
+    assert!(queries[0].contains("FROM users"));
+    assert!(queries[1].ends_with("LIMIT 1 FOR UPDATE"));
+    let sql = queries[2]
+        .strip_prefix("UPDATE wework_transcripts SET writer_lease_expires_at='")
+        .unwrap()
+        .strip_suffix("' WHERE wework_transcripts.id = 12")
+        .unwrap();
+    let (expiry, updated) = sql.split_once("', updated_at='").unwrap();
+    let parse = |value: &str| NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f").unwrap();
+    let start = parse(expiry) - chrono::Duration::seconds(120);
+    assert!(
+        start >= before - chrono::Duration::microseconds(1)
+            && start <= parse(updated)
+            && parse(updated) <= after
+    );
+    let commands = db.requests();
+    let commit = commands.iter().position(|r| r.sql == "COMMIT").unwrap();
+    assert_eq!(commands[commit - 1].sql, queries[2]);
+    assert!(commands[commit + 1..].iter().any(|r| r.sql == queries[3]));
+}
+
+#[tokio::test]
+async fn renewal_rejects_missing_stale_or_expired_leases_without_writing() {
+    let db = renewal_database().await;
+    for (id, client, token, expected) in [
+        ("missing", "client", "19", StatusCode::NOT_FOUND),
+        ("doc", "other", "19", StatusCode::CONFLICT),
+        ("doc", "client", "18", StatusCode::CONFLICT),
+        ("expired", "client", "19", StatusCode::CONFLICT),
+    ] {
+        let error = renew_lease_impl(&db.mysql, "writer", id, token, &json!({"clientId":client}))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.status(), expected);
+        if expected == StatusCode::CONFLICT {
+            assert_eq!(error.body_json()["detail"]["code"], "lease_invalid");
+        }
+    }
+    assert!(
+        db.queries()
+            .iter()
+            .all(|sql| sql.contains("FROM users") || sql.ends_with("FOR UPDATE"))
+    );
 }

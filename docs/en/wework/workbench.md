@@ -221,6 +221,10 @@ For one project, open **Collaboration → select project → board**, then selec
 
 <a id="notification-controls"></a>
 
+Open **Title bar bell → Stand-in alerts** to see assistant messages and Issue results. An unread assignment counts only under Collaboration. Once the assignment is read, new assistant results count under Stand-in alerts. Turning off Task updates leaves Stand-in alerts unchanged.
+
+Under **Notification settings → Stand-in alerts**, you can control in-app and system notifications separately. Turning off in-app notifications marks existing assistant results as read. Turning them back on keeps results received while muted out of the unread count.
+
 Open **titlebar bell → Notification center**, not the obsolete account-area away-reminder bubble.
 
 | Action         | Steps and limits                                                                                                                                                                        |
@@ -258,6 +262,8 @@ When a split pane has limited height, an idle composer automatically collapses t
 Open the project menu in the composer to search by project name, path or device. Use the local device label to find projects on this computer. Check the folder and device when names match. Expand a project with multiple device workspaces to see its options.
 
 Click the magnifying glass in the sidebar to search conversations. Use the arrow keys to select a result and press Enter to open it. Esc clears any search text first. Press Esc again to close the dialog, or use the close button.
+
+Inside a task or assistant conversation, press `⌘F` (macOS) or `Ctrl+F` (Windows and Linux) to open in-conversation find across current and historical messages. While the find bar is open, move between matches with `Enter` / `Shift+Enter` or `⌘G` / `Shift+⌘G` (`Ctrl+G` / `Shift+Ctrl+G` or `F3` / `Shift+F3` on Windows and Linux), and press `Esc` to close. When the right-side built-in browser is open, `⌘F` / `Ctrl+F` follows the active surface: it opens browser find when focus is inside the browser or when the browser is expanded full-width, and switches back to conversation find when focus returns to the conversation without showing both find bars at once.
 
 The new-task page uses compact suggestion buttons to help choose a task direction. Selecting a direction reveals more specific prompts. Selecting a prompt writes it into the composer, where it can still be edited before sending.
 

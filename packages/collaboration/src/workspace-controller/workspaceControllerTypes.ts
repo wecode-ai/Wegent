@@ -128,6 +128,7 @@ export interface CollaborationWorkspaceControllerCommands {
   refreshSelectedIssue(): Promise<void>
   refreshProjectAgents(projectId: string, roster?: CollaborationAgent[]): Promise<void>
   replaceProject(project: CollaborationProject): void
+  mergeIssues(issues: CollaborationIssue[]): void
   appendIssue(issue: CollaborationIssue): void
   replaceIssue(issue: CollaborationIssue): void
   replaceComments(issueId: string, comments: CollaborationComment[]): void
@@ -209,6 +210,7 @@ export type CollaborationWorkspaceControllerAction =
     }
   | { type: 'remove-project'; projectId: string }
   | { type: 'replace-issues'; issues: CollaborationIssue[] }
+  | { type: 'merge-issues'; projectId:string; issues:CollaborationIssue[] }
   | { type: 'append-issue'; issue: CollaborationIssue }
   | {
       type: 'replace-issue'

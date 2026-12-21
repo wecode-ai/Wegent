@@ -3,7 +3,9 @@ import { pollWorkbenchPresentation } from '@/desktop/workbenchWindowActivity'
 import {
   canUseEmbeddedBrowser,
   consumeEmbeddedBrowserLabelTransfer,
+  listenEmbeddedBrowserAnnotationState,
   setEmbeddedBrowserAnnotationOriginalView,
+  setEmbeddedBrowserFindOpen,
   EMBEDDED_BROWSER_DEBUG_PANEL_VISIBILITY_EVENT,
   EMBEDDED_BROWSER_OCCLUSION_EVENT,
   type EmbeddedBrowserOcclusionChange,
@@ -21,7 +23,10 @@ import { createBrowserViewport } from './workspaceBrowserViewport'
 import { createBrowserViewportObserver } from './workspaceBrowserViewportObserver'
 import { createBrowserAnnotations } from './workspaceBrowserAnnotations'
 import { createBrowserActions } from './workspaceBrowserActions'
-import { observeBrowserNativeEvents } from './workspaceBrowserNativeEvents'
+import {
+  observeBrowserFindRequests,
+  observeBrowserNativeEvents,
+} from './workspaceBrowserNativeEvents'
 import { readRightWorkspacePanelLayoutRect } from './rightWorkspacePanelGeometry'
 import {
   browserOcclusionReducer,
@@ -54,14 +59,22 @@ export function createWorkspaceBrowserSession(
   let observationGeneration = 0
   let scheduled = false
   let previousState: BrowserSessionState | null = null
+  let previousFindEnabled = false
+  let previousFindHost: string | null = null
   let previousOptions: BrowserSessionOptions | null = null
   let registeredVisibleLabel: string | null = null
-  let observedAgentLabel: string | null = null
+  let stopFindRequests: (() => void) | null = null
+  let observedTabLabel: string | null = null
   let stopAgentState: (() => void) | null = null
-  const syncAgentStateObservation = (label: string | null) => {
-    if (observedAgentLabel === label) return
+  let stopAnnotationState: (() => void) | null = null
+  const syncTabStateObservation = (label: string | null) => {
+    if (observedTabLabel === label) return
     stopAgentState?.()
-    observedAgentLabel = label
+    stopAnnotationState?.()
+    observedTabLabel = label
+    stopAnnotationState = label
+      ? listenEmbeddedBrowserAnnotationState(label, model.actions.applyAnnotationState)
+      : null
     stopAgentState = label
       ? browserAgentApprovalSource.subscribeAgentState(label, event =>
           model.set('agentState', event)
@@ -70,6 +83,8 @@ export function createWorkspaceBrowserSession(
   }
   const syncVisibleBrowserLabel = (nextLabel: string | null) => {
     if (registeredVisibleLabel === nextLabel) return
+    stopFindRequests?.()
+    stopFindRequests = nextLabel ? observeBrowserFindRequests(model) : null
     if (registeredVisibleLabel) {
       browserAgentApprovalSource.unregisterVisibleBrowserLabel(registeredVisibleLabel)
     }
@@ -173,10 +188,13 @@ export function createWorkspaceBrowserSession(
     get canUsePageFind() {
       return Boolean(model.activePageUrl) && !model.internalExtensionPage
     },
+    scheduleReconciliation,
     set(key, update) {
       if (!model.observed) return
       const value = typeof update === 'function' ? update(state[key]) : update
       if (Object.is(state[key], value)) return
+      // Invalidate pending guest replies immediately, before the next debounced search.
+      if (key === 'findQuery' || key === 'pageUrl') model.runtime.findRequestSequence += 1
       state = { ...state, [key]: value }
       for (const listener of listeners) listener()
       scheduleReconciliation()
@@ -227,6 +245,11 @@ export function createWorkspaceBrowserSession(
   function reconcileSession() {
     const before = previousState
     const configuration = previousOptions
+    const pageChanged = !before || (before.pageUrl ?? before.currentUrl) !== model.activePageUrl
+    const findEnabled = pageChanged ? model.canUsePageFind : previousFindEnabled
+    if (state.findOpen && (!options.active || !findEnabled)) {
+      model.actions.closeFindBar()
+    }
     previousState = state
     previousOptions = options
     const activeChanged = configuration?.active !== options.active
@@ -255,8 +278,25 @@ export function createWorkspaceBrowserSession(
         state.agentState?.status === 'running' || Boolean(state.agentCursor?.visible)
       )
     }
+    const findHost = model.runtime.nativeBrowserOpen ? model.runtime.nativeLabel : null
+    if (
+      model.runtime.nativeBrowserOpen &&
+      (findHost !== previousFindHost ||
+        configuration?.label !== options.label ||
+        previousFindEnabled !== findEnabled ||
+        before?.findOpen !== state.findOpen)
+    ) {
+      void setEmbeddedBrowserFindOpen(state.findOpen, options.label, findEnabled).catch(error =>
+        console.error('Failed to synchronize browser find state:', error)
+      )
+    }
+    previousFindHost = findHost
+    previousFindEnabled = findEnabled
     if (activeChanged) {
       model.runtime.pageStateRequestGeneration += 1
+      // Visibility changes do not move focus; only real focus/pointer
+      // interaction or full-width expansion hands Cmd/Ctrl+F to the browser.
+      model.runtime.findFocusOwned = false
       if (options.active && model.runtime.nativeLabel)
         model.actions.reconcileDownloadSnapshot(model.runtime.nativeLabel)
       if (!options.active) {
@@ -384,7 +424,7 @@ export function createWorkspaceBrowserSession(
 
   function stopObservation() {
     syncVisibleBrowserLabel(null)
-    syncAgentStateObservation(null)
+    syncTabStateObservation(null)
     stopEvents?.()
     stopEvents = null
     releaseViewportObservation()
@@ -491,7 +531,7 @@ export function createWorkspaceBrowserSession(
           }
           observeViewport(options.label)
           // Restore the shared approval before hiding the floating notice.
-          syncAgentStateObservation(options.label)
+          syncTabStateObservation(options.label)
           syncVisibleBrowserLabel(options.active ? options.label : null)
           scheduleReconciliation()
           return () => {

@@ -24,19 +24,9 @@ pub use crate::flexible_auth_error::AuthError;
 /// API key prefix (`app.core.auth_utils.API_KEY_PREFIX`).
 const API_KEY_PREFIX: &str = "wg-";
 
-/// Task-token JWT claims (`app.services.auth.task_token.verify_task_token`).
-/// All source claim fields are kept to mirror the token contract.
-#[allow(dead_code)]
-#[derive(Debug, Deserialize)]
-struct TaskTokenClaims {
-    /// `type` must equal `task_token`.
-    #[serde(rename = "type")]
-    token_type: Option<String>,
-    task_id: Option<i64>,
-    subtask_id: Option<i64>,
-    user_id: Option<i32>,
-    user_name: Option<String>,
-}
+mod scoped;
+use scoped::TaskTokenClaims;
+pub use scoped::{ExecutionScope, ScopedUser};
 
 /// `users` row used by authentication.
 ///
@@ -219,7 +209,12 @@ impl brz_http_server::Authenticator<FlexibleUser> for crate::auth::AppAuthentica
 /// The key type and active flag are checked in SQL. The key id is used
 /// to update last_used_at after verifying the owner.
 const API_KEY_COLUMNS: &str = "api_keys.id AS api_keys_id, \
-     api_keys.user_id AS api_keys_user_id, api_keys.expires_at AS api_keys_expires_at";
+     api_keys.user_id AS api_keys_user_id, api_keys.key_hash AS api_keys_key_hash, \
+     api_keys.key_prefix AS api_keys_key_prefix, api_keys.name AS api_keys_name, \
+     api_keys.key_type AS api_keys_key_type, api_keys.description AS api_keys_description, \
+     api_keys.expires_at AS api_keys_expires_at, api_keys.last_used_at AS api_keys_last_used_at, \
+     api_keys.is_active AS api_keys_is_active, api_keys.created_at AS api_keys_created_at, \
+     api_keys.updated_at AS api_keys_updated_at";
 
 /// `users` columns as `db.query(User).filter(User.id == id)` renders them.
 const USER_LABELED_COLUMNS: &str = "users.id AS users_id, \
@@ -259,7 +254,7 @@ fn find_api_key_text_query(key_hash: &str) -> String {
 
 /// `db.query(User).filter(User.id == user_id).first()`: the labeled entity
 /// read with the identity key inlined.
-fn user_by_id_text_query(user_id: i32) -> String {
+pub fn user_by_id_text_query(user_id: i32) -> String {
     format!("SELECT {USER_LABELED_COLUMNS} \nFROM users \nWHERE users.id = {user_id} \n LIMIT 1")
 }
 
@@ -278,10 +273,33 @@ fn last_used_at_update_text_query(api_key_id: i32, now: &str) -> String {
     )
 }
 
+/// Wework endpoints accept only a personal key, even after flexible authentication.
+pub async fn wework_api_user(
+    mysql: &impl brz_mysql::Mysql,
+    x_api_key: Option<&str>,
+    authorization: Option<&str>,
+) -> Result<UserRow, crate::http_compat::FastApiError> {
+    use crate::http_compat::FastApiError;
+    let bearer = authorization
+        .and_then(|value| value.trim().split_once(char::is_whitespace))
+        .filter(|(kind, _)| kind.eq_ignore_ascii_case("bearer"))
+        .map(|(_, token)| token.trim());
+    let reject = || FastApiError::unauthorized("A valid personal Wegent API key is required");
+    let key = x_api_key
+        .into_iter()
+        .chain(bearer)
+        .find(|v| v.starts_with("wg-"))
+        .ok_or_else(reject)?;
+    verify_api_key(mysql, key)
+        .await
+        .map_err(|_| FastApiError::internal())?
+        .ok_or_else(reject)
+}
+
 /// `verify_api_key`: active, unexpired, personal key owned by an active user.
 ///
 /// Update last_used_at and recheck the owner after the write commits.
-pub(crate) async fn verify_api_key<M>(
+pub async fn verify_api_key<M>(
     mysql: &M,
     api_key: &str,
 ) -> Result<Option<UserRow>, brz_mysql::MysqlError>
@@ -336,7 +354,7 @@ where
 {
     use brz_mysql::MysqlTransaction as _;
 
-    let Some(user) = resolve_api_key(mysql, api_key, update_last_used_at).await? else {
+    let Some((user, key_id)) = resolve_api_key(mysql, api_key, update_last_used_at).await? else {
         return Ok(None);
     };
     if !update_last_used_at {
@@ -344,6 +362,18 @@ where
     }
     let refreshed: Option<UserRow> = mysql
         .with_transaction(async |transaction| {
+            // Python reads api_key_record.name before user.user_name after commit.
+            let key: Option<ApiKeyEntityRow> = transaction
+                .fetch_optional(
+                    format!(
+                        "SELECT {API_KEY_COLUMNS} \nFROM api_keys \nWHERE api_keys.id = {key_id}"
+                    ),
+                    (),
+                )
+                .await?;
+            if key.is_none() {
+                return Ok(None);
+            }
             transaction
                 .fetch_optional(reload_user_text_query(user.id), ())
                 .await
@@ -357,7 +387,7 @@ async fn resolve_api_key<M>(
     mysql: &M,
     api_key: &str,
     update_last_used_at: bool,
-) -> Result<Option<UserRow>, brz_mysql::MysqlError>
+) -> Result<Option<(UserRow, i32)>, brz_mysql::MysqlError>
 where
     M: brz_mysql::Mysql,
 {
@@ -388,7 +418,7 @@ where
             })
             .await?;
     }
-    Ok(Some(user))
+    Ok(Some((user, record.id)))
 }
 
 /// Defer the owner recheck to the handler's request transaction.
@@ -401,7 +431,7 @@ where
 {
     Ok(resolve_api_key(mysql, api_key, true)
         .await?
-        .map(|user| user.id))
+        .map(|(user, _)| user.id))
 }
 
 /// Complete a [`TransactionFlexibleUser`] on the handler's request
@@ -626,11 +656,7 @@ where
 }
 
 fn task_principal(config: &AuthConfig, token: &str) -> Option<i32> {
-    let claims = decode_with_keys::<TaskTokenClaims>(config, token)?;
-    if claims.token_type.as_deref() != Some("task_token") {
-        return None;
-    }
-    claims.user_id
+    TaskTokenClaims::verified(config, token).map(|claims| claims.user_id)
 }
 
 /// `verify_task_token` fallback: `type=task_token` JWT resolving a user id.
@@ -638,18 +664,18 @@ async fn verify_task_token_user<M>(
     config: &AuthConfig,
     mysql: &M,
     token: &str,
-) -> Result<Option<UserRow>, brz_mysql::MysqlError>
+) -> Result<Option<ScopedUser>, brz_mysql::MysqlError>
 where
     M: brz_mysql::Mysql,
 {
-    let Some(user_id) = task_principal(config, token) else {
+    let Some(claims) = TaskTokenClaims::verified(config, token) else {
         return Ok(None);
     };
     let user: Option<UserRow> = mysql
-        .fetch_optional(crate::user_reader::USER_BY_ID_QUERY, (user_id,))
+        .fetch_optional(crate::user_reader::USER_BY_ID_QUERY, (claims.user_id,))
         .await?;
     Ok(match user {
-        Some(user) if user.is_active != 0 => Some(user),
+        Some(user) if user.is_active != 0 => Some(ScopedUser(user, claims.scope())),
         _ => None,
     })
 }
@@ -664,6 +690,16 @@ where
     M: brz_mysql::Mysql,
     H: crate::headers::Headers,
 {
+    get_scoped_user(config, mysql, headers)
+        .await
+        .map(|user| user.0)
+}
+
+async fn get_scoped_user<M: brz_mysql::Mysql, H: crate::headers::Headers>(
+    config: &AuthConfig,
+    mysql: &M,
+    headers: &H,
+) -> Result<ScopedUser, AuthError> {
     let x_api_key = headers
         .header("x-api-key")
         .map(str::trim)
@@ -674,7 +710,7 @@ where
     // Priority 1: X-API-Key header.
     if let Some(api_key) = x_api_key.filter(|key| is_api_key(key)) {
         return match verify_api_key(mysql, &api_key).await {
-            Ok(Some(user)) => Ok(user),
+            Ok(Some(user)) => Ok(ScopedUser(user, ExecutionScope::Personal)),
             Ok(None) => Err(AuthError::invalid_api_key()),
             Err(error) => Err(AuthError::dependency(error)),
         };
@@ -684,13 +720,13 @@ where
     if !token.is_empty() {
         if is_api_key(&token) {
             return match verify_api_key(mysql, &token).await {
-                Ok(Some(user)) => Ok(user),
+                Ok(Some(user)) => Ok(ScopedUser(user, ExecutionScope::Personal)),
                 Ok(None) => Err(AuthError::invalid_api_key()),
                 Err(error) => Err(AuthError::dependency(error)),
             };
         }
         match verify_jwt_token_with_db(config, mysql, &token).await {
-            Ok(Some(user)) => return Ok(user),
+            Ok(Some(user)) => return Ok(ScopedUser(user, ExecutionScope::Personal)),
             Ok(None) => {}
             Err(error) => return Err(AuthError::dependency(error)),
         }
@@ -745,14 +781,11 @@ mod tests {
     }
 
     #[test]
-    fn api_key_lookup_projects_only_authentication_and_bookkeeping_fields() {
+    fn api_key_lookup_reads_the_source_entity() {
         let sql = find_api_key_text_query("abc123");
         assert!(!sql.contains('?'), "{sql}");
-        assert_eq!(
-            sql.split_once("FROM api_keys").unwrap().0.trim(),
-            "SELECT api_keys.id AS api_keys_id, api_keys.user_id AS api_keys_user_id, \
-             api_keys.expires_at AS api_keys_expires_at"
-        );
+        assert!(sql.starts_with("SELECT api_keys.id AS api_keys_id,"));
+        assert!(sql.contains("api_keys.updated_at AS api_keys_updated_at \nFROM api_keys"));
         assert!(
             sql.contains(
                 "WHERE api_keys.key_hash = 'abc123' AND api_keys.key_type = 'personal' \

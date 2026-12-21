@@ -534,3 +534,34 @@ async fn the_recovery_read_is_prepared_against_the_shard_first() {
     .await
     .expect("the recovery read should be prepared within the test timeout");
 }
+
+#[tokio::test]
+async fn detached_device_chat_checks_only_the_assistant_binding() {
+    let fixture = recovery_fixture(json!({})).await;
+    let app = crate::app_test_support::app(fixture.mysql.clone());
+    let mut request = ExecutionRequest {
+        task_id: 100,
+        subtask_id: 101,
+        bot: json!([{"shell_type": "Codex"}]),
+        ..ExecutionRequest::default()
+    };
+    super::verify_device_chat_binding(&app, &request)
+        .await
+        .unwrap();
+    let queries = fixture.queries();
+    assert_eq!(queries.len(), 1);
+    assert!(queries[0].contains("FROM subtasks"));
+    assert!(!queries[0].contains("subtask_contexts"));
+    request.task_id = 102;
+    assert!(
+        super::verify_device_chat_binding(&app, &request)
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.queries().len(), 2);
+    request.fork_runtime = Some(json!({"workspaceArchive":{"storageKey":"archive"}}));
+    super::verify_device_chat_binding(&app, &request)
+        .await
+        .unwrap();
+    assert_eq!(fixture.queries().len(), 2);
+}

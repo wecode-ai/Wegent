@@ -35,14 +35,7 @@ impl OidcCallbackHandler for DefaultOidcCallbackHandler {
         state: &crate::state::AppState,
         query: CallbackQuery,
     ) -> Result<brz_http_server::Redirect, crate::http_compat::FastApiError> {
-        callback_response_with_state(
-            &state.oidc_config,
-            &state.oidc,
-            Some(&state.auth),
-            Some(&state.mysql),
-            query,
-        )
-        .await
+        callback_response_with_state(&state.oidc_config, &state.oidc, Some(state), query).await
     }
 }
 
@@ -60,8 +53,7 @@ pub struct CallbackQuery {
 struct OidcParts<'a> {
     oidc_config: &'a OidcConfig,
     oidc: &'a OidcService,
-    auth: Option<&'a crate::config::AuthConfig>,
-    mysql: Option<&'a brz_mysql::MysqlService>,
+    state: Option<&'a crate::state::AppState>,
 }
 
 /// Decoded `state` JWT payload (`oidc_login` in `app/api/endpoints/oidc.py`).
@@ -94,25 +86,23 @@ pub async fn callback_response(
     oidc: &OidcService,
     query: CallbackQuery,
 ) -> Result<brz_http_server::Redirect, crate::http_compat::FastApiError> {
-    callback_response_with_state(config, oidc, None, None, query).await
+    callback_response_with_state(config, oidc, None, query).await
 }
 
 /// Callback entry point with the application dependencies needed by the
 /// successful login path. The smaller [`callback_response`] helper remains
 /// available for provider failure tests and embedders that only need the
 /// redirect contract.
-pub async fn callback_response_with_state(
+async fn callback_response_with_state(
     config: &OidcConfig,
     oidc: &OidcService,
-    auth: Option<&crate::config::AuthConfig>,
-    mysql: Option<&brz_mysql::MysqlService>,
+    state: Option<&crate::state::AppState>,
     query: CallbackQuery,
 ) -> Result<brz_http_server::Redirect, crate::http_compat::FastApiError> {
     let app = OidcParts {
         oidc_config: config,
         oidc,
-        auth,
-        mysql,
+        state,
     };
     let app = &app;
     // FastAPI validates every required query parameter before the handler
@@ -135,7 +125,7 @@ pub async fn callback_response_with_state(
                 })
             })
             .collect::<Vec<_>>();
-        return Err(crate::http_compat::FastApiError::validation(detail));
+        return Err(crate::http_compat::FastApiError::request_validation(detail));
     }
     let code = query
         .code
@@ -216,10 +206,7 @@ fn decode_state(app: &OidcParts, state: &str) -> Result<StateClaims, String> {
     )
     .map_err(|error| error.to_string())?
     .claims;
-    let nonce = claims
-        .nonce
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "missing nonce".to_string())?;
+    let nonce = claims.nonce.ok_or_else(|| "missing nonce".to_string())?;
     let exp = claims.exp.ok_or_else(|| "missing exp".to_string())?;
     let redirect = claims.redirect;
     let frontend_base_path = claims.frontend_base_path;
@@ -305,90 +292,48 @@ async fn exchange_and_login(
         .ok_or_else(|| {
             ExchangeError::AuthenticationFailed("Missing user identifier in ID Token".into())
         })?;
-    let email = user_data
-        .get("email")
-        .or_else(|| user_data.get("preferred_username"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|value| !value.is_empty())
+    let email = ["email", "preferred_username"]
+        .into_iter()
+        .filter_map(|key| user_data.get(key)?.as_str())
+        .find(|value| !value.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| format!("{subject}@unknown.email"));
-    let user_name = email
-        .split('@')
-        .next()
-        .filter(|value| !value.is_empty())
-        .unwrap_or(subject);
-    let (Some(auth), Some(mysql)) = (app.auth, app.mysql) else {
+    let user_name = email.split_once('@').map_or(subject, |(local, _)| local);
+    let Some(state) = app.state else {
         return Err(ExchangeError::AuthenticationFailed(
             "OIDC database state unavailable".into(),
         ));
     };
-    let user_id = upsert_oidc_user(mysql, user_name, &email)
-        .await
-        .map_err(ExchangeError::AuthenticationFailed)?;
-    wegent_identity::access_token::create_access_token(auth, user_name, user_id)
-        .map_err(|_| ExchangeError::AuthenticationFailed("Unable to create access token".into()))
-}
-
-#[derive(brz_mysql::FromMysqlRow)]
-struct OidcUserRow {
-    id: i32,
-    email: Option<String>,
-    auth_source: String,
-    is_active: i8,
-}
-
-async fn upsert_oidc_user(
-    mysql: &brz_mysql::MysqlService,
-    user_name: &str,
-    email: &str,
-) -> Result<i32, String> {
-    let existing: Option<OidcUserRow> = mysql
-        .fetch_optional(
-            "SELECT id, email, auth_source, is_active FROM users WHERE user_name = ? LIMIT 1",
-            (user_name,),
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-    if let Some(user) = existing {
-        if user.is_active == 0 {
-            return Err("User not active".into());
-        }
-        if user.email.as_deref() != Some(email) || user.auth_source == "unknown" {
-            mysql
-                .execute(
-                    "UPDATE users SET email = ?, auth_source = 'oidc' WHERE id = ?",
-                    (email, user.id),
-                )
-                .await
-                .map_err(|error| error.to_string())?;
-        }
-        return Ok(user.id);
-    }
-    let password = bcrypt::hash(
-        format!(
-            "oidc:{}:{}",
-            user_name,
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ),
-        bcrypt::DEFAULT_COST,
+    let employee_id = crate::oidc_cli_callback::clean_string(user_data.get("userid"));
+    let user = crate::oidc_cli_callback::users::resolve_user(
+        &state.mysql,
+        user_name,
+        &email,
+        employee_id.as_deref(),
     )
-    .map_err(|error| error.to_string())?;
-    mysql
-        .execute(
-            "INSERT INTO users (user_name, password_hash, email, git_info, is_active, `role`, auth_source, preferences) VALUES (?, ?, ?, ?, 1, 'user', 'oidc', '{}')",
-            (user_name, password, email, "[]"),
+    .await
+    .map_err(ExchangeError::AuthenticationFailed)?;
+    if user.created {
+        wegent_onboarding::new_user_resources::apply(
+            &state.onboarding,
+            state.seed_tasks.as_ref(),
+            i64::from(user.id),
         )
-        .await
-        .map_err(|error| error.to_string())?;
-    let created: OidcUserRow = mysql
-        .fetch_optional(
-            "SELECT id, email, auth_source, is_active FROM users WHERE user_name = ? LIMIT 1",
-            (user_name,),
-        )
-        .await
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| "OIDC user insert did not return a user".to_string())?;
-    Ok(created.id)
+        .await;
+    }
+    if !user.is_active {
+        return Err(ExchangeError::AuthenticationFailed(
+            "User not active".into(),
+        ));
+    }
+    let issued = chrono::Utc::now();
+    wegent_identity::access_token::create_access_token_at(
+        &state.auth,
+        &user.user_name,
+        user.id,
+        issued,
+    )
+    .map_err(|_| ExchangeError::AuthenticationFailed("Unable to create access token".into()))
 }
 
 /// Source `_normalize_frontend_base_path` (identical in both modules).
@@ -646,6 +591,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn empty_nonce_reaches_exchange_but_absent_nonce_fails_state_validation() {
+        let app = app_with("test-key", TEST_FRONTEND_URL);
+        for (payload, expected) in [
+            (
+                json!({"nonce": "", "iat": 0, "exp": 4_102_444_800_i64}),
+                502,
+            ),
+            (json!({"iat": 0, "exp": 4_102_444_800_i64}), 302),
+        ] {
+            let state = sign_state(&payload);
+            let raw = callback(&app, &format!("code=c&state={state}")).await;
+            assert_eq!(status_of(&raw), expected);
+        }
+    }
+
+    #[tokio::test]
     async fn error_query_redirects_to_frontend() {
         let app = app_with("test-key", TEST_FRONTEND_URL);
         let raw = callback(&app, "code=c&state=x&error=access_denied").await;
@@ -702,7 +663,7 @@ mod tests {
         assert_eq!(status_of(&raw), 422);
         assert_eq!(
             body_of(&raw),
-            r#"{"detail":[{"type":"missing","loc":["query","state"],"msg":"Field required","input":null}]}"#
+            r#"{"error_code":422,"detail":"Request parameter validation failed","errors":[{"type":"missing","loc":["query","state"],"msg":"Field required","input":null}]}"#
         );
     }
 
@@ -716,7 +677,7 @@ mod tests {
         assert_eq!(status_of(&raw), 422);
         assert_eq!(
             body_of(&raw),
-            r#"{"detail":[{"type":"missing","loc":["query","code"],"msg":"Field required","input":null},{"type":"missing","loc":["query","state"],"msg":"Field required","input":null}]}"#
+            r#"{"error_code":422,"detail":"Request parameter validation failed","errors":[{"type":"missing","loc":["query","code"],"msg":"Field required","input":null},{"type":"missing","loc":["query","state"],"msg":"Field required","input":null}]}"#
         );
     }
 

@@ -300,9 +300,22 @@ pub(super) async fn sync_latest_device_capabilities(
     user_id: i64,
     device_id: &str,
 ) -> Result<SyncResult, FastApiError> {
+    sync_latest_on_route(state, user_id, device_id, false).await
+}
+
+pub(super) async fn sync_latest_on_route(
+    state: &PluginState,
+    user_id: i64,
+    device_id: &str,
+    persisted: bool,
+) -> Result<SyncResult, FastApiError> {
     // Reuse the protocol route read to pin the snapshot to its owned Device.
     // Runtime aliases can differ from the canonical name before the first receipt.
-    let (versioned, binding) = match resolve_online_route(state, user_id, device_id).await? {
+    let (versioned, binding) = match if persisted {
+        super::online_route::resolve_persisted_route(state, user_id, device_id).await?
+    } else {
+        resolve_online_route(state, user_id, device_id).await?
+    } {
         OnlineRouteResolution::Ready(route) => (
             supports_plugin_sync_v2(route.online.get("runtime_features")),
             Some(route.binding),
@@ -312,12 +325,15 @@ pub(super) async fn sync_latest_device_capabilities(
     let snapshot_device_id = binding
         .as_ref()
         .map_or(device_id, |binding| binding.canonical_id());
+    let mut keys = super::desired_capabilities::PackageKeys::default();
     let mut payload = load_capabilities_payload(
         state,
         user_id,
         snapshot_device_id,
         versioned,
         binding.as_ref(),
+        persisted,
+        &mut keys,
     )
     .await
     .map_err(|error| {
@@ -326,7 +342,13 @@ pub(super) async fn sync_latest_device_capabilities(
     })?;
     let mut last: Option<SyncResult> = None;
     for _attempt in 1..=DESIRED_STATE_SYNC_ATTEMPTS {
-        let result = sync_device_payload(
+        keys.on_dispatch(device_id, &mut payload)
+            .await
+            .map_err(|error| {
+                log_build_error(user_id, &error);
+                FastApiError::unhandled()
+            })?;
+        let result = sync_routed_payload(
             state,
             user_id,
             device_id,
@@ -334,6 +356,7 @@ pub(super) async fn sync_latest_device_capabilities(
             None,
             SYNC_TIMEOUT_SECONDS,
             binding.as_ref(),
+            persisted,
         )
         .await?;
         if !result.acknowledged {
@@ -345,6 +368,8 @@ pub(super) async fn sync_latest_device_capabilities(
             snapshot_device_id,
             versioned,
             binding.as_ref(),
+            persisted,
+            &mut keys,
         )
         .await
         {
@@ -392,9 +417,20 @@ async fn load_capabilities_payload(
     device_id: &str,
     versioned: bool,
     binding: Option<&crate::device_identity::DeviceBinding>,
+    persisted: bool,
+    keys: &mut super::desired_capabilities::PackageKeys,
 ) -> Result<Value, BuildError> {
     if versioned {
         load_versioned_registration_payload(state, user_id, device_id, true, true, binding).await
+    } else if persisted {
+        super::desired_capabilities::build_persisted(
+            &mut &state.mysql,
+            user_id,
+            device_id,
+            binding,
+            keys,
+        )
+        .await
     } else {
         super::desired_capabilities::build_desired_capabilities_on(
             &mut &state.mysql,
@@ -422,10 +458,38 @@ pub(crate) async fn sync_device_payload(
     timeout: std::time::Duration,
     expected_binding: Option<&crate::device_identity::DeviceBinding>,
 ) -> Result<SyncResult, FastApiError> {
+    sync_routed_payload(
+        state,
+        user_id,
+        device_id,
+        payload,
+        live_socket_id,
+        timeout,
+        expected_binding,
+        payload["scope"] == "plugin_delta",
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn sync_routed_payload(
+    state: &PluginState,
+    user_id: i64,
+    device_id: &str,
+    payload: &Value,
+    live_socket_id: Option<&str>,
+    timeout: std::time::Duration,
+    expected_binding: Option<&crate::device_identity::DeviceBinding>,
+    persisted: bool,
+) -> Result<SyncResult, FastApiError> {
     // `snapshot = payload if "plugins" in payload else None`: the versioned
     // recorder needs the dispatched desired state for every outcome.
     let snapshot = payload.get("plugins").is_some().then(|| payload.clone());
-    let resolution = resolve_online_route(state, user_id, device_id).await?;
+    let resolution = if persisted {
+        super::online_route::resolve_persisted_route(state, user_id, device_id).await?
+    } else {
+        resolve_online_route(state, user_id, device_id).await?
+    };
     let route = match resolution {
         OnlineRouteResolution::Ready(route) => route,
         OnlineRouteResolution::Unavailable(reason) => {
@@ -530,10 +594,8 @@ pub(crate) async fn sync_device_payload(
     // `call_capability_sync`: the acknowledgement is awaited while a 1-second
     // route check watches for a reconnect, and a confirmed reconnect
     // re-dispatches the same payload under the total deadline.
-    let outcome = await_acknowledgement(
-        state, user_id, device_id, &route, call, timeout, &dispatch, versioned,
-    )
-    .await;
+    let outcome =
+        await_acknowledgement(state, user_id, &route, call, timeout, &dispatch, versioned).await;
     match outcome {
         Ok(args) => {
             let ack = ack_argument(&args);
@@ -654,6 +716,7 @@ where
             installed,
             &mut identity_map,
             &mut flush,
+            InstallIntent::Reconcile,
         )
         .await?;
     }
@@ -683,17 +746,45 @@ use sync_device_reconcile::reconciliation_failure_detail;
 
 #[path = "sync_device_flush.rs"]
 mod sync_device_flush;
-use sync_device_flush::*;
 #[cfg(test)]
-use sync_device_flush::{flush_timestamp, pending_row_times};
+use sync_device_flush::pending_row_times;
+use sync_device_flush::*;
 
 #[path = "sync_device_writes.rs"]
 mod sync_device_writes;
 #[cfg(test)]
-use sync_device_writes::group_preparation_installations;
+use sync_device_writes::{
+    MAX_CONCURRENT_INSTALLATION_WRITES, group_preparation_installations,
+    run_bounded_installation_writes,
+};
 pub(super) use sync_device_writes::{
     prepare_bound_device_plugins_until, prepare_device_plugins_until, record_sync_result_until,
 };
+
+#[derive(Clone, Copy)]
+enum InstallIntent {
+    Reconcile,
+    Prepare { reset_failures: bool },
+}
+
+impl InstallIntent {
+    fn resets_attempts(self, row: &PluginDeviceInstallationRow, release: i64) -> bool {
+        self.reinstalling(row, release)
+            || row.desired_release_id != release
+            || matches!(
+                self,
+                Self::Prepare {
+                    reset_failures: true
+                }
+            )
+    }
+
+    fn reinstalling(self, row: &PluginDeviceInstallationRow, release: i64) -> bool {
+        matches!(self, Self::Prepare { .. })
+            && (row.state == "uninstalling"
+                || (row.state == "failed" && row.actual_release_id == release))
+    }
+}
 
 /// Source `_ensure_desired_install_pending`. Returns 1 when a new row is
 /// materialized or an existing row is (re)queued, 0 otherwise. The dirty fields
@@ -707,6 +798,7 @@ async fn ensure_desired_install_pending<Q>(
     installed: &DesiredInstalledKind,
     identity_map: &mut Vec<PluginDeviceInstallationRow>,
     flush: &mut PendingFlush,
+    intent: InstallIntent,
 ) -> MysqlResult<usize>
 where
     Q: MysqlQuery,
@@ -717,25 +809,21 @@ where
     let row: Option<PluginDeviceInstallationRow> = session
         .fetch_optional(DEVICE_ROW_QUERY, (installed.id, device_id))
         .await?;
+    // Both db.add and assigning the existing desired release trigger the
+    // before_flush lease check, even if no column actually changes.
+    flush.assigned = true;
     let Some(row) = row else {
         // `db.add(...)`: the INSERT reaches MySQL only at the flush.
-        flush.assigned = true;
         flush.inserts.push(DesiredInsert {
             installed_kind_id: installed.id,
             user_id,
             device_id: device_id.to_string(),
             release_id,
-            now: Local::now().naive_local(),
         });
         return Ok(1);
     };
 
-    // The row is already in the session's identity map (materialized by the
-    // read); locate it so the flush orders its UPDATE by the
-    // identity-map position rather than the visit order.
-    // Assigning `desired_release_id` marks the ORM object dirty even when the
-    // value is unchanged, so the flush boundary exists regardless of `assigns`.
-    flush.assigned = true;
+    // Keep a stable reference to the row for primary-key ordered flush.
     let index = match identity_map.iter().position(|known| known.id == row.id) {
         Some(index) => index,
         None => {
@@ -747,10 +835,9 @@ where
     let mut assigns: Vec<String> = Vec::new();
     if desired_changed {
         assigns.push(format!("desired_release_id={release_id}"));
-        if row.attempt_count != 0 {
-            assigns.push("attempt_count=0".to_string());
-        }
     }
+    let reinstalling = intent.reinstalling(&row, release_id);
+    let reset_attempts = intent.resets_attempts(&row, release_id) && row.attempt_count != 0;
     let queued = row.state == "pending"
         && row.error_code.is_empty()
         && row.error_message.is_empty()
@@ -758,34 +845,46 @@ where
     let preserved_source = row.state == "source"
         && !desired_changed
         && super::personal_source::owned_install(session, user_id, &installed.json).await?;
-    let terminal = (row.state == "installed" && row.actual_release_id == release_id)
-        || preserved_source
-        || row.state == "uninstalling"
-        || auto_update_blocked(&row, release_id)
-        || queued;
-    if terminal {
-        if !assigns.is_empty() {
-            flush.updates.push((index, assigns));
+    let terminal = if matches!(intent, InstallIntent::Prepare { .. }) {
+        preserved_source
+            || (!reinstalling && row.actual_release_id == release_id)
+            || (!reset_attempts && auto_update_blocked(&row, release_id))
+    } else {
+        (row.state == "installed" && row.actual_release_id == release_id)
+            || preserved_source
+            || row.state == "uninstalling"
+            || auto_update_blocked(&row, release_id)
+            || queued
+    };
+    // Emit changed columns in PluginDeviceInstallation mapper order.
+    if !terminal {
+        if row.state != "pending" {
+            assigns.push("state='pending'".to_string());
         }
-        return Ok(0);
+        if !row.error_code.is_empty() {
+            assigns.push("error_code=''".to_string());
+        }
+        if !row.error_message.is_empty() {
+            assigns.push("error_message=''".to_string());
+        }
     }
-    if row.state != "pending" {
-        assigns.push("state='pending'".to_string());
-    }
-    if !row.error_code.is_empty() {
-        assigns.push("error_code=''".to_string());
-    }
-    if !row.error_message.is_empty() {
-        assigns.push("error_message=''".to_string());
+    if reset_attempts {
+        assigns.push("attempt_count=0".to_string());
     }
     if !assigns.is_empty() {
         flush.updates.push((index, assigns));
+    }
+    if terminal {
+        return Ok(0);
     }
     Ok(1)
 }
 
 /// Source `PluginDeviceInstallationService._auto_update_blocked`.
-fn auto_update_blocked(row: &PluginDeviceInstallationRow, desired_release_id: i64) -> bool {
+pub(super) fn auto_update_blocked(
+    row: &PluginDeviceInstallationRow,
+    desired_release_id: i64,
+) -> bool {
     row.state == "failed"
         && row.attempt_count >= AUTO_UPDATE_FAILURE_LIMIT
         && row.actual_release_id != 0
@@ -807,3 +906,68 @@ mod tests;
 #[cfg(test)]
 #[path = "sync_device_guard_tests.rs"]
 mod guard_tests;
+
+/// Re-read the owner and release under one installation lease after device enumeration.
+pub(super) async fn prepare_broadcast(
+    state: &PluginState,
+    user: i64,
+    id: i64,
+    release: i64,
+    targets: &[String],
+) -> MysqlResult<()> {
+    prepare_installation_on_devices(state, user, id, release, targets, true).await
+}
+
+pub(super) async fn prepare_installation_on_devices(
+    state: &PluginState,
+    user: i64,
+    id: i64,
+    release: i64,
+    targets: &[String],
+    reset_failures: bool,
+) -> MysqlResult<()> {
+    use super::write_coordination::{coordination_error, installed_write_name};
+    use crate::plugins_marketplace::db::{InstalledKindRow, KIND_COLUMNS};
+    // Keep the lease alive until the transaction commits or rolls back.
+    let mut acquired = None;
+    let result = state.mysql.with_transaction_options(
+        MysqlTransactionOptions::default().with_isolation_level(MysqlIsolationLevel::ReadCommitted),
+        async |tx| {
+            let name = installed_write_name(tx, user, id).await?;
+            let lease = &*acquired.insert(PluginWriteLease::acquire_names(
+                state.redis.as_ref(), user, vec![name.clone()]
+            ).await?.for_installations(vec![id]));
+            let revisions = lease.read_plugin_revisions(tx).await?;
+            if installed_write_name(tx,user,id).await? != name {
+                return Err(coordination_error("plugin_write_conflict"));
+            }
+            let mut session = &mut *tx;
+            let read = format!("SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.id = {id} AND kinds.user_id = {user} AND kinds.kind = 'InstalledPlugin' AND kinds.namespace = 'default' AND kinds.is_active = true LIMIT 1");
+            let row: Option<InstalledKindRow> = session.fetch_optional(read,()).await?;
+            let Some(row) = row else { return Ok(()) };
+            if row.name != name || row.json.0.to_value()["spec"]["releaseId"] != release {
+                return Ok(());
+            }
+            let mut rows = wegent_plugin_store::reconcile_plugin_device_rows_for_installs_on::<_,PluginDeviceInstallationRow>(&mut session,user,Some(lease),Some(&[id])).await?;
+            let index = wegent_plugin_store::plugin_device_snapshot(&mut session,user).await?;
+            let mut seen = std::collections::HashSet::new();
+            let desired = DesiredInstalledKind{id,json:row.json.0.to_value()};
+            let mut flush = PendingFlush::default();
+            for target in targets {
+                let device = index.resolve_persisted_shared(user,target);
+                if device.is_empty() || !seen.insert(device.clone()) { continue; }
+                if super::builtin_cloud::marked_row(&row).is_some() && !index.is_cloud_shared(user,&device) { continue; }
+                ensure_desired_install_pending(&mut session,user,&device,&desired,&mut rows,&mut flush,InstallIntent::Prepare { reset_failures }).await?;
+            }
+            flush.flush_with_guard(&mut session,&rows,Some(lease)).await?;
+            let [revision] = revisions.as_slice() else {
+                return Err(coordination_error("plugin_write_conflict"));
+            };
+            lease.commit_plugin_revision(tx,revision).await
+        },
+    ).await;
+    if let Some(lease) = acquired {
+        lease.release().await;
+    }
+    result
+}

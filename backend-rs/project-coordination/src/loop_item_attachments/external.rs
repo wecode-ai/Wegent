@@ -33,27 +33,29 @@ use crate::board_snapshot::external_provider::{
     resolve_provider_config,
 };
 use crate::board_snapshot::repository::{BoardSnapshotRepository, ProjectRow};
+use crate::loop_item_pages::PageIssue;
+use crate::loop_item_pages::projection::selected_issue_response;
+use crate::loop_tasks::auth::FlexibleUser;
 use crate::loop_tasks::http_error::HttpError;
 use crate::loop_tasks::loop_repository::{LoopItemRepository, has_permission};
 
 use super::response::AttachmentResponse;
 
-/// `SECURITY_PREFIX` (`app.services.loop_items.external_provider`).
-const SECURITY_PREFIX: &str = "wegent:security:";
 /// `CREATOR_PREFIX` (`app.services.loop_items.external_provider`).
 const CREATOR_PREFIX: &str = "wegent:creator:";
-/// `ASSIGNEE_PREFIX` (`app.services.loop_items.external_provider`).
-const ASSIGNEE_PREFIX: &str = "wegent:assignee:";
 
 /// `list_attachments` for an external (`KEY-number`) item.
 pub(super) async fn list_external_attachments(
     state: &ProjectState,
     item_id: &str,
-    project: &ProjectRow,
-    user_id: i32,
+    user: &FlexibleUser,
 ) -> Result<Vec<AttachmentResponse>, HttpError> {
+    // `list_attachments`'s own `_resolve_project`. The caller already ran
+    // `is_external_item` (`_find_project`) before branching here, so the
+    // source resolves the project a second time.
+    let project = resolve_external_project(&state.mysql, item_id).await?;
     // `_resolve_project` re-derives the item number from the project key.
-    let number = item_number(project, item_id).ok_or_else(HttpError::todo_not_found)?;
+    let number = item_number(&project, item_id).ok_or_else(HttpError::todo_not_found)?;
 
     // `if project.task_provider != "gitlab": 409`.
     if project.task_provider() != "gitlab" {
@@ -64,49 +66,80 @@ pub(super) async fn list_external_attachments(
     }
 
     // `self.get(db, item_id, user_id)`.
-    let access_project = require_external_access(state, item_id, project, user_id).await?;
+    require_external_access(state, item_id, user).await?;
 
     // `_gitlab_attachments(project, item_id, self._get_issue(project, number))`.
-    let issue = get_issue(state, &access_project, number).await?;
+    let issue = get_issue(state, &project, number).await?;
     gitlab_attachments(item_id, &issue)
 }
 
-/// `ExternalLoopItemProvider.get(db, item_id, user_id)`: the Viewer role
-/// check, the provider issue fetch, and the `can_view_item` gate. Returns the
-/// access-checked project row for the caller's own provider reply.
+/// `_resolve_project`: `_find_project`, mapping an unresolved id to the
+/// source's `404 "TODO not found"`.
+async fn resolve_external_project(
+    mysql: &impl brz_mysql::Mysql,
+    item_id: &str,
+) -> Result<ProjectRow, HttpError> {
+    LoopItemRepository::new(mysql)
+        .find_external_project(item_id)
+        .await
+        .map_err(HttpError::internal)?
+        .ok_or_else(HttpError::todo_not_found)
+}
+
+/// `ExternalLoopItemProvider.get(db, item_id, user_id)`: `_visible_issue` —
+/// `_resolve_project`, the Viewer role check, the provider issue fetch, the
+/// full `_response` projection (execution overlay and badges), and the
+/// `can_view_detail` 404 gate.
 async fn require_external_access(
     state: &ProjectState,
     item_id: &str,
-    project: &ProjectRow,
-    user_id: i32,
-) -> Result<ProjectRow, HttpError> {
-    // `require_cloud_project_role(db, project.id, user_id, Viewer)`.
+    user: &FlexibleUser,
+) -> Result<(), HttpError> {
+    // `_visible_issue`'s `_resolve_project`.
+    let project = resolve_external_project(&state.mysql, item_id).await?;
+    let number = item_number(&project, item_id).ok_or_else(HttpError::todo_not_found)?;
     let project_id: i64 = project
         .id
         .parse()
         .map_err(|_| HttpError::cloud_project_not_found())?;
+
+    // `require_cloud_project_role(db, project.id, user_id, Viewer)`.
     let access = BoardSnapshotRepository::new(&state.mysql)
-        .require_cloud_project_role(project_id, user_id)
+        .require_cloud_project_role(project_id, user.id)
         .await
         .map_err(HttpError::internal)?
         .ok_or_else(HttpError::cloud_project_not_found)?;
+    // A caller below `Viewer` (RestrictedAnalyst) is `403 "Insufficient
+    // permission"`, exactly as the local item access path reports it.
+    if !has_permission(&access.role, "Viewer") {
+        return Err(HttpError::insufficient_permission());
+    }
 
-    // `_get_issue(project, number)` plus the `can_view_detail` view gate.
-    let number = item_number(project, item_id).ok_or_else(HttpError::todo_not_found)?;
-    let issue = get_issue(state, &access.project, number).await?;
-    if !can_view_item(
-        state,
-        &access.project,
+    // `_get_issue(project, number)` with the project resolved by
+    // `_resolve_project`.
+    let value = get_issue(state, &project, number).await?;
+    let issue: PageIssue = serde_json::from_value(value).map_err(|error| {
+        tracing::error!(%error, "provider issue body is not an object");
+        HttpError::internal_detail()
+    })?;
+
+    // `_response(db, project, issue, access, user_id)` with the source
+    // defaults: the base visibility projection (including `is_related_item`),
+    // the newest run overlay, and the badge lookup.
+    let response = selected_issue_response(
+        &state.mysql,
+        &project,
         &access.role,
+        user.id,
+        &user.user_name,
         &issue,
-        item_id,
-        user_id,
     )
-    .await?
-    {
+    .await
+    .map_err(HttpError::internal)?;
+    if !response.can_view_detail() {
         return Err(HttpError::todo_not_found());
     }
-    Ok(access.project)
+    Ok(())
 }
 
 /// `LoopItemAttachmentProviderRouter.content`'s external branch:
@@ -119,28 +152,26 @@ async fn require_external_access(
 /// last path segment (`url.rstrip("/").rsplit("/", 1)[-1] or "attachment"`).
 pub(super) async fn attachment_content(
     state: &ProjectState,
+    http: &brz_http::RequestHttp<'_>,
     attachment_id: &str,
-    user_id: i32,
+    user: &FlexibleUser,
 ) -> Result<(Vec<u8>, String, String), HttpError> {
     let (item_id, url) = decode_attachment_id(attachment_id)?;
-    let project = LoopItemRepository::new(&state.mysql)
-        .find_external_project(&item_id)
-        .await
-        .map_err(HttpError::internal)?
-        .ok_or_else(HttpError::todo_not_found)?;
-    require_external_access(state, &item_id, &project, user_id).await?;
+    // `attachment_content`'s `_resolve_project`. `self.get` below resolves the
+    // same project again; the first result is only an existence check.
+    resolve_external_project(&state.mysql, &item_id).await?;
+    require_external_access(state, &item_id, user).await?;
 
-    let content = crate::delivery_storage::read_object(
-        &state.attachment_http,
-        &external_attachment_key(attachment_id),
-    )
-    .await
-    .map_err(|_| {
-        HttpError::new(
-            StatusCode::NOT_FOUND,
-            "Provider attachment is not available in unified storage",
-        )
-    })?;
+    let key = external_attachment_key(attachment_id);
+    crate::delivery_storage::bucket_init_checkpoint(|| key.as_str()).await;
+    let content = crate::delivery_storage::read_object(http, &key)
+        .await
+        .map_err(|_| {
+            HttpError::new(
+                StatusCode::NOT_FOUND,
+                "Provider attachment is not available in unified storage",
+            )
+        })?;
     Ok((
         content,
         "application/octet-stream".to_string(),
@@ -280,41 +311,6 @@ fn url_encode_path(value: &str) -> String {
     out
 }
 
-/// `_base_response`'s `can_view` gate (the subset that governs
-/// `self.get`'s 404): maintainers always pass; otherwise the issue is visible
-/// when its effective security is `open`, or when the caller is its creator,
-/// the assigned user, or otherwise related.
-async fn can_view_item(
-    state: &ProjectState,
-    project: &ProjectRow,
-    role: &str,
-    issue: &Value,
-    item_id: &str,
-    user_id: i32,
-) -> Result<bool, HttpError> {
-    if has_permission(role, "Maintainer") {
-        return Ok(true);
-    }
-    let labels = labels(issue);
-    let security = security_level(&labels, project);
-    if security == "open" {
-        return Ok(true);
-    }
-    if creator_id(&labels) == user_id {
-        return Ok(true);
-    }
-    if let Some(assignee) = assignee_from_labels(&labels)
-        && assignee.kind == "user"
-        && assignee.id.parse::<i32>().ok() == Some(user_id)
-    {
-        return Ok(true);
-    }
-    LoopItemRepository::new(&state.mysql)
-        .is_related_item(item_id, user_id)
-        .await
-        .map_err(HttpError::internal)
-}
-
 /// `_labels(issue)`: the provider label names.
 fn labels(issue: &Value) -> Vec<String> {
     issue
@@ -339,19 +335,6 @@ fn labels(issue: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// `_security_level(labels, project)`: the `wegent:security:` label value when
-/// it is a known level, otherwise the project default.
-fn security_level(labels: &[String], project: &ProjectRow) -> String {
-    let value = labels
-        .iter()
-        .find_map(|label| label.strip_prefix(SECURITY_PREFIX));
-    match value {
-        Some("open") => "open".to_string(),
-        Some("related") => "related".to_string(),
-        _ => project.default_issue_security().to_string(),
-    }
-}
-
 /// `_creator_id(labels)`: the `wegent:creator:` label's numeric id, else `0`.
 fn creator_id(labels: &[String]) -> i32 {
     labels
@@ -360,30 +343,6 @@ fn creator_id(labels: &[String]) -> i32 {
         .and_then(|rest| rest.split(':').next())
         .and_then(|raw| raw.parse::<i32>().ok())
         .unwrap_or(0)
-}
-
-/// One `wegent:assignee:` label.
-struct Assignee {
-    kind: String,
-    id: String,
-}
-
-/// `_assignee_from_labels(labels)`.
-fn assignee_from_labels(labels: &[String]) -> Option<Assignee> {
-    let rest = labels
-        .iter()
-        .find_map(|label| label.strip_prefix(ASSIGNEE_PREFIX))?;
-    let parts: Vec<&str> = rest.splitn(3, ':').collect();
-    if parts.len() < 2
-        || !matches!(parts[0], "user" | "agent" | "team" | "group")
-        || parts[1].is_empty()
-    {
-        return None;
-    }
-    Some(Assignee {
-        kind: parts[0].to_string(),
-        id: parts[1].to_string(),
-    })
 }
 
 /// `_gitlab_attachments`: project every attachment marker in the issue
@@ -395,11 +354,13 @@ fn gitlab_attachments(item_id: &str, issue: &Value) -> Result<Vec<AttachmentResp
         .and_then(Value::as_str)
         .unwrap_or("");
     let labels = labels(issue);
-    let created_at = issue
-        .get("updated_at")
-        .and_then(Value::as_str)
-        .or_else(|| issue.get("created_at").and_then(Value::as_str))
-        .map(str::to_string)
+    // LoopItemAttachmentResponse validates provider timestamps as datetime,
+    // just like the parent issue. Preserve the offset and render microseconds.
+    let created_at = ["updated_at", "created_at"]
+        .into_iter()
+        .filter_map(|key| issue.get(key)?.as_str())
+        .find(|value| !value.is_empty())
+        .map(crate::loop_item_pages::projection::datetime_reformat)
         .unwrap_or_else(python_iso_now);
     let creator = creator_id(&labels);
 
@@ -658,12 +619,42 @@ mod tests {
             project_key: Some("WEWORKPROJ".to_string()),
             name: None,
             description: None,
-            created_by_user_id: 6177,
             status: "active".to_string(),
             version: 1,
             created_at: None,
             updated_at: None,
             metadata: Some(Json(metadata)),
+        }
+    }
+
+    #[test]
+    fn gitlab_attachment_datetimes_follow_the_issue_response_format() {
+        let id = format!("gitlab-{}", base64_url_no_pad("TEST-1\n/uploads/a.png"));
+        let markdown = format!("![shot](/uploads/a.png)\n<!-- wegent-attachment:{id} -->");
+        for (updated, expected) in [
+            (
+                "2026-09-04T07:23:14.123+08:00",
+                "2026-09-04T07:23:14.123000+08:00",
+            ),
+            ("", "2026-08-01T10:00:00+08:00"),
+        ] {
+            let issue = serde_json::json!({
+                "updated_at": updated,
+                "created_at": "2026-08-01T10:00:00.000+08:00",
+                "description": markdown,
+                "labels": ["wegent:creator:7:user"],
+            });
+            let attachments = gitlab_attachments("TEST-1", &issue).unwrap();
+            assert_eq!(
+                serde_json::to_value(attachments).unwrap(),
+                serde_json::json!([{
+                    "id": id, "loop_item_id": "TEST-1", "display_name": "shot",
+                    "content_type": "image/*", "size_bytes": 0,
+                    "sha256": hex_sha256("/uploads/a.png"), "created_by_user_id": 7,
+                    "created_at": expected, "markdown": markdown,
+                    "markdown_url": format!("wegent://attachments/{id}"),
+                }])
+            );
         }
     }
 
@@ -718,25 +709,57 @@ mod tests {
     }
 
     #[test]
-    fn security_level_prefers_known_label_value() {
-        let labels = vec!["wegent:security:open".to_string()];
-        assert_eq!(security_level(&labels, &project(Some("related"))), "open");
-        let unknown = vec!["wegent:security:other".to_string()];
-        assert_eq!(
-            security_level(&unknown, &project(Some("related"))),
-            "related"
-        );
+    fn parses_the_creator_label() {
+        let labels = vec!["wegent:creator:52:jiaqi".to_string()];
+        assert_eq!(creator_id(&labels), 52);
     }
 
-    #[test]
-    fn parses_creator_and_assignee_labels() {
-        let labels = vec![
-            "wegent:creator:52:jiaqi".to_string(),
-            "wegent:assignee:user:6177".to_string(),
-        ];
-        assert_eq!(creator_id(&labels), 52);
-        let assignee = assignee_from_labels(&labels).expect("assignee");
-        assert_eq!(assignee.kind, "user");
-        assert_eq!(assignee.id, "6177");
+    /// `_resolve_project` issues one external project lookup and maps an
+    /// unresolved id to the source's `404 "TODO not found"`.
+    #[tokio::test]
+    async fn resolve_external_project_maps_an_unresolved_id_to_404() {
+        let mysql = crate::sql_test_support::KindQueryCapture::default();
+        let error = resolve_external_project(&mysql, "WEWORK-7")
+            .await
+            .expect_err("unresolved project");
+        assert!(format!("{error:?}").contains("TODO not found"));
+        let queries = mysql.queries();
+        assert_eq!(queries.len(), 1);
+        assert!(queries[0].sql.contains(
+            "FROM loop_items WHERE loop_items.project_key = 'WEWORK' \
+                 AND loop_items.resource_type IN ('project')"
+        ));
+    }
+
+    /// `_visible_issue`'s `_response` reads the newest run and then the badge
+    /// rows after the project resolution, matching the recorded external
+    /// attachment accesses (project → `loop_item_executions` → `loop_items`).
+    #[tokio::test]
+    async fn response_reads_the_execution_then_badges_after_the_project() {
+        let mysql = crate::sql_test_support::KindQueryCapture::default();
+        let project = ProjectRow::with_task_provider("gitlab");
+        let issue: PageIssue = serde_json::from_value(serde_json::json!({
+            "iid": 7, "title": "One", "description": "body",
+            "labels": ["wegent:creator:5:owner"]
+        }))
+        .expect("issue");
+        let _ = resolve_external_project(&mysql, "WEWORK-7").await;
+        let view = selected_issue_response(&mysql, &project, "Viewer", 5, "owner", &issue)
+            .await
+            .expect("projection");
+        assert!(view.can_view_detail());
+        let queries = mysql.queries();
+        assert_eq!(queries.len(), 3);
+        assert!(queries[0].sql.contains("loop_items.project_key = 'WEWORK'"));
+        assert!(queries[1].sql.ends_with(
+            "WHERE loop_item_executions.loop_item_id = 'WEWORK-7' \
+             ORDER BY loop_item_executions.id DESC LIMIT 1"
+        ));
+        assert!(queries[2].sql.ends_with(
+            "WHERE loop_items.id IN ('WEWORK-7') \
+             AND loop_items.resource_type IN ('task')"
+        ));
     }
 }
+
+pub(super) mod feedback;

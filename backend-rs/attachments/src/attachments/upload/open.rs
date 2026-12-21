@@ -55,9 +55,9 @@ const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
 
 /// `get_auth_context`'s principal for this endpoint. The handler reads
 /// `current_user.id` only.
-pub struct ApiKeyAuthUser(pub CurrentUser);
+pub struct ApiKeyAuthUser<const REQUIRE_KEY: bool = false>(pub CurrentUser);
 
-impl std::ops::Deref for ApiKeyAuthUser {
+impl<const REQUIRE_KEY: bool> std::ops::Deref for ApiKeyAuthUser<REQUIRE_KEY> {
     type Target = CurrentUser;
 
     fn deref(&self) -> &Self::Target {
@@ -82,21 +82,30 @@ const OPEN_INVALID_USERNAME: &str = "Wegent-Knowledge-Auth-Invalid-Username";
 const OPEN_USER_INACTIVE: &str = "Wegent-Knowledge-Auth-Inactive";
 const OPEN_INVALID_AUTH: &str = "Wegent-Knowledge-Auth-Invalid";
 
-impl brz_http_server::Authenticator<ApiKeyAuthUser> for crate::auth::AppAuthenticator {
+impl<const REQUIRE_KEY: bool> brz_http_server::Authenticator<ApiKeyAuthUser<REQUIRE_KEY>>
+    for crate::auth::AppAuthenticator
+{
     async fn authenticate<'a>(
         &'a self,
         request: brz_http_server::AuthRequest<'a>,
-    ) -> Result<ApiKeyAuthUser, brz_http_server::AuthFailure> {
+    ) -> Result<ApiKeyAuthUser<REQUIRE_KEY>, brz_http_server::AuthFailure> {
         let headers = request_headers(request);
-        wegent_knowledge_access::open_auth::get_auth_context(self.state(), &headers.view())
+        let user = if REQUIRE_KEY {
+            wegent_knowledge_access::open_auth::get_api_key_auth_context(
+                self.state(),
+                &headers.view(),
+            )
             .await
-            .map(ApiKeyAuthUser)
-            .map_err(auth_failure)
+        } else {
+            wegent_knowledge_access::open_auth::get_auth_context(self.state(), &headers.view())
+                .await
+        };
+        user.map(ApiKeyAuthUser).map_err(auth_failure)
     }
 
     fn api_log_id<'a>(
         &'a self,
-        principal: &'a ApiKeyAuthUser,
+        principal: &'a ApiKeyAuthUser<REQUIRE_KEY>,
     ) -> Option<&'a dyn std::fmt::Display> {
         Some(&principal.0.user_name)
     }
@@ -298,10 +307,10 @@ async fn reload_owner(state: &Arc<AttachmentState>, user_id: i64) -> Result<(), 
         .mysql
         .fetch_optional(
             &format!(
-                "SELECT {} \nFROM users \nWHERE users.id = ?",
+                "SELECT {} \nFROM users \nWHERE users.id = {user_id}",
                 crate::user_reader::users_projection()
             ),
-            (user_id,),
+            (),
         )
         .await
         .map_err(dependency_error)?;

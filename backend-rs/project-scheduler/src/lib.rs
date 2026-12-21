@@ -18,8 +18,9 @@ mod incoming;
 mod incoming_hooks;
 
 pub use due::{check, permits_scheduled_run};
-pub use events::AutomationEvent;
-pub use incoming::{pending, process};
+pub use events::{AutomationEvent, entered_processing, event_run_public_id};
+pub use incoming::native::{NativeRecovery, process_native, ready_event_key};
+pub use incoming::{ClaimedEvent, claim_on, pending, process, process_claimed};
 
 pub struct Scheduler<'a> {
     pub mysql: &'a MysqlService,
@@ -42,13 +43,45 @@ pub enum AssignmentTarget {
     Team(i64),
 }
 
+/// Resolved from the same owner-scoped snapshot as the model aliases.
+pub struct ContinuationDevice {
+    pub record_id: i64,
+    pub route: wegent_device_identity::RuntimeRouteIdentity,
+}
+
 pub enum DispatchStatus<'a> {
     Failed(&'a str),
     Skipped(&'a str),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeedbackHandoff {
+    Delivered,
+    Unclassified,
+    Unavailable,
+    Stale,
+}
+
+impl FeedbackHandoff {
+    pub fn status(self) -> &'static str {
+        match self {
+            Self::Delivered => "delivered",
+            Self::Unclassified => "unclassified",
+            Self::Unavailable => "unavailable",
+            Self::Stale => "stale",
+        }
+    }
+}
+
 #[async_trait::async_trait]
 pub trait AutomationHost: Sync {
+    async fn handoff_feedback(
+        &self,
+        event: &AutomationEvent,
+        source_rule: &str,
+        revision: &str,
+    ) -> Result<FeedbackHandoff>;
+
     async fn assign(
         &self,
         project: &Node,
@@ -70,11 +103,29 @@ pub trait AutomationHost: Sync {
 
     async fn finish_dispatch(&self, run_id: &str, status: DispatchStatus<'_>) -> Result<()>;
 
-    async fn continue_task(
+    /// The receipt is already durable and ready for recovery before this hint.
+    fn wake_continuation(&self, receipt_id: String);
+
+    /// Alias hints may only locate a candidate to lock, never authorize a device.
+    async fn device_alias_revision(&self, owner: i64) -> Option<String>;
+    async fn continuation_hint(&self, key: &str) -> Option<String>;
+    async fn remember_continuation(&self, keys: &[String], run: &str, ttl_seconds: i64);
+
+    /// Resolve the execution request and proxy policy without publishing it.
+    async fn prepare_continuation(
         &self,
         binding: &Node,
+        device: &ContinuationDevice,
         prompt: &str,
         selection: Option<&Value>,
+    ) -> Result<Value>;
+
+    /// Publish the prepared payload only after the scheduler revalidates access.
+    async fn send_continuation(
+        &self,
+        binding: &Node,
+        device: &ContinuationDevice,
+        payload: Value,
     ) -> Result<()>;
 }
 

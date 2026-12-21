@@ -113,6 +113,13 @@ export interface RuntimeTaskLaunchBatch {
   reconcile?: (address: RuntimeTaskAddress) => void
 }
 
+type RollbackTaskPreparation = () => void | Promise<void>
+
+export type RuntimeTaskPreparation =
+  | void
+  | RollbackTaskPreparation
+  | { executionDeviceId?: string; rollback: RollbackTaskPreparation }
+
 export interface SendCurrentInputOptions {
   initialMessageSequence?: RuntimeTaskCreateRequest['initialMessageSequence']
   prepareInitialMessageSequence?: (
@@ -141,7 +148,7 @@ export interface SendCurrentInputOptions {
   onRuntimeTaskOptimisticRemoved?: (address: RuntimeTaskAddress) => void
   prepareRuntimeTask?: (
     address: RuntimeTaskAddress
-  ) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>
+  ) => RuntimeTaskPreparation | Promise<RuntimeTaskPreparation>
   additionalContext?: RuntimeAdditionalContext
   cloudProjectId?: string
   origin?: RuntimeTaskCreateRequest['origin']
@@ -398,7 +405,8 @@ export interface WorkbenchContextValue {
   loadRuntimeTranscriptForPane: RuntimeTranscriptLoader
   searchRuntimeTranscriptForPane: (
     address: RuntimeTaskAddress,
-    query: string
+    query: string,
+    options?: { outcomeOnly?: boolean }
   ) => Promise<RuntimeTranscriptSearchResponse>
   subscribeRuntimeTaskStream: (
     address: RuntimeTaskAddress,

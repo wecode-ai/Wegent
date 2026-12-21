@@ -80,10 +80,12 @@ mod request_id_tests {
 }
 
 pub use apps_installed::connection::{ConnectorCredentialError, connected_access_token};
+pub use apps_installed::db::has_connector_history;
+pub use apps_installed::mcp::list_tools_for_transport;
 pub use apps_installed::service::ConnectorApp;
 pub use execution_apps::{
     ConnectorAppAvailability, ExecutionApp, ExecutionApps, connector_app_availability,
-    execution_apps, mcp_endpoint_key,
+    execution_apps, mcp_endpoint_key, subscription_apps,
 };
 
 #[cfg(feature = "test-support")]

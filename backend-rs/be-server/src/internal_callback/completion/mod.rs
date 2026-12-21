@@ -18,6 +18,8 @@
 //! deletion is admitted after commit to the process-owned responses supervisor,
 //! so slow executor-manager HTTP cannot delay delivery or later handlers.
 mod events;
+mod sweep_cleanup;
+pub(crate) use sweep_cleanup::cleanup_inline_execution;
 mod handlers;
 pub(crate) use handlers::subscription::CleanupJob as SubscriptionCleanupJob;
 #[cfg(test)]
@@ -145,6 +147,7 @@ pub(crate) async fn complete_executor_failure<M: Mysql, R: Redis>(
             "FAILED",
             result.as_ref(),
             Some(message),
+            false,
         )
         .await;
     }
@@ -165,6 +168,8 @@ pub(crate) struct Completion<'a, M: Mysql, R: Redis> {
 impl<M: Mysql, R: Redis> Completion<'_, M, R> {
     pub(crate) fn storage(&self) -> CompletionStore<'_, M, R> {
         CompletionStore {
+            dispatch_rejected: false,
+            subscription_stream: false,
             mysql: self.mysql,
             redis: self.redis,
             tables: self.tables,
@@ -194,6 +199,7 @@ pub(crate) async fn resolve_tables(
 /// step that already wrote them. The source only publishes the event once
 /// `_resolve_owner_user_id` produced an owner, so the owner is always known.
 pub(crate) struct TaskCompletedEvent<'a> {
+    pub(crate) dispatch_rejected: bool,
     pub(crate) task_id: i64,
     pub(crate) user_id: i64,
     pub(crate) status: &'a str,
@@ -208,6 +214,64 @@ pub(crate) use wegent_execution_completion::{
 pub(crate) use wegent_task_store::projection::task_column;
 
 pub(crate) use wegent_execution_events::event::terminal_status;
+
+/// Local rejection precedes executor registration. Use the guarded status
+/// update and run completion handlers only when this attempt won the write.
+pub(crate) async fn reject_dispatch<M: Mysql, R: Redis>(
+    ctx: &Completion<'_, M, R>,
+    task_id: i64,
+    subtask_id: i64,
+    message: &str,
+) -> MysqlResult<()> {
+    let storage = CompletionStore {
+        dispatch_rejected: true,
+        ..ctx.storage()
+    };
+    let result = collect_completed_result(
+        &storage,
+        task_id,
+        subtask_id,
+        "FAILED",
+        None,
+        Some(message),
+        None,
+    )
+    .await?;
+    let committed = Box::pin(persist::persist_terminal_transition(
+        &storage,
+        task_id,
+        subtask_id,
+        "FAILED",
+        result.as_ref(),
+        Some(message),
+        None,
+        None,
+        None,
+        None,
+        None,
+    ))
+    .await?;
+    if matches!(committed, Some(persist::Transition::Committed(_))) {
+        let (table, _) = resolve_tables(ctx.app, ctx.tables, task_id).await?;
+        if let Some(user_id) = events::resolve_owner_user_id(ctx.mysql, &table, task_id).await {
+            events::dispatch(
+                ctx,
+                &TaskCompletedEvent {
+                    dispatch_rejected: true,
+                    task_id,
+                    user_id,
+                    subtask_id,
+                    status: "FAILED",
+                    result: result.as_ref(),
+                    error: Some(message),
+                },
+                false,
+            )
+            .await;
+        }
+    }
+    Ok(())
+}
 
 /// A terminal state that was committed and can be delivered to callers.
 pub(crate) struct TerminalCompletion {
@@ -243,6 +307,7 @@ pub(crate) async fn complete_with_delivery<M: Mysql, R: Redis>(
         executor_namespace,
         None,
         Some((delivery, source)),
+        false,
     )
     .await?;
     Ok(result.map(|completion| TerminalCompletion {
@@ -270,6 +335,7 @@ pub(crate) async fn complete_device_timeout<M: Mysql, R: Redis>(
         None,
         Some(attempt),
         None,
+        false,
     )
     .await
     .map(|completion| {
@@ -350,12 +416,13 @@ pub(crate) async fn complete_terminal_event<M: Mysql, R: Redis>(
         executor_namespace,
         None,
         None,
+        false,
     )
     .await
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn finish_terminal_event<M: Mysql, R: Redis>(
+pub(crate) async fn finish_terminal_event<M: Mysql, R: Redis>(
     ctx: &Completion<'_, M, R>,
     task_id: i64,
     subtask_id: i64,
@@ -367,20 +434,19 @@ async fn finish_terminal_event<M: Mysql, R: Redis>(
     executor_namespace: Option<&str>,
     device_attempt: Option<&DeviceAttempt<'_>>,
     delivery: Option<(Delivery<'_>, Option<&Value>)>,
+    subscription_stream: bool,
 ) -> MysqlResult<Option<TerminalCompletion>> {
+    let storage = CompletionStore {
+        subscription_stream,
+        ..ctx.storage()
+    };
     let final_result = collect::collect_completed_result(
-        &ctx.storage(),
-        task_id,
-        subtask_id,
-        status,
-        result,
-        error,
-        error_code,
+        &storage, task_id, subtask_id, status, result, error, error_code,
     )
     .await?;
 
     let committed = Box::pin(persist::persist_terminal_transition(
-        &ctx.storage(),
+        &storage,
         task_id,
         subtask_id,
         status,
@@ -423,6 +489,7 @@ async fn finish_terminal_event<M: Mysql, R: Redis>(
             status,
             final_result.as_ref(),
             error,
+            subscription_stream,
         )
         .await;
     }

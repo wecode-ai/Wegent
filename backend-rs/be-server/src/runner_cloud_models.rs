@@ -40,14 +40,35 @@ impl CloudModelReference {
 }
 
 pub(crate) struct RunnerCloudModels {
+    queue_scan: bool,
     mysql: brz_mysql::MysqlService,
     redis: Option<brz_redis::RedisService>,
     resolvers: crate::permissions::EntityResolvers,
 }
 
+impl wegent_teams::BotPolicyValidator for RunnerCloudModels {
+    fn validate<'a>(
+        &'a self,
+        user: &'a wegent_identity::auth::UserRow,
+        spec: &'a mut Value,
+        runtime: &'a str,
+    ) -> wegent_teams::PolicyCheck<'a> {
+        Box::pin(
+            wegent_project_coordination::cloud_projects::validate_bot_policies(
+                &self.mysql,
+                self,
+                user,
+                spec,
+                runtime,
+            ),
+        )
+    }
+}
+
 impl RunnerCloudModels {
     pub(crate) fn new(app: &AppState) -> Self {
         Self {
+            queue_scan: false,
             mysql: app.mysql.clone(),
             redis: app.redis.clone(),
             resolvers: app.entity_resolvers.clone(),
@@ -90,6 +111,12 @@ impl RunnerCloudModels {
                 Ok(entry)
             })
             .collect::<Result<_, crate::http_compat::FastApiError>>()
+    }
+    pub(crate) fn for_scan(app: &AppState) -> Self {
+        Self {
+            queue_scan: true,
+            ..Self::new(app)
+        }
     }
 
     /// `db.get(User, user_id)`: the labeled `users_<column>` entity read with
@@ -152,21 +179,34 @@ impl wegent_project_coordination::RunnerCloudModels for RunnerCloudModels {
             redis: self.redis.as_ref(),
             entity_resolvers: &resolvers,
         };
-        let (config, _, _) = crate::llm_proxy::resolve_model_config_with_spec(
-            &lookup,
-            user,
-            &reference.name,
-            &reference.model_type,
-            &reference.namespace,
-            reference.resource_user_id,
-            project_model_id.map(|kind_id| {
-                crate::llm_proxy::ModelInterfaceSelection::ProjectOffer {
-                    kind_id,
-                    preferred: None,
-                }
-            }),
-        )
-        .await
+        let config = if self.queue_scan && project_model_id.is_none() {
+            crate::llm_proxy::resolve_queue_model_config(
+                &lookup,
+                user,
+                &reference.name,
+                &reference.model_type,
+                &reference.namespace,
+                reference.resource_user_id,
+            )
+            .await
+        } else {
+            crate::llm_proxy::resolve_model_config_with_spec(
+                &lookup,
+                user,
+                &reference.name,
+                &reference.model_type,
+                &reference.namespace,
+                reference.resource_user_id,
+                project_model_id.map(|kind_id| {
+                    crate::llm_proxy::ModelInterfaceSelection::ProjectOffer {
+                        kind_id,
+                        preferred: None,
+                    }
+                }),
+            )
+            .await
+            .map(|(config, _, _)| config)
+        }
         .map_err(|_| CloudModelDenial::Denied)?;
         crate::llm_proxy::model_config::resolve_llm_proxy_protocol(&reference.name, &config)
             .map_err(|_| CloudModelDenial::Denied)?;

@@ -53,6 +53,10 @@ use brz_mysql::{FromMysqlRow, Mysql, MysqlTransaction};
 use chrono::{NaiveDateTime, Utc};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
+use wegent_task_store::sql_support::{
+    StatementArg::{Int, Str},
+    render_source_text,
+};
 
 use crate::SubscriptionState;
 use crate::auth::{SessionUser, UserRow};
@@ -86,13 +90,13 @@ fn messager_sql() -> String {
     )
 }
 
-/// `db.refresh(subscription)` — SQLAlchemy re-selects the row by primary key
-/// after `expire_on_commit` invalidates the attribute.
-fn refresh_kind_sql() -> String {
-    format!(
-        "SELECT {} \nFROM kinds \nWHERE kinds.id = ?",
-        KindRow::COLUMNS
-    )
+fn binding_revision(document: &Value) -> i64 {
+    let value = &document["_internal"]["notification_channel_binding_revision"];
+    value
+        .as_i64()
+        .or_else(|| value.as_str()?.parse().ok())
+        .unwrap_or_default()
+        .max(0)
 }
 
 /// `db.query(SubscriptionFollow).filter(subscription_id, follower_user_id)
@@ -119,6 +123,35 @@ struct SubscriptionFollowRow {
     id: i32,
     #[mysql(rename = "subscription_follows_config")]
     config: Option<String>,
+}
+
+#[brz_http_server::delete("/api/subscriptions/:subscription_id/follow", group = subscription_follows)]
+async fn unfollow(
+    #[inject(state)] state: &SubscriptionState,
+    subscription_id: i64,
+    #[auth] user: SessionUser,
+) -> Result<Value, FastApiError> {
+    let row: Option<SubscriptionFollowRow> = state
+        .mysql
+        .fetch_optional(FIND_FOLLOW_QUERY, (subscription_id, i64::from(user.id)))
+        .await
+        .map_err(internal_error)?;
+    let row = row.ok_or_else(|| {
+        FastApiError::detail(StatusCode::NOT_FOUND, "Not following this subscription")
+    })?;
+    state
+        .mysql
+        .with_transaction(async |tx| {
+            tx.execute(
+                "DELETE FROM subscription_follows WHERE subscription_follows.id = ?",
+                (row.id,),
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .map_err(internal_error)?;
+    Ok(json!({"message":"Successfully unfollowed subscription"}))
 }
 
 /// `GET /api/subscriptions/{subscription_id}/developer/notification-settings`.
@@ -150,6 +183,7 @@ pub(crate) struct DeveloperNotificationSettingsResponse {
     pub(crate) notification_channel_ids: Vec<i64>,
     pub(crate) available_channels: Vec<NotificationChannelInfo>,
     pub(crate) channel_binding_configs: Vec<ChannelBindingConfig>,
+    pub(crate) channel_binding_revision: i64,
 }
 
 /// `NotificationChannelInfo` in pydantic field order.
@@ -231,6 +265,7 @@ async fn get_settings(
         notification_channel_ids: channel_ids,
         available_channels,
         channel_binding_configs,
+        channel_binding_revision: binding_revision(&subscription.json.0),
     })
 }
 
@@ -249,45 +284,45 @@ async fn update_settings(
         .await
         .map_err(internal_error)?;
 
-    if let UpdateOutcome::BadRequest(message) = outcome {
-        return Err(FastApiError::detail(StatusCode::BAD_REQUEST, message));
-    }
-
-    // Post-commit: the response recomputes the available channels, then renders
-    // the binding configs either from the expired `subscription` (a lazy refresh
-    // by primary key) or a fresh `_get_subscription_for_owner` query.
+    let snapshot = match outcome {
+        UpdateOutcome::BadRequest(message) => {
+            return Err(FastApiError::detail(StatusCode::BAD_REQUEST, message));
+        }
+        UpdateOutcome::Conflict(config, document) => {
+            let revision = binding_revision(&document);
+            return Err(FastApiError::json_body(
+                StatusCode::CONFLICT,
+                json!({"detail":{
+                    "message":"Notification binding settings changed",
+                    "notification_level":config.level,
+                    "notification_channel_ids":config.channel_ids.unwrap_or_default(),
+                    "notification_settings_revision":revision,
+                    "channel_binding_revision":revision,
+                    "channel_binding_configs":subscription_binding_configs(&document)?
+                }}),
+            ));
+        }
+        UpdateOutcome::Saved(document) => document,
+    };
     let available_channels = available_channels(&state.mysql, user_id)
         .await
         .map_err(internal_error)?;
-    let subscription = if request.channel_binding_configs.is_some() {
-        state
-            .mysql
-            .fetch_optional::<_, _, KindRow>(refresh_kind_sql(), (subscription_id,))
-            .await
-            .map_err(internal_error)?
-    } else {
-        state
-            .mysql
-            .fetch_optional::<_, _, KindRow>(find_subscription_sql(), (subscription_id,))
-            .await
-            .map_err(internal_error)?
-    };
-    let channel_binding_configs = subscription
-        .map(|row| subscription_binding_configs(&row.json.0))
-        .transpose()?
-        .unwrap_or_default();
+    let channel_binding_configs = subscription_binding_configs(&snapshot)?;
+    let channel_binding_revision = binding_revision(&snapshot);
 
     Ok(DeveloperNotificationSettingsResponse {
         notification_level: request.notification_level.clone(),
         notification_channel_ids: request.notification_channel_ids.clone().unwrap_or_default(),
         available_channels,
         channel_binding_configs,
+        channel_binding_revision,
     })
 }
 
 /// The observable outcomes of the update transaction.
 enum UpdateOutcome {
-    Saved,
+    Saved(Value),
+    Conflict(FollowConfig, Value),
     /// A source `ValueError` mapped to `HTTPException(400, detail)`.
     BadRequest(&'static str),
 }
@@ -301,7 +336,10 @@ async fn apply_update<T: MysqlTransaction>(
     request: &UpdateRequest,
 ) -> Result<UpdateOutcome, brz_mysql::MysqlError> {
     let subscription: Option<KindRow> = transaction
-        .fetch_optional(find_subscription_sql(), (subscription_id,))
+        .fetch_optional(
+            format!("{} FOR UPDATE", find_subscription_sql()),
+            (subscription_id,),
+        )
         .await?;
     let Some(subscription) = subscription else {
         return Ok(UpdateOutcome::BadRequest("Subscription not found"));
@@ -313,14 +351,21 @@ async fn apply_update<T: MysqlTransaction>(
     }
 
     let follow: Option<SubscriptionFollowRow> = transaction
-        .fetch_optional(FIND_FOLLOW_QUERY, (subscription_id, user_id))
+        .fetch_optional(
+            format!("{FIND_FOLLOW_QUERY} FOR UPDATE"),
+            (subscription_id, user_id),
+        )
         .await?;
 
+    if request.expected_channel_binding_revision != Some(binding_revision(&subscription.json.0)) {
+        let config = parse_follow_config(follow.as_ref().and_then(|row| row.config.as_deref()));
+        return Ok(UpdateOutcome::Conflict(config, subscription.json.0));
+    }
     let config_json = follow_config_json(
         &request.notification_level,
         request.notification_channel_ids.as_deref(),
     );
-    let follow_updated_at = updated_at_bind(now_utc());
+    let follow_updated_at = updated_at_bind(Utc::now().naive_utc());
     match follow {
         Some(follow) => {
             // SQLAlchemy omits unchanged columns; only emit `config` when the
@@ -328,119 +373,66 @@ async fn apply_update<T: MysqlTransaction>(
             if follow.config.as_deref() == Some(config_json.as_str()) {
                 transaction
                     .execute(
-                        "UPDATE subscription_follows SET updated_at=? \
+                        render_source_text(
+                            "UPDATE subscription_follows SET updated_at=? \
                          WHERE subscription_follows.id = ?",
-                        (follow_updated_at, follow.id),
+                            &[Str(follow_updated_at), Int(i64::from(follow.id))],
+                        )?,
+                        (),
                     )
                     .await?;
             } else {
                 transaction
                     .execute(
-                        "UPDATE subscription_follows SET updated_at=?, config=? \
+                        render_source_text(
+                            "UPDATE subscription_follows SET updated_at=?, config=? \
                          WHERE subscription_follows.id = ?",
-                        (follow_updated_at, config_json, follow.id),
+                            &[
+                                Str(follow_updated_at),
+                                Str(config_json),
+                                Int(i64::from(follow.id)),
+                            ],
+                        )?,
+                        (),
                     )
                     .await?;
             }
         }
         None => {
-            let bind = updated_at_bind(now_utc());
+            let created = updated_at_bind(Utc::now().naive_utc());
+            let invited = updated_at_bind(Utc::now().naive_utc());
+            let responded = updated_at_bind(Utc::now().naive_utc());
             transaction
                 .execute(
-                    "INSERT INTO subscription_follows (subscription_id, follower_user_id, \
-                     follow_type, invited_by_user_id, invitation_status, invited_at, responded_at, \
-                     created_at, updated_at, config) \
-                     VALUES (?, ?, 'direct', 0, 'accepted', ?, ?, ?, ?, ?)",
-                    (
+                    insert_follow(
                         subscription_id,
                         user_id,
-                        bind.as_str(),
-                        bind.as_str(),
-                        bind.as_str(),
-                        bind.as_str(),
-                        config_json.as_str(),
-                    ),
+                        [invited, responded, created, follow_updated_at],
+                        config_json,
+                    )?,
+                    (),
                 )
                 .await?;
         }
     }
 
-    if let Some(bindings) = request.channel_binding_configs.as_ref() {
-        update_channel_bindings(transaction, state, user_id, subscription_id, bindings).await?;
-    }
-
-    Ok(UpdateOutcome::Saved)
-}
-
-/// The `if channel_binding_configs is not None:` block: re-read the owned
-/// subscription, merge `_internal.notification_channel_bindings`, and persist
-/// `kinds.json` plus the new timestamp (the `json` column only when changed).
-///
-/// Rewriting the `kinds` row makes it dirty, so SQLAlchemy fires the `Kind`
-/// `after_update` cache event during the flush. Mirror `CachedKindReader`
-/// `on_change` by invalidating the data and personal index keys once the row is
-/// written (the recorded `DEL` after the `UPDATE kinds`).
-async fn update_channel_bindings<T: MysqlTransaction>(
-    transaction: &mut T,
-    state: &SubscriptionState,
-    user_id: i64,
-    subscription_id: i64,
-    bindings: &[BindingInput],
-) -> Result<(), brz_mysql::MysqlError> {
-    let subscription: Option<KindRow> = transaction
-        .fetch_optional(find_subscription_sql(), (subscription_id,))
-        .await?;
-    let Some(subscription) = subscription else {
-        // `_get_subscription_for_owner` raises; the earlier owner check makes
-        // this unreachable for a valid request.
-        return Ok(());
-    };
-    if i64::from(subscription.user_id) != user_id {
-        return Ok(());
-    }
-
-    let mut document = subscription.json.0.clone();
-    let mut internal = document
-        .get("_internal")
-        .filter(|value| value.is_object())
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-
-    let mut binding_map = Map::new();
-    for binding in bindings {
-        binding_map.insert(
-            binding.channel_id.to_string(),
-            json!({
-                "bind_private": binding.bind_private,
-                "bind_group": binding.bind_group,
-                "group_conversation_id": binding.group_conversation_id,
-                "group_name": binding.group_name,
-                "updated_at": iso_now(),
-            }),
-        );
-    }
-    internal["notification_channel_bindings"] = Value::Object(binding_map);
-    document["_internal"] = internal;
-
-    let updated_at = updated_at_bind(now_utc());
-    if document == subscription.json.0 {
-        transaction
-            .execute(
-                "UPDATE kinds SET updated_at=? WHERE kinds.id = ?",
-                (updated_at, subscription_id),
-            )
-            .await?;
-    } else {
-        transaction
-            .execute(
+    let document = updated_bindings(
+        subscription.json.0,
+        request.channel_binding_configs.as_deref(),
+    );
+    transaction
+        .execute(
+            render_source_text(
                 "UPDATE kinds SET json=?, updated_at=? WHERE kinds.id = ?",
-                (python_json_dumps(&document), updated_at, subscription_id),
-            )
-            .await?;
-    }
-
-    // `Kind` `after_update` cache event: the changed row invalidates its data
-    // and owner index keys (`CachedKindReader.on_change`).
+                &[
+                    Str(python_json_dumps(&document)),
+                    Str(updated_at_bind(Utc::now().naive_utc())),
+                    Int(subscription_id),
+                ],
+            )?,
+            (),
+        )
+        .await?;
     invalidate_kind_cache(
         state.redis.as_ref(),
         "Subscription",
@@ -450,7 +442,40 @@ async fn update_channel_bindings<T: MysqlTransaction>(
         &subscription.name,
     )
     .await;
-    Ok(())
+    Ok(UpdateOutcome::Saved(document))
+}
+
+fn updated_bindings(mut document: Value, bindings: Option<&[BindingInput]>) -> Value {
+    let revision = binding_revision(&document).saturating_add(1);
+    let internal = &mut document["_internal"];
+    internal["notification_channel_binding_revision"] = json!(revision);
+    if let Some(bindings) = bindings {
+        let mut binding_map = Map::new();
+        for binding in bindings {
+            let now = Utc::now();
+            binding_map.insert(
+                binding.channel_id.to_string(),
+                json!({
+                    "bind_private": binding.bind_private,
+                    "bind_group": binding.bind_group,
+                    "group_conversation_id": binding.group_conversation_id,
+                    "group_name": binding.group_name,
+                    "updated_at": iso_binding_time(now),
+                }),
+            );
+        }
+        for (channel, binding) in &mut binding_map {
+            if let Some(session) =
+                internal["notification_channel_bindings"][channel]["binding_session_id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+            {
+                binding["binding_session_id"] = json!(session);
+            }
+        }
+        internal["notification_channel_bindings"] = Value::Object(binding_map);
+    }
+    document
 }
 
 /// `get_available_channels`: active global Messager channels annotated with the
@@ -492,6 +517,31 @@ async fn available_channels<M: Mysql>(
         });
     }
     Ok(result)
+}
+
+fn insert_follow(
+    subscription_id: i64,
+    user_id: i64,
+    [invited, responded, created, follow_updated_at]: [String; 4],
+    config_json: String,
+) -> Result<String, brz_mysql::MysqlError> {
+    render_source_text(
+        "INSERT INTO subscription_follows (subscription_id, follower_user_id, \
+                     follow_type, invited_by_user_id, invitation_status, invited_at, responded_at, \
+                     created_at, updated_at, config) \
+                     VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?)",
+        &[
+            Int(subscription_id),
+            Int(user_id),
+            Str("direct".into()),
+            Str("accepted".into()),
+            Str(invited),
+            Str(responded),
+            Str(created),
+            Str(follow_updated_at),
+            Str(config_json),
+        ],
+    )
 }
 
 /// `get_user_im_bindings`: the valid `preferences.im_channels` keys.
@@ -637,20 +687,19 @@ fn follow_config_json(level: &str, channel_ids: Option<&[i64]>) -> String {
     }
 }
 
-/// `datetime.now(timezone.utc).replace(tzinfo=None)` for a MySQL `DATETIME`
-/// bind (`YYYY-MM-DD HH:MM:SS.ffffff`).
-fn now_utc() -> NaiveDateTime {
-    Utc::now().naive_utc()
-}
-
 /// The `updated_at` bind value the source writes on every change.
 fn updated_at_bind(now: NaiveDateTime) -> String {
     now.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
 }
 
 /// `datetime.now(timezone.utc).isoformat()` for a stored binding timestamp.
-fn iso_now() -> String {
-    Utc::now().format("%Y-%m-%dT%H:%M:%S%.6f+00:00").to_string()
+fn iso_binding_time(now: chrono::DateTime<Utc>) -> String {
+    let format = if now.timestamp_subsec_micros() == 0 {
+        "%Y-%m-%dT%H:%M:%S+00:00"
+    } else {
+        "%Y-%m-%dT%H:%M:%S%.6f+00:00"
+    };
+    now.format(format).to_string()
 }
 
 /// Python truthiness (`bool(value)`).
@@ -673,7 +722,6 @@ mod tests {
         assert!(FIND_FOLLOW_QUERY.contains("subscription_follows.subscription_id = ?"));
         assert!(FIND_FOLLOW_QUERY.contains("subscription_follows.follower_user_id = ?"));
         assert!(FIND_FOLLOW_QUERY.ends_with("LIMIT 1"));
-        assert!(refresh_kind_sql().ends_with("WHERE kinds.id = ?"));
     }
 
     #[test]
@@ -693,6 +741,15 @@ mod tests {
                 "kind:v2:data:Subscription:230827".to_string(),
                 "kind:v2:idx:personal:Subscription:157:default:sub-5wwedhvt".to_string(),
             ]
+        );
+    }
+
+    #[test]
+    fn direct_insert_binds_status_and_four_independent_clocks() {
+        let sql =
+            insert_follow(12, 34, ["a", "b", "c", "d"].map(String::from), "{}".into()).unwrap();
+        assert!(
+            sql.ends_with("VALUES (12, 34, 'direct', 0, 'accepted', 'a', 'b', 'c', 'd', '{}')")
         );
     }
 
@@ -792,6 +849,7 @@ mod tests {
                 is_bound: true,
             }],
             channel_binding_configs: vec![],
+            channel_binding_revision: 0,
         };
         let serialized = serde_json::to_value(&response).unwrap();
         let keys: Vec<&str> = serialized
@@ -807,6 +865,7 @@ mod tests {
                 "notification_channel_ids",
                 "available_channels",
                 "channel_binding_configs",
+                "channel_binding_revision",
             ]
         );
         let channel = serialized["available_channels"][0].clone();
@@ -834,5 +893,22 @@ mod tests {
             "sender_id": "u",
             "last_active_at": 5,
         })));
+    }
+    #[test]
+    fn binding_updates_preserve_session_and_advance_revision_even_without_configs() {
+        let doc = json!({"_internal":{"notification_channel_binding_revision":"7","notification_channel_bindings":{"3":{"binding_session_id":"active"}}}});
+        let request = UpdateRequest::from_value(json!({"notification_level":"notify","expected_channel_binding_revision":7,"channel_binding_configs":[{"channel_id":3,"bind_private":true}]})).unwrap();
+        assert_eq!(
+            request.expected_channel_binding_revision,
+            Some(binding_revision(&doc))
+        );
+        let updated = updated_bindings(doc, request.channel_binding_configs.as_deref());
+        assert_eq!(binding_revision(&updated), 8);
+        let next = updated_bindings(updated, None);
+        assert_eq!(binding_revision(&next), 9);
+        assert_eq!(
+            next["_internal"]["notification_channel_bindings"]["3"]["binding_session_id"],
+            "active"
+        );
     }
 }

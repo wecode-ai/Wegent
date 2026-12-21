@@ -14,6 +14,12 @@ import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 
+// Mount the same real API at a second prefix only in the isolated Legacy process.
+// This creates a route missing from current Python without removing a public API.
+const legacyPrefix = "/api/legacy-delivery";
+const groupedPath = "/api/knowledge-bases/all-grouped";
+const legacyGroupedPath = legacyPrefix + "/knowledge-bases/all-grouped";
+
 export function deliveryImageRequired(paths) {
   return paths.some((path) => {
     if (
@@ -135,39 +141,6 @@ export function collectRustLogs(name, evidence, redact, run = spawnSync) {
   }
 }
 
-export function assertRouteOwnership(routes) {
-  const matches = (method, path) =>
-    routes.some(
-      (route) =>
-        route.methods.includes(method) &&
-        new RegExp(
-          "^" +
-            route.path
-              .split("/")
-              .map((part) => {
-                if (part.startsWith("*")) return ".+";
-                if (part.startsWith(":") || part.startsWith("{"))
-                  return "[^/]+";
-                return part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-              })
-              .join("/") +
-            "$",
-        ).test(path),
-    );
-  assert.equal(
-    matches("GET", "/api/users/me"),
-    true,
-    "Identity probe must use a Rust-owned route",
-  );
-  for (const path of ["/api/health", "/api/knowledge-bases/all-grouped"]) {
-    assert.equal(
-      matches("GET", path),
-      false,
-      `${path} must exercise Python forwarding`,
-    );
-  }
-}
-
 async function waitFor(label, predicate, timeout = 180_000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
@@ -231,23 +204,6 @@ print(json.dumps(result))
   return processes;
 }
 
-function readRoutes(name) {
-  return JSON.parse(
-    python(
-      name,
-      `
-import json, tomllib
-from pathlib import Path
-def routes(path):
-    data = tomllib.loads(path.read_text())
-    return [r for r in data.get('routes', []) if not r.get('admission')] + [
-        r for child in data.get('include', []) for r in routes(path.parent / child)]
-print(json.dumps(routes(Path('/app/backend-rs/config/routes.toml'))))
-`,
-    ),
-  );
-}
-
 function database(mysql, password, query) {
   return docker(
     "exec",
@@ -271,7 +227,13 @@ async function ready(name, base, secret) {
     if (state.Health?.Status !== "healthy") return false;
     try {
       assertHealthy(await request(base, "/api/health", secret));
-      return true;
+      // The Rust listener starts before the Python fallback.
+      const direct = python(
+        name,
+        `import urllib.request
+print(urllib.request.urlopen("http://127.0.0.1:8004/health", timeout=5).read().decode())`,
+      );
+      return JSON.parse(direct).status === "healthy";
     } catch {
       return false;
     }
@@ -281,32 +243,128 @@ async function ready(name, base, secret) {
 }
 
 async function verifyRoutes(name, base, secret) {
-  assertRouteOwnership(readRoutes(name));
   assertHealthy(await request(base, "/api/health", secret));
-  const direct = JSON.parse(
-    python(
-      name,
-      `
-import json, urllib.request
-print(urllib.request.urlopen('http://127.0.0.1:8004/api/health', timeout=5).read().decode())
-`,
-    ),
-  );
-  assertHealthy(direct);
   const user = await request(base, "/api/users/me", secret);
   assert.equal(
     user.user_name,
     "admin",
     "Rust must authenticate the initialized database user",
   );
-  const grouped = await request(
-    base,
-    "/api/knowledge-bases/all-grouped",
-    secret,
-  );
+  assertGrouped(await request(base, groupedPath, secret));
+}
+
+function assertGrouped(grouped) {
   assert.ok(Array.isArray(grouped.personal.created_by_me));
   assert.ok(Array.isArray(grouped.groups));
   assert.ok(Array.isArray(grouped.organization.knowledge_bases));
+}
+
+// Docker preserves the process streams. Hybrid Python can log requests to
+// stderr after worker initialization, while API-only Python uses stdout.
+export function containerLogs(name, run = spawnSync) {
+  const log = run("docker", ["logs", name], {
+    encoding: "utf8",
+    timeout: 10_000,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (log.error) throw log.error;
+  assert.equal(
+    log.status,
+    0,
+    `Failed to read complete Docker logs for ${name}`,
+  );
+  return (log.stdout || "") + (log.stderr || "");
+}
+
+export function assertLegacyTraffic(current, legacy) {
+  for (const log of [current, legacy]) {
+    assert.ok(
+      !log.includes("request : GET /api/users/me "),
+      "The authenticated identity probe must stay on Rust",
+    );
+  }
+  const count = (log, method, path) =>
+    log.split(`request : ${method} ${path} `).length - 1;
+  for (const [method, path] of [
+    ["GET", legacyGroupedPath],
+    ["POST", groupedPath],
+  ]) {
+    assert.equal(
+      count(current, method, path),
+      1,
+      `Python must see ${method} ${path} once`,
+    );
+    assert.equal(
+      count(legacy, method, path),
+      1,
+      `Legacy must see ${method} ${path} once`,
+    );
+  }
+  assert.ok(count(current, "GET", groupedPath) > 0);
+  assert.equal(
+    count(legacy, "GET", groupedPath),
+    0,
+    "Local GET must stay on Python",
+  );
+}
+
+function startLegacy(legacy, prefix, backendEnv, imageId) {
+  docker(
+    "run",
+    "-d",
+    "--name",
+    legacy,
+    "--network",
+    prefix,
+    ...backendEnv,
+    "-e",
+    "ENVIRONMENT=production",
+    "-e",
+    "DB_INITIALIZATION_OWNER=rust",
+    "-e",
+    "DB_AUTO_MIGRATE=false",
+    "-e",
+    "LEGACY_API_ONLY=true",
+    "-e",
+    "SCHEDULED_TASKS_ENABLED=false",
+    "-e",
+    "EMBEDDED_CELERY_ENABLED=false",
+    "-e",
+    `API_PREFIX=${legacyPrefix}`,
+    "--health-cmd",
+    `curl -fsS http://127.0.0.1:8000${legacyPrefix}/ready`,
+    "--health-interval",
+    "2s",
+    imageId,
+    "uvicorn",
+    "app.main:app",
+    "--host",
+    "0.0.0.0",
+    "--port",
+    "8000",
+  );
+}
+
+async function verifyLegacy(name, legacy, base, secret) {
+  // Only the Rust gateway publishes a port. Both GETs must authenticate and
+  // read the initialized database, with only the prefixed GET reaching Legacy.
+  assertGrouped(await request(base, legacyGroupedPath, secret));
+  // Current Python has GET here, but no POST. Legacy has neither under /api,
+  // so its 404 must pass through instead of the local method mismatch (405).
+  const response = await fetch(base + groupedPath, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token(secret)}` },
+    signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(response.status, 404, "Expected the Legacy route miss");
+  assertLegacyTraffic(containerLogs(name), containerLogs(legacy));
+  console.log("Backend delivery image: Rust -> Python -> Legacy passed");
+  return {
+    scenario: "legacy-forwarding",
+    localGet: groupedPath,
+    forwardedGet: legacyGroupedPath,
+    forwardedPostStatus: response.status,
+  };
 }
 
 async function stopped(name, stateFile, evidence, expectedCode) {
@@ -361,7 +419,20 @@ export async function verifyDeliveryImage({ image, revision, evidence }) {
       .replaceAll(internalToken, "<REDACTED>")
       .replaceAll(secret, "<REDACTED>");
   const mysql = `${prefix}-mysql`,
-    redis = `${prefix}-redis`;
+    redis = `${prefix}-redis`,
+    legacy = `${prefix}-legacy`;
+  const backendEnv = [
+    "-e",
+    `DATABASE_URL=mysql+pymysql://root:${password}@${mysql}:3306/delivery`,
+    "-e",
+    `REDIS_URL=redis://${redis}:6379/0`,
+    "-e",
+    `SECRET_KEY=${secret}`,
+    "-e",
+    `INTERNAL_SERVICE_TOKEN=${internalToken}`,
+    "-e",
+    "GRACEFUL_SHUTDOWN_TIMEOUT=5",
+  ];
   let failure;
   try {
     docker("network", "create", prefix);
@@ -415,16 +486,10 @@ export async function verifyDeliveryImage({ image, revision, evidence }) {
         "127.0.0.1::18080",
         "-e",
         "PORT=18080",
-        "-e",
-        `DATABASE_URL=mysql+pymysql://root:${password}@${mysql}:3306/delivery`,
-        "-e",
-        `REDIS_URL=redis://${redis}:6379/0`,
-        "-e",
-        `SECRET_KEY=${secret}`,
-        "-e",
-        `INTERNAL_SERVICE_TOKEN=${internalToken}`,
-        "-e",
-        "GRACEFUL_SHUTDOWN_TIMEOUT=5",
+        ...backendEnv,
+        ...(scenario === "sigterm"
+          ? ["-e", `LEGACY_BACKEND_URL=http://${legacy}:8000`]
+          : []),
         "-e",
         `WEGENT_HYBRID_STATE_FILE=${stateFile}`,
         image,
@@ -453,13 +518,24 @@ export async function verifyDeliveryImage({ image, revision, evidence }) {
         "Rust must load the packaged initialization resources",
       );
       if (scenario === "sigterm") {
+        // Reuse the built image and overlap API-only startup with the restart.
+        containers.push(legacy);
+        resources.push(["rm", "-f", "-v", legacy]);
+        startLegacy(legacy, prefix, backendEnv, imageInfo.Id);
         const started = inspect(name).State.StartedAt;
         docker("restart", "--time", "20", name);
         assert.notEqual(inspect(name).State.StartedAt, started);
         // Docker can allocate a different ephemeral host port after restart.
         base = "http://" + docker("port", name, "18080/tcp");
         await ready(name, base, secret);
+        await waitFor("Legacy readiness", () => {
+          const state = inspect(legacy).State;
+          assert.equal(state.Running, true, "Legacy exited during startup");
+          return state.Health.Status === "healthy";
+        });
         await verifyRoutes(name, base, secret);
+        results.push(await verifyLegacy(name, legacy, base, secret));
+        docker("stop", "--time", "20", legacy);
         assert.equal(
           database(
             mysql,
@@ -500,16 +576,16 @@ export async function verifyDeliveryImage({ image, revision, evidence }) {
     collectAndCleanup(
       () => {
         for (const name of containers) {
-          if (name !== mysql && name !== redis)
+          if (name !== mysql && name !== redis && name !== legacy)
             collectRustLogs(name, evidence, redact);
-          const log = spawnSync("docker", ["logs", name], {
-            encoding: "utf8",
-            timeout: 10_000,
-          });
-          writeFileSync(
-            `${evidence}/${name}.log`,
-            redact((log.stdout || "") + (log.stderr || "")),
-          );
+          // Keep collecting diagnostics for other containers on startup failure.
+          let logs;
+          try {
+            logs = containerLogs(name);
+          } catch (error) {
+            logs = `Log collection failed: ${error.message}`;
+          }
+          writeFileSync(`${evidence}/${name}.log`, redact(logs));
           const details = spawnSync("docker", ["inspect", name], {
             encoding: "utf8",
             timeout: 10_000,

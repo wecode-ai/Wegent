@@ -80,7 +80,21 @@ impl RuntimeWorkRpcHandler {
         task_id: &str,
         state: &NativeExecutionState,
     ) {
-        if state.phase != NativeExecutionPhase::Idle || self.is_active_local_task(task_id) {
+        if state.phase != NativeExecutionPhase::Idle {
+            return;
+        }
+        // Native settlement can precede local cleanup or have no scheduler slot.
+        // Drop the registry lock before waking waiters or dropping the gate.
+        let gate = self
+            .task_send_gates
+            .lock()
+            .expect("task send gate map lock should not be poisoned")
+            .get(task_id)
+            .and_then(Weak::upgrade);
+        if let Some(gate) = gate {
+            gate.native_settled.notify_waiters();
+        }
+        if self.is_active_local_task(task_id) {
             return;
         }
         if !self
@@ -442,6 +456,9 @@ impl RuntimeWorkRpcHandler {
         );
         let mut changed = false;
         let mut goal_recovered = false;
+        let settling_execution_id = (!started)
+            .then(|| self.active_local_execution_id(task_id))
+            .flatten();
         let updated = self.store.update_task(task_id, |link| {
             if thread_id.is_some() && thread_id != link.thread_id {
                 return;
@@ -572,6 +589,14 @@ impl RuntimeWorkRpcHandler {
         }
         if goal_recovered {
             self.persist_active_goal_thread(task_id);
+        }
+        if let Some(execution_id) = settling_execution_id.filter(|_| {
+            native_execution_state(&link).is_some_and(|state| {
+                state.phase == NativeExecutionPhase::Idle
+                    && state.execution_outcome.as_deref() == Some("succeeded")
+            })
+        }) {
+            self.mark_active_local_execution_native_turn_settled(task_id, execution_id);
         }
         let terminal_snapshot = owned_turn.then(|| link.clone());
         self.publish_native_execution(task_id, request, link);

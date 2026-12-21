@@ -154,7 +154,7 @@ pub(super) fn role_categories(role: SpaceContextRole) -> &'static [BoardToolCate
     }
 }
 
-fn id_value(value: &Value) -> Option<String> {
+pub(super) fn id_value(value: &Value) -> Option<String> {
     match value {
         Value::String(value) => Some(value.trim().to_owned()).filter(|value| !value.is_empty()),
         Value::Number(value) => Some(value.to_string()),

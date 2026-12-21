@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>热搜选题台</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1 class="sr">热搜选题台</h1>
+    <nav id="views" aria-label="选题和稿件">
+      <button id="feed" data-testid="editor-feed" aria-pressed="true" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 17 6.5-7 4 4L21 6m-7 0h7v7"/></svg>热点选题
+      </button>
+      <button id="mine" data-testid="editor-mine" disabled>我的稿件<span></span></button>
+      <button id="review" data-testid="editor-review" disabled>待我复审<span></span></button>
+      <button id="team" data-testid="editor-team" disabled>团队进度<span></span></button>
+      <button id="ready" data-testid="editor-ready" disabled>待发<span></span></button>
+    </nav>
+    <div class="line tools">
+      <small id="stamp" data-testid="editor-stamp"></small>
+      <button id="refresh" class="flat" data-testid="editor-refresh" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1.5 7M20 4v6h-6"/></svg><span>刷新</span>
+      </button>
+      <button id="more" data-testid="editor-more" class="flat" aria-expanded="false" aria-controls="tools" aria-label="榜单与工具" title="榜单与工具">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="3.5" d="M5 12h.01M12 12h.01M19 12h.01"/></svg>
+      </button>
+    </div>
+  </header>
+  <section id="tools" aria-label="榜单与工具" hidden>
+    <div class="line">
+      <strong>榜单与工具</strong>
+      <small id="project" data-testid="project-name"></small>
+      <input id="file" data-testid="editor-file" type="file" accept=".json,application/json" hidden>
+      <button id="import" data-testid="editor-import" disabled>导入回放</button>
+      <button id="popular" data-testid="editor-popular" hidden>查最热微博</button>
+      <button id="watch" data-testid="editor-watch" hidden>前台跟榜</button>
+      <button id="check" data-testid="editor-analyze" disabled>检查变化并分析</button>
+    </div>
+    <p id="access"></p>
+    <small id="model"></small>
+  </section>
+  <div class="alerts" aria-live="polite">
+    <p id="observing" role="status" hidden></p>
+    <p id="notice" data-testid="editor-notice" role="status"></p>
+    <p id="analysis" data-testid="editor-analysis" hidden></p>
+    <p id="error" data-testid="editor-error" role="alert" hidden></p>
+    <div id="local" class="line" hidden>
+      本机预览，仅在共享后对项目成员可见
+      <button id="skip" data-testid="editor-close-local">放弃本机预览</button>
+      <button id="share" class="primary" data-testid="editor-share" hidden>共享本期到项目</button>
+    </div>
+  </div>
+  <div id="workspace" hidden>
+    <aside class="rail" aria-label="选题列表">
+      <div class="rail-head">
+        <div class="line" id="sections" role="group" aria-label="热点来源" hidden>
+          <button id="rank" data-testid="editor-rank" type="button">热搜榜 <span>50</span></button>
+          <button id="suggest" data-testid="editor-suggest" type="button">选题建议 <span id="suggested-count"></span></button>
+        </div>
+        <div class="line page">
+          <select aria-label="榜单时间" id="editions" data-testid="editor-edition" disabled></select>
+          <strong id="page-title" hidden></strong>
+          <input id="search" type="search" data-testid="editor-search" maxlength="80" autocomplete="off" aria-label="筛选当前列表" placeholder="搜索热点" hidden>
+          <small id="period"></small>
+        </div>
+      </div>
+      <div id="queue" data-testid="editor-queue" aria-label="选题"></div>
+      <p id="no-match" hidden>当前列表没有匹配的选题。</p>
+      <div id="paging" class="line" hidden>
+        <button id="previous" data-testid="editor-previous" hidden>上一页</button>
+        <span id="page-info"></span>
+        <button id="next" data-testid="editor-next" hidden>下一页</button>
+      </div>
+      <section id="post" data-testid="editor-top-post" aria-label="全榜热门微博" hidden>
+        <div class="line"><strong>全榜热门微博</strong><small id="post-time"></small></div>
+        <p id="post-author"></p>
+        <p id="post-text"></p>
+        <details><summary data-testid="editor-post-source">查看来源</summary>
+          <small id="post-source"></small>
+        </details>
+      </section>
+    </aside>
+    <section id="empty" data-testid="editor-empty" hidden>
+      <h2 id="empty-title"></h2>
+      <p id="empty-tip"></p>
+      <button id="to-feed" data-testid="editor-to-feed">去看热点</button>
+    </section>
+    <div id="detail">
+      <article aria-label="选题与稿件">
+        <div class="line status">
+          <span id="kind" data-testid="editor-status"></span>
+          <span id="byline" data-testid="editor-owner"></span>
+          <small id="stage" data-testid="editor-sample"></small>
+          <div class="line" id="primary"></div>
+          <button id="handover" data-testid="editor-handover" class="flat" aria-expanded="false" hidden>交接</button>
+          <button id="discuss" class="flat" data-testid="editor-discuss" aria-controls="collaboration" aria-expanded="false" hidden>讨论</button>
+        </div>
+        <div id="assignment" hidden>
+          <label for="author">分给同事</label>
+          <select id="author" data-testid="editor-author"></select>
+          <div class="line" id="handover-actions">
+            <button id="release" data-testid="editor-release" hidden>释放选题</button>
+            <button id="handover-cancel" class="flat" data-testid="editor-cancel-handover">取消</button>
+            <button id="assign" data-testid="editor-assign" hidden>确认分配</button>
+          </div>
+        </div>
+        <h2 id="topic" data-testid="editor-topic"></h2>
+        <div id="signal" class="line" data-testid="editor-signal" hidden></div>
+        <figure id="trend" data-testid="editor-trend" hidden>
+          <div class="line"><figcaption>热度走势</figcaption><small id="trend-summary"></small></div>
+          <div id="plot"></div>
+          <div class="line ends"><time id="from"></time><time id="to"></time></div>
+        </figure>
+        <section class="angle" id="brief">
+          <div class="line" id="recommendation"><h3>切入角度</h3><small>AI 建议</small></div>
+          <p id="angle" data-testid="editor-angle"></p>
+          <p id="verify" data-testid="editor-verify"></p>
+          <details id="sources">
+            <summary data-testid="editor-sources">查看榜单依据</summary>
+            <ul id="facts"></ul>
+            <small id="source-info"></small>
+          </details>
+        </section>
+        <div id="compose">
+          <div class="line copy-head">
+            <h3 id="copy-title">微博文案</h3>
+            <button id="select-copy" data-testid="editor-select-copy" class="flat" hidden>选中文案</button>
+            <div class="line" id="variants" aria-label="候选文案"></div>
+          </div>
+          <textarea rows="4" id="copy" aria-labelledby="copy-title" maxlength="500" data-testid="editor-copy" spellcheck="false"></textarea>
+          <div class="line writing">
+            <small id="counter" data-testid="editor-counter"></small>
+            <button id="discard" class="flat" data-testid="editor-discard" hidden>放弃修改</button>
+          </div>
+        </div>
+        <p id="decision" data-testid="editor-decision"></p>
+        <section id="conflict" data-testid="editor-conflict" hidden>
+          <h3 id="conflict-title"></h3>
+          <p id="latest" data-testid="editor-latest"></p>
+          <div class="line">
+            <button id="restore" data-testid="editor-restore">保留我的修改</button>
+            <button id="accept" data-testid="editor-accept">采用项目版本</button>
+          </div>
+        </section>
+        <div id="actions" class="line" aria-label="稿件操作">
+          <button id="hold" data-testid="editor-hold">暂缓</button>
+          <button id="pick" data-testid="editor-pick">选为待发</button>
+          <div id="save-claim"><button id="claim" class="primary" data-testid="editor-claim" hidden>我来写</button></div>
+          <button id="save" data-testid="editor-save" hidden>保存稿件</button>
+          <label id="reviewer-field" hidden><span class="sr">复审人</span><select id="reviewer" data-testid="editor-reviewer"></select></label>
+          <button id="submit" class="primary" data-testid="editor-submit" hidden>提交复审</button>
+          <button id="withdraw" data-testid="editor-withdraw" hidden>撤回复审</button>
+          <button id="reject" data-testid="editor-reject" hidden>退回修改</button>
+          <button id="approve" class="primary" data-testid="editor-approve" hidden>通过并待发</button>
+          <button id="reopen" data-testid="editor-reopen" hidden>重新撰稿</button>
+          <button id="pickup" class="primary" data-testid="editor-pickup" hidden>我来跟进</button>
+          <button id="relinquish" data-testid="editor-relinquish" hidden>取消接手</button>
+          <button id="deliver" class="primary" data-testid="editor-deliver" hidden>完成交接</button>
+        </div>
+        <small class="disclaimer">仅保存到项目，发博由编辑完成。</small>
+      </article>
+      <aside id="collaboration" aria-label="选题协作">
+        <div class="line activity-title">
+          <h3>协作记录</h3>
+          <button id="collapse" data-testid="editor-collapse" class="flat" aria-label="收起协作记录">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12m0-12L6 18"/></svg>
+          </button>
+        </div>
+        <div id="discussion">
+          <label class="sr" for="note">讨论或修改意见</label>
+          <textarea id="note" data-testid="editor-note" rows="3" maxlength="300" placeholder="补充线索，或给同事留个言…"></textarea>
+          <div class="line note-actions">
+            <button id="clear" class="flat" data-testid="editor-clear-note" hidden>清空</button>
+            <button id="comment" data-testid="editor-comment">留言</button>
+          </div>
+        </div>
+        <ol id="activity" data-testid="editor-activity"></ol>
+        <p id="history-info"></p>
+      </aside>
+    </div>
+  </div>
+  <p id="loading" role="status">正在读取近期选题…</p>
+</main>
+<script type="module" src="./main.js"></script>
+</body>
+</html>

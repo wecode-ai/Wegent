@@ -17,12 +17,17 @@ from app.services.cloud_projects.service import cloud_project_service
 from app.services.collaboration_permissions import collaboration_permission_service
 from app.services.collaboration_revocation import (
     execution_authorized,
-    sweep_revoked_work,
+    iter_revoked_work,
 )
 from app.services.loop_item_executions.service import loop_item_execution_service
 from tests.api.test_collaboration_permission_contract import invite
 from tests.api.test_collaboration_permission_contract import scope as scope
-from tests.api.test_workspace_shared_agents import _agent_grant, _native_team
+from tests.api.test_workspace_shared_agents import (
+    _agent_grant,
+    _native_team,
+    _source_bot,
+    _source_component,
+)
 from tests.service_results import service_result
 from tests.utils.collaboration import authorize_project_agent, authorize_resource
 from tests.utils.namespace_members import add_group_member
@@ -386,6 +391,15 @@ def test_cp04_cp11_project_team_binding_cannot_inherit_workspace_authority(
     with pytest.raises(HTTPException):
         service.require_project_agent(test_db, pid, binding.id)
 
+    # An existing grant cannot make an unsupported runtime executable.
+    bot = _source_bot(test_db, team)
+    shell = _source_component(test_db, team, "Shell", bot.json["spec"]["shellRef"])
+    shell.json = {**shell.json, "spec": {**shell.json["spec"], "shellType": "Dify"}}
+    test_db.flush()
+    with pytest.raises(HTTPException) as denied:
+        service.require_project_agent(test_db, pid, legacy.id)
+    assert denied.value.status_code == 422
+
 
 def test_cp14_issue_read_requires_project_then_relation(test_client, scope):
     invite(test_client, scope, "Viewer")
@@ -482,7 +496,8 @@ def make_execution(test_db, scope, status):
 
 
 @pytest.mark.parametrize(
-    "initial", ["pending_approval", "waiting_runtime", "queued", "claimed", "running"]
+    "initial",
+    ["pending_approval", "waiting_runtime", "queued", "claimed", "running", "stopping"],
 )
 def test_cp15_cp16_cp17_revocation_cancels_work_and_waits_for_runtime(
     test_client, test_db, scope, monkeypatch, initial
@@ -494,7 +509,13 @@ def test_cp15_cp16_cp17_revocation_cancels_work_and_waits_for_runtime(
         "app.services.loop_item_executions.cancellation.request_execution_cancellations",
         publisher,
     )
-    run, _, _ = make_execution(test_db, scope, initial)
+    run, _, _ = make_execution(
+        test_db, scope, "running" if initial == "stopping" else initial
+    )
+    if initial == "stopping":
+        loop_item_execution_service.cancel(
+            test_db, execution_id=run.id, note="User stop"
+        )
     assert execution_authorized(test_db, run)
     response = test_client.delete(
         f"/api/v1/workspaces/{scope['space']['id']}/members/{scope['user'].id}",
@@ -503,7 +524,9 @@ def test_cp15_cp16_cp17_revocation_cancels_work_and_waits_for_runtime(
     assert response.status_code == 204, response.text
     test_db.refresh(run)
     assert not execution_authorized(test_db, run)
-    assert run.status == ("cancel_requested" if initial == "running" else "cancelled")
+    delivered = initial in {"running", "stopping"}
+    assert run.status == ("cancel_requested" if delivered else "cancelled")
+    assert run.execution_note.startswith("Collaboration authorization revoked: ")
     assert (
         not test_db.query(ResourceMember.id)
         .filter_by(
@@ -513,7 +536,7 @@ def test_cp15_cp16_cp17_revocation_cancels_work_and_waits_for_runtime(
         )
         .all()
     )
-    if initial == "running":
+    if delivered:
         publisher.assert_called_once()
         reconciled = loop_item_execution_service.reconcile_runtime_snapshot(
             test_db, execution_id=run.id, runtime_status="cancelled", running=False
@@ -537,7 +560,7 @@ async def test_cp15_cp18_resource_revocation_and_periodic_sweep(
     test_db.delete(parent_grant)
     test_db.flush()
     assert not execution_authorized(test_db, run)
-    sweep_revoked_work(test_db)
+    assert list(iter_revoked_work(test_db)) == []
     test_db.refresh(run)
     assert run.status == "cancelled"
     from app.services.cloud_projects.service import cloud_project_service
@@ -679,7 +702,7 @@ def test_cp15_cp16_group_snapshots_do_not_preserve_revoked_authority(
         member.status = "archived"
     test_db.flush()
     assert not execution_authorized(test_db, run)
-    sweep_revoked_work(test_db)
+    assert list(iter_revoked_work(test_db)) == []
     test_db.refresh(run)
     assert run.status == "cancelled"
 
@@ -752,7 +775,7 @@ def test_cp05_inactive_initiator_cannot_keep_queued_execution_authority(
     assert not collaboration_permission_service.check(
         test_db, scope["user"].id, "execute", run.cloud_project_id
     ).allowed
-    sweep_revoked_work(test_db)
+    assert list(iter_revoked_work(test_db)) == []
     test_db.refresh(run)
     assert run.status == "cancelled"
 
@@ -857,7 +880,7 @@ def test_cp15_runtime_profile_snapshot_requires_current_configuration(
         test_db.delete(profile)
     test_db.commit()
     assert not execution_authorized(test_db, run)
-    sweep_revoked_work(test_db)
+    assert list(iter_revoked_work(test_db)) == []
     test_db.refresh(run)
     assert run.status == "cancelled"
 

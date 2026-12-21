@@ -9,6 +9,7 @@ import io
 import json
 import uuid
 from copy import deepcopy
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, BinaryIO
 from unittest.mock import AsyncMock, MagicMock
@@ -18,6 +19,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.api.endpoints import deliveries as deliveries_endpoint
+from app.api.endpoints.project_incoming_hooks import _event_view
 from app.core.security import create_access_token, get_password_hash
 from app.models.cloud_project import CloudProject, LoopItemTaskBinding
 from app.models.delivery import (
@@ -276,6 +278,42 @@ def delivery_project(test_db: Session, test_user: User) -> CloudProject:
 
 def _auth(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+def test_task_collaborators_require_matching_project(
+    test_client: TestClient,
+    test_task_token: str,
+    test_token: str,
+    test_api_key,
+    test_admin_user: User,
+    delivery_project: CloudProject,
+) -> None:
+    project_id = delivery_project.id
+    item = test_client.post(
+        f"/api/v1/cloud-projects/{project_id}/loop-items",
+        headers=_auth(test_token),
+        json={"title": "Project invitation"},
+    ).json()
+    url = f"/api/v1/loop-items/{item['id']}/collaborators"
+    headers = _auth(test_task_token)
+    body = {"user_id": test_admin_user.id}
+    assert test_client.post(url, headers=headers, json=body).status_code == 401
+    wrong = test_client.post(
+        url, headers=headers, params={"project_id": int(project_id) + 1}, json=body
+    )
+    assert wrong.status_code == 404
+    params = {"project_id": project_id}
+    added = test_client.post(url, headers=headers, params=params, json=body)
+    assert added.status_code == 201, added.text
+    listed = test_client.get(url, headers=headers, params=params)
+    assert listed.status_code == 200
+    assert test_admin_user.id in [row["user_id"] for row in listed.json()]
+    for credential in (test_token, test_api_key[0]):
+        response = test_client.get(
+            url, headers={"Authorization": f"bearer {credential}"}
+        )
+        assert response.status_code == 200
+        assert response.json() == listed.json()
 
 
 def test_completed_todo_subtree_can_be_archived_listed_and_restored(
@@ -632,6 +670,34 @@ def test_external_loop_item_empty_comments_and_read_acknowledgement(
     assert read.json()["assignee_user_id"] == test_user.id
     assert read.json()["is_unread"] is False
     assert read.json()["notifications_marked_read"] == 0
+
+
+@pytest.mark.parametrize("sentinel_second", [0, 1])
+def test_start_date_without_deadline_on_sentinel_schema(
+    sentinel_second: int,
+    test_client: TestClient,
+    test_token: str,
+    test_db: Session,
+    delivery_project: CloudProject,
+) -> None:
+    headers = _auth(test_token)
+    issue = test_client.post(
+        f"/api/v1/cloud-projects/{delivery_project.id}/loop-items",
+        headers=headers,
+        json={"title": "Planning"},
+    ).json()
+    item = test_db.get(LoopItem, issue["id"])
+    item.due_at = datetime(1970, 1, 1, 0, 0, sentinel_second)
+    test_db.commit()
+
+    response = test_client.patch(
+        f"/api/v1/loop-items/{item.id}",
+        headers=headers,
+        json={"version": item.version, "start_at": "2026-10-11T00:00:00Z"},
+    )
+    assert response.status_code == 200
+    assert response.json()["start_at"].startswith("2026-10-11")
+    assert response.json()["due_at"] is None
 
 
 def test_loop_items_support_unbounded_hierarchy_and_reject_cycles(
@@ -2549,7 +2615,8 @@ def test_pr_delivery_resolves_unresolved_external_event_and_binds_run(
     assert bound.change_requests[0]["provider"] == "github"
 
     test_db.refresh(event)
-    assert event.status == "received"
+    assert event.status == "queued"
+    assert _event_view(event).status == "received"
 
     send_runtime_message = AsyncMock(
         return_value=SimpleNamespace(accepted=True, error=None)

@@ -34,7 +34,8 @@ import { KEYBINDINGS_CHANGED_EVENT } from '@/lib/keybindings'
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
 import { useTranslation } from '@/hooks/useTranslation'
 import { WorkspaceTabsProvider } from '@/features/workspace-tabs/WorkspaceTabsContext'
-import { createWorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
+import { createWorkspaceTab, workspaceTabParams } from '@/features/workspace-tabs/workspaceTabs'
+import { projectSpaceRefFromRoute } from '@/features/todo/projectSpaceRoute'
 import { harnessAppRoute } from '@/features/harness-apps/harnessAppTabs'
 import { useDshClientContext } from '@/features/dsh-runtime/DshClientContext'
 import { useAvailableDshRoutes } from '@/features/dsh-runtime/useAvailableDshRoutes'
@@ -88,6 +89,26 @@ function AppShellContent() {
   const { user, isLoading } = useAuth()
   const cloudConnection = useCloudConnection()
   const { key: ownershipKey } = resolveWorkbenchOwnership(cloudConnection, user)
+  const [tabOwner, setTabOwner] = useState({
+    key: ownershipKey,
+    inheritedSearch: null as string | null,
+  })
+  if (tabOwner.key !== ownershipKey) {
+    setTabOwner({ key: ownershipKey, inheritedSearch: path === '/todo' ? search : null })
+  } else if (
+    tabOwner.inheritedSearch !== null &&
+    (path !== '/todo' || tabOwner.inheritedSearch !== search)
+  ) {
+    setTabOwner({ key: ownershipKey, inheritedSearch: null })
+  }
+  let tabSearch = search
+  if (tabOwner.inheritedSearch === search && path === '/todo') {
+    const params = new URLSearchParams(search)
+    if (params.get('projectStore') !== 'local') {
+      params.delete(workspaceTabParams.title)
+      tabSearch = params.toString()
+    }
+  }
   const { activeAppKey, navigateToApp } = useChromeTabs(path)
   const openWeworkForAppshot = useCallback(() => navigateToApp('wework'), [navigateToApp])
   const isElectron = isElectronRuntime()
@@ -175,7 +196,14 @@ function AppShellContent() {
             return [
               createWorkspaceTab(preference.kind, workspaceTabLabels, {
                 id: preference.id,
-                ...(preference.title ? { title: preference.title } : {}),
+                ...(preference.title &&
+                !(
+                  preference.kind === 'board' &&
+                  projectSpaceRefFromRoute(preference.contentRoute ?? '')?.projectStore ===
+                    'backend'
+                )
+                  ? { title: preference.title }
+                  : {}),
                 ...(preference.contentRoute ? { contentRoute: preference.contentRoute } : {}),
                 fixed: true,
               }),
@@ -351,7 +379,7 @@ function AppShellContent() {
     <NotificationTaskSourceProvider key={ownershipKey}>
       <WorkspaceTabsProvider
         pathname={path}
-        search={search}
+        search={tabSearch}
         storageScope={
           isMainWindow ? `${workspaceTabStorageScope}:${ownershipKey}` : workspaceTabStorageScope
         }

@@ -9,19 +9,22 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import HTTPException
+from sqlalchemy import inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.mcp_server.auth import MCPAuthInfo
-from app.models.delivery import LoopNode
+from app.models.delivery import LoopNode, ProjectIncomingEvent
 from app.schemas.delivery import LoopItemCreate, LoopItemUpdate
 from app.schemas.issue_activity_comment import AutomationPublicationSource
 from app.schemas.project_chat import LoopItemAssign, ProjectChatSend
 from app.services.project_chat.issue_comments import _comment_view
 from app.services.project_chat.service import project_chat_service
+from app.services.project_event_wakeup import notify_committed_events
 from shared.telemetry.decorators import trace_sync
 
 from . import access
+from .creation import CreationPreview, create_native_issue
 from .protocol import counts, digest, error_result, failure
 
 logger = logging.getLogger(__name__)
@@ -95,35 +98,17 @@ def _apply(
     current: dict[str, Any] | None,
     key: str,
     automation_source: AutomationPublicationSource | None = None,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], ProjectIncomingEvent | None]:
     from app.mcp_server.tools import wework_space as single
 
     if name == "batch_create_board_items":
-        values = LoopItemCreate.model_validate(entry["item"])
-        created = single.loop_item_provider_router.create(
-            db, project, single._user(db, token.user_id), values, commit=False
+        result, event = create_native_issue(
+            db, project, single._user(db, token.user_id), entry["item"]
         )
-        from app.services.project_automation_domain import ProjectAutomationEvent
-        from app.services.project_incoming_hooks import project_incoming_hook_service
-
-        response = single.LoopItemResponse.model_validate(created.values)
-        project_incoming_hook_service.queue_internal(
-            db,
-            ProjectAutomationEvent(
-                event_type="task.created",
-                project_id=str(project.id),
-                subject_id=str(created.values["id"]),
-                source=project.task_provider,
-                actor_user_id=token.user_id,
-                payload=response.model_dump(mode="json"),
-            ),
-            automation_id=(
-                response.workflow.ai_automation_rule_id
-                if response.workflow and response.workflow.advancement_policy == "ai"
-                else None
-            ),
+        native = event is not None and event.metadata_json.get(
+            "feedback_handoff_revision"
         )
-        return single._read_item(db, project, str(created.values["id"]), token.user_id)
+        return result, event if native else None
     item_id = entry["target"]["item_id"]
     if name == "batch_add_board_item_comments":
         request = ProjectChatSend(
@@ -141,7 +126,7 @@ def _apply(
             automation_source=automation_source,
             commit=False,
         )
-        return _comment_view(result.message)
+        return _comment_view(result.message), None
     if name == "batch_assign_board_items":
         owner = entry["assignee"]
         values = LoopItemAssign(
@@ -163,7 +148,7 @@ def _apply(
         single.loop_item_service.update(
             db, item_id, token.user_id, _patch(entry, current or {}), commit=False
         )
-    return single._read_item(db, project, item_id, token.user_id)
+    return single._read_item(db, project, item_id, token.user_id), None
 
 
 def _view(db: Session, token: MCPAuthInfo, row: LoopNode) -> dict[str, Any]:
@@ -347,6 +332,49 @@ def _claim(
     return row, True
 
 
+def _preview(
+    db: Session, token: MCPAuthInfo, name: str, entries: list[dict[str, Any]]
+) -> dict[str, Any]:
+    results = []
+    projects: dict[tuple[str, str], CreationPreview] = {}
+    pending: list[tuple[int, CreationPreview, LoopItemCreate]] = []
+    for index, entry in enumerate(entries):
+        try:
+            current = None
+            if name == "batch_create_board_items":
+                space = entry["space"]
+                key = (space["project_store"], space["space_id"])
+                if key not in projects:
+                    project, _ = _check(db, token, name, entry)
+                    projects[key] = CreationPreview(project)
+                preview = projects[key]
+                values = LoopItemCreate.model_validate(entry["item"])
+                if preview.register(index, values):
+                    pending.append((index, preview, values))
+            else:
+                _, current = _check(db, token, name, entry)
+                if name == "batch_update_board_items":
+                    _patch(entry, current or {})
+            results.append(
+                {
+                    "request_id": entry["request_id"],
+                    "state": "validated",
+                    "committed": False,
+                    "observed_version": current.get("version") if current else None,
+                    "business_validation": "revalidated_at_commit",
+                    "requested_change": entry,
+                }
+            )
+        except Exception as error:
+            results.append(error_result(entry, error, preview=True))
+    for index, preview, values in pending:
+        try:
+            preview.validate(db, token.user_id, index, values)
+        except Exception as error:
+            results[index] = error_result(entries[index], error, preview=True)
+    return {"preview": True, "results": results}
+
+
 @trace_sync("board_tools.write_batch", tracer_name="backend")
 def execute(
     db: Session,
@@ -357,30 +385,13 @@ def execute(
     automation_source: AutomationPublicationSource | None = None,
 ) -> dict[str, Any]:
     if values.get("preview"):
-        results = []
-        for entry in values["items"]:
-            try:
-                _, current = _check(db, token, name, entry)
-                if name == "batch_update_board_items":
-                    _patch(entry, current or {})
-                results.append(
-                    {
-                        "request_id": entry["request_id"],
-                        "state": "validated",
-                        "committed": False,
-                        "observed_version": current.get("version") if current else None,
-                        "business_validation": "revalidated_at_commit",
-                        "requested_change": entry,
-                    }
-                )
-            except Exception as error:
-                results.append(error_result(entry, error))
-        return {"preview": True, "results": results}
+        return _preview(db, token, name, values["items"])
     row, claimed = _claim(db, token, name, values, automation_source)
     if not claimed:
         return _view(db, token, row)
     operation_id = row.id
     blocked = set()
+    committed_events: list[str] = []
     started = time.monotonic()
     for index, entry in enumerate(values["items"]):
         target_key = digest(entry.get("target", ["create", entry["request_id"]]))
@@ -394,7 +405,7 @@ def execute(
         )
         try:
             project, current = _check(db, token, name, entry)
-            result = _apply(
+            result, native_event = _apply(
                 db,
                 token,
                 name,
@@ -417,6 +428,11 @@ def execute(
             metadata["results"][index] = outcome
             row.metadata_json = metadata
             project_chat_service._commit(db)
+            if native_event is not None:
+                # Read the generated primary key without refreshing an expired row.
+                identity = inspect(native_event).identity
+                if identity:
+                    committed_events.append(str(identity[0]))
         except Exception as error:
             db.rollback()
             row = (
@@ -448,4 +464,5 @@ def execute(
     row = db.get(LoopNode, operation_id)
     row.status = "completed"
     db.commit()
+    notify_committed_events(committed_events)
     return _view(db, token, row)

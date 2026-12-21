@@ -113,6 +113,7 @@ pub(super) async fn authorize_project<M: Mysql>(
     Ok(crate::cloud_projects::ProjectAccessRow {
         project: access.0,
         priority: access.1,
+        workspace_id: None,
     })
 }
 
@@ -176,6 +177,9 @@ pub(super) fn roster_write_error(error: brz_mysql::MysqlError) -> FastApiError {
 }
 
 pub(super) fn dispatch_write_error(error: brz_mysql::MysqlError) -> FastApiError {
+    if let Some(conflict) = super::issue_creation::issue_number_conflict(&error) {
+        return conflict;
+    }
     if let brz_mysql::MysqlError::InvalidQuery { reason } = &error
         && reason.contains("intent id")
     {

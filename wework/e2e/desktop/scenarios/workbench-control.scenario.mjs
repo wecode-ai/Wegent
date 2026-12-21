@@ -277,6 +277,9 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     assert.equal(teamTurnRequests.get(followUp), 1, label + ': Team follow-up must run once')
   }
 
+  let assistantVersion
+  let proposedRole
+  let proposal
   const steps = [
     [
       'get_control_context',
@@ -360,6 +363,39 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       value => assert.ok(findValue(value, item => item.id === automationId)),
     ],
     ['delete_automation', () => ({ automation_id: automationId })],
+    [
+      'list_assistants',
+      () => ({}),
+      value => {
+        const profile = findValue(value, item => Object.hasOwn(item, 'pending_proposal_id'))
+        assert.equal(profile.pending_proposal_id, null)
+        assistantVersion = profile.version
+      },
+    ],
+    [
+      'propose_assistant',
+      () => ({
+        version: assistantVersion,
+        name: 'Development review',
+        prompt: 'Keep private notes on this device.',
+        request_key: 'development-review',
+      }),
+      value => {
+        const result = findValue(value, item => item.status === 'pending_confirmation')
+        assert.ok(result.proposal_id)
+        proposal = result.proposal_id
+        proposedRole = result.role_id
+      },
+    ],
+    [
+      'list_assistants',
+      () => ({}),
+      value => {
+        const profile = findValue(value, item => item.pending_proposal_id === proposal)
+        assert.equal(profile.version, assistantVersion)
+        assert.ok(!profile.items.some(item => item.role_id === proposedRole))
+      },
+    ],
     [
       'list_devices',
       () => ({}),

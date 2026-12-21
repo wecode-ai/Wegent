@@ -193,19 +193,16 @@ async fn run_job_queue<F, J>(
                 // cannot be dropped. Panics release their key here as well.
                 Some(DeviceJob::PluginRemoval { user_id, device_id })
             }
-            () = tokio::time::sleep(Duration::from_secs(1)) => {
-                if shutdown.is_shutting_down() {
-                    in_flight.shutdown().await;
-                    return;
-                }
-                continue;
+            () = shutdown.wait() => {
+                in_flight.shutdown().await;
+                return;
             }
         };
         let Some(job) = job else {
             in_flight.shutdown().await;
             return;
         };
-        if shutdown.is_shutting_down() {
+        if shutdown.is_terminating() {
             in_flight.shutdown().await;
             return;
         }
@@ -240,6 +237,9 @@ async fn reconcile_device_capabilities(
     device_id: String,
     binding: Option<DeviceBinding>,
 ) {
+    if state.shutdown.is_shutting_down() {
+        return;
+    }
     let plugins = state.plugin_runtime_state();
     let preparation = match binding.as_ref() {
         Some(binding) => {
@@ -301,7 +301,7 @@ async fn reconcile_device_capabilities(
             "device capability reconciliation failed"
         );
     }
-    if include_plugins {
+    if include_plugins && !state.shutdown.is_shutting_down() {
         record_registration_sync_result(&plugins, user_id, &result).await;
     }
 }
@@ -446,7 +446,7 @@ async fn wait_for_deadline(
         if now >= deadline {
             return DeadlineWait::Expired;
         }
-        if shutdown.is_shutting_down() {
+        if shutdown.is_terminating() {
             return DeadlineWait::Cancelled;
         }
         let step = (deadline - now).min(Duration::from_secs(1));

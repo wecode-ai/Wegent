@@ -29,7 +29,7 @@ from app.services.wework_notifications import create_notification
 from shared.telemetry.decorators import trace_sync
 
 MANAGER_SYSTEM_INSTRUCTIONS = """You are the manager for one project Issue.
-Coordinate the collaboration group through the project-space management tools.
+Use the project-space management tools to coordinate the assigned collaborators.
 Assign one concurrent batch of concrete tasks at a time. Each task must identify
 its assignee and, when configured, its workflow stage. Do not execute member work
 yourself. After every batch finishes, evaluate the evidence and either assign the
@@ -214,7 +214,7 @@ def _notify_human_leader(
         actor_user_id=user_id,
         kind="assignment",
         title=f"请协调：{item.title}",
-        body="你是该协作小组的负责人。请打开事项分配本轮任务并验收结果。",
+        body="你是这次协作的负责人。请打开事项，分配本轮任务并验收结果。",
         project_id=str(project.id),
         item_id=item.id,
         payload={
@@ -401,7 +401,7 @@ def _manager_user_message(
         "Project collaboration rules and workflow:\n"
         + json.dumps(rules, ensure_ascii=False, indent=2),
         (
-            "Coordinate this Issue with the configured collaboration group. "
+            "Coordinate this Issue using the assigned roles. "
             "Use the Issue status tool only after you have evaluated the "
             "member results."
         ),
@@ -437,7 +437,7 @@ def _human_leader_instructions(
                 ensure_ascii=False,
                 indent=2,
             ),
-            "请协调小组成员完成工作，并在验收后更新 Issue 状态。",
+            "请按分工推进任务，验收后更新事项状态。",
         ]
     )
 

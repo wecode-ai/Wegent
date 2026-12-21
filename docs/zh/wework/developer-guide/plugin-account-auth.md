@@ -254,6 +254,11 @@ Windows 复用 Executor 的进程树终止器，先终止后代再结束根进�
 
 ## DWS 与下载
 
+钉钉连接触发的 Codex 助理任务在每轮执行前重新核验来源。只有来源指向同一钉钉账号时，
+任务才通过插件的标准 DWS 入口使用该账号。代理按当前用户、已安装插件和来源账号校验请求，
+不向任务提供设备级代理密钥或钉钉凭据。回合结束后授权失效。普通任务和项目任务的权限不变。
+业务命令仍受原有审批、钉钉权限和适配器限制。
+
 [DWS v1.0.58 官方可移植存储接口](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/blob/v1.0.58/internal/auth/portable_store.go)没有支持 Windows DPAPI / Registry 无损导出，
 macOS 默认 Keychain 模式也不能直接走该接口。不得 reset、重新登录或复制部分
 文件来冒充认证迁移。[DWS companion](../../../../sdk/dws-auth/README.md) 现通过固定

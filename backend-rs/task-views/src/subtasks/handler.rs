@@ -27,6 +27,13 @@ pub(crate) struct SubtasksResponse {
     items: Vec<SubtaskInDb>,
 }
 
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub(crate) enum ListResponse {
+    Page(SubtasksResponse),
+    History(super::history::HistoryPage),
+}
+
 /// Query parameters: `task_id` is required; `page >= 1` (default 1),
 /// `limit` in `1..=100` (default 10), `from_latest` defaults to true, and
 /// `before_message_id` is optional.
@@ -36,17 +43,20 @@ pub(crate) struct SubtasksQuery {
     page: Option<i64>,
     limit: Option<i64>,
     from_latest: Option<bool>,
-    before_message_id: Option<i64>,
+    before_message_id: Option<String>,
+    before_created_at: Option<String>,
+    before_subtask_id: Option<String>,
 }
 
 /// Fully validated query parameters.
 #[derive(Debug)]
-struct ValidatedQuery {
-    task_id: i64,
-    page: i64,
-    limit: i64,
-    from_latest: bool,
-    before_message_id: Option<i64>,
+pub(super) struct ValidatedQuery {
+    pub(super) task_id: i64,
+    pub(super) page: i64,
+    pub(super) limit: i64,
+    pub(super) from_latest: bool,
+    pub(super) before_message_id: Option<i64>,
+    pub(super) cursor: Option<super::window::Cursor>,
 }
 
 /// FastAPI's missing-field 422 entry.
@@ -100,12 +110,27 @@ impl SubtasksQuery {
                 ));
             }
         };
+        let message_id = self
+            .before_message_id
+            .as_deref()
+            .map(|raw| {
+                raw.trim()
+                    .parse::<i64>()
+                    .map_err(|_| super::window::invalid("Invalid history message ID"))
+            })
+            .transpose()?;
+        let cursor = super::window::Cursor::parse(
+            message_id,
+            self.before_created_at.as_deref(),
+            self.before_subtask_id.as_deref(),
+        )?;
         Ok(ValidatedQuery {
             task_id,
             page,
             limit,
             from_latest: self.from_latest.unwrap_or(true),
-            before_message_id: self.before_message_id,
+            before_message_id: message_id,
+            cursor,
         })
     }
 }
@@ -115,11 +140,24 @@ impl SubtasksQuery {
 #[brz_http_server::get("/api/subtasks")]
 async fn list_subtasks(
     #[inject(state)] state: &Arc<TaskViewsState>,
-    #[auth] current_user: wegent_identity::auth::SessionUser,
+    #[auth] current_user: wegent_identity::auth::RuntimeAccount,
     query: brz_http_server::Query<SubtasksQuery>,
-) -> Result<SubtasksResponse, FastApiError> {
+) -> Result<ListResponse, FastApiError> {
     let params = query.validated()?;
-    list_subtasks_inner(state, current_user.id, &params).await
+    if let Some(cursor) = params.cursor {
+        return super::history::page(
+            state,
+            current_user.id,
+            params.task_id,
+            cursor,
+            params.limit as usize,
+        )
+        .await
+        .map(ListResponse::History);
+    }
+    list_subtasks_inner(state, current_user.id, &params)
+        .await
+        .map(ListResponse::Page)
 }
 
 /// Handler body: `subtask_service.get_by_task` then
@@ -134,18 +172,20 @@ async fn list_subtasks_inner(
     // `subtask_store.list_by_task`: membership, then the ordered id page and
     // the id-scoped load.
     let owner_filter = member_filter(state, params.task_id, user_id).await?;
-    let rows = state
-        .task_store
-        .list_subtasks_by_task_for_page(
-            params.task_id,
-            owner_filter,
-            params.before_message_id,
-            params.from_latest,
-            skip,
-            params.limit,
-        )
-        .await
-        .map_err(dependency_error)?;
+    let rows = {
+        state
+            .task_store
+            .list_subtasks_by_task_for_page(
+                params.task_id,
+                owner_filter,
+                params.before_message_id,
+                params.from_latest,
+                skip,
+                params.limit,
+            )
+            .await
+    }
+    .map_err(dependency_error)?;
     let items = build_items(state, &rows).await.map_err(dependency_error)?;
 
     // `subtask_store.count_by_task_for_user`: the source recomputes membership
@@ -176,20 +216,25 @@ async fn member_filter(
 
 /// `task_access_store.is_member`: the caller owns the active task, or holds an
 /// approved membership in it.
-async fn is_member(
+pub(super) async fn is_member(
     state: &TaskViewsState,
     task_id: i64,
     user_id: i32,
 ) -> Result<bool, FastApiError> {
-    let task = state
-        .task_store
-        .get_accessible_task(task_id)
-        .await
-        .map_err(dependency_error)?;
-    let Some(task) = task else {
+    let owner = {
+        state
+            .task_store
+            .get_accessible_task(task_id)
+            .await
+            .and_then(|row| {
+                row.map(|row| row.get_required::<i64>("user_id"))
+                    .transpose()
+            })
+    }
+    .map_err(dependency_error)?;
+    let Some(owner) = owner else {
         return Ok(false);
     };
-    let owner: i64 = task.get_required("user_id").map_err(dependency_error)?;
     if owner == i64::from(user_id) {
         return Ok(true);
     }
@@ -204,7 +249,7 @@ async fn is_member(
 
 /// The source's unhandled dependency failure renders through the app's
 /// `Exception` handler (`app/core/exceptions.py`).
-fn dependency_error(error: brz_mysql::MysqlError) -> FastApiError {
+pub(super) fn dependency_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "subtasks dependency failure");
     FastApiError::unhandled()
 }
@@ -221,7 +266,23 @@ mod tests {
             limit,
             from_latest: None,
             before_message_id: None,
+            before_created_at: None,
+            before_subtask_id: None,
         }
+    }
+
+    #[test]
+    fn validates_signed_history_message_range() {
+        let mut input = query(Some(1), None, None);
+        input.before_created_at = Some("2026-01-01T23:15:00".into());
+        input.before_subtask_id = Some("14".into());
+        input.before_message_id = Some(i64::MIN.to_string());
+        assert!(input.validated().unwrap().cursor.is_some());
+        input.before_message_id = Some("9223372036854775808".into());
+        assert_eq!(
+            input.validated().unwrap_err().detail_message(),
+            Some("Invalid history message ID")
+        );
     }
 
     #[test]

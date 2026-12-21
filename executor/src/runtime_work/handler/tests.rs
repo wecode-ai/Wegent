@@ -4659,6 +4659,14 @@ exit 1
     )
     .unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        crate::test_env::verify_codex_fixture_catalog(&binary);
+        // Start observation with an empty marker so even a catalog-only launch is visible.
+        let marker = binary.with_extension("launched");
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "--bundled");
+        fs::remove_file(marker).unwrap();
+    }
     handler.codex_app_server =
         CodexAppServerClient::isolated_for_test(binary.display().to_string(), root.join("codex"));
     let (events, mut receiver) = broadcast::channel(16);
@@ -6248,6 +6256,22 @@ fn native_restore_commit_checks_revision_scope_and_delete_marker() {
     assert!(store
         .commit_native_restore(task("unverified"), Some(&enrolled))
         .is_err());
+}
+
+#[tokio::test]
+async fn scoped_personal_admission_declines_legacy_storage_before_creation() {
+    let home = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(home.path().join("index.json"));
+    let error = handler.create_scoped_personal_task(json!({
+        "accountScope": "a".repeat(64),
+        "createParams": {
+            "taskId": "fresh",
+            "executionRequest": {"new_session": true, "team_namespace": "default", "history": []}
+        }
+    })).await.unwrap_err();
+    assert_eq!(error.code, "invalid_sync_admission");
+    assert!(!home.path().join("index.json").exists());
 }
 
 #[tokio::test]

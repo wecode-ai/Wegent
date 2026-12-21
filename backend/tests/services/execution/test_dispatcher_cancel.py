@@ -3,7 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
+from collections.abc import AsyncIterator, Coroutine
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -103,6 +106,31 @@ def _sse_target() -> ExecutionTarget:
     )
 
 
+@asynccontextmanager
+async def _blocked_sse_dispatch(
+    dispatch: Coroutine[Any, Any, None], started: asyncio.Event
+) -> AsyncIterator[asyncio.Task[None]]:
+    """Start the cancellation deadline only after the fake transport blocks."""
+    ready = asyncio.create_task(started.wait())
+    owner = asyncio.create_task(dispatch)
+    try:
+        # Bound setup separately and surface dispatch errors as soon as they occur.
+        await asyncio.wait(
+            {ready, owner}, timeout=10, return_when=asyncio.FIRST_COMPLETED
+        )
+        if owner.done():
+            await owner
+            pytest.fail("SSE dispatch returned before cancellation")
+        assert (
+            started.is_set()
+        ), "SSE dispatch did not reach the blocking create or read"
+        yield owner
+    finally:
+        ready.cancel()
+        owner.cancel()
+        await asyncio.gather(ready, owner, return_exceptions=True)
+
+
 @pytest.mark.asyncio
 async def test_cancel_http_targets_known_executor() -> None:
     http_client = AsyncMock()
@@ -191,12 +219,12 @@ async def test_dispatch_sse_cancels_while_opening_stream() -> None:
         ),
         patch("app.services.chat.storage.session.session_manager", session_manager),
     ):
-        dispatch_task = asyncio.create_task(
-            dispatcher._dispatch_sse(request, _sse_target(), emitter)
-        )
-        await asyncio.wait_for(create_blocker.started.wait(), timeout=1)
-        cancel_event.set()
-        await asyncio.wait_for(dispatch_task, timeout=1)
+        async with _blocked_sse_dispatch(
+            dispatcher._dispatch_sse(request, _sse_target(), emitter),
+            create_blocker.started,
+        ) as dispatch_task:
+            cancel_event.set()
+            await asyncio.wait_for(asyncio.shield(dispatch_task), timeout=1)
 
     assert create_blocker.cancelled.is_set()
     emitted_events = [call.args[0] for call in emitter.emit.call_args_list]
@@ -247,14 +275,13 @@ async def test_cancelled_sse_owner_persists_terminal_state(
         ),
         patch("app.services.chat.storage.session.session_manager", session_manager),
     ):
-        dispatch_task = asyncio.create_task(
-            dispatcher.dispatch(request, emitter=emitter)
-        )
         started = create_blocker.started if opening else stream.iteration_started
-        await asyncio.wait_for(started.wait(), timeout=1)
-        dispatch_task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(dispatch_task, timeout=1)
+        async with _blocked_sse_dispatch(
+            dispatcher.dispatch(request, emitter=emitter), started
+        ) as dispatch_task:
+            assert dispatch_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(asyncio.shield(dispatch_task), timeout=1)
 
     if opening:
         assert create_blocker.cancelled.is_set()
@@ -302,12 +329,12 @@ async def test_dispatch_sse_closes_stream_opened_during_cancellation() -> None:
         ),
         patch("app.services.chat.storage.session.session_manager", session_manager),
     ):
-        dispatch_task = asyncio.create_task(
-            dispatcher._dispatch_sse(request, _sse_target(), emitter)
-        )
-        await asyncio.wait_for(create_blocker.started.wait(), timeout=1)
-        cancel_event.set()
-        await asyncio.wait_for(dispatch_task, timeout=1)
+        async with _blocked_sse_dispatch(
+            dispatcher._dispatch_sse(request, _sse_target(), emitter),
+            create_blocker.started,
+        ) as dispatch_task:
+            cancel_event.set()
+            await asyncio.wait_for(asyncio.shield(dispatch_task), timeout=1)
 
     assert create_blocker.cancelled.is_set()
     assert stream.closed.is_set()
@@ -349,12 +376,12 @@ async def test_dispatch_sse_cancels_while_waiting_for_event() -> None:
         ),
         patch("app.services.chat.storage.session.session_manager", session_manager),
     ):
-        dispatch_task = asyncio.create_task(
-            dispatcher._dispatch_sse(request, _sse_target(), emitter)
-        )
-        await asyncio.wait_for(stream.iteration_started.wait(), timeout=1)
-        redis_cancelled.set()
-        await asyncio.wait_for(dispatch_task, timeout=1)
+        async with _blocked_sse_dispatch(
+            dispatcher._dispatch_sse(request, _sse_target(), emitter),
+            stream.iteration_started,
+        ) as dispatch_task:
+            redis_cancelled.set()
+            await asyncio.wait_for(asyncio.shield(dispatch_task), timeout=1)
 
     assert stream.iteration_cancelled.is_set()
     emitted_events = [call.args[0] for call in emitter.emit.call_args_list]

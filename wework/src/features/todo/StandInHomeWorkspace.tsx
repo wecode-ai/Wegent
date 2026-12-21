@@ -356,6 +356,7 @@ export function StandInHomeWorkspace(props: Props) {
               coordinateUserInput
               expanded
               active={active && view === item.key}
+              searchActive={active && view === item.key}
               onOpenRuntimeTask={props.onOpenTask}
             />
           </div>

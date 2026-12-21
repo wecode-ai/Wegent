@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.security import get_admin_user
 from app.models.user import User
 from app.schemas.connector import (
@@ -25,7 +26,7 @@ from shared.utils.connector_tools import qualify_connector_tool
 router = APIRouter(prefix="/connector-apps")
 
 
-@router.get("", response_model=list[ConnectorAppAdminResponse])
+@standalone_route(router.get("", response_model=list[ConnectorAppAdminResponse]))
 def list_connector_apps(
     db: Session = Depends(get_db), _: User = Depends(get_admin_user)
 ) -> list[ConnectorAppAdminResponse]:

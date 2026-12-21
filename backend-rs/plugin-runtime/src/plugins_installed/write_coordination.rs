@@ -6,13 +6,16 @@
 //! covers this user's plugin writes; it never locks the `users` table.
 
 use std::{
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
 use brz_mysql::{FromMysqlRow, Mysql, MysqlError, MysqlResult, MysqlTransaction};
 use brz_redis::{Redis, SetExpiration, SetOptions};
-use tokio::time::Instant;
+use tokio::{sync::Notify, time::Instant};
 use tracing::Instrument;
 
 use crate::http_compat::FastApiError;
@@ -24,10 +27,12 @@ pub use native::NATIVE_LEASE_PROMOTION_SCRIPT;
 pub(crate) use native::{
     NativeAdmissionError, NativeAdmissionTiming, NativeWriteAdmission, complete_native_write,
 };
+pub(super) use scoped::BatchLeasePoll;
 pub(crate) use scoped::installation_write_revision;
+pub(super) use scoped::{installation_scope, installed_write_name};
 
 const LEASE_SECONDS: u64 = 180;
-const ACQUIRE_WAIT: Duration = Duration::from_secs(3);
+pub(super) const ACQUIRE_WAIT: Duration = Duration::from_secs(3);
 /// redis-py `Lock.acquire`'s default `sleep` (`redis/lock.py`): a blocked
 /// acquisition retries one `SET ... NX PX` every 100ms and gives up when the
 /// next attempt would pass `blocking_timeout`. The recorded source lease
@@ -130,18 +135,137 @@ pub(crate) fn business_revision(document: &serde_json::Value) -> MysqlResult<i64
     }
 }
 
-pub(crate) async fn complete_plugin_write<T, F>(operation: F) -> MysqlResult<T>
+const TRACKER_CLOSED_BIT: usize = 1usize << (usize::BITS - 1);
+
+/// Tracks cancellation-protected plugin write tasks owned by one runtime state
+/// so shutdown can atomically close new admission and drain in-flight lease
+/// cleanups before exit.
+#[derive(Default)]
+pub struct PluginWriteTracker {
+    state: AtomicUsize,
+    drained: Notify,
+}
+
+impl PluginWriteTracker {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn close(&self) {
+        self.state.fetch_or(TRACKER_CLOSED_BIT, Ordering::AcqRel);
+    }
+
+    pub(super) fn try_enter(self: &Arc<Self>) -> Option<ActivePluginWriteGuard> {
+        let mut current = self.state.load(Ordering::Acquire);
+        loop {
+            if current & TRACKER_CLOSED_BIT != 0 {
+                return None;
+            }
+            let next = current.checked_add(1)?;
+            if next & TRACKER_CLOSED_BIT != 0 {
+                return None;
+            }
+            match self.state.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    return Some(ActivePluginWriteGuard {
+                        _inner: Arc::new(ActivePluginWriteGuardInner {
+                            tracker: Arc::clone(self),
+                        }),
+                    });
+                }
+                Err(observed) => current = observed,
+            }
+        }
+    }
+
+    /// Closes new write admission and waits up to `grace` for all in-flight
+    /// cancellation-protected plugin writes to finish releasing their Redis
+    /// write leases.
+    pub async fn close_and_drain(&self, grace: Duration) -> bool {
+        self.close();
+        let deadline = Instant::now() + grace;
+        loop {
+            let notified = self.drained.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if (self.state.load(Ordering::Acquire) & !TRACKER_CLOSED_BIT) == 0 {
+                return true;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return (self.state.load(Ordering::Acquire) & !TRACKER_CLOSED_BIT) == 0;
+            }
+        }
+    }
+}
+
+/// Shared admission lease owned by an in-flight plugin write. Clones keep the
+/// same admitted lifetime alive for detached cleanup tasks without re-entering
+/// the tracker after shutdown has closed new admission.
+#[derive(Clone)]
+pub(crate) struct ActivePluginWriteGuard {
+    _inner: Arc<ActivePluginWriteGuardInner>,
+}
+
+struct ActivePluginWriteGuardInner {
+    tracker: Arc<PluginWriteTracker>,
+}
+
+impl Drop for ActivePluginWriteGuardInner {
+    fn drop(&mut self) {
+        let prev = self.tracker.state.fetch_sub(1, Ordering::AcqRel);
+        if (prev & !TRACKER_CLOSED_BIT) == 1 {
+            self.tracker.drained.notify_waiters();
+        }
+    }
+}
+
+pub(super) struct GuardedFuture<T> {
+    pub(super) future: std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'static>>,
+    pub(super) _guard: ActivePluginWriteGuard,
+}
+
+impl<T> std::future::Future for GuardedFuture<T> {
+    type Output = T;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        self.future.as_mut().poll(cx)
+    }
+}
+
+pub(crate) fn complete_plugin_write<T, F>(
+    tracker: &Arc<PluginWriteTracker>,
+    operation: F,
+) -> impl std::future::Future<Output = MysqlResult<T>> + Send + 'static
 where
     T: Send + 'static,
     F: std::future::Future<Output = MysqlResult<T>> + Send + 'static,
 {
-    // Client cancellation must not drop the transaction before its lease is released.
-    // The operation retains its existing acquisition, transaction and release bounds.
-    tokio::spawn(operation.in_current_span())
-        .await
-        .map_err(|_| brz_mysql::MysqlError::InvalidQuery {
-            reason: "plugin write task failed".into(),
+    let tracker = Arc::clone(tracker);
+    async move {
+        // Client cancellation must not drop the transaction before its lease is released.
+        // Once shutdown closes the tracker, reject new writes before acquiring any lease.
+        let guard = tracker
+            .try_enter()
+            .ok_or_else(|| coordination_error("plugin_write_unavailable"))?;
+        let guarded = GuardedFuture {
+            future: Box::pin(operation),
+            _guard: guard,
+        };
+        tokio::spawn(guarded.in_current_span()).await.map_err(|_| {
+            brz_mysql::MysqlError::InvalidQuery {
+                reason: "plugin write task failed".into(),
+            }
         })?
+    }
 }
 
 impl<'a, R: Redis> PluginWriteLease<'a, R> {

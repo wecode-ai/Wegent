@@ -1,0 +1,97 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+
+impl RuntimeWorkRpcHandler {
+    pub(super) fn validate_control_context(
+        &self,
+        context: &ControlContext,
+    ) -> Result<(), AppIpcError> {
+        self.validate_control_origin(context, false)
+    }
+
+    pub(super) fn validate_control_origin(
+        &self,
+        context: &ControlContext,
+        configuring: bool,
+    ) -> Result<(), AppIpcError> {
+        if context.device_id != self.device_id
+            || !context.matches_request()
+            || (configuring && !workbench_control::direct_configuration_request(&context.request))
+        {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Invalid personal control context",
+            ));
+        }
+        let restricted = self
+            .store
+            .read_retained_task(&context.task_id, |link| {
+                use crate::runtime_work::util::{
+                    external_work_kind_from_origin, saved_execution_origin,
+                };
+                let (origin, delegated_or_scheduled) = saved_execution_origin(&link.runtime_handle);
+                if configuring {
+                    let execution = link
+                        .runtime_handle
+                        .get("executionRequest")
+                        .or_else(|| link.runtime_handle.get("execution_request"));
+                    return !workbench_control::direct_configuration_origin(origin, |key| {
+                        execution.is_some_and(|value| value.get(key).is_some())
+                    }) || external_work_kind_from_origin(origin, delegated_or_scheduled)
+                        .is_some();
+                }
+                workbench_control::restricted_control(
+                    origin,
+                    external_work_kind_from_origin(origin, delegated_or_scheduled),
+                )
+            })
+            .ok_or_else(|| {
+                AppIpcError::new("not_found", "Calling conversation no longer exists")
+            })?;
+        if restricted {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Restricted executions cannot control personal conversations",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{context_for_device, seed};
+    use super::*;
+
+    #[tokio::test]
+    async fn scheduled_or_assistant_turn_cannot_reuse_an_owners_configuration_authority() {
+        let root = tempfile::tempdir().unwrap();
+        let mut handler = RuntimeWorkRpcHandler::new("control-authority-test-device", "unused");
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        let caller = context_for_device(&handler.device_id, "owner");
+        let mut saved = seed(&handler, "owner");
+        assert!(handler.validate_control_origin(&caller, true).is_ok());
+        for metadata in [
+            json!({"origin":{"type":"stand_in_identity","initiatedBy":"stand_in_identity"}}),
+            json!({"executionRequest":{"automation_info":{"id":"review"}}}),
+            json!({"execution_request":{"standInSchedule":{"runId":"run"}}}),
+            json!({"origin":{"type":"issue_dispatch","humanAssignmentId":"owner","cloudProjectId":"project","loopItemId":"issue"}}),
+        ] {
+            saved.runtime_handle = metadata;
+            handler.store.upsert_task(saved.clone());
+            for (name, args) in [
+                ("list_assistants", json!({})),
+                ("list_assistant_schedules", json!({"role_id":"example"})),
+            ] {
+                let error = handler
+                    .control_operation(&caller, name, args)
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.code, "permission_denied");
+            }
+            assert!(handler.validate_control_origin(&caller, true).is_err());
+        }
+    }
+}

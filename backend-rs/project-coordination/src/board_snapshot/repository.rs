@@ -336,8 +336,6 @@ pub struct ProjectRow {
     pub name: Option<String>,
     #[mysql(rename = "loop_items_description")]
     pub description: Option<String>,
-    #[mysql(rename = "loop_items_created_by_user_id")]
-    pub created_by_user_id: i32,
     #[mysql(rename = "loop_items_status")]
     pub status: String,
     #[mysql(rename = "loop_items_version")]
@@ -362,7 +360,6 @@ impl ProjectRow {
             project_key: Some("WEWORK".to_string()),
             name: None,
             description: None,
-            created_by_user_id: 1,
             status: "active".to_string(),
             version: 1,
             created_at: None,
@@ -447,7 +444,7 @@ pub struct BindingRow {
     #[mysql(rename = "loop_items_id")]
     pub id: String,
     #[mysql(rename = "loop_items_cloud_project_id")]
-    pub cloud_project_id: String,
+    pub cloud_project_id: Option<String>,
     #[mysql(rename = "loop_items_loop_item_id")]
     pub loop_item_id: Option<String>,
     #[mysql(rename = "loop_items_task_user_id")]
@@ -657,8 +654,6 @@ struct ProjectAccessRecord {
     name: Option<String>,
     #[mysql(rename = "loop_items_description")]
     description: Option<String>,
-    #[mysql(rename = "loop_items_created_by_user_id")]
-    created_by_user_id: i32,
     #[mysql(rename = "loop_items_status")]
     status: String,
     #[mysql(rename = "loop_items_version")]
@@ -694,7 +689,6 @@ impl ProjectAccessRecord {
                 project_key: self.project_key,
                 name: self.name,
                 description: self.description,
-                created_by_user_id: self.created_by_user_id,
                 status: self.status,
                 version: self.version,
                 created_at: self.created_at,
@@ -758,6 +752,7 @@ impl<'a, M: Mysql> BoardSnapshotRepository<'a, M> {
             user_id,
             authenticated_user_id,
             AccessSession::Request,
+            project_access_point_statement(user_id, project_id),
         )
         .await
     }
@@ -777,6 +772,37 @@ impl<'a, M: Mysql> BoardSnapshotRepository<'a, M> {
             user_id,
             user_id,
             AccessSession::Fresh,
+            project_access_point_statement(user_id, project_id),
+        )
+        .await
+    }
+
+    pub(crate) async fn runner_project_role(
+        &self,
+        project_id: i64,
+        user_id: i32,
+    ) -> MysqlResult<Option<ProjectAccess>> {
+        self.require_cloud_project_role_with_session(
+            project_id,
+            user_id,
+            user_id,
+            AccessSession::Fresh,
+            crate::cloud_projects::project_access_point_statement(user_id, project_id),
+        )
+        .await
+    }
+
+    pub(crate) async fn work_item_project_role(
+        &self,
+        project_id: i64,
+        user_id: i32,
+    ) -> MysqlResult<Option<ProjectAccess>> {
+        self.require_cloud_project_role_with_session(
+            project_id,
+            user_id,
+            user_id,
+            AccessSession::Request,
+            crate::cloud_projects::project_access_point_statement(user_id, project_id),
         )
         .await
     }
@@ -787,6 +813,7 @@ impl<'a, M: Mysql> BoardSnapshotRepository<'a, M> {
         user_id: i32,
         authenticated_user_id: i32,
         session: AccessSession,
+        statement: String,
     ) -> MysqlResult<Option<ProjectAccess>> {
         // The source inlines the user and project ids into the statement, so it
         // carries no bind parameters. This is the recorded
@@ -794,7 +821,6 @@ impl<'a, M: Mysql> BoardSnapshotRepository<'a, M> {
         // and public (`authenticated_users`) grants reduced to
         // `min(priority)`, joined to the active project row and its active
         // parent workspace.
-        let statement = project_access_point_statement(user_id, project_id);
         let record: Option<ProjectAccessRecord> = self.mysql.fetch_optional(statement, ()).await?;
         let Some(record) = record else {
             return Ok(None);

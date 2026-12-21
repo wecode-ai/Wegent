@@ -154,12 +154,7 @@ pub(super) fn authorize(route: &Route, method: &str, project_read: bool) -> Opti
     if project_read && PROJECT_READ_METHODS.contains(&method) {
         return Some(TaskGrant::ProjectRead);
     }
-    let access = route
-        .online
-        .get("runtime_features")
-        .and_then(|features| features.get("remoteTaskAccess"))
-        .unwrap_or(&Value::Null);
-    if access["version"].as_i64() == Some(1) && access["enabled"] == Value::Bool(true) {
+    if personal_task_access(&route.online) {
         if STAND_IN_OWNER_METHODS.contains(&method)
             || stand_in_device_method(method)
             || stand_in_calendar_method(method)
@@ -175,6 +170,14 @@ pub(super) fn authorize(route: &Route, method: &str, project_read: bool) -> Opti
 
 pub fn personal_events_allowed(is_app: bool, marker: Option<&Value>) -> bool {
     !is_app || marker == Some(&Value::Bool(true))
+}
+
+pub(super) fn personal_task_access(online: &serde_json::Map<String, Value>) -> bool {
+    let access = online
+        .get("runtime_features")
+        .and_then(|features| features.get("remoteTaskAccess"))
+        .unwrap_or(&Value::Null);
+    access["version"].as_i64() == Some(1) && access["enabled"] == Value::Bool(true)
 }
 
 #[cfg(test)]

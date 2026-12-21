@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.schemas.github import Branch, RepositoryResult
@@ -54,7 +55,7 @@ async def refresh_repositories(
     }
 
 
-@router.get("/repositories", response_model=List[RepositoryResult])
+@standalone_route(router.get("/repositories", response_model=List[RepositoryResult]))
 async def get_repositories(
     page: int = Query(1, ge=1, description="Page number"),
     limit: int = Query(
@@ -80,7 +81,7 @@ async def get_repositories(
     ]
 
 
-@router.get("/repositories/branches", response_model=List[Branch])
+@standalone_route(router.get("/repositories/branches", response_model=List[Branch]))
 async def get_branches(
     git_repo: str = Query(..., description="owner/repository_name"),
     type: str = Query(

@@ -89,6 +89,14 @@ impl std::fmt::Display for UploadBackendError {
 /// Default binary storage, optional file-type hosting, and image uploads.
 #[async_trait]
 pub trait AttachmentUploadBackend: Send + Sync {
+    async fn init_video_upload(
+        &self,
+        _request: &super::VideoInitRequest,
+        _preferences: &str,
+    ) -> Result<super::VideoInitResponse, String> {
+        Err("Video upload provider unavailable".into())
+    }
+
     /// Select a hosting adapter before constructing the default object store.
     fn external_storage_backend(&self, _mime_type: &str, _purpose: &str) -> Option<&str> {
         None

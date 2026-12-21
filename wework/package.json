@@ -1,7 +1,7 @@
 {
   "name": "wework",
   "private": true,
-  "version": "0.7.3",
+  "version": "0.7.4-beta.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -43,6 +43,7 @@
     "e2e:desktop:embedded-browser": "node e2e/desktop/run-checkpoints.mjs --segment embedded-browser",
     "e2e:desktop:local-terminal": "node e2e/desktop/run-checkpoints.mjs --segment local-harness",
     "e2e:desktop:streaming-text": "node e2e/desktop/run-checkpoints.mjs --segment streaming-text",
+    "wework:control": "node scripts/ai-verify.mjs",
     "ai:verify": "node scripts/ai-verify.mjs",
     "profile:renderer": "node scripts/profile-renderer.mjs",
     "ai:verify:electron:prepare": "node scripts/prepare-ai-verify-electron.mjs",

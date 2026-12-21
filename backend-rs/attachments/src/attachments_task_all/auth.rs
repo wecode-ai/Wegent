@@ -14,17 +14,14 @@ use brz_mysql::{FromMysqlRow, Mysql};
 #[cfg(test)]
 use jsonwebtoken::Algorithm;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
+#[cfg(test)]
+use wegent_identity::flexible_auth::hex_sha256;
 
 use super::auth_error::HttpError;
 use crate::config::AuthConfig;
 
 /// API key prefix (`app.core.auth_utils.API_KEY_PREFIX`).
 const API_KEY_PREFIX: &str = "wg-";
-
-/// `KEY_TYPE_PERSONAL` (`app.models.api_key`): only personal keys are
-/// accepted by this dependency.
-const KEY_TYPE_PERSONAL: &str = "personal";
 
 /// The authenticated user of one request.
 #[derive(Debug)]
@@ -38,6 +35,14 @@ pub struct CurrentUser {
     /// when it is positive, otherwise `None` (the endpoint then treats the
     /// attachment as unlinked).
     pub subtask_id: Option<i64>,
+    pub scope: ExecutionScope,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionScope {
+    Personal,
+    ProjectGroup,
+    LegacyTask(i64),
 }
 
 pub struct AuthenticatedUser(pub CurrentUser);
@@ -163,18 +168,6 @@ const USER_COLUMNS: &str = "users.id AS users_id, users.user_name AS users_user_
      users.preferences AS users_preferences, users.created_at AS users_created_at, \
      users.updated_at AS users_updated_at";
 
-/// `api_keys` row selected by hash (`db.query(APIKey).filter(key_hash,
-/// is_active)`).
-#[derive(Debug, FromMysqlRow)]
-struct ApiKeyRow {
-    #[allow(dead_code)]
-    id: i64,
-    user_id: i64,
-    key_type: String,
-    /// Decode MySQL `DATETIME` directly, preserving the source's naive UTC.
-    expires_at: chrono::NaiveDateTime,
-}
-
 /// Task-token JWT claims (`app.services.auth.task_token.verify_task_token`).
 #[derive(Debug, Deserialize)]
 struct TaskTokenClaims {
@@ -182,6 +175,35 @@ struct TaskTokenClaims {
     token_type: Option<String>,
     user_id: Option<i64>,
     subtask_id: Option<i64>,
+    task_id: Option<i64>,
+    project_group_execution: Option<serde_json::Value>,
+    device_manager_execution_id: Option<serde_json::Value>,
+    dispatch_id: Option<String>,
+}
+
+impl TaskTokenClaims {
+    fn scope(&self) -> ExecutionScope {
+        if self.device_manager_execution_id.is_some()
+            || self
+                .dispatch_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("collaboration-group:"))
+        {
+            return ExecutionScope::ProjectGroup;
+        }
+        match self
+            .project_group_execution
+            .as_ref()
+            .and_then(serde_json::Value::as_bool)
+        {
+            Some(true) => ExecutionScope::ProjectGroup,
+            Some(false) => ExecutionScope::Personal,
+            None => self
+                .task_id
+                .filter(|id| *id > 0)
+                .map_or(ExecutionScope::Personal, ExecutionScope::LegacyTask),
+        }
+    }
 }
 
 /// `is_api_key`: a token is an API key when it starts with `wg-`.
@@ -262,35 +284,20 @@ pub async fn get_current_user<M: Mysql>(
     Err(HttpError::missing_credentials())
 }
 
-/// `verify_api_key` (`app.core.auth_utils`, read-only): select the active
-/// key by SHA-256 hash, reject expired/non-personal keys, and load the
-/// owner user by id.
+/// Personal API keys share the owner check, usage update and post-commit
+/// refresh with the flexible authentication dependency.
 async fn verify_api_key<M: Mysql>(mysql: &M, api_key: &str) -> Result<CurrentUser, HttpError> {
-    let key_hash = hex_sha256(api_key.as_bytes());
-    let record: Option<ApiKeyRow> = mysql
-        .fetch_optional(
-            "SELECT id, user_id, key_type, expires_at FROM api_keys \
-             WHERE key_hash = ? AND is_active = 1 LIMIT 1",
-            (key_hash.as_str(),),
-        )
+    let user = wegent_identity::flexible_auth::verify_api_key(mysql, api_key)
         .await
-        .map_err(HttpError::dependency)?;
-    let Some(record) = record else {
-        return Err(HttpError::invalid_api_key());
-    };
-    if api_key_expired(record.expires_at) || record.key_type != KEY_TYPE_PERSONAL {
-        return Err(HttpError::invalid_api_key());
-    }
-    let user = user_by_id(mysql, record.user_id).await?;
-    match user {
-        Some(user) if user.is_active != 0 => Ok(CurrentUser {
-            id: user.id,
-            user_name: user.user_name,
-            preferences: user.preferences,
-            subtask_id: None,
-        }),
-        _ => Err(HttpError::invalid_api_key()),
-    }
+        .map_err(HttpError::dependency)?
+        .ok_or_else(HttpError::invalid_api_key)?;
+    Ok(CurrentUser {
+        id: user.id.into(),
+        user_name: user.user_name,
+        preferences: user.preferences,
+        subtask_id: None,
+        scope: ExecutionScope::Personal,
+    })
 }
 
 /// `verify_jwt_token_with_db`: decode a user-session JWT and load the user
@@ -325,6 +332,7 @@ async fn verify_jwt_token_with_db<M: Mysql>(
             user_name: user.user_name,
             preferences: user.preferences,
             subtask_id: None,
+            scope: ExecutionScope::Personal,
         }))
 }
 /// `verify_task_token` fallback: `type=task_token` JWT resolving a user id.
@@ -351,6 +359,7 @@ async fn verify_task_token_user<M: Mysql>(
             user_name: user.user_name,
             preferences: user.preferences,
             subtask_id,
+            scope: claims.scope(),
         }))
 }
 
@@ -368,22 +377,6 @@ async fn user_by_id<M: Mysql>(mysql: &M, user_id: i64) -> Result<Option<UserRow>
         )
         .await
         .map_err(HttpError::dependency)
-}
-
-/// SHA-256 hex digest (`hashlib.sha256(...).hexdigest()`).
-fn hex_sha256(data: &[u8]) -> String {
-    let digest = Sha256::digest(data);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
-}
-
-/// Match the source's `expires_at < datetime.utcnow()` comparison.
-fn api_key_expired(expires_at: chrono::NaiveDateTime) -> bool {
-    expires_at < chrono::Utc::now().naive_utc()
 }
 
 #[cfg(test)]
@@ -425,6 +418,24 @@ mod tests {
     fn api_key_prefix_is_wg() {
         assert!(is_api_key("wg-abc"));
         assert!(!is_api_key("jwt-token"));
+    }
+
+    #[test]
+    fn task_execution_scope_preserves_legacy_lookup_and_forced_groups() {
+        let mut value = serde_json::json!({"task_id": 42});
+        let scope = |v: &serde_json::Value| {
+            serde_json::from_value::<TaskTokenClaims>(v.clone())
+                .unwrap()
+                .scope()
+        };
+        assert_eq!(scope(&value), ExecutionScope::LegacyTask(42));
+        value["project_group_execution"] = false.into();
+        assert_eq!(scope(&value), ExecutionScope::Personal);
+        value["dispatch_id"] = "collaboration-group:42".into();
+        assert_eq!(scope(&value), ExecutionScope::ProjectGroup);
+        value["dispatch_id"] = serde_json::Value::Null;
+        value["device_manager_execution_id"] = 1.into();
+        assert_eq!(scope(&value), ExecutionScope::ProjectGroup);
     }
 
     #[test]

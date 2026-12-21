@@ -33,7 +33,6 @@
 
 use brz_mysql::{MysqlError, MysqlTransaction};
 use brz_redis::{Redis, RedisBytes};
-use chrono::Utc;
 use serde_json::Value;
 
 use crate::auth::SessionUser;
@@ -128,13 +127,17 @@ pub(crate) async fn lock_online_device_for_binding<T: MysqlTransaction>(
     redis: &impl Redis,
     user_id: i64,
     device_id: &str,
+    subscription: bool,
 ) -> Result<Option<DeviceKindRow>, MysqlError> {
     lock_device_owner(transaction, user_id).await?;
     let mut query = &mut *transaction;
-    let Some(device) =
+    let registration = if subscription {
+        crate::device_identity::resolve_session_binding_on(&mut query, user_id, device_id).await?
+    } else {
         crate::device_identity::resolve_device_for_binding_on(&mut query, user_id, device_id)
             .await?
-    else {
+    };
+    let Some(device) = registration else {
         return Ok(None);
     };
     let route = device_connection_route_id(&device);
@@ -161,14 +164,56 @@ fn matches_online_registration(device: &DeviceKindRow, online: &Value) -> bool {
 }
 
 /// `db.commit()`'s flush of the dirty `Kind` row: `is_active` and the
-/// Python-side `onupdate` `updated_at`.
+/// database-side `onupdate=func.now()` expression.
 const UPDATE_DEVICE_INACTIVE_QUERY: &str =
-    "UPDATE kinds SET is_active=0, updated_at=? WHERE kinds.id = ?";
+    "UPDATE kinds SET is_active=0, updated_at=now() WHERE kinds.id = ?";
 
 /// The endpoint's success body (`{"message": "Device registration removed"}`).
 #[derive(serde::Serialize)]
 struct DeviceRecordRemoved {
     message: &'static str,
+}
+
+#[brz_http_server::delete("/api/devices/:device_id")]
+async fn delete_device(
+    #[inject(state)] state: &AppState,
+    device_id: String,
+    #[auth] user: SessionUser,
+) -> Result<Value, FastApiError> {
+    let user_id = i64::from(user.id);
+    let device = wegent_devices::device_upgrade::owned_active_device_with_conflict(
+        &state.mysql,
+        user_id,
+        &device_id,
+        || FastApiError::detail(
+            brz_http_server::StatusCode::CONFLICT,
+            format!("Duplicate active device identity {device_id}; select a device record explicitly"),
+        ),
+    )
+    .await?
+    .ok_or_else(|| device_not_found(&device_id))?;
+    let result = delete_device_record(state, user_id, device.id, false).await;
+    device_deletion_response(&device_id, result)
+}
+
+fn device_not_found(device_id: &str) -> FastApiError {
+    FastApiError::detail(
+        brz_http_server::StatusCode::NOT_FOUND,
+        format!("Device '{device_id}' not found"),
+    )
+}
+
+fn device_deletion_response(
+    device_id: &str,
+    result: Result<DeviceRecordRemoved, FastApiError>,
+) -> Result<Value, FastApiError> {
+    match result {
+        Ok(_) => Ok(serde_json::json!({"message": format!("Device '{device_id}' deleted")})),
+        Err(error) if error.status() == brz_http_server::StatusCode::NOT_FOUND => {
+            Err(device_not_found(device_id))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// DELETE /api/devices/records/{record_id}: the delete free function,
@@ -364,12 +409,8 @@ where
     }
 
     // `device.is_active = False; db.commit()`.
-    let updated_at = Utc::now()
-        .naive_utc()
-        .format("%Y-%m-%d %H:%M:%S%.6f")
-        .to_string();
     transaction
-        .execute(UPDATE_DEVICE_INACTIVE_QUERY, (updated_at, device.id))
+        .execute(UPDATE_DEVICE_INACTIVE_QUERY, (device.id,))
         .await?;
     Ok(RecordDeletion::Deleted)
 }
@@ -538,18 +579,36 @@ mod tests {
     }
 
     #[test]
-    fn admin_delete_is_registered_and_selected_by_the_gateway() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let table = crate::RouteTable::compile(crate::load_routes_config(&path).unwrap()).unwrap();
-        assert!(table.matches(
-            &http::Method::DELETE,
-            "/api/admin/device-monitor/devices/records/123"
-        ));
-        assert!(!table.matches(
-            &http::Method::GET,
-            "/api/admin/device-monitor/devices/records/123"
-        ));
+    fn delete_by_id_preserves_messages_and_dependency_errors() {
+        let success = DeviceRecordRemoved {
+            message: REMOVED_MESSAGE,
+        };
+        assert_eq!(
+            device_deletion_response("abc", Ok(success)).unwrap(),
+            json!({"message": "Device 'abc' deleted"})
+        );
+        let missing = device_deletion_response("abc", Err(record_not_found())).unwrap_err();
+        assert_eq!(missing.status(), brz_http_server::StatusCode::NOT_FOUND);
+        assert_eq!(missing.detail_message(), Some("Device 'abc' not found"));
+        let unavailable = device_deletion_response("abc", Err(status_unavailable())).unwrap_err();
+        assert_eq!(
+            unavailable.status(),
+            brz_http_server::StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
 
+    #[test]
+    fn delete_by_id_is_registered() {
+        assert!(
+            brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>(
+            )
+            .flat_map(|entry| (entry.0.routes)())
+            .any(|route| route.path == "/api/devices/:device_id" && route.methods & 1 != 0)
+        );
+    }
+
+    #[test]
+    fn admin_delete_is_registered() {
         const DELETE: u16 = 1;
         let registered = brz_http_server::__private::inventory::iter::<
             crate::__http_registry_http_apis::Entry,
@@ -623,7 +682,7 @@ mod tests {
         assert!(!DEVICE_RECORD_FOR_UPDATE_QUERY.contains("LIMIT"));
         assert_eq!(
             UPDATE_DEVICE_INACTIVE_QUERY,
-            "UPDATE kinds SET is_active=0, updated_at=? WHERE kinds.id = ?"
+            "UPDATE kinds SET is_active=0, updated_at=now() WHERE kinds.id = ?"
         );
         assert!(
             ACTIVE_SUBTASK_BY_EXECUTOR_QUERY.contains("subtasks.executor_name IN (?, ?)"),

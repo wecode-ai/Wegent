@@ -1,6 +1,6 @@
 use super::*;
 use crate::task_runtime::store::board_receipts::BoardWriteReceipt;
-use crate::task_runtime::{TaskCreate, TaskProviderKind};
+use crate::task_runtime::TaskProviderKind;
 
 fn action(name: &str) -> &str {
     match name {
@@ -43,8 +43,7 @@ async fn check(
         return Err("unsupported_operation: source lacks atomic receipt support".into());
     }
     if name == "batch_create_board_items" {
-        let _: TaskCreate =
-            serde_json::from_value(entry["item"].clone()).map_err(|error| error.to_string())?;
+        parse_local_issue_creation(&entry["item"]).map_err(|error| error.to_string())?;
         return Ok(Value::Null);
     }
     let item = individual(
@@ -136,8 +135,8 @@ fn local(
     };
     let store = runtime.stand_in_store();
     let result = if name == "batch_create_board_items" {
-        let input: TaskCreate =
-            serde_json::from_value(entry["item"].clone()).map_err(|error| error.to_string())?;
+        let input =
+            parse_local_issue_creation(&entry["item"]).map_err(|error| error.to_string())?;
         serde_json::to_value(
             store
                 .create_task_with_receipt(

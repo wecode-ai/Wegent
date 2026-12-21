@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { dequal } from 'dequal'
 import {
   createAsyncResource,
   getIdleResourceSnapshot,
@@ -11,6 +12,7 @@ import { isAppDevice, isUsableDevice } from '@/lib/device-capabilities'
 import type { TaskSource } from './NotificationTaskSourceContext'
 import { getWorkbenchDeviceIds } from '@/lib/workbench-device'
 import { useTranslation } from '@/hooks/useTranslation'
+import { assignmentKey, cloudAssignmentKey, standInOrigin } from './standInNotifications'
 
 const EMPTY_ITEMS: RuntimeTaskReminderItem[] = []
 
@@ -25,46 +27,52 @@ export function useStandInAssignmentTasks(
   const api = source?.services?.standInApi
   const identity = source?.services?.getLocalRuntimeSidebarIdentity
   const userId = source?.userId
-  const assignments = JSON.stringify(
-    (inbox?.items ?? []).flatMap(({ kind, payload }) =>
-      kind === 'issue_dispatch_assignment' &&
-      payload.projectId &&
-      payload.itemId &&
-      payload.humanAssignmentId
-        ? [
-            {
-              projectId: payload.projectId,
-              itemId: payload.itemId,
-              humanAssignmentId: payload.humanAssignmentId,
-            },
-          ]
+  // Keep resolved history across refreshed inboxes with the same assignment and device IDs.
+  const projected = useMemo(() => {
+    const requests = (inbox?.items ?? []).flatMap(({ kind, payload }) => {
+      const { projectId, itemId, humanAssignmentId } = payload
+      return kind === 'issue_dispatch_assignment' && projectId && itemId && humanAssignmentId
+        ? [{ projectId, itemId, humanAssignmentId }]
         : []
-    )
-  )
-  const devices = JSON.stringify(
-    (source?.devices ?? [])
+    })
+    const online = (source?.devices ?? [])
       .filter(device => isUsableDevice(device) && !isAppDevice(device))
       .map(device => ({ id: device.device_id, aliases: getWorkbenchDeviceIds(device) }))
-  )
-  const visibleKeys = JSON.stringify(source?.items.map(item => item.key) ?? [])
-  // Inbox and sidebar refreshes revalidate this scope without hiding resolved history.
-  const scope = useMemo(
-    () => ({ accountKey, userId, api, identity, assignments, devices }),
-    [accountKey, userId, api, identity, assignments, devices]
-  )
-  const available = Boolean(enabled && api && identity && userId != null && assignments !== '[]')
+    return { requests, online }
+  }, [inbox?.items, source?.devices])
+  const [lookup, setLookup] = useState(projected)
+  if (!dequal(lookup, projected)) setLookup(projected)
+  const available = Boolean(enabled && api && identity && userId != null && lookup.requests.length)
+  const scope = useMemo(() => {
+    const keys = new Set(
+      lookup.requests.map(request =>
+        assignmentKey(request.projectId, request.itemId, request.humanAssignmentId)
+      )
+    )
+    return { accountKey, userId, api, identity, ...lookup, keys }
+  }, [accountKey, userId, api, identity, lookup])
+  const items = source?.items
+  const visibleKeys = useMemo(() => {
+    if (!available || !items) return ''
+    const visible = []
+    for (const item of items) {
+      const origin = standInOrigin(item)
+      const key = origin && cloudAssignmentKey(origin)
+      if (key && scope.keys.has(key)) visible.push(item.key)
+    }
+    return JSON.stringify(visible)
+  }, [available, scope, items])
   const resource = useMemo(
     () =>
       createAsyncResource(
         scope.accountKey,
         async signal => {
-          const { api, identity, userId, devices, assignments } = scope
+          const { api, identity, userId, online, requests } = scope
           if (!api || !identity || userId == null)
             throw new Error('Executor identity is unavailable')
           const local = await identity()
           signal.throwIfAborted()
           if (!local) throw new Error('Executor identity is unavailable')
-          const online: Array<{ id: string; aliases: string[] }> = JSON.parse(devices)
           // Other app devices cannot serve this RPC over the cloud relay.
           const targets = [
             ...new Set([
@@ -77,11 +85,7 @@ export function useStandInAssignmentTasks(
           const results = await Promise.allSettled(
             targets.map(async deviceId => {
               try {
-                const response = await api.assignmentTasks(
-                  userId,
-                  deviceId,
-                  JSON.parse(assignments)
-                )
+                const response = await api.assignmentTasks(userId, deviceId, requests)
                 return response.items.map(task => ({
                   key: `${deviceId}\0${task.taskId}`,
                   address: { deviceId, taskId: task.taskId },
@@ -124,7 +128,8 @@ export function useStandInAssignmentTasks(
     resource.getSnapshot,
     getIdleResourceSnapshot
   )
-  const current = available ? query.data : undefined
+  // Keep already resolved versions for read receipts when delivery is disabled.
+  const current = query.data
   const failure: { cause: unknown; deviceId?: string } | undefined = available
     ? query.status === 'error'
       ? { cause: query.error }

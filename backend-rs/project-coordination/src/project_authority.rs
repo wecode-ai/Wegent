@@ -11,7 +11,16 @@ use anyhow::{Context, Result, bail};
 use brz_mysql::{FromMysqlRow, Mysql, MysqlRow};
 use tokio::sync::OnceCell;
 use wegent_backend_persistence::mysql_query::MysqlQuery;
-use wegent_resource_store::kind_rows::{self as resolution, KindRow};
+use wegent_resource_store::kind_rows::{KIND_COLUMNS, KindRow};
+
+pub(crate) const SUPPORTED_TEAM: &str = include_str!("../../../shared/data/collaboration-team.sql");
+
+pub(crate) fn collaboration_team_statement() -> String {
+    format!(
+        "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.id = ? AND kinds.kind = 'Team' \
+         AND kinds.is_active AND {SUPPORTED_TEAM}"
+    )
+}
 
 #[derive(FromMysqlRow)]
 struct Parent {
@@ -175,15 +184,10 @@ async fn scoped_team_execution_on(
         bail!("Project not found");
     }
     let grant = scoped_grant(query, project_id, workspace_id, team_id, project_only).await?;
-    // `db.get(Kind, team_id)`: the plain labeled by-id read; the kind and
-    // active checks stay in code, never in the predicate.
-    let team: Option<KindRow> = query
-        .fetch_optional(resolution::kind_by_id_statement(), (team_id,))
-        .await?;
-    let team = team.context("Agent resource authorization is revoked or unavailable")?;
-    if team.kind != "Team" || team.is_active == 0 {
-        bail!("Agent resource authorization is revoked or unavailable");
-    }
+    let team: KindRow = query
+        .fetch_optional(collaboration_team_statement(), (team_id,))
+        .await?
+        .context("Agent resource authorization is revoked or unavailable")?;
     if grant.is_none() {
         let bindings: Vec<LegacyAgentRow> = query
             .fetch_all(legacy_bindings_statement(project_id, team_id), ())
@@ -575,10 +579,9 @@ pub async fn execution_priority_on(
     project_id: &str,
     user_id: i64,
 ) -> Result<i64> {
-    let statement = crate::cloud_projects::collaboration_access::access_sql(
+    let statement = crate::cloud_projects::collaboration_access::access_sql_for_project_ids(
         i32::try_from(user_id)?,
-        Some(project_id.parse()?),
-        None,
+        &[project_id.parse()?],
     );
     let access: Option<MysqlRow> = query.fetch_optional(statement, ()).await?;
     let priority: i64 = access
@@ -709,7 +712,7 @@ async fn require_bound_team(
 ) -> Result<KindRow> {
     let workspace = parent_on(query, project_id).await?;
     let team: KindRow = query
-        .fetch_optional(resolution::team_by_id_statement(), (team_id,))
+        .fetch_optional(collaboration_team_statement(), (team_id,))
         .await?
         .context("Agent resource authorization is revoked or unavailable")?;
     let grant = scoped_grant(

@@ -17,6 +17,35 @@ where
         .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy").into()))
 }
 
+/// Account writes share the sync-state CAS across distinct installations.
+/// Only retry rolled-back transactions, after releasing the previous lease.
+pub(in crate::plugins_installed) async fn retry_account_write<F, Fut, T>(
+    mut write: F,
+) -> MysqlResult<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = MysqlResult<T>>,
+{
+    let deadline = Instant::now() + WRITE_BUDGET;
+    for attempt in 0..2 {
+        let result = write().await.map_err(|error| {
+            if error.database_code() == Some(1213) {
+                coordination_error("plugin_write_conflict")
+            } else {
+                error
+            }
+        });
+        if attempt == 1 || !retryable(result.as_ref().err(), false) {
+            return result;
+        }
+        tokio::time::sleep_until((Instant::now() + Duration::from_millis(10)).min(deadline)).await;
+        if Instant::now() >= deadline {
+            return result;
+        }
+    }
+    unreachable!()
+}
+
 /// Optimistic metadata work owns no lease across the outer timeout.
 pub(in crate::plugins_installed) async fn retry_sync_write<F, Fut, T>(write: F) -> MysqlResult<T>
 where
@@ -92,11 +121,21 @@ where
             return Err(coordination_error("plugin_write_busy"));
         }
         let outcome = write().await;
-        if !retryable(outcome.as_ref().err(), retry_busy) {
+        let Some(delay) = plugin_receipt_retry_delay(&outcome, retry_busy, &mut backoff) else {
             return outcome;
-        }
-        tokio::time::sleep_until((Instant::now() + next_delay(&mut backoff)).min(deadline)).await;
+        };
+        tokio::time::sleep_until((Instant::now() + delay).min(deadline)).await;
     }
+}
+
+/// Next backoff delay before retrying a failed receipt attempt, or `None` when
+/// the outcome must be returned as final.
+pub(in crate::plugins_installed) fn plugin_receipt_retry_delay<T>(
+    outcome: &MysqlResult<T>,
+    retry_busy: bool,
+    backoff_ms: &mut u64,
+) -> Option<Duration> {
+    retryable(outcome.as_ref().err(), retry_busy).then(|| next_delay(backoff_ms))
 }
 
 fn retryable(error: Option<&MysqlError>, retry_busy: bool) -> bool {
@@ -116,6 +155,7 @@ fn next_delay(backoff_ms: &mut u64) -> Duration {
 }
 
 pub(super) async fn wait_on_metadata_conflict(
+    _device_id: &str,
     error: Option<&MysqlError>,
     backoff_ms: &mut u64,
 ) -> bool {
@@ -129,6 +169,36 @@ pub(super) async fn wait_on_metadata_conflict(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn account_write_retries_one_conflict_but_not_busy_or_success() {
+        for (reason, expected) in [
+            ("plugin_write_conflict", 2),
+            ("plugin_write_busy", 1),
+            ("plugin_write_lease_lost", 1),
+        ] {
+            let mut count = 0;
+            let result: MysqlResult<()> = retry_account_write(|| {
+                count += 1;
+                std::future::ready(Err(coordination_error(reason)))
+            })
+            .await;
+            assert!(result.is_err());
+            assert_eq!(count, expected);
+        }
+        let mut count = 0;
+        let value = retry_account_write(|| {
+            count += 1;
+            std::future::ready(if count == 1 {
+                Err(coordination_error("plugin_write_conflict"))
+            } else {
+                Ok(42)
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!((count, value), (2, 42));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn restarts_local_sync_after_mysql_rolls_back_a_deadlock_victim() {

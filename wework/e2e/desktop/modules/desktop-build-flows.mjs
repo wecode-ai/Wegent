@@ -969,10 +969,10 @@ export async function verifyRemoteDockerCommandFlow(
   )
   if (interactiveSessions?.codeServer !== false) {
     const ideSelector = `[data-testid="connection-code-server-button-${generatedDeviceId}"]`
-    const backendLogOffset = (await readFile(cloudEnvironment.backendLogPath, 'utf8')).length
+    const backendLogOffset = (await readFile(cloudEnvironment.backendApiLogPath, 'utf8')).length
     await control.command('clickWhenEnabled', ideSelector)
     await waitForLogPattern(
-      cloudEnvironment.backendLogPath,
+      cloudEnvironment.backendApiLogPath,
       new RegExp(`/api/devices/${generatedDeviceId}/code-server`),
       {
         fromOffset: backendLogOffset,

@@ -13,8 +13,10 @@ use wegent_backend_persistence::sql_support;
 use wegent_http_compat as http_compat;
 use wegent_identity::{auth, user_reader};
 
+mod admin_marketplace_smart_apps;
 mod smart_apps_download;
 mod smart_apps_marketplace;
+mod submissions;
 
 pub struct SmartAppsState {
     pub mysql: brz_mysql::MysqlService,
