@@ -132,6 +132,12 @@ const SAFE_DETAIL_KEYS = new Set([
   'layoutIsolated',
   'phase',
   'smooth',
+  'pendingRowCount',
+  'frameRestoreCount',
+  'measurementProgressVersion',
+  'yielded',
+  'yieldReason',
+  'batchWaitMs',
   'renderCount',
   'presentationActiveRenderCount',
   'presentationInactiveRenderCount',
@@ -261,7 +267,10 @@ export type ConversationDiagnosticEventName =
   | 'scroll-write'
   | 'layout-change'
   | 'virtual-measurement'
+  | 'virtual-measurement-batch'
   | 'virtual-range'
+  | 'virtual-scroll-deferred'
+  | 'virtual-scroll-yield'
   | 'markdown-intersection'
   | 'markdown-layout'
   | 'markdown-unmounted'
