@@ -24,6 +24,8 @@
     }
   },
   "paths": [
+    "wework/dsh/ui-cloud-work/src/CloudWork*.tsx",
+    "wework/dsh/ui-cloud-work/src/cloudWorkInventory.ts",
     "wework/src/components/devices/**",
     "wework/src/components/settings/AddCloudDeviceDialog.tsx",
     "wework/src/components/projects/Standalone*ProjectDialog*.tsx",

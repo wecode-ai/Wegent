@@ -32,6 +32,7 @@ pub mod error;
 mod generation_output;
 mod handler;
 mod http_error;
+mod models;
 pub mod output_builder;
 #[cfg(test)]
 mod output_builder_tests;

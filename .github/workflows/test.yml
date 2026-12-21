@@ -315,6 +315,8 @@ jobs:
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/migrations-mysql.log
           cargo test --locked --lib runtime_observations -- --ignored --nocapture \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/runtime-observations-mysql.log
+          bash ../.github/scripts/run-rust-ignored-test.sh wegent-task-store archive_preserves_concurrent_changes_and_rejects_invalid_status \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/sandbox-archive-generation-mysql.log
 
       - name: Verify dispatch readiness with a lagging MySQL reader
         working-directory: backend-rs
@@ -694,6 +696,16 @@ jobs:
     needs: changes
     if: needs.changes.outputs.executor_manager == 'true'
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=2s
+          --health-timeout=5s
+          --health-retries=10
 
     steps:
       - name: Checkout code
@@ -715,6 +727,7 @@ jobs:
           COVERAGE_CORE: sysmon
           PYTHONUNBUFFERED: "1"
           PYTHONFAULTHANDLER: "1"
+          WEGENT_TEST_SANDBOX_GC_REDIS_URL: redis://127.0.0.1:6379/15
         run: uv run pytest tests/ --cov=executors --cov-report=xml --cov-report=term-missing -v -s
 
       - name: Upload coverage to Codecov

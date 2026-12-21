@@ -138,9 +138,11 @@ def main() -> None:
             client.close()
             emit("released")
         return
-    if mode not in {"lease", "observe-lease"}:
+    if mode not in {"lease", "observe-lease", "observe-device-identity"}:
         raise ValueError("Unknown coordination fault")
-    if not name or name == "undefined":
+    if mode == "observe-device-identity":
+        key = f"device:identity-lock:{user_id}"
+    elif not name or name == "undefined":
         raise ValueError("The fixture requires a plugin scope")
     lock = None
     if mode == "lease":
@@ -159,7 +161,8 @@ def main() -> None:
             for command in monitor.listen():
                 if stopped.is_set():
                     return
-                if command["command"].startswith(f"SET {key} "):
+                operation, _, args = command["command"].partition(" ")
+                if operation.upper() == "SET" and args.startswith(f"{key} "):
                     emit("contended" if lock is not None else "lease-set")
                 elif lock is None and command["command"] == f"ECHO {key}:pause-barrier":
                     emit("pause-barrier")

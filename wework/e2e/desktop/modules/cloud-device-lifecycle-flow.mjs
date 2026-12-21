@@ -33,6 +33,7 @@ const WAITING_ONLINE = /处于离线状态|is restarting and offline/i
 const RECOVERED = /重新在线|back online/i
 
 async function useTerminal(control, deviceId = CLOUD_DEVICE_ID) {
+  await control.command('clickWhenEnabled', '[data-testid="cloud-work-select-' + deviceId + '"]')
   await control.command('click', `[data-testid="connection-terminal-button-${deviceId}"]`)
   await control.command('waitFor', TERMINAL_PANEL, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
 }
@@ -102,7 +103,14 @@ async function verifyUpgradeReminder(control, cloud) {
   await control.command('navigate', 'body', { value: '/cloud-work' })
   await useTerminal(control)
   await control.command('waitFor', UPGRADE_REMINDER, { visible: false, stableMs: 250 })
+  await control.command('clickWhenEnabled', '[data-testid="cloud-work-filter-offline"]')
+  await control.command('waitFor', `[data-testid="connection-device-${CLOUD_DEVICE_ID}"]`, {
+    visible: false,
+  })
+  await control.command('waitFor', TERMINAL_PANEL)
   await closeTerminal(control)
+  await control.command('waitFor', TERMINAL_PANEL, { visible: false })
+  await control.command('clickWhenEnabled', '[data-testid="cloud-work-filter-online"]')
 }
 
 async function verifyWorkspaceReminderActions(control, cloud, createProject) {
@@ -511,6 +519,10 @@ async function verifyUnconfiguredRestart(control, cloud, controls) {
 }
 
 async function openRestartDialog(control) {
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="cloud-work-select-' + CLOUD_DEVICE_ID + '"]'
+  )
   await control.command('click', `[data-testid="connection-more-button-${CLOUD_DEVICE_ID}"]`)
   await control.command('click', `[data-testid="connection-restart-menu-item-${CLOUD_DEVICE_ID}"]`)
 }
@@ -631,6 +643,10 @@ export async function verifyCloudDeviceLifecycleFlow(control, cloud, createProje
   )
   await control.command('navigate', 'body', { value: '/cloud-work' })
   await control.command('waitFor', deviceCard, { timeoutMs: WORKBENCH_READY_TIMEOUT_MS })
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="cloud-work-select-' + CLOUD_DEVICE_ID + '"]'
+  )
   await control.command('waitFor', versionBadge, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
   await captureVerificationScreenshot(control, 'cloud-device-01-online.png')
   assert.match(await control.command('getText', versionBadge), /有新版本|update available/i)
