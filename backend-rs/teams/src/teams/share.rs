@@ -12,12 +12,8 @@
 //! 2. Re-serialize the Team CRD after setting `metadata.labels.share_status`
 //!    to `"1"` and persist it with the local `team.share.updated` clock, then
 //!    commit.
-//! 3. `db.refresh(team)` re-reads the same kind by id (the statement is issued
-//!    for its side effect only).
-//! 4. `create_share_link` issues a 43-character opaque token, stores its
-//!    SHA-256 hash with a 100-year UTC expiry, commits, and re-reads the link
-//!    by id; the response renders the stored token.
-//! 5. `generate_share_url` joins the configured base URL and query parameter.
+//! 3. Persist the generated token and its digest before returning the token.
+//! 4. `generate_share_url` joins the configured base URL and query parameter.
 
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction};
 use chrono::{Duration, NaiveDateTime};
@@ -43,15 +39,6 @@ const SHARE_LINK_TOKEN_VERSION: i64 = 2;
 const SHARE_LINK_DEFAULT_ROLE: &str = "Maintainer";
 /// `TEAM_NOT_FOUND` (`SharedTeamService.share_team`).
 const TEAM_NOT_FOUND: &str = "Team not found";
-
-/// `share_links` projection rendered by `db.query(ShareLink)`.
-const LINK_COLUMNS: &str = "share_links.id AS share_links_id, \
-    share_links.resource_type AS share_links_resource_type, share_links.resource_id AS share_links_resource_id, \
-    share_links.share_token AS share_links_share_token, share_links.token_hash AS share_links_token_hash, \
-    share_links.token_version AS share_links_token_version, share_links.require_approval AS share_links_require_approval, \
-    share_links.default_role AS share_links_default_role, share_links.expires_at AS share_links_expires_at, \
-    share_links.created_by_user_id AS share_links_created_by_user_id, share_links.is_active AS share_links_is_active, \
-    share_links.created_at AS share_links_created_at, share_links.updated_at AS share_links_updated_at";
 
 /// `TeamShareResponse` (`app/schemas/shared_team.py`); FastAPI serializes the
 /// declaration order verbatim.
@@ -83,12 +70,6 @@ struct TeamKindRow {
     kinds_updated_at: NaiveDateTime,
 }
 
-/// The reloaded `share_links` row; only the stored token is rendered.
-#[derive(Debug, FromMysqlRow)]
-struct IssuedLinkRow {
-    share_links_share_token: String,
-}
-
 /// POST /api/teams/:team_id/share: `share_team` for the session user.
 #[brz_http_server::post("/api/teams/:team_id/share", group = teams)]
 async fn share_team(
@@ -110,13 +91,7 @@ async fn issue(
         .map_err(unhandled)?
         .ok_or_else(|| FastApiError::not_found(TEAM_NOT_FOUND))?;
     mark_shared(state, team_id, &team.kinds_json.0).await?;
-    // `db.refresh(team)`: issued for its dependency, its values are unused.
-    let _: Option<brz_mysql::MysqlRow> = state
-        .mysql
-        .fetch_optional(refresh_team_query(team_id), ())
-        .await
-        .map_err(unhandled)?;
-    let share_token = create_share_link(state, team_id, user_id).await?;
+    let share_token = create_share_link(&state.mysql, team_id, user_id).await?;
     Ok(TeamShareResponse {
         share_url: generate_share_url(&share_token),
         share_token,
@@ -157,39 +132,30 @@ async fn mark_shared(
 }
 
 /// `SharedTeamService.create_share_link`: persist the opaque token and return
-/// the token re-read from the committed row.
+/// the same token after commit.
 async fn create_share_link(
-    state: &TeamsState,
+    mysql: &impl Mysql,
     team_id: i64,
     user_id: i64,
 ) -> Result<String, FastApiError> {
-    let candidate = generate_share_token()?;
-    let share_token = candidate;
+    let share_token = generate_share_token()?;
     let token_hash = wegent_identity::share_token::token_hash(&share_token);
     let issued = chrono::Utc::now();
     let expires_at = (issued.naive_utc() + Duration::days(365 * 100))
         .format("%Y-%m-%d %H:%M:%S%.6f")
         .to_string();
-    let id = state
-        .mysql
+    mysql
         .with_transaction(async |tx| {
-            Ok(tx
-                .execute(
-                    insert_link_statement(team_id, &share_token, &token_hash, &expires_at, user_id),
-                    (),
-                )
-                .await?
-                .last_insert_id)
+            tx.execute(
+                insert_link_statement(team_id, &share_token, &token_hash, &expires_at, user_id),
+                (),
+            )
+            .await?;
+            Ok(())
         })
         .await
         .map_err(unhandled)?;
-    let saved: Option<IssuedLinkRow> = state
-        .mysql
-        .fetch_optional(link_by_id_query(id), ())
-        .await
-        .map_err(unhandled)?;
-    let saved = saved.ok_or_else(FastApiError::unhandled)?;
-    Ok(saved.share_links_share_token)
+    Ok(share_token)
 }
 
 /// `generate_share_token`: `secrets.token_urlsafe(32)`.
@@ -247,15 +213,6 @@ fn update_statement(team_id: i64, json: &str, updated_at: &str) -> String {
     )
 }
 
-/// `db.refresh(team)`: the alias-free kind projection by id.
-fn refresh_team_query(team_id: i64) -> String {
-    format!(
-        "SELECT kinds.id, kinds.user_id, kinds.kind, kinds.name, kinds.namespace, kinds.json, \
-         kinds.is_active, kinds.created_at, kinds.updated_at \nFROM kinds \n\
-         WHERE kinds.id = {team_id}"
-    )
-}
-
 /// The `INSERT INTO share_links` flush rendered with inline literals.
 fn insert_link_statement(
     team_id: i64,
@@ -273,11 +230,6 @@ fn insert_link_statement(
         quote(token_hash),
         quote(expires_at)
     )
-}
-
-/// The post-commit reload of the inserted link (`share_link.share_token`).
-fn link_by_id_query(id: u64) -> String {
-    format!("SELECT {LINK_COLUMNS} \nFROM share_links \nWHERE share_links.id = {id}")
 }
 
 /// Any unhandled failure renders the application's `500` body.
@@ -432,16 +384,23 @@ mod tests {
         assert_eq!(queries[0].args, 0);
     }
 
-    #[test]
-    fn refresh_and_link_reads_match_the_recorded_shapes() {
-        assert_eq!(
-            refresh_team_query(73),
-            "SELECT kinds.id, kinds.user_id, kinds.kind, kinds.name, kinds.namespace, kinds.json, kinds.is_active, kinds.created_at, kinds.updated_at \nFROM kinds \nWHERE kinds.id = 73"
-        );
-        assert!(link_by_id_query(6972).starts_with("SELECT share_links.id AS share_links_id"));
-        assert!(
-            link_by_id_query(6972).ends_with(" \nFROM share_links \nWHERE share_links.id = 6972")
-        );
+    #[tokio::test]
+    async fn returns_the_inserted_token_without_a_replica_read() {
+        let db =
+            wegent_backend_test_support::mysql_rows::MysqlRows::start_results_with_text_updates(
+                |_| (vec![], vec![]),
+            )
+            .await;
+        let token = create_share_link(&db.mysql, 73, 17).await.unwrap();
+        let queries: Vec<_> = db
+            .requests()
+            .into_iter()
+            .map(|q| q.sql)
+            .filter(|sql| sql.starts_with("INSERT") || sql.contains("FROM share_links"))
+            .collect();
+        assert_eq!(queries.len(), 1);
+        assert!(queries[0].starts_with("INSERT INTO share_links"));
+        assert!(queries[0].contains(&token));
     }
 
     #[test]

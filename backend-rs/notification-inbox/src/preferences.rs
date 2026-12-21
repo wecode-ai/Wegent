@@ -295,7 +295,7 @@ fn updated_preferences(
 }
 
 async fn persist_preferences(
-    mut mysql: impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    mut mysql: impl brz_mysql::MysqlExecutor,
     user_reader: &dyn wegent_identity::user_reader::UserByIdReader,
     user: &SessionUser,
     update: &PreferencesUpdate,

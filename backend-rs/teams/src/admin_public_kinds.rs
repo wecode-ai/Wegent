@@ -119,13 +119,18 @@ pub(super) async fn load(tx: &mut Tx, kind: &str, id: i64) -> Result<KindRow, Fa
     })
 }
 pub(super) async fn refresh_row(
-    state: &TeamsState,
+    mut mysql: impl brz_mysql::MysqlExecutor,
     id: i64,
 ) -> Result<brz_mysql::MysqlRow, FastApiError> {
-    state.mysql.fetch_one(format!(
-        "SELECT kinds.id, kinds.user_id, kinds.kind, kinds.name, kinds.namespace, kinds.json, \
+    mysql.fetch_one(
+        format!(
+            "SELECT kinds.id, kinds.user_id, kinds.kind, kinds.name, kinds.namespace, kinds.json, \
          kinds.is_active, kinds.created_at, kinds.updated_at FROM kinds WHERE kinds.id = {id}"
-    ),()).await.map_err(db)
+        ),
+        (),
+    )
+    .await
+    .map_err(db)
 }
 
 pub(super) async fn invalidate(state: &TeamsState, kind: &str, id: i64, ns: &str, name: &str) {
@@ -224,7 +229,7 @@ async fn create_public_team(
     let name = input.name.unwrap();
     let ns = input.ns.unwrap_or("default");
     let doc = input.doc.unwrap();
-    let id = transaction_outcome::run(
+    let value = transaction_outcome::run(
         &state.mysql,
         async |tx| {
             unique(tx, "Team", name, ns).await?;
@@ -237,12 +242,13 @@ async fn create_public_team(
             let ids = crate::create::flush(state, tx, 0, ns, &rows)
                 .await
                 .map_err(db)?;
-            Ok(Completion::Commit(ids[0]))
+            Ok(Completion::Commit(
+                crate::admin_public_teams::refresh(tx, ids[0]).await?,
+            ))
         },
         FastApiError::internal,
     )
     .await?;
-    let value = crate::admin_public_teams::refresh(state, id).await?;
     Ok(Response::owned_bytes(
         StatusCode::CREATED,
         serde_json::to_vec(&value).map_err(|_| FastApiError::internal())?,
@@ -288,12 +294,13 @@ async fn update_public_team(
                 )
                 .await;
             }
-            Ok(Completion::Commit(()))
+            Ok(Completion::Commit(
+                crate::admin_public_teams::refresh(tx, team_id).await?,
+            ))
         },
         FastApiError::internal,
     )
-    .await?;
-    crate::admin_public_teams::refresh(state, team_id).await
+    .await
 }
 #[brz_http_server::delete("/api/admin/public-teams/:team_id",group=teams)]
 async fn delete_public_team(

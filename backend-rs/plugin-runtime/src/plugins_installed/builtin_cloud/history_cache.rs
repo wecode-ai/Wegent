@@ -73,7 +73,7 @@ fn legacy_counter_guard(advancing: bool) -> String {
 }
 
 /// Project only the fixed candidate names, never an account's entire version map.
-pub(super) async fn stamp<Q: MysqlQuery>(query: &mut Q, user_id: i64) -> MysqlResult<Stamp> {
+pub(super) async fn stamp<Q: MysqlExecutor>(query: &mut Q, user_id: i64) -> MysqlResult<Stamp> {
     let names = legacy::installation_names();
     let mut args = Vec::new();
     let entries: Vec<_> = names
@@ -128,7 +128,7 @@ pub(super) async fn stamp<Q: MysqlQuery>(query: &mut Q, user_id: i64) -> MysqlRe
     })
 }
 
-async fn rows<Q: MysqlQuery>(
+async fn rows<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     ids: &BTreeSet<i64>,
@@ -147,7 +147,7 @@ async fn rows<Q: MysqlQuery>(
 }
 
 /// A cold cache is explicitly unavailable; a request never scans account history.
-pub(super) async fn load<Q: MysqlQuery>(
+pub(super) async fn load<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
 ) -> MysqlResult<Option<History>> {
@@ -210,7 +210,7 @@ fn cache(history: &History) -> Cache {
 }
 
 /// Parent writes precede this metadata CAS; older creators use the same slots.
-async fn store<Q: MysqlQuery>(
+async fn store<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     history: &History,
@@ -282,7 +282,7 @@ async fn store<Q: MysqlQuery>(
 }
 
 /// A settings or release update does not change candidate IDs or their versions.
-async fn touch<Q: MysqlQuery>(query: &mut Q, user_id: i64, stamp: &Stamp) -> MysqlResult<()> {
+async fn touch<Q: MysqlExecutor>(query: &mut Q, user_id: i64, stamp: &Stamp) -> MysqlResult<()> {
     let (fence, fence_args) = version_fence(stamp);
     let mut args = vec![Int(user_id)];
     args.extend(fence_args);
@@ -307,7 +307,7 @@ pub(super) async fn publish<M: Mysql, R: brz_redis::Redis>(
     store(&mut &*mysql, user_id, history, &[], true).await
 }
 
-pub(super) async fn commit<Q: MysqlQuery>(
+pub(super) async fn commit<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     history: &History,
@@ -317,7 +317,7 @@ pub(super) async fn commit<Q: MysqlQuery>(
 }
 
 /// Only the actual old/new installation names advance their membership slots.
-pub(in crate::plugins_installed) async fn invalidate<Q: MysqlQuery>(
+pub(in crate::plugins_installed) async fn invalidate<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     names: &BTreeSet<String>,

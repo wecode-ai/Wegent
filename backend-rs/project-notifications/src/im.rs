@@ -525,7 +525,7 @@ fn card_params(
 }
 
 async fn dingtalk_recipient(
-    mut mysql: impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    mut mysql: impl brz_mysql::MysqlExecutor,
     session: &Value,
 ) -> Result<String> {
     let mut recipient = session["proactive_recipient_id"]

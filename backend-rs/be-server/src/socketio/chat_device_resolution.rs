@@ -19,7 +19,7 @@ use serde_json::Value;
 use crate::device_identity::{
     DeviceKindRow, DeviceType, identity_from_device, record_id_from_route, resolve_device_alias,
 };
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 use wegent_legacy_projects::project_config_on;
 
 /// The Source's `HTTPException(409, ...)` detail for an ambiguous historical
@@ -46,7 +46,7 @@ impl From<MysqlError> for DeviceResolutionError {
 ///
 /// An existing task reuses its own bound device; a new task uses the explicit
 /// payload device, otherwise the project execution target.
-pub(crate) async fn resolve_chat_task_device_id<Q: MysqlQuery>(
+pub(crate) async fn resolve_chat_task_device_id<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     requested_device_id: Option<&str>,
@@ -69,7 +69,7 @@ pub(crate) async fn resolve_chat_task_device_id<Q: MysqlQuery>(
 }
 
 /// `resolve_task_device_id`: follow-ups keep the device bound to the task.
-async fn resolve_task_device_id<Q: MysqlQuery>(
+async fn resolve_task_device_id<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     task: &Value,
@@ -95,7 +95,7 @@ fn kinds_device_query(user_id: i64) -> String {
 /// The first read is `resolve_runtime_route_identity`'s aliased-device
 /// lookup; every non-App submission then repeats the active-Device query to
 /// apply the historical App ambiguity rules.
-async fn resolve_local_executor_device_id<Q: MysqlQuery>(
+async fn resolve_local_executor_device_id<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     device_id: Option<&str>,
@@ -145,7 +145,7 @@ async fn resolve_local_executor_device_id<Q: MysqlQuery>(
 }
 
 /// `_extract_project_device_id`: the project's persisted execution target.
-async fn extract_project_device_id<Q: MysqlQuery>(
+async fn extract_project_device_id<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     project_id: i64,
@@ -200,7 +200,7 @@ fn spec_string<'a>(device: &'a DeviceKindRow, key: &str) -> Option<&'a str> {
         .and_then(Value::as_str)
 }
 
-pub(crate) async fn default_local<Q: MysqlQuery>(
+pub(crate) async fn default_local<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
 ) -> Result<Option<String>, DeviceResolutionError> {
