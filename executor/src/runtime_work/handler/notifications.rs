@@ -6,6 +6,13 @@ use super::*;
 use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
 use crate::runtime_work::store::segment_retention::ClosedHistoryChange;
 
+fn notification_route_request(mut request: ExecutionRequest) -> ExecutionRequest {
+    // The active execution owns the opening message. Leave it out of the
+    // request cloned by the notification router on every subsequent delta.
+    request.extra.remove("runtime_generated_user_message");
+    request
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) fn register_scoped_child_route(&self, parent_turn: &ActiveCodexTurn, child: &str) {
         if parent_turn.thread_id == child {
@@ -458,15 +465,27 @@ impl RuntimeWorkRpcHandler {
                     if native.method == "turn/started" {
                         if let Some(turn_id) = codex_notification_turn_id(&message) {
                             let accepted = self
-                                .local_task_link(&local_task_id)
-                                .and_then(|link| {
-                                    crate::runtime_work::lifecycle::native_execution_state(&link)
-                                })
-                                .is_some_and(|state| {
+                                .store
+                                .read_task(
+                                    &local_task_id,
+                                    crate::runtime_work::lifecycle::native_execution_state,
+                                )
+                                .flatten()
+                                .filter(|state| {
                                     state.native_sequence == message.sequence()
                                         && state.turn_id.as_deref() == Some(turn_id.as_str())
                                 });
-                            if accepted {
+                            if let Some(state) = accepted {
+                                if let Some((execution_id, false)) = active_execution.filter(|_| {
+                                    state.request_turn_id.as_deref() == Some(turn_id.as_str())
+                                }) {
+                                    self.publish_generated_codex_start(
+                                        &local_task_id,
+                                        execution_id,
+                                        &turn_id,
+                                        &route_request,
+                                    );
+                                }
                                 self.begin_active_codex_transcript(
                                     &local_task_id,
                                     &thread_id,
@@ -642,6 +661,7 @@ impl RuntimeWorkRpcHandler {
         if !self.bind_local_task_thread(&local_task_id, thread_id, Some(&request)) {
             return false;
         }
+        let request = notification_route_request(request);
         let pending_id = pending_thread_event_route_id(&local_task_id);
         let mut routing = self
             .thread_event_routing
@@ -701,7 +721,7 @@ impl RuntimeWorkRpcHandler {
             .get_mut(thread_id)
             .filter(|route| route.local_task_id == local_task_id)
         {
-            route.request = request;
+            route.request = notification_route_request(request);
         }
     }
 
@@ -730,6 +750,7 @@ impl RuntimeWorkRpcHandler {
         local_task_id: String,
         request: ExecutionRequest,
     ) {
+        let request = notification_route_request(request);
         let pending_id = pending_thread_event_route_id(&local_task_id);
         let mut routing = self
             .thread_event_routing

@@ -178,7 +178,6 @@ function DesktopWorkbenchConversationSurface({
     runtimeTaskWorkspacePath,
     rightPanelExpanded,
     setRightPanelExpanded,
-    conversationSelectionInsertion,
     workbenchScrollRef,
     workbenchScrollbarRef,
     conversationSurfaceRef,
@@ -660,10 +659,10 @@ function DesktopWorkbenchConversationSurface({
                                   />
                                 )}
                                 <ScopedDraftChatInput
+                                  draftEditorReadyRef={model.bindDraftEditor}
                                   alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                                   autoFocus
                                   nativeEmptyCaret
-                                  insertion={conversationSelectionInsertion}
                                   draftStore={paneSession.draftStore}
                                   draftScope={paneSession.scopeKey}
                                   writeDraft={paneSession.setInputForScope}
@@ -817,6 +816,7 @@ function DesktopWorkbenchConversationSurface({
                       className="mb-3"
                     />
                     <ScopedDraftChatInput
+                      draftEditorReadyRef={model.bindDraftEditor}
                       alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                       showProjectWorkBar={presentation !== 'popout'}
                       autoFocus

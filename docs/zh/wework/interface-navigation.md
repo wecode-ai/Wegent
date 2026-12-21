@@ -57,6 +57,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 当前对话内查找 | 任务、临时聊天或助理对话 → 按 `⌘F`（Windows / Linux 为 `Ctrl+F`）；内置浏览器 → 工具栏 … → 查找 | 焦点决定查找目标，但内置浏览器全宽展开时，即使焦点不在浏览器内也会由 `⌘F` / `Ctrl+F` 打开页内查找；浏览器内 macOS 用 `⌘G` / `Shift+⌘G`，Windows / Linux 用 `Ctrl+G` / `Shift+Ctrl+G` 或 `F3` / `Shift+F3` 切换匹配项，按 `Esc` 关闭。见[工作台](./workbench.md)、[内置浏览器](./browser.md)和[个人助理](./personal-stand-in.md)。 |
 | 编辑最近发送的消息 | 会话 → 悬停最后一条可编辑的普通用户消息 → 铅笔 → 修改后点向上箭头发送 | 按 Esc 取消，见[消息操作](./workbench.md#message-actions)。 |
 | 修正已发送的引导 | 会话 → 回复结束后悬停最后一条引导 → 修改后继续 → 向上箭头发送修正 | [消息操作](./workbench.md#message-actions) |
+| 转发侧聊文字 | 右侧工作区 → 临时聊天 → 消息底部或选中文字 → 添加到主对话输入框 | 主对话可输入时可用，见[临时聊天](./workbench.md#temporary-chat)。 |
 | 按编号打开 Issue | 协作 → 我的工作 → 查找事项，或协作标题旁的放大镜 | 输入编号后回车。也可按 ⌘K / Ctrl+K。见[按编号打开 Issue](./projects.md#open-issue-by-reference) |
 | 显示更多 / 收起历史任务         | 左侧栏 → 展开项目 → 任务列表底部 → 显示更多 / 收起                                         | **显示更多** 仅在仍有未能显示的任务时出现，每次最多再显示 10 条；**收起** 在主动扩展列表后出现，并返回默认展示数量。运行中和排队任务可能位于最初 5 条中，但超出上限时仍会继续显示；置顶任务同样始终显示；见[左侧栏任务管理](./tasks.md#sidebar-task-management) |
 | 查看运行中项目的任务            | 左侧栏 → 任务正在运行的项目 | 项目收起且有任务运行时，项目名旁显示一个转圈。展开项目后，在各任务行查看运行状态；见[左侧栏任务管理](./tasks.md#sidebar-task-management) |

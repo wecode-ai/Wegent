@@ -341,9 +341,15 @@ To diagnose `[Terminal connection failed]`, correlate `Local terminal start`, `L
 
 When the conversation and right workspace are side by side, drag the divider or focus it with Tab and use the Left and Right Arrow keys to resize the right workspace. Home and End reach the current minimum and maximum widths.
 
+<a id="temporary-chat"></a>
+
 ### Create a temporary chat directly
 
-Open **right workspace → new-tab menu → Temporary chat** to ask a separate question in the side panel. This appears when the workbench supports temporary chats and does not require selecting reply text first. It has its own composer, including while expanded. Review drafts before closing/switching panels; a side conversation is not automatically an instruction modifying the main task.
+Open **right workspace → new-tab menu → Temporary chat** to ask a separate question without selecting reply text first. This entry appears when the workbench supports temporary chats. The side chat has its own composer. Check drafts before closing or switching panels.
+
+When the main chat is editable, hover over a message you sent or a completed reply in the side chat and choose **Add to main chat draft** next to Copy below the message. To forward just one sentence, select it and choose the same action. The text starts on a new line after any existing draft. Both drafts are preserved. An expanded side chat returns to split view so you can edit the main draft before sending.
+
+In a new Codex temporary chat, asking for a summary keeps it in the side chat. To hand off the work, try “Summarize our decision and ask the main chat to apply it.” When the original chat can be verified and sending is permitted, the side chat sends the conclusions and requested changes back as one message. If a local main chat is busy, the message queues. If a busy platform chat explicitly rejects the message, wait for the current reply to finish and ask the side chat to send it again as a new request. If delivery is uncertain, ask the side chat to check the original request first to avoid duplicates.
 
 With the right workspace open, select **Expand panel** in its title bar to let files, previews, or change reviews fill the main workspace. The task composer is hidden while a non-chat workspace is expanded; an expanded temporary chat keeps only its own composer. The expanded state is saved per conversation.
 

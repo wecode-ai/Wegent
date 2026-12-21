@@ -31,7 +31,8 @@ import {
   type RightWorkspaceExtensionTab,
   type RightWorkspaceExtensionTabState,
 } from './workspace-panels/rightWorkspaceDshSidebar'
-import { focusComposerAtEnd } from '@/lib/workbenchComposerFocus'
+import { focusComposerAtEnd, requestWorkbenchComposerFocus } from '@/lib/workbenchComposerFocus'
+import type { ScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import { closeEmbeddedBrowser } from '@/lib/embedded-browser'
 import { type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
 import type { RuntimeTaskAddress } from '@/types/api'
@@ -84,7 +85,9 @@ interface Input {
   setTemporaryChatAddresses: DesktopPaneWorkspaceState['setTemporaryChatAddresses']
   setFileTabs: DesktopPaneWorkspaceState['setFileTabs']
   setBrowserStates: DesktopPaneWorkspaceState['setBrowserStates']
-  setConversationSelectionInsertion: Dispatch<SetStateAction<{ id: number; text: string } | null>>
+  draftStore: ScopedDraftStore
+  draftScope: string
+  onDraftEdit: () => void
   setBottomPanelOpenByKey: Dispatch<SetStateAction<Record<string, boolean>>>
   setOpenFileRequest: Dispatch<SetStateAction<WorkspaceFileOpenRequest | null>>
   rightWorkspacePanelRef: RefObject<RightWorkspacePanelHandle | null>
@@ -143,7 +146,9 @@ export function useDesktopPanePanelActions({
   setTemporaryChatAddresses,
   setFileTabs,
   setBrowserStates,
-  setConversationSelectionInsertion,
+  draftStore,
+  draftScope,
+  onDraftEdit,
   setBottomPanelOpenByKey,
   setOpenFileRequest,
   rightWorkspacePanelRef,
@@ -347,21 +352,14 @@ export function useDesktopPanePanelActions({
   )
   const addSelectionToConversation = useCallback(
     (selectedText: string) => {
-      setConversationSelectionInsertion(current => ({
-        id: (current?.id ?? 0) + 1,
-        text: selectedText,
-      }))
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          document
-            .querySelector<HTMLElement>(
-              '[data-testid="desktop-floating-composer-card"] [data-testid="chat-message-input"]'
-            )
-            ?.focus()
-        })
-      })
+      if (!selectedText.trim()) return
+      draftStore.append(draftScope, selectedText)
+      const appendRevision = draftStore.read(draftScope).revision
+      onDraftEdit()
+      setRightPanelExpanded(false)
+      requestWorkbenchComposerFocus(draftScope, { appendRevision })
     },
-    [setConversationSelectionInsertion]
+    [draftStore, draftScope, onDraftEdit, setRightPanelExpanded]
   )
   const askSelectionInSidebar = useCallback(
     (selectedText: string) => openTemporaryChatTab(selectedText),

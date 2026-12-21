@@ -171,6 +171,12 @@ pub fn device_execution_payload(request: &ExecutionRequest, device_id: &str) -> 
             Value::String(attempt.clone()),
         );
     }
+    if let Some(message) = &request.device_chat_user_message {
+        payload.insert(
+            "device_chat_user_message".into(),
+            Value::String(message.clone()),
+        );
+    }
     Value::Object(payload)
 }
 

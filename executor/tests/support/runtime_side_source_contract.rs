@@ -90,6 +90,7 @@ async fn runtime_tasks_create_ephemeral_codex_thread_hidden_from_task_list() {
         .as_str()
         .expect("side conversation boundary should be text");
     assert!(boundary_prompt.contains("Side conversation boundary."));
+    assert!(!boundary_prompt.contains("Parent conversation_id:"));
     assert!(boundary_prompt.contains(
         "Do not modify files, source, git state, permissions, configuration, or workspace state \
          unless the user explicitly asks for that mutation after this boundary."
@@ -153,36 +154,39 @@ async fn runtime_tasks_wait_for_a_running_source_turn_before_forking_ephemeral_c
     wait_for_thread_mapping(&handler, "source-task", "source-thread").await;
     wait_for_method_count(&log_path, "turn/start", 1).await;
 
-    let side = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
-                "taskId": "side-task",
+    let mut side_request = json!({
+        "method": "runtime.tasks.create",
+        "payload": {
+            "taskId": "side-task",
+            "workspacePath": "/tmp/project",
+            "message": "side prompt",
+            "ephemeral": true,
+            "sideSource": {
+                "deviceId": "device-1",
+                "taskId": "source-task",
                 "workspacePath": "/tmp/project",
-                "message": "side prompt",
+                "runtimeHandle": {
+                    "threadId": "source-thread"
+                }
+            },
+            "executionRequest": {
+                "task_id": "side-task",
+                "sideParentAddress": {"deviceId":"another-device","taskId":"stale-parent"},
+                "subtask_id": "side-turn",
+                "prompt": "side prompt",
+                "project_workspace_path": "/tmp/project",
                 "ephemeral": true,
-                "sideSource": {
-                    "taskId": "source-task",
-                    "workspacePath": "/tmp/project",
-                    "runtimeHandle": {
-                        "threadId": "source-thread"
-                    }
-                },
-                "executionRequest": {
-                    "task_id": "side-task",
-                    "subtask_id": "side-turn",
-                    "prompt": "side prompt",
-                    "project_workspace_path": "/tmp/project",
-                    "ephemeral": true,
-                    "bot": [{"shell_type": "ClaudeCode"}],
-                    "model_config": {
-                        "model": "openai",
-                        "model_id": "gpt-5.5",
-                        "api_format": "responses"
-                    }
+                "bot": [{"shell_type": "ClaudeCode"}],
+                "model_config": {
+                    "model": "openai",
+                    "model_id": "gpt-5.5",
+                    "api_format": "responses"
                 }
             }
-        }))
+        }
+    });
+    let side = handler
+        .handle_runtime_rpc(side_request.clone())
         .await
         .expect("side task should be accepted after the source turn starts");
     assert_eq!(side["accepted"], true);
@@ -200,12 +204,58 @@ async fn runtime_tasks_wait_for_a_running_source_turn_before_forking_ephemeral_c
         "the source must become durable before the first fork attempt"
     );
     assert_eq!(forks[0]["params"]["threadId"], "source-thread");
+    let boundary = calls
+        .iter()
+        .find(|call| {
+            call["method"] == "thread/inject_items" && call["params"]["threadId"] == "side-thread"
+        })
+        .expect("side chat boundary");
+    let prompt = boundary["params"]["items"][0]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    let parent = prompt
+        .lines()
+        .find_map(|line| line.strip_prefix("Parent conversation_id: conv_"))
+        .expect("the side chat must receive the verified parent address");
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    let address: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parent).unwrap()).unwrap();
+    assert_eq!(address, json!(["device-1", "source-task"]));
+    assert!(prompt.contains("Only when the user explicitly asks here"));
+    assert!(prompt.contains("A summary request alone stays here."));
+    assert!(prompt.contains("wework_control.continue_conversation"));
     assert!(calls.iter().any(|call| call["method"] == "thread/read"
         && call["params"] == json!({"threadId":"source-thread","includeTurns":false})));
     assert_eq!(
         forks[0]["params"]["path"],
         json!(log_path.with_extension("source.jsonl"))
     );
+
+    // The original parent is still valid. A different source device must
+    // not let the caller restore that address through execution metadata.
+    let payload = &mut side_request["payload"];
+    payload["taskId"] = json!("other-side-task");
+    payload["sideSource"]["deviceId"] = json!("other-device");
+    payload["executionRequest"]["task_id"] = json!("other-side-task");
+    payload["executionRequest"]["subtask_id"] = json!("other-side-turn");
+    payload["executionRequest"]["sideParentAddress"] =
+        json!({"deviceId":"device-1","taskId":"source-task"});
+    let other = handler
+        .handle_runtime_rpc(side_request)
+        .await
+        .expect("the side chat should still be available without a handoff address");
+    assert_eq!(other["accepted"], true);
+    wait_for_method_count(&log_path, "turn/start", 3).await;
+    wait_until_task_idle(&handler, "other-side-task").await;
+    let after = read_json_lines(&log_path);
+    let boundary = after[calls.len()..]
+        .iter()
+        .find(|call| call["method"] == "thread/inject_items")
+        .expect("the second side chat must receive its own boundary");
+    let prompt = boundary["params"]["items"][0]["content"][0]["text"]
+        .as_str()
+        .expect("the side chat boundary must be text");
+    assert!(prompt.contains("Side conversation boundary."));
+    assert!(!prompt.contains("Parent conversation_id:"));
 }
 
 fn write_fake_codex_delayed_source_turn(log_path: &Path) -> PathBuf {
