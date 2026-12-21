@@ -421,6 +421,7 @@ async fn prepare_create(
     let prepared = authorized
         .prepare(
             text.as_bytes(),
+            headers,
             codex_forked_from_thread_id(headers).is_some(),
         )
         .await?;
