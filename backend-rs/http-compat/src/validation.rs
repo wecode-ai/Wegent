@@ -1,8 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Body validation with application-level errors and Pydantic's input coercions.
+//! Request validation with application-level errors and Pydantic's input coercions.
 use super::FastApiError;
 use serde_json::{Value, json};
+
+fn lax_bool(raw: &str) -> Option<bool> {
+    match raw.to_ascii_lowercase().as_str() {
+        "1" | "y" | "yes" | "on" | "true" | "t" => Some(true),
+        "0" | "n" | "no" | "off" | "false" | "f" => Some(false),
+        _ => None,
+    }
+}
+
+/// FastAPI boolean query parsing with the same accepted literals as request bodies.
+pub fn query_bool(name: &str, value: &str) -> Result<bool, FastApiError> {
+    lax_bool(value).ok_or_else(|| {
+        FastApiError::request_validation(json!([{
+            "type": "bool_parsing",
+            "loc": ["query", name],
+            "msg": "Input should be a valid boolean, unable to interpret input",
+            "input": value,
+        }]))
+    })
+}
 
 /// Integer strings may contain separators between digits and a zero fraction.
 /// Keep the original spelling for callers' error payloads.
@@ -210,11 +230,7 @@ fn visit(value: &mut Value, rule: Rule, path: &mut Vec<Value>, errors: &mut Vec<
                 return;
             }
             let normalized = if let Some(s) = value.as_str() {
-                match s.to_ascii_lowercase().as_str() {
-                    "1" | "y" | "yes" | "on" | "true" | "t" => Some(true),
-                    "0" | "n" | "no" | "off" | "false" | "f" => Some(false),
-                    _ => None,
-                }
+                lax_bool(s)
             } else {
                 match value.as_f64() {
                     Some(1.0) => Some(true),
