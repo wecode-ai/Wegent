@@ -288,6 +288,8 @@ Click a file in the **Files** sidebar to open it in the current preview. To open
 
 After an assistant or another app changes a file, click **Refresh preview** in the toolbar above the preview to reread the current file while keeping its source or preview mode.
 
+Excel workbooks (`.xlsx`, `.xlsm`) store the last calculated result of each formula and chart. When a script changes input cells without recalculating, those saved results are out of date. The preview recalculates common formulas (arithmetic, comparisons, cell and cross-sheet references, `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `ABS`, `ROUND` and `IF`) and the chart series that use them, and says so above the sheet. Formulas it cannot recalculate keep the saved result, and the preview shows how many may be out of date. The preview never changes the file; to update the file itself, open it in Excel or WPS, press Ctrl+Alt+Shift+F9 and save.
+
 | Action                         | Result and conditions                                                                                 |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------- |
 | Open with                      | Choose an available local application for the file/directory; requires a local target and application |

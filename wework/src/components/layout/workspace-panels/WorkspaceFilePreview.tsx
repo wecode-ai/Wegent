@@ -13,6 +13,11 @@ import {
 } from '@/lib/file-preview-diagnostics'
 import { isEditableShortcutTarget } from '@/lib/keybindings'
 import { isDocxPreviewFile, safeOfficePreviewFile } from '@/lib/safe-office-preview'
+import {
+  isXlsxPreviewFile,
+  recalculateXlsxForPreview,
+  type SpreadsheetRecalcReport,
+} from '@/lib/xlsx-preview-recalc'
 import { publishSelectedTextSelection, writeSelectedTextDragData } from '@/lib/selected-text-drag'
 import type { CodeCommentContext, WorkspaceTextFileResponse } from '@/types/workspace-files'
 import engineeringRenderers from '@file-viewer/preset-engineering'
@@ -151,20 +156,26 @@ const WorkspaceBinaryFilePreview = memo(function WorkspaceBinaryFilePreview({
   const containerRef = useRef<HTMLElement>(null)
   const { t } = useTranslation('common')
   const [preparationAttempt, setPreparationAttempt] = useState(0)
-  const requiresPreparation = isDocxPreviewFile(file.file)
+  const isSpreadsheet = isXlsxPreviewFile(file.file)
+  const requiresPreparation = isSpreadsheet || isDocxPreviewFile(file.file)
   const preparation = useMemo(
     () =>
-      createAsyncResource(`workspace-office-preview:${preparationAttempt}`, () =>
-        requiresPreparation ? safeOfficePreviewFile(file.file) : Promise.resolve(file.file)
+      createAsyncResource(
+        `workspace-office-preview:${preparationAttempt}`,
+        async (): Promise<PreparedBinaryFile> =>
+          isSpreadsheet
+            ? recalculateXlsxForPreview(file.file)
+            : { file: await safeOfficePreviewFile(file.file) }
       ),
-    [file.file, requiresPreparation, preparationAttempt]
+    [file.file, isSpreadsheet, preparationAttempt]
   )
   const prepared = useSyncExternalStore(
     preparation.subscribe,
     preparation.getSnapshot,
     preparation.getSnapshot
   )
-  const preparedFile = requiresPreparation ? prepared.data : file.file
+  const preparedFile = requiresPreparation ? prepared.data?.file : file.file
+  const spreadsheetReport = requiresPreparation ? prepared.data?.report : undefined
   const viewerType = workspaceFileViewerType(file.name, file.file.type)
   const isDiagram = viewerType === 'mermaid' || viewerType === 'plantuml'
   const diagramFilename = `${file.name.replace(/\.[^.]+$/, '')}.png`
@@ -254,6 +265,7 @@ const WorkspaceBinaryFilePreview = memo(function WorkspaceBinaryFilePreview({
       ref={bindBinaryPreview}
       className="wework-diagram-preview relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
     >
+      {spreadsheetReport ? <SpreadsheetRecalcNotice report={spreadsheetReport} /> : null}
       <Profiler id="workspace-file-viewer" onRender={handleFileViewerRender}>
         <FileViewer
           key={`${file.path}:${file.size}`}
@@ -276,6 +288,62 @@ const WorkspaceBinaryFilePreview = memo(function WorkspaceBinaryFilePreview({
     </section>
   )
 })
+
+interface PreparedBinaryFile {
+  file: File
+  report?: SpreadsheetRecalcReport
+}
+
+/** Tells the reader whether the formula results on screen were recalculated or may be stale. */
+function SpreadsheetRecalcNotice({ report }: { report: SpreadsheetRecalcReport }) {
+  const { t } = useTranslation('common')
+  const recalculated = report.recalculatedFormulas + report.recalculatedChartSeries
+  const unverified = report.unverifiedFormulas + report.unverifiedChartSeries
+  const messages: Array<{ tone: 'info' | 'warning'; text: string }> = []
+  if (report.status === 'skipped') {
+    messages.push({ tone: 'warning', text: t('workbench.workspace_spreadsheet_recalc_skipped') })
+  }
+  if (recalculated) {
+    messages.push({
+      tone: 'info',
+      text: t('workbench.workspace_spreadsheet_recalculated', {
+        formulas: report.recalculatedFormulas,
+        series: report.recalculatedChartSeries,
+      }),
+    })
+  }
+  if (unverified) {
+    messages.push({
+      tone: 'warning',
+      text: t('workbench.workspace_spreadsheet_unverified', {
+        formulas: report.unverifiedFormulas,
+        series: report.unverifiedChartSeries,
+      }),
+    })
+  }
+  if (!messages.length) return null
+  return (
+    <div
+      data-testid="workspace-spreadsheet-recalc-notice"
+      role="status"
+      className="shrink-0 space-y-1 border-b border-border bg-surface px-4 py-2 text-xs"
+    >
+      {messages.map((message, index) => (
+        <p
+          key={index}
+          data-tone={message.tone}
+          className={
+            message.tone === 'warning'
+              ? 'text-warning wework:text-amber-700'
+              : 'text-text-secondary'
+          }
+        >
+          {message.text}
+        </p>
+      ))}
+    </div>
+  )
+}
 
 function WorkspaceVideoPreview({ file }: { file: File }) {
   const bindVideo = useCallback(

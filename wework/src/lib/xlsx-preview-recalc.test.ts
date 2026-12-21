@@ -1,0 +1,151 @@
+import JSZip from 'jszip'
+import { describe, expect, it } from 'vitest'
+import { recalculateXlsxForPreview } from './xlsx-preview-recalc'
+
+const MAIN = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+const CHART = 'http://schemas.openxmlformats.org/drawingml/2006/chart'
+
+function sheetXml(rows: string) {
+  return `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="${MAIN}" xmlns:r="${REL}"><sheetData>${rows}</sheetData></worksheet>`
+}
+
+/** The stale workbook from the bug report: B2 was edited from 123 to 260 without recalculation. */
+async function staleWorkbook(dataRows: string, chartPoints = [123, 136, 149, 162, 175, 188]) {
+  const archive = new JSZip()
+  archive.file(
+    'xl/workbook.xml',
+    `<workbook xmlns="${MAIN}" xmlns:r="${REL}"><sheets><sheet name="Dashboard" sheetId="2" r:id="rId1"/><sheet name="Data" sheetId="1" r:id="rId2"/></sheets><calcPr calcId="191029"/></workbook>`
+  )
+  archive.file(
+    'xl/_rels/workbook.xml.rels',
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="/xl/worksheets/sheet2.xml"/></Relationships>`
+  )
+  archive.file('xl/sharedStrings.xml', `<sst xmlns="${MAIN}"><si><t>M</t></si></sst>`)
+  archive.file(
+    'xl/worksheets/sheet1.xml',
+    sheetXml('<row r="1"><c r="A1"><f>Data!D8</f><v>501</v></c></row>')
+  )
+  archive.file('xl/worksheets/sheet2.xml', sheetXml(dataRows))
+  const points = chartPoints.map(
+    (value, index) => `<c:pt idx="${index}"><c:v>${value}</c:v></c:pt>`
+  )
+  archive.file(
+    'xl/charts/chart1.xml',
+    `<c:chartSpace xmlns:c="${CHART}"><c:chart><c:plotArea><c:lineChart><c:ser><c:val><c:numRef><c:f>Data!$B$2:$B$7</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="6"/>${points.join('')}</c:numCache></c:numRef></c:val></c:ser></c:lineChart></c:plotArea></c:chart></c:chartSpace>`
+  )
+  const bytes = await archive.generateAsync({ type: 'arraybuffer' })
+  return new File([bytes], 'W04A-R2.xlsx', {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  })
+}
+
+function dataRows(profitFormula: (row: number) => string) {
+  const sales = [260, 136, 149, 162, 175, 188]
+  const cost = [57, 63, 69, 75, 81, 87]
+  const cached = [66, 73, 80, 87, 94, 101]
+  const rows = sales.map((value, index) => {
+    const row = index + 2
+    return `<row r="${row}"><c r="A${row}" t="s"><v>0</v></c><c r="B${row}"><v>${value}</v></c><c r="C${row}"><v>${cost[index]}</v></c><c r="D${row}">${profitFormula(row)}<v>${cached[index]}</v></c></row>`
+  })
+  return `${rows.join('')}<row r="8"><c r="D8"><f>SUM(D2:D7)</f><v>501</v></c></row>`
+}
+
+async function readCells(file: File, path: string) {
+  const archive = await JSZip.loadAsync(await file.arrayBuffer())
+  const document = new DOMParser().parseFromString(
+    await archive.file(path)!.async('string'),
+    'application/xml'
+  )
+  return Object.fromEntries(
+    Array.from(document.getElementsByTagNameNS(MAIN, 'c')).map(cell => [
+      cell.getAttribute('r'),
+      cell.getElementsByTagNameNS(MAIN, 'v')[0]?.textContent,
+    ])
+  )
+}
+
+async function readChartPoints(file: File) {
+  const archive = await JSZip.loadAsync(await file.arrayBuffer())
+  const document = new DOMParser().parseFromString(
+    await archive.file('xl/charts/chart1.xml')!.async('string'),
+    'application/xml'
+  )
+  return Array.from(document.getElementsByTagNameNS(CHART, 'pt')).map(point =>
+    Number(point.textContent)
+  )
+}
+
+describe('recalculateXlsxForPreview', () => {
+  it('replaces stale formula, cross-sheet and chart caches with current results', async () => {
+    const source = await staleWorkbook(
+      dataRows(row =>
+        row === 2 ? '<f t="shared" ref="D2:D7" si="0">B2-C2</f>' : '<f t="shared" si="0"/>'
+      )
+    )
+
+    const { file, report } = await recalculateXlsxForPreview(source)
+
+    expect(report).toEqual({
+      status: 'checked',
+      recalculatedFormulas: 3,
+      unverifiedFormulas: 0,
+      recalculatedChartSeries: 1,
+      unverifiedChartSeries: 0,
+    })
+    expect(await readCells(file, 'xl/worksheets/sheet2.xml')).toMatchObject({
+      D2: '203',
+      D3: '73',
+      D8: '638',
+    })
+    expect(await readCells(file, 'xl/worksheets/sheet1.xml')).toEqual({ A1: '638' })
+    expect(await readChartPoints(file)).toEqual([260, 136, 149, 162, 175, 188])
+  })
+
+  it('keeps the original file when every cache is current', async () => {
+    const current = dataRows(row => `<f>B${row}-C${row}</f>`)
+      .replace('<v>66</v>', '<v>203</v>')
+      .replace(/<v>501<\/v>/g, '<v>638</v>')
+    const archive = await JSZip.loadAsync(
+      await (await staleWorkbook(current, [260, 136, 149, 162, 175, 188])).arrayBuffer()
+    )
+    archive.file(
+      'xl/worksheets/sheet1.xml',
+      sheetXml('<row r="1"><c r="A1"><f>Data!D8</f><v>638</v></c></row>')
+    )
+    const source = new File([await archive.generateAsync({ type: 'arraybuffer' })], 'a.xlsx')
+
+    const result = await recalculateXlsxForPreview(source)
+
+    expect(result.file).toBe(source)
+    expect(result.report.recalculatedFormulas).toBe(0)
+    expect(result.report.recalculatedChartSeries).toBe(0)
+  })
+
+  it('reports formulas it cannot evaluate and every formula depending on them', async () => {
+    const source = await staleWorkbook(
+      dataRows(row =>
+        row === 2 ? '<f>VLOOKUP(A2,A2:C7,2,FALSE)-C2</f>' : `<f>B${row}-C${row}</f>`
+      )
+    )
+
+    const { file, report } = await recalculateXlsxForPreview(source)
+
+    // D2 is unsupported; D8 and Dashboard!A1 depend on it and keep their cached values.
+    expect(report.unverifiedFormulas).toBe(3)
+    expect(report.recalculatedChartSeries).toBe(1)
+    expect(await readCells(file, 'xl/worksheets/sheet2.xml')).toMatchObject({
+      D2: '66',
+      D8: '501',
+    })
+  })
+
+  it('skips files that are not readable workbooks without throwing', async () => {
+    const source = new File([new Uint8Array([1, 2, 3])], 'broken.xlsx')
+
+    const result = await recalculateXlsxForPreview(source)
+
+    expect(result.file).toBe(source)
+    expect(result.report.status).toBe('skipped')
+  })
+})
