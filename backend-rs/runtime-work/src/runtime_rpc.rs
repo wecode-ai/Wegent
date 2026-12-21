@@ -267,13 +267,13 @@ pub async fn send_im_question_answer(
     user_id: i64,
     address: &Value,
     payload: Value,
-) -> Result<Value, CallFailure> {
+) -> Result<Value, Box<CallFailure>> {
     let device = address["deviceId"].as_str().ok_or(CallFailure::Internal)?;
     if address["taskId"].as_str().is_none_or(str::is_empty)
         || payload["taskId"] != address["taskId"]
         || payload["deviceId"] != device
     {
-        return Err(CallFailure::Internal);
+        return Err(CallFailure::Internal.into());
     }
     call_with_device_read(
         app,
@@ -289,6 +289,7 @@ pub async fn send_im_question_answer(
         false,
     )
     .await
+    .map_err(Box::new)
 }
 
 #[allow(clippy::result_large_err, clippy::too_many_arguments)]
