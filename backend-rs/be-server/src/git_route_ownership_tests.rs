@@ -2,28 +2,29 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-/// `GET /api/git/repositories/branches` is served by the registered
-/// repository-branch listing handler (`app/api/endpoints/repository.py::
-/// get_branches`). Its rule stayed commented, so the recorded request went to
-/// the unavailable Python fallback and answered `502 fallback upstream
-/// unavailable`.
 #[test]
-fn git_branches_select_the_registered_rust_handler() {
-    let path = "/api/git/repositories/branches";
-    let table = crate::app_test_support::cutover_route_table(&[(path, &["GET"])]);
-    assert!(
-        table.matches(&http::Method::GET, path),
-        "GET {path} must select the Rust cutover"
-    );
-    assert!(!table.matches(&http::Method::POST, path));
+fn git_repositories_have_registered_handler() {
+    const PATH: &str = "/api/git/repositories";
+    assert_registered_once(PATH);
+}
+
+#[test]
+fn git_branches_have_registered_handler() {
+    const PATH: &str = "/api/git/repositories/branches";
+    assert_registered_once(PATH);
+}
+
+fn assert_registered_once(path: &str) {
+    // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
+    const GET: u16 = 1 << 1;
     let registered: Vec<&str> = wegent_git_repositories::registered_routes()
         .into_iter()
-        .filter(|(registered, _)| *registered == path)
+        .filter(|(registered, methods)| *registered == path && methods & GET != 0)
         .map(|(registered, _)| registered)
         .collect();
     assert_eq!(
         registered,
         [path],
-        "the selected route needs exactly one registered handler"
+        "the deferred route needs exactly one registered handler"
     );
 }

@@ -1,3 +1,7 @@
+import { execFile } from 'node:child_process'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { promisify } from 'node:util'
 import {
   captureMemorySample,
   captureTotalMemorySample,
@@ -36,6 +40,45 @@ import {
 import { captureVerificationScreenshot } from './workspace-flows.mjs'
 
 const MEMORY_RESPONSE_TIMEOUT_MS = 30_000
+const execFileAsync = promisify(execFile)
+
+async function captureConcurrentMemoryRegions(sample) {
+  const groups = sample.groups.filter(
+    group => group.group === 'codex-app-server' || group.group === 'webkit-webcontent'
+  )
+  const targetGroups = new Map(groups.flatMap(group => group.pids.map(pid => [pid, group.group])))
+  if (targetGroups.size === 0) return
+  const directory = await mkdtemp(join(tmpdir(), 'wework-memory-regions-'))
+  try {
+    const path = join(directory, 'footprint.json')
+    await execFileAsync(
+      '/usr/bin/footprint',
+      [
+        '--format',
+        'bytes',
+        '--json',
+        path,
+        ...[...targetGroups.keys()].flatMap(pid => ['--pid', String(pid)]),
+      ],
+      { timeout: 10_000 }
+    )
+    const report = JSON.parse(await readFile(path, 'utf8'))
+    const regions = report.processes
+      .filter(process => targetGroups.has(process.pid))
+      .map(({ pid, footprint, categories }) => ({
+        group: targetGroups.get(pid),
+        pid,
+        footprint,
+        categories,
+      }))
+    await writeFile(
+      join(resultDir, 'concurrent-memory-regions.json'),
+      JSON.stringify(regions, null, 2)
+    )
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+}
 
 async function ensureTaskRowVisible(control, taskRowTestId) {
   for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -238,6 +281,14 @@ async function verifyConcurrentTaskMemory({ composerSelector, control }) {
     )}\n`,
     'utf8'
   )
+  if (settledGrowthKiB > CONCURRENT_MEMORY_MAX_SETTLED_GROWTH_KIB) {
+    await captureConcurrentMemoryRegions(settled).catch(error =>
+      console.warn(
+        '[desktop-e2e] Concurrent memory region capture failed:',
+        error.code ?? error.name
+      )
+    )
+  }
   assert.ok(
     peakGrowthKiB <= CONCURRENT_MEMORY_MAX_PEAK_GROWTH_KIB,
     `Wework physical footprint grew by ${peakGrowthKiB} KiB with ten concurrent tasks`

@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react'
+import { findHarnessLaunchPolicy } from '@/providers'
 import { SubagentEnvironmentSummary } from '@/components/chat/SubagentConversationPanel'
 import {
   TITLEBAR_ACTIONS_PORTAL_ID,
@@ -86,13 +87,12 @@ export function createDesktopWorkbenchPaneChrome(
     rightPanelTabBarWidth,
     rightPanelPresent,
     rightPanelSlideOpen,
-    rightPanelSettled,
     rightPanelMotionActive,
     rightPanelTargetPx,
     rightPanelLayoutExpanded,
     bottomPanelOpen,
     paneSession,
-    currentRuntimeUsesCodex,
+    currentRuntimeProvider,
     branchNameApi,
     generateBranchName,
     runningBackgroundTerminals,
@@ -170,7 +170,7 @@ export function createDesktopWorkbenchPaneChrome(
   const panelChromeActions = (
     <WorkspacePanelToggles
       rightPanelOpen={rightPanelOpen}
-      showRightPanelExpand={rightPanelOpen}
+      showRightPanelExpand={rightPanelOpen && rightPanelSlideOpen}
       rightPanelExpanded={rightPanelExpanded}
       bottomPanelOpen={bottomPanelOpen}
       onToggleRightPanel={toggleRightPanel}
@@ -256,7 +256,7 @@ export function createDesktopWorkbenchPaneChrome(
     !issueExecutionReadOnly &&
     experimentalFeaturesEnabled &&
     currentRuntimeTask &&
-    currentRuntimeUsesCodex &&
+    currentRuntimeProvider.capabilities.supportsTaskFork &&
     forkCurrentRuntimeTask
   )
   const forkTaskButton = canForkCurrentRuntimeTask ? (
@@ -274,7 +274,8 @@ export function createDesktopWorkbenchPaneChrome(
     </Tooltip>
   ) : undefined
   const closeHarnessButton =
-    activeLocalHarnessSession?.harnessId === 'opencode' ? (
+    activeLocalHarnessSession &&
+    findHarnessLaunchPolicy(activeLocalHarnessSession.harnessId)?.supportsArchiveSessionButton ? (
       <Tooltip label={t('workbench.archive_harness', '归档编码会话')} side="bottom" align="end">
         <ControlButton
           variant="unstyled"
@@ -403,7 +404,7 @@ export function createDesktopWorkbenchPaneChrome(
           className="shrink-0"
           style={{
             width: rightPanelTargetPx
-              ? `max(${rightPanelSettled ? rightTitlebarActionsWidth : '5rem'}, var(--right-panel-w))`
+              ? `max(${rightTitlebarActionsWidth}, var(--right-panel-w))`
               : rightPanelPresent
                 ? `calc(${rightPanelTabBarWidth} + ${rightTitlebarActionsWidth})`
                 : rightTitlebarActionsWidth,
@@ -423,8 +424,8 @@ export function createDesktopWorkbenchPaneChrome(
                   ? rightPanelShellWidth
                   : '0px',
           }}
-          aria-hidden={!rightPanelOpen}
-          inert={!rightPanelOpen}
+          aria-hidden={!(rightPanelOpen && rightPanelSlideOpen)}
+          inert={!(rightPanelOpen && rightPanelSlideOpen)}
         >
           <div
             id={TITLEBAR_RIGHT_PANEL_PORTAL_ID}

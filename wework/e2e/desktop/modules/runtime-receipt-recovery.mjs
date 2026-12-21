@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFile, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { readRuntimeTranscript } from '../../../../packages/chat-core/src/runtime-transcript-transport.ts'
@@ -97,7 +97,7 @@ export async function verifyRuntimeReceiptRecovery(
       ],
     })
     const executorLogPath = join(resultDir, 'executor.log')
-    const logOffset = (await readFile(executorLogPath, 'utf8')).length
+    const restartRequestedAt = new Date().toISOString()
     const originalPid = await currentExecutorPid(control)
     assert.ok(originalPid, 'Receipt recovery needs the real running executor')
     process.kill(originalPid, 'SIGTERM')
@@ -105,7 +105,7 @@ export async function verifyRuntimeReceiptRecovery(
       control,
       originalPid,
       executorLogPath,
-      logOffset,
+      restartRequestedAt,
       timeoutMs,
     })
     const recovery = await gates.wait(lagged, undefined, timeoutMs)

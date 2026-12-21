@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
 from app.api.endpoints.connector_oauth_page import connector_oauth_result_page
+from app.api.router import standalone_route
 from app.core.security import RuntimeAccount, get_current_user, get_runtime_account
 from app.models.user import User
 from app.schemas.connector import (
@@ -22,9 +23,11 @@ from app.services.connector_apps import connector_app_service
 from app.services.connector_oauth import connector_oauth_service
 
 router = APIRouter()
+reference_router = APIRouter()
 
 
-@router.get("", response_model=list[ConnectorAppResponse])
+# @router.get('')  # Public route handled by Rust.
+@reference_router.get("", response_model=list[ConnectorAppResponse])
 def list_connector_apps(
     db: Session = Depends(get_db),
     account: RuntimeAccount = Depends(get_runtime_account),
@@ -32,7 +35,8 @@ def list_connector_apps(
     return connector_app_service.list_user_responses(db, account.user)
 
 
-@router.post(
+# @router.post('/{slug}/oauth/sessions')  # Public route handled by Rust.
+@reference_router.post(
     "/{slug}/oauth/sessions",
     response_model=ConnectorOAuthSessionCreateResponse,
 )
@@ -43,10 +47,7 @@ async def create_connector_oauth_session(
     user: User = Depends(get_current_user),
 ) -> ConnectorOAuthSessionCreateResponse:
     app = connector_app_service.get_app_by_slug(db, slug)
-    visible_ids = {
-        item.id for item in connector_app_service.list_visible_apps(db, user)
-    }
-    if not app or app.id not in visible_ids:
+    if not app or not connector_app_service.is_visible_to_user(app, user):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Connector app not found")
     if app.auth_type != "oauth2":
         raise HTTPException(
@@ -58,10 +59,12 @@ async def create_connector_oauth_session(
         slug=slug,
         user_id=user.id,
         authorization_ticket=request.authorization_ticket if request else None,
+        wework_desktop=request is not None and request.source == "wework_desktop",
     )
 
 
-@router.get(
+# @router.get('/oauth/sessions/{session_id}/poll')  # Public route handled by Rust.
+@reference_router.get(
     "/oauth/sessions/{session_id}/poll",
     response_model=ConnectorOAuthSessionPollResponse,
 )
@@ -79,7 +82,8 @@ async def poll_connector_oauth_session(
     )
 
 
-@router.get("/oauth/callback", response_class=HTMLResponse)
+# @router.get('/oauth/callback')  # Public route handled by Rust.
+@reference_router.get("/oauth/callback", response_class=HTMLResponse)
 async def connector_oauth_callback(
     request: Request,
     state: str = Query(...),
@@ -98,7 +102,9 @@ async def connector_oauth_callback(
     )
 
 
-@router.delete("/{slug}/connection", status_code=status.HTTP_204_NO_CONTENT)
+@standalone_route(
+    router.delete("/{slug}/connection", status_code=status.HTTP_204_NO_CONTENT)
+)
 async def disconnect_connector(
     slug: str,
     db: Session = Depends(get_db),

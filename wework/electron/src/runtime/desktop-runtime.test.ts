@@ -85,6 +85,24 @@ class FakeExecutor implements ManagedExecutorHandle {
     return undefined as Result
   }
 
+  async createScopedPersonalTask(): Promise<never> {
+    throw new Error('Owner task creation is not implemented by the fixture')
+  }
+
+  async respondToScopedPersonalApproval(): Promise<never> {
+    throw new Error('Owner approval is not implemented by the fixture')
+  }
+
+  async sendScopedPersonalMessage(): Promise<never> {
+    throw new Error('Owner message is not implemented by the fixture')
+  }
+
+  async invalidatePortableAccount(): Promise<void> {}
+
+  async readScopedPortableFeed(): Promise<never> {
+    throw new Error('Owner history feed is not implemented by the fixture')
+  }
+
   pid(): number | null {
     return 2
   }
@@ -348,11 +366,17 @@ describe('DesktopRuntime lifecycle generation', () => {
               api_format: 'openai-responses',
               api_key: 'private',
             },
-            model: { id: 'assistant', model_id: 'model', catalog_entry: { slug: 'custom' } },
+            model: {
+              id: 'assistant',
+              model_id: 'model',
+              catalog_entry: { slug: 'custom' },
+              interfaces: { 'openai-chat-completions': { model_id: 'chat-alias' } },
+            },
           },
         ],
       }),
     }
+    const resolveProxy = vi.fn().mockResolvedValue('http://localhost:8888')
     const runtime = createRuntime(
       {
         ...EXTERNAL_DSH,
@@ -362,6 +386,7 @@ describe('DesktopRuntime lifecycle generation', () => {
       {
         createExecutor: () => executor,
         modelConfiguration: configuration as unknown as ModelConfigurationStore,
+        prepareLocalModelProxy: async () => resolveProxy,
       }
     )
     try {
@@ -374,10 +399,22 @@ describe('DesktopRuntime lifecycle generation', () => {
           expect.objectContaining({
             provider: 'local-assistant',
             model_id: 'local-model:assistant',
+            runtime: 'codex',
             modelConfig: expect.objectContaining({ api_key: 'private' }),
+          }),
+          expect.objectContaining({
+            runtime: 'acp',
+            model_id: 'local-model:assistant',
+            modelConfig: expect.objectContaining({
+              api_key: 'private',
+              model_id: 'chat-alias',
+              upstream_api_format: 'openai-chat-completions',
+              proxy: { url: 'http://localhost:8888' },
+            }),
           }),
         ],
       })
+      expect(resolveProxy).toHaveBeenCalledWith('https://model.example/v1/chat/completions')
       configuration.runtime.mockResolvedValueOnce({ models: [] })
       await runtime.syncLocalModels()
       expect(request).toHaveBeenLastCalledWith('runtime.runner.local_models.replace', {

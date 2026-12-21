@@ -343,7 +343,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                     devices={runtime.devices}
                     entryRevision={conversationEntryRevision}
                     isNew={isNewConversation}
-                    hasMoreMessagesBefore={runtime.hasMoreMessagesBefore}
+                    beforeCursor={runtime.beforeCursor}
                     loading={runtime.conversationLoading}
                     historyLoaded={runtime.historyLoaded}
                     loadingMoreMessagesBefore={runtime.loadingMoreMessagesBefore}

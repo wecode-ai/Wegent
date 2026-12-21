@@ -425,7 +425,7 @@ export function createStandInProposalRegression({
       await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
       await control.command(
         'waitFor',
-        `[data-testid="stand-in-overview-role-${ROLE}"][title="原群"]`
+        `[data-testid="stand-in-overview-role-${ROLE}"][data-tooltip-label="原群"]`
       )
       draft = {
         ...base,

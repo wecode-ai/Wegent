@@ -13,6 +13,8 @@ import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automa
 import { createLocalCollaborationProject, reloadMainWindow } from '../modules/workspace-flows.mjs'
 import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
+import { openIssueSection } from '../modules/issue-linked-tasks.mjs'
+import { waitForBoardValue } from '../modules/collaboration-board-flows.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const PROJECT_NAME = '负责人分配动态验收'
@@ -25,7 +27,8 @@ const LOCAL_ISSUE = '本地项目分配动态必须保留'
 
 const scoped = selector => `${CONTENT} ${selector}`
 const list = scoped('[data-testid="cloud-task-activity-list"]')
-const assignmentEvent = index => scoped(`[data-testid="cloud-task-assignment-event-${index}"]`)
+const history = scoped('[data-testid="issue-history"]')
+const assignmentEvent = index => `${history} [data-testid="cloud-task-assignment-event-${index}"]`
 
 /** Real cloud persistence and Electron UI, without starting an AI execution. */
 export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenchReadyTimeoutMs }) {
@@ -63,10 +66,22 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
     const title = scoped('[data-testid="cloud-todo-detail-title"]')
     await control.command('waitFor', title, { timeoutMs: uiTimeoutMs })
     assert.equal(await control.command('getValue', title), ISSUE_TITLE)
-    await control.command('waitFor', scoped('[data-testid="cloud-task-status-event-0"]'))
+    await control.command('waitFor', history, { timeoutMs: uiTimeoutMs })
+    const historyToggle = `${history} [data-testid="issue-history-toggle"]`
+    if (Number(await control.command('getElementCount', historyToggle)) > 0) {
+      await openIssueSection(control, historyToggle)
+    }
+    await control.command('waitFor', `${history} [data-testid="cloud-task-status-event-0"]`)
   }
 
   async function verifyAssignments(control, expected, actor = owner.user_name) {
+    await control.command('waitFor', assignmentEvent(expected.length - 1), {
+      timeoutMs: uiTimeoutMs,
+    })
+    const toggle = `${history} [data-testid="issue-history-toggle"]`
+    if (Number(await control.command('getElementCount', toggle)) === 1) {
+      await openIssueSection(control, toggle)
+    }
     for (let index = 0; index < expected.length; index += 1) {
       const { name, action } = expected[index]
       await control.command('waitFor', assignmentEvent(index), {
@@ -81,7 +96,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       Number(
         await control.command(
           'getElementCount',
-          `${list} [data-testid^="cloud-task-assignment-event-"]`
+          `${history} [data-testid^="cloud-task-assignment-event-"]`
         )
       ),
       expected.length,
@@ -110,27 +125,25 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
   }
 
   async function verifyTimeline(control) {
-    const order = JSON.parse(await control.command('getTestIdOrder', list))
-    const chronological = [
-      'cloud-task-assignment-event-0',
-      `cloud-task-activity-card-${commentId}`,
-      'cloud-task-status-event-1',
-      'cloud-task-assignment-event-1',
-      'cloud-task-assignment-event-2',
+    const order = JSON.parse(await control.command('getTestIdOrder', history))
+    const newestFirst = [
       'cloud-task-assignment-event-3',
+      'cloud-task-assignment-event-2',
+      'cloud-task-assignment-event-1',
+      'cloud-task-status-event-1',
+      'cloud-task-assignment-event-0',
     ]
-    for (let index = 1; index < chronological.length; index += 1) {
-      const earlier = order.indexOf(chronological[index - 1])
-      const later = order.indexOf(chronological[index])
-      assert.ok(
-        earlier >= 0 && later > earlier,
-        `Assignments, comments and statuses are not chronological: ${JSON.stringify(order)}`
-      )
-    }
+    assert.deepEqual(
+      order.filter(id => newestFirst.includes(id)),
+      newestFirst
+    )
+    const discussion = JSON.parse(await control.command('getTestIdOrder', list))
+    assert.ok(discussion.includes(`cloud-task-activity-card-${commentId}`))
+    assert.ok(!discussion.some(id => newestFirst.includes(id)))
     await control.command(
       'waitFor',
       scoped(`[data-testid="cloud-task-activity-${issue.id}"] > header`),
-      { text: '共 7 条', timeoutMs: uiTimeoutMs }
+      { text: '共 1 条', timeoutMs: uiTimeoutMs }
     )
   }
 
@@ -186,6 +199,52 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
     } finally {
       await control.command('setMainWindowSize', 'body', { value: previousSize })
     }
+  }
+
+  async function verifyScheduleDatePersistence(control) {
+    const trigger = scoped('[data-testid="cloud-todo-detail-start-date-trigger"]')
+    const startInput = '[data-testid="cloud-todo-detail-start-date"]'
+    const dueInput = '[data-testid="cloud-todo-detail-due-date"]'
+    const clearButton = '[data-testid="cloud-todo-detail-start-date-clear"]'
+    const readSchedule = async () => {
+      const current = await request(`/api/v1/loop-items/${issue.id}`)
+      return [current.start_at ? current.start_at.slice(0, 10) : null, current.due_at ? current.due_at.slice(0, 10) : null]
+    }
+    await control.command('clickWhenEnabled', trigger, { timeoutMs: uiTimeoutMs })
+    await control.command('waitFor', startInput, { visible: true, timeoutMs: uiTimeoutMs })
+    await control.command('waitFor', dueInput, { visible: true, timeoutMs: uiTimeoutMs })
+    await control.command('fill', startInput, { value: '2026-12-15' })
+    await control.command('fill', dueInput, { value: '2026-12-20' })
+    await waitForBoardValue(
+      readSchedule,
+      ['2026-12-15', '2026-12-20'],
+      'Date range input must persist both start_at and due_at to backend',
+      uiTimeoutMs
+    )
+    // Clearing mid-edit without committing must restore the saved value instead of saving empty.
+    await control.command('focusMainWindow', 'body')
+    await control.command('fill', dueInput, { value: '' })
+    await control.command('focus', startInput)
+    await waitForBoardValue(
+      () => control.command('getValue', dueInput),
+      '2026-12-20',
+      'Blurring a transiently emptied date field must restore the persisted date',
+      uiTimeoutMs
+    )
+    assert.deepEqual(
+      await readSchedule(),
+      ['2026-12-15', '2026-12-20'],
+      'Transiently clearing a date input mid-edit must not clear the persisted backend date'
+    )
+    // Explicit clear action must clear both persisted dates.
+    await control.command('clickWhenEnabled', clearButton, { timeoutMs: uiTimeoutMs })
+    await waitForBoardValue(
+      readSchedule,
+      [null, null],
+      'Explicit clear must persist cleared start_at and due_at to backend',
+      uiTimeoutMs
+    )
+    await control.command('press', startInput, { key: 'Escape' })
   }
 
   async function verifyLocalProject(control) {
@@ -334,7 +393,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         { text: COMMENT, timeoutMs: uiTimeoutMs }
       )
 
-      // Statuses and comments share the timeline with assignment history.
+      // Status and assignment records appear in history, beside the discussion.
       issue = await request(`/api/v1/loop-items/${issue.id}`)
       issue = await request(`/api/v1/loop-items/${issue.id}`, {
         method: 'PATCH',
@@ -379,6 +438,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       assert.equal(String(persisted.assignee_user_id), String(owner.id))
       assert.deepEqual(await request(`/api/v1/loop-items/${issue.id}/tasks`), [])
       await captureScreenshot(control, 'assignment-activity-01-cloud-persisted.png', CONTENT)
+      await verifyScheduleDatePersistence(control)
       await verifyCommentTypingKeepsReadingPosition(control)
       await verifyIssueIdCopy(control, issue.id)
       await verifyIssueWebLink(control, { request, project, issue })

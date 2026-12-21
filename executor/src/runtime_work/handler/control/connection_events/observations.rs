@@ -23,6 +23,7 @@ pub(super) fn capture_consumers(state: &mut Value, id: &str, observation: &Value
             .is_some_and(|first| after.saturating_add(1) < first)
         {
             record["error_code"] = json!("observation_history_gap");
+            record["retry_pending"] = json!(false);
             continue;
         }
         let deadline = subscription_deadline(record);
@@ -263,6 +264,19 @@ impl RuntimeWorkRpcHandler {
             observation["attempted_at"] = json!(attempted_at);
             observation["next_poll_at"] = json!(default_poll_at);
             observation["collection_cycle"] = json!(tick);
+            let retry_after_ms = match &result {
+                Ok(page) => page["retryAfterMs"].as_u64(),
+                Err(error) => error.retry_after_ms.or_else(|| {
+                    crate::runtime_work::connection_host::collection_runtime_retry_after_ms(
+                        &error.code,
+                    )
+                }),
+            };
+            let retry_after_ms = retry_after_ms.filter(|delay| (1..=3_600_000).contains(delay));
+            if let Some(delay) = retry_after_ms {
+                observation["next_poll_at"] =
+                    json!(default_poll_at.max(attempted_at + delay as i64));
+            }
             let collected = result.is_ok();
             match result {
                 Ok(page) => {
@@ -300,12 +314,15 @@ impl RuntimeWorkRpcHandler {
                     if page["resourceStates"].is_array() {
                         observation["resource_states"] = page["resourceStates"].clone();
                     }
+                    // A partial page can contain fresh resource states and matched events.
                     observation["last_collected_at"] = json!(now_ms());
                     observation["error_code"] =
                         page.get("errorCode").cloned().unwrap_or(Value::Null);
                 }
                 Err(error) => observation["error_code"] = json!(error.code),
             }
+            observation["retry_pending"] =
+                json!(observation["error_code"].is_string() && retry_after_ms.is_some());
             let wakeup = event_store::update(
                 &self.event_subscription_path(),
                 event_store::Scope::Source(id),

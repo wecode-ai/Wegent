@@ -13,6 +13,11 @@ use crate::erp_types::{EmployeeInfo, EmployeeSearchOutcome};
 /// with a directory can supply an implementation at startup.
 #[async_trait]
 pub trait ErpProvider<R: brz_redis::Redis = brz_redis::RedisService>: Send + Sync {
+    /// Resolve the corporate mailbox of a provider-verified staff identifier.
+    async fn staff_email(&self, _staff_id: &str) -> Option<String> {
+        None
+    }
+
     /// Read an employee identifier from the configured directory.
     async fn employee_id(&self, _user_id: i64) -> brz_mysql::MysqlResult<Option<String>> {
         Ok(None)
@@ -73,6 +78,11 @@ pub trait ErpProvider<R: brz_redis::Redis = brz_redis::RedisService>: Send + Syn
             Some(employee) => EmployeeSearchOutcome::Found(employee),
             None => EmployeeSearchOutcome::Unavailable,
         }
+    }
+
+    /// Resolve an exact email without treating an unavailable directory as a confirmed miss.
+    async fn lookup_employee_by_email(&self, _email: &str) -> EmployeeSearchOutcome {
+        EmployeeSearchOutcome::Unavailable
     }
 
     /// Entity type exposed by this directory provider. Open-source builds

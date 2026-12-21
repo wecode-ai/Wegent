@@ -6,6 +6,7 @@
 #![cfg(test)]
 
 use super::*;
+use futures_util::StreamExt;
 
 use brz_http_server::IntoHttpResponse;
 use serde_json::json;
@@ -21,6 +22,35 @@ fn parse_body_requires_object_and_model() {
     assert!(parse_request_body(b"[]").is_err());
     assert!(parse_request_body(br#"{"model":"  "}"#).is_err());
     assert!(parse_request_body(br#"{}"#).is_err());
+}
+
+#[test]
+fn model_kind_statement_inlines_the_source_literals() {
+    // The Source driver renders one text `COM_QUERY` with no bind arguments.
+    let statement = model_kind_statement(0, "default", "sample-model-5.3(示例)");
+    assert_eq!(
+        statement.split_once("FROM kinds").unwrap().0.trim(),
+        "SELECT kinds.id AS kinds_id, kinds.json AS kinds_json"
+    );
+    assert!(!statement.contains('?'), "{statement}");
+    assert!(
+        statement.contains(
+            "WHERE kinds.user_id = 0 AND kinds.kind = 'Model' \
+             AND kinds.namespace = 'default' \
+             AND kinds.name = 'sample-model-5.3(示例)' \
+             AND kinds.is_active = true"
+        ),
+        "{statement}"
+    );
+    assert!(statement.ends_with(" \n LIMIT 1"), "{statement}");
+    assert_eq!(
+        model_kind_statement(42, "default", "a'b\\c"),
+        model_kind_statement(42, "default", "a'b\\c")
+    );
+    assert!(
+        model_kind_statement(42, "default", "a'b\\c").contains("kinds.name = 'a\\'b\\\\c'"),
+        "the source driver escapes quotes and backslashes"
+    );
 }
 
 #[test]
@@ -44,13 +74,28 @@ fn long_context_alias_is_stripped_like_the_source() {
 #[test]
 fn messages_path_detection_matches_the_source() {
     assert!(is_anthropic_messages_request(
-        "/api/runtime-work/llm-responses-proxy/messages"
+        "/api/runtime-work/llm-responses-proxy/messages",
+        None
     ));
     assert!(is_anthropic_messages_request(
-        "/api/runtime-work/llm-responses-proxy/messages/"
+        "/api/runtime-work/llm-responses-proxy/messages/",
+        None
     ));
     assert!(!is_anthropic_messages_request(
-        "/api/runtime-work/llm-responses-proxy/responses"
+        "/api/runtime-work/llm-responses-proxy/responses",
+        None
+    ));
+    assert!(is_anthropic_messages_request(
+        "/api/runtime-work/llm-responses-proxy/responses",
+        Some("anthropic-messages")
+    ));
+    assert!(!is_anthropic_messages_request(
+        "/api/runtime-work/llm-responses-proxy/responses",
+        Some("openai-responses")
+    ));
+    assert!(!is_anthropic_messages_request(
+        "/api/runtime-work/llm-responses-proxy/chat/completions",
+        None
     ));
 }
 
@@ -252,4 +297,50 @@ fn join_and_defaults_match_source() {
     );
     let _ = json!({});
     assert_eq!(SUPPORTED_MODEL_TYPES.len(), 3);
+}
+
+#[tokio::test]
+async fn stream_allows_progress_past_ten_minutes_but_rejects_idle_reads() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::time::{advance, pause, resume};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let client = transport::build_http().unwrap();
+    let sender = tokio::spawn(async move { client.get(url).unwrap().send().await.unwrap() });
+    let (mut peer, _) = listener.accept().await.unwrap();
+    let mut buf = [0; 1024];
+    assert!(peer.read(&mut buf).await.unwrap() > 0);
+    peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\na")
+        .await
+        .unwrap();
+    let mut stream = upstream_stream(sender.await.unwrap());
+    for expected in *b"abc" {
+        let chunk = stream.next().await.unwrap().unwrap();
+        assert_eq!(&chunk[..], &[expected]);
+        assert!(futures_util::poll!(stream.next()).is_pending());
+        pause();
+        advance(Duration::from_secs(350)).await;
+        resume();
+        if expected != b'c' {
+            peer.write_all(&[expected + 1]).await.unwrap();
+        }
+    }
+    pause();
+    advance(Duration::from_secs(251)).await;
+    assert!(stream.next().await.unwrap().is_err());
+    assert!(stream.next().await.is_none());
+}
+
+#[test]
+fn queue_and_proxy_share_model_filters_but_keep_distinct_projections() {
+    let columns = wegent_resource_store::kind_rows::KIND_COLUMNS;
+    let queue = model_query(columns, 7, "team", "model'1");
+    let proxy = model_kind_statement(7, "team", "model'1");
+    assert!(queue.starts_with(&format!("SELECT {columns} ")));
+    assert!(!proxy.contains("kinds_created_at"));
+    assert_eq!(
+        queue.split_once("FROM").unwrap().1,
+        proxy.split_once("FROM").unwrap().1
+    );
 }

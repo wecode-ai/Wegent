@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.schemas.subscription import (
@@ -32,7 +33,9 @@ from app.services.subscription import subscription_market_service
 router = APIRouter()
 
 
-@router.get("/subscriptions", response_model=MarketSubscriptionsListResponse)
+@standalone_route(
+    router.get("/subscriptions", response_model=MarketSubscriptionsListResponse)
+)
 def discover_market_subscriptions(
     sort_by: str = Query("rental_count", description="Sort by: rental_count or recent"),
     search: Optional[str] = Query(None, description="Search query"),
@@ -113,7 +116,9 @@ def rent_subscription(
     )
 
 
-@router.get("/users/me/rentals", response_model=RentalSubscriptionsListResponse)
+@standalone_route(
+    router.get("/users/me/rentals", response_model=RentalSubscriptionsListResponse)
+)
 def get_my_rentals(
     skip: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=100),

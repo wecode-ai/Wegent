@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import logging
+import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -35,6 +37,8 @@ from app.services.loop_item_history_actor import automation_history_actor
 from app.services.loop_items.access import can_view_item
 
 ASSIGNMENT_EVENT_TYPE = "assignment"
+_TRACE_ASSIGNMENT_HISTORY = os.getenv("WEGENT_E2E_TRACE_ASSIGNMENT_HISTORY") == "1"
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -552,7 +556,22 @@ class IssueAssignmentService:
                 and isinstance(node.metadata_json, dict)
                 and node.metadata_json.get("event_type") == ASSIGNMENT_EVENT_TYPE
             ]
-        return IssueAssignmentService._assignment_history_query(db, issue_ids).all()
+        query = IssueAssignmentService._assignment_history_query(db, issue_ids)
+        if not _TRACE_ASSIGNMENT_HISTORY or len(issue_ids) <= 1:
+            return query.all()
+
+        started_at = datetime.now(timezone.utc)
+        comments = query.all()
+        finished_at = datetime.now(timezone.utc)
+        logger.info(
+            "assignment_history_batch started_at=%s finished_at=%s "
+            "issue_count=%d result_count=%d",
+            started_at.isoformat(timespec="milliseconds"),
+            finished_at.isoformat(timespec="milliseconds"),
+            len(issue_ids),
+            len(comments),
+        )
+        return comments
 
     @staticmethod
     def _assignment_history_query(

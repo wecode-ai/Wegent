@@ -121,6 +121,27 @@ impl TranscriptDecoder {
 const CHUNK_BYTES: usize = 360 * 1024;
 const STRING_BYTES: usize = 1024;
 const SNAPSHOT_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+
+pub(super) fn json_byte_len(value: &Value) -> Result<usize, serde_json::Error> {
+    #[derive(Default)]
+    struct ByteCounter(usize);
+
+    impl Write for ByteCounter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut counter = ByteCounter::default();
+    serde_json::to_writer(&mut counter, value)?;
+    Ok(counter.0)
+}
+
 pub(super) fn requested(payload: &Value) -> Result<bool, AppIpcError> {
     match payload.get("transcriptProtocolVersion") {
         None => Ok(false),
@@ -169,7 +190,7 @@ pub(super) fn store_native_page(
     cancellation.check()?;
     let bytes = writer.inner.finish().map_err(transport_error)?;
     let id = format!("{:x}", Sha256::digest(&bytes));
-    publish_snapshot(directory, &format!("{id}.native.gz"), &bytes)?;
+    publish_snapshot(directory, &format!("{id}.native.gz"), &bytes, &checkpoint)?;
     Ok(id)
 }
 
@@ -213,7 +234,15 @@ impl<R: Read> Read for CheckedReader<'_, R> {
     }
 }
 
-fn publish_snapshot(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), AppIpcError> {
+fn publish_snapshot(
+    directory: &Path,
+    name: &str,
+    bytes: &[u8],
+    checkpoint: &dyn Fn() -> Result<(), AppIpcError>,
+) -> Result<(), AppIpcError> {
+    if retain_unexpired_snapshot(&directory.join(name), checkpoint)? {
+        return Ok(());
+    }
     // Once the temporary file exists a concurrent sweep cannot remove its directory.
     let (directory, mut file) = loop {
         fs::create_dir_all(directory).map_err(transport_error)?;
@@ -226,7 +255,6 @@ fn publish_snapshot(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), Ap
             Err(error) => return Err(transport_error(error)),
         }
     };
-    remove_expired_snapshots(&directory)?;
     file.write_all(bytes).map_err(transport_error)?;
     if let Err(error) = file.persist_noclobber(directory.join(name)) {
         if error.error.kind() != std::io::ErrorKind::AlreadyExists {
@@ -275,7 +303,7 @@ fn encode_checked(
         // the existing directory so long snapshot paths retain the verbatim prefix.
         // Content-addressed snapshots are immutable. Reuse an existing publication
         // instead of replacing a file another request may already be reading.
-        publish_snapshot(directory, &format!("{id}.gz"), &bytes)?;
+        publish_snapshot(directory, &format!("{id}.gz"), &bytes, checkpoint)?;
     }
     log_snapshot_encoding(started_at, packed_at, compressed_at, bytes.len());
     Ok(chunk(
@@ -524,6 +552,92 @@ fn expired(metadata: &fs::Metadata) -> bool {
         .is_some_and(|age| age > SNAPSHOT_LIFETIME)
 }
 
+// Retire only the addressed snapshot on the read path. Maintenance handles
+// the rest of the directory independently of request rate.
+fn retain_unexpired_snapshot(
+    path: &Path,
+    checkpoint: &dyn Fn() -> Result<(), AppIpcError>,
+) -> Result<bool, AppIpcError> {
+    match snapshot_expired(path)? {
+        Some(true) => {
+            // Another executor may be retiring an expired file in this bucket.
+            // Give that metadata operation a short window to finish.
+            for attempt in 0..=4 {
+                checkpoint()?;
+                if let Some(keep) = retire_expired_snapshot(path)? {
+                    return Ok(keep);
+                }
+                if attempt < 4 {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            Err(AppIpcError::new(
+                "runtime_read_busy",
+                "Transcript snapshot expiration is in progress",
+            ))
+        }
+        Some(false) => Ok(true),
+        None => Ok(false),
+    }
+}
+
+fn snapshot_expired(path: &Path) -> Result<Option<bool>, AppIpcError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(Some(expired(&metadata))),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(transport_error(error)),
+    }
+}
+
+fn snapshot_expiration_gate(path: &Path) -> Result<File, AppIpcError> {
+    // Keep the lock outside the per-task scope so empty scopes can be removed.
+    let scope = path
+        .parent()
+        .ok_or_else(|| transport_error("Snapshot is missing its scope directory"))?;
+    let root = scope
+        .parent()
+        .ok_or_else(|| transport_error("Snapshot is missing its transfer directory"))?;
+    let address = scope
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|address| is_snapshot_address(address))
+        .ok_or_else(|| transport_error("Snapshot scope is missing its address"))?;
+    let bucket = &address[..2];
+    File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join(format!(".snapshot-expiration-{bucket}.lock")))
+        .map_err(transport_error)
+}
+
+// None means another executor owns the expiration lock. Do not hold a
+// transcript worker waiting on another process.
+fn retire_expired_snapshot(path: &Path) -> Result<Option<bool>, AppIpcError> {
+    let gate = snapshot_expiration_gate(path)?;
+    match fs2::FileExt::try_lock_exclusive(&gate) {
+        Ok(()) => {}
+        Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
+            return Ok(None);
+        }
+        Err(error) => return Err(transport_error(error)),
+    }
+    // Another executor can retire the old file and publish the same digest.
+    // The fresh file must survive any observer of the old expiration.
+    match snapshot_expired(path)? {
+        Some(false) => return Ok(Some(true)),
+        None => return Ok(Some(false)),
+        Some(true) => {}
+    }
+    match fs::remove_file(path) {
+        Ok(()) => Ok(Some(false)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(false)),
+        Err(error) => Err(transport_error(error)),
+    }
+}
+
 fn remove_expired_snapshots(directory: &Path) -> Result<(), AppIpcError> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -532,25 +646,16 @@ fn remove_expired_snapshots(directory: &Path) -> Result<(), AppIpcError> {
     };
     for entry in entries {
         let entry = entry.map_err(transport_error)?;
-        if !entry
-            .path()
-            .extension()
-            .is_some_and(|extension| extension == "gz")
-        {
+        if !entry.file_name().to_str().is_some_and(|name| {
+            name.strip_suffix(".gz").is_some_and(|stem| {
+                is_snapshot_address(stem.strip_suffix(".native").unwrap_or(stem))
+            })
+        }) {
             continue;
         }
-        let metadata = match entry.metadata() {
-            Ok(metadata) => metadata,
-            // Another request may have removed this expired snapshot.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(transport_error(error)),
-        };
-        if metadata.is_file() && expired(&metadata) {
-            match fs::remove_file(entry.path()) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(transport_error(error)),
-            }
+        let path = entry.path();
+        if snapshot_expired(&path)? == Some(true) {
+            retire_expired_snapshot(&path)?;
         }
     }
     Ok(())
@@ -571,7 +676,9 @@ pub(super) fn remove_expired_transfers(runtime_directory: &Path) -> Result<(), A
     };
     for entry in entries {
         let entry = entry.map_err(transport_error)?;
-        if entry.file_type().map_err(transport_error)?.is_dir() {
+        if entry.file_name().to_str().is_some_and(is_snapshot_address)
+            && entry.file_type().map_err(transport_error)?.is_dir()
+        {
             let scope = entry.path();
             remove_expired_snapshots(&scope)?;
             match fs::remove_dir(scope) {
@@ -586,6 +693,13 @@ pub(super) fn remove_expired_transfers(runtime_directory: &Path) -> Result<(), A
         }
     }
     Ok(())
+}
+
+fn is_snapshot_address(address: &str) -> bool {
+    address.len() == 64
+        && address
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
 fn transport_error(error: impl std::fmt::Display) -> AppIpcError {

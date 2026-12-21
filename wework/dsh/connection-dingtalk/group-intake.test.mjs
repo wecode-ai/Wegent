@@ -205,7 +205,11 @@ test('group catch-up advances in bounded windows after draining each cursor', as
     source,
     checkpoint: { after: '2026-11-13T00:34:00Z', cursor: '0', windowMinutes: 1 },
   })
-  assert.deepEqual(live.nextCheckpoint, { after: '2026-11-13T00:35:00.000Z', cursor: '0' })
+  assert.deepEqual(live.nextCheckpoint, {
+    after: '2026-11-13T00:35:00.000Z',
+    cursor: '0',
+    overlapAfter: '2026-11-13T00:34:30.000Z',
+  })
 })
 
 test('all-message mode rejects invalid, delegated wildcard and direct scopes before any CLI read', async () => {

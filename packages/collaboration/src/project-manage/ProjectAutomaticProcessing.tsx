@@ -3,7 +3,7 @@ import { Button as ControlButton } from '../markdown/Button'
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { Bot, Pencil, Plus, Trash2, UserRound, UsersRound, X } from 'lucide-react'
+import { Bot, Pencil, Plus, Trash2, UserRound, X } from 'lucide-react'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 
@@ -23,22 +23,29 @@ import type {
 import type { CollaborationAgent, CollaborationMember, CollaborationProject } from '../types'
 import { useAutomaticProcessingRules } from './useAutomaticProcessingRules'
 import { ProjectSettingsPage } from './ProjectSettingsPage'
+import { isLocalExternalBoard } from './provider'
 import {
   useProjectSettingsRefresh,
   ProjectSettingsRefreshFeedback,
 } from './useProjectSettingsRefresh'
 import { AutomaticProcessingTargetPicker } from './AutomaticProcessingTargetPicker'
 import { AutomaticProcessingDialogFooter } from './AutomaticProcessingDialogFooter'
+import { AutomaticProcessingHistory } from './AutomaticProcessingHistory'
 import { AutomaticProcessingTriggerFields } from './AutomaticProcessingTriggerFields'
 import {
   EMPTY_DRAFT,
   automaticProcessingSaveError,
   draftFromRule,
+  automationPatch,
   eventLabel,
-  eventTypesForHook,
+  externalEventConfig,
+  externalEventError,
+  externalHookSelection,
   scheduleLabel,
   type AutomaticProcessingDraft,
-  type TargetKind,
+  processingTargets,
+  processingTargetKey,
+  processingTargetLabel,
   type TriggerKind,
 } from './automaticProcessing'
 
@@ -144,10 +151,14 @@ export function ProjectAutomaticProcessing({
     () =>
       createAsyncResource(
         'automatic-processing-hooks',
-        async () => ({
-          hooks: await hookScope.incomingHooksApi!.list(hookScope.projectId),
-          readId: Symbol('incoming-hooks-read'),
-        }),
+        async () => {
+          const hooks = await hookScope.incomingHooksApi!.list(hookScope.projectId)
+          return {
+            hooks,
+            byId: new Map(hooks.map(hook => [hook.id, hook])),
+            readId: Symbol('incoming-hooks-read'),
+          }
+        },
         { refreshOnSubscribe: true }
       ),
     [hookScope]
@@ -172,6 +183,18 @@ export function ProjectAutomaticProcessing({
   const optionsError = optionsSnapshot.status === 'error' ? dataError(optionsSnapshot.error) : ''
   const hooksError =
     hooksEnabled && hooksSnapshot.status === 'error' ? dataError(hooksSnapshot.error) : ''
+  const { original, hookId, eventType } = draft
+  const preferredEvent = draft.unavailableEvent ?? eventType
+  const selectedHook = hooksSnapshot.data?.byId.get(hookId)
+  const checkEvent =
+    needsHooks && !hooksLoading && !hooksError && hooks.length > 0 && Boolean(hookId)
+  const eventError = useMemo(
+    () =>
+      checkEvent
+        ? externalEventError({ original, hookId, eventType }, selectedHook, translate)
+        : '',
+    [checkEvent, hookId, original, eventType, selectedHook, translate]
+  )
   const [formScope, setFormScope] = useState(optionsResource)
   if (formScope !== optionsResource) {
     setFormScope(optionsResource)
@@ -190,8 +213,11 @@ export function ProjectAutomaticProcessing({
   ) {
     setHandledHooksRead(hooksSnapshot.data.readId)
     const hook = hooks[0]
-    if (hook && !draft.hookId)
-      setDraft({ ...draft, hookId: hook.id, eventType: eventTypesForHook(hook)[0] ?? '' })
+    if (hook && !hookId && !preferredEvent)
+      setDraft({
+        ...draft,
+        ...externalHookSelection(hook, eventType),
+      })
   }
   const error =
     actionError ||
@@ -204,6 +230,24 @@ export function ProjectAutomaticProcessing({
         ? translate('todo.automatic_processing_unavailable', '当前项目暂不支持自动处理。')
         : '')
   const canManage = project.access_role === 'Owner' || project.access_role === 'Maintainer'
+  const boardNotice = isLocalExternalBoard(project)
+    ? translate(
+        'todo.automatic_processing_native_board_required',
+        '此本地项目使用外部看板。事项事件规则和定时新建事项的规则只能保存为停用草稿。取消勾选启用选项后即可保存。'
+      )
+    : ''
+  // Local schedules without create_issue continue to process open Issues.
+  function processesExistingIssues(value: AutomaticProcessingDraft) {
+    const config = value.original?.eventConfig
+    return (
+      value.trigger === 'schedule' &&
+      project.project_store === 'local' &&
+      value.original?.triggerType === 'schedule' &&
+      (config?.execution_target ?? config?.executionTarget) !== 'create_issue'
+    )
+  }
+  const draftOnly = (value: AutomaticProcessingDraft) =>
+    Boolean(boardNotice) && value.trigger !== 'external' && !processesExistingIssues(value)
   const closeEditor = () => {
     if (saving) return
     setCronError('')
@@ -220,33 +264,25 @@ export function ProjectAutomaticProcessing({
   }
 
   const targetOptions = useMemo(
-    () => ({
-      human: (optionsSnapshot.data?.members ?? []).map(member => ({
-        id: String(member.user_id),
-        name: member.user_name,
-      })),
-      agent: availableAgents.map(agent => ({
-        id: agent.id,
-        name: agent.name,
-      })),
-      collaboration_group: (optionsSnapshot.data?.groups ?? []).map(group => ({
-        id: group.id,
-        name: group.name,
-      })),
-    }),
+    () =>
+      processingTargets(
+        availableAgents,
+        optionsSnapshot.data?.members ?? [],
+        optionsSnapshot.data?.groups ?? []
+      ),
     [availableAgents, optionsSnapshot.data]
   )
-  const targetAvailable = targetOptions[draft.targetKind].some(
-    option => option.id === draft.targetId
-  )
+  const selectedTarget = targetOptions.byKey.get(processingTargetKey(draft))
+  const targetAvailable = Boolean(selectedTarget)
   const targetKindLabel = {
     agent: translate('todo.target_agent', '智能体'),
     human: translate('todo.project_members', '项目成员'),
-    collaboration_group: translate('todo.target_collaboration_group', '协作小组'),
-  } satisfies Record<TargetKind, string>
-  const selectedTargetName =
-    targetOptions[draft.targetKind].find(option => option.id === draft.targetId)?.name ??
-    translate('common.select', '请选择')
+    collaboration_group: translate('todo.target_agent', '智能体'),
+  }
+  const selectedTargetName = selectedTarget
+    ? processingTargetLabel(selectedTarget, translate)
+    : translate('common.select', '请选择')
+  const pickerKind = selectedTarget?.humanLeader || draft.targetKind === 'human' ? 'human' : 'agent'
   const targetKinds = [
     {
       kind: 'human',
@@ -260,16 +296,16 @@ export function ProjectAutomaticProcessing({
       icon: Bot,
       options: targetOptions.agent,
     },
-    {
-      kind: 'collaboration_group',
-      label: targetKindLabel.collaboration_group,
-      icon: UsersRound,
-      options: targetOptions.collaboration_group,
-    },
   ] as const
-  const SelectedTargetIcon =
-    draft.targetKind === 'agent' ? Bot : draft.targetKind === 'human' ? UserRound : UsersRound
+  const SelectedTargetIcon = pickerKind === 'human' ? UserRound : Bot
   const statuses = projectStatuses(project, collaborationMessages[locale], translate)
+  const processesOpenIssues = processesExistingIssues(draft)
+  const createsIssue =
+    (draft.trigger === 'schedule' && !processesOpenIssues) ||
+    (draft.trigger === 'external' &&
+      draft.targetKind === 'human' &&
+      Boolean(eventType) &&
+      externalEventConfig(draft).execution_target === 'create_issue')
   function statusTriggerLabel(value: AutomaticProcessingDraft): string {
     const label =
       value.statusTransition === 'entered_processing'
@@ -280,7 +316,7 @@ export function ProjectAutomaticProcessing({
   }
   const triggerPreview =
     draft.trigger === 'created'
-      ? translate('todo.trigger_issue_created', 'Issue 创建后')
+      ? translate('todo.trigger_issue_created', '事项创建后')
       : draft.trigger === 'tag_added'
         ? draft.tag.trim()
           ? `${translate('todo.trigger_tag_added', '添加标签后')} · ${draft.tag.trim()}`
@@ -296,13 +332,14 @@ export function ProjectAutomaticProcessing({
               : translate('todo.trigger_external_event', '外部事件发生后')
   const valid = Boolean(
     targetAvailable &&
-    (draft.trigger !== 'external' || (!hooksLoading && !hooksError)) &&
+    (!draft.enabled || !draftOnly(draft)) &&
+    (draft.trigger !== 'external' ||
+      (!hooksLoading && !hooksError && selectedHook && !eventError)) &&
     (draft.trigger !== 'tag_added' || draft.tag.trim()) &&
     (draft.trigger !== 'status_changed' ||
       ((draft.statuses.length > 0 || draft.statusTransition === 'entered_processing') &&
         draft.statuses.every(id => statuses.some(status => status.id === id)))) &&
-    (draft.trigger !== 'schedule' || draft.cronExpression.trim()) &&
-    (draft.trigger !== 'external' || (draft.hookId && draft.eventType))
+    (draft.trigger !== 'schedule' || draft.cronExpression.trim())
   )
 
   function updateDraft(patch: Partial<AutomaticProcessingDraft>) {
@@ -318,34 +355,21 @@ export function ProjectAutomaticProcessing({
   }
 
   function openCreate() {
-    const firstAgent = targetOptions.agent[0]
-    const firstHuman = targetOptions.human[0]
-    const firstGroup = targetOptions.collaboration_group[0]
-    const targetKind: TargetKind = firstAgent
-      ? 'agent'
-      : firstHuman
-        ? 'human'
-        : 'collaboration_group'
-    const target = firstAgent ?? firstHuman ?? firstGroup ?? { id: '', name: '' }
+    const target = targetOptions.agent[0] ?? targetOptions.human[0]
     setDraft({
       ...EMPTY_DRAFT,
-      targetKind,
-      targetId: target.id,
+      targetKind: target?.targetKind ?? 'agent',
+      targetId: target?.targetId ?? '',
     })
     setEditing(true)
     setError('')
   }
 
   function selectTrigger(trigger: TriggerKind) {
-    const hook = hooks[0]
-    const eventType = hook ? (eventTypesForHook(hook)[0] ?? '') : ''
     updateDraft({
       trigger,
-      ...(trigger === 'external'
-        ? {
-            hookId: draft.hookId || hook?.id || '',
-            eventType: draft.eventType || eventType,
-          }
+      ...(trigger === 'external' && !hookId && !preferredEvent
+        ? externalHookSelection(hooks[0], draft.eventType)
         : {}),
     })
   }
@@ -372,17 +396,16 @@ export function ProjectAutomaticProcessing({
               ...(value.statuses.length ? { statuses: value.statuses } : {}),
             }
           : value.trigger === 'external'
-            ? {
-                executionTarget: 'create_issue',
-                subscriptionId: value.hookId,
-              }
-            : { executionTarget: 'existing_issue' }
+            ? externalEventConfig(value)
+            : isSchedule
+              ? { execution_target: 'create_issue' }
+              : { executionTarget: 'existing_issue' }
     const targetName =
-      targetOptions[value.targetKind].find(option => option.id === value.targetId)?.name ??
+      targetOptions.byKey.get(processingTargetKey(value))?.name ??
       translate('todo.unavailable_target', '目标不可用')
     const triggerName =
       value.trigger === 'created'
-        ? translate('todo.trigger_issue_created', 'Issue 创建后')
+        ? translate('todo.trigger_issue_created', '事项创建后')
         : value.trigger === 'tag_added'
           ? `${translate('todo.trigger_tag_added', '添加 Tag 后')} · ${value.tag}`
           : value.trigger === 'status_changed'
@@ -396,7 +419,7 @@ export function ProjectAutomaticProcessing({
         ? value.prompt
         : translate(
             'todo.automatic_processing_default_instruction',
-            '按照目标职责和 Issue 内容完成处理，并记录清晰的执行结果。'
+            '按照目标职责和事项内容完成处理，并记录清晰的执行结果。'
           ),
       triggerType: isSchedule ? 'schedule' : 'event',
       eventType,
@@ -421,7 +444,7 @@ export function ProjectAutomaticProcessing({
     try {
       if (draft.id && draft.version) {
         await api.automations.update(project.id, draft.id, {
-          ...input,
+          ...automationPatch(draft, input),
           version: draft.version,
         })
       } else {
@@ -445,22 +468,17 @@ export function ProjectAutomaticProcessing({
 
   async function toggle(rule: WorkspaceAutomationRule) {
     if (!api.automations || !canManage) return
-    const ruleDraft = draftFromRule(rule)
     setSaving(true)
     setError('')
     try {
       await api.automations.update(project.id, rule.id, {
-        ...inputFromDraft({ ...ruleDraft, enabled: !ruleDraft.enabled }),
+        enabled: !rule.enabled,
         version: rule.version,
       })
       await reloadAfterMutation()
     } catch (toggleError) {
       if (!optionsResource.hasSubscribers()) return
-      setError(
-        toggleError instanceof Error
-          ? toggleError.message
-          : translate('todo.automatic_processing_save_failed', '保存自动处理失败')
-      )
+      setError(automaticProcessingSaveError(toggleError, translate).message)
     } finally {
       setSaving(false)
     }
@@ -489,9 +507,10 @@ export function ProjectAutomaticProcessing({
         canManage ? (
           <div className="flex items-center gap-2">
             <ControlButton
-              variant="unstyled"
+              variant="primary"
+              size="sm"
               type="button"
-              className="collaboration-primary-button inline-flex shrink-0 items-center gap-1.5"
+              className="shrink-0 gap-1.5"
               data-testid="automatic-processing-create"
               disabled={optionsLoading || Boolean(optionsError)}
               onClick={openCreate}
@@ -502,12 +521,16 @@ export function ProjectAutomaticProcessing({
           </div>
         ) : undefined
       }
-      description={translate(
-        'todo.automatic_processing_description',
-        '统一管理 Issue 自动处理和项目管理者的触发规则。'
-      )}
+      description={
+        boardNotice ||
+        translate(
+          'todo.automatic_processing_description',
+          '统一管理事项自动处理和项目管理者的触发规则。'
+        )
+      }
       testId="collaboration-project-automatic-processing-page"
-      title={translate('todo.automatic_processing', '自动处理')}
+      title={translate('todo.project_rules', '处理规则')}
+      count={loading ? undefined : rules.length}
     >
       {pendingRemoval ? (
         <ConfirmationDialog
@@ -553,12 +576,12 @@ export function ProjectAutomaticProcessing({
             ) : null}
 
             {rules.length ? (
-              <div className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-background">
+              <div className="min-w-0 divide-y divide-border/70 border-y border-border/70">
                 {rules.map(rule => {
                   const ruleDraft = draftFromRule(rule)
                   const triggerLabel =
                     ruleDraft.trigger === 'created'
-                      ? translate('todo.trigger_issue_created', 'Issue 创建后')
+                      ? translate('todo.trigger_issue_created', '事项创建后')
                       : ruleDraft.trigger === 'tag_added'
                         ? `${translate('todo.trigger_tag_added', '添加 Tag 后')} · ${ruleDraft.tag}`
                         : ruleDraft.trigger === 'status_changed'
@@ -566,16 +589,20 @@ export function ProjectAutomaticProcessing({
                           : ruleDraft.trigger === 'schedule'
                             ? `${translate('todo.trigger_schedule', '按时间定期处理')} · ${scheduleLabel(ruleDraft.cronExpression, locale, ruleDraft.workdayOnly)}`
                             : eventLabel(ruleDraft.eventType, locale)
-                  const targetName = rule.targetName
+                  const target = targetOptions.byKey.get(processingTargetKey(rule))
+                  const targetName = target
+                    ? processingTargetLabel(target, translate)
+                    : rule.targetName
                   return (
                     <article
-                      className="flex min-h-14 items-center gap-4 px-4 py-3"
+                      className="flex min-h-16 min-w-0 flex-wrap items-center gap-3 px-2 py-3"
                       data-testid={`automatic-processing-rule-${rule.id}`}
                       key={rule.id}
                     >
                       <ControlButton
                         variant="unstyled"
-                        className="min-w-0 flex-1 text-left"
+                        className="min-w-0 flex-1 basis-44 text-left"
+                        data-testid={`automatic-processing-rule-name-${rule.id}`}
                         onClick={() => {
                           setDraft(ruleDraft)
                           setEditing(true)
@@ -587,18 +614,31 @@ export function ProjectAutomaticProcessing({
                           {rule.name}
                         </strong>
                         <span className="mt-0.5 block truncate text-xs text-text-secondary">
-                          {triggerLabel} · {targetKindLabel[rule.targetKind]} · {targetName}
+                          {triggerLabel} ·{' '}
+                          {targetKindLabel[target?.humanLeader ? 'human' : rule.targetKind]} ·{' '}
+                          {targetName}
                         </span>
                       </ControlButton>
                       {canManage ? (
                         <div className="flex shrink-0 items-center gap-1">
                           <AutomaticProcessingSwitch
                             checked={ruleDraft.enabled}
-                            disabled={saving}
+                            disabled={saving || (!rule.enabled && draftOnly(ruleDraft))}
                             label={translate('todo.enable_rule', '启用规则')}
                             onChange={() => void toggle(rule)}
                             testId={`automatic-processing-enabled-${rule.id}`}
                           />
+                          {api.automations ? (
+                            <AutomaticProcessingHistory
+                              key={projectId}
+                              api={api.automations}
+                              projectId={projectId}
+                              local={project.project_store === 'local'}
+                              rule={rule}
+                              targetName={targetName}
+                              translate={translate}
+                            />
+                          ) : null}
                           <ControlButton
                             variant="unstyled"
                             aria-label={translate('common.edit', '编辑')}
@@ -702,9 +742,26 @@ export function ProjectAutomaticProcessing({
                     <span className="mx-2 text-text-muted">→</span>
                     {selectedTargetName}
                     <span className="ml-1 font-normal text-text-secondary">
-                      · {targetKindLabel[draft.targetKind]}
+                      · {targetKindLabel[pickerKind]}
                     </span>
                   </p>
+                  {draftOnly(draft) ? (
+                    <p className="mt-1 text-sm text-text-secondary" role="status">
+                      {boardNotice}
+                    </p>
+                  ) : draft.trigger === 'schedule' ? (
+                    <p className="mt-1 text-sm text-text-secondary" aria-live="polite">
+                      {processesOpenIssues
+                        ? translate(
+                            'todo.automatic_processing_schedule_open',
+                            '每次执行时，逐一处理项目中所有未完成且未取消的事项。'
+                          )
+                        : translate(
+                            'todo.automatic_processing_schedule_create',
+                            '每次执行时，新建并处理一个事项。'
+                          )}
+                    </p>
+                  ) : null}
                 </div>
 
                 <AutomaticProcessingTriggerFields
@@ -716,6 +773,12 @@ export function ProjectAutomaticProcessing({
                   locale={locale}
                   translate={translate}
                   hooks={hooks}
+                  selectedHook={selectedHook}
+                  selectHook={id => {
+                    const hook = hooksSnapshot.data?.byId.get(id)
+                    updateDraft(externalHookSelection(hook, preferredEvent))
+                  }}
+                  eventError={eventError}
                   hooksLoading={hooksLoading}
                   hooksError={hooksError}
                   hasIncomingHooks={Boolean(api.incomingHooks)}
@@ -731,7 +794,7 @@ export function ProjectAutomaticProcessing({
                     data-testid="automatic-processing-target-kinds"
                   >
                     {targetKinds.map(targetKind => {
-                      const selected = draft.targetKind === targetKind.kind
+                      const selected = pickerKind === targetKind.kind
                       const available = targetKind.options.length > 0
                       const Icon = targetKind.icon
                       return (
@@ -749,10 +812,11 @@ export function ProjectAutomaticProcessing({
                           disabled={!available}
                           key={targetKind.kind}
                           onClick={() => {
+                            if (selected) return
                             const firstTarget = targetKind.options[0]
                             updateDraft({
-                              targetKind: targetKind.kind,
-                              targetId: firstTarget?.id ?? '',
+                              targetKind: firstTarget?.targetKind ?? targetKind.kind,
+                              targetId: firstTarget?.targetId ?? '',
                             })
                           }}
                           type="button"
@@ -790,20 +854,25 @@ export function ProjectAutomaticProcessing({
                     })}
                   </div>
                   <AutomaticProcessingTargetPicker
-                    key={draft.targetKind}
-                    kind={draft.targetKind}
-                    kindLabel={targetKindLabel[draft.targetKind]}
+                    key={pickerKind}
+                    kindLabel={targetKindLabel[pickerKind]}
                     icon={SelectedTargetIcon}
-                    options={targetOptions[draft.targetKind]}
-                    selectedId={draft.targetId}
-                    onSelect={targetId => updateDraft({ targetId })}
+                    options={targetOptions[pickerKind]}
+                    selectedId={processingTargetKey(draft)}
+                    selectedName={selectedTargetName}
+                    onSelect={key => {
+                      const target = targetOptions.byKey.get(key)
+                      if (target)
+                        updateDraft({
+                          targetId: target.targetId,
+                          targetKind: target.targetKind,
+                        })
+                    }}
                     translate={translate}
                   />
                 </section>
 
-                {draft.targetKind !== 'human' ||
-                draft.trigger === 'schedule' ||
-                draft.trigger === 'external' ? (
+                {draft.targetKind !== 'human' || createsIssue ? (
                   <div className="space-y-2">
                     <label
                       className="block text-sm font-medium text-text-primary"
@@ -813,7 +882,7 @@ export function ProjectAutomaticProcessing({
                         draft.targetKind === 'human'
                           ? 'todo.automatic_processing_issue_description'
                           : 'todo.automatic_processing_prompt',
-                        draft.targetKind === 'human' ? '新 Issue 说明（可选）' : '提示词（可选）'
+                        draft.targetKind === 'human' ? '新事项说明（可选）' : '提示词（可选）'
                       )}
                     </label>
                     <Textarea
@@ -833,16 +902,16 @@ export function ProjectAutomaticProcessing({
                       {draft.targetKind === 'human'
                         ? translate(
                             'todo.automatic_processing_human_description_hint',
-                            '触发后创建新 Issue，并将此内容写入事项说明，再指派给所选成员。'
+                            '触发后创建新事项，并将此内容写入事项说明，再指派给所选成员。'
                           )
                         : draft.targetKind === 'collaboration_group'
                           ? translate(
-                              'todo.automatic_processing_group_prompt_hint',
-                              '新建 Issue 时写入事项说明。已有 Issue 的处理要求请写在 Issue 内容或小组协作规则中。'
+                              'todo.automatic_processing_team_prompt_hint',
+                              '新建事项时写入事项说明。已有事项的处理要求可写在事项说明或智能体的协作规则里。'
                             )
                           : translate(
                               'todo.automatic_processing_prompt_hint',
-                              '触发时发送给 AI，用于处理当前 Issue；留空按目标职责处理。'
+                              '触发时发送给 AI，用于处理当前事项；留空按目标职责处理。'
                             )}
                     </p>
                   </div>
@@ -854,16 +923,16 @@ export function ProjectAutomaticProcessing({
                   {draft.targetKind === 'human'
                     ? translate(
                         'todo.automatic_processing_human_hint',
-                        '触发后将 Issue 指派给所选成员。成员按 Issue 内容处理，此规则不会启动 AI 执行。'
+                        '触发后将事项指派给所选成员。成员按事项内容处理，此规则不会启动 AI 执行。'
                       )
                     : draft.targetKind === 'collaboration_group'
                       ? translate(
-                          'todo.automatic_processing_group_runner_hint',
-                          '由小组负责人协调处理；AI 执行时使用小组与成员已配置的运行方式。'
+                          'todo.automatic_processing_team_runner_hint',
+                          '负责人按团队分工协调处理，智能体沿用各自的运行安排。'
                         )
                       : translate(
                           'todo.automatic_processing_agent_runner_hint',
-                          'AI 按智能体已保存的执行环境与模型策略运行，同一 Issue 的后续执行会沿用其绑定关系。'
+                          'AI 按智能体已保存的执行环境与模型策略运行，同一事项的后续执行会沿用其绑定关系。'
                         )}
                 </p>
 

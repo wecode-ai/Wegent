@@ -1,5 +1,5 @@
+import { findHarnessLaunchPolicy } from '@/providers'
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
-import { ExperimentalBadge } from '@/features/experimental-features/ExperimentalBadge'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
   defaultLocalHarnessPreferences,
@@ -22,6 +22,7 @@ import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Text
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ChevronDown, FolderOpen, RotateCcw, SquareTerminal } from 'lucide-react'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { ConversationProvidersSettings } from './ConversationProvidersSettings'
 import { createHarnessSettingsEditor } from './harnessSettingsEditor'
 import {
   SettingsGroup,
@@ -30,6 +31,7 @@ import {
   SettingsRow,
   SettingsSwitch,
 } from '@/components/settings/settings-ui'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 
 export function HarnessSettingsPage() {
   const { t } = useTranslation('common')
@@ -106,19 +108,23 @@ export function HarnessSettingsPage() {
   return (
     <SettingsPage data-testid="harness-settings-page">
       <SettingsPageHeader
-        title={
-          <span className="flex items-center gap-2">
-            {t('workbench.harness_settings_title', '编码工具')}
-            <ExperimentalBadge testId="harness-settings-experimental-badge" />
-          </span>
-        }
+        title={t('workbench.harness_settings_title', '编码工具')}
         description={t(
           'workbench.harness_settings_description',
-          '配置 Wework 中可直接启动的本地编码工具。默认使用工具自己的模型配置；也可以显式选择 Wework 模型，通过本地 Messages 路由使用代理与云端模型能力。'
+          '配置本机的会话执行工具和终端编码工具。'
         )}
       />
 
+      <ConversationProvidersSettings />
       <div className="space-y-3">
+        <div className="space-y-1">
+          <h2 className="text-sm font-medium text-text-primary">
+            {t('workbench.terminal_harnesses_heading')}
+          </h2>
+          <p className="text-sm text-text-secondary">
+            {t('workbench.terminal_harnesses_description')}
+          </p>
+        </div>
         {LOCAL_HARNESS_IDS.map(id => {
           const draft = drafts[id]
           const descriptor = descriptors.find(item => item.id === id)
@@ -149,11 +155,8 @@ export function HarnessSettingsPage() {
                     aria-hidden="true"
                   />
                   <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-2">
-                      <span className="truncate text-sm font-medium text-text-primary">
-                        {label}
-                      </span>
-                      <ExperimentalBadge testId={`harness-settings-${id}-experimental-badge`} />
+                    <span className="block truncate text-sm font-medium text-text-primary">
+                      {label}
                     </span>
                     <span className="mt-0.5 block truncate text-xs text-text-muted">
                       {detecting
@@ -204,13 +207,14 @@ export function HarnessSettingsPage() {
                     )}
                     children={
                       <div className="flex w-72 min-w-0 items-center gap-1.5 max-sm:w-full">
-                        <span
-                          data-testid={`harness-executable-path-${id}`}
-                          title={resolvedExecutable}
-                          className="min-w-0 flex-1 truncate text-right text-code text-text-secondary"
-                        >
-                          {resolvedExecutable}
-                        </span>
+                        <Tooltip label={resolvedExecutable ?? ''} onlyWhenTruncated="not-full">
+                          <span
+                            data-testid={`harness-executable-path-${id}`}
+                            className="min-w-0 flex-1 truncate text-right text-code text-text-secondary"
+                          >
+                            {resolvedExecutable}
+                          </span>
+                        </Tooltip>
                         <ControlButton
                           variant="outline"
                           size="sm"
@@ -228,7 +232,6 @@ export function HarnessSettingsPage() {
                             type="button"
                             data-testid={`harness-executable-reset-${id}`}
                             aria-label={t('workbench.harness_executable_reset', '恢复自动检测')}
-                            title={t('workbench.harness_executable_reset', '恢复自动检测')}
                             onClick={() => void applyExecutablePath(id, null)}
                             className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-text-secondary hover:bg-muted hover:text-text-primary"
                           >
@@ -238,52 +241,49 @@ export function HarnessSettingsPage() {
                       </div>
                     }
                   />
-                  {id === 'claude_code' ? (
-                    <SettingsRow
-                      label={t('workbench.harness_permission_mode', '权限模式')}
-                      description={t(
-                        'workbench.harness_permission_mode_description',
-                        '启动 Claude Code 时应用；危险绕过模式会跳过权限确认。'
-                      )}
-                      children={
-                        <SelectRoot
-                          value={normalizeSelectValue(draft.preference.permissionMode)}
-                          onValueChange={selectedValue => {
-                            if (selectedValue !== null)
-                              return updateDraft(id, current => ({
-                                ...current,
-                                preference: {
-                                  ...current.preference,
-                                  permissionMode: selectedValue as ClaudeCodePermissionMode,
-                                },
-                              }))
-                          }}
-                        >
-                          <SelectTrigger
-                            aria-label={t('workbench.harness_permission_mode')}
-                            data-testid="harness-permission-mode-claude_code"
-                          />
-                          <SelectContent>
-                            <SelectItem value="default">
-                              {t('workbench.harness_permission_default', '默认')}
-                            </SelectItem>
-                            <SelectItem value="acceptEdits">
-                              {t('workbench.harness_permission_accept_edits', '自动接受编辑')}
-                            </SelectItem>
-                            <SelectItem value="plan">
-                              {t('workbench.harness_permission_plan', '计划模式')}
-                            </SelectItem>
-                            <SelectItem value="auto">
-                              {t('workbench.harness_permission_auto', '自动模式')}
-                            </SelectItem>
-                            <SelectItem value="bypass">
-                              {t('workbench.harness_permission_bypass', '跳过权限确认（危险）')}
-                            </SelectItem>
-                          </SelectContent>
-                        </SelectRoot>
-                      }
-                    />
-                  ) : null}
+                  {(() => {
+                    const launchPolicy = findHarnessLaunchPolicy(id)
+                    const permissionModes = launchPolicy?.permissionModes
+                    if (!launchPolicy || !permissionModes?.length) return null
+                    return (
+                      <SettingsRow
+                        label={t('workbench.harness_permission_mode', '权限模式')}
+                        description={t(
+                          'workbench.harness_permission_mode_description',
+                          '启动 Claude Code 时应用；危险绕过模式会跳过权限确认。'
+                        )}
+                        children={
+                          <SelectRoot
+                            value={normalizeSelectValue(draft.preference.permissionMode)}
+                            onValueChange={selectedValue => {
+                              if (selectedValue !== null)
+                                return updateDraft(id, current => ({
+                                  ...current,
+                                  preference: {
+                                    ...current.preference,
+                                    permissionMode: selectedValue as ClaudeCodePermissionMode,
+                                  },
+                                }))
+                            }}
+                          >
+                            <SelectTrigger
+                              aria-label={t('workbench.harness_permission_mode')}
+                              data-testid={
+                                launchPolicy.permissionModeTestId ?? `harness-permission-mode-${id}`
+                              }
+                            />
+                            <SelectContent>
+                              {permissionModes.map(mode => (
+                                <SelectItem key={mode.value} value={mode.value}>
+                                  {t(mode.labelKey, mode.defaultLabel)}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </SelectRoot>
+                        }
+                      />
+                    )
+                  })()}
                   <SettingsRow
                     label={t('workbench.harness_default_args', '默认参数')}
                     description={t(

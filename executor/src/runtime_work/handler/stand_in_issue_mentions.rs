@@ -105,6 +105,11 @@ impl RuntimeWorkRpcHandler {
         let events = page["events"].as_array().ok_or_else(|| {
             AppIpcError::new("cloud_response_invalid", "Issue inbox events are missing")
         })?;
+        // Empty pages have no checkpoint to advance. Avoid competing with thread binding
+        // for the SQLite writer or overwriting a newer cursor with a stale snapshot.
+        if events.is_empty() {
+            return Ok(());
+        }
         for event in events {
             let sequence = event["sequence"]
                 .as_i64()
@@ -139,17 +144,15 @@ impl RuntimeWorkRpcHandler {
         store
             .save_stand_in_source(user, &inbox.source, &json!({"cursor":next}))
             .map_err(settings_error)?;
-        if next != cursor {
-            log_executor_event(
-                "Stand-in Issue event cursor saved",
-                &[
-                    ("user_id", user.to_string()),
-                    ("device_id", self.device_id.clone()),
-                    ("after", cursor.to_string()),
-                    ("cursor", next.to_string()),
-                ],
-            );
-        }
+        log_executor_event(
+            "Stand-in Issue event cursor saved",
+            &[
+                ("user_id", user.to_string()),
+                ("device_id", self.device_id.clone()),
+                ("after", cursor.to_string()),
+                ("cursor", next.to_string()),
+            ],
+        );
         Ok(())
     }
 
@@ -340,14 +343,6 @@ impl RuntimeWorkRpcHandler {
             config["triggerMessage"] = comment["body"].clone();
             config["intakeRouted"] = json!(true);
             eligible.push(config);
-        }
-        if !eligible.is_empty() {
-            let project_name = self
-                .stand_in_cloud_project_name(project, &payload["projectName"])
-                .await;
-            for config in &mut eligible {
-                config["projectName"] = project_name.clone();
-            }
         }
         let binding = json!({"humanAssignmentId":format!("mention:{}",payload["commentId"].as_str().unwrap_or_default()),"triggerCommentId":payload["commentId"]});
         self.dispatch_cloud_stand_in_roles(

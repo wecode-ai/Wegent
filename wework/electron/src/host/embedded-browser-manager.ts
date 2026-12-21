@@ -10,6 +10,7 @@ import {
   type BrowserViewportSize,
 } from '../shared/browser-viewport.js'
 import {
+  type BrowserFindAction,
   keybindingFromKeyboardEvent,
   normalizeKeybinding,
   rightWorkspaceBrowserToggleKey,
@@ -92,6 +93,8 @@ interface BrowserEntry {
   bounds: BrowserBounds
   visible: boolean
   rightWorkspacePanel: boolean
+  pageFindEnabled: boolean
+  findOpen: boolean
   requestedUrl: string | null
   requestedUrlOwner?: symbol
   previewDisplayUrl: string | null
@@ -116,6 +119,7 @@ interface BrowserOpenInput {
   visible: boolean
   navigateExisting: boolean
   rightWorkspacePanel?: boolean
+  pageFindEnabled?: boolean
   viewportObserver?: { id: string; windowLabel: string }
 }
 
@@ -132,7 +136,9 @@ export interface BrowserHostEvent {
     | 'page-state'
     | 'popup'
     | 'annotation-request'
+    | 'find-request'
     | 'toggle-panel-request'
+    | 'close-panel-tab-request'
   payload: Record<string, unknown>
 }
 
@@ -244,7 +250,8 @@ export class EmbeddedBrowserManager {
       DownloadTargetPolicy,
       'apply' | 'downloadUrlAs' | 'downloadsFolder'
     >,
-    private readonly windowLabelForContentsId: (id: number) => string | null = () => null
+    private readonly windowLabelForContentsId: (id: number) => string | null = () => null,
+    private readonly annotationActive: (label: string) => boolean = () => false
   ) {
     this.downloads = new BrowserDownloads(dataDirectory, event =>
       this.emit('download', { ...event })
@@ -534,6 +541,8 @@ export class EmbeddedBrowserManager {
       bounds: validBounds(input.bounds),
       visible: input.visible,
       rightWorkspacePanel: input.rightWorkspacePanel ?? false,
+      pageFindEnabled: input.pageFindEnabled ?? false,
+      findOpen: false,
       requestedUrl: validBrowserUrl(input.url),
       previewDisplayUrl: null,
       previewSourceUrl: null,
@@ -549,13 +558,19 @@ export class EmbeddedBrowserManager {
       scripts: new BrowserScriptEvaluator(contents),
     }
     contents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown' || input.isComposing) return
       // Keep ordinary typing and Option-only text input in the guest.
-      if (
-        entry.rightWorkspacePanel &&
-        input.type === 'keyDown' &&
-        !input.isComposing &&
-        (input.meta || input.control)
-      ) {
+      const isMac = process.platform === 'darwin'
+      const bareKey = !input.meta && !input.control && !input.alt && !input.shift
+      const isF3 =
+        !isMac &&
+        !input.meta &&
+        !input.control &&
+        !input.alt &&
+        (input.key === 'F3' || input.code === 'F3')
+      const closeFind =
+        entry.findOpen && bareKey && (input.key === 'Escape' || input.code === 'Escape')
+      if (input.meta || input.control || isF3 || closeFind) {
         const key = keybindingFromKeyboardEvent({
           key: input.key,
           code: input.code,
@@ -564,35 +579,59 @@ export class EmbeddedBrowserManager {
           altKey: input.alt,
           shiftKey: input.shift,
         })
-        const windowLabel = this.windowLabelForContentsId(contents.hostWebContents?.id ?? -1)
-        const configuredShortcut = windowLabel
-          ? this.rightPanelShortcuts.get(windowLabel)
-          : undefined
-        if (
-          (key === rightWorkspaceBrowserToggleKey(process.platform === 'darwin') ||
-            key === configuredShortcut) &&
-          contents.isFocused()
-        ) {
-          event.preventDefault()
-          if (!input.isAutoRepeat) {
-            this.emit('toggle-panel-request', {
-              label: entry.label,
-              nativeLabel: entry.nativeLabel,
-            })
-            contents.hostWebContents?.focus()
+        if (entry.rightWorkspacePanel) {
+          const windowLabel = this.windowLabelForContentsId(contents.hostWebContents?.id ?? -1)
+          const configuredShortcut = windowLabel
+            ? this.rightPanelShortcuts.get(windowLabel)
+            : undefined
+          // Keyboard events inside a webview do not bubble to the workspace's key handler.
+          const toggle = key === rightWorkspaceBrowserToggleKey(isMac) || key === configuredShortcut
+          const close =
+            (isMac && key === 'Command+W') || (process.platform === 'win32' && key === 'Control+W')
+          if ((toggle || close) && contents.isFocused()) {
+            event.preventDefault()
+            if (!input.isAutoRepeat) {
+              this.emit(toggle ? 'toggle-panel-request' : 'close-panel-tab-request', {
+                label: entry.label,
+                nativeLabel: entry.nativeLabel,
+              })
+              contents.hostWebContents?.focus()
+            }
+            return
           }
-          return
+        }
+        if (entry.pageFindEnabled && entry.visible && contents.isFocused()) {
+          const primary = isMac ? input.meta && !input.control : input.control && !input.meta
+          let findAction: BrowserFindAction | null = null
+          if (closeFind) {
+            findAction = 'close'
+          } else if (primary && !input.alt) {
+            if (!input.shift && key === (isMac ? 'Command+F' : 'Control+F')) findAction = 'open'
+            else if (entry.findOpen) {
+              if (!input.shift && key === (isMac ? 'Command+G' : 'Control+G')) findAction = 'next'
+              else if (input.shift && key === (isMac ? 'Shift+Command+G' : 'Control+Shift+G'))
+                findAction = 'previous'
+            }
+          } else if (entry.findOpen && isF3 && (key === 'F3' || key === 'Shift+F3')) {
+            findAction = key === 'Shift+F3' ? 'previous' : 'next'
+          }
+          // Annotation owns keyboard focus and handles Escape in the guest preload.
+          if (findAction && !this.annotationActive(entry.label)) {
+            event.preventDefault()
+            if (!input.isAutoRepeat) {
+              this.emit('find-request', {
+                label: entry.label,
+                nativeLabel: entry.nativeLabel,
+                action: findAction,
+              })
+              if (findAction === 'open') contents.hostWebContents?.focus()
+            }
+            return
+          }
         }
       }
       const isBareF12 =
-        input.type === 'keyDown' &&
-        (input.key === 'F12' || input.code === 'F12') &&
-        !input.isAutoRepeat &&
-        !input.isComposing &&
-        !input.alt &&
-        !input.control &&
-        !input.meta &&
-        !input.shift
+        (input.key === 'F12' || input.code === 'F12') && !input.isAutoRepeat && bareKey
       if (!isBareF12) return
       event.preventDefault()
       if (contents.isDevToolsOpened()) contents.closeDevTools()
@@ -722,6 +761,7 @@ export class EmbeddedBrowserManager {
     entry.bounds = validBounds(input.bounds)
     entry.visible = input.visible
     entry.rightWorkspacePanel = input.rightWorkspacePanel ?? entry.rightWorkspacePanel
+    entry.pageFindEnabled = input.pageFindEnabled ?? entry.pageFindEnabled
     if (input.navigateExisting && entry.contents.getURL() !== input.url) {
       const url = validBrowserUrl(input.url)
       entry.requestedUrl = url
@@ -735,6 +775,13 @@ export class EmbeddedBrowserManager {
     const entry = this.required(label)
     entry.bounds = validBounds(bounds)
     entry.visible = visible
+  }
+
+  setFindOpen(label: string, open: boolean, enabled: boolean): void {
+    const entry = this.entries.get(requiredLabel(label))
+    if (!entry) return
+    entry.pageFindEnabled = enabled
+    entry.findOpen = enabled && open
   }
 
   guestIdentity(label: string): number | null {

@@ -133,6 +133,9 @@
     "reconnecting": "Reconnecting…"
   },
   "assistant_status": {
+    "persistent_working": "Persistent mode elapsed time",
+    "persistent_sleeping": "Persistent mode sleep time remaining",
+    "sleeping": "Sleeping",
     "working": "Working",
     "working_for": "Working for {{duration}}",
     "worked_for": "Worked for {{duration}}",
@@ -278,7 +281,8 @@
       "revert_hunk": "Revert"
     },
     "review_failed": "Failed to load file changes",
-    "revert_failed": "Failed to revert file changes",
+    "revert_failed": "The changes could not be reverted. Refresh the file review and check for edits in the workspace before trying again.",
+    "patch_failed": "The file changes could not be applied. Refresh the review and check for overlapping edits before trying again.",
     "device_offline": "The device is offline. Review and revert are unavailable.",
     "reverted": "Reverted",
     "conflicted": "Later changes conflict, so the workspace was not modified",

@@ -1,5 +1,6 @@
 //! Coordinator decisions admit real group executions; their execution rows are receipts.
 use super::*;
+
 use crate::background_jobs::project::{authority, issues, queue};
 
 fn bad_request(message: &str) -> FastApiError {
@@ -206,6 +207,7 @@ async fn put_command(
         group_id,
         actor_id,
         json!({"project_coordination":context}),
+        groups::AdmissionPolicy::Independent,
     )
     .await
     .map_err(group_error)?;
@@ -224,12 +226,21 @@ async fn put_command(
         command_id,
     )
     .await?;
-    if result["execution"]["status"] == "queued"
-        && let Some(execution_id) = result["execution"]["id"].as_i64()
+    if result.newly_admitted {
+        crate::socketio::project_chat_snapshot::publish_committed_item_change(
+            state,
+            &assignment.issue.id,
+            actor_id,
+            "project_coordination_dispatch",
+        )
+        .await;
+    }
+    if result.response["execution"]["status"] == "queued"
+        && let Some(execution_id) = result.response["execution"]["id"].as_i64()
     {
         crate::background_jobs::robot::wake_after_enqueue(state, execution_id).await;
     }
-    Ok(result)
+    Ok(result.response)
 }
 
 fn validate_unassigned_issue(issue: &store::Node, input: &Value) -> Result<(), FastApiError> {
@@ -252,6 +263,12 @@ fn validate_unassigned_issue(issue: &store::Node, input: &Value) -> Result<(), F
     Ok(())
 }
 
+#[derive(Debug)]
+struct CommandResult {
+    response: Value,
+    newly_admitted: bool,
+}
+
 async fn commit_command(
     mysql: &brz_mysql::MysqlService,
     project: &store::Node,
@@ -260,13 +277,16 @@ async fn commit_command(
     scope: &str,
     digest: &str,
     command: &str,
-) -> Result<Value, FastApiError> {
+) -> Result<CommandResult, FastApiError> {
     mysql
         .with_transaction(async |tx| {
             if let std::ops::ControlFlow::Break(result) =
                 fence_command_on(tx, project, assignment, context, scope, digest, command).await?
             {
-                return Ok(result);
+                return Ok(result.map(|response| CommandResult {
+                    response,
+                    newly_admitted: false,
+                }));
             }
             if let Err(error) = revalidate_command_on(tx, project, assignment, context).await {
                 return Ok(Err(error));
@@ -354,19 +374,21 @@ async fn admit_command_on(
     assignment: &groups::GroupAssignment,
     scope: &str,
     command: &str,
-) -> brz_mysql::MysqlResult<Result<Value, FastApiError>> {
+) -> brz_mysql::MysqlResult<Result<CommandResult, FastApiError>> {
     groups::apply_assignment_on(tx, project, assignment).await?;
     let plan = assignment.admission.as_ref().unwrap();
-    let execution = queue::enqueue_intent_on(tx, &assignment.issue, None, scope, plan).await?;
-    let payload = json!({"schema_version":2,"runtime_selection":plan.runtime_selection,"origin_context":plan.context,"dispatch_request":{"kind":"collaboration_group"}});
-    tx.execute(
-        "UPDATE loop_item_executions SET execution_payload=? WHERE id=?",
-        (payload.to_string(), execution.id),
+    let execution = queue::enqueue_intent_on(
+        tx,
+        &assignment.issue,
+        None,
+        queue::IntentScope::Reusable(scope),
+        plan,
     )
     .await?;
-    Ok(Ok(
-        json!({"commandId":command,"accepted":true,"execution":{"id":execution.id,"issueId":assignment.issue.id,"status":execution.status}}),
-    ))
+    Ok(Ok(CommandResult {
+        response: json!({"commandId":command,"accepted":true,"execution":{"id":execution.id,"issueId":assignment.issue.id,"status":execution.status}}),
+        newly_admitted: true,
+    }))
 }
 
 #[cfg(test)]

@@ -23,7 +23,7 @@ from typing import Any, Awaitable, Callable, Optional, Set
 
 from langchain_core.callbacks import CallbackManagerForToolRun
 from langchain_core.runnables.config import RunnableConfig
-from langchain_core.tools import BaseTool
+from langchain_core.tools import BaseTool, ToolException
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 logger = logging.getLogger(__name__)
@@ -67,11 +67,12 @@ class LazySkillProviderTool(BaseTool):
             description=description
             or f"Tool '{tool_name}' from skill '{skill_name}'. Load the skill before use.",
             skill_name=skill_name,
+            handle_tool_error=True,
         )
         self._load_skill_tool = load_skill_tool
 
     def _to_args_and_kwargs(
-        self, tool_input: Any, tool_call_id: str | None, **_kwargs: Any
+        self, tool_input: Any, tool_call_id: str | None
     ) -> tuple[tuple, dict]:
         """Forward all model-provided arguments to the proxy implementation.
 
@@ -81,18 +82,17 @@ class LazySkillProviderTool(BaseTool):
         real tool's arguments before delegation.
         Returning the raw input preserves them so the concrete tool can validate.
 
-        The outer tool-call ID is carried as a private keyword so the concrete
-        tool can emit timing events under the model-visible call identity.
+        The outer tool-call ID is returned positionally so the concrete tool
+        can emit timing events under the model-visible call identity.
         """
         if isinstance(tool_input, dict):
-            forwarded = dict(tool_input)
-            if tool_call_id:
-                forwarded["_wegent_outer_tool_call_id"] = tool_call_id
-            return (), forwarded
+            return (tool_call_id,), dict(tool_input)
         return super()._to_args_and_kwargs(tool_input, tool_call_id)
 
     def _run(
         self,
+        tool_call_id: str | None = None,
+        /,
         run_manager: CallbackManagerForToolRun | None = None,
         **kwargs: Any,
     ) -> str:
@@ -102,28 +102,42 @@ class LazySkillProviderTool(BaseTool):
             "loaded asynchronously before execution."
         )
 
-    async def _arun(self, config: RunnableConfig, **kwargs: Any) -> Any:
+    async def _arun(
+        self,
+        tool_call_id: str | None = None,
+        /,
+        run_manager: CallbackManagerForToolRun | None = None,
+        **kwargs: Any,
+    ) -> Any:
         """Load the real provider tool on demand and delegate execution."""
         actual_tool = await self._load_skill_tool.get_loaded_tool(
             self.skill_name, self.name
         )
         if actual_tool is None or actual_tool is self:
-            return (
+            raise ToolException(
                 f"Tool '{self.name}' for skill '{self.skill_name}' is not available "
                 "after loading the skill."
             )
-        tool_call_id = kwargs.pop("_wegent_outer_tool_call_id", None)
-        forwarded_config = dict(config)
+        if (
+            tool_call_id
+            and getattr(actual_tool, "_wegent_tool_protocol", None) == "mcp_call"
+        ):
+            # Emit one lifecycle from the proxy while retaining the provider result.
+            return await actual_tool.ainvoke(
+                {
+                    "type": "tool_call",
+                    "id": tool_call_id,
+                    "name": self.name,
+                    "args": kwargs,
+                },
+                config={"callbacks": []},
+            )
+        # Forward the outer tool-call ID so the concrete tool can emit timing
+        # events under the model-visible call identity.
+        forwarded_config: RunnableConfig = {}
         if tool_call_id:
-            forwarded_config["metadata"] = {
-                **(forwarded_config.get("metadata") or {}),
-                "wegent_tool_call_id": tool_call_id,
-            }
-
-        return await actual_tool.ainvoke(
-            kwargs,
-            config=forwarded_config,
-        )
+            forwarded_config["metadata"] = {"wegent_tool_call_id": tool_call_id}
+        return await actual_tool.ainvoke(kwargs, config=forwarded_config)
 
 
 class LoadSkillTool(BaseTool):

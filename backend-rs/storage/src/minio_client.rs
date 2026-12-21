@@ -97,56 +97,157 @@ pub enum StorageError {
     NotFound,
 }
 
+/// Build storage requests from either a shared or request-bound client.
+pub trait MinioHttp: Sync {
+    fn storage_request(
+        &self,
+        method: brz_http::Method,
+        url: brz_http::Url,
+        metric: Option<String>,
+    ) -> brz_http::Result<brz_http::RequestBuilder>;
+}
+
+impl MinioHttp for HttpClient {
+    fn storage_request(
+        &self,
+        method: brz_http::Method,
+        url: brz_http::Url,
+        metric: Option<String>,
+    ) -> brz_http::Result<brz_http::RequestBuilder> {
+        match metric {
+            Some(metric) => Ok(self.endpoint_named(url, metric)?.request(method)),
+            None => self.request(method, url),
+        }
+    }
+}
+
+impl MinioHttp for brz_http::RequestHttp<'_> {
+    fn storage_request(
+        &self,
+        method: brz_http::Method,
+        url: brz_http::Url,
+        metric: Option<String>,
+    ) -> brz_http::Result<brz_http::RequestBuilder> {
+        match metric {
+            Some(metric) => self.request_named(method, url, metric),
+            None => self.request(method, url),
+        }
+    }
+}
+
 /// Group object requests by method, origin, and bucket before registering
 /// metrics. The entire key can contain IDs, including in directory names.
 pub fn object_request(
-    client: &HttpClient,
+    client: &impl MinioHttp,
     method: brz_http::Method,
     url: impl brz_http::reqwest::IntoUrl,
     bucket: &str,
 ) -> brz_http::Result<brz_http::RequestBuilder> {
     let url = url.into_url()?;
-    let name = format!(
+    let name = object_request_profile(&method, &url, bucket);
+    client.storage_request(method, url, Some(name))
+}
+
+/// Stable metric name shared by pooled and request-bound object operations.
+pub fn object_request_profile(
+    method: &brz_http::Method,
+    url: &brz_http::Url,
+    bucket: &str,
+) -> String {
+    format!(
         "{method} {}/{bucket}/{{key}}",
         url.origin().ascii_serialization()
-    );
-    Ok(client.endpoint_named(url, name)?.request(method))
+    )
 }
 
 /// `MinIOStorageBackend` construction plus `bucket_exists`:
 /// `HEAD {scheme}://{host}/{bucket}`. Failures are logged by the source and
 /// re-raised as `StorageError` from the constructor.
 pub async fn ensure_bucket_exists(
-    client: &HttpClient,
+    client: &impl MinioHttp,
     config: &MinioConfig,
 ) -> Result<(), StorageError> {
+    match bucket_request(client, config, brz_http::Method::HEAD).await? {
+        200..=299 => Ok(()),
+        _ => Err(StorageError::Unavailable),
+    }
+}
+
+/// Stores whose Source manages the bucket may create it only on HEAD 404.
+/// Attachment stores that only probe a pre-provisioned bucket stay read-only.
+pub async fn ensure_or_create_bucket(
+    client: &impl MinioHttp,
+    config: &MinioConfig,
+) -> Result<(), StorageError> {
+    match bucket_request(client, config, brz_http::Method::HEAD).await? {
+        200..=299 => return Ok(()),
+        404 => (),
+        _ => return Err(StorageError::Unavailable),
+    }
+    match bucket_request(client, config, brz_http::Method::PUT).await? {
+        200..=299 => Ok(()),
+        _ => Err(StorageError::Unavailable),
+    }
+}
+
+async fn bucket_request(
+    client: &impl MinioHttp,
+    config: &MinioConfig,
+    method: brz_http::Method,
+) -> Result<u16, StorageError> {
     let host = config.host();
-    let url = format!("{}://{host}/{}", config.scheme(), config.bucket);
+    let uri = format!("/{}", config.bucket);
+    let url = format!("{}://{host}{uri}", config.scheme());
+    let body = if method == brz_http::Method::PUT
+        && config.region != "us-east-1"
+        && !config.region.is_empty()
+    {
+        if !config
+            .region
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        {
+            return Err(StorageError::Unavailable);
+        }
+        format!(
+            r#"<CreateBucketConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><LocationConstraint>{}</LocationConstraint></CreateBucketConfiguration>"#,
+            config.region
+        )
+    } else {
+        String::new()
+    };
     let amz_date = s3_signing::amz_timestamp_now();
-    let signed = s3_signing::sign(
+    let digest = s3_signing::hex_sha256(body.as_bytes());
+    let signed = s3_signing::sign_headers(
         &config.access_key,
         &config.secret_key,
         &config.region,
-        host,
-        "HEAD",
-        &format!("/{}", config.bucket),
+        method.as_str(),
+        &uri,
         &amz_date,
+        &digest,
+        &[
+            ("host", host),
+            ("x-amz-content-sha256", &digest),
+            ("x-amz-date", &amz_date),
+        ],
     );
-    let request = client
-        .request(brz_http::Method::HEAD, &url)
+    let url = brz_http::Url::parse(&url).map_err(|_| StorageError::Unavailable)?;
+    let mut request = client
+        .storage_request(method, url, None)
         .map_err(|_| StorageError::Unavailable)?
         .header("authorization", signed.authorization)
         .header("x-amz-content-sha256", signed.content_sha256)
         .header("x-amz-date", signed.amz_date)
         .header("user-agent", "MinIO (Linux; x86_64) minio-py/7.2.20");
+    if !body.is_empty() {
+        request = request.body(body);
+    }
     let response = request
         .send()
         .await
         .map_err(|_| StorageError::Unavailable)?;
-    if !response.status().is_success() {
-        return Err(StorageError::Unavailable);
-    }
-    Ok(())
+    Ok(response.status().as_u16())
 }
 
 /// `MinIOStorageBackend.get(key)`: `GET {scheme}://{host}/{bucket}/{key}`.
@@ -155,9 +256,19 @@ pub async fn ensure_bucket_exists(
 /// upstream status is reported as `StorageError::NotFound` so the transcript
 /// archive read path can render its own 404.
 pub async fn get_object(
-    client: &HttpClient,
+    client: &impl MinioHttp,
     config: &MinioConfig,
     key: &str,
+) -> Result<Vec<u8>, StorageError> {
+    get_object_limited(client, config, key, usize::MAX).await
+}
+
+/// Read an object without buffering past the caller's byte budget.
+pub async fn get_object_limited(
+    client: &impl MinioHttp,
+    config: &MinioConfig,
+    key: &str,
+    limit: usize,
 ) -> Result<Vec<u8>, StorageError> {
     let host = config.host();
     let uri = format!("/{}/{}", config.bucket, encode_object_path(key));
@@ -181,7 +292,7 @@ pub async fn get_object(
         .header("x-amz-content-sha256", signed.content_sha256)
         .header("x-amz-date", signed.amz_date)
         .header("user-agent", "MinIO (Linux; x86_64) minio-py/7.2.20");
-    let response = request
+    let mut response = request
         .send()
         .await
         .map_err(|_| StorageError::Unavailable)?;
@@ -192,11 +303,24 @@ pub async fn get_object(
             Err(StorageError::Unavailable)
         };
     }
-    let body = response
-        .bytes()
+    if response
+        .content_length()
+        .is_some_and(|len| len > limit as u64)
+    {
+        return Err(StorageError::Unavailable);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|_| StorageError::Unavailable)?;
-    Ok(body.to_vec())
+        .map_err(|_| StorageError::Unavailable)?
+    {
+        if chunk.len() > limit - body.len() {
+            return Err(StorageError::Unavailable);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 /// `MinIOStorageBackend.exists(key)` / minio-py `stat_object`:
@@ -205,7 +329,7 @@ pub async fn get_object(
 /// object; every other non-success status and transport failure is
 /// [`StorageError::Unavailable`].
 pub async fn stat_object(
-    client: &HttpClient,
+    client: &impl MinioHttp,
     config: &MinioConfig,
     key: &str,
 ) -> Result<(), StorageError> {
@@ -246,7 +370,7 @@ pub async fn stat_object(
 /// cleartext-HTTP transport the deployment uses, and the object is stored as
 /// `application/octet-stream`.
 pub async fn put_object(
-    client: &HttpClient,
+    client: &impl MinioHttp,
     config: &MinioConfig,
     key: &str,
     body: &[u8],
@@ -254,48 +378,29 @@ pub async fn put_object(
     put_object_with_content_type(client, config, key, body, "application/octet-stream").await
 }
 
+/// Upload large transcript payloads with the store's standard multipart protocol.
+pub async fn put_transcript_object(
+    client: &impl MinioHttp,
+    config: &MinioConfig,
+    key: &str,
+    body: &[u8],
+) -> Result<(), StorageError> {
+    put_object(client, config, key, body).await
+}
+
+/// Match minio-py put_object for both single-part and multipart uploads.
+/// Both paths sign the content length of each nonempty request body.
 pub async fn put_object_with_content_type(
-    client: &HttpClient,
+    client: &impl MinioHttp,
     config: &MinioConfig,
     key: &str,
     body: &[u8],
     content_type: &str,
 ) -> Result<(), StorageError> {
-    let host = config.host();
-    let uri = format!("/{}/{}", config.bucket, encode_object_path(key));
-    let url = format!("{}://{host}{uri}", config.scheme());
-    let amz_date = s3_signing::amz_timestamp_now();
-    let payload_sha256 = s3_signing::hex_sha256(body);
-    let signed = s3_signing::sign_headers(
-        &config.access_key,
-        &config.secret_key,
-        &config.region,
-        "PUT",
-        &uri,
-        &amz_date,
-        &payload_sha256,
-        &[
-            ("host", host),
-            ("content-type", content_type),
-            ("x-amz-content-sha256", &payload_sha256),
-            ("x-amz-date", &amz_date),
-        ],
-    );
-    let response = object_request(client, brz_http::Method::PUT, &url, &config.bucket)
-        .map_err(|_| StorageError::Unavailable)?
-        .header("authorization", signed.authorization)
-        .header("x-amz-content-sha256", signed.content_sha256)
-        .header("x-amz-date", signed.amz_date)
-        .header("content-type", content_type)
-        .header("user-agent", "MinIO (Linux; x86_64) minio-py/7.2.20")
-        .body(body.to_vec())
-        .send()
-        .await
-        .map_err(|_| StorageError::Unavailable)?;
-    if response.status().is_success() {
-        Ok(())
+    if body.len() > crate::minio_multipart::PART_BYTES {
+        crate::minio_multipart::put(client, config, key, body, content_type).await
     } else {
-        Err(StorageError::Unavailable)
+        crate::minio_multipart::put_single(client, config, key, body, content_type).await
     }
 }
 
@@ -304,7 +409,7 @@ pub async fn put_object_with_content_type(
 /// error, so both a missing object and an unavailable store are
 /// [`StorageError::Unavailable`].
 pub async fn delete_object(
-    client: &HttpClient,
+    client: &impl MinioHttp,
     config: &MinioConfig,
     key: &str,
 ) -> Result<(), StorageError> {
@@ -348,12 +453,6 @@ pub fn build_client() -> anyhow::Result<HttpClient> {
     HttpClient::builder()
         .connect_timeout(STORAGE_TIMEOUT)
         .read_timeout(STORAGE_TIMEOUT)
-        .configure(
-            |builder| match wegent_network_policy::http_trust::trust_anchor() {
-                Some(anchor) => builder.add_root_certificate(anchor),
-                None => builder,
-            },
-        )
         .build()
         .context("failed to build the attachment storage HTTP client")
 }

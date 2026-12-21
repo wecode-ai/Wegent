@@ -167,6 +167,7 @@ pub struct SocketEmitters {
     project_chat_chunk: EventEmitter,
     /// `wework:loop_item:changed` in one Wework Runtime user room.
     loop_item_changed: EventEmitter,
+    project_transcript_changed: EventEmitter,
     /// `runtime:rpc` to one `/local-executor` session (inbound adapter call).
     runtime_rpc: EventEmitter,
     execute_command: EventEmitter,
@@ -235,6 +236,10 @@ impl SocketEmitters {
             )?,
             loop_item_changed: server
                 .emitter(crate::RUNTIME_NAMESPACE, crate::LOOP_ITEM_CHANGED_EVENT)?,
+            project_transcript_changed: server.emitter(
+                crate::RUNTIME_NAMESPACE,
+                crate::PROJECT_TRANSCRIPT_CHANGED_EVENT,
+            )?,
             runtime_rpc: server.emitter(EXECUTOR_NAMESPACE, "runtime:rpc")?,
             execute_command: server.emitter(EXECUTOR_NAMESPACE, "device:execute_command")?,
             start_terminal_session: server
@@ -544,6 +549,9 @@ impl SocketEmitters {
         room: &str,
         sockets: Vec<SocketRef>,
     ) -> Vec<SocketRef> {
+        if sockets.is_empty() {
+            return sockets;
+        }
         let Some(scope) = room.strip_prefix("wework-project-chat:task:") else {
             return sockets;
         };
@@ -561,6 +569,18 @@ impl SocketEmitters {
         self.loop_item_changed
             .clone()
             .to(format!("wework-runtime:user:{user_id}"))
+            .emit(data)
+            .await
+    }
+
+    pub async fn project_transcript_changed(
+        &self,
+        user_id: i64,
+        data: &Value,
+    ) -> Result<(), EmitterError> {
+        self.project_transcript_changed
+            .clone()
+            .to(crate::runtime_user_room(user_id))
             .emit(data)
             .await
     }
@@ -602,6 +622,19 @@ impl SocketEmitters {
         timeout: std::time::Duration,
     ) -> Result<Value, EmitterError> {
         self.execute_command
+            .clone()
+            .to(socket_id.to_owned())
+            .request(payload, timeout)
+            .await
+    }
+
+    pub async fn call_close_task_session(
+        &self,
+        socket_id: &str,
+        payload: &Value,
+        timeout: std::time::Duration,
+    ) -> Result<Value, EmitterError> {
+        self.close_session
             .clone()
             .to(socket_id.to_owned())
             .request(payload, timeout)
@@ -687,5 +720,52 @@ mod fanout_tests {
         });
         assert_eq!((sent, failed), (2, 1));
         assert_eq!(delivered, vec!["healthy-a", "healthy-b"]);
+    }
+}
+
+#[cfg(test)]
+mod issue_delivery_tests {
+    use super::*;
+
+    struct EmptyRoomAccess;
+
+    #[async_trait::async_trait]
+    impl IssueRoomAccess for EmptyRoomAccess {
+        async fn authorize(&self, _: &str, _: &str, _: &str, _: Vec<SocketRef>) -> Vec<SocketRef> {
+            panic!("An empty room must not trigger an Issue access lookup")
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_broadcasts_without_local_recipients_skip_authorization() {
+        let server = Server::builder().build().await.unwrap();
+        for namespace in [
+            CHAT_NAMESPACE,
+            EXECUTOR_NAMESPACE,
+            TERMINAL_NAMESPACE,
+            crate::RUNTIME_NAMESPACE,
+        ] {
+            server.io().ns(namespace, async || {});
+        }
+        let emitters =
+            SocketEmitters::new(&server, Some(std::sync::Arc::new(EmptyRoomAccess))).unwrap();
+        let room = "wework-project-chat:task:1:PROJECT-2";
+        let message = serde_json::json!({"fixture": "message"});
+        assert_eq!(
+            emitters
+                .emit_room(
+                    crate::RUNTIME_NAMESPACE,
+                    crate::PROJECT_CHAT_CREATED_EVENT,
+                    room,
+                    None,
+                    &ArgsTuple(std::slice::from_ref(&message)),
+                )
+                .await,
+            (0, 0)
+        );
+        emitters
+            .project_chat_message(room, false, &message)
+            .await
+            .unwrap();
     }
 }

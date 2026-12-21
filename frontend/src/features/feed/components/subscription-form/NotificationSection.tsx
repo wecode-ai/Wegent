@@ -236,12 +236,19 @@ export function NotificationSection({
     })
   }
 
-  const clearGroupBinding = (channelId: number) => {
+  const clearGroupBinding = (
+    channelId: number,
+    expectedGroupConversationId?: string,
+    onlyIfMatches = false
+  ) => {
     setChannelBindingConfigs((prev: NotificationChannelBindingConfig[]) => {
       const existing = prev.find(
         (cfg: NotificationChannelBindingConfig) => cfg.channel_id === channelId
       )
       if (!existing) {
+        return prev
+      }
+      if (onlyIfMatches && existing.group_conversation_id !== expectedGroupConversationId) {
         return prev
       }
 
@@ -264,38 +271,51 @@ export function NotificationSection({
     return Boolean(channel?.is_bound)
   }
 
-  const handleStartGroupBinding = async (channelId: number) => {
-    const config = getBindingConfig(channelId)
-    await onStartBinding(channelId, config.bind_private, config.bind_group)
-  }
-
   const startBindingSession = useCallback(
     async (channelId: number, bindPrivate: boolean, bindGroup: boolean, onFailure: () => void) => {
       try {
         await onStartBinding(channelId, bindPrivate, bindGroup)
+        return true
       } catch (error) {
         console.error('Failed to start binding session:', error)
         onFailure()
         toast.error(
           t('notification_settings.binding_start_failed', '启动绑定失败，请检查网络后重试')
         )
+        return false
       }
     },
     [onStartBinding, t]
   )
 
+  const cancelBindingSession = useCallback(
+    async (channelId: number, clearGroupBinding: boolean) => {
+      try {
+        const applied = await onCancelBinding(channelId, clearGroupBinding)
+        return applied !== false
+      } catch (error) {
+        console.error('Failed to cancel binding session:', error)
+        toast.error(t('notification_settings.save_failed', '保存通知设置失败，请重试'))
+        return false
+      }
+    },
+    [onCancelBinding, t]
+  )
+
   const handleRebind = async (channelId: number) => {
-    clearGroupBinding(channelId)
-    await handleStartGroupBinding(channelId)
+    const config = getBindingConfig(channelId)
+    await startBindingSession(channelId, config.bind_private, config.bind_group, () => undefined)
   }
 
   const handleUnbind = async (channelId: number) => {
-    clearGroupBinding(channelId)
-    updateBindingConfig(channelId, prev => ({
-      ...prev,
-      bind_group: false,
-    }))
-    await onCancelBinding(channelId)
+    const cleared = await cancelBindingSession(channelId, true)
+    if (cleared) {
+      clearGroupBinding(channelId)
+      updateBindingConfig(channelId, prev => ({
+        ...prev,
+        bind_group: false,
+      }))
+    }
   }
 
   return (
@@ -404,15 +424,14 @@ export function NotificationSection({
                             setGroupBindingDialogChannel(channel.id)
                           }
                         } else {
-                          clearGroupBinding(channel.id)
-                          void onCancelBinding(channel.id)
+                          void handleUnbind(channel.id)
                         }
                       }}
                       onStartBinding={() => {
                         setGroupBindingDialogChannel(channel.id)
                       }}
                       onCancelBinding={() => {
-                        void onCancelBinding(channel.id)
+                        void cancelBindingSession(channel.id, false)
                       }}
                       onRebind={() => {
                         void handleRebind(channel.id)
@@ -468,15 +487,14 @@ export function NotificationSection({
         onStart={() => {
           if (privateBindingDialogChannel) {
             setPrivateBindingState('waiting')
-            const config = getBindingConfig(privateBindingDialogChannel)
-            void startBindingSession(privateBindingDialogChannel, true, config.bind_group, () =>
+            void startBindingSession(privateBindingDialogChannel, true, false, () =>
               setPrivateBindingState('idle')
             )
           }
         }}
         onCancel={() => {
           if (privateBindingDialogChannel) {
-            void onCancelBinding(privateBindingDialogChannel)
+            void cancelBindingSession(privateBindingDialogChannel, false)
           }
           setPrivateBindingDialogChannel(null)
           setPrivateBindingState('idle')
@@ -484,7 +502,7 @@ export function NotificationSection({
         onOpenChange={open => {
           if (!open) {
             if (privateBindingState !== 'success' && privateBindingDialogChannel) {
-              void onCancelBinding(privateBindingDialogChannel)
+              void cancelBindingSession(privateBindingDialogChannel, false)
             }
             setPrivateBindingDialogChannel(null)
             setPrivateBindingState('idle')
@@ -525,7 +543,7 @@ export function NotificationSection({
         }}
         onCancel={() => {
           if (groupBindingDialogChannel) {
-            void onCancelBinding(groupBindingDialogChannel)
+            void cancelBindingSession(groupBindingDialogChannel, false)
           }
           setGroupBindingDialogChannel(null)
           setGroupBindingState('idle')
@@ -533,7 +551,7 @@ export function NotificationSection({
         onOpenChange={open => {
           if (!open) {
             if (groupBindingState !== 'success' && groupBindingDialogChannel) {
-              void onCancelBinding(groupBindingDialogChannel)
+              void cancelBindingSession(groupBindingDialogChannel, false)
             }
             setGroupBindingDialogChannel(null)
             setGroupBindingState('idle')

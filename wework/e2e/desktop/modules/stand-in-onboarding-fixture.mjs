@@ -52,6 +52,21 @@ export async function createStandInFixtureSession(cloud) {
   return session.access_token
 }
 
+export async function assignmentFixtureOwner(cloud, timeoutMs) {
+  if (cloud.user) return cloud.user
+  const headers = { Authorization: `Bearer ${cloud.authToken}`, 'content-type': 'application/json' }
+  await fetchJson(`${cloud.backendUrl}/api/admin/setup-complete`, {
+    method: 'POST',
+    headers,
+    body: '{}',
+    signal: AbortSignal.timeout(timeoutMs),
+  })
+  return fetchJson(`${cloud.backendUrl}/api/users/me`, {
+    headers,
+    signal: AbortSignal.timeout(timeoutMs),
+  })
+}
+
 export async function initializeFixtureAssistant(backendUrl, token, executionDeviceId) {
   return fetchJson(`${backendUrl}/api/v1/personal-assistant`, {
     method: 'POST',

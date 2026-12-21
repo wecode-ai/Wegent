@@ -53,12 +53,12 @@ class Executor:
         self.log = log
         self.buffer = bytearray()
 
-    def rpc(self, method: str, **params: Any) -> dict:
+    def rpc(self, method: str, timeout: float = 25, **params: Any) -> dict:
         request_id = uuid.uuid4().hex
-        data = dict(type="request", id=request_id, method=method, params=params)
+        data = {"type": "request", "id": request_id, "method": method, "params": params}
         self.process.stdin.write(json.dumps(data).encode() + b"\n")
         self.process.stdin.flush()
-        deadline = time.monotonic() + 25
+        deadline = time.monotonic() + timeout
         while True:
             while b"\n" in self.buffer:
                 line, _, rest = self.buffer.partition(b"\n")
@@ -80,7 +80,9 @@ class Executor:
             self.buffer.extend(chunk)
 
     def proxy_url(self) -> str:
-        match = re.search(r"listening on (127\.0\.0\.1:\d+)", self.log.read_text())
+        match = re.search(
+            r"model proxy listening address=(127\.0\.0\.1:\d+)", self.log.read_text()
+        )
         if not match:
             raise AssertionError("Missing Executor model proxy address")
         return f"http://{match[1]}/v1/codex-router/responses"
@@ -208,40 +210,42 @@ class CloudGatewayGoalRecovery(unittest.TestCase):
             "WEGENT_AUTH_TOKEN",
         ):
             env.pop(name, None)
-        with log_path.open("w") as log:
-            with subprocess.Popen(
+        with (
+            log_path.open("w") as log,
+            subprocess.Popen(
                 [os.environ["E2E_EXECUTOR_BINARY"]],
                 cwd=self.workspace,
                 env=env,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=log,
-            ) as process:
+            ) as process,
+        ):
+            try:
+                executor = Executor(process, log_path)
+                self.connect(
+                    executor,
+                    self.key,
+                    self.owner,
+                    device_type=device_type,
+                )
+                yield executor
+            except Exception:
+                print(
+                    re.sub(
+                        r"\b(?:wg-[a-zA-Z0-9_-]+|eyJ[a-zA-Z0-9_.-]+)\b",
+                        "[credential]",
+                        log_path.read_text()[-6000:],
+                    )
+                )
+                raise
+            finally:
+                process.terminate()
                 try:
-                    executor = Executor(process, log_path)
-                    self.connect(
-                        executor,
-                        self.key,
-                        self.owner,
-                        device_type=device_type,
-                    )
-                    yield executor
-                except Exception:
-                    print(
-                        re.sub(
-                            r"\b(?:wg-[a-zA-Z0-9_-]+|eyJ[a-zA-Z0-9_.-]+)\b",
-                            "[credential]",
-                            log_path.read_text()[-6000:],
-                        )
-                    )
-                    raise
-                finally:
-                    process.terminate()
-                    try:
-                        process.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait(timeout=5)
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
 
     def connect(
         self,

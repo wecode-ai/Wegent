@@ -22,8 +22,138 @@ export {
 } from '@wegent/chat-core/runtime-device-identity'
 export type WorkbenchDeviceResolver = SharedWorkbenchDeviceResolver<DeviceInfo>
 
+type DeviceIndex = ReadonlyMap<string, number | null>
+const deviceAliasIndexes = new WeakMap<DeviceInfo[], DeviceIndex>()
+const registrationIndexes = new WeakMap<DeviceInfo[], DeviceIndex>()
+const deletedDeviceIdsByList = new WeakMap<readonly DeviceInfo[], readonly string[]>()
+const registeredDeviceIdsByList = new WeakMap<readonly DeviceInfo[], readonly string[]>()
+
+function indexDevice(index: Map<string, number | null>, key: string, position: number) {
+  const previous = index.get(key)
+  index.set(key, previous === undefined || previous === position ? position : null)
+}
+
+/** Fixed policies identify a registration, never a runtime alias. */
+export function getRegisteredWorkbenchDevice(devices: DeviceInfo[], id: string) {
+  let index = registrationIndexes.get(devices)
+  if (!index) {
+    const positions = new Map<string, number | null>()
+    const register = (id: number | undefined, position: number) => {
+      if (id !== undefined && id > 0 && Number.isSafeInteger(id)) {
+        indexDevice(positions, String(id), position)
+      }
+    }
+    devices.forEach((device, position) => {
+      register(device.id, position)
+      // The preferred local executor has id 0 even when its App route is registered.
+      for (const route of device.runtime_routes ?? []) register(route.record_id, position)
+    })
+    registrationIndexes.set(devices, positions)
+    index = positions
+  }
+  const position = index.get(id)
+  return position == null ? undefined : devices[position]
+}
+
+export function attachRegisteredDeviceIds<T extends DeviceInfo[]>(
+  devices: T,
+  registeredDeviceIds: readonly string[] | undefined,
+  excludedDevices?: readonly DeviceInfo[]
+): T {
+  if (!registeredDeviceIds || registeredDeviceIds.length === 0) return devices
+  const excluded = new Set<string>()
+  if (excludedDevices) {
+    for (const device of excludedDevices) {
+      for (const id of getWorkbenchDeviceIds(device)) excluded.add(id)
+    }
+  }
+  const normalized = new Set<string>()
+  for (const rawId of registeredDeviceIds) {
+    const trimmed = rawId?.trim()
+    if (trimmed && !excluded.has(trimmed)) normalized.add(trimmed)
+  }
+  if (normalized.size === 0) return devices
+  const sorted = [...normalized].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+  registeredDeviceIdsByList.set(devices, sorted)
+  return devices
+}
+
+export function readRegisteredDeviceIds(devices: readonly DeviceInfo[]): readonly string[] {
+  const fromMap = registeredDeviceIdsByList.get(devices)
+  if (fromMap) return fromMap
+  const inline = (devices as { registeredDeviceIds?: readonly string[] }).registeredDeviceIds
+  if (!Array.isArray(inline) || inline.length === 0) return []
+  return inline
+}
+
+export function attachDeletedDeviceIds<T extends DeviceInfo[]>(
+  devices: T,
+  deletedDeviceIds: readonly string[] | undefined,
+  excludedDevices?: readonly DeviceInfo[]
+): T {
+  if (!deletedDeviceIds || deletedDeviceIds.length === 0) return devices
+  const excluded = new Set<string>()
+  for (const device of devices) {
+    for (const id of getWorkbenchDeviceIds(device)) excluded.add(id)
+  }
+  if (excludedDevices) {
+    for (const device of excludedDevices) {
+      for (const id of getWorkbenchDeviceIds(device)) excluded.add(id)
+    }
+  }
+  const normalized = new Set<string>()
+  for (const rawId of deletedDeviceIds) {
+    const trimmed = rawId?.trim()
+    if (trimmed && !excluded.has(trimmed)) normalized.add(trimmed)
+  }
+  if (normalized.size === 0) return devices
+  const sorted = [...normalized].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+  deletedDeviceIdsByList.set(devices, sorted)
+  return devices
+}
+
+export function readDeletedDeviceIds(devices: readonly DeviceInfo[]): readonly string[] {
+  const fromMap = deletedDeviceIdsByList.get(devices)
+  if (fromMap) return fromMap
+  const inline = (devices as { deletedDeviceIds?: readonly string[] }).deletedDeviceIds
+  if (!Array.isArray(inline) || inline.length === 0) return []
+  return inline
+}
+
+export function getWorkbenchDeviceAliasIndex(devices: DeviceInfo[]) {
+  const existing = deviceAliasIndexes.get(devices)
+  if (existing) return existing
+
+  const index = new Map<string, number | null>()
+  devices.forEach((device, position) => {
+    for (const alias of getWorkbenchDeviceIds(device)) {
+      indexDevice(index, alias, position)
+    }
+  })
+  deviceAliasIndexes.set(devices, index)
+  return index
+}
+
+/** For metadata-only updates that preserve every device's identity and list position. */
+export function mapWorkbenchDeviceMetadata(
+  devices: DeviceInfo[],
+  update: (device: DeviceInfo) => DeviceInfo
+) {
+  const next = devices.map(update)
+  const index = deviceAliasIndexes.get(devices)
+  if (index) deviceAliasIndexes.set(next, index)
+  const registrations = registrationIndexes.get(devices)
+  if (registrations) registrationIndexes.set(next, registrations)
+  const deleted = deletedDeviceIdsByList.get(devices)
+  if (deleted) deletedDeviceIdsByList.set(next, deleted)
+  const registered = registeredDeviceIdsByList.get(devices)
+  if (registered) registeredDeviceIdsByList.set(next, registered)
+  return next
+}
+
 /** Logical alias used by CLI open and local IPC routing before the real executor id is known. */
 export const LOCAL_WORKBENCH_DEVICE_ALIAS = 'local-device'
+export const LOCAL_EXECUTOR_PLACEHOLDER = 'Local Executor'
 
 export function getProjectDeviceId(project: ProjectWithTasks | null | undefined) {
   return project?.config?.execution?.deviceId ?? project?.config?.device_id
@@ -131,9 +261,23 @@ export function isWorkbenchDeviceOnline(device: DeviceInfo | null) {
 
 export function getWorkbenchDeviceDisplayName(
   device: DeviceInfo | null,
-  deviceId: string | null | undefined
+  deviceId: string | null | undefined,
+  currentDeviceLabel?: string
 ) {
+  if (currentDeviceLabel && device && isLocalExecutor(device)) {
+    const registeredName = device.runtime_routes?.find(
+      route => route.device_type === 'app' && route.name?.trim()
+    )?.name
+    return (
+      registeredName?.trim() ||
+      (device.name === LOCAL_EXECUTOR_PLACEHOLDER ? currentDeviceLabel : device.name)
+    )
+  }
   return device?.name || deviceId || ''
+}
+
+function isLocalExecutor(device: DeviceInfo): boolean {
+  return device.id === 0 && device.device_type === 'local'
 }
 
 export function workbenchDeviceMatchesId(device: DeviceInfo, deviceId: string): boolean {
@@ -182,6 +326,23 @@ export function getRuntimeWorkDeviceNamesById(
   for (const workspace of workspaces) {
     const name = workspace.deviceName?.trim()
     if (name) names[workspace.deviceId] = name
+  }
+  return names
+}
+
+export function getIssueExecutionDeviceNames(
+  devices: readonly DeviceInfo[],
+  runtimeWork: RuntimeWorkListResponse | null | undefined,
+  currentDeviceLabel: string
+): Readonly<Record<string, string>> {
+  const names = { ...getRuntimeWorkDeviceNamesById(runtimeWork) }
+  for (const device of devices) {
+    const name = getWorkbenchDeviceDisplayName(device, null, currentDeviceLabel)
+    if (!name) continue
+    const local = isLocalExecutor(device)
+    for (const id of getWorkbenchDeviceIds(device)) {
+      if (!names[id] || (local && names[id] === LOCAL_EXECUTOR_PLACEHOLDER)) names[id] = name
+    }
   }
   return names
 }

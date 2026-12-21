@@ -6,6 +6,7 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import {
   CLOUD_DEVICE_ID,
   CLOUD_MULTIMODAL_VISION_CASE,
+  DEFAULT_STEP_TIMEOUT_MS,
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
   createSingleRootLocalProject,
@@ -40,6 +41,7 @@ import {
 } from '../modules/response-protocol.mjs'
 import {
   COLLABORATION_EXP_RHYTHM_MARKER,
+  COLLABORATION_EXP_RHYTHM_ROLE,
   createCollaborationExpRhythmFixture,
 } from '../modules/collaboration-exp-rhythm.mjs'
 
@@ -266,11 +268,10 @@ export function createDesktopScenario({
       return true
     },
     async verify(control) {
-      await initializeFixtureAssistant(
-        cloud.backendUrl,
-        cloud.authToken,
-        JSON.parse(await control.command('getLocalExecutorStatus', 'body')).deviceId
+      const { deviceId: localDeviceId } = JSON.parse(
+        await control.command('getLocalExecutorStatus', 'body')
       )
+      await initializeFixtureAssistant(cloud.backendUrl, cloud.authToken, localDeviceId)
       const initialPreferences = JSON.parse(await control.command('getAppPreferences', 'body'))
       let previousSize
       const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
@@ -805,6 +806,24 @@ export function createDesktopScenario({
           secondIssue,
           cloudUser.id
         )
+        assert.equal(
+          runningAddress.deviceId,
+          localDeviceId,
+          'The local Issue must keep its owning desktop when a remote Executor is available'
+        )
+        const profile = await rpc('runtime.stand_in.personal.get', { userId: cloudUser.id })
+        assert.equal(profile.userId, cloudUser.id, 'The rhythm role must keep its account owner')
+        const role = profile.roles.find(role => role.id === COLLABORATION_EXP_RHYTHM_ROLE)
+        assert.ok(role, 'The running role must persist in the owning desktop profile')
+        assert.deepEqual(
+          { name: role.name, prompt: role.prompt, deviceId: role.executionDeviceId },
+          {
+            name: 'Integration assistant',
+            prompt: COLLABORATION_EXP_RHYTHM_MARKER,
+            deviceId: runningAddress.deviceId,
+          },
+          'Dispatch must preserve the saved native role definition and execution device'
+        )
 
         const logPath = join(resultDir, 'app.log')
         const logOffset = (await readFile(logPath, 'utf8')).length
@@ -956,13 +975,31 @@ export function createDesktopScenario({
         })
         const legacyDetail = `${ACTIVE} [data-testid="collaboration-issue-detail"]`
         const legacyActivity = `${legacyDetail} [data-testid="cloud-task-activity-${localIssue.id}"]`
-        // The activity mounts below the fold after the restored board route commits.
-        await control.command('waitFor', legacyActivity)
-        await control.command('scrollIntoView', legacyActivity, { visible: true })
-        await control.command('waitFor', legacyActivity, {
+        const legacyConclusion = `${legacyActivity} [data-testid="task-activity-content-${conclusion.message_id}"]`
+        const scroller = `${legacyDetail} [data-testid="cloud-todo-detail-scroll"]`
+        const scrollMetrics = `${scroller}, ${legacyConclusion}`
+        // The activity view can remount between commands. Measure and scroll on the same match.
+        const beforeScroll = await control.command('scrollIntoViewAsUser', legacyConclusion, {
           visible: true,
           text: PUBLIC,
+          value: JSON.stringify({ beforeScrollMetrics: scrollMetrics }),
+          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
         })
+        try {
+          await control.command('waitFor', legacyConclusion, {
+            visible: true,
+            text: PUBLIC,
+            timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+          })
+        } catch (error) {
+          const afterScroll = await control
+            .command('getElementMetrics', scrollMetrics)
+            .catch(() => 'unavailable')
+          throw new Error(
+            `Published conclusion was not visible after scrolling. Before: ${beforeScroll}; after: ${afterScroll}`,
+            { cause: error }
+          )
+        }
         assert.equal((await comments()).filter(row => row.content === PUBLIC).length, 1)
         assert.equal((await rpc('todos.bindings', { task_id: localIssue.id })).length, 1)
         await control.command('setAppPreferences', 'body', {

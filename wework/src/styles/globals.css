@@ -23,8 +23,8 @@
 
 .right-panel-var-transition {
   transition:
-    --right-panel-w 400ms cubic-bezier(0.18, 0.95, 0.4, 1),
-    --right-panel-p 400ms cubic-bezier(0.18, 0.95, 0.4, 1);
+    --right-panel-w 360ms cubic-bezier(0.2, 0.72, 0.25, 1),
+    --right-panel-p 360ms cubic-bezier(0.2, 0.72, 0.25, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -38,6 +38,35 @@
      Disable that outline for pointer input; component/error outlines still win. */
   :where(html[data-input-modality='pointer']) :where(input, textarea, select):focus-visible {
     outline-style: none;
+  }
+
+  /* Interactive desktop controls should not highlight as selectable prose on click or drag. */
+  button,
+  select,
+  summary,
+  [role='tab'],
+  [role='tablist'],
+  [role='menu'],
+  [role='menubar'],
+  [role='menuitem'],
+  [role='menuitemcheckbox'],
+  [role='menuitemradio'],
+  [role='listbox'],
+  [role='option'],
+  [role='toolbar'],
+  [role='switch'],
+  [role='checkbox'],
+  [role='radio'],
+  [role='separator'],
+  .collaboration-platform-sidebar {
+    user-select: none;
+  }
+
+  /* Keep editable fields selectable even when nested inside non-selectable chrome. */
+  input,
+  textarea,
+  [contenteditable]:not([contenteditable='false']) {
+    user-select: text;
   }
 }
 
@@ -79,7 +108,8 @@ input.content-find-input:focus-visible {
 /* Native drag regions intercept clicks even beneath renderer overlays. */
 body[data-wework-anchor-popover-open] .electron-titlebar-drag-region,
 body[data-wework-file-preview-open] .electron-titlebar-drag-region,
-body[data-wework-debug-panel-expanded] .electron-titlebar-drag-region {
+body[data-wework-debug-panel-expanded] .electron-titlebar-drag-region,
+body[data-collaboration-modal-open] .electron-titlebar-drag-region {
   -webkit-app-region: no-drag;
 }
 
@@ -102,8 +132,20 @@ body[data-wework-debug-panel-expanded] .electron-titlebar-drag-region {
 
 .wework-collaboration-desktop .collaboration-platform-sidebar {
   height: 100%;
+  padding-inline: 0;
+  padding-bottom: 0;
   background: transparent;
   border: 0;
+}
+
+.wework-collaboration-desktop
+  .collaboration-navigation-content
+  > :not(.collaboration-platform-sidebar-footer) {
+  margin-inline: 8px;
+}
+
+.wework-collaboration-desktop .collaboration-platform-sidebar-footer {
+  @apply px-1.5;
 }
 
 /* Chromium can omit promoted sidebar overlays from the active dialog's backdrop filter. */
@@ -179,6 +221,8 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   --color-reasoning-ultra-start: 37 99 235;
   --color-reasoning-ultra-end: 168 85 247;
   --color-reasoning-ultra-text: 147 51 234;
+  --color-reasoning-persistent-fill: 83 45 141;
+  --color-reasoning-persistent: var(--color-reasoning-persistent-fill);
   --color-reasoning-contrast: 255 255 255;
   --plugin-source-official-bg: 226 230 235;
   --plugin-source-official-fg: 47 52 59;
@@ -661,6 +705,7 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   --color-reasoning-ultra-start: 59 130 246;
   --color-reasoning-ultra-end: 192 132 252;
   --color-reasoning-ultra-text: 192 132 252;
+  --color-reasoning-persistent: 190 149 250;
   --color-reasoning-contrast: 255 255 255;
   --plugin-source-official-bg: 247 247 248;
   --plugin-source-official-fg: 24 24 24;
@@ -1498,34 +1543,6 @@ button.plugin-installed-strip-item:focus-visible:not(:disabled) {
   transform: translateY(-1px);
 }
 
-button.plugin-installed-strip-item::after {
-  position: absolute;
-  top: calc(100% + 6px);
-  bottom: auto;
-  left: 50%;
-  z-index: 20;
-  min-width: max-content;
-  border-radius: 6px;
-  background: rgb(var(--color-popover));
-  padding: 4px 7px;
-  font-size: var(--text-2xs);
-  line-height: 1.2;
-  color: rgb(var(--color-text-primary));
-  content: attr(data-tooltip);
-  opacity: 0;
-  pointer-events: none;
-  transform: translateX(-50%) translateY(-2px);
-  transition:
-    opacity 0.12s,
-    transform 0.12s;
-}
-
-button.plugin-installed-strip-item:hover::after,
-button.plugin-installed-strip-item:focus-visible::after {
-  opacity: 1;
-  transform: translateX(-50%) translateY(0);
-}
-
 .plugin-market-card-logo,
 .plugin-installed-strip-logo {
   display: grid;
@@ -2261,8 +2278,37 @@ button.plugin-market-card-menu:active {
 }
 
 .sidebar-worklists-viewport[data-show-task-numbers]
-  [data-sidebar-shortcut-task]:not([inert] *, [aria-hidden='true'] *)::before {
+  [data-sidebar-task-row][data-sidebar-shortcut-numbered-row]:not(
+    [inert] *,
+    [aria-hidden='true'] *
+  ) {
   counter-increment: sidebar-task;
-  content: counter(sidebar-task) / '';
-  @apply mr-1.5 shrink-0 rounded bg-muted px-1 text-xs font-medium tabular-nums text-text-secondary;
+}
+
+/* The shortcut badge overlays the trailing metadata slot instead of inserting
+   inline before the title, so holding the modifier never shifts row content. */
+.sidebar-worklists-viewport[data-show-task-numbers]
+  [data-sidebar-task-row][data-sidebar-shortcut-numbered-row]:not(
+    [inert] *,
+    [aria-hidden='true'] *
+  )::after {
+  content: var(--sidebar-shortcut-modifier, '⌘') counter(sidebar-task) / '';
+  @apply absolute right-2 top-1/2 -translate-y-1/2 rounded bg-muted px-1 text-xs font-medium tabular-nums text-text-secondary;
+}
+
+.sidebar-worklists-viewport[data-show-task-numbers]
+  [data-sidebar-task-row][data-sidebar-shortcut-numbered-row]:not([inert] *, [aria-hidden='true'] *)
+  .runtime-task-row-metadata {
+  visibility: hidden;
+}
+
+/* Hovered or focused rows keep their hover actions and close button clear of
+   the badge; the counter stays on the row so sibling numbering does not move. */
+.sidebar-worklists-viewport[data-show-task-numbers]
+  [data-sidebar-task-row][data-sidebar-shortcut-numbered-row]:is(
+    :hover,
+    :focus-visible,
+    :has(:focus-visible, [data-sidebar-title-actions]:focus-within)
+  )::after {
+  visibility: hidden;
 }

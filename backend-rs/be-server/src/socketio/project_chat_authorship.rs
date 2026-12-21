@@ -17,10 +17,23 @@ struct AuthorshipRow {
 }
 
 pub(crate) async fn message_views(
-    mysql: &impl brz_mysql::Mysql,
+    mut mysql: &impl brz_mysql::Mysql,
     viewer_user_id: i64,
     rows: &[MessageRow],
 ) -> Result<Vec<Value>, Value> {
+    message_views_on(&mut mysql, viewer_user_id, rows)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "project message authorship lookup failed");
+            ack_error("INVALID_MESSAGE", "database query failed")
+        })
+}
+
+pub(super) async fn message_views_on(
+    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    viewer_user_id: i64,
+    rows: &[MessageRow],
+) -> brz_mysql::MysqlResult<Vec<Value>> {
     if rows.is_empty() {
         return Ok(Vec::new());
     }
@@ -59,10 +72,7 @@ pub(crate) async fn message_views(
         .iter()
         .map(|row| StatementArg::Str(row.message_id.clone()))
         .collect();
-    let authors: Vec<AuthorshipRow> = mysql.fetch_all(sql, args).await.map_err(|error| {
-        tracing::error!(%error, "project message authorship lookup failed");
-        ack_error("INVALID_MESSAGE", "database query failed")
-    })?;
+    let authors: Vec<AuthorshipRow> = query.fetch_all(sql, args).await?;
     let authors: HashMap<_, _> = authors
         .into_iter()
         .map(|row| (row.message_id.clone(), row))
@@ -123,11 +133,7 @@ fn apply_private_source_access(
     if device_id.is_empty() || task_id.is_empty() {
         return;
     }
-    view["traceState"] = json!(if owner || project_execution {
-        "available"
-    } else {
-        "restricted"
-    });
+    view["traceState"] = json!(if owner { "available" } else { "restricted" });
     if owner || project_execution {
         view["runtimeAddress"] = json!({
             "deviceId": device_id,
@@ -304,7 +310,7 @@ mod tests {
         let mut view = message_view(&row());
         apply_private_source_access(&mut view, &row(), 8, Some(7), true);
         assert_eq!(view["runtimeAddress"]["taskId"], "task");
-        assert_eq!(view["traceState"], "available");
+        assert_eq!(view["traceState"], "restricted");
         assert!(view["metadata"].get("private_prompt").is_none());
     }
 

@@ -17,13 +17,14 @@ export interface TemplateAgentRouting {
 }
 
 export type TemplateRoutingResolver = (
-  runtime: TemplateAgent['runtime']
+  runtime: TemplateAgent['runtime'],
+  agentKey?: string
 ) => Promise<TemplateAgentRouting>
 
 export interface TemplateAgent {
   key: string
   name: string
-  runtime: 'codex' | 'claude_code'
+  runtime: import('../agent-form/runnerRouting').RunnerModelIdentity['runtime']
   systemPrompt: string
   capabilityDescription: string
   executionMode?: 'auto' | 'manual_approval'
@@ -71,6 +72,7 @@ export interface CollaborationTemplate {
             groupKey: string
             tags?: string[]
             priorities?: string[]
+            sources?: string[]
           }
           board?: { name: string; tags: string[] }
         }
@@ -122,15 +124,58 @@ export interface CollaborationTemplateRemote {
     nextCursor: string | null
   }>
   get(id: number): Promise<TemplateRecord>
-  save(document: CollaborationTemplate, revision: string | null): Promise<TemplateRecord>
-  delete(id: number): Promise<void>
+  save(
+    document: CollaborationTemplate,
+    revision: string | null,
+    identity?: { creationId: string } | { expectedId: number }
+  ): Promise<TemplateRecord>
+  delete(id: number, revision: string): Promise<void>
   install(id: number): Promise<void>
   publish(id: number, version: string): Promise<void>
 }
 
+export type RecheckTemplateRepair = (
+  identity: string,
+  id: number,
+  revision: string | null
+) => Promise<void>
+
+/** An independent repair owns this observation only for the lifetime of its transfer. */
+export interface TemplateRepairWatch {
+  readonly generation: string
+  changed(raw: string | null): boolean
+  reset(): void
+  close(saved?: TemplateRecord): void
+}
+
+export interface TemplateCacheChange {
+  identity: string
+  previous?: TemplateRecord
+  next?: TemplateRecord
+  deletedId?: number | null
+  downloadGeneration?: string | null
+  repair?: TemplateRepairWatch
+}
+
 export interface TemplatePersistence {
-  read(): Promise<TemplateRecord[]>
+  read(ownerId?: number): Promise<TemplateRecord[]>
   write(records: TemplateRecord[]): Promise<void>
+  prepare?(pending?: ReadonlySet<string>): Promise<void>
+  watchRepair?(
+    record: TemplateRecord,
+    recheck: RecheckTemplateRepair
+  ): TemplateRepairWatch | undefined
+  creationId?(record: TemplateRecord): Promise<string>
+  prepareDelete?(
+    selected: TemplateRecord,
+    previous?: TemplateRecord,
+    cloudSelection?: boolean
+  ): Promise<TemplateRecord | undefined>
+  markDeleted?(id: number): Promise<void>
+  commit?(change: TemplateCacheChange): Promise<void>
+  isCurrent?(identity: string, previous?: TemplateRecord): boolean
+  current?(identity: string): TemplateRecord | undefined
+  deletionGeneration?(): string | null
 }
 
 export interface CollaborationTemplateLibrary {

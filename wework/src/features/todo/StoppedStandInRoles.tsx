@@ -1,4 +1,4 @@
-import { standInRoleName } from '@/api/personalStandIn'
+import { standInRoleName, type StandInRole } from '@/api/personalStandIn'
 import { Button } from '@/components/ui/button'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -20,7 +20,10 @@ export function StoppedStandInRoles({
 }) {
   const { t } = useTranslation('common')
   const listId = useId()
-  const [selectedId, setSelectedId] = useState<string>()
+  const [deleteTarget, setDeleteTarget] = useState<{
+    role: Pick<StandInRole, 'id' | 'name'>
+    name: string
+  }>()
   const { saved, loading, saving, error, save, reload } = usePersonalStandIn(
     services,
     userId,
@@ -34,12 +37,11 @@ export function StoppedStandInRoles({
       role,
       name: standInRoleName(role, index, t('standIn.personal.unnamed_assistant')),
     }))
-  const selected = roles?.find(({ role }) => role.id === selectedId)
-  const close = () => setSelectedId(undefined)
+  const close = () => setDeleteTarget(undefined)
   return (
     <>
       {loading && <p role="status">{t('standIn.loading')}</p>}
-      {!selected && (
+      {!deleteTarget && (
         <StandInSettingsError
           error={error}
           retry={{ testId: 'stand-in-stopped-roles-reload', onClick: reload }}
@@ -60,7 +62,7 @@ export function StoppedStandInRoles({
                 aria-describedby={`${listId}-${role.id}`}
                 disabled={loading || saving}
                 data-testid={`stand-in-stopped-delete-${role.id}`}
-                onClick={() => setSelectedId(role.id)}
+                onClick={() => setDeleteTarget({ role: { id: role.id, name: role.name }, name })}
               >
                 {t('standIn.personal.delete_role')}
               </Button>
@@ -68,11 +70,11 @@ export function StoppedStandInRoles({
           ))}
         </ul>
       )}
-      {active && selected && saved && (
+      {active && deleteTarget && saved && (
         <StandInRoleDeleteDialog
-          {...selected}
+          {...deleteTarget}
           saved={saved}
-          saving={saving}
+          saving={saving || loading}
           error={error}
           save={save}
           onClose={close}

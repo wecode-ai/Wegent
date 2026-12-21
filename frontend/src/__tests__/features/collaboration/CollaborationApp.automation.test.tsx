@@ -13,6 +13,8 @@ import type {
   SharedWorkspaceApi,
 } from '@wegent/collaboration'
 
+import { AgentProjectTeams } from '../../../../../packages/collaboration/src/platform/AgentProjectTeams'
+import type { CollaborationPlatformHostAdapter } from '@wegent/collaboration'
 import { CollaborationApp } from '@wegent/collaboration'
 jest.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => ({
@@ -35,6 +37,7 @@ jest.mock('@/components/ui/dropdown', () => ({
 const project: CollaborationProject = {
   id: 'project-1',
   workspace_id: 'workspace-1',
+  workspace_access_role: 'Owner',
   public_id: 'AUTO',
   project_key: 'AUTO',
   name: '自动化共享项目',
@@ -168,21 +171,40 @@ describe('CollaborationApp project collaboration groups', () => {
     })
   }
 
+  async function openTeamRoles(api: SharedWorkspaceApi) {
+    const onProjectChanged = jest.fn()
+    await act(async () => {
+      render(
+        <AgentProjectTeams
+          api={api}
+          locale="zh-CN"
+          host={{ currentUser: { id: 1, name: 'Owner' } } as CollaborationPlatformHostAdapter}
+          projects={[project]}
+          workspaces={[]}
+          projectId={project.id}
+          onProjectChanged={onProjectChanged}
+          onSelect={jest.fn()}
+          onBack={jest.fn()}
+        />
+      )
+    })
+    return onProjectChanged
+  }
+
   it('adds a workspace collaboration group to the project', async () => {
     const addCollaborationGroup = jest.fn().mockResolvedValue(workspaceGroup)
     const api = projectApi({ addCollaborationGroup })
 
-    await renderProject(api)
-
-    await act(async () => {
-      fireEvent.click(await screen.findByTestId('collaboration-project-settings-groups'))
-    })
+    const updatedProject = { ...project, version: 2 }
+    jest.mocked(api.projects.get).mockResolvedValue(updatedProject)
+    const onProjectChanged = await openTeamRoles(api)
     await act(async () => {
       fireEvent.click(await screen.findByTestId('collaboration-group-add-group-1'))
     })
     await waitFor(() =>
       expect(addCollaborationGroup).toHaveBeenCalledWith(project.id, workspaceGroup.id)
     )
+    await waitFor(() => expect(onProjectChanged).toHaveBeenCalledWith(updatedProject))
     expect(api.workspaces?.listCollaborationGroups).toHaveBeenCalledWith(project.workspace_id)
     expect(api.workspaces?.list).not.toHaveBeenCalled()
   })
@@ -200,9 +222,7 @@ describe('CollaborationApp project collaboration groups', () => {
       createCollaborationGroup,
     })
 
-    await renderProject(api)
-
-    fireEvent.click(await screen.findByTestId('collaboration-project-settings-groups'))
+    await openTeamRoles(api)
     fireEvent.click(await screen.findByTestId('collaboration-group-open-create'))
     fireEvent.change(await screen.findByTestId('collaboration-group-name'), {
       target: { value: '项目交付组' },
@@ -239,9 +259,7 @@ describe('CollaborationApp project collaboration groups', () => {
       .mockResolvedValue([
         { id: 7, user_id: 7, user_name: '新项目成员', email: '', role: 'Developer' },
       ])
-    const host = automationHost()
-    host.location.projectSettingsSection = 'groups'
-    render(<CollaborationApp api={api} host={host} locale="zh-CN" pollIntervalMs={0} />)
+    await openTeamRoles(api)
     fireEvent.click(await screen.findByTestId('collaboration-group-open-create'))
     fireEvent.click(screen.getByTestId('collaboration-group-create-add-members'))
     expect(
@@ -258,32 +276,29 @@ describe('CollaborationApp project collaboration groups', () => {
 
     const settings = await screen.findByTestId('project-settings-shell')
     expect(settings).toHaveTextContent('基本信息')
-    expect(settings).toHaveTextContent('AI 配置')
-    const aiConfiguration = screen.getByRole('navigation', { name: 'AI 配置' })
+    const navigation = screen.getByRole('navigation', { name: '项目设置' })
     expect(
       Array.from(
-        aiConfiguration.querySelectorAll('[data-testid^="collaboration-project-settings-"]')
+        navigation.querySelectorAll('[data-testid^="collaboration-project-settings-"]')
       ).map(element => element.getAttribute('data-testid'))
     ).toEqual([
-      'collaboration-project-settings-agents',
-      'collaboration-project-settings-groups',
+      'collaboration-project-settings-project',
+      'collaboration-project-settings-members',
       'collaboration-project-settings-environments',
+      'collaboration-project-settings-automatic-processing',
     ])
-    expect(settings).toHaveTextContent('执行环境')
-    expect(settings).toHaveTextContent('自动处理')
-    expect(screen.getByTestId('collaboration-project-settings-groups')).toHaveTextContent(
-      '协作小组'
-    )
+    expect(navigation).toHaveTextContent('项目成员')
+    expect(navigation).toHaveTextContent('运行安排')
+    expect(navigation).toHaveTextContent('自动处理')
 
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('collaboration-project-settings-agents'))
-    })
     expect(await screen.findByTestId('collaboration-project-agents-page')).toBeInTheDocument()
-    expect(screen.getByTestId('collaboration-project-settings-agents')).toHaveAttribute(
+    expect(screen.queryByTestId('collaboration-project-settings-groups')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('collaboration-project-groups-page')).not.toBeInTheDocument()
+    expect(api.projects.listCollaborationGroups).not.toHaveBeenCalled()
+    expect(screen.getByTestId('collaboration-project-settings-members')).toHaveAttribute(
       'aria-current',
       'page'
     )
-
     await act(async () => {
       fireEvent.click(screen.getByTestId('collaboration-project-settings-automatic-processing'))
     })
@@ -291,6 +306,7 @@ describe('CollaborationApp project collaboration groups', () => {
       await screen.findByTestId('collaboration-project-automatic-processing-page')
     ).toBeInTheDocument()
     expect(screen.queryByTestId('collaboration-project-agents-page')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('collaboration-project-groups-page')).not.toBeInTheDocument()
   })
 
   it('edits common schedules without exposing Cron as the primary control', async () => {

@@ -5,6 +5,41 @@ import type { ReactNode } from 'react'
 import { Button as ControlButton } from '../markdown/Button'
 import type { SlashCommand } from './composerAutocomplete'
 import { groupedSlashCommands } from './composerAutocomplete'
+import { Tooltip } from '../controls/Tooltip'
+
+function ScrollableCommandText({ text, className }: { text: string; className: string }) {
+  return (
+    <Tooltip label={text ?? ''} onlyWhenTruncated="not-full">
+      <span
+        className={`min-w-0 truncate text-sm font-normal leading-5 ${className}`}
+        onPointerEnter={event => {
+          if (
+            event.pointerType === 'touch' ||
+            !window.matchMedia('(prefers-reduced-motion: no-preference)').matches
+          ) {
+            return
+          }
+
+          const label = event.currentTarget
+          const overflow = label.scrollWidth - label.clientWidth
+          if (overflow <= 0) return
+
+          label.style.setProperty('--slash-command-text-offset', `-${overflow}px`)
+          label.style.setProperty(
+            '--slash-command-text-duration',
+            `${Math.max(0.6, overflow / 70)}s`
+          )
+          label.classList.add('slash-command-text--scrolling')
+        }}
+        onPointerLeave={event =>
+          event.currentTarget.classList.remove('slash-command-text--scrolling')
+        }
+      >
+        <span>{text}</span>
+      </span>
+    </Tooltip>
+  )
+}
 
 export interface SlashCommandMenuProps<T extends SlashCommand> {
   renderAppIcon(command: T): ReactNode
@@ -113,13 +148,12 @@ export function SlashCommandMenu<T extends SlashCommand>({
                       <Icon className="h-4 w-4 shrink-0 text-text-secondary" />
                     )}
                     <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                      <span className="min-w-0 truncate text-sm font-normal leading-5 text-text-primary">
-                        {command.title}
-                      </span>
+                      <ScrollableCommandText text={command.title} className="text-text-primary" />
                       {command.description && (
-                        <span className="min-w-0 truncate text-sm font-normal leading-5 text-text-muted">
-                          {command.description}
-                        </span>
+                        <ScrollableCommandText
+                          text={command.description}
+                          className="flex-1 text-text-muted"
+                        />
                       )}
                     </span>
                     {command.metaLabel && (

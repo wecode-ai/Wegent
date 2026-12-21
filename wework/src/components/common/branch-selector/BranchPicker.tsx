@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import {
   createAsyncResource,
   getIdleResourceSnapshot,
@@ -64,9 +65,7 @@ export function BranchPicker({
   const error =
     selectionError ??
     (snapshot.status === 'error'
-      ? snapshot.error instanceof Error
-        ? snapshot.error.message
-        : t('workbench.environment_branch_load_failed', '分支加载失败')
+      ? formatOperationError(snapshot.error, t('workbench.environment_branch_load_failed'))
       : null)
   const selecting = useRef(false)
   const changeOpen = (next: boolean) => {
@@ -111,6 +110,7 @@ export function BranchPicker({
       menuTestId={prefix + '-branch-menu'}
       searchTestId={prefix + '-branch-search-input'}
       emptyTestId={prefix + '-branch-empty'}
+      side={composer ? 'top' : undefined}
       contentClassName="md:w-80 md:max-h-[min(480px,var(--available-height))]"
       accessibleLabel={accessibleLabel}
       searchPlaceholder={t('workbench.environment_branch_search', '搜索分支')}

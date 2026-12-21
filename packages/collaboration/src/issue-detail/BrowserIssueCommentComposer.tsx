@@ -6,15 +6,22 @@ import type { Attachment } from '@wegent/chat-core/runtime'
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
+  restrictedRuntimePermissionModes,
+  runtimeCommandApprovalAiHelp,
   runtimeCommandApprovalMode,
   runtimePermissionMode,
+  supportedRuntimeCommandApprovals,
 } from '@wegent/chat-core/runtime-permission'
 import { ModelSelector } from '../controls/ModelSelector'
 import { PermissionModeSelector } from '../controls/PermissionModeSelector'
 import { ProjectWorkBar } from '../controls/ProjectWorkBar'
 import { resolveAutomaticModel } from '../controls/runtimeModelSelection'
 import { createHttpCommentRuntime } from '../execution/httpCommentRuntime'
-import { refreshTaskAfterComment, startTaskAiRun } from '../execution/taskAiExecution'
+import {
+  isCommentOnly,
+  refreshTaskAfterComment,
+  startTaskAiRun,
+} from '../execution/taskAiExecution'
 import { commentAgentMentions } from '../execution/taskCardReply'
 import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
@@ -83,6 +90,13 @@ export function BrowserIssueCommentComposer({
     agent => agent.id === issue.assignee_agent_id && agent.status === 'active'
   )
   const selectedModel = draft.selection?.model ?? null
+  const effectiveModel = useMemo(
+    () => selectedModel ?? resolveAutomaticModel(execution.models),
+    [execution.models, selectedModel]
+  )
+  const supportedPermissionModes = restrictedRuntimePermissionModes(effectiveModel)
+  const commandApprovals = supportedRuntimeCommandApprovals(effectiveModel)
+  const aiCommandApprovalHelp = runtimeCommandApprovalAiHelp(effectiveModel, t)
   const options = draft.selection?.options ?? {}
   const images = useMemo<AttachmentImageServices<Attachment>>(
     () => ({
@@ -178,7 +192,8 @@ export function BrowserIssueCommentComposer({
       // Persistence succeeded. A rejected execution must not cause a duplicate comment on retry.
       draft.setDraft('')
       draft.attachments.resetAttachments()
-      if (!submission?.commentOnly && serverExecution) {
+      if (submission?.commentOnly || isCommentOnly(message)) return true
+      if (serverExecution) {
         onMessages(
           await serverExecution({
             projectId: project.id,
@@ -187,7 +202,7 @@ export function BrowserIssueCommentComposer({
             attachmentIds: attachments.map(file => Number(file.id)),
           })
         )
-      } else if (!submission?.commentOnly && agent && execution.target)
+      } else if (agent && execution.target)
         await startTaskAiRun({
           client,
           project,
@@ -328,8 +343,15 @@ export function BrowserIssueCommentComposer({
               <PermissionModeSelector
                 translate={t}
                 value={runtimePermissionMode(options)}
+                supportedModes={supportedPermissionModes}
+                supportedCommandApprovals={commandApprovals}
+                aiCommandApprovalHelp={aiCommandApprovalHelp}
                 commandApproval={runtimeCommandApprovalMode(options)}
-                onCommandApprovalChange={mode => setOption(RUNTIME_COMMAND_APPROVAL_OPTION, mode)}
+                onCommandApprovalChange={
+                  commandApprovals?.length === 0
+                    ? undefined
+                    : mode => setOption(RUNTIME_COMMAND_APPROVAL_OPTION, mode)
+                }
                 disabled={draft.busy}
                 onChange={(mode, approval) =>
                   draft.setSelection({

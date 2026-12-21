@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.schemas.subscription import (
@@ -38,6 +39,7 @@ from app.schemas.subscription import (
 )
 from app.services.subscription.follow_service import subscription_follow_service
 from app.services.subscription.notification_service import (
+    NotificationBindingConflictError,
     subscription_notification_service,
 )
 
@@ -77,7 +79,9 @@ def follow_subscription(
     )
 
 
-@router.delete("/{subscription_id}/follow", status_code=status.HTTP_200_OK)
+@standalone_route(
+    router.delete("/{subscription_id}/follow", status_code=status.HTTP_200_OK)
+)
 def unfollow_subscription(
     subscription_id: int,
     db: Session = Depends(get_db),
@@ -180,6 +184,23 @@ def update_follow_settings(
             user_id=current_user.id,
             notification_level=request.notification_level,
             notification_channel_ids=request.notification_channel_ids,
+            expected_notification_settings_revision=(
+                request.expected_notification_settings_revision
+            ),
+        )
+    except NotificationBindingConflictError as e:
+        from fastapi import HTTPException
+
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": str(e),
+                "notification_level": e.notification_level,
+                "notification_channel_ids": e.notification_channel_ids,
+                "notification_settings_revision": e.current_revision,
+                "channel_binding_revision": e.current_revision,
+                "channel_binding_configs": e.channel_binding_configs,
+            },
         )
     except ValueError as e:
         from fastapi import HTTPException
@@ -190,9 +211,11 @@ def update_follow_settings(
 # ========== Developer Notification Settings Endpoints ==========
 
 
-@router.get(
-    "/{subscription_id}/developer/notification-settings",
-    response_model=DeveloperNotificationSettingsResponse,
+@standalone_route(
+    router.get(
+        "/{subscription_id}/developer/notification-settings",
+        response_model=DeveloperNotificationSettingsResponse,
+    )
 )
 def get_developer_notification_settings(
     subscription_id: int,
@@ -213,9 +236,11 @@ def get_developer_notification_settings(
     )
 
 
-@router.put(
-    "/{subscription_id}/developer/notification-settings",
-    response_model=DeveloperNotificationSettingsResponse,
+@standalone_route(
+    router.put(
+        "/{subscription_id}/developer/notification-settings",
+        response_model=DeveloperNotificationSettingsResponse,
+    )
 )
 def update_developer_notification_settings(
     subscription_id: int,
@@ -237,6 +262,22 @@ def update_developer_notification_settings(
             notification_level=request.notification_level,
             notification_channel_ids=request.notification_channel_ids,
             channel_binding_configs=request.channel_binding_configs,
+            expected_channel_binding_revision=(
+                request.expected_channel_binding_revision
+            ),
+        )
+    except NotificationBindingConflictError as e:
+        from fastapi import HTTPException
+
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": str(e),
+                "notification_level": e.notification_level,
+                "notification_channel_ids": e.notification_channel_ids,
+                "channel_binding_revision": e.current_revision,
+                "channel_binding_configs": e.channel_binding_configs,
+            },
         )
     except ValueError as e:
         from fastapi import HTTPException
@@ -320,6 +361,8 @@ def cancel_developer_binding_session_with_id(
             subscription_id=subscription_id,
             user_id=current_user.id,
             channel_id=request.channel_id,
+            binding_session_id=request.session_id,
+            clear_group_binding=request.clear_group_binding,
         )
     except ValueError as e:
         from fastapi import HTTPException
@@ -351,6 +394,8 @@ def cancel_developer_binding_session(
             subscription_id=subscription_id,
             user_id=current_user.id,
             channel_id=request.channel_id,
+            binding_session_id=request.session_id,
+            clear_group_binding=request.clear_group_binding,
         )
     except ValueError as e:
         from fastapi import HTTPException
@@ -478,8 +523,10 @@ def get_invitations_sent(
 user_router = APIRouter()
 
 
-@user_router.get(
-    "/following-subscriptions", response_model=FollowingSubscriptionsListResponse
+@standalone_route(
+    user_router.get(
+        "/following-subscriptions", response_model=FollowingSubscriptionsListResponse
+    )
 )
 def get_following_subscriptions(
     page: int = Query(1, ge=1, description="Page number"),
@@ -499,8 +546,10 @@ def get_following_subscriptions(
     )
 
 
-@user_router.get(
-    "/subscription-invitations", response_model=SubscriptionInvitationsListResponse
+@standalone_route(
+    user_router.get(
+        "/subscription-invitations", response_model=SubscriptionInvitationsListResponse
+    )
 )
 def get_pending_invitations(
     page: int = Query(1, ge=1, description="Page number"),

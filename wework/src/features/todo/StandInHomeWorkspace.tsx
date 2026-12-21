@@ -38,6 +38,9 @@ type Props = {
   localDeviceId: string
   active: boolean
   settings: PersonalStandInSettings
+  roleLifecycleActions?(
+    definition: PersonalAssistantAccount['definitions'][number]
+  ): React.ReactNode
   account?: PersonalAssistantAccount
   isKnownAssistantDevice?: (id: string) => boolean
   projects: CollaborationProject[]
@@ -182,6 +185,8 @@ export function StandInHomeWorkspace(props: Props) {
               deviceId={conversationDevice}
               settings={conversationDevice === deviceId ? settings.primary : undefined}
               definition={definition}
+              roleStopped={definition?.stopped || definition?.startPending}
+              stoppedActions={definition && props.roleLifecycleActions?.(definition)}
               scope="collaboration"
               active={active && view === 'conversation'}
               onOpenTask={props.onOpenTask}
@@ -199,10 +204,10 @@ export function StandInHomeWorkspace(props: Props) {
           data-testid="personal-home-assistant-work-items"
         >
           {!connected && <StandInHomeSetupPrompt />}
-          {!!props.collaborationWork?.pendingIssues.length && (
+          {active && view === 'list' && !!props.collaborationWork?.pendingIssues.length && (
             <section className="p-4" data-testid="personal-home-collaboration-pending">
               <h3 className="mb-2 font-medium">{t('personalHome.needsInput')}</h3>
-              {props.collaborationWork.pendingIssues.map(issue => (
+              {Array.from(props.collaborationWork.pendingIssues, issue => (
                 <ControlButton
                   variant="primary"
                   size="sm"
@@ -351,6 +356,7 @@ export function StandInHomeWorkspace(props: Props) {
               coordinateUserInput
               expanded
               active={active && view === item.key}
+              searchActive={active && view === item.key}
               onOpenRuntimeTask={props.onOpenTask}
             />
           </div>

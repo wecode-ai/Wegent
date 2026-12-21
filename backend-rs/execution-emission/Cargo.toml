@@ -13,6 +13,7 @@ test-support = []
 brz-redis = { workspace = true, features = ["metrics", "slow-log"] }
 chrono = { workspace = true, features = ["clock"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
+tokio = { workspace = true, features = ["macros"] }
 tracing.workspace = true
 wegent-execution-events.workspace = true
 wegent-execution-runtime.workspace = true

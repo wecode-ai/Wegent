@@ -185,49 +185,20 @@ Use `docs/en/` and `docs/zh/` for detailed architecture and guides. Keep this fi
 - Before modifying `backend-rs/**`, read and follow [`backend-rs/AGENTS.md`](backend-rs/AGENTS.md). It defines API ownership during the Rust migration and Rust-specific verification.
 - Add module-specific instructions beside a module only when they cannot be expressed as a repository-wide rule.
 
+## Shared collaboration behavior
+
+Web and Wework must use one collaboration implementation in `packages/collaboration/`. When behavior differs, use Wework as the reference and move its flow into the shared package. Keep host adapters limited to platform services, transport and presentation integration. Remove superseded Web paths. Share defaults, validation, routing, capability selection and persistence. New reusable agents defer device and model selection to delegation. Preserve explicit bindings when editing existing resources.
+
 ## Backend migration ownership
 
-`backend-rs/` is the default implementation for new Backend APIs. Add new API
-handlers in Rust, register them with `Application`, and select them in the active
-route table; do not add a duplicate Python implementation as a fallback.
+Implement new APIs in `backend-rs/` and register their handlers with
+`Application`. Check the method and path in the assembled router when
+changing an existing API. The gateway forwards unmatched requests to
+`backend/`. A Rust handler's response, including a 404, is final.
 
-Existing APIs that have not migrated remain owned by `backend/`. Do not infer
-ownership from a shared utility, a Rust foundation module, or the existence of
-a similarly named Python route. An existing API is Rust-owned only when both of
-these are true:
-
-1. `backend-rs` registers a Rust handler for it.
-2. An active `WEGENT_RS_ROUTES_FILE` rule selects its method and path for Rust
-   (the repository default is `backend-rs/config/routes.toml`).
-
-The checked-in default route table is the inventory of active Rust-owned APIs,
-including migrated and newly added routes; every other request is forwarded to
-Python. Use the following ownership rules for every API change:
-
-| Change                                                    | Where to implement it                                                           |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| New Backend API                                           | `backend-rs/`; add the handler, active route entry, and focused tests together. |
-| Existing API not selected for Rust                        | `backend/`                                                                      |
-| Existing API already selected for and implemented by Rust | `backend-rs/`                                                                   |
-
-### Finding Rust-owned APIs
-
-`backend-rs/config/routes.toml` is the checked-in inventory of public APIs
-selected for Rust. Before changing an existing API, inspect each `[[routes]]`
-entry for the matching method and path, then confirm its Rust handler is
-registered by `Application`. If the task specifies `WEGENT_RS_ROUTES_FILE`, use
-that file instead. Do not maintain a separate hand-written API inventory: the
-route configuration must remain the single source of truth. Creating or
-migrating a Rust API must update the handler, its route entry, and focused
-compatibility tests together.
-
-Do not duplicate a behavior change in both implementations merely because the
-hybrid gateway has a Python fallback. For a new API, its Rust handler, route
-entry, and focused tests are part of the feature change. Moving an existing
-Python-owned API to Rust or adding/upgrading Rust dependencies remains migration
-work and needs explicit task scope. If the handler registration and route
-selection do not agree, stop and ask for direction rather than choosing an owner
-by guesswork.
+Keep Python-only endpoints and Legacy mode functional. Migrate an existing
+endpoint or upgrade Rust dependencies only within explicit task scope.
+Include focused compatibility tests when ownership changes.
 
 ## Domain model
 
@@ -311,7 +282,9 @@ Review the change along the affected operation's normal entry point:
 
 ## Testing and verification
 
-Prioritize fast, iterative development. Run E2E tests and `ai:verify` only when the user explicitly requests them, except for changes to desktop updating, rollback, upgrade data migration, or their packaging and release gates: those changes require focused real packaged-Electron upgrade and rollback E2E verification. This execution policy overrides other automatic E2E and real-Electron verification requirements in scoped guides; those guides still define how to verify when requested.
+Prioritize fast, iterative development. Run E2E tests only when the user explicitly requests E2E. For changes to desktop updating, rollback, upgrade data migration, or their packaging and release gates, always run focused real packaged-Electron upgrade and rollback E2E verification.
+
+When asked to verify Wework changes, prefer `pnpm --filter wework wework:control start` (alias `ai:verify`) to launch and control an isolated Electron app. A general request to verify after development is sufficient. Follow `wework/AGENTS.md` for interactions, assertions and cleanup. Respect explicit tool choices and narrower test requests. Use Computer Use when requested or when a step needs desktop interaction beyond the CLI, such as a native dialog. Without a verification request, do not automatically run desktop verification. This policy overrides automatic E2E and real-Electron verification requirements in scoped guides.
 
 Desktop update eligibility uses interval compatibility: a CI-verified A-to-D package pair permits published sources B with A <= B < D to upgrade directly to D in the same platform, architecture, and channel catalog. Intermediate direct pairs are accepted without separate verification; never fabricate evidence for them. A target's minimum source version remains a constraint, never proof by itself. Preserve revocations and required intermediate packages, and only publish evidence records backed by successful upgrade and rollback verification of the delivered package hashes. See `wework/AGENTS.md` for the maintenance contract.
 

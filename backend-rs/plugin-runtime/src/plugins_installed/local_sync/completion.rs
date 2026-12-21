@@ -38,9 +38,10 @@ async fn complete(
     validate(body.protocol_version, &body.instance_id)?;
     let mysql = state.mysql.clone();
     let redis = state.redis.clone();
-    crate::plugins_installed::write_coordination::complete_plugin_write(async move {
-        record(&mysql, redis.as_ref(), i64::from(user.id), body.completion).await
-    })
+    crate::plugins_installed::write_coordination::complete_plugin_write(
+        &state.write_tracker,
+        async move { record(&mysql, redis.as_ref(), i64::from(user.id), body.completion).await },
+    )
     .await
     .map_err(map_error)
 }
@@ -290,8 +291,8 @@ async fn device_aliases<Q: MysqlQuery>(
     device_id: &str,
 ) -> MysqlResult<Vec<String>> {
     use crate::device_identity::{
-        DeviceKindRow, KINDS_DEVICE_QUERY, unambiguous_device_identity_ids,
+        DeviceKindRow, kinds_device_query, unambiguous_device_identity_ids,
     };
-    let devices: Vec<DeviceKindRow> = query.fetch_all(KINDS_DEVICE_QUERY, (user_id,)).await?;
+    let devices: Vec<DeviceKindRow> = query.fetch_all(&kinds_device_query(user_id), ()).await?;
     Ok(unambiguous_device_identity_ids(&devices, device_id))
 }

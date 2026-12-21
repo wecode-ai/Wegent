@@ -291,6 +291,7 @@ class ConnectorOAuthSessionCreateRequest(BaseModel):
     authorization_ticket: str | None = Field(
         default=None, min_length=1, max_length=2048
     )
+    source: Literal["wework_desktop"] | None = None
 
 
 class ConnectorOAuthSessionCreateResponse(BaseModel):

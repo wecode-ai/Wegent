@@ -12,19 +12,19 @@ use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+/// Validate inbound credentials at the request instant during managed replay.
+/// In ordinary builds the SDK never supplies a timestamp.
+fn request_seconds() -> i64 {
+    jsonwebtoken::get_current_timestamp() as i64
+}
+
 /// Decode with the active key followed by legacy decode-only keys.
 pub fn decode_jose<T: DeserializeOwned>(
     token: &str,
     keys: impl IntoIterator<Item = impl AsRef<[u8]>>,
     algorithm: Algorithm,
 ) -> Option<T> {
-    decode_at(
-        token,
-        keys,
-        algorithm,
-        jsonwebtoken::get_current_timestamp() as i64,
-        jose_claims_valid,
-    )
+    decode_at(token, keys, algorithm, request_seconds(), jose_claims_valid)
 }
 
 /// PyJWT 2.10 defaults for task and Skill identity tokens. Unlike python-jose,
@@ -34,13 +34,17 @@ pub fn decode_pyjwt<T: DeserializeOwned>(
     keys: impl IntoIterator<Item = impl AsRef<[u8]>>,
     algorithm: Algorithm,
 ) -> Option<T> {
-    decode_at(
-        token,
-        keys,
-        algorithm,
-        jsonwebtoken::get_current_timestamp() as i64,
-        pyjwt_claims_valid,
-    )
+    decode_pyjwt_at(token, keys, algorithm, request_seconds())
+}
+
+/// Apply the same signature and claim checks at a trusted request clock instant.
+pub fn decode_pyjwt_at<T: DeserializeOwned>(
+    token: &str,
+    keys: impl IntoIterator<Item = impl AsRef<[u8]>>,
+    algorithm: Algorithm,
+    now: i64,
+) -> Option<T> {
+    decode_at(token, keys, algorithm, now, pyjwt_claims_valid)
 }
 
 /// Match verify_task_token's required dictionary fields before user lookup.
@@ -49,15 +53,36 @@ pub fn decode_task<T: DeserializeOwned>(
     keys: impl IntoIterator<Item = impl AsRef<[u8]>>,
     algorithm: Algorithm,
 ) -> Option<T> {
-    let claims: Value = decode_pyjwt(token, keys, algorithm)?;
-    if claims.get("type").and_then(Value::as_str) != Some("task_token")
-        || ["task_id", "subtask_id", "user_id", "user_name"]
-            .iter()
-            .any(|field| claims.get(field).is_none())
-    {
-        return None;
-    }
+    let (claims, _) = decode_task_with_key_index(token, keys, algorithm).ok()?;
     serde_json::from_value(claims).ok()
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskTokenValidationError {
+    Invalid,
+    /// A verified task token reached a timestamp conversion that raises in PyJWT.
+    InvalidTimestampType,
+}
+
+pub(crate) fn decode_task_with_key_index(
+    token: &str,
+    keys: impl IntoIterator<Item = impl AsRef<[u8]>>,
+    algorithm: Algorithm,
+) -> Result<(Value, usize), TaskTokenValidationError> {
+    use TaskTokenValidationError::Invalid;
+
+    let (claims, key_index) = decode_signed_claims(token, keys, algorithm).ok_or(Invalid)?;
+    if claims.get("type").and_then(Value::as_str) != Some("task_token") {
+        return Err(Invalid);
+    }
+    validate_pyjwt_claims(&claims, request_seconds())?;
+    if ["task_id", "subtask_id", "user_id", "user_name"]
+        .iter()
+        .any(|field| claims.get(field).is_none())
+    {
+        return Err(Invalid);
+    }
+    Ok((claims, key_index))
 }
 
 fn decode_at<T: DeserializeOwned>(
@@ -67,20 +92,24 @@ fn decode_at<T: DeserializeOwned>(
     now: i64,
     validate: fn(&Value, i64) -> bool,
 ) -> Option<T> {
-    for key in keys {
-        let Ok(data) = jsonwebtoken::decode::<Value>(
-            token,
-            &DecodingKey::from_secret(key.as_ref()),
-            &jose_validation(algorithm),
-        ) else {
-            continue;
-        };
-        if !validate(&data.claims, now) {
-            return None;
-        }
-        return serde_json::from_value(data.claims).ok();
+    let (claims, _) = decode_signed_claims(token, keys, algorithm)?;
+    if !validate(&claims, now) {
+        return None;
     }
-    None
+    serde_json::from_value(claims).ok()
+}
+
+fn decode_signed_claims(
+    token: &str,
+    keys: impl IntoIterator<Item = impl AsRef<[u8]>>,
+    algorithm: Algorithm,
+) -> Option<(Value, usize)> {
+    let validation = jose_validation(algorithm);
+    keys.into_iter().enumerate().find_map(|(index, key)| {
+        jsonwebtoken::decode::<Value>(token, &DecodingKey::from_secret(key.as_ref()), &validation)
+            .ok()
+            .map(|data| (data.claims, index))
+    })
 }
 
 /// Keep cryptographic validation enabled; validate claims with Python semantics.
@@ -120,27 +149,36 @@ pub fn jose_claims_valid(claims: &Value, now: i64) -> bool {
 }
 
 fn pyjwt_claims_valid(claims: &Value, now: i64) -> bool {
-    if !claims.is_object() || claims.get("aud").is_some_and(python_truthy) {
-        return false;
+    validate_pyjwt_claims(claims, now).is_ok()
+}
+
+fn validate_pyjwt_claims(claims: &Value, now: i64) -> Result<(), TaskTokenValidationError> {
+    use TaskTokenValidationError::{Invalid, InvalidTimestampType};
+
+    if !claims.is_object() {
+        return Err(Invalid);
     }
-    for field in ["sub", "jti"] {
-        if claims.get(field).is_some_and(|value| !value.is_string()) {
-            return false;
-        }
-    }
-    for field in ["iat", "exp", "nbf"] {
+    for field in ["iat", "nbf", "exp"] {
         if let Some(value) = claims.get(field) {
-            let Some(value) = jose_integer(value) else {
-                return false;
-            };
+            if matches!(value, Value::Null | Value::Array(_) | Value::Object(_)) {
+                return Err(InvalidTimestampType);
+            }
+            let value = jose_integer(value).ok_or(Invalid)?;
             if (field == "exp" && value <= i128::from(now))
                 || (field != "exp" && value > i128::from(now))
             {
-                return false;
+                return Err(Invalid);
             }
         }
     }
-    true
+    if claims.get("aud").is_some_and(python_truthy)
+        || ["sub", "jti"]
+            .iter()
+            .any(|field| claims.get(field).is_some_and(|value| !value.is_string()))
+    {
+        return Err(Invalid);
+    }
+    Ok(())
 }
 
 /// Only validity and ordering against an i64 clock are needed. Saturation

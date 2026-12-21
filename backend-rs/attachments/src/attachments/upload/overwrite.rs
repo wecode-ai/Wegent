@@ -2,14 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! `ContextService.overwrite_attachment` / `overwrite_attachment_internal`:
-//! the shared trusted overwrite (`_overwrite_attachment_impl`).
-//!
-//! Two source callers share this stage:
-//! `POST /api/attachments/upload?overwrite_attachment_id=...` (owner-checked
-//! `get_context`) and
-//! `PUT /api/knowledge/documents/{document_id}/content`
-//! (`KnowledgeService.update_document_content`, trusted internal path).
+//! Owner-checked attachment overwrite for `POST /api/attachments/upload`.
 //!
 //! Source order (`app/services/context/context_service.py`):
 //! 1. `_validate_attachment_input` — extension support, size, MIME type;
@@ -21,15 +14,15 @@
 //! 6. `_parse_and_update_context` then the `READY` flush;
 //! 7. `db.commit()` + `db.refresh(context)`.
 //!
-//! SQLAlchemy writes only the attributes whose value changed, so every
-//! statement is built from the desired attribute values compared with the
-//! values last loaded or written ([`OverwriteState`]).
+//! Later flushes compare the desired values with those last loaded or written
+//! ([`OverwriteState`]), matching SQLAlchemy's dirty-attribute checks. The reset
+//! writes every overwrite-owned value because parsing precedes the transaction
+//! and a competing overwrite can change the loaded row in the meantime.
 
 use std::sync::Arc;
 
 use brz_mysql::{MysqlError, MysqlResult, MysqlTransaction, MysqlValue, MysqlValueWriter};
 use serde_json::{Map, Value};
-use wegent_backend_persistence::request_sql::StatementArgs;
 
 use super::backend::StoreObjectRequest;
 use super::store::{OverwriteContextRow, refresh_context, type_data_json};
@@ -66,16 +59,12 @@ const IMAGE_PID_KEYS: [&str; 4] = [
     "image_pid_error",
 ];
 
-/// The failure classes `_overwrite_attachment_impl` can surface, kept separate
-/// because each source caller maps them differently.
+/// Preserve the upload response body for document parse failures.
 pub enum OverwriteError {
     /// `_validate_attachment_input`'s `ValueError`, `NotFoundException`, or a
     /// dependency/transport failure: `<status> {"detail": <message>}`.
     Detail(FastApiError),
-    /// `DocumentParseError` (`_parse_and_update_context`): the upload endpoint
-    /// renders 400 `{"message", "error_code"}`; a caller that only catches
-    /// `ValueError` (the knowledge path) lets it reach the application's
-    /// generic 500 handler.
+    /// The upload endpoint renders document parse failures as HTTP 400.
     Parse(Value),
 }
 
@@ -89,15 +78,6 @@ impl OverwriteError {
                 StatusCode::BAD_REQUEST,
                 serde_json::json!({ "detail": body }),
             ),
-        }
-    }
-
-    /// The status and detail of a [`Self::Detail`] failure, for callers that
-    /// re-map the source `ValueError`/`NotFoundException` themselves.
-    pub fn into_detail(self) -> Option<FastApiError> {
-        match self {
-            Self::Detail(error) => Some(error),
-            Self::Parse(_) => None,
         }
     }
 }
@@ -131,46 +111,47 @@ impl OverwriteState {
         }
     }
 
-    /// The changed attributes in mapper order, as `(column, value)` pairs.
-    fn changes(&self) -> Vec<(&'static str, Param)> {
+    /// Attribute values in mapper order, forcing all reset-owned columns when
+    /// requested; ordinary flushes include only changed attributes.
+    fn changes(&self, force_all: bool) -> Vec<(&'static str, Param)> {
         let mut changes = Vec::new();
-        if self.current.name != self.flushed.name {
+        if force_all || self.current.name != self.flushed.name {
             changes.push(("name", Param::Text(self.current.name.clone())));
         }
-        if self.current.status != self.flushed.status {
+        if force_all || self.current.status != self.flushed.status {
             changes.push(("status", Param::Text(self.current.status.clone())));
         }
-        if self.current.error_message != self.flushed.error_message {
+        if force_all || self.current.error_message != self.flushed.error_message {
             changes.push((
                 "error_message",
                 Param::Text(self.current.error_message.clone().unwrap_or_default()),
             ));
         }
-        if self.current.binary_data != self.flushed.binary_data {
+        if force_all || self.current.binary_data != self.flushed.binary_data {
             changes.push((
                 "binary_data",
                 Param::Bytes(self.current.binary_data.clone()),
             ));
         }
-        if self.current.image_base64 != self.flushed.image_base64 {
+        if force_all || self.current.image_base64 != self.flushed.image_base64 {
             changes.push((
                 "image_base64",
                 Param::Text(self.current.image_base64.clone().unwrap_or_default()),
             ));
         }
-        if self.current.extracted_text != self.flushed.extracted_text {
+        if force_all || self.current.extracted_text != self.flushed.extracted_text {
             changes.push((
                 "extracted_text",
                 Param::Text(self.current.extracted_text.clone().unwrap_or_default()),
             ));
         }
-        if self.current.text_length != self.flushed.text_length {
+        if force_all || self.current.text_length != self.flushed.text_length {
             changes.push((
                 "text_length",
                 Param::Int(i64::from(self.current.text_length)),
             ));
         }
-        if self.current.type_data != self.flushed.type_data {
+        if force_all || self.current.type_data != self.flushed.type_data {
             let empty = Map::new();
             changes.push((
                 "type_data",
@@ -190,7 +171,27 @@ impl OverwriteState {
         transaction: &mut T,
         context_id: i64,
     ) -> MysqlResult<()> {
-        let changes = self.changes();
+        let changes = self.changes(false);
+        self.write(transaction, context_id, changes).await
+    }
+
+    /// Assert every reset value: a competing overwrite can change any of these
+    /// columns after this upload loaded its baseline and before its transaction.
+    async fn flush_reset<T: MysqlTransaction>(
+        &mut self,
+        transaction: &mut T,
+        context_id: i64,
+    ) -> MysqlResult<()> {
+        let changes = self.changes(true);
+        self.write(transaction, context_id, changes).await
+    }
+
+    async fn write<T: MysqlTransaction>(
+        &mut self,
+        transaction: &mut T,
+        context_id: i64,
+        changes: Vec<(&'static str, Param)>,
+    ) -> MysqlResult<()> {
         if changes.is_empty() {
             return Ok(());
         }
@@ -271,18 +272,6 @@ fn with_encryption(mut type_data: Map<String, Value>, encrypt: bool) -> Map<Stri
     type_data
 }
 
-/// A statement the caller's own pending unit-of-work changes need written with
-/// the overwrite's first flush.
-///
-/// The source's session holds every dirty instance, so its first `db.flush()`
-/// writes the attachment reset **and** whatever else the caller mutated, inside
-/// one transaction. A caller that also changed another row passes that write
-/// here so the transaction boundaries stay identical.
-pub struct Preflush {
-    pub sql: String,
-    pub params: StatementArgs,
-}
-
 /// `_overwrite_attachment_impl`'s result: the refreshed row the caller renders
 /// plus the truncation info the upload response carries.
 pub struct OverwriteOutcome {
@@ -294,21 +283,16 @@ pub struct OverwriteOutcome {
 /// `_overwrite_attachment_impl`: reset, store, parse, commit, then
 /// `db.refresh(context)`.
 ///
-/// `owner_user_id` selects `get_context`'s ownership filter: `Some(user_id)`
-/// for `overwrite_attachment`, `None` for the trusted
-/// `overwrite_attachment_internal` path.
-///
 /// `extra_type_data` is the endpoint-owned image-pid metadata. The source
 /// merges it after the overwrite with a second commit; folding it into the
 /// reset flush leaves the same stored `type_data` without a second write.
-pub async fn overwrite_attachment_internal(
+pub(super) async fn overwrite_attachment_internal(
     state: UploadServices<'_>,
-    owner_user_id: Option<i64>,
+    owner_user_id: i64,
     context_id: i64,
     filename: &str,
     binary_data: &[u8],
     extra_type_data: &Map<String, Value>,
-    caller_flush: Option<Preflush>,
 ) -> Result<OverwriteOutcome, OverwriteError> {
     // `_validate_attachment_input`.
     let (extension, mime_type) =
@@ -317,7 +301,7 @@ pub async fn overwrite_attachment_internal(
     let backend = Arc::clone(state.attachment_upload);
     let backend_type = backend.backend_type().to_string();
 
-    // `get_context(db, context_id[, user_id])`.
+    // `get_context(db, context_id, user_id)`.
     let row = load_context(state.mysql, owner_user_id, context_id).await?;
     let Some(row) = row else {
         return Err(OverwriteError::Detail(super::attachment_not_found()));
@@ -370,20 +354,15 @@ pub async fn overwrite_attachment_internal(
     };
     let reset_type_data = attributes.current.type_data.clone().unwrap_or_default();
     let stored_type_data = with_encryption(reset_type_data.clone(), encrypt);
+    let parsed = document::parse_async(binary_data, &extension).await;
     let mut parse_failure: Option<Value> = None;
     let mut truncation_info: Option<Value> = None;
 
     state
         .mysql
         .with_transaction(async |transaction| {
-            // The caller's other pending attribute changes flush with the
-            // reset: the source's one `db.flush()` covers every dirty instance
-            // in the session.
-            if let Some(preflush) = caller_flush {
-                transaction.execute(preflush.sql, preflush.params).await?;
-            }
             // `_reset_attachment_context` + `db.flush()`.
-            attributes.flush(transaction, context_id).await?;
+            attributes.flush_reset(transaction, context_id).await?;
 
             // `StorageBackend.save`: the object write.
             let external = match backend
@@ -426,7 +405,7 @@ pub async fn overwrite_attachment_internal(
             attributes.flush(transaction, context_id).await?;
 
             // `_parse_and_update_context` + the `READY` flush.
-            match document::parse_async(binary_data, &extension).await {
+            match parsed {
                 Ok(parsed) => {
                     let mut type_data = attributes.current.type_data.clone().unwrap_or_default();
                     type_data.insert(
@@ -479,31 +458,22 @@ pub async fn overwrite_attachment_internal(
     }
 }
 
-/// `get_context(db, context_id[, user_id])`.
+/// `get_context(db, context_id, user_id)`.
 async fn load_context<M>(
     mysql: &M,
-    owner_user_id: Option<i64>,
+    owner_user_id: i64,
     context_id: i64,
 ) -> Result<Option<OverwriteContextRow>, OverwriteError>
 where
     M: brz_mysql::Mysql,
 {
-    let row = match owner_user_id {
-        Some(user_id) => {
-            mysql
-                .fetch_optional(
-                    super::store::OVERWRITE_CONTEXT_OWNED_QUERY,
-                    (context_id, user_id),
-                )
-                .await
-        }
-        None => {
-            mysql
-                .fetch_optional(super::store::OVERWRITE_CONTEXT_QUERY, (context_id,))
-                .await
-        }
-    };
-    row.map_err(|error| OverwriteError::Detail(mysql_failure(error)))
+    mysql
+        .fetch_optional(
+            super::store::OVERWRITE_CONTEXT_OWNED_QUERY,
+            (context_id, owner_user_id),
+        )
+        .await
+        .map_err(|error| OverwriteError::Detail(mysql_failure(error)))
 }
 
 /// Keep the source's operational error category: a failed overwrite is the
@@ -516,13 +486,105 @@ fn mysql_failure(error: MysqlError) -> FastApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value as SqlValue};
 
-    /// The recorded reset flush for a stored (`ready`) attachment:
+    /// A competing overwrite can commit while this upload parses. The reset
+    /// must write even unchanged reset values: a parse failure will not clear
+    /// the competing upload's text, image or error in a later dirty flush.
+    #[tokio::test]
+    async fn reset_flush_replaces_all_reset_owned_columns_before_a_parse_failure() {
+        let metadata = type_data_json(&super::super::store::build_type_data(
+            "notes.doc",
+            ".doc",
+            6,
+            "application/msword",
+            "mysql",
+            "attachments/test_7_42",
+        ));
+        // Every loaded value already equals its reset value, including metadata.
+        let fixture = MysqlRows::start(move |sql| {
+            if sql.starts_with("UPDATE ") {
+                return Vec::new();
+            }
+            assert!(sql.contains("FROM subtask_contexts"), "{sql}");
+            vec![
+                ("subtask_contexts_id", SqlValue::I64(42)),
+                ("subtask_contexts_subtask_id", SqlValue::I64(0)),
+                ("subtask_contexts_user_id", SqlValue::I32(7)),
+                (
+                    "subtask_contexts_context_type",
+                    SqlValue::Text("attachment".into()),
+                ),
+                ("subtask_contexts_name", SqlValue::Text("notes.doc".into())),
+                (
+                    "subtask_contexts_status",
+                    SqlValue::Text("uploading".into()),
+                ),
+                (
+                    "subtask_contexts_error_message",
+                    SqlValue::Text(String::new()),
+                ),
+                ("subtask_contexts_binary_data", SqlValue::Bytes(Vec::new())),
+                (
+                    "subtask_contexts_image_base64",
+                    SqlValue::Text(String::new()),
+                ),
+                (
+                    "subtask_contexts_extracted_text",
+                    SqlValue::Text(String::new()),
+                ),
+                ("subtask_contexts_text_length", SqlValue::I32(0)),
+                (
+                    "subtask_contexts_type_data",
+                    SqlValue::Text(metadata.clone()),
+                ),
+                ("subtask_contexts_created_at", SqlValue::Null),
+                ("subtask_contexts_updated_at", SqlValue::Null),
+            ]
+        })
+        .await;
+        let state = crate::test_support::state(fixture.mysql.clone());
+        let outcome = overwrite_attachment_internal(
+            state.upload_services(),
+            7,
+            42,
+            "notes.doc",
+            b"legacy",
+            &Map::new(),
+        )
+        .await;
+
+        assert!(matches!(
+            outcome,
+            Err(OverwriteError::Parse(body)) if body["error_code"] == "legacy_doc"
+        ));
+        let updates: Vec<_> = fixture
+            .queries()
+            .into_iter()
+            .filter(|sql| sql.starts_with("UPDATE "))
+            .collect();
+
+        assert_eq!(
+            updates,
+            [
+                "UPDATE subtask_contexts SET name=?, status=?, error_message=?, binary_data=?, \
+                 image_base64=?, extracted_text=?, text_length=?, type_data=?, updated_at=now() \
+                 WHERE subtask_contexts.id = ?",
+                "UPDATE subtask_contexts SET binary_data=?, type_data=?, updated_at=now() \
+                 WHERE subtask_contexts.id = ?",
+                "UPDATE subtask_contexts SET status=?, updated_at=now() WHERE subtask_contexts.id = ?",
+                "UPDATE subtask_contexts SET status=?, error_message=?, updated_at=now() \
+                 WHERE subtask_contexts.id = ?",
+            ]
+        );
+    }
+
+    /// Ordinary dirty tracking retains SQLAlchemy's changed-column behavior:
     /// `status='uploading', extracted_text='', text_length=0, type_data=?` with
     /// `updated_at=now()` last. `name`, `error_message`, `binary_data` and
     /// `image_base64` are unchanged, so SQLAlchemy omits them.
     #[test]
-    fn reset_flush_writes_only_the_changed_columns() {
+    fn dirty_flush_writes_only_the_changed_columns() {
         let loaded = Columns {
             name: "notes.md".to_string(),
             status: "ready".to_string(),
@@ -540,7 +602,7 @@ mod tests {
         state.current.type_data = Some(Map::new());
 
         let names: Vec<&str> = state
-            .changes()
+            .changes(false)
             .into_iter()
             .map(|(column, _)| column)
             .collect();
@@ -567,7 +629,7 @@ mod tests {
         let mut state = OverwriteState::new(loaded);
         state.current.status = "parsing".to_string();
         let parsing: Vec<&str> = state
-            .changes()
+            .changes(false)
             .into_iter()
             .map(|(column, _)| column)
             .collect();
@@ -578,7 +640,7 @@ mod tests {
         state.current.extracted_text = Some("# body".to_string());
         state.current.text_length = 6;
         let ready: Vec<&str> = state
-            .changes()
+            .changes(false)
             .into_iter()
             .map(|(column, _)| column)
             .collect();

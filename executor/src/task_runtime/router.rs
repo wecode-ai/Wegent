@@ -71,6 +71,10 @@ impl TaskRuntime {
             .await
     }
 
+    pub(crate) fn get_project(&self, project_id: &str) -> Result<LoopItem, TaskRuntimeError> {
+        self.local_store.get_project(project_id).map(mask_project)
+    }
+
     pub fn list_projects(&self) -> Result<Vec<LoopItem>, TaskRuntimeError> {
         self.local_store
             .list_projects()
@@ -81,10 +85,11 @@ impl TaskRuntime {
         local_store: &LocalTaskStore,
     ) -> Result<Vec<LoopItem>, TaskRuntimeError> {
         use wegent_runtime_logging::project_index_diagnostics::trace;
+        let projects = trace("projects_list.read", || local_store.list_projects())?;
         let duplicate_keys = trace("projects_list.sync", || {
-            crate::runtime_work::sync_local_collaboration_projects(local_store)
-        })?;
-        Ok(trace("projects_list.read", || local_store.list_projects())?
+            crate::runtime_work::duplicate_collaboration_project_keys(&projects)
+        });
+        Ok(projects
             .into_iter()
             .map(mask_project)
             .filter(|project| {
@@ -517,6 +522,14 @@ impl TaskRuntime {
         Ok(matches)
     }
 
+    pub(crate) fn comment_model(
+        &self,
+        task: &LoopItem,
+        agent_id: &str,
+    ) -> Result<Option<Value>, TaskRuntimeError> {
+        self.local_store.comment_model(task, agent_id)
+    }
+
     pub async fn get_task(
         &self,
         project_id: &str,
@@ -564,7 +577,7 @@ impl TaskRuntime {
                 start_at,
                 due_at,
                 personal_task,
-                request_id: None,
+                ..Default::default()
             },
         )
         .await
@@ -576,26 +589,14 @@ impl TaskRuntime {
         input: TaskCreate,
         options: super::TaskCreateOptions,
     ) -> Result<LoopItem, TaskRuntimeError> {
-        let super::TaskCreateOptions {
-            start_at,
-            due_at,
-            personal_task,
-            request_id,
-        } = options;
         let project = self.local_store.get_project(project_id)?;
+        let scheduled = options.start_at.is_some() || options.due_at.is_some();
         match task_provider(&project)? {
-            TaskProviderKind::Local => self.local_store.create_task_with_options(
-                project_id,
-                input,
-                super::TaskCreateOptions {
-                    start_at,
-                    due_at,
-                    personal_task,
-                    request_id,
-                },
-            ),
+            TaskProviderKind::Local => self
+                .local_store
+                .create_task_with_options(project_id, input, options),
             provider @ (TaskProviderKind::Github | TaskProviderKind::Gitlab) => {
-                if start_at.is_some() || due_at.is_some() {
+                if scheduled {
                     return Err(TaskRuntimeError::UnsupportedProvider(format!(
                         "{provider:?} scheduling"
                     )));
@@ -606,7 +607,7 @@ impl TaskRuntime {
                     .await
             }
             TaskProviderKind::DingtalkAitable => {
-                if start_at.is_some() || due_at.is_some() {
+                if scheduled {
                     return Err(TaskRuntimeError::UnsupportedProvider(
                         "DingtalkAitable scheduling".to_owned(),
                     ));
@@ -979,19 +980,28 @@ impl TaskRuntime {
         project_id: &str,
         rule_id: &str,
     ) -> Result<Vec<Value>, TaskRuntimeError> {
+        // The shared recent-runs dialog displays the same first page as cloud
+        // projects. Fetch it by the history index before crossing IPC.
         self.local_store
-            .list_project_automation_runs(project_id, rule_id)
+            .project_automation_run_page(project_id, rule_id, None, 100)
+            .map(|(runs, _)| runs)
     }
 
     pub fn list_executions(
         &self,
         project_id: &str,
+        issue_id: Option<&str>,
         agent_id: Option<&str>,
         status: Option<&str>,
         include_terminal: bool,
     ) -> Result<Vec<LocalExecution>, TaskRuntimeError> {
-        self.local_store
-            .list_executions(project_id, agent_id, status, include_terminal)
+        self.local_store.list_executions_with_issue(
+            project_id,
+            issue_id,
+            agent_id,
+            status,
+            include_terminal,
+        )
     }
 
     pub fn execution_by_runtime_task_id(
@@ -1000,6 +1010,15 @@ impl TaskRuntime {
     ) -> Result<Option<LocalExecution>, TaskRuntimeError> {
         self.local_store
             .execution_by_runtime_task_id(runtime_task_id)
+    }
+
+    pub fn delete_comment(
+        &self,
+        project: &str,
+        task: &str,
+        message: &str,
+    ) -> Result<bool, TaskRuntimeError> {
+        self.local_store.delete_comment(project, task, message)
     }
 
     pub fn list_comments(

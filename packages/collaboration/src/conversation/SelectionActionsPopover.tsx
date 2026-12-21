@@ -1,3 +1,5 @@
+import { useCopyFeedback } from '../useCopyFeedback'
+import { useMarkdownServices } from '../markdown/MarkdownServices'
 import { Popover, PopoverContent } from "../controls/Popover";
 import { Button as ControlButton } from "../markdown/Button";
 import { useCollaborationPortalTheme } from "../theme/CollaborationTheme";
@@ -10,6 +12,7 @@ export interface SelectionActionsPosition {
 
 interface SelectionActionsPopoverProps {
   position: SelectionActionsPosition;
+  selectedText?: string
   onClose?: () => void;
   onShareAsIssue?: () => void;
   onAddToConversation?: () => void;
@@ -22,6 +25,7 @@ interface SelectionActionsPopoverProps {
 
 export function SelectionActionsPopover({
   position,
+  selectedText,
   onClose,
   onShareAsIssue,
   onAddToConversation,
@@ -56,6 +60,7 @@ export function SelectionActionsPopover({
         className={`flex items-center gap-1 p-1 ${portalTheme.className}`}
         onPointerDown={(event) => event.preventDefault()}
       >
+        {selectedText && <CopySelectionButton key={selectedText} text={selectedText} />}
         {onAddToConversation && (
           <ControlButton
             variant="unstyled"
@@ -103,4 +108,23 @@ export function SelectionActionsPopover({
       </PopoverContent>
     </Popover>
   );
+}
+
+function CopySelectionButton({ text }: { text: string }) {
+  const { t } = useConversationTranslation()
+  const { copyText } = useMarkdownServices()
+  const { copy, status } = useCopyFeedback(copyText)
+  const label = status === 'failed' ? 'copy_failed' : status === 'copied' ? 'copied' : 'copy'
+
+  return (
+    <ControlButton
+      variant="unstyled"
+      type="button"
+      data-testid="copy-selection-button"
+      className="min-h-11 rounded-md px-2.5 text-sm text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:min-h-8"
+      onClick={() => copy(text).catch(() => false)}
+    >
+      <span aria-live="polite">{t(`message_actions.${label}`)}</span>
+    </ControlButton>
+  )
 }

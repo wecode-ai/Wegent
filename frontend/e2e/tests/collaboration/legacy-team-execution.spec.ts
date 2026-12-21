@@ -28,6 +28,7 @@ import {
   configureToolScenario,
   getScenarioModelBodies,
   modelRequestText,
+  modelToolNames,
   configureHeldStreamResponse,
   releaseHeldStreamResponse,
   waitForHeldStreamResponse,
@@ -36,7 +37,10 @@ import {
   authHeaders,
 } from '../../utils/provider-native-test-support'
 import { selectCollaborationProjectView } from '../../utils/collaboration-test-support'
-import { runIsolatedDatabasePython } from '../../utils/isolated-database-state'
+import {
+  prepareIsolatedDatabaseState,
+  runIsolatedDatabasePython,
+} from '../../utils/isolated-database-state'
 
 const TEST_PREFIX = `e2e-collaboration-agents-${Date.now()}`
 interface CollaborationExecution {
@@ -207,6 +211,11 @@ const test = base.extend<{ scenario: Awaited<ReturnType<typeof createScenario>> 
   },
 })
 
+test.beforeAll(async () => {
+  test.setTimeout(330_000)
+  await test.step('Prepare isolated database dependencies', prepareIsolatedDatabaseState)
+})
+
 test('runs one legacy two-Bot Team directly, as Issue assignee and as a dispatched group member', async ({
   request,
   page,
@@ -287,7 +296,7 @@ test('runs one legacy two-Bot Team directly, as Issue assignee and as a dispatch
     const taskIds = new Set<number>()
     const modelOffsets = [0, 0]
     const usedReceipts = new Set<string>()
-    async function verifyPipeline(taskId: number) {
+    async function verifyPipeline(taskId: number, assignedToIssue = false) {
       expect(taskId).toBeGreaterThan(0)
       expect(taskIds.has(taskId)).toBe(false)
       taskIds.add(taskId)
@@ -325,6 +334,10 @@ test('runs one legacy two-Bot Team directly, as Issue assignee and as a dispatch
       const capabilities = []
       for (const [index, stage] of stages.entries()) {
         const bodies = await getScenarioModelBodies(request, stage.prompt)
+        if (assignedToIssue) {
+          const tools = modelToolNames(bodies.slice(modelOffsets[index], modelOffsets[index] + 1))
+          expect(tools.some(name => name.endsWith('get_current_context'))).toBe(true)
+        }
         const result = verifyLegacyBotProbe(
           bodies.slice(modelOffsets[index]),
           stage.grant,
@@ -447,7 +460,7 @@ test('runs one legacy two-Bot Team directly, as Issue assignee and as a dispatch
       .toEqual(['completed'])
     const [assigned] = await executions(issue.id)
     expect(assigned.teamId).toBe(team.id)
-    const issuePipeline = await verifyPipeline(assigned.backendTaskId!)
+    const issuePipeline = await verifyPipeline(assigned.backendTaskId!, true)
     await page.reload({ waitUntil: 'domcontentloaded' })
     await expect(page).toHaveURL(url => url.pathname === `${projectPath}/issues/${issue.id}`)
     const activityCards = page
@@ -469,10 +482,10 @@ test('runs one legacy two-Bot Team directly, as Issue assignee and as a dispatch
     expect(leader.wegentTeamId).not.toBe(team.id)
     await page.reload({ waitUntil: 'domcontentloaded' })
     await selectCollaborationProjectView(page, 'manage')
-    const group = await createCollaborationGroup(page, 'Release review', {
-      agentIds: [String(leader.wegentTeamId), String(team.id)],
+    const group = await createCollaborationGroup(page, projectId, 'Release review', {
+      agents: [leader, agent],
       humanId: '',
-      leader: { id: String(leader.wegentTeamId), type: 'agent' },
+      leader: { id: leader.id, type: 'agent' },
     })
     const groupDetail = page.getByTestId(`collaboration-group-detail-${group}`)
     await capture(groupDetail, testInfo, '04a-group-configuration')

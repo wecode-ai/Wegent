@@ -23,16 +23,15 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
-use tokio::{
-    process::Command,
-    sync::{Mutex, OnceCell},
-};
+use tokio::{process::Command, sync::Mutex};
 use toml_edit::DocumentMut;
 
+mod bundled;
 mod snapshot;
+use bundled::load_bundled_catalog;
 pub use snapshot::{prepare_process_catalog, ProcessCatalog};
 
 use crate::logging::log_executor_event;
@@ -192,7 +191,7 @@ pub fn vision_sidecar_catalog_model_id(base_model_id: &str) -> String {
     format!("{base_model_id}{VISION_SIDECAR_CATALOG_SUFFIX}")
 }
 
-pub fn write_custom_models(entries: &[Value]) -> Result<usize, String> {
+pub fn write_custom_models(entries: &[Value]) -> Result<Vec<Value>, String> {
     let entries = entries
         .iter()
         .cloned()
@@ -202,7 +201,20 @@ pub fn write_custom_models(entries: &[Value]) -> Result<usize, String> {
         validate_custom_model(entry)?;
     }
     write_custom_models_to(&custom_models_path(), &entries)?;
-    Ok(entries.len())
+    Ok(entries)
+}
+
+pub fn catalog_inputs_revision(models: &[Value]) -> Result<[u8; 32], String> {
+    let overrides = read_catalog_overrides_from(&catalog_overrides_path())?;
+    catalog_inputs_revision_with_overrides(models, &overrides)
+}
+
+fn catalog_inputs_revision_with_overrides(
+    models: &[Value],
+    overrides: &[CatalogOverride],
+) -> Result<[u8; 32], String> {
+    let bytes = serde_json::to_vec(&(models, overrides)).map_err(|error| error.to_string())?;
+    Ok(Sha256::digest(bytes).into())
 }
 
 pub fn custom_model_slugs() -> Vec<String> {
@@ -650,60 +662,55 @@ fn configured_catalog_upstream() -> Option<(String, String)> {
 }
 
 async fn load_baseline_catalog(client_version: Option<&str>) -> Result<Value, String> {
-    load_baseline_catalog_with_native(client_version, None).await
+    load_baseline_catalog_with_native(client_version, None, base_models()).await
 }
 
 async fn load_baseline_catalog_with_native(
     client_version: Option<&str>,
     native: Option<&Value>,
+    models: Vec<Value>,
 ) -> Result<Value, String> {
-    let mut catalog = match upstream_catalog(client_version).await {
-        Ok(Some(catalog)) => catalog,
-        Ok(None) => match native {
-            Some(native) => native.clone(),
-            None => bundled_catalog().await?.clone(),
-        },
-        Err(error) => {
+    let upstream = upstream_catalog(client_version)
+        .await
+        .unwrap_or_else(|error| {
             log_executor_event(
                 "codex router upstream model catalog unavailable",
                 &[("error", error)],
             );
-            match native {
-                Some(native) => native.clone(),
-                None => bundled_catalog().await?.clone(),
-            }
+            None
+        });
+    if let Some(mut catalog) = upstream {
+        merge_base_models(&mut catalog, native, models).await?;
+        return Ok(catalog);
+    }
+
+    let loaded;
+    let native = match native {
+        Some(native) => native,
+        None => {
+            loaded = bundled_catalog().await?;
+            loaded.as_ref()
         }
     };
-    merge_base_models(&mut catalog, native).await?;
+    let mut catalog = native.clone();
+    merge_base_models(&mut catalog, Some(native), models).await?;
     Ok(catalog)
 }
 
-async fn bundled_catalog() -> Result<&'static Value, String> {
-    static CATALOG: OnceCell<Value> = OnceCell::const_new();
-    CATALOG
-        .get_or_try_init(|| async {
-            let binary = wegent_runtime_config::executables::resolve_codex_binary_path(
-                &wegent_runtime_config::executables::resolve_codex_binary(),
-            );
-            export_bundled_catalog(&binary, &wegent_runtime_config::paths::wework_codex_home())
-                .await
-        })
-        .await
+async fn bundled_catalog() -> Result<Arc<Value>, String> {
+    let binary = wegent_runtime_config::executables::resolve_codex_binary_path(
+        &wegent_runtime_config::executables::resolve_codex_binary(),
+    );
+    bundled::load_default_bundled_catalog(
+        &binary,
+        &wegent_runtime_config::paths::wework_codex_home(),
+    )
+    .await
 }
 
-async fn export_bundled_catalog(binary: &str, home: &Path) -> Result<Value, String> {
-    export_bundled_catalog_command(Command::new(binary), home).await
-}
-
-async fn export_bundled_catalog_command(
-    mut command: Command,
-    home: &Path,
-) -> Result<Value, String> {
-    let binary = command
-        .as_std()
-        .get_program()
-        .to_string_lossy()
-        .into_owned();
+async fn export_bundled_catalog(binary: &Path, home: &Path) -> Result<Value, String> {
+    let mut command = Command::new(binary);
+    let binary = binary.display().to_string();
     let started = Instant::now();
     log_executor_event(
         "codex bundled catalog export started",
@@ -831,13 +838,17 @@ fn inherit_native_instructions(model: &mut Value, native: &Value) -> Result<(), 
     Ok(())
 }
 
-async fn merge_base_models(catalog: &mut Value, bundled: Option<&Value>) -> Result<(), String> {
+async fn merge_base_models(
+    catalog: &mut Value,
+    bundled: Option<&Value>,
+    models: Vec<Value>,
+) -> Result<(), String> {
     validate_catalog(catalog)?;
     let upstream_models = catalog
         .get_mut("models")
         .and_then(Value::as_array_mut)
         .ok_or_else(|| "Codex model catalog must contain a models array".to_owned())?;
-    let missing: Vec<_> = base_models()
+    let missing: Vec<_> = models
         .into_iter()
         .filter(|capability| {
             !upstream_models
@@ -848,9 +859,13 @@ async fn merge_base_models(catalog: &mut Value, bundled: Option<&Value>) -> Resu
     if missing.is_empty() {
         return Ok(());
     }
+    let loaded;
     let bundled = match bundled {
         Some(catalog) => catalog,
-        None => bundled_catalog().await?,
+        None => {
+            loaded = bundled_catalog().await?;
+            loaded.as_ref()
+        }
     };
     let native = native_default_model(bundled)?;
     for mut capability_model in missing {

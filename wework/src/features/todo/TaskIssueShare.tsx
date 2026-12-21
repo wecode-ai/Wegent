@@ -163,7 +163,9 @@ export function TaskIssueShare({
     const { messages, turns } = readTranscript()
     setLinksOpen(false)
     setProjectIssue(null)
-    const sourceTitle = Array.from(title.trim()).slice(0, 255).join('')
+    const sourceTitle = Array.from((selection ?? title).trim().slice(0, 510))
+      .slice(0, 255)
+      .join('')
     const sourceMessages = context?.messages ?? messages
     const sourceTurns = context?.turns ?? turns
     const excerpts = shareExcerpts(messages, turns)
@@ -236,12 +238,11 @@ export function TaskIssueShare({
               <>
                 <Button
                   variant="unstyled"
-                  showTooltip={false}
+                  showTooltip
                   type="button"
                   ref={linksTrigger}
                   data-testid="task-linked-issues"
                   aria-expanded={linksOpen}
-                  title={t('taskIssueShare.linkedIssues')}
                   aria-label={t('taskIssueShare.linkedIssues')}
                   onClick={() => setLinksOpen(open => !open)}
                   className="flex h-11 items-center gap-1 rounded-lg px-2 text-sm text-text-secondary hover:bg-muted md:h-7"
@@ -287,11 +288,10 @@ export function TaskIssueShare({
                       <li key={issue.id}>
                         <Button
                           variant="unstyled"
-                          showTooltip={false}
                           type="button"
                           data-testid={`task-linked-issue-${issue.id}`}
                           className="min-h-11 w-full truncate rounded px-2 text-left text-sm hover:bg-muted md:min-h-8"
-                          title={issue.title}
+                          aria-label={issue.title}
                           onClick={() => {
                             if (openIssue(issue)) setLinksOpen(false)
                           }}
@@ -306,11 +306,9 @@ export function TaskIssueShare({
             )}
             <Button
               variant="unstyled"
-              showTooltip={false}
               type="button"
               data-testid="task-share-as-issue"
               aria-label={label}
-              title={label}
               className="flex h-11 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-ring md:h-7"
               onClick={() => {
                 openShare()

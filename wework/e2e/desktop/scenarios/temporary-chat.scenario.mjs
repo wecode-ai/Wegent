@@ -111,14 +111,37 @@ async function narrowSideChatPanel(control, timeoutMs) {
   const [panel] = JSON.parse(await control.command('getElementMetrics', panelSelector))
   assert.ok(panel, 'The right workspace panel was not measurable before narrowing')
   const targetWidth = 320
-  if (panel.width <= targetWidth + 1) return panel.width
-  await control.command('dragBy', '[data-testid="right-workspace-resize-handle"]', {
-    value: JSON.stringify({ x: Math.max(1, Math.round(panel.width - targetWidth)), y: 0 }),
-  })
+  const handle = '[data-testid="right-workspace-resize-handle"]'
+  let narrowed = panel.width
+  if (panel.width > targetWidth + 1) {
+    await control.command('dragBy', handle, {
+      value: JSON.stringify({ x: Math.max(1, Math.round(panel.width - targetWidth)), y: 0 }),
+    })
+    narrowed = await waitForRightPanelWidth(
+      control,
+      width => width <= targetWidth + 8,
+      'The temporary-chat side panel did not narrow for attachment regression',
+      timeoutMs
+    )
+  }
+  const minimum = Number(await control.command('getAttribute', handle, { value: 'aria-valuemin' }))
+  const maximum = Number(await control.command('getAttribute', handle, { value: 'aria-valuemax' }))
+  assert.ok(maximum - minimum >= 16, 'The resize separator must expose a usable width range')
+  assert.equal(await control.command('getAttribute', handle, { value: 'tabindex' }), '0')
+  const grows = narrowed + 16 <= maximum
+  const resized = narrowed + (grows ? 16 : -16)
+  await control.command('press', handle, { key: grows ? 'ArrowLeft' : 'ArrowRight' })
+  await waitForRightPanelWidth(
+    control,
+    width => Math.abs(width - resized) <= 2,
+    'Keyboard resizing must change the actual side panel width',
+    timeoutMs
+  )
+  await control.command('press', handle, { key: grows ? 'ArrowRight' : 'ArrowLeft' })
   return waitForRightPanelWidth(
     control,
-    width => width <= targetWidth + 8,
-    'The temporary-chat side panel did not narrow for attachment regression',
+    width => Math.abs(width - narrowed) <= 2,
+    'Keyboard resizing must restore the original side panel width',
     timeoutMs
   )
 }
@@ -820,7 +843,69 @@ export function createDesktopScenario({
           { role: 'user', content: RECOVERY_PROMPT },
           { role: 'assistant', content: RECOVERY_COMPLETION }
         )
-        await assertTemporaryChatMessages(control, { ...assertions, requireAllRendered: false })
+        const resumedSnapshot = await assertTemporaryChatMessages(control, {
+          ...assertions,
+          requireAllRendered: false,
+        })
+        const searchMessage =
+          resumedSnapshot.messages.find(
+            message =>
+              message.role === 'assistant' &&
+              !resumedSnapshot.renderedMessageIds.includes(message.id)
+          ) ?? resumedSnapshot.messages.findLast(message => message.role === 'assistant')
+        assert.ok(searchMessage, 'Temporary chat search requires an assistant message')
+        const sideFindKey = process.platform === 'darwin' ? 'Meta+F' : 'Control+F'
+        const findBar = '[data-testid="conversation-find-bar"]'
+        const findInput = '[data-testid="conversation-find-input"]'
+        const settledFindCount =
+          '[data-testid="conversation-find-bar"]:has([data-testid="conversation-find-input"]:not([aria-busy="true"])) [data-testid="conversation-find-count"]'
+        await control.command('nativePress', SIDE_COMPOSER, { key: sideFindKey })
+        await control.command('waitFor', findInput, { visible: true, timeoutMs: uiTimeoutMs })
+        await control.command('waitFor', findInput + ':focus', {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('fill', findInput, { value: searchMessage.content })
+        await control.command('waitFor', settledFindCount, {
+          text: '1 / 1',
+          timeoutMs: uiTimeoutMs,
+        })
+        assert.match(
+          (await control.command('getText', settledFindCount)).trim(),
+          /^1 \/ 1 (?:results|个结果)$/,
+          'Temporary chat search must find exactly one message'
+        )
+        await control.command('waitFor', SIDE_CHAT + ' [data-testid="assistant-message-content"]', {
+          text: searchMessage.content,
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        let searchHighlight
+        const highlightDeadline = Date.now() + uiTimeoutMs
+        do {
+          searchHighlight = JSON.parse(
+            await control.command(
+              'getConversationSearchHighlightMetrics',
+              SIDE_CHAT + ' [data-testid="assistant-message-content"]',
+              { text: searchMessage.content }
+            )
+          )
+          if (
+            searchHighlight.ranges.some(
+              range => range.text === searchMessage.content && range.height > 0
+            )
+          )
+            break
+          await new Promise(resolve => setTimeout(resolve, 100))
+        } while (Date.now() < highlightDeadline)
+        assert.ok(
+          searchHighlight.ranges.some(
+            range => range.text === searchMessage.content && range.height > 0
+          ),
+          'Temporary chat search did not highlight the selected message'
+        )
+        await control.command('nativePress', findInput, { key: 'Escape' })
+        await control.command('waitFor', findBar, { visible: false, timeoutMs: uiTimeoutMs })
         assert.ok(
           recoveredModelHistory,
           'The resumed side chat did not reach the real model transport'

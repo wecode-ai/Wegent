@@ -16,7 +16,6 @@ pub struct CollaborativeProjectList {
 pub struct CollaborativeProject {
     #[serde(flatten)]
     project: CloudProjectBody,
-    membership_mode: String,
     workspace_access_role: Option<String>,
     permission_sources: Vec<Value>,
 }
@@ -24,6 +23,7 @@ pub struct CollaborativeProject {
 pub fn access_sql(user_id: i32, project_id: Option<i64>, workspace_id: Option<i64>) -> String {
     let sql = include_str!("collaboration_access.sql")
         .replace("{parent_filter}", "")
+        .replace("{membership_filter}", "")
         .replace("{candidate_filter}", "")
         .replace("{columns}", LOOP_ITEMS_COLUMNS)
         .replace("{user_id}", &user_id.to_string())
@@ -42,7 +42,7 @@ pub fn access_sql(user_id: i32, project_id: Option<i64>, workspace_id: Option<i6
     format!("{sql} ORDER BY loop_items.updated_at DESC, loop_items.id")
 }
 
-/// Resolve only the projects referenced by a bounded Issue comment-feed page.
+/// Limit project and membership lookups to the requested IDs and their parents.
 pub fn access_sql_for_project_ids(user_id: i32, project_ids: &[i64]) -> String {
     // The caller has parsed every project identifier as a signed integer.
     let ids = project_ids
@@ -55,10 +55,17 @@ pub fn access_sql_for_project_ids(user_id: i32, project_ids: &[i64]) -> String {
         .map(|id| format!("'{id}'"))
         .collect::<Vec<_>>()
         .join(",");
+    // The parents CTE yields at most one row per project. For a single
+    // project, scalar equality lets MySQL seek the workspace grant by key.
+    let parent_operator = if project_ids.len() == 1 { "=" } else { "IN" };
     include_str!("collaboration_access.sql")
         .replace("{columns}", LOOP_ITEMS_COLUMNS)
         .replace("{user_id}", &user_id.to_string())
         .replace("{parent_filter}", &format!(" AND resource_id IN ({ids})"))
+        .replace(
+            "{membership_filter}",
+            &format!("AND ((resource_type='CloudProject' AND resource_id IN ({ids})) OR (resource_type='Workspace' AND resource_id {parent_operator} (SELECT workspace_id FROM parents)))"),
+        )
         .replace(
             "{candidate_filter}",
             &format!(" AND loop_items.id IN ({quoted})"),
@@ -88,13 +95,6 @@ impl AuthorizedProject {
         );
         CollaborativeProject {
             project,
-            membership_mode: self
-                .project
-                .metadata
-                .as_ref()
-                .and_then(|m| m.0.value.as_ref())
-                .and_then(|m| m.membership_mode.clone())
-                .unwrap_or_else(|| "inherit".to_owned()),
             workspace_access_role: self
                 .workspace_priority
                 .and_then(role_for_priority)
@@ -102,6 +102,88 @@ impl AuthorizedProject {
             permission_sources: self.sources.clone(),
         }
     }
+}
+
+async fn workspace_role(
+    mysql: &impl Mysql,
+    workspace: Option<i64>,
+    actor: i32,
+) -> brz_mysql::MysqlResult<Option<String>> {
+    use super::members;
+    let Some(row) = members::workspace_kind(mysql, workspace).await? else {
+        return Ok(None);
+    };
+    if !row.is_active || row.kind != "CollaborationWorkspace" {
+        return Ok(None);
+    }
+    if row.user_id == actor {
+        return Ok(Some("Owner".into()));
+    }
+    Ok(
+        members::approved_membership(mysql, "Workspace", row.id, actor)
+            .await?
+            .map(|m| members::collaboration_role(&m.role).to_owned()),
+    )
+}
+
+/// The committed entity is refreshed separately from the caller's current
+/// access. A permission revoked during the write must not leak the response.
+pub(super) async fn updated_project_response(
+    mysql: &impl Mysql,
+    id: i64,
+    actor: i32,
+    name: &str,
+    project: ProjectListRow,
+) -> brz_mysql::MysqlResult<Option<CollaborativeProject>> {
+    use super::{members, read};
+    let Some(row): Option<MysqlRow> = mysql
+        .fetch_optional(super::project_access_point_statement(actor, id), ())
+        .await?
+    else {
+        return Ok(None);
+    };
+    let priority: i64 = row.get_required("anon_3_priority")?;
+    let Some(role) = role_for_priority(priority) else {
+        return Ok(None);
+    };
+    let workspace: Option<i64> = row.get("anon_1")?;
+    let inherited = workspace_role(mysql, workspace, actor).await?;
+    let direct = members::approved_membership(mysql, "CloudProject", id, actor).await?;
+    let mut sources = Vec::new();
+    let mode = project
+        .metadata
+        .as_ref()
+        .and_then(|m| m.0.value.as_ref())
+        .map_or("inherit", |m| m.membership_mode());
+    if let (Some(parent), Some(grant)) = (workspace, inherited.as_deref())
+        && (mode == "inherit" || members::has_permission(grant, "Maintainer"))
+    {
+        sources.push(json!({"type":"workspace","workspace_id":parent.to_string(),"role":members::collaboration_role(grant)}));
+    }
+    if let Some(grant) = direct {
+        sources.push(json!({"type":"direct","role":members::collaboration_role(&grant.role)}));
+    }
+    if sources.is_empty() {
+        sources.push(json!({"type":"public","role":"Viewer"}));
+    }
+    let ids = std::slice::from_ref(&project.id);
+    let contexts = read::parent_contexts(mysql, ids).await?;
+    let grants = read::all_user_grant_roles(mysql, ids).await?;
+    let Some(parent) = contexts.get(&project.id) else {
+        return Ok(None);
+    };
+    Ok(Some(CollaborativeProject {
+        project: super::response::project_response(
+            &project,
+            actor,
+            name,
+            role,
+            grants.get(&project.id).map(String::as_str),
+            Some(parent),
+        ),
+        workspace_access_role: workspace_role(mysql, workspace, actor).await?,
+        permission_sources: sources,
+    }))
 }
 
 pub async fn authorized_projects<M: Mysql>(
@@ -122,6 +204,23 @@ pub async fn authorized_projects_on(
     let rows: Vec<MysqlRow> = query
         .fetch_all(access_sql(user_id, project_id, workspace_id), ())
         .await?;
+    project_access_rows(rows)
+}
+
+pub(super) async fn authorized_project_on(
+    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    user_id: i32,
+    project_id: i64,
+) -> Result<Option<AuthorizedProject>, brz_mysql::MysqlError> {
+    let rows = query
+        .fetch_all(access_sql_for_project_ids(user_id, &[project_id]), ())
+        .await?;
+    Ok(project_access_rows(rows)?.into_iter().next())
+}
+
+fn project_access_rows(
+    rows: Vec<MysqlRow>,
+) -> Result<Vec<AuthorizedProject>, brz_mysql::MysqlError> {
     rows.into_iter()
         .map(|row| {
             let workspace_id: i64 = row.get_required("workspace_id")?;
@@ -213,7 +312,7 @@ mod tests {
                 project_key: Some("CP".to_owned()),
                 name: Some("Restricted project".to_owned()),
                 description: None,
-                created_by_user_id: 7,
+                created_by_user_id: Some(7),
                 status: "active".to_owned(),
                 version: 1,
                 created_at: None,
@@ -267,13 +366,37 @@ mod tests {
     }
 
     #[test]
+    fn refreshed_project_emits_current_permissions_and_one_membership_mode() {
+        let sources = vec![
+            json!({"type":"workspace","workspace_id":"42","role":"Maintainer"}),
+            json!({"type":"direct","role":"Developer"}),
+        ];
+        let mut access = restricted_project_access(1, Some(0), sources.clone());
+        access.project.name = Some("Renamed".to_owned());
+        access.project.version = 8;
+        access.public = true;
+        // A Value projection silently loses duplicate keys from flattened
+        // structs. Check the serialized response before decoding it.
+        let raw = serde_json::to_string(&access.response(7, "current")).unwrap();
+        assert_eq!(raw.matches(r#""membership_mode":"#).count(), 1);
+        let body: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(body["name"], "Renamed");
+        assert_eq!(body["version"], 8);
+        assert_eq!(body["membership_mode"], "restricted");
+        assert_eq!(body["workspace_access_role"], "Owner");
+        assert_eq!(body["access_role"], "Maintainer");
+        assert_eq!(body["permission_sources"], Value::Array(sources));
+        assert_eq!(body["public_access"], json!({"role":"Viewer"}));
+    }
+
+    #[test]
     fn cp04_cp07_cp20_guest_response_keeps_parent_navigation_without_space_authority() {
         let mut access = restricted_project_access(
             2,
             None,
             vec![json!({"type": "direct", "role": "Developer"})],
         );
-        access.project.created_by_user_id = 8;
+        access.project.created_by_user_id = Some(8);
         access.public = true;
         let body = serde_json::to_value(access.response(7, "guest")).unwrap();
         assert_eq!(body["access_role"], "Developer");

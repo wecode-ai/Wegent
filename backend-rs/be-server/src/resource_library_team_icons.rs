@@ -209,26 +209,11 @@ fn validation_error(value: &str) -> FastApiError {
 mod tests {
     use super::*;
 
-    /// The cutover is real only when the route table selects the pattern the
-    /// handler registers. `config/routes.toml` lists
-    /// `/api/resource-library/assets/team-icons/:asset_id`.
     #[test]
-    fn route_table_selects_the_registered_team_icon_handler() {
+    fn registered_team_icon_handler() {
         const PATH: &str = "/api/resource-library/assets/team-icons/:asset_id";
         // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
         const GET: u16 = 1 << 1;
-
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let config = crate::hybrid::load_routes_config(&path).expect("routes file loads");
-        let table = crate::RouteTable::compile(config).expect("routes compile");
-        assert!(table.matches(
-            &http::Method::GET,
-            "/api/resource-library/assets/team-icons/1161376"
-        ));
-        assert!(!table.matches(
-            &http::Method::POST,
-            "/api/resource-library/assets/team-icons/1161376"
-        ));
 
         let registered =
             brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>

@@ -5,11 +5,14 @@
 
 import logging
 from time import perf_counter
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
+from app.core.async_utils import run_in_threadpool_with_cleanup
 from app.core.security import (
     get_current_user_jwt_apikey_tasktoken,
     get_personal_resource_user,
@@ -50,6 +53,7 @@ from app.services.cloud_projects.responses import (
 )
 from app.services.cloud_projects.responses import project_response as _project_response
 from app.services.cloud_projects.service import cloud_project_service
+from app.services.workspaces.agent_market import list_agent_market
 from app.services.workspaces.service import workspace_service
 from shared.telemetry.decorators import trace_sync
 
@@ -86,10 +90,23 @@ def _response(
     )
 
 
-@resources_router.get(
-    "", response_model=PersonalResourcesResponse, response_model_exclude_unset=True
+@standalone_route(
+    resources_router.get(
+        "", response_model=PersonalResourcesResponse, response_model_exclude_unset=True
+    )
 )
 async def list_personal_resources(
+    project_id: str | None = Query(
+        None, description="Restrict the resource picker to this project."
+    ),
+    group_id: int | None = Query(
+        None, gt=0, le=2**63 - 1, description="Include the selected group's roster."
+    ),
+    catalog: Literal["agents", "groups"] | None = Query(
+        None,
+        description="Request only the authorized entries for a collaboration picker.",
+    ),
+    include_activity: bool = Query(False),
     include_readiness: bool = Query(
         True,
         description=(
@@ -100,7 +117,23 @@ async def list_personal_resources(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_personal_resource_user),
 ) -> PersonalResourcesResponse:
-    """Discover owned resources, resolving execution readiness only on request."""
+    """Discover the Agent market or personal resources in the current user scope."""
+    if catalog == "groups":
+        groups = await run_in_threadpool_with_cleanup(
+            workspace_service.list_issue_groups,
+            db,
+            current_user.id,
+            project_id,
+            group_id,
+        )
+        return PersonalResourcesResponse(
+            agents=[], execution_environments=[], collaboration_groups=groups
+        )
+    if catalog == "agents":
+        agents = await run_in_threadpool_with_cleanup(
+            list_agent_market, db, current_user.id, project_id, include_activity
+        )
+        return PersonalResourcesResponse(agents=agents, execution_environments=[])
     return PersonalResourcesResponse.model_validate(
         await workspace_service.list_personal_resources(
             db, current_user.id, include_readiness=include_readiness
@@ -108,7 +141,11 @@ async def list_personal_resources(
     )
 
 
-@router.post("", response_model=WorkspaceResponse, status_code=status.HTTP_201_CREATED)
+@standalone_route(
+    router.post(
+        "", response_model=WorkspaceResponse, status_code=status.HTTP_201_CREATED
+    )
+)
 @trace_sync(span_name="workspaces.create", tracer_name="backend.workspaces")
 def create_workspace(
     values: WorkspaceCreate,
@@ -134,7 +171,7 @@ def create_workspace(
     return response
 
 
-@router.get("/{workspace_id}", response_model=WorkspaceResponse)
+@standalone_route(router.get("/{workspace_id}", response_model=WorkspaceResponse))
 def get_workspace(
     workspace_id: int,
     db: Session = Depends(get_db),
@@ -182,9 +219,11 @@ def archive_workspace(
     workspace_service.archive(db, workspace_id, current_user.id, version)
 
 
-@router.get(
-    "/{workspace_id}/members",
-    response_model=WorkspaceMemberListResponse,
+@standalone_route(
+    router.get(
+        "/{workspace_id}/members",
+        response_model=WorkspaceMemberListResponse,
+    )
 )
 def list_workspace_members(
     workspace_id: int,
@@ -201,10 +240,12 @@ def list_workspace_members(
     )
 
 
-@router.post(
-    "/{workspace_id}/members",
-    response_model=WorkspaceMemberResponse,
-    status_code=status.HTTP_201_CREATED,
+@standalone_route(
+    router.post(
+        "/{workspace_id}/members",
+        response_model=WorkspaceMemberResponse,
+        status_code=status.HTTP_201_CREATED,
+    )
 )
 def add_workspace_member(
     workspace_id: int,
@@ -252,9 +293,11 @@ def remove_workspace_member(
     workspace_service.remove_member(db, workspace_id, member_user_id, current_user.id)
 
 
-@router.get(
-    "/{workspace_id}/agents",
-    response_model=WorkspaceAgentListResponse,
+@standalone_route(
+    router.get(
+        "/{workspace_id}/agents",
+        response_model=WorkspaceAgentListResponse,
+    )
 )
 def list_workspace_agents(
     workspace_id: int,
@@ -272,10 +315,12 @@ def list_workspace_agents(
     )
 
 
-@router.post(
-    "/{workspace_id}/agents",
-    response_model=WorkspaceAgentResponse,
-    status_code=status.HTTP_201_CREATED,
+@standalone_route(
+    router.post(
+        "/{workspace_id}/agents",
+        response_model=WorkspaceAgentResponse,
+        status_code=status.HTTP_201_CREATED,
+    )
 )
 def add_workspace_agent(
     workspace_id: int,
@@ -288,9 +333,11 @@ def add_workspace_agent(
     )
 
 
-@router.delete(
-    "/{workspace_id}/agents/{team_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
+@standalone_route(
+    router.delete(
+        "/{workspace_id}/agents/{team_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+    )
 )
 def remove_workspace_agent(
     workspace_id: int,
@@ -301,9 +348,11 @@ def remove_workspace_agent(
     workspace_service.remove_agent(db, workspace_id, team_id, current_user.id)
 
 
-@router.get(
-    "/{workspace_id}/collaboration-groups",
-    response_model=CollaborationGroupListResponse,
+@standalone_route(
+    router.get(
+        "/{workspace_id}/collaboration-groups",
+        response_model=CollaborationGroupListResponse,
+    )
 )
 def list_workspace_collaboration_groups(
     workspace_id: int,
@@ -371,9 +420,11 @@ def remove_workspace_collaboration_group(
     )
 
 
-@router.get(
-    "/{workspace_id}/execution-environments",
-    response_model=WorkspaceExecutionEnvironmentListResponse,
+@standalone_route(
+    router.get(
+        "/{workspace_id}/execution-environments",
+        response_model=WorkspaceExecutionEnvironmentListResponse,
+    )
 )
 async def list_workspace_execution_environments(
     workspace_id: int,
@@ -476,7 +527,7 @@ def create_workspace_project(
     return _project_response(db, project, current_user)
 
 
-@resources_router.get("/execution-environments")
+@standalone_route(resources_router.get("/execution-environments"))
 async def list_runner_catalog(
     project_id: str | None = None,
     device_id: str | None = None,

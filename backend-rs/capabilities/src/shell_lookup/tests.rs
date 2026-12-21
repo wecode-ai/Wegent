@@ -21,9 +21,9 @@ fn shell(id: i64, owner: i64, namespace: &str) -> Row {
 
 fn scoped(owner: i64, name: &str, namespace: &str, kind: Row) -> Row {
     let mut row = vec![
-        ("requested_owner_id", Value::I64(owner)),
-        ("requested_name", text(name)),
-        ("requested_namespace", text(namespace)),
+        ("anon_1_owner_id", Value::I64(owner)),
+        ("anon_1_name", text(name)),
+        ("anon_1_namespace", text(namespace)),
     ];
     row.extend(kind);
     row
@@ -117,11 +117,8 @@ async fn many_owners_share_one_public_lookup_in_three_queries() {
         }
         let queries = fixture.queries();
         assert_eq!(queries.len(), 3, "{queries:#?}");
-        assert_eq!(
-            queries[0].matches("SELECT ? AS owner_id").count(),
-            count as usize
-        );
-        assert_eq!(queries[2].matches("SELECT ? AS name").count(), 1);
+        assert_eq!(queries[0].matches(" AS owner_id, ").count(), count as usize);
+        assert_eq!(queries[2].matches("SELECT 'CODE-GO' AS name").count(), 1);
     }
 }
 
@@ -142,7 +139,7 @@ async fn private_and_user_references_do_not_cross_owner_boundaries() {
         assert!(is_reference(sql));
         assert_reference_policy(sql);
         // Only the unresolved owner's user target is queried.
-        assert!(sql.contains("resource_members.entity_id IN (?)"));
+        assert!(sql.contains("resource_members.entity_id IN ('13')"));
         result(
             referenced("user", "13", shell(3, 99, "source")),
             vec![
@@ -207,7 +204,7 @@ async fn namespace_references_share_scope_but_match_source_names_exactly() {
             );
         }
         if is_namespace_target(sql) {
-            assert_eq!(sql.matches("SELECT ? AS name").count(), 1);
+            assert_eq!(sql.matches("SELECT 'target' AS name").count(), 1);
             let row = vec![
                 ("requested_namespace", text("target")),
                 ("namespace_id", Value::I64(20)),
@@ -216,7 +213,7 @@ async fn namespace_references_share_scope_but_match_source_names_exactly() {
         }
         if is_reference(sql) {
             assert_reference_policy(sql);
-            assert!(sql.contains("resource_members.entity_id IN (?)"));
+            assert!(sql.contains("resource_members.entity_id IN ('20')"));
             return result(
                 referenced("namespace", "20", shell(2, 99, "source")),
                 vec![
@@ -274,7 +271,7 @@ async fn group_rows_are_shared_only_after_each_owners_authorization() {
                         authorized,
                         "unauthorized users must not trigger a group read"
                     );
-                    assert_eq!(sql.matches("SELECT ? AS owner_id").count(), 1);
+                    assert_eq!(sql.matches(" AS owner_id, ").count(), 1);
                 }
                 return result(
                     scoped(0, "CODE-GO", "target", shell(3, 99, "target")),
@@ -313,16 +310,17 @@ async fn group_rows_are_shared_only_after_each_owners_authorization() {
                     vec![public("CODE-GO", shell(90, 0, "default"))],
                 );
             }
-            if !authorized {
-                return no_membership(sql);
-            }
             if sql.starts_with("SELECT namespace.name AS namespace_name") {
                 let row = vec![("namespace_name", text("target"))];
                 return result(row.clone(), vec![row]);
             }
-            if sql.contains("AS resource_id,") {
-                let row = vec![("resource_id", Value::I64(20)), ("role", text("Developer"))];
-                return result(row.clone(), vec![row]);
+            if !authorized {
+                return no_membership(sql);
+            }
+            if sql.contains("FROM resource_members") {
+                let (row, _) = no_membership(sql);
+                let direct = sql.contains("resource_members.entity_type = 'user'");
+                return result(row.clone(), if direct { vec![row] } else { vec![] });
             }
             if sql.contains("FROM namespace") {
                 let row = vec![
@@ -361,7 +359,10 @@ async fn group_rows_are_shared_only_after_each_owners_authorization() {
         assert_eq!(
             queries
                 .iter()
-                .filter(|sql| sql.contains("AS resource_id,"))
+                .filter(
+                    |sql| sql.contains("resource_members.resource_type = 'Namespace'")
+                        && sql.contains("resource_members.entity_type = 'user'")
+                )
                 .count(),
             2
         );
@@ -379,4 +380,56 @@ async fn empty_shell_batch_does_not_query_mysql() {
             .is_empty()
     );
     assert!(fixture.queries().is_empty());
+}
+
+#[tokio::test]
+async fn default_readiness_checks_the_owner_then_exact_references_before_public() {
+    let fixture = MysqlRows::start_results(|sql| {
+        if is_reference(sql) {
+            assert_reference_policy(sql);
+            assert!(sql.contains(
+                "resource_members.entity_type = 'user' AND resource_members.entity_id IN ('7')"
+            ));
+            let other = referenced("user", "7", shell(3, 11, "source"));
+            return result(other.clone(), vec![other]);
+        }
+        assert!(sql.contains("SELECT 'CODE-GO' AS name"));
+        assert!(sql.contains("kinds.namespace = 'default'"));
+        let row = public("CODE-GO", shell(5, 0, "default"));
+        if sql.contains("kinds.user_id = 7") {
+            return result(row, vec![]);
+        }
+        assert!(sql.contains("kinds.user_id = 0"));
+        result(row.clone(), vec![row])
+    })
+    .await;
+    let resolved = resolve_default_shell(&fixture.mysql, 7, "CODE-GO")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolved.id, 5);
+    let queries = fixture.queries();
+    assert_eq!(queries.len(), 3);
+    assert!(queries[0].contains("kinds.user_id = 7"));
+    assert!(is_reference(&queries[1]));
+    assert!(queries[2].contains("kinds.user_id = 0"));
+}
+
+#[tokio::test]
+async fn scoped_batch_uses_labeled_text_relation_and_owner_join() {
+    let fixture = MysqlRows::start_results(|sql| {
+        assert!(sql.starts_with("SELECT anon_1.owner_id AS anon_1_owner_id, anon_1.name AS anon_1_name, anon_1.namespace AS anon_1_namespace, "));
+        assert!(sql.contains("AND kinds.namespace = anon_1.namespace AND kinds.user_id = anon_1.owner_id"));
+        assert!(sql.contains("WHERE kinds.kind = 'Shell' AND kinds.is_active IS true"));
+        let row=scoped(0, "test", "default", shell(1,0,"default"));
+        (row.clone(),vec![row])
+    }).await;
+    let refs: Vec<_> = (0..129).map(|n| key(n, "a'b", "default")).collect();
+    let result = scoped_shells(&fixture.mysql, &refs, true).await.unwrap();
+    assert_eq!(result.len(), 1);
+    let sql = fixture.queries();
+    assert_eq!(sql.len(), 2);
+    assert!(sql[0].contains(r"SELECT 0 AS owner_id, 'a\'b' AS name, 'default' AS namespace"));
+    assert_eq!(sql[0].matches(" UNION ALL ").count(), 127);
+    assert!(!sql[1].contains(" UNION ALL "));
 }

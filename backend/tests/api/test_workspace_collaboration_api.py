@@ -36,6 +36,8 @@ from app.services.workspaces.responses import list_workspace_responses
 from tests.service_results import service_result
 from tests.utils.collaboration import authorize_project_agent
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 @pytest.fixture(autouse=True)
 def device_online_infos(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
@@ -534,6 +536,19 @@ def test_workspace_collaboration_group_supports_human_or_agent_leader(
     )
     assert create_response.status_code == 201
     group = create_response.json()
+    directory = test_client.get(
+        "/api/v1/resources?catalog=groups", headers=_auth(test_token)
+    )
+    assert directory.status_code == 200, directory.text
+    assert any(
+        item["id"] == group["id"] and item["leader"] == group["leader"]
+        for item in directory.json()["collaboration_groups"]
+    )
+    assert all(
+        not {"instructions", "members", "stages", "execution_requirements"}
+        & item.keys()
+        for item in directory.json()["collaboration_groups"]
+    )
     assert group["personal_team_managed"] is False
     assert group["owner_type"] == "workspace"
     assert group["owner_id"] == str(workspace["id"])
@@ -598,6 +613,26 @@ def test_workspace_collaboration_group_supports_human_or_agent_leader(
     project_group = project_group_response.json()
     assert project_group["owner_type"] == "project"
     assert project_group["owner_id"] == str(project["id"])
+    picker = f"/api/v1/resources?catalog=groups&project_id={project['id']}"
+    candidates = test_client.get(picker, headers=_auth(test_token))
+    assert candidates.status_code == 200, candidates.text
+    items = candidates.json()["collaboration_groups"]
+    assert sorted(item["id"] for item in items) == sorted(
+        [group["id"], project_group["id"]]
+    )
+    assert all("members" not in item for item in items)
+    roster = test_client.get(
+        f"{picker}&group_id={project_group['id']}", headers=_auth(test_token)
+    )
+    assert roster.status_code == 200, roster.text
+    [selection] = roster.json()["collaboration_groups"]
+    assert selection["members"] == project_group["members"]
+    assert "instructions" not in selection
+    independent = test_client.get(
+        f"/api/v1/resources?catalog=groups&group_id={project_group['id']}",
+        headers=_auth(test_token),
+    )
+    assert independent.json()["collaboration_groups"] == []
 
     from app.services.auth.task_token import create_task_token
 

@@ -1,23 +1,34 @@
-import type { QuickPhrase, QuickPhraseEntry } from '@wegent/chat-core/composer-quick-phrases'
-import { File, FileText, MessageSquareText, Settings } from 'lucide-react'
+import type {
+  QuickPhrase,
+  QuickPhraseEntry,
+  QuickPhraseGroup,
+} from '@wegent/chat-core/composer-quick-phrases'
+import { File, FileText, ListOrdered, MessageSquareText, Settings } from 'lucide-react'
 import { useState } from 'react'
 import { composerIconActionDensity } from '../controls/recipes'
-import { SearchableSelect } from '../controls/SearchableSelect'
+import { SearchableSelect, type SearchableSelectAction } from '../controls/SearchableSelect'
 import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
 
-export interface QuickPhraseMenuProps<Phrase extends QuickPhraseEntry = QuickPhrase> {
+export interface MessageSequenceMenu {
+  hasDraft: boolean
+  onOpen?(): void
+  onSelectGroup(group: QuickPhraseGroup): void
+}
+
+export interface QuickPhraseMenuProps {
   translate: CollaborationTranslate
-  globalPhrases: Phrase[]
+  globalPhrases: QuickPhraseEntry[]
   attachmentUrl?: (path: string) => string | undefined
-  onRemoveStash?: (phrase: Phrase) => Promise<void>
+  onRemoveStash?: (phrase: QuickPhraseEntry) => Promise<void>
   onClearStash?: () => Promise<void>
   onManage?: () => void
   disabled?: boolean
   compact?: boolean
-  projectPhrases?: Phrase[]
-  onSelect: (phrase: Phrase) => void
-  showMessageGroups?: boolean
+  testId?: string
+  projectPhrases?: QuickPhrase[]
+  onSelect: (phrase: QuickPhrase) => void
+  messageSequence?: MessageSequenceMenu
 }
 
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif'])
@@ -94,7 +105,7 @@ function StashPreview({
   )
 }
 
-export function QuickPhraseMenu<Phrase extends QuickPhraseEntry>({
+export function QuickPhraseMenu({
   translate: t,
   globalPhrases,
   attachmentUrl,
@@ -103,16 +114,17 @@ export function QuickPhraseMenu<Phrase extends QuickPhraseEntry>({
   onManage,
   disabled,
   compact,
+  testId = 'quick-phrase-button',
   projectPhrases = [],
   onSelect,
-  showMessageGroups = false,
-}: QuickPhraseMenuProps<Phrase>) {
+  messageSequence,
+}: QuickPhraseMenuProps) {
   const [open, setOpen] = useState(false)
-  const [previewedStash, setPreviewedStash] = useState<Phrase | null>(null)
+  const [previewedStash, setPreviewedStash] = useState<QuickPhraseEntry | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionPending, setActionPending] = useState(false)
   const visibleGlobalPhrases = open
-    ? showMessageGroups
+    ? messageSequence
       ? globalPhrases
       : globalPhrases.filter(phrase => !phrase.steps)
     : []
@@ -152,6 +164,25 @@ export function QuickPhraseMenu<Phrase extends QuickPhraseEntry>({
       setActionPending(false)
     }
   }
+  const actions: SearchableSelectAction[] = []
+  if (messageSequence?.onOpen) {
+    actions.push({
+      testId: 'composer-message-sequence',
+      label: messageSequence.hasDraft
+        ? t('workbench.message_sequence_resume', '继续编辑消息组…')
+        : t('workbench.message_sequence_open', '按顺序发送…'),
+      icon: <ListOrdered aria-hidden="true" className="h-4 w-4" />,
+      onSelect: messageSequence.onOpen,
+    })
+  }
+  if (onManage) {
+    actions.push({
+      testId: 'manage-quick-phrases-button',
+      label: t('workbench.quick_phrases_manage', '管理快捷短语…'),
+      icon: <Settings aria-hidden="true" className="h-4 w-4" />,
+      onSelect: onManage,
+    })
+  }
   return (
     <SearchableSelect
       density="dense"
@@ -165,7 +196,7 @@ export function QuickPhraseMenu<Phrase extends QuickPhraseEntry>({
         if (!next) setPreviewedStash(null)
       }}
       autoHighlight="always"
-      testId="quick-phrase-button"
+      testId={testId}
       menuTestId="quick-phrase-menu"
       searchTestId="quick-phrase-search-input"
       accessibleLabel={t('workbench.quick_phrases', '快捷短语')}
@@ -210,7 +241,8 @@ export function QuickPhraseMenu<Phrase extends QuickPhraseEntry>({
       }}
       onChange={value => {
         const phrase = entries.find(entry => entry.value === value)?.phrase
-        if (phrase) onSelect(phrase)
+        if (phrase?.steps) messageSequence?.onSelectGroup(phrase)
+        else if (phrase) onSelect(phrase)
         setOpen(false)
       }}
       searchStatus={
@@ -254,18 +286,7 @@ export function QuickPhraseMenu<Phrase extends QuickPhraseEntry>({
           </div>
         ) : undefined
       }
-      actions={
-        onManage
-          ? [
-              {
-                testId: 'manage-quick-phrases-button',
-                label: t('workbench.quick_phrases_manage', '管理快捷短语…'),
-                icon: <Settings aria-hidden="true" className="h-4 w-4" />,
-                onSelect: onManage,
-              },
-            ]
-          : []
-      }
+      actions={actions}
     />
   )
 }

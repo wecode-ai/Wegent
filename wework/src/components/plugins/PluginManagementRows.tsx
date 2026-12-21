@@ -10,6 +10,7 @@ import type { PluginDistribution } from './pluginDistribution'
 import { buildInstalledPluginSubtitle } from './pluginManagementSubtitle'
 import { PluginSourceAvatar } from './PluginSourceAvatar'
 import { isBundledInstalledPlugin } from './pluginSourcePresentation'
+import { Tooltip } from '@/components/ui/tooltip'
 
 export interface InstalledPluginItem {
   id: string | number
@@ -112,13 +113,14 @@ export function InstalledPluginRow({
       <div className="min-w-0">
         <strong className="block truncate text-base font-medium leading-5 text-text-primary">
           {plugin.name}
-          <span
-            data-testid={`installed-plugin-origin-${plugin.id}`}
-            title={plugin.sourceLabel}
-            className={`plugin-management-pill ${distributionPillClass[plugin.distribution]}`}
-          >
-            {distributionLabel}
-          </span>
+          <Tooltip label={plugin.sourceLabel ?? ''} onlyWhenTruncated="not-full">
+            <span
+              data-testid={`installed-plugin-origin-${plugin.id}`}
+              className={`plugin-management-pill ${distributionPillClass[plugin.distribution]}`}
+            >
+              {distributionLabel}
+            </span>
+          </Tooltip>
           {plugin.updateAvailable && !availableUpdate && (
             <span className="plugin-management-pill plugin-management-pill-official">
               {t('workbench.plugins_update_available', '可更新')}
@@ -146,14 +148,15 @@ export function InstalledPluginRow({
           </small>
         )}
         {needsRecovery && (
-          <small
-            role="status"
-            data-testid={`installed-plugin-recovery-${plugin.id}`}
-            title={recoveryError}
-            className="block truncate text-sm leading-5 text-text-secondary"
-          >
-            {t('workbench.plugins_runtime_recovery_required')}
-          </small>
+          <Tooltip label={recoveryError ?? ''} onlyWhenTruncated="not-full">
+            <small
+              role="status"
+              data-testid={`installed-plugin-recovery-${plugin.id}`}
+              className="block truncate text-sm leading-5 text-text-secondary"
+            >
+              {t('workbench.plugins_runtime_recovery_required')}
+            </small>
+          </Tooltip>
         )}
       </div>
     </>
@@ -207,7 +210,6 @@ export function InstalledPluginRow({
             variant="unstyled"
             type="button"
             aria-label={`${t('workbench.plugins_try_now', '立即对话')} ${plugin.name}`}
-            title={t('workbench.plugins_try_now', '立即对话')}
             data-testid={`installed-plugin-try-${plugin.id}`}
             className="flex h-[30px] w-[30px] items-center justify-center rounded-lg text-text-secondary transition-colors hover:bg-muted hover:text-text-primary"
             onClick={onTry}
@@ -216,13 +218,14 @@ export function InstalledPluginRow({
           </ControlButton>
         ) : null}
         {!isUninstalling && !shareRecipient && (
-          <Switch
-            checked={plugin.enabled}
-            aria-label={`${toggleLabel} ${plugin.name}`}
-            title={toggleLabel}
-            data-testid={`installed-plugin-toggle-${plugin.id}`}
-            onCheckedChange={onToggle}
-          />
+          <Tooltip label={toggleLabel ?? ''} onlyWhenTruncated="not-full">
+            <Switch
+              checked={plugin.enabled}
+              aria-label={`${toggleLabel} ${plugin.name}`}
+              data-testid={`installed-plugin-toggle-${plugin.id}`}
+              onCheckedChange={onToggle}
+            />
+          </Tooltip>
         )}
         {!isUninstalling && (
           <ActionMenu

@@ -7,7 +7,7 @@ use crate::{auth::AppAuthenticator, models_unified, state::AppState};
 use anyhow::{Context as _, Result};
 use std::sync::Arc;
 
-struct RedisDevicePresence(Option<brz_redis::RedisService>);
+struct RedisDevicePresence(Arc<wegent_runtime_work::RuntimeWorkState>);
 
 impl RedisDevicePresence {
     async fn read_online_info<T: serde::de::DeserializeOwned>(
@@ -18,12 +18,22 @@ impl RedisDevicePresence {
             .iter()
             .map(|(owner, device)| crate::devices::online_key(i64::from(*owner), device))
             .collect();
-        crate::devices::cache_manager_mget(self.0.as_ref(), keys).await
+        crate::devices::cache_manager_mget(self.0.devices.redis.as_ref(), keys).await
     }
 }
 
 #[async_trait::async_trait]
 impl wegent_workspaces::DevicePresence for RedisDevicePresence {
+    async fn refresh_catalog(&self, owner: i32, route: &str) -> Result<serde_json::Value, String> {
+        wegent_runtime_work::runner_catalog(&self.0, i64::from(owner), route)
+            .await
+            .map_err(|e| match e {
+                wegent_runtime_work::CallFailure::Rpc(e) => e.code,
+                wegent_runtime_work::CallFailure::Internal => {
+                    "runner_catalog_refresh_failed".into()
+                }
+            })
+    }
     async fn online_info(&self, devices: &[(i32, String)]) -> Vec<Option<serde_json::Value>> {
         self.read_online_info(devices).await
     }
@@ -40,12 +50,62 @@ impl wegent_project_coordination::DevicePresence for RedisDevicePresence {
     }
 }
 
+/// `require_cloud_project_role` + `project_environment_ids` for the
+/// `?project_id=` runner-catalog branch, resolved on the request transaction.
+struct ProjectEnvironmentAccess;
+
+#[async_trait::async_trait]
+impl wegent_workspaces::ProjectEnvironments for ProjectEnvironmentAccess {
+    async fn readable_project_environment_ids(
+        &self,
+        transaction: &mut brz_mysql::MysqlTransactionService,
+        user_id: i32,
+        project_id: &str,
+    ) -> Result<Option<std::collections::HashSet<i64>>, brz_mysql::MysqlError> {
+        let mut query = &mut *transaction;
+        wegent_project_coordination::cloud_projects::environment_authorization::readable_project_environment_ids(
+            &mut query,
+            user_id,
+            project_id,
+        )
+        .await
+    }
+}
+
 struct ResponseCommands {
+    runtime_work: Arc<wegent_runtime_work::RuntimeWorkState>,
     app: Arc<AppState>,
     task_mutations: Arc<wegent_task_mutations::TaskMutationsState>,
 }
 
 impl wegent_responses_api::ResponseCommands for ResponseCommands {
+    fn cancel_device(
+        &self,
+        user_id: i64,
+        task_id: i64,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), wegent_http_compat::FastApiError>> {
+        Box::pin(async move {
+            wegent_task_mutations::cancel_task(&self.task_mutations, user_id, task_id)
+                .await
+                .map(|_| ())
+        })
+    }
+
+    fn cancel_native<'a>(
+        &'a self,
+        user_id: i32,
+        identifier: &'a str,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<serde_json::Value, wegent_http_compat::FastApiError>,
+    > {
+        Box::pin(wegent_runtime_work::cancel_native_response(
+            &self.runtime_work,
+            user_id,
+            identifier,
+        ))
+    }
+
     fn create<'a>(
         &'a self,
         request: wegent_responses_api::CreateRequest<'a>,
@@ -108,18 +168,19 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
     .await
     .context("failed to connect models-unified dependencies")?;
 
-    // `POST /api/runtime-work/llm-responses-proxy/{responses,messages}` forwards
-    // every `x-wegent-upstream-header-*` header, which the function API's
-    // named-header parameters cannot express; it is therefore a hand-written
-    // handler merged into the same router.
-    let llm_responses_proxy =
-        crate::llm_proxy::LlmResponsesProxyRoute::new(Arc::new(crate::llm_proxy::LlmProxyState {
+    let llm_responses_proxy = crate::llm_proxy::routes(
+        Arc::new(crate::llm_proxy::LlmProxyState {
+            check_issue_grant: crate::personal_issues::agent_runs::check_issue_grant,
+            project_model_grant_sql:
+                crate::loop_item_executions::agent_offer::project_model_grant_sql(),
             mysql: app.mysql.clone(),
             redis: app.redis.clone(),
             entity_resolvers: app.entity_resolvers.clone(),
             llm_proxy_credentials: Arc::clone(&app.llm_proxy_credentials),
-        }))
-        .context("failed to initialize the LLM proxy transport")?;
+        }),
+        AppAuthenticator::new(app.authentication_services()),
+    )
+    .context("failed to initialize the LLM proxy routes")?;
 
     let sites = Arc::clone(&app.sites);
     let device_artifacts = Arc::new(wegent_device_artifacts::DeviceArtifactState {
@@ -141,19 +202,8 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
         llm_proxy_credentials: Arc::clone(&app.llm_proxy_credentials),
     });
     let web_content = Arc::new(wegent_web_content::WebContentState {
-        mysql: app.mysql.clone(),
         redis: app.redis.clone(),
-        entity_resolvers: app.entity_resolvers.clone(),
         url_metadata_http: app.url_metadata_http.clone(),
-    });
-    let knowledge_mcp = Arc::new(wegent_knowledge_mcp::KnowledgeMcpState {
-        mysql: app.mysql.clone(),
-        redis: app.redis.clone(),
-        auth: app.auth.clone(),
-        entity_resolvers: app.entity_resolvers.clone(),
-        attachment_http: app.attachment_http.clone(),
-        external_knowledge_auth: Arc::clone(&app.external_knowledge_auth),
-        document_download_policy: Arc::clone(&app.document_download_policy),
     });
     let smart_apps = Arc::new(wegent_smart_apps::SmartAppsState {
         mysql: app.mysql.clone(),
@@ -163,6 +213,8 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
         attachment_http: app.attachment_http.clone(),
     });
     let resource_readiness = Arc::new(wegent_resource_readiness::ResourceReadinessState {
+        activity: Default::default(),
+        runtime_task_scope: app.clone(),
         mysql: app.mysql.clone(),
         redis: app.redis.clone(),
         erp: Arc::clone(&app.erp),
@@ -183,7 +235,17 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
         erp: Arc::clone(&app.erp),
         entity_resolvers: app.entity_resolvers.clone(),
     });
+    let onboarding = Arc::new(wegent_onboarding::state::AppState {
+        mysql: app.mysql.clone(),
+        redis: app.redis.clone(),
+        entity_resolvers: app.entity_resolvers.clone(),
+        task_store: Arc::clone(&app.task_store),
+    });
     let users = Arc::new(wegent_backend_users::state::AppState {
+        onboarding: Arc::clone(&onboarding),
+        seed_tasks: Arc::clone(&app.seed_tasks),
+        device_notifier: app.clone(),
+        runtime_task_scope: app.clone(),
         mysql: app.mysql.clone(),
         auth: app.auth.clone(),
         user_profile: Arc::clone(&app.user_profile),
@@ -199,6 +261,7 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
         frontend_url: app.oidc_config.frontend_url.clone(),
     });
     let oidc = Arc::new(wegent_oidc::state::AppState {
+        users: Arc::clone(&users),
         mysql: app.mysql.clone(),
         redis: app.redis.clone(),
         auth: app.auth.clone(),
@@ -206,12 +269,7 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
         oidc: Arc::clone(&app.oidc),
         oidc_callback: Arc::clone(&app.oidc_callback),
         seed_tasks: Arc::clone(&app.seed_tasks),
-        onboarding: Arc::new(wegent_onboarding::state::AppState {
-            mysql: app.mysql.clone(),
-            redis: app.redis.clone(),
-            entity_resolvers: app.entity_resolvers.clone(),
-            task_store: Arc::clone(&app.task_store),
-        }),
+        onboarding,
     });
     let tasks = Arc::new(wegent_tasks::TasksState {
         mysql: app.mysql.clone(),
@@ -219,6 +277,7 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
         user_reader: Arc::clone(&app.user_reader),
     });
     let task_export = Arc::new(wegent_task_export_docx::TaskExportState {
+        attachment_http: app.attachment_http.clone(),
         mysql: app.mysql.clone(),
         task_store: Arc::clone(&app.task_store),
         auth: app.auth.clone(),
@@ -228,32 +287,40 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
         archive_http: app.attachment_http.clone(),
         jwt_key: app.auth.jwt_key.clone(),
     });
-    let device_presence = Arc::new(RedisDevicePresence(app.redis.clone()));
-    let workspaces = Arc::new(wegent_workspaces::WorkspaceState {
-        mysql: app.mysql.clone(),
-        device_presence: device_presence.clone(),
-    });
-    let mcp_providers = Arc::new(wegent_mcp_providers::ProviderState {
-        mysql: app.mysql.clone(),
-        mcp_providers: app.mcp_providers.clone(),
-    });
-    let teams = Arc::new(wegent_teams::TeamsState {
-        mysql: app.mysql.clone(),
-        redis: app.redis.clone(),
-        erp: Arc::clone(&app.erp),
-        entity_resolvers: app.entity_resolvers.clone(),
-        task_store: Arc::clone(&app.task_store),
-    });
     let devices = Arc::new(app.devices_state());
     let runtime_work = Arc::new(wegent_runtime_work::RuntimeWorkState {
+        compiler: Some(app.clone()),
         devices: Arc::clone(&devices),
         issue_http: app.attachment_http.clone(),
         auth: app.auth.clone(),
         proxy: Arc::new(crate::runtime_work::AccountProxy),
     });
-    let subscriptions = Arc::new(wegent_subscriptions::SubscriptionState {
+    let device_presence = Arc::new(RedisDevicePresence(runtime_work.clone()));
+    let mcp_providers = Arc::new(wegent_mcp_providers::ProviderState {
+        http: brz_http::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .connect_timeout(std::time::Duration::from_secs(30))
+            .read_timeout(std::time::Duration::from_secs(30))
+            .configure(|client| client.redirect(brz_http::reqwest::redirect::Policy::none()))
+            .build()?,
+        mysql: app.mysql.clone(),
+        mcp_providers: app.mcp_providers.clone(),
+    });
+    let teams = Arc::new(wegent_teams::TeamsState {
+        user_reader: Arc::clone(&app.user_reader),
+        bot_policies: Arc::new(crate::runner_cloud_models::RunnerCloudModels::new(&app)),
         mysql: app.mysql.clone(),
         redis: app.redis.clone(),
+        erp: Arc::clone(&app.erp),
+        entity_resolvers: app.entity_resolvers.clone(),
+        task_store: Arc::clone(&app.task_store),
+        user_profile: Arc::clone(&app.user_profile),
+    });
+    let subscriptions = Arc::new(wegent_subscriptions::SubscriptionState {
+        task_store: Arc::clone(&app.task_store),
+        mysql: app.mysql.clone(),
+        redis: app.redis.clone(),
+        socketio_redis: app.socketio_redis.clone(),
         auth: app.auth.clone(),
         workspace_repository: Arc::clone(&app.workspace_repository),
     });
@@ -263,16 +330,19 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
     });
     let task_views = Arc::new(crate::task_view_state::build(&app));
     let task_mutations = Arc::new(wegent_task_mutations::TaskMutationsState {
+        socketio_rpc: app.socketio_rpc.clone(),
+        cancelled_tasks: Arc::<AppState>::downgrade(&app),
         views: Arc::clone(&task_views),
         executor_manager: app.executor_manager.clone(),
         user_reader: Arc::clone(&app.user_reader),
     });
     let archive = Arc::new(wegent_workspace_archive::ArchiveState {
+        mysql: app.mysql.clone(),
         http: app.attachment_http.clone(),
         executor_manager: app.executor_manager.clone(),
         task_store: Arc::clone(&app.task_store),
     });
-    let attachments = Arc::new(crate::attachment_access::build_state(&app));
+    let attachments = Arc::new(crate::attachment_access::build_state(&app)?);
     let responses = Arc::new(wegent_responses_api::ResponsesState {
         mysql: app.mysql.clone(),
         redis: app.redis.clone(),
@@ -280,19 +350,38 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
         user_reader: Arc::clone(&app.user_reader),
         auth: app.auth.clone(),
         commands: Arc::new(ResponseCommands {
+            runtime_work: Arc::clone(&runtime_work),
             app: Arc::clone(&app),
             task_mutations: Arc::clone(&task_mutations),
         }),
     });
     let project = Arc::new(wegent_project_coordination::ProjectState {
+        workbench_events: Arc::new(crate::socketio::handlers::WorkbenchEvents(
+            app.socketio_redis.clone(),
+        )),
+        execution_cancellations: Arc::new(crate::background_jobs::robot::ProjectCancellations(
+            Arc::clone(&app),
+        )),
         mysql: app.mysql.clone(),
-        device_presence,
+        redis: app.redis.clone(),
+        device_presence: device_presence.clone(),
         attachment_http: app.attachment_http.clone(),
+        issue_page_cache: app.issue_page_cache.clone(),
         jwt_key: app.auth.jwt_key.clone(),
         user_reader: Arc::clone(&app.user_reader),
         team_group_roles: Arc::new(crate::project_group_roles::ProjectGroupRoles::new(&app)),
+        cloud_models: Arc::new(crate::runner_cloud_models::RunnerCloudModels::new(&app)),
     });
-    let knowledge = Arc::new(crate::knowledge_dispatch::build_state(&app));
+    // Project services hold the application through cancellation callbacks.
+    let _ = app.project_service.set(Arc::downgrade(&project));
+    let workspaces = Arc::new(wegent_workspaces::WorkspaceState {
+        project: Arc::clone(&project),
+        readiness: Arc::clone(&resource_readiness),
+        mysql: app.mysql.clone(),
+        device_presence: device_presence.clone(),
+        project_environments: Arc::new(ProjectEnvironmentAccess),
+        team_access: Arc::new(crate::workspace_team_access::WorkspaceTeamAccess::new(&app)),
+    });
     let chat_history = Arc::new(wegent_chat_history::ChatHistoryState {
         mysql: app.mysql.clone(),
         task_store: Arc::clone(&app.task_store),
@@ -300,9 +389,17 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
     let connectors = Arc::new(wegent_connector_apps::ConnectorState {
         tasks_table: app.task_store.table_templates().tasks,
         mysql: app.mysql.clone(),
+        redis: app.redis.clone(),
         auth: app.auth.clone(),
     });
     let resource_library = Arc::new(wegent_resource_library::ResourceLibraryState {
+        git_http: brz_http::Client::builder()
+            // Keep archive reads within the provider timeout, not the 400 ms SDK default.
+            .read_timeout(std::time::Duration::from_secs(120))
+            .configure(|client| client.redirect(brz_http::reqwest::redirect::Policy::none()))
+            .build()?,
+        user_reader: Arc::clone(&app.user_reader),
+        repository_tokens: Arc::clone(&app.repository_tokens),
         mysql: app.mysql.clone(),
         redis: app.redis.clone(),
         task_store: Arc::clone(&app.task_store),
@@ -319,8 +416,11 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
     let participation = Arc::new(app.participation_state());
     let incoming_hook_mysql = Arc::new(app.mysql.clone());
     let notification_mysql = app.mysql.clone();
+    let inbox_user_reader = Arc::clone(&app.user_reader);
     let skill_market = app.skill_market.clone();
-    let handler = brz_http_server::handlers!(state = app)
+    let attachment_http = app.attachment_http.clone();
+    let mysql = app.mysql.clone();
+    let handler = brz_http_server::handlers!(state = app, attachment_http, mysql)
         .map_err(|error| anyhow::anyhow!("API route registration failed: {error}"))?
         .merge(
             wegent_remote_workspace::routes(status_state, tree_state)
@@ -413,14 +513,13 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
             wegent_project_scheduler::routes(incoming_hook_mysql)
                 .context("failed to register project incoming hooks")?,
         )
-        .merge(wegent_knowledge::routes(knowledge).context("failed to register knowledge routes")?)
         .merge(wegent_admin_api::routes(admin).context("failed to register admin routes")?)
         .merge(
             wegent_skill_market::routes(skill_market)
                 .context("failed to register skill market routes")?,
         )
         .merge(
-            wegent_notification_inbox::routes(notification_mysql)
+            wegent_notification_inbox::routes(notification_mysql, inbox_user_reader)
                 .context("failed to register notification inbox routes")?,
         )
         .merge(
@@ -430,10 +529,6 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
         .merge(
             wegent_web_content::routes(web_content)
                 .context("failed to register web content routes")?,
-        )
-        .merge(
-            wegent_knowledge_mcp::routes(knowledge_mcp)
-                .context("failed to register knowledge MCP routes")?,
         )
         .merge(
             wegent_chat_history::routes(chat_history)

@@ -16,19 +16,6 @@ use crate::{
 
 pub use wegent_execution_runtime::background_chat::{BackgroundChat, ChatResult};
 
-pub(super) struct AppBackgroundChat(pub(super) std::sync::Arc<AppState>);
-
-#[async_trait::async_trait]
-impl wegent_execution_runtime::background_chat::BackgroundChatExecutor for AppBackgroundChat {
-    async fn execute(&self, input: BackgroundChat<'_>) -> Result<ChatResult> {
-        execute(&self.0, input).await
-    }
-
-    async fn model_config(&self, spec: &Value, user_id: i64, user_name: &str) -> Result<Value> {
-        model_config(spec, user_id, user_name)
-    }
-}
-
 pub async fn execute(state: &AppState, input: BackgroundChat<'_>) -> Result<ChatResult> {
     let now = Utc::now()
         .naive_utc()

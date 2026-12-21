@@ -29,6 +29,7 @@ import { isRecord } from "./runtime-transcript-blocks";
 import type {
   ChatStreamHandlers,
   RuntimeTransportReplacedPayload,
+  RuntimeWorkChangedPayload,
 } from "./runtime-stream-types";
 
 import type {
@@ -47,7 +48,7 @@ import type {
   RuntimeSupervisorEventPayload,
 } from "./runtime-stream-types";
 
-import type { MessageSource } from "./runtime-conversation";
+import type { MessageSource, ProcessingBlock } from "./runtime-conversation";
 
 import {
   mergeTurnFileChanges,
@@ -60,6 +61,7 @@ import {
 
 export const MAX_RUNTIME_TASK_STREAM_HANDLERS = 50;
 export const MAX_RUNTIME_SETTLED_ASSISTANT_TURN_IDS = 256;
+const MAX_TRACKED_STREAM_BLOCKS = 64;
 
 export type RuntimePaneMessageAction = WorkbenchMessageAction<
   Attachment,
@@ -67,9 +69,18 @@ export type RuntimePaneMessageAction = WorkbenchMessageAction<
 >;
 
 export interface RuntimeTaskStreamHandlers {
+  onRuntimeWorkChanged?: (payload: RuntimeWorkChangedPayload) => void;
   onMessageAction: (action: RuntimePaneMessageAction) => void;
   onAssistantStart?: (turnId: string) => void;
   onAssistantFirstToken?: (turnId: string) => void;
+  onAssistantOutputDelta?: (
+    turnId: string,
+    output: {
+      text: string;
+      reasoning: string;
+      contentMode?: "append" | "delta" | "snapshot";
+    },
+  ) => void;
   onAssistantResponseSize?: (turnId: string, responseSizeBytes: number) => void;
   onAssistantSettled?: (
     turnId: string,
@@ -78,6 +89,11 @@ export interface RuntimeTaskStreamHandlers {
   ) => void;
   onAssistantRecovered?: (turnId: string) => void;
   onContextUsageUpdated?: (usage: RuntimeContextUsage) => void;
+  onAssistantUsageUpdated?: (
+    turnId: string,
+    usage: RuntimeContextUsage,
+  ) => void;
+  onAssistantGenerationStarted?: (turnId: string) => void;
   onSubagentActivity?: (payload: RuntimeSubagentActivityPayload) => void;
   onRuntimeTaskTitleUpdated?: (payload: RuntimeTaskTitleUpdatedPayload) => void;
   onRuntimeGoalUpdated?: (payload: RuntimeGoalEventPayload) => void;
@@ -98,6 +114,15 @@ export interface RuntimeConversationStreamHandlers {
   ) => void;
   onAssistantStart?: (address: RuntimeTaskAddress, turnId: string) => void;
   onAssistantFirstToken?: (address: RuntimeTaskAddress, turnId: string) => void;
+  onAssistantOutputDelta?: (
+    address: RuntimeTaskAddress,
+    turnId: string,
+    output: {
+      text: string;
+      reasoning: string;
+      contentMode?: "append" | "delta" | "snapshot";
+    },
+  ) => void;
   onAssistantResponseSize?: (
     address: RuntimeTaskAddress,
     turnId: string,
@@ -113,6 +138,15 @@ export interface RuntimeConversationStreamHandlers {
   onContextUsageUpdated?: (
     address: RuntimeTaskAddress,
     usage: RuntimeContextUsage,
+  ) => void;
+  onAssistantUsageUpdated?: (
+    address: RuntimeTaskAddress,
+    turnId: string,
+    usage: RuntimeContextUsage,
+  ) => void;
+  onAssistantGenerationStarted?: (
+    address: RuntimeTaskAddress,
+    turnId: string,
   ) => void;
   onSubagentActivity?: (
     address: RuntimeTaskAddress,
@@ -207,6 +241,8 @@ export function createRuntimeConversationStreamHandlers(
         },
         onAssistantFirstToken: (turnId) =>
           handlers.onAssistantFirstToken?.(address, turnId),
+        onAssistantOutputDelta: (turnId, output) =>
+          handlers.onAssistantOutputDelta?.(address, turnId, output),
         onAssistantResponseSize: (turnId, responseSizeBytes) =>
           handlers.onAssistantResponseSize?.(
             address,
@@ -223,6 +259,10 @@ export function createRuntimeConversationStreamHandlers(
         },
         onContextUsageUpdated: (usage) =>
           handlers.onContextUsageUpdated?.(address, usage),
+        onAssistantUsageUpdated: (turnId, usage) =>
+          handlers.onAssistantUsageUpdated?.(address, turnId, usage),
+        onAssistantGenerationStarted: (turnId) =>
+          handlers.onAssistantGenerationStarted?.(address, turnId),
         onSubagentActivity: (payload) =>
           handlers.onSubagentActivity?.(address, payload),
         onRuntimeTaskTitleUpdated: (payload) =>
@@ -306,6 +346,102 @@ export function createRuntimeTaskStreamHandlers(
   const firstTokenSent = new Set<string>();
   const unsettledAssistantTurnIds = new Set<string>();
   const settledAssistantTurnIds = new Set<string>();
+  const blockKinds = new Map<string, "thinking" | "text" | "tool">();
+  const startedTurnIds = new Set<string>();
+  const startAssistantTurn = (turnId: string) => {
+    if (startedTurnIds.has(turnId)) return;
+    startedTurnIds.add(turnId);
+    while (startedTurnIds.size > MAX_RUNTIME_SETTLED_ASSISTANT_TURN_IDS) {
+      const oldest = startedTurnIds.values().next().value;
+      if (oldest === undefined) break;
+      startedTurnIds.delete(oldest);
+    }
+    handlers.onAssistantStart?.(turnId);
+  };
+  let generationKey = "";
+  const generationStarted = (subtaskId: string) => {
+    if (generationKey === subtaskId) return;
+    generationKey = subtaskId;
+    handlers.onAssistantGenerationStarted?.(subtaskId);
+  };
+  const clearTokenMetricBlockState = () => {
+    blockKinds.clear();
+    generationKey = "";
+  };
+  // Turns within one task can overlap: a subagent turn can settle while the
+  // host turn is still streaming. Resetting the generation tracking would make
+  // the host turn's next delta fire a spurious speed-window reset, so the
+  // state is only cleared when the settling turn owns the current generation.
+  const clearTokenMetricBlockStateForTurn = (turnId: string) => {
+    if (generationKey !== turnId) return;
+    clearTokenMetricBlockState();
+  };
+  const rememberBlockKind = (
+    blockId: string,
+    type: "thinking" | "text" | "tool",
+  ) => {
+    blockKinds.delete(blockId);
+    blockKinds.set(blockId, type);
+    while (blockKinds.size > MAX_TRACKED_STREAM_BLOCKS) {
+      const oldest = blockKinds.keys().next().value;
+      if (oldest === undefined) break;
+      blockKinds.delete(oldest);
+    }
+  };
+  const recordBlockCreatedOutput = (
+    subtaskId: string,
+    block: ProcessingBlock,
+  ) => {
+    if (block.status === "done" || block.status === "error") return;
+    if (block.type === "thinking" && block.content)
+      handlers.onAssistantOutputDelta?.(subtaskId, {
+        text: "",
+        reasoning: block.content,
+        contentMode: "delta",
+      });
+    else if (block.type === "text" && block.content)
+      handlers.onAssistantOutputDelta?.(subtaskId, {
+        text: block.content,
+        reasoning: "",
+        contentMode: "delta",
+      });
+  };
+  const recordToolInputDelta = (
+    subtaskId: string,
+    toolInputDelta: string | undefined,
+  ) => {
+    if (!toolInputDelta) return;
+    handlers.onAssistantOutputDelta?.(subtaskId, {
+      // estimateTextTokens samples a bounded slice, so handing it the full
+      // delta keeps large tool arguments from under-counting the output speed
+      // without allocating a copy of the argument.
+      text: toolInputDelta,
+      reasoning: "",
+      contentMode: "delta",
+    });
+  };
+  const recordBlockOutputDelta = (
+    subtaskId: string,
+    blockId: string,
+    contentDelta: string | undefined,
+  ) => {
+    const knownKind = blockKinds.get(blockId);
+    if (contentDelta) {
+      if (knownKind === "text")
+        handlers.onAssistantOutputDelta?.(subtaskId, {
+          text: contentDelta,
+          reasoning: "",
+          contentMode: "delta",
+        });
+      else if (knownKind !== "tool")
+        handlers.onAssistantOutputDelta?.(subtaskId, {
+          text: "",
+          reasoning: contentDelta,
+          contentMode: "delta",
+        });
+      return;
+    }
+  };
   const rememberSettledAssistantTurn = (turnId: string) => {
     settledAssistantTurnIds.delete(turnId);
     settledAssistantTurnIds.add(turnId);
@@ -316,6 +452,18 @@ export function createRuntimeTaskStreamHandlers(
       if (oldestTurnId === undefined) return;
       settledAssistantTurnIds.delete(oldestTurnId);
     }
+  };
+  // Providers can start a turn under a provisional id and finish it under a
+  // canonical one. Both the start and the settlement of a turn must resolve to
+  // the same lifecycle id, otherwise the metrics turn never settles.
+  const resolveLifecycleTurnId = (
+    terminalTurnId: string,
+    allowProviderAlias: boolean,
+  ): string => {
+    if (unsettledAssistantTurnIds.has(terminalTurnId)) return terminalTurnId;
+    if (allowProviderAlias && unsettledAssistantTurnIds.size > 0)
+      return unsettledAssistantTurnIds.values().next().value ?? terminalTurnId;
+    return terminalTurnId;
   };
   const settleAssistantTurn = (
     terminalTurnId: string,
@@ -335,6 +483,10 @@ export function createRuntimeTaskStreamHandlers(
     }
     firstTokenSent.delete(terminalTurnId);
     firstTokenSent.delete(lifecycleTurnId);
+    startedTurnIds.delete(terminalTurnId);
+    startedTurnIds.delete(lifecycleTurnId);
+    clearTokenMetricBlockStateForTurn(lifecycleTurnId);
+    clearTokenMetricBlockStateForTurn(terminalTurnId);
     rememberSettledAssistantTurn(terminalTurnId);
     rememberSettledAssistantTurn(lifecycleTurnId);
     if (errorType) {
@@ -344,8 +496,10 @@ export function createRuntimeTaskStreamHandlers(
     }
   };
   const recoverAssistantTurn = (turnId: string) => {
+    clearTokenMetricBlockStateForTurn(turnId);
     unsettledAssistantTurnIds.delete(turnId);
     firstTokenSent.delete(turnId);
+    startedTurnIds.delete(turnId);
     rememberSettledAssistantTurn(turnId);
     handlers.onAssistantRecovered?.(turnId);
   };
@@ -400,7 +554,7 @@ export function createRuntimeTaskStreamHandlers(
       }
       if (settledAssistantTurnIds.has(identity.subtaskId)) return;
       unsettledAssistantTurnIds.add(identity.subtaskId);
-      handlers.onAssistantStart?.(identity.subtaskId);
+      startAssistantTurn(identity.subtaskId);
       handlers.onMessageAction({
         type: "assistant_started",
         taskId: payload.taskId,
@@ -417,6 +571,11 @@ export function createRuntimeTaskStreamHandlers(
       const reasoningChunk = getReasoningChunk(payload.result);
       if (!identity) {
         if (contextUsage && !payload.content && !reasoningChunk) {
+          // A usage-only chunk can arrive after its turn settled. The
+          // consumer identity check would drop it, but the handler also
+          // skips settled turns so late usage cannot touch metrics at all.
+          if (payload.turnId && !settledAssistantTurnIds.has(payload.turnId))
+            handlers.onAssistantUsageUpdated?.(payload.turnId, contextUsage);
           handlers.onContextUsageUpdated?.(contextUsage);
           return;
         }
@@ -426,7 +585,16 @@ export function createRuntimeTaskStreamHandlers(
         });
         return;
       }
+      if (payload.discardedItemIds?.length) {
+        handlers.onMessageAction({
+          type: "assistant_items_discarded",
+          subtaskId: identity.subtaskId,
+          itemIds: payload.discardedItemIds,
+        });
+        return;
+      }
       if (settledAssistantTurnIds.has(identity.subtaskId)) return;
+      startAssistantTurn(identity.subtaskId);
       const blocks = getResultBlocks(identity.subtaskId, payload.result);
       if (
         !payload.content &&
@@ -434,6 +602,7 @@ export function createRuntimeTaskStreamHandlers(
         (!blocks || blocks.length === 0)
       ) {
         if (contextUsage) {
+          handlers.onAssistantUsageUpdated?.(identity.subtaskId, contextUsage);
           handlers.onContextUsageUpdated?.(contextUsage);
           return;
         }
@@ -446,9 +615,16 @@ export function createRuntimeTaskStreamHandlers(
         return;
       }
       if (contextUsage) {
+        handlers.onAssistantUsageUpdated?.(identity.subtaskId, contextUsage);
         handlers.onContextUsageUpdated?.(contextUsage);
       }
       if (payload.content || reasoningChunk) {
+        generationStarted(identity.subtaskId);
+        handlers.onAssistantOutputDelta?.(identity.subtaskId, {
+          text: payload.content ?? "",
+          reasoning: reasoningChunk ?? "",
+          ...(payload.contentMode && { contentMode: payload.contentMode }),
+        });
         if (!firstTokenSent.has(identity.subtaskId)) {
           firstTokenSent.add(identity.subtaskId);
           handlers.onAssistantFirstToken?.(identity.subtaskId);
@@ -523,7 +699,19 @@ export function createRuntimeTaskStreamHandlers(
         hasFileChanges: Boolean(fileChanges),
         blockCount: blocks?.length ?? 0,
       });
+      const allowProviderAlias = !payload.task?.executionState;
+      const lifecycleTurnId = resolveLifecycleTurnId(
+        identity.subtaskId,
+        allowProviderAlias,
+      );
+      startAssistantTurn(lifecycleTurnId);
       if (payload.result.contextUsage) {
+        // Usage belongs to the same lifecycle identity that started the turn,
+        // or the identity check in the consumer drops it.
+        handlers.onAssistantUsageUpdated?.(
+          lifecycleTurnId,
+          payload.result.contextUsage,
+        );
         handlers.onContextUsageUpdated?.(payload.result.contextUsage);
       }
       handlers.onMessageAction({
@@ -574,11 +762,7 @@ export function createRuntimeTaskStreamHandlers(
           new TextEncoder().encode(assistantText).byteLength,
         );
       }
-      settleAssistantTurn(
-        identity.subtaskId,
-        "succeeded",
-        !payload.task?.executionState,
-      );
+      settleAssistantTurn(identity.subtaskId, "succeeded", allowProviderAlias);
     },
     onChatError: (payload) => {
       if (!isRuntimeTaskStreamPayload(address, payload)) {
@@ -680,7 +864,37 @@ export function createRuntimeTaskStreamHandlers(
           normalizedBlockType: block?.type ?? null,
         },
       );
+      // A completed tool or file-change block also ends a model call. Those
+      // arrive as created blocks rather than a tool-done update, so the next
+      // model call must still start its own speed window. Read this from the raw
+      // payload because a partially normalized block can still be dropped.
+      const rawBlock: Record<string, unknown> = isRecord(payload.block)
+        ? payload.block
+        : {};
+      const completesModelCall =
+        rawBlock.type === "file_changes" ||
+        (rawBlock.type === "tool" &&
+          (rawBlock.status === "done" || rawBlock.status === "error"));
+      const settled = settledAssistantTurnIds.has(identity.subtaskId);
+      // A late completed block from an already settled turn must not clear
+      // the generation key: that would make the next delta of the currently
+      // streaming turn fire a spurious speed-window reset.
+      if (completesModelCall && !settled) generationKey = "";
       if (!block) return;
+      // A settled turn must not be reopened by a block that arrives late, but
+      // background terminals keep streaming blocks after the assistant turn
+      // completes, so those updates still have to reach the message layer.
+      if (!settled) startAssistantTurn(identity.subtaskId);
+      if (
+        !settled &&
+        (block.type === "thinking" ||
+          block.type === "text" ||
+          block.type === "tool")
+      ) {
+        rememberBlockKind(block.id, block.type);
+        generationStarted(identity.subtaskId);
+        recordBlockCreatedOutput(identity.subtaskId, block);
+      }
       if (block.type === "file_changes") {
         rememberStreamedFileChanges(
           streamedFileChanges,
@@ -713,6 +927,28 @@ export function createRuntimeTaskStreamHandlers(
         });
         return;
       }
+      // A settled turn must not be reopened by a block that arrives late, but
+      // background terminals keep streaming blocks after the assistant turn
+      // completes, so those updates still have to reach the message layer.
+      const settled = settledAssistantTurnIds.has(identity.subtaskId);
+      if (!settled) startAssistantTurn(identity.subtaskId);
+      if (!snapshot && payload.content !== undefined) {
+        const normalized = normalizeChatBlock(identity.subtaskId, {
+          id: payload.blockId,
+          type: "text",
+        });
+        if (normalized) rememberBlockKind(payload.blockId, "text");
+      }
+      if (payload.contentDelta && !blockKinds.has(payload.blockId))
+        rememberBlockKind(payload.blockId, "thinking");
+      if (payload.toolInputDelta && !blockKinds.has(payload.blockId))
+        rememberBlockKind(payload.blockId, "tool");
+      if (
+        !settled &&
+        blockKinds.get(payload.blockId) === "tool" &&
+        (payload.status === "done" || payload.status === "error")
+      )
+        generationKey = "";
       debugRuntimeStreamEvent(
         diagnostics,
         "block:updated",
@@ -736,6 +972,21 @@ export function createRuntimeTaskStreamHandlers(
         },
       );
       const fileChanges = normalizeTurnFileChanges(payload.fileChanges);
+      if (!settled) {
+        // A provider can resume the next model call by streaming into an
+        // existing block, without a new block.created and without chat chunks.
+        // Real output on a block therefore also marks the generation start,
+        // so the speed window resets after the previous call ended at a tool.
+        if (payload.contentDelta || payload.toolInputDelta) {
+          generationStarted(identity.subtaskId);
+          recordBlockOutputDelta(
+            identity.subtaskId,
+            payload.blockId,
+            payload.contentDelta,
+          );
+          recordToolInputDelta(identity.subtaskId, payload.toolInputDelta);
+        }
+      }
       if (fileChanges) {
         rememberStreamedFileChanges(
           streamedFileChanges,
@@ -744,7 +995,8 @@ export function createRuntimeTaskStreamHandlers(
           fileChanges,
         );
       }
-      const snapshotBlock = snapshot && normalizeChatBlock(identity.subtaskId, snapshot);
+      const snapshotBlock =
+        snapshot && normalizeChatBlock(identity.subtaskId, snapshot);
       handlers.onMessageAction({
         type: "block_updated",
         subtaskId: identity.subtaskId,
@@ -812,6 +1064,10 @@ export function createRuntimeTaskStreamHandlers(
       );
       handlers.onSubagentActivity?.(payload);
     },
+    onRuntimeWorkChanged: (payload) => {
+      if (!isRuntimeTaskStreamPayload(address, payload)) return;
+      handlers.onRuntimeWorkChanged?.(payload);
+    },
     onRuntimeTaskTitleUpdated: (payload) => {
       if (!isRuntimeTaskStreamPayload(address, payload)) return;
       handlers.onRuntimeTaskTitleUpdated?.(payload);
@@ -840,7 +1096,7 @@ export function createRuntimeTaskStreamHandlers(
         !unsettledAssistantTurnIds.has(payload.turnId)
       ) {
         unsettledAssistantTurnIds.add(payload.turnId);
-        handlers.onAssistantStart?.(payload.turnId);
+        startAssistantTurn(payload.turnId);
         handlers.onMessageAction({
           type: "assistant_started",
           taskId: payload.taskId,

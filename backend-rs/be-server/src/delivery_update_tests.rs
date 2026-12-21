@@ -43,6 +43,17 @@ fn asset() -> Asset {
 }
 
 #[test]
+fn edited_delivery_counts_only_displayable_messages() {
+    let chat = json!({"messages": [
+        {"role": "user", "content": "question"},
+        {"sender": {"type": "agent"}, "content": "reply"},
+        {"role": "user"}, {"content": "missing sender"}, null
+    ]});
+    assert_eq!(message_count(Some(&chat)), 2);
+    assert_eq!(message_count(None), 0);
+}
+
+#[test]
 fn response_normalizes_empty_values_like_python_readers() {
     let mut file = asset();
     for content_type in [None, Some(String::new())] {
@@ -160,16 +171,7 @@ fn protects_fulfillment_asset_references() {
 }
 
 #[test]
-fn update_route_is_selected_and_registered() {
-    let config = crate::hybrid::load_routes_config(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml"),
-    )
-    .unwrap();
-    assert!(
-        crate::RouteTable::compile(config)
-            .unwrap()
-            .matches(&http::Method::PATCH, "/api/v1/deliveries/d1")
-    );
+fn update_route_is_registered() {
     const PATCH: u16 = 1 << 4;
     assert!(
         brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>()
@@ -262,7 +264,9 @@ async fn optimistic_lock_failure_stops_before_any_asset_writes() {
         "10",
         &input(),
         &[],
-        ContentKeys {
+        PreparedContent {
+            has_notes: true,
+            message_count: 0,
             markdown: "new/md",
             chat: None,
             manifest: "new/manifest",
@@ -284,7 +288,9 @@ async fn editing_only_updates_delivery_and_assets_without_republishing() {
         "10",
         &input(),
         &[asset()],
-        ContentKeys {
+        PreparedContent {
+            has_notes: true,
+            message_count: 0,
             markdown: "new/md",
             chat: None,
             manifest: "new/manifest",

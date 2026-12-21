@@ -184,6 +184,7 @@ export type WorkbenchMessageAction<
       reasoningChunk?: string
       blocks?: WorkbenchProcessingBlock<TFileChanges>[]
     }
+  | { type: 'assistant_items_discarded'; subtaskId: string; itemIds: string[] }
   | {
       type: 'assistant_done'
       messageId?: string

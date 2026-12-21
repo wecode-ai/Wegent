@@ -42,9 +42,11 @@ use crate::subscriptions_item::{
     TEAM_QUERY, active_workspace, build_crd_document, build_trigger_value,
     calculate_next_execution_time, create_or_get_workspace, filter_existing_market_users,
     internal_error, invalidate_kind_cache, now_utc, python_json_dumps, random_token_urlsafe,
-    truthy, updated_at_bind, validate_execution_target, validate_trigger_config,
+    truthy, validate_execution_target, validate_trigger_config,
 };
-use crate::subscriptions_list::convert::{convert_to_subscription_in_db, pydantic_datetime};
+use crate::subscriptions_list::convert::{
+    SubscriptionItem, convert_to_subscription_in_db, pydantic_datetime,
+};
 use crate::subscriptions_list::workspaces::RepoFields;
 
 use super::KindRow;
@@ -53,7 +55,7 @@ use super::KindRow;
 /// the new row plus its `created_at`/`updated_at` defaults.
 const INSERT_SUBSCRIPTION_QUERY: &str = "INSERT INTO kinds \
      (user_id, kind, name, namespace, json, is_active, created_at, updated_at) \
-     VALUES (?, 'Subscription', ?, ?, ?, 1, ?, ?)";
+     VALUES (?, 'Subscription', ?, ?, ?, 1, now(), now())";
 
 /// `db.refresh(subscription)` — the ORM re-selects the row by primary key with
 /// unaliased columns.
@@ -102,6 +104,17 @@ pub(super) async fn create_subscription_with_status(
     create: &Create,
     status: StatusCode,
 ) -> Result<Response, FastApiError> {
+    let item = create_item(state, user_id, create).await?;
+    let body = serde_json::to_string(&item).map_err(|_| FastApiError::internal())?;
+    Ok(Response::owned_bytes(status, body).content_type("application/json"))
+}
+
+/// Run the shared transaction, cache invalidation and refresh for REST and MCP.
+pub(crate) async fn create_item(
+    state: &SubscriptionState,
+    user_id: i64,
+    create: &Create,
+) -> Result<SubscriptionItem, FastApiError> {
     // `_validate_trigger_config` runs before any dependency traffic.
     if let Err(message) = validate_trigger_config(&create.trigger_type, &create.trigger_config) {
         return Err(FastApiError::detail(StatusCode::BAD_REQUEST, message));
@@ -119,9 +132,7 @@ pub(super) async fn create_subscription_with_status(
         CreateOutcome::Created { id, workspace_id } => {
             let row = refreshed_row(state, id).await?;
             let cache = workspace_cache(state, workspace_id).await?;
-            let item = convert_to_subscription_in_db(&row, &cache);
-            let body = serde_json::to_string(&item).map_err(|_| FastApiError::internal())?;
-            Ok(Response::owned_bytes(status, body).content_type("application/json"))
+            Ok(convert_to_subscription_in_db(&row, &cache))
         }
         CreateOutcome::BadRequest(message) => {
             Err(FastApiError::detail(StatusCode::BAD_REQUEST, message))
@@ -235,7 +246,14 @@ async fn apply_create<T: MysqlTransaction>(
         json!(format!("/api/subscriptions/webhook/{webhook_token}"))
     };
 
-    let document = build_document(create, &team, webhook_url, &execution_target, workspace_ref);
+    let document = build_document(
+        create,
+        &name,
+        &team,
+        webhook_url,
+        &execution_target,
+        workspace_ref,
+    );
     let mut document = build_crd_document(&document);
     document.insert(
         "_internal".to_string(),
@@ -250,19 +268,10 @@ async fn apply_create<T: MysqlTransaction>(
     );
     let json = python_json_dumps(&Value::Object(document));
 
-    let created_at = updated_at_bind(now_utc());
-    let updated_at = updated_at_bind(now_utc());
     let execution = transaction
         .execute(
             INSERT_SUBSCRIPTION_QUERY,
-            (
-                user_id,
-                name.as_str(),
-                create.namespace.as_str(),
-                json,
-                created_at,
-                updated_at,
-            ),
+            (user_id, name.as_str(), create.namespace.as_str(), json),
         )
         .await?;
     let id = execution.last_insert_id as i64;
@@ -284,6 +293,7 @@ async fn apply_create<T: MysqlTransaction>(
 /// Build the pre-normalization CRD document (`build_subscription_crd`).
 fn build_document(
     create: &Create,
+    name: &str,
     team: &KindRow,
     webhook_url: Value,
     execution_target: &Value,
@@ -305,7 +315,7 @@ fn build_document(
         "apiVersion": "agent.wecode.io/v1",
         "kind": "Subscription",
         "metadata": {
-            "name": create.name.clone().unwrap_or_default(),
+            "name": name,
             "namespace": create.namespace,
             "displayName": create.display_name,
         },
@@ -391,7 +401,7 @@ async fn generate_unique_name<T: MysqlTransaction>(
     namespace: &str,
 ) -> Result<Option<String>, brz_mysql::MysqlError> {
     for _ in 0..3 {
-        let name = random_subscription_name();
+        let name = random_subscription_name().await?;
         if !name_exists(transaction, user_id, &name, namespace).await? {
             return Ok(Some(name));
         }
@@ -400,18 +410,23 @@ async fn generate_unique_name<T: MysqlTransaction>(
 }
 
 /// `"sub-" + "".join(secrets.choice(ascii_lowercase + digits) for _ in range(8))`.
-fn random_subscription_name() -> String {
+async fn random_subscription_name() -> Result<String, brz_mysql::MysqlError> {
+    let suffix = random_suffix();
+    Ok(format!("sub-{suffix}"))
+}
+
+fn random_suffix() -> String {
     const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
     let mut bytes = [0u8; 8];
     if getrandom::getrandom(&mut bytes).is_err() {
         // Entropy failure: fall back to the timestamp so a name is still
         // produced, mirroring the source's non-raising contract.
         return format!(
-            "sub-{:08}",
+            "{:08}",
             now_utc().and_utc().timestamp() as u64 % 100_000_000
         );
     }
-    let mut name = String::from("sub-");
+    let mut name = String::with_capacity(8);
     for byte in bytes {
         name.push(ALPHABET[byte as usize % ALPHABET.len()] as char);
     }
@@ -419,7 +434,10 @@ fn random_subscription_name() -> String {
 }
 
 /// `db.refresh(subscription)` then rebuild the aliased `kinds` projection.
-async fn refreshed_row(state: &SubscriptionState, id: i64) -> Result<KindRow, FastApiError> {
+pub(crate) async fn refreshed_row(
+    state: &SubscriptionState,
+    id: i64,
+) -> Result<KindRow, FastApiError> {
     let row = state
         .mysql
         .fetch_optional::<_, _, RefreshedRow>(REFRESH_SUBSCRIPTION_QUERY, (id,))
@@ -489,6 +507,7 @@ pub(crate) struct Create {
 }
 
 mod body;
+pub(crate) use body::normalize_datetime;
 
 #[cfg(test)]
 mod tests {
@@ -499,7 +518,46 @@ mod tests {
         assert!(INSERT_SUBSCRIPTION_QUERY.contains(
             "INSERT INTO kinds (user_id, kind, name, namespace, json, is_active, created_at, updated_at)"
         ));
-        assert!(INSERT_SUBSCRIPTION_QUERY.contains("VALUES (?, 'Subscription', ?, ?, ?, 1, ?, ?)"));
+        assert!(
+            INSERT_SUBSCRIPTION_QUERY
+                .contains("VALUES (?, 'Subscription', ?, ?, ?, 1, now(), now())")
+        );
+    }
+
+    #[test]
+    fn generated_name_is_also_the_persisted_metadata_name() {
+        let create = Create::from_value(json!({
+            "display_name": "Daily briefing",
+            "trigger_type": "cron",
+            "trigger_config": {"expression": "0 9 * * *"},
+            "team_id": 3,
+            "prompt_template": "List today's events"
+        }))
+        .unwrap();
+        assert!(create.name.is_none());
+        let team = KindRow {
+            id: 3,
+            user_id: 7,
+            kind: "Team".into(),
+            name: "events".into(),
+            namespace: "default".into(),
+            json: Json(json!({})),
+            is_active: 1,
+            created_at: NaiveDateTime::default(),
+            updated_at: NaiveDateTime::default(),
+        };
+        let document = build_document(
+            &create,
+            "sub-ab12cd34",
+            &team,
+            Value::Null,
+            &create.execution_target,
+            Value::Null,
+        );
+        assert_eq!(
+            build_crd_document(&document)["metadata"]["name"],
+            "sub-ab12cd34"
+        );
     }
 
     #[test]
@@ -509,10 +567,10 @@ mod tests {
         assert!(REFRESH_SUBSCRIPTION_QUERY.ends_with("WHERE kinds.id = ?"));
     }
 
-    #[test]
-    fn generated_names_have_the_source_shape() {
+    #[tokio::test]
+    async fn generated_names_have_the_source_shape() {
         for _ in 0..16 {
-            let name = random_subscription_name();
+            let name = random_subscription_name().await.unwrap();
             assert!(name.starts_with("sub-"), "{name}");
             assert_eq!(name.len(), 12, "{name}");
             assert!(

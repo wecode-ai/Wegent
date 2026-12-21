@@ -7,9 +7,14 @@ import { Button } from '@/components/ui/button'
 import type { StandInExecutorApi } from '@/api/standIn'
 import type { StandInTeam } from '@/api/personalStandIn'
 import type { LocalRuntimeSidebarIdentity } from '@/lib/local-runtime-sidebar-identity'
-import { configuredPrimaryStandInDevice } from '@/features/todo/standInAccountInstanceSource'
-import { isLocalWorkbenchDeviceAlias } from '@/lib/workbench-device'
+import {
+  configuredPrimaryStandInDevice,
+  createStandInDeviceCatalog,
+} from '@/features/todo/standInAccountDevices'
+import type { DeviceInfo } from '@/types/api'
 import { useTranslation } from '@/hooks/useTranslation'
+import { navigateTo } from '@/lib/navigation'
+import { formatOperationError } from '@/lib/operation-error'
 
 type HostProps = Parameters<
   NonNullable<ProjectAgentConfigurationHost['renderPersonalTeamAdoption']>
@@ -26,6 +31,7 @@ type TeamOption = Pick<StandInTeam, 'id' | 'name' | 'members' | 'leadId'> & {
 
 export function PersonalTeamAdoption({
   userId,
+  devices,
   location,
   api,
   identity,
@@ -35,6 +41,7 @@ export function PersonalTeamAdoption({
   adopt,
 }: HostProps & {
   userId: number
+  devices: DeviceInfo[]
   api: Pick<StandInExecutorApi, 'binding' | 'personalGet'>
   accountApi?: Pick<NonNullable<WorkbenchServices['personalAssistantAccountApi']>, 'get'>
   agentApi?: Pick<ReturnType<typeof createAgentResourceApi>, 'getTeamIdentity'>
@@ -44,6 +51,7 @@ export function PersonalTeamAdoption({
   const [teams, setTeams] = useState<TeamOption[] | null>(null)
   const [selected, setSelected] = useState('')
   const [bindings, setBindings] = useState<Record<string, string>>({})
+  const [catalog] = useState(createStandInDeviceCatalog)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [matchUnavailable, setMatchUnavailable] = useState(false)
@@ -70,7 +78,8 @@ export function PersonalTeamAdoption({
         location === 'cloud' && !configured && local ? await api.binding(local.deviceId) : undefined
       const target =
         configured ?? (binding?.target?.userId === userId ? binding.target.deviceId : undefined)
-      const device = target && !isLocalWorkbenchDeviceAlias(target) ? target : local?.deviceId
+      if (target) catalog.observe(devices, undefined, local?.deviceId ?? '')
+      const device = catalog.reachable(target, local?.deviceId ?? '') ?? local?.deviceId
       if (!device) throw new Error(t('standIn.adoption.unavailable'))
       const profile = await api.personalGet(userId, device, { deviceSettingsOnly: true })
       if (profile.userId !== userId || profile.executionDeviceId !== device)
@@ -162,7 +171,7 @@ export function PersonalTeamAdoption({
         }))
       )
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      setError(formatOperationError(cause, t('standIn.adoption.unavailable')))
     } finally {
       setBusy(false)
     }
@@ -234,18 +243,36 @@ export function PersonalTeamAdoption({
       setTeams(null)
       setSelected('')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      setError(formatOperationError(cause, cause instanceof Error ? cause.message : String(cause)))
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <div className="grid gap-2">
+    <div
+      className={
+        teams === null
+          ? 'mb-4 flex flex-wrap items-center gap-2'
+          : 'mb-5 grid gap-3 rounded-lg border border-border p-4'
+      }
+    >
       {error && <p role="alert">{error}</p>}
+      {((teams === null && error) || teams?.length === 0) && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          data-testid="project-personal-team-settings"
+          onClick={() => navigateTo('/stand-in?profileId=@primary')}
+        >
+          {t('personalHome.assistantSettings')}
+        </Button>
+      )}
       {teams === null ? (
         <Button
           variant="outline"
+          size="sm"
           disabled={busy}
           data-testid="project-personal-team-open"
           onClick={() => void open()}

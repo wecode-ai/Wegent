@@ -1,6 +1,7 @@
+import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { dragBoardCard } from '../modules/collaboration-board-flows.mjs'
 import { verifyLinkExistingTask } from '../modules/issue-link-existing-task.mjs'
-import { revealCollaborationSidebarElement } from '../modules/collaboration-sidebar-navigation.mjs'
+import { openCollaborationCatalog } from '../modules/collaboration-sidebar-navigation.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import assert from 'node:assert/strict'
 
@@ -171,14 +172,7 @@ async function verifyCanonicalDeviceCatalog(control, request, timeoutMs) {
     'The desktop Runtime did not register its canonical device resource',
     timeoutMs
   )
-  await revealCollaborationSidebarElement(
-    control,
-    inCollaborationSidebar('[data-testid="collaboration-primary-devices"]')
-  )
-  await control.command(
-    'click',
-    inCollaborationSidebar('[data-testid="collaboration-primary-devices"]')
-  )
+  await openCollaborationCatalog(control, 'devices')
   for (const device of resources.execution_environments) {
     await control.command(
       'waitFor',
@@ -816,6 +810,7 @@ export function createDesktopScenario(options) {
         assignmentId: notification.payload.assignmentId,
       })
       await captureScreenshot(control, 'assignment-02-human-work-pending.png', CONTENT)
+      await openIssueLinkedTasks(control, scoped)
       await control.command('click', scoped('[data-testid="cloud-todo-create-task"]'), {
         visible: true,
       })
@@ -943,6 +938,7 @@ export function createDesktopScenario(options) {
       assert.equal(binding.modelSelection?.modelName, MODEL)
       // Change the new-chat default without sending, then reopen the bound personal
       // task through the Issue drawer. Its model must come from the binding.
+      await openIssueLinkedTasks(control, scoped)
       await control.command('click', scoped('[data-testid="cloud-todo-create-task"]'), {
         visible: true,
       })

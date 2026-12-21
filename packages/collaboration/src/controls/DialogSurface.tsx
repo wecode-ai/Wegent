@@ -8,7 +8,11 @@ import {
   type DialogProps,
 } from '@ui-sdk/react/dialog'
 import { cloneElement, useRef, type ReactElement, type ReactNode } from 'react'
+import { createBodyFlagRef } from '../domFlagRefs'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
+import { isModalPopoverDismissal } from './Popover'
+
+const markModalDialogOpen = createBodyFlagRef('data-collaboration-modal-open')
 
 export interface DialogSurfaceProps {
   children: ReactNode
@@ -48,16 +52,19 @@ export function DialogSurface({
   const Content = kind === 'alertdialog' ? AlertDialogContent : DialogContent
   const onOpenChange = (
     open: boolean,
-    details: Pick<DialogOpenChangeDetails, 'cancel' | 'reason'>
+    details: Pick<DialogOpenChangeDetails, 'cancel' | 'reason' | 'event'>
   ) => {
     if (!open && !suspended) {
       details.cancel()
-      if (details.reason === 'outside-press') onOutsidePress?.()
-      else onClose?.()
+      if (details.reason === 'outside-press') {
+        if (!isModalPopoverDismissal(details.event)) onOutsidePress?.()
+      } else onClose?.()
     }
   }
+  const tracksModalFlag = !suspended && (kind === 'alertdialog' || modal)
   const content = (
     <Content
+      ref={tracksModalFlag ? markModalDialogOpen : undefined}
       inline={inline}
       keepMounted={suspended !== undefined}
       render={

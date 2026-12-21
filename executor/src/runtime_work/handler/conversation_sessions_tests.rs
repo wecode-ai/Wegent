@@ -15,6 +15,7 @@ fn fixture() -> (tempfile::TempDir, RuntimeWorkRpcHandler) {
     let root = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+    handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
     handler.upsert_local_task(RuntimeTaskLink {
         local_task_id: TASK.into(),
         thread_id: Some("thread-1".into()),
@@ -178,6 +179,8 @@ fn closed_session_child_events_cannot_leak_into_the_current_conversation() {
                 active: true,
                 nested: true,
                 generation: 10,
+                stand_in_final_turn: None,
+                stand_in_child_events: BTreeMap::new(),
             },
         );
     }

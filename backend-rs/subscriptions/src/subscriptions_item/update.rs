@@ -11,9 +11,12 @@
 //! before rewriting `kinds.json`. A `db.refresh` then renders `SubscriptionInDB`.
 
 use brz_mysql::{Json, MysqlTransaction};
-use chrono::NaiveDateTime;
 use chrono::Utc;
 use serde_json::{Map, Value, json};
+use wegent_task_store::sql_support::{
+    StatementArg::{Int, Str},
+    render_source_text,
+};
 
 use crate::SubscriptionState;
 use crate::http_compat::FastApiError;
@@ -98,18 +101,17 @@ enum UpdateOutcome {
     EncryptionFailed,
 }
 
-/// `db.refresh(subscription)` then `_convert_to_subscription_in_db`.
+/// `db.refresh(subscription)` then `_convert_to_subscription_in_db` with the
+/// source's `db` argument, so the workspace repository fields resolve exactly
+/// like the point read.
 pub(super) async fn refresh(
     state: &SubscriptionState,
     subscription_id: i64,
 ) -> Result<SubscriptionItem, FastApiError> {
-    let row = state
-        .mysql
-        .fetch_optional(super::REFRESH_SUBSCRIPTION_QUERY, (subscription_id,))
-        .await
-        .map_err(internal_error)?
-        .ok_or_else(not_found)?;
-    Ok(convert_to_subscription_in_db(&row, &Default::default()))
+    let row = crate::subscriptions_list::create::refreshed_row(state, subscription_id).await?;
+    let fields =
+        super::subscription_repo_fields(state, i64::from(row.user_id), &row.json.0).await?;
+    Ok(convert_to_subscription_in_db(&row, &fields))
 }
 
 /// The transaction body of `update_subscription`.
@@ -394,11 +396,14 @@ async fn apply_update<T: MysqlTransaction>(
     document.insert("_internal".to_string(), internal);
 
     let json = crd::python_json_dumps(&Value::Object(document));
-    let updated_at = updated_at_bind(now_utc());
+    let updated_at = updated_at_bind(Utc::now().naive_utc());
     transaction
         .execute(
-            UPDATE_SUBSCRIPTION_QUERY,
-            (json, updated_at, subscription_id),
+            render_source_text(
+                UPDATE_SUBSCRIPTION_QUERY,
+                &[Str(json), Str(updated_at), Int(subscription_id)],
+            )?,
+            (),
         )
         .await?;
 
@@ -481,6 +486,14 @@ pub(super) fn extract_trigger_config(trigger: Option<&Value>) -> Value {
 /// `SubscriptionService._validate_trigger_config`.
 pub(crate) fn validate_trigger_config(trigger_type: &str, config: &Value) -> Result<(), String> {
     match trigger_type {
+        "one_time" => {
+            let raw = config["execute_at"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| "execute_at is required for ONE_TIME trigger type".to_owned())?;
+            cron::OneTime::parse(raw).ok_or_else(|| "Invalid execute_at format".to_owned())?;
+            Ok(())
+        }
         "interval" => {
             let value = config.get("value").and_then(Value::as_i64).unwrap_or(1);
             let unit = config
@@ -495,6 +508,13 @@ pub(crate) fn validate_trigger_config(trigger_type: &str, config: &Value) -> Res
             Ok(())
         }
         "cron" => {
+            // The source rejects a non-boolean `workday_only` before it parses
+            // the expression.
+            if let Some(workday_only) = config.get("workday_only")
+                && !workday_only.is_boolean()
+            {
+                return Err("workday_only must be a boolean".to_string());
+            }
             let expression = config
                 .get("expression")
                 .and_then(Value::as_str)
@@ -523,6 +543,7 @@ pub(crate) fn build_trigger_value(trigger_type: &str, config: &Value) -> Value {
             "cron": {
                 "expression": config.get("expression").cloned().unwrap_or_else(|| json!("0 9 * * *")),
                 "timezone": config.get("timezone").cloned().unwrap_or_else(|| json!("UTC")),
+                "workday_only": config.get("workday_only").cloned().unwrap_or_else(|| json!(false)),
             },
             "interval": null,
             "one_time": null,
@@ -551,17 +572,8 @@ pub(crate) fn build_trigger_value(trigger_type: &str, config: &Value) -> Value {
             let execute_at = config
                 .get("execute_at")
                 .and_then(Value::as_str)
-                .map(|raw| raw.replace('Z', "+00:00"))
-                .and_then(|raw| {
-                    chrono::DateTime::parse_from_rfc3339(&raw)
-                        .map(|aware| crd::pydantic_datetime(aware.naive_utc()))
-                        .ok()
-                        .or_else(|| {
-                            NaiveDateTime::parse_from_str(&raw, "%Y-%m-%dT%H:%M:%S")
-                                .ok()
-                                .map(crd::pydantic_datetime)
-                        })
-                })
+                .and_then(cron::OneTime::parse)
+                .map(|time| time.stored())
                 .unwrap_or_default();
             json!({
                 "type": "one_time",
@@ -647,6 +659,12 @@ pub(crate) async fn validate_execution_target<T: MysqlTransaction>(
         .and_then(Value::as_str)
         .unwrap_or("local")
         .to_string();
+    // `_validate_execution_target` treats an App device as a `local` device.
+    let actual_type = if actual_type == "app" {
+        "local".to_string()
+    } else {
+        actual_type
+    };
     if actual_type != target_type {
         return Ok(Err(format!(
             "Device '{device_id}' is type '{actual_type}', expected '{target_type}'"
@@ -938,4 +956,30 @@ fn encrypt_webhooks(value: &Value) -> Option<Value> {
         out.push(Value::Object(webhook));
     }
     Some(Value::Array(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn cron_workday_only_must_be_boolean() {
+        assert!(validate_trigger_config("cron", &json!({"expression": "0 9 * * *"})).is_ok());
+        assert!(
+            validate_trigger_config(
+                "cron",
+                &json!({"expression": "0 9 * * *", "workday_only": true})
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            validate_trigger_config(
+                "cron",
+                &json!({"expression": "0 9 * * *", "workday_only": "yes"})
+            )
+            .unwrap_err(),
+            "workday_only must be a boolean"
+        );
+    }
 }

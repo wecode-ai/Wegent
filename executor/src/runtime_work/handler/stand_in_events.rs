@@ -64,7 +64,7 @@ impl RuntimeWorkRpcHandler {
                 account.as_ref(),
             )
             .await?;
-        let mut configs: Vec<Value> = project_configs
+        let configs: Vec<Value> = project_configs
             .iter()
             .filter(|config| {
                 config["enabled"] == true
@@ -118,31 +118,30 @@ impl RuntimeWorkRpcHandler {
             }));
             return Ok(());
         }
-        if super::personal_stand_in::automatic_assignment_roles(&configs, &issue).is_empty() {
+        let matched = super::personal_stand_in::match_personal_roles(&configs, &issue);
+        if matched.automatic_role.is_none() {
             self.record_assignment_policy_block(&context, issue_id, assignment, "tag_mismatch")
                 .await?;
             self.log_stand_in_decision(&context, &issue, "no_matching_role_tags", json!({}));
             return Ok(());
         }
-        if super::personal_stand_in::automatic_assignment_roles(&configs, &issue)
-            .iter()
-            .all(|role| {
+        let binding = &issue["human_task_binding"];
+        let already_handled = if matched.roles.len() > 1 {
+            self.store
+                .accepted_matching_role(&matched.roles, &issue, binding)
+                .is_some()
+        } else {
+            matched.automatic_role.is_some_and(|role| {
                 self.stand_in_assignment_is_handled(
                     role,
                     &self.stand_in_task_id(role, &issue),
-                    &issue["human_task_binding"],
+                    binding,
                 )
             })
-        {
+        };
+        if already_handled {
             self.log_stand_in_decision(&context, &issue, "assignment_already_handled", json!({}));
             return Ok(());
-        }
-
-        let project_name = self
-            .stand_in_cloud_project_name(project, &payload["projectName"])
-            .await;
-        for config in &mut configs {
-            config["projectName"] = project_name.clone();
         }
 
         // Explicit assignments use the existing native dispatch lifecycle, including
@@ -371,5 +370,55 @@ mod tests {
             .unwrap();
         assert_eq!(fixture.assignments.load(Ordering::SeqCst), 1);
         assert_eq!(fixture.bindings.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn high_priority_tombstone_does_not_block_eligible_lower_priority_role() {
+        let fixture = fixture("2099-01-01T00:00:00Z").await;
+        let store = LocalTaskStore::open(fixture.handler.task_store_path.as_ref()).unwrap();
+        let mut settings = store.personal_stand_in(7, "mac").unwrap();
+        let eligible = settings["roles"][0].clone();
+        let mut higher = eligible.clone();
+        higher["id"] = json!("later");
+        higher["name"] = json!("Later");
+        settings["roles"] = json!([higher, eligible]);
+        store.save_personal_stand_in(7, "mac", settings).unwrap();
+        let db = rusqlite::Connection::open(fixture.handler.task_store_path.as_ref()).unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE loop_items SET metadata=json_set(metadata,'$.roles[0].enabledAfter',?1,'$.roles[0].projectBoundaries[0].enabledAfter',?1) WHERE resource_type='personal_stand_in'",
+                ["2099-06-01T00:00:00Z"],
+            )
+            .unwrap(),
+            1
+        );
+        fixture
+            .handler
+            .store
+            .mark_deleted_archived_task_ids(["stand-in-human-later".into()])
+            .unwrap();
+
+        // A tombstone on an ineligible higher-priority role must not stop the eligible fallback role.
+        fixture
+            .handler
+            .handle_runtime_rpc(notification())
+            .await
+            .unwrap();
+        assert_eq!(fixture.assignments.load(Ordering::SeqCst), 1);
+        assert_eq!(fixture.bindings.load(Ordering::SeqCst), 1);
+
+        // Once the eligible fallback role itself has a tombstone, stop before querying task bindings.
+        fixture
+            .handler
+            .store
+            .mark_deleted_archived_task_ids(["stand-in-human-default".into()])
+            .unwrap();
+        fixture
+            .handler
+            .handle_runtime_rpc(notification())
+            .await
+            .unwrap();
+        assert_eq!(fixture.assignments.load(Ordering::SeqCst), 2);
+        assert_eq!(fixture.bindings.load(Ordering::SeqCst), 1);
     }
 }

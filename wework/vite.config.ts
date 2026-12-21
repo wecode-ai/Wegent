@@ -196,6 +196,10 @@ export default defineConfig({
           __dirname,
           'dsh/ui-plugin-center/src/PluginSettingsPage.tsx'
         ),
+        'wework-ui-external-systems': path.resolve(
+          __dirname,
+          'dsh/ui-cloud-work/src/ExternalSystemsSettingsPage.tsx'
+        ),
         'wework-ui-connections-settings': path.resolve(
           __dirname,
           'dsh/ui-cloud-work/src/ConnectionsDeviceSettingsPage.tsx'
@@ -207,6 +211,10 @@ export default defineConfig({
         'wework-ui-transcript-sync-settings': path.resolve(
           __dirname,
           'dsh/transcript-sync/src/settings-section.tsx'
+        ),
+        'wework-ui-portable-history': path.resolve(
+          __dirname,
+          'dsh/transcript-sync/src/portable-history-page.tsx'
         ),
         'wework-ui-core-apps': path.resolve(__dirname, 'dsh/ui-core-apps/src/app-surface.tsx'),
         'wework-ui-home-developer': path.resolve(__dirname, 'dsh/ui-home-developer/src/home.tsx'),

@@ -133,7 +133,7 @@ pub(super) fn get_subscription(state: &Value, input: &Value) -> Result<Value> {
 }
 
 pub(super) fn observation_projection(observation: &Value) -> Value {
-    json!({"id":observation["id"],"source":observation["source"],"lastCollectedAt":observation["lastCollectedAt"],"errorCode":observation["errorCode"],"resourceStates":observation["resourceStates"],"refreshPending":observation["forceVersion"]!=observation["collectedForceVersion"]})
+    json!({"id":observation["id"],"source":observation["source"],"lastCollectedAt":observation["lastCollectedAt"],"errorCode":observation["errorCode"],"resourceStates":observation["resourceStates"],"retryPending":observation["errorCode"].is_string() && observation["suspended"] == false,"refreshPending":observation["forceVersion"]!=observation["collectedForceVersion"]})
 }
 
 pub(super) fn validate_source(source: &Value) -> Result<()> {

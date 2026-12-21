@@ -10,26 +10,36 @@ description = "Cloud project permissions, membership, board and LoopNode persist
 test-support = []
 
 [dependencies]
+wegent-access.workspace = true
+wegent-attachments.workspace = true
+wegent-execution-preparation.workspace = true
+chrono-tz.workspace = true
+brz-schedule.workspace = true
 aes-gcm.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 base64.workspace = true
+brz-collections.workspace = true
+brz-ds.workspace = true
 brz-http = { workspace = true, features = ["json", "gzip", "metrics", "slow-log"] }
 brz-http-server = { workspace = true, features = ["macros"] }
 brz-json.workspace = true
 brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }
+brz-redis.workspace = true
 chrono = { workspace = true, features = ["clock", "serde"] }
+futures-util = { workspace = true, features = ["std"] }
 getrandom.workspace = true
 regex.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha1.workspace = true
 sha2.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing.workspace = true
 url.workspace = true
 wegent-backend-config.workspace = true
 wegent-backend-persistence.workspace = true
+wegent-capabilities.workspace = true
 wegent-device-identity.workspace = true
 wegent-http-compat.workspace = true
 wegent-identity.workspace = true
@@ -39,6 +49,5 @@ wegent-python-compat.workspace = true
 wegent-resource-store.workspace = true
 
 [dev-dependencies]
-futures-util = { workspace = true, features = ["std"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 wegent-backend-test-support.workspace = true

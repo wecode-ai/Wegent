@@ -10,7 +10,8 @@
 //! and Model names those Bots reference, and shares one batched
 //! [`CapabilityLookup`] per execution identity. Each Team's status then
 //! resolves through those request-local caches without issuing per-member
-//! reads.
+//! reads. Single-agent writes instead fetch Bot and Ghost in member order
+//! through the shared kind cache and start a fresh capability lookup per member.
 
 use std::collections::{HashMap, HashSet};
 
@@ -62,7 +63,7 @@ impl BotView {
 /// Request-local readiness state for one catalog read.
 pub struct ReadinessContext<'a> {
     state: &'a ResourceReadinessState,
-    reader: DependencyReader,
+    reader: Option<DependencyReader>,
     capabilities: HashMap<i64, CapabilityLookup<'a>>,
     execution_user_id: i64,
 }
@@ -75,17 +76,13 @@ impl<'a> ReadinessContext<'a> {
         teams: &[OwnedKindRow],
         execution_user_id: i64,
     ) -> Result<Self, FastApiError> {
-        let mut context = Self {
-            state,
-            reader: DependencyReader::default(),
-            capabilities: HashMap::new(),
-            execution_user_id,
-        };
+        let mut reader = DependencyReader::default();
         let bot_refs = collect_bot_refs(teams);
-        context.reader.load(state, &bot_refs).await?;
+        reader.load(state, &bot_refs).await?;
+        let mut capabilities = HashMap::new();
         let mut ghost_refs: Vec<DependencyRef> = Vec::new();
         for (owner, _kind, namespace, name) in &bot_refs {
-            let Some(bot) = context.reader.get(*owner, "Bot", namespace, name).cloned() else {
+            let Some(bot) = reader.get(*owner, "Bot", namespace, name).cloned() else {
                 continue;
             };
             let Some(view) = parse_bot(&bot.json.0) else {
@@ -97,12 +94,15 @@ impl<'a> ReadinessContext<'a> {
                 view.ghost_namespace.clone(),
                 view.ghost_name.clone(),
             ));
-            context
-                .capability(*owner)
+            capabilities
+                .entry(*owner)
+                .or_insert_with(|| CapabilityLookup::new(state, *owner))
                 .add_name("Shell", &view.shell_name);
             if view.no_execution_policy {
                 let model_names = view.bound_model_names();
-                let lookup = context.capability(execution_user_id);
+                let lookup = capabilities
+                    .entry(execution_user_id)
+                    .or_insert_with(|| CapabilityLookup::new(state, execution_user_id));
                 for model_name in model_names {
                     lookup.add_name("Model", &model_name);
                 }
@@ -110,8 +110,52 @@ impl<'a> ReadinessContext<'a> {
         }
         ghost_refs.sort();
         ghost_refs.dedup();
-        context.reader.load(state, &ghost_refs).await?;
-        Ok(context)
+        reader.load(state, &ghost_refs).await?;
+        Ok(Self {
+            state,
+            reader: Some(reader),
+            capabilities,
+            execution_user_id,
+        })
+    }
+
+    /// The workspace add path calls Python's agent_status without a prefetched context.
+    pub async fn single_agent_status(
+        state: &'a ResourceReadinessState,
+        team: &OwnedKindRow,
+        user: &UserRow,
+    ) -> Result<String, FastApiError> {
+        Self {
+            state,
+            reader: None,
+            capabilities: HashMap::new(),
+            execution_user_id: i64::from(user.id),
+        }
+        .agent_status(team, user)
+        .await
+    }
+
+    async fn dependency(
+        &self,
+        owner: i64,
+        kind: &str,
+        namespace: &str,
+        name: &str,
+    ) -> Result<Option<Value>, FastApiError> {
+        if let Some(reader) = &self.reader {
+            return Ok(reader
+                .get(owner, kind, namespace, name)
+                .map(|row| row.json.0.clone()));
+        }
+        let store = wegent_capabilities::kind_store::KindStore {
+            mysql: &self.state.mysql,
+            redis: self.state.redis.as_ref(),
+        };
+        store
+            .get_by_name_and_namespace_text(owner, kind, namespace, name)
+            .await
+            .map(|row| row.map(|r| r.json.0))
+            .map_err(|_| FastApiError::unhandled())
     }
 
     /// `agent_status`: `available` only when the Team is active and every
@@ -148,29 +192,32 @@ impl<'a> ReadinessContext<'a> {
             if !checked.insert((namespace.clone(), name.clone())) {
                 continue;
             }
+            if self.reader.is_none() {
+                // Without a TeamReadinessContext the Source creates fresh lookups
+                // for each distinct member, even if two Bots share dependencies.
+                self.capabilities.clear();
+            }
             let Some(bot) = self
-                .reader
-                .get(team.user_id, "Bot", namespace, name)
-                .cloned()
+                .dependency(team.user_id, "Bot", namespace, name)
+                .await?
             else {
                 return Ok(false);
             };
-            let Some(bot_view) = parse_bot(&bot.json.0) else {
+            let Some(bot_view) = parse_bot(&bot) else {
                 return Ok(false);
             };
             let Some(ghost) = self
-                .reader
-                .get(
+                .dependency(
                     team.user_id,
                     "Ghost",
                     &bot_view.ghost_namespace,
                     &bot_view.ghost_name,
                 )
-                .cloned()
+                .await?
             else {
                 return Ok(false);
             };
-            if !ghost_is_valid(&ghost.json.0) {
+            if !ghost_is_valid(&ghost) {
                 return Ok(false);
             }
             let Some(shell) = resolve_shell(
@@ -190,7 +237,7 @@ impl<'a> ReadinessContext<'a> {
                 let state = self.state;
                 let user_id = self.execution_user_id;
                 let lookup = self.capability(user_id);
-                let Some(bot_spec) = bot.json.0.get("spec") else {
+                let Some(bot_spec) = bot.get("spec") else {
                     return Ok(false);
                 };
                 if !model_resolution::model_is_usable(state, lookup, bot_spec, user).await? {
@@ -204,9 +251,13 @@ impl<'a> ReadinessContext<'a> {
     /// `context.capabilities(user_id)`: one lookup per execution identity.
     fn capability(&mut self, user_id: i64) -> &mut CapabilityLookup<'a> {
         let state = self.state;
-        self.capabilities
-            .entry(user_id)
-            .or_insert_with(|| CapabilityLookup::new(state, user_id))
+        self.capabilities.entry(user_id).or_insert_with(|| {
+            if self.reader.is_none() {
+                CapabilityLookup::single(state, user_id)
+            } else {
+                CapabilityLookup::new(state, user_id)
+            }
+        })
     }
 }
 
@@ -369,7 +420,7 @@ mod tests {
             .unwrap()
     }
 
-    fn team(document: serde_json::Value) -> OwnedKindRow {
+    pub(super) fn team(document: serde_json::Value) -> OwnedKindRow {
         OwnedKindRow {
             id: 18732,
             user_id: 157,
@@ -438,3 +489,6 @@ mod tests {
         assert_eq!(agent_display_name(&row), "My Agent");
     }
 }
+
+#[cfg(test)]
+mod single_tests;

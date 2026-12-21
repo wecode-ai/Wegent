@@ -1,6 +1,8 @@
+import { runnerModelIdentity, type RunnerModelIdentity } from '@wegent/collaboration'
 import type { HttpClient } from './http'
 import type {
   PersonalStandInSettings,
+  StandInChannelTaskPolicy,
   StandInHandlingPolicy,
   StandInIdentity,
   StandInRole,
@@ -27,12 +29,19 @@ export interface PersonalAssistantDefinitionSettings extends AssistantModelSetti
   selfLearningEnabled?: boolean
   collaborationPolicy?: StandInHandlingPolicy
   calendarPolicy?: StandInHandlingPolicy
+  channelTaskPolicy?: StandInChannelTaskPolicy
   reviewModel?: AssistantModelSettings
   selfLearningModel?: AssistantModelSettings
 }
 
 export interface PersonalAssistantDefinition {
   roleId: string
+  stopped?: boolean
+  stopPending?: boolean
+  startPending?: boolean
+  executionDeviceHistory?: string[]
+  stoppedDeviceIds?: string[]
+  activationPendingDeviceIds?: string[]
   taskPermissions?: StandInTaskPermissions
   settings?: PersonalAssistantDefinitionSettings
   team?: {
@@ -40,7 +49,10 @@ export interface PersonalAssistantDefinition {
     spec: { collaborationModel: string; members: AssistantTeamMember[] }
   }
   bot: {
-    spec?: { execution_policy?: { mode: string; environment_id?: string } }
+    spec?: {
+      execution_policy?: { mode: string; environment_id?: string }
+      model_policy?: { mode: string; model?: RunnerModelIdentity }
+    }
     metadata: ResourceRef & { displayName?: string }
   }
   ghost: { spec: { systemPrompt: string } }
@@ -53,9 +65,15 @@ export interface PersonalAssistantDefinition {
 
 export interface PersonalAssistantDefinitionInput {
   roleId: string
+  stopped?: boolean
+  stopPending?: boolean
+  startPending?: boolean
+  stoppedDeviceIds?: string[]
+  activationPendingDeviceIds?: string[]
   name: string
   prompt: string
   executionDeviceId?: string
+  model?: RunnerModelIdentity | null
   taskPermissions?: StandInTaskPermissions
   settings?: PersonalAssistantDefinitionSettings
 }
@@ -107,6 +125,19 @@ function readAssistantAccount(response: AccountResponse): PersonalAssistantAccou
 
 export function assistantDefinitionName(definition: PersonalAssistantDefinition) {
   return definition.team?.metadata.displayName ?? definition.bot.metadata.displayName
+}
+
+export function assistantNativeModel(model: RunnerModelIdentity | null | undefined) {
+  if (!model || model.source === 'cloud' || model.cloud_model) return
+  return runnerModelIdentity({ ...model, source: 'native' })
+}
+
+function initializationModel(
+  identity: Pick<NonNullable<PersonalStandInSettings['primary']>, 'model' | 'teamRef'> | undefined,
+  device?: string
+) {
+  const model = device && !identity?.teamRef ? assistantNativeModel(identity?.model) : undefined
+  return model ? { model } : {}
 }
 
 export function assistantDefinitionInput(
@@ -174,6 +205,7 @@ export function assistantPortableSettings(
     }),
     ...(collaborationPolicy && { collaborationPolicy: portablePolicy(collaborationPolicy) }),
     ...(calendarPolicy && { calendarPolicy: portablePolicy(calendarPolicy) }),
+    ...(assistant.channelTaskPolicy && { channelTaskPolicy: assistant.channelTaskPolicy }),
     ...portableModelSettings(assistant),
     ...(assistant.reviewModel && { reviewModel: portableModelSettings(assistant.reviewModel) }),
     ...(assistant.selfLearningModel && {
@@ -188,18 +220,21 @@ export function assistantDefinitionInputs(
   defaultDevice?: string
 ): PersonalAssistantDefinitionInput[] {
   // A device profile can predate its account. Import its definition without granting permissions.
+  const primaryDevice = settings?.executionDeviceId ?? defaultDevice
   return [
     {
       roleId: '@primary',
       name,
       prompt: settings?.primary?.prompt ?? '',
-      executionDeviceId: settings?.executionDeviceId ?? defaultDevice,
+      executionDeviceId: primaryDevice,
+      ...initializationModel(settings?.primary, primaryDevice),
     },
     ...(settings?.roles ?? []).map(role => ({
       executionDeviceId: role.executionDeviceId,
       roleId: role.id,
       name: role.name,
       prompt: role.prompt,
+      ...initializationModel(role, role.executionDeviceId),
     })),
   ]
 }

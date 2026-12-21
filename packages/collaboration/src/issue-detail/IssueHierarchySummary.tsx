@@ -34,7 +34,7 @@ export function IssueHierarchySummary({
           type="button"
           data-testid="issue-parent-link"
           onClick={() => onOpen(parent)}
-          title={parent.title}
+          aria-label={parent.title}
           className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg px-1 py-1 text-left text-xs text-text-secondary hover:bg-muted max-md:min-h-11"
         >
           <GitBranch className="h-3.5 w-3.5 shrink-0" />
@@ -108,7 +108,7 @@ export function IssueHierarchySummary({
                   type="button"
                   data-testid={`issue-hierarchy-child-${child.id}`}
                   onClick={() => onOpen(child)}
-                  title={child.title}
+                  aria-label={child.title}
                   className="flex min-h-9 w-full items-center gap-2 border-t border-border py-2 text-left text-sm hover:text-focus max-md:min-h-11"
                 >
                   <span

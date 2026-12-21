@@ -22,7 +22,7 @@ export async function verifyPendingInteractionsTab(
         includeText: true,
         waitForMatch: true,
         attributeNames: [
-          'title',
+          'data-tooltip-label',
           'data-pending-question-count',
           'data-project-pending-count',
           'data-project-count-state',
@@ -58,7 +58,7 @@ export async function verifyPendingInteractionsTab(
     assert.equal(counters.length, 1)
     const counterMetrics = counters[0]
     assert.equal(counterMetrics.visible, true)
-    assert.equal(counterMetrics.text, `（${total}）`)
+    assert.equal(counterMetrics.text, String(total))
     assert.ok(
       counterMetrics.width > 0 && counterMetrics.scrollWidth <= counterMetrics.clientWidth + 1,
       'The pending count must be visible without truncation'
@@ -68,7 +68,7 @@ export async function verifyPendingInteractionsTab(
       'The pending count must fit inside its tab'
     )
   }
-  assert.equal(tab.attributes.title, title)
+  assert.equal(tab.attributes['data-tooltip-label'], title)
   assert.equal(Number(await control.command('getElementCount', TAB)), 1)
   assert.equal(
     Number(

@@ -411,7 +411,11 @@ async fn verify_owner_sync_auth(state: &std::sync::Arc<AppState>) -> anyhow::Res
         ).await?;
     }
     let auth = AppAuthenticator::new(state.authentication_services());
-    let routes = brz_http_server::handlers!(state = state.clone())?;
+    let routes = brz_http_server::handlers!(
+        state = state.clone(),
+        mysql = state.mysql.clone(),
+        attachment_http = state.attachment_http.clone()
+    )?;
     let server =
         crate::http_server::Server::bind_with_authenticator("127.0.0.1:0".parse()?, routes, auth)
             .await?;

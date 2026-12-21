@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use brz_http_server::Response;
 
 use super::add_task::{add_task_to_project, parse_project_task_create, with_task_project_label};
 
@@ -159,7 +160,7 @@ fn task_item_uses_the_source_fallbacks() {
                 }),
             }),
         }),
-        status: Some(TaskStatus { phase: None }),
+        status: Some(TaskStatus { status: None }),
     };
     let row = task_row_with_crd(42, "task-42", "2026-09-02 16:25:00", crd);
     let item = task_item(&row, 2282);
@@ -184,15 +185,15 @@ fn task_title_falls_back_to_name_then_id() {
 }
 
 #[test]
-fn task_status_reads_the_phase_field() {
+fn task_status_reads_the_status_field() {
     let crd = TaskCrd {
         spec: None,
         status: Some(TaskStatus {
-            phase: Some("RUNNING".to_string()),
+            status: Some("COMPLETED".to_string()),
         }),
     };
     let row = task_row_with_crd(1, "n", "2026-01-01 00:00:00", crd);
-    assert_eq!(task_item(&row, 1).task_status, "RUNNING");
+    assert_eq!(task_item(&row, 1).task_status, "COMPLETED");
 
     let row2 = task_row(1, "n", "2026-01-01 00:00:00");
     assert_eq!(task_item(&row2, 1).task_status, "PENDING");
@@ -209,7 +210,7 @@ fn task_crd_decodes_from_json() {
     let crd: TaskCrd = serde_json::from_str(
         r#"{"spec":{"title":"t","device_id":"d","is_group_chat":true,
         "execution":{"workspace":{"source":"git","path":"/foo"}}},
-        "status":{"phase":"RUNNING"}}"#,
+        "status":{"status":"RUNNING"}}"#,
     )
     .unwrap();
     assert_eq!(crd.spec().unwrap().title.as_deref(), Some("t"));
@@ -228,31 +229,31 @@ fn task_crd_decodes_from_json() {
             .as_deref(),
         Some("git")
     );
-    assert_eq!(crd.status_phase(), Some("RUNNING"));
+    assert_eq!(crd.status_value(), Some("RUNNING"));
 }
 
 #[test]
 fn task_crd_ignores_unknown_keys() {
     let crd: TaskCrd = serde_json::from_str(
-        r#"{"spec":{"title":"t","unknown":42},"status":{"phase":"PENDING"},"extra":1}"#,
+        r#"{"spec":{"title":"t","unknown":42},"status":{"status":"PENDING"},"extra":1}"#,
     )
     .unwrap();
     assert_eq!(crd.spec().unwrap().title.as_deref(), Some("t"));
-    assert_eq!(crd.status_phase(), Some("PENDING"));
+    assert_eq!(crd.status_value(), Some("PENDING"));
 }
 
 #[test]
 fn task_crd_handles_empty_object() {
     let crd: TaskCrd = serde_json::from_str("{}").unwrap();
     assert!(crd.spec().is_none());
-    assert!(crd.status_phase().is_none());
+    assert!(crd.status_value().is_none());
 }
 
 #[test]
 fn task_crd_non_object_defaults_to_empty() {
     let crd: TaskCrd = serde_json::from_str("\"some string\"").unwrap();
     assert!(crd.spec().is_none());
-    assert!(crd.status_phase().is_none());
+    assert!(crd.status_value().is_none());
 
     let crd: TaskCrd = serde_json::from_str("null").unwrap();
     assert!(crd.spec().is_none());
@@ -515,6 +516,7 @@ fn delete_project_declares_the_empty_response() {
                 crate::auth::SessionUser,
                 i64,
                 Option<String>,
+                Option<String>,
             ) -> Result<Response, FastApiError>,
     {
     }
@@ -670,4 +672,266 @@ async fn the_public_store_clears_the_project_with_one_update() {
         );
         assert!(!writes[0].0.contains('{'));
     }
+}
+
+/// `GET /api/projects/{project_id}/tasks` declares `response_model`
+/// as a union, so the handler returns the typed model (rendered
+/// as `application/json`).
+#[test]
+fn list_project_tasks_declares_the_json_response_model() {
+    fn assert_json_route<F>(_route: F)
+    where
+        F: for<'a> std::ops::AsyncFn(
+                &'a Arc<ProjectsState>,
+                crate::auth::SessionUser,
+                i64,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Vec<String>,
+                Option<String>,
+            ) -> Result<ProjectTasksResponse, FastApiError>,
+    {
+    }
+
+    assert_json_route(list_project_tasks);
+}
+
+#[tokio::test]
+async fn task_page_database_failure_uses_the_application_exception_response() {
+    use crate::auth::{SessionUser, UserRow};
+    use crate::sql_test_support::mysql_pool_server::capture_queries_until;
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
+    use crate::task_store::DefaultTaskStore;
+    use brz_mysql::MysqlService;
+
+    let projects = MysqlRows::start(|_| {
+        vec![
+            ("projects_id", Cell::I64(8)),
+            ("projects_user_id", Cell::I64(4)),
+            ("projects_name", Cell::Text("example".into())),
+            ("projects_description", Cell::Null),
+            ("projects_color", Cell::Null),
+            ("projects_client_origin", Cell::Text("frontend".into())),
+            ("projects_config", Cell::Null),
+            ("projects_sort_order", Cell::I64(0)),
+            ("projects_is_expanded", Cell::I8(1)),
+            ("projects_created_at", Cell::DateTime),
+            ("projects_updated_at", Cell::DateTime),
+        ]
+    })
+    .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("mysql://test:test@{}/test", listener.local_addr().unwrap());
+    let (stop, done) = tokio::sync::oneshot::channel();
+    let failing_tasks = tokio::spawn(capture_queries_until(listener, done));
+    let state = Arc::new(ProjectsState {
+        mysql: projects.mysql.clone(),
+        task_store: Arc::new(DefaultTaskStore::new(
+            MysqlService::connect_lazy(&url).unwrap(),
+        )),
+    });
+    let user = SessionUser(UserRow {
+        id: 4,
+        user_name: "reader".into(),
+        users_password_hash: String::new(),
+        email: None,
+        git_info: Json(brz_json::OpaqueJson::from(serde_json::json!([]))),
+        is_active: 1,
+        role: "user".into(),
+        auth_source: String::new(),
+        preferences: String::new(),
+        created_at: Default::default(),
+        updated_at: Default::default(),
+    });
+
+    let error = list_project_tasks(
+        &state,
+        user,
+        8,
+        None,
+        None,
+        None,
+        None,
+        Some("false".into()),
+        None,
+        Vec::new(),
+        None,
+    )
+    .await
+    .expect_err("the task query failed");
+    stop.send(()).unwrap();
+    let queries = failing_tasks.await.unwrap();
+    assert_eq!(queries.len(), 1);
+    assert!(queries[0].contains("FROM tasks"));
+    assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        error.body_json(),
+        serde_json::json!({
+            "error_code": 500, "detail": "Internal server error"
+        })
+    );
+}
+
+fn summary(
+    id: i64,
+    created_at: &str,
+    title: Option<serde_json::Value>,
+    status: Option<serde_json::Value>,
+) -> ProjectTaskSummary {
+    ProjectTaskSummary {
+        id,
+        name: format!("task-{id}"),
+        project_id: 2773,
+        created_at: NaiveDateTime::parse_from_str(created_at, "%Y-%m-%d %H:%M:%S").unwrap(),
+        updated_at: NaiveDateTime::parse_from_str(created_at, "%Y-%m-%d %H:%M:%S").unwrap(),
+        title,
+        device_id: None,
+        is_group_chat: None,
+        workspace_source: None,
+        workspace_path: None,
+        status,
+    }
+}
+
+/// The cursor is the URL-safe, unpadded base64 of the compact
+/// `{"created_at": <isoformat>, "id": <task id>}` payload; decoding validates
+/// the exact key set, canonical timestamp, and positive int id.
+#[test]
+fn task_cursor_round_trips_the_source_payload() {
+    let task = summary(
+        246840360587208,
+        "2026-10-20 19:07:25",
+        None,
+        Some(serde_json::json!("COMPLETED")),
+    );
+    let cursor = encode_task_cursor(&task);
+    assert_eq!(
+        cursor,
+        "eyJjcmVhdGVkX2F0IjoiMjAyNi0xMC0yMFQxOTowNzoyNSIsImlkIjoyNDY4NDAzNjA1ODcyMDh9"
+    );
+    let (created_at, id) = decode_task_cursor(&cursor).unwrap();
+    assert_eq!(created_at, task.created_at);
+    assert_eq!(id, task.id);
+
+    for invalid in [
+        "not-base64!",
+        // `{"created_at": "2026-10-20 19:07:25", "id": 1}`: non-canonical
+        // timestamp separator.
+        "eyJjcmVhdGVkX2F0IjoiMjAyNi0xMC0yMCAxOTowNzoyNSIsImlkIjoxfQ",
+        // `{"created_at": "2026-10-20T19:07:25", "id": 1, "extra": 1}`
+        "eyJjcmVhdGVkX2F0IjoiMjAyNi0xMC0yMFQxOTowNzoyNSIsImlkIjoxLCJleHRyYSI6MX0",
+        // `{"created_at": "2026-10-20T19:07:25", "id": 0}`
+        "eyJjcmVhdGVkX2F0IjoiMjAyNi0xMC0yMFQxOTowNzoyNSIsImlkIjowfQ",
+    ] {
+        let error = decode_task_cursor(invalid).unwrap_err();
+        assert_eq!(error.status(), brz_http_server::StatusCode::BAD_REQUEST);
+    }
+}
+
+/// The summary projection reads `status.status`, the
+/// `spec.title or name or "Task #{id}"` fallback chain, and a false
+/// `is_group_chat` default.
+#[test]
+fn summary_task_item_uses_the_source_fallbacks() {
+    let task = summary(
+        42,
+        "2026-11-26 18:57:34",
+        Some(serde_json::json!("dingtalk: title")),
+        Some(serde_json::json!("COMPLETED")),
+    );
+    let item = summary_task_item(&task, 3092);
+    assert_eq!(item.task_id, 42);
+    assert_eq!(item.task_title, "dingtalk: title");
+    assert_eq!(item.task_status, "COMPLETED");
+    assert!(item.device_id.is_none());
+    assert!(!item.is_group_chat);
+    assert_eq!(item.project_id, 3092);
+    assert_eq!(item.updated_at, "2026-11-26T18:57:34");
+
+    // Empty JSON title falls back to the row name; JSON null status and a
+    // falsy `is_group_chat` use the source defaults.
+    let fallback = summary(
+        7,
+        "2026-01-01 00:00:00",
+        Some(serde_json::json!("")),
+        Some(serde_json::json!(null)),
+    );
+    let item = summary_task_item(&fallback, 1);
+    assert_eq!(item.task_title, "task-7");
+    assert_eq!(item.task_status, "PENDING");
+
+    let unnamed = ProjectTaskSummary {
+        name: String::new(),
+        ..summary(9, "2026-01-01 00:00:00", None, None)
+    };
+    assert_eq!(summary_task_item(&unnamed, 1).task_title, "Task #9");
+}
+
+/// The readable-project lookup mirrors `readable_projects_query(...).filter(id)`:
+/// the owner or an approved shared reader, `is_active`, the origin, and the id.
+/// The Source driver renders this as a text statement with inlined literals.
+#[tokio::test]
+async fn readable_project_query_renders_the_recorded_statement() {
+    use crate::sql_test_support::KindQueryCapture;
+
+    let mysql = KindQueryCapture::default();
+    let project = query_readable_project(&mysql, 2773, 1796, "frontend")
+        .await
+        .unwrap();
+    assert!(project.is_none());
+    let queries = mysql.queries();
+    assert_eq!(queries.len(), 1);
+    assert_eq!(queries[0].args, 0);
+    let recorded = "SELECT projects.id AS projects_id, projects.user_id AS projects_user_id, \
+        projects.name AS projects_name, projects.description AS projects_description, \
+        projects.color AS projects_color, projects.client_origin AS projects_client_origin, \
+        projects.config AS projects_config, projects.sort_order AS projects_sort_order, \
+        projects.is_expanded AS projects_is_expanded, projects.is_active AS projects_is_active, \
+        projects.created_at AS projects_created_at, projects.updated_at AS projects_updated_at \
+        FROM projects WHERE (projects.user_id = 1796 OR (EXISTS (SELECT * FROM resource_members \
+        WHERE resource_members.resource_type = 'Project' \
+        AND resource_members.resource_id = projects.id \
+        AND resource_members.entity_type = 'user' AND resource_members.entity_id = '1796' \
+        AND resource_members.status = 'approved'))) AND projects.is_active = true \
+        AND projects.client_origin = 'frontend' AND projects.id = 2773 LIMIT 1";
+    assert_eq!(
+        queries[0].sql,
+        recorded.split_whitespace().collect::<Vec<_>>().join(" ")
+    );
+}
+
+/// Page/limit/cursor/title validation follows the source `Query` bounds.
+#[test]
+fn list_project_tasks_params_validate_query_bounds() {
+    let params = ListProjectTasksParams::parse(
+        None,
+        Some("50".to_string()),
+        None,
+        None,
+        Some("false".to_string()),
+        None,
+    )
+    .unwrap();
+    assert_eq!(params.page, 1);
+    assert_eq!(params.limit, 50);
+    assert!(!params.include_total);
+    assert_eq!(params.client_origin, "frontend");
+
+    assert!(
+        ListProjectTasksParams::parse(Some("0".to_string()), None, None, None, None, None).is_err()
+    );
+    assert!(
+        ListProjectTasksParams::parse(None, Some("101".to_string()), None, None, None, None)
+            .is_err()
+    );
+    assert!(
+        ListProjectTasksParams::parse(None, None, Some("x".repeat(513)), None, None, None).is_err()
+    );
+    assert!(
+        ListProjectTasksParams::parse(None, None, None, Some(String::new()), None, None).is_err()
+    );
 }

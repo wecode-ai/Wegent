@@ -101,6 +101,7 @@ import {
 import { PerformanceRecorder } from './host/performance-recorder.js'
 import { normalizeWorkbenchMode } from './runtime/workbench-mode.js'
 import type { RendererStorageStore } from './host/renderer-storage-store.js'
+import { developmentCloudDirectory, DevelopmentPreferencesStore } from './host/development-cloud.js'
 import { createDesktopRendererStorage } from './host/desktop-renderer-storage.js'
 import { OpenAiCatalogStore } from './host/openai-catalog-store.js'
 import {
@@ -138,7 +139,9 @@ import {
   presentWindow,
   presentWorkbenchWindow,
   registerApplicationActivation,
+  setWindowActivationDiagnostics,
 } from './host/window-presentation.js'
+import { createWindowActivationDiagnostics } from './host/window-activation-diagnostics.js'
 import { handlePopoutWindowInput } from './host/popout-window-shortcuts.js'
 import { createProcessExplorerFixture } from './host/process-explorer-fixture.js'
 import { createWeworkProcessExplorerService } from './host/process-explorer-service.js'
@@ -263,7 +266,8 @@ import { installedMacosReleaseResources } from './runtime/macos-release-installa
 import { syncDockBadge } from './host/dock-badge.js'
 import { isEffectivePackagedApplication } from './host/application-packaging-mode.js'
 import { releaseActivationPending } from './release-bootstrap.js'
-import { normalizeWeworkSyncApiBaseUrl, requestWeworkSync } from './host/wework-sync-request.js'
+import { createWeworkSyncAccountAccess, requestWeworkSync } from './host/wework-sync-request.js'
+import { createPortableHistoryReader } from './host/portable-history.js'
 import { fixedWorkspaceWindowDescriptors } from './host/fixed-workspace-window-restore.js'
 
 protocol.registerSchemesAsPrivileged([
@@ -470,6 +474,21 @@ const applicationShutdown = new ApplicationShutdownCoordinator({
 const isShuttingDown = (): boolean => applicationShutdown.isShuttingDown
 let dockVisible = true
 let e2eForegroundActivationAllowed = false
+
+const windowActivationDiagnostics = createWindowActivationDiagnostics({
+  isAppActive: () => app.isActive(),
+  isDockVisible: () => dockVisible,
+})
+setWindowActivationDiagnostics(windowActivationDiagnostics)
+
+/** Enable/disable the window-activation diagnostics from the persisted preference. */
+function applyWindowActivationDiagnosticsPreference(preferences: Record<string, unknown>): void {
+  if (preferences.windowActivationDiagnosticsEnabled === true) {
+    windowActivationDiagnostics.enable()
+  } else {
+    windowActivationDiagnostics.disable()
+  }
+}
 let preferences: PreferencesStore | null = null
 let modelDiagnosticsServer: ModelDiagnosticsServer | null = null
 let desktopPreferences: DesktopPreferencesController | null = null
@@ -477,6 +496,9 @@ let performanceRecorder: PerformanceRecorder | null = null
 let rendererStorage: RendererStorageStore | null = null
 const openAiCatalog = new OpenAiCatalogStore(app.getPath('userData'))
 let cloudCredentials: CloudCredentialService | null = null
+let portableHistory: ReturnType<typeof createPortableHistoryReader> | null = null
+let portableAccountEpoch = 0
+let portableCredentialWrites = 0
 const pluginNativeAuthorization = new PluginNativeAuthorization(
   requiredCloudCredentials,
   (method, params) =>
@@ -567,6 +589,7 @@ function openSchemeInMainWindow(url: string): void {
 app.on('open-url', (event, url) => {
   event.preventDefault()
   queueScheme(url)
+  windowActivationDiagnostics.recordPresentRequest('open-url', 'main')
   if (mainWindow?.isMinimized()) mainWindow.restore()
   mainWindow?.show()
   mainWindow?.focus()
@@ -822,7 +845,7 @@ function focusStartupSplashIfActive(): boolean {
   if (!startupSplashBlocksMainWindowActivation(snapshot ?? null)) return false
 
   const target = startupSplashWindow
-  return target ? presentWindow(target) : false
+  return target ? presentWindow(target, { source: 'startup-splash', windowLabel: 'splash' }) : false
 }
 
 app.on('second-instance', (_event, argv, _workingDirectory, additionalData) => {
@@ -845,6 +868,7 @@ app.on('second-instance', (_event, argv, _workingDirectory, additionalData) => {
   if (focusStartupRecoveryIfActive()) return
   if (focusStartupSplashIfActive()) return
   if (!mainWindow) return
+  windowActivationDiagnostics.recordPresentRequest('second-instance', 'main')
   if (mainWindow.isMinimized()) mainWindow.restore()
   mainWindow.show()
   mainWindow.focus()
@@ -872,8 +896,9 @@ rendererHealth.on('change', () => {
   mainWindow?.webContents.send('runtime:changed')
 })
 
-function secureDshContents(contents: WebContents, dshUrl: string): void {
-  const allowedOrigin = new URL(dshUrl).origin
+function secureDshContents(contents: WebContents, dshUrl: string | (() => string)): void {
+  const currentDshUrl = typeof dshUrl === 'function' ? dshUrl : () => dshUrl
+  const allowedOrigin = () => new URL(currentDshUrl()).origin
   installContextMenu(contents, 'app')
   contents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('wework://')) {
@@ -881,7 +906,7 @@ function secureDshContents(contents: WebContents, dshUrl: string): void {
       return { action: 'deny' }
     }
     const target = new URL(url)
-    if (target.origin === allowedOrigin) return { action: 'allow' }
+    if (target.origin === allowedOrigin()) return { action: 'allow' }
     void shell.openExternal(url)
     return { action: 'deny' }
   })
@@ -891,14 +916,14 @@ function secureDshContents(contents: WebContents, dshUrl: string): void {
       queueScheme(url)
       return
     }
-    if (new URL(url).origin === allowedOrigin) return
+    if (new URL(url).origin === allowedOrigin()) return
     event.preventDefault()
     void shell.openExternal(url)
   })
   contents.on('will-attach-webview', (event, webPreferences, params) => {
     const isolatedSurface = isTrustedIsolatedSurfaceAttachment(
       params as Record<string, unknown>,
-      dshUrl,
+      currentDshUrl(),
       isolatedSurfacePolicies
     )
     const route = embeddedBrowserRouteFromParams(params as Record<string, unknown>)
@@ -965,7 +990,7 @@ function secureDshContents(contents: WebContents, dshUrl: string): void {
         guestId: guestContents.id,
         ownerId: contents.id,
       })
-      secureDshContents(guestContents, dshUrl)
+      secureDshContents(guestContents, currentDshUrl)
       return
     }
     if (
@@ -1129,7 +1154,7 @@ const loadPrimaryDshView = createSingleFlight(async (): Promise<void> => {
   const dshUrl = desktopRuntime.coreDshUrl()
   const contents = mainWindow.webContents
   if (!primaryDshSecurityInstalled) {
-    secureDshContents(contents, dshUrl)
+    secureDshContents(contents, () => desktopRuntime?.coreDshUrl() ?? dshUrl)
     registerDshWindowLabel(contents, 'main')
     primaryDshSecurityInstalled = true
   }
@@ -1305,7 +1330,7 @@ async function openWorkspaceWindow(input: {
   }
   const existing = workspaceWindows.get(input.label)
   if (existing && !existing.isDestroyed()) {
-    presentWindow(existing)
+    presentWindow(existing, { source: 'workspace-window', windowLabel: input.label })
     return
   }
   const dshUrl = desktopRuntime.coreDshUrl()
@@ -1344,7 +1369,7 @@ async function openWorkspaceWindow(input: {
     await workspaceWindow.loadURL(target.toString(), {
       extraHeaders: `X-Wework-Window-Label: ${input.label}`,
     })
-    presentWindow(workspaceWindow)
+    presentWindow(workspaceWindow, { source: 'workspace-window', windowLabel: input.label })
   } catch (error) {
     workspaceWindows.delete(input.label)
     workspaceWindow.destroy()
@@ -1624,7 +1649,7 @@ async function showPopoutWindow(): Promise<void> {
     Math.round(display.workArea.x + (display.workArea.width - bounds.width) / 2),
     Math.round(display.workArea.y + (display.workArea.height - bounds.height) / 2)
   )
-  presentWindow(target)
+  presentWindow(target, { source: 'popout-window', windowLabel: 'popout-window' })
 }
 
 async function togglePopoutWindow(): Promise<void> {
@@ -1663,6 +1688,9 @@ async function updateDesktopPreferences(
   const updated = await desktopPreferences.update(patch, expectedTelemetryConsentRevision)
   if (Object.hasOwn(patch, 'appearanceMode') || Object.hasOwn(patch, 'appearanceThemeSnapshot')) {
     desktopAppearance.update(updated)
+  }
+  if (Object.hasOwn(patch, 'windowActivationDiagnosticsEnabled')) {
+    applyWindowActivationDiagnosticsPreference(updated)
   }
   if (
     Object.hasOwn(patch, 'browserDownloadDirectory') ||
@@ -1996,6 +2024,7 @@ async function confirmRunningRelease(): Promise<void> {
   } else if (process.env.WEWORK_ACTIVE_RELEASE_ID) {
     await releaseStore.confirm(process.env.WEWORK_ACTIVE_RELEASE_ID)
   }
+  void appUpdates.maintainRollbackSnapshots()
 }
 
 async function reportStartupNotices(): Promise<void> {
@@ -2042,7 +2071,9 @@ async function reactivateWorkbenchWindow(preferredWindow: BrowserWindow | null):
   } else {
     await setDockVisible(true)
   }
-  const presented = presentWorkbenchWindow(preferredWindow, mainWindow)
+  const presented = presentWorkbenchWindow(preferredWindow, mainWindow, {
+    source: 'workbench-reactivate',
+  })
   if (presented && presented === mainWindow) await loadPrimaryDshView()
 }
 
@@ -2121,7 +2152,8 @@ function installApplicationMenu(): void {
     },
     dispatch: (action: ApplicationMenuAction, window: BrowserWindow) => {
       if (
-        action === APPLICATION_MENU_ACTIONS.closeTab &&
+        (action === APPLICATION_MENU_ACTIONS.closeTab ||
+          action === APPLICATION_MENU_ACTIONS.closeCurrent) &&
         BrowserWindow.getFocusedWindow() === processExplorerWindow
       ) {
         processExplorerWindow?.close()
@@ -2336,6 +2368,25 @@ async function startupDiagnosticsText(): Promise<string> {
 }
 
 function installIpc(): void {
+  function requirePortableHistory(event: Electron.IpcMainInvokeEvent) {
+    const origin = desktopRuntime ? new URL(desktopRuntime.coreDshUrl()).origin : null
+    if (
+      !portableHistory ||
+      !origin ||
+      event.sender !== mainWindow?.webContents ||
+      event.senderFrame !== event.sender.mainFrame ||
+      new URL(event.senderFrame.url).origin !== origin
+    ) {
+      throw new Error('Synchronized history requires the Wework main window')
+    }
+    return portableHistory
+  }
+  ipcMain.handle('portable-history:list', (event, input: unknown) =>
+    requirePortableHistory(event).list(input)
+  )
+  ipcMain.handle('portable-history:read', (event, input: unknown) =>
+    requirePortableHistory(event).read(input)
+  )
   ipcMain.handle('clipboard:write-text', (event, text: unknown) => {
     if (!dshWindowLabels.has(event.sender.id) || event.senderFrame !== event.sender.mainFrame) {
       throw new Error('Clipboard write requires a Wework main frame')
@@ -2450,13 +2501,15 @@ function installIpc(): void {
     async (_event, authorizationId: unknown, ownerUserId: unknown) => {
       try {
         if (typeof ownerUserId !== 'number') throw new Error('Cloud credential owner is invalid')
-        return {
-          ok: true,
-          value: await requiredCloudCredentials().commitAuthorization(
+        const value = await changePortableCredentials(() =>
+          requiredCloudCredentials().commitAuthorization(
             requiredText(authorizationId, 'authorizationId'),
             ownerUserId
-          ),
-        }
+          )
+        )
+        if (preferences instanceof DevelopmentPreferencesStore)
+          preferences.authorizationCommitted(ownerUserId, requiredCloudCredentials())
+        return { ok: true, value }
       } catch (error) {
         return cloudCredentialFailure(error)
       }
@@ -2509,7 +2562,7 @@ function installIpc(): void {
     }
   )
   ipcMain.handle('cloud-credentials:clear', async () => {
-    const clear = requiredCloudCredentials().clear()
+    const clear = changePortableCredentials(() => requiredCloudCredentials().clear())
     await Promise.all([clear, pluginNativeAuthorization.clear()])
   })
   ipcMain.handle('runtime:get-state', () => ({
@@ -2791,6 +2844,27 @@ async function configureDesktopRuntime(): Promise<void> {
     async (apiBaseUrl, expectedUserId) =>
       (await requiredCloudCredentials().refreshAccessToken(apiBaseUrl, expectedUserId)).accessToken
   )
+  const weworkSync = createWeworkSyncAccountAccess(
+    () => readCloudConnection(rendererStorage!),
+    (apiBaseUrl, owner) => requiredCloudCredentials().verifyCredentialOwner(apiBaseUrl, owner),
+    async (apiBaseUrl, owner) => {
+      const credential = await requiredCloudCredentials().refreshAccessToken(apiBaseUrl, owner)
+      return `${credential.tokenType} ${credential.accessToken}`
+    },
+    requestWeworkSync,
+    () => (portableCredentialWrites ? null : portableAccountEpoch)
+  )
+  portableHistory = createPortableHistoryReader(weworkSync)
+  const readModelProxyConfig = async () => {
+    const entries = await rendererStorage!.read()
+    const raw = entries[LOCAL_PROXY_SETTINGS_STORAGE_KEY]
+    return storedLocalProxyConfig(raw ? JSON.parse(raw) : {})
+  }
+  const modelProxyResolver = (config: ReturnType<typeof storedLocalProxyConfig>) => {
+    if (config.mode === 'custom') return async () => normalizeLocalProxyUrl(config.proxyUrl) || null
+    if (config.mode === 'direct') return async () => null
+    return (url: string) => resolveSystemProxy(session.defaultSession, url)
+  }
   const modelRuntimeRequest = new ModelRuntimeRequest(
     modelConfiguration,
     {
@@ -2802,12 +2876,11 @@ async function configureDesktopRuntime(): Promise<void> {
     },
     input => cloudModelRuntime!.transport(input),
     async (targetUrl, trace) => {
-      const entries = await trace.run('proxy-settings', () => rendererStorage!.read())
-      const raw = entries[LOCAL_PROXY_SETTINGS_STORAGE_KEY]
-      const config = storedLocalProxyConfig(raw ? JSON.parse(raw) : {})
-      if (config.mode === 'custom') return normalizeLocalProxyUrl(config.proxyUrl) || null
-      if (config.mode === 'direct') return null
-      return trace.run('system-proxy', () => resolveSystemProxy(session.defaultSession, targetUrl))
+      const config = await trace.run('proxy-settings', readModelProxyConfig)
+      const resolve = modelProxyResolver(config)
+      return config.mode === 'system'
+        ? trace.run('system-proxy', () => resolve(targetUrl))
+        : resolve(targetUrl)
     },
     process.env.VITE_WEWORK_E2E === 'true'
       ? event => console.debug('[native-model-request] ' + JSON.stringify(event))
@@ -2820,7 +2893,8 @@ async function configureDesktopRuntime(): Promise<void> {
     },
     openSchemeInMainWindow,
     desktopDownloadPolicy,
-    contentsId => dshWindowLabels.get(contentsId) ?? null
+    contentsId => dshWindowLabels.get(contentsId) ?? null,
+    label => browserAnnotations?.isActive(label) === true
   )
   browserAnnotations = new BrowserAnnotationController({
     browser: embeddedBrowser,
@@ -3023,12 +3097,19 @@ async function configureDesktopRuntime(): Promise<void> {
   startStartupMaintenance('performance recording', () =>
     desktopPreferences?.restorePerformanceRecording()
   )
+  startStartupMaintenance('window activation diagnostics', async () => {
+    const snapshot = await preferences?.read()
+    if (snapshot) applyWindowActivationDiagnosticsPreference(snapshot)
+  })
   desktopRuntime = new DesktopRuntime({
     applicationId,
+    managedMcpNode:
+      (process as NodeJS.Process & { helperExecPath?: string }).helperExecPath || process.execPath,
     requireExecutor: releaseActivationPending,
     confirmPluginInstall: request =>
       confirmCoreDshPluginInstall(request, mainWindow, nativeDialogLanguage),
     modelConfiguration,
+    prepareLocalModelProxy: async () => modelProxyResolver(await readModelProxyConfig()),
     environment: { ...environment, WEWORK_APP_VERSION: app.getVersion() },
     dataDirectory: app.getPath('userData'),
     logDirectory: app.getPath('logs'),
@@ -3192,18 +3273,28 @@ async function configureDesktopRuntime(): Promise<void> {
           pendingSchemes,
           openScheme: openSchemeInMainWindow,
           updatePreferences: updateDesktopPreferences,
-          weworkSyncRequest: async request => {
-            const apiBaseUrl = normalizeWeworkSyncApiBaseUrl(request.apiBaseUrl)
-            const expectedUserId = requireCloudCredentialOwner(
-              await readCloudConnection(rendererStorage!),
-              apiBaseUrl
-            )
-            const credential = await requiredCloudCredentials().refreshAccessToken(
-              apiBaseUrl,
-              expectedUserId
-            )
-            return requestWeworkSync(request, `${credential.tokenType} ${credential.accessToken}`)
-          },
+          weworkSyncAccountScope: weworkSync.accountScope,
+          weworkSyncCreatePersonalTask: createParams =>
+            weworkSync.withVerifiedAccount(accountScope => {
+              if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+              return desktopRuntime.createScopedPersonalTask(accountScope, createParams)
+            }),
+          weworkSyncRespondToPersonalApproval: approvalParams =>
+            weworkSync.withVerifiedAccount(accountScope => {
+              if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+              return desktopRuntime.respondToScopedPersonalApproval(accountScope, approvalParams)
+            }),
+          weworkSyncSendPersonalMessage: sendParams =>
+            weworkSync.withVerifiedAccount(accountScope => {
+              if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+              return desktopRuntime.sendScopedPersonalMessage(accountScope, sendParams)
+            }),
+          weworkSyncReadPortableFeed: (accountScope, query) =>
+            weworkSync.readForAccount(accountScope, () => {
+              if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+              return desktopRuntime.readScopedPortableFeed(accountScope, query)
+            }),
+          weworkSyncRequest: weworkSync.request,
         },
         {
           disconnectMcpAppSession: sessionId => mcpAppRuntime?.dispose(sessionId),
@@ -3227,7 +3318,7 @@ async function configureDesktopRuntime(): Promise<void> {
                 : windowLabel === 'popout-window'
                   ? popoutWindow
                   : (workspaceWindows.get(windowLabel) ?? null)
-            if (target) presentWindow(target)
+            if (target) presentWindow(target, { source: 'desktop-control', windowLabel })
           },
           hideMainWindow: hideMainWindowToBackground,
           openProcessExplorer: () => openProcessExplorerWindow(),
@@ -3290,10 +3381,22 @@ async function configureDesktopRuntime(): Promise<void> {
           },
           trayActivate: activation => trayManager?.activate(activation) ?? false,
           traySetState: state => {
+            const previous = pendingTrayState
             pendingTrayState = state
             trayManager?.setState(state)
             syncDockBadge(app.dock, state.unreadCount, developmentDockIdentity?.badge)
-            void trayNativeStatus?.refresh()
+            // Notification bursts update the badge without polling both quota providers.
+            // The native controller also tracks running tasks directly from executor events.
+            if (
+              !previous ||
+              previous.unreadCount === state.unreadCount ||
+              previous.language !== state.language ||
+              previous.showRunningStatus !== state.showRunningStatus ||
+              previous.usageTitle !== state.usageTitle ||
+              previous.usageTooltip !== state.usageTooltip
+            ) {
+              void trayNativeStatus?.refresh()
+            }
           },
           traySnapshot: () => {
             const snapshot = trayManager?.snapshot()
@@ -3563,6 +3666,13 @@ function startDesktopRuntime(): Promise<void> {
         errorType: error instanceof Error ? error.name : typeof error,
       })
       console.error('[runtime] startup failed', error)
+      // Startup failed before the runtime could apply persisted diagnostics
+      // preferences; apply them here so the persisted toggle still takes
+      // effect for this session. Read failures stay isolated from recovery.
+      startStartupMaintenance('window activation diagnostics', async () => {
+        const snapshot = await preferences?.read()
+        if (snapshot) applyWindowActivationDiagnosticsPreference(snapshot)
+      })
       const activeReleaseId = process.env.WEWORK_ACTIVE_RELEASE_ID
       if (startupDataFailure && process.platform === 'win32' && activeReleaseId) {
         await releaseStore
@@ -3613,7 +3723,15 @@ if (hasSingleInstanceLock) {
         app.dock?.hide()
         dockVisible = false
       }
-      preferences = new PreferencesStore(app.getPath('userData'))
+      const devCloud = developmentCloudDirectory(
+        process.env,
+        packagedApplication,
+        app.getPath('appData'),
+        app.getPath('userData')
+      )
+      preferences = devCloud
+        ? new DevelopmentPreferencesStore(app.getPath('userData'), devCloud)
+        : new PreferencesStore(app.getPath('userData'))
       if (realModelProfile) {
         const saved = new PreferencesStore(realModelProfile)
         const { cloudConnection, localCodexSubscriptionEnabled } = await saved.read()
@@ -3659,6 +3777,7 @@ if (hasSingleInstanceLock) {
         isShuttingDown,
         python: () => pythonRuntimeManagerPromise,
         development: () => pluginDevelopment,
+        invalidatePortableAccount,
       })
       logStartupStep('desktop-stores-create', 'completed')
       if (!pluginDevelopmentInstance) {
@@ -3667,7 +3786,7 @@ if (hasSingleInstanceLock) {
         )
       }
       cloudCredentials = new CloudCredentialService(
-        realModelProfile || app.getPath('userData'),
+        realModelProfile || devCloud || app.getPath('userData'),
         undefined,
         undefined,
         Boolean(realModelProfile)
@@ -3842,6 +3961,7 @@ function runningDesktopComponents(): Promise<PreparedDesktopComponents> {
       bundledComponentDirectory: bundledComponentDirectory(process.env, app.getPath('userData')),
       deferBundledExecutorValidation: true,
       bundledPluginsCache: bundledPluginsCacheDirectory(app.getPath('userData')),
+      allowUnavailableCodex: true,
       validateExecutor: path =>
         assertExecutorWorkbenchCompatibility({ ...process.env, WEWORK_EXECUTOR_PATH: path }),
       log: event => appUpdateLogger.info(event),
@@ -3974,6 +4094,7 @@ async function desktopEnvironment(): Promise<NodeJS.ProcessEnv> {
     environment: {
       ...runtimeEnvironment,
       ...diagnosticsEnvironment,
+      WEWORK_DESKTOP_DATA_SCHEMA: String(packageMetadata.weworkDataSchema ?? 2),
       WEWORK_HARNESS_RUNTIME_ROOT: runtimeRoot,
       WEWORK_HARNESS_RESOURCE_ROOT:
         components?.coreDsh ?? join(componentResourcesRoot, 'harness-runtime'),
@@ -3992,7 +4113,9 @@ async function desktopEnvironment(): Promise<NodeJS.ProcessEnv> {
         : existsSync(components.executor)
           ? { WEWORK_EXECUTOR_PATH: components.executor }
           : {}),
-      ...(process.env.CODEX_BINARY_PATH?.trim() || !components || !existsSync(components.codex)
+      ...(process.env.CODEX_BINARY_PATH?.trim() ||
+      !components?.codex ||
+      !existsSync(components.codex)
         ? {}
         : { CODEX_BINARY_PATH: components.codex, CODEX_BIN: components.codex }),
       ...(components && existsSync(components.dws)
@@ -4155,6 +4278,21 @@ function requiredCloudCredentials(): CloudCredentialService {
   return cloudCredentials
 }
 
+async function invalidatePortableAccount() {
+  portableAccountEpoch++
+  await desktopRuntime?.invalidatePortableAccount()
+}
+
+async function changePortableCredentials<T>(change: () => Promise<T>): Promise<T> {
+  portableCredentialWrites++
+  try {
+    await invalidatePortableAccount()
+    return await change()
+  } finally {
+    portableCredentialWrites--
+  }
+}
+
 function requiredStartupRecovery(): StartupRecoveryService {
   if (!startupRecovery) throw new Error('Startup recovery is unavailable')
   return startupRecovery
@@ -4208,6 +4346,7 @@ app.on('browser-window-focus', (_event, window) => {
 registerApplicationActivation(app, {
   keepInBackground: () => keepE2EWindowInBackground && !e2eForegroundActivationAllowed,
   openWorkbenchWindow: () => reactivateWorkbenchWindow(lastFocusedWorkbenchWindow),
+  diagnostics: windowActivationDiagnostics,
   reportError: error => {
     console.error('[window] failed to reactivate workbench window', error)
   },

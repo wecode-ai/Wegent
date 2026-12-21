@@ -19,6 +19,9 @@
     "wework/dsh/ui-core-settings/src/WorkbenchBackgroundPreview.tsx",
     "wework/src/styles/*",
     "wework/src/components/chat/CodexInlineVisualizationHost*",
+    "wework/src/lib/frameMessages*",
+    "patches/setimmediate@1.0.5.patch",
+    "pnpm-workspace.yaml",
     "wework/src/lib/visualization-theme*",
     "wework/e2e/desktop/modules/appearance-theme.mjs",
     "wework/e2e/desktop/modules/streaming-interactive-visualization.mjs",
@@ -34,6 +37,17 @@
     "packages/chat-core/src/runtime-turn-updates.ts",
     "packages/chat-core/src/workbench-message-reducer*",
     "executor/src/runtime_work/events.rs",
-    "executor/src/local/event_stream.rs"
+    "executor/src/local/event_stream.rs",
+    "packages/chat-core/src/runtime-token-metrics*",
+    "packages/collaboration/src/composer/RuntimeTokenMetricsIndicator*",
+    "wework/src/components/chat/composer/ComposerToolbar*",
+    "wework/src/components/chat/composer/CompactChatComposer*",
+    "wework/src/components/chat/composer/RuntimeTokenMetricsIndicator*",
+    "wework/src/features/app-preferences/**",
+    "wework/dsh/ui-core-settings/src/GeneralSettingsPage*",
+    "wework/src/features/workbench/workbenchSessionStreams*",
+    "wework/src/features/workbench/runtimeConversationStreamCoordinator*",
+    "wework/e2e/desktop/modules/runtime-token-metrics.mjs",
+    "wework/e2e/desktop/modules/preferences-automation-flows.mjs"
   ]
 }

@@ -9,7 +9,7 @@ const SAVE = '[data-testid="stand-in-save"]'
 const PERMISSION =
   '[data-testid="stand-in-task-permissions"] [data-testid="permission-mode-menu-button"]'
 const WORKSPACE_WRITE = { permissionMode: 'workspace-write' }
-const READ_ONLY = { permissionMode: 'read-only' }
+const READ_ONLY = { permissionMode: 'read-only', commandApproval: 'ai' }
 const FULL_ACCESS_AI = { permissionMode: 'full-access', commandApproval: 'ai' }
 
 const ACCOUNT_PATH = '/v1/personal-assistant'
@@ -43,6 +43,29 @@ export async function updateIssueAssistantDefinitions(request, roles, removed = 
     return request(ACCOUNT_PATH, { revision: account.revision, desired }, undefined, 'PATCH')
   }
   return request(ACCOUNT_PATH, desired)
+}
+
+export async function waitForCompletionReport(callRpc, reportText, reportTaskId, label, until) {
+  await until(
+    async () => {
+      // Task summaries omit execution profiles and delivery receipts. Observe
+      // the actual completed report in the owning assistant's conversation.
+      const state = await callRpc('runtime.tasks.get', {
+        taskId: reportTaskId,
+        resolveIdentityConversation: true,
+      })
+      if (state.task?.status !== 'done' || state.task.running) return false
+      const transcript = await callRpc('runtime.tasks.transcript', {
+        taskId: state.task.taskId,
+        limit: 30,
+      })
+      return transcript.messages?.some(
+        message => message.role === 'assistant' && message.content?.includes(reportText)
+      )
+    },
+    Boolean,
+    `${label} completion report turn must settle before cleanup`
+  )
 }
 
 /** Reuse the suite's real App/cloud Executors, backend and scripted model. */
@@ -189,15 +212,21 @@ export async function verifyStandInRoleDeviceChange({
       'Moving the role must not copy a cloud account grant into the target device profile'
     )
     assert.deepEqual(await readCloudGrant(), { roleId, taskPermissions: FULL_ACCESS_AI })
+    await waitForCompletionReport(
+      (method, params) => remoteRpc(method, params, target.device_id),
+      targetTaskId,
+      `stand-in-chat-${user.id}-role-${roleId}`,
+      'Remote role task',
+      until
+    )
 
     await openRole(target.device_id)
     await control.command('clickWhenEnabled', '[data-testid="stand-in-advanced-open"]')
     const selectedPermission = `${PERMISSION}[aria-label*="完整访问"]`
     await control.command('waitFor', selectedPermission)
-    assert.match(
-      await control.command('getAttribute', selectedPermission, { value: 'aria-label' }),
-      /AI/,
-      'Switching devices must display the same command review policy'
+    await control.command(
+      'waitFor',
+      '[data-testid="stand-in-manual-tool-review"][aria-checked="false"]'
     )
     await control.command('clickWhenEnabled', selectedPermission)
     await control.command('clickWhenEnabled', '[data-testid="permission-mode-read-only"]')
@@ -241,6 +270,13 @@ export async function verifyStandInRoleDeviceChange({
       'wework-source-read',
       0,
       { threadId: newTask.task.threadId }
+    )
+    await waitForCompletionReport(
+      rpc,
+      newBinding.task_id,
+      `stand-in-chat-${user.id}-role-${roleId}`,
+      'Returned role task',
+      until
     )
 
     // Address the old receiver directly because its role now redirects to the original device.

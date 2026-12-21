@@ -1,0 +1,161 @@
+import type { ReactNode } from 'react'
+import { ConversationEventContext } from '@/components/chat/composer/ConversationEventContext'
+import { PersistentWorkingTimer } from '@/components/chat/composer/PersistentWorkingTimer'
+import { RequestUserInputCard } from '@/components/chat/RequestUserInputCard'
+import { RequestUserInputComposer } from '@/components/chat/RequestUserInputComposer'
+import {
+  isImplementationPlanConfirmationResponse,
+  isImplementationPlanRequestUserInput,
+  requestUserInputPayloadKey,
+} from '@/components/chat/requestUserInputMessages'
+import { ConversationDeviceOfflineBanner } from './ConversationDeviceOfflineBanner'
+import type { DesktopWorkbenchPaneRenderModel } from './desktopWorkbenchPaneChrome'
+import { DeviceStatusPrompt } from './DeviceStatusPrompt'
+import {
+  pendingRequestUserInputPayloads,
+  pendingRequestUserInputResponses,
+} from './requestUserInputOverlay'
+import { requestOpenCloudDeviceSettings } from './workbenchShellEvents'
+
+export function DesktopConversationComposerContext({
+  model,
+  showSequenceDuringApproval,
+  children,
+}: {
+  model: DesktopWorkbenchPaneRenderModel
+  showSequenceDuringApproval: boolean
+  children: ReactNode
+}) {
+  const {
+    showConversationDeviceBanner,
+    activeDevice,
+    activeDeviceId,
+    devices,
+    upgradingDevices,
+    upgradeDevice,
+    noStandaloneCompatibleDevice,
+    pendingRequestUserInput,
+    currentRuntimeTask,
+    paneSession,
+    eventSubscriptionScope,
+    refreshCurrentEventSubscription,
+    cancelCurrentEventSubscription,
+    eventCancellationUnsupported,
+    activeDeviceUnavailable,
+    deviceApi,
+    connectionEventSubscriptions,
+    runtimeTaskSummary,
+    pauseCurrentGoal,
+    resumeCurrentGoal,
+    clearCurrentGoal,
+    paneIsBusy,
+    composerDisabled,
+    paneVisible,
+    workbenchVisible,
+  } = model
+  const paneMessages = paneSession.messages
+  return (
+    <>
+      {showConversationDeviceBanner ? (
+        <ConversationDeviceOfflineBanner
+          device={activeDevice}
+          deviceId={activeDeviceId}
+          className="mb-2"
+        />
+      ) : (
+        <DeviceStatusPrompt
+          devices={devices}
+          upgradingDevices={upgradingDevices}
+          onUpgradeDevice={upgradeDevice}
+          onOpenCloudDeviceSettings={requestOpenCloudDeviceSettings}
+          activeDeviceId={activeDeviceId}
+          requiresOnlineCompatibleDevice={noStandaloneCompatibleDevice}
+          hideAvailableUpdates
+          className="mb-2"
+        />
+      )}
+      {paneVisible && workbenchVisible && paneSession.persistentTiming && (
+        <PersistentWorkingTimer timing={paneSession.persistentTiming} />
+      )}
+      <RequestUserInputComposer
+        payload={pendingRequestUserInput}
+        source={currentRuntimeTask}
+        showComposerWhilePending={showSequenceDuringApproval}
+        questionContext={
+          <ConversationEventContext
+            integrated
+            goal={paneSession.goal}
+            goalDraftActive={paneSession.goalDraftActive}
+            continuing={paneSession.goalContinuing}
+            executionStatus={paneSession.goalExecutionStatus}
+            eventSubscriptionScope={eventSubscriptionScope}
+            showLocalGitSettings={activeDevice?.device_type === 'local'}
+            onRefreshEventSubscription={refreshCurrentEventSubscription}
+            onCancelEventSubscription={cancelCurrentEventSubscription}
+            eventCancellationUnsupported={eventCancellationUnsupported}
+            eventCancellationUnavailable={activeDeviceUnavailable || !deviceApi}
+            subscriptions={connectionEventSubscriptions}
+            interactionStatus={runtimeTaskSummary?.interactionStatus}
+            onEditGoal={paneSession.editCurrentGoal}
+            onPauseGoal={pauseCurrentGoal}
+            onResumeGoal={resumeCurrentGoal}
+            onClearGoal={clearCurrentGoal}
+          />
+        }
+        renderQuestion={onCollapse =>
+          pendingRequestUserInput ? (
+            <RequestUserInputCard
+              key={requestUserInputPayloadKey(pendingRequestUserInput) ?? 'implementation-plan'}
+              payload={pendingRequestUserInput}
+              source={currentRuntimeTask}
+              messages={paneMessages}
+              onCollapse={onCollapse}
+              onPauseResponse={
+                paneIsBusy &&
+                currentRuntimeTask &&
+                !composerDisabled &&
+                paneVisible &&
+                workbenchVisible
+                  ? paneSession.pauseCurrentResponse
+                  : undefined
+              }
+              onSkip={() =>
+                paneSession.skipRequestUserInput(
+                  pendingRequestUserInputPayloads(
+                    paneMessages,
+                    paneSession.answeredRequestUserInputIds
+                  )
+                )
+              }
+              onSubmit={response => {
+                const isImplementationPlanRequest =
+                  isImplementationPlanRequestUserInput(pendingRequestUserInput)
+                const shouldImplementPlan =
+                  isImplementationPlanRequest && isImplementationPlanConfirmationResponse(response)
+                return paneSession.sendRequestUserInputResponse(response, {
+                  requestUserInputResponses: pendingRequestUserInputResponses(
+                    response,
+                    paneMessages,
+                    paneSession.answeredRequestUserInputIds
+                  ),
+                  appendUserMessage: isImplementationPlanRequest,
+                  forceDefaultCollaborationMode: shouldImplementPlan,
+                })
+              }}
+              onIgnore={() =>
+                paneSession.ignoreRequestUserInput(
+                  pendingRequestUserInputPayloads(
+                    paneMessages,
+                    paneSession.answeredRequestUserInputIds
+                  )
+                )
+              }
+            />
+          ) : null
+        }
+      >
+        {children}
+      </RequestUserInputComposer>
+    </>
+  )
+}

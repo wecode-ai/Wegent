@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.schemas.pet import PetResponse, PetUpdate
@@ -18,7 +19,7 @@ router = APIRouter()
 
 
 @trace_async()
-@router.get("", response_model=PetResponse)
+@standalone_route(router.get("", response_model=PetResponse))
 async def get_current_user_pet(
     db: Session = Depends(get_db),
     current_user: User = Depends(security.get_current_user),
@@ -32,7 +33,7 @@ async def get_current_user_pet(
 
 
 @trace_async()
-@router.put("", response_model=PetResponse)
+@standalone_route(router.put("", response_model=PetResponse))
 async def update_current_user_pet(
     pet_update: PetUpdate,
     db: Session = Depends(get_db),

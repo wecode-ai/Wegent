@@ -14,7 +14,9 @@
     "installed": "Added",
     "published": "Published by Me"
   },
+  "workbench_description": "Publish a Web workbench or add a project entry to an existing DSH app. Use the invitation reference from a project administrator to manage distribution.",
   "filters": {
+    "workbench": "Project workbenches",
     "all": "All",
     "agent": "Agent",
     "model": "Model",

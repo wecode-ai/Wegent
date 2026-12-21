@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils'
 import {
   findWorkbenchDevice,
   getExecutorOfflineDeviceId,
+  getWorkbenchDeviceDisplayName,
   getWorkbenchDeviceUnavailableDisplayName,
   isWorkbenchDeviceOnline,
 } from '@/lib/workbench-device'
@@ -14,6 +15,7 @@ import { useDeadlineExpired } from '@wegent/collaboration/clock'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Check, CircleAlert, Cloud, Copy, FolderOpen, Laptop, Server } from 'lucide-react'
 import { memo, useRef, useState } from 'react'
+import { Tooltip } from '@/components/ui/tooltip'
 
 const COPIED_PATH_DURATION_MS = 2000
 
@@ -48,7 +50,6 @@ export const EnvironmentSummaryOverview = memo(function EnvironmentSummaryOvervi
   const copyRequest = useRef(0)
   const executionDeviceId = info.executionDeviceId ?? info.deviceId
   const device = executionDeviceId ? findWorkbenchDevice(devices, executionDeviceId) : undefined
-  const deviceName = device?.name?.trim() || ''
   const executionLabel =
     info.executionTarget === 'cloud'
       ? t('workbench.environment_cloud_device')
@@ -57,7 +58,12 @@ export const EnvironmentSummaryOverview = memo(function EnvironmentSummaryOvervi
         : t('workbench.environment_local', '本地')
   const executionTargetLabel = t('workbench.environment_execution_target')
   const deviceLabel = t('workbench.environment_device')
-  const deviceDisplayName = deviceName || t('workbench.environment_device_unknown')
+  const deviceDisplayName =
+    getWorkbenchDeviceDisplayName(
+      device ?? null,
+      null,
+      t('workbench.runtime_config_current_device_source')
+    ).trim() || t('workbench.environment_device_unknown')
   const executorDisplayName =
     info.executionTarget === 'cloud' && !isWorkbenchDeviceOnline(device ?? null)
       ? getWorkbenchDeviceUnavailableDisplayName(device ?? null) || deviceDisplayName
@@ -138,9 +144,9 @@ export const EnvironmentSummaryOverview = memo(function EnvironmentSummaryOvervi
                     : `environment-workspace-root-button-${index}`
                 }
                 onClick={() => void handleCopyWorkspacePath(workspacePath)}
-                title={`${workspacePath}${failureLabel}`}
+                tooltip={`${workspacePath}${failureLabel}`}
                 aria-label={`${t('workbench.environment_workspace_path')} · ${workspacePath}${failureLabel}`}
-                className="flex min-h-11 min-w-0 flex-1 items-start gap-1 rounded text-left hover:text-text-primary md:min-h-0"
+                className="-mx-1.5 -my-1 flex min-h-11 min-w-0 flex-1 items-start gap-2 rounded-lg px-1.5 py-1 text-left hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:min-h-7"
               >
                 <span className="sr-only">{t('workbench.environment_workspace_path')}</span>
                 <span
@@ -149,7 +155,7 @@ export const EnvironmentSummaryOverview = memo(function EnvironmentSummaryOvervi
                       ? 'environment-workspace-path'
                       : `environment-workspace-root-${index}`
                   }
-                  className="min-w-0 flex-1 truncate text-sm font-medium text-text-primary"
+                  className="min-w-0 flex-1 truncate text-sm font-medium leading-5 text-text-primary"
                 >
                   {compactWorkspacePath(workspacePath)}
                 </span>
@@ -160,7 +166,7 @@ export const EnvironmentSummaryOverview = memo(function EnvironmentSummaryOvervi
                       : `environment-workspace-root-copy-icon-${index}`
                   }
                   className={cn(
-                    'mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center',
+                    'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center',
                     copied ? 'text-success wework:text-green-500' : 'text-text-muted'
                   )}
                   aria-hidden="true"
@@ -187,22 +193,26 @@ export const EnvironmentSummaryOverview = memo(function EnvironmentSummaryOvervi
             </div>
           )
         })}
-        <div
-          data-testid="environment-execution-target-row"
-          title={`${executionTargetLabel} · ${executionLabel}; ${deviceTitle}`}
-          className="flex h-7 min-w-0 items-center gap-2 text-xs text-text-secondary"
+        <Tooltip
+          label={`${executionTargetLabel} · ${executionLabel}; ${deviceTitle}`}
+          onlyWhenTruncated="not-full"
         >
-          <ExecutorIcon className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
-          <span className="sr-only">
-            {executionTargetLabel} · {executionLabel} ·{' '}
-          </span>
-          <div data-testid="environment-device-button" className="min-w-0 truncate">
-            <span className="sr-only">{deviceLabel}</span>
-            <span data-testid="environment-device-name" className="whitespace-nowrap">
-              {executorDisplayName}
+          <div
+            data-testid="environment-execution-target-row"
+            className="flex h-7 min-w-0 items-center gap-2 text-xs text-text-secondary"
+          >
+            <ExecutorIcon className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
+            <span className="sr-only">
+              {executionTargetLabel} · {executionLabel} ·{' '}
             </span>
+            <div data-testid="environment-device-button" className="min-w-0 truncate">
+              <span className="sr-only">{deviceLabel}</span>
+              <span data-testid="environment-device-name" className="whitespace-nowrap">
+                {executorDisplayName}
+              </span>
+            </div>
           </div>
-        </div>
+        </Tooltip>
       </section>
       {displayError && (
         <p

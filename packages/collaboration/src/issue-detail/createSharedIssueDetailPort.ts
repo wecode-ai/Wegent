@@ -49,6 +49,7 @@ export interface SharedIssueDetailTaskBinding {
 export interface SharedIssueDetailTaskExecutionState {
   status: ExecutionDisplayStatus;
   queuePosition?: number | null;
+  waitingForUserInput?: boolean;
 }
 
 export interface SharedIssueDetailCollaborator {
@@ -73,6 +74,8 @@ export interface SharedIssueDetailDeliveryAsset {
 }
 
 export interface SharedIssueDetailDelivery {
+  has_notes?: boolean;
+  message_count?: number;
   title?: string;
   version?: number;
   source_task_snapshot?: Record<string, unknown> | null;
@@ -100,6 +103,7 @@ export interface SharedIssueDetailAgent {
   name: string;
   status?: string;
   teamId?: number;
+  canUse?: boolean
 }
 
 export interface SharedIssueDetailCreateInput {
@@ -115,6 +119,7 @@ export interface SharedIssueDetailCreateInput {
   tags?: string[];
   local_project_id?: number | null;
   local_project_name?: string | null;
+  assignment_pending?: boolean;
   assignee_user_id?: number | null;
   assignee_agent_id?: string | null;
   assignee_group_id?: string | null;
@@ -281,6 +286,8 @@ function toDelivery(
   return {
     id: delivery.id,
     title: delivery.title,
+    has_notes: delivery.hasNotes,
+    message_count: delivery.messageCount,
     version: delivery.version,
     source_task_snapshot: delivery.sourceTaskSnapshot,
     created_by_user_id: delivery.createdByUserId,
@@ -364,6 +371,7 @@ export function createSharedIssueDetailPort(
           ...(input.local_project_name !== undefined
             ? { localProjectName: input.local_project_name }
             : {}),
+          ...(input.assignment_pending ? { assignmentPending: true } : {}),
           ...(input.assignee_user_id !== undefined
             ? { assigneeUserId: input.assignee_user_id }
             : {}),
@@ -438,6 +446,7 @@ export function createSharedIssueDetailPort(
           agents.map((agent) => ({
             id: agent.id,
             runtime: agent.runtime,
+            ...((agent.canUse ?? agent.can_use) === false ? { canUse: false } : {}),
             name: String(agent.displayName || agent.display_name || agent.name),
             status: typeof agent.status === "string" ? agent.status : undefined,
             ...((agent.team_id ?? agent.wegentTeamId ?? agent.wegent_team_id) ==

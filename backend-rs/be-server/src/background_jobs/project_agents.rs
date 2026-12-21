@@ -11,6 +11,31 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
+pub(crate) fn native_runtime(shell: &Value) -> Option<&'static str> {
+    match shell.as_str()? {
+        "Codex" => Some("codex"),
+        "ClaudeCode" => Some("claude_code"),
+        "ACP" => Some("acp"),
+        _ => None,
+    }
+}
+
+pub(crate) fn additional_skills(merged: &ghost::MergedGhostCapabilities) -> Vec<Value> {
+    merged
+        .skills
+        .iter()
+        .map(|name| {
+            let namespace = merged
+                .skill_refs
+                .get(name)
+                .and_then(|v| v["namespace"].as_str())
+                .or_else(|| merged.skill_namespaces.get(name).and_then(Value::as_str))
+                .unwrap_or("default");
+            json!({"name":name,"namespace":namespace})
+        })
+        .collect()
+}
+
 fn config_metadata(raw: &Value) -> Value {
     let mut config = json!({});
     for key in [
@@ -59,6 +84,48 @@ fn config_metadata(raw: &Value) -> Value {
     config
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Readiness {
+    Execution,
+    QueueScan,
+}
+
+impl Readiness {
+    async fn member_kind(
+        self,
+        state: &AppState,
+        owner: i64,
+        kind: &str,
+        namespace: &str,
+        name: &str,
+    ) -> Result<Option<wegent_capabilities::kind_store::KindRecord>> {
+        use wegent_capabilities::kind_store::KindStore;
+        match self {
+            Self::QueueScan => {
+                // Only deployments registering the cache extension supply this client.
+                // A database failure must abort the sweep, not revoke the assignment.
+                let reader = KindStore {
+                    mysql: &state.mysql,
+                    redis: state.kind_cache_redis.as_ref(),
+                };
+                reader
+                    .get_by_name_and_namespace_text(owner, kind, namespace, name)
+                    .await
+                    .map_err(|error| {
+                        brz_mysql::MysqlError::InvalidQuery {
+                            reason: format!("kind read failed: {}", error.detail()),
+                        }
+                        .into()
+                    })
+            }
+            Self::Execution => KindStore::<_, brz_redis::RedisService>::sql(&state.mysql)
+                .get_by_name_and_namespace(owner, kind, namespace, name)
+                .await
+                .map_err(|error| anyhow::anyhow!("kind read failed: {}", error.detail())),
+        }
+    }
+}
+
 /// `validate_team_execution_readiness` (`execution/team_readiness.py`): every
 /// Team member's Bot, Ghost, Shell and (when the Bot declares no execution
 /// policy) Model must resolve for an authorized Team. Authorization itself is
@@ -69,22 +136,38 @@ pub(crate) async fn readiness(
     execution_user: i64,
     override_model: Option<&str>,
 ) -> Result<()> {
+    check_readiness(
+        state,
+        team,
+        execution_user,
+        override_model,
+        Readiness::Execution,
+    )
+    .await
+}
+
+pub(crate) async fn scan_readiness(
+    state: &AppState,
+    team: &resolution::KindRow,
+    execution_user: i64,
+) -> Result<()> {
+    check_readiness(state, team, execution_user, None, Readiness::QueueScan).await
+}
+
+async fn check_readiness(
+    state: &AppState,
+    team: &resolution::KindRow,
+    execution_user: i64,
+    override_model: Option<&str>,
+    policy: Readiness,
+) -> Result<()> {
     let resolvers = state.entity_resolvers.for_execution();
-    let directory = state
-        .entity_resolvers
-        .execution_directory(state.erp.as_ref());
     let members = team.json.0["spec"]["members"]
         .as_array()
         .context("Team has no members")?;
     if members.is_empty() {
         bail!("Team has no members")
     }
-    let cache = crate::task_skills::kinds::KindCacheStore::new(
-        &state.mysql,
-        state.redis.as_ref(),
-        directory,
-        &resolvers,
-    );
     // `_validate_team_member` reads the Bot and its single Ghost reference
     // through `kindReader.get_by_name_and_namespace` (cached version/value
     // reads), never the whole Ghost chain, then resolves the Shell and, when
@@ -97,47 +180,66 @@ pub(crate) async fn readiness(
         if !checked.insert((namespace, name)) {
             continue;
         }
-        let bot = cache
-            .get_by_name_and_namespace_row(team.user_id, "Bot", namespace, name)
-            .await
-            .map_err(|error| anyhow::anyhow!("{error}"))?
+        let bot = policy
+            .member_kind(state, team.user_id, "Bot", namespace, name)
+            .await?
             .with_context(|| format!("Team member Bot '{namespace}/{name}' is unavailable"))?;
-        let bot_json = serde_json::to_value(&bot.kinds_json.0).unwrap_or_else(|_| json!({}));
-        let spec = &bot_json["spec"];
-        let ghost_namespace = spec["ghostRef"]["namespace"]
-            .as_str()
-            .unwrap_or("default")
-            .to_owned();
-        let ghost_name = spec["ghostRef"]["name"].as_str().unwrap_or("").to_owned();
-        cache
-            .get_by_name_and_namespace_row(team.user_id, "Ghost", &ghost_namespace, &ghost_name)
-            .await
-            .map_err(|error| anyhow::anyhow!("{error}"))?
+        let spec = &bot.json.0["spec"];
+        let ghost_namespace = spec["ghostRef"]["namespace"].as_str().unwrap_or("default");
+        let ghost_name = spec["ghostRef"]["name"].as_str().unwrap_or("");
+        policy
+            .member_kind(state, team.user_id, "Ghost", ghost_namespace, ghost_name)
+            .await?
             .with_context(|| {
                 format!(
                     "Bot '{namespace}/{name}' Ghost '{ghost_namespace}/{ghost_name}' is unavailable"
                 )
             })?;
-        shell::resolve_shell(
-            &state.mysql,
-            &resolvers,
-            state.redis.as_ref(),
-            team.user_id,
-            spec["shellRef"]["name"].as_str().unwrap_or(""),
-            spec["shellRef"]["namespace"].as_str().unwrap_or("default"),
-        )
-        .await?
-        .context("Wegent Team member Shell is unavailable")?;
-        if !spec["execution_policy"].is_object() && override_model.is_none() {
-            let name = resolution::resolve_model_name(spec, false, None).unwrap_or_default();
-            let model = resolution::resolve_execution_model(
+        let shell_name = spec["shellRef"]["name"].as_str().unwrap_or("");
+        let shell_namespace = spec["shellRef"]["namespace"].as_str().unwrap_or("default");
+        if policy == Readiness::QueueScan && shell_namespace == "default" {
+            wegent_capabilities::shell_lookup::resolve_default_shell(
+                &state.mysql,
+                team.user_id,
+                shell_name,
+            )
+            .await?
+        } else {
+            shell::resolve_shell(
                 &state.mysql,
                 &resolvers,
                 state.redis.as_ref(),
-                execution_user,
-                &name,
+                team.user_id,
+                shell_name,
+                shell_namespace,
             )
-            .await
+            .await?
+        }
+        .context("Wegent Team member Shell is unavailable")?;
+        if !spec["execution_policy"].is_object() && override_model.is_none() {
+            let name = resolution::resolve_model_name(spec, false, None).unwrap_or_default();
+            let model = match policy {
+                Readiness::QueueScan => {
+                    resolution::resolve_scan_model(
+                        &state.mysql,
+                        &resolvers,
+                        state.redis.as_ref(),
+                        execution_user,
+                        &name,
+                    )
+                    .await
+                }
+                Readiness::Execution => {
+                    resolution::resolve_execution_model(
+                        &state.mysql,
+                        &resolvers,
+                        state.redis.as_ref(),
+                        execution_user,
+                        &name,
+                    )
+                    .await
+                }
+            }
             .map_err(|error| match error {
                 resolution::ModelResolutionError::Mysql(error) => anyhow::Error::from(error),
                 resolution::ModelResolutionError::Invalid(message) => anyhow::Error::msg(message),
@@ -191,11 +293,8 @@ async fn private_team_config(
         bail!("Project Agent Team dependency mismatch");
     }
     config["teamRef"] = json!(team_id);
-    config["runtime"] = match shell["shellType"].as_str() {
-        Some("Codex") => json!("codex"),
-        Some("ClaudeCode") => json!("claude_code"),
-        _ => bail!("Project Agent Team Shell unavailable"),
-    };
+    config["runtime"] =
+        json!(native_runtime(&shell["shellType"]).context("Project Agent Team Shell unavailable")?);
     config["system_prompt"] = ghost["systemPrompt"].clone();
     config["mcp_servers"] = ghost["mcpServers"].clone();
     config["plugins"] = ghost["plugins"].clone();
@@ -221,7 +320,7 @@ pub(crate) async fn compile(state: &AppState, agent: &Node, execution_user: i64)
         .execution_directory(state.erp.as_ref());
     let mut config = config_metadata(&agent.metadata.0);
     let runtime = config["runtime"].as_str().unwrap_or("").to_owned();
-    if !matches!(runtime.as_str(), "codex" | "claude_code" | "wegent") {
+    if !matches!(runtime.as_str(), "codex" | "claude_code" | "acp" | "wegent") {
         bail!("Project chat agent '{}' has no valid runtime", agent.id)
     }
     if authority::truthy(&config["routing_configuration_required"]) {
@@ -252,7 +351,7 @@ pub(crate) async fn compile(state: &AppState, agent: &Node, execution_user: i64)
     }
     let team_id = authority::integer(&config["wegent_team_id"])
         .context("Project Agent has an invalid Team binding")?;
-    let team = authority::team(&state.mysql, &agent.cloud_project_id, team_id).await?;
+    let team = authority::team_for_agent(&state.mysql, agent, team_id).await?;
     readiness(state, &team, execution_user, None).await?;
     let members = team.json.0["spec"]["members"]
         .as_array()
@@ -290,10 +389,8 @@ pub(crate) async fn compile(state: &AppState, agent: &Node, execution_user: i64)
     )
     .await?
     .context("Team Shell is unavailable")?;
-    let native = match shell.json.0["spec"]["shellType"].as_str() {
-        Some("Codex") => "codex",
-        Some("ClaudeCode") => "claude_code",
-        _ => return Ok(config),
+    let Some(native) = native_runtime(&shell.json.0["spec"]["shellType"]) else {
+        return Ok(config);
     };
     let chain = ghost::load_ghost_chain(
         &cache,
@@ -313,9 +410,10 @@ pub(crate) async fn compile(state: &AppState, agent: &Node, execution_user: i64)
             "RUNNER_CONFIGURATION_REQUIRED: Review the migrated agent's environment and model policies"
         )
     }
-    let policy_model = &spec["model_policy"]["model"];
+    wegent_project_coordination::cloud_projects::inherit_runner_policies(&mut config, spec);
+    let policy_model = &config["model_policy"]["model"];
     let cloud = &policy_model["cloud_model"];
-    let has_policy = spec["execution_policy"].is_object();
+    let has_policy = config["execution_policy"].is_object();
     let has_cloud = policy_model["source"] == "cloud" && cloud.is_object();
     let mut model_options = json!({});
     let (model_name, model_type) = if has_policy {
@@ -358,7 +456,7 @@ pub(crate) async fn compile(state: &AppState, agent: &Node, execution_user: i64)
         };
         (name, kind.to_owned())
     };
-    let additional:Vec<_>=merged.skills.iter().map(|name|json!({"name":name,"namespace":merged.skill_refs.get(name).and_then(|v|v["namespace"].as_str()).or_else(||merged.skill_namespaces.get(name).and_then(Value::as_str)).unwrap_or("default")})).collect();
+    let additional = additional_skills(&merged);
     let prompt = [
         own.spec["systemPrompt"].as_str().unwrap_or("").trim(),
         member["prompt"].as_str().unwrap_or(""),
@@ -378,11 +476,6 @@ pub(crate) async fn compile(state: &AppState, agent: &Node, execution_user: i64)
     });
     config["additional_skills"] = json!(additional);
     config["mcp_servers"] = json!(merged.mcp_servers);
-    for key in ["execution_policy", "model_policy"] {
-        if spec[key].is_object() {
-            config[key] = spec[key].clone();
-        }
-    }
     Ok(config)
 }
 
@@ -405,5 +498,12 @@ mod tests {
         for invalid in [Value::Null, json!(false), json!("17"), json!(0)] {
             assert!(native_team_binding(&json!({"teamRef":invalid})).is_err());
         }
+    }
+
+    #[test]
+    fn team_shell_resolves_acp_as_a_native_runtime() {
+        assert_eq!(native_runtime(&json!("ACP")), Some("acp"));
+        assert_eq!(native_runtime(&json!("ClaudeCode")), Some("claude_code"));
+        assert_eq!(native_runtime(&json!("Chat")), None);
     }
 }

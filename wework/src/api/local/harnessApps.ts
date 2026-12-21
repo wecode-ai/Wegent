@@ -1,16 +1,6 @@
 import { observeOperation } from '@/telemetry/observeOperation'
 import { trackBusinessEvent } from '@/telemetry/businessEvents'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
-import type { UnlistenFn } from '@/desktop/disposeDesktopListener'
-
-export const HARNESS_APP_LAUNCH_PROGRESS_EVENT = 'harness-app-launch-progress'
-
-export type HarnessAppLaunchPhase = 'preparingRuntime' | 'loadingApp' | 'startingApp'
-
-export interface HarnessAppLaunchProgress {
-  installationId: string
-  phase: HarnessAppLaunchPhase
-}
 
 export interface HarnessAppManifest {
   name: string
@@ -277,11 +267,4 @@ export const harnessAppsApi = {
       invokeDesktopHost<void>('smartApps.delete', { installationId, deleteData })
     )
   },
-}
-
-export function listenHarnessAppLaunchProgress(
-  callback: (progress: HarnessAppLaunchProgress) => void
-): Promise<UnlistenFn> {
-  void callback
-  return Promise.resolve(() => undefined)
 }

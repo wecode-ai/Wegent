@@ -20,6 +20,7 @@ interface DesktopEmptyTaskLauncherProps {
   composerInputTestId?: string
   compact?: boolean
   searchActive?: boolean
+  searchShortcutsActive?: boolean
   /** Home contributions render translucent surfaces when the workbench background is visible. */
   showWorkbenchBackground?: boolean
 }
@@ -33,11 +34,15 @@ export function DesktopEmptyTaskLauncher({
   composerInputTestId = 'chat-message-input',
   compact = false,
   searchActive = false,
+  searchShortcutsActive,
   showWorkbenchBackground = false,
 }: DesktopEmptyTaskLauncherProps) {
   const { t } = useTranslation('common')
-  const find = useConversationFind(EMPTY_CONVERSATION, searchActive)
   const launcherRef = useRef<HTMLElement>(null)
+  const find = useConversationFind(
+    { ...EMPTY_CONVERSATION, findSurfaceRef: launcherRef, shortcutsActive: searchShortcutsActive },
+    searchActive
+  )
   const composerInputSelector = `[data-testid="${composerInputTestId}"]`
 
   const focusComposer = useCallback(() => {
@@ -75,7 +80,7 @@ export function DesktopEmptyTaskLauncher({
               type="button"
               data-testid="empty-project-title-button"
               onClick={event => onOpenProjectSelector(event.currentTarget)}
-              title={t('workbench.change_project', '更改项目')}
+              aria-label={projectName}
               className="max-w-[18rem] truncate align-bottom underline decoration-text-muted decoration-dotted underline-offset-4 transition-colors hover:text-text-secondary focus-visible:rounded focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/30"
             >
               {projectName}
@@ -93,6 +98,7 @@ export function DesktopEmptyTaskLauncher({
   return (
     <section
       ref={attachLauncher}
+      data-conversation-find-surface
       data-testid="desktop-empty-composer-frame"
       className={
         compact

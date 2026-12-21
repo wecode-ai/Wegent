@@ -45,12 +45,14 @@ import { isQuestionDiscussionTab } from '@/features/notifications/questionDiscus
 import type {
   RightWorkspaceBrowserTab,
   RightWorkspaceChatTab,
+  RightWorkspacePanelTab,
 } from './workspace-panels/RightWorkspacePanel'
 
 export interface DesktopPaneWorkspaceInput
   extends DesktopPaneSubagentInput, DesktopPanePanelProjectionInput {
   setHasPreviousTurnReview(value: boolean): void
   sidebar: DesktopPaneSidebarInput
+  isRightPanelTabAvailable(tab: RightWorkspacePanelTab): boolean
   workspaceLaunchDeviceId: string | undefined
   workspaceLaunchPath: string | undefined
   replacePaneInput(text: string): void
@@ -472,6 +474,9 @@ export function createDesktopPaneWorkspaceSession(
     resources,
     state,
     closeWorkspaceTabs: browserService.closeWorkspaceTabs,
+    removeRightPanelTab(tab: RightWorkspacePanelTab) {
+      return state.removeRightPanelTab(tab, inputs().isRightPanelTabAvailable)
+    },
     isHeld,
     allocateBrowserTab(): RightWorkspaceBrowserTab {
       return `browser:${++resources.browserTabSequence.current}`

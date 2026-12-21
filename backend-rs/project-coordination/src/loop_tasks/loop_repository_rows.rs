@@ -43,6 +43,10 @@ pub struct BindingMetadata {
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default)]
 pub struct ItemMetadata {
+    pub archived: Option<serde_json::Value>,
+    pub share: Option<serde_json::Value>,
+    pub assignee_resource: Option<serde_json::Value>,
+    pub due_at: Option<serde_json::Value>,
     pub milestone_id: Option<String>,
     pub content_revision: Option<serde_json::Value>,
     pub read_revisions: Option<serde_json::Value>,
@@ -66,6 +70,13 @@ pub struct ItemMetadata {
     pub badges: Option<serde_json::Value>,
     /// `metadata["human_requests"]`: the pending human-input requests.
     pub human_requests: Option<serde_json::Value>,
+    /// `metadata["resource_participants"]`: the resources invited to the item.
+    /// The pydantic `list[IssueResourceParticipant]` guard
+    /// (`isinstance(value, list)`) is applied after decoding.
+    pub resource_participants: Option<serde_json::Value>,
+    /// `metadata["personal_task_assignment_at"]`: the personal-task assignment
+    /// stamp (`LoopItemResponse.populate_tags`).
+    pub personal_task_assignment_at: Option<serde_json::Value>,
     /// External-source markers that disable the direct-human view.
     pub external_index: Option<serde_json::Value>,
     pub external_shadow: Option<serde_json::Value>,
@@ -149,7 +160,7 @@ pub struct CloudContextBindingRow {
     #[mysql(rename = "loop_items_task_user_id")]
     pub task_user_id: i32,
     #[mysql(rename = "loop_items_device_id")]
-    pub device_id: String,
+    pub device_id: Option<String>,
     #[mysql(rename = "loop_items_task_id")]
     pub task_id: String,
     #[mysql(rename = "loop_items_task_title")]
@@ -198,50 +209,58 @@ pub fn cloud_context_binding_statement(
 /// `db.get(LoopItem, item_id)` row: the source's full 60-column labeled
 /// `loop_items` projection (`resource_type='task'`). The typed row consumes
 /// the fields `response_values` reads.
-#[derive(Debug, FromMysqlRow)]
+#[derive(Debug)]
 pub struct TaskItemFullRow {
-    #[mysql(rename = "loop_items_id")]
     pub id: String,
-    #[mysql(rename = "loop_items_cloud_project_id")]
     pub cloud_project_id: String,
-    #[mysql(rename = "loop_items_parent_id")]
     pub parent_id: Option<String>,
-    #[mysql(rename = "loop_items_title")]
     pub title: Option<String>,
-    #[mysql(rename = "loop_items_description")]
     pub description: Option<String>,
-    #[mysql(rename = "loop_items_sequence_number")]
     pub sequence_number: Option<i64>,
-    #[mysql(rename = "loop_items_status")]
     pub status: Option<String>,
-    #[mysql(rename = "loop_items_priority")]
     pub priority: Option<String>,
-    #[mysql(rename = "loop_items_start_at")]
     pub start_at: Option<NaiveDateTime>,
-    #[mysql(rename = "loop_items_due_at")]
     pub due_at: Option<NaiveDateTime>,
-    #[mysql(rename = "loop_items_sort_order")]
     pub sort_order: i64,
-    #[mysql(rename = "loop_items_created_by_user_id")]
     pub created_by_user_id: Option<i32>,
-    #[mysql(rename = "loop_items_assignee_user_id")]
     pub assignee_user_id: Option<i32>,
-    #[mysql(rename = "loop_items_assignee_agent_id")]
     pub assignee_agent_id: Option<String>,
-    #[mysql(rename = "loop_items_assignee_team_id")]
     pub assignee_team_id: Option<i32>,
-    #[mysql(rename = "loop_items_current_delivery_id")]
     pub current_delivery_id: Option<String>,
-    #[mysql(rename = "loop_items_version")]
     pub version: i64,
-    #[mysql(rename = "loop_items_created_at")]
     pub created_at: Option<NaiveDateTime>,
-    #[mysql(rename = "loop_items_updated_at")]
     pub updated_at: Option<NaiveDateTime>,
-    #[mysql(rename = "loop_items_completed_at")]
     pub completed_at: Option<NaiveDateTime>,
-    #[mysql(rename = "loop_items_metadata")]
     pub metadata: Option<Json<JsonProjection<ItemMetadata>>>,
+}
+
+impl FromMysqlRow for TaskItemFullRow {
+    fn from_mysql_row(row: brz_mysql::MysqlRow) -> brz_mysql::MysqlResult<Self> {
+        Ok(Self {
+            id: row.get_required("loop_items_id")?,
+            // Independent issues use either SQL NULL or the empty project key.
+            cloud_project_id: row.get("loop_items_cloud_project_id")?.unwrap_or_default(),
+            parent_id: row.get("loop_items_parent_id")?,
+            title: row.get("loop_items_title")?,
+            description: row.get("loop_items_description")?,
+            sequence_number: row.get("loop_items_sequence_number")?,
+            status: row.get("loop_items_status")?,
+            priority: row.get("loop_items_priority")?,
+            start_at: row.get("loop_items_start_at")?,
+            due_at: row.get("loop_items_due_at")?,
+            sort_order: row.get_required("loop_items_sort_order")?,
+            created_by_user_id: row.get("loop_items_created_by_user_id")?,
+            assignee_user_id: row.get("loop_items_assignee_user_id")?,
+            assignee_agent_id: row.get("loop_items_assignee_agent_id")?,
+            assignee_team_id: row.get("loop_items_assignee_team_id")?,
+            current_delivery_id: row.get("loop_items_current_delivery_id")?,
+            version: row.get_required("loop_items_version")?,
+            created_at: row.get("loop_items_created_at")?,
+            updated_at: row.get("loop_items_updated_at")?,
+            completed_at: row.get("loop_items_completed_at")?,
+            metadata: row.get("loop_items_metadata")?,
+        })
+    }
 }
 
 impl TaskItemFullRow {
@@ -305,8 +324,7 @@ pub struct UserNameRow {
     pub user_name: String,
 }
 
-/// The source's full column projection for `loop_item_executions`
-/// (`loop_item_execution_service.latest_for_item`).
+/// Shared by queue, runtime and scheduling readers.
 pub const EXECUTION_COLUMNS: &str = "loop_item_executions.id AS loop_item_executions_id, \
      loop_item_executions.loop_item_id AS loop_item_executions_loop_item_id, \
      loop_item_executions.cloud_project_id AS loop_item_executions_cloud_project_id, \
@@ -350,6 +368,31 @@ pub const EXECUTION_COLUMNS: &str = "loop_item_executions.id AS loop_item_execut
      loop_item_executions.execution_payload AS loop_item_executions_execution_payload, \
      loop_item_executions.version AS loop_item_executions_version, \
      loop_item_executions.created_at AS loop_item_executions_created_at, \
+     loop_item_executions.updated_at AS loop_item_executions_updated_at";
+
+pub(crate) const LATEST_EXECUTION_COLUMNS: &str = "loop_item_executions.id AS loop_item_executions_id, \
+     loop_item_executions.loop_item_id AS loop_item_executions_loop_item_id, \
+     loop_item_executions.agent_id AS loop_item_executions_agent_id, \
+     loop_item_executions.team_id AS loop_item_executions_team_id, \
+     loop_item_executions.status AS loop_item_executions_status, \
+     loop_item_executions.observed_state AS loop_item_executions_observed_state, \
+     loop_item_executions.sync_state AS loop_item_executions_sync_state, \
+     loop_item_executions.attempt_no AS loop_item_executions_attempt_no, \
+     loop_item_executions.last_event_seq AS loop_item_executions_last_event_seq, \
+     loop_item_executions.queued_at AS loop_item_executions_queued_at, \
+     loop_item_executions.started_at AS loop_item_executions_started_at, \
+     loop_item_executions.completed_at AS loop_item_executions_completed_at, \
+     loop_item_executions.lease_expires_at AS loop_item_executions_lease_expires_at, \
+     loop_item_executions.heartbeat_at AS loop_item_executions_heartbeat_at, \
+     loop_item_executions.error_message AS loop_item_executions_error_message, \
+     loop_item_executions.execution_note AS loop_item_executions_execution_note, \
+     loop_item_executions.approval_status AS loop_item_executions_approval_status, \
+     loop_item_executions.approved_by_user_id AS loop_item_executions_approved_by_user_id, \
+     loop_item_executions.approved_at AS loop_item_executions_approved_at, \
+     loop_item_executions.rejected_reason AS loop_item_executions_rejected_reason, \
+     loop_item_executions.runtime_device_id AS loop_item_executions_runtime_device_id, \
+     loop_item_executions.runtime_task_id AS loop_item_executions_runtime_task_id, \
+     loop_item_executions.execution_payload AS loop_item_executions_execution_payload, \
      loop_item_executions.updated_at AS loop_item_executions_updated_at";
 
 /// `loop_item_execution_service.latest_for_item`: the newest run for the item
@@ -400,8 +443,11 @@ pub struct ExecutionFullRow {
     pub runtime_device_id: Option<String>,
     #[mysql(rename = "loop_item_executions_runtime_task_id")]
     pub runtime_task_id: Option<String>,
+    /// `LoopItemExecution.execution_payload` is a `Text` column, not a JSON
+    /// column, and historical rows may hold malformed or truncated documents.
+    /// The source reads the raw string and parses it leniently.
     #[mysql(rename = "loop_item_executions_execution_payload")]
-    pub execution_payload: Option<Json<serde_json::Value>>,
+    pub execution_payload: Option<String>,
     #[mysql(rename = "loop_item_executions_updated_at")]
     pub updated_at: Option<NaiveDateTime>,
 }
@@ -411,21 +457,24 @@ impl ExecutionFullRow {
     /// the transport role derived from the persisted execution intent, then
     /// the assigned agent or team.
     pub fn executor_type(&self) -> &str {
+        // `LoopItemExecution.execution_intent`: malformed payloads decode to an
+        // empty mapping instead of failing the whole projection.
         let intent = self
             .execution_payload
-            .as_ref()
-            .and_then(|payload| payload.0.as_object());
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .filter(serde_json::Value::is_object);
         let configured = intent
+            .as_ref()
             .and_then(|intent| intent.get("runtime_selection"))
             .and_then(serde_json::Value::as_object)
-            .or(intent)
+            .or_else(|| intent.as_ref().and_then(serde_json::Value::as_object))
             .and_then(|selection| selection.get("executor_kind"))
             .and_then(serde_json::Value::as_str);
-        if matches!(
-            configured,
-            Some("generic_robot" | "collaboration_group_dispatch")
-        ) {
-            return configured.expect("matched literal");
+        match configured {
+            Some("generic_robot") => return "generic_robot",
+            Some("collaboration_group_dispatch") => return "collaboration_group_dispatch",
+            _ => {}
         }
         if self.agent_id.as_deref().is_some_and(|id| !id.is_empty()) {
             "project_robot"

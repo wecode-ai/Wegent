@@ -1,5 +1,5 @@
 use super::*;
-use crate::{BackgroundJobRegistry, client::Providers, config::BackgroundJobsConfig};
+use crate::{BackgroundJobRegistry, config::BackgroundJobsConfig};
 use async_trait::async_trait;
 use brz_schedule::{
     Job, JobProvider, JobStatus, Lease, LockProvider, Worker, WorkerOptions, memory::MemoryProvider,
@@ -72,18 +72,11 @@ async fn execute(
     let config = BackgroundJobsConfig {
         scheduler_enabled: false,
         worker_enabled: true,
-        job_allowlist: ["test".to_owned()].into(),
         shutdown_grace: Duration::from_secs(1),
     };
     let client = BackgroundJobsClient::new(config.clone());
     client
-        .providers
-        .set(Providers {
-            jobs: provider.clone(),
-            locks: locks.clone(),
-            policies: Default::default(),
-        })
-        .ok()
+        .bind_providers(provider.clone(), locks.clone(), Default::default())
         .unwrap();
     let polled = Arc::new(AtomicBool::new(false));
     let dropped = Arc::new(AtomicBool::new(false));
@@ -110,7 +103,7 @@ async fn execute(
             }
         })
         .unwrap();
-    let (handlers, _, _, _) = registry.build(&config).unwrap();
+    let (handlers, _, _, _) = registry.build().unwrap();
     let mut job = Job::new("one", "test", Value::Null).unwrap();
     job.max_failures = 1;
     provider.submit(job).await.unwrap();
@@ -128,7 +121,7 @@ async fn execute(
     )
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn busy_lock_never_polls_business_effects() {
     let (record, locks, polled, _) = execute(true, false).await;
     assert_eq!(record.status, JobStatus::Succeeded);
@@ -137,7 +130,7 @@ async fn busy_lock_never_polls_business_effects() {
     assert_eq!(locks.releases.load(Ordering::Relaxed), 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn lease_loss_drops_the_work_future_and_fails_the_job() {
     let (record, locks, polled, dropped) = execute(false, false).await;
     assert_eq!(record.status, JobStatus::Failed);
@@ -147,10 +140,45 @@ async fn lease_loss_drops_the_work_future_and_fails_the_job() {
     assert_eq!(locks.releases.load(Ordering::Relaxed), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn renewal_transport_failure_does_not_report_success() {
     let (record, _, polled, dropped) = execute(false, true).await;
     assert_eq!(record.status, JobStatus::Failed);
     assert!(record.last_error.unwrap().contains("Redis unavailable"));
     assert!(polled && dropped);
+}
+
+#[tokio::test]
+async fn delivery_lock_preserves_native_duplicate_exclusion() {
+    let client = BackgroundJobsClient::new(BackgroundJobsConfig {
+        scheduler_enabled: false,
+        worker_enabled: true,
+        shutdown_grace: Duration::from_secs(1),
+    });
+    let locks = Arc::new(Locks {
+        busy: true,
+        renewal_error: false,
+        renewals: AtomicUsize::new(0),
+        releases: AtomicUsize::new(0),
+    });
+    client
+        .bind_providers(
+            Arc::new(MemoryProvider::new(10).unwrap()),
+            locks.clone(),
+            Default::default(),
+        )
+        .unwrap();
+    let (_stop, receiver) = tokio::sync::watch::channel(false);
+    let ctx = JobContext::for_process("test", receiver);
+    let result: Option<()> = with_delivery_lock(
+        &client,
+        &ctx,
+        "python:business:lock",
+        Duration::from_secs(120),
+        async { panic!("duplicate delivery must not run") },
+    )
+    .await
+    .unwrap();
+    assert!(result.is_none());
+    assert_eq!(locks.releases.load(Ordering::Relaxed), 0);
 }

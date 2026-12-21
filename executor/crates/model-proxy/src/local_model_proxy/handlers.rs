@@ -44,28 +44,75 @@ pub(crate) async fn handle_token_route(
     body: Bytes,
 ) -> Result<Response, HttpError> {
     let body = request_body::decode(&mut headers, body)?;
-    let token = token_route_token(token, &body)?;
-    handle_for_token(token, headers, body).await
+    let identity = request_thread_identity(&body);
+    let token = token_route_token(token, identity.as_ref())?;
+    handle_for_token(token, headers, body, identity).await
 }
 
+#[cfg(test)]
 pub(super) async fn handle_harness_messages(
     Path(token): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, HttpError> {
-    let request_started_at = Instant::now();
-    let upstream = {
-        let mut registry = registry()
-            .lock()
-            .expect("local model proxy registry should not be poisoned");
-        prune_registry(&mut registry);
-        let registered = registry.routes.get_mut(&token).ok_or_else(|| HttpError {
+    let upstream = registered_harness_upstream(&token)?;
+    forward_harness_messages(&upstream, headers, body).await
+}
+
+pub(super) fn registered_harness_upstream(
+    token: &str,
+) -> Result<LocalModelProxyUpstream, HttpError> {
+    let mut registry = registry()
+        .lock()
+        .expect("local model proxy registry should not be poisoned");
+    let registered = registry
+        .routes
+        .get_mut(token)
+        .filter(|entry| entry.harness)
+        .ok_or_else(|| HttpError {
             status: StatusCode::NOT_FOUND,
             detail: "unknown or expired harness model route".to_owned(),
         })?;
-        registered.last_used = Instant::now();
-        registered.upstream.clone()
-    };
+    registered.last_used = Instant::now();
+    Ok(registered.upstream.clone())
+}
+
+pub(super) async fn forward_harness_chat(
+    client: &reqwest::Client,
+    upstream: &LocalModelProxyUpstream,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, HttpError> {
+    let model = upstream.model_id.as_deref().ok_or_else(|| HttpError {
+        status: StatusCode::BAD_GATEWAY,
+        detail: "The saved model has no upstream model ID".into(),
+    })?;
+    let body = rewrite_request_model(&body, model)?;
+    let response = send_upstream_request_with_rate_limit_retry(
+        client,
+        upstream,
+        None,
+        &upstream.resolved_request_url(),
+        &body,
+        &headers,
+        None,
+    )
+    .await?;
+    let mut result = Response::builder().status(response.status());
+    if let Some(content_type) = response.headers().get(header::CONTENT_TYPE) {
+        result = result.header(header::CONTENT_TYPE, content_type);
+    }
+    Ok(result
+        .body(Body::from_stream(response.bytes_stream()))
+        .expect("valid upstream response"))
+}
+
+pub(super) async fn forward_harness_messages(
+    upstream: &LocalModelProxyUpstream,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, HttpError> {
+    let request_started_at = Instant::now();
     let request_url = upstream.resolved_request_url();
     let request_body = harness_protocol::adapt_messages_request(
         &body,
@@ -83,7 +130,7 @@ pub(super) async fn handle_harness_messages(
     let client = proxy_client(upstream.proxy_url.as_deref())?;
     let upstream_response = send_upstream_request_with_rate_limit_retry(
         &client,
-        &upstream,
+        upstream,
         None,
         &request_url,
         &request_body,
@@ -159,7 +206,7 @@ pub(super) async fn handle_harness_messages(
         if let Some(value) = content_type.and_then(|value| HeaderValue::from_str(&value).ok()) {
             response.headers_mut().insert(header::CONTENT_TYPE, value);
         }
-        forward_official_response_headers(&upstream, &upstream_headers, response.headers_mut());
+        forward_official_response_headers(upstream, &upstream_headers, response.headers_mut());
         return Ok(response);
     }
     if upstream.api_format == "anthropic-messages" {
@@ -190,7 +237,7 @@ pub(super) async fn handle_harness_messages(
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),
         );
-        forward_official_response_headers(&upstream, &upstream_headers, response.headers_mut());
+        forward_official_response_headers(upstream, &upstream_headers, response.headers_mut());
         return Ok(response);
     }
     let stream = diagnostic_upstream_stream(
@@ -207,7 +254,7 @@ pub(super) async fn handle_harness_messages(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/event-stream"),
     );
-    forward_official_response_headers(&upstream, &upstream_headers, response.headers_mut());
+    forward_official_response_headers(upstream, &upstream_headers, response.headers_mut());
     Ok(response)
 }
 
@@ -222,12 +269,15 @@ pub(super) async fn handle_bound_thread(
         });
     }
     let body = request_body::decode(&mut headers, body)?;
-    let token = bound_thread_token(&body)?;
-    handle_for_token(token, headers, body).await
+    let identity = request_thread_identity(&body);
+    let token = bound_thread_token(identity.as_ref())?;
+    handle_for_token(token, headers, body, identity).await
 }
 
-pub(super) fn bound_thread_token(body: &[u8]) -> Result<String, HttpError> {
-    let identity = request_thread_identity(body).ok_or_else(|| HttpError {
+pub(super) fn bound_thread_token(
+    identity: Option<&RequestThreadIdentity>,
+) -> Result<String, HttpError> {
+    let identity = identity.ok_or_else(|| HttpError {
         status: StatusCode::CONFLICT,
         detail: "Codex Responses request is missing task thread metadata".to_owned(),
     })?;
@@ -235,14 +285,18 @@ pub(super) fn bound_thread_token(body: &[u8]) -> Result<String, HttpError> {
         .lock()
         .expect("local model proxy registry should not be poisoned");
     prune_registry(&mut registry);
-    bound_thread_token_in_registry(&registry, &identity)
+    bound_thread_token_in_registry(&registry, identity)
 }
 
 /// Reports whether a Codex thread resolves to a local model route.
 #[cfg(any(test, feature = "test-support"))]
 pub fn thread_has_bound_route(thread_id: &str) -> bool {
-    let body = serde_json::json!({"client_metadata": {"thread_id": thread_id}}).to_string();
-    bound_thread_token(body.as_bytes()).is_ok()
+    bound_thread_token(Some(&RequestThreadIdentity {
+        thread_id: thread_id.to_owned(),
+        turn_id: None,
+        parent_thread_id: None,
+    }))
+    .is_ok()
 }
 
 pub(super) fn bound_thread_token_in_registry(
@@ -270,23 +324,34 @@ pub(super) fn bound_thread_token_in_registry(
     Ok(token)
 }
 
-pub(super) fn token_route_token(token: String, body: &[u8]) -> Result<String, HttpError> {
+pub(super) fn token_route_token(
+    token: String,
+    identity: Option<&RequestThreadIdentity>,
+) -> Result<String, HttpError> {
     let mut registry = registry()
         .lock()
         .expect("local model proxy registry should not be poisoned");
     prune_registry(&mut registry);
-    if registry.routes.contains_key(&token) {
-        return Ok(token);
-    }
-    let identity = request_thread_identity(body).ok_or_else(|| HttpError {
+    let unknown_token = || HttpError {
         status: StatusCode::NOT_FOUND,
         detail: "unknown or expired local model proxy token".to_owned(),
-    })?;
-    let recovered = bound_thread_token_in_registry(&registry, &identity)?;
+    };
+    if wegent_execution_contracts::harness_model_route::is_turn_token(&token) {
+        return Err(unknown_token());
+    }
+    if let Some(entry) = registry.routes.get(&token) {
+        return if entry.harness {
+            Err(unknown_token())
+        } else {
+            Ok(token)
+        };
+    }
+    let identity = identity.ok_or_else(unknown_token)?;
+    let recovered = bound_thread_token_in_registry(&registry, identity)?;
     log_executor_event(
         "local model proxy stale token recovered",
         &[
-            ("thread_id", identity.thread_id),
+            ("thread_id", identity.thread_id.clone()),
             ("active_registrations", registry.routes.len().to_string()),
         ],
     );
@@ -304,22 +369,30 @@ pub(super) struct AuthorizedRequest {
     require_text_only: bool,
 }
 
-pub(super) fn authorize_request(token: &str, body: &[u8]) -> Result<AuthorizedRequest, HttpError> {
+pub(super) fn authorize_request(
+    token: &str,
+    body: &[u8],
+    identity: Option<&RequestThreadIdentity>,
+) -> Result<AuthorizedRequest, HttpError> {
     let mut registry = registry()
         .lock()
         .expect("local model proxy registry should not be poisoned");
     prune_registry(&mut registry);
-    let route = registry.routes.get_mut(token).ok_or_else(|| HttpError {
-        status: StatusCode::NOT_FOUND,
-        detail: "unknown or expired local model proxy token".to_owned(),
-    })?;
+    let route = registry
+        .routes
+        .get_mut(token)
+        .filter(|entry| !entry.harness)
+        .ok_or_else(|| HttpError {
+            status: StatusCode::NOT_FOUND,
+            detail: "unknown or expired local model proxy token".to_owned(),
+        })?;
     if route.active_references == 0 && route.gateway_credentials.is_some() {
         return Err(HttpError {
             status: StatusCode::NOT_FOUND,
             detail: "inactive model gateway route".to_owned(),
         });
     }
-    authorize_task_thread(route, body)?;
+    authorize_task_thread(route, identity)?;
     route.last_used = Instant::now();
     Ok(AuthorizedRequest {
         upstream: route.upstream.clone(),
@@ -337,20 +410,30 @@ impl AuthorizedRequest {
     pub(super) async fn prepare(
         &self,
         body: &[u8],
+        headers: &HeaderMap,
         forked: bool,
     ) -> Result<request_policy::PreparedRequest, HttpError> {
         log_stale_requested_model(&self.upstream, body);
+        let text_only_body = || {
+            let responses_lite = self.upstream.api_format == "openai-responses"
+                && headers
+                    .get(RESPONSES_LITE_HEADER)
+                    .is_some_and(|value| value == "true");
+            text_only_request(body, responses_lite)
+        };
         let body = if self.require_text_only {
-            std::borrow::Cow::Owned(text_only_request(body)?)
+            std::borrow::Cow::Owned(text_only_body()?)
         } else if self.upstream.codex_request_mode == CodexRequestMode::Passthrough {
             std::borrow::Cow::Borrowed(body)
         } else {
+            let text_only;
             let body = if self.text_only {
-                text_only_request(body)?
+                text_only = text_only_body()?;
+                &text_only[..]
             } else {
-                body.to_vec()
+                body
             };
-            std::borrow::Cow::Owned(progressive_tools::prepare(&body).map_err(|error| {
+            std::borrow::Cow::Owned(progressive_tools::prepare(body).map_err(|error| {
                 HttpError {
                     status: StatusCode::BAD_REQUEST,
                     detail: format!("Invalid native Code Mode request: {error}"),
@@ -374,10 +457,11 @@ pub(super) async fn handle_for_token(
     token: String,
     headers: HeaderMap,
     body: Bytes,
+    identity: Option<RequestThreadIdentity>,
 ) -> Result<Response, HttpError> {
     let request_started_at = Instant::now();
     let forked_from_thread_id = codex_forked_from_thread_id(&headers);
-    let request = authorize_request(&token, &body)?;
+    let request = authorize_request(&token, &body, identity.as_ref())?;
     let request_policy::PreparedRequest {
         body: request_body,
         conversion,
@@ -386,7 +470,7 @@ pub(super) async fn handle_for_token(
         normalized_reasoning_items,
         foreign_history_keys,
     } = request
-        .prepare(&body, forked_from_thread_id.is_some())
+        .prepare(&body, &headers, forked_from_thread_id.is_some())
         .await?;
     let AuthorizedRequest {
         upstream,
@@ -482,7 +566,7 @@ pub(super) async fn handle_for_token(
         &request_url,
         &request_body,
         &headers,
-        retry_notifications::RetryWait::for_request(&body),
+        identity.and_then(retry_notifications::RetryWait::for_identity),
     )
     .await?;
     let status = upstream_response.status();

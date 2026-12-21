@@ -122,6 +122,7 @@ pub(crate) async fn credentials(
                         "x-wegent-model-type"
                             | "x-wegent-model-namespace"
                             | "x-wegent-model-user-id"
+                            | "x-wegent-model-interface"
                             | "x-wegent-upstream-header-wecode-executor"
                             | "x-wegent-upstream-header-wecode-source"
                     )

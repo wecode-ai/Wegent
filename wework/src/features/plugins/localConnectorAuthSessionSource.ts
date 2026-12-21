@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import type { TFunction } from 'i18next'
 import { beginOperation } from '@/telemetry/operationBus'
 import { pluginTelemetryIdentityFromParts } from '@/telemetry/pluginIdentity'
@@ -10,14 +11,6 @@ import {
 
 export function isBrowserAuthStatus(status: LocalConnectorAuthResult | null | undefined): boolean {
   return status?.status === 'waiting_browser' || status?.status === 'verifying'
-}
-
-function startErrorMessage(error: unknown, fallback: string): string {
-  if (typeof error === 'string' && error.trim()) return error
-  if (error instanceof Error) return error.message
-  if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string')
-    return error.message
-  return fallback
 }
 
 interface SessionSnapshot {
@@ -72,6 +65,12 @@ export function createLocalConnectorAuthSessionSource(
     const terminalError = (result: LocalConnectorAuthResult, usesBrowser: boolean) => {
       if (result.status === 'cancelled') attempt.cancel()
       else attempt.fail('confirm')
+      if (result.retryable && result.actionScope === 'managed') {
+        return observer!.t(
+          'workbench.plugins_managed_login_pending_retry',
+          '云端连接尚未就绪。请重试连接。'
+        )
+      }
       return (
         busyMessage(result.errorCode ?? result.hint) ||
         result.hint ||
@@ -96,6 +95,7 @@ export function createLocalConnectorAuthSessionSource(
         const next = await transport.poll(target, sessionId)
         if (!isCurrent()) return
         if (next.status === 'ok') authenticated = true
+        if (startedAsBrowser && terminal(next)) sessionId = null
         publish({
           status: {
             ...next,
@@ -119,9 +119,7 @@ export function createLocalConnectorAuthSessionSource(
         publish({
           error:
             busyMessage(error) ||
-            (error instanceof Error
-              ? error.message
-              : observer!.t('workbench.plugins_local_auth_poll_failed', '检查登录状态失败')),
+            formatOperationError(error, observer!.t('workbench.plugins_local_auth_poll_failed')),
         })
       }
     }
@@ -155,7 +153,7 @@ export function createLocalConnectorAuthSessionSource(
         publish({
           error:
             busyMessage(error) ||
-            startErrorMessage(
+            formatOperationError(
               error,
               browserMode
                 ? observer!.t('workbench.plugins_local_browser_start_failed', '无法启动浏览器授权')

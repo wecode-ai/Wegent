@@ -94,6 +94,22 @@ classify_workbench_path() {
       select_target "core:collaboration-issue-assignment-activity"
       return
       ;;
+    wework/src/features/todo/TaskActivityView* | \
+      wework/src/features/todo/useTaskActivityController* | \
+      wework/src/features/todo/taskActivity*)
+      select_target "core:collaboration-issue-assignment-activity"
+      select_target "core:collaboration-issue-comment-attachments"
+      select_target "core:collaboration-issue-comment-notification"
+      return
+      ;;
+    wework/e2e/desktop/modules/issue-conversation-drawers.mjs)
+      # Both attachment flows import the native mouse helper from this module.
+      select_target "core:collaboration-shared-core"
+      select_target "core:task-attachments"
+      select_target "cloud:workspace-attachments"
+      select_target "cloud:cloud-model-recovery"
+      return
+      ;;
     wework/src/features/todo/IssueAssignmentEvent* | \
       wework/src/features/todo/assignmentHistoryLabels* | \
       wework/src/features/todo/issueActivityTimeline* | \
@@ -146,6 +162,7 @@ classify_workbench_path() {
       return
       ;;
     wework/e2e/desktop/modules/real-object-storage.mjs)
+      select_target "core:transcript-sync"
       select_target "core:collaboration-issue-mcp-comments"
       select_target "cloud:plugin-write-coordination"
       select_target "cloud:plugin-runtime-route-refresh"
@@ -408,6 +425,13 @@ classify_workbench_path() {
       return
       ;;
 
+    wework/src/components/layout/workspace-panels/BottomWorkspacePanel* | \
+      wework/src/components/layout/workspace-panels/WorkspaceTitleTab*)
+      select_target "core:local-harness"
+      select_target "core:core-task-flow"
+      select_target "cloud:core-task-flow"
+      return
+      ;;
     wework/src/components/layout/BackgroundTerminalsSummary* | \
       wework/src/components/layout/backgroundTerminals* | \
       wework/src/components/layout/workspace-panels/BackgroundTerminalPanel* | \
@@ -572,11 +596,10 @@ classify_workbench_path() {
       return
       ;;
 
-    # Shared desktop infrastructure can affect every independently registered
-    # checkpoint. Keep the fallback explicit instead of guessing one segment.
+    # Keep registered feature coverage ahead of shared infrastructure probes.
     wework/*)
       if ! select_catalog_path_targets "$path"; then
-        select_all_desktop_suites
+        select_shared_desktop_checkpoints "$path"
       fi
       return
       ;;

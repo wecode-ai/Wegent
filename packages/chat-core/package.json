@@ -120,6 +120,10 @@
       "types": "./src/runtime-stream-types.ts",
       "import": "./src/runtime-stream-types.ts"
     },
+    "./runtime-token-metrics": {
+      "types": "./src/runtime-token-metrics.ts",
+      "import": "./src/runtime-token-metrics.ts"
+    },
     "./runtime-stream-handlers": {
       "types": "./src/runtime-stream-handlers.ts",
       "import": "./src/runtime-stream-handlers.ts"
@@ -402,7 +406,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "socket.io-client": "^4.8.3"
+    "socket.io-client": "^4.8.3",
+    "sorted-btree": "2.1.0"
   },
   "devDependencies": {
     "@types/react": "^19.2.17",

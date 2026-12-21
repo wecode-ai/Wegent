@@ -4,7 +4,14 @@ import type {
   RuntimeConversationTurn,
 } from "./runtime-conversation";
 import { projectRuntimeConversationTurn } from "./runtime-turn-projection";
-import { reduceRuntimeConversationTurns } from "./runtime-turns";
+import {
+  appendRuntimeConversationGuidance,
+  reduceRuntimeConversationTurns,
+} from "./runtime-turns";
+import {
+  runtimeConversationTurnActiveSleep,
+  runtimeConversationTurnGuidanceIds,
+} from "./runtime-history-index";
 
 const text: RuntimeConversationItem = {
   id: "native-final",
@@ -61,6 +68,39 @@ describe("assistant view identity", () => {
         subtaskId: turn.id!,
         blockId: reasoning.id,
         updates: { contentDelta, status: "streaming" },
+      });
+    }
+
+    const updated = projectRuntimeConversationTurn(turns[0]);
+    expect(updated).toEqual(projectRuntimeConversationTurn(structuredClone(turns[0])));
+    expect(updated.at(-1)?.streamingThinkingContent).toBe("Plan the reply");
+    expect(updated.at(-1)?.runtimeDisplayItems).toBe(previous.runtimeDisplayItems);
+  });
+
+  it("reuses display order for reasoning deltas after tool history", () => {
+    const toolHistory = Array.from({ length: 180 }, (_, index): RuntimeConversationItem => ({
+      id: `tool-${index}`,
+      type: "block",
+      block: {
+        id: `tool-${index}`,
+        type: "tool",
+        toolName: "command_execution",
+        status: "done",
+        createdAt: 1,
+      },
+    }));
+    const initial = reduceRuntimeConversationTurns([{ ...turn, items: [...toolHistory, text] }], {
+      type: "assistant_chunk",
+      subtaskId: turn.id!,
+      reasoningChunk: "Plan",
+    });
+    const previous = projectRuntimeConversationTurn(initial[0]).at(-1)!;
+    let turns = initial;
+    for (const reasoningChunk of [" the", " reply"]) {
+      turns = reduceRuntimeConversationTurns(turns, {
+        type: "assistant_chunk",
+        subtaskId: turn.id!,
+        reasoningChunk,
       });
     }
 
@@ -232,5 +272,184 @@ describe("assistant view identity", () => {
     expect(result[2].runtimeDisplayItems).toEqual([
       { id: "final", type: "assistant_text", content },
     ]);
+  });
+
+  it("maintains turn guidance IDs incrementally across streaming and sequential appends", () => {
+    expect(runtimeConversationTurnGuidanceIds(undefined).size).toBe(0);
+
+    const nativeTurn: RuntimeConversationTurn = {
+      ...turn,
+      items: [
+        text,
+        {
+          id: "native-transcript-item-1",
+          type: "user_message",
+          message: {
+            id: "projected-inline",
+            role: "user",
+            content: "Shown in transcript",
+            status: "pending",
+            runtimeGuidance: true,
+          },
+        },
+      ],
+    };
+    const initialIds = runtimeConversationTurnGuidanceIds(nativeTurn);
+    expect(initialIds.has("projected-inline")).toBe(true);
+    expect(initialIds.has("native-transcript-item-1")).toBe(false);
+
+    const afterChunk = reduceRuntimeConversationTurns([nativeTurn], {
+      type: "assistant_chunk",
+      subtaskId: "turn-1",
+      itemId: "native-final",
+      content: "more output",
+    });
+    expect(runtimeConversationTurnGuidanceIds(afterChunk[0])).toBe(initialIds);
+
+    const afterSecondGuidance = appendRuntimeConversationGuidance(
+      afterChunk,
+      "turn-1",
+      {
+        id: "guidance-2",
+        role: "user",
+        content: "Second guidance",
+        status: "pending",
+        runtimeGuidance: true,
+      },
+      "steer",
+    );
+    const updatedIds = runtimeConversationTurnGuidanceIds(afterSecondGuidance[0]);
+    expect(updatedIds).not.toBe(initialIds);
+    expect(updatedIds.has("projected-inline")).toBe(true);
+    expect(updatedIds.has("guidance-2")).toBe(true);
+    expect(initialIds.has("guidance-2")).toBe(false);
+
+    // A delayed steer receipt or reconcile matching message.id must not duplicate
+    // a native guidance item whose item.id differs from message.id.
+    const nativeWithPos: RuntimeConversationTurn = {
+      ...turn,
+      items: [
+        text,
+        {
+          id: "native-transcript-item-1",
+          position: 3,
+          type: "user_message",
+          message: {
+            id: "projected-inline",
+            role: "user",
+            content: "Shown in transcript",
+            status: "done",
+            runtimeGuidance: true,
+          },
+        },
+      ],
+    };
+    const afterDelayedSteer = appendRuntimeConversationGuidance(
+      [nativeWithPos],
+      "turn-1",
+      {
+        id: "projected-inline",
+        role: "user",
+        content: "Shown in transcript",
+        status: "pending",
+        runtimeGuidance: true,
+      },
+      "steer",
+    );
+    expect(afterDelayedSteer[0]).toBe(nativeWithPos);
+    expect(afterDelayedSteer[0].items).toHaveLength(2);
+
+    const afterReconcile = appendRuntimeConversationGuidance(
+      afterDelayedSteer,
+      "turn-1",
+      {
+        id: "projected-inline",
+        role: "user",
+        content: "Shown in transcript",
+        status: "done",
+        runtimeGuidance: true,
+      },
+      "reconcile",
+    );
+    expect(afterReconcile[0].items).toHaveLength(2);
+    expect(afterReconcile[0].items[1]).toMatchObject({
+      id: "native-transcript-item-1",
+      position: 3,
+      type: "user_message",
+      message: { id: "projected-inline", status: "done", runtimeGuidance: true },
+    });
+    expect(runtimeConversationTurnGuidanceIds(afterReconcile[0]).has("projected-inline")).toBe(
+      true,
+    );
+  });
+
+  it("tracks active top-level sleep across trailing guidance, block_updated, and non-monotonic IDs", () => {
+    const firstSleep = {
+      id: "call_zzz",
+      type: "tool" as const,
+      subtaskId: "turn-1",
+      toolName: "sleep",
+      status: "pending" as const,
+      toolInput: { duration_ms: 5_000 },
+      createdAt: 100,
+    };
+    const withSleep = reduceRuntimeConversationTurns([turn], {
+      type: "block_created",
+      subtaskId: "turn-1",
+      block: firstSleep,
+    });
+    expect(runtimeConversationTurnActiveSleep(withSleep[0])).toMatchObject({
+      id: "call_zzz",
+      status: "pending",
+      toolInput: { duration_ms: 5_000 },
+    });
+
+    const withUpdatedDuration = reduceRuntimeConversationTurns(withSleep, {
+      type: "block_updated",
+      subtaskId: "turn-1",
+      blockId: "call_zzz",
+      updates: { toolInput: { duration_ms: 12_000 } },
+    });
+    expect(runtimeConversationTurnActiveSleep(withUpdatedDuration[0])?.toolInput).toEqual({
+      duration_ms: 12_000,
+    });
+
+    const withGuidance = appendRuntimeConversationGuidance(
+      withUpdatedDuration,
+      "turn-1",
+      {
+        id: "guidance-during-sleep",
+        role: "user",
+        content: "Follow up while sleeping",
+        status: "pending",
+        runtimeGuidance: true,
+      },
+      "steer",
+    );
+    expect(runtimeConversationTurnActiveSleep(withGuidance[0])?.id).toBe("call_zzz");
+
+    const withLaterSleep = reduceRuntimeConversationTurns(withGuidance, {
+      type: "block_created",
+      subtaskId: "turn-1",
+      block: { ...firstSleep, id: "call_aaa", createdAt: 200 },
+    });
+    expect(runtimeConversationTurnActiveSleep(withLaterSleep[0])?.id).toBe("call_aaa");
+
+    const afterChildReclassify = reduceRuntimeConversationTurns(withLaterSleep, {
+      type: "block_updated",
+      subtaskId: "turn-1",
+      blockId: "call_aaa",
+      updates: { parentToolUseId: "parent-1" },
+    });
+    expect(runtimeConversationTurnActiveSleep(afterChildReclassify[0])?.id).toBe("call_zzz");
+
+    const afterWake = reduceRuntimeConversationTurns(afterChildReclassify, {
+      type: "block_updated",
+      subtaskId: "turn-1",
+      blockId: "call_zzz",
+      updates: { status: "done" },
+    });
+    expect(runtimeConversationTurnActiveSleep(afterWake[0])).toBeUndefined();
+    expect(runtimeConversationTurnActiveSleep(withGuidance[0])?.id).toBe("call_zzz");
   });
 });

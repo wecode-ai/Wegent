@@ -7,17 +7,18 @@
 use std::collections::HashMap;
 
 use brz_mysql::MysqlResult;
-use chrono::Local;
 use serde_json::{Map, Value};
 
-use crate::plugins_installed::desired_capabilities::load_installed_plugins_for_ids;
-use crate::plugins_installed::plugin_sync_protocol;
+use crate::device_identity::DeviceIdentitySnapshot;
+use crate::plugins_installed::desired_capabilities::load_installed_plugins_for_ids_with_devices;
+use crate::plugins_installed::plugin_sync_protocol::{self, PluginSyncState};
+use crate::plugins_installed::write_coordination::{business_revision, coordination_error};
 use crate::plugins_marketplace::db::{InstalledKindRow, KIND_COLUMNS};
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_plugin_store::PluginDeviceInstallationRow;
 
 use super::{
-    DEVICE_ROWS_FOR_DEVICE_QUERY, PendingFlush, SyncItem, SyncResult, build_failure,
+    PendingFlush, SyncItem, SyncResult, build_failure, fetch_device_rows_for_device,
     record_desired_install, removed_failed_assignments,
 };
 
@@ -29,6 +30,7 @@ use super::{
 /// plugin that changed after dispatch never rewrites rows. Removed plugins
 /// follow the acknowledgement's `remove` outcome, and the per-device watermark
 /// advances to the snapshot's generation.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn record_versioned_result<Q>(
     session: &mut Q,
     user_id: i64,
@@ -37,6 +39,10 @@ pub(super) async fn record_versioned_result<Q>(
     payload: &Value,
     guard: Option<&dyn wegent_plugin_store::LeaseCheck>,
     installed_ids: Option<&[i64]>,
+    devices: Option<&DeviceIdentitySnapshot>,
+    initial_version: (Option<i64>, i64),
+    snapshot_fence: Option<&PluginSyncState>,
+    delta: bool,
 ) -> MysqlResult<()>
 where
     Q: MysqlQuery,
@@ -49,16 +55,20 @@ where
         .and_then(Value::as_i64)
         .unwrap_or(0);
     let complete = metadata.get("complete") == Some(&Value::Bool(true));
-    // Validate lease ownership before reading the state used by the ACK CAS.
-    if let Some(guard) = guard {
-        guard.check().await?;
+    // Source `record_versioned_result` opens with `lock_plugin_sync_state` and
+    // only checks the lease again at its `before_flush`/`before_commit`
+    // boundaries; there is no ownership probe before this read.
+    let mut sync_state = plugin_sync_protocol::lock_plugin_sync_state(session, user_id).await?;
+    // Under READ COMMITTED a dispatch can advance the watermark between the
+    // two reads. Return a retryable conflict before filtering stale entries,
+    // even if that filter would leave no writes to trigger the commit CAS.
+    if sync_state.version()? != initial_version {
+        return Err(coordination_error("plugin_write_conflict"));
     }
-    let sync_state = plugin_sync_protocol::lock_plugin_sync_state(session, user_id).await?;
     let expected = expected_plugins(payload);
     let mut removed_ids = removed_plugin_ids(payload);
-    let rows: Vec<PluginDeviceInstallationRow> = session
-        .fetch_all(DEVICE_ROWS_FOR_DEVICE_QUERY, (user_id, device_id))
-        .await?;
+    let rows: Vec<PluginDeviceInstallationRow> =
+        fetch_device_rows_for_device(session, user_id, device_id, installed_ids).await?;
     if complete {
         for row in &rows {
             if !expected.iter().any(|(id, _)| *id == row.installed_kind_id) {
@@ -79,9 +89,28 @@ where
     let mut arguments = vec![crate::sql_support::StatementArg::Int(user_id)];
     arguments.extend(id_arguments);
     let installs: Vec<InstalledKindRow> = session.fetch_all(&statement, arguments).await?;
-    let current = load_installed_plugins_for_ids(session, user_id, device_id, &ids)
+    let current = if delta {
+        crate::plugins_installed::desired_capabilities::load_delta_plugins(
+            session,
+            user_id,
+            device_id,
+            &ids,
+            result.device_binding.as_ref(),
+            None,
+        )
         .await
-        .map_err(build_failure)?;
+    } else {
+        load_installed_plugins_for_ids_with_devices(
+            session,
+            user_id,
+            device_id,
+            &ids,
+            devices,
+            result.device_binding.as_ref(),
+        )
+        .await
+    }
+    .map_err(build_failure)?;
     let current: HashMap<i64, Value> = current
         .into_iter()
         .filter_map(|item| {
@@ -95,8 +124,8 @@ where
         .iter()
         .map(|item| (SyncItem::text(&item.id).unwrap_or_default(), item.clone()))
         .collect();
-    let now = Local::now().naive_local();
     let mut flush = PendingFlush::default();
+    let mut acknowledged = Vec::new();
     for installed in &installs {
         if generation
             < plugin_sync_protocol::plugin_snapshot_watermark(
@@ -123,6 +152,7 @@ where
             if stable_plugin(desired) != stable_plugin(previous) {
                 continue;
             }
+            acknowledged.push((device_id, installed.id, generation));
             record_desired_install(
                 session, user_id, device_id, installed, result, item, &mut flush,
             )
@@ -134,6 +164,7 @@ where
             else {
                 continue;
             };
+            acknowledged.push((device_id, installed.id, generation));
             if result.success
                 && item
                     .as_ref()
@@ -149,7 +180,7 @@ where
                     .error
                     .as_deref()
                     .unwrap_or("Device rejected plugin removal");
-                flush.push_update(row.id, removed_failed_assignments(row, error, now));
+                flush.push_update(row.id, removed_failed_assignments(row, error));
             }
         }
     }
@@ -161,12 +192,65 @@ where
         complete,
         &ids,
     );
+    if delta {
+        if let Some(guard) = guard {
+            guard.check().await?;
+        }
+        plugin_sync_protocol::flush_acknowledgement(
+            session,
+            user_id,
+            &mut sync_state,
+            &document,
+            &acknowledged,
+        )
+        .await?;
+        return flush.flush_with_guard(session, None).await;
+    }
     // Assigning the state document dirties the row even when every value is
     // unchanged, so the source's `before_flush` lease check runs before the
     // (possibly empty) flush.
     let changed = document != sync_state.json;
+    if let Some(fence) = snapshot_fence {
+        // Source `require_snapshot_revision` pins the revision read before the
+        // desired-state build; the strict flush writes the latest document
+        // under that initial expected revision, so a concurrent change since
+        // the fence read still fails the CAS.
+        let expected = fenced_state_revision(&sync_state, fence)?;
+        set_document_revision(&mut document, expected)?;
+    }
     flush.assign_state(sync_state.id, user_id, &document, changed);
+    if snapshot_fence.is_some() {
+        // A complete reconcile's transaction commits its revision fence even
+        // when the acknowledged document matches the stored one.
+        flush.require_revision_fence();
+    }
     flush.flush_with_guard(session, guard).await
+}
+
+/// The strict flush's expected revision for a complete reconcile.
+///
+/// Source `require_snapshot_revision` pins the revision read before the
+/// desired-state build and `remember_sync_revision` keeps it (the later merge
+/// read uses `setdefault`), so the commit CAS uses the initial value. A
+/// replaced row identity aborts with the same conflict class.
+pub(super) fn fenced_state_revision(
+    sync_state: &PluginSyncState,
+    fence: &PluginSyncState,
+) -> MysqlResult<i64> {
+    if sync_state.id != fence.id {
+        return Err(coordination_error("plugin_write_conflict"));
+    }
+    business_revision(&fence.json)
+}
+
+/// Overwrite the flushed document's `spec.revision` with the expected value;
+/// `write_sync_state_document` then writes `expected + 1` under that predicate.
+fn set_document_revision(document: &mut Value, revision: i64) -> MysqlResult<()> {
+    let Some(spec) = document.get_mut("spec").and_then(Value::as_object_mut) else {
+        return Err(coordination_error("plugin_write_conflict"));
+    };
+    spec.insert("revision".to_string(), Value::from(revision));
+    Ok(())
 }
 
 /// `payload["plugins"]` keyed by `installed_plugin_id`.

@@ -23,6 +23,12 @@ import type { Attachment, DeviceInfo, RuntimeWorkListResponse } from '@/types/ru
 describe('creating a conversation on the only computer', () => {
   let renderer: ReactTestRenderer
   let state: MobileRuntimeState
+  const socketDevice: DeviceInfo = {
+    ...computer,
+    device_type: 'cloud',
+    device_id: 'cloud',
+    execution_target_id: null,
+  }
   function Harness({ session = config }: { session?: RuntimeSessionConfig }) {
     state = useMobileRuntime(session, 7)
     return null
@@ -522,13 +528,63 @@ describe('creating a conversation on the only computer', () => {
     expect(mocks.preflight).not.toHaveBeenCalled()
   })
 
-  it('finishes loading an uncached conversation when its subscription fails and recovers', async () => {
+  it('shows an App conversation from history while its realtime connection is unavailable', async () => {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     await mount()
+    const item = state.conversations[0]!
+    const messages = [
+      { id: 'reply', role: 'assistant', content: 'Latest page', status: 'completed' },
+    ]
+    mocks.transcript.mockResolvedValue({ taskId: item.address.taskId, messages })
+    await act(() => {
+      mocks.cloudConnection = { connected: false, error: new Error('Socket unavailable') }
+      mocks.cloudListeners.forEach(listener => listener())
+    })
+    mocks.subscribeReady.mockRejectedValueOnce(new Error('Realtime unavailable'))
+    await act(() => state.openConversation(item))
+    expect(mocks.subscribeReady).not.toHaveBeenCalled()
+    expect(mocks.transcript).toHaveBeenCalledExactlyOnceWith(item.address)
+    expect(state.historyLoaded).toBe(true)
+    expect(state.messages.map(message => message.content)).toEqual(['Latest page'])
+    expect(state.conversationLoading).toBe(false)
+    expect(state.connectionError).toBe('Socket unavailable')
+  })
+
+  it('catches up after an App history request that started before the socket connected', async () => {
+    mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+    await mount()
+    const item = state.conversations[0]!
+    const page = (content: string) => ({
+      taskId: item.address.taskId,
+      messages: [{ id: content, role: 'assistant', content, status: 'completed' }],
+    })
+    const pending = deferred<ReturnType<typeof page>>()
+    mocks.transcript
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(page('After reconnect'))
+    let opened!: Promise<void>
+    await act(() => {
+      opened = state.openConversation(item)
+    })
+    const [, , onReconnect] = mocks.conversationSubscribe.mock.lastCall!
+    await act(() => onReconnect())
+    expect(mocks.transcript).toHaveBeenCalledOnce()
+    await act(async () => {
+      pending.resolve(page('Before reconnect'))
+      await opened
+    })
+    expect(mocks.transcript.mock.calls).toEqual([[item.address], [item.address]])
+    expect(state.messages.map(message => message.content)).toEqual(['After reconnect'])
+  })
+
+  it('waits for the socket before reading a conversation whose history uses socket RPC', async () => {
+    mocks.devices.mockResolvedValue({ items: [socketDevice] })
+    mocks.listWork.mockResolvedValue(workFor(socketDevice.device_id))
+    await act(() => {
+      renderer = create(<Harness />)
+    })
     mocks.subscribeReady.mockRejectedValueOnce(new Error('Realtime unavailable'))
     await act(() => state.openConversation(state.conversations[0]!))
-    expect(state.conversationLoading).toBe(false)
-    expect(state.error).toBeNull()
     expect(state.connectionError).toBe('Realtime unavailable')
     expect(mocks.transcript).not.toHaveBeenCalled()
     await act(() => state.openConversation(state.conversations[0]!))
@@ -538,8 +594,11 @@ describe('creating a conversation on the only computer', () => {
   })
 
   it('does not end another conversation loading when an old subscription fails', async () => {
-    mocks.listWork.mockResolvedValue(workFor('app-record-11'))
-    await mount()
+    mocks.devices.mockResolvedValue({ items: [socketDevice] })
+    mocks.listWork.mockResolvedValue(workFor(socketDevice.device_id))
+    await act(() => {
+      renderer = create(<Harness />)
+    })
     const old = deferred<void>()
     const current = deferred<void>()
     mocks.subscribeReady.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)

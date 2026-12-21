@@ -18,27 +18,39 @@ use wegent_socket_events::{socketio_emit, socketio_rpc};
 #[cfg(test)]
 use wegent_backend_test_support::{self as json_contract_tests, self as sql_test_support};
 
+mod archived_conversations;
 mod mcp_app_ownership;
+mod runtime_auth_sync;
+mod wework_cancel;
+pub use wework_cancel::cancel_native_response;
 mod runtime_request;
 mod runtime_rpc;
 mod runtime_rpc_policy;
+mod runtime_settings;
 mod runtime_transcript_search;
 mod runtime_work;
 mod runtime_work_goal;
+mod runtime_work_http;
 mod runtime_work_im_notification_sessions;
 mod runtime_work_im_notifications;
+mod runtime_work_project_snapshot;
 mod runtime_work_projection;
 mod runtime_work_transcript;
 mod runtime_work_transcript_access;
 mod runtime_work_transcript_request;
 mod runtime_work_transcript_response;
+mod runtime_work_transcript_transfer;
+mod workspace_prepare;
 
 pub use mcp_app_ownership::Ownership;
+pub use runtime_auth_sync::replace_codex_auth;
 pub use runtime_request::{
-    RuntimeRequestIdentity, handle as handle_runtime_request, sync_runtime_auth_file,
+    RuntimeRequestIdentity, handle as handle_runtime_request, handle_device_role_request,
+    sync_runtime_auth_file,
 };
 pub use runtime_rpc::{
     CallFailure, RuntimeRpcError, call as call_owned_runtime, relay_role_result_ready,
+    runner_catalog,
 };
 pub use runtime_rpc_policy::personal_events_allowed;
 pub use runtime_transcript_search::request::SearchRequest;
@@ -54,13 +66,15 @@ pub use runtime_work_im_notifications::{
     PrivateSession, decode_json, parse_private_session, private_session_key, unix_seconds,
 };
 pub use runtime_work_projection::{RuntimeModelSelection, optional_model_selection};
+pub use runtime_work_transcript::{owned_transcript, require_personal_control};
 pub use runtime_work_transcript_access::{
     ProjectScope, ResolvedTranscript, comment_manager_dispatch, comment_member_assignment,
-    require_project_chat_scope, resolve_project_transcript,
+    require_project_chat_scope, require_project_execution, resolve_project_transcript,
 };
 pub use runtime_work_transcript_request::{
     NormalizedAddress, ProjectSessionRequest, TranscriptRequest, transcript_payload,
 };
+pub use runtime_work_transcript_response::OwnedTranscript;
 
 /// Resolves the account proxy used by remote Runtime model calls.
 #[async_trait::async_trait]
@@ -80,7 +94,35 @@ pub struct RuntimeRequestServices<'a> {
     pub proxy: &'a dyn RuntimeExecutionProxy,
 }
 
+#[async_trait::async_trait]
+pub trait ContinuationCompiler: Send + Sync {
+    async fn interpreted_answer(
+        &self,
+        owner: i64,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, http_compat::FastApiError>;
+    async fn attachments(
+        &self,
+        owner: i64,
+        ids: &[i64],
+    ) -> Result<Vec<serde_json::Value>, http_compat::FastApiError>;
+
+    #[allow(clippy::too_many_arguments)]
+    async fn compile(
+        &self,
+        owner: i64,
+        task: &str,
+        device: &str,
+        message: &str,
+        history: &OwnedTranscript,
+        binding: Option<&serde_json::Value>,
+        selection: &serde_json::Value,
+        attachment_ids: &[i64],
+    ) -> Result<serde_json::Value, http_compat::FastApiError>;
+}
+
 pub struct RuntimeWorkState {
+    pub compiler: Option<Arc<dyn ContinuationCompiler>>,
     pub devices: Arc<DevicesState>,
     pub issue_http: brz_http::Client,
     pub auth: wegent_identity::config::AuthConfig,

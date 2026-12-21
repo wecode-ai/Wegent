@@ -13,6 +13,7 @@ interface TaskDetailScrollAreaProps {
   defaultEmbeddedBrowserLabel: string
   frameClassName?: string
   frameStyle?: CSSProperties
+  findSurfaceRef?: RefObject<HTMLDivElement | null>
   hasConversation: boolean
   layoutResizing?: boolean
   overlay?: ReactNode
@@ -27,6 +28,7 @@ export function TaskDetailScrollArea({
   defaultEmbeddedBrowserLabel,
   frameClassName,
   frameStyle,
+  findSurfaceRef,
   hasConversation,
   layoutResizing = false,
   overlay,
@@ -40,8 +42,10 @@ export function TaskDetailScrollArea({
   const lockViewportWidth = hasConversation && viewportWidth !== null && viewportWidth > 0
   return (
     <ScrollArea
+      ref={findSurfaceRef}
       type="auto"
       data-testid="desktop-workbench-scroll-frame"
+      data-conversation-find-surface={hasConversation ? '' : undefined}
       className={frameClassName}
       style={frameStyle}
     >
@@ -56,11 +60,11 @@ export function TaskDetailScrollArea({
         style={{
           overflowX: 'hidden',
           overflowY: hasConversation ? 'auto' : 'hidden',
-          ...(lockViewportWidth ? { width: `${viewportWidth}px`, maxWidth: '100%' } : undefined),
+          ...(lockViewportWidth ? { width: `${viewportWidth}px` } : undefined),
         }}
         className={cn(
           'relative flex h-full min-h-0 scrollbar-none [overflow-anchor:none]',
-          lockViewportWidth ? 'mx-auto shrink-0' : 'min-w-0 flex-1',
+          lockViewportWidth ? 'shrink-0' : 'min-w-0 flex-1',
           hasConversation && 'flex-col',
           showPageTopBar && 'pt-11'
         )}

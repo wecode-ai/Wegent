@@ -1,26 +1,31 @@
 import { createContext } from 'react'
+import type { SocketAccount } from '@wegent/chat-core'
 import type { User } from '@/types/api'
 import type { CloudConnectionSnapshot } from './cloudConnectionStorage'
+
+export const CLOUD_AUTHORIZATION_EXPIRED = 'Authorization session expired or not found'
 
 export interface CloudAuthorizationHandle {
   closed?: Promise<void>
   close?: () => Promise<void> | void
-  /**
-   * Authoritative window state for hosts that can answer it.
-   *
-   * `closed` is a notification; this is the check that still works when a
-   * notification is late or lost, so cancel is detected within one poll.
-   */
-  isOpen?: () => Promise<boolean>
 }
 
 export type OpenCloudAuthorizationUrl = (
   url: string
 ) => Promise<CloudAuthorizationHandle | void> | CloudAuthorizationHandle | void
 
+export interface ManagedPluginControls {
+  items: { id: string; version: string; enabled: boolean }[]
+  busy: boolean
+  failed: boolean
+  refresh: (change?: { id: string; enabled: boolean }) => void
+}
+
 export interface CloudConnectionContextValue extends CloudConnectionSnapshot {
+  managedPlugins?: ManagedPluginControls
   isConnected: boolean
   serviceKey: string
+  accountSession?: SocketAccount
   getTokenForAccount?: (apiBaseUrl: string | undefined, userId: number | undefined) => string | null
   connectWithAuthorization: (
     backendUrl: string,

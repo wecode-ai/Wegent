@@ -3,16 +3,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    fs::{self, File, OpenOptions, Permissions},
+    fs::{self, OpenOptions, Permissions},
     io,
     os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt},
     path::Path,
 };
 
+use crate::file_lease::FileLease;
 use fs2::FileExt;
 use tokio::net::UnixListener;
 
-pub(super) fn bind(path: &Path) -> Result<(File, UnixListener), String> {
+pub(super) fn bind(path: &Path) -> Result<(FileLease, UnixListener), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|error| format!("failed to create app IPC socket directory: {error}"))?;
@@ -28,7 +29,7 @@ pub(super) fn bind(path: &Path) -> Result<(File, UnixListener), String> {
     Ok((lease, listener))
 }
 
-fn lock_socket(path: &Path) -> Result<File, String> {
+fn lock_socket(path: &Path) -> Result<FileLease, String> {
     // Keep the lock file across restarts so contenders always lock the same inode.
     let mut lock_path = path.as_os_str().to_owned();
     lock_path.push(".lock");
@@ -49,7 +50,7 @@ fn lock_socket(path: &Path) -> Result<File, String> {
     }
     FileExt::try_lock_exclusive(&file)
         .map_err(|error| format!("failed to acquire app IPC socket lock: {error}"))?;
-    Ok(file)
+    Ok(FileLease(file))
 }
 
 fn remove_stale_socket(path: &Path) -> Result<(), String> {
@@ -75,6 +76,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let endpoint = directory.path().join("executor.sock");
         let (lease, listener) = bind(&endpoint).unwrap();
+        // Model a child that inherited the lock descriptor but has not exec'd yet.
+        let inherited = lease.0.try_clone().unwrap();
 
         let error = bind(&endpoint).unwrap_err();
         assert!(error.contains("failed to acquire app IPC socket lock"));
@@ -84,5 +87,6 @@ mod tests {
         drop(lease);
         let (_lease, _listener) = bind(&endpoint).unwrap();
         UnixStream::connect(&endpoint).await.unwrap();
+        drop(inherited);
     }
 }

@@ -7,9 +7,12 @@ import { describe, expect, it } from 'vitest'
 import type { CollaborationIssue } from '../types'
 import {
   confirmIssueRead,
+  indexedIssue,
+  projectIssueSnapshot,
   mergeIssueReadCursor,
   mergeIssueReadConfirmation,
   mergeIssueReadState,
+  mergeIssueBatch,
   type IssueReadProjection,
 } from './issueReadState'
 
@@ -99,6 +102,43 @@ describe('confirmed Issue read state', () => {
         { contentRevision: 3, activitySequence: 10 },
       ).is_unread,
     ).toBe(true)
+  })
+
+  it('merges a synchronized batch once without losing read cursors, selected detail or newer issues', () => {
+    const first = {
+      ...issue,
+      cloud_project_id: 'p',
+      version: 3,
+      content_revision: 4,
+      is_unread: true,
+    }
+    const list = projectIssueSnapshot([], [first])
+    const state: IssueReadProjection = {
+      confirmedIssueReads: { [first.id]: { contentRevision: 4, activitySequence: 10 } },
+      selectedIssue: first,
+      issues: list,
+      projectItems: { p: list },
+      myWork: [],
+    }
+    const second = { ...first, id: 'second' }
+    const merged = mergeIssueBatch(state, 'p', [{ ...first, version: 2 }, second], true)
+    expect(merged.issues).toBe(merged.projectItems.p)
+    expect(merged.issues[0]).toMatchObject({ version: 3, is_unread: false })
+    expect(merged.selectedIssue?.is_unread).toBe(false)
+    const changed = mergeIssueBatch(merged, 'p', [{ ...second, version: 4 }], true)
+    expect(changed.issues).toHaveLength(2)
+    expect(changed.issues[1].version).toBe(4)
+    expect(merged.issues[1].version).toBe(3)
+    expect(state.issues).toEqual([first])
+
+    const read = mergeIssueReadState(changed, changed, { ...changed.issues[1], is_unread: false })
+    const third = { ...first, id: 'third' }
+    const branch = mergeIssueBatch(read, 'p', [third], true)
+    expect(indexedIssue(branch.issues, 'second')?.is_unread).toBe(false)
+    expect(indexedIssue(branch.issues, 'third')).toMatchObject({ id: 'third' })
+    expect(indexedIssue(changed.issues, 'third')).toBeUndefined()
+    expect(indexedIssue(read.issues, 'third')).toBeUndefined()
+    expect(indexedIssue(changed.issues, 'second')?.is_unread).toBe(true)
   })
 
   it('applies a read confirmation across detail, board, home and My Work projections', () => {

@@ -95,6 +95,7 @@ struct AppDocument {
     spec: Option<Keywords>,
 }
 
+#[derive(Clone)]
 pub struct ExecutionApp {
     pub config: service::ConnectorApp,
     pub keywords: Vec<String>,
@@ -120,6 +121,7 @@ impl ExecutionApp {
     }
 }
 
+#[derive(Clone)]
 pub enum ExecutionApps {
     EmptyCatalog,
     InactiveCaller,
@@ -141,6 +143,25 @@ pub async fn execution_apps(
     else {
         return Ok(ExecutionApps::InactiveCaller);
     };
+    visible_catalog(mysql, user_id, &user.users_role, rows).await
+}
+
+/// The subscription worker has already reloaded its caller in this session.
+pub async fn subscription_apps(
+    mysql: &MysqlService,
+    user_id: i64,
+    role: &str,
+) -> MysqlResult<ExecutionApps> {
+    let rows = db::list_connector_app_kinds(mysql).await?;
+    visible_catalog(mysql, user_id, role, rows).await
+}
+
+async fn visible_catalog(
+    mysql: &MysqlService,
+    user_id: i64,
+    role: &str,
+    rows: Vec<db::KindRow>,
+) -> MysqlResult<ExecutionApps> {
     // Keep the canonical app authoritative even when the caller cannot see it.
     let unmatched: BTreeMap<_, _> = builtin_endpoints()
         .iter()
@@ -151,10 +172,9 @@ pub async fn execution_apps(
     let mut aliases: BTreeMap<&str, usize> = BTreeMap::new();
     for row in rows {
         let config = service::row_to_app(&row);
-        if !service::is_visible(&config, &user) {
+        if !service::is_visible_for_role(&config, role) {
             continue;
         }
-        let available = service::app_connected(mysql, &config, user_id).await?;
         if config.auth_type == "oauth2" && !unmatched.is_empty() {
             let endpoint = mcp_endpoint_key(&config.mcp_url);
             // Match the authorization lookup's byte ordering, independent of SQL collation.
@@ -176,7 +196,7 @@ pub async fn execution_apps(
         apps.push(ExecutionApp {
             config,
             keywords,
-            available,
+            available: false,
             provider_slug: None,
         });
     }
@@ -184,6 +204,11 @@ pub async fn execution_apps(
         if db::load_connector_app(mysql, slug, true).await?.is_none() {
             apps[index].provider_slug = Some(slug);
         }
+    }
+    let available =
+        service::available_app_ids(mysql, apps.iter().map(|app| &app.config), user_id).await?;
+    for app in &mut apps {
+        app.available = available.contains(&app.config.id);
     }
     Ok(ExecutionApps::Visible(apps))
 }

@@ -4,8 +4,39 @@
 
 use std::io::Seek as _;
 use std::process::Stdio;
+use std::sync::LazyLock;
 
 use super::*;
+
+pub(super) fn with_registry_removal_lock(
+    common_dir: &Path,
+    remove: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    // Git inspects sibling registrations during removal. Keep this lock
+    // separate from checkout lifetime locks so snapshots can run in parallel.
+    static LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(Mutex::default);
+    let key = fs::canonicalize(common_dir)
+        .map_err(|error| format!("Cannot identify Git common directory: {error}"))?;
+    let lock_table = || {
+        LOCKS
+            .lock()
+            .map_err(|_| "Git worktree registry locks are unavailable".to_owned())
+    };
+    let lock = Arc::clone(lock_table()?.entry(key.clone()).or_default());
+    let result = lock
+        .lock()
+        .map_err(|_| "Git worktree registry lock is unavailable".to_owned())
+        .and_then(|_guard| remove());
+
+    // Drop this caller's reference under the table lock, so the last caller
+    // can remove the entry without scanning other repositories.
+    let mut locks = lock_table()?;
+    if Arc::strong_count(&lock) == 2 {
+        locks.remove(&key);
+    }
+    drop(lock);
+    result
+}
 
 pub(super) fn remove_existing_worktree(
     record: &mut ManagedWorktree,

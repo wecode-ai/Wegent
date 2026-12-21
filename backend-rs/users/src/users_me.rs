@@ -12,6 +12,43 @@ use crate::auth::{AppAuthenticator, RuntimeAccount, UserRow, bearer_credential, 
 use crate::http_compat::FastApiError;
 use crate::state::AppState;
 
+#[derive(serde::Serialize)]
+pub(crate) struct ManagedPlugins {
+    pub(crate) user_id: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) revision: Option<String>,
+    pub(crate) plugins: Option<Vec<std::sync::Arc<crate::user_profile::ManagedPlugin>>>,
+}
+
+#[derive(Deserialize)]
+struct ModuleQuery {
+    revision: Option<String>,
+}
+
+#[brz_http_server::get("/api/users/me/managed-plugins")]
+async fn managed_plugins(
+    #[inject(state)] state: &AppState,
+    #[auth] user: crate::auth::SessionUser,
+    query: brz_http_server::Query<ModuleQuery>,
+) -> Result<ManagedPlugins, FastApiError> {
+    // Re-evaluate access even on a cache hit. An empty list always revokes.
+    if crate::managed_plugins::enabled() {
+        return crate::managed_plugins::deliver(state, user.id, query.revision.as_deref()).await;
+    }
+    let plugins = state.user_profile.managed_plugins(&user.0).await;
+    let unchanged = !plugins.is_empty()
+        && query.revision.as_deref().is_some_and(|known| {
+            known
+                .split(',')
+                .eq(plugins.iter().map(|plugin| plugin.digest.as_str()))
+        });
+    Ok(ManagedPlugins {
+        user_id: user.0.id,
+        revision: None,
+        plugins: (!unchanged).then_some(plugins),
+    })
+}
+
 /// GET /api/users/me: the users-me free function, injecting the process-lifetime
 /// application state.
 #[brz_http_server::get("/api/users/me")]
@@ -73,7 +110,10 @@ impl brz_http_server::Authenticator<UsersMeUser> for AppAuthenticator {
         users_me_principal(
             user,
             header.is_none(),
-            super::users_me_bootstrap::is_required(&self.state().mysql),
+            super::users_me_bootstrap::is_required(
+                &self.state().mysql,
+                self.state().admin_password_setup_required_at_startup,
+            ),
         )
         .await
     }
@@ -131,16 +171,18 @@ async fn users_me(state: &AppState, user: UserRow) -> Result<UserView, FastApiEr
     // The application resolves the current user's stored Git credentials
     // before the response is rendered; the public default renders the stored
     // column and reads no external service.
-    let git_info = state.user_git_info.resolved_git_info(&user).await;
+    let (git_info, eligible) = tokio::join!(
+        state.user_git_info.resolved_git_info(&user),
+        crate::managed_plugins::eligible(state, user.id)
+    );
 
     // `admin_setup_completed` is only read for the initial `admin` user
     // (`current_user.user_name == "admin"`); every other user keeps the
     // model default `None`.
-    Ok(current_user_response(
-        &user,
-        state.user_profile.current_user_ext(&user),
-        git_info,
-    ))
+    let mut profile =
+        current_user_response(&user, state.user_profile.current_user_ext(&user), git_info);
+    profile.has_managed_plugins = eligible.then_some(true);
+    Ok(profile)
 }
 
 /// The handler's 401 for a `None` current user: `HTTPException(401,
@@ -165,6 +207,8 @@ pub struct UserView {
     extra: crate::user_profile::ErasedFields,
     created_at: String,
     updated_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    has_managed_plugins: Option<bool>,
     admin_setup_completed: Option<bool>,
 }
 
@@ -203,6 +247,7 @@ pub(crate) fn current_user_response(
         extra: top_level_extra,
         created_at: pydantic_datetime(user.created_at),
         updated_at: pydantic_datetime(user.updated_at),
+        has_managed_plugins: None,
         admin_setup_completed: None,
     }
 }
@@ -593,6 +638,18 @@ mod tests {
     #[brz_http_server::get("/password-setup", group = probe::users_me_probe, access = public)]
     async fn password_setup_probe() -> Result<UserView, FastApiError> {
         Err(super::super::users_me_bootstrap::setup_required())
+    }
+
+    #[tokio::test]
+    async fn default_profile_never_distributes_modules_from_user_preferences() {
+        use crate::user_profile::{DefaultUserViewExtension, UserViewExtension};
+        let user = user_row(r#"{"managed_plugins":[{"host":"untrusted"}]}"#);
+        assert!(
+            DefaultUserViewExtension
+                .managed_plugins(&user)
+                .await
+                .is_empty()
+        );
     }
 
     fn user_row(preferences: &str) -> UserRow {

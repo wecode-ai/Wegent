@@ -6,13 +6,16 @@
 //! covers this user's plugin writes; it never locks the `users` table.
 
 use std::{
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
 use brz_mysql::{FromMysqlRow, Mysql, MysqlError, MysqlResult, MysqlTransaction};
 use brz_redis::{Redis, SetExpiration, SetOptions};
-use tokio::time::Instant;
+use tokio::{sync::Notify, time::Instant};
 use tracing::Instrument;
 
 use crate::http_compat::FastApiError;
@@ -24,10 +27,12 @@ pub use native::NATIVE_LEASE_PROMOTION_SCRIPT;
 pub(crate) use native::{
     NativeAdmissionError, NativeAdmissionTiming, NativeWriteAdmission, complete_native_write,
 };
+pub(super) use scoped::BatchLeasePoll;
 pub(crate) use scoped::installation_write_revision;
+pub(super) use scoped::{installation_scope, installed_write_name};
 
 const LEASE_SECONDS: u64 = 180;
-const ACQUIRE_WAIT: Duration = Duration::from_secs(3);
+pub(super) const ACQUIRE_WAIT: Duration = Duration::from_secs(3);
 /// redis-py `Lock.acquire`'s default `sleep` (`redis/lock.py`): a blocked
 /// acquisition retries one `SET ... NX PX` every 100ms and gives up when the
 /// next attempt would pass `blocking_timeout`. The recorded source lease
@@ -43,14 +48,44 @@ const POLICY_QUERY: &str = "SELECT id, json, is_active FROM kinds WHERE user_id 
     'ConnectorAuthPolicy' AND namespace = 'plugin-auth' AND name = \
     'account' LIMIT 2";
 
+pub(super) fn log_write_stage_error(
+    error: &MysqlError,
+    user_id: i64,
+    operation: &'static str,
+    stage: &'static str,
+    started: Instant,
+    deadline: Option<Instant>,
+) {
+    let elapsed = started.elapsed();
+    let remaining = deadline.map(|end| end.saturating_duration_since(Instant::now()));
+    // Fast contention is retried by the caller; never log each lease poll.
+    if elapsed < Duration::from_millis(500)
+        && remaining.is_none_or(|remaining| remaining > Duration::from_millis(100))
+    {
+        return;
+    }
+    tracing::warn!(
+        %error,
+        user_id,
+        operation,
+        stage,
+        elapsed_ms = elapsed.as_millis() as u64,
+        remaining_ms = ?remaining.map(|value| value.as_millis() as u64),
+        "Plugin write coordination stage failed"
+    );
+}
+
 pub struct PluginWriteLease<'a, R: Redis> {
     redis: &'a R,
-    key: String,
-    token: String,
+    /// `None` when the source acquires no lease for an empty scope.
+    key: Option<String>,
+    token: Option<String>,
     user_id: i64,
     name: String,
     additional: Vec<(String, String)>,
     installations: Option<Vec<i64>>,
+    /// Revisions read during `_acquire_plugin_write_lock`.
+    revisions: Vec<scoped::PluginRevision>,
     verify_timing: Option<VerifyTiming>,
     pub deadline: Instant,
 }
@@ -100,18 +135,137 @@ pub(crate) fn business_revision(document: &serde_json::Value) -> MysqlResult<i64
     }
 }
 
-pub(crate) async fn complete_plugin_write<T, F>(operation: F) -> MysqlResult<T>
+const TRACKER_CLOSED_BIT: usize = 1usize << (usize::BITS - 1);
+
+/// Tracks cancellation-protected plugin write tasks owned by one runtime state
+/// so shutdown can atomically close new admission and drain in-flight lease
+/// cleanups before exit.
+#[derive(Default)]
+pub struct PluginWriteTracker {
+    state: AtomicUsize,
+    drained: Notify,
+}
+
+impl PluginWriteTracker {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn close(&self) {
+        self.state.fetch_or(TRACKER_CLOSED_BIT, Ordering::AcqRel);
+    }
+
+    pub(super) fn try_enter(self: &Arc<Self>) -> Option<ActivePluginWriteGuard> {
+        let mut current = self.state.load(Ordering::Acquire);
+        loop {
+            if current & TRACKER_CLOSED_BIT != 0 {
+                return None;
+            }
+            let next = current.checked_add(1)?;
+            if next & TRACKER_CLOSED_BIT != 0 {
+                return None;
+            }
+            match self.state.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    return Some(ActivePluginWriteGuard {
+                        _inner: Arc::new(ActivePluginWriteGuardInner {
+                            tracker: Arc::clone(self),
+                        }),
+                    });
+                }
+                Err(observed) => current = observed,
+            }
+        }
+    }
+
+    /// Closes new write admission and waits up to `grace` for all in-flight
+    /// cancellation-protected plugin writes to finish releasing their Redis
+    /// write leases.
+    pub async fn close_and_drain(&self, grace: Duration) -> bool {
+        self.close();
+        let deadline = Instant::now() + grace;
+        loop {
+            let notified = self.drained.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if (self.state.load(Ordering::Acquire) & !TRACKER_CLOSED_BIT) == 0 {
+                return true;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return (self.state.load(Ordering::Acquire) & !TRACKER_CLOSED_BIT) == 0;
+            }
+        }
+    }
+}
+
+/// Shared admission lease owned by an in-flight plugin write. Clones keep the
+/// same admitted lifetime alive for detached cleanup tasks without re-entering
+/// the tracker after shutdown has closed new admission.
+#[derive(Clone)]
+pub(crate) struct ActivePluginWriteGuard {
+    _inner: Arc<ActivePluginWriteGuardInner>,
+}
+
+struct ActivePluginWriteGuardInner {
+    tracker: Arc<PluginWriteTracker>,
+}
+
+impl Drop for ActivePluginWriteGuardInner {
+    fn drop(&mut self) {
+        let prev = self.tracker.state.fetch_sub(1, Ordering::AcqRel);
+        if (prev & !TRACKER_CLOSED_BIT) == 1 {
+            self.tracker.drained.notify_waiters();
+        }
+    }
+}
+
+pub(super) struct GuardedFuture<T> {
+    pub(super) future: std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'static>>,
+    pub(super) _guard: ActivePluginWriteGuard,
+}
+
+impl<T> std::future::Future for GuardedFuture<T> {
+    type Output = T;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        self.future.as_mut().poll(cx)
+    }
+}
+
+pub(crate) fn complete_plugin_write<T, F>(
+    tracker: &Arc<PluginWriteTracker>,
+    operation: F,
+) -> impl std::future::Future<Output = MysqlResult<T>> + Send + 'static
 where
     T: Send + 'static,
     F: std::future::Future<Output = MysqlResult<T>> + Send + 'static,
 {
-    // Client cancellation must not drop the transaction before its lease is released.
-    // The operation retains its existing acquisition, transaction and release bounds.
-    tokio::spawn(operation.in_current_span())
-        .await
-        .map_err(|_| brz_mysql::MysqlError::InvalidQuery {
-            reason: "plugin write task failed".into(),
+    let tracker = Arc::clone(tracker);
+    async move {
+        // Client cancellation must not drop the transaction before its lease is released.
+        // Once shutdown closes the tracker, reject new writes before acquiring any lease.
+        let guard = tracker
+            .try_enter()
+            .ok_or_else(|| coordination_error("plugin_write_unavailable"))?;
+        let guarded = GuardedFuture {
+            future: Box::pin(operation),
+            _guard: guard,
+        };
+        tokio::spawn(guarded.in_current_span()).await.map_err(|_| {
+            brz_mysql::MysqlError::InvalidQuery {
+                reason: "plugin write task failed".into(),
+            }
         })?
+    }
 }
 
 impl<'a, R: Redis> PluginWriteLease<'a, R> {
@@ -174,21 +328,31 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
             .await;
             match result {
                 Ok(Ok(true)) => {
+                    let deadline = Instant::now() + OPERATION_BUDGET;
                     return Ok(Self {
                         redis,
-                        key,
-                        token,
+                        key: Some(key),
+                        token: Some(token),
                         user_id,
                         name: name.to_owned(),
                         additional: Vec::new(),
                         installations: None,
+                        revisions: Vec::new(),
                         verify_timing: None,
-                        deadline: Instant::now() + OPERATION_BUDGET,
+                        deadline,
                     });
                 }
                 Ok(Ok(false)) => {}
                 Ok(Err(_)) => return Err(coordination_error("plugin_write_unavailable")),
-                Err(_) => return Err(coordination_error("plugin_write_busy")),
+                Err(_) => {
+                    tracing::warn!(
+                        user_id,
+                        plugin_scope = name,
+                        outcome = "redis_reply_unknown",
+                        "Plugin write SET did not complete before its acquisition deadline"
+                    );
+                    return Err(coordination_error("plugin_write_busy"));
+                }
             }
             if one_attempt {
                 return Err(coordination_error("plugin_write_busy"));
@@ -203,31 +367,41 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         }
     }
 
+    pub(crate) async fn within_budget<F: std::future::Future>(
+        &self,
+        operation: F,
+    ) -> Result<F::Output, tokio::time::error::Elapsed> {
+        tokio::time::timeout_at(self.deadline, operation).await
+    }
+
+    async fn within_policy_budget<F: std::future::Future>(
+        &self,
+        operation: F,
+    ) -> Result<F::Output, tokio::time::error::Elapsed> {
+        self.within_budget(tokio::time::timeout(ACQUIRE_WAIT, operation))
+            .await?
+    }
+
     /// Create the real account policy in a short transaction under the lease.
     /// First creation has no database uniqueness guarantee if leases overlap;
     /// later reads reject duplicates instead of choosing an arbitrary parent.
     pub(crate) async fn ensure_policy<M: Mysql>(&self, mysql: &M) -> MysqlResult<()> {
         let bootstrap = if self.name != "@account-policy" {
-            let ready = tokio::time::timeout_at(
-                self.deadline,
-                mysql.with_transaction(async |tx| {
+            let ready = self
+                .within_budget(mysql.with_transaction(async |tx| {
                     Ok(load_policy(tx, self.user_id)
                         .await?
                         .is_some_and(|row| row.is_active == Some(true)))
-                }),
-            )
-            .await
-            .map_err(|_| coordination_error("plugin_write_busy"))??;
+                }))
+                .await
+                .map_err(|_| coordination_error("plugin_write_busy"))??;
             if ready {
                 return self.verify_owned().await;
             }
             Some(
-                tokio::time::timeout_at(
-                    self.deadline,
-                    Self::acquire(Some(self.redis), self.user_id),
-                )
-                .await
-                .map_err(|_| coordination_error("plugin_write_busy"))??,
+                self.within_budget(Self::acquire(Some(self.redis), self.user_id))
+                    .await
+                    .map_err(|_| coordination_error("plugin_write_busy"))??,
             )
         } else {
             None
@@ -242,14 +416,14 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         mysql: &M,
         bootstrap: Option<Self>,
     ) -> Result<MysqlResult<()>, tokio::time::error::Elapsed> {
-        let deadline = (Instant::now() + ACQUIRE_WAIT).min(self.deadline);
         // A timeout can leave the COMMIT pending. In that case the bootstrap
         // lease expires instead of admitting another first-policy creator.
-        let result = tokio::time::timeout_at(deadline, async {
-            self.verify_policy_leases(bootstrap.as_ref()).await?;
-            self.initialize_policy_row(mysql).await
-        })
-        .await?;
+        let result = self
+            .within_policy_budget(async {
+                self.verify_policy_leases(bootstrap.as_ref()).await?;
+                self.initialize_policy_row(mysql).await
+            })
+            .await?;
         if matches!(&result, Ok(_) | Err(MysqlError::InvalidQuery { .. }))
             && let Some(lease) = bootstrap
         {
@@ -351,7 +525,10 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         }
         // Generic commands default to the primary. The typed GET reads a
         // replica, which can lag behind the SET that acquired this lease.
-        for (key, token) in std::iter::once((&self.key, &self.token))
+        for (key, token) in self
+            .key
+            .iter()
+            .zip(self.token.iter())
             .chain(self.additional.iter().map(|(key, token)| (key, token)))
         {
             let mut get = brz_redis::cmd("GET");
@@ -373,10 +550,48 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         Ok(())
     }
 
+    /// Verify one named lease key against its token, like the source inner
+    /// `acquire_plugin_write_locks(scopes)` re-check of an already-held key.
+    /// A name this lease does not hold (the scopes are a subset in practice)
+    /// verifies nothing, matching the source's no-op for an unheld identity.
+    pub(crate) async fn verify_named(&self, name: &str) -> MysqlResult<()> {
+        let key = format!("wegent:plugin-write:{}:{}", self.user_id, name);
+        let token = self
+            .key
+            .as_ref()
+            .zip(self.token.as_ref())
+            .filter(|(held, _)| held.as_str() == key.as_str())
+            .map(|(_, token)| token.as_str())
+            .or_else(|| {
+                self.additional
+                    .iter()
+                    .find(|(held, _)| held == &key)
+                    .map(|(_, token)| token.as_str())
+            });
+        let Some(token) = token else {
+            return Ok(());
+        };
+        let mut get = brz_redis::cmd("GET");
+        get.arg(key.as_str());
+        let current = self
+            .redis
+            .command::<Option<brz_redis::RedisBytes>>(get)
+            .await
+            .map_err(|_| coordination_error("plugin_write_unavailable"))?;
+        if current.is_none_or(|value| value.as_ref() != token.as_bytes()) {
+            return Err(coordination_error("plugin_write_lease_lost"));
+        }
+        Ok(())
+    }
+
     pub async fn release(mut self) {
-        let keys = std::iter::once((self.key.clone(), self.token.clone()))
-            .chain(self.additional.drain(..))
+        let mut keys = self
+            .key
+            .take()
+            .zip(self.token.take())
+            .into_iter()
             .collect::<Vec<_>>();
+        keys.append(&mut self.additional);
         for (key, token) in keys {
             Self::release_key(self.redis, self.user_id, &key, &token).await;
         }
@@ -519,7 +734,22 @@ pub fn plugin_write_error_code(error: &MysqlError) -> Option<&'static str> {
     }
 }
 
+/// Lease failures the source raises as an HTTP response rather than a 500.
+pub(crate) fn is_lease_http_error(error: &MysqlError) -> bool {
+    matches!(error, MysqlError::InvalidQuery { reason }
+        if plugin_write_error_code(error).is_some() || reason == "installed_plugin_not_found")
+}
+
 pub(super) fn http_error(error: MysqlError) -> FastApiError {
+    if let MysqlError::InvalidQuery { reason } = &error
+        && reason == "installed_plugin_not_found"
+    {
+        // `installed_write_name` raises `HTTPException(404, detail)`.
+        return FastApiError::detail(
+            brz_http_server::StatusCode::NOT_FOUND,
+            "Installed plugin not found",
+        );
+    }
     if let MysqlError::InvalidQuery { reason } = &error
         && matches!(
             reason.as_str(),
@@ -544,6 +774,13 @@ impl<'a, R: Redis + Sync> wegent_plugin_store::LeaseCheck for PluginWriteLease<'
         &'b self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = MysqlResult<()>> + Send + 'b>> {
         Box::pin(self.verify_owned())
+    }
+
+    fn verify_named<'b>(
+        &'b self,
+        name: &'b str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = MysqlResult<()>> + Send + 'b>> {
+        Box::pin(PluginWriteLease::verify_named(self, name))
     }
 }
 

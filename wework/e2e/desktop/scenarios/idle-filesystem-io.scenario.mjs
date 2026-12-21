@@ -32,10 +32,20 @@ function tracedPaths(paths) {
 }
 
 async function readTrace(path) {
+  let contents
   try {
-    return JSON.parse(await readFile(path, 'utf8')).traceEvents
+    contents = await readFile(path, 'utf8')
   } catch (error) {
-    if (error.code === 'ENOENT' || error instanceof SyntaxError) return null
+    if (error.code === 'ENOENT') return { state: 'missing' }
+    throw error
+  }
+  try {
+    const { traceEvents } = JSON.parse(contents) ?? {}
+    if (Array.isArray(traceEvents)) return traceEvents
+    return { state: 'missing traceEvents array', bytes: Buffer.byteLength(contents) }
+  } catch (error) {
+    if (error instanceof SyntaxError)
+      return { state: 'invalid JSON', bytes: Buffer.byteLength(contents) }
     throw error
   }
 }
@@ -71,15 +81,30 @@ export async function createDesktopScenario({ executorHome, resultDir, uiTimeout
       WEWORK_E2E_SYSTEM_PRESSURE: 'idle',
       WEWORK_E2E_BACKGROUND_WINDOW: '0',
     },
-    async verify() {
+    async verify(control) {
       // Wait independently for idle scheduling, the serial sweep, and trace finalization.
       // Observe the cleanup from the runner so its own reads are outside the trace.
-      await waitForValue(
-        () => readdir(temp),
-        remaining => stale.some(name => !remaining.includes(name)),
-        'Electron did not start removing expired fixture directories',
-        uiTimeoutMs
-      )
+      try {
+        await waitForValue(
+          () => readdir(temp),
+          remaining => stale.some(name => !remaining.includes(name)),
+          'Electron did not start removing expired fixture directories',
+          uiTimeoutMs
+        )
+      } catch (error) {
+        try {
+          const debug = JSON.parse(
+            await control.command('getWorkbenchDebugSnapshot', 'body', { value: 'state-only' })
+          )
+          console.info('[idle-filesystem-io] Scheduler at cleanup deadline', debug.idleTasks)
+        } catch (diagnosticError) {
+          console.warn(
+            '[idle-filesystem-io] Scheduler diagnostics unavailable',
+            diagnosticError.message
+          )
+        }
+        throw error
+      }
       await waitForValue(
         () => readdir(temp),
         remaining => stale.every(name => !remaining.includes(name)),

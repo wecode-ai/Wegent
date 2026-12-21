@@ -6,19 +6,7 @@
 //! (`app/services/readers/kinds.py` + `app/services/openapi/helpers.py`).
 //!
 //! `create_response` resolves the requested team, its bots, and the requested
-//! model before `setup_chat_session` runs. The statements reproduce the
-//! SQLAlchemy-rendered `kinds` reads recorded for the create case:
-//!
-//! * team by id — `WHERE kinds.id = ? AND kinds.kind = 'Team' AND
-//!   kinds.is_active IS true LIMIT 1`;
-//! * team by owner/name/namespace — `WHERE kinds.user_id = ? AND
-//!   kinds.kind = 'Team' AND kinds.namespace = ? AND kinds.name = ? AND
-//!   kinds.is_active = true LIMIT 1`;
-//! * bot batch by name — `WHERE kinds.kind = 'Bot' AND kinds.namespace IN (?)
-//!   AND kinds.name IN (?) AND kinds.is_active = true`;
-//! * model by name/namespace — `WHERE kinds.kind = 'Model' AND kinds.name = ?
-//!   AND kinds.namespace = ? AND kinds.is_active IS true ORDER BY kinds.id ASC
-//!   LIMIT 1`.
+//! model before `setup_chat_session` runs.
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlRow, MysqlService};
 use brz_redis::Redis;
 use serde_json::Value;
@@ -26,11 +14,20 @@ use serde_json::Value;
 use crate::permissions::{EntityResolvers, user_groups};
 use crate::request_sql::{RequestSql, RouteKey, fetch_optional_as};
 use crate::task_skills::kinds::KindCacheStore;
-use wegent_backend_persistence::sql_support::{StatementArg, placeholders};
+use wegent_backend_persistence::sql_support::{StatementArg, quote_sql_literal};
 
 pub use wegent_resource_store::kind_rows::*;
 
 mod model_binding;
+mod scan_model;
+pub use scan_model::{group_model, resolve_scan_model, resolve_session_model};
+
+#[derive(Clone, Copy)]
+enum Visibility<'a> {
+    Session(&'a str),
+    Request { enforce_public_whitelist: bool },
+    Queue,
+}
 pub use model_binding::{
     RecordedModel, resolve_execution_model, resolve_model_for_bot_with_override,
     resolve_recorded_model,
@@ -39,9 +36,8 @@ use model_binding::{find_model_with_namespace, first_visible_model};
 
 /// `KindReader.get_by_id(kind=Team)`: one Team row.
 pub async fn team_by_id<M: Mysql>(mysql: &M, team_id: i64) -> MysqlResult<Option<KindRow>> {
-    mysql
-        .fetch_optional(team_by_id_statement(), (team_id,))
-        .await
+    let sql = team_by_id_statement().replacen('?', &team_id.to_string(), 1);
+    mysql.fetch_optional(sql, ()).await
 }
 
 /// `_get_team_by_share_permission`: one owner's Team by name/namespace.
@@ -429,27 +425,32 @@ pub fn namespace_member_statement() -> String {
 
 /// `_find_model_with_namespace`'s private read: the caller's own Model by
 /// name, through the Source's requested-names relation.
-pub fn model_named_personal_statement(name_count: usize) -> String {
-    named_kind_rows_statement(name_count, "kinds.kind = 'Model' AND kinds.user_id = ?")
+pub fn model_named_personal_statement(names: &[String], user_id: i64) -> String {
+    named_kind_rows_statement(
+        names,
+        &format!("kinds.kind = 'Model' AND kinds.user_id = {user_id}"),
+    )
 }
 
 /// `_find_model_with_namespace`'s group read: Models by name in the caller's
 /// group namespaces, through the requested-names relation.
-pub fn model_named_group_statement(name_count: usize, group_count: usize) -> String {
+pub fn model_named_group_statement(names: &[String], group_names: &[String]) -> String {
+    let groups = group_names
+        .iter()
+        .map(|group| quote_sql_literal(group))
+        .collect::<Vec<_>>()
+        .join(", ");
     named_kind_rows_statement(
-        name_count,
-        &format!(
-            "kinds.kind = 'Model' AND kinds.namespace IN ({})",
-            placeholders(group_count)
-        ),
+        names,
+        &format!("kinds.kind = 'Model' AND kinds.namespace IN ({groups})"),
     )
 }
 
 /// `_find_model_with_namespace`'s public read (`user_id = 0`, `default`),
 /// through the requested-names relation.
-pub fn model_named_public_statement(name_count: usize) -> String {
+pub fn model_named_public_statement(names: &[String]) -> String {
     named_kind_rows_statement(
-        name_count,
+        names,
         "kinds.kind = 'Model' AND kinds.user_id = 0 AND kinds.namespace = 'default'",
     )
 }
@@ -468,37 +469,24 @@ async fn referenced_model_lookup<M: Mysql>(
     pending: &mut Vec<String>,
     recorded: Option<RecordedModel<'_>>,
 ) -> MysqlResult<Option<KindRow>> {
-    let (statement, arguments) = if group_names.is_empty() {
-        (
-            referenced_user_listing_statement("Model"),
-            vec![StatementArg::Str(user_id.to_string())],
-        )
+    let statement = if group_names.is_empty() {
+        referenced_user_listing_statement("Model", user_id)
     } else {
         // `capability_reference_service.py:115-120`: the group reference
         // targets' namespace ids, in the caller's group order.
         let ids = mysql
-            .fetch_all::<_, _, MysqlRow>(
-                &namespace_ids_by_names_statement(group_names.len()),
-                group_names
-                    .iter()
-                    .cloned()
-                    .map(StatementArg::Str)
-                    .collect::<Vec<_>>(),
-            )
+            .fetch_all::<_, _, MysqlRow>(&namespace_ids_by_names_statement(group_names), ())
             .await?;
         let mut target_ids = Vec::with_capacity(ids.len());
         for row in &ids {
-            target_ids.push(row.get_at::<i64>(0)?.to_string());
+            target_ids.push(row.get_at::<i64>(0)?);
         }
         if target_ids.is_empty() {
             return Ok(None);
         }
-        (
-            referenced_namespace_listing_statement("Model", target_ids.len()),
-            target_ids.into_iter().map(StatementArg::Str).collect(),
-        )
+        referenced_namespace_listing_statement("Model", &target_ids)
     };
-    let rows = referenced_listing(mysql, &statement, arguments).await?;
+    let rows = referenced_listing(mysql, &statement, Vec::new()).await?;
     extend_pending(pending, referenced_bind_model_pointers(&rows));
     if rows.is_empty() {
         // `_match_model_reference_names` has no target id to restrict to.
@@ -512,8 +500,8 @@ async fn referenced_model_lookup<M: Mysql>(
     }
     let matches = named_kind_rows(
         mysql,
-        &named_reference_match_statement(pending.len(), target_ids.len()),
-        named_rows_arguments(pending, target_ids.into_iter().map(StatementArg::Int)),
+        &named_reference_match_statement(pending.as_slice(), &target_ids),
+        Vec::new(),
     )
     .await?;
     Ok(first_visible_model(matches, name, recorded))
@@ -530,15 +518,13 @@ async fn referenced_model_lookup<M: Mysql>(
 /// `enforce_public_whitelist` mirrors the source argument of the same name:
 /// `_resolve_allowed_model_names` inspects a bound Model's metadata and passes
 /// `False`, while the executing resolution enforces the public-user whitelist.
-/// The caller row is read in both cases, as the source reads it unconditionally
-/// after the public Model resolves.
 async fn find_visible_model<R: Redis>(
     mysql: &MysqlService,
     resolvers: &EntityResolvers<R>,
     redis: Option<&R>,
     user_id: i64,
     name: &str,
-    enforce_public_whitelist: bool,
+    visibility: Visibility<'_>,
     recorded: Option<RecordedModel<'_>>,
 ) -> MysqlResult<Option<KindRow>> {
     // `_read_direct` keeps one pending-name set per kind
@@ -548,8 +534,8 @@ async fn find_visible_model<R: Redis>(
     if user_id != 0 {
         let rows = named_kind_rows(
             mysql,
-            &model_named_personal_statement(pending.len()),
-            named_rows_arguments(&pending, [StatementArg::Int(user_id)]),
+            &model_named_personal_statement(&pending, user_id),
+            Vec::new(),
         )
         .await?;
         extend_pending(&mut pending, bind_model_pointers(&rows));
@@ -564,36 +550,45 @@ async fn find_visible_model<R: Redis>(
     {
         return Ok(Some(model));
     }
-    // `Search group models`: `get_user_groups(db, user_id)`.
-    let user_groups = user_groups(mysql, &resolvers.for_execution(), redis, user_id).await?;
-    if !user_groups.is_empty() {
-        let rows = named_kind_rows(
-            mysql,
-            &model_named_group_statement(pending.len(), user_groups.len()),
-            named_rows_arguments(&pending, user_groups.iter().cloned().map(StatementArg::Str)),
-        )
-        .await?;
-        extend_pending(&mut pending, bind_model_pointers(&rows));
-        if let Some(model) = first_visible_model(rows, name, recorded) {
-            return Ok(Some(model));
-        }
-        // `for group_name in user_groups: lookup.referenced("Model", name,
-        // group_name)` (`model_resolver.py:901-906`): the first group's call
-        // covers every group namespace in one listing, and later group calls
-        // only re-match the pending names.
+    let detached = crate::subscription::history_limit().is_some();
+    let session_name = crate::subscription::session_name(user_id);
+    if session_name.is_some()
+        || detached
+        || matches!(visibility, Visibility::Queue | Visibility::Session(_))
+    {
         if let Some(model) =
-            referenced_model_lookup(mysql, user_id, name, &user_groups, &mut pending, recorded)
-                .await?
+            scan_model::group_model(mysql, resolvers, redis, user_id, name, &pending).await?
         {
             return Ok(Some(model));
         }
+    } else {
+        // `Search group models`: `get_user_groups(db, user_id)`.
+        let user_groups = user_groups(mysql, &resolvers.for_execution(), redis, user_id).await?;
+        if !user_groups.is_empty() {
+            let rows = named_kind_rows(
+                mysql,
+                &model_named_group_statement(&pending, &user_groups),
+                Vec::new(),
+            )
+            .await?;
+            extend_pending(&mut pending, bind_model_pointers(&rows));
+            if let Some(model) = first_visible_model(rows, name, recorded) {
+                return Ok(Some(model));
+            }
+            // `for group_name in user_groups: lookup.referenced("Model", name,
+            // group_name)` (`model_resolver.py:901-906`): the first group's call
+            // covers every group namespace in one listing, and later group calls
+            // only re-match the pending names.
+            if let Some(model) =
+                referenced_model_lookup(mysql, user_id, name, &user_groups, &mut pending, recorded)
+                    .await?
+            {
+                return Ok(Some(model));
+            }
+        }
     }
-    let public_rows = named_kind_rows(
-        mysql,
-        &model_named_public_statement(pending.len()),
-        named_rows_arguments(&pending, []),
-    )
-    .await?;
+    let public_rows =
+        named_kind_rows(mysql, &model_named_public_statement(&pending), Vec::new()).await?;
     let Some(model) = first_visible_model(public_rows, name, recorded) else {
         return Ok(None);
     };
@@ -603,10 +598,21 @@ async fn find_visible_model<R: Redis>(
     // `model_lookup.py:376`), not the `userReader`/`.first()` shape. A denied
     // public Model is reported as not found (`_resolve_model_for_bot` treats
     // `PublicModelAccessDeniedError` that way for a Bot-bound Model).
-    let user_name = crate::user_reader::user_entity_by_id(mysql, user_id)
-        .await?
-        .map(|user| user.user_name);
-    if !enforce_public_whitelist {
+    let user_name = match visibility {
+        Visibility::Request { .. } if session_name.is_some() => session_name,
+        Visibility::Request { .. } if detached => scan_model::user_name(mysql, user_id).await?,
+        Visibility::Session(name) => Some(name.to_owned()),
+        Visibility::Queue => scan_model::user_name(mysql, user_id).await?,
+        Visibility::Request { .. } => crate::user_reader::user_entity_by_id(mysql, user_id)
+            .await?
+            .map(|user| user.user_name),
+    };
+    if matches!(
+        visibility,
+        Visibility::Request {
+            enforce_public_whitelist: false
+        }
+    ) {
         return Ok(Some(model));
     }
     let model_json = brz_json::OpaqueJson::from(model.json.0.clone());
@@ -686,7 +692,7 @@ pub async fn check_model_override<R: Redis>(
 /// `_resolve_allowed_model_names` (`model_resolver.py:569-614`): the bot's
 /// `allowed_models` whitelist, either on `agent_config` or on a bound Model's
 /// `modelConfig`. `None` means the bot does not restrict models.
-async fn resolve_allowed_model_names<R: Redis>(
+pub async fn resolve_allowed_model_names<R: Redis>(
     mysql: &MysqlService,
     resolvers: &EntityResolvers<R>,
     redis: Option<&R>,
@@ -818,9 +824,14 @@ pub async fn resolve_task_ref_team<M: Mysql>(
     viewer_user_id: i64,
 ) -> MysqlResult<Option<KindRow>> {
     if let Some(owner) = team_ref_user_id {
-        return mysql
-            .fetch_optional::<_, _, KindRow>(team_by_owner_statement(), (owner, namespace, name))
-            .await;
+        let sql = format!(
+            "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.user_id = {owner} \
+             AND kinds.kind = 'Team' AND kinds.namespace = {} AND kinds.name = {} \
+             AND kinds.is_active = true \n LIMIT 1",
+            quote_sql_literal(namespace),
+            quote_sql_literal(name),
+        );
+        return mysql.fetch_optional(sql, ()).await;
     }
     // A ref without `user_id` resolves through the cached-reader team branch;
     // the store shares the caller's MySQL client.
@@ -916,18 +927,20 @@ pub fn team_member_check_statement() -> String {
 }
 
 /// `team_share_service.check_permission`'s entity-grant read for a Team: the
-/// Team's non-user approved grants (empty for the recorded cases).
-pub fn team_entity_check_statement() -> String {
-    "SELECT resource_members.entity_type AS resource_members_entity_type, \
-     resource_members.entity_id AS resource_members_entity_id, \
-     resource_members.`role` AS resource_members_role \nFROM resource_members \n\
-     WHERE resource_members.resource_type IN ('Team') \
-     AND resource_members.resource_id = ? \
-     AND resource_members.entity_type != 'user' \
-     AND resource_members.entity_type != '' \
-     AND resource_members.entity_id IS NOT NULL \
-     AND resource_members.status IN ('approved', 'APPROVED')"
-        .to_string()
+/// Team's non-user approved grants (empty for the recorded cases). The Team id
+/// is inlined so the read runs as the source's text-protocol statement.
+pub fn team_entity_check_statement(team_id: i64) -> String {
+    format!(
+        "SELECT resource_members.entity_type AS resource_members_entity_type, \
+         resource_members.entity_id AS resource_members_entity_id, \
+         resource_members.`role` AS resource_members_role \nFROM resource_members \n\
+         WHERE resource_members.resource_type IN ('Team') \
+         AND resource_members.resource_id = {team_id} \
+         AND resource_members.entity_type != 'user' \
+         AND resource_members.entity_type != '' \
+         AND resource_members.entity_id IS NOT NULL \
+         AND resource_members.status IN ('approved', 'APPROVED')"
+    )
 }
 
 /// `check_permission`'s entity-grant read for a Namespace: the Namespace's

@@ -9,9 +9,12 @@
 //! Route the prepared turn to its executor, video worker, or SSE runtime.
 //! Synchronous SSE requests render their result from the persisted turn.
 mod background;
+mod chat;
 mod device;
 mod video;
 
+pub(crate) use chat::{PipelineAcceptance, PreparedPipelineDispatch};
+use chat::{chat_shell_job, chat_target};
 use device::{dispatch_device_turn, resolve_device_route_id};
 pub(crate) use device::{
     dispatch_responses_device, enqueue_responses_device, settle_responses_device_failure,
@@ -100,6 +103,12 @@ pub struct DispatchInput<'a> {
     /// The current owned device connection route, resolved before session setup.
     pub device_id: Option<String>,
     pub previous_response_id: Option<String>,
+    /// `pipeline:confirm` on a next stage with a different bot starts a new
+    /// session (`new_session`); every other create keeps the reused session.
+    pub new_session: bool,
+    /// The request is a `wegent_options.action = "pipeline:confirm"` turn, so
+    /// the new-session fallback stays off (as in the Socket.IO confirmation).
+    pub pipeline_confirm: bool,
     /// The caller's model string (echoed in the response).
     pub model_string: &'a str,
     /// The Task row's `project_id` (`_merge_project_workspace`).
@@ -203,8 +212,9 @@ pub async fn dispatch_create(
             executor_name: input.executor_name,
             executor_namespace: input.executor_namespace,
             executor_deleted: input.setup.assistant_executor_deleted,
-            new_session: false,
-            allow_new_session_fallback: input.previous_response_id.is_some(),
+            new_session: input.new_session,
+            allow_new_session_fallback: input.previous_response_id.is_some()
+                && !input.pipeline_confirm,
         },
         input.preload_skills,
         input.generation,
@@ -675,24 +685,12 @@ pub(super) fn enqueue_executor_dispatch(
     request: &ExecutionRequest,
     created_task: Option<crate::internal_callback::emitter::CreatedTask>,
 ) {
-    let url = super::executor_client::executor_responses_url(target_url);
-    state
-        .responses_dispatch
-        .submit(crate::responses::dispatch::DefaultDispatchJob::Executor {
-            consumer: Box::new(crate::responses::dispatch::ConsumerState::from_app(state)),
-            task_id: request.task_id,
-            subtask_id: request.subtask_id,
-            user_id: request.user_id,
-            message_id: request.message_id,
-            url,
-            body: crate::responses::dispatch::ExecutorDispatchBody::Recover(Box::new(
-                request.clone(),
-            )),
-            start: state
-                .redis
-                .clone()
-                .map(|redis| crate::responses::dispatch::start_event(redis, request, created_task)),
-        });
+    state.responses_dispatch.submit(chat::executor_job(
+        state,
+        target_url,
+        request.clone(),
+        created_task,
+    ));
 }
 
 /// A JSON response whose media type matches the source's `JSONResponse`.
@@ -747,26 +745,19 @@ pub(crate) async fn dispatch_chat_turn(
     created_task: Option<crate::internal_callback::emitter::CreatedTask>,
     device_id: Option<&str>,
 ) -> Result<(), FastApiError> {
-    // `dispatcher.py:121-127`: resolve the device route before routing and
-    // before the subtask turns RUNNING.
+    // Subscription dispatch verified its assistant before entering this seam.
+    let device_id = device_id.filter(|id| !id.is_empty());
+    if device_id.is_some() && !request.is_subscription {
+        super::recover_executor::verify_device_chat_binding(state, request)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, task_id = request.task_id, "device assistant validation failed");
+                FastApiError::internal()
+            })?;
+    }
     let resolved_device = resolve_device_route_id(state, request, device_id).await?;
     let shell = routing::shell_type(request);
-    let chat_shell_mode = routing::chat_shell_mode();
-    let chat_shell = chat_shell_url();
-    let executor_manager = executor_manager_url();
-    let target = routing::route(&RouteInputs {
-        shell_type: &shell,
-        chat_shell_mode: &chat_shell_mode,
-        chat_shell_url: &chat_shell,
-        executor_manager_url: &executor_manager,
-        device_id: resolved_device.as_deref(),
-        model_is_video: request
-            .model_config
-            .get("modelType")
-            .and_then(Value::as_str)
-            == Some("video"),
-        model_protocol: request.model_config.get("protocol").and_then(Value::as_str),
-    });
+    let target = chat_target(request, &shell, resolved_device.as_deref());
     if target.mode == routing::CommunicationMode::HttpCallback {
         let Some(url) = target.url.as_deref() else {
             return Err(FastApiError::internal());
@@ -774,7 +765,9 @@ pub(crate) async fn dispatch_chat_turn(
         enqueue_executor_dispatch(state, url, request, created_task);
         return Ok(());
     }
-    recover_before_dispatch(state, request, device_id).await?;
+    if device_id.is_none() {
+        recover_before_dispatch(state, request, None).await?;
+    }
     if target.mode == routing::CommunicationMode::Websocket {
         let Some(route) = resolved_device.as_deref() else {
             tracing::error!(task_id = request.task_id, "device dispatch has no route");
@@ -802,27 +795,14 @@ pub(crate) async fn dispatch_chat_turn(
     };
     if routing::supports_streaming(&target) || target.mode == routing::CommunicationMode::Inprocess
     {
-        let mut start_data = serde_json::Map::new();
-        start_data.insert("shell_type".into(), Value::String(shell.clone()));
-        if !request.bot_name.trim().is_empty() {
-            start_data.insert("bot_name".into(), Value::String(request.bot_name.clone()));
-        }
-        let job = crate::responses::dispatch::ChatShellJob {
-            task_id: request.task_id,
-            subtask_id: request.subtask_id,
-            consumer: crate::responses::dispatch::ConsumerState::from_app(state),
-            target_url: chat_execution_url(request, url),
-            request: request.clone(),
-            request_id: request_id.to_string(),
-            forward: true,
-            start_data: Value::Object(start_data),
+        state.responses_dispatch.submit(chat_shell_job(
+            state,
+            url,
+            request.clone(),
+            request_id,
+            &shell,
             created_task,
-        };
-        state
-            .responses_dispatch
-            .submit(crate::responses::dispatch::DefaultDispatchJob::ChatShell(
-                Box::new(job),
-            ));
+        ));
     }
     Ok(())
 }

@@ -3,7 +3,7 @@ import { WorkbenchOwnerLeaseContext } from './workbenchContexts'
 import { WorkspaceTabSurface } from '@/AppWorkspaceRoutes'
 import { renderRuntimeTaskLifecycle } from './runtimeTaskLifecycle/RuntimeTaskLifecycleStreamCoordinator.fixtures'
 import { listWegentInstalledConnectorApps } from '@/api/cloud/connectorApps'
-import { clearLocalCodexPluginsReadStateCache } from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { resetLocalRuntimeChatStreamsForTests } from '@/api/local/localServices'
 import { LOCAL_USER } from '@/api/local/localSession'
 import { ChatInput } from '@/components/chat/ChatInput'
@@ -135,6 +135,7 @@ import { createRuntimeUserMessage } from './runtimeUserMessage'
 import { useWorkbench } from './useWorkbench'
 import { useWorkbenchTaskReminders, useWorkbenchSidebarReminders } from './runtimeTaskReminders'
 import { WorkbenchProvider, type WorkbenchServices } from './WorkbenchProvider'
+import type { SendCurrentInputOptions } from './workbenchContextTypes'
 import { findRuntimeTask, readLastProjectId, writeLastProjectId } from './workbenchRuntimeHelpers'
 
 const localExecutorMocks = vi.hoisted(() => ({
@@ -150,9 +151,20 @@ const localExecutorMocks = vi.hoisted(() => ({
   subscribeLocalExecutorEvents: vi.fn(),
 }))
 
-vi.mock('@/api/local/runtimeAuthStatus', () => ({
-  getLocalCodexAuthStatus: vi.fn().mockResolvedValue({ sha256: 'test-account' }),
-}))
+vi.mock('@/providers', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/providers')>()
+  vi.spyOn(actual.resolveRuntimeProviderExtension('auth'), 'getAuthStatus').mockResolvedValue({
+    runtime: actual.getDefaultRuntimeProvider().id,
+    targetPath: '',
+    exists: true,
+    updatedAt: null,
+    sha256: 'test-account',
+    catalogScope: null,
+    sizeBytes: null,
+    error: null,
+  })
+  return actual
+})
 
 vi.mock('@/api/cloud/connectorApps', async importOriginal => ({
   ...(await importOriginal<typeof import('@/api/cloud/connectorApps')>()),
@@ -1276,9 +1288,7 @@ function ProjectSendProbe({
   prepareRuntimeTask,
   onPreparedEnvironmentOptimisticOpen,
 }: {
-  prepareRuntimeTask?: (
-    address: RuntimeTaskAddress
-  ) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>
+  prepareRuntimeTask?: SendCurrentInputOptions['prepareRuntimeTask']
   onPreparedEnvironmentOptimisticOpen?: (address: RuntimeTaskAddress) => void
 } = {}) {
   const { workbench, paneSession, currentRuntimeTask } = useWorkbenchProbeSession()
@@ -3184,7 +3194,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     clearElectronRuntime()
     window.history.pushState({}, '', '/')
     localStorage.clear()
-    clearLocalCodexPluginsReadStateCache()
+    resolveRuntimeProviderExtension('plugins').clearReadStateCache()
     clearPluginMarketplaceCache()
     sessionStorage.clear()
     vi.clearAllMocks()
@@ -3423,7 +3433,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       if (setupError) {
         expect(forkMessages).toEqual([])
         expect(screen.getByTestId('fork-setup-error')).toHaveTextContent(
-          i18n.t('workbench.task_fork_setup_failed', { taskId: 'runtime-fork', error: setupError })
+          i18n.t('workbench.task_fork_setup_failed')
         )
       } else {
         expect(forkMessages).toContain('Forked transcript is ready')
@@ -7782,7 +7792,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
   })
 
-  test.each(['regular', 'local troubleshooting'])(
+  test.each(['regular', 'local troubleshooting', 'standalone draft'])(
     'opens a %s chat in the destination task tab',
     async mode => {
       let activeTabId = 'task'
@@ -7829,7 +7839,15 @@ describe('WorkbenchProvider runtime tasks', () => {
       }
       window.addEventListener(WORKSPACE_NAVIGATION_EVENT, selectDestination)
       try {
-        if (mode === 'local troubleshooting') {
+        if (mode === 'standalone draft') {
+          act(() => {
+            navigateTo('/')
+            requestWorkbenchNewChat({ initialInput: 'Build a workbench', standalone: true })
+          })
+          expect(taskTab.getByTestId('current-project-name')).toHaveTextContent('none')
+          expect(taskTab.getByTestId('composer-input')).toHaveTextContent('Build a workbench')
+          expect(pluginTab.getByTestId('composer-input')).toBeEmptyDOMElement()
+        } else if (mode === 'local troubleshooting') {
           const initialInput = 'Troubleshoot this desktop problem'
           act(() => {
             navigateTo('/')
@@ -8137,10 +8155,10 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('runtime-task-titles')).toHaveTextContent('修复 CI')
     expect(screen.getByTestId('runtime-task-statuses')).toHaveTextContent('failed')
     expect(screen.getByTestId('runtime-task-errors')).toHaveTextContent(
-      'executor-not-found:device-1'
+      i18n.t('operation_errors.device_missing')
     )
     expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
-      'executor-not-found:device-1'
+      i18n.t('operation_errors.device_missing')
     )
 
     await userEvent.click(screen.getByText('start new chat'))
@@ -10353,7 +10371,9 @@ describe('WorkbenchProvider runtime tasks', () => {
       expect(screen.getByTestId('project-attachment-count')).toHaveTextContent('1')
     )
     expect(screen.getByTestId('composer-input')).toHaveTextContent('修复 CI')
-    expect(screen.getByTestId('pane-session-error')).toHaveTextContent('create rejected')
+    expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
+      i18n.t('workbench.project_chat_send_failed')
+    )
   })
 
   test('restores a rejected standalone draft to the blank chat scope', async () => {
@@ -10392,7 +10412,9 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('standalone-chat-key')).toHaveTextContent(blankChatKey ?? '')
     expect(screen.getByTestId('composer-input')).toHaveTextContent('修复 CI')
     expect(screen.getByTestId('project-attachment-count')).toHaveTextContent('1')
-    expect(screen.getByTestId('pane-session-error')).toHaveTextContent('standalone create rejected')
+    expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
+      i18n.t('workbench.project_chat_send_failed')
+    )
   })
 
   test('uploads local image attachments before creating a cloud runtime task', async () => {
@@ -10476,7 +10498,6 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.openRuntimeWorkspace).toHaveBeenCalledWith({
       deviceId: 'device-1',
       workspacePath: '/workspace/direct-codex',
-      runtime: 'codex',
     })
     expect(`${window.location.pathname}${window.location.search}`).toBe('/')
     await userEvent.click(screen.getByText('set input'))
@@ -10498,7 +10519,10 @@ describe('WorkbenchProvider runtime tasks', () => {
   })
 
   test('forwards the assigned Team without overriding it with the global model', async () => {
-    const prepareRuntimeTask = vi.fn(async () => undefined)
+    const prepareRuntimeTask = vi.fn(async () => ({
+      executionDeviceId: 'app-record-42',
+      rollback: async () => {},
+    }))
     const runtimeWorkApi = createRuntimeWorkApiMock({
       createRuntimeTask: vi.fn(async request => ({
         accepted: true,
@@ -10536,6 +10560,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledWith(
       expect.objectContaining({
         wegentTeamId: 1880,
+        executionDeviceId: 'app-record-42',
         modelId: undefined,
         modelSelection: null,
         message: 'Run assigned Team',
@@ -10698,7 +10723,6 @@ describe('WorkbenchProvider runtime tasks', () => {
       projectKey: expect.any(String),
       name: 'web',
       roots: ['/workspace/web', '/workspace/api'],
-      runtime: 'codex',
     })
     expect(runtimeWorkApi.openRuntimeWorkspace).not.toHaveBeenCalled()
     await waitFor(() => expect(runtimeWorkApi.listRuntimeWork).toHaveBeenCalledTimes(2))
@@ -10795,7 +10819,6 @@ describe('WorkbenchProvider runtime tasks', () => {
       projectKey: expect.any(String),
       name: 'Product',
       roots: ['/workspace/product'],
-      runtime: 'codex',
     })
     expect(runtimeWorkApi.openRuntimeWorkspace).not.toHaveBeenCalled()
     await waitFor(() =>
@@ -10855,7 +10878,6 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.openRuntimeWorkspace).toHaveBeenCalledWith({
       deviceId: 'local-device',
       workspacePath: '/workspace/cli-codex',
-      runtime: 'codex',
       label: 'CLI Project',
     })
     await waitFor(() =>
@@ -11056,7 +11078,6 @@ describe('WorkbenchProvider runtime tasks', () => {
       deviceId: 'device-1',
       projectKey: '/workspace/direct-codex',
       workspacePath: '/workspace/direct-codex',
-      runtime: 'codex',
     })
     expect(services.projectApi.deleteProject).not.toHaveBeenCalled()
     await waitFor(() =>
@@ -11171,7 +11192,6 @@ describe('WorkbenchProvider runtime tasks', () => {
       deviceId: 'device-1',
       projectKey: 'product',
       workspacePath: '/workspace/web',
-      runtime: 'codex',
     })
     await waitFor(() =>
       expect(screen.getByTestId('mutation-project-order')).toHaveTextContent(/^$/)
@@ -11294,7 +11314,6 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.renameRuntimeWorkspace).toHaveBeenCalledWith({
       deviceId: 'device-1',
       workspacePath: '/workspace/project-alpha',
-      runtime: 'codex',
       name: 'Hello project',
     })
     expect(services.projectApi.updateProject).not.toHaveBeenCalled()
@@ -11304,7 +11323,6 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.removeRuntimeWorkspace).toHaveBeenCalledWith({
       deviceId: 'device-1',
       workspacePath: '/workspace/project-alpha',
-      runtime: 'codex',
     })
     expect(services.projectApi.deleteProject).not.toHaveBeenCalled()
   })
@@ -11612,7 +11630,6 @@ describe('WorkbenchProvider runtime tasks', () => {
       deviceId: 'local-device',
       projectKey: 'remote-project-id',
       workspacePath: '/srv/project-alpha',
-      runtime: 'codex',
     })
     await waitFor(() =>
       expect(screen.getByTestId('mutation-project-order')).toHaveTextContent(/^$/)
@@ -11665,7 +11682,14 @@ describe('WorkbenchProvider runtime tasks', () => {
       runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
       cloudBackgroundApi: {
         listTeams: vi.fn().mockResolvedValue([]),
-        listDevices: vi.fn().mockResolvedValue([]),
+        listDevices: vi.fn().mockResolvedValue([
+          createDevice({
+            device_id: 'remote-device',
+            device_type: 'remote',
+            is_default: false,
+            status: 'offline',
+          }),
+        ]),
         listRuntimeWork: vi.fn().mockResolvedValue(createRuntimeWork({ projects: [] })),
       },
     })
@@ -11697,7 +11721,6 @@ describe('WorkbenchProvider runtime tasks', () => {
       deviceId: 'local-device',
       projectKey: 'remote-project-id',
       workspacePath: '/srv/project-alpha',
-      runtime: 'codex',
     })
     expect(screen.getByTestId('mutation-project-order')).toHaveTextContent('Offline Remote Project')
   })
@@ -12048,7 +12071,6 @@ describe('WorkbenchProvider runtime tasks', () => {
         deviceId: 'local-device',
         projectKey: 'remote-project-id',
         workspacePath: '/srv/project-alpha',
-        runtime: 'codex',
       })
       await waitFor(() =>
         expect(screen.getByTestId('mutation-project-order')).toHaveTextContent(/^$/)
@@ -12131,7 +12153,6 @@ describe('WorkbenchProvider runtime tasks', () => {
       deviceId: 'remote-device',
       projectKey: '/srv/project-alpha',
       workspacePath: '/srv/project-alpha',
-      runtime: 'codex',
       name: 'Hello project',
     })
     await act(async () => {
@@ -12142,14 +12163,12 @@ describe('WorkbenchProvider runtime tasks', () => {
       deviceId: 'remote-device',
       projectKey: '/srv/project-alpha',
       workspacePath: '/srv/project-alpha',
-      runtime: 'codex',
       name: 'Hello project',
     })
     expect(runtimeWorkApi.renameRuntimeWorkspace).toHaveBeenNthCalledWith(2, {
       deviceId: 'local-device',
       projectKey: 'remote-project-id',
       workspacePath: '/srv/project-alpha',
-      runtime: 'codex',
       name: 'Hello project',
     })
 
@@ -12159,13 +12178,11 @@ describe('WorkbenchProvider runtime tasks', () => {
       deviceId: 'remote-device',
       projectKey: '/srv/project-alpha',
       workspacePath: '/srv/project-alpha',
-      runtime: 'codex',
     })
     expect(runtimeWorkApi.removeRuntimeWorkspace).toHaveBeenNthCalledWith(2, {
       deviceId: 'local-device',
       projectKey: 'remote-project-id',
       workspacePath: '/srv/project-alpha',
-      runtime: 'codex',
     })
     await waitFor(() =>
       expect(screen.getByTestId('mutation-project-order')).toHaveTextContent(/^$/)
@@ -12297,6 +12314,8 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenLastCalledWith(
       {
         deviceId: 'local-device',
+        accountScope: workbenchCacheScope(JSON.stringify(['/api', 1]), 1),
+        incremental: true,
         projects: [
           {
             id: 'remote-project-id',
@@ -12307,6 +12326,7 @@ describe('WorkbenchProvider runtime tasks', () => {
             roots: ['/srv/project-alpha'],
             aiSettings: null,
             defaultProjectSpace: null,
+            accountScope: workbenchCacheScope(JSON.stringify(['/api', 1]), 1),
           },
         ],
       },
@@ -12377,6 +12397,8 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenLastCalledWith(
       {
         deviceId: 'local-device',
+        accountScope: workbenchCacheScope(JSON.stringify(['/api', 1]), 1),
+        incremental: true,
         projects: [
           {
             id: 'remote-project-id',
@@ -12387,6 +12409,7 @@ describe('WorkbenchProvider runtime tasks', () => {
             roots: ['/srv/project-alpha'],
             aiSettings: null,
             defaultProjectSpace: null,
+            accountScope: workbenchCacheScope(JSON.stringify(['/api', 1]), 1),
           },
         ],
       },
@@ -12546,6 +12569,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenLastCalledWith(
       {
         deviceId: 'local-device',
+        accountScope: workbenchCacheScope(JSON.stringify(['/api', 1]), 1),
         projects: [
           {
             id: 'remote-project-id',
@@ -12556,6 +12580,7 @@ describe('WorkbenchProvider runtime tasks', () => {
             roots: ['/srv/project-alpha'],
             aiSettings: null,
             defaultProjectSpace: null,
+            accountScope: workbenchCacheScope(JSON.stringify(['/api', 1]), 1),
           },
         ],
       },
@@ -12566,6 +12591,703 @@ describe('WorkbenchProvider runtime tasks', () => {
           provenance: 'local-ipc',
         },
       }
+    )
+  })
+
+  test('hides and prunes remote projects from deleted cloud devices while keeping offline registered devices', async () => {
+    const localIdentity = {
+      deviceId: 'local-device',
+      runtimeInstanceId: 'local-runtime',
+      provenance: 'local-ipc' as const,
+    }
+    const localProject = {
+      project: {
+        id: 1,
+        key: 'local-proj',
+        name: 'Local Project',
+        source: 'local_project' as const,
+        stateDeviceId: 'local-device',
+      },
+      deviceWorkspaces: [
+        {
+          id: 10,
+          projectId: 1,
+          deviceId: 'local-device',
+          deviceName: 'Local',
+          deviceStatus: 'online',
+          workspacePath: '/Users/dev/local',
+          workspaceSource: 'local',
+          available: true,
+          mapped: true,
+          tasks: [],
+        },
+      ],
+      totalTasks: 0,
+    }
+    const currentAccountScope = workbenchCacheScope(JSON.stringify(['/api', 1]), 1)
+    const otherAccountScope = workbenchCacheScope(JSON.stringify(['https://other.example', 2]), 2)
+    const offlineCloudProject = {
+      project: {
+        id: 2,
+        key: '/home/ubuntu/kept',
+        sidebarStateKey: 'wegent-remote:cloud-offline:%2Fhome%2Fubuntu%2Fkept',
+        name: 'Offline Cloud Project',
+        kind: 'remote',
+        source: 'remote_project' as const,
+        stateDeviceId: 'local-device',
+      },
+      deviceWorkspaces: [
+        {
+          id: 20,
+          projectId: 2,
+          deviceId: 'cloud-offline',
+          remoteHostId: 'cloud-offline',
+          remoteAccountScope: currentAccountScope,
+          deviceName: 'cloud-offline',
+          deviceStatus: 'offline',
+          workspacePath: '/home/ubuntu/kept',
+          workspaceSource: 'remote',
+          available: false,
+          mapped: true,
+          tasks: [],
+        },
+      ],
+      totalTasks: 0,
+    }
+    const deletedCloudProject = {
+      project: {
+        id: 3,
+        key: '/home/ubuntu/deleted',
+        sidebarStateKey: 'wegent-remote:cloud-deleted:%2Fhome%2Fubuntu%2Fdeleted',
+        name: 'Deleted Cloud Project',
+        kind: 'remote',
+        source: 'remote_project' as const,
+        stateDeviceId: 'local-device',
+      },
+      deviceWorkspaces: [
+        {
+          id: 30,
+          projectId: 3,
+          deviceId: 'cloud-deleted',
+          remoteHostId: 'cloud-deleted',
+          remoteAccountScope: currentAccountScope,
+          deviceName: 'cloud-deleted',
+          deviceStatus: 'offline',
+          workspacePath: '/home/ubuntu/deleted',
+          workspaceSource: 'remote',
+          available: false,
+          mapped: true,
+          tasks: [],
+        },
+      ],
+      totalTasks: 0,
+    }
+    const otherAccountProject = {
+      project: {
+        id: 4,
+        key: '/home/ubuntu/other-account',
+        sidebarStateKey: 'wegent-remote:other-account-host:%2Fhome%2Fubuntu%2Fother-account',
+        name: 'Other Account Project',
+        kind: 'remote',
+        source: 'remote_project' as const,
+        stateDeviceId: 'local-device',
+      },
+      deviceWorkspaces: [
+        {
+          id: 40,
+          projectId: 4,
+          deviceId: 'other-account-host',
+          remoteHostId: 'other-account-host',
+          remoteAccountScope: otherAccountScope,
+          deviceName: 'other-account-host',
+          deviceStatus: 'offline',
+          workspacePath: '/home/ubuntu/other-account',
+          workspaceSource: 'remote',
+          available: false,
+          mapped: true,
+          tasks: [],
+        },
+      ],
+      totalTasks: 0,
+    }
+
+    let localStoredProjects = [
+      localProject,
+      offlineCloudProject,
+      deletedCloudProject,
+      otherAccountProject,
+    ]
+    let cloudDevices: DeviceInfo[] = [
+      createDevice({
+        id: 2,
+        device_id: 'cloud-offline',
+        device_type: 'cloud',
+        status: 'offline',
+        name: 'Offline Cloud',
+        is_default: false,
+      }),
+    ]
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      listRuntimeWork: vi
+        .fn()
+        .mockImplementation(async () =>
+          qualifyLocalRuntimeWork(
+            createRuntimeWork({ projects: localStoredProjects, totalTasks: 0 }),
+            localIdentity
+          )
+        ),
+      syncRuntimeRemoteProjects: vi.fn().mockImplementation(async request => {
+        if (request.retainedHostIds) {
+          const retained = new Set(request.retainedHostIds)
+          localStoredProjects = localStoredProjects.filter(projectWork => {
+            const ws = projectWork.deviceWorkspaces[0]
+            if (ws?.workspaceSource !== 'remote') return true
+            if (
+              request.accountScope &&
+              ws.remoteAccountScope &&
+              ws.remoteAccountScope !== request.accountScope
+            ) {
+              return true
+            }
+            return retained.has(ws.remoteHostId ?? ws.deviceId)
+          })
+        }
+        return { accepted: true, deviceId: 'local-device' }
+      }),
+    })
+    const services = createWorkbenchServices({
+      getLocalRuntimeSidebarIdentity: createLocalSidebarIdentityMock(),
+      deviceApi: {
+        listDevices: vi
+          .fn()
+          .mockResolvedValue([createDevice({ device_id: 'local-device', device_type: 'local' })]),
+      } as Partial<WorkbenchServices['deviceApi']> as WorkbenchServices['deviceApi'],
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+      cloudBackgroundApi: {
+        listTeams: vi.fn().mockResolvedValue([]),
+        listDevices: vi.fn().mockImplementation(async () => cloudDevices),
+        listRuntimeWork: vi.fn().mockResolvedValue(createRuntimeWork({ projects: [] })),
+      },
+    })
+
+    function DeletedCloudDeviceProbe() {
+      const { state, refreshDevices } = useWorkbench()
+      return (
+        <div>
+          <span data-testid="visible-projects">
+            {(state.runtimeWork?.projects ?? []).map(item => item.project.name).join(',')}
+          </span>
+          <button type="button" onClick={() => void refreshDevices({ cloudOnly: true })}>
+            refresh cloud devices
+          </button>
+        </div>
+      )
+    }
+
+    render(
+      <WorkbenchProvider user={{ id: 1, user_name: 'alice', email: 'a@b.c' }} services={services}>
+        <DeletedCloudDeviceProbe />
+      </WorkbenchProvider>
+    )
+
+    await waitFor(() =>
+      expect(screen.getByTestId('visible-projects')).toHaveTextContent(
+        'Local Project,Offline Cloud Project'
+      )
+    )
+    expect(screen.getByTestId('visible-projects')).not.toHaveTextContent('Deleted Cloud Project')
+    expect(screen.getByTestId('visible-projects')).not.toHaveTextContent('Other Account Project')
+    await waitFor(() =>
+      expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenLastCalledWith(
+        {
+          deviceId: 'local-device',
+          accountScope: currentAccountScope,
+          projects: [],
+          retainedHostIds: ['cloud-offline'],
+          removedHostIds: ['cloud-deleted'],
+        },
+        { localSidebarIdentity: localIdentity }
+      )
+    )
+    const callsAfterInitialPrune = runtimeWorkApi.syncRuntimeRemoteProjects.mock.calls.length
+    const listCloudRuntimeWork = services.cloudBackgroundApi!.listRuntimeWork as ReturnType<
+      typeof vi.fn
+    >
+    const listCloudDevices = services.cloudBackgroundApi!.listDevices as ReturnType<typeof vi.fn>
+    await waitFor(() => expect(listCloudRuntimeWork.mock.calls.length).toBeGreaterThanOrEqual(2))
+    const cloudDevicesCallsBeforeEmptyPrune = listCloudDevices.mock.calls.length
+    const cloudRuntimeWorkCallsBeforeEmptyPrune = listCloudRuntimeWork.mock.calls.length
+
+    cloudDevices = []
+    await userEvent.click(screen.getByText('refresh cloud devices'))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('visible-projects')).toHaveTextContent(/^Local Project$/)
+    )
+    await waitFor(() =>
+      expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenCalledTimes(
+        callsAfterInitialPrune + 1
+      )
+    )
+    expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenLastCalledWith(
+      {
+        deviceId: 'local-device',
+        accountScope: currentAccountScope,
+        projects: [],
+        retainedHostIds: [],
+        removedHostIds: ['cloud-offline'],
+      },
+      { localSidebarIdentity: localIdentity }
+    )
+    expect(listCloudDevices).toHaveBeenCalledTimes(cloudDevicesCallsBeforeEmptyPrune + 1)
+    expect(listCloudRuntimeWork).toHaveBeenCalledTimes(cloudRuntimeWorkCallsBeforeEmptyPrune)
+    expect(localStoredProjects.map(item => item.project.name)).toEqual([
+      'Local Project',
+      'Other Account Project',
+    ])
+  })
+
+  test('does not hide or prune remote projects when cloud device discovery fails', async () => {
+    const localIdentity = {
+      deviceId: 'local-device',
+      runtimeInstanceId: 'local-runtime',
+      provenance: 'local-ipc' as const,
+    }
+    const remoteMirror = qualifyLocalRuntimeWork(
+      createRuntimeWork({
+        projects: [
+          {
+            project: {
+              id: 2,
+              key: '/home/ubuntu/kept',
+              sidebarStateKey: 'wegent-remote:cloud-offline:%2Fhome%2Fubuntu%2Fkept',
+              name: 'Offline Cloud Project',
+              kind: 'remote',
+              source: 'remote_project',
+              stateDeviceId: 'local-device',
+            },
+            deviceWorkspaces: [
+              {
+                id: 20,
+                projectId: 2,
+                deviceId: 'cloud-offline',
+                remoteHostId: 'cloud-offline',
+                deviceName: 'cloud-offline',
+                deviceStatus: 'offline',
+                workspacePath: '/home/ubuntu/kept',
+                workspaceSource: 'remote',
+                available: false,
+                mapped: true,
+                tasks: [],
+              },
+            ],
+            totalTasks: 0,
+          },
+        ],
+        totalTasks: 0,
+      }),
+      localIdentity
+    )
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      listRuntimeWork: vi.fn().mockResolvedValue(remoteMirror),
+    })
+    const services = createWorkbenchServices({
+      getLocalRuntimeSidebarIdentity: createLocalSidebarIdentityMock(),
+      deviceApi: {
+        listDevices: vi
+          .fn()
+          .mockResolvedValue([createDevice({ device_id: 'local-device', device_type: 'local' })]),
+      } as Partial<WorkbenchServices['deviceApi']> as WorkbenchServices['deviceApi'],
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+      cloudBackgroundApi: {
+        listTeams: vi.fn().mockResolvedValue([]),
+        listDevices: vi.fn().mockRejectedValue(new Error('Cloud unavailable')),
+        listRuntimeWork: vi.fn().mockRejectedValue(new Error('Cloud unavailable')),
+      },
+    })
+
+    render(
+      <WorkbenchProvider user={{ id: 1, user_name: 'alice', email: 'a@b.c' }} services={services}>
+        <RuntimeProjectMutationProbe />
+      </WorkbenchProvider>
+    )
+
+    await waitFor(() =>
+      expect(screen.getByTestId('mutation-project-order')).toHaveTextContent(
+        'Offline Cloud Project'
+      )
+    )
+    for (const [payload] of runtimeWorkApi.syncRuntimeRemoteProjects.mock.calls) {
+      expect(payload).not.toHaveProperty('retainedHostIds')
+    }
+  })
+
+  test('prunes a deleted device without resending unchanged projects or refetching cloud work, and retries when a queued prune is dropped by device failure', async () => {
+    const localIdentity = {
+      deviceId: 'local-device',
+      runtimeInstanceId: 'local-runtime',
+      provenance: 'local-ipc' as const,
+    }
+    const currentAccountScope = workbenchCacheScope(JSON.stringify(['/api', 1]), 1)
+    let localStoredProjects: RuntimeWorkListResponse['projects'] = [
+      {
+        project: {
+          id: 1,
+          key: '/home/ubuntu/keep',
+          sidebarStateKey: 'wegent-remote:cloud-keep:%2Fhome%2Fubuntu%2Fkeep',
+          name: 'Kept Cloud Project',
+          kind: 'remote',
+          source: 'remote_project',
+          stateDeviceId: 'local-device',
+        },
+        deviceWorkspaces: [
+          {
+            id: 10,
+            projectId: 1,
+            deviceId: 'cloud-keep',
+            remoteHostId: 'cloud-keep',
+            remoteAccountScope: currentAccountScope,
+            deviceName: 'Kept Cloud',
+            deviceStatus: 'online',
+            workspacePath: '/home/ubuntu/keep',
+            workspaceSource: 'remote',
+            available: true,
+            mapped: true,
+            tasks: [],
+          },
+        ],
+        totalTasks: 0,
+      },
+      {
+        project: {
+          id: 2,
+          key: '/home/ubuntu/remove',
+          sidebarStateKey: 'wegent-remote:cloud-remove:%2Fhome%2Fubuntu%2Fremove',
+          name: 'Removed Cloud Project',
+          kind: 'remote',
+          source: 'remote_project',
+          stateDeviceId: 'local-device',
+        },
+        deviceWorkspaces: [
+          {
+            id: 20,
+            projectId: 2,
+            deviceId: 'cloud-remove',
+            remoteHostId: 'cloud-remove',
+            remoteAccountScope: currentAccountScope,
+            deviceName: 'Removed Cloud',
+            deviceStatus: 'online',
+            workspacePath: '/home/ubuntu/remove',
+            workspaceSource: 'remote',
+            available: true,
+            mapped: true,
+            tasks: [],
+          },
+        ],
+        totalTasks: 0,
+      },
+    ]
+    let cloudDevices: DeviceInfo[] = [
+      createDevice({
+        id: 101,
+        device_id: 'cloud-keep',
+        name: 'Kept Cloud',
+        device_type: 'cloud',
+        status: 'online',
+        is_default: false,
+      }),
+      createDevice({
+        id: 102,
+        device_id: 'cloud-remove',
+        name: 'Removed Cloud',
+        device_type: 'cloud',
+        status: 'online',
+        is_default: false,
+      }),
+    ]
+    let failCloudDevices = false
+    let holdNextSync: ReturnType<typeof deferred<{ accepted: boolean; deviceId: string }>> | null =
+      null
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      listRuntimeWork: vi
+        .fn()
+        .mockImplementation(async () =>
+          qualifyLocalRuntimeWork(
+            createRuntimeWork({ projects: localStoredProjects, totalTasks: 0 }),
+            localIdentity
+          )
+        ),
+      syncRuntimeRemoteProjects: vi.fn().mockImplementation(async request => {
+        if (holdNextSync) {
+          const pending = holdNextSync
+          holdNextSync = null
+          return pending.promise
+        }
+        if (request.removedHostIds?.length) {
+          const removed = new Set(request.removedHostIds)
+          localStoredProjects = localStoredProjects.filter(projectWork => {
+            const ws = projectWork.deviceWorkspaces[0]
+            if (ws?.workspaceSource !== 'remote') return true
+            return !removed.has(ws.remoteHostId ?? ws.deviceId)
+          })
+        }
+        return { accepted: true, deviceId: 'local-device' }
+      }),
+    })
+    const listCloudRuntimeWork = vi.fn().mockResolvedValue(createRuntimeWork({ projects: [] }))
+    const services = createWorkbenchServices({
+      getLocalRuntimeSidebarIdentity: createLocalSidebarIdentityMock(),
+      deviceApi: {
+        listDevices: vi
+          .fn()
+          .mockResolvedValue([createDevice({ device_id: 'local-device', device_type: 'local' })]),
+      } as Partial<WorkbenchServices['deviceApi']> as WorkbenchServices['deviceApi'],
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+      cloudBackgroundApi: {
+        listTeams: vi.fn().mockResolvedValue([]),
+        listDevices: vi.fn().mockImplementation(async () => {
+          if (failCloudDevices) throw new Error('cloud devices temporarily down')
+          return cloudDevices
+        }),
+        listRuntimeWork: listCloudRuntimeWork,
+      },
+    })
+
+    function Probe() {
+      const { state, refreshDevices } = useWorkbench()
+      return (
+        <div>
+          <span data-testid="visible-projects">
+            {(state.runtimeWork?.projects ?? []).map(item => item.project.name).join(',')}
+          </span>
+          <button type="button" onClick={() => void refreshDevices({ cloudOnly: true })}>
+            refresh cloud devices
+          </button>
+        </div>
+      )
+    }
+
+    render(
+      <WorkbenchProvider user={{ id: 1, user_name: 'alice', email: 'a@b.c' }} services={services}>
+        <Probe />
+      </WorkbenchProvider>
+    )
+
+    await waitFor(() =>
+      expect(screen.getByTestId('visible-projects')).toHaveTextContent(
+        'Kept Cloud Project,Removed Cloud Project'
+      )
+    )
+    await waitFor(() => expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenCalledTimes(1))
+    // Wait for initial post-sync cloud refresh to settle before measuring prune behavior.
+    await waitFor(() => expect(listCloudRuntimeWork.mock.calls.length).toBeGreaterThanOrEqual(2))
+    const cloudWorkCallsBeforePartialPrune = listCloudRuntimeWork.mock.calls.length
+
+    // Delete one device while the other active remote project stays mirrored:
+    // hold this prune in-flight to also test the queue race when a follow-up prune
+    // loses authoritative device inventory before dispatching.
+    const inFlightPartialPrune = deferred<{ accepted: boolean; deviceId: string }>()
+    holdNextSync = inFlightPartialPrune
+    cloudDevices = [cloudDevices[0]]
+    await userEvent.click(screen.getByText('refresh cloud devices'))
+
+    await waitFor(() => expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenCalledTimes(2))
+    expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenLastCalledWith(
+      {
+        deviceId: 'local-device',
+        accountScope: currentAccountScope,
+        projects: [],
+        retainedHostIds: ['cloud-keep'],
+        removedHostIds: ['cloud-remove'],
+      },
+      { localSidebarIdentity: localIdentity }
+    )
+    expect(listCloudRuntimeWork).toHaveBeenCalledTimes(cloudWorkCallsBeforePartialPrune)
+
+    // While the partial prune holds the queue, delete cloud-keep so a second prune queues behind it,
+    // then fail device discovery before the first prune resolves.
+    cloudDevices = []
+    await userEvent.click(screen.getByText('refresh cloud devices'))
+    await waitFor(() => expect(screen.getByTestId('visible-projects')).toHaveTextContent(/^$/))
+
+    failCloudDevices = true
+    await userEvent.click(screen.getByText('refresh cloud devices'))
+    await act(async () => {
+      localStoredProjects = localStoredProjects.filter(item => item.project.id !== 2)
+      inFlightPartialPrune.resolve({ accepted: true, deviceId: 'local-device' })
+      await Promise.resolve()
+    })
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 20))
+    })
+    // The queued prune saw currentRetention === undefined and skipped IPC without marking done.
+    expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenCalledTimes(2)
+    expect(listCloudRuntimeWork).toHaveBeenCalledTimes(cloudWorkCallsBeforePartialPrune)
+
+    // Recover device discovery: the dropped prune must NOT have been marked completed and must now execute.
+    failCloudDevices = false
+    await userEvent.click(screen.getByText('refresh cloud devices'))
+    await waitFor(() => expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenCalledTimes(3))
+    expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenLastCalledWith(
+      {
+        deviceId: 'local-device',
+        accountScope: currentAccountScope,
+        projects: [],
+        retainedHostIds: [],
+        removedHostIds: ['cloud-keep'],
+      },
+      { localSidebarIdentity: localIdentity }
+    )
+  })
+
+  test('marks same-device single-project edits incremental and sends removedProjectIds without touching sibling projects', async () => {
+    const localIdentity = {
+      deviceId: 'local-device',
+      runtimeInstanceId: 'local-runtime',
+      provenance: 'local-ipc' as const,
+    }
+    const currentAccountScope = workbenchCacheScope(JSON.stringify(['/api', 1]), 1)
+    const buildSameHostWork = (bLabel: string | null): RuntimeWorkListResponse => {
+      const projects: RuntimeWorkListResponse['projects'] = [
+        {
+          project: {
+            id: 11,
+            key: '/srv/project-a',
+            sidebarStateKey: 'wegent-remote:remote-device:%2Fsrv%2Fproject-a',
+            name: 'Project A',
+            kind: 'remote',
+            source: 'remote_project',
+            stateDeviceId: 'local-device',
+            pinned: true,
+          },
+          deviceWorkspaces: [
+            {
+              id: 110,
+              projectId: 11,
+              deviceId: 'remote-device',
+              remoteHostId: 'remote-device',
+              remoteAccountScope: currentAccountScope,
+              deviceName: 'Remote Device',
+              deviceStatus: 'online',
+              workspacePath: '/srv/project-a',
+              workspaceSource: 'remote',
+              available: true,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+      ]
+      if (bLabel !== null) {
+        projects.push({
+          project: {
+            id: 12,
+            key: '/srv/project-b',
+            sidebarStateKey: 'wegent-remote:remote-device:%2Fsrv%2Fproject-b',
+            name: bLabel,
+            kind: 'remote',
+            source: 'remote_project',
+            stateDeviceId: 'local-device',
+          },
+          deviceWorkspaces: [
+            {
+              id: 120,
+              projectId: 12,
+              deviceId: 'remote-device',
+              remoteHostId: 'remote-device',
+              remoteAccountScope: currentAccountScope,
+              deviceName: 'Remote Device',
+              deviceStatus: 'online',
+              workspacePath: '/srv/project-b',
+              workspaceSource: 'remote',
+              available: true,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        })
+      }
+      return createRuntimeWork({ projects, totalTasks: 0 })
+    }
+
+    let currentWork = buildSameHostWork('Project B')
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      listRuntimeWork: vi
+        .fn()
+        .mockImplementation(async () => qualifyLocalRuntimeWork(currentWork, localIdentity)),
+    })
+    const services = createRemoteProjectSyncServices(runtimeWorkApi, () => currentWork)
+
+    render(
+      <WorkbenchProvider user={{ id: 1, user_name: 'alice', email: 'a@b.c' }} services={services}>
+        <RuntimeProjectMutationProbe />
+      </WorkbenchProvider>
+    )
+
+    await waitFor(() => expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenCalledTimes(1))
+    expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        deviceId: 'local-device',
+        accountScope: currentAccountScope,
+        projects: [
+          expect.objectContaining({
+            id: 'wegent-remote:remote-device:%2Fsrv%2Fproject-a',
+            label: 'Project A',
+          }),
+          expect.objectContaining({
+            id: 'wegent-remote:remote-device:%2Fsrv%2Fproject-b',
+            label: 'Project B',
+          }),
+        ],
+      }),
+      { localSidebarIdentity: localIdentity }
+    )
+    expect(runtimeWorkApi.syncRuntimeRemoteProjects.mock.calls[0]?.[0]).not.toHaveProperty(
+      'incremental'
+    )
+
+    // Modify only Project B on the same device: must send incremental: true with only Project B.
+    currentWork = buildSameHostWork('Project B Edited')
+    await userEvent.click(screen.getByText('refresh runtime projects'))
+    await waitFor(() => expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenCalledTimes(2))
+    expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenLastCalledWith(
+      {
+        deviceId: 'local-device',
+        accountScope: currentAccountScope,
+        incremental: true,
+        projects: [
+          {
+            id: 'wegent-remote:remote-device:%2Fsrv%2Fproject-b',
+            hostId: 'remote-device',
+            remotePath: '/srv/project-b',
+            label: 'Project B Edited',
+            projectKey: '/srv/project-b',
+            roots: ['/srv/project-b'],
+            aiSettings: null,
+            defaultProjectSpace: null,
+            accountScope: currentAccountScope,
+          },
+        ],
+      },
+      { localSidebarIdentity: localIdentity }
+    )
+
+    // Remove Project B while Project A stays on the same device: must send incremental: true + removedProjectIds.
+    currentWork = buildSameHostWork(null)
+    await userEvent.click(screen.getByText('refresh runtime projects'))
+    await waitFor(() => expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenCalledTimes(3))
+    expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenLastCalledWith(
+      {
+        deviceId: 'local-device',
+        accountScope: currentAccountScope,
+        incremental: true,
+        projects: [],
+        removedProjectIds: ['wegent-remote:remote-device:%2Fsrv%2Fproject-b'],
+      },
+      { localSidebarIdentity: localIdentity }
     )
   })
 
@@ -12777,7 +13499,9 @@ describe('WorkbenchProvider runtime tasks', () => {
 
     await waitFor(() => expect(runtimeWorkApi.archiveConversation).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.getByTestId('archive-result')).toHaveTextContent('archived'))
-    expect(screen.getByTestId('workbench-error')).toHaveTextContent('Snapshot storage unavailable')
+    expect(screen.getByTestId('workbench-error')).toHaveTextContent(
+      i18n.t('workbench.archive_runtime_task_remove_failed')
+    )
     expect(runtimeWorkApi.archiveConversation).toHaveBeenCalledWith({
       deviceId: 'device-1',
       taskId: 'runtime-worktree',
@@ -14021,7 +14745,9 @@ describe('WorkbenchProvider runtime tasks', () => {
     await userEvent.click(screen.getByText('send follow-up'))
 
     await waitFor(() =>
-      expect(screen.getByTestId('pane-session-error')).toHaveTextContent('runtime send failed')
+      expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
+        i18n.t('workbench.project_chat_send_failed')
+      )
     )
     expect(screen.getByTestId('composer-input')).toHaveTextContent('继续修')
     expect(screen.getByTestId('runtime-open-messages')).not.toHaveTextContent('继续修')
@@ -17590,7 +18316,7 @@ describe('WorkbenchProvider runtime tasks', () => {
 
     renderWorkbench(
       <>
-        <RuntimeOpenProbe />
+        <RuntimeOpenProbe runtime="claude_code" />
         <FollowUpProbe />
       </>,
       services
@@ -19033,9 +19759,9 @@ describe('WorkbenchProvider runtime tasks', () => {
   })
 
   test.each([
-    ['no active turn to guide', '当前回复已结束，请编辑后重新发送'],
-    ['Turn not found', '当前回复已结束，请编辑后重新发送'],
-    ['provider rejected guidance', 'provider rejected guidance'],
+    ['no active turn to guide', i18n.t('operation_errors.guidance_turn_ended')],
+    ['Turn not found', i18n.t('operation_errors.guidance_turn_ended')],
+    ['provider rejected guidance', i18n.t('operation_errors.guidance')],
   ])('marks queued guidance failed with its reason: %s', async (error, expected) => {
     let streamHandlers: ChatStreamHandlers = {}
     const subscribe = vi.fn((handlers: ChatStreamHandlers) => {
@@ -20330,7 +21056,9 @@ describe('WorkbenchProvider runtime tasks', () => {
     await waitFor(() => expect(screen.getByTestId('blank-sending')).toHaveTextContent('idle'))
     expect(screen.getByTestId('blank-messages')).toHaveTextContent('')
     expect(screen.getByTestId('blank-input')).toHaveTextContent('Newer blank draft while blocked')
-    expect(screen.getByTestId('blank-error')).toHaveTextContent('Model catalog sync failed')
+    expect(screen.getByTestId('blank-error')).toHaveTextContent(
+      i18n.t('operation_errors.prepare_model')
+    )
 
     // 4. Successful prepareRuntimeModel: hands off same optimistic message id to created task and clears draftMessages.
     prepareDeferred = deferred<boolean>()

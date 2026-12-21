@@ -10,7 +10,7 @@ use brz_mysql::{FromMysqlRow, MysqlResult, MysqlRow, MysqlService};
 use brz_redis::Redis;
 
 use crate::permissions::{EntityResolvers, active_namespace_names, user_groups_for_names};
-use wegent_backend_persistence::sql_support::{StatementArg, placeholders};
+use wegent_backend_persistence::sql_support::quote_sql_literal;
 use wegent_resource_store::kind_rows::{
     KIND_COLUMNS, KindRow, named_kind_rows, named_kind_rows_statement, referenced_listing,
     referenced_listing_statement,
@@ -20,11 +20,49 @@ type ShellKey = (i64, String, String);
 type ResolvedShells = HashMap<ShellKey, Arc<KindRow>>;
 
 /// The public read keyed by the requested names rather than stored Shell names.
-pub fn shell_named_public_statement(name_count: usize) -> String {
+pub fn shell_named_public_statement(names: &[String]) -> String {
     named_kind_rows_statement(
-        name_count,
+        names,
         "kinds.kind = 'Shell' AND kinds.user_id = 0 AND kinds.namespace = 'default'",
     )
+}
+
+/// Resolve a single default-namespace Shell for execution readiness.
+/// Personal and public names use database collation, but approved references
+/// match the exact stored spelling after the user-scoped listing.
+pub async fn resolve_default_shell(
+    mysql: &impl brz_mysql::Mysql,
+    owner: i64,
+    name: &str,
+) -> MysqlResult<Option<KindRow>> {
+    use wegent_resource_store::kind_rows::{
+        first_requested_row, referenced_user_listing_statement,
+    };
+    let names = [name.to_owned()];
+    let personal = named_kind_rows_statement(
+        &names,
+        &format!(
+            "kinds.kind = 'Shell' AND kinds.user_id = {owner} AND kinds.namespace = 'default'"
+        ),
+    );
+    if let Some(row) =
+        first_requested_row(named_kind_rows(mysql, &personal, Vec::new()).await?, name)
+    {
+        return Ok(Some(row));
+    }
+    let references = referenced_user_listing_statement("Shell", owner);
+    if let Some(row) = referenced_listing(mysql, &references, Vec::new())
+        .await?
+        .into_iter()
+        .find(|row| row.kind.name == name)
+    {
+        return Ok(Some(row.kind));
+    }
+    let public = shell_named_public_statement(&names);
+    Ok(first_requested_row(
+        named_kind_rows(mysql, &public, Vec::new()).await?,
+        name,
+    ))
 }
 
 /// Resolve by owner, approved reference, authorized group, then public Shell.
@@ -52,12 +90,8 @@ pub async fn resolve_shells<R: Redis>(
         .into_iter()
         .collect();
     if !names.is_empty() {
-        let rows = named_kind_rows(
-            mysql,
-            &shell_named_public_statement(names.len()),
-            names.into_iter().map(StatementArg::Str).collect(),
-        )
-        .await?;
+        let rows =
+            named_kind_rows(mysql, &shell_named_public_statement(&names), Vec::new()).await?;
         for row in rows {
             let shell = Arc::new(row.kind);
             for key in refs.iter().filter(|key| key.1 == row.requested_name) {
@@ -78,20 +112,31 @@ fn missing_keys(resolved: &ResolvedShells, refs: &[ShellKey]) -> Vec<ShellKey> {
 
 /// Include the entire requested identity in the relation and projection:
 /// database collation matches must retain the caller's name/namespace bytes.
-fn scoped_shells_statement(count: usize, owner_only: bool) -> String {
-    let relation =
-        vec!["SELECT ? AS owner_id, ? AS name, ? AS namespace"; count].join(" UNION ALL ");
+fn scoped_shells_statement(refs: &[ShellKey], owner_only: bool) -> String {
+    // Source renders the lookup relation as text. Keep the literal types so
+    // MySQL can infer the derived table's column types and collations.
+    let relation = refs
+        .iter()
+        .map(|(owner, name, namespace)| {
+            format!(
+                "SELECT {owner} AS owner_id, {} AS name, {} AS namespace",
+                quote_sql_literal(name),
+                quote_sql_literal(namespace)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
     let owner_filter = if owner_only {
         " AND kinds.user_id = anon_1.owner_id"
     } else {
         ""
     };
     format!(
-        "SELECT anon_1.owner_id AS requested_owner_id, anon_1.name AS requested_name, \
-         anon_1.namespace AS requested_namespace, {KIND_COLUMNS} \n\
+        "SELECT anon_1.owner_id AS anon_1_owner_id, anon_1.name AS anon_1_name, \
+         anon_1.namespace AS anon_1_namespace, {KIND_COLUMNS} \n\
          FROM ({relation}) AS anon_1 \n\
-         INNER JOIN kinds ON kinds.name = anon_1.name AND kinds.namespace = anon_1.namespace \n\
-         WHERE kinds.is_active IS true AND kinds.kind = 'Shell'{owner_filter} \n\
+         INNER JOIN kinds ON kinds.name = anon_1.name AND kinds.namespace = anon_1.namespace{owner_filter} \n\
+         WHERE kinds.kind = 'Shell' AND kinds.is_active IS true \n\
          ORDER BY kinds.id"
     )
 }
@@ -103,30 +148,20 @@ async fn scoped_shells(
     owner_only: bool,
 ) -> MysqlResult<ResolvedShells> {
     let mut resolved = HashMap::new();
-    if refs.is_empty() {
-        return Ok(resolved);
-    }
-    let arguments: Vec<_> = refs
-        .iter()
-        .flat_map(|(owner, name, namespace)| {
-            [
-                StatementArg::Int(*owner),
-                StatementArg::Str(name.clone()),
-                StatementArg::Str(namespace.clone()),
-            ]
-        })
-        .collect();
-    let rows = mysql
-        .fetch_all::<_, _, MysqlRow>(scoped_shells_statement(refs.len(), owner_only), arguments)
-        .await?;
-    for row in rows {
-        let key = (
-            row.get_at::<i64>(0)?,
-            row.get_at::<String>(1)?,
-            row.get_at::<String>(2)?,
-        );
-        if let std::collections::hash_map::Entry::Vacant(entry) = resolved.entry(key) {
-            entry.insert(Arc::new(KindRow::from_mysql_row(row)?));
+    // app.services.resource_lookup_queries.lookup_batches
+    for batch in refs.chunks(128) {
+        let rows = mysql
+            .fetch_all::<_, _, MysqlRow>(scoped_shells_statement(batch, owner_only), ())
+            .await?;
+        for row in rows {
+            let key = (
+                row.get_at::<i64>(0)?,
+                row.get_at::<String>(1)?,
+                row.get_at::<String>(2)?,
+            );
+            if let std::collections::hash_map::Entry::Vacant(entry) = resolved.entry(key) {
+                entry.insert(Arc::new(KindRow::from_mysql_row(row)?));
+            }
         }
     }
     Ok(resolved)
@@ -147,18 +182,18 @@ async fn reference_namespace_targets(
     if names.is_empty() {
         return Ok(targets);
     }
-    let relation = vec!["SELECT ? AS name"; names.len()].join(" UNION ALL ");
+    let relation = names
+        .iter()
+        .map(|name| format!("SELECT {} AS name", quote_sql_literal(name)))
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
     let statement = format!(
         "SELECT anon_1.name AS requested_namespace, namespace.id AS namespace_id \n\
          FROM ({relation}) AS anon_1 \n\
          INNER JOIN namespace ON namespace.name = anon_1.name \n\
          WHERE namespace.is_active IS true"
     );
-    let arguments: Vec<_> = names.into_iter().cloned().map(StatementArg::Str).collect();
-    for row in mysql
-        .fetch_all::<_, _, MysqlRow>(statement, arguments)
-        .await?
-    {
+    for row in mysql.fetch_all::<_, _, MysqlRow>(statement, ()).await? {
         targets
             .entry(row.get_at::<i64>(1)?.to_string())
             .or_default()
@@ -180,14 +215,16 @@ async fn resolve_references(
         .map(|key| key.0.to_string())
         .collect();
     let mut filters = Vec::new();
-    let mut arguments = Vec::new();
     let mut targets: HashMap<(&str, String), Vec<&ShellKey>> = HashMap::new();
     if !owners.is_empty() {
+        let ids = owners
+            .iter()
+            .map(|owner| quote_sql_literal(owner))
+            .collect::<Vec<_>>()
+            .join(", ");
         filters.push(format!(
-            "(resource_members.entity_type = 'user' AND resource_members.entity_id IN ({}))",
-            placeholders(owners.len())
+            "(resource_members.entity_type = 'user' AND resource_members.entity_id IN ({ids}))"
         ));
-        arguments.extend(owners.into_iter().map(StatementArg::Str));
         for key in refs.iter().filter(|key| key.2 == "default") {
             targets
                 .entry(("user", key.0.to_string()))
@@ -196,14 +233,17 @@ async fn resolve_references(
         }
     }
     if !namespaces.is_empty() {
+        let ids = namespaces
+            .keys()
+            .map(|id| quote_sql_literal(id))
+            .collect::<Vec<_>>()
+            .join(", ");
         filters.push(format!(
-            "(resource_members.entity_type = 'namespace' AND resource_members.entity_id IN ({}))",
-            placeholders(namespaces.len())
+            "(resource_members.entity_type = 'namespace' AND resource_members.entity_id IN ({ids}))"
         ));
-        arguments.extend(namespaces.keys().cloned().map(StatementArg::Str));
-        for (id, names) in namespaces {
+        for (id, names) in &namespaces {
             targets.insert(
-                ("namespace", id),
+                ("namespace", id.clone()),
                 refs.iter().filter(|key| names.contains(&key.2)).collect(),
             );
         }
@@ -212,7 +252,7 @@ async fn resolve_references(
         return Ok(());
     }
     let statement = referenced_listing_statement("Shell", &format!("({})", filters.join(" OR ")));
-    for row in referenced_listing(mysql, &statement, arguments).await? {
+    for row in referenced_listing(mysql, &statement, Vec::new()).await? {
         let Some(keys) = targets.get(&(row.entity_type.as_str(), row.entity_id)) else {
             continue;
         };

@@ -22,12 +22,13 @@ async fn respond(
     let index = model
         .count
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let goal_call = (index == 0).then(|| complete_goal_call(&input));
     model.requests.send(input).unwrap();
     if index == 0 {
         model.release.acquire().await.unwrap().forget();
     }
-    let item = if index == 0 {
-        json!({"type":"function_call","id":"fc_event","call_id":"call_event","name":"update_goal","arguments":"{\"status\":\"complete\"}"})
+    let item = if let Some(item) = goal_call {
+        item
     } else {
         json!({"type":"message","id":"msg_event","role":"assistant","content":[{"type":"output_text","text":"Event processed.","annotations":[]}]})
     };
@@ -45,6 +46,24 @@ async fn respond(
         [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
         body,
     )
+}
+
+fn complete_goal_call(request: &Value) -> Value {
+    // The managed Codex launch exposes Goal tools through Code Mode.
+    let declarations = request["tools"]
+        .as_array()
+        .expect("native tool declarations");
+    let tool = declarations
+        .iter()
+        .find(|tool| tool["type"] == "custom" && tool["name"] == "exec")
+        .expect("the native request must advertise Code Mode exec");
+    json!({
+        "type":"custom_tool_call",
+        "id":"fc_event",
+        "call_id":"call_event",
+        "name":tool["name"],
+        "input":r#"text(await tools.goals__update_goal({status: "complete"}))"#
+    })
 }
 
 #[tokio::test]

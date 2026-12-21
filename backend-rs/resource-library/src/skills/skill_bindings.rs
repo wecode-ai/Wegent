@@ -10,25 +10,24 @@
 //! user themselves, each filtered through the per-Skill access rule, projected
 //! to the `SkillBindingResponse` list.
 //!
-//! The binding lookup, the `_get_active_skill` lookup, the `kinds.json`
-//! projection (`KindPayload`) and the access rule are shared with the
-//! capability-center listing, which ports the same `skill_binding_service`
-//! methods, so this module reuses them rather than maintaining a second copy.
-use brz_http_server::StatusCode;
+//! The listing shares the batched permission query with the capability center.
+mod groups;
+pub(crate) use groups::{remove_group, upsert_group};
+mod personal;
+use super::skill_options::permitted;
+use brz_http_server::{Response, StatusCode};
 use brz_mysql::MysqlResult;
+use brz_mysql::MysqlTransaction;
 use chrono::NaiveDateTime;
+pub(crate) use personal::upsert_personal;
 use serde::Serialize;
 
 use crate::ResourceLibraryState;
 use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
 use crate::resource_library_listings::models::{JsonScalar, KindPayload, format_datetime};
-use crate::resource_library_listings::repository::{
-    KindPayloadRow, fetch_active_skill, fetch_user_default_bindings,
-};
-use crate::resource_library_listings::skill_bindings::{
-    can_user_access_skill, extract_skill_id, is_user_default_binding,
-};
+use crate::resource_library_listings::repository::{KIND_COLUMNS, KindPayloadRow, KindRow};
+use crate::resource_library_listings::skill_bindings::accessible_bindings;
 use wegent_access::group_membership::ErpContext;
 
 /// `SkillBindingResponse`.
@@ -54,11 +53,101 @@ struct SkillRefResponse {
 }
 
 /// `SkillBindingException`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, serde::Deserialize)]
 struct ExceptionResponse {
     #[serde(rename = "type")]
     kind: String,
     value: String,
+}
+
+pub(crate) async fn accessible_skill(
+    state: &ResourceLibraryState,
+    uid: i64,
+    skill_id: i64,
+) -> Result<KindRow, FastApiError> {
+    accessible_skill_on(None, state, uid, skill_id).await
+}
+
+pub(crate) async fn accessible_skill_on(
+    mut tx: Option<&mut brz_mysql::MysqlTransactionService>,
+    state: &ResourceLibraryState,
+    uid: i64,
+    skill_id: i64,
+) -> Result<KindRow, FastApiError> {
+    let query = format!(
+        "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.id = {skill_id} AND kinds.kind = 'Skill' AND kinds.is_active = true \n LIMIT 1"
+    );
+    let skill: KindRow = match tx.as_deref_mut() {
+        Some(tx) => tx.fetch_optional(query, ()).await,
+        None => state.mysql.fetch_optional(query, ()).await,
+    }
+    .map_err(dependency_error)?
+    .ok_or_else(|| FastApiError::not_found("Skill not found"))?;
+    let public = skill
+        .payload()
+        .and_then(|p| p.spec.capability.as_ref())
+        .is_some_and(|c| {
+            text_or(c.visibility.as_ref(), "") == "public"
+                && text_or(c.publish_status.as_ref(), "") == "published"
+        });
+    if skill.kinds_user_id != 0
+        && skill.kinds_user_id != uid
+        && !public
+        && (skill.kinds_namespace == "default"
+            || !match tx {
+                Some(tx) => crate::permissions::check_group_permission_on(
+                    tx,
+                    &state.entity_resolvers,
+                    state.redis.as_ref(),
+                    uid,
+                    &skill.kinds_namespace,
+                    "Reporter",
+                )
+                .await
+                .map_err(dependency_error)?,
+                None => permitted(state, uid, &skill.kinds_namespace, "Reporter").await?,
+            })
+    {
+        return Err(FastApiError::not_found("Skill not found"));
+    }
+    Ok(skill)
+}
+
+#[brz_http_server::delete("/api/v1/kinds/skills/:skill_id/bindings/me")]
+async fn remove_my_default_skill_binding(
+    #[inject(state)] state: &ResourceLibraryState,
+    #[auth] user: SessionUser,
+    skill_id: i64,
+) -> Result<Response, FastApiError> {
+    let user_id = user.id;
+    state
+        .mysql
+        .with_transaction(async |tx| {
+            let row: Option<KindRow> = tx
+                .fetch_optional(
+                    format!(
+                        "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.user_id = {user_id} \
+             AND kinds.kind = 'SkillBinding' AND kinds.namespace = 'default' \
+             AND kinds.name = 'user-{user_id}-skill-{skill_id}' AND kinds.is_active = true LIMIT 1"
+                    ),
+                    (),
+                )
+                .await?;
+            if let Some(binding) = row {
+                tx.execute(
+                    format!(
+                        "UPDATE kinds SET is_active=0, updated_at=now() WHERE kinds.id = {}",
+                        binding.kinds_id
+                    ),
+                    (),
+                )
+                .await?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(dependency_error)?;
+    Ok(Response::empty(StatusCode::NO_CONTENT).content_type("application/json"))
 }
 
 /// GET /api/v1/kinds/skills/bindings/me.
@@ -86,25 +175,11 @@ where
     M: brz_mysql::Mysql,
     R: brz_redis::Redis,
 {
-    let target_id = format!("user:{user_id}");
     let mut responses = Vec::new();
-    for binding in fetch_user_default_bindings(mysql, user_id).await? {
+    for (binding, skill_id) in accessible_bindings(mysql, erp, user_id).await? {
         let Some(payload) = binding.payload() else {
             continue;
         };
-        if !is_user_default_binding(payload, &target_id) {
-            continue;
-        }
-        let Some(skill_id) = extract_skill_id(payload) else {
-            continue;
-        };
-        // `_get_active_skill` plus `can_user_access_skill`.
-        let Some(skill) = fetch_active_skill(mysql, skill_id).await? else {
-            continue;
-        };
-        if !can_user_access_skill(mysql, erp, user_id, &skill).await? {
-            continue;
-        }
         responses.push(to_response(
             binding.kinds_id,
             binding.kinds_created_at,
@@ -308,6 +383,13 @@ mod tests {
             ])
         );
         assert_eq!(rendered["force_preload"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn personal_binding_removal_is_registered_for_delete() {
+        assert!(
+            crate::registered_routes().contains(&("/api/v1/kinds/skills/:skill_id/bindings/me", 1))
+        );
     }
 
     #[test]

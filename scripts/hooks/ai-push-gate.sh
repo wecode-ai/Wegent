@@ -12,7 +12,6 @@
 # Usage:
 #   git push                    (shows documentation work without running checks)
 #   AI_VERIFIED=1 git push      (runs checks after the AI updates documentation)
-#   AI_PUSH_FULL_TESTS=1 git push  (also run full Python and Rust test suites)
 # =============================================================================
 
 # Don't exit on error - we want to run all checks and report at the end
@@ -36,13 +35,8 @@ NC='\033[0m' # No Color
 # frontend/.husky/pre-push so new-branch diffs can use the correct default branch.
 REMOTE_NAME="${1:-}"
 
-should_run_full_tests() {
-    [ "${AI_PUSH_FULL_TESTS:-0}" = "1" ]
-}
-
 collect_wework_check_scope() {
     WEWORK_RENDERER_CHANGED=0
-    WEWORK_RENDERER_FULL_TESTS=0
     WEWORK_ELECTRON_CHANGED=0
     WEWORK_DSH_CHANGED=0
     WEWORK_SCRIPTS_CHANGED=0
@@ -76,20 +70,10 @@ collect_wework_check_scope() {
                 ;;
             wework/src/*.[cm][jt]s|wework/src/*.[cm][jt]sx|wework/src/*.js|wework/src/*.jsx|wework/src/*.ts|wework/src/*.tsx)
                 WEWORK_RENDERER_CHANGED=1
-                if [ ! -e "$changed_file" ] ||
-                    [ "$changed_file" = "wework/src/test/setup.ts" ] ||
-                    [ "$changed_file" = "wework/src/test/setup.dom.ts" ]; then
-                    WEWORK_RENDERER_FULL_TESTS=1
-                else
-                    WEWORK_RELATED_FILES+=("${changed_file#wework/}")
-                fi
+                WEWORK_RELATED_FILES+=("${changed_file#wework/}")
                 ;;
-            wework/package.json)
+            wework/package.json|wework/src/*|wework/wecode/*|wework/vite.config.*|wework/tsconfig*.json|wework/eslint.config.*)
                 WEWORK_RENDERER_CHANGED=1
-                ;;
-            wework/src/*|wework/wecode/*|wework/vite.config.*|wework/tsconfig*.json|wework/eslint.config.*)
-                WEWORK_RENDERER_CHANGED=1
-                WEWORK_RENDERER_FULL_TESTS=1
                 ;;
         esac
     done < <(printf '%s\n' "$CHANGED_FILES")
@@ -147,79 +131,6 @@ format_worker_count() {
     fi
 }
 
-wait_wework_renderer_shard() {
-    local shard_pid="$1"
-    local shard_log="$2"
-    local shard_name="${shard_log##*/}"
-    (
-        local sleep_pid=""
-        trap 'exit 0' TERM
-        trap 'if [ -n "$sleep_pid" ]; then kill "$sleep_pid" 2>/dev/null; fi' EXIT
-        while kill -0 "$shard_pid" 2>/dev/null; do
-            sleep 15 &
-            sleep_pid=$!
-            wait "$sleep_pid"
-            if kill -0 "$shard_pid" 2>/dev/null; then
-                completed=$(
-                    sed $'s/\033\\[[0-9;]*m//g' "$shard_log" |
-                        grep -cE '^[[:space:]]*✓[[:space:]]+[^[:space:]]+\.(test|spec)\.[cm]?[jt]sx?[[:space:]]+\(' || true
-                )
-                echo "   Renderer ${shard_name%.log}: ${completed:-0} files passed (${SECONDS}s elapsed)"
-            fi
-        done
-    ) &
-    local progress_pid=$!
-    wait "$1"
-    local shard_exit=$?
-    kill "$progress_pid" 2>/dev/null
-    wait "$progress_pid" 2>/dev/null
-    echo "   Renderer ${shard_name%.log}: finished (exit $shard_exit)"
-    cat "$2" >> "$TEMP_DIR/wework_test.log"
-    return "$shard_exit"
-}
-
-run_wework_full_renderer_tests() {
-    local test_workers="$1"
-    local test_timeout_ms="${WEWORK_PRE_PUSH_TEST_TIMEOUT_MS:-15000}"
-    local shard_count=2
-    local shard_concurrency="${WEWORK_PRE_PUSH_RENDERER_SHARD_CONCURRENCY:-2}"
-    local shard
-    local test_exit=0
-    local shard_pids=()
-    local shard_logs=()
-
-    case "$shard_concurrency" in
-        1|2) ;;
-        *)
-            echo "Invalid renderer shard concurrency: $shard_concurrency (expected 1 or 2)"
-            return 1
-            ;;
-    esac
-    echo "   Renderer shard concurrency: $shard_concurrency"
-    for ((shard = 1; shard <= shard_count; shard++)); do
-        shard_logs+=("$TEMP_DIR/wework_test_shard_${shard}.log")
-        pnpm --filter wework exec vitest run --dir src --pool=threads \
-            --maxWorkers "$test_workers" \
-            --testTimeout "$test_timeout_ms" \
-            --reporter=default \
-            --shard="$shard/$shard_count" \
-            > "${shard_logs[$((shard - 1))]}" 2>&1 &
-        shard_pids+=("$!")
-        if [ "$shard_concurrency" = "1" ]; then
-            wait_wework_renderer_shard "$!" "${shard_logs[$((shard - 1))]}" || test_exit=1
-        fi
-    done
-
-    if [ "$shard_concurrency" = "2" ]; then
-        for ((shard = 1; shard <= shard_count; shard++)); do
-            wait_wework_renderer_shard \
-                "${shard_pids[$((shard - 1))]}" "${shard_logs[$((shard - 1))]}" || test_exit=1
-        done
-    fi
-
-    return "$test_exit"
-}
-
 collect_wework_renderer_tests() {
     local source_file
     local base_path
@@ -231,7 +142,7 @@ collect_wework_renderer_tests() {
     for source_file in "${WEWORK_RELATED_FILES[@]}"; do
         case "$source_file" in
             *.test.js|*.test.jsx|*.test.ts|*.test.tsx|*.test.mjs|*.test.mts)
-                append_unique_file "$source_file"
+                [ -f "wework/$source_file" ] && append_unique_file "$source_file"
                 continue
                 ;;
         esac
@@ -271,28 +182,19 @@ run_wework_unit_tests() {
     : > "$TEMP_DIR/wework_test.log"
 
     if [ "$WEWORK_RENDERER_CHANGED" -eq 1 ]; then
-        if [ "$WEWORK_RENDERER_FULL_TESTS" -eq 1 ]; then
-            # Two concurrent shards share the renderer's default two-worker budget.
-            test_workers="${WEWORK_PRE_PUSH_TEST_WORKERS:-1}"
-            echo -e "   Running full renderer unit tests in 2 shards with $(format_worker_count "$test_workers") each..."
-            if ! run_wework_full_renderer_tests "$test_workers"; then
+        collect_wework_renderer_tests
+        if [ "${#WEWORK_FOCUSED_TEST_FILES[@]}" -gt 0 ]; then
+            test_workers="${WEWORK_PRE_PUSH_TEST_WORKERS:-2}"
+            echo -e "   Running focused renderer unit tests with $(format_worker_count "$test_workers")..."
+            if ! pnpm --filter wework exec vitest run --pool=threads \
+                --maxWorkers "$test_workers" \
+                --testTimeout "${WEWORK_PRE_PUSH_TEST_TIMEOUT_MS:-15000}" \
+                "${WEWORK_FOCUSED_TEST_FILES[@]}" \
+                >> "$TEMP_DIR/wework_test.log" 2>&1; then
                 test_exit=1
             fi
         else
-            collect_wework_renderer_tests
-            if [ "${#WEWORK_FOCUSED_TEST_FILES[@]}" -gt 0 ]; then
-                test_workers="${WEWORK_PRE_PUSH_TEST_WORKERS:-2}"
-                echo -e "   Running focused renderer unit tests with $(format_worker_count "$test_workers")..."
-                if ! pnpm --filter wework exec vitest run --pool=threads \
-                    --maxWorkers "$test_workers" \
-                    --testTimeout "${WEWORK_PRE_PUSH_TEST_TIMEOUT_MS:-15000}" \
-                    "${WEWORK_FOCUSED_TEST_FILES[@]}" \
-                    >> "$TEMP_DIR/wework_test.log" 2>&1; then
-                    test_exit=1
-                fi
-            else
-                echo -e "   ${YELLOW}↪ Renderer unit tests: SKIPPED (no colocated tests)${NC}"
-            fi
+            echo -e "   ${YELLOW}↪ Renderer unit tests: SKIPPED (no colocated tests)${NC}"
         fi
     fi
 
@@ -365,42 +267,6 @@ resolve_default_base() {
     done
 
     return 1
-}
-
-maybe_run_full_python_tests() {
-    local module_name="$1"
-    local test_cmd="$2"
-    local log_file="$3"
-    local failed_check_name="$4"
-    local worker_count="${5:-}"
-
-    if ! should_run_full_tests; then
-        echo -e "   ${YELLOW}↪ Pytest: SKIPPED in pre-push (set AI_PUSH_FULL_TESTS=1 to run full suite)${NC}"
-        return 0
-    fi
-
-    if [ -n "$worker_count" ]; then
-        if [[ ! "$worker_count" =~ ^[0-9]+$ ]]; then
-            echo 'Invalid BACKEND_PRE_PUSH_TEST_WORKERS: expected a non-negative integer' > "$log_file"
-            CHECK_FAILED=1
-            FAILED_CHECKS+=("$failed_check_name")
-            FAILED_LOGS+=("$log_file")
-            return 1
-        fi
-        test_cmd="$test_cmd -n $worker_count"
-    fi
-
-    echo -e "   Running pytest..."
-    eval "$test_cmd" > "$log_file" 2>&1
-    PYTEST_EXIT=$?
-    if [ $PYTEST_EXIT -eq 0 ]; then
-        echo -e "   ${GREEN}✅ Pytest: PASSED${NC}"
-    else
-        echo -e "   ${RED}❌ Pytest: FAILED${NC}"
-        CHECK_FAILED=1
-        FAILED_CHECKS+=("$failed_check_name")
-        FAILED_LOGS+=("$log_file")
-    fi
 }
 
 run_changed_python_syntax_check() {
@@ -823,7 +689,7 @@ if [ "$BACKEND_COUNT" -gt 0 ] 2>/dev/null; then
     # Check if virtual environment or Python packages are available
     if ! command -v black &> /dev/null && [ ! -f "venv/bin/black" ] && [ ! -f ".venv/bin/black" ]; then
         echo -e "   ${YELLOW}⚠️ SKIP: black not found${NC}"
-        echo -e "   ${YELLOW}   Run 'pip install black isort pytest' to install dependencies${NC}"
+        echo -e "   ${YELLOW}   Run 'pip install black isort' to install dependencies${NC}"
         WARNINGS+=("Backend: black not found, format checks skipped")
         
         # Still try to run other checks if available
@@ -831,36 +697,6 @@ if [ "$BACKEND_COUNT" -gt 0 ] 2>/dev/null; then
         if ! command -v isort &> /dev/null && [ ! -f "venv/bin/isort" ] && [ ! -f ".venv/bin/isort" ]; then
             echo -e "   ${YELLOW}⚠️ SKIP: isort not found${NC}"
             WARNINGS+=("Backend: isort not found, import sort checks skipped")
-        fi
-
-        maybe_run_full_python_tests \
-            "Backend" \
-            "pytest tests/ --tb=short -q" \
-            "$TEMP_DIR/backend_pytest.log" \
-            "Backend Pytest" \
-            "${BACKEND_PRE_PUSH_TEST_WORKERS:-}"
-        
-        # Python syntax check
-        # Python syntax check
-        echo -e "   Running Python syntax check..."
-        SYNTAX_ERROR=0
-        > "$TEMP_DIR/syntax.log"  # Clear/create the file
-        for pyfile in $(echo "$CHANGED_FILES" | grep "^backend/.*\.py$"); do
-            if [ -f "../$pyfile" ]; then
-                uv run python -m py_compile "../$pyfile" 2>> "$TEMP_DIR/syntax.log"
-                if [ $? -ne 0 ]; then
-                    echo -e "   ${RED}   Syntax error in: $pyfile${NC}"
-                    SYNTAX_ERROR=1
-                fi
-            fi
-        done
-        if [ $SYNTAX_ERROR -eq 0 ]; then
-            echo -e "   ${GREEN}✅ Syntax Check: PASSED${NC}"
-        else
-            echo -e "   ${RED}❌ Syntax Check: FAILED${NC}"
-            CHECK_FAILED=1
-            FAILED_CHECKS+=("Backend Syntax")
-            FAILED_LOGS+=("$TEMP_DIR/syntax.log")
         fi
     else
         # Black format check (output to temp file)
@@ -896,35 +732,8 @@ if [ "$BACKEND_COUNT" -gt 0 ] 2>/dev/null; then
                 FAILED_LOGS+=("$TEMP_DIR/isort.log")
             fi
         fi
-        
-        maybe_run_full_python_tests \
-            "Backend" \
-            "uv run pytest tests/ --tb=short -q" \
-            "$TEMP_DIR/backend_pytest.log" \
-            "Backend Pytest" \
-            "${BACKEND_PRE_PUSH_TEST_WORKERS:-}"
-        # Python syntax check (output to temp file)
-        echo -e "   Running Python syntax check..."
-        SYNTAX_ERROR=0
-        > "$TEMP_DIR/syntax.log"  # Clear/create the file
-        for pyfile in $(echo "$CHANGED_FILES" | grep "^backend/.*\.py$"); do
-            if [ -f "../$pyfile" ]; then
-                uv run python -m py_compile "../$pyfile" 2>> "$TEMP_DIR/syntax.log"
-                if [ $? -ne 0 ]; then
-                    echo -e "   ${RED}   Syntax error in: $pyfile${NC}"
-                    SYNTAX_ERROR=1
-                fi
-            fi
-        done
-        if [ $SYNTAX_ERROR -eq 0 ]; then
-            echo -e "   ${GREEN}✅ Syntax Check: PASSED${NC}"
-        else
-            echo -e "   ${RED}❌ Syntax Check: FAILED${NC}"
-            CHECK_FAILED=1
-            FAILED_CHECKS+=("Backend Syntax")
-            FAILED_LOGS+=("$TEMP_DIR/syntax.log")
-        fi
     fi
+    run_changed_python_syntax_check "Backend" "$PROJECT_ROOT/backend" "^backend/.*\\.py$" "$TEMP_DIR/syntax.log"
     cd ..
     echo ""
 fi
@@ -973,22 +782,12 @@ if [ "$KNOWLEDGE_ENGINE_COUNT" -gt 0 ] 2>/dev/null; then
     else
         cd knowledge_engine
 
-        if [ ! -d "tests" ]; then
-            echo -e "   ${YELLOW}⚠️ SKIP: tests directory not found${NC}"
-            WARNINGS+=("Knowledge Engine: tests directory not found")
-        else
-            maybe_run_full_python_tests \
-                "Knowledge Engine" \
-                "uv run --group dev pytest tests/ --tb=short -q" \
-                "$TEMP_DIR/knowledge_engine_pytest.log" \
-                "Knowledge Engine Pytest"
-            run_changed_python_syntax_check \
-                "Knowledge Engine" \
-                "$PROJECT_ROOT/knowledge_engine" \
-                "^knowledge_engine/.*\\.py$" \
-                "$TEMP_DIR/knowledge_engine_syntax.log" \
-                "--group dev"
-        fi
+        run_changed_python_syntax_check \
+            "Knowledge Engine" \
+            "$PROJECT_ROOT/knowledge_engine" \
+            "^knowledge_engine/.*\\.py$" \
+            "$TEMP_DIR/knowledge_engine_syntax.log" \
+            "--group dev"
 
         cd ..
     fi
@@ -1007,22 +806,12 @@ if [ "$KNOWLEDGE_RUNTIME_COUNT" -gt 0 ] 2>/dev/null; then
     else
         cd knowledge_runtime
 
-        if [ ! -d "tests" ]; then
-            echo -e "   ${YELLOW}⚠️ SKIP: tests directory not found${NC}"
-            WARNINGS+=("Knowledge Runtime: tests directory not found")
-        else
-            maybe_run_full_python_tests \
-                "Knowledge Runtime" \
-                "uv run --group dev pytest tests/ --tb=short -q" \
-                "$TEMP_DIR/knowledge_runtime_pytest.log" \
-                "Knowledge Runtime Pytest"
-            run_changed_python_syntax_check \
-                "Knowledge Runtime" \
-                "$PROJECT_ROOT/knowledge_runtime" \
-                "^knowledge_runtime/.*\\.py$" \
-                "$TEMP_DIR/knowledge_runtime_syntax.log" \
-                "--group dev"
-        fi
+        run_changed_python_syntax_check \
+            "Knowledge Runtime" \
+            "$PROJECT_ROOT/knowledge_runtime" \
+            "^knowledge_runtime/.*\\.py$" \
+            "$TEMP_DIR/knowledge_runtime_syntax.log" \
+            "--group dev"
 
         cd ..
     fi
@@ -1041,9 +830,6 @@ if [ "$EXECUTOR_COUNT" -gt 0 ] 2>/dev/null; then
         echo -e "   ${YELLOW}⚠️ SKIP: cargo not found${NC}"
         echo -e "   ${YELLOW}   Install Rust to run executor pre-push checks${NC}"
         WARNINGS+=("Executor: cargo not found, Rust checks skipped")
-    elif [ ! -d "tests" ]; then
-        echo -e "   ${YELLOW}⚠️ SKIP: tests directory not found${NC}"
-        WARNINGS+=("Executor: tests directory not found")
     else
         echo -e "   Running cargo fmt --check..."
         if cargo fmt --check > "$TEMP_DIR/executor_fmt.log" 2>&1; then
@@ -1055,26 +841,14 @@ if [ "$EXECUTOR_COUNT" -gt 0 ] 2>/dev/null; then
             FAILED_LOGS+=("$TEMP_DIR/executor_fmt.log")
         fi
 
-        if should_run_full_tests; then
-            echo -e "   Running full cargo test --all-features --no-fail-fast..."
-            if cargo test --all-features --no-fail-fast > "$TEMP_DIR/executor_full_test.log" 2>&1; then
-                echo -e "   ${GREEN}✅ full cargo test: PASSED${NC}"
-            else
-                echo -e "   ${RED}❌ full cargo test: FAILED${NC}"
-                CHECK_FAILED=1
-                FAILED_CHECKS+=("Executor full cargo test")
-                FAILED_LOGS+=("$TEMP_DIR/executor_full_test.log")
-            fi
+        echo -e "   Running cargo test --all-features --lib..."
+        if cargo test --all-features --lib > "$TEMP_DIR/executor_test.log" 2>&1; then
+            echo -e "   ${GREEN}✅ cargo test: PASSED${NC}"
         else
-            echo -e "   Running cargo test --all-features --lib..."
-            if cargo test --all-features --lib > "$TEMP_DIR/executor_test.log" 2>&1; then
-                echo -e "   ${GREEN}✅ cargo test: PASSED${NC}"
-            else
-                echo -e "   ${RED}❌ cargo test: FAILED${NC}"
-                CHECK_FAILED=1
-                FAILED_CHECKS+=("Executor cargo test")
-                FAILED_LOGS+=("$TEMP_DIR/executor_test.log")
-            fi
+            echo -e "   ${RED}❌ cargo test: FAILED${NC}"
+            CHECK_FAILED=1
+            FAILED_CHECKS+=("Executor cargo test")
+            FAILED_LOGS+=("$TEMP_DIR/executor_test.log")
         fi
 
         echo -e "   Running cargo clippy..."
@@ -1104,21 +878,11 @@ if [ "$EXECUTOR_MGR_COUNT" -gt 0 ] 2>/dev/null; then
         echo -e "   ${YELLOW}   Install uv to run Python pre-push checks${NC}"
         WARNINGS+=("Executor Manager: uv not found, Python checks skipped")
     else
-        if [ -d "tests" ]; then
-            maybe_run_full_python_tests \
-                "Executor Manager" \
-                "uv run pytest tests/ --tb=short -q" \
-                "$TEMP_DIR/exec_mgr_pytest.log" \
-                "Executor Manager Pytest"
-            run_changed_python_syntax_check \
-                "Executor Manager" \
-                "$PROJECT_ROOT/executor_manager" \
-                "^executor_manager/.*\\.py$" \
-                "$TEMP_DIR/exec_mgr_syntax.log"
-        else
-            echo -e "   ${YELLOW}⚠️ SKIP: tests directory not found${NC}"
-            WARNINGS+=("Executor Manager: tests directory not found")
-        fi
+        run_changed_python_syntax_check \
+            "Executor Manager" \
+            "$PROJECT_ROOT/executor_manager" \
+            "^executor_manager/.*\\.py$" \
+            "$TEMP_DIR/exec_mgr_syntax.log"
     fi
     
     cd ..

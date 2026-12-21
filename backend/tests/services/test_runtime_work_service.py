@@ -4,18 +4,22 @@
 
 import asyncio
 import uuid
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from fastapi import HTTPException
 from redis.exceptions import ConnectionError as RedisConnectionError
+from sqlalchemy import event, update
+from sqlalchemy.orm import Session
 
 from app.core.constants import CLIENT_ORIGIN_WEWORK
 from app.models.delivery import CloudProject, LoopItem, LoopItemTaskBinding
 from app.models.kind import Kind
 from app.models.project import Project
 from app.models.task import TaskResource
+from app.models.user import User
 from tests.utils.collaboration import authorize_project
 
 
@@ -590,7 +594,6 @@ async def test_prepare_plain_device_workspace_creates_directory_and_mapping(
         device_id="device-1",
         method="runtime.workspaces.open",
         payload={
-            "runtime": "codex",
             "workspacePath": "/repo/Wegent",
             "label": "Wegent",
         },
@@ -949,6 +952,7 @@ async def test_list_runtime_work_keeps_empty_executor_workspaces(
                     {
                         "workspacePath": "/Users/crystal/Documents/hello-0",
                         "label": "Hello project",
+                        "projectKey": "remote-sidebar-entry",
                         "workspaceSource": "remote",
                         "remoteHostId": "remote-ssh-discovered:10.201.3.200",
                         "tasks": [],
@@ -967,6 +971,9 @@ async def test_list_runtime_work_keeps_empty_executor_workspaces(
     assert [project_work.project.name for project_work in response.projects] == [
         "Hello project"
     ]
+    assert "ownerProjectKey" not in response.projects[0].project.model_dump(
+        by_alias=True
+    )
     workspace = response.projects[0].device_workspaces[0]
     assert workspace.device_id == "remote-ssh-discovered:10.201.3.200"
     assert workspace.device_name == "remote-ssh-discovered:10.201.3.200"
@@ -994,6 +1001,7 @@ async def test_list_runtime_work_prefers_owner_device_over_remote_projection(
     monkeypatch,
     device_ids,
 ):
+    from app.schemas.runtime_work import RuntimeWorkSearchRequest
     from app.services import runtime_work_service
 
     devices_by_id = {
@@ -1017,12 +1025,32 @@ async def test_list_runtime_work_prefers_owner_device_over_remote_projection(
     )
 
     async def rpc_side_effect(**kwargs):
+        if kwargs["method"] == "runtime.tasks.search":
+            return (
+                {
+                    "items": [
+                        {
+                            "taskId": "cloud-worktree",
+                            "workspacePath": "/workspace/worktrees/42/Wegent",
+                            "projectKey": "owning-runtime-project",
+                        },
+                        {
+                            "taskId": "other-cloud-task",
+                            "workspacePath": "/workspace/Wegent",
+                            "projectKey": "second-runtime-project",
+                        },
+                    ]
+                }
+                if kwargs["device_id"] == "cloud-device"
+                else {"items": []}
+            )
         if kwargs["device_id"] == "app-device":
             return {
                 "workspaces": [
                     {
                         "workspacePath": "/workspace/Wegent",
                         "label": "Projected from app",
+                        "projectKey": "sidebar-reference",
                         "workspaceSource": "remote",
                         "remoteHostId": "cloud-device",
                         "tasks": [],
@@ -1034,9 +1062,29 @@ async def test_list_runtime_work_prefers_owner_device_over_remote_projection(
                 {
                     "workspacePath": "/workspace/Wegent",
                     "label": "Authoritative cloud workspace",
+                    "projectKey": "owning-runtime-project",
                     "workspaceSource": "local",
+                    "workspaceKind": "workspace",
+                    "tasks": [
+                        {
+                            "taskId": "cloud-worktree",
+                            "workspacePath": "/workspace/worktrees/42/Wegent",
+                            "title": "Worktree task",
+                            "runtime": "codex",
+                            "workspaceKind": "worktree",
+                            "worktreeId": "42",
+                            "updatedAt": "2026-06-20T02:00:00Z",
+                        }
+                    ],
+                },
+                {
+                    "workspacePath": "/workspace/Wegent",
+                    "label": "Second cloud project",
+                    "projectKey": "second-runtime-project",
+                    "workspaceSource": "local",
+                    "workspaceKind": "workspace",
                     "tasks": [],
-                }
+                },
             ]
         }
 
@@ -1051,16 +1099,36 @@ async def test_list_runtime_work_prefers_owner_device_over_remote_projection(
         user_id=test_user.id,
     )
 
-    assert len(response.projects) == 1
-    project = response.projects[0]
+    project, second = response.projects
     assert project.project.name == "Authoritative cloud workspace"
+    assert project.project.model_dump(by_alias=True)["ownerProjectKey"] == (
+        "owning-runtime-project"
+    )
+    assert second.project.name == "Second cloud project"
+    assert second.project.owner_project_key == "second-runtime-project"
+    assert project.project.key != second.project.key
+    assert second.device_workspaces[0].tasks == []
     workspace = project.device_workspaces[0]
     assert workspace.device_id == "cloud-device"
     assert workspace.device_name == "Cloud Device"
     assert workspace.device_status == "online"
     assert workspace.workspace_source == "local"
+    assert workspace.workspace_kind == "workspace"
+    assert workspace.tasks[0].workspace_kind == "worktree"
+    assert response.total_tasks == 1
     assert workspace.remote_host_id is None
     assert workspace.available is True
+    scoped_search = await runtime_work_service.search_runtime_work(
+        db=test_db,
+        user_id=test_user.id,
+        request=RuntimeWorkSearchRequest(
+            query="task",
+            projectId=runtime_work_service._runtime_project_ui_id(project.project),
+        ),
+    )
+    assert [item.address.local_task_id for item in scoped_search.items] == [
+        "cloud-worktree"
+    ]
 
 
 @pytest.mark.asyncio
@@ -1763,13 +1831,17 @@ async def test_runtime_file_changes_revert_preserves_device_failure_status(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "projection", ["conversationContextOnly", "interactionHistoryOnly"]
+)
 async def test_runtime_transcript_dispatches_full_content_payload(
     test_db,
     test_user,
     monkeypatch,
     runtime_transcript_sessions,
+    projection: str,
 ):
-    """Forward explicit full-content and navigation options to the device read."""
+    """Forward the requested history projection to the device read."""
     from app.schemas.runtime_work import RuntimeTranscriptRequest
     from app.services import runtime_work_service
 
@@ -1799,7 +1871,7 @@ async def test_runtime_transcript_dispatches_full_content_payload(
             workspacePath="/repo/Wegent",
             afterCursor="offset:10",
             includeFullContent=True,
-            conversationContextOnly=True,
+            **{projection: True},
         ),
     )
 
@@ -1814,7 +1886,7 @@ async def test_runtime_transcript_dispatches_full_content_payload(
             "taskId": "codex-1",
             "afterCursor": "offset:10",
             "includeFullContent": True,
-            "conversationContextOnly": True,
+            projection: True,
             "transcriptProtocolVersion": 2,
         },
         timeout_seconds=30,
@@ -1839,6 +1911,7 @@ async def test_archive_runtime_task_dispatches_to_owned_device_without_task_rows
         return_value={
             "success": True,
             "accepted": True,
+            "cleaned": True,
             "taskId": "codex-1",
             "workspacePath": "/repo/Wegent",
         }
@@ -1855,6 +1928,7 @@ async def test_archive_runtime_task_dispatches_to_owned_device_without_task_rows
     )
 
     assert response.accepted is True
+    assert response.cleaned is True
     assert response.local_task_id == "codex-1"
     rpc.assert_awaited_once_with(
         user_id=test_user.id,
@@ -2353,12 +2427,18 @@ def test_runtime_send_response_distinguishes_persisted_message_sequences():
     from app.services.runtime_work_service import _runtime_send_response
 
     response = _runtime_send_response(
-        {"accepted": True, "status": "queued", "sequenceQueued": True},
+        {
+            "accepted": True,
+            "status": "queued",
+            "sequenceQueued": True,
+            "sequenceRevision": 7,
+        },
         "task-1",
     ).model_dump(by_alias=True)
 
     assert response["status"] == "queued"
     assert response["sequenceQueued"] is True
+    assert response["sequenceRevision"] == 7
 
 
 @pytest.mark.asyncio
@@ -3067,6 +3147,7 @@ def test_materialize_initial_runtime_supervisor_model(
         model_id="runtime-model",
         model_type="runtime",
         model_options={"permissionMode": "workspace-write"},
+        shared_agent=False,
     )
 
 
@@ -3206,6 +3287,69 @@ def test_team_runtime_compilation_reuses_canonical_builder_without_task_rows(
     )
 
     assert builder.build.call_args.kwargs["new_session"] is False
+
+
+@pytest.mark.parametrize("new_session", [True, False])
+def test_personal_team_read_is_reused_only_within_one_runtime_turn(
+    test_db: Session, test_user: User, test_admin_user: User, new_session: bool
+) -> None:
+    from app.schemas.runtime_work import RuntimeTaskMaterializeRequest
+    from app.services.runtime_work_service import materialize_runtime_task_create
+
+    team = Kind(kind="Team", name="unconfigured", user_id=test_user.id, json={})
+    test_db.add(team)
+    test_db.flush()
+    request = RuntimeTaskMaterializeRequest(
+        schemaVersion=3,
+        wegentTeamId=team.id,
+        newSession=new_session,
+        deviceId="local-device-1",
+        workspacePath="/repo",
+        taskId="personal-team-task",
+        runtime="codex",
+        message="Review the change",
+    )
+    materialize = partial(
+        materialize_runtime_task_create,
+        db=test_db,
+        user_id=test_user.id,
+        request=request,
+    )
+    reads: list[str] = []
+
+    def record_sql(
+        _connection: object, _cursor: object, statement: str, *args: object
+    ) -> None:
+        if statement.lstrip().upper().startswith("SELECT"):
+            reads.append(statement)
+
+    connection = test_db.get_bind()
+    event.listen(connection, "before_cursor_execute", record_sql)
+    try:
+        with pytest.raises(HTTPException) as error:
+            materialize()
+    finally:
+        event.remove(connection, "before_cursor_execute", record_sql)
+    assert error.value.status_code == 422
+    assert "not runnable" in error.value.detail
+    # One Team and one execution user before validating the invalid definition.
+    assert len(reads) == 2, reads
+
+    # The previous ORM object cannot authorize a transferred or inactive Team.
+    for change in (
+        {"user_id": test_admin_user.id},
+        {"user_id": test_user.id, "is_active": False},
+    ):
+        test_db.execute(
+            update(Kind)
+            .where(Kind.id == team.id)
+            .values(**change)
+            .execution_options(synchronize_session=False)
+        )
+        with pytest.raises(HTTPException) as denied:
+            materialize()
+        assert denied.value.status_code == 422
+        assert "not accessible or active" in denied.value.detail
 
 
 def test_team_create_v3_keeps_executor_wire_protocol_at_v2(
@@ -3850,13 +3994,13 @@ async def test_open_runtime_workspace_dispatches_to_owned_device_without_task_ro
 
     assert response.accepted is True
     assert response.thread_id is None
+    assert response.runtime == "codex"
     assert response.workspace_path == "/Users/crystal/Documents/hello-0"
     rpc.assert_awaited_once_with(
         user_id=test_user.id,
         device_id="device-1",
         method="runtime.workspaces.open",
         payload={
-            "runtime": "codex",
             "workspacePath": "/Users/crystal/Documents/hello-0",
         },
         timeout_seconds=60,
@@ -3949,19 +4093,20 @@ async def test_rename_runtime_workspace_dispatches_to_owned_device(
         request=RuntimeWorkspaceRenameRequest(
             deviceId="device-1",
             workspacePath="/Users/crystal/Documents/hello-0/",
-            runtime="codex",
+            projectKey=" remote-project-id ",
             name="  Hello project  ",
         ),
     )
 
     assert response.accepted is True
+    assert response.runtime is None
     assert response.workspace_path == "/Users/crystal/Documents/hello-0"
     rpc.assert_awaited_once_with(
         user_id=test_user.id,
         device_id="device-1",
         method="runtime.workspaces.rename",
         payload={
-            "runtime": "codex",
+            "projectKey": "remote-project-id",
             "workspacePath": "/Users/crystal/Documents/hello-0",
             "label": "Hello project",
         },
@@ -4000,18 +4145,17 @@ async def test_remove_runtime_workspace_dispatches_to_owned_device(
             deviceId="device-1",
             projectKey=" remote-project-id ",
             workspacePath="/Users/crystal/Documents/hello-0/",
-            runtime="codex",
         ),
     )
 
     assert response.accepted is True
+    assert response.runtime is None
     assert response.workspace_path == "/Users/crystal/Documents/hello-0"
     rpc.assert_awaited_once_with(
         user_id=test_user.id,
         device_id="device-1",
         method="runtime.workspaces.remove",
         payload={
-            "runtime": "codex",
             "projectKey": "remote-project-id",
             "workspacePath": "/Users/crystal/Documents/hello-0",
         },
@@ -6037,6 +6181,7 @@ def test_runtime_address_team_binding_is_additive() -> None:
 
 @pytest.mark.asyncio
 async def test_send_preserves_desktop_task_binding_and_compiles_continuation(
+    test_db,
     monkeypatch,
     runtime_send_history,
 ):
@@ -6058,7 +6203,7 @@ async def test_send_preserves_desktop_task_binding_and_compiles_continuation(
     handle = {"wegentTeam": {"id": 42}}
 
     await service.send_runtime_message(
-        db=None,
+        db=test_db,
         user_id=7,
         request=RuntimeSendRequest(
             address=RuntimeTaskAddress(
@@ -6485,3 +6630,31 @@ async def test_create_runtime_task_unbinds_when_dispatch_is_rejected(
     dispatch.assert_awaited_once()
     unbind.assert_called_once()
     assert response.accepted is False
+
+
+def test_acp_create_payload_carries_instance_and_native_model():
+    from app.schemas.runtime_work import RuntimeTaskCreateRequest
+    from app.services import runtime_work_service as service
+
+    request = RuntimeTaskCreateRequest(
+        schemaVersion=2,
+        runtime="acp",
+        message="Resume native conversation",
+        modelId="model/shared",
+        modelType="runtime",
+        modelOptions={"providerInstanceId": "acp-other"},
+    )
+
+    payload = service._runtime_task_create_payload(
+        db=None,
+        user_id=1,
+        request=request,
+        target=SimpleNamespace(workspace_path="/workspace"),
+        execution_request=SimpleNamespace(
+            to_dict=lambda: {"model_config": {"model_id": "model/shared"}}
+        ),
+    )
+
+    assert payload["runtime"] == "acp"
+    assert payload["providerInstanceId"] == "acp-other"
+    assert payload["modelId"] == "model/shared"

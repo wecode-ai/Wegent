@@ -12,7 +12,8 @@ sidebar_position: 1
 
 在开始之前，请确保您的系统已安装：
 
-- **Docker** 和 **Docker Compose**
+- **Docker**，且 Docker 守护进程已启动。用 `docker info` 确认可连接。
+- 选择 Standard 模式时还需要 **Docker Compose**。
 
 ---
 
@@ -24,7 +25,17 @@ curl -fsSL https://raw.githubusercontent.com/wecode-ai/Wegent/main/install.sh | 
 
 然后在浏览器中访问 http://localhost:3000
 
+如果本机已经检出 Wegent 仓库，也可以在仓库根目录运行 `bash install.sh`。
+
 > 标准模式（`docker compose`）会随 Backend 一起启动知识库检索服务（Knowledge Runtime）。可选：需要内置 Elasticsearch 存储时执行 `docker compose --profile rag up -d`
+
+---
+
+## 运行第一个对话任务
+
+1. 首次访问时，为初始管理员账号 `admin` 设置密码并登录。
+2. 在 **设置 → 模型** 中创建自定义模型，填入服务商、模型 ID、API Key 和所需的 Base URL。点击 **测试连接**，通过后保存。使用 DeepSeek 官方接口时，选 **OpenAI** 和 **Chat Completions**，Base URL 填 `https://api.deepseek.com`，模型 ID 填你的账号可用的模型，例如 `deepseek-flash`。[模型配置](../user-guide/settings/configuring-models.md)
+3. 在 **Chat** 页面新建对话，选择 **Wegent Chat**，在输入区的模型选择器选中刚保存的模型。发送「请只回复 Hello, world!」，确认收到回复。[任务管理](../user-guide/chat/managing-tasks.md)
 
 ---
 
@@ -32,7 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/wecode-ai/Wegent/main/install.sh | 
 
 | 团队 | 用途 |
 |------|------|
-| chat-team | 通用 AI 助手 + Mermaid 图表 |
+| Wegent Chat（`wegent-chat`） | 通用 AI 助手 + Mermaid 图表 |
 | translator | 多语言翻译 |
 | dev-team | Git 工作流：分支 → 编码 → 提交 → PR |
 | code-wiki-team | 代码库 Wiki 文档生成（前端需开启 `RUNTIME_ENABLE_CODE_WIKI`） |

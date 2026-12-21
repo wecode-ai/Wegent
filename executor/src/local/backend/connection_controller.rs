@@ -153,16 +153,45 @@ impl LocalBackendConnectionController {
 
     async fn replace_connection(
         &self,
-        profile: Option<LocalBackendConnectionProfile>,
+        mut profile: Option<LocalBackendConnectionProfile>,
         explicitly_disconnected: bool,
     ) -> bool {
         let mut state = self.state.lock().await;
         state.explicitly_disconnected = explicitly_disconnected;
-        if state.profile == profile {
-            return false;
-        }
+        // Runtime credentials can rotate without replacing the registered socket.
+        let reuse_socket =
+            state
+                .profile
+                .as_ref()
+                .zip(profile.as_ref())
+                .is_some_and(|(current, next)| {
+                    current.registration_device_type == next.registration_device_type
+                        && current.connection.backend_url == next.connection.backend_url
+                        && resolved_socket_url(&current.connection)
+                            == resolved_socket_url(&next.connection)
+                        && current.connection.auth_token == next.connection.auth_token
+                });
         if let Ok(mut snapshot) = self.connection_snapshot.lock() {
+            if reuse_socket {
+                if let (Some(current), Some(next)) = (snapshot.as_ref(), profile.as_mut()) {
+                    let next = &mut next.connection;
+                    if next.authenticated_user_id.is_none() {
+                        next.authenticated_user_id = current.authenticated_user_id;
+                    }
+                    if next.authenticated_user_id == current.authenticated_user_id
+                        && next.authenticated_user_name.is_none()
+                    {
+                        next.authenticated_user_name
+                            .clone_from(&current.authenticated_user_name);
+                    }
+                }
+            }
+            if state.profile == profile {
+                return false;
+            }
             *snapshot = profile.as_ref().map(|value| value.connection.clone());
+        } else if state.profile == profile {
+            return false;
         }
         if let Some(handler) = &self.runtime_work_handler {
             handler.backend_connection_changed();
@@ -181,20 +210,7 @@ impl LocalBackendConnectionController {
         if profile.is_none() {
             self.plugin_auth.clear();
         }
-        // Runtime credentials are consumed through the live connection snapshot;
-        // rotating them must not disconnect the device's in-flight RPC route.
-        if state
-            .profile
-            .as_ref()
-            .zip(profile.as_ref())
-            .is_some_and(|(current, next)| {
-                current.registration_device_type == next.registration_device_type
-                    && current.connection.backend_url == next.connection.backend_url
-                    && resolved_socket_url(&current.connection)
-                        == resolved_socket_url(&next.connection)
-                    && current.connection.auth_token == next.connection.auth_token
-            })
-        {
+        if reuse_socket {
             state.profile = profile;
             return true;
         }
@@ -622,6 +638,7 @@ mod tests {
     #[allow(clippy::await_holding_lock)] // Serialize process-wide broker state across test runtimes.
     async fn disconnect_invalidates_the_installer_held_by_in_flight_http_work() {
         let _guard = crate::test_env::lock();
+        let _broker = crate::plugin_account_auth::broker::test_lock().lock().await;
         use super::super::CapabilitySyncRpcHandler;
         use std::sync::{
             atomic::{AtomicBool, Ordering},
@@ -656,6 +673,7 @@ mod tests {
     #[allow(clippy::await_holding_lock)] // Serialize process-wide broker state across test runtimes.
     async fn explicit_disconnect_is_distinct_from_a_fresh_executor_and_resets_on_connect() {
         let _guard = crate::test_env::lock();
+        let _broker = crate::plugin_account_auth::broker::test_lock().lock().await;
         let controller = LocalBackendConnectionController::start(DeviceConfig::default()).await;
         assert_eq!(
             controller.backend_status().await.unwrap()["explicitly_disconnected"],
@@ -692,6 +710,7 @@ mod tests {
     #[allow(clippy::await_holding_lock)] // Serialize process-wide broker state across test runtimes.
     async fn publishes_the_initial_connection_to_the_shared_snapshot() {
         let _guard = crate::test_env::lock();
+        let _broker = crate::plugin_account_auth::broker::test_lock().lock().await;
         let config = DeviceConfig {
             connection: ConnectionConfig {
                 backend_url: "https://backend.example.com".to_owned(),
@@ -748,6 +767,7 @@ mod tests {
     #[allow(clippy::await_holding_lock)] // Serialize process-wide broker state across test runtimes.
     async fn changing_backend_profile_invalidates_the_previous_plugin_route() {
         let _guard = crate::test_env::lock();
+        let _broker = crate::plugin_account_auth::broker::test_lock().lock().await;
         let controller = LocalBackendConnectionController::start(DeviceConfig {
             connection: ConnectionConfig {
                 backend_url: "http://127.0.0.1:9".to_owned(),
@@ -804,11 +824,14 @@ mod tests {
     #[allow(clippy::await_holding_lock)] // Serialize process-wide broker state across test runtimes.
     async fn rotating_runtime_credentials_preserves_the_running_device_route() {
         let _guard = crate::test_env::lock();
+        let _broker = crate::plugin_account_auth::broker::test_lock().lock().await;
         let controller = LocalBackendConnectionController::start(DeviceConfig {
             connection: ConnectionConfig {
                 backend_url: "http://127.0.0.1:9".to_owned(),
                 auth_token: "socket-token".to_owned(),
                 runtime_auth_token: "runtime-before".to_owned(),
+                authenticated_user_id: Some(7),
+                authenticated_user_name: Some("owner".to_owned()),
                 ..ConnectionConfig::default()
             },
             ..DeviceConfig::default()
@@ -835,16 +858,13 @@ mod tests {
             controller.device_route_id.lock().unwrap().as_deref(),
             Some("app-record-71")
         );
-        assert_eq!(
-            controller
-                .connection_snapshot
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .runtime_auth_token,
-            "runtime-after"
-        );
+        {
+            let snapshot = controller.connection_snapshot.lock().unwrap();
+            let connection = snapshot.as_ref().unwrap();
+            assert_eq!(connection.runtime_auth_token, "runtime-after");
+            assert_eq!(connection.authenticated_user_id, Some(7));
+            assert_eq!(connection.authenticated_user_name.as_deref(), Some("owner"));
+        }
         controller.configure_backend(json!({})).await.unwrap();
     }
 
@@ -852,6 +872,7 @@ mod tests {
     #[allow(clippy::await_holding_lock)] // Serialize process-wide broker state across test runtimes.
     async fn reads_backend_quota_without_exposing_the_auth_token() {
         let _guard = crate::test_env::lock();
+        let _broker = crate::plugin_account_auth::broker::test_lock().lock().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {

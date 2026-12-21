@@ -1,9 +1,11 @@
 //! Real MySQL migration checks use a newly created schema, never a developer DB.
 
+use std::collections::BTreeSet;
+
 use super::*;
 use anyhow::{Result, ensure};
 use brz_mysql::{FromMysqlRow, MysqlService, MysqlTransaction};
-use wegent_database_migrations::test_support::{VERSION_TABLE, migrate};
+use wegent_database_migrations::test_support::{VERSION_TABLE, expected_tables, migrate};
 
 #[derive(FromMysqlRow)]
 struct Name {
@@ -13,8 +15,37 @@ struct Name {
 #[path = "historical_tests.rs"]
 mod historical;
 
+#[path = "project_check_signals.rs"]
+mod project_check_signals;
+
+#[path = "feedback_handoff.rs"]
+mod feedback_handoff;
+
 #[path = "../task_continuation_mysql_tests.rs"]
 mod task_continuation;
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; uses an isolated schema"]
+async fn issue_reply_projection_reauthorizes_the_exact_late_completion() -> Result<()> {
+    isolated(async |mysql| {
+        seed_collaboration(mysql).await?;
+        // The projection rejects grants on query errors. Exercise the actual
+        // permission SQL separately so a collation error cannot be mistaken
+        // for a revoked grant, especially after the final scenario.
+        let statement =
+            wegent_project_coordination::cloud_projects::project_permission_statement(8, 1001);
+        let access: Option<(i64, i64)> = mysql.fetch_optional(&statement, ()).await?;
+        assert_eq!(access, Some((2001, 2)), "approved Developer");
+        crate::socketio::project_chat_messages::verify_comment_receipt(mysql).await?;
+        wegent_runtime_execution::runtime_projection::verify_public_reply(mysql).await?;
+        let revoked: Option<(i64, i64)> = mysql.fetch_optional(&statement, ()).await?;
+        assert_eq!(revoked, None, "revoked Developer");
+        wegent_project_coordination::loop_item_executions::verify_revocation_scope(mysql).await?;
+        crate::cloud_projects::issue_creation::tests::verify_legacy_project_creation(mysql).await?;
+        Ok(())
+    })
+    .await
+}
 
 #[tokio::test]
 #[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; creates and drops an isolated migration_test_* schema"]
@@ -24,10 +55,44 @@ async fn fresh_schema_and_historical_upgrade_round_trip() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; uses an isolated schema"]
+async fn personal_assistant_native_models_respect_account_device_bindings() -> Result<()> {
+    isolated(async |mysql| {
+        upgrade(mysql).await?;
+        crate::stand_in_account::verify_concurrent_initialization(mysql).await
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; uses an isolated schema"]
 async fn assistant_shares_preserve_cross_account_boundaries() -> Result<()> {
     isolated(async |mysql| {
         upgrade(mysql).await?;
         crate::assistant_shares::mysql_tests::verify(mysql).await
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; uses an isolated schema"]
+async fn deleted_templates_require_a_new_creation_identity() -> Result<()> {
+    isolated(async |mysql| {
+        seed_collaboration(mysql).await?;
+        mysql.execute(
+            "UPDATE users SET git_info=JSON_OBJECT(),created_at=NOW(),updated_at=NOW() WHERE id IN (7,8)",
+            (),
+        ).await?;
+        crate::collaboration_templates::tests::verify_recreation(mysql).await
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; uses an isolated schema"]
+async fn collaboration_agent_access_is_scoped_to_the_active_owner() -> Result<()> {
+    isolated(async |mysql| {
+        seed_collaboration(mysql).await?;
+        crate::collaboration_agent_access::tests::verify(mysql).await
     })
     .await
 }
@@ -68,6 +133,52 @@ async fn connector_authorization_resolves_an_alternate_published_slug() -> Resul
             connector_app_availability(mysql, "dingtalk_aitable", "user").await?,
             ConnectorAppAvailability::Missing
         ));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; creates an isolated migration_test_* schema"]
+async fn production_migration_check_reports_missing_stale_and_current_revisions() -> Result<()> {
+    isolated(async |mysql| {
+        let missing = check(mysql).await.unwrap_err();
+        assert!(missing.to_string().contains("current={}"));
+
+        mysql.execute(VERSION_TABLE, ()).await?;
+        mysql
+            .execute("INSERT INTO alembic_version VALUES ('stale_revision')", ())
+            .await?;
+        let stale = check(mysql).await.unwrap_err();
+        assert!(stale.to_string().contains("stale_revision"));
+
+        let head = graph::Graph::load()?.head;
+        mysql
+            .execute(
+                "UPDATE alembic_version SET version_num = ?",
+                (head.as_str(),),
+            )
+            .await?;
+        check(mysql).await?;
+
+        mysql.execute("DROP TABLE alembic_version", ()).await?;
+        mysql
+            .execute("CREATE TABLE revision_data (version_num VARCHAR(32))", ())
+            .await?;
+        mysql
+            .execute(
+                "CREATE VIEW alembic_version AS SELECT version_num FROM revision_data",
+                (),
+            )
+            .await?;
+        mysql.execute("DROP TABLE revision_data", ()).await?;
+        let invalid_view = check(mysql).await.unwrap_err();
+        assert_eq!(
+            invalid_view
+                .downcast_ref::<brz_mysql::MysqlError>()
+                .and_then(brz_mysql::MysqlError::database_code),
+            Some(1356)
+        );
         Ok(())
     })
     .await
@@ -114,34 +225,35 @@ pub(crate) async fn isolated(test: impl AsyncFnOnce(&MysqlService) -> Result<()>
     outcome
 }
 
+async fn verify_tables(mysql: &MysqlService) -> Result<()> {
+    let tables: Vec<Name> = mysql.fetch_all("SELECT CAST(TABLE_NAME AS CHAR) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", ()).await?;
+    let tables: BTreeSet<_> = tables.into_iter().map(|row| row.name).collect();
+    assert_eq!(tables, expected_tables()?);
+    assert!(!tables.contains("plugin_local_sync_operations"));
+    assert!(!tables.contains("plugin_sync_outbox"));
+    Ok(())
+}
+
 async fn verify(mysql: &MysqlService) -> Result<()> {
     upgrade(mysql).await?;
     check(mysql).await?;
-    let tables: Vec<Name> = mysql.fetch_all("SELECT CAST(TABLE_NAME AS CHAR) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", ()).await?;
-    assert_eq!(tables.len(), 51);
-    assert!(
-        !tables
-            .iter()
-            .any(|table| table.name == "plugin_local_sync_operations")
-    );
-    assert!(
-        !tables
-            .iter()
-            .any(|table| table.name == "plugin_sync_outbox")
-    );
+    verify_tables(mysql).await?;
     upgrade(mysql).await?;
     // Exercise JSON/permission, plugin-publication, merge, notification and transcript migrations.
     downgrade(mysql, "d47dd270f4b6").await?;
     upgrade(mysql).await?;
     check(mysql).await?;
+    verify_tables(mysql).await?;
     verify_initialization(mysql).await?;
     verify_permission_data(mysql).await?;
     crate::socketio::issue_timestamp_tests::verify(mysql).await?;
     crate::socketio::project_chat_messages::verify_source_resolution(mysql).await?;
+    crate::background_jobs::robot::authority::verify_revocation_sweep(mysql).await?;
     crate::background_jobs::robot::verify_issue_activity_projection(mysql).await?;
     crate::socketio::verify_reconnect_projection(mysql).await?;
     crate::socketio::verify_late_human_reply_projection(mysql).await?;
     crate::stand_in_issue_events::verify_mentions(mysql).await?;
+    crate::assistant_messages::verify_mysql(mysql).await?;
     crate::stand_in_account::verify_concurrent_initialization(mysql).await?;
     Ok(())
 }
@@ -351,6 +463,178 @@ async fn verify_permission_data(mysql: &MysqlService) -> Result<()> {
     let grants:Count=mysql.fetch_one("SELECT COUNT(*) AS n FROM resource_members WHERE resource_type='CloudProject' AND resource_id=101 AND entity_type='authenticated_users' AND entity_id='*'",()).await?;
     assert_eq!(grants.n, 0);
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; uses an isolated schema"]
+async fn replacing_a_legacy_assignment_revokes_only_its_live_managers() -> Result<()> {
+    isolated(verify_replaced_assignment).await
+}
+
+async fn verify_replaced_assignment(mysql: &MysqlService) -> Result<()> {
+    use crate::background_jobs::project::{groups, store};
+    use wegent_project_coordination::loop_item_executions::REVOCATION_NOTE_PREFIX;
+
+    seed_collaboration(mysql).await?;
+    let scope = groups::manual_scope("root", "old");
+    let other = seed_legacy_managers(mysql, &scope).await?;
+    let peer = project_mysql(mysql).await?;
+    let result = mysql
+        .with_transaction_options(store::automation_write_options(), async |tx| {
+            let issue = store::locked(tx, "task", "root").await?.unwrap();
+            assert!(
+                groups::replace_dispatch_on(tx, "1001", "root", &issue.metadata.0, Some("new")).await?
+            );
+            tx.execute("SET SESSION innodb_lock_wait_timeout=1", ()).await?;
+            peer.with_transaction_options(store::automation_write_options(), async |independent| {
+                let (id,): (i64,) = independent
+                    .fetch_one(
+                        "SELECT id FROM loop_item_executions WHERE id=? FOR UPDATE NOWAIT",
+                        (other,),
+                    )
+                    .await?;
+                assert_eq!(id, other);
+                // The neighbor also needs to insert its new scope/status index entry.
+                independent.execute("SET SESSION innodb_lock_wait_timeout=1", ()).await?;
+                let change = independent.execute(
+                    "UPDATE loop_item_executions SET status='cancelled' WHERE id=? AND status='pending_approval'",
+                    (other,),
+                ).await?;
+                assert_eq!(change.rows_affected, 1);
+                // Exercise the opposite direction while the next scope is locked.
+                // The new assignment has no predecessor to find or lock.
+                verify_fresh_assignment(tx, &issue).await?;
+                Ok(())
+            })
+            .await
+        })
+        .await;
+    peer.close().await;
+    result?;
+    let rows: Vec<(String, String, i64, i64)> = mysql
+        .fetch_all(
+            "SELECT status,execution_note,version,
+                    cancel_requested_at='2026-01-01 00:00:00' AS unchanged
+             FROM loop_item_executions WHERE execution_scope=? ORDER BY id",
+            (scope.as_str(),),
+        )
+        .await?;
+    let revoked = format!("{REVOCATION_NOTE_PREFIX}issue_assignment_changed");
+    let cancelled = ("cancelled".to_owned(), revoked.clone(), 2, 1);
+    let mut expected = vec![
+        cancelled.clone(),
+        ("cancel_requested".into(), revoked.clone(), 2, 0),
+        ("cancel_requested".into(), revoked, 2, 1),
+        ("running".into(), "prior".into(), 1, 1),
+        ("completed".into(), "prior".into(), 1, 1),
+    ];
+    expected.extend(std::iter::repeat_n(cancelled, 32));
+    assert_eq!(rows, expected);
+    Ok(())
+}
+
+async fn verify_fresh_assignment(
+    tx: &mut impl MysqlTransaction,
+    issue: &crate::background_jobs::project::store::Node,
+) -> brz_mysql::MysqlResult<()> {
+    use crate::background_jobs::project::{groups, queue};
+    use serde_json::json;
+
+    let scope = groups::manual_scope("root", "replacement");
+    let plan = queue::Admission {
+        owner: 7,
+        assigner: 7,
+        agent_id: "manager".into(),
+        team_id: 0,
+        environment: "local".into(),
+        device_id: "test".into(),
+        context: json!({"assignment_key":"replacement","dispatch_kind":"collaboration_group"}),
+        runtime_selection: json!({"executor_kind":"collaboration_group_dispatch"}),
+        config: json!({}),
+        requires_approval: true,
+        waiting_runtime: false,
+    };
+    let execution =
+        queue::enqueue_intent_on(tx, issue, None, queue::IntentScope::Fresh(&scope), &plan).await?;
+    let row: (String, String, i64, i64) = tx.fetch_one(
+        "SELECT execution_scope,status,attempt_no,previous_execution_id FROM loop_item_executions WHERE id=?",
+        (execution.id,),
+    ).await?;
+    assert_eq!(row, (scope, "pending_approval".into(), 1, 0));
+    Ok(())
+}
+
+async fn seed_legacy_managers(mysql: &MysqlService, scope: &str) -> Result<i64> {
+    use serde_json::json;
+    use wegent_backend_persistence::sql_support::StatementArg::Str;
+
+    let metadata = json!({
+        "collaboration_group":{"id":"101"},
+        "collaboration_group_assignment_key":"old"
+    });
+    mysql
+        .execute(
+            "UPDATE loop_items SET metadata=? WHERE id='root'",
+            (metadata.to_string(),),
+        )
+        .await?;
+    // Older retries left multiple live managers, even before a terminal attempt.
+    let intent = |key: &str| {
+        json!({"origin_context":{
+            "dispatch_kind":"collaboration_group", "assignment_key":key,
+            "collaboration_group":{"id":"101"}, "collaboration_group_id":"101"
+        }})
+        .to_string()
+    };
+    let (old, other) = (intent("old"), intent("other"));
+    let states = [
+        ("queued", &old),
+        ("running", &old),
+        ("cancel_requested", &old),
+        ("running", &other),
+        ("completed", &old),
+    ];
+    let mut values = Vec::new();
+    let mut args = Vec::new();
+    let pending = std::iter::repeat_n(("pending_approval", &old), 32);
+    for (state, payload) in states.into_iter().chain(pending) {
+        values.push("('root','1001',?,?,?,'','prior','2026-01-01 00:00:00')");
+        args.extend([Str(scope.into()), Str(state.into()), Str(payload.clone())]);
+        // Interleave primary keys densely enough to expose a cross-project scan.
+        if state == "pending_approval" {
+            values.push(
+                "('other','1002','peer','pending_approval','{}','','','2026-01-01 00:00:00')",
+            );
+        }
+    }
+    let insert = format!(
+        "INSERT INTO loop_item_executions(
+             loop_item_id,cloud_project_id,execution_scope,status,
+             execution_payload,error_message,execution_note,cancel_requested_at
+         ) VALUES {}",
+        values.join(",")
+    );
+    mysql.execute(insert, args).await?;
+    let (id,): (i64,) = mysql
+        .fetch_one(
+            "SELECT id FROM loop_item_executions WHERE execution_scope='peer' ORDER BY id LIMIT 1",
+            (),
+        )
+        .await?;
+    Ok(id)
+}
+
+async fn project_mysql(mysql: &MysqlService) -> Result<MysqlService> {
+    // The migration connection is deliberately single-writer. Real project
+    // dispatch compiles the runtime profile on a separate connection, and
+    // the concurrent receipt tests need independent writer transactions.
+    let (schema,): (String,) = mysql.fetch_one("SELECT DATABASE()", ()).await?;
+    let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS")?;
+    let service = MysqlService::connect_lazy_with_options(
+        &format!("mysql://root@{address}/{schema}?ssl-mode=disabled"),
+        crate::startup::mysql::pool_options().with_max_connections(3),
+    )?;
+    Ok(service)
 }
 
 /// Exercise collaboration writes against the checked-in deployment schema.

@@ -181,7 +181,7 @@ fn timeouts_clamp_to_the_source_default_and_cap() {
 
 #[test]
 fn schema_version_one_drops_the_version_keys() {
-    let negotiated = negotiate_runtime_task_create_payload(
+    let negotiated = payload::negotiate_runtime_task_create_payload(
         json!({"schemaVersion": 1, "schema_version": 1, "taskId": "t"}),
         None,
     )
@@ -197,18 +197,19 @@ fn v2_payloads_require_an_advertising_runtime() {
     let declined =
         json!({"runtimeTaskCreate": {"schemaVersions": [2], "features": {"attachments": false}}});
     assert_eq!(
-        negotiate_runtime_task_create_payload(payload.clone(), Some(&declined)).unwrap_err(),
+        payload::negotiate_runtime_task_create_payload(payload.clone(), Some(&declined))
+            .unwrap_err(),
         vec!["attachments".to_string()]
     );
     let silent = json!({"runtimeTaskCreate": {"schemaVersions": [2], "features": {}}});
     assert_eq!(
-        negotiate_runtime_task_create_payload(payload.clone(), Some(&silent)).unwrap(),
+        payload::negotiate_runtime_task_create_payload(payload.clone(), Some(&silent)).unwrap(),
         payload
     );
     let advertised =
         json!({"runtimeTaskCreate": {"schemaVersions": [2], "features": {"attachments": true}}});
     assert_eq!(
-        negotiate_runtime_task_create_payload(payload.clone(), Some(&advertised)).unwrap(),
+        payload::negotiate_runtime_task_create_payload(payload.clone(), Some(&advertised)).unwrap(),
         payload
     );
 }
@@ -218,12 +219,13 @@ fn v1_runtimes_downgrade_a_feature_free_v2_payload() {
     let payload = json!({"schemaVersion": 2, "taskId": "t"});
     let v1 = json!({"runtimeTaskCreate": {"schemaVersions": [1]}});
     assert_eq!(
-        negotiate_runtime_task_create_payload(payload, Some(&v1)).unwrap(),
+        payload::negotiate_runtime_task_create_payload(payload, Some(&v1)).unwrap(),
         json!({"taskId": "t"})
     );
     let v3 = json!({"runtimeTaskCreate": {"schemaVersions": [3]}});
     assert_eq!(
-        negotiate_runtime_task_create_payload(json!({"schemaVersion": 2}), Some(&v3)).unwrap_err(),
+        payload::negotiate_runtime_task_create_payload(json!({"schemaVersion": 2}), Some(&v3))
+            .unwrap_err(),
         vec!["schemaVersion:2".to_string()]
     );
 }
@@ -236,7 +238,7 @@ fn nested_skill_and_worktree_uses_require_features() {
         "execution": {"workspace": {"source": "git_worktree"}},
     });
     assert_eq!(
-        negotiate_runtime_task_create_payload(payload, None).unwrap_err(),
+        payload::negotiate_runtime_task_create_payload(payload, None).unwrap_err(),
         vec!["skills".to_string(), "worktree".to_string()]
     );
 }
@@ -292,6 +294,54 @@ fn device_identities_project_onto_the_logical_id() {
 }
 
 #[test]
+fn assistant_profile_round_trips_the_target_device_alias() {
+    let settings = json!({
+        "executionDeviceId": "runtime-1",
+        "roles": [{"executionDeviceId": "runtime-1"}, {"executionDeviceId": "peer"}]
+    });
+    let mut projected = project_response_device_ids(
+        settings.as_object().unwrap(),
+        "runtime.stand_in.personal.get",
+        "runtime-1",
+        "logical-1",
+    );
+    assert_eq!(projected["executionDeviceId"], "logical-1");
+    assert_eq!(projected["roles"][0]["executionDeviceId"], "logical-1");
+    assert_eq!(projected["roles"][1]["executionDeviceId"], "peer");
+    route_stand_in_settings_device(&mut projected, "logical-1", "runtime-1");
+    assert_eq!(&projected, settings.as_object().unwrap());
+}
+
+#[test]
+fn assistant_owner_payload_rejects_cross_account_settings_and_generic_login() {
+    assert!(stand_in_owner_payload(
+        "runtime.stand_in.personal.save",
+        7,
+        &json!({"userId":7})
+    ));
+    assert!(!stand_in_owner_payload(
+        "runtime.stand_in.personal.save",
+        7,
+        &json!({"userId":8})
+    ));
+    assert!(stand_in_owner_payload(
+        "runtime.connections.catalog",
+        7,
+        &json!({})
+    ));
+    assert!(!stand_in_owner_payload(
+        "runtime.connections.catalog",
+        7,
+        &json!({"userId":8})
+    ));
+    assert!(!stand_in_owner_payload(
+        "runtime.local_connector_auth.start",
+        7,
+        &json!({"pluginKey":"other"})
+    ));
+}
+
+#[test]
 fn worktree_responses_project_nested_device_identities() {
     let result =
         json!({"worktrees": [{"deviceId": "runtime-1", "meta": {"device_id": "runtime-1"}}]});
@@ -333,12 +383,35 @@ fn app_worktree_response_uses_the_verified_installation_identity() {
 }
 
 #[test]
+fn compact_resolves_account_proxy_only_for_remote_model_payloads() {
+    let method = "runtime.tasks.compact";
+    let payload = json!({"taskId": "task", "modelConfig": {"base_url": "http://provider"}});
+    for device_type in [DeviceType::Cloud, DeviceType::Remote] {
+        assert!(needs_account_runtime_proxy(device_type, method, &payload));
+    }
+    assert!(!needs_account_runtime_proxy(
+        DeviceType::App,
+        method,
+        &payload
+    ));
+    assert!(!needs_account_runtime_proxy(
+        DeviceType::Cloud,
+        method,
+        &json!({"taskId": "task"}),
+    ));
+}
+
+#[test]
 fn model_configs_nested_in_the_payload_receive_the_account_proxy() {
     let mut payload = json!({
         "modelConfig": {"base_url": "http://provider"},
         "nested": {"model_config": {"base_url": "http://provider"}, "other": 1},
     });
-    apply_runtime_proxy(&mut payload, "http://proxy:8080");
+    apply_runtime_proxy(
+        RUNTIME_TASK_CREATE_METHOD,
+        &mut payload,
+        "http://proxy:8080",
+    );
     assert_eq!(
         payload["modelConfig"]["proxy"],
         json!({"url": "http://proxy:8080"})
@@ -431,6 +504,46 @@ fn optional_reads_can_return_null_without_accepting_invalid_runtime_responses() 
         assert_eq!(
             project(Value::Null, method, params).unwrap_err().code,
             "runtime_rpc_invalid_response"
+        );
+    }
+}
+
+#[test]
+fn intent_requires_v2_and_explicit_device_support() {
+    let features =
+        json!({"runtimeTaskCreate":{"schemaVersions":[2],"features":{"intentCompilation":true}}});
+    let payload = json!({"schemaVersion":2});
+    assert_eq!(
+        payload::negotiate_create(CREATE_FROM_INTENT, payload.clone(), Some(&features)).unwrap(),
+        payload
+    );
+    for (body, device) in [(json!({}), Some(&features)), (payload, None)] {
+        assert_eq!(
+            payload::negotiate_create(CREATE_FROM_INTENT, body, device).unwrap_err(),
+            ["intentCompilation"]
+        );
+    }
+}
+
+#[test]
+fn intent_compiler_receives_account_policy_even_when_proxy_is_unset() {
+    for url in ["", "http://proxy:8080"] {
+        let mut body =
+            json!({"executionRequest":{"model_config":{}},"creationProxyPolicy":{"url":"stale"}});
+        assert!(needs_account_runtime_proxy(
+            DeviceType::Remote,
+            CREATE_FROM_INTENT,
+            &body
+        ));
+        assert!(!needs_account_runtime_proxy(
+            DeviceType::App,
+            CREATE_FROM_INTENT,
+            &body
+        ));
+        apply_runtime_proxy(CREATE_FROM_INTENT, &mut body, url);
+        assert_eq!(
+            body["creationProxyPolicy"],
+            json!({"url":if url.is_empty(){Value::Null}else{json!(url)}})
         );
     }
 }

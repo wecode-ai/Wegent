@@ -23,7 +23,8 @@ export function useAssistantSourceState(
   active: boolean,
   includeProposals: boolean,
   target?: StandInBindingTarget,
-  workspaceServices?: WorkbenchServices
+  workspaceServices?: WorkbenchServices,
+  readStopped = false
 ) {
   const workbench = useWorkbench()
   const services = workspaceServices ?? workbench.services
@@ -46,9 +47,10 @@ export function useAssistantSourceState(
         scope,
         expectedUser !== undefined && expectedDevice !== undefined
           ? { userId: expectedUser, deviceId: expectedDevice }
-          : undefined
+          : undefined,
+        readStopped
       ),
-    [services, api, userId, scope, expectedUser, expectedDevice]
+    [services, api, userId, scope, expectedUser, expectedDevice, readStopped]
   )
   const subscribe = useCallback(
     (listener: () => void) => model.subscribe(listener, includeProposals, devices, connected),
@@ -62,7 +64,7 @@ export function useAssistantSourceState(
   const source = snapshot.source
   const ownerId = source?.ownerId ?? userId
   const deviceId = source?.deviceId
-  const inbox = useStandInInbox(api, ownerId, deviceId, active, scope)
+  const inbox = useStandInInbox(api, ownerId, deviceId, active, scope, !readStopped)
   const failure = snapshot.failure ?? snapshot.proposalFailure
   return {
     ...source,

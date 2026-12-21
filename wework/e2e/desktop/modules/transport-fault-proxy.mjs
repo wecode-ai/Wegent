@@ -170,6 +170,10 @@ export class TransportFaultProxy {
       unscoped: !url.search,
       receivedAt: new Date().toISOString(),
     }
+    const source = url.searchParams.get('source_device_id')
+    if (source) {
+      entry.sourceDeviceFingerprint = createHash('sha256').update(source).digest('hex')
+    }
     const requestId = request.headers['x-request-id']
     if (typeof requestId === 'string') {
       entry.requestIdFingerprint = createHash('sha256').update(requestId).digest('hex')
@@ -178,6 +182,10 @@ export class TransportFaultProxy {
     response.once('finish', () => {
       entry.responseCompleted = true
       entry.completedAt = new Date().toISOString()
+    })
+    response.once('close', () => {
+      entry.closedAt = new Date().toISOString()
+      if (!entry.responseCompleted) entry.cancelled = true
     })
     const jsonRule = this.jsonRule
     if (jsonRule?.matches(entry)) {
@@ -230,8 +238,6 @@ export class TransportFaultProxy {
       response.once('close', () => {
         body = undefined
         this.pausedRequests.delete(entry)
-        // A transport that closed without delivering a full reply was cancelled.
-        if (!entry.responseCompleted) entry.cancelled = true
       })
       entry.release = () => {
         if (forwarded || entry.cancelled || response.destroyed || response.writableEnded)
@@ -259,6 +265,7 @@ export class TransportFaultProxy {
   }
 
   forwardUpstream(request, response, entry, fault, body, ready) {
+    entry.forwarded = true
     const upstream = httpRequest(this.options(request), incoming => {
       entry.status = incoming.statusCode
       if (fault === 'drop-before-headers') {

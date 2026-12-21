@@ -70,6 +70,7 @@ vi.mock('@/services/runtimeApi', () => ({
     listDevices = mocks.devices
     listModels = mocks.models
     listNativeModels = mocks.nativeModels
+    getTranscript = mocks.transcript
     preflightWorkspace = mocks.preflight
     createConversation = mocks.create
     setGoal = mocks.setGoal
@@ -87,7 +88,10 @@ vi.mock('@/services/runtimeStream', () => ({
       return () => mocks.cloudListeners.delete(listener)
     }
     reconnectCloud = mocks.reconnectCloud
-    constructor(_config: unknown, getDevices: () => DeviceInfo[]) {
+    constructor(
+      _config: unknown,
+      private readonly getDevices: () => DeviceInfo[]
+    ) {
       mocks.streamCreated()
       mocks.streamInventory(getDevices)
     }
@@ -97,11 +101,22 @@ vi.mock('@/services/runtimeStream', () => ({
       mocks.updateAccessToken(config?.accessToken ?? '')
     }
     listWork = mocks.listWork
-    getTranscript = mocks.transcript
-    async subscribe(scope: unknown, listener: unknown) {
+    isAppDevice(deviceId: string) {
+      return this.getDevices().some(
+        device =>
+          device.device_type === 'app' &&
+          (device.execution_target_id === deviceId || device.device_id === deviceId)
+      )
+    }
+    async subscribe(
+      scope: unknown,
+      listener: unknown,
+      onReconnect: () => void,
+      { waitForConnection = true } = {}
+    ) {
       mocks.order.push('subscribe')
-      mocks.conversationSubscribe(scope, listener)
-      await mocks.subscribeReady()
+      mocks.conversationSubscribe(scope, listener, onReconnect)
+      if (waitForConnection) await mocks.subscribeReady()
       return () => undefined
     }
     subscribeLifecycle(listener: unknown, reconnect: unknown) {

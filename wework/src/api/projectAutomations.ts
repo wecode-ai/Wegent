@@ -1,5 +1,5 @@
-import type { HttpClient } from './http'
-import type { RunnerSelection } from '@wegent/collaboration'
+import { ApiError, type HttpClient } from './http'
+import type { AutomationEventType, RunnerSelection } from '@wegent/collaboration'
 import type { LocalLoopItemExecution } from './local/localDelivery'
 import type { ProjectWorkflowDefinition } from './deliveries'
 
@@ -14,15 +14,7 @@ export type ProjectAutomationRunStatus =
   | 'skipped'
   | 'cancelled'
 
-export type ProjectAutomationEventType =
-  | 'task.created'
-  | 'task.tag_added'
-  | 'task.status_changed'
-  | 'change_request.checks_failed'
-  | 'change_request.merge_conflict'
-  | 'change_request.review_submitted'
-  | 'change_request.comment_created'
-  | 'document.changed'
+export type ProjectAutomationEventType = AutomationEventType
 
 export type ProjectAutomationTargetKind = 'human' | 'agent' | 'collaboration_group'
 
@@ -194,15 +186,27 @@ export function createProjectAutomationApi(client: HttpClient) {
         input
       )
     },
-    update(
+    async update(
       projectId: string,
       automationId: string,
       input: Partial<ProjectAutomationInput> & Pick<ProjectAutomationRule, 'version'>
     ) {
-      return client.patch<ProjectAutomationRule>(
-        `/v1/cloud-projects/${projectId}/automations/${automationId}`,
-        input
-      )
+      const endpoint = `/v1/cloud-projects/${projectId}/automations/${automationId}`
+      try {
+        return await client.patch<ProjectAutomationRule>(endpoint, input)
+      } catch (error) {
+        if (
+          !(error instanceof ApiError) ||
+          error.status !== 422 ||
+          error.errorCode !== 'RUNNER_MODEL_UNAVAILABLE' ||
+          !input.enabled ||
+          !input.runnerSelection?.model
+        )
+          throw error
+        // Revalidate the same version without the stale binding. The server supplies
+        // authorized choices through the normal first-enable selection challenge.
+        return client.patch<ProjectAutomationRule>(endpoint, { ...input, runnerSelection: null })
+      }
     },
     delete(projectId: string, automationId: string) {
       return client.delete<ProjectAutomationDeleteResult>(

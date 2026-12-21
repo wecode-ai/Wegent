@@ -16,6 +16,7 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { FileText, Folder, GitBranch, MessageSquare, Paperclip, Plus, X } from 'lucide-react'
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
+import { Tooltip } from '@/components/ui/tooltip'
 
 interface DeliveryDialogProps {
   item: Omit<LocalWorkItem, 'projectId'>
@@ -404,34 +405,38 @@ export function DeliveryDialog({
                     const local = Boolean(option.attachment.local_path?.trim())
                     const checked = selectedAttachmentKeys.includes(option.key)
                     return (
-                      <label
+                      <Tooltip
                         key={option.key}
-                        data-testid={`delivery-attachment-${option.key.replace(/[^a-zA-Z0-9_-]/g, '-')}`}
-                        className={`flex h-7 max-w-56 cursor-pointer items-center gap-1 rounded-md px-2 text-xs ${
-                          local ? 'hover:bg-hover' : 'cursor-not-allowed opacity-60'
-                        } ${checked ? 'bg-muted' : ''}`}
-                        title={
-                          local
+                        label={
+                          (local
                             ? option.attachment.filename
                             : t('delivery.attachment_unavailable', {
                                 name: option.attachment.filename,
-                              })
+                              })) ?? ''
                         }
+                        onlyWhenTruncated="not-full"
                       >
-                        <Checkbox
-                          checked={checked}
-                          disabled={!local}
-                          onCheckedChange={() =>
-                            setSelectedAttachmentKeys(current =>
-                              current.includes(option.key)
-                                ? current.filter(value => value !== option.key)
-                                : [...current, option.key]
-                            )
-                          }
-                        />
-                        <FileText className="h-3 w-3 shrink-0 text-text-muted" />
-                        <span className="truncate">{option.attachment.filename}</span>
-                      </label>
+                        <label
+                          data-testid={`delivery-attachment-${option.key.replace(/[^a-zA-Z0-9_-]/g, '-')}`}
+                          className={`flex h-7 max-w-56 cursor-pointer items-center gap-1 rounded-md px-2 text-xs ${
+                            local ? 'hover:bg-hover' : 'cursor-not-allowed opacity-60'
+                          } ${checked ? 'bg-muted' : ''}`}
+                        >
+                          <Checkbox
+                            checked={checked}
+                            disabled={!local}
+                            onCheckedChange={() =>
+                              setSelectedAttachmentKeys(current =>
+                                current.includes(option.key)
+                                  ? current.filter(value => value !== option.key)
+                                  : [...current, option.key]
+                              )
+                            }
+                          />
+                          <FileText className="h-3 w-3 shrink-0 text-text-muted" />
+                          <span className="truncate">{option.attachment.filename}</span>
+                        </label>
+                      </Tooltip>
                     )
                   })}
                 </div>

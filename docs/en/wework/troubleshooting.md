@@ -62,6 +62,14 @@ maintenance warnings. Data migration failures, missing runtime files, and storag
 still need repair; clearing user data must not hide them. Animation, screenshot, and window geometry
 errors affect presentation and must not prevent a loaded main window from appearing.
 
+If the window appears at an unexpected time — for example Wework comes to the foreground by itself —
+enable **Window Activation Logs** from the hidden Developer Commands menu and reproduce the issue.
+The opt-in switch records which code path presented the window and whether an activation had a
+matching internal request, with redacted one-line `[window-activation]` records in
+`wework-main.log`. See
+[Window Activation Logs](./developer-guide/wework-performance-diagnostics.md#window-activation-logs).
+The switch is off by default and persists across restarts.
+
 ## The main window opens while the task list is still loading
 
 The task list can load while worktrees and queued tasks recover. Wework can show the first available

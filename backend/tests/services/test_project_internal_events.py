@@ -3,11 +3,12 @@
 
 """Internal status automation persists and processes actual Issue transitions."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
 
+from app.api.endpoints.project_incoming_hooks import _event_view
 from app.models.delivery import (
     CloudProject,
     LoopItem,
@@ -24,9 +25,105 @@ from app.services.project_automations import (
     project_automation_service,
 )
 from app.services.project_chat.service import project_chat_service
-from app.services.project_incoming_hooks import project_incoming_hook_service
+from app.services.project_incoming_hooks import (
+    MAX_PROCESS_ATTEMPTS,
+    ProjectIncomingHookService,
+    project_incoming_hook_service,
+)
 from app.services.project_internal_events import _restore_event
 from tests.utils.collaboration import authorize_project
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["wework", "local", "github", "gitlab"])
+async def test_internal_event_is_persisted_before_rule_matching(
+    test_db,
+    test_user,
+    provider: str,
+) -> None:
+    project = CloudProject(
+        project_key="INTERNAL",
+        name="Internal event",
+        created_by_user_id=test_user.id,
+        storage_prefix="projects/internal-event",
+    )
+    authorize_project(test_db, project)
+    test_db.add(project)
+    test_db.commit()
+
+    dispatched = await project_incoming_hook_service.ingest_internal(
+        test_db,
+        ProjectAutomationEvent(
+            event_type="task.created",
+            project_id=str(project.id),
+            subject_id="issue-1",
+            subject_type="task",
+            source=provider,
+            actor_user_id=test_user.id,
+            payload={"id": "issue-1", "creation_source": "github"},
+            event_id="task-created:issue-1",
+        ),
+    )
+
+    assert dispatched == 0
+    hook = test_db.query(ProjectIncomingHook).one()
+    event = test_db.query(ProjectIncomingEvent).one()
+    assert hook.source == "wework"
+    assert hook.metadata_json["collection_mode"] == "internal"
+    assert event.parent_id == hook.id
+    assert event.status == "processed"
+    assert event.metadata_json["normalized_events"][0]["event_type"] == "task.created"
+    restored = _restore_event(event, hook)
+    assert restored.internal
+    assert restored.source == ("wework" if provider == "local" else provider)
+
+
+@pytest.mark.parametrize(
+    ("source", "mode", "title", "leased", "prefix"),
+    [
+        ("github", "webhook", "github: check_run", "processing", "evt:due:1:"),
+        ("wework", "internal", "task.created", "dispatching", "evt:py:1:"),
+    ],
+)
+def test_ordinary_receipts_keep_legacy_workers_out_of_recovery(
+    test_db, monkeypatch, source, mode, title, leased, prefix
+) -> None:
+    now = datetime(2026, 10, 1)
+    monkeypatch.setattr("app.services.project_incoming_hooks.utcnow", lambda: now)
+    service = project_incoming_hook_service
+    event = ProjectIncomingEvent(
+        source=source,
+        title=title,
+        status="queued",
+        metadata_json={
+            "collection_mode": mode,
+            "attempt_count": MAX_PROCESS_ATTEMPTS - 3,
+        },
+    )
+    test_db.add(event)
+    test_db.flush()
+
+    assert service._claim_event(test_db, event.id)
+    assert event.status == leased
+    assert _event_view(event).status == "processing"
+    assert event.storage_prefix.startswith(prefix)
+    assert not service._claim_event(test_db, event.id)
+    now = event.due_at
+    assert service._claim_event(test_db, event.id, pending=True)
+    service._record_failure(test_db, event.id, "temporary")
+    assert event.status == "retrying"
+    assert _event_view(event).status == "failed"
+    assert event.storage_prefix.startswith(prefix)
+    now = event.due_at - timedelta(microseconds=1)
+    assert not service._claim_event(test_db, event.id, pending=True)
+    assert not service._claim_event(test_db, event.id)
+    now = event.due_at
+    assert service._claim_event(test_db, event.id, pending=True)
+    service._record_failure(test_db, event.id, "final")
+    assert event.status == "failed"
+    assert event.due_at is None
+    assert event.storage_prefix is None
+    assert not service._claim_event(test_db, event.id, pending=True)
 
 
 @pytest.fixture
@@ -261,6 +358,64 @@ async def test_expired_processing_lease_resumes_same_pending_run(
     assert await project_incoming_hook_service.check_pending(test_db) == 1
     assert test_db.query(ProjectAutomationRun).count() == 1
     assert event.status == "processed"
+    dispatch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("phase", "legacy"),
+    [("received", False), ("processing", False), ("failed", False), ("failed", True)],
+)
+async def test_pending_receipts_progress_past_other_workers_and_terminal_history(
+    test_db, review_transition, monkeypatch, phase: str, legacy: bool
+):
+    issue, message, _ = review_transition
+    service = ProjectIncomingHookService()
+    now = datetime(2026, 10, 1)
+    monkeypatch.setattr("app.services.project_incoming_hooks.utcnow", lambda: now)
+    project_chat_service._advance_task_to_review(test_db, message)
+    test_db.commit()
+    receipt = test_db.query(ProjectIncomingEvent).one()
+    if phase == "received":
+        test_db.add_all(
+            ProjectIncomingEvent(
+                id=f"000-native-{i}",
+                cloud_project_id=issue.cloud_project_id,
+                status=phase,
+                storage_prefix=f"evt:due:0:000-native-{i}",
+                metadata_json={"native_dispatch": True},
+            )
+            for i in range(64)
+        )
+    else:
+        assert service._claim_event(test_db, receipt.id)
+        if phase == "failed":
+            service._record_failure(test_db, receipt.id, "temporary")
+        now = receipt.due_at
+        if legacy:
+            receipt.storage_prefix = None
+        else:
+            # Keep the first receipt before the history so the deadline
+            # index must find the due delivery independently of the status page.
+            test_db.add(ProjectIncomingEvent(id="000-0", status="processed"))
+        test_db.add_all(
+            ProjectAutomationRun(
+                id=f"000-run-{i}", cloud_project_id=issue.cloud_project_id, status=phase
+            )
+            for i in range(18)
+        )
+    test_db.commit()
+    dispatch = AsyncMock()
+    monkeypatch.setattr(project_automation_execution, "dispatch", dispatch)
+    monkeypatch.setattr(
+        "app.tasks.robot_queue_tasks.consume_queues_background", AsyncMock()
+    )
+
+    assert await service.check_pending(test_db) == 1
+    assert receipt.status == "processed"
+    assert receipt.storage_prefix is None
+    if phase == "received":
+        assert test_db.query(ProjectIncomingEvent).filter_by(status=phase).count() == 64
     dispatch.assert_awaited_once()
 
 

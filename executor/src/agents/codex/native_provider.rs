@@ -7,9 +7,8 @@
 
 use super::*;
 
-pub(super) fn process_overrides() -> Vec<String> {
+pub(super) fn process_overrides(base_url: &str) -> Vec<String> {
     let mut selected = defaults("openai");
-    let base_url = codex_router_base_url();
     // Keep Codex's native account manager: command auth would replace it.
     // Only unscoped model discovery uses this local, non-secret credential.
     // Every inference thread replaces the complete table before it can run.
@@ -40,7 +39,7 @@ pub(super) fn with_headers(
     headers: Vec<(String, String)>,
     cwd: Option<&str>,
 ) -> Result<Vec<String>, String> {
-    let config = read_config(home)?;
+    let (config, _) = read_config(home)?;
     if !is_builtin_codex_provider(provider) && !config["model_providers"][provider].is_object() {
         return Err(format!(
             "Selected Codex provider is not configured in its native Home: {provider}"
@@ -152,7 +151,7 @@ pub(super) fn official_proxy_overrides(base_url: String, supports_websockets: bo
 }
 
 pub(super) fn official_websocket_enabled(home: &Path) -> Result<bool, String> {
-    Ok(websocket_preference(&read_config(home)?).unwrap_or(false))
+    Ok(websocket_preference(&read_config(home)?.0).unwrap_or(false))
 }
 
 fn websocket_preference(config: &Value) -> Option<bool> {
@@ -172,19 +171,44 @@ fn serialize(selected: Map<String, Value>) -> Vec<String> {
     ]
 }
 
-fn read_config(home: &Path) -> Result<Value, String> {
+fn read_config(home: &Path) -> Result<(Value, Option<usize>), String> {
     let path = home.join("config.toml");
-    let content = crate::local::codex_home::read_optional_config(&path)?;
-    toml_edit::de::from_str(&content)
-        .map_err(|error| format!("Read native Codex provider configuration: {error}"))
+    let content = match fs::read_to_string(&path) {
+        Ok(content) => Some(content),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("Failed to read {}: {error}", path.display())),
+    };
+    let parsed = toml_edit::de::from_str(content.as_deref().unwrap_or_default())
+        .map_err(|error| format!("Read native Codex provider configuration: {error}"))?;
+    Ok((parsed, content.as_ref().map(String::len)))
 }
 
 pub(super) fn official_codex_base_url(home: &Path) -> Result<Option<String>, String> {
-    let config = read_config(home)?;
+    let (config, config_bytes) = read_config(home)?;
     let configured = config["openai_base_url"]
         .as_str()
         .map(str::trim)
         .filter(|value| !value.is_empty());
+    // Record the exact snapshot used for routing in isolated desktop tests.
+    // A later config read cannot explain an earlier unexpected default route.
+    if std::env::var_os("VITE_WEWORK_E2E").is_some() {
+        log_executor_event(
+            "codex official endpoint configuration read",
+            &[
+                (
+                    "config_path",
+                    home.join("config.toml").display().to_string(),
+                ),
+                ("config_exists", config_bytes.is_some().to_string()),
+                ("config_bytes", config_bytes.unwrap_or(0).to_string()),
+                (
+                    "openai_base_url_present",
+                    config.get("openai_base_url").is_some().to_string(),
+                ),
+                ("openai_base_url_nonempty", configured.is_some().to_string()),
+            ],
+        );
+    }
     match configured {
         None => Ok(Some(
             local_model_proxy::OFFICIAL_CHATGPT_CODEX_BASE_URL.to_owned(),
@@ -288,7 +312,7 @@ mod tests {
     #[test]
     fn public_catalog_is_local_without_replacing_the_native_account_manager() {
         let _lock = crate::test_env::lock();
-        let selected = profile_for_test(&process_overrides());
+        let selected = profile_for_test(&process_overrides(TEST_CODEX_ROUTER_URL));
         assert_eq!(selected["name"], "OpenAI");
         assert_eq!(selected["requires_openai_auth"], true);
         assert!(selected.get("auth").is_none());
@@ -298,7 +322,7 @@ mod tests {
         );
         assert_eq!(
             selected["model_catalog_url"],
-            format!("{}/models", codex_router_base_url())
+            format!("{TEST_CODEX_ROUTER_URL}/models")
         );
         let home = tempfile::tempdir().unwrap();
         let thread = profile_for_test(&overrides(home.path(), "openai").unwrap());
@@ -318,7 +342,8 @@ mod tests {
         .unwrap();
         let native = overrides(home.path(), "openai").unwrap();
         assert!(native.contains(&"features.api_key_model_discovery=false".into()));
-        assert!(process_overrides().contains(&"features.api_key_model_discovery=true".into()));
+        assert!(process_overrides(TEST_CODEX_ROUTER_URL)
+            .contains(&"features.api_key_model_discovery=true".into()));
         let profile = profile_for_test(&native);
         assert!(profile.get("experimental_bearer_token").is_none());
         assert!(profile.get("model_catalog_url").is_none());

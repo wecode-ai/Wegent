@@ -3,6 +3,7 @@
 pub mod assignment_repository;
 pub mod loop_columns;
 pub mod loop_repository;
+pub mod task_binding;
 
 pub mod assignment_events;
 pub mod http_error;
@@ -15,4 +16,6 @@ mod collaborators;
 mod comments;
 pub mod issue_invitation;
 mod item;
+pub use item::external_item;
 pub mod item_access;
+mod runtime_item;

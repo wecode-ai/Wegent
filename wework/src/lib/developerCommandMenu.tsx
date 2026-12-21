@@ -1,4 +1,7 @@
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import { getReadableAppPreferences, updateAppPreferences } from '@/desktop/appPreferences'
+import i18n from '@/i18n'
 import {
   isRuntimeChatStreamDebugEnabled,
   setRuntimeChatStreamDebugEnabled,
@@ -22,16 +25,17 @@ const DEBUG_PANEL_ID = 'wework-debug-panel'
 const DEBUG_PANEL_VISIBILITY_EVENT = 'wework:debug-panel-visibility-change'
 const INSPECTOR_COMMAND = 'developer.openDevTools'
 const OPEN_LOG_DIRECTORY_COMMAND = 'developer.openLogDirectory'
-const CODEX_STREAM_DEBUG_GET_METHOD = 'runtime.codex.stream_debug.get'
-const CODEX_STREAM_DEBUG_SET_METHOD = 'runtime.codex.stream_debug.set'
 const DEVELOPER_COMMAND_MENU_OCCLUSION_ID = 'developer-command-menu'
 const DEBUG_PANEL_OCCLUSION_ID = 'debug-panel'
 
-interface CodexStreamDebugState {
-  enabled: boolean
-}
 let codexStreamDebugEnabled: boolean | null = null
 let codexStreamDebugLoad: Promise<void> | null = null
+let windowActivationDiagnosticsEnabled: boolean | null = null
+let windowActivationDiagnosticsLoad: Promise<void> | null = null
+let windowActivationLogsToggle: Promise<void> = Promise.resolve()
+// Bumped whenever a toggle writes; reads that started earlier must not
+// overwrite the newer optimistic state with their stale result.
+let windowActivationDiagnosticsGeneration = 0
 const roots = new Map<string, { root: Root; container: HTMLDivElement }>()
 function mount(id: string, element: ReactNode) {
   const container = document.createElement('div')
@@ -69,7 +73,7 @@ export function openDeveloperCommandMenu() {
     MENU_ID,
     <DeveloperCommands
       getCommands={getDeveloperCommands}
-      refreshStatus={refreshCodexStreamDebugStatus}
+      refreshStatus={refreshDeveloperCommandStatus}
       close={closeDeveloperCommandMenu}
     />
   )
@@ -126,6 +130,24 @@ function getDeveloperCommands(): DeveloperCommand[] {
       run: toggleCodexStreamDebug,
     },
     {
+      id: 'toggle-window-activation-logs',
+      label: i18n.t(
+        windowActivationDiagnosticsEnabled === null
+          ? 'common:developerCommands.windowActivationLogs.toggle'
+          : windowActivationDiagnosticsEnabled
+            ? 'common:developerCommands.windowActivationLogs.disable'
+            : 'common:developerCommands.windowActivationLogs.enable'
+      ),
+      description: i18n.t(
+        windowActivationDiagnosticsEnabled === null
+          ? 'common:developerCommands.windowActivationLogs.descriptionUnknown'
+          : windowActivationDiagnosticsEnabled
+            ? 'common:developerCommands.windowActivationLogs.descriptionEnabled'
+            : 'common:developerCommands.windowActivationLogs.descriptionDisabled'
+      ),
+      run: toggleWindowActivationLogs,
+    },
+    {
       id: 'print-performance-snapshot',
       label: 'Print Performance Snapshot',
       description: 'Print window.__WEWORK_PERF__.snapshot() to the console.',
@@ -169,12 +191,19 @@ function getDeveloperCommands(): DeveloperCommand[] {
   ]
 }
 
+async function refreshDeveloperCommandStatus(onLoaded?: () => void) {
+  // Publish each status independently so a slow read does not delay the other.
+  await Promise.all([
+    refreshCodexStreamDebugStatus(onLoaded),
+    refreshWindowActivationLogsStatus(onLoaded),
+  ])
+}
+
 async function refreshCodexStreamDebugStatus(onLoaded?: () => void) {
   if (!isElectronRuntime()) return
   if (!codexStreamDebugLoad) {
-    codexStreamDebugLoad = requestLocalExecutor<CodexStreamDebugState>(
-      CODEX_STREAM_DEBUG_GET_METHOD
-    )
+    codexStreamDebugLoad = resolveRuntimeProviderExtension('lifecycle')
+      .getStreamDebug(requestLocalExecutor)
       .then(state => {
         codexStreamDebugEnabled = state.enabled
       })
@@ -188,6 +217,62 @@ async function refreshCodexStreamDebugStatus(onLoaded?: () => void) {
 
   await codexStreamDebugLoad
   onLoaded?.()
+}
+
+async function refreshWindowActivationLogsStatus(onLoaded?: () => void) {
+  if (!isElectronRuntime()) return
+  if (!windowActivationDiagnosticsLoad) {
+    const generation = windowActivationDiagnosticsGeneration
+    windowActivationDiagnosticsLoad = getReadableAppPreferences()
+      .then(preferences => {
+        if (generation !== windowActivationDiagnosticsGeneration) return
+        windowActivationDiagnosticsEnabled = preferences.windowActivationDiagnosticsEnabled
+      })
+      .catch(error => {
+        console.warn('[Wework dev] Failed to read window activation log state', error)
+      })
+      .finally(() => {
+        windowActivationDiagnosticsLoad = null
+      })
+  }
+
+  await windowActivationDiagnosticsLoad
+  onLoaded?.()
+}
+
+async function toggleWindowActivationLogs() {
+  if (!isElectronRuntime()) {
+    console.warn('[Wework dev] Window activation logs are only available in the Electron app.')
+    return
+  }
+
+  if (windowActivationDiagnosticsEnabled === null) {
+    await refreshWindowActivationLogsStatus()
+  }
+  if (windowActivationDiagnosticsEnabled === null) {
+    // The current state is unknown; toggling would risk writing a value the
+    // user did not choose. Keep the unknown status retryable instead.
+    console.warn('[Wework dev] Window activation log state is unavailable; toggle skipped.')
+    return
+  }
+  // Serialize toggles so an overlapping invocation cannot capture a stale
+  // previous value and restore it after a later toggle already settled.
+  const settled = windowActivationLogsToggle
+  const run = async () => {
+    const previous = windowActivationDiagnosticsEnabled
+    const enabled = !previous
+    windowActivationDiagnosticsGeneration += 1
+    windowActivationDiagnosticsEnabled = enabled
+    try {
+      await updateAppPreferences({ windowActivationDiagnosticsEnabled: enabled })
+      console.info(`[Wework dev] Window activation logs ${enabled ? 'enabled' : 'disabled'}.`)
+    } catch (error) {
+      windowActivationDiagnosticsEnabled = previous
+      console.error('[Wework dev] Failed to toggle window activation logs', error)
+    }
+  }
+  windowActivationLogsToggle = settled.then(run, run)
+  await windowActivationLogsToggle
 }
 
 async function toggleCodexStreamDebug() {
@@ -206,9 +291,10 @@ async function toggleCodexStreamDebug() {
   const enabled = !(frontendWasEnabled || (codexStreamDebugEnabled ?? false))
   setRuntimeChatStreamDebugEnabled(enabled)
   try {
-    const state = await requestLocalExecutor<CodexStreamDebugState>(CODEX_STREAM_DEBUG_SET_METHOD, {
-      enabled,
-    })
+    const state = await resolveRuntimeProviderExtension('lifecycle').setStreamDebug(
+      requestLocalExecutor,
+      enabled
+    )
     codexStreamDebugEnabled = state.enabled
     console.info(`[Wework dev] Stream logs ${state.enabled ? 'enabled' : 'disabled'}.`)
   } catch (error) {

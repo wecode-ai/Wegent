@@ -53,7 +53,16 @@ impl RedisLease {
                                                 "+OK\r\n".into()
                                             }
                                         }
+                                        "SETEX" => {
+                                            let ttl = Duration::from_secs(args[2].parse().unwrap());
+                                            values.insert(args[1].clone(), (args[3].clone(), Instant::now() + ttl));
+                                            "+OK\r\n".into()
+                                        }
                                         "GET" => values.get(&args[1]).map_or("$-1\r\n".into(), |(token, _)| format!("${}\r\n{}\r\n", token.len(), token)),
+                                        "DEL" => {
+                                            let removed = args[1..].iter().filter(|key| values.remove(*key).is_some()).count();
+                                            format!(":{removed}\r\n")
+                                        }
                                         "EVAL" => {
                                             let owns = values.get(&args[3]).is_some_and(|(token, _)| *token == args[4] || *token == args[5]);
                                             if owns && args[1].contains("PEXPIRE") {

@@ -16,7 +16,14 @@
 //! closure through a sentinel error that is recognised here and never reaches
 //! the response.
 
-use brz_mysql::{Mysql, MysqlError, MysqlResult};
+use std::pin::Pin;
+
+use brz_mysql::{
+    Mysql, MysqlError, MysqlResult, MysqlService, MysqlTransactionOptions, MysqlTransactionService,
+    RequestMysql,
+};
+use bytes::Bytes;
+use tokio::sync::oneshot;
 
 /// What a transaction decided once its writes are done.
 pub enum Completion<T> {
@@ -43,17 +50,41 @@ where
     E: Send,
     F: for<'a> AsyncFnOnce(&'a mut M::Transaction) -> Result<Completion<T>, E> + Send,
 {
+    run_with_options(
+        mysql,
+        MysqlTransactionOptions::default(),
+        operation,
+        database_error,
+    )
+    .await
+}
+
+/// Apply options to this transaction only, preserving [`run`]'s rollback contract.
+pub async fn run_with_options<M, T, E, F>(
+    mysql: &M,
+    options: MysqlTransactionOptions,
+    operation: F,
+    database_error: fn() -> E,
+) -> Result<T, E>
+where
+    M: Mysql,
+    T: Send,
+    E: Send,
+    F: for<'a> AsyncFnOnce(&'a mut M::Transaction) -> Result<Completion<T>, E> + Send,
+{
     let mut outcome: Option<Result<T, E>> = None;
     let result = mysql
-        .with_transaction(async |transaction| match operation(transaction).await {
-            Ok(Completion::Commit(value)) => Ok(value),
-            Ok(Completion::Rollback(value)) => {
-                outcome = Some(Ok(value));
-                Err(rollback())
-            }
-            Err(error) => {
-                outcome = Some(Err(error));
-                Err(rollback())
+        .with_transaction_options(options, async |transaction| {
+            match operation(transaction).await {
+                Ok(Completion::Commit(value)) => Ok(value),
+                Ok(Completion::Rollback(value)) => {
+                    outcome = Some(Ok(value));
+                    Err(rollback())
+                }
+                Err(error) => {
+                    outcome = Some(Err(error));
+                    Err(rollback())
+                }
             }
         })
         .await;
@@ -70,6 +101,112 @@ where
             Err(database_error())
         }
     }
+}
+
+/// Keeps a read-only request transaction open until the HTTP body is released.
+pub struct ResponseBodyLease {
+    _released: oneshot::Sender<()>,
+}
+
+impl ResponseBodyLease {
+    /// Preserve the payload and its known length until the transport releases it.
+    pub fn hold(self, bytes: impl Into<Bytes>) -> Bytes {
+        struct Body {
+            bytes: Bytes,
+            _lease: ResponseBodyLease,
+        }
+
+        impl AsRef<[u8]> for Body {
+            fn as_ref(&self) -> &[u8] {
+                &self.bytes
+            }
+        }
+
+        Bytes::from_owner(Body {
+            bytes: bytes.into(),
+            _lease: self,
+        })
+    }
+}
+
+/// Run a request's database work. Writes commit before returning their result.
+/// Read-only outcomes, including validation failures, roll back after the
+/// response body is sent or dropped, just like the request-scoped source session.
+pub async fn run_until_response<T, E, F>(
+    mysql: &MysqlService,
+    operation: F,
+    database_error: fn() -> E,
+) -> (Result<T, E>, ResponseBodyLease)
+where
+    T: Send + 'static,
+    E: Send + 'static,
+    F: for<'a> FnOnce(
+            &'a mut MysqlTransactionService,
+        )
+            -> Pin<Box<dyn Future<Output = Result<Completion<T>, E>> + Send + 'a>>
+        + Send
+        + 'static,
+{
+    run_until_response_in(mysql, None, operation, database_error).await
+}
+
+/// Preserve the injected request identity across the response lease. The
+/// borrowed request handle cannot outlive the handler, so bind its context
+/// to the same shared pool before opening the transaction.
+pub async fn run_until_response_in<T, E, F>(
+    mysql: &MysqlService,
+    request: Option<&RequestMysql<'_>>,
+    operation: F,
+    database_error: fn() -> E,
+) -> (Result<T, E>, ResponseBodyLease)
+where
+    T: Send + 'static,
+    E: Send + 'static,
+    F: for<'a> FnOnce(
+            &'a mut MysqlTransactionService,
+        )
+            -> Pin<Box<dyn Future<Output = Result<Completion<T>, E>> + Send + 'a>>
+        + Send
+        + 'static,
+{
+    // The response lease outlives the route future. Capture the context before
+    // spawning so nested dependencies also see the request that opened it.
+    let context = request
+        .map(|request| request.context().clone())
+        .unwrap_or_else(brz_ctx::Context::current);
+    let mysql = mysql.clone();
+    let (lease, released) = oneshot::channel();
+    let (ready, result) = oneshot::channel();
+    tokio::spawn(async move {
+        let mut ready = Some(ready);
+        let execute = async |transaction: &mut MysqlTransactionService| {
+            let outcome = match operation(transaction).await {
+                Ok(Completion::Commit(value)) => return Ok(Completion::Commit(Some(value))),
+                Ok(Completion::Rollback(value)) => Ok(value),
+                Err(error) => Err(error),
+            };
+            if ready
+                .take()
+                .expect("request transaction runs once")
+                .send(outcome)
+                .is_ok()
+            {
+                let _ = released.await;
+            }
+            Ok(Completion::Rollback(None))
+        };
+        let result = context
+            .scope(run(&mysql.with_ctx(&context), execute, database_error))
+            .await;
+        if let Some(ready) = ready {
+            let outcome = result.and_then(|value| value.ok_or_else(database_error));
+            let _ = ready.send(outcome);
+        }
+    });
+    (
+        result.await.unwrap_or_else(|_| Err(database_error())),
+        ResponseBodyLease { _released: lease },
+    )
 }
 
 pub async fn run_mysql_with_deadlock_retry<M, T, F>(mysql: &M, operation: F) -> MysqlResult<T>

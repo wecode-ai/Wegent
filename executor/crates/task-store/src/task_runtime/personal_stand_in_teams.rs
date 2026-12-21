@@ -55,6 +55,13 @@ pub fn supports_issue_role_delegation(origin: &Value) -> bool {
         }
 }
 
+pub fn supports_task_derivation(origin: &Value) -> bool {
+    origin["type"] == "stand_in_task"
+        && origin["initiatedBy"] == "stand_in"
+        && origin["standInId"] == "@primary"
+        && origin["roleDelegation"].is_object()
+}
+
 pub fn stand_in_team(settings: &Value, id: &str) -> Option<StandInTeam> {
     let row = settings["teams"]
         .as_array()?

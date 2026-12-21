@@ -67,6 +67,7 @@ fn merge_snapshot(
     next["last_collected_at"] = snapshot["observation"]["lastCollectedAt"].clone();
     next["resource_states"] = snapshot["observation"]["resourceStates"].clone();
     next["error_code"] = snapshot["observation"]["errorCode"].clone();
+    next["retry_pending"] = snapshot["observation"]["retryPending"].clone();
     next["refresh_pending"] = json!(
         record["cloud_refresh_pending"] == true
             || snapshot["observation"]["refreshPending"] == true

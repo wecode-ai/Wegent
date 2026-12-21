@@ -25,7 +25,15 @@ export async function startE2EFilesystemTrace() {
     try {
       await cleanupStaleTemporaryImages(imageRoot)
     } finally {
-      if (stopAfterCleanup) await contentTracing.stopRecording(path)
+      if (stopAfterCleanup) {
+        const startedAt = performance.now()
+        const result = await contentTracing.stopRecording(path)
+        console.info('[e2e-filesystem-trace] Recording stopped', {
+          elapsedMs: Math.round(performance.now() - startedAt),
+          returnedRequestedPath: result === path,
+          returnedPath: Boolean(result),
+        })
+      }
     }
   }
 }

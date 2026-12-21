@@ -794,6 +794,8 @@ export function createDesktopScenario({
           text: QUESTION,
         })
         await control.command('click', '[data-testid="wework-notifications-pending"]')
+        await control.command('waitFor', `${submit}:not(:disabled)`)
+        await control.command('scrollIntoView', submit)
         await control.command('waitFor', `${submit}:not(:disabled)`, { visible: true })
         assert.equal(await control.command('getValue', input), ANSWER)
         await captureScreenshot(control, '06b-return-to-container-with-draft.png')
@@ -959,16 +961,11 @@ export function createDesktopScenario({
         visible: true,
         timeoutMs: modelResponseTimeoutMs,
       })
-      assert.equal(
-        Number(
-          await control.command(
-            'getElementCount',
-            `${ORIGINAL} [data-testid="request-user-input-card"]`,
-            { visible: true }
-          )
-        ),
-        0
-      )
+      // The reply can render before the refreshed transcript clears the pending question.
+      await control.command('waitFor', `${ORIGINAL} [data-testid="request-user-input-card"]`, {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
       if (checkpoint === 'human-interactions') {
         const destination = new URL(JSON.parse(await control.command('snapshot', 'body')).location)
         const taskId = destination.searchParams.get('taskId')

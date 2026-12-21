@@ -45,7 +45,18 @@ describe('DeviceCard IDE menu', () => {
         />
       )
 
-      fireEvent.keyDown(screen.getByTestId('device-menu-1'), { key: 'ArrowDown' })
+      const trigger = screen.getByTestId('device-menu-1')
+      if (deviceType === 'remote') {
+        // A task update above this card moves the first item under a stationary pointer.
+        const pointer = { bubbles: true, cancelable: true, clientX: 120, clientY: 240 }
+        fireEvent(trigger, new MouseEvent('pointerdown', pointer))
+        const item = await screen.findByRole('menuitem', { name: 'ide.open' })
+        fireEvent(item, new MouseEvent('pointerup', pointer))
+        expect(window.open).not.toHaveBeenCalled()
+        expect(start).not.toHaveBeenCalled()
+      } else {
+        fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+      }
       fireEvent.click(await screen.findByRole('menuitem', { name: 'ide.open' }))
 
       expect(start).toHaveBeenCalledWith(device.device_id)

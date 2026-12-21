@@ -1,3 +1,4 @@
+import { Plus } from 'lucide-react'
 import { runnerEnvironmentError } from '../execution-environment/runnerEnvironmentError'
 import type { CollaborationTranslate } from '../i18n'
 import { BrowserIssueBoardCard } from '../issue-card/BrowserIssueBoardCard'
@@ -12,9 +13,7 @@ import {
   IssueChildrenProgress,
   collectIssueChildrenProgress,
 } from '../project-board/IssueChildrenProgress'
-import {
-  projectBoardDragItemId,
-} from '../project-board/projectBoardDnd'
+import { projectBoardDragItemId } from '../project-board/projectBoardDnd'
 import { unmatchedCreateDefaults } from '../project-board/projectBoardViews'
 import { useBrowserBoardRuntimeWork } from './useBrowserBoardRuntimeWork'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
@@ -257,11 +256,21 @@ export function ProjectBoardAdapter({
   if (personalFilter.scope !== filterScope) {
     setPersonalFilter({ scope: filterScope, enabled: null })
   }
+  const bindingsByIssue = useMemo(() => {
+    const index = new Map<string, WorkspaceTaskBinding[]>()
+    for (const binding of taskBindings) {
+      if (binding.issueId === null) continue
+      const group = index.get(binding.issueId)
+      if (group) group.push(binding)
+      else index.set(binding.issueId, [binding])
+    }
+    return index
+  }, [taskBindings])
   const myIssues = useMemo(
     () =>
       issues.filter(issue => {
         if (handlingUserId == null) return false
-        const bindings = taskBindings.filter(binding => binding.issueId === issue.id)
+        const bindings = bindingsByIssue.get(issue.id) ?? []
         const running = isIssueRunning
           ? isIssueRunning(issue, bindings)
           : bindings.some(
@@ -276,7 +285,7 @@ export function ProjectBoardAdapter({
           handlingUserId
         )
       }),
-    [issues, handlingUserId, taskBindings, isIssueRunning, runtimeWork?.work]
+    [issues, handlingUserId, bindingsByIssue, isIssueRunning, runtimeWork?.work]
   )
   const needsMyInput =
     personalFilter.scope === filterScope
@@ -382,12 +391,16 @@ export function ProjectBoardAdapter({
         ? `collaboration-board-column-sort:v2:${project.current_user_id}:${project.id}${savedViews.view ? `:view:${savedViews.view.id}` : ''}`
         : null,
   })
-  const display = project.card_display ?? {
-    show_assignee: true,
-    show_priority: true,
-    show_tags: true,
-    show_date: true,
-  }
+  const display = project.card_display
+  const issueDisplay = useMemo(
+    () => ({
+      showAssignee: display?.show_assignee ?? true,
+      showDate: display?.show_date ?? true,
+      showPriority: display?.show_priority ?? true,
+      showTags: display?.show_tags ?? true,
+    }),
+    [display?.show_assignee, display?.show_date, display?.show_priority, display?.show_tags]
+  )
   const cardLabels = {
     ...createIssueBoardCardLabels(translate),
     statuses: Object.fromEntries(statuses.map(status => [status.id, status.name])),
@@ -501,14 +514,17 @@ export function ProjectBoardAdapter({
         columns={controller.columns}
         currentParent={controller.currentParent}
         currentParentId={controller.currentParentId}
-        onDragStart={source=>{
-          controller.setActiveSourceColumnKey(source.columnKey??null)
+        onDragStart={source => {
+          controller.setActiveSourceColumnKey(source.columnKey ?? null)
           controller.setActiveDragItemId(projectBoardDragItemId(source))
         }}
-        onDragCancel={()=>controller.setActiveDragItemId(null)}
-        onDrop={drop=>{
+        onDragCancel={() => controller.setActiveDragItemId(null)}
+        onDrop={drop => {
           controller.setActiveDragItemId(null)
-          if(issues.some(issue=>issue.id===drop.activeItemId && canEditCollaborationIssue(issue)))controller.moveDroppedItem(drop)
+          if (
+            issues.some(issue => issue.id === drop.activeItemId && canEditCollaborationIssue(issue))
+          )
+            controller.moveDroppedItem(drop)
         }}
         externalGroupLabel=""
         externalGroupValues={[]}
@@ -635,10 +651,11 @@ export function ProjectBoardAdapter({
                 variant="unstyled"
                 type="button"
                 data-testid={`cloud-todo-column-add-${column.key}`}
-                className="flex min-h-11 items-center rounded-md px-2 text-xs text-text-muted hover:bg-background hover:text-text-primary md:h-6 md:min-h-0"
+                className="flex size-11 items-center justify-center rounded-md text-text-muted hover:bg-background hover:text-text-primary md:size-6"
+                aria-label={translate('todo.board_view_create_unmatched')}
                 onClick={() => onCreateUnmatchedIssue(defaults)}
               >
-                {translate('todo.board_view_create_unmatched')}
+                <Plus aria-hidden className="size-3.5" />
               </ControlButton>
             ) : null
           }
@@ -668,12 +685,6 @@ export function ProjectBoardAdapter({
           const focused =
             controller.state.focusExecutionColumns &&
             isExecutionBoardColumn(column, controller.state.groupBy)
-          const issueDisplay = {
-            showAssignee: display.show_assignee,
-            showDate: display.show_date,
-            showPriority: display.show_priority,
-            showTags: display.show_tags,
-          }
           const metadata = renderMilestoneMetadata(issue)
           const cardProps = {
             metadata,
@@ -725,14 +736,18 @@ export function ProjectBoardAdapter({
               onOpen: cardProps.onOpen,
               onDelete: cardProps.onArchive,
               previewDisabled,
-              taskBindings: taskBindings.filter(binding => binding.issueId === issue.id),
+              taskBindings: bindingsByIssue.get(issue.id) ?? [],
             })
           ) : runtime ? (
             <BrowserIssueBoardCard
               {...cardProps}
               runtime={runtime}
               work={runtimeWork?.work ?? null}
-              taskBindings={taskBindings.filter(binding => binding.issueId === issue.id)}
+              taskBindings={(bindingsByIssue.get(issue.id) ?? []).filter(
+                binding =>
+                  project.project_store !== 'backend' ||
+                  (binding.taskUserId > 0 && binding.taskUserId === project.current_user_id)
+              )}
               focused={focused}
               previewDisabled={previewDisabled}
               childrenAction={childrenAction}
@@ -742,7 +757,6 @@ export function ProjectBoardAdapter({
           )
         }}
         renderSkeleton={() => null}
-        rootLabel="Issue"
         rootUnitLabel={translate(
           layerCount === 1 ? 'todo.board_issue_unit_one' : 'todo.board_issue_unit'
         )}

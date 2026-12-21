@@ -1,3 +1,4 @@
+import { normalizeRuntimeProviderId } from '@/providers'
 import type { Milestone, MilestoneInput } from '@wegent/collaboration'
 import type { IssueAttachmentContext } from '@wegent/collaboration'
 import type { IssueAssignmentReceipt } from '@/api/deliveries'
@@ -8,6 +9,7 @@ import type {
   AgentExecutionPolicy,
   AgentModelPolicy,
   RunnerEnvironment,
+  RunnerModelIdentity,
 } from '@wegent/collaboration'
 import {
   createProjectTaskTrackingSingleFlight,
@@ -58,7 +60,8 @@ function localTaskUpdate(
 type LocalRequest = <T>(
   method: string,
   params?: Record<string, unknown>,
-  deviceId?: string
+  deviceId?: string,
+  options?: import('../dsh/executorTransport').DshExecutorRequestOptions
 ) => Promise<T>
 
 export interface LocalAssignmentExecutionPayloadInput {
@@ -153,12 +156,13 @@ export interface LocalProjectChatAgent {
   name: string
   displayName: string
   namespace: string
-  runtime: 'codex' | 'claude_code'
+  runtime: RunnerModelIdentity['runtime']
   model: string | null
   modelType: ModelType | null
   modelNamespace: string
   allowedModels?: LocalProjectChatAgentModel[]
   capabilityDescription: string
+  category: string
   capabilityMode: 'follow_device' | 'manual'
   systemPrompt: string
   additionalSkills: UnifiedAgentSkillRef[]
@@ -191,12 +195,13 @@ export interface LocalProjectChatAgentCreateInput {
   name: string
   displayName?: string
   namespace?: string
-  runtime: 'codex' | 'claude_code'
+  runtime: LocalProjectChatAgent['runtime']
   model?: string | null
   modelType?: ModelType | null
   modelNamespace?: string
   allowedModels?: LocalProjectChatAgentModel[]
   capabilityDescription?: string
+  category?: string
   capabilityMode?: LocalProjectChatAgent['capabilityMode']
   systemPrompt?: string
   additionalSkills?: UnifiedAgentSkillRef[]
@@ -313,6 +318,8 @@ function localProject(record: LocalLoopItemRecord): CloudProject {
       !Array.isArray(record.metadata.workflow_definition)
         ? (record.metadata.workflow_definition as CloudProject['workflow_definition'])
         : undefined,
+    leader_agent_id:
+      typeof record.metadata.leader_agent_id === 'string' ? record.metadata.leader_agent_id : null,
     collaboration_groups: Array.isArray(record.metadata.collaboration_groups)
       ? (record.metadata.collaboration_groups as NonNullable<CloudProject['collaboration_groups']>)
       : [],
@@ -481,6 +488,7 @@ type LocalAgentRecord = Record<string, unknown> & {
   model_namespace?: string
   allowed_models?: LocalProjectChatAgentModel[]
   capability_description?: string
+  category?: string
   capability_mode?: 'follow_device' | 'manual'
   system_prompt?: string
   additional_skills?: UnifiedAgentSkillRef[]
@@ -516,7 +524,7 @@ export function projectChatAgentFromRecord(record: LocalAgentRecord): LocalProje
     name: record.name ?? 'AI',
     displayName: record.display_name ?? record.name ?? 'AI',
     namespace: record.namespace ?? 'default',
-    runtime: record.runtime === 'claude_code' ? 'claude_code' : 'codex',
+    runtime: normalizeRuntimeProviderId(record.runtime),
     executionPolicy: record.execution_policy,
     modelPolicy: record.model_policy,
     model: record.model ?? null,
@@ -540,6 +548,7 @@ export function projectChatAgentFromRecord(record: LocalAgentRecord): LocalProje
           ]
         : [],
     capabilityDescription: record.capability_description ?? '',
+    category: record.category || 'other',
     capabilityMode:
       record.capability_mode === 'manual'
         ? 'manual'
@@ -588,7 +597,7 @@ export function createLocalProjectChatAgentApi(
   listNativeModels: (
     environment: RunnerEnvironment,
     projectId?: string
-  ) => Promise<Pick<RunnerEnvironment, 'models' | 'catalog_error'>> = async () => {
+  ) => Promise<Pick<RunnerEnvironment, 'models' | 'catalog_error' | 'runtimes'>> = async () => {
     throw new Error('Native model catalog is unavailable')
   }
 ) {
@@ -604,6 +613,7 @@ export function createLocalProjectChatAgentApi(
     model_namespace: input.modelNamespace ?? 'default',
     allowed_models: input.allowedModels ?? [],
     capability_description: input.capabilityDescription ?? '',
+    category: input.category,
     capability_mode: input.capabilityMode ?? 'follow_device',
     system_prompt: input.systemPrompt ?? '',
     additional_skills: input.additionalSkills ?? [],
@@ -621,6 +631,12 @@ export function createLocalProjectChatAgentApi(
   const cache = createRequestCache()
   return {
     listRunnerEnvironments,
+    async listAvailableRuntimes() {
+      const { runtimes } = await request<{
+        runtimes: NonNullable<RunnerEnvironment['runtimes']>
+      }>('runtime.runner.catalog', { runtimesOnly: true })
+      return runtimes
+    },
     listEnvironments: (projectId?: string) =>
       cache.get(`environments:${projectId ?? ''}`, () => listEnvironments(projectId)),
     listNativeModels: (environment: RunnerEnvironment, projectId?: string) =>
@@ -671,32 +687,9 @@ export function createLocalProjectChatAgentApi(
     async update(
       projectId: string,
       agentId: string,
-      input: {
+      input: Partial<LocalProjectChatAgentCreateInput> & {
         version: number
-        executionPolicy?: AgentExecutionPolicy
-        modelPolicy?: AgentModelPolicy
-        runtime?: 'codex' | 'claude_code'
-        name?: string
-        displayName?: string
-        namespace?: string
-        model?: string | null
-        modelType?: ModelType | null
-        modelNamespace?: string
-        allowedModels?: LocalProjectChatAgentModel[]
-        capabilityDescription?: string
-        capabilityMode?: LocalProjectChatAgent['capabilityMode']
-        systemPrompt?: string
-        additionalSkills?: UnifiedAgentSkillRef[]
-        mcpServers?: Record<string, unknown>
-        status?: 'active' | 'archived'
-        visibility?: LocalProjectChatAgent['visibility']
-        executionEnvironment?: LocalProjectChatAgent['executionEnvironment']
-        executionMode?: LocalProjectChatAgent['executionMode']
-        executionDeviceId?: string | null
-        localProjectId?: number | null
-        maxConcurrentExecutions?: number
-        workspacePolicy?: LocalProjectChatAgent['workspacePolicy']
-        plugins?: RuntimeProjectPluginRef[]
+        status?: LocalProjectChatAgent['status']
       }
     ): Promise<LocalProjectChatAgent> {
       const record = await request<LocalAgentRecord>('chat_agents.update', {
@@ -715,6 +708,7 @@ export function createLocalProjectChatAgentApi(
           model_namespace: input.modelNamespace,
           allowed_models: input.allowedModels,
           capability_description: input.capabilityDescription,
+          category: input.category,
           capability_mode: input.capabilityMode,
           system_prompt: input.systemPrompt,
           additional_skills: input.additionalSkills,
@@ -749,14 +743,22 @@ export function createLocalProjectChatAgentApi(
   }
 }
 
+interface LocalExecutionListOptions {
+  agent_id?: string
+  status?: string
+  include_terminal?: boolean
+  loop_item_id?: string
+}
+
 export function createLocalLoopItemExecutionApi(request: LocalRequest) {
   return {
     async list(
       projectId: string,
-      options: { agent_id?: string; status?: string; include_terminal?: boolean } = {}
+      options: LocalExecutionListOptions = {}
     ): Promise<LocalLoopItemExecution[]> {
       return request<LocalLoopItemExecution[]>('executions.list', {
         project_id: projectId,
+        ...(options.loop_item_id ? { loop_item_id: options.loop_item_id } : {}),
         agent_id: options.agent_id ?? null,
         status: options.status ?? null,
         include_terminal: options.include_terminal ?? false,
@@ -853,6 +855,22 @@ export function createLocalLoopItemExecutionApi(request: LocalRequest) {
       })
     },
   }
+}
+
+export async function localCommentContext(
+  request: LocalRequest,
+  projectId: string,
+  taskId: string,
+  agentId: string
+) {
+  const record = await request<
+    LocalLoopItemRecord & { comment_model?: RunnerSelection['model'] | null }
+  >('todos.get', {
+    project_id: projectId,
+    task_id: taskId,
+    comment_agent_id: agentId,
+  })
+  return { task: localTask(record), model: record.comment_model }
 }
 
 function localTask(record: LocalLoopItemRecord, project?: CloudProject): CloudLoopItem {
@@ -997,10 +1015,16 @@ export function createLocalDeliveryApi(
   request: LocalRequest,
   options: LocalDeliveryApiOptions = {}
 ): LocalProjectSpaceApi {
+  const executions = createLocalLoopItemExecutionApi(request)
   const taskProjects = new Map<string, CloudProjectId>()
   const trackProjectTaskOnce = createProjectTaskTrackingSingleFlight()
   const myWorkListeners = new Set<() => void>()
-  const notifyMyWorkChanged = () => myWorkListeners.forEach(listener => listener())
+  const batches = new WeakMap<AbortSignal, { dirty: boolean }>()
+  const notifyMyWorkChanged = (signal?: AbortSignal) => {
+    const batch = signal && batches.get(signal)
+    if (batch) batch.dirty = true
+    else myWorkListeners.forEach(listener => listener())
+  }
   let cachedProjectRecords: LocalLoopItemRecord[] | null = null
   let projectCatalogGeneration = 0
   let projectRecordsRequest: {
@@ -1033,22 +1057,30 @@ export function createLocalDeliveryApi(
     for (const record of records) taskProjects.set(record.id, projectId)
   }
 
-  async function resolveProjectId(itemId: string): Promise<CloudProjectId> {
+  async function resolveProjectId(itemId: string, signal?: AbortSignal): Promise<CloudProjectId> {
+    signal?.throwIfAborted()
     const known = taskProjects.get(itemId)
     if (known) return known
     const projectRecords = await loadProjectRecords()
+    signal?.throwIfAborted()
     const projects = projectRecords.map(localProject)
     const prefixMatches = projects.filter(project => itemId.startsWith(`${project.project_key}-`))
     if (prefixMatches.length === 1) return prefixMatches[0].id
     for (const project of projects) {
       try {
-        const record = await request<LocalLoopItemRecord>('todos.get', {
-          project_id: project.id,
-          task_id: itemId,
-        })
+        const record = await request<LocalLoopItemRecord>(
+          'todos.get',
+          {
+            project_id: project.id,
+            task_id: itemId,
+          },
+          undefined,
+          { signal }
+        )
         taskProjects.set(record.id, project.id)
         return project.id
       } catch {
+        signal?.throwIfAborted()
         // Read-only probing is safe when legacy projects reuse a project key.
       }
     }
@@ -1059,7 +1091,8 @@ export function createLocalDeliveryApi(
     projectId: CloudProjectId,
     itemId: string,
     data: Record<string, unknown> & { version: number },
-    runnerSelection?: RunnerSelection
+    runnerSelection?: RunnerSelection,
+    signal?: AbortSignal
   ) {
     let todo = localTaskUpdate(data)
     if (!data.redeliver) delete todo.notify_assignee
@@ -1095,17 +1128,33 @@ export function createLocalDeliveryApi(
       })
       if (executionPayload) todo = { ...todo, execution_payload: executionPayload }
     }
-    const record = await request<LocalLoopItemRecord>('todos.update', {
-      project_id: projectId,
-      task_id: itemId,
-      todo,
-    })
+    const record = await request<LocalLoopItemRecord>(
+      'todos.update',
+      {
+        project_id: projectId,
+        task_id: itemId,
+        todo,
+      },
+      undefined,
+      { signal }
+    )
     taskProjects.set(record.id, projectId)
-    notifyMyWorkChanged()
+    notifyMyWorkChanged(signal)
     return localTask(record)
   }
 
   const api = {
+    async batchMyWorkChanges<T>(signal: AbortSignal, run: () => Promise<T>) {
+      if (batches.has(signal)) return run()
+      const batch = { dirty: false }
+      batches.set(signal, batch)
+      try {
+        return await run()
+      } finally {
+        batches.delete(signal)
+        if (batch.dirty) notifyMyWorkChanged()
+      }
+    },
     subscribeMyWorkChanges(listener: () => void) {
       myWorkListeners.add(listener)
       return () => {
@@ -1149,6 +1198,18 @@ export function createLocalDeliveryApi(
           .map(localProject),
       }
     },
+    async getCloudProject(projectId: CloudProjectId, signal?: AbortSignal) {
+      const project = await request<LocalLoopItemRecord>(
+        'projects.get',
+        { project_id: projectId },
+        undefined,
+        { signal }
+      )
+      if (project.metadata.project_store === 'backend') {
+        throw new Error('Project was not found')
+      }
+      return localProject(project)
+    },
     async createCloudProject(data: {
       project_key?: string
       name: string
@@ -1178,19 +1239,6 @@ export function createLocalDeliveryApi(
       invalidateProjectRecords()
       return localProject(record)
     },
-    async importLocalCodeProject(data: {
-      runtimeProjectKey: string
-      name: string
-      roots: string[]
-    }) {
-      const record = await request<LocalLoopItemRecord>('projects.import_code_project', {
-        project_key: data.runtimeProjectKey,
-        name: data.name,
-        roots: data.roots,
-      })
-      invalidateProjectRecords()
-      return localProject(record)
-    },
     async updateCloudProject(
       projectId: CloudProjectId,
       data: {
@@ -1203,6 +1251,7 @@ export function createLocalDeliveryApi(
         card_display?: CloudProject['card_display']
         pull_request_automation?: CloudProject['pull_request_automation']
         workflow_definition?: CloudProject['workflow_definition']
+        leader_agent_id?: string | null
         collaboration_groups?: CloudProject['collaboration_groups']
         automatic_processing_rules?: CloudProject['automatic_processing_rules']
         execution_environment?: CloudProject['execution_environment']
@@ -1352,14 +1401,9 @@ export function createLocalDeliveryApi(
     },
     async listLoopItemExecutions(
       projectId: CloudProjectId,
-      options: { agent_id?: string; status?: string; include_terminal?: boolean } = {}
+      options: LocalExecutionListOptions = {}
     ): Promise<{ items: CloudLoopItemExecution[] }> {
-      const records = await request<LocalLoopItemExecution[]>('executions.list', {
-        project_id: String(projectId),
-        agent_id: options.agent_id ?? null,
-        status: options.status ?? null,
-        include_terminal: options.include_terminal ?? false,
-      })
+      const records = await executions.list(String(projectId), options)
       return {
         items: records.map(record => ({
           ...record,
@@ -1370,12 +1414,17 @@ export function createLocalDeliveryApi(
         })),
       }
     },
-    async getLoopItem(itemId: string) {
-      const projectId = await resolveProjectId(itemId)
-      const record = await request<LocalLoopItemRecord>('todos.get', {
-        project_id: projectId,
-        task_id: itemId,
-      })
+    async getLoopItem(itemId: string, knownProjectId?: CloudProjectId, signal?: AbortSignal) {
+      const projectId = knownProjectId ?? (await resolveProjectId(itemId, signal))
+      const record = await request<LocalLoopItemRecord>(
+        'todos.get',
+        {
+          project_id: projectId,
+          task_id: itemId,
+        },
+        undefined,
+        { signal }
+      )
       taskProjects.set(record.id, projectId)
       return localTask(record)
     },
@@ -1414,12 +1463,14 @@ export function createLocalDeliveryApi(
         local_project_id?: number | null
         local_project_name?: string | null
         automation_rule_id?: string | null
+        assignment_pending?: boolean
         assignee_user_id?: number | null
         assignee_group_id?: string | null
         assignee_agent_id?: string | null
         notify_assignee?: boolean
         personal_task?: boolean
-      }
+      },
+      signal?: AbortSignal
     ) {
       const localProjectLabel =
         data.local_project_id && data.local_project_name
@@ -1430,37 +1481,47 @@ export function createLocalDeliveryApi(
               }),
             ]
           : []
-      const record = await request<LocalLoopItemRecord>('todos.create', {
-        project_id: projectId,
-        todo: {
-          request_id: data.request_id,
-          milestone_id: data.milestone_id,
-          title: data.title,
-          ...(data.personal_task !== undefined ? { personal_task: data.personal_task } : {}),
-          description: data.description ?? '',
-          status: data.status ?? 'inbox',
-          priority: data.priority ?? 'none',
-          ...(data.start_at !== undefined ? { start_at: data.start_at } : {}),
-          ...(data.due_at !== undefined ? { due_at: data.due_at } : {}),
-          parent_id: data.parent_id ?? null,
-          tags: [...(data.tags ?? []), ...localProjectLabel],
-          ...(data.assignee_user_id !== undefined
-            ? { assignee_user_id: data.assignee_user_id }
-            : {}),
-          ...(data.assignee_group_id !== undefined
-            ? { assignee_group_id: data.assignee_group_id }
-            : {}),
-          ...(data.assignee_agent_id !== undefined
-            ? { assignee_agent_id: data.assignee_agent_id }
-            : {}),
+      const record = await request<LocalLoopItemRecord>(
+        'todos.create',
+        {
+          project_id: projectId,
+          todo: {
+            request_id: data.request_id,
+            milestone_id: data.milestone_id,
+            title: data.title,
+            ...(data.personal_task !== undefined ? { personal_task: data.personal_task } : {}),
+            ...(data.assignment_pending ? { assignment_pending: true } : {}),
+            description: data.description ?? '',
+            status: data.status ?? 'inbox',
+            priority: data.priority ?? 'none',
+            ...(data.start_at !== undefined ? { start_at: data.start_at } : {}),
+            ...(data.due_at !== undefined ? { due_at: data.due_at } : {}),
+            parent_id: data.parent_id ?? null,
+            tags: [...(data.tags ?? []), ...localProjectLabel],
+            ...(data.assignee_user_id !== undefined
+              ? { assignee_user_id: data.assignee_user_id }
+              : {}),
+            ...(data.assignee_group_id !== undefined
+              ? { assignee_group_id: data.assignee_group_id }
+              : {}),
+            ...(data.assignee_agent_id !== undefined
+              ? { assignee_agent_id: data.assignee_agent_id }
+              : {}),
+          },
         },
-      })
+        undefined,
+        { signal }
+      )
       taskProjects.set(record.id, projectId)
-      notifyMyWorkChanged()
+      notifyMyWorkChanged(signal)
       return localTask(record)
     },
-    async updateLoopItem(itemId: string, data: Record<string, unknown> & { version: number }) {
-      return updateTask(await resolveProjectId(itemId), itemId, data)
+    async updateLoopItem(
+      itemId: string,
+      data: Record<string, unknown> & { version: number },
+      signal?: AbortSignal
+    ) {
+      return updateTask(await resolveProjectId(itemId, signal), itemId, data, undefined, signal)
     },
     async assignLoopItem(
       projectId: CloudProjectId,

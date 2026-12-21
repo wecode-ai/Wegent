@@ -1,7 +1,8 @@
-import { useCallback } from 'react'
+import { useCallback, type ReactNode } from 'react'
 import { ModelSelector as SharedModelSelector } from '@wegent/collaboration/controls/ModelSelector'
 import type { ModelSelectorProps } from '@wegent/collaboration/controls/model-selector-types'
 import { useTranslation } from '@/hooks/useTranslation'
+import { usePersistentModeEnabled } from '@/features/app-preferences/useAppPreferencesState'
 import { useConfiguredKeybinding } from '@/hooks/useConfiguredKeybinding'
 import { setEmbeddedBrowserOcclusion } from '@/lib/embedded-browser'
 import { useIsMobile } from '@/hooks/useIsMobile'
@@ -53,9 +54,13 @@ function subscribeDesktopViewportRightBoundary(
   }
 }
 
-export function ModelSelector(props: ModelSelectorProps) {
+export function ModelSelector({
+  emptyState,
+  ...props
+}: ModelSelectorProps & { emptyState?: ReactNode }) {
   const { t } = useTranslation('common')
   const isMobile = useIsMobile()
+  const persistentModeEnabled = usePersistentModeEnabled()
   const shortcut = useConfiguredKeybinding(TOGGLE_MODEL_SELECTOR_COMMAND)
   const reportFlyout = useCallback((open: boolean) => {
     setEmbeddedBrowserOcclusion('model-selector-flyout', open)
@@ -65,8 +70,11 @@ export function ModelSelector(props: ModelSelectorProps) {
       {...props}
       translate={(key, fallback, options) => t(key, fallback ?? key, options)}
       isMobile={isMobile}
+      persistentModeEnabled={persistentModeEnabled}
       shortcut={shortcut}
-      onOpenModelSettings={() => navigateTo('/settings/personal/models')}
+      {...(emptyState === undefined
+        ? { onOpenModelSettings: () => navigateTo('/settings/personal/models') }
+        : { emptyState })}
       onOpenCloudConnections={() => navigateTo('/settings/connections')}
       onFlyoutOpenChange={reportFlyout}
       getViewportRightBoundary={getDesktopViewportRightBoundary}

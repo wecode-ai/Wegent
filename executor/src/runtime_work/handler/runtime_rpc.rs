@@ -27,19 +27,31 @@ pub(super) fn bind_compiled_continuation(
     request.insert(
         COMPILED_CONTINUATION_ACCOUNT.into(),
         json!({
-            "controlUserId": user, "controlBackendUrl": connection.backend_url, "taskId": task,
+            "controlUserId": user, "taskId": task,
         }),
     );
     Ok(())
 }
 
-fn desktop_personal_create(payload: &Value) -> bool {
-    ["origin", "runtimeHandle", "runtime_handle"]
-        .iter()
-        .all(|key| {
-            let value = &payload[*key];
-            value.is_null() || value.as_object().is_some_and(|value| value.is_empty())
-        })
+pub(super) fn desktop_personal_create(
+    payload: &Value,
+    request: &ExecutionRequest,
+    device_id: &str,
+) -> bool {
+    // Hybrid desktop requests carry the local routing ID even for unbound chats.
+    let local_handle = |value: &Value| {
+        value.is_null()
+            || value.as_object().is_some_and(|handle| {
+                handle.is_empty()
+                    || (handle.len() == 1
+                        && !device_id.is_empty()
+                        && value["executionDeviceId"] == device_id)
+            })
+    };
+    let origin = &payload["origin"];
+    (origin.is_null() || origin.as_object().is_some_and(|value| value.is_empty()))
+        && local_handle(&payload["runtimeHandle"])
+        && local_handle(&payload["runtime_handle"])
         && [
             "wegentTeamId",
             "wegent_team_id",
@@ -59,21 +71,36 @@ fn desktop_personal_create(payload: &Value) -> bool {
             "resourceEventKeys",
         ]
         .iter()
-        .all(|key| payload[*key].is_null())
+        .all(|key| payload[*key].is_null() && request.extra.get(*key).is_none_or(Value::is_null))
         && payload["automaticStandIn"] != true
-        && execution_request(payload).is_some_and(|request| {
-            turns::personal_runtime_scope(&request, payload)
-                && request.runtime_project_key.is_none()
-                && !request.project_group_execution()
-                && !crate::workbench_control::restricted_request(&request)
-        })
+        && !super::automatic_turns::is_automatic_input(request)
+        && turns::personal_runtime_scope(request, payload)
+        && request.runtime_project_key.is_none()
+        && crate::workbench_control::direct_configuration_request(request)
 }
 
 #[cfg(test)]
 #[test]
 fn desktop_personal_create_requires_an_unbound_ordinary_request() {
     let ordinary = json!({"executionRequest":{"user_id":7}});
-    assert!(desktop_personal_create(&ordinary));
+    let eligible = |payload: &Value| {
+        desktop_personal_create(
+            payload,
+            &execution_request(payload).unwrap(),
+            "local-device",
+        )
+    };
+    assert!(eligible(&ordinary));
+    let mut local = ordinary.clone();
+    local["runtimeHandle"] = json!({"executionDeviceId":"local-device"});
+    assert!(eligible(&local));
+    assert!(!desktop_personal_create(
+        &local,
+        &execution_request(&local).unwrap(),
+        "other-device"
+    ));
+    local["runtimeHandle"]["wegentTeam"] = json!({"id":42});
+    assert!(!eligible(&local));
     for (field, value) in [
         ("wegentTeamId", json!(42)),
         ("projectSpace", json!({"itemId":"issue"})),
@@ -86,15 +113,29 @@ fn desktop_personal_create_requires_an_unbound_ordinary_request() {
     ] {
         let mut bound = ordinary.clone();
         bound[field] = value;
-        assert!(!desktop_personal_create(&bound), "{field}");
+        assert!(!eligible(&bound), "{field}");
     }
     let mut project_workspace = ordinary.clone();
     project_workspace["projectId"] = json!(42);
     project_workspace["deviceWorkspaceId"] = json!(17);
-    assert!(!desktop_personal_create(&project_workspace));
+    assert!(!eligible(&project_workspace));
+    for field in ["executionRequest", "execution_request"] {
+        for binding in [
+            json!({"wegentTeam":{"id":42}}),
+            json!({"task_data":{"project_group_execution":true}}),
+            json!({"automation_info":{"id":"scheduled"}}),
+            json!({"standInAutomatic":true}),
+            json!({"resource_event_keys":["event"]}),
+            json!({"project_space":{"itemId":"issue"}}),
+        ] {
+            let mut bound = json!({});
+            bound[field] = binding;
+            assert!(!eligible(&bound), "{bound}");
+        }
+    }
     let mut role = ordinary;
     role["executionRequest"]["origin"] = json!({"type":"stand_in_task"});
-    assert!(!desktop_personal_create(&role));
+    assert!(!eligible(&role));
 }
 
 fn bind_personal_runtime_token(payload: &mut Value, token: &str) {
@@ -110,8 +151,112 @@ fn bind_personal_runtime_token(payload: &mut Value, token: &str) {
 }
 
 impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
+    fn runtime_event_addresses_are_public(&self, addresses: &[Option<&str>]) -> bool {
+        self.store.public_runtime_addresses(addresses)
+    }
+
+    fn send_personal_scoped(
+        &self,
+        payload: Value,
+    ) -> wegent_execution_contracts::ipc::BoxFuture<'_, Result<Value, AppIpcError>> {
+        Box::pin(self.send_portable_continuation(payload))
+    }
+
+    fn sync_account_scope(&self, payload: Value) -> Result<Value, AppIpcError> {
+        self.update_portable_scope(payload)
+    }
+
+    fn capture_portable_send_scope(&self, payload: &Value) -> Option<String> {
+        let scope = super::transcript_sync::require_sync_account_scope(payload).ok()?;
+        self.set_portable_scope(Some(scope))
+    }
+
+    fn capture_native_restore_scope(&self, payload: &Value) -> Option<String> {
+        let scope = super::transcript_sync::require_sync_account_scope(payload).ok()?;
+        let current = self.portable_scope.lock().ok()?;
+        let (account, generation) = current.as_ref()?;
+        (account == scope).then(|| generation.clone())
+    }
+
+    fn restore_native_account_archive(
+        &self,
+        payload: Value,
+        generation: String,
+    ) -> wegent_execution_contracts::ipc::BoxFuture<'_, Result<Value, AppIpcError>> {
+        Box::pin(async move {
+            let binding = self
+                .restore_account_native_transcript(payload, &generation)
+                .await?;
+            Ok(json!({
+                "taskId": binding.task_id,
+                "threadId": binding.thread_id,
+                "transcriptId": binding.transcript_id,
+                "sequence": binding.sequence,
+            }))
+        })
+    }
+
+    fn clear_sync_account_scope(&self) {
+        self.set_portable_scope(None);
+    }
+
+    fn scoped_portable_feed(&self, payload: Value) -> Result<Value, AppIpcError> {
+        self.read_scoped_portable_feed(payload)
+    }
+
+    fn respond_personal_scoped_approval(&self, payload: Value) -> Result<Value, AppIpcError> {
+        self.respond_scoped_personal_approval(payload)
+    }
+
+    fn create_personal_scoped_task(
+        &self,
+        payload: Value,
+    ) -> wegent_execution_contracts::ipc::BoxFuture<'_, Result<Value, AppIpcError>> {
+        Box::pin(self.create_scoped_personal_task(payload))
+    }
+
+    fn codex_runtime_readiness(
+        &self,
+    ) -> wegent_execution_contracts::ipc::BoxFuture<
+        '_,
+        Option<wegent_execution_contracts::ipc::CodexRuntimeReadiness>,
+    > {
+        Box::pin(async {
+            let binary_available = self.codex_app_server.binary_available().await;
+            Some(wegent_execution_contracts::ipc::CodexRuntimeReadiness {
+                binary_available,
+                account_usage_ready: binary_available
+                    && !self.startup_recovery_deferred.load(Ordering::Acquire),
+            })
+        })
+    }
+
+    fn bind_device_role_relay(
+        &self,
+        backend: String,
+        relay: std::sync::Weak<wegent_execution_contracts::ipc::DeviceRoleRelay>,
+    ) {
+        *self
+            .device_role_relay
+            .lock()
+            .expect("device role relay lock") =
+            Some(crate::runtime_work::reader::DeviceRoleConnection { backend, relay });
+    }
+
     fn backend_connection_changed(&self) {
         self.quota_wake.notify_one();
+    }
+
+    fn backend_device_registered(&self) {
+        // Serialize with admission so registration cannot miss a newly parked turn.
+        let waiting = self
+            .turn_scheduler
+            .lock()
+            .expect("turn scheduler poisoned")
+            .take_device_registration_wait();
+        if waiting {
+            self.quota_wake.notify_one();
+        }
     }
 
     fn handle_socket_role_result_ready(
@@ -144,18 +289,57 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         session: String,
         subtask: Option<String>,
         remember: bool,
+        reject_queued: bool,
         suspended: wegent_execution_contracts::ipc::CancelSuspendedTurn,
-    ) -> wegent_execution_contracts::ipc::BoxFuture<'a, bool> {
-        Box::pin(self.stop_platform_turn(session, subtask, remember, suspended))
+    ) -> wegent_execution_contracts::ipc::BoxFuture<
+        'a,
+        wegent_execution_contracts::ipc::PlatformStopResult,
+    > {
+        use wegent_execution_contracts::ipc::PlatformStopResult;
+        Box::pin(async move {
+            let operation = self.turn_queue_operation.lock().await;
+            if reject_queued
+                && self
+                    .turn_scheduler
+                    .lock()
+                    .expect("turn scheduler poisoned")
+                    .has_queued_platform_task(&session)
+            {
+                return PlatformStopResult::Queued;
+            }
+            if !self
+                .stop_platform_turn_locked(session.clone(), subtask, remember, suspended, operation)
+                .await
+            {
+                return PlatformStopResult::Failed;
+            }
+            if remember {
+                return PlatformStopResult::Closed;
+            }
+            let scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
+            if !scheduler
+                .platform_turns
+                .range((session.clone(), String::new())..)
+                .next()
+                .is_some_and(|((task, _), _)| task == &session)
+                && !scheduler.has_queued_platform_task(&session)
+            {
+                PlatformStopResult::Closed
+            } else {
+                PlatformStopResult::Failed
+            }
+        })
     }
 
     fn connection_service_owner<'a>(
         &'a self,
     ) -> Pin<Box<dyn Future<Output = Result<i64, AppIpcError>> + Send + 'a>> {
         Box::pin(async {
-            let initialization = self.task_send_gate("stand-in-owner:connection");
-            let _initializing = initialization.lock().await;
-            self.initialize_connection_service_owner().await
+            let initializing = self.connection_owner_initialization.lock().await;
+            let owner = self.initialize_connection_service_owner().await?;
+            drop(initializing);
+            self.restore_project_programs(owner);
+            Ok(owner)
         })
     }
 
@@ -176,6 +360,8 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
             method,
             payload,
             grant,
+            false,
+            || self.managed_connection_scope(),
         ))
     }
 
@@ -188,18 +374,14 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         Box::pin(self.personal_coordination_rpc(owner, method, payload))
     }
 
-    fn bound_task_status_device_id(&self) -> Option<&str> {
-        Some(&self.device_id)
-    }
-
-    fn observe_bound_task_statuses<'a>(
+    fn reconcile_new_task_binding<'a>(
         &'a self,
-        bound_ids: &'a HashSet<String>,
-    ) -> wegent_execution_contracts::ipc::BoxFuture<
-        'a,
-        Vec<wegent_execution_contracts::ipc::BoundTaskStatus>,
-    > {
-        Box::pin(self.collect_bound_task_statuses(bound_ids))
+        device_id: &'a str,
+        task_id: &'a str,
+    ) -> wegent_execution_contracts::ipc::BoxFuture<'a, ()> {
+        Box::pin(RuntimeWorkRpcHandler::reconcile_new_task_binding(
+            self, device_id, task_id,
+        ))
     }
 
     fn handle_runtime_rpc<'a>(
@@ -224,6 +406,27 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         Result<wegent_execution_contracts::ipc::AppIpcRuntimeResult, AppIpcError>,
     > {
         Box::pin(async move { self.list_tasks_for_app_ipc(&payload).await })
+    }
+
+    fn handle_socket_codex_auth(
+        &self,
+        data: Value,
+        commit: wegent_execution_contracts::ipc::SocketCommit,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + '_>> {
+        Box::pin(async move {
+            let auth = data["savedCodexAuth"].as_str().ok_or_else(|| {
+                AppIpcError::new("permission_denied", "Saved credentials required")
+            })?;
+            if data["payload"]["userId"].as_i64()
+                != Some(self.resolve_or_initialize_runtime_owner().await?)
+            {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "Connected account changed",
+                ));
+            }
+            self.replace_codex_auth(auth, commit).await
+        })
     }
 
     fn handle_socket_runtime_rpc<'a>(
@@ -278,7 +481,7 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
 impl RuntimeWorkRpcHandler {
     fn handle_runtime_rpc_from<'a>(
         &'a self,
-        data: Value,
+        mut data: Value,
         socket: Option<(
             String,
             wegent_execution_contracts::ipc::SocketConnectionBinding,
@@ -289,8 +492,8 @@ impl RuntimeWorkRpcHandler {
             let method = string_field(&data, "method")
                 .ok_or_else(|| AppIpcError::new("bad_request", "method is required"))?;
             let mut payload = data
-                .get("payload")
-                .cloned()
+                .get_mut("payload")
+                .map(Value::take)
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
             for field in ["executionRequest", "execution_request"] {
@@ -298,6 +501,19 @@ impl RuntimeWorkRpcHandler {
                     request.remove(COMPILED_CONTINUATION_ACCOUNT);
                     request.remove(RESTORED_TURN_MARKER);
                 }
+            }
+            if method == "runtime.tasks.project_snapshot" {
+                if data["appTaskAccessScope"] != "project-session" {
+                    return Err(AppIpcError::new(
+                        "permission_denied",
+                        "A verified project-session route is required",
+                    ));
+                }
+                return self.project_task_snapshot(&payload);
+            }
+            if method == "runtime.tasks.reconcile" {
+                self.verify_runtime_user(&payload).await?;
+                return self.reconcile_task_outcomes(&payload);
             }
             if matches!(
                 method.as_str(),
@@ -362,24 +578,37 @@ impl RuntimeWorkRpcHandler {
                     )
                 };
                 let owner = owner.ok_or_else(denied)?;
-                let mut connection = self.require_runtime_connection()?;
-                let connected_owner = if connection.authenticated_user_id.is_none() {
-                    let initialization = self.task_send_gate("stand-in-owner:connection");
-                    let _initializing = initialization.lock().await;
-                    connection = self.require_runtime_connection()?;
-                    if connection.authenticated_user_id.is_none() {
-                        self.initialize_connection_service_owner().await?
-                    } else {
-                        self.connected_runtime_user(&connection).await?
-                    }
-                } else {
-                    self.connected_runtime_user(&connection).await?
-                };
+                let connected_owner = self.resolve_or_initialize_runtime_owner().await?;
                 if owner != connected_owner {
                     return Err(denied());
                 }
                 match method.as_str() {
-                    "runtime.stand_in.device_identity" => {}
+                    method
+                        if crate::runtime_work::remote_task_access::stand_in_calendar_method(
+                            method,
+                        ) =>
+                    {
+                        let mut scoped = self.clone();
+                        scoped.automation_store =
+                            self.automation_store.for_assistant_calendar(owner);
+                        return scoped.dispatch_method(method, payload).await;
+                    }
+                    method
+                        if crate::runtime_work::remote_task_access::stand_in_device_method(
+                            method,
+                        ) =>
+                    {
+                        if payload
+                            .get("userId")
+                            .is_some_and(|id| id.as_i64() != Some(owner))
+                            || (method.starts_with("runtime.local_connector_auth.")
+                                && !crate::runtime_work::local_connector_auth::is_native_git_target(
+                                    &payload,
+                                ))
+                        {
+                            return Err(denied());
+                        }
+                    }
                     "runtime.tasks.get" => {
                         let task_id = payload["taskId"].as_str().ok_or_else(denied)?;
                         if !task_id.starts_with(&format!("stand-in-chat-{owner}-")) {
@@ -511,7 +740,7 @@ impl RuntimeWorkRpcHandler {
                 "runtime.tasks.create" | "runtime.tasks.create_from_intent"
             );
             let actor = data.get("personalRuntimeContinuationUserId");
-            let continuation_scope = if personal_control
+            let control = if personal_control
                 && (creating || (method == "runtime.tasks.send" && actor.is_some()))
             {
                 let denied = || {
@@ -536,32 +765,103 @@ impl RuntimeWorkRpcHandler {
                     .ok_or_else(denied)?;
                 let scope =
                     turns::ControlAccountScope::from_connection(&connection).ok_or_else(denied)?;
-                Some(scope)
-            } else if app_ipc
-                && method == "runtime.tasks.create"
-                && desktop_personal_create(&payload)
-            {
-                self.verified_desktop_session()
-                    .await
-                    .ok()
-                    .flatten()
-                    .as_ref()
-                    .and_then(turns::ControlAccountScope::from_connection)
+                RpcControl::Personal(Some(scope))
+            } else if personal_control {
+                RpcControl::Personal(None)
+            } else if app_ipc && method == "runtime.tasks.create" {
+                RpcControl::DesktopCreate
             } else {
-                None
+                RpcControl::Unscoped
             };
             let result = self
-                .dispatch_with_personal_control(
-                    &method,
-                    payload,
-                    personal_control || continuation_scope.is_some(),
-                    continuation_scope,
-                    submitted_send,
-                )
+                .dispatch_with_personal_control(&method, payload, control, submitted_send)
                 .await;
             super::submitted_model::retain_accepted_binding(pending_binding, &result);
             result
         })
+    }
+
+    fn reconcile_task_outcomes(&self, payload: &Value) -> Result<Value, AppIpcError> {
+        let owner = super::runtime_owner::runtime_user(payload)?;
+        let tasks = payload["tasks"]
+            .as_array()
+            .filter(|tasks| tasks.len() <= 100)
+            .ok_or_else(|| {
+                AppIpcError::new("bad_request", "tasks must contain at most 100 entries")
+            })?;
+        let mut snapshots = Vec::with_capacity(tasks.len());
+        for target in tasks {
+            let task_id = runtime_task_id(target)
+                .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            let execution_id = target["executionId"]
+                .as_i64()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| AppIpcError::new("bad_request", "executionId is required"))?;
+            let turn_id = match target.get("turnId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(id)) if !id.is_empty() => Some(id.as_str()),
+                _ => {
+                    return Err(AppIpcError::new(
+                        "bad_request",
+                        "turnId must be a string or null",
+                    ))
+                }
+            };
+            let Some((mut snapshot, member)) = self.store.read_reconcile_task(&task_id, |task| {
+                let origin = &task.runtime_handle["origin"];
+                let bound = match origin["type"].as_str() {
+                    Some("board_task" | "board_comment") => {
+                        origin["executionId"].as_i64() == Some(execution_id)
+                    }
+                    Some("issue_dispatch") => {
+                        id_field(origin, "projectRobotExecutionId").as_deref()
+                            == Some(execution_id.to_string().as_str())
+                    }
+                    _ => false,
+                };
+                let member = bound
+                    && origin["dispatch_kind"] == "collaboration_group"
+                    && origin["dispatchRole"] == "member"
+                    && task.runtime_handle["executionRequest"]["user_id"].as_i64() == Some(owner);
+
+                let snapshot = if bound {
+                    json!({"status": task.status, "running": task.running, "turnStatus": task.turn_status})
+                } else {
+                    // The task exists, but may already belong to a different execution.
+                    // A missing snapshot would incorrectly settle or requeue the stale execution.
+                    json!({"status": "unknown", "running": false})
+                };
+                (snapshot, member)
+            }).map_err(|_| AppIpcError::new(
+                "runtime_unavailable",
+                "Could not read the requested task state",
+            ))? else {
+                continue;
+            };
+            snapshot["taskId"] = json!(task_id);
+            snapshot["executionId"] = json!(execution_id);
+            if let Some(turn_id) = turn_id.filter(|turn_id| {
+                member && *turn_id == format!("{task_id}-execution-{execution_id}")
+            }) {
+                let result = self.store.portable_turn(&task_id, turn_id).map_err(|_| {
+                    AppIpcError::new(
+                        "execution_outcome_unavailable",
+                        "Could not read the execution result",
+                    )
+                })?;
+                if let Some(content) = result
+                    .as_ref()
+                    .filter(|result| result["status"] == "completed")
+                    .and_then(|result| result["text"].as_str())
+                {
+                    snapshot["executionOutcome"] = json!({
+                        "turnId":turn_id, "executionId":execution_id, "status":"completed", "content":content,
+                    });
+                }
+            }
+            snapshots.push(snapshot);
+        }
+        Ok(json!({"success":true, "tasks":snapshots}))
     }
 
     pub(super) async fn handle_codex_app_server_rpc_locked(
@@ -901,4 +1201,124 @@ fn current_process_max_rss_kb() -> Option<u64> {
     }
     let counters = unsafe { counters.assume_init() };
     Some((counters.PeakWorkingSetSize as u64).saturating_div(1024))
+}
+
+#[cfg(test)]
+mod outcome_tests {
+    use super::*;
+    use crate::runtime_work::store::PortableTurnStatus;
+
+    #[tokio::test]
+    async fn member_outcome_returns_only_the_bound_terminal_turn() {
+        let (mut handler, root) =
+            super::super::tests::isolated_runtime_work_handler("member-outcome");
+        let database = root.join("tasks.sqlite");
+        handler.store = RuntimeWorkStore::open_device(root.join("index.json"), &database, true);
+        handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
+            backend_url: "https://backend.test".into(),
+            auth_token: "fixture".into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        })));
+        let task = "queue-31";
+        let turn = "queue-31-execution-31";
+        let mut link = RuntimeTaskLink::new_pending_with_runtime(
+            task.into(),
+            "".into(),
+            "Issue".into(),
+            "acp",
+        );
+        link.runtime_handle = json!({
+            "origin": {"type":"board_task","dispatch_kind":"collaboration_group",
+                "dispatchRole":"member","executionId":31},
+            "executionRequest": {"user_id":7}
+        });
+        handler.store.try_upsert_task(link).unwrap();
+        let call = |user, tasks| {
+            handler.handle_runtime_rpc(json!({
+                "method":"runtime.tasks.reconcile","payload":{"userId":user,"tasks":tasks}
+            }))
+        };
+        let target = json!({"taskId":task,"turnId":turn,"executionId":31});
+        let observed = call(7, json!([target.clone()])).await.unwrap();
+        assert!(observed["tasks"][0].get("executionOutcome").is_none());
+        handler.store.record_shell_outcome(
+            task, turn,
+            json!({"id":format!("{task}:assistant:{turn}"),"role":"assistant","turnId":turn,"content":""}),
+            1, Some(PortableTurnStatus::Completed),
+        ).unwrap();
+        let observed = call(
+            7,
+            json!([
+                target,
+                {"taskId":task,"turnId":null,"executionId":32},
+                {"taskId":task,"turnId":"other-turn","executionId":31},
+                {"taskId":"missing","turnId":null,"executionId":33},
+            ]),
+        )
+        .await
+        .unwrap();
+        let tasks = observed["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), 3);
+        assert_eq!(
+            tasks[0]["executionOutcome"],
+            json!({
+                "turnId":turn,"executionId":31,"status":"completed","content":"",
+            })
+        );
+        assert_eq!(
+            tasks[1],
+            json!({
+                "taskId":task,"executionId":32,"status":"unknown","running":false,
+            })
+        );
+        assert!(tasks[2].get("executionOutcome").is_none());
+        assert_eq!(
+            call(8, json!([target])).await.unwrap_err().code,
+            "permission_denied"
+        );
+        assert_eq!(
+            call(7, json!(vec![target; 101])).await.unwrap_err().code,
+            "bad_request"
+        );
+        drop(handler);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn reconciliation_uses_the_persisted_codex_terminal_state_after_restart() {
+        let (mut handler, root) =
+            super::super::tests::isolated_runtime_work_handler("reconcile-codex-terminal");
+        let index = root.join("index.json");
+        let database = root.join("tasks.sqlite");
+        handler.store = RuntimeWorkStore::open_device(index.clone(), &database, true);
+        let mut task = RuntimeTaskLink::new_pending_with_runtime(
+            "queue-32".into(),
+            "".into(),
+            "Issue".into(),
+            "codex",
+        );
+        task.status = "done".into();
+        task.turn_status = Some("completed".into());
+        task.completed_at = Some(1);
+        task.runtime_handle = json!({
+            "origin": {"type":"board_task","executionId":32},
+            "lastTurnId": "native-turn",
+        });
+        handler.store.try_upsert_task(task).unwrap();
+        handler.store = RuntimeWorkStore::open_device(index, &database, true);
+        let snapshot = handler
+            .reconcile_task_outcomes(&json!({
+                "userId":7,"tasks":[{"taskId":"queue-32","executionId":32,"turnId":null}],
+            }))
+            .unwrap();
+        assert_eq!(
+            snapshot["tasks"][0],
+            json!({
+                "taskId":"queue-32","executionId":32,"status":"done","running":false,"turnStatus":"completed",
+            })
+        );
+        drop(handler);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

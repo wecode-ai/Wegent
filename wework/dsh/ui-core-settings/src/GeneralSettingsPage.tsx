@@ -16,7 +16,10 @@ import { useAppPreferencesState } from '@/features/app-preferences/useAppPrefere
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { DshSettingsSectionSurface } from '@/features/dsh-runtime/DshSettingsSectionSurface'
 import { changeWorkbenchMode } from '@/features/workbench-mode/workbenchMode'
-import { selectedModelExecutionFields } from '@/features/workbench/runtimeModelSelection'
+import {
+  selectedModelExecutionFields,
+  supportsLocalTextGeneration,
+} from '@/features/workbench/runtimeModelSelection'
 import { WorkbenchContext } from '@/features/workbench/useWorkbench'
 import {
   fixedWorkspaceTabsPatch,
@@ -414,6 +417,11 @@ export function GeneralSettingsPage() {
     }
   }
 
+  const availableModels = workbench?.projectChat?.models
+  const friendlyTitleModels = useMemo(
+    () => availableModels?.filter(supportsLocalTextGeneration) ?? [],
+    [availableModels]
+  )
   const saveFriendlyTaskTitles = async (
     enabled: boolean,
     modelKey = FRIENDLY_TITLE_TASK_MODEL_VALUE
@@ -421,12 +429,12 @@ export function GeneralSettingsPage() {
     const useTaskModel = modelKey === FRIENDLY_TITLE_TASK_MODEL_VALUE
     const [modelType, ...nameParts] = modelKey.split(':')
     const modelName = nameParts.join(':')
-    const selectedModel = workbench?.projectChat?.models.find(
+    const selectedModel = friendlyTitleModels.find(
       model => `${model.type}:${model.name}` === `${modelType ?? ''}:${modelName}`
     )
     const execution = selectedModel ? selectedModelExecutionFields(selectedModel, {}) : null
     const patch: AppPreferencesPatch = {
-      friendlyTaskTitlesEnabled: enabled && (useTaskModel || Boolean(selectedModel)),
+      friendlyTaskTitlesEnabled: enabled,
       friendlyTaskTitleModel: useTaskModel
         ? null
         : selectedModel
@@ -437,7 +445,7 @@ export function GeneralSettingsPage() {
               executionModelType: execution?.modelType ?? null,
               options: execution?.modelOptions,
             }
-          : null,
+          : (preferences.friendlyTaskTitleModel ?? null),
     }
     const previousPreferences = preferences
     setSaving(true)
@@ -459,7 +467,6 @@ export function GeneralSettingsPage() {
     preferences.fixedWorkspaceTabs ?? defaultAppPreferences.fixedWorkspaceTabs
   const startupWorkspaceTabId =
     preferences.startupWorkspaceTabId ?? defaultAppPreferences.startupWorkspaceTabId
-  const friendlyTitleModels = workbench?.projectChat?.models ?? []
   const friendlyTitleModelKey = friendlyTitleModel
     ? `${friendlyTitleModel.modelType ?? ''}:${friendlyTitleModel.modelName}`
     : FRIENDLY_TITLE_TASK_MODEL_VALUE
@@ -596,6 +603,12 @@ export function GeneralSettingsPage() {
             description: t('workbench.general_settings_show_main_window_on_launch_description'),
           })}
           {renderSwitchRow({
+            preferenceKey: 'runtimeTokenMetricsEnabled',
+            testId: 'general-runtime-token-metrics-toggle',
+            label: t('workbench.general_settings_runtime_token_metrics'),
+            description: t('workbench.general_settings_runtime_token_metrics_description'),
+          })}
+          {renderSwitchRow({
             preferenceKey: 'experimentalFeaturesEnabled',
             testId: 'general-experimental-features-toggle',
             label: t('workbench.general_settings_experimental_features'),
@@ -683,7 +696,7 @@ export function GeneralSettingsPage() {
                       data-testid={option.testId}
                       type="button"
                       aria-pressed={selected}
-                      title={option.description}
+                      tooltip={option.description}
                       disabled={loading || saving}
                       onClick={() => void handlePreferenceChange(option.preferenceKey, !selected)}
                       className={`group flex h-11 items-center justify-between gap-2 rounded-md border px-2.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50 md:h-9 ${
@@ -723,6 +736,12 @@ export function GeneralSettingsPage() {
           {t('workbench.general_settings_ai_title')}
         </div>
         <SettingsGroup className="rounded-xl !bg-background">
+          {renderSwitchRow({
+            preferenceKey: 'persistentModeEnabled',
+            testId: 'general-persistent-mode-toggle',
+            label: t('workbench.general_settings_persistent_mode'),
+            description: t('workbench.general_settings_persistent_mode_description'),
+          })}
           <SettingsRow
             label={t('workbench.friendly_task_titles_title', '使用友好标题')}
             description={t(
@@ -738,7 +757,7 @@ export function GeneralSettingsPage() {
                 disabled={
                   loading ||
                   saving ||
-                  (!friendlyTitleModel?.modelName && !workbench?.projectChat?.selectedModel)
+                  (!preferences.friendlyTaskTitlesEnabled && friendlyTitleModels.length === 0)
                 }
                 onCheckedChange={checked => {
                   void saveFriendlyTaskTitles(checked, friendlyTitleModelKey)
@@ -755,10 +774,7 @@ export function GeneralSettingsPage() {
                     {t('workbench.friendly_task_titles_model', '标题模型')}
                   </div>
                   <p className="mt-0.5 text-xs text-text-secondary">
-                    {t(
-                      'workbench.friendly_task_titles_model_desc',
-                      '仅用于生成任务标题，不影响当前任务使用的模型。'
-                    )}
+                    {t('workbench.friendly_task_titles_model_desc', '选择支持独立文本生成的模型。')}
                   </p>
                 </div>
                 <SelectRoot
@@ -779,7 +795,7 @@ export function GeneralSettingsPage() {
                   />
                   <SelectContent>
                     <SelectItem value={String(FRIENDLY_TITLE_TASK_MODEL_VALUE)}>
-                      {t('workbench.friendly_task_titles_model_task', '与任务相同')}
+                      {t('workbench.friendly_task_titles_model_task', '跟随任务模型（支持时）')}
                     </SelectItem>
                     {friendlyTitleModel &&
                       !friendlyTitleModels.some(
@@ -882,7 +898,6 @@ export function GeneralSettingsPage() {
                   disabled={loading || saving || !preferences.popoutWindowShortcut}
                   onClick={() => void savePopoutShortcut(null)}
                   aria-label={t('workbench.keyboard_shortcuts_clear')}
-                  title={t('workbench.keyboard_shortcuts_clear')}
                 />
               </div>
             }

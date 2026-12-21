@@ -24,11 +24,10 @@ import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
 import type { SharedValue } from 'react-native-reanimated'
 
 import { hasAppendedUserMessage } from '@/domain/messageListScroll'
-import { buildThinkingPreview } from '@/domain/messagePresentation'
+import { buildThinkingPreview, fileChangeLabel } from '@/domain/messagePresentation'
 import { pendingMobileUserInput } from '@/domain/requestUserInput'
 import type { Attachment, ChatFileChangesSummary, ChatMessage } from '@/types/runtime'
 import { OutputCopyContext } from '@/telemetry/outputCopyContext'
-import { AssistantMarkdown } from './AssistantMarkdown'
 import { ErrorNotice } from './errors/ErrorNotice'
 import { MessageContextMenu, type MessageMenuAnchor } from './MessageContextMenu'
 import { ProcessingTimeline } from './ProcessingTimeline'
@@ -43,7 +42,7 @@ interface MessageListProps extends RequestUserInputHandlers {
   contentInsetEndAdjustment: SharedValue<number>
   keyboardOffset: number
   listRef: RefObject<LegendListRef | null>
-  hasMoreBefore: boolean
+  beforeCursor: string | null
   messages: ChatMessage[]
   loading: boolean
   historyLoaded: boolean
@@ -73,7 +72,7 @@ export function MessageList({
   contentInsetEndAdjustment,
   keyboardOffset,
   listRef,
-  hasMoreBefore,
+  beforeCursor,
   messages,
   loading,
   historyLoaded,
@@ -86,9 +85,14 @@ export function MessageList({
 }: MessageListProps) {
   const pendingInputKeys = new Set(pendingMobileUserInput(messages).keys())
   const previousRef = useRef({ dataKey, messages, loading })
-  const paginationRef = useRef({ dataKey, loading: false, userScrolled: false })
+  const paginationRef = useRef({
+    dataKey,
+    loading: false,
+    userScrolled: false,
+    attemptedCursor: null as string | null,
+  })
   if (paginationRef.current.dataKey !== dataKey) {
-    paginationRef.current = { dataKey, loading: false, userScrolled: false }
+    paginationRef.current = { dataKey, loading: false, userScrolled: false, attemptedCursor: null }
   }
   const { freeze, scrollMessageToEnd } = useKeyboardScrollToEnd({ listRef })
   const reading = useConversationFollowing(listRef, dataKey)
@@ -120,29 +124,47 @@ export function MessageList({
     void scrollMessageToEnd({ animated: true, closeKeyboard: false })
   }, [dataKey, diagnostics.reportSend, loading, messages, scrollMessageToEnd])
 
-  const loadEarlier = useCallback(async () => {
-    const pagination = paginationRef.current
+  const loadEarlier = useCallback(
+    async (automatic: boolean) => {
+      const pagination = paginationRef.current
+      if (
+        pagination.dataKey !== dataKey ||
+        loading ||
+        !beforeCursor ||
+        loadingMoreBefore ||
+        pagination.loading ||
+        (automatic ? pagination.attemptedCursor === beforeCursor : !pagination.userScrolled)
+      )
+        return
+      pagination.attemptedCursor = beforeCursor
+      pagination.loading = true
+      try {
+        await onLoadMoreBefore()
+      } finally {
+        pagination.loading = false
+      }
+    },
+    [beforeCursor, dataKey, loading, loadingMoreBefore, onLoadMoreBefore]
+  )
+
+  const fillViewport = useCallback(() => {
+    if (!beforeCursor || configuration) return
+    const layout = listRef.current?.getState()
     if (
-      pagination.dataKey !== dataKey ||
-      !pagination.userScrolled ||
-      loading ||
-      !hasMoreBefore ||
-      loadingMoreBefore ||
-      pagination.loading
-    )
-      return
-    pagination.loading = true
-    try {
-      await onLoadMoreBefore()
-    } finally {
-      pagination.loading = false
+      layout?.dataKey === dataKey &&
+      layout.scrollLength > 0 &&
+      layout.contentLength < layout.scrollLength
+    ) {
+      void loadEarlier(true)
     }
-  }, [dataKey, loading, hasMoreBefore, loadingMoreBefore, onLoadMoreBefore])
+  }, [beforeCursor, configuration, dataKey, listRef, loadEarlier])
+
+  useEffect(fillViewport, [fillViewport])
 
   const handleUserScroll = useCallback(() => {
     diagnostics.reportUserScroll()
     paginationRef.current.userScrolled = true
-    if (listRef.current?.getState().isAtStart) void loadEarlier()
+    if (listRef.current?.getState().isAtStart) void loadEarlier(false)
   }, [diagnostics.reportUserScroll, listRef, loadEarlier])
 
   const openMessageMenu = useCallback((message: ChatMessage, event: GestureResponderEvent) => {
@@ -164,6 +186,8 @@ export function MessageList({
     <ConversationFollowingContext.Provider value={reading.following}>
       <KeyboardAwareLegendList<ChatMessage | ConfigurationListItem>
         alignItemsAtEnd={Boolean(configuration)}
+        alwaysBounceVertical
+        applyWorkaroundForContentInsetHitTestBug={Platform.OS === 'ios'}
         contentInsetEndAdjustment={contentInsetEndAdjustment}
         contentContainerStyle={[
           configuration
@@ -208,7 +232,7 @@ export function MessageList({
         ListEmptyComponent={
           loading ? (
             <ActivityIndicator style={styles.center} />
-          ) : historyLoaded ? (
+          ) : historyLoaded && !beforeCursor ? (
             <View style={styles.empty} testID="conversation-empty-history">
               <Text style={styles.muted} variant="bodyLarge">
                 暂无消息
@@ -216,15 +240,30 @@ export function MessageList({
             </View>
           ) : null
         }
-        onStartReached={loadEarlier}
+        onStartReached={() => loadEarlier(false)}
         onReady={() => {
           reading.onReady()
           diagnostics.onReady?.()
+          fillViewport()
         }}
         onScroll={diagnostics.onScroll}
         onItemSizeChanged={diagnostics.onItemSizeChanged}
-        onLayout={diagnostics.onLayout}
-        onContentSizeChange={diagnostics.onContentSizeChange}
+        onLayout={
+          beforeCursor
+            ? event => {
+                diagnostics.onLayout?.(event)
+                fillViewport()
+              }
+            : diagnostics.onLayout
+        }
+        onContentSizeChange={
+          beforeCursor
+            ? (width, height) => {
+                diagnostics.onContentSizeChange?.(width, height)
+                fillViewport()
+              }
+            : diagnostics.onContentSizeChange
+        }
         onStartReachedThreshold={0.1}
         onUserScroll={handleUserScroll}
         maintainScrollAtEnd={{ animated: false }}
@@ -321,19 +360,12 @@ const Message = memo(
           pendingInputKeys={pendingInputKeys}
           onRequestUserInputSubmit={onRequestUserInputSubmit}
           onRequestUserInputSkip={onRequestUserInputSkip}
+          onOutputCopied={
+            message.role === 'assistant' && message.status === 'completed'
+              ? recordOutputCopy
+              : undefined
+          }
         />
-        {message.content ? (
-          <AssistantMarkdown
-            streaming={message.status === 'streaming'}
-            onOutputCopied={
-              message.role === 'assistant' && message.status === 'completed'
-                ? recordOutputCopy
-                : undefined
-            }
-          >
-            {message.content}
-          </AssistantMarkdown>
-        ) : null}
         <MessageAttachments messageId={message.id} attachments={message.attachments} />
         {message.status === 'completed' && message.fileChanges ? (
           <FileChangesSummary summary={message.fileChanges} />
@@ -414,6 +446,7 @@ function FileChangesSummary({ summary }: { summary: ChatFileChangesSummary }) {
   const theme = useTheme()
   const preview = useMobileFilePreview()
   const [expanded, setExpanded] = useState(false)
+  const singleFile = summary.fileCount === 1 ? summary.files[0] : undefined
   return (
     <View style={styles.fileChangesContainer}>
       <Pressable
@@ -423,7 +456,7 @@ function FileChangesSummary({ summary }: { summary: ChatFileChangesSummary }) {
         testID="file-changes-toggle"
       >
         <Text style={{ color: theme.colors.onSurfaceVariant }} variant="bodyMedium">
-          {summary.fileCount} 个文件
+          {singleFile ? fileChangeLabel(singleFile, false) : `已编辑 ${summary.fileCount} 个文件`}
         </Text>
         <Text style={styles.additions} variant="bodyMedium">
           +{compactCount(summary.additions)}

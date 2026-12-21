@@ -18,19 +18,27 @@ import {
   type LocalRuntimeSidebarIdentity,
 } from '@/lib/local-runtime-sidebar-identity'
 import {
-  createLocalProjectDevicePluginApi,
-  createRemoteProjectDevicePluginApi,
+  listRuntimeProviders,
+  resolveRuntimeProviderExtension,
   type ProjectDevicePluginApi,
-} from '@/api/projectDevicePlugins'
+} from '@/providers'
 import {
+  attachDeletedDeviceIds,
+  attachRegisteredDeviceIds,
   createWorkbenchDeviceResolver,
   getWorkbenchDeviceIds,
+  LOCAL_WORKBENCH_DEVICE_ALIAS as LOCAL_DEVICE_ID,
   mergeDeviceLists,
+  readDeletedDeviceIds,
+  readRegisteredDeviceIds,
   workbenchDevicesShareRuntimeIdentity,
 } from '@/lib/workbench-device'
 import { mergeRuntimeWorkLists as mergeRuntimeWorkPair } from '@/features/workbench/runtimeWorkMerge'
 import { createBackendWorkbenchServices } from '@/api/backend/backendServices'
+import { createRequestCache } from '@wegent/chat-core/request-cache'
+import type { SocketAccount } from '@wegent/chat-core'
 import { runtimeExecutionSnapshot } from '@wegent/chat-core/runtime-execution-snapshot'
+import { indexRuntimeDevices } from './runtimeDeviceDirectory'
 import { logRuntimeExecutionProjection } from './runtimeExecutionProjectionDiagnostics'
 import { ApiError, createHttpClient } from '@/api/http'
 import { createPluginApi } from '@/api/plugins'
@@ -49,6 +57,7 @@ import { createRuntimeChatStream } from '@/api/runtime/runtimeChatStream'
 import { REMOTE_TEAM_BACKEND_UNSUPPORTED } from '@/api/runtimeWork'
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import { createCloudProjectSpaceApi } from './cloudProjectSpaceApi'
+import { createCloudArchiveCache } from './cloudArchiveCache'
 import { createModelCatalog } from './modelCatalog'
 import {
   canonicalCloudTaskPort,
@@ -57,13 +66,18 @@ import {
 } from './canonicalCloudTaskPort'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import {
-  notifyWorkbenchCloudArchivesChanged,
+  notifyWorkbenchArchivesChanged,
   notifyWorkbenchCloudSearchResults,
+  rememberSearchResults,
   notifyWorkbenchAutomationsChanged,
 } from '@/features/workbench/workbenchCloudDataEvents'
 import { requestCloudModelCatalogSync } from '@/features/model-settings/cloudModelCatalogSyncRequest'
 import type { RuntimeWorkListRequestOptions } from '@/api/runtimeWork'
-import { isAppDeviceRegistration, isCurrentAppDeviceId } from '@/lib/app-device-registration'
+import {
+  isAppDeviceRegistration,
+  isCurrentAppDevice,
+  isCurrentAppDeviceId,
+} from '@/lib/app-device-registration'
 import { isRemoteTaskDevice, isUsableDevice } from '@/lib/device-capabilities'
 import { shouldUseCloudDeviceCommand } from '@extensions/device-command-routing'
 import { readElectronLocalFile } from '@/lib/electron-local-file'
@@ -73,9 +87,7 @@ import { EMPTY_RUNTIME_WORK } from '@/features/workbench/workbenchCloudStatus'
 import { supportsCloudExecution } from '@/features/cloud-connection/modelExecution'
 import type {
   Attachment,
-  ArchivedConversationItem,
   ArchivedConversationsListRequest,
-  ArchivedConversationsListResponse,
   DeleteDeviceWorkspaceRequest,
   DeviceCommandResponse,
   DeviceInfo as RuntimeDeviceInfo,
@@ -111,9 +123,6 @@ import type { Automation } from '@/types/automation'
 import type { DeviceInfo } from '@/types/devices'
 import { mergeProjectPluginCatalogs } from '@/features/plugins/projectPluginCatalog'
 
-const LOCAL_DEVICE_ID = 'local-device'
-const CLOUD_BACKGROUND_CACHE_TTL_MS = 30_000
-
 async function uploadLocalAttachmentToCloud(
   attachment: Attachment,
   uploadAttachment: (file: File) => Promise<Attachment>
@@ -142,7 +151,8 @@ export interface HybridWorkbenchServicesOptions {
   apiBaseUrl: string
   socketBaseUrl: string
   socketPath: string
-  token: string
+  getToken: () => string | null
+  account?: SocketAccount
   user: User
 }
 
@@ -155,15 +165,8 @@ function runtimeAddressDebug(address: RuntimeTaskAddress): Record<string, unknow
 }
 
 function isRuntimeCodexModel(model: UnifiedModel): boolean {
-  const config = recordValue(model.config)
-  const ui = recordValue(config.ui)
-  return (
-    model.type === 'runtime' &&
-    (config.weworkModelKind === 'codex-official' ||
-      config.weworkModelKind === 'codex-provider' ||
-      ui.family === 'codex-official' ||
-      ui.family === 'codex-provider' ||
-      (typeof ui.family === 'string' && ui.family.startsWith('codex-provider:')))
+  return listRuntimeProviders().some(provider =>
+    provider.modelPolicy.isManagedRuntimeModel?.(model)
   )
 }
 
@@ -263,10 +266,6 @@ function removeCurrentAppCloudRuntimeWork(
   }
 }
 
-function emptyArchiveList(): ArchivedConversationsListResponse {
-  return { items: [], projectGroups: [], total: 0 }
-}
-
 function emptyCleanupResponse(): RuntimeArchivedConversationCleanupResponse {
   return {
     success: true,
@@ -279,27 +278,6 @@ function emptyCleanupResponse(): RuntimeArchivedConversationCleanupResponse {
     bytes: 0,
     results: [],
   }
-}
-
-function mergeArchiveLists(
-  localList: ArchivedConversationsListResponse,
-  cloudList: ArchivedConversationsListResponse
-): ArchivedConversationsListResponse {
-  const items = [...localList.items, ...cloudList.items]
-  return {
-    items: items.sort(compareArchivedConversationUpdatedAt),
-    projectGroups: [...localList.projectGroups, ...cloudList.projectGroups],
-    total: localList.total + cloudList.total,
-  }
-}
-
-function compareArchivedConversationUpdatedAt(
-  left: ArchivedConversationItem,
-  right: ArchivedConversationItem
-): number {
-  const leftTime = left.updatedAt ? new Date(left.updatedAt).getTime() : 0
-  const rightTime = right.updatedAt ? new Date(right.updatedAt).getTime() : 0
-  return rightTime - leftTime
 }
 
 function mergeSearchResults(
@@ -376,51 +354,64 @@ function projectCloudRuntimeEventDeviceId(
 export function createHybridWorkbenchServices(
   options: HybridWorkbenchServicesOptions
 ): WorkbenchServices {
+  const { getToken, account } = options
   const cloudRuntimeTransport = createCloudRuntimeIpcClient({
+    account,
     socketBaseUrl: options.socketBaseUrl,
     socketPath: options.socketPath,
-    token: options.token,
+    getToken,
   })
   const cloudRuntimeIpc = {
     ...cloudRuntimeTransport,
-    request: <T>(
+    request: async <T>(
       method: string,
       params?: Record<string, unknown>,
       deviceId?: string,
       timeoutMs?: number
-    ): Promise<T> =>
-      isNativeModelRuntimeMethod(method) && hasNativeModelReference(params)
-        ? invokeDesktopHost<T>('modelConfiguration.requestRuntime', {
-            method,
-            params,
-            deviceId,
-            timeoutMs,
-            expectedUserId: options.user.id,
-            target: {
-              apiBaseUrl: options.apiBaseUrl,
-              socketBaseUrl: options.socketBaseUrl,
-              socketPath: options.socketPath,
+    ): Promise<T> => {
+      account?.signal.throwIfAborted()
+      return isNativeModelRuntimeMethod(method) && hasNativeModelReference(params)
+        ? invokeDesktopHost<T>(
+            'modelConfiguration.requestRuntime',
+            {
+              method,
+              params,
+              deviceId,
+              timeoutMs,
+              expectedUserId: options.user.id,
+              target: {
+                apiBaseUrl: options.apiBaseUrl,
+                socketBaseUrl: options.socketBaseUrl,
+                socketPath: options.socketPath,
+              },
             },
-          })
+            account?.signal
+          )
         : cloudRuntimeTransport.request<T>(
             method,
             params,
             deviceId,
             ...(timeoutMs === undefined ? [] : [timeoutMs])
-          ),
+          )
+    },
   }
   const cloudServices = createBackendWorkbenchServices({
+    account,
     apiBaseUrl: options.apiBaseUrl,
     socketBaseUrl: options.socketBaseUrl,
     socketPath: options.socketPath,
-    getToken: () => options.token,
+    getToken,
     redirectOnUnauthorized: false,
     transportKind: 'backend-relay',
     runtimeIpc: cloudRuntimeIpc,
   })
   const cloudModelGateway = {
     baseUrl: `${options.apiBaseUrl.replace(/\/+$/, '')}/runtime-work/llm-responses-proxy`,
-    apiKey: options.token,
+    get apiKey() {
+      const token = getToken()
+      if (!token) throw new ApiError('Cloud authorization expired', 401)
+      return token
+    },
     ...(options.backendUrl ? { backendUrl: options.backendUrl } : {}),
   }
   const materializeRuntimeTask = async (request: RuntimeTaskCreateRequest) => {
@@ -440,37 +431,40 @@ export function createHybridWorkbenchServices(
       cloudServices.modelApi.getModel!(name, type, 'wework', 'llm'),
     user: options.user,
   })
-  const connectionDependencyProfile = { apiBaseUrl: options.apiBaseUrl, token: options.token }
   const connectionDependencyPlugins = createLocalDevicePluginApi(
     createPluginApi(
       createHttpClient({
         baseUrl: options.apiBaseUrl,
-        getToken: () => options.token,
+        getToken,
+        signal: account?.signal,
         redirectOnUnauthorized: false,
       }),
       options.apiBaseUrl
     ),
-    deviceId => resolveLocalPluginDeviceRouteId(deviceId, connectionDependencyProfile)
+    deviceId =>
+      resolveLocalPluginDeviceRouteId(deviceId, {
+        apiBaseUrl: options.apiBaseUrl,
+        token: getToken(),
+      })
   )
+  const identityRequests = createRequestCache()
   const localServices = createLocalAppServices({
     connectionDependencyPlugins,
     listCloudInstalledPlugins: deviceId =>
-      createPluginApi(
-        createHttpClient({
-          baseUrl: options.apiBaseUrl,
-          getToken: () => options.token,
-          redirectOnUnauthorized: false,
-        }),
-        options.apiBaseUrl
-      )
-        .listInstalledPlugins(deviceId)
-        .then(response => response.items),
+      connectionDependencyPlugins.listInstalledPlugins(deviceId).then(response => response.items),
     cloudModelGateway,
     listCloudModels: () => cloudServices.agentResourceApi!.listModels(),
     resolveCloudModel: (name, type) =>
       cloudServices.modelApi.getModel!(name, type, 'wework', 'llm'),
     user: options.user,
     materializeRuntimeTask,
+    resolveCloudDeviceId: (boundDeviceId): Promise<string> =>
+      registeredCloudDeviceId(
+        LOCAL_DEVICE_ID,
+        id =>
+          identityRequests.get(id, () => localServices.standInApi!.deviceIdentity(id), 'in-flight'),
+        boundDeviceId
+      ),
   })
   const cloudRuntimeApis = new Map<
     string,
@@ -489,6 +483,7 @@ export function createHybridWorkbenchServices(
   const localRuntimeProjectKeys = new Set<string>()
   let rememberedCloudDevices: DeviceInfo[] = []
   let rememberedAppDeviceRegistrations: DeviceInfo[] = []
+  const appDeviceRegistrationIndex = new Map<string, DeviceInfo | null>()
   let rememberedCloudDevicesRevision = 0
   let nextCloudDevicesRevision = 1
   let unscopedLocalDevicesRequest: Promise<DeviceInfo[]> | null = null
@@ -508,21 +503,24 @@ export function createHybridWorkbenchServices(
   })
   const rememberedCloudSearch = new Map<string, RuntimeWorkSearchResponse>()
   const cloudSearchRequests = new Map<string, Promise<void>>()
-  const rememberedCloudArchives = new Map<string, ArchivedConversationsListResponse>()
-  const cloudArchiveRequests = new Map<string, Promise<void>>()
-  const cloudArchiveFetchedAt = new Map<string, number>()
+  const cloudArchives = createCloudArchiveCache(notifyWorkbenchArchivesChanged)
   const projectDevicePluginApis = new Map<string, ProjectDevicePluginApi>()
+  const indexDevices = () =>
+    indexRuntimeDevices(
+      rememberedLocalDevices,
+      rememberedCloudDevices,
+      rememberedAppDeviceRegistrations
+    )
+  let runtimeDevices = indexDevices()
   const observeProjectPluginDevices = () => {
-    const resolver = createWorkbenchDeviceResolver([
-      ...rememberedLocalDevices,
-      ...currentAppDeviceRegistrations(),
-      ...rememberedCloudDevices,
-    ])
-    const localResolver = createWorkbenchDeviceResolver(rememberedLocalDevices)
     projectDevicePluginApis.forEach((api, id) => {
-      const localSource = localResolver.resolve(id)
-      api.observeDevice?.(resolver.resolve(localSource?.runtime_instance_id || id))
+      const localSource = runtimeDevices.resolveLocal(id)
+      api.observeDevice?.(runtimeDevices.resolve(localSource?.runtime_instance_id || id))
     })
+  }
+  const refreshRuntimeDevices = () => {
+    runtimeDevices = indexDevices()
+    observeProjectPluginDevices()
   }
 
   const rememberLocalDevices = (devices: DeviceInfo[]) => {
@@ -548,10 +546,12 @@ export function createHybridWorkbenchServices(
         localRuntimeInstanceIds.add(device.runtime_instance_id)
       }
     })
-    observeProjectPluginDevices()
+    refreshRuntimeDevices()
   }
   const revokeLocalRuntimeIdentity = () => {
+    identityRequests.invalidate()
     rememberedLocalDevices = []
+    runtimeDevices = indexDevices()
     localDeviceIds.clear()
     localDeviceIds.add(LOCAL_DEVICE_ID)
     localRuntimeInstanceIds.clear()
@@ -590,8 +590,14 @@ export function createHybridWorkbenchServices(
       cloudAutomationTargetsKey(rememberedCloudDevices) !== cloudAutomationTargetsKey(devices)
     rememberedCloudDevices = devices
     rememberedAppDeviceRegistrations = appDeviceRegistrations
+    appDeviceRegistrationIndex.clear()
+    for (const registration of appDeviceRegistrations) {
+      for (const id of new Set(getWorkbenchDeviceIds(registration))) {
+        appDeviceRegistrationIndex.set(id, appDeviceRegistrationIndex.has(id) ? null : registration)
+      }
+    }
     rememberedCloudDevicesRevision = revision
-    observeProjectPluginDevices()
+    refreshRuntimeDevices()
     if (automationTargetsChanged) notifyWorkbenchAutomationsChanged()
   }
   const rememberLocalRuntimeWorkDevices = (work: RuntimeWorkListResponse) => {
@@ -603,49 +609,32 @@ export function createHybridWorkbenchServices(
     })
     work.chats.forEach(workspace => localDeviceIds.add(workspace.deviceId))
   }
-  const deviceMatchesId = (device: RuntimeDeviceInfo, deviceId: string) =>
-    getWorkbenchDeviceIds(device).includes(deviceId)
-  const currentAppDeviceRegistrations = () =>
-    rememberedAppDeviceRegistrations.filter(device =>
-      rememberedLocalDevices.some(local => workbenchDevicesShareRuntimeIdentity(local, device))
-    )
   const isLocalDeviceId = (deviceId?: string | null) =>
-    Boolean(
-      deviceId &&
-      (deviceId === 'local-device' ||
-        localDeviceIds.has(deviceId) ||
-        currentAppDeviceRegistrations().some(device => deviceMatchesId(device, deviceId)))
-    )
-  const isKnownCloudDeviceId = (deviceId?: string | null) =>
-    Boolean(deviceId && rememberedCloudDevices.some(device => deviceMatchesId(device, deviceId)))
+    Boolean(deviceId && (localDeviceIds.has(deviceId) || runtimeDevices.localAliases.has(deviceId)))
+  const runtimeApiForExecution = (deviceId?: string | null) =>
+    runtimeApiForDevice(deviceId, { refreshOffline: true })
   const runtimeApiForCreate = async (
     deviceId: string | null | undefined,
     taskId: string | undefined
   ) => {
-    const discoveryRequired =
-      !deviceId ||
-      (!rememberedLocalDevices.some(device => device.device_id === deviceId) &&
-        !isKnownCloudDeviceId(deviceId))
-    const api = await runtimeApiForDevice(deviceId)
-    const route = isLocalDeviceId(deviceId) ? 'local' : 'cloud'
+    const discoveryRequired = !deviceId || !runtimeDevices.resolve(deviceId)
+    const api = await runtimeApiForExecution(deviceId)
+    const route = api === localServices.runtimeWorkApi ? 'local' : 'cloud'
     logRuntimeTaskCreateStage('hybrid-route-resolved', {
       taskId: taskId ?? null,
       deviceId: deviceId ?? null,
       route,
       discoveryRequired,
     })
-    return { api, route }
-  }
-  const invalidateCloudArchiveCache = () => {
-    rememberedCloudArchives.clear()
-    cloudArchiveFetchedAt.clear()
+    return api
   }
   const archiveAllCloudConversationsInBackground = () => {
     void Promise.resolve()
       .then(() => cloudServices.runtimeWorkApi!.archiveAllConversations())
-      .then(() => {
-        invalidateCloudArchiveCache()
-        notifyWorkbenchCloudArchivesChanged()
+      .then(response => {
+        if (!response.accepted && !response.acceptedCount) return
+        cloudArchives.invalidate()
+        notifyWorkbenchArchivesChanged()
       })
       .catch(error => {
         console.warn('[Wework] Failed to archive cloud conversations in background', error)
@@ -656,9 +645,7 @@ export function createHybridWorkbenchServices(
     if (!logicalDeviceId) {
       throw new Error('Cloud runtime deviceId is required')
     }
-    const isAppDevice = rememberedCloudDevices.some(
-      device => device.device_id === logicalDeviceId && device.device_type === 'app'
-    )
+    const isAppDevice = runtimeDevices.cloudApps.has(logicalDeviceId)
     const cached = cloudRuntimeApis.get(logicalDeviceId)
     if (cached?.isAppDevice === isAppDevice) return cached.api
     if (isAppDevice) {
@@ -726,8 +713,9 @@ export function createHybridWorkbenchServices(
     cloudRuntimeApis.set(logicalDeviceId, { isAppDevice, api })
     return api
   }
-  const runtimeApi = (deviceId?: string | null) =>
-    isLocalDeviceId(deviceId) ? localServices.runtimeWorkApi! : cloudRuntimeApi(deviceId)
+  const runtimeApi = (deviceId?: string | null, getCloudRuntimeApi = cloudRuntimeApi) =>
+    isLocalDeviceId(deviceId) ? localServices.runtimeWorkApi! : getCloudRuntimeApi(deviceId)
+  const cloudRuntimeHttpApi = () => cloudServices.runtimeWorkApi!
   const automationApiForDevice = (deviceId?: string | null) => {
     const logicalDeviceId = deviceId?.trim()
     if (!logicalDeviceId || isLocalDeviceId(logicalDeviceId)) {
@@ -755,14 +743,31 @@ export function createHybridWorkbenchServices(
   }
   const deviceApi = (deviceId?: string | null) =>
     isLocalDeviceId(deviceId) ? localServices.deviceApi : cloudServices.deviceApi
-  const routeByAddress = (address: RuntimeTaskAddress) => runtimeApi(address.deviceId)
-  const runtimeApiForMessage = (data: RuntimeSendRequest) => {
-    const { address, origin } = data
+  const routeByAddress = (
+    address: RuntimeTaskAddress,
+    getCloudRuntimeApi?: typeof cloudRuntimeApi
+  ) => runtimeApi(address.deviceId, getCloudRuntimeApi)
+  // A restored conversation can send before the device catalog has loaded.
+  // Routing needs only the IPC identity, never the optional worktree capabilities.
+  const discoverLocalRuntime = () =>
+    identityRequests.get(
+      'runtime',
+      async () => {
+        const previous = rememberedLocalDevices
+        const device = await localServices.getLocalRuntimeDevice()
+        if (rememberedLocalDevices === previous) rememberLocalDevices([device])
+      },
+      'in-flight'
+    )
+  const runtimeApiForMessage = async ({ address, origin }: RuntimeSendRequest) => {
+    const api = localDeviceIds.has(address.deviceId)
+      ? localServices.runtimeWorkApi!
+      : await runtimeApiForExecution(address.deviceId)
+    if (api !== localServices.runtimeWorkApi) return api
     const savedOrigin = address.runtimeHandle?.origin as { projectStore?: string } | undefined
-    return isLocalDeviceId(address.deviceId) &&
-      (origin?.projectStore === 'local' || savedOrigin?.projectStore === 'local')
+    return origin?.projectStore === 'local' || savedOrigin?.projectStore === 'local'
       ? localProjectServices.runtimeWorkApi!
-      : routeByAddress(address)
+      : api
   }
 
   const fetchLocalDevices = async (signal?: AbortSignal) => {
@@ -780,13 +785,17 @@ export function createHybridWorkbenchServices(
     })
     return unscopedLocalDevicesRequest
   }
-  const fetchCloudDevices = async (signal?: AbortSignal) => {
+  const fetchCloudDevices = async (signal?: AbortSignal, deletedDeviceIds?: readonly string[]) => {
     const revision = nextCloudDevicesRevision
     nextCloudDevicesRevision += 1
+    const deviceRequestOptions = {
+      ...(signal ? { signal } : {}),
+      ...(deletedDeviceIds && deletedDeviceIds.length > 0 ? { deletedDeviceIds } : {}),
+    }
     const [local, cloud] = await Promise.allSettled([
       rememberedLocalDevices.length === 0 ? listLocalDevices(signal) : rememberedLocalDevices,
-      signal
-        ? cloudServices.deviceApi.listDevices({ signal })
+      Object.keys(deviceRequestOptions).length > 0
+        ? cloudServices.deviceApi.listDevices(deviceRequestOptions)
         : cloudServices.deviceApi.listDevices(),
     ])
     signal?.throwIfAborted()
@@ -806,9 +815,29 @@ export function createHybridWorkbenchServices(
     )
     const appDeviceRegistrations = discoveredDevices.filter(isAppDeviceRegistration)
     rememberCloudDevices(devices, appDeviceRegistrations, revision)
-    return devices
+    // Retain aliases of still-registered remote App devices even when remote access is
+    // disabled, offline, or temporarily filtered out so their projects/pins are never pruned.
+    const registeredAppDeviceIds = appDeviceRegistrations.flatMap(registration =>
+      !isCurrentAppDevice(registration, localDeviceIds) &&
+      !rememberedLocalDevices.some(local =>
+        workbenchDevicesShareRuntimeIdentity(local, registration)
+      )
+        ? getWorkbenchDeviceIds(registration)
+        : []
+    )
+    attachRegisteredDeviceIds(devices, registeredAppDeviceIds, rememberedLocalDevices)
+    return attachDeletedDeviceIds(devices, readDeletedDeviceIds(discoveredDevices), [
+      ...rememberedLocalDevices,
+      ...appDeviceRegistrations,
+    ])
   }
-  const listCloudDevices = (signal?: AbortSignal): Promise<DeviceInfo[]> => {
+  const listCloudDevices = (
+    signal?: AbortSignal,
+    deletedDeviceIds?: readonly string[]
+  ): Promise<DeviceInfo[]> => {
+    if (deletedDeviceIds && deletedDeviceIds.length > 0) {
+      return fetchCloudDevices(signal, deletedDeviceIds)
+    }
     if (signal) {
       const existing = cloudDevicesRequestsBySignal.get(signal)
       if (existing) return existing
@@ -828,9 +857,11 @@ export function createHybridWorkbenchServices(
   const projectDevicePluginApi = (deviceId: string): ProjectDevicePluginApi => {
     const cached = projectDevicePluginApis.get(deviceId)
     if (cached) return cached
-    const local = createLocalProjectDevicePluginApi()
-    const remote = createRemoteProjectDevicePluginApi(deviceId, (method, params) =>
-      cloudRuntimeIpc.request('runtime.codex.app_server.request', { method, params }, deviceId)
+    const pluginService = resolveRuntimeProviderExtension('plugins')
+    const local = pluginService.createLocalProjectDevicePluginApi()
+    const remote = pluginService.createRemoteProjectDevicePluginApi(
+      deviceId,
+      (rpcMethod, rpcParams) => cloudRuntimeIpc.request(rpcMethod, rpcParams, deviceId)
     )
     const resolve = async () =>
       (await runtimeApiForDevice(deviceId)) === localServices.runtimeWorkApi ? local : remote
@@ -851,15 +882,10 @@ export function createHybridWorkbenchServices(
       throw new Error('executor-not-found:missing-device-id')
     }
 
-    const resolveDevice = () =>
-      createWorkbenchDeviceResolver([
-        ...rememberedLocalDevices,
-        ...currentAppDeviceRegistrations(),
-        ...rememberedCloudDevices,
-      ]).resolve(normalizedDeviceId)
+    const resolveDevice = () => runtimeDevices.resolve(normalizedDeviceId)
     let device = resolveDevice()
-    if (!device) {
-      await listLocalDevices()
+    if (!device || (device.device_type === 'local' && !isUsableDevice(device))) {
+      await discoverLocalRuntime()
       device = resolveDevice()
     }
     if (!device || (refreshOffline && isRemoteTaskDevice(device) && !isUsableDevice(device))) {
@@ -867,6 +893,12 @@ export function createHybridWorkbenchServices(
       device = resolveDevice()
     }
     if (!device) {
+      const registration = appDeviceRegistrationIndex.get(normalizedDeviceId)
+      if (registration?.runtime_features?.remoteTaskAccess?.enabled === false) {
+        throw Object.assign(new Error(`executor-not-found:${normalizedDeviceId}`), {
+          code: 'remote_control_disabled',
+        })
+      }
       throw new Error(`executor-not-found:${normalizedDeviceId}`)
     }
     if (!isUsableDevice(device)) {
@@ -883,7 +915,7 @@ export function createHybridWorkbenchServices(
     localDevices: DeviceInfo[],
     cloudDevices: DeviceInfo[]
   ): DeviceInfo[] =>
-    mergeDeviceLists(localDevices, [...currentAppDeviceRegistrations(), ...cloudDevices]).filter(
+    mergeDeviceLists(localDevices, [...runtimeDevices.localRegistrations, ...cloudDevices]).filter(
       device =>
         !isAppDeviceRegistration(device) ||
         (isRemoteTaskDevice(device) && !isLocalDeviceId(device.device_id))
@@ -910,19 +942,15 @@ export function createHybridWorkbenchServices(
     (await listCloudDevices()).find(device => device.device_id === deviceId) ??
     null
   const resolveExecutorDevice = async (deviceId: string): Promise<RuntimeDeviceInfo | null> => {
-    const remoteDevice = createWorkbenchDeviceResolver(
-      mergeKnownDevices(rememberedLocalDevices, rememberedCloudDevices)
-    ).resolve(deviceId)
-    if (remoteDevice?.device_type === 'remote' || remoteDevice?.device_type === 'cloud') {
-      return remoteDevice
-    }
-    const knownDevice = createWorkbenchDeviceResolver(await listKnownDevices()).resolve(deviceId)
-    if (knownDevice) return knownDevice
+    const known = runtimeDevices.resolve(deviceId)
+    if (known?.device_type === 'remote' || known?.device_type === 'cloud') return known
+
+    await listLocalDevices()
+    const current = runtimeDevices.resolve(deviceId)
+    if (current) return current
 
     await listCloudDevices()
-    return createWorkbenchDeviceResolver(
-      mergeKnownDevices(rememberedLocalDevices, rememberedCloudDevices)
-    ).resolve(deviceId)
+    return runtimeDevices.resolve(deviceId)
   }
   const listLocalRuntimeWork = async (
     requestOptions?: Parameters<
@@ -1006,7 +1034,8 @@ export function createHybridWorkbenchServices(
     if (cloudSearchRequests.has(key)) return
     const pending = searchCloudRuntimeWork(request)
       .then(response => {
-        rememberedCloudSearch.set(key, response)
+        if (account?.signal.aborted) return
+        rememberSearchResults(rememberedCloudSearch, key, response)
         notifyWorkbenchCloudSearchResults({ request, response })
       })
       .catch(error => {
@@ -1016,38 +1045,6 @@ export function createHybridWorkbenchServices(
         cloudSearchRequests.delete(key)
       })
     cloudSearchRequests.set(key, pending)
-  }
-  const listCloudArchivesInBackground = (
-    data: ArchivedConversationsListRequest,
-    forceRefresh: boolean
-  ) => {
-    const request = withoutArchiveSource(data)
-    const key = requestCacheKey(request)
-    const fetchedAt = cloudArchiveFetchedAt.get(key)
-    if (
-      cloudArchiveRequests.has(key) ||
-      (!forceRefresh &&
-        fetchedAt !== undefined &&
-        Date.now() - fetchedAt < CLOUD_BACKGROUND_CACHE_TTL_MS)
-    ) {
-      return
-    }
-    const pending = Promise.resolve()
-      .then(() =>
-        cloudServices.runtimeWorkApi!.listArchivedConversations({ ...request, source: 'cloud' })
-      )
-      .then(response => {
-        rememberedCloudArchives.set(key, response)
-        cloudArchiveFetchedAt.set(key, Date.now())
-        notifyWorkbenchCloudArchivesChanged()
-      })
-      .catch(error => {
-        console.warn('[Wework] Failed to refresh cloud archives in background', error)
-      })
-      .finally(() => {
-        cloudArchiveRequests.delete(key)
-      })
-    cloudArchiveRequests.set(key, pending)
   }
 
   const hybridDeviceApi: WorkbenchServices['deviceApi'] = {
@@ -1194,7 +1191,7 @@ export function createHybridWorkbenchServices(
       return cloudServices.runtimeWorkApi!.materializeRuntimeTask(data)
     },
     prepareRuntimeModel(data) {
-      return runtimeApiForDevice(data.deviceId).then(api => api.prepareRuntimeModel(data))
+      return runtimeApiForExecution(data.deviceId).then(api => api.prepareRuntimeModel(data))
     },
     async listRuntimeWork(requestOptions) {
       if (requestOptions?.deviceId) {
@@ -1290,14 +1287,14 @@ export function createHybridWorkbenchServices(
     revertRuntimeFileChanges(data: RuntimeFileChangesRevertRequest) {
       return routeByAddress(data.address).revertRuntimeFileChanges(data)
     },
-    sendRuntimeMessage(data: RuntimeSendRequest) {
-      return runtimeApiForMessage(data).sendRuntimeMessage(data)
+    async sendRuntimeMessage(data: RuntimeSendRequest) {
+      return (await runtimeApiForMessage(data)).sendRuntimeMessage(data)
     },
-    interruptAndSendRuntimeMessage(data) {
-      return runtimeApiForMessage(data).interruptAndSendRuntimeMessage(data)
+    async interruptAndSendRuntimeMessage(data) {
+      return (await runtimeApiForMessage(data)).interruptAndSendRuntimeMessage(data)
     },
-    rollbackRuntimeTask(data: RuntimeRollbackRequest) {
-      return routeByAddress(data.address).rollbackRuntimeTask(data)
+    async rollbackRuntimeTask(data: RuntimeRollbackRequest) {
+      return (await runtimeApiForMessage(data)).rollbackRuntimeTask(data)
     },
     compactRuntimeTask(data: RuntimeCompactRequest) {
       return routeByAddress(data.address).compactRuntimeTask(data)
@@ -1331,9 +1328,8 @@ export function createHybridWorkbenchServices(
       return routeByAddress(data.address).guideRuntimeTask(data)
     },
     controlRuntimeMessageSequence(data) {
-      const api = isLocalDeviceId(data.address.deviceId)
-        ? localServices.runtimeWorkApi
-        : cloudServices.runtimeWorkApi
+      // The Backend RPC also updates the device workspace mapping.
+      const api = routeByAddress(data.address, cloudRuntimeHttpApi)
       if (!api?.controlRuntimeMessageSequence) {
         throw new Error('The executor does not support sequential sending')
       }
@@ -1378,8 +1374,10 @@ export function createHybridWorkbenchServices(
     reorderRuntimeProjects(data) {
       return runtimeApiForDevice(data.deviceId).then(api => api.reorderRuntimeProjects(data))
     },
-    setRuntimeProjectPinned(data) {
-      return runtimeApiForDevice(data.deviceId).then(api => api.setRuntimeProjectPinned(data))
+    setRuntimeProjectPinned(data, options) {
+      return routeLocalSidebarMutation(data.deviceId, options, api =>
+        api.setRuntimeProjectPinned(data, options)
+      )
     },
     setRuntimeProjectAppearance(data) {
       return runtimeApiForDevice(data.deviceId).then(api => api.setRuntimeProjectAppearance(data))
@@ -1443,7 +1441,7 @@ export function createHybridWorkbenchServices(
       const request = routeByAddress(address).archiveRuntimeTask(address)
       if (isLocalDeviceId(address.deviceId)) return request
       return request.then(response => {
-        invalidateCloudArchiveCache()
+        if (response.accepted) cloudArchives.invalidate()
         return response
       })
     },
@@ -1465,17 +1463,16 @@ export function createHybridWorkbenchServices(
         ...request,
         source: 'local',
       })
-      listCloudArchivesInBackground(request, options?.forceRefresh === true)
-      const cloudResult =
-        rememberedCloudArchives.get(requestCacheKey(request)) ?? emptyArchiveList()
-      return mergeArchiveLists(localResult, cloudResult)
+      const loadCloud = () =>
+        cloudServices.runtimeWorkApi!.listArchivedConversations({ ...request, source: 'cloud' })
+      return cloudArchives.read(requestCacheKey(request), localResult, loadCloud, options)
     },
     archiveConversation(address: RuntimeTaskArchiveRequest) {
       const request = routeByAddress(address).archiveConversation(address)
       if (isLocalDeviceId(address.deviceId)) return request
       return request.then(response => {
-        invalidateCloudArchiveCache()
-        return response
+        if (response.accepted) cloudArchives.invalidate()
+        return { ...response, source: 'cloud' as const }
       })
     },
     archiveProjectConversations(data) {
@@ -1485,7 +1482,7 @@ export function createHybridWorkbenchServices(
       return isLocalProject
         ? localServices.runtimeWorkApi!.archiveProjectConversations(data)
         : cloudServices.runtimeWorkApi!.archiveProjectConversations(data).then(response => {
-            invalidateCloudArchiveCache()
+            if (response.accepted || response.acceptedCount) cloudArchives.invalidate()
             return response
           })
     },
@@ -1498,7 +1495,7 @@ export function createHybridWorkbenchServices(
       const request = routeByAddress(address).unarchiveConversation(address)
       if (isLocalDeviceId(address.deviceId)) return request
       return request.then(response => {
-        invalidateCloudArchiveCache()
+        if (response.accepted) cloudArchives.clear()
         return response
       })
     },
@@ -1506,7 +1503,7 @@ export function createHybridWorkbenchServices(
       const request = routeByAddress(address).deleteArchivedConversation(address)
       if (isLocalDeviceId(address.deviceId)) return request
       return request.then(response => {
-        invalidateCloudArchiveCache()
+        if (response.accepted) cloudArchives.clear()
         return response
       })
     },
@@ -1525,7 +1522,7 @@ export function createHybridWorkbenchServices(
         const response = await cloudServices.runtimeWorkApi!.deleteArchivedConversationsBulk({
           items: cloudItems,
         })
-        invalidateCloudArchiveCache()
+        if (response.accepted || response.acceptedCount) cloudArchives.clear()
         return response
       }
       return {
@@ -1571,28 +1568,14 @@ export function createHybridWorkbenchServices(
         runtime: data.runtime,
       })
       try {
-        const { api, route } = await runtimeApiForCreate(data.deviceId, data.taskId)
+        const api = await runtimeApiForCreate(data.deviceId, data.taskId)
         logRuntimeTaskCreateStage('hybrid-create-forwarded', {
           taskId: data.taskId ?? null,
           deviceId: data.deviceId ?? null,
           elapsedMs: Date.now() - startedAt,
         })
         const intent = data.wegentTeamId ? { ...data, schemaVersion: 3 as const } : data
-        const request =
-          route === 'local'
-            ? {
-                ...intent,
-                executionDeviceId:
-                  data.cloudProjectId ||
-                  data.origin?.cloudProjectId ||
-                  (data.wegentTeamId && data.projectId != null)
-                    ? await registeredCloudDeviceId(data.deviceId ?? LOCAL_DEVICE_ID, deviceId =>
-                        localServices.standInApi!.deviceIdentity(deviceId)
-                      )
-                    : data.deviceId,
-              }
-            : intent
-        const response = await api.createRuntimeTask(request, ...dispatchHooks)
+        const response = await api.createRuntimeTask(intent, ...dispatchHooks)
         logRuntimeTaskCreateStage('hybrid-create-resolved', {
           taskId: response.taskId || data.taskId || null,
           deviceId: response.deviceId || data.deviceId || null,
@@ -1667,7 +1650,7 @@ export function createHybridWorkbenchServices(
       cloudAutomationRequests.set(deviceId, request)
     })
   }
-  const automationMutationDeviceId = (data: { taskRequest?: RuntimeTaskCreateRequest }) => {
+  const automationMutationDeviceId = (data: { taskRequest: { deviceId?: string } }) => {
     const deviceId = data.taskRequest?.deviceId?.trim()
     if (!deviceId) throw new Error('Automation target device is required')
     return deviceId
@@ -1681,7 +1664,12 @@ export function createHybridWorkbenchServices(
     return discovered
   }
   const automationApi: NonNullable<WorkbenchServices['automationApi']> = {
-    async listAutomations() {
+    async listAutomations(deviceId) {
+      if (deviceId) {
+        const response = await automationApiForDevice(deviceId).listAutomations()
+        rememberAutomationRoutes(deviceId, response.items)
+        return response
+      }
       const localResponse = await localServices.automationApi!.listAutomations()
       rememberAutomationRoutes(LOCAL_DEVICE_ID, localResponse.items)
       refreshCloudAutomationsInBackground()
@@ -1892,11 +1880,17 @@ export function createHybridWorkbenchServices(
         }
       },
       refresh(options) {
-        localModels.refresh({ invalidate: options?.invalidateLocal })
-        cloudModels.refresh()
+        const scope = options?.scope
+        if (scope !== 'cloud') {
+          localModels.refresh({ invalidate: scope === 'local' })
+        }
+        if (scope !== 'local') cloudModels.refresh()
       },
       getModel: cloudServices.modelApi.getModel,
-      async listModels(): Promise<UnifiedModelListResponse> {
+      async listModels(options): Promise<UnifiedModelListResponse> {
+        if (options?.cloudOnly) {
+          return { data: await cloudModels.read(options.forceRefresh) }
+        }
         // Each source publishes independently; native startup cannot hold a
         // ready cloud catalog, and cloud connectivity cannot hold local models.
         await Promise.race([localModels.loadIfNeeded(), cloudModels.loadIfNeeded()])
@@ -1908,7 +1902,7 @@ export function createHybridWorkbenchServices(
     deviceApi: hybridDeviceApi,
     runtimeWorkApi: hybridRuntimeWorkApi,
     temporaryConnectionApprovalApi: cloudServices.temporaryConnectionApprovalApi && {
-      supportsDevice: deviceId => deviceId !== 'local-device' && !localDeviceIds.has(deviceId),
+      supportsDevice: deviceId => deviceId !== LOCAL_DEVICE_ID && !localDeviceIds.has(deviceId),
       async list(deviceId, taskId) {
         if (isLocalDeviceId(deviceId)) return []
         const device = await resolveExecutorDevice(deviceId)
@@ -1922,9 +1916,13 @@ export function createHybridWorkbenchServices(
       async binding(deviceId, operation, version, target) {
         return (await standInApiForDevice(deviceId)).binding(deviceId, operation, version, target)
       },
-      async lifecycle(userId, deviceId, operation) {
+      async assistantLifecycle(userId, deviceId, roleId, operation, accountRevision) {
+        const api = await standInApiForDevice(deviceId, true)
+        return api.assistantLifecycle(userId, deviceId, roleId, operation, accountRevision)
+      },
+      async lifecycle(userId, deviceId, operation, expectedVersion) {
         const api = await standInApiForDevice(deviceId, operation === 'stop')
-        return api.lifecycle(userId, deviceId, operation)
+        return api.lifecycle(userId, deviceId, operation, expectedVersion)
       },
       taskCommands: {
         async get(deviceId, target) {
@@ -2090,7 +2088,7 @@ export function createHybridWorkbenchServices(
         return (await standInApiForDevice(deviceId)).retrySource(userId, deviceId, source)
       },
       async connectionProviders(deviceId, options) {
-        return (await standInApiForDevice(deviceId)).connectionProviders(deviceId, options)
+        return (await standInApiForDevice(deviceId, true)).connectionProviders(deviceId, options)
       },
       async connectionReadiness(deviceId, providerId, profile, sources) {
         return (await standInApiForDevice(deviceId)).connectionReadiness(
@@ -2106,6 +2104,37 @@ export function createHybridWorkbenchServices(
           providerId,
           aliases
         )
+      },
+      async enableConnectionDependencies(deviceId, providerId, aliases) {
+        const api = await standInApiForDevice(deviceId)
+        if (!api.enableConnectionDependencies) {
+          throw Object.assign(new Error('dependency_conflict'), { code: 'dependency_conflict' })
+        }
+        return api.enableConnectionDependencies(deviceId, providerId, aliases)
+      },
+      async enableConnectionPlugin(deviceId, providerId, packageName) {
+        const api = await standInApiForDevice(deviceId)
+        if (!api.enableConnectionPlugin) {
+          throw Object.assign(new Error('connection_unavailable'), {
+            code: 'connection_unavailable',
+          })
+        }
+        return api.enableConnectionPlugin(deviceId, providerId, packageName)
+      },
+      async emailAccounts(deviceId, options) {
+        const api = await standInApiForDevice(deviceId, true)
+        if (!api.emailAccounts) throw new Error('email_unavailable')
+        return api.emailAccounts(deviceId, options)
+      },
+      async saveEmailAccount(deviceId, account) {
+        const api = await standInApiForDevice(deviceId, true)
+        if (!api.saveEmailAccount) throw new Error('email_unavailable')
+        return api.saveEmailAccount(deviceId, account)
+      },
+      async removeEmailAccount(deviceId, id) {
+        const api = await standInApiForDevice(deviceId, true)
+        if (!api.removeEmailAccount) throw new Error('email_unavailable')
+        return api.removeEmailAccount(deviceId, id)
       },
       async searchConnectionResources(deviceId, providerId, kind, query, cursor, scope, profile) {
         return (await standInApiForDevice(deviceId)).searchConnectionResources(
@@ -2136,13 +2165,24 @@ export function createHybridWorkbenchServices(
       async runLearning(userId, deviceId, roleId) {
         return (await standInApiForDevice(deviceId)).runLearning(userId, deviceId, roleId)
       },
-      async resolveProposal(userId, deviceId, proposalId, accept, undoVersion) {
+      async resolveProposal(userId, deviceId, proposalId, accept, undoVersion, options) {
         return (await standInApiForDevice(deviceId)).resolveProposal(
           userId,
           deviceId,
           proposalId,
           accept,
-          undoVersion
+          undoVersion,
+          options
+        )
+      },
+      async proposalTransfer(userId, deviceId, proposalId, action, leaseId, recovery) {
+        return (await standInApiForDevice(deviceId)).proposalTransfer(
+          userId,
+          deviceId,
+          proposalId,
+          action,
+          leaseId,
+          recovery
         )
       },
       async notifyAssignment(projectId, issueId, assignmentId, userId, deviceId) {
@@ -2227,8 +2267,8 @@ export function createHybridWorkbenchServices(
       async assignmentTasks(userId, deviceId, assignments) {
         return (await standInApiForDevice(deviceId)).assignmentTasks(userId, deviceId, assignments)
       },
-      async catalog(deviceId) {
-        return (await standInApiForDevice(deviceId)).catalog(deviceId)
+      async catalog(deviceId, options) {
+        return (await standInApiForDevice(deviceId)).catalog(deviceId, options)
       },
       async run(projectId, issueId, userId, projectStore, deviceId, standInId) {
         return (await standInApiForDevice(deviceId)).run(
@@ -2272,10 +2312,25 @@ export function createHybridWorkbenchServices(
         uploadLocalAttachmentToCloud(attachment, cloudServices.attachmentApi!.uploadAttachment),
     },
     userApi: cloudServices.userApi,
+    readProjectRuntimeTaskSnapshot: cloudServices.readProjectRuntimeTaskSnapshot,
     cloudBackgroundApi: {
       listTeams: cloudServices.teamApi.listTeams,
-      listDevices: async requestOptions =>
-        mergeKnownDevices(rememberedLocalDevices, await listCloudDevices(requestOptions?.signal)),
+      listDevices: async requestOptions => {
+        const cloudDevices = await listCloudDevices(
+          requestOptions?.signal,
+          requestOptions?.deletedDeviceIds
+        )
+        const merged = mergeKnownDevices(rememberedLocalDevices, cloudDevices)
+        attachRegisteredDeviceIds(
+          merged,
+          readRegisteredDeviceIds(cloudDevices),
+          rememberedLocalDevices
+        )
+        return attachDeletedDeviceIds(merged, readDeletedDeviceIds(cloudDevices), [
+          ...rememberedLocalDevices,
+          ...runtimeDevices.localRegistrations,
+        ])
+      },
       listRuntimeWork: requestOptions => listCloudRuntimeWork(requestOptions?.signal),
     },
     getLocalRuntimeSidebarIdentity,

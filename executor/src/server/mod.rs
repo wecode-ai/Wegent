@@ -121,20 +121,6 @@ where
         .route("/envs", get(envd_envs))
         .route("/v1/responses", post(openai_responses::<R>))
         .route("/api/tasks/cancel", post(cancel_task::<R>))
-        .route(codex_model_catalog::ROUTE, get(codex_model_catalog::handle))
-        .route(local_model_proxy::ROUTE, local_model_proxy::route())
-        .route(
-            local_model_proxy::TOKEN_ROUTE,
-            local_model_proxy::token_route(),
-        )
-        .route(
-            local_model_proxy::OFFICIAL_HTTP_ROUTE,
-            local_model_proxy::official_http_route(),
-        )
-        .route(
-            local_model_proxy::HARNESS_MESSAGES_ROUTE,
-            local_model_proxy::harness_messages_route(),
-        )
         .route(harness_context::USER_ROUTE, harness_context::user_route())
         .route(harness_context::MODEL_ROUTE, harness_context::model_route())
         .route(
@@ -291,6 +277,11 @@ pub fn create_docker_router_from_env() -> Result<Router, String> {
 }
 
 pub async fn serve(config: ServerConfig) -> Result<(), String> {
+    let listener = bind(config).await?;
+    serve_bound(listener).await
+}
+
+pub(crate) async fn bind(config: ServerConfig) -> Result<tokio::net::TcpListener, String> {
     let bind_addr = config.bind_addr().map_err(|error| error.to_string())?;
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
@@ -300,6 +291,10 @@ pub async fn serve(config: ServerConfig) -> Result<(), String> {
         .map_err(|error| format!("failed to read executor server local address: {error}"))?;
     set_executor_http_addr(local_addr);
     write_executor_log_line(&startup_log_line(local_addr));
+    Ok(listener)
+}
+
+pub(crate) async fn serve_bound(listener: tokio::net::TcpListener) -> Result<(), String> {
     axum::serve(listener, create_docker_router_from_env()?)
         .await
         .map_err(|error| format!("executor server failed: {error}"))

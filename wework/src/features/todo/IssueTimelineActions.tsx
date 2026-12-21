@@ -30,24 +30,6 @@ export function IssueTimelineActions({ rootId, reply, copy, children }: IssueTim
         : copy?.label
   return (
     <div className="task-detail-thread-actions">
-      {children}
-      {copy ? (
-        <ControlButton
-          variant="unstyled"
-          type="button"
-          data-testid={`cloud-task-activity-copy-markdown-${rootId}`}
-          title={copyLabel}
-          aria-label={copyLabel}
-          aria-live="polite"
-          onClick={() => {
-            void copyFeedback.copy(copy.getContent()).catch(error => {
-              console.error('[Wework] Failed to copy message Markdown', error)
-            })
-          }}
-        >
-          {copyLabel}
-        </ControlButton>
-      ) : null}
       {reply ? (
         <ControlButton
           variant="unstyled"
@@ -60,6 +42,23 @@ export function IssueTimelineActions({ rootId, reply, copy, children }: IssueTim
           {reply.label}
         </ControlButton>
       ) : null}
+      {copy ? (
+        <ControlButton
+          variant="unstyled"
+          type="button"
+          data-testid={`cloud-task-activity-copy-markdown-${rootId}`}
+          aria-label={copyLabel}
+          aria-live="polite"
+          onClick={() => {
+            void copyFeedback.copy(copy.getContent()).catch(error => {
+              console.error('[Wework] Failed to copy message Markdown', error)
+            })
+          }}
+        >
+          {copyLabel}
+        </ControlButton>
+      ) : null}
+      {children}
     </div>
   )
 }

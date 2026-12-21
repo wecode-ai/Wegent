@@ -2,478 +2,301 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! `GET /api/v1/cloud-projects/{project_id}/automations` — list the
-//! automation rules of one cloud project.
-//!
-//! Mirrors `app.api.endpoints.project_automations.list_automations` ->
-//! `project_automation_service.list(db, project_id, current_user.id)`.
-//!
-//! Source pipeline:
-//! 1. `security.get_current_user` — JWT decode plus the labeled `users`
-//!    lookup (the twelve-column `users_<column>` projection).
-//! 2. `require_cloud_project_role(db, project_id, user_id, Reporter)` —
-//!    re-read the active `loop_items` project row (inlined snowflake id as a
-//!    string literal) and, for non-creators, the approved `resource_members`
-//!    membership row (inlined `resource_id` and `entity_id`); public
-//!    projects resolve a non-member to `RestrictedAnalyst`, which fails
-//!    `has_permission(RestrictedAnalyst, Reporter)` and raises
-//!    `403 {"detail": "Insufficient permission"}`.
-//! 3. `ProjectAutomationRule` scan — automation-rule rows
-//!    (`resource_type='automation_rule'`, unset `deleted_at`) ordered by
-//!    `updated_at DESC`.
-//! 4. `_rule_view` — each row renders the `ProjectAutomationView` payload
-//!    (camelCase aliases via `ProjectChatSchema`).
-//!
-//! The recorded case is a public project visited by a non-member
-//! (`RestrictedAnalyst`), so the source raises the 403 after the project and
-//! membership lookups; the rule scan is implemented for the permitted path.
-use brz_http_server::StatusCode;
-use brz_json::RawJson;
-use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
-use chrono::NaiveDateTime;
-use serde::Serialize;
+//! Project automation rules: authorization, mutation and current execution state.
+mod dispatch;
+pub mod feedback_handoff;
+mod input;
+mod mutation;
+mod project_team;
+mod routing;
+pub mod schedule;
+mod triggers;
+mod write;
 
-use crate::ProjectState;
 use crate::auth::SessionUser;
-use crate::cloud_projects::{LOOP_ITEMS_COLUMNS, ProjectListRow};
+use crate::board_snapshot::repository::{BoardSnapshotRepository, ProjectAccess, has_permission};
+use crate::cloud_projects::cloud_project_not_found;
 use crate::http_compat::FastApiError;
+use crate::project_store::parse_iso_datetime;
+use brz_http_server::{Query, StatusCode};
+use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlRow, RequestMysql};
+use chrono::NaiveDateTime;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use wegent_backend_persistence::sql_support::quote_sql_literal as literal;
 
-/// The `loop_items` columns consumed by the automation-rule projection.
-///
-/// The recorded projection lists all mapped columns labeled
-/// `loop_items_<column>`; only the fields below feed the response, but the
-/// full labeled projection is selected so the prepared statement matches the
-/// recorded exchange for replay.
-#[derive(Debug, FromMysqlRow)]
-struct AutomationRuleRow {
-    #[mysql(rename = "loop_items_id")]
+type ApiResult<T> = Result<T, FastApiError>;
+
+const RULE_COLUMNS: &str = "id, cloud_project_id, title, description, assignee_agent_id, updated_by_user_id, status, due_at, version, created_at, updated_at, deleted_at, metadata";
+#[derive(Debug)]
+struct Rule {
     id: String,
-    #[mysql(rename = "loop_items_cloud_project_id")]
-    cloud_project_id: Option<String>,
-    #[mysql(rename = "loop_items_title")]
-    title: Option<String>,
-    #[mysql(rename = "loop_items_description")]
-    description: Option<String>,
-    #[mysql(rename = "loop_items_assignee_agent_id")]
-    assignee_agent_id: String,
-    #[mysql(rename = "loop_items_created_by_user_id")]
-    #[allow(dead_code, reason = "selected to match source column list")]
-    created_by_user_id: Option<i32>,
-    #[mysql(rename = "loop_items_status")]
-    status: Option<String>,
-    #[mysql(rename = "loop_items_due_at")]
+    project_id: String,
+    title: String,
+    description: String,
+    agent_id: String,
+    updated_by: Option<i32>,
+    enabled: bool,
     due_at: Option<NaiveDateTime>,
-    #[mysql(rename = "loop_items_version")]
     version: i64,
-    #[mysql(rename = "loop_items_created_at")]
-    created_at: Option<NaiveDateTime>,
-    #[mysql(rename = "loop_items_updated_at")]
-    updated_at: Option<NaiveDateTime>,
-    #[mysql(rename = "loop_items_metadata")]
-    metadata: Option<Json<RuleMetadata>>,
+    created_at: NaiveDateTime,
+    updated_at: NaiveDateTime,
+    deleted_at: Option<NaiveDateTime>,
+    metadata: Value,
 }
 
-/// Typed metadata of one automation rule (`_metadata(row)`). Only the fields
-/// consumed by `_rule_view` are typed; unknown keys are ignored by serde.
-#[derive(Debug, Default, Clone, serde::Deserialize)]
-#[serde(default)]
-struct RuleMetadata {
-    action: Option<String>,
-    event_type: Option<String>,
-    event_config: Option<RawJson>,
-    cron_expression: Option<String>,
-    timezone: Option<String>,
-    last_run_at: Option<String>,
-    manager: Option<ManagerConfig>,
-    role: Option<RoleConfig>,
-    runtime: Option<RuntimeConfig>,
-}
-
-/// The `manager` sub-object of a rule's metadata.
-#[derive(Debug, Default, Clone, serde::Deserialize)]
-#[serde(default)]
-struct ManagerConfig {
-    r#type: Option<String>,
-    wegent_team_id: Option<serde_json::Value>,
-}
-
-/// The `role` sub-object (`role_config`).
-#[derive(Debug, Default, Clone, serde::Deserialize)]
-#[serde(default)]
-struct RoleConfig {
-    source: Option<String>,
-}
-
-/// The `runtime` sub-object (`runtime_config`).
-#[derive(Debug, Default, Clone, serde::Deserialize)]
-#[serde(default)]
-struct RuntimeConfig {
-    source: Option<String>,
-    runtime_profile_id: Option<String>,
-    user_id: Option<serde_json::Value>,
-}
-
-impl RuleMetadata {
-    /// `assignment_mode(metadata)` (`project_automation_domain`): the
-    /// metadata `action` maps `execute` -> manual, `ai_assign` ->
-    /// ai_managed. An invalid or missing action raises `ValueError` in the
-    /// source, which FastAPI renders as a 500; the caller maps `None` to
-    /// that internal-error response.
-    fn assignment_mode(&self) -> Option<&'static str> {
-        match self.action.as_deref() {
-            Some("execute") => Some("manual"),
-            Some("ai_assign") => Some("ai_managed"),
-            _ => None,
-        }
-    }
-
-    /// `manager_type(metadata)`: the configured manager type when valid.
-    /// An invalid configured type raises `ValueError` in the source (500);
-    /// `None` selects that response when the key was set to an unknown
-    /// value.
-    fn manager_type(&self) -> Option<Option<&'static str>> {
-        match self
-            .manager
-            .as_ref()
-            .map(|manager| manager.r#type.as_deref())
-        {
-            None | Some(None) => Some(None),
-            Some(Some("custom")) => Some(Some("custom")),
-            Some(Some("wegent")) => Some(Some("wegent")),
-            Some(Some(_)) => None,
-        }
+impl Rule {
+    fn from_row(row: MysqlRow) -> MysqlResult<Self> {
+        Ok(Self {
+            id: row.get_required("id")?,
+            project_id: row.get_required("cloud_project_id")?,
+            title: row.get("title")?.unwrap_or_default(),
+            description: row.get("description")?.unwrap_or_default(),
+            agent_id: row.get("assignee_agent_id")?.unwrap_or_default(),
+            updated_by: row.get("updated_by_user_id")?,
+            enabled: row.get_required::<String>("status")? == "enabled",
+            due_at: row.get("due_at")?,
+            version: row.get_required("version")?,
+            created_at: row.get_required("created_at")?,
+            updated_at: row.get_required("updated_at")?,
+            deleted_at: row.get("deleted_at")?,
+            metadata: row
+                .get::<Json<Value>>("metadata")?
+                .map(|j| j.0)
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({})),
+        })
     }
 }
 
-/// `integer(value)` (`project_automation_domain`): `Some(n)` for JSON
-/// integer-like values, `None` otherwise.
-fn metadata_integer(value: Option<&serde_json::Value>) -> Option<i64> {
-    match value? {
-        serde_json::Value::Number(number) => number.as_i64(),
-        _ => None,
+// Automation routes receive a string path. The permission service hides
+// non-decimal IDs like any other inaccessible project.
+fn parse_project_id(raw: &str) -> ApiResult<i64> {
+    raw.parse::<i64>()
+        .ok()
+        .filter(|id| id.to_string() == raw)
+        .filter(|id| *id >= 0)
+        .ok_or_else(cloud_project_not_found)
+}
+
+async fn require_role(
+    mysql: &impl Mysql,
+    project: i64,
+    actor: i32,
+    role: &str,
+) -> ApiResult<ProjectAccess> {
+    let repository = BoardSnapshotRepository::new(mysql);
+    let access = repository
+        .require_cloud_project_role(project, actor)
+        .await
+        .map_err(internal_error)?
+        .ok_or_else(cloud_project_not_found)?;
+    if !has_permission(&access.role, role) {
+        return Err(FastApiError::forbidden("Insufficient permission"));
     }
+    Ok(access)
 }
 
-/// The `resource_members` role row for the membership lookup.
-#[derive(Debug, FromMysqlRow)]
-struct RoleRow {
-    #[mysql(rename = "resource_members_role")]
-    role: String,
+#[derive(Default, Deserialize)]
+struct ListQuery {
+    automation_id: Option<String>,
+    include_history: Option<bool>,
 }
 
-/// The `require_cloud_project_role` membership lookup for a non-creator.
-/// The recorded COM_QUERY inlines the snowflake `resource_id` and the user
-/// id as string literals, matching the source SQLAlchemy rendering (the ids
-/// are passed as strings).
-async fn membership_role<M: Mysql>(
-    mysql: &M,
+#[brz_http_server::get("/api/v1/cloud-projects/:project_id/automations", group = project_coordination)]
+async fn list_automations(
+    #[inject(mysql)] mysql: RequestMysql<'_>,
     project_id: &str,
+    #[auth] current_user: SessionUser,
+    query: Query<ListQuery>,
+) -> ApiResult<Vec<ProjectAutomationView>> {
+    automations(
+        &mysql,
+        parse_project_id(project_id)?,
+        current_user.0.id,
+        query.0,
+    )
+    .await
+}
+
+async fn automations(
+    mysql: &impl Mysql,
+    project_id: i64,
     user_id: i32,
-) -> MysqlResult<Option<String>> {
-    let row: Option<RoleRow> = mysql
-        .fetch_optional(
-            &format!(
-                "SELECT resource_members.id AS resource_members_id, \
-             resource_members.resource_type AS resource_members_resource_type, \
-             resource_members.resource_id AS resource_members_resource_id, \
-             resource_members.entity_type AS resource_members_entity_type, \
-             resource_members.entity_id AS resource_members_entity_id, \
-             resource_members.entity_display_name AS resource_members_entity_display_name, \
-             resource_members.user_id AS resource_members_user_id, \
-             resource_members.`role` AS resource_members_role, \
-             resource_members.status AS resource_members_status, \
-             resource_members.invited_by_user_id AS resource_members_invited_by_user_id, \
-             resource_members.share_link_id AS resource_members_share_link_id, \
-             resource_members.reviewed_by_user_id AS resource_members_reviewed_by_user_id, \
-             resource_members.reviewed_at AS resource_members_reviewed_at, \
-             resource_members.copied_resource_id AS resource_members_copied_resource_id, \
-             resource_members.requested_at AS resource_members_requested_at, \
-             resource_members.created_at AS resource_members_created_at, \
-             resource_members.updated_at AS resource_members_updated_at \n\
-             FROM resource_members \n\
-             WHERE resource_members.resource_type = 'CloudProject' \
-             AND resource_members.resource_id = '{project_id}' \
-             AND resource_members.entity_type = 'user' \
-             AND resource_members.entity_id = '{user_id}' \
-             AND resource_members.status = 'approved' \n LIMIT 1"
-            ),
-            (),
-        )
-        .await?;
-    Ok(row.map(|row| row.role))
-}
-
-/// `ProjectAutomationRule` scan: the project's automation-rule rows with an
-/// unset `deleted_at`, newest `updated_at` first. `cloud_project_id` is
-/// inlined as a quoted string literal (the source passes `project_id` as a
-/// string).
-async fn list_rule_rows<M: Mysql>(
-    mysql: &M,
-    project_id: &str,
-) -> MysqlResult<Vec<AutomationRuleRow>> {
+    query: ListQuery,
+) -> ApiResult<Vec<ProjectAutomationView>> {
+    require_role(mysql, project_id, user_id, "Viewer").await?;
+    let mut args = vec![project_id.to_string()];
+    let filter = if let Some(id) = query.automation_id {
+        args.push(id);
+        "AND loop_items.id = ?"
+    } else {
+        ""
+    };
     let sql = format!(
-        "SELECT {} \nFROM loop_items \n\
-         WHERE loop_items.cloud_project_id = '{project_id}' \
+        "SELECT {RULE_COLUMNS} \nFROM loop_items \n\
+         WHERE loop_items.cloud_project_id = ? {filter} \
          AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
              ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
          AND loop_items.resource_type IN ('automation_rule') \
-         ORDER BY loop_items.updated_at DESC",
-        crate::cloud_projects::LOOP_ITEMS_COLUMNS
+         ORDER BY loop_items.updated_at DESC"
     );
-    mysql.fetch_all(sql, ()).await
-}
-
-/// GET /api/v1/cloud-projects/{project_id}/automations: the automations
-/// free function, injecting the process-lifetime application state.
-#[brz_http_server::get("/api/v1/cloud-projects/:project_id/automations", group = project_coordination)]
-async fn list_automations(
-    #[inject(state)] state: &ProjectState,
-    project_id: &str,
-    #[auth] current_user: SessionUser,
-) -> Result<Vec<ProjectAutomationView>, FastApiError> {
-    automations(state, project_id, &current_user).await
-}
-
-/// Handler body for `GET /api/v1/cloud-projects/{project_id}/automations`.
-async fn automations(
-    state: &ProjectState,
-    project_id: &str,
-    current_user: &SessionUser,
-) -> Result<Vec<ProjectAutomationView>, FastApiError> {
-    // `require_cloud_project_role(db, project_id, user_id, Reporter)`: the
-    // source passes the path parameter (a string) through, so SQLAlchemy
-    // renders `loop_items.id = '<id>'` with a quoted string literal — the
-    // recorded exchange of this endpoint inlines the id that way.
-    let row: Option<ProjectListRow> = state
-        .mysql
-        .fetch_optional(
-            &format!(
-                "SELECT {LOOP_ITEMS_COLUMNS} \nFROM loop_items \n\
-                 WHERE loop_items.id = '{project_id}' AND loop_items.status = 'active' \
-                 AND loop_items.resource_type IN ('project') \n LIMIT 1"
-            ),
-            (),
-        )
-        .await
-        .map_err(internal_error)?;
-    let project =
-        row.ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Cloud project not found"))?;
-
-    // Role resolution: creator -> Owner, approved member -> stored role,
-    // public project -> RestrictedAnalyst (fails the Reporter check below),
-    // private project -> 404.
-    let role = if project.created_by_user_id == current_user.id {
-        "Owner".to_string()
-    } else {
-        match membership_role(&state.mysql, &project.id, current_user.id)
-            .await
-            .map_err(internal_error)?
-        {
-            Some(role) => role,
-            None if project
-                .metadata
-                .as_ref()
-                .and_then(|json| json.0.value.as_ref())
-                .and_then(|metadata| metadata.visibility.as_deref())
-                == Some("public") =>
-            {
-                "RestrictedAnalyst".to_string()
-            }
-            None => {
-                return Err(FastApiError::detail(
-                    StatusCode::NOT_FOUND,
-                    "Cloud project not found",
-                ));
-            }
-        }
-    };
-    if !crate::board_snapshot::repository::has_permission(&role, "Reporter") {
-        return Err(FastApiError::forbidden("Insufficient permission"));
-    }
-
-    // `project_automation_service.list`: the project's automation rules.
-    let rows = list_rule_rows(&state.mysql, project_id)
-        .await
-        .map_err(internal_error)?;
+    let rows: Vec<MysqlRow> = mysql.fetch_all(sql, args).await.map_err(internal_error)?;
     let mut views = Vec::with_capacity(rows.len());
-    for row in &rows {
-        views.push(rule_view(row).map_err(|()| FastApiError::internal())?);
+    let mut remaining = rows.into_iter();
+    while !remaining.as_slice().is_empty() {
+        let rules = remaining
+            .by_ref()
+            .take(64)
+            .map(Rule::from_row)
+            .collect::<MysqlResult<Vec<_>>>()
+            .map_err(internal_error)?;
+        let mut recent = if query.include_history == Some(false) {
+            HashMap::new()
+        } else {
+            recent_runs(mysql, &rules).await?
+        };
+        for rule in rules {
+            let history = recent.remove(&rule.id).unwrap_or_default();
+            views.push(rule_view(rule, history)?);
+        }
     }
     Ok(views)
 }
 
-/// `_rule_view(db, row)`: the `ProjectAutomationView` payload. `Err(())`
-/// marks a metadata contract violation that the source renders as a 500
-/// (`ValueError` in `assignment_mode` / `manager_type`).
-fn rule_view(row: &AutomationRuleRow) -> Result<ProjectAutomationView, ()> {
-    let metadata = row
-        .metadata
-        .as_ref()
-        .map(|json| &json.0)
-        .cloned()
-        .unwrap_or_default();
-    let mode = metadata.assignment_mode().ok_or(())?;
-    let manager = metadata.manager_type().ok_or(())?;
-    let manager_config = metadata.manager.as_ref();
-    let team_id =
-        metadata_integer(manager_config.and_then(|manager| manager.wegent_team_id.as_ref()));
-
-    // `bot_config(agent)` values for the manual mode; the recorded case has
-    // no rules, so the defaults keep the documented payload shape.
-    let (agent_name, environment, device_id, model) = match mode {
-        "manual" => ("AI".to_string(), "local".to_string(), None, None),
-        _ if manager == Some("custom") => (
-            "自定义 AI 调度员".to_string(),
-            "local".to_string(),
-            None,
-            None,
-        ),
-        _ => (
-            "Wegent 智能体".to_string(),
-            "managed".to_string(),
-            None,
-            None,
-        ),
-    };
-
-    let role_source = metadata
-        .role
-        .as_ref()
-        .and_then(|role| role.source.clone())
-        .unwrap_or_else(|| "agent".to_string());
-    let runtime = metadata.runtime.as_ref().cloned().unwrap_or_default();
-    let runtime_source = runtime
-        .source
-        .clone()
-        .unwrap_or_else(|| "agent_default".to_string());
-
-    Ok(ProjectAutomationView {
-        id: row.id.clone(),
-        project_id: row.cloud_project_id.clone().unwrap_or_default(),
-        name: row.title.clone().unwrap_or_default(),
-        prompt: row.description.clone().unwrap_or_default(),
-        trigger_type: "schedule".to_string(),
-        event_type: metadata.event_type.clone(),
-        event_config: metadata
-            .event_config
-            .clone()
-            .unwrap_or_else(raw_empty_object),
-        assignment_mode: mode.to_string(),
-        manager_type: manager.map(str::to_string),
-        cron_expression: metadata.cron_expression.clone(),
-        timezone: metadata
-            .timezone
-            .clone()
-            .unwrap_or_else(|| "Asia/Shanghai".to_string()),
-        agent_id: (!row.assignee_agent_id.is_empty()).then(|| row.assignee_agent_id.clone()),
-        wegent_team_id: team_id,
-        model,
-        agent_name,
-        execution_environment: environment,
-        execution_device_id: device_id,
-        role_source,
-        runtime_source,
-        runtime_profile_id: non_empty(runtime.runtime_profile_id.clone()),
-        runtime_user_id: metadata_integer(runtime.user_id.as_ref()),
-        enabled: row.status.as_deref() == Some("enabled"),
-        next_run_at: row
-            .due_at
-            .filter(|value| !datetime_is_unset(*value))
-            .map(utc_datetime),
-        last_run_at: metadata
-            .last_run_at
-            .as_deref()
-            .and_then(parse_iso_datetime)
-            .map(utc_datetime),
-        last_run_status: None,
-        version: row.version,
-        created_at: row.created_at.map(|value| shifted_datetime(value, 8)),
-        updated_at: row.updated_at.map(|value| shifted_datetime(value, 8)),
-    })
+#[derive(Debug, FromMysqlRow)]
+struct Run {
+    parent_id: String,
+    status: String,
+    workflow_parent: Option<Json<Value>>,
 }
 
-/// One `ProjectAutomationView` row. Field aliases are the camelCase names
-/// generated by `ProjectChatSchema` (`_to_camel`).
+// Each branch can stop after 20 reverse index reads, before hiding workflow children.
+const RECENT_RUNS: &str = "SELECT parent_id,status,JSON_EXTRACT(metadata,'$.workflow_parent_run_id') AS workflow_parent,created_at,sort_order,id \
+     FROM loop_items FORCE INDEX (idx_loop_items_parent_type_created) \
+     WHERE parent_id=? AND resource_type='automation_run' \
+     ORDER BY created_at DESC,sort_order DESC,id DESC LIMIT 20";
+
+async fn recent_runs(mysql: &impl Mysql, rules: &[Rule]) -> ApiResult<HashMap<String, Vec<Run>>> {
+    let ids = rules
+        .iter()
+        .map(|rule| rule.id.as_str())
+        .collect::<Vec<_>>();
+    let sql = if ids.len() == 1 {
+        RECENT_RUNS.to_owned()
+    } else {
+        let branches = vec![format!("({RECENT_RUNS})"); ids.len()].join(" UNION ALL ");
+        format!(
+            "SELECT parent_id,status,workflow_parent FROM ({branches}) recent \
+             ORDER BY parent_id,created_at DESC,sort_order DESC,id DESC"
+        )
+    };
+    let runs: Vec<Run> = mysql.fetch_all(sql, ids).await.map_err(internal_error)?;
+    let mut recent = HashMap::<String, Vec<Run>>::new();
+    for run in runs {
+        recent.entry(run.parent_id.clone()).or_default().push(run);
+    }
+    Ok(recent)
+}
+
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ProjectAutomationView {
     id: String,
-    #[serde(rename = "projectId")]
     project_id: String,
     name: String,
     prompt: String,
-    #[serde(rename = "triggerType")]
     trigger_type: String,
-    #[serde(rename = "eventType")]
     event_type: Option<String>,
-    #[serde(rename = "eventConfig")]
-    event_config: RawJson,
-    #[serde(rename = "assignmentMode")]
-    assignment_mode: String,
-    #[serde(rename = "managerType")]
-    manager_type: Option<String>,
-    #[serde(rename = "cronExpression")]
+    event_config: Value,
     cron_expression: Option<String>,
     timezone: String,
-    #[serde(rename = "agentId")]
-    agent_id: Option<String>,
-    #[serde(rename = "wegentTeamId")]
-    wegent_team_id: Option<i64>,
-    model: Option<String>,
-    #[serde(rename = "agentName")]
-    agent_name: String,
-    #[serde(rename = "executionEnvironment")]
-    execution_environment: String,
-    #[serde(rename = "executionDeviceId")]
+    workday_only: bool,
+    runner_selection: Value,
     execution_device_id: Option<String>,
-    #[serde(rename = "roleSource")]
-    role_source: String,
-    #[serde(rename = "runtimeSource")]
-    runtime_source: String,
-    #[serde(rename = "runtimeProfileId")]
-    runtime_profile_id: Option<String>,
-    #[serde(rename = "runtimeUserId")]
-    runtime_user_id: Option<i64>,
+    target_kind: String,
+    target_id: String,
+    target_name: String,
     enabled: bool,
-    #[serde(rename = "nextRunAt")]
     next_run_at: Option<String>,
-    #[serde(rename = "lastRunAt")]
     last_run_at: Option<String>,
-    #[serde(rename = "lastRunStatus")]
     last_run_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_feedback_handoff_status: Option<String>,
     version: i64,
-    #[serde(rename = "createdAt")]
-    created_at: Option<String>,
-    #[serde(rename = "updatedAt")]
-    updated_at: Option<String>,
+    created_at: String,
+    updated_at: String,
 }
 
-/// A raw empty JSON object for the `event_config` default.
-fn raw_empty_object() -> RawJson {
-    brz_json::to_raw_value(&std::collections::BTreeMap::<String, String>::new())
-        .expect("empty object serializes")
+fn text(v: &Value) -> Option<&str> {
+    v.as_str().filter(|s| !s.is_empty())
+}
+fn rule_view(row: Rule, recent: Vec<Run>) -> ApiResult<ProjectAutomationView> {
+    let last_run_status = recent
+        .into_iter()
+        .find(|run| {
+            run.workflow_parent
+                .as_ref()
+                .is_none_or(|j| text(&j.0).is_none())
+        })
+        .map(|run| run.status);
+    let metadata = row.metadata;
+    let target = &metadata["dispatch_target"];
+    let field = |key: &str| {
+        target
+            .get(key)
+            .map(wegent_python_compat::json_compat::python_str)
+            .ok_or_else(FastApiError::internal)
+    };
+    Ok(ProjectAutomationView {
+        id: row.id,
+        project_id: row.project_id,
+        name: row.title,
+        prompt: row.description,
+        trigger_type: text(&metadata["trigger_type"])
+            .unwrap_or("schedule")
+            .to_owned(),
+        event_type: text(&metadata["event_type"]).map(str::to_owned),
+        last_feedback_handoff_status: text(&metadata["last_feedback_handoff_status"])
+            .map(str::to_owned),
+        event_config: metadata
+            .get("event_config")
+            .filter(|v| v.is_object())
+            .cloned()
+            .unwrap_or_else(|| json!({})),
+        cron_expression: text(&metadata["cron_expression"]).map(str::to_owned),
+        timezone: text(&metadata["timezone"])
+            .unwrap_or("Asia/Shanghai")
+            .to_owned(),
+        workday_only: metadata["workday_only"].as_bool().unwrap_or(false),
+        runner_selection: input::selection_view(&target["runner_selection"]),
+        execution_device_id: text(&target["execution_device_id"]).map(str::to_owned),
+        target_kind: field("kind")?,
+        target_id: field("id")?,
+        target_name: field("name")?,
+        enabled: row.enabled,
+        next_run_at: row
+            .due_at
+            .filter(|v| !datetime_is_unset(*v))
+            .map(utc_datetime),
+        last_run_at: text(&metadata["last_run_at"])
+            .and_then(parse_iso_datetime)
+            .map(utc_datetime),
+        last_run_status,
+        version: row.version,
+        created_at: shifted_datetime(row.created_at, 8),
+        updated_at: shifted_datetime(row.updated_at, 8),
+    })
 }
 
-/// `text(value)` (`project_automation_domain`): a non-empty string value.
-fn non_empty(value: Option<String>) -> Option<String> {
-    value.filter(|text| !text.is_empty())
+fn invalid(reason: impl Into<String>) -> FastApiError {
+    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, reason)
 }
 
 /// `loop_datetime_value_is_unset`: NULL or the 1970-01-01 sentinels.
 fn datetime_is_unset(value: NaiveDateTime) -> bool {
-    value.format("%Y-%m-%d %H:%M:%S").to_string() == "1970-01-01 00:00:00"
-        || value.format("%Y-%m-%d %H:%M:%S").to_string() == "1970-01-01 00:00:01"
-}
-
-/// `datetime.fromisoformat` for a metadata `last_run_at` string; only the
-/// naive/aware forms the source writes are parsed.
-fn parse_iso_datetime(value: &str) -> Option<NaiveDateTime> {
-    NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
-        .ok()
-        .or_else(|| {
-            chrono::DateTime::parse_from_rfc3339(value)
-                .ok()
-                .map(|value| value.naive_utc())
-        })
+    matches!(value.and_utc().timestamp(), 0 | 1) && value.and_utc().timestamp_subsec_nanos() == 0
 }
 
 /// `_utc_aware(value)` with the default UTC naive timezone, rendered like
@@ -511,39 +334,126 @@ mod tests {
     use super::*;
 
     #[test]
-    fn assignment_mode_maps_action_values() {
-        let mut metadata = RuleMetadata::default();
-        assert_eq!(metadata.assignment_mode(), None);
-        metadata.action = Some("execute".to_string());
-        assert_eq!(metadata.assignment_mode(), Some("manual"));
-        metadata.action = Some("ai_assign".to_string());
-        assert_eq!(metadata.assignment_mode(), Some("ai_managed"));
-        metadata.action = Some("unknown".to_string());
-        assert_eq!(metadata.assignment_mode(), None);
+    fn inaccessible_project_keys_are_not_path_validation_errors() {
+        for raw in ["+2", "invalid", "-1"] {
+            assert_eq!(
+                parse_project_id(raw).unwrap_err().status(),
+                StatusCode::NOT_FOUND
+            );
+        }
     }
 
-    #[test]
-    fn manager_type_validates_configured_values() {
-        let mut metadata = RuleMetadata::default();
-        assert_eq!(metadata.manager_type(), Some(None));
-        metadata.manager = Some(ManagerConfig {
-            r#type: Some("custom".to_string()),
-            wegent_team_id: None,
-        });
-        assert_eq!(metadata.manager_type(), Some(Some("custom")));
-        metadata.manager = Some(ManagerConfig {
-            r#type: Some("bogus".to_string()),
-            wegent_team_id: None,
-        });
-        assert_eq!(metadata.manager_type(), None);
+    #[tokio::test]
+    async fn missing_access_stops_before_listing_rules() {
+        let mysql = crate::sql_test_support::KindQueryCapture::default();
+        for query in [
+            ListQuery::default(),
+            ListQuery {
+                automation_id: Some("r-1".into()),
+                include_history: Some(false),
+            },
+        ] {
+            assert!(automations(&mysql, 42, 7, query).await.is_err());
+        }
+        let queries = mysql.queries();
+        assert_eq!(queries.len(), 2);
+        for query in queries {
+            assert!(query.sql.contains("resource_members"));
+            assert!(!query.sql.contains("automation_rule"));
+        }
     }
 
-    #[test]
-    fn metadata_integer_accepts_only_integers() {
-        assert_eq!(metadata_integer(None), None);
-        assert_eq!(metadata_integer(Some(&serde_json::json!(7))), Some(7));
-        assert_eq!(metadata_integer(Some(&serde_json::json!("7"))), None);
-        assert_eq!(metadata_integer(Some(&serde_json::json!(1.5))), None);
+    #[tokio::test]
+    async fn configuration_reads_skip_history_and_lists_batch_it_per_rule() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value::*};
+        use brz_http_server::__private::query_object;
+
+        let database = MysqlRows::start_results(|sql| {
+            if sql.contains("AS anon_3_priority") {
+                let access = vec![
+                    ("loop_items_id", Text("42".into())),
+                    ("loop_items_public_id", Null),
+                    ("loop_items_project_key", Null),
+                    ("loop_items_name", Null),
+                    ("loop_items_description", Null),
+                    ("loop_items_created_by_user_id", I32(7)),
+                    ("loop_items_status", Text("active".into())),
+                    ("loop_items_version", I64(1)),
+                    ("loop_items_created_at", Null),
+                    ("loop_items_updated_at", Null),
+                    ("loop_items_metadata", Null),
+                    ("anon_1", Null),
+                    ("anon_3_priority", I64(4)),
+                ];
+                return (access.clone(), vec![access]);
+            }
+            if sql.contains("automation_rule") {
+                let rule = |id: usize| {
+                    vec![
+                        ("id", Text(format!("r-{id}"))),
+                        ("cloud_project_id", Text("42".into())),
+                        ("title", Null),
+                        ("description", Null),
+                        ("assignee_agent_id", Null),
+                        ("updated_by_user_id", Null),
+                        ("status", Text("enabled".into())),
+                        ("due_at", Null),
+                        ("version", I64(3)),
+                        ("created_at", DateTime),
+                        ("updated_at", DateTime),
+                        ("deleted_at", Null),
+                        (
+                            "metadata",
+                            Text(
+                                r#"{"dispatch_target":{"kind":"agent","id":"1","name":"A"}}"#
+                                    .into(),
+                            ),
+                        ),
+                    ]
+                };
+                let count = if sql.contains("loop_items.id = ?") {
+                    1
+                } else {
+                    65
+                };
+                return (rule(1), (1..=count).map(rule).collect());
+            }
+            if sql.contains("automation_run") {
+                let id = if sql.contains("UNION ALL") {
+                    "r-1"
+                } else {
+                    "r-65"
+                };
+                let run = vec![
+                    ("parent_id", Text(id.into())),
+                    ("status", Text("succeeded".into())),
+                    ("workflow_parent", Null),
+                ];
+                return (run.clone(), vec![run]);
+            }
+            (vec![("id", I64(1))], vec![])
+        })
+        .await;
+        let read =
+            query_object::<ListQuery>(Some("automation_id=r-1&include_history=false")).unwrap();
+        let selected = automations(&database.mysql, 42, 7, read.0).await.unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].id, "r-1");
+        assert_eq!(selected[0].version, 3);
+        assert_eq!(selected[0].last_run_status, None);
+        let list = query_object::<ListQuery>(None).unwrap();
+        let rules = automations(&database.mysql, 42, 7, list.0).await.unwrap();
+        assert_eq!(rules.len(), 65);
+        assert_eq!(rules[0].last_run_status.as_deref(), Some("succeeded"));
+        assert_eq!(rules[1].last_run_status, None);
+        assert_eq!(rules[64].last_run_status.as_deref(), Some("succeeded"));
+        let reads = database
+            .requests()
+            .into_iter()
+            .filter(|query| query.sql.contains("automation_"))
+            .map(|query| query.args)
+            .collect::<Vec<_>>();
+        assert_eq!(reads, [2, 1, 64, 1]);
     }
 
     #[test]
@@ -553,6 +463,11 @@ mod tests {
         ));
         assert!(datetime_is_unset(
             NaiveDateTime::parse_from_str("1970-01-01 00:00:01", "%Y-%m-%d %H:%M:%S").unwrap()
+        ));
+        assert!(!datetime_is_unset(
+            chrono::DateTime::from_timestamp(1, 1_000)
+                .unwrap()
+                .naive_utc()
         ));
         assert!(!datetime_is_unset(
             NaiveDateTime::parse_from_str("2026-09-11 08:49:35", "%Y-%m-%d %H:%M:%S").unwrap()
@@ -593,48 +508,44 @@ mod tests {
     }
 
     #[test]
-    fn view_serializes_camel_case_shape() {
-        let view = ProjectAutomationView {
-            id: "1712605396200092400".to_string(),
-            project_id: "1712605396200092385".to_string(),
-            name: "rule".to_string(),
-            prompt: "do work".to_string(),
-            trigger_type: "schedule".to_string(),
-            event_type: None,
-            event_config: raw_empty_object(),
-            assignment_mode: "manual".to_string(),
-            manager_type: None,
-            cron_expression: None,
-            timezone: "Asia/Shanghai".to_string(),
-            agent_id: None,
-            wegent_team_id: None,
-            model: None,
-            agent_name: "AI".to_string(),
-            execution_environment: "local".to_string(),
-            execution_device_id: None,
-            role_source: "agent".to_string(),
-            runtime_source: "agent_default".to_string(),
-            runtime_profile_id: None,
-            runtime_user_id: None,
+    fn views_use_dispatch_targets_and_ignore_child_runs() {
+        let at = NaiveDateTime::parse_from_str("2026-09-11 16:49:35", "%Y-%m-%d %H:%M:%S").unwrap();
+        let rule = Rule {
+            id: "7".into(),
+            project_id: "8".into(),
+            title: "rule".into(),
+            description: "do work".into(),
+            agent_id: String::new(),
+            updated_by: Some(9),
             enabled: true,
-            next_run_at: None,
-            last_run_at: None,
-            last_run_status: None,
+            due_at: None,
             version: 1,
-            created_at: Some("2026-09-11T08:49:35Z".to_string()),
-            updated_at: Some("2026-09-11T08:49:35Z".to_string()),
+            created_at: at,
+            updated_at: at,
+            deleted_at: None,
+            metadata: json!({"dispatch_target":{"kind":"agent","id":3,"name":"Bot"},"trigger_type":"event","event_type":"task.created"}),
         };
-        let value = serde_json::to_value(&view).unwrap();
-        assert_eq!(value["projectId"], "1712605396200092385");
-        assert_eq!(value["triggerType"], "schedule");
-        assert_eq!(value["eventConfig"], serde_json::json!({}));
-        assert_eq!(value["assignmentMode"], "manual");
-        assert_eq!(value["cronExpression"], serde_json::Value::Null);
-        assert_eq!(value["agentName"], "AI");
-        assert_eq!(value["executionEnvironment"], "local");
-        assert_eq!(value["roleSource"], "agent");
-        assert_eq!(value["runtimeSource"], "agent_default");
-        assert_eq!(value["nextRunAt"], serde_json::Value::Null);
+        let runs = vec![
+            Run {
+                status: "failed".into(),
+                parent_id: "7".into(),
+                workflow_parent: Some(Json(json!("6"))),
+            },
+            Run {
+                status: "succeeded".into(),
+                parent_id: "7".into(),
+                workflow_parent: None,
+            },
+        ];
+        let value = serde_json::to_value(rule_view(rule, runs).unwrap()).unwrap();
+        assert_eq!(value["triggerType"], "event");
+        assert_eq!(value["projectId"], "8");
+        assert_eq!(value["targetKind"], "agent");
+        assert_eq!(value["targetId"], "3");
+        assert_eq!(value["targetName"], "Bot");
+        assert_eq!(value["eventConfig"], json!({}));
+        assert_eq!(value["lastRunStatus"], "succeeded");
+        assert!(value.get("assignmentMode").is_none());
         assert_eq!(value["createdAt"], "2026-09-11T08:49:35Z");
     }
 }

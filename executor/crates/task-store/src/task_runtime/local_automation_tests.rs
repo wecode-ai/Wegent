@@ -3,6 +3,12 @@
 
 use super::*;
 
+#[path = "local_automation_creation_tests.rs"]
+mod creation;
+
+#[path = "local_automation_schedule_tests.rs"]
+mod schedules;
+
 fn setup() -> (tempfile::TempDir, LocalTaskStore, LoopItem) {
     let directory = tempfile::tempdir().unwrap();
     let store = LocalTaskStore::open(directory.path().join("automations.sqlite")).unwrap();
@@ -134,68 +140,6 @@ fn unknown_local_calendar_is_visible_isolated_and_recovers() {
             ["workdays:1"]
             .is_null()
     );
-}
-
-#[test]
-fn queued_workday_execution_revalidates_actual_dispatch_and_manual_runs_bypass() {
-    let (_directory, store, project) = setup();
-    let agent = agent(&store, &project);
-    let mut rule = workday_rule();
-    rule["targetKind"] = json!("agent");
-    rule["targetId"] = json!(agent.id);
-    set_rules(&store, &project, json!([rule]));
-    let task = issue(&store, &project, "inbox");
-    set_due(&store, &project, "2026-09-30T01:00:00Z");
-    store
-        .tick_project_automations_at("2026-09-30T01:00:00Z".parse().unwrap())
-        .unwrap();
-    let execution = store
-        .list_executions(&project.id, None, None, true)
-        .unwrap()
-        .pop()
-        .unwrap();
-    assert_eq!(execution.loop_item_id, task.id);
-    let connection = store.connection().unwrap();
-    assert!(!local_automation::enforce_execution_workday(
-        &connection,
-        &execution,
-        "2028-01-01T01:00:00Z".parse().unwrap()
-    )
-    .unwrap());
-    let waiting = execution_row(&connection, execution.id).unwrap();
-    assert_eq!(waiting.status, "queued");
-    assert!(waiting.error_message.contains("2028"));
-    assert!(local_automation::enforce_execution_workday(
-        &connection,
-        &execution,
-        "2026-10-10T01:00:00Z".parse().unwrap()
-    )
-    .unwrap());
-    assert!(!local_automation::enforce_execution_workday(
-        &connection,
-        &execution,
-        "2026-10-01T01:00:00Z".parse().unwrap()
-    )
-    .unwrap());
-    assert_eq!(
-        execution_row(&connection, execution.id).unwrap().status,
-        "cancelled"
-    );
-    let run_id = execution.execution_payload.as_ref().unwrap()["automation_run_id"]
-        .as_str()
-        .unwrap();
-    connection
-        .execute(
-            "UPDATE loop_items SET metadata=json_set(metadata,'$.trigger','manual') WHERE id=?1",
-            [run_id],
-        )
-        .unwrap();
-    assert!(local_automation::enforce_execution_workday(
-        &connection,
-        &execution,
-        "2028-01-01T01:00:00Z".parse().unwrap()
-    )
-    .unwrap());
 }
 
 #[test]
@@ -657,10 +601,19 @@ fn creation_and_tag_events_keep_their_existing_matching_behavior() {
     let task = issue(&store, &project, "inbox");
     assert_eq!(task.assignee_user_id, Some(7));
     assert_eq!(runs(&store, &project, "created").len(), 1);
-    let mut tagged = rule("tagged", json!({"tags": ["review"]}));
+    let mut tagged = rule(
+        "tagged",
+        json!({"tags":["review"],"priorities":["high"],"sources":["wework"]}),
+    );
     tagged["eventType"] = json!("task.tag_added");
     set_rules(&store, &project, json!([tagged]));
-    for (tags, expected) in [(vec!["other"], 0), (vec!["other", "review"], 1)] {
+    for (tags, priority, expected) in [
+        (vec!["other"], "high", 0),
+        (vec!["other", "review"], "low", 0),
+        (vec!["other", "review", "new"], "high", 0),
+        (vec!["other"], "high", 0),
+        (vec!["other", "review"], "high", 1),
+    ] {
         let current = store.get_task(&project.id, &task.id).unwrap();
         store
             .update_task(
@@ -668,6 +621,7 @@ fn creation_and_tag_events_keep_their_existing_matching_behavior() {
                 &task.id,
                 TaskUpdate {
                     version: current.version,
+                    priority: Some(priority.into()),
                     tags: Some(tags.iter().map(|tag| (*tag).to_owned()).collect()),
                     ..Default::default()
                 },
@@ -888,6 +842,18 @@ fn assignment_rule(store: &LocalTaskStore, project: &LoopItem, target: &str, eve
     source
 }
 
+fn review_issue(store: &LocalTaskStore, project: &LoopItem, status: &str) -> LoopItem {
+    store
+        .create_task(
+            &project.id,
+            serde_json::from_value(json!({
+                "title":"Review", "status":status, "tags":["review"]
+            }))
+            .unwrap(),
+        )
+        .unwrap()
+}
+
 #[test]
 fn created_and_tag_assignments_emit_their_real_in_progress_transition() {
     for event in ["task.created", "task.tag_added"] {
@@ -917,7 +883,7 @@ fn created_and_tag_assignments_emit_their_real_in_progress_transition() {
                     )
                     .unwrap()
             } else {
-                issue(&store, &project, "inbox")
+                review_issue(&store, &project, "inbox")
             };
             assert_eq!(task.status.as_deref(), Some("in_progress"));
             assert_eq!(runs(&store, &project, "source").len(), 1);
@@ -962,7 +928,7 @@ fn human_and_unchanged_robot_assignments_do_not_emit_a_status_transition() {
             json!({"statuses": ["completed"], "transition": "any"}),
         );
         set_rules(&store, &project, json!([source, watcher]));
-        let task = issue(&store, &project, "completed");
+        let task = review_issue(&store, &project, "completed");
         assert_eq!(task.status.as_deref(), Some("completed"));
         assert_eq!(runs(&store, &project, "source").len(), 1);
         assert!(runs(&store, &project, "watcher").is_empty());

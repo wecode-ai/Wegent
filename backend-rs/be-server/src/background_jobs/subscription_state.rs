@@ -1,17 +1,21 @@
 //! Execution CAS and subscription statistics share one transaction.
 use super::model::{self, Execution, Subscription};
-use crate::sql_support::StatementArg;
+use crate::sql_support::{StatementArg, render_source_text};
 use anyhow::Result;
-use brz_mysql::{Json, Mysql, MysqlResult, MysqlRow, MysqlTransaction};
+use brz_mysql::{Mysql, MysqlResult, MysqlRow, MysqlTransaction};
 use brz_redis::Redis;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::{Value, json};
+use wegent_python_compat::py_json::python_dumps;
 
 /// The source's `datetime.now(timezone.utc).replace(tzinfo=None)`
 /// (`app/services/subscription/execution.py:851`): a microsecond-resolution
 /// naive UTC clock, not the nanosecond precision `Utc::now` reports.
 pub(crate) fn now_micros() -> NaiveDateTime {
-    let instant = Utc::now();
+    utc_micros(Utc::now())
+}
+
+fn utc_micros(instant: DateTime<Utc>) -> NaiveDateTime {
     DateTime::from_timestamp_micros(instant.timestamp_micros())
         .map_or_else(|| instant.naive_utc(), |value| value.naive_utc())
 }
@@ -114,11 +118,31 @@ pub(crate) async fn transition_in<T: MysqlTransaction>(
     summary: Option<&str>,
     error: Option<&str>,
 ) -> MysqlResult<Option<Execution>> {
-    let changed = transition_execution_in(tx, id, status, summary, error).await?;
-    if let Some(execution) = &changed {
-        update_statistics_in(tx, execution, summary.unwrap_or(""), error.unwrap_or("")).await?;
-    }
-    Ok(changed)
+    Ok(transition_with_subscription(tx, id, status, summary, error)
+        .await?
+        .map(|(row, _)| row))
+}
+
+async fn transition_with_subscription<T: MysqlTransaction>(
+    tx: &mut T,
+    id: i64,
+    status: &str,
+    summary: Option<&str>,
+    error: Option<&str>,
+) -> MysqlResult<Option<(Execution, Option<Subscription>)>> {
+    let Some((execution, at)) = transition_execution_in(tx, id, status, summary, error).await?
+    else {
+        return Ok(None);
+    };
+    let subscription = update_statistics_in(
+        tx,
+        &execution,
+        summary.unwrap_or(""),
+        error.unwrap_or(""),
+        at,
+    )
+    .await?;
+    Ok(Some((execution, subscription)))
 }
 
 /// Recovery can commit a guarded execution failure independently of CRD statistics.
@@ -128,13 +152,13 @@ pub(crate) async fn transition_execution_in<T: MysqlTransaction>(
     status: &str,
     summary: Option<&str>,
     error: Option<&str>,
-) -> MysqlResult<Option<Execution>> {
-    // `datetime.now(timezone.utc)`: the source clock has microsecond
-    // resolution, and the statistics it writes carry exactly that precision.
-    let now = now_micros();
+) -> MysqlResult<Option<(Execution, NaiveDateTime)>> {
     // `update_execution_status` reads the row before validating the transition.
     let execution: Option<Execution> = tx
-        .fetch_optional(model::execution_status_read(), (id,))
+        .fetch_optional(
+            model::execution_status_read().replace('?', &id.to_string()),
+            (),
+        )
         .await?;
     let Some(execution) = execution else {
         return Ok(None);
@@ -142,6 +166,10 @@ pub(crate) async fn transition_execution_in<T: MysqlTransaction>(
     if !valid_transition(&execution.status, status) || model::terminal(&execution.status) {
         return Ok(None);
     }
+    // The CRD uses this same instant even when the execution table rounds
+    // timestamps to whole seconds on refresh.
+    let instant = Utc::now();
+    let now = utc_micros(instant);
     let summary = summary.filter(|value| !value.is_empty());
     let error = error.filter(|value| !value.is_empty());
     let update = ExecutionUpdate {
@@ -153,19 +181,20 @@ pub(crate) async fn transition_execution_in<T: MysqlTransaction>(
         completed_at: completes(status).then_some(now),
         updated_at: now,
     };
-    let updated = tx
-        .execute(update.statement(), update.args(&execution))
-        .await?;
+    let statement = render_source_text(&update.statement(), &update.args(&execution))?;
+    let updated = tx.execute(statement, ()).await?;
     // `db.refresh(execution)`: the ORM reloads the row after the CAS, whether or
     // not the guarded write matched.
-    let refreshed: Option<Execution> = tx.fetch_optional(model::execution_by_id(), (id,)).await?;
+    let refreshed: Option<Execution> = tx
+        .fetch_optional(model::execution_refresh().replace('?', &id.to_string()), ())
+        .await?;
     let Some(execution) = refreshed else {
         return Ok(None);
     };
     if updated.rows_affected == 0 {
         return Ok(None);
     }
-    Ok(Some(execution))
+    Ok(Some((execution, now)))
 }
 
 pub(crate) async fn update_statistics_in<T: MysqlTransaction>(
@@ -173,30 +202,25 @@ pub(crate) async fn update_statistics_in<T: MysqlTransaction>(
     execution: &Execution,
     summary: &str,
     error: &str,
-) -> MysqlResult<()> {
+    at: NaiveDateTime,
+) -> MysqlResult<Option<Subscription>> {
     if completes(&execution.status) {
         // `_update_subscription_statistics`: the statistics write rides the ORM's
         // dirty-attribute flush, so `updated_at` is the mapper's `now()` rather
         // than a bound value.
         let subscription: Option<Subscription> = tx
             .fetch_optional(
-                model::subscription_statement(false),
-                (execution.subscription_id,),
+                model::subscription_statement(false)
+                    .replace('?', &execution.subscription_id.to_string()),
+                (),
             )
             .await?;
         if let Some(mut subscription) = subscription {
-            write_statistics(
-                tx,
-                &mut subscription,
-                &execution.status,
-                summary,
-                error,
-                execution.completed_at,
-            )
-            .await?;
+            write_statistics(tx, &mut subscription, &execution.status, summary, error, at).await?;
+            return Ok(Some(subscription));
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// `_update_subscription_statistics` (`app/services/subscription/execution.py:
@@ -213,12 +237,43 @@ pub(crate) async fn write_statistics<T: MysqlTransaction>(
     now: NaiveDateTime,
 ) -> MysqlResult<()> {
     model::statistics(&mut subscription.json.0, status, summary, error, now);
-    tx.execute(
+    wegent_subscriptions::normalize_subscription_document(&mut subscription.json.0);
+    let statement = render_source_text(
         "UPDATE kinds SET json=?, updated_at=now() WHERE kinds.id = ?",
-        (Json(&subscription.json.0), subscription.id),
-    )
-    .await?;
+        &[
+            StatementArg::Str(python_dumps(&subscription.json.0)),
+            StatementArg::Int(subscription.id),
+        ],
+    )?;
+    tx.execute(statement, ()).await?;
     Ok(())
+}
+
+pub(crate) async fn transition_cached_in<T: MysqlTransaction, R: Redis>(
+    tx: &mut T,
+    redis: Option<&R>,
+    id: i64,
+    status: &str,
+    summary: Option<&str>,
+    error: Option<&str>,
+) -> MysqlResult<Option<Execution>> {
+    let Some((row, subscription)) =
+        transition_with_subscription(tx, id, status, summary, error).await?
+    else {
+        return Ok(None);
+    };
+    if let Some(kind) = subscription {
+        wegent_subscriptions::invalidate_kind_cache(
+            redis,
+            "Subscription",
+            kind.id,
+            kind.user_id,
+            &kind.namespace,
+            &kind.name,
+        )
+        .await;
+    }
+    Ok(Some(row))
 }
 
 pub(crate) async fn transition<M: Mysql, R: Redis>(
@@ -230,17 +285,28 @@ pub(crate) async fn transition<M: Mysql, R: Redis>(
     error: Option<&str>,
 ) -> Result<bool> {
     let changed = mysql
-        .with_transaction(async |tx| transition_in(tx, id, status, summary, error).await)
+        .with_transaction(async |tx| {
+            transition_cached_in(tx, redis, id, status, summary, error).await
+        })
         .await?;
-    if let Some(execution) = changed {
+    if changed.is_some() {
+        // Reload after commit so the notification reflects the stored timestamp
+        // precision and any concurrent updates.
         if let Some(redis) = redis
-            && let Err(error) = emit(mysql, redis, &execution).await
+            && let Err(error) = emit_committed(mysql, redis, id).await
         {
             tracing::warn!(%error, id, "subscription execution notification failed")
         }
         return Ok(true);
     }
     Ok(false)
+}
+
+async fn emit_committed<M: Mysql, R: Redis>(mysql: &M, redis: &R, id: i64) -> Result<()> {
+    let row: Execution = mysql
+        .fetch_one(model::execution_by_id().replace('?', &id.to_string()), ())
+        .await?;
+    emit(mysql, redis, &row).await
 }
 
 /// `emit_background_execution_update`
@@ -255,43 +321,73 @@ pub(crate) async fn emit<M: Mysql, R: Redis>(
     let mut data = json!({"execution_id":execution.id,"subscription_id":execution.subscription_id,"status":execution.status,"is_silent":execution.status=="COMPLETED_SILENT","task_id":execution.task_id,"prompt":execution.prompt,"result_summary":execution.result_summary,"error_message":execution.error_message,"trigger_reason":execution.trigger_reason,"created_at":model::iso(execution.created_at),"updated_at":model::iso(execution.updated_at)});
     let subscription: Option<Subscription> = mysql
         .fetch_optional(
-            model::subscription_statement(false),
-            (execution.subscription_id,),
+            model::subscription_statement(false)
+                .replace('?', &execution.subscription_id.to_string()),
+            (),
         )
         .await?;
     if let Some(subscription) = subscription {
-        data["subscription_name"] = json!(subscription.name);
+        if !subscription.name.is_empty() {
+            data["subscription_name"] = json!(subscription.name);
+        }
         if let Some(name) = subscription.json.0["spec"]["displayName"]
             .as_str()
             .filter(|s| !s.is_empty())
         {
             data["subscription_display_name"] = json!(name)
         }
-        if let Some(kind) = subscription.json.0["spec"]["taskType"].as_str() {
-            data["task_type"] = json!(kind)
-        }
         let team = &subscription.json.0["spec"]["teamRef"];
         if let (Some(name), Some(namespace)) = (team["name"].as_str(), team["namespace"].as_str()) {
             let row: Option<MysqlRow> = mysql
-                .fetch_optional(model::team_by_ref_statement(), (name, namespace))
+                .fetch_optional(
+                    render_source_text(
+                        &model::team_by_ref_statement(),
+                        &[
+                            StatementArg::Str("Team".into()),
+                            StatementArg::Str(name.into()),
+                            StatementArg::Str(namespace.into()),
+                        ],
+                    )?,
+                    (),
+                )
                 .await?;
             if let Some(row) = row
-                && let Some(team_name) = row.get::<String>("name")?
+                && let Some(team_name) =
+                    row.get::<String>(if row.columns().any(|n| n == "kinds_name") {
+                        "kinds_name"
+                    } else {
+                        "name"
+                    })?
+                && !team_name.is_empty()
             {
                 data["team_name"] = json!(team_name);
             }
         }
+        if let Some(kind) = subscription.json.0["spec"]["taskType"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+        {
+            data["task_type"] = json!(kind)
+        }
     }
-    redis.publish::<_,_>("socketio",serde_json::to_string(&json!({"method":"emit","event":"background:execution_update","data":[data],"namespace":"/chat","room":format!("user:{}",execution.user_id)}))?).await?;
+    let message = json!({
+        "method": "emit",
+        "event": "background:execution_update",
+        "data": [data],
+        "namespace": "/chat",
+        "room": format!("user:{}", execution.user_id),
+    });
+    redis.publish("socketio", python_dumps(&message)).await?;
     Ok(())
 }
 
-pub(crate) fn result_summary(result: Option<&Value>) -> Option<String> {
-    result?
-        .get("value")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
+pub(crate) fn result_summary(result: Option<&Value>, completed: bool) -> Option<&str> {
+    let result = result?;
+    let text = |field| result.get(field).and_then(Value::as_str);
+    if completed && let Some(report) = text("final_report").filter(|text| !text.trim().is_empty()) {
+        return Some(report);
+    }
+    text("value").filter(|value| !value.is_empty())
 }
 
 #[cfg(test)]
@@ -310,6 +406,7 @@ mod tests {
             subscription_id: 264_564,
             task_id: 501_652_180_355_339,
             inbox_message_id: 0,
+            trigger_type: "cron".to_string(),
             trigger_reason: String::new(),
             prompt: String::new(),
             status: "RUNNING".to_string(),
@@ -389,6 +486,22 @@ mod tests {
     }
 
     #[test]
+    fn failed_update_keeps_the_cas_predicate_and_escapes_error_text() {
+        let at = "2025-03-10T17:30:18.000023".parse().unwrap();
+        let mut failed = update("FAILED", None, Some("worker's ?\nstop"));
+        failed.updated_at = at;
+        failed.completed_at = Some(at);
+        let sql = render_source_text(&failed.statement(), &failed.args(&execution())).unwrap();
+        assert_eq!(
+            sql,
+            "UPDATE background_executions SET status='FAILED', error_message='worker\\'s ?\\nstop', \
+            version=1, completed_at='2025-03-10 17:30:18.000023', updated_at='2025-03-10 17:30:18.000023' \
+            WHERE background_executions.id = 2539501 AND background_executions.status = 'RUNNING' \
+            AND background_executions.version = 0"
+        );
+    }
+
+    #[test]
     fn a_failed_completion_orders_the_error_before_the_version() {
         assert_eq!(
             normalize(&update("FAILED", None, Some("boom")).statement()),
@@ -432,7 +545,7 @@ mod tests {
             statement,
             normalize(&format!(
                 "SELECT {} FROM kinds WHERE kinds.id = ? AND kinds.kind = 'Subscription' LIMIT 1",
-                model::KIND_COLUMNS
+                model::kind_projection()
             ))
         );
         assert_eq!(
@@ -440,7 +553,7 @@ mod tests {
             normalize(&format!(
                 "SELECT {} FROM kinds WHERE kinds.id = ? AND kinds.kind = 'Subscription' \
                  AND kinds.is_active = true LIMIT 1",
-                model::KIND_COLUMNS
+                model::kind_projection()
             ))
         );
     }
@@ -454,7 +567,7 @@ mod tests {
             normalize(&model::kind_by_id_statement()),
             normalize(&format!(
                 "SELECT {} FROM kinds WHERE kinds.id = ?",
-                model::KIND_COLUMNS
+                model::kind_projection()
             ))
         );
     }
@@ -469,7 +582,7 @@ mod tests {
             normalize(&format!(
                 "SELECT {} FROM kinds WHERE kinds.name = ? AND kinds.namespace = ? \
                  AND kinds.kind = 'Team' AND kinds.is_active = true LIMIT 1",
-                model::KIND_COLUMNS
+                model::kind_projection()
             ))
         );
     }
@@ -482,9 +595,9 @@ mod tests {
         assert_eq!(
             statement,
             normalize(&format!(
-                "SELECT {} FROM kinds WHERE kinds.kind = 'Team' \
+                "SELECT {} FROM kinds WHERE kinds.kind = ? \
                  AND kinds.name = ? AND kinds.namespace = ? LIMIT 1",
-                model::KIND_COLUMNS
+                model::kind_projection()
             ))
         );
         let predicate = statement.split("WHERE").nth(1).unwrap_or_default();
@@ -501,7 +614,9 @@ mod tests {
             "{statement}"
         );
         assert!(
-            statement.contains("subscription_follows.follower_user_id, "),
+            statement.contains(
+                "subscription_follows.follower_user_id AS subscription_follows_follower_user_id, "
+            ),
             "{statement}"
         );
         assert!(statement.ends_with(

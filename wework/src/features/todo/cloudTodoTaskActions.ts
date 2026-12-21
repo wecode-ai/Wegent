@@ -1,10 +1,11 @@
+import type { ProjectRuntimeTaskDraft } from '@/features/workbench/workbenchContextTypes'
 import type { LocatedLoopItem } from './cloudTodoWorkspaceTypes'
 import { toCloudLoopItem, automationSelectionCandidates } from './cloudTodoWorkspaceSupport'
 import type { CloudLoopItem } from '@/api/deliveries'
 import { isDefaultWorkItemProject } from '@/api/deliveries'
 import { runtimeTaskProjectUiId } from '@/lib/runtime-task-workspace-binding'
 import { track } from '@/telemetry/client'
-import type { ProjectWithTasks, RuntimeTaskAddress, RuntimeTaskCreateRequest } from '@/types/api'
+import type { ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
 import {
   publishProjectSpaceTaskBindingChanged,
   projectSpaceKey,
@@ -87,7 +88,7 @@ export function createCloudTodoTaskActions(
     description: string
     files: File[]
     createTask: boolean
-    taskRequest?: RuntimeTaskCreateRequest
+    taskRequest?: ProjectRuntimeTaskDraft
     continueCreating?: boolean
     status?: CloudLoopItem['status']
     priority?: CloudLoopItem['priority']
@@ -109,7 +110,7 @@ export function createCloudTodoTaskActions(
     setIssueComposerBusy(true)
     setIssueComposerError(null)
     const notifyAssignee =
-      input.assigneeUserId &&
+      input.assigneeUserId != null &&
       input.assigneeUserId !== user.id &&
       targetProject.project_store === 'backend'
         ? await notificationChoice.request()
@@ -138,7 +139,7 @@ export function createCloudTodoTaskActions(
                   ...(input.priority ? { priority: input.priority } : {}),
                   ...(input.tags ? { tags: input.tags } : {}),
                   ...(input.automationRuleId ? { automationRuleId: input.automationRuleId } : {}),
-                  ...(input.assigneeUserId
+                  ...(input.assigneeUserId != null
                     ? {
                         assigneeUserId: input.assigneeUserId,
                         notifyAssignee,
@@ -165,6 +166,7 @@ export function createCloudTodoTaskActions(
               ...(input.priority ? { priority: input.priority } : {}),
               ...(input.tags ? { tags: input.tags } : {}),
               ...(input.automationRuleId ? { automation_rule_id: input.automationRuleId } : {}),
+              ...(input.assigneeUserId != null ? { assignee_user_id: input.assigneeUserId } : {}),
               parent_id: null,
               ...(issueLocalProjectInput
                 ? {
@@ -206,21 +208,6 @@ export function createCloudTodoTaskActions(
                   version: created.version,
                   description,
                 })
-        }
-      }
-      if (input.assigneeUserId && targetProject.location === 'local') {
-        if (typeof targetApi!.assignLoopItem === 'function') {
-          created = await targetApi!.assignLoopItem(targetProject.id, created.id, {
-            version: created.version,
-            assigneeType: 'user',
-            assigneeId: String(input.assigneeUserId),
-            notifyAssignee,
-          })
-        } else {
-          created = await targetApi!.updateLoopItem(created.id, {
-            version: created.version,
-            assignee_user_id: input.assigneeUserId,
-          })
         }
       }
       const locatedItem: LocatedLoopItem = {
@@ -315,8 +302,9 @@ export function createCloudTodoTaskActions(
             })
           : await localApi!.getLoopItem(selectedItem.id)
       const dispatch = taskComposerRequest?.dispatch
+      let executionDeviceId: string | undefined
       if (selectedItemProject.location === 'cloud') {
-        await services.workspaceRuntimePort!.bindTask(
+        const bound = await services.workspaceRuntimePort!.bindTask(
           latest.id,
           toWorkspaceRuntimeTaskAddress(address),
           dispatch?.taskTitle ?? latest.title,
@@ -329,6 +317,7 @@ export function createCloudTodoTaskActions(
               }
             : (latest.human_task_binding ?? null)
         )
+        executionDeviceId = bound?.deviceId
       } else {
         await localApi!.bindTask(
           latest.id,
@@ -363,11 +352,14 @@ export function createCloudTodoTaskActions(
       }
       await associateSelectedItemWithProject(localProject)
       setBoardRefreshNonce(value => value + 1)
-      return async () => {
+      const rollback = async () => {
         try {
           await rollbackStatus?.()
         } finally {
-          await runtimeBindingApi.unbindTask(latest.id, address)
+          await runtimeBindingApi.unbindTask(
+            latest.id,
+            executionDeviceId ? { ...address, deviceId: executionDeviceId } : address
+          )
           publishProjectSpaceTaskBindingChanged({
             task: address,
             project,
@@ -377,6 +369,7 @@ export function createCloudTodoTaskActions(
           setBoardRefreshNonce(value => value + 1)
         }
       }
+      return { executionDeviceId, rollback }
     } catch (cause) {
       setBoardError(cause instanceof Error ? cause.message : '关联任务与 Issue 失败，请重试')
       setBoardRefreshNonce(value => value + 1)

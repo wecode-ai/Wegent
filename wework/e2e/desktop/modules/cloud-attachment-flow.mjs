@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { verifySideChatImageSubmission } from './path-attachment-flows.mjs'
 import { verifyTemporaryChatCacheRecovery } from './temporary-chat-cache-recovery.mjs'
+import { withProjectRenderer } from './project-create-test-utils.mjs'
 import {
   waitForElementInsideScroller,
   waitForOverflowMetrics,
@@ -287,6 +288,15 @@ async function verifyOverflowingWorkspaceMentions({ composerSelector, control, w
   const optionSelector = '[data-testid^="workspace-mention-option-"]'
   try {
     await Promise.all(names.map(name => writeFile(join(directory, name), '')))
+    // Keep pointer-enter selection out of the keyboard navigation path.
+    await withProjectRenderer((client, renderer) =>
+      client({
+        action: 'command',
+        target: renderer,
+        method: 'Input.dispatchMouseEvent',
+        params: { type: 'mouseMoved', x: 1, y: 1 },
+      })
+    )
     await control.command('fill', composerSelector, { value: '@picker-item-' })
     await control.command('waitFor', menuSelector)
     await waitForSnapshot(
@@ -315,16 +325,35 @@ async function verifyOverflowingWorkspaceMentions({ composerSelector, control, w
       'The last mention candidate must start outside the popup viewport'
     )
     const target = `[data-testid="${last.testId}"]`
-    await control.command('scrollToRatioAsUser', popupSelector, { value: '1' })
-    const { scroller } = await waitForElementInsideScroller(
+    const readGeometry = () =>
+      control.command('getElementMetrics', `${popupSelector}, ${menuSelector}, ${target}`)
+    const beforeScroll = await readGeometry()
+    await control.command('waitFor', `[data-testid="${options[0].testId}"][aria-selected="true"]`, {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    for (const option of options.slice(1)) {
+      await control.command('press', composerSelector, { key: 'ArrowDown' })
+      await control.command('waitFor', `[data-testid="${option.testId}"][aria-selected="true"]`, {
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+    }
+    const afterScroll = await readGeometry()
+    const { element, scroller } = await waitForElementInsideScroller(
       control,
       target,
       popupSelector,
       'Scrolling must reveal the off-screen mention candidate',
       DEFAULT_STEP_TIMEOUT_MS,
       { clipToViewport: true }
-    )
+    ).catch(error => {
+      console.error('[mention-scroll-diagnostics]', { beforeScroll, afterScroll })
+      throw error
+    })
     assert.ok(scroller.scrollTop > 0, 'The mention popup did not scroll')
+    assert.ok(
+      element.hitTestVisible && element.visibleIntersection?.height === element.height,
+      'The entire last mention candidate must be visible and clickable'
+    )
     await control.command('click', target)
     const chip = `[data-testid="composer-path-chip-${name.replace('.', '-')}"]`
     await control.command('waitFor', chip)

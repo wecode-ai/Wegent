@@ -12,6 +12,8 @@ mod flexible_auth_error;
 pub mod headers;
 pub mod internal_auth;
 pub mod jwt_compat;
+pub mod marketplace_upload;
+pub mod personal_key;
 pub mod runtime_model_auth;
 pub mod sensitive_data;
 pub mod share_token;
@@ -27,6 +29,8 @@ use std::sync::Arc;
 pub struct AuthServices {
     pub auth: config::AuthConfig,
     pub mysql: brz_mysql::MysqlService,
+    /// Anonymous login may skip the bootstrap read once startup found no pending setup.
+    pub admin_password_setup_required_at_startup: Option<bool>,
     pub jwt_secret_keys: Vec<Arc<str>>,
     pub jwt_algorithm: String,
     pub internal_chat: config::InternalChatConfig,

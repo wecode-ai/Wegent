@@ -203,7 +203,7 @@ describe('ProjectAutomaticProcessing loading', () => {
     expect(screen.getByTestId('automatic-processing-save')).toBeDisabled()
     await act(async () => hooks.reject(new Error('接入服务不可用')))
     expect(screen.getAllByRole('alert')[0]).toHaveTextContent('读取事件来源失败，请重试。')
-    expect(screen.getAllByRole('alert')[0]).toHaveAttribute('title', '接入服务不可用')
+    expect(screen.getAllByRole('alert')[0]).toHaveAttribute('data-tooltip-label', '接入服务不可用')
     expect(screen.getByTestId('automatic-processing-hooks-retry')).toBeEnabled()
     expect(screen.getByText('自动分配')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('automatic-processing-trigger-created'))
@@ -384,28 +384,30 @@ describe('ProjectAutomaticProcessing status triggers', () => {
   })
 
   it.each([
-    { transition: 'any', statuses: ['custom-review'] },
-    { transition: 'any', statuses: ['in_review', 'custom-review'] },
-    { transition: 'entered_processing' },
-  ])('preserves status conditions when toggling $transition rules', async eventConfig => {
+    ...[
+      { transition: 'any', statuses: ['custom-review'] },
+      { transition: 'any', statuses: ['in_review', 'custom-review'] },
+      { transition: 'entered_processing' },
+    ].map(eventConfig => ({ triggerType: 'event', eventType: 'task.status_changed', eventConfig })),
+    { triggerType: 'manual', eventType: null, eventConfig: {} },
+    { triggerType: 'workflow', eventType: null, eventConfig: { runtime_workflow_definition: {} } },
+  ])('preserves $triggerType conditions when toggling $eventConfig', async trigger => {
     const { api, view } = fixture()
-    api.automations.list.mockResolvedValue([
-      { ...rule, enabled: true, eventType: 'task.status_changed', eventConfig },
-    ])
+    const original = { ...rule, enabled: true, ...trigger }
+    api.automations.list.mockResolvedValue([original])
     render(view())
     await screen.findByText('自动分配')
     fireEvent.click(screen.getByTestId('automatic-processing-enabled-rule-1'))
-    await waitFor(() =>
-      expect(api.automations.update).toHaveBeenCalledWith(
-        project.id,
-        rule.id,
-        expect.objectContaining({
-          eventType: 'task.status_changed',
-          eventConfig: { ...eventConfig, executionTarget: 'existing_issue' },
-          enabled: false,
-        })
-      )
-    )
+    await waitFor(() => expect(api.automations.update).toHaveBeenCalledTimes(1))
+    expect(api.automations.update.mock.calls[0]).toStrictEqual([
+      project.id,
+      rule.id,
+      { enabled: false, version: rule.version },
+    ])
+    expect({ ...original, ...api.automations.update.mock.calls[0][2] }).toEqual({
+      ...original,
+      enabled: false,
+    })
   })
 
   it('preserves all saved target statuses until the selection is changed', async () => {
@@ -524,7 +526,7 @@ describe('ProjectAutomaticProcessing status triggers', () => {
 
 describe('ProjectAutomaticProcessing prompts', () => {
   const prompt = '  请先分析 Issue 的需求。\n再用日本語、English 输出结果 ✅\n保留原文空白。  '
-  const defaultPrompt = '按照目标职责和 Issue 内容完成处理，并记录清晰的执行结果。'
+  const defaultPrompt = '按照目标职责和事项内容完成处理，并记录清晰的执行结果。'
 
   it.each(['created', 'tag_added', 'status_changed', 'external', 'schedule'])(
     'saves the same multiline prompt for the %s trigger',
@@ -539,7 +541,7 @@ describe('ProjectAutomaticProcessing prompts', () => {
       const field = screen.getByLabelText('提示词（可选）')
       expect(field).toHaveValue('')
       expect(field).toHaveAccessibleDescription(
-        '触发时发送给 AI，用于处理当前 Issue；留空按目标职责处理。'
+        '触发时发送给 AI，用于处理当前事项；留空按目标职责处理。'
       )
       fireEvent.change(field, { target: { value: prompt } })
       fireEvent.click(screen.getByTestId(`automatic-processing-trigger-${trigger}`))
@@ -607,16 +609,17 @@ describe('ProjectAutomaticProcessing prompts', () => {
     fireEvent.click(screen.getByTestId('automatic-processing-cancel'))
     for (const enabled of [false, true]) {
       const toggle = screen.getByTestId('automatic-processing-enabled-rule-1')
+      const version = saved.version
       fireEvent.click(toggle)
       await waitFor(() => {
         expect(toggle).toHaveAttribute('aria-checked', String(enabled))
         expect(toggle).toBeEnabled()
       })
-      expect(api.automations.update).toHaveBeenLastCalledWith(
-        project.id,
-        rule.id,
-        expect.objectContaining({ prompt, enabled })
-      )
+      expect(api.automations.update).toHaveBeenLastCalledWith(project.id, rule.id, {
+        enabled,
+        version,
+      })
+      expect(saved.prompt).toBe(prompt)
     }
     fireEvent.click(screen.getByTestId('automatic-processing-edit-rule-1'))
     expect(screen.getByTestId('automatic-processing-prompt')).toHaveValue(prompt)

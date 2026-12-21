@@ -12,7 +12,7 @@ This feature covers Sandbox runtime lifecycle recovery:
 
 - When a Sandbox is idle past the cleanup threshold, Executor Manager asks Backend to archive it before deletion.
 - When the user continues the same Task later, Executor Manager creates a new Sandbox and asks Backend to restore the archive.
-- Archive or restore failures do not block Sandbox deletion or creation; they are logged as warnings.
+- Automatic cleanup retries archive failures during the grace period and can remove the runtime afterward. If a Sandbox already has a pending restore marker and the restore retry fails, creation returns `failed` and clears the runtime URL.
 
 Regular executor Pods continue to use the code task recovery flow. Calls that omit `runtime_type` use the default executor behavior.
 
@@ -31,7 +31,7 @@ Archive flow:
 Restore flow:
 
 1. A later conversation needs a Sandbox, so Executor Manager creates one.
-2. After the new Sandbox starts, Executor Manager calls Backend internal API `POST /api/internal/workspace-archives/{task_id}/restore-sandbox`.
+2. Once the container is running and its workspace is initialized, Executor Manager calls the Backend internal API `POST /api/internal/workspace-archives/{task_id}/restore-sandbox`. Executor Manager still attempts restoration if skill synchronization failed.
 3. Backend checks that `Task.status.archive` exists, has not expired, and the object still exists.
 4. Backend generates a presigned download URL and calls Executor Manager `/executor/restore`.
 5. Executor Manager forwards `runtime_type=sandbox` to the new Sandbox envd `/api/restore`.
@@ -75,10 +75,14 @@ Early executor archives did not use the `home/` and `workspace/` roots: workspac
 
 Sandbox archive and restore are best effort:
 
-- Archive fails before deletion: log a warning and continue deleting the Sandbox to avoid idle resource buildup.
-- Restore fails after creation: log a warning and keep the new Sandbox available for the conversation.
+- After a failed archive, idle GC retains the Docker workspace if the container still exists or its absence cannot be confirmed. If the binding is missing, GC checks for managed containers for the task, including stopped containers and containers without a type label. When archiving is explicitly disabled with `WORKSPACE_ARCHIVE_ENABLED=false`, idle GC can clean up containers that still have a session after the grace period.
+- The archive HTTP endpoint requires a running Docker container. On the Docker host, find the full container ID in the task binding and verify its name, task ownership, and Sandbox scope. Run `docker start <container-id>` to start that same container. When it is healthy, request the archive again and verify the receipt before cleanup. If it cannot start, retain the container and its mounts for workspace recovery.
+- Each Sandbox archive attempt uses a distinct object key. Configure object expiration for the `workspace-archives/` prefix with a lifetime at least as long as `WORKSPACE_ARCHIVE_RETENTION_DAYS` to reclaim older or uncommitted uploads.
+- On a fresh activation with no pending restore, an archive-only failure is logged and the Sandbox remains available.
+- If skill synchronization and archive restoration both fail, creation records a pending restore and returns `failed`. A subsequent create attempt stays failed if restoration still fails, even when skill synchronization succeeds. Cleanup preserves the prior archive.
+- Cleanup removes the runtime and executions. A saved pending restore marker has a TTL of at least the greater of the normal sandbox session lifetime and `WORKSPACE_ARCHIVE_RETENTION_DAYS` (30 days by default). Saving a pending state again resets the TTL. When changing archive retention, set the same value in Backend and Executor Manager.
 - Sandbox has no `task_id`: skip archive and restore.
-- Archive is expired or missing from storage: Backend reports restore failure, and Executor Manager does not block Sandbox creation.
+- The archive has expired or storage confirms the object is missing: Backend acknowledges the skipped restore. After a storage request fails, a later create retries restoration when the pending restore marker exists.
 
 ## Admin Cleanup API
 
@@ -108,7 +112,7 @@ If the Sandbox is deleted between validation and execution start, `execute` clea
 
 ## Concurrent Recreation Handling
 
-Executor Manager serializes Sandbox recreation per `task_id`. The first request starts the container and completes archive restore before releasing the lock. Concurrent requests then re-check state inside the lock and reuse the already `running` Sandbox. This prevents two containers from being created for one Task and avoids routing execution to a failed or not-yet-restored instance.
+Executor Manager serializes Sandbox recreation per `task_id`. The first request starts the container, attempts restoration, and records the create result while holding the lock. Concurrent requests recheck state inside the lock and reuse a healthy `running` Sandbox.
 
 ## Local Verification
 

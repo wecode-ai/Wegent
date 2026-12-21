@@ -1,3 +1,7 @@
+import {
+  persistentTurnTiming,
+  type PersistentTurnTiming,
+} from '@/features/workbench/runtimePaneStatus'
 import type { PaneSessionExternal, PaneSessionFrame } from './workbenchPaneSessionFrame'
 import type { PaneCommands } from './workbenchPaneCommandContext'
 import { equalExcept } from './workbenchPaneConversationPresentation'
@@ -9,7 +13,8 @@ export function createPaneSessionView(
   attachmentCommands: Pick<
     PaneSessionExternal['attachmentState'],
     'handleFileSelect' | 'removeAttachment' | 'dismissAttachmentError'
-  >
+  >,
+  previousTiming: PersistentTurnTiming | null = null
 ) {
   const {
     queuedMessages,
@@ -53,6 +58,7 @@ export function createPaneSessionView(
     reloadRuntimeTranscript,
     loadMoreTranscriptBefore,
     loadTranscriptTurnNavigationItem,
+    loadTurnNavigation,
     loadTranscriptGap,
     sendContinuation,
     retryFailedMessageInPane,
@@ -113,6 +119,7 @@ export function createPaneSessionView(
     setError,
     clearError,
     status: paneStatus,
+    persistentTiming: persistentTurnTiming(frame.taskLifecycle, turns.at(-1), previousTiming),
     sending: paneStatus.isSubmitting,
     waitingForAssistant: paneStatus.isWaitingForAssistantIndicator,
     answeredRequestUserInputIds,
@@ -133,6 +140,7 @@ export function createPaneSessionView(
     goalDraftActive,
     loadMoreTranscriptBefore,
     loadTranscriptTurnNavigationItem,
+    loadTurnNavigation,
     loadTranscriptGap,
     searchTranscript: runtimeTaskLoadTarget ? conversationSearch.search : undefined,
     ensureSearchMatch: runtimeTaskLoadTarget ? conversationSearch.ensureMatch : undefined,

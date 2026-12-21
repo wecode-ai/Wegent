@@ -1,6 +1,7 @@
 import { isElectronRuntime } from './runtime-environment'
 import { navigateTo } from './navigation'
 import { getPlatform } from './platform'
+import type { WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
 import { requestDesktopSidebarToggle } from '@/components/layout/useDesktopSidebarCollapsed'
 import {
   keybindingFromKeyboardEvent,
@@ -24,6 +25,7 @@ export const INCREASE_FONT_SIZE_COMMAND = 'increaseFontSize'
 export const DECREASE_FONT_SIZE_COMMAND = 'decreaseFontSize'
 export const RESET_FONT_SIZE_COMMAND = 'resetFontSize'
 export const WEWORK_TOGGLE_WORKSPACE_PANEL_EVENT = 'wework:toggle-workspace-panel'
+export const WEWORK_CLOSE_WORKSPACE_EVENT = 'wework:close-workspace'
 export const WEWORK_STEP_FONT_SIZE_EVENT = 'wework:step-font-size'
 export const WEWORK_RESET_FONT_SIZE_EVENT = 'wework:reset-font-size'
 export const KEYBINDINGS_CHANGED_EVENT = 'wework:keybindings-changed'
@@ -223,7 +225,9 @@ export function shouldIgnoreWorkbenchShortcut(event: KeyboardEvent, command?: st
   if (
     command &&
     PANEL_TOGGLE_COMMANDS.has(command) &&
-    target.closest('[data-testid="workspace-browser-panel"]')
+    target.closest(
+      '[data-testid="workspace-browser-panel"], [data-testid="workspace-browser-find-bar"], [data-testid="conversation-find-bar"]'
+    )
   )
     return false
   if (
@@ -232,6 +236,29 @@ export function shouldIgnoreWorkbenchShortcut(event: KeyboardEvent, command?: st
   )
     return false
   return true
+}
+
+/** Give the foreground layer first refusal before closing a top-level workspace tab. */
+export function requestWorkspaceClose(activeTab: WorkspaceTab, tabCount: number): boolean {
+  const dialog = document.activeElement?.closest(
+    'dialog[open], [role="dialog"], [role="alertdialog"]'
+  )
+  if (dialog) {
+    if (dialog instanceof HTMLDialogElement) dialog.requestClose()
+    else {
+      // Let the dialog's existing dismissal policy handle Escape, including blocked dismissal.
+      dialog.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      )
+    }
+    return true
+  }
+  // Extra tabs close as a whole. Only the pinned or sole task tab owns the home screen.
+  const homeTabId =
+    activeTab.kind === 'task' && (activeTab.fixed || tabCount === 1) ? activeTab.id : null
+  return !window.dispatchEvent(
+    new CustomEvent(WEWORK_CLOSE_WORKSPACE_EVENT, { cancelable: true, detail: homeTabId })
+  )
 }
 
 export function dispatchOpenTerminalShortcut() {

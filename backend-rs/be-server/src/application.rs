@@ -28,6 +28,8 @@ impl Application {
         let mut background_jobs = crate::background_jobs::BackgroundJobRegistry::default();
         crate::background_jobs::register_public_jobs(&mut background_jobs, state.clone())?;
         crate::internal_callback::recovery::start(&state);
+        crate::cloud_projects::issue_creation::delivery::start(&state);
+        crate::background_jobs::project::incoming::start(&state);
         Ok(Self {
             state,
             routes,

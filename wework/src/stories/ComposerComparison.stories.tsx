@@ -1,11 +1,10 @@
 import {
   ComposerMessageSequenceEditor,
   type ComposerMessageStep,
+  type SequenceStepEditors,
 } from '@/components/chat/composer/ComposerMessageSequenceEditor'
-import { ListOrdered, Plus } from 'lucide-react'
 import { TextInputDialog } from '@wegent/collaboration/controls/TextInputDialog'
 import { Button } from '@wegent/collaboration/markdown/Button'
-import { composerIconActionDensity } from '@wegent/collaboration/controls/recipes'
 import {
   reorderLocalQueuedMessages,
   type QueuedWorkbenchMessage,
@@ -15,7 +14,7 @@ import type { RuntimeGoal } from '@/types/api'
 import { AppPreferencesContext } from '@/features/app-preferences/appPreferencesContext'
 import { defaultAppPreferences } from '@/desktop/appPreferences'
 import type { UnifiedModel, ModelOptions } from '@wegent/chat-core/models'
-import { useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { userEvent, within } from 'storybook/test'
 import { BufferedChatInput } from '@/components/layout/BufferedChatInput'
@@ -23,11 +22,16 @@ import type { ChatInputHandle, ProjectChatControls } from '@/components/chat/Cha
 import { WeworkIssueHomeComposer } from '@/features/todo/WeworkIssueHomeComposer'
 import { ComposerCatalogContext } from '@/components/chat/composer/ComposerCatalogContext'
 import { ComposerProjectSelector, type ComposerInputHandle } from '@wegent/collaboration/composer'
+import { RuntimeTokenMetricsIndicator } from '@wegent/collaboration/composer/RuntimeTokenMetricsIndicator'
 import { IssueHomeComposer, type IssueHomeTaskComposerProps } from '@wegent/collaboration/platform'
 import { createComposerCatalogStore } from '../../../packages/collaboration/src/composer/createComposerCatalogStore'
 import { createCollaborationTranslator, type CollaborationProject } from '@wegent/collaboration'
 import type { LocalDeviceApp } from '@/types/api'
 import { useTranslation } from '@/hooks/useTranslation'
+import { withoutPersistentMode } from '@wegent/collaboration/controls/model-ui'
+import { PersistentWorkingTimer } from '@/components/chat/composer/PersistentWorkingTimer'
+import { astra } from './fixtures/models'
+import { PersistentModeSetting } from './fixtures/persistentMode'
 
 const meta = {
   title: 'Patterns/ComposerComparison',
@@ -78,12 +82,13 @@ const models: UnifiedModel[] = [
   },
 ]
 function useTaskControls(
-  port?: Pick<IssueHomeTaskComposerProps, 'attachments' | 'onFileSelect' | 'onRemoveAttachment'>
+  port?: Pick<IssueHomeTaskComposerProps, 'attachments' | 'onFileSelect' | 'onRemoveAttachment'>,
+  choices = models
 ): ProjectChatControls {
-  const [selectedModel, setSelectedModel] = useState<UnifiedModel | null>(models[0])
+  const [selectedModel, setSelectedModel] = useState<UnifiedModel | null>(choices[0])
   const [selectedModelOptions, setOptions] = useState<ModelOptions>({ reasoning_effort: 'medium' })
   return {
-    models,
+    models: choices,
     skills: [],
     selectedModel,
     selectedModelOptions,
@@ -94,6 +99,10 @@ function useTaskControls(
     errors: new Map(),
     isOptionsLocked: false,
     setSelectedModel,
+    setSelectedModelAndOptions: (model, options) => {
+      setSelectedModel(model)
+      setOptions(options)
+    },
     setSelectedModelOption: (key, value) => setOptions(current => ({ ...current, [key]: value })),
     toggleSkill: () => {},
     handleFileSelect: async files => port?.onFileSelect(files),
@@ -178,10 +187,8 @@ function IssueExample({ creation = false }) {
     </section>
   )
 }
-function Comparison() {
-  const controls = useTaskControls()
-  const { t } = useTranslation('componentCatalog')
-  const catalog = useMemo(
+function useExampleCatalog() {
+  return useMemo(
     () => ({
       appsStore: createComposerCatalogStore<LocalDeviceApp>(),
       catalogEvents: {},
@@ -190,6 +197,12 @@ function Comparison() {
     }),
     []
   )
+}
+
+function Comparison() {
+  const controls = useTaskControls()
+  const { t } = useTranslation('componentCatalog')
+  const catalog = useExampleCatalog()
   const [value, onChange] = useState('')
   const [project, onProject] = useState(projects[0].id)
   const [result, setResult] = useState('')
@@ -243,6 +256,84 @@ export const ThreeProductionFlows: Story = {
   },
 }
 
+const persistentModels = [astra, ...models]
+
+function PersistentCommandsExample() {
+  const { t } = useTranslation('componentCatalog')
+  const controls = useTaskControls(undefined, persistentModels)
+  const catalog = useExampleCatalog()
+  const [enabled, setEnabled] = useState(false)
+  const [goal, setGoal] = useState(false)
+  const [value, onChange] = useState('')
+  const [startedAt, setStartedAt] = useState<number>()
+  const [result, setResult] = useState('')
+  const running = startedAt !== undefined
+  return (
+    <AppPreferencesContext.Provider
+      value={{
+        preferences: { ...defaultAppPreferences, persistentModeEnabled: enabled },
+        loaded: true,
+      }}
+    >
+      <ComposerCatalogContext.Provider value={catalog}>
+        <section className="flex min-h-96 w-full max-w-2xl flex-col gap-3">
+          <PersistentModeSetting
+            enabled={enabled}
+            onChange={checked => {
+              setEnabled(checked)
+              if (!checked && controls.selectedModel) {
+                controls.setSelectedModelAndOptions?.(
+                  controls.selectedModel,
+                  withoutPersistentMode(controls.selectedModelOptions)
+                )
+              }
+            }}
+          />
+          <p className="min-h-44 flex-1 text-sm text-text-secondary">
+            {t('persistentCommandsHint')}
+          </p>
+          {running && <PersistentWorkingTimer timing={{ state: 'working', startedAt }} />}
+          <BufferedChatInput
+            value={value}
+            onChange={onChange}
+            onSubmit={(text, options) => {
+              const persistent = controls.selectedModelOptions.reasoning === 'persistent'
+              const label = goal
+                ? 'goalDraft'
+                : options?.guideWhenBusy
+                  ? 'followUp'
+                  : persistent
+                    ? 'persistentTask'
+                    : 'ordinaryTask'
+              setResult(t(label) + ' · ' + (text ?? value))
+              if (!goal && !running && persistent) setStartedAt(Date.now())
+              setGoal(false)
+            }}
+            goalDraftActive={goal}
+            onSetGoal={() => setGoal(true)}
+            onCancelGoalDraft={() => setGoal(false)}
+            isStreaming={running}
+            isPersistentTurnActive={running}
+            onPause={() => setStartedAt(undefined)}
+            disabled={false}
+            requireText
+            variant="desktop"
+            presentation="chat"
+            alwaysShowComposerToolbar
+            showProjectWorkBar={false}
+            showWorkspaceMenu={false}
+            showPluginPicker={false}
+            projectChat={controls}
+          />
+          <output className="break-words text-sm text-text-secondary">{result}</output>
+        </section>
+      </ComposerCatalogContext.Provider>
+    </AppPreferencesContext.Provider>
+  )
+}
+
+export const PersistentCommands: Story = { render: () => <PersistentCommandsExample /> }
+
 type PreviewMessage = QueuedWorkbenchMessage & Pick<ComposerMessageStep, 'mode'>
 
 const exampleSequence = [
@@ -274,7 +365,17 @@ function MessageSequencePreview() {
   )
   const input = useRef<ChatInputHandle>(null)
   const [value, setValue] = useState('')
-  const [steps, setSteps] = useState<ComposerMessageStep[]>([])
+  const [steps, renderSteps] = useState<ComposerMessageStep[]>([])
+  const stepsRef = useRef(steps)
+  const stepEditors = useRef<SequenceStepEditors>(new Map())
+  const getStepEditors = useCallback(() => stepEditors.current, [])
+  const setSteps = (
+    update: ComposerMessageStep[] | ((current: ComposerMessageStep[]) => ComposerMessageStep[])
+  ) => {
+    const next = typeof update === 'function' ? update(stepsRef.current) : update
+    stepsRef.current = next
+    renderSteps(next)
+  }
   const [open, setOpen] = useState(false)
   const [dialog, setDialog] = useState<
     { kind: 'save' } | { kind: 'edit'; id: string; content: string } | null
@@ -328,7 +429,21 @@ function MessageSequencePreview() {
 
   return (
     <AppPreferencesContext.Provider
-      value={{ preferences: { ...defaultAppPreferences, quickPhrases: groups }, loaded: true }}
+      value={{
+        preferences: {
+          ...defaultAppPreferences,
+          quickPhrases: [
+            {
+              id: 'review-diff',
+              title: '审查变更',
+              mode: 'normal',
+              content: '审查当前变更并指出风险。',
+            },
+            ...groups,
+          ],
+        },
+        loaded: true,
+      }}
     >
       <ComposerCatalogContext.Provider value={catalog}>
         <section className="mx-auto flex min-h-[60vh] w-full max-w-3xl flex-col">
@@ -368,7 +483,8 @@ function MessageSequencePreview() {
             requireText
             variant="desktop"
             presentation="chat"
-            placeholder={open ? '输入内容，发送键将其加入这组草稿' : '随心输入'}
+            hideDraftEditor={open}
+            placeholder="随心输入"
             inputTestId="sequence-composer-input"
             alwaysShowComposerToolbar
             showProjectWorkBar={false}
@@ -397,101 +513,63 @@ function MessageSequencePreview() {
             onPauseGoal={() => setGoalPaused(true)}
             onResumeGoal={() => setGoalPaused(false)}
             onClearGoal={active ? () => remove(active.id) : undefined}
-            onSelectQuickPhraseGroup={group => {
-              const incoming = group.steps.map(step => ({ ...step, id: crypto.randomUUID() }))
-              setSteps(current => [...current.filter(step => step.content.trim()), ...incoming])
-              setOpen(true)
-            }}
-            toolbarLeadingContext={
-              <Button
-                type="button"
-                variant="unstyled"
-                className={`${composerIconActionDensity} inline-flex items-center justify-center rounded-full hover:bg-muted aria-expanded:bg-muted`}
-                aria-label="按顺序发送"
-                aria-expanded={open}
-                aria-controls={open ? 'sequence-draft-panel' : undefined}
-                data-testid="composer-message-sequence"
-                onClick={() => {
-                  if (!open) {
-                    const draft = input.current?.getValue() ?? value
-                    if (steps.length === 0) {
-                      setSteps([sequenceStep('normal', draft)])
-                    } else if (steps.length === 1 && !steps[0].content.trim() && draft.trim()) {
-                      setSteps([{ ...steps[0], content: draft }])
-                    }
+            sequenceMenu={
+              open
+                ? undefined
+                : {
+                    hasDraft: steps.length > 0,
+                    onSelectGroup: group => {
+                      const incoming = group.steps.map(step => ({
+                        ...step,
+                        id: crypto.randomUUID(),
+                      }))
+                      setSteps(current => [
+                        ...current.filter(step => step.content.trim()),
+                        ...incoming,
+                      ])
+                      setOpen(true)
+                    },
+                    onOpen: () => {
+                      const draft = input.current?.getValue() ?? value
+                      if (steps.length === 0) {
+                        setSteps([sequenceStep('normal', draft)])
+                      } else if (steps.length === 1 && !steps[0].content.trim() && draft.trim()) {
+                        setSteps([{ ...steps[0], content: draft }])
+                      }
+                      setOpen(true)
+                    },
                   }
-                  setOpen(!open)
-                }}
-              >
-                <ListOrdered className="size-4" aria-hidden="true" />
-              </Button>
             }
             inputLeadingContext={
               open && (
-                <section
+                <ComposerMessageSequenceEditor
                   id="sequence-draft-panel"
-                  className="w-full min-w-0 border-b border-border pb-2"
-                  aria-label="顺序发送草稿"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="text-sm font-semibold">
-                      消息组{' '}
-                      <span className="ml-1 text-xs font-normal tabular-nums text-text-secondary">
-                        {steps.length} 条
-                      </span>
-                    </h2>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      data-testid="sequence-return"
-                      onClick={() => {
-                        setOpen(false)
-                        input.current?.focus()
-                      }}
-                    >
-                      返回输入框
-                    </Button>
-                  </div>
-                  <ComposerMessageSequenceEditor steps={steps} onChange={setSteps} />
-                  <div className="flex flex-wrap items-center gap-1.5 pt-2">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      data-testid="sequence-add"
-                      onClick={() => setSteps(current => [...current, sequenceStep()])}
-                    >
-                      <Plus />
-                      添加消息
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      data-testid="sequence-save"
-                      disabled={!valid}
-                      onClick={() => setDialog({ kind: 'save' })}
-                    >
-                      保存为快捷短语
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="ml-auto"
-                      data-testid="sequence-submit"
-                      disabled={!valid}
-                      onClick={() => {
-                        enqueue(steps)
-                        setSteps([])
-                        setOpen(false)
-                        setStatus('消息组已加入发送队列。')
-                      }}
-                    >
-                      确认发送整组
-                    </Button>
-                  </div>
-                </section>
+                  steps={steps}
+                  readStep={id => {
+                    const current = stepsRef.current
+                    const index = current.findIndex(step => step.id === id)
+                    if (index >= 0) return { step: current[index], index }
+                  }}
+                  getStepEditors={getStepEditors}
+                  valid={valid}
+                  onChange={setSteps}
+                  onReturn={() => {
+                    setOpen(false)
+                    window.requestAnimationFrame(() => input.current?.focus())
+                  }}
+                  onAdd={() => {
+                    const step = sequenceStep()
+                    setSteps(current => [...current, step])
+                    return step.id
+                  }}
+                  onSave={() => setDialog({ kind: 'save' })}
+                  onSubmit={() => {
+                    enqueue(steps)
+                    setSteps([])
+                    setOpen(false)
+                    setStatus('消息组已加入发送队列。')
+                  }}
+                />
               )
             }
           />
@@ -621,4 +699,74 @@ function MessageSequencePreview() {
 
 export const MessageSequence: Story = {
   render: () => <MessageSequencePreview />,
+}
+
+function RuntimeTokenMetricsPreview() {
+  const { t, i18n } = useTranslation('componentCatalog')
+  // Follow the Storybook locale toolbar, as the composer examples do.
+  const locale = i18n.language === 'en' ? 'en' : 'zh-CN'
+  const snapshots = [
+    {
+      label: t('runtimeSpeedAndCache'),
+      snapshot: {
+        turnId: 'turn-live',
+        phase: 'streaming' as const,
+        outputStarted: true,
+        tokensPerSecond: 32.4,
+        cacheHitPercent: 99.06,
+        cachedInputTokens: 26_932_864,
+        uncachedInputTokens: 254_574,
+        outputTokens: 169_803,
+        updatedAt: 1,
+      },
+    },
+    {
+      label: t('runtimeCacheMiss'),
+      snapshot: {
+        turnId: 'turn-cache-miss',
+        phase: 'streaming' as const,
+        outputStarted: true,
+        tokensPerSecond: 18.2,
+        cacheHitPercent: 0,
+        cachedInputTokens: 0,
+        uncachedInputTokens: 12_480,
+        outputTokens: 842,
+        updatedAt: 2,
+      },
+    },
+    {
+      label: t('runtimeSettled'),
+      snapshot: {
+        turnId: 'turn-settled',
+        phase: 'settled' as const,
+        outputStarted: true,
+        tokensPerSecond: 27.8,
+        cacheHitPercent: 84.2,
+        cachedInputTokens: 8_400,
+        uncachedInputTokens: 1_580,
+        outputTokens: 320,
+        updatedAt: 3,
+      },
+    },
+  ]
+  return (
+    <section className="min-w-0 space-y-4" data-testid="runtime-token-metrics-story">
+      <h2 className="text-base font-medium">{t('runtimeTokenMetrics')}</h2>
+      <div className="flex flex-wrap items-center gap-4">
+        {snapshots.map(({ label, snapshot }) => (
+          <div key={snapshot.turnId} className="rounded-xl border border-border px-3 py-2">
+            <div className="mb-1 text-xs text-text-muted">{label}</div>
+            <RuntimeTokenMetricsIndicator
+              snapshot={snapshot}
+              translate={createCollaborationTranslator(locale)}
+            />
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+export const RuntimeTokenMetrics: Story = {
+  render: () => <RuntimeTokenMetricsPreview />,
 }

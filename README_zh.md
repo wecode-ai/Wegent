@@ -1,6 +1,6 @@
 # Wegent
 
-> 人与 AI 共同推进项目的开源工作系统。
+**开源 AI 工作台，支持个人使用和团队协作。**
 
 [English](README.md) | 简体中文
 
@@ -11,41 +11,105 @@
 <img alt="LINUX DO"
             src="https://img.shields.io/badge/LINUX-DO-FFB003.svg?logo=data:image/svg%2bxml;base64,DQo8c3ZnIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgd2lkdGg9IjEwMCIgaGVpZ2h0PSIxMDAiPjxwYXRoIGQ9Ik00Ni44Mi0uMDU1aDYuMjVxMjMuOTY5IDIuMDYyIDM4IDIxLjQyNmM1LjI1OCA3LjY3NiA4LjIxNSAxNi4xNTYgOC44NzUgMjUuNDV2Ni4yNXEtMi4wNjQgMjMuOTY4LTIxLjQzIDM4LTExLjUxMiA3Ljg4NS0yNS40NDUgOC44NzRoLTYuMjVxLTIzLjk3LTIuMDY0LTM4LjAwNC0yMS40M1EuOTcxIDY3LjA1Ni0uMDU0IDUzLjE4di02LjQ3M0MxLjM2MiAzMC43ODEgOC41MDMgMTguMTQ4IDIxLjM3IDguODE3IDI5LjA0NyAzLjU2MiAzNy41MjcuNjA0IDQ2LjgyMS0uMDU2IiBzdHlsZT0ic3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOmV2ZW5vZGQ7ZmlsbDojZWNlY2VjO2ZpbGwtb3BhY2l0eToxIi8+PHBhdGggZD0iTTQ3LjI2NiAyLjk1N3EyMi41My0uNjUgMzcuNzc3IDE1LjczOGE0OS43IDQ5LjcgMCAwIDEgNi44NjcgMTAuMTU3cS00MS45NjQuMjIyLTgzLjkzIDAgOS43NS0xOC42MTYgMzAuMDI0LTI0LjM4N2E2MSA2MSAwIDAgMSA5LjI2Mi0xLjUwOCIgc3R5bGU9InN0cm9rZTpub25lO2ZpbGwtcnVsZTpldmVub2RkO2ZpbGw6IzE5MTkxOTtmaWxsLW9wYWNpdHk6MSIvPjxwYXRoIGQ9Ik03Ljk4IDcwLjkyNmMyNy45NzctLjAzNSA1NS45NTQgMCA4My45My4xMTNRODMuNDI2IDg3LjQ3MyA2Ni4xMyA5NC4wODZxLTE4LjgxIDYuNTQ0LTM2LjgzMi0xLjg5OC0xNC4yMDMtNy4wOS0yMS4zMTctMjEuMjYyIiBzdHlsZT0ic3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOmV2ZW5vZGQ7ZmlsbDojZjlhZjAwO2ZpbGwtb3BhY2l0eToxIi8+PC9zdmc+" /></a>
 
-Wegent 让团队成员、AI 智能体和个人助理围绕同一个 Issue 协作：提出需求、分派工作、执行任务并交付成果，让讨论、执行记录与交付物保持关联。你既可以独自在本地项目中编码，也可以与团队在共享项目空间中接力推进工作。
+用 AI 写代码、处理文档、操作浏览器。创建自己的助理，或与同事和智能体一起完成项目。
+
+支持本地运行、多模型、跨设备和私有化部署。
 
 [下载最新版 Wegent Desktop](https://github.com/wecode-ai/Wegent/releases/latest) · [快速开始](#快速开始) · [查看文档](https://wecode-ai.github.io/wegent-docs/zh/) · [参与贡献](CONTRIBUTING.md)
+
+![Wegent 工作台中并排显示会话和流量仪表盘](docs/assets/images/wework-readme/zh/overview.webp)
+
+## 功能一览
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/zh/wework/workbench.md"><strong>AI 工作台</strong></a>
+      <p>让 AI 读文件、改代码、跑测试，逐行审查改动。</p>
+      <a href="docs/assets/images/wework-readme/zh/workbench.webp"><img src="docs/assets/images/wework-readme/zh/workbench.webp" width="100%" alt="会话旁的代码差异视图"></a>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/zh/wework/user-guide/model-settings.md#parallel-models"><strong>并行任务</strong></a>
+      <p>把同一个问题发给多个模型，分屏对比回答，分别追问。</p>
+      <a href="docs/assets/images/wework-readme/zh/parallel.webp"><img src="docs/assets/images/wework-readme/zh/parallel.webp" width="100%" alt="分屏示例：从注册漏斗和流量结构分析转化率下降"></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/zh/wework/browser.md"><strong>内置浏览器</strong></a>
+      <p>让 AI 操作网页，选中页面元素就能提出修改意见。</p>
+      <a href="docs/assets/images/wework-readme/zh/browser.webp"><img src="docs/assets/images/wework-readme/zh/browser.webp" width="100%" alt="在内置浏览器中批注徒步路线页"></a>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/zh/wework/interface-navigation.md"><strong>应用开发</strong></a>
+      <p>通过对话创建网站和小工具，边改边预览，完成后发布。</p>
+      <a href="docs/assets/images/wework-readme/zh/apps.webp"><img src="docs/assets/images/wework-readme/zh/apps.webp" width="100%" alt="项目成本计算器预览"></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/zh/wework/personal-stand-in.md"><strong>个人助理</strong></a>
+      <p>让助理记住你的偏好，连接邮箱和日历，提醒你跟进待办。</p>
+      <a href="docs/assets/images/wework-readme/zh/assistant.webp"><img src="docs/assets/images/wework-readme/zh/assistant.webp" width="100%" alt="个人助理的日程检查、知识归档和开发模板"></a>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/zh/wework/personal-stand-in.md#assistant-teams"><strong>助理团队</strong></a>
+      <p>让不同专长的助理分工处理任务，由牵头助理汇总结果。</p>
+      <a href="docs/assets/images/wework-readme/zh/team.webp"><img src="docs/assets/images/wework-readme/zh/team.webp" width="100%" alt="数据分析师、产品研究员和牵头助理的分工"></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/zh/wework/tasks.md"><strong>定时任务</strong></a>
+      <p>定时生成每日简报、回顾一周工作，或检查待跟进的消息。</p>
+      <a href="docs/assets/images/wework-readme/zh/schedule.webp"><img src="docs/assets/images/wework-readme/zh/schedule.webp" width="100%" alt="每日简报、每周复盘和消息跟进计划"></a>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/zh/wework/plugins-and-skills.md"><strong>插件与 Skills</strong></a>
+      <p>连接常用服务，安装现成的技能，或把自己的工作方法做成技能。</p>
+      <a href="docs/assets/images/wework-readme/zh/plugins.webp"><img src="docs/assets/images/wework-readme/zh/plugins.webp" width="100%" alt="插件市场中的开发工具"></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/zh/wework/projects.md#independent-issues"><strong>事项与交付</strong></a>
+      <p>从会话分享或直接创建事项，邀请同事讨论。关联项目后，可交付文件和消息。</p>
+      <a href="docs/assets/images/wework-readme/zh/issue.webp"><img src="docs/assets/images/wework-readme/zh/issue.webp" width="100%" alt="项目事项中的关联任务和交付记录"></a>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/zh/wework/projects.md#agent-capabilities"><strong>独立智能体</strong></a>
+      <p>为智能体配置职责和工具，直接与它对话，或把事项指派给它。</p>
+      <a href="docs/assets/images/wework-readme/zh/agent.webp"><img src="docs/assets/images/wework-readme/zh/agent.webp" width="100%" alt="配置代码评审智能体的职责"></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/zh/wework/projects.md"><strong>项目协作</strong></a>
+      <p>与同事和 AI 一起推进项目，用看板、日历或甘特图跟进进度。</p>
+      <a href="docs/assets/images/wework-readme/zh/project.webp"><img src="docs/assets/images/wework-readme/zh/project.webp" width="100%" alt="看板上待确认和已完成的事项"></a>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/zh/wework/devices.md"><strong>跨设备工作</strong></a>
+      <p>用手机接着处理云端任务。要继续电脑上的任务，请开启远程访问并保持电脑在线。</p>
+      <a href="docs/assets/images/wework-readme/zh/devices.webp"><img src="docs/assets/images/wework-readme/zh/devices.webp" width="100%" alt="云端连接设置中的「允许远程访问本机任务」开关"></a>
+    </td>
+  </tr>
+</table>
+
+*截图使用演示数据，分屏中的回答为预置示例。*
+
+## 从个人到团队
+
+- **分享工作**　从会话中选取内容，分享为事项，交给同事接手。无需先建项目。
+- **交给助理**　事项指派给你时，授权个人助理先处理，需要你决定时再请你确认。
+- **分派给智能体**　团队可以直接把事项交给智能体，也可以把[助理团队](docs/zh/wework/personal-stand-in.md#assistant-teams)用作项目协作小组。
+- **组织管理**　统一管理成员、权限、模型、知识库和执行设备。
 
 ## 一个 Issue，连接整支团队
 
 [![观看 90 秒宣传片：一个 Issue，连接整支团队](https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-zh-20261109.jpg)](https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-zh-20261109.mp4)
 
 [观看完整视频（90 秒，中文）](https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-zh-20261109.mp4)
-
-从一句“做一个可交互的三列迭代看板”开始，一项工作可以这样推进：
-
-1. **提出需求**：创建 Issue，说明目标，并选择接手的成员、智能体或协作小组。
-2. **分派工作**：配置好的 AI 负责人可以将方案与实现工作分派给相应角色；成员收到通知后进入同一个 Issue。
-3. **执行并交付**：成员在 Wework 中创建关联任务，借助 AI 处理文件、运行命令和测试，选择成果交付回 Issue。
-4. **讨论与接力**：在评论中补充反馈并转派，下一位成员或智能体结合已有方案和文件继续处理。
-5. **助理接手，本人确认**：已配置的个人助理按接收范围和处理方式代为处理工作，完成后交回本人确认。
-
-**分派不等于完成，AI 产出也不等于本人确认。** Issue 将责任人、执行过程、讨论和交付物关联起来，团队可以查看进展、追问和继续处理。
-
-<img src="https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-project-workspace.png" width="100%" alt="Wegent Desktop 中的项目空间，展示任务看板、项目导航和远程工作机正在推进的任务" />
-
-<p align="center"><sub>在项目空间中组织工作，查看任务看板、共享文件和执行状态。</sub></p>
-
-## 核心能力
-
-- **人与 AI 协作**：围绕 Issue 分派、评论和转派，让成员、智能体和协作小组参与同一个项目。
-- **任务执行与成果交付**：从 Issue 创建关联任务，查看执行过程，将选定的文件和说明交付回项目。
-- **个人助理（Beta）**：按已授权的项目来源、职责和处理方式接收工作，保留执行记录与人工介入入口。
-- **项目管理与自动化**：通过任务看板、共享文件、执行记录和交付物组织项目，配置自动处理规则与执行队列。
-- **本地编码工作台**：基于 Codex 直接使用项目代码、文件、命令和开发环境，集中审查工具活动、测试和 Diff。
-- **可复用智能体与多种执行位置**：组合模型、提示词、Skills、知识和工具，在本机、远程工作机或服务端执行器中运行任务。
-- **自托管服务**：部署 Wegent Web 和 Backend，由团队管理访问、权限、模型、调度、知识服务和远程设备。
-
-个人助理需要先配置来源授权、模型及可用执行设备；自动处理受项目权限和操作确认约束，不代表电脑关机后仍可执行。AI 负责人对话及自动处理的使用条件见[项目负责人指南](docs/zh/wework/personal-stand-in.md#project-lead-controls)，负责人对话目前需开启实验性功能。更多设置见[我的助理与场景角色](docs/zh/wework/personal-stand-in.md)。
 
 ## 快速开始
 
@@ -56,15 +120,14 @@ Wegent 让团队成员、AI 智能体和个人助理围绕同一个 Issue 协作
 3. 创建任务，描述需要分析、修改或验证的内容。
 4. 查看智能体活动、命令输出、测试结果和文件 Diff，审查成果。
 
-### 团队协作：从一个 Issue 开始接力
+### 团队协作：从一条事项开始
 
-1. 在协作中创建项目；需要多人共享时，先连接 Wegent Backend，再创建或加入云端协作项目。
-2. 添加项目成员；需要 AI 执行时，显式添加智能体，并配置可用的执行环境和模型。
-3. 创建 Issue，填写目标并分配给成员、智能体或协作小组。
-4. 从 Issue 创建关联任务，执行后交付成果；在评论中反馈并转派给下一位处理者。
-5. 需要个人助理接手时，在“我的助理”中配置项目来源、职责与处理方式，按需处理人工问题和确认。
+连接团队的 Wegent 服务，在「协作」中点「新建事项」，或在会话中点「分享为事项」。
 
-新项目不会自动加入智能体，也不会自动启用助理。具体入口见[协作中的新建 Issue](docs/zh/wegent/user-guide/coding/collaboration-issue-home.md)与[个人助理指南](docs/zh/wework/personal-stand-in.md)。
+- **独立事项**　保留「未关联项目」，邀请同事并指定负责人。用「让 AI 帮我处理」创建个人任务后，在事项评论里分享结论。
+- **项目事项**　创建时选择项目，也可以稍后关联。打开关联任务，在工作台的「切换摘要」中选择「交付」，把文件、消息和说明交回事项。
+
+[独立事项指南](docs/zh/wework/projects.md#independent-issues) · [项目交付指南](docs/zh/wework/projects.md#编辑交付物) · [个人助理指南](docs/zh/wework/personal-stand-in.md)
 
 ### 自托管 Wegent Web 和 Backend
 
@@ -82,17 +145,9 @@ curl -fsSL https://raw.githubusercontent.com/wecode-ai/Wegent/main/install.sh | 
 
 Wework 是 Wegent 的桌面工作台，连接项目协作与实际执行。它保留完整的本地编码能力：按项目和任务组织会话，直接处理文件、运行命令和测试，在同一个工作台审查变更与 Diff。连接 Backend 后，还可使用共享项目空间、云端模型和远程执行设备。
 
-<img src="https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-desktop-workbench.png" width="100%" alt="Wegent Desktop 中真实执行的编码任务，在同一个工作台展示验证结果、变更文件和展开的源码 Diff" />
-
-<p align="center"><sub>在 Wegent Desktop 中执行并审查本地编码任务。</sub></p>
-
 ### Wegent Web 和 Backend
 
 Wegent Web 提供浏览器端项目协作、远程智能体、知识库、自动化和管理入口。智能体使用配置好的模型、知识、Skills 和工具；Backend 提供共享项目资源、访问权限、API、调度和执行设备管理。团队可以自托管 Web 和 Backend，管理服务与数据。
-
-<img src="https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-remote-agent.png" width="100%" alt="Wegent 远程智能体调用工具生成并展示甘特图" />
-
-<p align="center"><sub>Wegent 远程智能体调用工具生成甘特图。</sub></p>
 
 ## 开发
 
@@ -221,13 +276,6 @@ pnpm --filter wework dev:mac
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/icycrystal4">
-                    <img src="https://avatars.githubusercontent.com/u/946207?v=4" width="80;" alt="icycrystal4"/>
-                    <br />
-                    <sub><b>Icycrystal4</b></sub>
-                </a>
-            </td>
-            <td align="center">
                 <a href="https://github.com/sdadunderscoresdad">
                     <img src="https://avatars.githubusercontent.com/u/130071748?v=4" width="80;" alt="sdadunderscoresdad"/>
                     <br />
@@ -235,10 +283,10 @@ pnpm --filter wework dev:mac
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/luckjun529-lang">
-                    <img src="https://avatars.githubusercontent.com/u/224970532?v=4" width="80;" alt="luckjun529-lang"/>
+                <a href="https://github.com/icycrystal4">
+                    <img src="https://avatars.githubusercontent.com/u/946207?v=4" width="80;" alt="icycrystal4"/>
                     <br />
-                    <sub><b>junlong chen</b></sub>
+                    <sub><b>Icycrystal4</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -246,6 +294,13 @@ pnpm --filter wework dev:mac
                     <img src="https://avatars.githubusercontent.com/u/1677452?v=4" width="80;" alt="hustfisher"/>
                     <br />
                     <sub><b>fishermen</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/luckjun529-lang">
+                    <img src="https://avatars.githubusercontent.com/u/224970532?v=4" width="80;" alt="luckjun529-lang"/>
+                    <br />
+                    <sub><b>junlong chen</b></sub>
                 </a>
             </td>
 		</tr>
@@ -293,17 +348,17 @@ pnpm --filter wework dev:mac
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/joyway1978">
-                    <img src="https://avatars.githubusercontent.com/u/184585080?v=4" width="80;" alt="joyway1978"/>
-                    <br />
-                    <sub><b>Joyway78</b></sub>
-                </a>
-            </td>
-            <td align="center">
                 <a href="https://github.com/sleetdrop">
                     <img src="https://avatars.githubusercontent.com/u/88603?v=4" width="80;" alt="sleetdrop"/>
                     <br />
                     <sub><b>sleetdrop</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/joyway1978">
+                    <img src="https://avatars.githubusercontent.com/u/184585080?v=4" width="80;" alt="joyway1978"/>
+                    <br />
+                    <sub><b>Joyway78</b></sub>
                 </a>
             </td>
 		</tr>
@@ -327,6 +382,13 @@ pnpm --filter wework dev:mac
                     <img src="https://avatars.githubusercontent.com/u/5328905?v=4" width="80;" alt="lvmowei"/>
                     <br />
                     <sub><b>lvmowei</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/WangZhuo2015">
+                    <img src="https://avatars.githubusercontent.com/u/12570477?v=4" width="80;" alt="WangZhuo2015"/>
+                    <br />
+                    <sub><b>wang zhuo</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -355,13 +417,6 @@ pnpm --filter wework dev:mac
                     <img src="https://avatars.githubusercontent.com/u/5766215?v=4" width="80;" alt="jnhu76"/>
                     <br />
                     <sub><b>Jm.hu</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/WangZhuo2015">
-                    <img src="https://avatars.githubusercontent.com/u/12570477?v=4" width="80;" alt="WangZhuo2015"/>
-                    <br />
-                    <sub><b>wang zhuo</b></sub>
                 </a>
             </td>
 		</tr>
@@ -467,105 +522,26 @@ pnpm --filter wework dev:mac
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/wuding129">
-                    <img src="https://avatars.githubusercontent.com/u/13380031?v=4" width="80;" alt="wuding129"/>
-                    <br />
-                    <sub><b>Wu</b></sub>
-                </a>
-            </td>
-            <td align="center">
                 <a href="https://github.com/code-wangdi">
                     <img src="https://avatars.githubusercontent.com/u/11024395?v=4" width="80;" alt="code-wangdi"/>
                     <br />
                     <sub><b>Code-wangdi</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
-                <a href="https://github.com/emreyoleridev">
-                    <img src="https://avatars.githubusercontent.com/u/86043612?v=4" width="80;" alt="emreyoleridev"/>
+                <a href="https://github.com/wuding129">
+                    <img src="https://avatars.githubusercontent.com/u/13380031?v=4" width="80;" alt="wuding129"/>
                     <br />
-                    <sub><b>Emre Yoleri</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/DeadLion">
-                    <img src="https://avatars.githubusercontent.com/u/2594907?v=4" width="80;" alt="DeadLion"/>
-                    <br />
-                    <sub><b>Jasper Zhong</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/rayzhang0603">
-                    <img src="https://avatars.githubusercontent.com/u/2917437?v=4" width="80;" alt="rayzhang0603"/>
-                    <br />
-                    <sub><b>Ray</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/RichardoMrMu">
-                    <img src="https://avatars.githubusercontent.com/u/44485717?v=4" width="80;" alt="RichardoMrMu"/>
-                    <br />
-                    <sub><b>RichardoMu</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/Ged0">
-                    <img src="https://avatars.githubusercontent.com/u/4569451?v=4" width="80;" alt="Ged0"/>
-                    <br />
-                    <sub><b>_</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/pcbeingused33">
-                    <img src="https://avatars.githubusercontent.com/u/82875882?v=4" width="80;" alt="pcbeingused33"/>
-                    <br />
-                    <sub><b>Alex Castillo González</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/andrewzq777">
-                    <img src="https://avatars.githubusercontent.com/u/223815624?v=4" width="80;" alt="andrewzq777"/>
-                    <br />
-                    <sub><b>Andrewzq777</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/ch15084">
-                    <img src="https://avatars.githubusercontent.com/u/2509224?v=4" width="80;" alt="ch15084"/>
-                    <br />
-                    <sub><b>Ch15084</b></sub>
+                    <sub><b>Wu</b></sub>
                 </a>
             </td>
 		</tr>
 		<tr>
             <td align="center">
-                <a href="https://github.com/gdouyang">
-                    <img src="https://avatars.githubusercontent.com/u/13996763?v=4" width="80;" alt="gdouyang"/>
+                <a href="https://github.com/wxcfox">
+                    <img src="https://avatars.githubusercontent.com/u/33141411?v=4" width="80;" alt="wxcfox"/>
                     <br />
-                    <sub><b>Gdouyang</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/graindt">
-                    <img src="https://avatars.githubusercontent.com/u/3962041?v=4" width="80;" alt="graindt"/>
-                    <br />
-                    <sub><b>Graindt</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/haohaitao">
-                    <img src="https://avatars.githubusercontent.com/u/26541344?v=4" width="80;" alt="haohaitao"/>
-                    <br />
-                    <sub><b>haohaitao</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/qingchengliu">
-                    <img src="https://avatars.githubusercontent.com/u/20255838?v=4" width="80;" alt="qingchengliu"/>
-                    <br />
-                    <sub><b>Qingcheng</b></sub>
+                    <sub><b>Wxcfox</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -576,10 +552,112 @@ pnpm --filter wework dev:mac
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/wxcfox">
-                    <img src="https://avatars.githubusercontent.com/u/33141411?v=4" width="80;" alt="wxcfox"/>
+                <a href="https://github.com/qingchengliu">
+                    <img src="https://avatars.githubusercontent.com/u/20255838?v=4" width="80;" alt="qingchengliu"/>
                     <br />
-                    <sub><b>Wxcfox</b></sub>
+                    <sub><b>Qingcheng</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/haohaitao">
+                    <img src="https://avatars.githubusercontent.com/u/26541344?v=4" width="80;" alt="haohaitao"/>
+                    <br />
+                    <sub><b>haohaitao</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/graindt">
+                    <img src="https://avatars.githubusercontent.com/u/3962041?v=4" width="80;" alt="graindt"/>
+                    <br />
+                    <sub><b>Graindt</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/gdouyang">
+                    <img src="https://avatars.githubusercontent.com/u/13996763?v=4" width="80;" alt="gdouyang"/>
+                    <br />
+                    <sub><b>Gdouyang</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/ch15084">
+                    <img src="https://avatars.githubusercontent.com/u/2509224?v=4" width="80;" alt="ch15084"/>
+                    <br />
+                    <sub><b>Ch15084</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/andrewzq777">
+                    <img src="https://avatars.githubusercontent.com/u/223815624?v=4" width="80;" alt="andrewzq777"/>
+                    <br />
+                    <sub><b>Andrewzq777</b></sub>
+                </a>
+            </td>
+		</tr>
+		<tr>
+            <td align="center">
+                <a href="https://github.com/pcbeingused33">
+                    <img src="https://avatars.githubusercontent.com/u/82875882?v=4" width="80;" alt="pcbeingused33"/>
+                    <br />
+                    <sub><b>Alex Castillo González</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/Ged0">
+                    <img src="https://avatars.githubusercontent.com/u/4569451?v=4" width="80;" alt="Ged0"/>
+                    <br />
+                    <sub><b>_</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/Xeltic69">
+                    <img src="https://avatars.githubusercontent.com/u/113298145?v=4" width="80;" alt="Xeltic69"/>
+                    <br />
+                    <sub><b>Xeltic69</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/RichardoMrMu">
+                    <img src="https://avatars.githubusercontent.com/u/44485717?v=4" width="80;" alt="RichardoMrMu"/>
+                    <br />
+                    <sub><b>RichardoMu</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/rayzhang0603">
+                    <img src="https://avatars.githubusercontent.com/u/2917437?v=4" width="80;" alt="rayzhang0603"/>
+                    <br />
+                    <sub><b>Ray</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/octo-patch">
+                    <img src="https://avatars.githubusercontent.com/u/266937838?v=4" width="80;" alt="octo-patch"/>
+                    <br />
+                    <sub><b>Octopus</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/JontyLee">
+                    <img src="https://avatars.githubusercontent.com/u/31982854?v=4" width="80;" alt="JontyLee"/>
+                    <br />
+                    <sub><b>JontyLee</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/DeadLion">
+                    <img src="https://avatars.githubusercontent.com/u/2594907?v=4" width="80;" alt="DeadLion"/>
+                    <br />
+                    <sub><b>Jasper Zhong</b></sub>
+                </a>
+            </td>
+		</tr>
+		<tr>
+            <td align="center">
+                <a href="https://github.com/emreyoleridev">
+                    <img src="https://avatars.githubusercontent.com/u/86043612?v=4" width="80;" alt="emreyoleridev"/>
+                    <br />
+                    <sub><b>Emre Yoleri</b></sub>
                 </a>
             </td>
 		</tr>

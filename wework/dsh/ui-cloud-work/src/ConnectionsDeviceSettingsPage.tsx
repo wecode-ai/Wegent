@@ -3,6 +3,7 @@ import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloud
 import { useWorkbenchCloudDeviceRestarts } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import { WorkbenchCloudDeviceRestarts } from '@/features/cloud-devices/WorkbenchCloudDeviceRestarts'
 import { DshSettingsSectionSurface } from '@/features/dsh-runtime/DshSettingsSectionSurface'
+import { WorkbenchContext } from '@/features/workbench/useWorkbench'
 import { useTranslation } from '@/hooks/useTranslation'
 import { isClaudeCodeDevice, isCloudDevice, isRemoteDevice } from '@/lib/device-capabilities'
 import { isElectronRuntime } from '@/lib/runtime-environment'
@@ -11,9 +12,8 @@ import type { DeviceInfo } from '@/types/devices'
 import { useWindowEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Cloud, Code2, LogOut, Plus, Server } from 'lucide-react'
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { useContext, useMemo, useState, useSyncExternalStore } from 'react'
 import { AddCloudDeviceDialog } from '@/components/settings/AddCloudDeviceDialog'
-import { ConnectorConnectionsSection } from './ConnectorConnectionsSection'
 import { DefaultRunnerSetting } from '@/components/settings/DefaultRunnerSetting'
 import { DeviceGitSyncSection } from './DeviceGitSyncSection'
 import { DeviceSection } from './DeviceSection'
@@ -152,16 +152,21 @@ export default function ConnectionsDeviceSettingsPage({
   const [addDialogOpen, setAddDialogOpen] = useState(autoOpenAddCloudDeviceDialog)
   const [creatingRequested, setCreating] = useState(false)
   const refreshDevices = collection.reload
-  const handleDeviceCreated = useCallback(
-    (discoveredDevices?: DeviceInfo[]) => {
-      if (discoveredDevices) {
-        collection.update(discoveredDevices)
-        return
-      }
-      return collection.reload()
-    },
-    [collection]
-  )
+  const refreshWorkbenchDevices = useContext(WorkbenchContext)?.refreshDevices
+  const handleDeviceChanged = (discoveredDevices?: DeviceInfo[]) => {
+    if (refreshWorkbenchDevices) {
+      void Promise.resolve()
+        .then(() => refreshWorkbenchDevices({ cloudOnly: true }))
+        .catch(error =>
+          console.warn('[Wework] Failed to refresh workbench devices after a change.', error)
+        )
+    }
+    if (discoveredDevices) {
+      collection.update(discoveredDevices)
+      return
+    }
+    return refreshDevices()
+  }
   const devices = allDevices.filter(isClaudeCodeDevice)
   const cloudDevices = devices.filter(isCloudDevice)
   const remoteDevices = devices.filter(isRemoteDevice)
@@ -254,11 +259,6 @@ export default function ConnectionsDeviceSettingsPage({
             <>
               <ConnectionCloudModelsSection cloudConnection={cloudConnection} />
 
-              <ConnectorConnectionsSection
-                apiBaseUrl={cloudConnection.apiBaseUrl ?? null}
-                token={cloudConnection.token}
-              />
-
               <div className="rounded-lg border border-border bg-background p-5">
                 <div className="mb-4 flex items-center justify-between">
                   <h2 className="text-sm font-semibold text-text-primary">
@@ -322,7 +322,7 @@ export default function ConnectionsDeviceSettingsPage({
                           title={t('workbench.connection_cloud_devices', '云设备')}
                           devices={cloudDevices}
                           icon={Cloud}
-                          onChanged={refreshDevices}
+                          onChanged={() => handleDeviceChanged()}
                         />
                       )}
                       {remoteDevices.length > 0 && (
@@ -330,7 +330,7 @@ export default function ConnectionsDeviceSettingsPage({
                           title={t('workbench.connection_remote_devices', '远程设备')}
                           devices={remoteDevices}
                           icon={Server}
-                          onChanged={refreshDevices}
+                          onChanged={() => handleDeviceChanged()}
                         />
                       )}
                     </>
@@ -362,7 +362,7 @@ export default function ConnectionsDeviceSettingsPage({
           hasCloudDevice={cloudDevices.length > 0 || creating}
           cloudConnection={cloudConnection}
           onClose={() => setAddDialogOpen(false)}
-          onCreated={handleDeviceCreated}
+          onCreated={handleDeviceChanged}
           onCreatingChange={setCreating}
         />
       )}

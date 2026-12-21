@@ -1,3 +1,9 @@
+export {
+  restrictedRuntimePermissionModes,
+  runtimeCommandApprovalAiHelp,
+  supportedRuntimeCommandApprovals,
+} from "./providers/acp/permissions";
+
 export const RUNTIME_PERMISSION_MODE_OPTION = "permissionMode";
 
 export type RuntimePermissionMode =

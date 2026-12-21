@@ -25,6 +25,7 @@ import {
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { subscriptionApis } from '@/apis/subscription'
+import { getNotificationSettingsConflictSnapshot } from './subscription-form/binding-feedback'
 import type { NotificationLevel, FollowSettingsResponse } from '@/types/subscription'
 
 interface FollowNotificationSettingsDialogProps {
@@ -48,6 +49,7 @@ export function FollowNotificationSettingsDialog({
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [settings, setSettings] = useState<FollowSettingsResponse | null>(null)
+  const [settingsRevision, setSettingsRevision] = useState<number | undefined>(undefined)
   const [selectedLevel, setSelectedLevel] = useState<NotificationLevel>('default')
   const [selectedChannels, setSelectedChannels] = useState<number[]>([])
 
@@ -57,6 +59,7 @@ export function FollowNotificationSettingsDialog({
       setLoading(true)
       const response = await subscriptionApis.getFollowSettings(subscriptionId)
       setSettings(response)
+      setSettingsRevision(response.notification_settings_revision)
       setSelectedLevel(response.notification_level)
       setSelectedChannels(response.notification_channel_ids)
     } catch (error) {
@@ -77,20 +80,47 @@ export function FollowNotificationSettingsDialog({
   const handleSave = useCallback(async () => {
     try {
       setSaving(true)
-      await subscriptionApis.updateFollowSettings(subscriptionId, {
+      const response = await subscriptionApis.updateFollowSettings(subscriptionId, {
         notification_level: selectedLevel,
         notification_channel_ids: selectedLevel === 'notify' ? selectedChannels : undefined,
+        expected_notification_settings_revision: settingsRevision,
       })
+      setSettings(response)
+      setSettingsRevision(response.notification_settings_revision)
       toast.success(t('notification_settings.save_success'))
       onOpenChange(false)
       onSettingsUpdated?.()
     } catch (error) {
       console.error('Failed to save follow settings:', error)
+      const conflict = getNotificationSettingsConflictSnapshot(error)
+      if (conflict) {
+        setSettings(prev =>
+          prev
+            ? {
+                ...prev,
+                notification_level: conflict.notification_level,
+                notification_channel_ids: conflict.notification_channel_ids,
+                notification_settings_revision: conflict.notification_settings_revision,
+              }
+            : prev
+        )
+        setSelectedLevel(conflict.notification_level)
+        setSelectedChannels(conflict.notification_channel_ids)
+        setSettingsRevision(conflict.notification_settings_revision)
+      }
       toast.error(t('notification_settings.save_failed'))
     } finally {
       setSaving(false)
     }
-  }, [subscriptionId, selectedLevel, selectedChannels, t, onOpenChange, onSettingsUpdated])
+  }, [
+    subscriptionId,
+    selectedLevel,
+    selectedChannels,
+    settingsRevision,
+    t,
+    onOpenChange,
+    onSettingsUpdated,
+  ])
 
   // Handle channel toggle
   const handleChannelToggle = useCallback((channelId: number, checked: boolean) => {

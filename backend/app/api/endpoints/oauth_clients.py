@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.exceptions import CustomHTTPException
 from app.core.security import get_current_user
 from app.models.user import User
@@ -33,7 +34,7 @@ def _raise_error(exc: OAuthProviderError) -> None:
     )
 
 
-@router.get("", response_model=OAuthClientListResponse)
+@standalone_route(router.get("", response_model=OAuthClientListResponse))
 async def list_oauth_clients(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),

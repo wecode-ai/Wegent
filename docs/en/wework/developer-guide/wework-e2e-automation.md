@@ -246,8 +246,9 @@ speedup from a new CI run.
   packages use phased readiness checks.
 - Use `createLocalCollaborationProject` from
   `e2e/desktop/modules/workspace-flows.mjs` to prepare an existing local
-  project, or `completeLocalCollaborationFolderImport` to drive folder import
-  through the UI. They share isolated Git repository setup. For a cloud
+  project. If the scenario already has an isolated Git repository, use
+  `importLegacyCollaborationProject` to seed the legacy record. The
+  collaboration page creates only cloud projects. For a cloud
   collaboration project, `createWorkspaceAndProject` in
   `workspace-agent-setup.mjs` creates the project and waits for its board.
 - Record a cleanup action as soon as its resource is acquired. Pass the actions
@@ -1059,7 +1060,7 @@ The desktop control channel registers after model fixtures finish seeding, retai
 
 Opening project settings waits for and clicks the current project's edit or rename action directly. The sidebar chooses its menu identifier from the project's state owner and source; a snapshot taken before the menu renders cannot determine that action. Cloud project save, restart, and restored-settings assertions remain unchanged.
 
-During local macOS verification of cloud project state files, a running ChatGPT or Codex desktop application activates the existing state-write guard. A runner whose HOME and Codex Home are both inside its isolated test-result directory can use `WEGENT_FORCE_CODEX_GLOBAL_STATE_OPLOG_FLUSH=1` to verify that state reaches disk.
+To verify cloud project persistence, read `runtime-work/project-state.json` from the owning device’s Executor home and check the local mirror after a desktop restart. Migration tests put the legacy Codex state and pending operations in an isolated result directory and verify that both source files retain their original contents.
 
 CI can run Wework E2E as a separate job:
 

@@ -81,12 +81,8 @@ export function PluginTrialTemplateStrip({
     try {
       setRefinedPrompt(await onRefinePrompt(draft))
       setShowOtherTasks(false)
-    } catch (error) {
-      setRefineError(
-        error instanceof Error
-          ? error.message
-          : t('workbench.plugin_trial_ai_error', 'AI 暂时无法完善任务，请重试')
-      )
+    } catch {
+      setRefineError(t('workbench.plugin_trial_ai_error', 'AI 暂时无法完善任务，请重试'))
     } finally {
       setRefining(false)
     }

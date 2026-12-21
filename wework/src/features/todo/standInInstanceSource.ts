@@ -14,7 +14,7 @@ export {
   normalizeStandInBindingTarget,
   resolvePrimaryStandInDevice,
   resolveReachableStandInDevice,
-} from './standInAccountInstanceSource'
+} from './standInAccountDevices'
 
 /** Account settings own the shared execution choice; pre-account setup uses the local binding. */
 export function createStandInInstanceSource(options: {

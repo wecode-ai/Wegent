@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { isDefaultWorkItemProject } from '@/api/deliveries'
 import { Tooltip } from '@/components/ui/tooltip'
 import type {
@@ -404,11 +405,12 @@ export function TaskBoardView({
       console.error('[TaskBoard] Failed to archive completed Runtime Tasks', error)
       updateBatch(
         'batchArchiveError',
-        error instanceof Error
-          ? error.message
-          : t('todo.batch_archive_failed', '{{count}} 个任务归档失败，请稍后重试', {
-              count: completedItems.length,
-            })
+        formatOperationError(
+          error,
+          t('todo.batch_archive_failed', '{{count}} 个任务归档失败，请稍后重试', {
+            count: completedItems.length,
+          })
+        )
       )
     } finally {
       updateBatch('batchArchiveBusy', false)

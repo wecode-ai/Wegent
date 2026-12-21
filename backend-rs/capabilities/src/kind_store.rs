@@ -75,6 +75,7 @@ impl<'a, M: Mysql, R: Redis> KindStore<'a, M, R> {
 /// rows; the cache decision and the statement text stay in one place.
 pub enum KindSql<'a, M: Mysql> {
     Pool(&'a M),
+    TextPool(&'a M),
     Request(&'a mut dyn RequestSql),
 }
 
@@ -87,6 +88,10 @@ impl<M: Mysql> KindSql<'_, M> {
     ) -> MysqlResult<Option<MysqlRow>> {
         match self {
             Self::Pool(mysql) => Mysql::fetch_optional(*mysql, statement, arguments).await,
+            Self::TextPool(mysql) => {
+                let sql = crate::sql_support::render_source_text(&statement, &arguments)?;
+                Mysql::fetch_optional(*mysql, sql, ()).await
+            }
             Self::Request(sql) => {
                 sql.fetch_optional_row(RouteKey::None, &statement, arguments)
                     .await
@@ -253,6 +258,24 @@ impl<'a, M: Mysql, R: Redis> KindStore<'a, M, R> {
             .await
     }
 
+    /// A background reader using the text protocol for a cache miss.
+    pub async fn get_by_name_and_namespace_text(
+        &self,
+        user_id: i64,
+        kind: &str,
+        namespace: &str,
+        name: &str,
+    ) -> Result<Option<KindRecord>, ApiError> {
+        self.get_by_name_and_namespace_with(
+            &mut KindSql::TextPool(self.mysql),
+            user_id,
+            kind,
+            namespace,
+            name,
+        )
+        .await
+    }
+
     /// [`get_by_name_and_namespace`](Self::get_by_name_and_namespace) on the
     /// caller's request handle.
     pub async fn get_by_name_and_namespace_on(
@@ -302,6 +325,17 @@ impl<'a, M: Mysql, R: Redis> KindStore<'a, M, R> {
     ) -> Result<Option<KindRecord>, ApiError> {
         let mut sql = self.pool_sql();
         self.get_group_with(&mut sql, kind, namespace, name).await
+    }
+
+    /// A group cache miss on the caller's text-protocol path.
+    pub async fn get_group_text(
+        &self,
+        kind: &str,
+        namespace: &str,
+        name: &str,
+    ) -> Result<Option<KindRecord>, ApiError> {
+        self.get_group_with(&mut KindSql::TextPool(self.mysql), kind, namespace, name)
+            .await
     }
 
     async fn get_group_with(
@@ -588,13 +622,14 @@ impl<'a, M: Mysql, R: Redis> KindStore<'a, M, R> {
         namespace: &str,
         name: &str,
     ) -> Result<Option<KindRecord>, ApiError> {
-        let mut sql = self.pool_sql();
+        let mut sql = KindSql::TextPool(self.mysql);
         self.fetch_where(
             &mut sql,
-            "kinds.user_id = ? AND kinds.kind = 'Team' AND kinds.namespace = ? \
+            "kinds.user_id = ? AND kinds.kind = ? AND kinds.namespace = ? \
              AND kinds.name = ? AND kinds.is_active = true",
             vec![
                 StatementArg::Int(owner_user_id),
+                StatementArg::Str("Team".into()),
                 StatementArg::Str(namespace.to_owned()),
                 StatementArg::Str(name.to_owned()),
             ],
@@ -666,12 +701,31 @@ impl<'a, M: Mysql, R: Redis> KindStore<'a, M, R> {
         kind: &str,
         resource_id: i64,
     ) -> Result<Option<KindRecord>, ApiError> {
+        self.by_id_with(&mut self.pool_sql(), kind, resource_id)
+            .await
+    }
+
+    pub async fn get_by_id_text(
+        &self,
+        kind: &str,
+        resource_id: i64,
+    ) -> Result<Option<KindRecord>, ApiError> {
+        self.by_id_with(&mut KindSql::TextPool(self.mysql), kind, resource_id)
+            .await
+    }
+
+    async fn by_id_with(
+        &self,
+        sql: &mut KindSql<'_, M>,
+        kind: &str,
+        resource_id: i64,
+    ) -> Result<Option<KindRecord>, ApiError> {
         if let Some(cached) = self.cached_data(kind, resource_id).await {
             return Ok(Some(cached));
         }
         let record = self
             .fetch_where(
-                &mut self.pool_sql(),
+                sql,
                 "kinds.id = ? AND kinds.kind = ? AND kinds.is_active = true",
                 vec![
                     StatementArg::Int(resource_id),

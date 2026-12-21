@@ -24,10 +24,26 @@ where
         })
     }
 
+    pub(super) fn plugin_auth_source_resync_handler(&self) -> EventHandler {
+        let connected = self.connection_status.clone();
+        Arc::new(move |payload| {
+            let connected = connected.clone();
+            Box::pin(async move {
+                if connected.load(Ordering::Acquire) {
+                    crate::plugin_account_auth::broker::request_source_recovery(payload);
+                }
+                None
+            })
+        })
+    }
+
     pub(super) fn connection_closed_handler(&self) -> ConnectionClosedHandler {
         let connection_status = Arc::clone(&self.connection_status);
         let connection_epoch = Arc::clone(&self.connection_epoch);
         let device_route_id = Arc::clone(&self.device_route_id);
+        let registered_device = Arc::clone(&self.registered_device);
+        let pending_registration = Arc::clone(&self.plugin_reconcile_pending_registration);
+        let reconcile_task = Arc::clone(&self.plugin_reconcile_task);
         Arc::new(move || {
             {
                 let mut epoch = connection_epoch.lock().expect("connection epoch lock");
@@ -35,6 +51,21 @@ where
                 connection_status.store(false, Ordering::Release);
                 if let Ok(mut route_id) = device_route_id.lock() {
                     *route_id = None;
+                }
+                if let Ok(mut registration) = registered_device.lock() {
+                    *registration = None;
+                }
+                if let Ok(mut pending) = pending_registration.lock() {
+                    *pending = None;
+                }
+                if let Some(task) = reconcile_task
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .as_ref()
+                {
+                    // Retain the handle so reconnect can join its cancellation
+                    // before admitting the next registration's sequence.
+                    task.abort();
                 }
             }
             write_executor_log_line("local backend connection closed; reconnect requested");
@@ -142,6 +173,28 @@ where
                 let Some(task_id) = id_field(&payload, "task_id") else {
                     return Some(json!({"success": false, "error": "task_id is required"}));
                 };
+                if payload["require_close_confirmation"] == true {
+                    if payload["project_task_close"] == true {
+                        use wegent_execution_contracts::ipc::PlatformStopResult;
+                        let result = match task_controller {
+                            Some(controller) => {
+                                controller.close_project_task_session(task_id).await
+                            }
+                            None => PlatformStopResult::Failed,
+                        };
+                        let closed = matches!(&result, PlatformStopResult::Closed);
+                        return Some(json!({
+                            "success": closed,
+                            "closed": closed,
+                            "queued": matches!(&result, PlatformStopResult::Queued),
+                        }));
+                    }
+                    let closed = match task_controller {
+                        Some(controller) => controller.close_task_session(task_id).await,
+                        None => false,
+                    };
+                    return Some(json!({"success": closed, "closed": closed}));
+                }
                 if let Some(controller) = task_controller {
                     let _ = controller.close_task_session(task_id).await;
                 }
@@ -259,6 +312,23 @@ where
                     .and_then(Value::as_str)
                     .unwrap_or("<missing>")
                     .to_owned();
+                if method.starts_with("runtime.runner.acp_provider.") {
+                    return Some(runtime_error_response(AppIpcError::new(
+                        "forbidden",
+                        "ACP provider configuration is available only on the local device",
+                    )));
+                }
+                if matches!(
+                    method.as_str(),
+                    "runtime.tasks.transcript.portable_turn"
+                        | "runtime.tasks.transcript.enrollment"
+                        | "runtime.tasks.create_personal_scoped"
+                ) {
+                    return Some(runtime_error_response(AppIpcError::new(
+                        "forbidden",
+                        "Portable transcript turns are available only on the local device",
+                    )));
+                }
                 if config.device_type == "app" {
                     // Scoped grants are issued by the Backend after validating the caller.
                     let access_scope = payload.get("appTaskAccessScope").and_then(Value::as_str);
@@ -302,6 +372,7 @@ where
                             && payload.get("personalRuntimeContinuationUserId").is_some()));
                     let compiled = payload.get("compiledContinuation").is_some();
                     let result = if role_result
+                        || method == "runtime.codex.auth.replace"
                         || control
                         || compiled
                         || payload.get("modelBinding").is_some()
@@ -314,30 +385,42 @@ where
                         match binding {
                             Some(socket) => {
                                 let backend_url = config.backend_url.clone();
-                                let binding = Arc::new(move || {
-                                    socket()
-                                        && connection_snapshot.lock().ok().is_some_and(|snapshot| {
-                                            snapshot.as_ref().is_some_and(|current| {
-                                                current.backend_url == config.backend_url
-                                                    && current.auth_token == config.auth_token
-                                                    && config.authenticated_user_id.is_none_or(
-                                                        |owner| {
-                                                            current.authenticated_user_id
-                                                                == Some(owner)
-                                                        },
-                                                    )
-                                            })
+                                let commit: wegent_execution_contracts::ipc::SocketCommit =
+                                    Arc::new(move |action| {
+                                        let Ok(snapshot) = connection_snapshot.lock() else {
+                                            return false;
+                                        };
+                                        snapshot.as_ref().is_some_and(|current| {
+                                            current.backend_url == config.backend_url
+                                                && super::config::normalize_token(
+                                                    &current.auth_token,
+                                                ) == config.auth_token
+                                                && config.authenticated_user_id.is_none_or(
+                                                    |owner| {
+                                                        current.authenticated_user_id == Some(owner)
+                                                    },
+                                                )
+                                                && socket(action)
                                         })
-                                });
-                                if role_result {
-                                    handler.handle_socket_role_result_ready(
-                                        payload["payload"].clone(),
-                                        binding,
-                                    )
+                                    });
+                                if method == "runtime.codex.auth.replace" {
+                                    handler.handle_socket_codex_auth(payload, commit).await
                                 } else {
-                                    handler
-                                        .handle_socket_runtime_rpc(payload, backend_url, binding)
-                                        .await
+                                    let binding = Arc::new(move || commit(&mut || {}));
+                                    if role_result {
+                                        handler.handle_socket_role_result_ready(
+                                            payload["payload"].clone(),
+                                            binding,
+                                        )
+                                    } else {
+                                        handler
+                                            .handle_socket_runtime_rpc(
+                                                payload,
+                                                backend_url,
+                                                binding,
+                                            )
+                                            .await
+                                    }
                                 }
                             }
                             None => Err(AppIpcError::new(
@@ -427,12 +510,14 @@ where
         let capability_sync_handler = self.capability_sync_handler.clone();
         let config = self.client.config.clone();
         let connector_sync_trigger = Arc::clone(&self.connector_sync_trigger);
-        let verified_scope = Arc::new(tokio::sync::OnceCell::new());
+        let verified_scope = Arc::clone(&self.verified_capability_scope);
+        let bound_scope = Arc::new(OnceCell::new());
         Arc::new(move |payload| {
             let capability_sync_handler = capability_sync_handler.clone();
             let config = config.clone();
             let connector_sync_trigger = Arc::clone(&connector_sync_trigger);
             let verified_scope = verified_scope.clone();
+            let bound_scope = bound_scope.clone();
             Box::pin(async move {
                 let started_at = Instant::now();
                 write_executor_log_line(&format_executor_log(
@@ -448,11 +533,12 @@ where
                 ));
                 let response = match capability_sync_handler {
                     Some(handler) => {
-                        let binding = verified_scope
+                        let binding = bound_scope
                             .get_or_try_init(|| async {
-                                let account = capability::capability_sync_account(&config).await?;
-                                handler.bind_account_scope(&config.backend_url, account)?;
-                                Ok::<_, String>(account)
+                                let scope =
+                                    capability::verified_capability_scope(&verified_scope, &config)
+                                        .await?;
+                                handler.bind_account_scope(&scope.backend_url, scope.user_id)
                             })
                             .await;
                         match binding {

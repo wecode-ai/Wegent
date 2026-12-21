@@ -69,27 +69,13 @@ pub(super) fn configure_task_mcp(
     configure_diagnostics_mcp(request, launch);
     launch.mcp_unavailable |=
         runtime_capabilities::configure_request_mcps(request, &mut launch.thread_config)?;
-    if crate::runtime_work::stand_in_requires_confirmation(request)
-        && !external_work::applies(request)
-    {
-        let home =
-            super::super::instance_home::request_home(request).unwrap_or_else(wework_codex_home);
-        launch
-            .config_overrides
-            .extend(stand_in_mcp_approval_overrides(
-                request,
-                &home,
-                &launch.config_overrides,
-                &launch.thread_config,
-            )?);
-    }
     super::stand_in_approval::configure_identity_review(request, launch);
     Ok(())
 }
 
 fn configure_diagnostics_mcp(request: &ExecutionRequest, launch: &mut CodexLaunchConfig) {
     if launch.manager.is_some()
-        || crate::workbench_control::ControlContext::from_request(request).is_none()
+        || crate::workbench_control::ControlContext::authorized_address(request).is_none()
     {
         return;
     }
@@ -112,7 +98,7 @@ fn configure_diagnostics_mcp(request: &ExecutionRequest, launch: &mut CodexLaunc
 
 pub(super) const DIAGNOSTICS_MCP_AUTH_ENV: &str = "WEGENT_CODEX_DIAGNOSTICS_MCP_AUTHORIZATION";
 
-pub(super) fn diagnostics_mcp_endpoint() -> Option<(String, String)> {
+pub(in crate::agents) fn diagnostics_mcp_endpoint() -> Option<(String, String)> {
     let path = env::var_os("WEWORK_DIAGNOSTICS_MCP_FILE")?;
     let bytes = std::fs::read(path).ok()?;
     let record: Value = serde_json::from_slice(&bytes).ok()?;
@@ -151,9 +137,7 @@ impl CodexAppServerClient {
             ..CodexLaunchConfig::default()
         };
         configure_task_mcp(request, &mut launch)?;
-        if super::memory_review::applies(request) {
-            super::memory_review::configure(&mut launch)?;
-        }
+        super::memory_review::configure(request, &mut launch)?;
         // Cold resume may immediately continue an active Goal. Its MCP pool must
         // be task-scoped before resume, without replacing persisted model settings.
         append_thread_launch_params(&mut params, &launch);

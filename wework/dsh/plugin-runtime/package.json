@@ -25,6 +25,7 @@
     "cordis.patch.yml",
     "index.d.ts",
     "index.js",
+    "managed-plugins.js",
     "connections.js",
     "connections.d.ts",
     "connection-dependencies.js",

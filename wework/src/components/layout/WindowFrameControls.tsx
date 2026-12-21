@@ -1,4 +1,5 @@
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import { requestWindowClose } from '@/desktop/runtimeTaskCloseGuard'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -37,14 +38,6 @@ export function WindowFrameControls({ className }: { className?: string }) {
     }
   }, [updateMaximized])
 
-  const handleClose = useCallback(async () => {
-    try {
-      await invokeDesktopHost<void>('window.close')
-    } catch {
-      // Ignore
-    }
-  }, [])
-
   return (
     <div
       data-testid="window-frame-controls"
@@ -60,7 +53,6 @@ export function WindowFrameControls({ className }: { className?: string }) {
         onClick={handleMinimize}
         className={cn(FRAME_CONTROL_BUTTON_CLASS, WEWORK_NEUTRAL_FRAME_COLORS)}
         aria-label={t('common.window.minimize')}
-        title={t('common.window.minimize')}
       >
         <Minus className="h-4 w-4" />
       </ControlButton>
@@ -71,7 +63,6 @@ export function WindowFrameControls({ className }: { className?: string }) {
         onClick={handleMaximize}
         className={cn(FRAME_CONTROL_BUTTON_CLASS, WEWORK_NEUTRAL_FRAME_COLORS)}
         aria-label={isMaximized ? t('common.window.restore') : t('common.window.maximize')}
-        title={isMaximized ? t('common.window.restore') : t('common.window.maximize')}
       >
         {isMaximized ? <Copy className="h-4 w-4" /> : <Square className="h-4 w-4" />}
       </ControlButton>
@@ -79,13 +70,12 @@ export function WindowFrameControls({ className }: { className?: string }) {
         variant="unstyled"
         type="button"
         data-testid="window-close-button"
-        onClick={handleClose}
+        onClick={requestWindowClose}
         className={cn(
           FRAME_CONTROL_BUTTON_CLASS,
           'hover:bg-[#e81123] hover:text-white active:bg-[#f1707a] active:text-white'
         )}
         aria-label={t('common.window.close')}
-        title={t('common.window.close')}
       >
         <X className="h-4 w-4" />
       </ControlButton>

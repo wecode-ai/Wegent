@@ -531,7 +531,6 @@ enum GitCloneFailure {
 }
 
 async fn assert_git_clone_failure_contract(failure: GitCloneFailure) {
-    // Give the real shell preflight time to start under full-suite contention.
     const CLONE_TIMEOUT_SECONDS: &str = "5";
     let times_out = !matches!(failure, GitCloneFailure::Exit);
     let _lock = env_lock().lock().await;
@@ -548,6 +547,7 @@ async fn assert_git_clone_failure_contract(failure: GitCloneFailure) {
         &fake_git,
         format!(
             r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "git fixture"; exit 0; fi
 if [ "$1" = "ls-remote" ]; then
   if [ "$2" != "--" ] || [ "$3" != "https://github.com/wecode-ai/Wegent.git" ] || [ "$4" != "HEAD" ]; then exit 21; fi
   printf '%s\n%s\n%s\n' "$GIT_TERMINAL_PROMPT" "$GIT_HTTP_LOW_SPEED_LIMIT" "$GIT_HTTP_LOW_SPEED_TIME" > '{}'
@@ -603,6 +603,13 @@ printf '%s\n' '{{"type":"assistant","message":{{"content":[{{"type":"text","text
         std::env::var("PATH").unwrap_or_default()
     );
     let _path = EnvGuard::set("PATH", &path_value);
+    // Verify PATH and finish first-launch executable checks before the timed preflight.
+    let version = std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(version.status.success());
+    assert_eq!(version.stdout, b"git fixture\n");
     let planner = AgentCommandPlanner::new(fake_claude.display().to_string(), "codex");
     let engine = AgentProcessEngine::new(planner);
     let request = ExecutionRequest {

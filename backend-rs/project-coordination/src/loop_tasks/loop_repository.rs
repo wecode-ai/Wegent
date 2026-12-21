@@ -19,6 +19,49 @@ mod entities;
 #[cfg(test)]
 use serde_json::Value;
 
+fn user_columns() -> &'static str {
+    "users.id AS users_id, users.user_name AS users_user_name"
+}
+
+pub(crate) const COORDINATION_COLUMNS: &str = "project_chat_messages.status AS project_chat_messages_status, \
+    project_chat_messages.metadata AS project_chat_messages_metadata";
+
+fn messages_statement(tasks: &[String], messages: &[String]) -> String {
+    let quote = |values: &[String]| {
+        values
+            .iter()
+            .map(|value| format!("'{value}'"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let columns = {
+        "project_chat_messages.task_id AS project_chat_messages_task_id, \
+         project_chat_messages.message_id AS project_chat_messages_message_id, \
+         project_chat_messages.status AS project_chat_messages_status, \
+         project_chat_messages.content AS project_chat_messages_content, \
+         project_chat_messages.updated_at AS project_chat_messages_updated_at"
+    };
+    format!(
+        "SELECT {columns} \n\
+         FROM project_chat_messages \n\
+         WHERE project_chat_messages.task_id IN ({}) \
+         AND project_chat_messages.message_id IN ({}) \
+         AND (project_chat_messages.deleted_at IS NULL OR \
+             project_chat_messages.deleted_at IN \
+             ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))",
+        quote(tasks),
+        quote(messages)
+    )
+}
+
+pub(crate) fn coordination_statement(message_id: &str) -> String {
+    let columns = { COORDINATION_COLUMNS };
+    format!(
+        "SELECT {columns} \nFROM project_chat_messages \n\
+         WHERE project_chat_messages.message_id = '{message_id}'"
+    )
+}
+
 /// Base role hierarchy (`app.schemas.base_role`); lower is more privileged.
 fn role_level(role: &str) -> i32 {
     match role {
@@ -37,9 +80,10 @@ pub fn has_permission(user_role: &str, required_role: &str) -> bool {
     role_level(user_role) <= role_level(required_role)
 }
 
-/// Shared ordered assignment-event query for transactional and ordinary reads.
-pub fn item_comments_query() -> String {
-    ordered_comments_query("")
+/// The Issue row serializes its assignments. Never take locks across the
+/// project-wide comment index when two different Issues are being assigned.
+pub fn locked_assignment_comments_query() -> String {
+    format!("{} FOR UPDATE", assignment_query("?", true))
 }
 
 fn ordered_comments_query(comment_filter: &str) -> String {
@@ -64,8 +108,26 @@ pub fn assignment_comments_query(item_ids: &[String]) -> String {
         .map(|id| format!("'{id}'"))
         .collect::<Vec<_>>()
         .join(", ");
+    assignment_query(&quoted, item_ids.len() > 1)
+}
+
+fn assignment_query(quoted: &str, by_issue: bool) -> String {
+    const ASSIGNMENT_COMMENT_COLUMNS: &str = "loop_items.id AS loop_items_id, \
+        loop_items.resource_type AS loop_items_resource_type, \
+        loop_items.loop_item_id AS loop_items_loop_item_id, \
+        loop_items.description AS loop_items_description, \
+        loop_items.created_by_user_id AS loop_items_created_by_user_id, \
+        loop_items.metadata AS loop_items_metadata, \
+        loop_items.created_at AS loop_items_created_at, \
+        loop_items.updated_at AS loop_items_updated_at";
+
+    let index_hint = if by_issue {
+        "/*+ JOIN_INDEX(loop_items ix_loop_items_loop_item_id) */ "
+    } else {
+        ""
+    };
     format!(
-        "SELECT {CLOUD_CONTEXT_COLUMNS} \nFROM loop_items \n\
+        "SELECT {index_hint}{ASSIGNMENT_COMMENT_COLUMNS} \nFROM loop_items \n\
          WHERE loop_items.loop_item_id IN ({quoted}) \
          AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
              ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
@@ -86,7 +148,7 @@ pub struct LoopItemRepository<'a, M> {
 /// rendered exactly as SQLAlchemy emits it for the task-list query: the
 /// `security_level` JSON path through the `CASE ... WHEN 'null'` coalesce
 /// form, and the single-table-inheritance subqueries over `loop_items` with
-/// their `resource_type` guards (execution bindings, collaborator rows, and
+/// their `resource_type` guards (collaborator rows, execution bindings, and
 /// owned chat agents).
 pub fn visible_item_filter_sql(user_id: i32, default_security: &str) -> String {
     let related = related_item_predicate_sql(user_id);
@@ -111,23 +173,29 @@ pub async fn is_related_item_on(
         #[allow(dead_code, reason = "presence-only probe")]
         id: String,
     }
-    let row: Option<ExistsRow> = query
-        .fetch_optional(
-            &format!(
-                "SELECT loop_items.id AS loop_items_id FROM loop_items \
-                     WHERE loop_items.id = ? AND ({}) \
-                     AND loop_items.resource_type IN ('task') LIMIT 1",
-                related_item_predicate_sql(user_id),
-            ),
-            (item_id,),
-        )
-        .await?;
+    let item_id = wegent_backend_persistence::sql_support::quote_sql_literal(item_id);
+    let related = related_item_predicate_sql(user_id);
+    let sql = format!(
+        "SELECT loop_items.id AS loop_items_id FROM loop_items \
+         WHERE loop_items.id = {item_id} AND ({related}) \
+         AND loop_items.resource_type IN ('task') LIMIT 1"
+    );
+    let row: Option<ExistsRow> = query.fetch_optional(sql, ()).await?;
     Ok(row.is_some())
 }
 
 pub fn related_item_predicate_sql(user_id: i32) -> String {
+    // `related_item_filter` is `or_(issue_participation_filter, assignee_user_id,
+    // id.in_(active_task_binding_ids), assignee_agent_id.in_(owned_agent_ids))`
+    // and `issue_participation_filter` is `or_(created_by_user_id,
+    // id.in_(collaborator_ids))`. SQLAlchemy flattens the nested `or_` in place,
+    // so the collaborator branch stays immediately after `created_by_user_id`.
     format!(
         "loop_items.created_by_user_id = {user_id} \
+         OR loop_items.id IN (SELECT loop_items.loop_item_id \n\
+         FROM loop_items \n\
+         WHERE loop_items.user_id = {user_id} \
+         AND loop_items.resource_type IN ('collaborator')) \
          OR loop_items.assignee_user_id = {user_id} \
          OR loop_items.id IN (SELECT loop_items.loop_item_id \n\
          FROM loop_items \n\
@@ -135,10 +203,6 @@ pub fn related_item_predicate_sql(user_id: i32) -> String {
          AND (loop_items.unlinked_at IS NULL OR loop_items.unlinked_at IN \
          ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
          AND loop_items.resource_type IN ('execution')) \
-         OR loop_items.id IN (SELECT loop_items.loop_item_id \n\
-         FROM loop_items \n\
-         WHERE loop_items.user_id = {user_id} \
-         AND loop_items.resource_type IN ('collaborator')) \
          OR loop_items.assignee_agent_id IN (SELECT loop_items.id \n\
          FROM loop_items \n\
          WHERE loop_items.created_by_user_id = {user_id} \
@@ -147,6 +211,72 @@ pub fn related_item_predicate_sql(user_id: i32) -> String {
          ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
          AND loop_items.resource_type IN ('chat_agent'))"
     )
+}
+
+pub async fn find_external_project_on(
+    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    item_id: &str,
+) -> MysqlResult<Option<BoardProjectRow>> {
+    let Some((key, number)) = split_external_item_id(item_id) else {
+        return Ok(None);
+    };
+    let _ = number;
+    // `db.query(CloudProject).filter(CloudProject.project_key == key)`
+    // renders the full labeled projection, not a narrowed column list.
+    // The source driver inlines the project key as a text literal, so the
+    // statement carries no bind parameters.
+    let project: Option<BoardProjectRow> = query
+        .fetch_optional(
+            &format!(
+                "SELECT {WORKSPACE_ID_COLUMN}, {LOOP_ITEMS_COLUMNS} \nFROM loop_items \n\
+                 WHERE loop_items.project_key = {} \
+                 AND loop_items.resource_type IN ('project') \n LIMIT 1",
+                wegent_backend_persistence::sql_support::quote_sql_literal(key),
+            ),
+            (),
+        )
+        .await?;
+    Ok(match project {
+        Some(project) if matches!(project.task_provider().as_str(), "github" | "gitlab") => {
+            Some(project)
+        }
+        _ => None,
+    })
+}
+
+pub async fn item_metadata_for_ids_on(
+    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    item_ids: &[String],
+) -> MysqlResult<std::collections::HashMap<String, Option<serde_json::Value>>> {
+    if item_ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    #[derive(Debug, FromMysqlRow)]
+    struct ItemMetadataRow {
+        #[mysql(rename = "loop_items_id")]
+        id: String,
+        #[mysql(rename = "loop_items_metadata")]
+        metadata: Option<Json<serde_json::Value>>,
+    }
+    let quoted = item_ids
+        .iter()
+        .map(|id| wegent_backend_persistence::sql_support::quote_sql_literal(id))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let rows: Vec<ItemMetadataRow> = query
+        .fetch_all(
+            &format!(
+                "SELECT loop_items.id AS loop_items_id, loop_items.metadata AS \
+                 loop_items_metadata \nFROM loop_items \nWHERE loop_items.id IN ({quoted}) \
+                 AND loop_items.resource_type IN ('task')",
+            ),
+            (),
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.id, row.metadata.map(|json| json.0)))
+        .collect())
 }
 
 impl<'a, M: Mysql> LoopItemRepository<'a, M> {
@@ -161,29 +291,7 @@ impl<'a, M: Mysql> LoopItemRepository<'a, M> {
         &self,
         item_id: &str,
     ) -> MysqlResult<Option<BoardProjectRow>> {
-        let Some((key, number)) = split_external_item_id(item_id) else {
-            return Ok(None);
-        };
-        let _ = number;
-        // `db.query(CloudProject).filter(CloudProject.project_key == key)`
-        // renders the full labeled projection, not a narrowed column list.
-        let project: Option<BoardProjectRow> = self
-            .mysql
-            .fetch_optional(
-                &format!(
-                    "SELECT {WORKSPACE_ID_COLUMN}, {LOOP_ITEMS_COLUMNS} \nFROM loop_items \n\
-                     WHERE loop_items.project_key = ? \n\
-                     AND loop_items.resource_type IN ('project') \n LIMIT 1",
-                ),
-                (key,),
-            )
-            .await?;
-        Ok(match project {
-            Some(project) if matches!(project.task_provider().as_str(), "github" | "gitlab") => {
-                Some(project)
-            }
-            _ => None,
-        })
+        find_external_project_on(&mut &*self.mysql, item_id).await
     }
 
     /// Caller-owned active bindings for the item,
@@ -236,40 +344,14 @@ impl<'a, M: Mysql> LoopItemRepository<'a, M> {
 
     /// `_attach_badges`: `db.query(LoopItem.id, LoopItem.metadata_json)
     /// .filter(LoopItem.id.in_(ids))` reduced to `id -> raw metadata`. The
-    /// ids are rendered as quoted literals, like SQLAlchemy's bound list.
+    /// ids are rendered as quoted literals, like SQLAlchemy's bound list. The
+    /// `LoopItem` polymorphic loader adds the `resource_type IN ('task')`
+    /// discriminator predicate.
     pub async fn item_metadata_for_ids(
         &self,
         item_ids: &[String],
     ) -> MysqlResult<std::collections::HashMap<String, Option<serde_json::Value>>> {
-        if item_ids.is_empty() {
-            return Ok(std::collections::HashMap::new());
-        }
-        #[derive(Debug, FromMysqlRow)]
-        struct ItemMetadataRow {
-            #[mysql(rename = "loop_items_id")]
-            id: String,
-            #[mysql(rename = "loop_items_metadata")]
-            metadata: Option<Json<serde_json::Value>>,
-        }
-        let quoted = item_ids
-            .iter()
-            .map(|id| format!("'{id}'"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let rows: Vec<ItemMetadataRow> = self
-            .mysql
-            .fetch_all(
-                &format!(
-                    "SELECT loop_items.id AS loop_items_id, loop_items.metadata AS \
-                     loop_items_metadata \nFROM loop_items \nWHERE loop_items.id IN ({quoted})",
-                ),
-                (),
-            )
-            .await?;
-        Ok(rows
-            .into_iter()
-            .map(|row| (row.id, row.metadata.map(|json| json.0)))
-            .collect())
+        item_metadata_for_ids_on(&mut &*self.mysql, item_ids).await
     }
 
     /// `loop_item_service.list`: the active task rows of one project, ordered
@@ -329,19 +411,35 @@ impl<'a, M: Mysql> LoopItemRepository<'a, M> {
         &self,
         item_ids: &[String],
     ) -> MysqlResult<std::collections::HashMap<String, ExecutionFullRow>> {
+        Ok(self
+            .latest_execution_rows_for_items(item_ids)
+            .await?
+            .into_iter()
+            .map(|row| (row.loop_item_id.clone().unwrap_or_default(), row))
+            .collect())
+    }
+
+    /// `_latest_executions` before the source's dict conversion: the newest
+    /// run per item in the recorded row order. `LoopItemReadContext.load`
+    /// iterates `executions.values()` for the agent/team inputs, so that
+    /// insertion order is observable.
+    pub async fn latest_execution_rows_for_items(
+        &self,
+        item_ids: &[String],
+    ) -> MysqlResult<Vec<ExecutionFullRow>> {
         if item_ids.is_empty() {
-            return Ok(std::collections::HashMap::new());
+            return Ok(Vec::new());
         }
         let quoted = item_ids
             .iter()
             .map(|id| format!("'{id}'"))
             .collect::<Vec<_>>()
             .join(", ");
-        let rows: Vec<ExecutionFullRow> = self
-            .mysql
+        let columns = { LATEST_EXECUTION_COLUMNS.to_owned() };
+        self.mysql
             .fetch_all(
                 &format!(
-                    "SELECT {EXECUTION_COLUMNS} \nFROM loop_item_executions \n\
+                    "SELECT {columns} \nFROM loop_item_executions \n\
                      WHERE loop_item_executions.id IN (SELECT max(loop_item_executions.id) \
                      AS max_1 \nFROM loop_item_executions \n\
                      WHERE loop_item_executions.loop_item_id IN ({quoted}) \
@@ -349,11 +447,7 @@ impl<'a, M: Mysql> LoopItemRepository<'a, M> {
                 ),
                 (),
             )
-            .await?;
-        Ok(rows
-            .into_iter()
-            .map(|row| (row.loop_item_id.clone().unwrap_or_default(), row))
-            .collect())
+            .await
     }
 
     /// `LoopItemReadContext.load`'s `db.query(User).filter(User.id.in_(user_ids))`
@@ -379,18 +473,12 @@ impl<'a, M: Mysql> LoopItemRepository<'a, M> {
             #[mysql(rename = "users_user_name")]
             user_name: String,
         }
+        let columns = user_columns();
         let rows: Vec<UserNameRow> = self
             .mysql
             .fetch_all(
                 &format!(
-                    "SELECT users.id AS users_id, users.user_name AS users_user_name, \
-                     users.password_hash AS users_password_hash, \
-                     users.email AS users_email, users.git_info AS users_git_info, \
-                     users.is_active AS users_is_active, users.`role` AS users_role, \
-                     users.auth_source AS users_auth_source, \
-                     users.preferences AS users_preferences, \
-                     users.created_at AS users_created_at, \
-                     users.updated_at AS users_updated_at \n\
+                    "SELECT {columns} \n\
                      FROM users \nWHERE users.id IN ({listed})"
                 ),
                 (),
@@ -429,11 +517,15 @@ impl<'a, M: Mysql> LoopItemRepository<'a, M> {
             #[mysql(rename = "loop_items_created_by_user_id")]
             created_by_user_id: Option<i32>,
         }
+        let columns = {
+            "loop_items.id AS loop_items_id, loop_items.name AS loop_items_name, \
+                     loop_items.title AS loop_items_title, loop_items.created_by_user_id AS loop_items_created_by_user_id"
+        };
         let rows: Vec<LabeledAgentRow> = self
             .mysql
             .fetch_all(
                 &format!(
-                    "SELECT {LOOP_ITEMS_COLUMNS} \nFROM loop_items \n\
+                    "SELECT {columns} \nFROM loop_items \n\
                      WHERE loop_items.id IN ({quoted}) \
                      AND loop_items.resource_type IN ('chat_agent')"
                 ),
@@ -478,16 +570,12 @@ impl<'a, M: Mysql> LoopItemRepository<'a, M> {
             #[mysql(rename = "kinds_name")]
             name: Option<String>,
         }
+        let columns = { "kinds.id AS kinds_id, kinds.name AS kinds_name" };
         let rows: Vec<TeamNameRow> = self
             .mysql
             .fetch_all(
                 &format!(
-                    "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
-                     kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
-                     kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
-                     kinds.is_active AS kinds_is_active, \
-                     kinds.created_at AS kinds_created_at, \
-                     kinds.updated_at AS kinds_updated_at \n\
+                    "SELECT {columns} \n\
                      FROM kinds \nWHERE kinds.id IN ({listed})"
                 ),
                 (),
@@ -509,31 +597,23 @@ impl<'a, M: Mysql> LoopItemRepository<'a, M> {
         if pairs.is_empty() {
             return Ok(std::collections::HashMap::new());
         }
-        let tasks: Vec<String> = {
-            let mut seen = Vec::new();
-            for (task, _) in pairs {
-                if !seen.contains(task) {
-                    seen.push(task.clone());
-                }
-            }
-            seen
-        };
-        let messages: Vec<String> = {
-            let mut seen = Vec::new();
-            for (_, message) in pairs {
-                if !seen.contains(message) {
-                    seen.push(message.clone());
-                }
-            }
-            seen
-        };
-        let quote = |values: &[String]| {
-            values
+        // The Source builds `pairs = set()` of `(task_id, message_id)` tuples,
+        // then iterates that set to build each `IN (...)` list's `set[str]`;
+        // both levels' CPython slot order is observable in the statement.
+        let pair_set = wegent_python_compat::py_str_set_order::PyStrPairSetOrder::from_values(
+            pairs
                 .iter()
-                .map(|value| format!("'{value}'"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
+                .map(|(task, message)| (task.as_str(), message.as_str())),
+        );
+        let ordered_pairs = pair_set.order();
+        let tasks = wegent_python_compat::py_str_set_order::PyStrSetOrder::from_values(
+            ordered_pairs.iter().map(|(task, _)| task.as_str()),
+        )
+        .order();
+        let messages = wegent_python_compat::py_str_set_order::PyStrSetOrder::from_values(
+            ordered_pairs.iter().map(|(_, message)| message.as_str()),
+        )
+        .order();
         #[derive(Debug, FromMysqlRow)]
         struct MessageRow {
             #[mysql(rename = "project_chat_messages_task_id")]
@@ -549,25 +629,7 @@ impl<'a, M: Mysql> LoopItemRepository<'a, M> {
         }
         let rows: Vec<MessageRow> = self
             .mysql
-            .fetch_all(
-                &format!(
-                    "SELECT project_chat_messages.id AS project_chat_messages_id, \
-                     project_chat_messages.message_id AS project_chat_messages_message_id, \
-                     project_chat_messages.task_id AS project_chat_messages_task_id, \
-                     project_chat_messages.status AS project_chat_messages_status, \
-                     project_chat_messages.content AS project_chat_messages_content, \
-                     project_chat_messages.updated_at AS project_chat_messages_updated_at \n\
-                     FROM project_chat_messages \n\
-                     WHERE project_chat_messages.task_id IN ({}) \
-                     AND project_chat_messages.message_id IN ({}) \
-                     AND (project_chat_messages.deleted_at IS NULL OR \
-                         project_chat_messages.deleted_at IN \
-                         ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))",
-                    quote(&tasks),
-                    quote(&messages)
-                ),
-                (),
-            )
+            .fetch_all(&messages_statement(&tasks, &messages), ())
             .await?;
         let wanted: std::collections::HashSet<(String, String)> = pairs.iter().cloned().collect();
         Ok(rows
@@ -607,8 +669,11 @@ mod visible_filter_tests {
     #[test]
     fn visible_item_filter_matches_the_recorded_rendering() {
         let rendered = visible_item_filter_sql(86, "open");
-        // The recorded statement's filter fragment (case 30e04068, user 86).
-        let expected = " AND (coalesce(CASE JSON_EXTRACT(loop_items.metadata, '$.\\\"security_level\\\"') WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata, '$.\\\"security_level\\\"')) END, 'open') = 'open' OR loop_items.created_by_user_id = 86 OR loop_items.assignee_user_id = 86 OR loop_items.id IN (SELECT loop_items.loop_item_id \nFROM loop_items \nWHERE loop_items.task_user_id = 86 AND (loop_items.unlinked_at IS NULL OR loop_items.unlinked_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) AND loop_items.resource_type IN ('execution')) OR loop_items.id IN (SELECT loop_items.loop_item_id \nFROM loop_items \nWHERE loop_items.user_id = 86 AND loop_items.resource_type IN ('collaborator')) OR loop_items.assignee_agent_id IN (SELECT loop_items.id \nFROM loop_items \nWHERE loop_items.created_by_user_id = 86 AND loop_items.status = 'active' AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) AND loop_items.resource_type IN ('chat_agent')))";
+        // The source's `related_item_filter` flattens `issue_participation_filter`
+        // in place, so the collaborator subquery follows `created_by_user_id`
+        // before `assignee_user_id`. Recorded statements (user 86 included) use
+        // this order.
+        let expected = " AND (coalesce(CASE JSON_EXTRACT(loop_items.metadata, '$.\\\"security_level\\\"') WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata, '$.\\\"security_level\\\"')) END, 'open') = 'open' OR loop_items.created_by_user_id = 86 OR loop_items.id IN (SELECT loop_items.loop_item_id \nFROM loop_items \nWHERE loop_items.user_id = 86 AND loop_items.resource_type IN ('collaborator')) OR loop_items.assignee_user_id = 86 OR loop_items.id IN (SELECT loop_items.loop_item_id \nFROM loop_items \nWHERE loop_items.task_user_id = 86 AND (loop_items.unlinked_at IS NULL OR loop_items.unlinked_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) AND loop_items.resource_type IN ('execution')) OR loop_items.assignee_agent_id IN (SELECT loop_items.id \nFROM loop_items \nWHERE loop_items.created_by_user_id = 86 AND loop_items.status = 'active' AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) AND loop_items.resource_type IN ('chat_agent')))";
         let normalize = |s: &str| re_whitespace(s);
         fn re_whitespace(s: &str) -> String {
             s.split_whitespace().collect::<Vec<_>>().join(" ")

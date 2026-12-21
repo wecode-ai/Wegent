@@ -3,6 +3,19 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Build on the runtime distribution so the gateway uses a compatible glibc.
+FROM node:22.23.4-slim AS builtin-plugin-builder
+WORKDIR /app
+COPY wework/resources/bundled-plugins ./wework/resources/bundled-plugins
+COPY wework/dsh ./wework/dsh
+COPY wework/scripts/lib ./wework/scripts/lib
+COPY wework/electron/src/runtime/component-content-hash-runtime.mjs ./wework/electron/src/runtime/component-content-hash-runtime.mjs
+COPY packages/smart-app-sdk ./packages/smart-app-sdk
+COPY docs ./docs
+COPY scripts/stage-cloud-builtin-plugins.mjs ./scripts/stage-cloud-builtin-plugins.mjs
+ARG WEWORK_SOURCE_SHA
+ENV WEWORK_SOURCE_SHA=${WEWORK_SOURCE_SHA}
+RUN node scripts/stage-cloud-builtin-plugins.mjs
+
 FROM ghcr.io/wecode-ai/wegent-base-python3.12:latest AS rust-builder-base
 WORKDIR /app/backend-rs
 
@@ -25,6 +38,10 @@ COPY --exclude=be-server/src --exclude=be-server/examples --exclude=be-server/te
 COPY shared/rust /app/shared/rust
 COPY shared/assets/calendars /app/shared/assets/calendars
 COPY shared/data/builtin-connector-apps.json /app/shared/data/builtin-connector-apps.json
+COPY shared/protocol/wework_space_tools_v2.json /app/shared/protocol/wework_space_tools_v2.json
+COPY shared/data/collaboration-team.sql /app/shared/data/collaboration-team.sql
+COPY packages/smart-app-sdk/wegent.js /app/packages/smart-app-sdk/wegent.js
+COPY wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json /app/wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json
 RUN mkdir -p be-server/src \
     && printf 'pub fn placeholder() {}\n' > be-server/src/lib.rs \
     && printf 'fn main() {}\n' > be-server/src/main.rs \
@@ -55,9 +72,13 @@ COPY shared /app/shared
 COPY chat_shell /app/chat_shell
 COPY knowledge_engine /app/knowledge_engine
 
-# Copy pyproject.toml and install dependencies
-COPY backend/pyproject.toml /app/backend/pyproject.toml
-RUN cd /app/backend && uv pip install --system --no-cache -r pyproject.toml
+# Install runtime dependencies from the checked-in lockfile.
+COPY backend/pyproject.toml backend/uv.lock /app/backend/
+RUN cd /app/backend \
+    && uv export --frozen --no-dev --no-emit-project --format requirements.txt \
+        --output-file /tmp/backend-runtime-requirements.txt --quiet \
+    && uv pip install --system --no-cache -r /tmp/backend-runtime-requirements.txt \
+    && rm /tmp/backend-runtime-requirements.txt
 
 # Copy application code
 COPY backend /app
@@ -78,6 +99,7 @@ RUN chmod 0755 /usr/local/bin/wegent-backend-rs /app/backend-rs/scripts/start-hy
 # - 02-public-shells.yaml: Public shell configurations
 # - skills/: Skill packages (mermaid-diagram, wiki_submit, sandbox)
 COPY backend-rs/init_data /app/init_data
+COPY --from=builtin-plugin-builder /app/backend-rs/init_data/bundled-plugins /app/init_data/bundled-plugins
 
 # Create .env file (if it doesn't exist)
 RUN if [ ! -f .env ]; then cp .env.example .env; fi

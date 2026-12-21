@@ -1,4 +1,5 @@
 import { LoaderCircle, RotateCcw } from 'lucide-react'
+import { createPortal } from 'react-dom'
 import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
 import { IssueExecutionStatusControl } from './IssueChatMessage'
@@ -10,11 +11,14 @@ export interface IssueActivityToolsProps {
     status: string
     execution_state?: string | null
     execution_error?: string | null
+    execution_id?: number | null
     execution_note?: string | null
     ai_state?: { status?: string | null; last_error?: string | null } | null
   }
+  loadQueue?: () => Promise<ReadonlyArray<{ id: number; execution_note?: string | null }>>
   assignedAgent?: { createdByUserName?: string | null } | null
   canApprove: boolean
+  approvalTarget?: HTMLDivElement | null
   running: boolean
   translate: CollaborationTranslate
   copyText(text: string): Promise<unknown>
@@ -27,8 +31,10 @@ export interface IssueActivityToolsProps {
 /** PC activity controls and their visibility rules, shared by both hosts. */
 export function IssueActivityTools({
   task,
+  loadQueue,
   assignedAgent,
   canApprove,
+  approvalTarget,
   running,
   translate: t,
   copyText,
@@ -46,7 +52,7 @@ export function IssueActivityTools({
         variant="unstyled"
         type="button"
         data-testid={`cloud-task-activity-rerun-${task.id}`}
-        title={t('workbench.task_activity_rerun')}
+        aria-label={t('workbench.task_activity_rerun')}
         disabled={running}
         onClick={onRun}
         className="task-detail-activity-icon-button"
@@ -55,39 +61,51 @@ export function IssueActivityTools({
         <span className="sr-only">{t('workbench.task_activity_rerun')}</span>
       </ControlButton>
     ) : null
+  const approval =
+    awaitingApproval && canApprove && onApprove && onReject ? (
+      <div
+        data-testid={`cloud-task-activity-approval-${task.id}`}
+        className="flex flex-wrap items-center gap-1.5"
+      >
+        <ControlButton
+          variant="unstyled"
+          type="button"
+          data-testid={`cloud-task-activity-reject-${task.id}`}
+          disabled={running}
+          onClick={onReject}
+          className="max-md:min-h-11 max-md:min-w-11 rounded-lg px-2.5 py-1.5 text-xs font-medium text-text-secondary transition hover:bg-muted hover:text-red-600"
+        >
+          {t('workbench.task_activity_reject')}
+        </ControlButton>
+        <ControlButton
+          variant="primary"
+          size="sm"
+          type="button"
+          data-testid={`cloud-task-activity-approve-${task.id}`}
+          disabled={running}
+          onClick={onApprove}
+          className="max-md:min-h-11 max-md:min-w-11 rounded-lg bg-text-primary px-3 py-1.5 text-xs font-medium text-background"
+        >
+          {t('workbench.task_activity_approve')}
+        </ControlButton>
+      </div>
+    ) : null
   return (
     <>
-      {awaitingApproval && canApprove && onApprove && onReject ? (
-        <div
-          data-testid={`cloud-task-activity-approval-${task.id}`}
-          className="flex items-center gap-1.5"
-        >
-          <ControlButton
-            variant="unstyled"
-            type="button"
-            data-testid={`cloud-task-activity-reject-${task.id}`}
-            disabled={running}
-            onClick={onReject}
-            className="max-md:min-h-11 max-md:min-w-11 rounded-lg px-2.5 py-1.5 text-xs font-medium text-text-secondary transition hover:bg-muted hover:text-red-600"
-          >
-            {t('workbench.task_activity_reject')}
-          </ControlButton>
-          <ControlButton
-            variant="primary"
-            size="sm"
-            type="button"
-            data-testid={`cloud-task-activity-approve-${task.id}`}
-            disabled={running}
-            onClick={onApprove}
-            className="max-md:min-h-11 max-md:min-w-11 rounded-lg bg-text-primary px-3 py-1.5 text-xs font-medium text-background"
-          >
-            {t('workbench.task_activity_approve')}
-          </ControlButton>
-        </div>
-      ) : null}
+      {approvalTarget ? createPortal(approval, approvalTarget) : approval}
       {status ? (
         <IssueExecutionStatusControl
+          key={task.execution_id}
           taskId={task.id}
+          loadNote={
+            loadQueue && task.execution_id
+              ? async () => {
+                  const rows = await loadQueue()
+                  const current = rows.find(row => row.id === task.execution_id)
+                  return current ? (current.execution_note ?? null) : undefined
+                }
+              : undefined
+          }
           status={status}
           error={task.execution_error ?? task.ai_state?.last_error}
           note={task.execution_note}
@@ -112,7 +130,7 @@ export function IssueActivityTools({
           variant="unstyled"
           type="button"
           data-testid={`cloud-task-activity-run-now-${task.id}`}
-          title={t('workbench.task_activity_run_now')}
+          aria-label={t('workbench.task_activity_run_now')}
           disabled={running}
           onClick={onRun}
           className="task-detail-activity-icon-button"
@@ -133,7 +151,7 @@ export function IssueActivityTools({
               size="sm"
               type="button"
               data-testid={`cloud-task-activity-accept-${task.id}`}
-              title={t('workbench.task_activity_accept_hint')}
+              tooltip={t('workbench.task_activity_accept_hint')}
               disabled={running}
               onClick={onAccept}
               className="max-md:min-h-11 max-md:min-w-11 rounded-lg bg-text-primary px-3 py-1.5 text-xs font-medium text-background"

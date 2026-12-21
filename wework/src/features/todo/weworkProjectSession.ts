@@ -1,6 +1,7 @@
+import type { ProjectRuntimeTaskDraft } from '@/features/workbench/workbenchContextTypes'
 import { hydrateRuntimeTaskAddress } from '@/features/workbench/workbenchRuntimeHelpers'
 import type { CollaborationIssue } from '@wegent/collaboration'
-import type { RuntimeTaskAddress, RuntimeTaskCreateRequest } from '@/types/api'
+import type { RuntimeTaskAddress } from '@/types/api'
 import type {
   IssueTaskDispatchInput,
   IssueDispatchPersonalTaskAction,
@@ -25,7 +26,7 @@ export interface ProjectTaskConversation {
   address?: RuntimeTaskAddress
   issue: CollaborationIssue
   conversationKey: string
-  taskRequest?: RuntimeTaskCreateRequest | null
+  taskRequest?: ProjectRuntimeTaskDraft | null
   dispatch?: IssueTaskDispatchInput
   humanTaskBinding?: CollaborationIssue['human_task_binding']
 }
@@ -80,6 +81,7 @@ export function createWeworkProjectSession({
   let dispatchFocus: string | null | undefined
   let runtimeSignature = ''
   let statusTimers: ReturnType<typeof setTimeout>[] = []
+  let observesBackendIssueChanges = false
   let expandedCallback: ((expanded: boolean) => void) | undefined
   let reportedExpanded: boolean | undefined
   const acceptedDispatches = new Set<string>()
@@ -129,6 +131,7 @@ export function createWeworkProjectSession({
     publish({ refreshProjectRequestKey: refreshKey })
   }
   function refreshRuntimeSignature() {
+    if (observesBackendIssueChanges) return
     const signature = projectRuntimeStatusSignature(input?.runtimeTaskLifecycle, projectRef)
     if (runtimeSignature === signature) return
     runtimeSignature = signature
@@ -189,7 +192,6 @@ export function createWeworkProjectSession({
       humanTaskBinding,
       taskRequest: {
         schemaVersion: 2,
-        runtime: 'codex',
         message: '',
         ...(dispatch
           ? {
@@ -410,17 +412,18 @@ export function createWeworkProjectSession({
     const revision = ++chatRevision
     releaseChat?.()
     releaseChat = undefined
+    if (observesBackendIssueChanges) {
+      observesBackendIssueChanges = false
+      runtimeSignature = ''
+    }
     const subscribe = client?.subscribeLoopItemChanges
     if (!subscribe) return
     const epoch = generation
+    const isCurrent = () => active() && generation === epoch && chatRevision === revision
     void subscribe(event => {
-      if (
-        active() &&
-        generation === epoch &&
-        chatRevision === revision &&
-        event.projectId === String(project.id)
-      )
+      if (isCurrent() && event.projectId === projectRef.projectId) {
         requestRefresh('issue-push', event)
+      }
     })
       .then(release => {
         if (generation !== epoch || chatRevision !== revision) {
@@ -428,9 +431,23 @@ export function createWeworkProjectSession({
           return
         }
         releaseChat = release
+        if (projectRef.projectStore === 'backend' && client?.onReconnect) {
+          // Backend pushes follow persisted updates. Runtime indicators render from lifecycle.
+          observesBackendIssueChanges = true
+          statusTimers.forEach(clearTimeout)
+          statusTimers = []
+          const releaseReconnect = client.onReconnect(() => {
+            if (isCurrent()) requestRefresh('issue-reconnect')
+          })
+          releaseChat = () => {
+            releaseReconnect()
+            release()
+          }
+          requestRefresh('issue-subscription-ready')
+        }
       })
       .catch(cause => {
-        if (active() && generation === epoch && chatRevision === revision)
+        if (isCurrent())
           console.warn('[Wework collaboration] issue-change subscription failed', cause)
       })
   }
@@ -489,6 +506,7 @@ export function createWeworkProjectSession({
           statusTimers.forEach(clearTimeout)
           statusTimers = []
           runtimeSignature = ''
+          observesBackendIssueChanges = false
           started = false
           expandedCallback?.(false)
           reportedExpanded = undefined

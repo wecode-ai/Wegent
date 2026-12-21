@@ -1,3 +1,4 @@
+import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { mkdtemp } from 'node:fs/promises'
@@ -164,9 +165,12 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     await control.command('openWeworkScheme', 'body', {
       value: `wework://personal-issues/${encodeURIComponent(issue.id)}`,
     })
-    const detail = '[data-testid="independent-issue-dialog"][role="region"]'
+    // The deep link can return while the previous issue is still visible.
+    const detail = `[data-testid="independent-issue-dialog"][role="region"][aria-label=${JSON.stringify(initial)}]`
+    await openIssueLinkedTasks(control, target => `${detail} ${target}`)
     await control.command('clickWhenEnabled', `${detail} [data-testid="cloud-todo-create-task"]`, {
       timeoutMs: uiTimeoutMs,
+      visible: true,
     })
     const panel = '[data-testid="work-item-new-task-chat-panel"]'
     await control.command('clickWhenEnabled', `${panel} [data-testid="project-work-button"]`, {
@@ -206,7 +210,11 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     )
     const taskId = binding.task_id
     assert.ok(taskId)
-    assert.equal(binding.device_id, bindingDeviceId, label + ': Issue must bind the selected Executor')
+    assert.equal(
+      binding.device_id,
+      bindingDeviceId,
+      label + ': Issue must bind the selected Executor'
+    )
     const address = { deviceId, taskId, workspacePath: project.workspace_path }
     const readTask = async () => {
       const snapshot = await rpc('runtime.tasks.get', { taskId, address })
@@ -269,6 +277,9 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     assert.equal(teamTurnRequests.get(followUp), 1, label + ': Team follow-up must run once')
   }
 
+  let assistantVersion
+  let proposedRole
+  let proposal
   const steps = [
     [
       'get_control_context',
@@ -352,6 +363,39 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       value => assert.ok(findValue(value, item => item.id === automationId)),
     ],
     ['delete_automation', () => ({ automation_id: automationId })],
+    [
+      'list_assistants',
+      () => ({}),
+      value => {
+        const profile = findValue(value, item => Object.hasOwn(item, 'pending_proposal_id'))
+        assert.equal(profile.pending_proposal_id, null)
+        assistantVersion = profile.version
+      },
+    ],
+    [
+      'propose_assistant',
+      () => ({
+        version: assistantVersion,
+        name: 'Development review',
+        prompt: 'Keep private notes on this device.',
+        request_key: 'development-review',
+      }),
+      value => {
+        const result = findValue(value, item => item.status === 'pending_confirmation')
+        assert.ok(result.proposal_id)
+        proposal = result.proposal_id
+        proposedRole = result.role_id
+      },
+    ],
+    [
+      'list_assistants',
+      () => ({}),
+      value => {
+        const profile = findValue(value, item => item.pending_proposal_id === proposal)
+        assert.equal(profile.version, assistantVersion)
+        assert.ok(!profile.items.some(item => item.role_id === proposedRole))
+      },
+    ],
     [
       'list_devices',
       () => ({}),

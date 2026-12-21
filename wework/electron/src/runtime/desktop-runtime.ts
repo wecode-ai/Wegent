@@ -22,6 +22,7 @@ import {
   ManagedExecutorRuntime,
   type ManagedExecutorRuntimeOptions,
 } from './managed-executor-runtime.js'
+import { managedMcpExecutorEnvironment } from './managed-mcp-environment.js'
 import {
   WorkbenchRuntimeManager,
   type WorkbenchRuntimeLaunch,
@@ -38,12 +39,14 @@ const CORE_DSH_START_TIMEOUT_MS = 120_000
 
 export interface DesktopRuntimeOptions {
   applicationId: string
+  managedMcpNode?: string
   environment: NodeJS.ProcessEnv
   requireExecutor?: boolean
   dataDirectory: string
   logDirectory: string
   hostPipe: HostPipeServer
   modelConfiguration?: ModelConfigurationStore
+  prepareLocalModelProxy?: () => Promise<(url: string) => Promise<string | null>>
   readWorkbenchMode?: () => Promise<WorkbenchMode>
   confirmPluginInstall?: (request: CoreDshPluginInstallRequest) => Promise<boolean>
   createWorkbenchHostPipe?: (tabId: string) => {
@@ -73,6 +76,20 @@ export interface ManagedExecutorHandle {
   stop(): Promise<void>
   environment(): NodeJS.ProcessEnv
   request<Result>(method: string, params?: Record<string, unknown>): Promise<Result>
+  createScopedPersonalTask(
+    accountScope: string,
+    createParams: Record<string, unknown>
+  ): Promise<unknown>
+  respondToScopedPersonalApproval(
+    accountScope: string,
+    params: Record<string, unknown>
+  ): Promise<unknown>
+  sendScopedPersonalMessage(
+    accountScope: string,
+    sendParams: Record<string, unknown>
+  ): Promise<unknown>
+  invalidatePortableAccount(): Promise<unknown>
+  readScopedPortableFeed(accountScope: string, params: Record<string, unknown>): Promise<unknown>
   pid(): number | null
 }
 
@@ -187,6 +204,38 @@ export class DesktopRuntime {
     return this.executor.request<Result>(method, params)
   }
 
+  createScopedPersonalTask(accountScope: string, createParams: Record<string, unknown>) {
+    if (!this.executor) {
+      return Promise.reject(new Error('Managed executor is unavailable'))
+    }
+    return this.executor.createScopedPersonalTask(accountScope, createParams)
+  }
+
+  respondToScopedPersonalApproval(accountScope: string, params: Record<string, unknown>) {
+    if (!this.executor) {
+      return Promise.reject(new Error('Managed executor is unavailable'))
+    }
+    return this.executor.respondToScopedPersonalApproval(accountScope, params)
+  }
+
+  sendScopedPersonalMessage(accountScope: string, sendParams: Record<string, unknown>) {
+    if (!this.executor) {
+      return Promise.reject(new Error('Managed executor is unavailable'))
+    }
+    return this.executor.sendScopedPersonalMessage(accountScope, sendParams)
+  }
+
+  async invalidatePortableAccount(): Promise<void> {
+    await this.executor?.invalidatePortableAccount()
+  }
+
+  readScopedPortableFeed(accountScope: string, params: Record<string, unknown>) {
+    if (!this.executor) {
+      return Promise.reject(new Error('Managed executor is unavailable'))
+    }
+    return this.executor.readScopedPortableFeed(accountScope, params)
+  }
+
   /** Rebuild the Executor's in-memory view from the native model configuration owner. */
   async syncLocalModels(): Promise<void> {
     const store = this.options.modelConfiguration
@@ -203,13 +252,45 @@ export class DesktopRuntime {
         if (!current()) return
         const snapshot = await store.read()
         if (!current()) return
-        const models = snapshot.error
-          ? []
-          : modelInterfaceRunnerModels((await store.runtime()).models)
+        const runtime = snapshot.error
+          ? null
+          : await store.runtime(undefined, { includeUnavailableOwners: true })
+        if (!current()) return
+        const codex = runtime ? modelInterfaceRunnerModels(runtime.models, runtime.connections) : []
+        const antigravity = runtime
+          ? modelInterfaceRunnerModels(runtime.models, runtime.connections, 'acp')
+          : []
+        const models = [...codex, ...(await this.applyLocalModelProxy(antigravity))]
         if (current()) await executor.request('runtime.runner.local_models.replace', { models })
       })
     this.localModelSync = sync
     await sync
+  }
+
+  private async applyLocalModelProxy(models: ReturnType<typeof modelInterfaceRunnerModels>) {
+    if (!models.length || !this.options.prepareLocalModelProxy) return models
+    try {
+      const resolve = await this.options.prepareLocalModelProxy()
+      const decisions = new Map<string, Promise<string | null>>()
+      const results = await Promise.allSettled(
+        models.map(async model => {
+          const url = String(model.modelConfig.responses_url)
+          let decision = decisions.get(url)
+          if (!decision) {
+            decision = resolve(url)
+            decisions.set(url, decision)
+          }
+          const proxyUrl = await decision
+          return proxyUrl
+            ? { ...model, modelConfig: { ...model.modelConfig, proxy: { url: proxyUrl } } }
+            : model
+        })
+      )
+      return results.flatMap(result => (result.status === 'fulfilled' ? [result.value] : []))
+    } catch {
+      // A proxy settings error must leave the rest of the device model catalog usable.
+      return []
+    }
   }
 
   openWorkbenchRuntime(launch: WorkbenchRuntimeLaunch): Promise<WorkbenchRuntimeSnapshot> {
@@ -355,12 +436,16 @@ export class DesktopRuntime {
     const deviceName = await resolveDesktopDeviceName({
       environment: this.options.environment,
     })
+    const environment = await managedMcpExecutorEnvironment(
+      this.options.environment,
+      this.options.managedMcpNode
+    )
     if (this.lifecycleGeneration !== generation) return null
     let executor: ManagedExecutorHandle | null = null
     const executorOptions: ManagedExecutorRuntimeOptions = {
       command: executorPath,
       args: jsonArrayEnvironment(this.options.environment, 'WEWORK_EXECUTOR_ARGS_JSON'),
-      environment: this.options.environment,
+      environment,
       dataDirectory: this.options.dataDirectory,
       logDirectory: this.options.logDirectory,
       deviceId,

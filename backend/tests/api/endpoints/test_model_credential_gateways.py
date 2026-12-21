@@ -13,6 +13,8 @@ from app.models.kind import Kind
 from app.models.user import User
 from app.services import model_credential_service
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 TEMPLATE = "${USER_SCOPED_MODEL_KEY}"
 
 

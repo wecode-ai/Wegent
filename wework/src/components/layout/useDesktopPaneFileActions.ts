@@ -1,7 +1,7 @@
 import { resolveWorkspaceFilePath } from './workspace-panels/workspaceFilePaths'
 import { workspaceFileTabId, type OpenWorkspaceFileTab } from './workspace-panels/workspaceFileTabs'
 import { useCallback, useMemo } from 'react'
-import { useWorkbenchCloudDeviceRestarts } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
+import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import { LOCAL_WORKBENCH_DEVICE_ALIAS, resolveLocalWorkbenchDeviceId } from '@/lib/workbench-device'
 import { isAbsoluteWorkspacePath, resolveHomeRelativeWorkspacePath } from '@/lib/workspace-paths'
 import {
@@ -34,7 +34,7 @@ import {
 } from './desktopWorkbenchPaneTypes'
 import { useWorkbenchPaneEnvironment } from './useWorkbenchPaneEnvironment'
 import type { RuntimeTaskAddress } from '@/types/api'
-import { getErrorMessage } from '@/lib/error-message'
+import { formatOperationError } from '@/lib/operation-error'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { TFunction } from 'i18next'
 import type {
@@ -123,67 +123,44 @@ export function useDesktopPaneFileActions({
   latestPreviousTurnSubtaskId,
   openRightPanelTab,
 }: Input) {
-  const remindOnUse = useWorkbenchCloudDeviceRestarts()?.remindOnUse
+  const remindOnUse = useCloudDeviceUpgradeReminder()
   const openReviewFromDiffLoader = useCallback(
-    async (loadDiff: () => Promise<string>, metadata: DesktopReviewMetadata = {}) => {
+    async (loadDiff: () => Promise<string>, source: DesktopReviewMetadata | 'refresh' = {}) => {
       const scope = captureScope()
-
       const requestId = nextReviewRequest()
-      openRightPanelTab('review')
-      setReviewState({
-        loading: true,
-        diff: '',
-        error: undefined,
-        reviewTitle: metadata.reviewTitle,
-        reviewMode: metadata.reviewMode,
-        defaultFileTreeVisible: metadata.defaultFileTreeVisible,
-        branchName: metadata.branchName,
-        targetBranchName: metadata.targetBranchName,
-        focusFilePath: metadata.focusFilePath,
-        sourceSubtaskId: metadata.sourceSubtaskId,
-        reloadDiff: loadDiff,
-      })
+      // A refresh keeps the current review mounted, including its virtualizer and tree filter.
+      if (source !== 'refresh') {
+        openRightPanelTab('review')
+        setReviewState({
+          ...source,
+          focusRequestId: source.focusFilePath ? requestId : undefined,
+          loading: true,
+          diff: '',
+          error: undefined,
+          refreshError: undefined,
+          reloadDiff: loadDiff,
+        })
+      }
       try {
         const diff = await loadDiff()
-        if (!scope.isCurrent()) return
-
-        if (isReviewRequestCurrent(requestId)) {
-          setReviewState({
-            loading: false,
-            diff,
-            error: undefined,
-            reviewTitle: metadata.reviewTitle,
-            reviewMode: metadata.reviewMode,
-            defaultFileTreeVisible: metadata.defaultFileTreeVisible,
-            branchName: metadata.branchName,
-            targetBranchName: metadata.targetBranchName,
-            focusFilePath: metadata.focusFilePath,
-            sourceSubtaskId: metadata.sourceSubtaskId,
-            reloadDiff: loadDiff,
-          })
-        }
+        if (!scope.isCurrent() || !isReviewRequestCurrent(requestId)) return
+        setReviewState(current =>
+          !current.loading && !current.refreshError && current.diff === diff
+            ? current
+            : { ...current, loading: false, diff, refreshError: undefined }
+        )
       } catch (error) {
-        if (!scope.isCurrent()) return
-
-        if (isReviewRequestCurrent(requestId)) {
-          setReviewState({
-            loading: false,
-            diff: '',
-            error: formatEnvironmentReviewErrorMessage({
-              error,
-              fallbackMessage: t('workbench.environment_review_failed'),
-              deviceUnavailableMessage: t('workbench.environment_review_device_unavailable'),
-            }),
-            reviewTitle: metadata.reviewTitle,
-            reviewMode: metadata.reviewMode,
-            defaultFileTreeVisible: metadata.defaultFileTreeVisible,
-            branchName: metadata.branchName,
-            targetBranchName: metadata.targetBranchName,
-            focusFilePath: metadata.focusFilePath,
-            sourceSubtaskId: metadata.sourceSubtaskId,
-            reloadDiff: loadDiff,
-          })
-        }
+        if (!scope.isCurrent() || !isReviewRequestCurrent(requestId)) return
+        const message = formatEnvironmentReviewErrorMessage({
+          error,
+          fallbackMessage: t('workbench.environment_review_failed'),
+          deviceUnavailableMessage: t('workbench.environment_review_device_unavailable'),
+        })
+        setReviewState(current =>
+          source === 'refresh'
+            ? { ...current, refreshError: message }
+            : { ...current, loading: false, error: message }
+        )
       }
     },
     [captureScope, openRightPanelTab, nextReviewRequest, isReviewRequestCurrent, setReviewState, t]
@@ -391,7 +368,7 @@ export function useDesktopPaneFileActions({
       } catch (error) {
         if (!scope.isCurrent()) return
 
-        setFileOpenError(getErrorMessage(error, t('workbench.workspace_file_preview_failed')))
+        setFileOpenError(formatOperationError(error, t('workbench.workspace_file_preview_failed')))
       }
     },
     [
@@ -441,7 +418,7 @@ export function useDesktopPaneFileActions({
       } catch (error) {
         if (!scope.isCurrent()) return
 
-        setFileOpenError(getErrorMessage(error, t('workbench.workspace_file_preview_failed')))
+        setFileOpenError(formatOperationError(error, t('workbench.workspace_file_preview_failed')))
       }
     },
     [
@@ -504,29 +481,9 @@ export function useDesktopPaneFileActions({
       openReviewFromDiffLoader,
     ]
   )
-  const refreshReview = useCallback(() => {
-    if (!reviewState.reloadDiff) return
-
-    void openReviewFromDiffLoader(reviewState.reloadDiff, {
-      reviewTitle: reviewState.reviewTitle,
-      reviewMode: reviewState.reviewMode,
-      defaultFileTreeVisible: reviewState.defaultFileTreeVisible,
-      branchName: reviewState.branchName,
-      targetBranchName: reviewState.targetBranchName,
-      focusFilePath: reviewState.focusFilePath,
-      sourceSubtaskId: reviewState.sourceSubtaskId,
-    })
-  }, [
-    openReviewFromDiffLoader,
-    reviewState.branchName,
-    reviewState.defaultFileTreeVisible,
-    reviewState.focusFilePath,
-    reviewState.reloadDiff,
-    reviewState.reviewMode,
-    reviewState.reviewTitle,
-    reviewState.sourceSubtaskId,
-    reviewState.targetBranchName,
-  ])
+  const refreshReview = useCallback(async () => {
+    if (reviewState.reloadDiff) await openReviewFromDiffLoader(reviewState.reloadDiff, 'refresh')
+  }, [openReviewFromDiffLoader, reviewState.reloadDiff])
   const reviewViewOptions = useMemo(
     () => [
       {

@@ -143,6 +143,10 @@ export async function queueTeamRestart({
     targetModel
   )
   const child = model.plan(queuedBrief, [{ hold: true, text: result }], targetModel)
+  const cancelledBrief = 'WEWORK_TEAM_RESTART_CANCEL_OFFLINE'
+  const cancelled = model.plan(cancelledBrief, [], targetModel)
+  const offlineDispatch = Promise.withResolvers()
+  let offlineToolReady = false
   const taskIds = new Map()
   let deliveries = 0
   const parentTaskId = `stand-in-team-chat-${userId}-${teamId}-@primary`
@@ -153,57 +157,61 @@ export async function queueTeamRestart({
   const restore = async () => {
     blocker.rounds[0].release()
     releaseAfterRestart()
+    offlineDispatch.resolve()
     await target('runtime.settings.update', {
       maxConcurrentStandInTasks: previous.maxConcurrentStandInTasks,
     })
   }
 
-  try {
-    for (const [index, brief] of [blockerBrief, queuedBrief].entries()) {
-      const prompt = `WEWORK_TEAM_RESTART_COORDINATOR_${index}`
-      const callId = `wework-team-restart-${index}`
-      model.plan(
-        prompt,
-        body => {
-          if (requestContainsToolOutput(body, callId)) {
-            const receipt = JSON.parse(readMcpToolOutput(body, callId))
-            assert.equal(receipt.accepted, true)
-            assert.equal(receipt.deviceId, deviceId)
-            assert.ok(receipt.taskId)
-            taskIds.set(index, receipt.taskId)
-            return [assistantMessage('The Team specialist accepted the assignment.')]
-          }
-          return mcpToolRequestEvents(body, {
-            toolName: 'delegate_role_task',
-            directToolName: 'mcp__wework_stand_in__delegate_role_task',
-            argumentsValue: { roleId, requestId: callId, title: brief, message: brief },
-            toolCallId: callId,
-            searchCallId: `${callId}-search`,
-          }).events
-        },
-        sourceModel
-      )
+  const readTeamBranches = () =>
+    source('runtime.stand_in.role_task.branches', { userId, taskId: parentTaskId })
+  function prepareAssignment(index, brief, waitForOffline = false) {
+    const prompt = `WEWORK_TEAM_RESTART_COORDINATOR_${index}`
+    const callId = `wework-team-restart-${index}`
+    model.plan(
+      prompt,
+      body => {
+        if (requestContainsToolOutput(body, callId)) {
+          const receipt = JSON.parse(readMcpToolOutput(body, callId))
+          assert.equal(receipt.accepted, true)
+          assert.equal(receipt.deviceId, deviceId)
+          assert.ok(receipt.taskId)
+          taskIds.set(index, receipt.taskId)
+          return [assistantMessage('The Team specialist accepted the assignment.')]
+        }
+        const call = mcpToolRequestEvents(body, {
+          toolName: 'delegate_role_task',
+          directToolName: 'mcp__wework_stand_in__delegate_role_task',
+          argumentsValue: { roleId, requestId: callId, title: brief, message: brief },
+          toolCallId: callId,
+          searchCallId: `${callId}-search`,
+        })
+        if (waitForOffline && call.mode === 'direct') {
+          offlineToolReady = true
+          return { events: call.events, held: offlineDispatch.promise }
+        }
+        return call.events
+      },
+      sourceModel
+    )
+    return async () => {
       await source('runtime.stand_in.conversation', {
         userId,
         message: prompt,
         options: { conversationScope: `team:${teamId}` },
       })
       await storyUntil(
-        () => taskIds.get(index),
+        () => (waitForOffline ? offlineToolReady : taskIds.get(index)),
         Boolean,
         timeoutMs,
         `Team assignment ${index} did not reach the original coordinator`
       )
-      if (index === 0) {
-        await storyUntil(
-          () => blocker.count,
-          count => count === 1,
-          timeoutMs,
-          'The Team blocker did not occupy the target slot'
-        )
-      }
     }
-    const queuedId = taskIds.get(1)
+  }
+  const readCancelledBranch = async () =>
+    (await readTeamBranches()).items.find(branch => branch.title === cancelledBrief)
+
+  function registerDelivery(queuedId) {
     model.plan(
       deliveryMarker,
       body => {
@@ -219,27 +227,95 @@ export async function queueTeamRestart({
       },
       sourceModel
     )
+  }
+
+  try {
+    await prepareAssignment(0, blockerBrief)()
+    await storyUntil(
+      () => blocker.count,
+      count => count === 1,
+      timeoutMs,
+      'The Team blocker did not occupy the target slot'
+    )
+    await prepareAssignment(1, queuedBrief)()
+    const queuedId = taskIds.get(1)
+    const prepareOfflineCancellation = prepareAssignment(2, cancelledBrief, true)
+    registerDelivery(queuedId)
     const queued = await captureQueuedTeamRestart({
       targetRpc: target,
       deviceId,
       queuedId,
       parentTaskId,
-      readTeamBranches: () =>
-        source('runtime.stand_in.role_task.branches', { userId, taskId: parentTaskId }),
+      readTeamBranches,
       taskPermissions,
       executions: () => child.count,
       deliveries: () => deliveries,
       timeoutMs,
       userId,
     })
+    const readParent = async () => (await source('runtime.tasks.get', { taskId: parentTaskId })).task
+    const { threadId: ownerThreadId } = await readParent()
+    assert.ok(ownerThreadId, 'The original Team has no native thread')
     return {
+      deviceId,
+      prepareOfflineCancellation,
+      releaseOfflineDispatch: offlineDispatch.resolve,
+      async cancelWhileOffline() {
+        offlineDispatch.resolve()
+        const branch = await storyUntil(
+          readCancelledBranch,
+          value => value?.status === 'waiting_for_device',
+          timeoutMs,
+          'The Team branch did not wait for its offline target'
+        )
+        assert.equal(branch.parentTaskId, parentTaskId)
+        assert.equal(branch.deviceId, deviceId)
+        const queuedBranch = (await readTeamBranches()).items.find(
+          value => value.taskId === queuedId
+        )
+        assert.ok(queuedBranch?.root)
+        assert.ok(branch.root)
+        assert.notEqual(branch.root, queuedBranch.root)
+        assert.equal(cancelled.count, 0)
+        const receipt = await source('runtime.stand_in.role_task.cancel', {
+          userId,
+          taskId: parentTaskId,
+          root: branch.root,
+        })
+        assert.equal(receipt.accepted, true)
+        assert.ok(receipt.taskIds.includes(branch.taskId))
+        const pendingCancellation = await storyUntil(
+          readCancelledBranch,
+          value => value?.status === 'cancelling_waiting_for_device',
+          timeoutMs,
+          'The Team cancellation did not wait for its offline target'
+        )
+        assert.equal(pendingCancellation.taskId, branch.taskId)
+        assert.equal(cancelled.count, 0)
+        return pendingCancellation
+      },
+      async verifyCancellation() {
+        const branch = await storyUntil(
+          readCancelledBranch,
+          value => value?.status === 'cancelled',
+          timeoutMs,
+          'The returning target did not confirm the Team cancellation'
+        )
+        assert.equal(cancelled.count, 0, 'The cancelled branch started a model request')
+        assert.equal((await readParent()).threadId, ownerThreadId)
+        return { branch, executions: cancelled.count, ownerThreadId }
+      },
       afterStop() {
         queued.afterStop()
         blocker.rounds[0].release()
       },
       releaseAfterRestart,
       restore,
-      verify: queued.verify,
+      async verify() {
+        const evidence = await queued.verify()
+        assert.equal((await readParent()).threadId, ownerThreadId)
+        return { ...evidence, ownerThreadId }
+      },
     }
   } catch (error) {
     await restore()

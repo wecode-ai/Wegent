@@ -64,6 +64,34 @@ export async function openStandInSettings(control) {
   await control.command('waitFor', '[data-testid="stand-in-profile-panel"]')
 }
 
+export async function verifyStandInToolReviewSetting(control, captureScreenshot) {
+  const panel = '[data-testid="stand-in-profile-panel"]'
+  const setting = '[data-testid="stand-in-manual-tool-review"]'
+  const openExecution = async checked => {
+    await openStandInSettings(control)
+    await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-execution-toggle"]')
+    await control.command('waitFor', `${setting}[aria-checked="${checked}"]`)
+  }
+  const save = async () => {
+    await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-save"]')
+    await control.command('waitFor', '[data-testid="stand-in-primary-save"]:enabled', {
+      visible: false,
+    })
+    await closeStandInSettingsAfterBinding(control)
+  }
+
+  await openExecution(false)
+  await captureScreenshot(control, 'assistant-tool-review-default.png', panel)
+  await control.command('clickWhenEnabled', setting)
+  await control.command('waitFor', `${setting}[aria-checked="true"]`)
+  await save()
+  await openExecution(true)
+  await control.command('clickWhenEnabled', setting)
+  await save()
+  await openExecution(false)
+  await closeStandInSettingsAfterBinding(control)
+}
+
 export async function closeStandInSettingsAfterBinding(control, timeoutMs) {
   // Binding reconciliation can unmount the settings between UI commands.
   const close = '[data-testid="stand-in-primary-profile-close"]'

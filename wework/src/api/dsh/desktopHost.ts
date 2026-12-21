@@ -62,28 +62,44 @@ const HOST_PREPARATION_CAPABILITIES = new Set([
 let desktopHostEventAfter = loadDesktopHostEventCursor()
 let disconnectDesktopHostEvents: (() => void) | null = null
 
-const BACKGROUND_HOST_CAPABILITIES = new Set([
+const SHORT_BACKGROUND_HOST_CAPABILITIES = new Set([
   'tray.setState',
   'computerUse.status',
   'diagnostics.modelLoading',
+  'workspace.getDefaultFileOpenerIcon',
+])
+const BACKGROUND_HOST_CAPABILITIES = new Set([
+  ...SHORT_BACKGROUND_HOST_CAPABILITIES,
+  'maintenance.getSystemPressure',
+  'browser.readProjectTable',
+  'browser.projectPage',
+  'workspace.listOpeners',
 ])
 
 export function invokeDesktopHost<Result>(
   capability: string,
-  params: Record<string, unknown> = {}
+  params: Record<string, unknown> = {},
+  signal?: AbortSignal
 ): Promise<Result> {
   const requestId = createRequestId('wework-host')
   const priority =
     capability === 'modelConfiguration.requestRuntime'
       ? executorRequestPriority(String(params.method), {})
-      : BACKGROUND_HOST_CAPABILITIES.has(capability)
+      : BACKGROUND_HOST_CAPABILITIES.has(capability) &&
+          !(capability === 'browser.projectPage' && params.close === true)
         ? 'background'
         : 'foreground'
   return scheduleDshRequest(
     priority,
     () =>
-      performDesktopHostRequest<Result>(capability, params, requestId, priority === 'background'),
-    undefined,
+      performDesktopHostRequest<Result>(
+        capability,
+        params,
+        requestId,
+        priority === 'background',
+        signal
+      ),
+    signal,
     undefined,
     { requestId, method: capability }
   )
@@ -93,7 +109,8 @@ async function performDesktopHostRequest<Result>(
   capability: string,
   params: Record<string, unknown>,
   requestId: string,
-  background: boolean
+  background: boolean,
+  cancel?: AbortSignal
 ): Promise<Result> {
   const startedAt = performance.now()
   const e2e = import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true'
@@ -115,12 +132,12 @@ async function performDesktopHostRequest<Result>(
       ? dshRpcTimeoutMs(String(params.method))
       : HOST_PREPARATION_CAPABILITIES.has(capability)
         ? HOST_PREPARATION_TIMEOUT_MS
-        : background
+        : SHORT_BACKGROUND_HOST_CAPABILITIES.has(capability)
           ? 30_000
           : 125_000
   const deadline = new AbortController()
   const requestTimeout = setTimeout(() => deadline.abort(), timeoutMs)
-  const signal = deadline.signal
+  const signal = cancel ? AbortSignal.any([deadline.signal, cancel]) : deadline.signal
   try {
     let response: Response
     try {
@@ -130,6 +147,7 @@ async function performDesktopHostRequest<Result>(
         )
       response = await fetch('/wework/electron-host/v1/invoke', {
         method: 'POST',
+        ...(background ? { priority: 'low' as const } : {}),
         headers: { 'content-type': 'application/json', 'x-request-id': requestId },
         body: JSON.stringify({ capability, params }),
         signal,
@@ -180,7 +198,7 @@ async function performDesktopHostRequest<Result>(
         )
       : result
   } catch (error) {
-    if (signal.aborted) {
+    if (deadline.signal.aborted) {
       console.warn(
         '[Wework] Executor transport diagnostic ' +
           JSON.stringify({ requestId, method: capability, stage: 'deadline_exceeded', timeoutMs })

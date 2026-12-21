@@ -6,23 +6,30 @@
 //! projects (`app.api.endpoints.projects.add_task_to_project_endpoint` ->
 //! `app.services.project_service.add_task_to_project`).
 //!
-//! The source verifies the active project, loads the owned active task, then
-//! links the task to the project and rewrites its CRD JSON with the
-//! `metadata.labels.projectId` label. The recorded dependency stream is the
-//! project read, the owned-task read (`get_task_by_states` with the project's
-//! `client_origin`), and the single flushed update plus commit.
+//! Adding locks the task before taking the shared project lock. Removal
+//! verifies the project first, then checks membership under the task lock.
 use std::sync::Arc;
 
 use brz_http_server::{Response, StatusCode};
-use brz_mysql::Json;
+use brz_mysql::{Json, MysqlRow, MysqlTransaction};
 use serde_json::json;
+use wegent_backend_persistence::sql_support::{StatementArg, render_source_text};
+use wegent_backend_persistence::{
+    task_routing::ByTaskId,
+    transaction_outcome::{self, Completion},
+};
+use wegent_task_store::{
+    task_store::{task_by_id_refresh_statement, task_project_update_statement},
+    task_store_statements::task_projection,
+};
 
 use crate::ProjectsState;
 use crate::http_compat::FastApiError;
 use crate::json_compat::python_json_value;
 
 use super::{
-    ProjectTaskItem, decode_task_row, find_active_project, parse_client_origin, task_item,
+    ProjectTaskItem, clear_project_label, decode_task_row, dependency_error, parse_client_origin,
+    task_item,
 };
 
 /// `AddTaskToProjectResponse` (`app.schemas.project`): the fixed success
@@ -102,9 +109,7 @@ fn body_int_error(kind: &str, message: &str, input: &serde_json::Value) -> FastA
 
 /// `add_task_to_project_endpoint` (`POST /api/projects/{project_id}/tasks`).
 ///
-/// Adds a task to one of the caller's active projects: it verifies the
-/// project, loads the owned active task, then links the task to the project
-/// and labels it. The response is the fixed message plus the task projection.
+/// Adds an owned active task to a project and labels it. The response is the fixed message plus the task projection.
 #[brz_http_server::post("/api/projects/:project_id/tasks")]
 pub(super) async fn add_task_to_project(
     #[inject(state)] state: &Arc<ProjectsState>,
@@ -130,58 +135,26 @@ async fn add_project_task(
 ) -> Result<Response, FastApiError> {
     let user_id = i64::from(user.id);
 
-    // `_get_active_project`: a missing project is a 404 before any task read.
-    find_active_project(state, project_id, user_id, client_origin).await?;
-
-    // `task_store.get_task_by_states(states=[STATE_ACTIVE], user_id=...,
-    // client_origin=...)`: the owned active task, or 404.
-    let task = state
-        .task_store
-        .get_owned_active_task(task_id, user_id, Some(client_origin))
-        .await
-        .map_err(add_task_error)?;
-    let Some(task) = task else {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Task not found",
-        ));
-    };
-
-    // `update_fields(project_id=...)` then
-    // `update_json(_with_task_project_label(task, project_id))`: one committed
-    // update that links the task and rewrites its CRD JSON with the project
-    // label.
-    let task_json = task
-        .get_required::<Json<serde_json::Value>>("json")
-        .map_err(add_task_error)?;
-    let payload = with_task_project_label(&task_json.0, project_id);
-    let updated_at = chrono::Local::now().naive_local();
-    state
-        .task_store
-        .set_task_project_and_json(
-            task_id,
-            project_id,
-            user_id,
-            &python_json_value(&payload),
-            updated_at,
+    let table = change_link(
+        state,
+        user_id,
+        project_id,
+        task_id,
+        client_origin,
+        Link::Add,
+    )
+    .await?;
+    let refreshed: MysqlRow = state
+        .mysql
+        .route(ByTaskId(task_id as u64))
+        .fetch_optional(
+            task_by_id_refresh_statement(&table).replacen('?', &task_id.to_string(), 1),
+            (),
         )
         .await
-        .map_err(add_task_error)?;
-
-    // `db.refresh(task)`: the source re-reads the stored row after the
-    // committed update and projects the response from it, so `project_task`
-    // (including `updated_at`) reflects the persisted value rather than the
-    // request-time write. The store re-reads the same physical shard the write
-    // targeted; a missing row falls back to the loaded one.
-    let refreshed = state
-        .task_store
-        .refresh_task(task_id, user_id)
-        .await
-        .map_err(add_task_error)?;
-    let row = match refreshed {
-        Some(row) => decode_task_row(&row).map_err(add_task_error)?,
-        None => decode_task_row(&task).map_err(add_task_error)?,
-    };
+        .map_err(add_task_error)?
+        .ok_or_else(FastApiError::internal)?;
+    let row = decode_task_row(&refreshed).map_err(add_task_error)?;
     let project_task = task_item(&row, project_id);
 
     let body = serde_json::to_vec(&AddTaskToProjectResponse {
@@ -200,4 +173,208 @@ fn add_task_error(error: brz_mysql::MysqlError) -> FastApiError {
         StatusCode::INTERNAL_SERVER_ERROR,
         format!("Failed to add task to project: {error}"),
     )
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Link {
+    Add,
+    Remove,
+}
+
+impl Link {
+    fn missing(self) -> FastApiError {
+        FastApiError::detail(
+            StatusCode::NOT_FOUND,
+            match self {
+                Self::Add => "Task not found",
+                Self::Remove => "Task not found in project",
+            },
+        )
+    }
+
+    fn accepts(
+        self,
+        kind: &str,
+        active: i64,
+        origin: &str,
+        requested: &str,
+        current: i64,
+        project: i64,
+    ) -> bool {
+        kind == "Task"
+            && active == 1
+            && origin == requested
+            && (self == Self::Add || current == project)
+    }
+}
+
+async fn check_project(
+    tx: &mut impl MysqlTransaction,
+    project: i64,
+    owner: i64,
+    origin: &str,
+    link: Link,
+) -> Result<(), FastApiError> {
+    let mut sql = super::active_project_sql(project, owner, origin);
+    if link == Link::Add {
+        sql.push_str(" LOCK IN SHARE MODE");
+    }
+    let row: Option<MysqlRow> = tx.fetch_optional(sql, ()).await.map_err(dependency_error)?;
+    row.map(|_| ())
+        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))
+}
+
+/// Return the physical table for the refresh after commit.
+pub(super) async fn change_link(
+    state: &ProjectsState,
+    owner: i64,
+    project: i64,
+    task: i64,
+    origin: &str,
+    link: Link,
+) -> Result<String, FastApiError> {
+    let lookup = state.task_store.task_lookup(task);
+    let direct = if lookup.is_none() {
+        Some(
+            state
+                .task_store
+                .message_edit_tables(task)
+                .await
+                .map_err(dependency_error)?
+                .tasks,
+        )
+    } else {
+        None
+    };
+    let mysql = state.mysql.route(ByTaskId(task as u64));
+    transaction_outcome::run(
+        &mysql,
+        async |tx| {
+            if link == Link::Remove {
+                check_project(tx, project, owner, origin, link).await?;
+            }
+            // Resolve a legacy task on the same snapshot, after validating
+            // the project on removal. An owner mismatch must stop the write.
+            let table = if let Some(lookup) = lookup {
+                lookup(task, owner, true).resolve(tx).await.map_err(dependency_error)?
+                    .ok_or_else(|| link.missing())?.0
+            } else {
+                direct.ok_or_else(FastApiError::internal)?
+            };
+            let sql = format!(
+                "SELECT {} FROM {table} WHERE {table}.id = {task} AND {table}.user_id = {owner} FOR UPDATE",
+                task_projection(&table)
+            );
+            let row: MysqlRow = tx
+                .fetch_optional(sql, ())
+                .await
+                .map_err(dependency_error)?
+                .ok_or_else(|| link.missing())?;
+            let field = |key: &str| format!("{table}_{key}");
+            if !link.accepts(
+                &row.get_required::<String>(&field("kind"))
+                    .map_err(dependency_error)?,
+                row.get_required(&field("is_active"))
+                    .map_err(dependency_error)?,
+                &row.get_required::<String>(&field("client_origin"))
+                    .map_err(dependency_error)?,
+                origin,
+                row.get_required(&field("project_id"))
+                    .map_err(dependency_error)?,
+                project,
+            ) {
+                return Err(link.missing());
+            }
+            let Json(doc) = row
+                .get_required::<Json<serde_json::Value>>(&field("json"))
+                .map_err(dependency_error)?;
+            let (next, payload) = match link {
+                Link::Add => {
+                    check_project(tx, project, owner, origin, link).await?;
+                    (project, with_task_project_label(&doc, project))
+                }
+                Link::Remove => (0, clear_project_label(&doc)),
+            };
+            let updated = chrono::Local::now()
+                .naive_local();
+            let update=render_source_text(&task_project_update_statement(&table), &[
+                StatementArg::Str(python_json_value(&payload)),
+                StatementArg::DateTime(updated),
+                StatementArg::Int(next),
+                StatementArg::Int(task),
+            ]).map_err(dependency_error)?;
+            tx.execute(update, ())
+            .await
+            .map_err(dependency_error)?;
+            Ok(Completion::Commit(table))
+        },
+        FastApiError::internal,
+    )
+    .await
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+    #[test]
+    fn add_accepts_unlinked_task_but_remove_requires_active_member() {
+        assert!(Link::Add.accepts("Task", 1, "frontend", "frontend", 0, 3));
+        assert!(!Link::Remove.accepts("Task", 0, "frontend", "frontend", 3, 3));
+        assert!(!Link::Remove.accepts("Task", 1, "frontend", "frontend", 2, 3));
+        assert!(Link::Remove.accepts("Task", 1, "frontend", "frontend", 3, 3));
+        assert!(!Link::Add.accepts("Task", 1, "wework", "frontend", 0, 3));
+    }
+
+    #[tokio::test]
+    async fn lock_order_and_inactive_task_rejection() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
+        for action in [Link::Add, Link::Remove] {
+            let server = MysqlRows::start_results_with_text_updates(move |sql| {
+                let row = if sql.starts_with("UPDATE") {
+                    vec![]
+                } else if sql.contains("FROM projects") {
+                    vec![("projects_id", Cell::I64(3))]
+                } else {
+                    vec![
+                        ("tasks_kind", Cell::Text("Task".into())),
+                        ("tasks_is_active", Cell::I8(i8::from(action == Link::Add))),
+                        ("tasks_client_origin", Cell::Text("frontend".into())),
+                        ("tasks_project_id", Cell::I64(3)),
+                        ("tasks_json", Cell::Text("{}".into())),
+                    ]
+                };
+                (row.clone(), vec![row])
+            })
+            .await;
+            let state = ProjectsState {
+                mysql: server.mysql.clone(),
+                task_store: Arc::new(crate::task_store::DefaultTaskStore::new(
+                    server.mysql.clone(),
+                )),
+            };
+            let result = change_link(&state, 7, 3, 12, "frontend", action).await;
+            let reads = server.queries();
+            if action == Link::Add {
+                result.unwrap();
+                assert!(reads[0].ends_with("FOR UPDATE"));
+                assert!(reads[1].ends_with("LOCK IN SHARE MODE"));
+                assert!(
+                    server
+                        .requests()
+                        .iter()
+                        .any(|r| r.sql.starts_with("UPDATE tasks") && r.sql.contains("projectId"))
+                );
+            } else {
+                assert!(result.is_err());
+                assert!(reads[0].contains("FROM projects"));
+                assert!(reads[1].ends_with("FOR UPDATE"));
+                assert!(
+                    !server
+                        .requests()
+                        .iter()
+                        .any(|r| r.sql.starts_with("UPDATE"))
+                );
+            }
+        }
+    }
 }

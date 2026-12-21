@@ -34,8 +34,15 @@ use crate::http_compat::FastApiError;
 /// `SitesService(timeout_seconds=10.0)`.
 const DEFAULT_TIMEOUT_SECONDS: f64 = 10.0;
 
+/// Default user agent of the Python Source's plain `httpx.AsyncClient` 0.28.1.
+/// The Replay request projection keeps it, so an outbound call must carry it.
+const USER_AGENT: &str = "python-httpx/0.28.1";
+
+/// `httpx`'s default `Accept` request header.
+const ACCEPT: &str = "*/*";
+
 /// Stable metric profile for the fixed project-search route.
-const PROJECT_SEARCH_PROFILE: &str = "http://sites/api/v1/projects/search";
+pub(super) const PROJECT_SEARCH_PROFILE: &str = "http://sites/api/v1/projects/search";
 
 /// The four source branches `app.api.endpoints.sites._raise_sites_error`
 /// renders.
@@ -82,6 +89,12 @@ impl SitesError {
             Self::InvalidUrl => FastApiError::unhandled(),
         }
     }
+}
+
+pub(super) struct WriteHeaders<'a> {
+    pub username: &'a str,
+    pub key: &'a str,
+    pub request_id: Option<&'a str>,
 }
 
 /// The retained client plus its resolved base URL and bearer token.
@@ -149,6 +162,7 @@ impl SitesClient {
     /// JSON document otherwise.
     pub async fn get_json(
         &self,
+        profile: &'static str,
         path: &str,
         query: &[(&str, String)],
         username: &str,
@@ -156,9 +170,64 @@ impl SitesClient {
         let url = format!("{}{path}", self.base_url()?);
         let endpoint = self
             .http
-            .endpoint_named(url, PROJECT_SEARCH_PROFILE)
+            .endpoint_named(url, profile)
             .map_err(|_| SitesError::InvalidUrl)?;
-        let mut request = endpoint.get().query(query);
+        self.send_json(endpoint.get().query(query), username).await
+    }
+
+    /// The deployment endpoint accepts the project identity in the body.
+    /// This POST has no idempotency or request-id header.
+    pub(super) async fn set_network(
+        &self,
+        site_id: &str,
+        username: &str,
+        network: &str,
+    ) -> Result<Option<Value>, SitesError> {
+        let url = format!("{}/api/v1/projects/deploy/network", self.base_url()?);
+        let endpoint = self
+            .http
+            .endpoint_named(url, "http://sites/api/v1/projects/deploy/network")
+            .map_err(|_| SitesError::InvalidUrl)?;
+        let request = endpoint.post().json(&json!({
+            "username": username,
+            "project_id": site_id,
+            "network": network,
+        }));
+        self.send_json(request, username).await
+    }
+
+    pub(super) async fn write_json(
+        &self,
+        method: brz_http::Method,
+        profile: &'static str,
+        path: &str,
+        headers: WriteHeaders<'_>,
+        body: &Value,
+    ) -> Result<Option<Value>, SitesError> {
+        let url = format!("{}{path}", self.base_url()?);
+        let endpoint = self
+            .http
+            .endpoint_named(url, profile)
+            .map_err(|_| SitesError::InvalidUrl)?;
+        let mut request = endpoint
+            .request(method)
+            .header("idempotency-key", headers.key.to_owned())
+            .json(body);
+        if let Some(id) = headers.request_id {
+            request = request.header("x-request-id", id.to_owned())
+        }
+        self.send_json(request, headers.username).await
+    }
+
+    async fn send_json(
+        &self,
+        request: brz_http::RequestBuilder,
+        username: &str,
+    ) -> Result<Option<Value>, SitesError> {
+        let mut request = request
+            // `httpx.AsyncClient` defaults; `accept-encoding` is not projectable.
+            .header("accept", ACCEPT)
+            .header("user-agent", USER_AGENT);
         if !self.token.is_empty() {
             request = request.header("authorization", format!("Bearer {}", self.token));
         }
@@ -168,7 +237,10 @@ impl SitesClient {
             .await
             .map_err(|_| SitesError::UpstreamUnavailable)?;
         let status = response.status();
-        if !status.is_success() {
+        // `httpx.Response.is_error` is `400 <= status < 600`; a 1xx/3xx body is
+        // decoded (and fails as an invalid response) instead of rendering the
+        // upstream error branch.
+        if status.as_u16() >= 400 {
             let detail = response_detail(response).await;
             return Err(SitesError::UpstreamResponse {
                 status: status.as_u16(),

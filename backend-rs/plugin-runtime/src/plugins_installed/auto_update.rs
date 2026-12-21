@@ -95,7 +95,7 @@ async fn auto_update_installed_plugins(
     let mysql = state.mysql.clone();
     let redis = state.redis.clone();
     let resolvers = state.entity_resolvers.clone();
-    complete_plugin_write(async move {
+    complete_plugin_write(&state.write_tracker, async move {
         auto_update_batch(&mysql, redis.as_ref(), &resolvers, user.id).await
     })
     .await
@@ -169,6 +169,7 @@ fn eligible_rows(rows: &[InstalledKindRow]) -> Vec<EligibleRow<'_>> {
             && update_policy == Some("auto")
             && !spec.source_payload.as_ref().is_some_and(|payload| {
                 payload["connectionBundle"] == Value::Bool(true)
+                    || payload["builtinCloud"] == Value::Bool(true)
                     || !payload["confirmedRelease"].is_null()
             })
             && let (Some(plugin_id), Some(release_id)) = (plugin_id, release_id)
@@ -301,9 +302,8 @@ where
     let Some(lease) = lease else {
         return Err(coordination_error("plugin_write_busy"));
     };
-    let outcome = tokio::time::timeout_at(
-        lease.deadline,
-        mysql.with_transaction(async |tx| {
+    let outcome = lease
+        .within_budget(mysql.with_transaction(async |tx| {
             let revisions = lease.read_plugin_revisions(tx).await?;
             let mut current = list_installed_kinds(tx, user_id).await?;
             current.retain(|row| selected.contains(&row.id));
@@ -315,10 +315,9 @@ where
             lease.commit_plugin_revisions(tx, revisions).await?;
             response.remaining_count = total.saturating_sub(response.updated.len());
             Ok(response)
-        }),
-    )
-    .await
-    .unwrap_or_else(|_| Err(coordination_error("plugin_write_lease_lost")));
+        }))
+        .await
+        .unwrap_or_else(|_| Err(coordination_error("plugin_write_lease_lost")));
     if matches!(
         &outcome,
         Ok(_) | Err(brz_mysql::MysqlError::InvalidQuery { .. })
@@ -786,6 +785,51 @@ pub(super) fn apply_manifest_account_auth(components: &mut Value, manifest: &Val
     changed
 }
 
+/// `_component_states`: `{prefix:name: true}` over the scan report's component
+/// lists.
+pub(super) fn component_states(components: &Value) -> Value {
+    let mut states = serde_json::Map::new();
+    for (key, prefix) in [
+        ("skills", "skill"),
+        ("commands", "command"),
+        ("agents", "agent"),
+        ("hooks", "hook"),
+        ("mcps", "mcp"),
+        ("lsps", "lsp"),
+        ("monitors", "monitor"),
+        ("bins", "bin"),
+    ] {
+        let Some(items) = components.get(key).and_then(Value::as_array) else {
+            continue;
+        };
+        for item in items {
+            if let Some(name) = item.get("name").and_then(Value::as_str)
+                && !name.is_empty()
+            {
+                states.insert(format!("{prefix}:{name}"), Value::Bool(true));
+            }
+        }
+    }
+    Value::Object(states)
+}
+
+/// `plugin_release_components.components_with_manifest_account_auth`.
+///
+/// Historical scan reports omitted accountAuth. The immutable target manifest
+/// is authoritative, including when a release removes an auth declaration.
+pub(super) fn components_with_manifest_account_auth(
+    scan_report: &Value,
+    manifest: &Value,
+) -> Value {
+    let mut components = scan_report
+        .get("components")
+        .filter(|value| value.is_object())
+        .cloned()
+        .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+    apply_manifest_account_auth(&mut components, manifest);
+    components
+}
+
 /// Build the advanced release document while preserving its runtime preferences.
 fn installed_payload(
     plugin: &PluginRow,
@@ -867,10 +911,14 @@ fn installed_payload(
             "sizeBytes": release.size_bytes,
         }),
     );
-    spec.insert(
-        "sourcePayload".to_string(),
-        serde_json::json!({ "releaseId": release.id }),
-    );
+    let mut source_payload = current
+        .source_payload
+        .as_ref()
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    source_payload.insert("releaseId".to_string(), Value::from(release.id));
+    spec.insert("sourcePayload".to_string(), Value::Object(source_payload));
 
     // Preserve runtime preferences and legacy defaults: enabled defaults true,
     // `componentStates` falsy-to-`{}`, and `updatePolicy` restricted to
@@ -903,12 +951,25 @@ fn installed_payload(
     })
 }
 
+/// Reuse the marketplace release projection for server-created default installs.
+pub(super) fn release_payload(
+    plugin: &PluginRow,
+    release: &PluginReleaseRow,
+    current: Option<&Value>,
+) -> Value {
+    let spec = current
+        .and_then(|doc| doc.get("spec"))
+        .and_then(|spec| serde_json::from_value(spec.clone()).ok())
+        .unwrap_or_default();
+    installed_payload(plugin, release, &spec)
+}
+
 /// Python truthiness for a stored JSON scalar (`bool(value)`).
 use brz_json::adapters::python_truthy as truthy;
 
 #[cfg(test)]
 #[path = "auto_update_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 #[path = "auto_update_mysql_tests.rs"]

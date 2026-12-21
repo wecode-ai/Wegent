@@ -39,7 +39,7 @@ impl RuntimeWorkRpcHandler {
                     .as_str()
                     .is_some_and(|device| self.stand_in_device_runs_here(device))
             {
-                return Ok(json!({"iterations":0,"latest":null,"revision":null}));
+                return Ok(json!({"iterations":0,"history":[],"latest":null,"revision":null}));
             }
             let device = device.ok_or_else(|| {
                 AppIpcError::new(

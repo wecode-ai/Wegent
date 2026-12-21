@@ -11,6 +11,7 @@ mod create;
 pub use create::dispatch;
 mod poll;
 mod recovery;
+mod schedule;
 mod store;
 
 use anyhow::Result;
@@ -19,12 +20,15 @@ use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 use wegent_job_runtime::{BackgroundJobRegistry, BackgroundJobsClient};
 
-pub type IndexPollCompletion = fn(
-    brz_redis::RedisService,
-    i64,
-    i64,
-) -> std::pin::Pin<
-    Box<dyn std::future::Future<Output = brz_redis::RedisResult<()>> + Send>,
+pub type IndexPollCompletion = Box<
+    dyn Fn(
+            brz_redis::RedisService,
+            i64,
+            i64,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = brz_redis::RedisResult<()>> + Send>,
+        > + Send
+        + Sync,
 >;
 
 pub struct VideoJobs {

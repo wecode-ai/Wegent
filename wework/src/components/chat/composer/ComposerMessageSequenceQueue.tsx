@@ -1,7 +1,4 @@
-import { useState } from 'react'
-import { createCollaborationTranslator } from '@wegent/collaboration'
-import { ConversationQueuePanel } from '@wegent/collaboration/conversation/ConversationQueuePanel'
-import { TextInputDialog } from '@wegent/collaboration/controls/TextInputDialog'
+import { useCallback, useMemo, useState } from 'react'
 import type { QueuedWorkbenchMessage } from '@wegent/chat-core/conversation-queue'
 import { useTranslation } from '@/hooks/useTranslation'
 import type {
@@ -9,48 +6,106 @@ import type {
   RuntimeMessageSequenceSnapshot,
   RuntimeMessageSequenceStep,
 } from '@/api/runtimeMessageSequence'
+import { ConversationQueuePanel, type LocalConversationQueueProps } from '../ConversationQueuePanel'
 
-export function ComposerMessageSequenceQueue({
-  snapshot,
-  change,
-}: {
+export interface ComposerMessageSequenceQueueState {
   snapshot: RuntimeMessageSequenceSnapshot
   change: (change: RuntimeMessageSequenceChange, revision?: number) => Promise<void>
-}) {
-  const { t, i18n } = useTranslation('common')
-  const [editing, setEditing] = useState<{
-    step: RuntimeMessageSequenceStep
-    revision: number
-  } | null>(null)
+}
+
+interface ComposerQueueProps {
+  sequence?: ComposerMessageSequenceQueueState
+  positions: ReadonlyMap<string, number>
+  admission?: LocalConversationQueueProps
+  conversation: LocalConversationQueueProps
+  onEditStep: (step: RuntimeMessageSequenceStep) => void
+}
+
+const emptySteps: RuntimeMessageSequenceStep[] = []
+
+export function ComposerMessageSequenceQueue({
+  sequence,
+  positions,
+  admission,
+  conversation,
+  onEditStep,
+}: ComposerQueueProps) {
+  const snapshot = sequence?.snapshot
+  if (!snapshot?.steps.length && !admission) return <ConversationQueuePanel {...conversation} />
+  return (
+    <CombinedQueue
+      sequence={sequence}
+      positions={positions}
+      admission={admission}
+      conversation={conversation}
+      onEditStep={onEditStep}
+    />
+  )
+}
+
+function CombinedQueue({
+  sequence,
+  positions,
+  admission,
+  conversation,
+  onEditStep,
+}: ComposerQueueProps) {
+  const { t } = useTranslation('common')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const stop = snapshot.stopReason
-  const lockedHead = snapshot.started ? snapshot.steps[0]?.id : undefined
-  const displayed: QueuedWorkbenchMessage[] = snapshot.steps.map(step => ({
-    id: step.id,
-    content:
-      step.mode === 'normal'
-        ? step.content
-        : `${
-            step.mode === 'goal' ? 'Goal' : t('workbench.quick_phrase_mode_plan')
-          } · ${step.content}`,
-    createdAt: '',
-    status: step.id === lockedHead ? (stop ? 'failed' : 'sending') : 'queued',
-    ...(step.id === lockedHead && stop
-      ? {
-          error: t(`workbench.message_sequence_stop_${stop}`, {
-            defaultValue: t('workbench.message_sequence_stopped'),
-          }),
-        }
-      : {}),
-  }))
-  const positions = new Map(snapshot.steps.map((step, index) => [step.id, index]))
+  const snapshot = sequence?.snapshot
+  const steps = snapshot?.steps ?? emptySteps
+  const stop = snapshot?.stopReason
+  const lockedHead = snapshot?.started ? steps[0]?.id : undefined
+  const admissionMessages = admission?.queuedMessages
+  const admissionRows = useMemo(
+    () => admissionMessages?.filter(step => !positions.has(step.id)) ?? [],
+    [admissionMessages, positions]
+  )
+  const admissionIds = useMemo(() => new Set(admissionRows.map(step => step.id)), [admissionRows])
+  const isLocal = useCallback(
+    (id: string) => !positions.has(id) && !admissionIds.has(id),
+    [positions, admissionIds]
+  )
+  const headDelivered = snapshot?.headDelivered
+  const localMessages = conversation.queuedMessages
+  const queuedMessages = useMemo<QueuedWorkbenchMessage[]>(() => {
+    const pendingSteps = headDelivered && !stop ? steps.slice(1) : steps
+    const rows: QueuedWorkbenchMessage[] = pendingSteps.map(step => ({
+      id: step.id,
+      content:
+        step.mode === 'normal'
+          ? step.content
+          : `${step.mode === 'goal' ? 'Goal' : t('workbench.quick_phrase_mode_plan')} · ${step.content}`,
+      createdAt: '',
+      status: step.id === lockedHead ? (stop ? 'failed' : 'sending') : 'queued',
+      ...(step.id === lockedHead && stop
+        ? {
+            error: t(`workbench.message_sequence_stop_${stop}`, {
+              defaultValue: t('workbench.message_sequence_stopped'),
+            }),
+          }
+        : {}),
+    }))
+    return [...rows, ...admissionRows, ...localMessages.filter(step => isLocal(step.id))]
+  }, [headDelivered, stop, steps, lockedHead, t, admissionRows, localMessages, isLocal])
+  const pausedQueue = stop
+    ? {
+        onResumeQueue: busy
+          ? undefined
+          : () => void mutate({ action: lockedHead ? 'retry' : 'resume' }),
+        resumeQueueLabel: lockedHead ? t('workbench.message_sequence_retry') : undefined,
+      }
+    : admission?.queuePaused
+      ? admission
+      : conversation
 
   async function mutate(action: RuntimeMessageSequenceChange) {
+    if (!sequence) return
     setError(null)
     setBusy(true)
     try {
-      await change(action)
+      await sequence.change(action)
     } catch (cause) {
       setError(
         cause instanceof Error ? cause.message : t('workbench.message_sequence_submit_failed')
@@ -60,36 +115,60 @@ export function ComposerMessageSequenceQueue({
     }
   }
 
-  if (!displayed.length) return null
+  function edit(id: string) {
+    const index = positions.get(id)
+    if (index !== undefined) {
+      onEditStep(steps[index])
+    } else {
+      conversation.onEditQueuedMessage?.(id)
+    }
+  }
+
   return (
-    <div data-testid="composer-message-sequence-queue">
+    <div
+      data-testid={
+        steps.length ? 'composer-message-sequence-queue' : 'composer-message-sequence-pending'
+      }
+    >
       {error && (
         <div role="alert" className="pb-1 text-sm text-destructive">
           {error}
         </div>
       )}
       <ConversationQueuePanel
-        translate={createCollaborationTranslator(i18n.language === 'en' ? 'en' : 'zh-CN')}
-        queuedMessages={displayed}
-        guidanceMessages={[]}
+        {...conversation}
+        queuedMessages={queuedMessages}
         preserveQueueOrder
-        queuePaused={Boolean(stop)}
-        resumeQueueLabel={lockedHead ? t('workbench.message_sequence_retry') : undefined}
-        onResumeQueue={
-          busy ? undefined : () => void mutate({ action: lockedHead ? 'retry' : 'resume' })
+        queuePaused={Boolean(stop || admission?.queuePaused || conversation.queuePaused)}
+        resumeQueueLabel={pausedQueue.resumeQueueLabel}
+        onResumeQueue={pausedQueue.onResumeQueue}
+        canDragQueuedMessage={isLocal}
+        canExpediteQueuedMessage={isLocal}
+        onCancelQueuedMessage={id => {
+          if (positions.has(id)) void mutate({ action: 'remove', id })
+          else if (admissionIds.has(id)) admission?.onCancelQueuedMessage?.(id)
+          else conversation.onCancelQueuedMessage?.(id)
+        }}
+        canCancelQueuedMessage={id =>
+          positions.has(id)
+            ? !busy
+            : admissionIds.has(id)
+              ? Boolean(admission?.canCancelQueuedMessage?.(id))
+              : Boolean(
+                  conversation.onCancelQueuedMessage &&
+                  conversation.canCancelQueuedMessage?.(id) !== false
+                )
         }
-        onCancelQueuedMessage={busy ? undefined : id => void mutate({ action: 'remove', id })}
-        canEditQueuedMessage={id => id !== lockedHead}
-        onEditQueuedMessage={
-          busy || (lockedHead && stop === 'recovery_required')
-            ? undefined
-            : id => {
-                const index = positions.get(id)
-                if (index !== undefined) {
-                  setEditing({ step: snapshot.steps[index], revision: snapshot.revision })
-                }
-              }
+        canEditQueuedMessage={id =>
+          positions.has(id)
+            ? !busy && id !== lockedHead && !(lockedHead && stop === 'recovery_required')
+            : isLocal(id) &&
+              Boolean(
+                conversation.onEditQueuedMessage &&
+                conversation.canEditQueuedMessage?.(id) !== false
+              )
         }
+        onEditQueuedMessage={edit}
         getQueueMoveActions={id => {
           const index = positions.get(id)
           if (busy || index === undefined || id === lockedHead) return {}
@@ -99,35 +178,10 @@ export function ComposerMessageSequenceQueue({
                 ? () => void mutate({ action: 'move', id, direction: 'up' })
                 : undefined,
             down:
-              index < snapshot.steps.length - 1
+              index < steps.length - 1
                 ? () => void mutate({ action: 'move', id, direction: 'down' })
                 : undefined,
           }
-        }}
-      />
-      <TextInputDialog
-        open={editing !== null}
-        title={t('workbench.message_sequence_edit_pending')}
-        label={t('workbench.quick_phrase_content')}
-        initialValue={editing?.step.content ?? ''}
-        confirmLabel={t('common.save', '保存')}
-        cancelLabel={t('common.cancel', '取消')}
-        failedLabel={t('workbench.message_sequence_submit_failed')}
-        inputTestId="sequence-queued-edit-input"
-        confirmTestId="sequence-queued-edit-submit"
-        onClose={() => setEditing(null)}
-        onSubmit={async content => {
-          if (!editing) return
-          if (editing.revision === snapshot.revision) {
-            await change({ action: 'edit', step: { ...editing.step, content } }, editing.revision)
-            return
-          }
-          const index = positions.get(editing.step.id)
-          const current = index === undefined ? undefined : snapshot.steps[index]
-          if (!current || current.id === lockedHead || current.content !== editing.step.content) {
-            throw new Error(t('workbench.message_sequence_edit_reopen'))
-          }
-          await change({ action: 'edit', step: { ...current, content } }, snapshot.revision)
         }}
       />
     </div>

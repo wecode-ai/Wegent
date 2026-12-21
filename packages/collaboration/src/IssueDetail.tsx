@@ -50,6 +50,7 @@ type Messages = (typeof collaborationMessages)['zh-CN'] | (typeof collaborationM
 
 interface IssueDetailProps {
   embedded?: boolean
+  openRequestKey?: string | null
   taskRequest?: { key: string; binding: SharedIssueDetailTaskBinding }
   headerActions?: ReactNode
   panelExpansion?: { expanded: boolean; onChange(expanded: boolean): void; testId: string }
@@ -201,6 +202,7 @@ export function IssueDetail(props: IssueDetailProps) {
 
 function BrowserIssueDetail({
   embedded,
+  openRequestKey,
   taskRequest,
   headerActions,
   panelExpansion,
@@ -273,6 +275,7 @@ function BrowserIssueDetail({
     <>
       <IssueConversationDrawers
         embedded={embedded}
+        openRequestKey={openRequestKey}
         label={editorTranslate('todo.issue_details', '任务详情')}
         conversation={
           selectedConversation && api.runtime ? (

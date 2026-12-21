@@ -240,7 +240,10 @@ async fn tree(
         return Err(ApiError::bad_request("Parent traversal is not allowed"));
     }
 
-    let kinds = KindStore::sql(&deps.mysql);
+    let kinds = KindStore {
+        mysql: &deps.mysql,
+        redis: deps.redis.as_ref(),
+    };
     let erp = wegent_access::group_membership::ErpContext {
         erp: deps.erp.as_ref(),
         redis: deps.redis.as_ref(),
@@ -326,7 +329,7 @@ async fn tree(
     })
 }
 
-fn workspace_root_api_error(error: ResolveWorkspaceRootError) -> ApiError {
+pub(super) fn workspace_root_api_error(error: ResolveWorkspaceRootError) -> ApiError {
     match error {
         ResolveWorkspaceRootError::Unavailable => ApiError::service_unavailable(error.detail()),
         ResolveWorkspaceRootError::NotFound => ApiError::not_found(error.detail()),

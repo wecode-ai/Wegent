@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
-import { readFile, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { readRuntimeTranscript } from '../../../../packages/chat-core/src/runtime-transcript-transport.ts'
 import { requestExecutor } from './executor-rpc.mjs'
-import { LONG_HISTORY_ITEM_COUNT } from './running-history-fixtures.mjs'
+import {
+  LONG_HISTORY_ITEM_COUNT,
+  readLatestAcceptedHistoryPresentation,
+} from './running-history-fixtures.mjs'
 import { ACTIVE_WORKBENCH_SELECTOR, WORKBENCH_READY_TIMEOUT_MS } from './shared.mjs'
 import { waitForSnapshot } from './conversation-layout.mjs'
 import { waitForRestoredTranscript, waitForTranscriptState } from './transcript-restoration.mjs'
@@ -20,11 +23,7 @@ export async function verifyHistoryReadResponsiveness(
   executorHome
 ) {
   await waitForRestoredTranscript(control, address.taskId, timeoutMs)
-  const index = JSON.parse(await readFile(join(executorHome, 'runtime-work', 'index.json'), 'utf8'))
-  const task = Object.values(index.tasks ?? {}).find(task => task.local_task_id === address.taskId)
-  const accepted = task?.runtime_handle?.userMessagePresentations?.findLast(
-    presentation => presentation.turnId && presentation.clientUserMessageId
-  )?.clientUserMessageId
+  const accepted = readLatestAcceptedHistoryPresentation(executorHome, address.taskId)
   assert.ok(accepted, 'The real long-history prompt has no bound acceptance identity')
   const unaccepted = 'wework-e2e-unaccepted-recovery-message'
   const timings = []

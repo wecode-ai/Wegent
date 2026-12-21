@@ -1,12 +1,15 @@
+import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { standInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
 import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { readPersistedRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
+import { writeStoppedRunningHistoryFixtures } from '../modules/running-history-fixtures.mjs'
 import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
 import { reloadMainWindow, waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { selectWorkbenchTheme } from '../modules/appearance-theme.mjs'
@@ -162,7 +165,7 @@ export function createDesktopScenario({
     const excerpt = '[data-e2e-anchor-id="remote-share-excerpt"]'
     await click(control, excerpt)
     await wait(control, `${excerpt}[aria-pressed="true"]`)
-    const fileTile = `${selector('task-issue-share-conversation-files')} li:has([title="${generatedFilename}"])`
+    const fileTile = `${selector('task-issue-share-conversation-files')} li:has([data-tooltip-label="${generatedFilename}"])`
     await click(control, `${fileTile} button[data-testid^="task-issue-share-preview-"]`)
     await wait(control, selector('cloud-file-preview-text'), { text: generatedContent })
     await click(control, selector('cloud-file-preview-close'))
@@ -598,7 +601,7 @@ export function createDesktopScenario({
       await wait(control, selector('task-issue-share-conversation-files'), {
         text: generatedFilename,
       })
-      const fileTile = `${gallery} li:has([title="${generatedFilename}"])`
+      const fileTile = `${gallery} li:has([data-tooltip-label="${generatedFilename}"])`
       const fileSelection = `${fileTile} button[aria-pressed]`
       await click(control, `${fileTile} button[data-testid^="task-issue-share-preview-"]`)
       await wait(control, selector('cloud-file-preview-text'), { text: generatedContent })
@@ -676,6 +679,7 @@ export function createDesktopScenario({
       const sourcePath = `/v1/personal-issues/${issue.id}/source`
       const source = await request(sourcePath)
       assert.ok(source.device_id && source.task_id)
+      await openIssueLinkedTasks(control, target => `${dialog} ${target}`)
       await click(control, selector('issue-link-existing-task'))
       await control.command('fill', selector('issue-existing-task-search'), {
         value: source.task_id,
@@ -863,14 +867,10 @@ export function createDesktopScenario({
       const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
       const sourceTaskId = snapshot.workbench.currentRuntimeTask.taskId
       await restartDesktopApp(async () => {
-        const indexPath = join(executorHome, 'runtime-work', 'index.json')
-        const index = JSON.parse(await readFile(indexPath, 'utf8'))
-        const task = Object.values(index.tasks).find(item => item.local_task_id === sourceTaskId)
+        const task = readPersistedRuntimeWorkTask(executorHome, sourceTaskId)
         assert.ok(task?.thread_id, 'The completed source conversation must have native history')
         seedNativeTerminalHistory(codexSqliteHome, task.thread_id)
-        delete task.runtime_handle?.completedTranscriptMessages
-        delete task.runtime_handle?.completedTranscriptThreadId
-        await writeFile(indexPath, `${JSON.stringify(index)}\n`, 'utf8')
+        writeStoppedRunningHistoryFixtures(executorHome, [task])
       })
       const sourceRow = selector(`runtime-local-task-row-${sourceTaskId}`)
       await wait(control, sourceRow, { visible: true })
@@ -1004,6 +1004,10 @@ export function createDesktopScenario({
         saved.roles[0].independentIssuesEnabledAfter,
         'Enable the assistant rule before assigning'
       )
+      await click(control, selector('workspace-tab-select-fixed-board'))
+      await click(control, selector('collaboration-primary-home'))
+      await wait(control, selector('personal-home-empty'), { visible: true })
+
       await request(`/v1/personal-issues/${issue.id}`, {
         method: 'PATCH',
         body: {
@@ -1018,6 +1022,10 @@ export function createDesktopScenario({
         },
       })
       await wait(control, badge, { text: '1' })
+      await wait(control, selector('personal-home-items-region'), {
+        text: revoked.title,
+        visible: true,
+      })
       await captureScreenshot(control, '11-assignee-collaboration-tab.png')
       await click(control, selector('workspace-tab-select-fixed-board'))
       await click(control, selector('collaboration-primary-issues-assigned'))

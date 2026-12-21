@@ -525,38 +525,82 @@ fn collection_retry_starts_at_the_declared_delay_and_backs_off_after_repeated_fa
 }
 
 #[test]
-fn dingtalk_group_timeouts_shrink_then_leave_stale_backlog() {
-    let source = json!({"providerId":crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER,
-        "kind":"group","collectionKey":"all-messages"});
-    let mut state = json!({"checkpoint":{
-        "after":"2026-11-20T10:00:00Z","until":"2026-11-20T11:00:00Z","cursor":"old-page"}});
-    let now = "2026-11-20T16:30:00Z"
-        .parse::<chrono::DateTime<chrono::Utc>>()
-        .unwrap();
-    assert!(is_dingtalk_group_timeout(
-        &source,
-        &json!("request_timeout")
-    ));
-    assert!(!is_dingtalk_group_timeout(&source, &json!("rate_limited")));
+fn dingtalk_group_recovery_caps_stale_windows_and_extends_pending_gap() {
+    let source = json!({"enabledAfter":"2026-11-20T10:00:00Z"});
+    let now = "2026-11-20T10:30:00Z".parse().unwrap();
+    let mut checkpoint = json!({"after":source["enabledAfter"],"until":"2026-11-20T10:05:00Z","cursor":"page-two","windowMinutes":1});
+    let mut gaps = Vec::new();
+    let paginated = checkpoint.clone();
+    bound_dingtalk_group_recovery(&source, &mut checkpoint, &mut gaps, now, false);
+    assert_eq!(checkpoint, paginated);
+    assert!(gaps.is_empty());
 
-    recover_dingtalk_group_checkpoint(&source, &mut state, now);
+    bound_dingtalk_group_recovery(&source, &mut checkpoint, &mut gaps, now, true);
     assert_eq!(
-        state["checkpoint"],
-        json!({
-        "after":"2026-11-20T10:00:00Z","cursor":"0","windowMinutes":5})
+        checkpoint,
+        json!({"after":"2026-11-20T10:25:00+00:00","cursor":"0","windowMinutes":1})
     );
-    recover_dingtalk_group_checkpoint(&source, &mut state, now);
     assert_eq!(
-        state["checkpoint"],
-        json!({
-        "after":"2026-11-20T16:25:00+00:00","cursor":"0","windowMinutes":1})
+        gaps[0],
+        json!({"from":"2026-11-20T10:00:00+00:00","until":checkpoint["after"],"reason":"recovery_window_limit"})
     );
-    recover_dingtalk_group_checkpoint(&source, &mut state, now);
-    assert_eq!(
-        state["checkpoint"],
-        json!({
-        "after":"2026-11-20T16:29:00+00:00","cursor":"0","windowMinutes":1})
+    bound_dingtalk_group_recovery(
+        &source,
+        &mut checkpoint,
+        &mut gaps,
+        now + chrono::Duration::minutes(1),
+        false,
     );
+    assert_eq!(checkpoint["after"], "2026-11-20T10:26:00+00:00");
+    assert_eq!(gaps.len(), 1);
+    assert_eq!(gaps[0]["until"], checkpoint["after"]);
+    assert_eq!(gaps[0]["from"], "2026-11-20T10:00:00+00:00");
+
+    checkpoint["after"] = json!("2026-11-20T10:29:00Z");
+    bound_dingtalk_group_recovery(
+        &source,
+        &mut checkpoint,
+        &mut gaps,
+        now + chrono::Duration::minutes(10),
+        false,
+    );
+    assert_eq!(gaps.len(), 2);
+    assert_eq!(gaps[0]["until"], "2026-11-20T10:26:00+00:00");
+    assert_eq!(gaps[1]["from"], "2026-11-20T10:29:00+00:00");
+    assert_eq!(gaps[1]["until"], "2026-11-20T10:35:00+00:00");
+}
+
+#[test]
+fn dingtalk_group_timeouts_preserve_unread_checkpoint() {
+    let root = tempfile::tempdir().unwrap();
+    let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
+    let source = json!({"providerId":crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER,
+        "kind":"group","collectionKey":"all-messages","id":"feedback","profile":"account"});
+    let version = json!(3);
+    let start = "2026-11-20T10:00:00Z";
+    let mut state = json!({"checkpoint":{
+        "after":start,"until":"2026-11-20T10:15:00Z","cursor":"old-page","seen":{"known":1795168800000_i64}}});
+
+    for minutes in [5, 1, 1] {
+        save_collection_result(
+            &store,
+            7,
+            &source,
+            &version,
+            &state,
+            Err(AppIpcError::new(
+                "request_timeout",
+                "Connection interrupted",
+            )),
+        )
+        .unwrap();
+        state = store.stand_in_source(7, &source).unwrap();
+        assert!(collection_retry_pending(&state, &version));
+        assert_eq!(
+            state["checkpoint"],
+            json!({"after":start,"cursor":"0","windowMinutes":minutes,"seen":{"known":1795168800000_i64}})
+        );
+    }
 }
 
 #[test]
@@ -940,6 +984,29 @@ async fn dingtalk_blacklist_filters_shared_pages_per_role_for_manual_and_automat
             let (source, receiving) = sources.values().next().unwrap();
             let messages = ["blocked", "allowed"].map(|id| json!({"id":id,"text":"New matter","at":"2099-01-01T00:00:00Z","resource":{"kind":kind,"id":id,"name":id}}));
             let checkpoint = json!({"checkpoint":{"after":"2099-01-01T00:00:00Z","cursor":"0"}});
+            let mut pending = checkpoint.clone();
+            if kind == "group" {
+                pending["collectionGaps"] = json!([
+                    {"from":"2098-12-31T23:00:00Z","until":"2098-12-31T23:30:00Z","reason":"recovery_window_limit"}
+                ]);
+                let restricted = receiving
+                    .iter()
+                    .find(|role| role["id"] == "restricted")
+                    .unwrap();
+                assert_eq!(
+                    handler
+                        .collect_connection_page(
+                            &store,
+                            7,
+                            source,
+                            std::slice::from_ref(restricted),
+                            (vec![messages[0].clone()], pending.clone()),
+                        )
+                        .await
+                        .unwrap(),
+                    pending
+                );
+            }
             assert_eq!(
                 handler
                     .collect_connection_page(
@@ -947,7 +1014,7 @@ async fn dingtalk_blacklist_filters_shared_pages_per_role_for_manual_and_automat
                         7,
                         source,
                         receiving,
-                        (messages.to_vec(), checkpoint.clone())
+                        (messages.to_vec(), pending)
                     )
                     .await
                     .unwrap(),

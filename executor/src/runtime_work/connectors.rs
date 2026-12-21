@@ -165,6 +165,55 @@ impl ConnectorRuntime {
         Ok(json!({ "configured": false, "changed": changed }))
     }
 
+    /// A collector may use only the live gateway of this signed-in runtime.
+    /// Do not expose the gateway configuration to the program process.
+    pub(super) async fn project_request(
+        &self,
+        backend: &str,
+        slug: &str,
+        call: Option<(&str, Value)>,
+    ) -> Result<Value, &'static str> {
+        if !is_valid_slug(slug) {
+            return Err("permission");
+        }
+        let base =
+            crate::agents::runtime_capabilities::api_url(backend, "/api").map_err(|_| "auth")?;
+        let (config, revision) = {
+            let _guard = self.mutation.lock().await;
+            let version = self.revision.load(Ordering::Acquire);
+            // The restored file is not a live grant. Wait for the first gateway sync.
+            if version == 0 {
+                return Err("busy");
+            }
+            let cloud = self.cloud.read().await.clone().ok_or("auth")?;
+            if cloud.api_base_url != base {
+                return Err("auth");
+            }
+            (cloud, version.to_string())
+        };
+        let (method, path, body) = match call {
+            Some((version, params)) if version == revision => {
+                (reqwest::Method::POST, "call", Some(params))
+            }
+            // A refresh can occur after discovery. A new run must read the new
+            // catalog and check the tool's read-only declaration again.
+            Some(_) => return Err("busy"),
+            None => (reqwest::Method::GET, "tools", None),
+        };
+        let mut answer = config
+            .request_scoped(method, path, body, Some(slug), false)
+            .await
+            .map_err(|error| match error.code {
+                "connector_token_expired" => "busy",
+                "connector_cloud_disconnected" => "auth",
+                _ => "read",
+            })?;
+        if path == "tools" {
+            return Ok(json!({"tools":answer["tools"].take(), "revision":revision}));
+        }
+        Ok(answer)
+    }
+
     pub(super) async fn tools(&self) -> Result<Value, AppIpcError> {
         self.request(reqwest::Method::GET, "tools", None).await
     }
@@ -290,23 +339,14 @@ impl ConnectorRuntime {
         } else {
             Value::Null
         };
-        if connector_mcp_config_matches(&self.codex_home.join("config.toml"), &value)? {
+        let path = self.codex_home.join("config.toml");
+        if connector_mcp_config_matches(&path, &value)? {
             return Ok(false);
         }
         self.codex_app_server
-            .request(
-                "config/batchWrite",
-                json!({
-                    "edits": [{
-                        "keyPath": "mcp_servers.wegent_apps",
-                        "value": value,
-                        "mergeStrategy": "replace",
-                    }],
-                    "filePath": Value::Null,
-                    "expectedVersion": Value::Null,
-                    "reloadUserConfig": true,
-                }),
-            )
+            .write_live_connector_config(value, |value| {
+                write_inactive_codex_connector(&path, value)
+            })
             .await
             .map(|_| true)
             .map_err(|error| AppIpcError::new("connector_mcp_config_failed", error))
@@ -329,6 +369,34 @@ impl ConnectorRuntime {
             .await
             .map_err(|error| AppIpcError::new(error.code, error.message))
     }
+}
+
+fn write_inactive_codex_connector(path: &Path, value: Value) -> Result<(), String> {
+    use toml_edit::{DocumentMut, Item};
+
+    let content = crate::local::codex_home::read_optional_config(path)?;
+    let mut document = content
+        .parse::<DocumentMut>()
+        .map_err(|_| "Invalid Codex config TOML")?;
+    if value.is_null() {
+        if let Some(servers) = document
+            .get_mut("mcp_servers")
+            .and_then(Item::as_table_like_mut)
+        {
+            servers.remove("wegent_apps");
+        }
+    } else {
+        let server = toml_edit::ser::to_document(&value)
+            .map_err(|_| "Cannot encode Codex connector configuration")?;
+        if document.get("mcp_servers").is_none() {
+            document["mcp_servers"] = Item::Table(toml_edit::Table::new());
+        }
+        let servers = document["mcp_servers"]
+            .as_table_like_mut()
+            .ok_or("Invalid Codex MCP server table")?;
+        servers.insert("wegent_apps", Item::Table(server.into_table()));
+    }
+    crate::agents::replace_config(path, document.to_string())
 }
 
 fn connector_mcp_server_config(command: &Path, executor_home: Option<std::ffi::OsString>) -> Value {

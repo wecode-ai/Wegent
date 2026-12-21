@@ -167,6 +167,7 @@ export async function holdPluginCoordinationFault(cloud, mode, userId = 1, recor
     [
       'lease',
       'observe-lease',
+      'observe-device-identity',
       'user-row',
       'device-row',
       'plugin-row',

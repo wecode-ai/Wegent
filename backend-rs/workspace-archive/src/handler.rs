@@ -2,13 +2,17 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! `POST /api/internal/workspace-archives/{task_id}/restore-sandbox`.
+//! Sandbox workspace archive and restore endpoints.
 //!
-//! Mirrors `app/api/endpoints/internal/workspace_archives.py`'s
-//! `restore_sandbox_workspace`: load the active task (`_get_active_task`,
-//! 404 `Task not found` when absent) and restore its sandbox workspace from
-//! the stored archive. The router carries no authentication dependency, so
-//! the route is public at the application layer, matching the source.
+//! Mirrors `app/api/endpoints/internal/workspace_archives.py`:
+//! * `POST .../{task_id}/archive-sandbox` archives the sandbox workspace and
+//!   persists the descriptor on the task (`archive_sandbox_workspace`);
+//! * `POST .../{task_id}/restore-sandbox` restores the sandbox workspace from
+//!   the stored archive (`restore_sandbox_workspace`).
+//!
+//! Both load the active task through `_get_active_task` (404 `Task not found`
+//! when absent). The router carries no authentication dependency, so the routes
+//! are public at the application layer, matching the source.
 use brz_http_server::StatusCode;
 use brz_mysql::Json;
 use serde::Serialize;
@@ -16,11 +20,26 @@ use serde_json::{Value, json};
 
 use crate::ArchiveState;
 use crate::http_compat::FastApiError;
+use crate::sandbox::{self, ArchiveInfo, SandboxArchiveOutcome};
 
-use super::service;
+use super::service::{self, RestoreOutcome};
 
 /// The `validation_exception_handler` detail line.
 const VALIDATION_FAILED: &str = "Request parameter validation failed";
+
+/// Decode one column of the ORM's labeled task projection.
+///
+/// `_get_active_task` runs `db.query(TaskResource)`, so SQLAlchemy aliases each
+/// column with the resolved physical table (`tasks_0878_user_id`). That prefix
+/// varies by shard, so the column is resolved by its fixed projection position
+/// instead of its wire name.
+fn projected_task_column<T: brz_mysql::FromMysqlCol>(
+    task: &brz_mysql::MysqlRow,
+    column: &str,
+) -> Result<T, FastApiError> {
+    wegent_task_store::projection::task_column::<T>(task, column)
+        .ok_or_else(|| internal_error(brz_mysql::MysqlError::ColumnNotFound(column.to_owned())))
+}
 
 /// `SandboxArchiveRequest` (`workspace_archives.py`): `executor_name` is
 /// required, `executor_namespace` defaults to the empty string.
@@ -124,14 +143,9 @@ async fn restore_sandbox_workspace(
             "Task not found",
         ));
     };
-    let task_json = task
-        .get_required::<Json<Value>>("json")
-        .map_err(internal_error)?
-        .0;
+    let task_json = projected_task_column::<Json<Value>>(&task, "json")?.0;
 
-    // `archive_service.restore_workspace(..., runtime_type="sandbox")`; the
-    // endpoint acknowledges either way, and only reports whether it skipped.
-    let restored = service::restore_workspace(
+    let outcome = service::restore_workspace(
         &state.http,
         &state.executor_manager,
         task_id,
@@ -140,12 +154,142 @@ async fn restore_sandbox_workspace(
         &request.executor_namespace,
     )
     .await;
-    restore_response(task_id, restored, &task_json)
+    restore_response(task_id, outcome, &task_json)
 }
 
-/// The source endpoint's decision after `restore_workspace` returns: an
-/// acknowledged restore, the no-archive skip, or a 409 when a stored archive
-/// exists but no restore happened.
+/// `SandboxArchiveResponse` (`workspace_archives.py:34`): the archive outcome,
+/// the echoed task id, and the stored descriptor. The sandbox endpoint inherits
+/// `ManualArchiveResponse` but widens `archive` to `ArchiveInfo | None` because
+/// an empty sandbox answers with a null descriptor.
+#[derive(Debug, Serialize)]
+struct ManualArchiveResponse {
+    success: bool,
+    task_id: i64,
+    archive: Option<ArchiveInfo>,
+}
+
+/// `POST /api/internal/workspace-archives/{task_id}/archive-sandbox`.
+#[brz_http_server::post(
+    "/api/internal/workspace-archives/:task_id/archive-sandbox",
+    group = workspace_archive,
+    access = public
+)]
+async fn archive_sandbox(
+    #[inject(state)] state: &ArchiveState,
+    #[inject(storage_http)] storage_http: brz_http::RequestHttp<'_>,
+    #[inject(executor_archive_http)] executor_http: brz_http::RequestHttp<'_>,
+    task_id: i64,
+    body: Value,
+) -> Result<ManualArchiveResponse, FastApiError> {
+    let request = SandboxArchiveRequest::from_value(body)?;
+    archive_sandbox_workspace(state, &storage_http, &executor_http, task_id, request).await
+}
+
+/// `archive_sandbox_workspace` (`workspace_archives.py:100`): load the active
+/// task, archive its sandbox workspace, persist the descriptor on the task,
+/// and echo it back.
+async fn archive_sandbox_workspace(
+    state: &ArchiveState,
+    storage_http: &brz_http::RequestHttp<'_>,
+    executor_http: &brz_http::RequestHttp<'_>,
+    task_id: i64,
+    request: SandboxArchiveRequest,
+) -> Result<ManualArchiveResponse, FastApiError> {
+    // `_get_active_task`: no owner filter, so the id's own active task.
+    let task = state
+        .task_store
+        .get_active_task_any_owner(task_id)
+        .await
+        .map_err(internal_error)?;
+    let Some(task) = task else {
+        return Err(FastApiError::detail(
+            StatusCode::NOT_FOUND,
+            "Task not found",
+        ));
+    };
+    let owner_id = projected_task_column::<i64>(&task, "user_id")?;
+
+    if !sandbox::archive_enabled() {
+        return Err(FastApiError::detail(
+            StatusCode::CONFLICT,
+            "workspace_archive_disabled",
+        ));
+    }
+    let generation = wegent_identity::wework_auth_tokens::uuid4_hex()?;
+    if !state
+        .task_store
+        .reserve_sandbox_archive(task_id, owner_id, &generation)
+        .await
+        .map_err(internal_error)?
+    {
+        return Err(archive_failed());
+    }
+
+    // `archive_service.archive_workspace(..., runtime_type="sandbox")`; the
+    // source returns `EMPTY_SANDBOX` when the sandbox has no data, every other
+    // failure as `None` (rendered as a 500), and a descriptor when archived.
+    let archive = match sandbox::archive_workspace(
+        storage_http,
+        executor_http,
+        &state.executor_manager,
+        task_id,
+        &request.executor_name,
+        &request.executor_namespace,
+        &generation,
+    )
+    .await
+    {
+        SandboxArchiveOutcome::Archived(archive) => Some(archive),
+        SandboxArchiveOutcome::EmptySandbox => None,
+        SandboxArchiveOutcome::Failed => return Err(archive_failed()),
+    };
+
+    // Upload may take minutes. Patch only status.archive on the current row,
+    // so changes made while the sandbox was uploading survive.
+    let descriptor = archive
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| archive_failed())?;
+    let saved = state
+        .task_store
+        .finish_sandbox_archive(
+            task_id,
+            owner_id,
+            &generation,
+            descriptor.as_deref(),
+            chrono::Local::now().naive_local(),
+        )
+        .await
+        .map_err(internal_error)?;
+    if !saved {
+        return Err(archive_failed());
+    }
+    if archive.is_some() {
+        state
+            .task_store
+            .refresh_task(task_id, owner_id)
+            .await
+            .map_err(internal_error)?;
+    }
+
+    Ok(ManualArchiveResponse {
+        success: true,
+        task_id,
+        archive,
+    })
+}
+
+/// `HTTPException(status_code=500, detail="Failed to archive sandbox")`.
+fn archive_failed() -> FastApiError {
+    FastApiError::detail(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Failed to archive sandbox",
+    )
+}
+
+/// Acknowledge restoration or the absence of a usable archive. Preserve the
+/// conflict response for a restore attempt that failed.
 ///
 /// ```python
 /// if restored:
@@ -158,10 +302,10 @@ async fn restore_sandbox_workspace(
 /// ```
 fn restore_response(
     task_id: i64,
-    restored: bool,
+    outcome: RestoreOutcome,
     task_json: &Value,
 ) -> Result<SandboxRestoreResponse, FastApiError> {
-    if restored {
+    if matches!(outcome, RestoreOutcome::Restored(_)) {
         return Ok(SandboxRestoreResponse {
             success: true,
             task_id,
@@ -170,7 +314,7 @@ fn restore_response(
     }
     // A falsy `storageKey` ("", JSON null, a missing field) means the task has
     // no stored archive to restore, so the endpoint reports a skip.
-    if !stored_archive_key_is_truthy(task_json)? {
+    if matches!(outcome, RestoreOutcome::Unavailable) || !stored_archive_key_is_truthy(task_json)? {
         return Ok(SandboxRestoreResponse {
             success: true,
             task_id,
@@ -299,7 +443,12 @@ mod tests {
     /// serializes model defaults, so the restored path still emits the field.
     #[test]
     fn a_restored_task_acknowledges_without_the_skip_marker() {
-        let response = restore_response(228_011_223_960_243, true, &json!({"status": {}})).unwrap();
+        let response = restore_response(
+            228_011_223_960_243,
+            RestoreOutcome::Restored(json!({})),
+            &json!({"status": {}}),
+        )
+        .unwrap();
         assert_eq!(
             serde_json::to_string(&response).unwrap(),
             r#"{"success":true,"task_id":228011223960243,"skipped":false}"#
@@ -323,10 +472,17 @@ mod tests {
             json!({"status": []}),
             json!({"status": 0}),
         ] {
-            let response = restore_response(7, false, &task_json).unwrap();
+            let response = restore_response(7, RestoreOutcome::NotRestored, &task_json).unwrap();
             assert!(response.success, "{task_json}");
             assert!(response.skipped, "{task_json}");
         }
+    }
+
+    #[test]
+    fn a_definitively_unavailable_archive_is_skipped() {
+        let task = json!({"status": {"archive": {"storageKey": "workspace-archives/7/a.tar.gz"}}});
+        let response = restore_response(7, RestoreOutcome::Unavailable, &task).unwrap();
+        assert!(response.success && response.skipped);
     }
 
     /// A stored archive that failed to restore is the source's 409 with the
@@ -335,7 +491,7 @@ mod tests {
     fn a_stored_archive_that_did_not_restore_conflicts() {
         let error = restore_response(
             7,
-            false,
+            RestoreOutcome::NotRestored,
             &json!({"status": {"archive": {"storageKey": "workspace-archives/7/a.tar.gz"}}}),
         )
         .unwrap_err();
@@ -356,7 +512,7 @@ mod tests {
             json!({"status": [1]}),
             json!({"status": 1}),
         ] {
-            let error = restore_response(7, false, &task_json).unwrap_err();
+            let error = restore_response(7, RestoreOutcome::NotRestored, &task_json).unwrap_err();
             assert_eq!(
                 error.status(),
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -379,6 +535,49 @@ mod tests {
         assert_eq!(
             error.validation_detail(),
             format!("\"{VALIDATION_FAILED}\"")
+        );
+    }
+
+    fn archive_info() -> ArchiveInfo {
+        ArchiveInfo {
+            storage_key: "workspace-archives/7/archive.tar.gz".to_owned(),
+            archived_at: "2026-11-26T18:55:24.821687+08:00".to_owned(),
+            expires_at: "2026-12-26T18:55:24.821695+08:00".to_owned(),
+            size_bytes: Some(6816),
+            session_file_included: false,
+            git_included: false,
+        }
+    }
+
+    #[test]
+    fn the_manual_archive_response_serializes_success_task_and_archive() {
+        let body = ManualArchiveResponse {
+            success: true,
+            task_id: 542_883_866_385_243,
+            archive: Some(archive_info()),
+        };
+        assert_eq!(
+            serde_json::to_string(&body).unwrap(),
+            "{\"success\":true,\"task_id\":542883866385243,\"archive\":{\
+             \"storageKey\":\"workspace-archives/7/archive.tar.gz\",\
+             \"archivedAt\":\"2026-11-26T18:55:24.821687+08:00\",\
+             \"expiresAt\":\"2026-12-26T18:55:24.821695+08:00\",\
+             \"sizeBytes\":6816,\"sessionFileIncluded\":false,\"gitIncluded\":false}}"
+        );
+    }
+
+    /// `SandboxArchiveResponse` widens `archive` to `ArchiveInfo | None`, so an
+    /// empty sandbox answers `{"success":true,...,"archive":null}`.
+    #[test]
+    fn an_empty_sandbox_serializes_a_null_archive() {
+        let body = ManualArchiveResponse {
+            success: true,
+            task_id: 542_883_866_385_243,
+            archive: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&body).unwrap(),
+            r#"{"success":true,"task_id":542883866385243,"archive":null}"#
         );
     }
 }

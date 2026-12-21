@@ -26,6 +26,37 @@ const entry: ResolvedProviderModel = {
 }
 
 describe('device-owned model interfaces', () => {
+  test('publishes the selected background interface under the saved model identity', () => {
+    const alternate = {
+      ...entry.provider,
+      id: 'alternate',
+      base_url: 'https://alternate.example',
+      api_format: 'openai-responses' as const,
+      request_path: '/custom/responses',
+      api_key: 'alternate-test-secret',
+    }
+    const configured = {
+      ...entry,
+      provider: { ...entry.provider, api_key: undefined, api_key_ref: 'unavailable-primary' },
+      model: {
+        ...entry.model,
+        interfaces: { 'openai-responses': { provider_id: alternate.id, model_id: 'alias' } },
+      },
+    }
+    const [runner] = modelInterfaceRunnerModels([configured], new Map([[alternate.id, alternate]]))
+    expect(runner.model_id).toBe('local-model:assistant')
+    expect(runner.modelConfig).toMatchObject({
+      responses_url: 'https://alternate.example/custom/responses',
+      api_key: 'alternate-test-secret',
+      model_id: 'alias',
+    })
+    expect(modelInterfaceRunnerModels([configured])).toEqual([])
+    const sameConnection = {
+      ...configured,
+      model: { ...configured.model, interfaces: { 'openai-responses': {} } },
+    }
+    expect(modelInterfaceRunnerModels([sameConnection])).toEqual([])
+  })
   test('defaults an arbitrary Responses endpoint to ordinary function tools in both runtime paths', () => {
     const config = {
       id: 'saved-model',

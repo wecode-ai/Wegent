@@ -247,7 +247,7 @@ Cover the status/history overview and secondary settings, default selection of a
 
 ## Persistent conversations and long-term memory
 
-The primary stand-in keeps a persistent chat entry while individual work items retain separate Runtime tasks. Local Codex reuses thread resume and automatic compaction without timed thread rotation. The composer keeps model selection and hides execution controls such as context compaction, permissions, and planning.
+The primary stand-in keeps a persistent chat entry while individual work items retain separate Runtime tasks. Local Codex uses thread resume and automatic compaction. Once a persistent assistant conversation’s native log reaches 16 MiB, the next eligible send can start a new thread under the same task. Old threads remain paginated until the device reclaims them under the age or capacity policy. The composer keeps model selection and hides execution controls such as context compaction, permissions, and planning.
 
 Each primary turn refreshes its orchestration contract: discover task tools, inspect existing work, create or continue an independent task with the complete requirements, sources, deliverables and authorization limits, then read actual results before reporting. This also applies to direct turns on loaded threads; concrete tasks and scenario roles do not receive this primary-only restriction. Configuration proposals remain in the identity conversation. `propose_profile` declares required settings fields, project reference objects, and independent automatic-processing, action-confirmation and timing policies. To create an assistant, pass `newRole` and the current `version`. The executor appends the assistant to the current profile. To edit existing assistants, pass `settings`. When the user explicitly requests creation and editing in the same proposal, pass `settings` with `editAndCreate: true`. Proposals are saved only after native confirmation. The identity conversation also creates or cancels schedules directly; concrete workers prepare reports and perform each execution without receiving identity configuration tools.
 
@@ -259,7 +259,7 @@ Before every execution, including follow-ups, queued turns, and restored executi
 
 The first phase saves memories only when explicitly requested through `remember` or manually added in the Memory panel. Users can edit, change scope, and confirm forgetting. Roles can modify only their own memories. External-message work has no memory write or deletion tools. Memory is user data and cannot grant tool permissions. Forgotten records are excluded from subsequent execution context; text already present in conversation history remains.
 
-Automatic extraction and consolidation, cross-device synchronization, and execution-thread rotation are not enabled in this phase.
+Conversation segment cleanup and assistant memory consolidation run independently. Evidence retrieval uses the original conversation’s read scope.
 
 Scene roles can be deleted with confirmation from role settings, including the last scene role. The primary identity, work records, and memories remain. Deletion removes the selected role from saved settings without applying unrelated draft edits.
 

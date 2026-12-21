@@ -6,8 +6,8 @@ import { Button as ControlButton } from '../markdown/Button'
 
 import { useState } from 'react'
 import type { CollaborationLocale } from '../i18n'
-import { templateMessages } from './messages'
-import type { CollaborationTemplateStore } from './store'
+import { templateFailureMessage, templateMessages } from './messages'
+import { hasTemplateConflict, type CollaborationTemplateStore } from './store'
 import { TemplateDialog } from './TemplateDialog'
 import { TemplatePreview } from './TemplatePreview'
 import type { CollaborationTemplate, TemplateRecord } from './types'
@@ -36,7 +36,7 @@ export function TemplateSaveDialog({
   return (
     <TemplateDialog
       title={saved ? (publishing ? m.publishTitle : m.saved) : m.saveTitle}
-      description={publishing ? m.publishHint : (sourceDescription ?? m.saveHint)}
+      description={saved ? saved.document.spec.displayName : (sourceDescription ?? m.saveHint)}
       closeLabel={m.close}
       busy={busy}
       onClose={onClose}
@@ -79,8 +79,8 @@ export function TemplateSaveDialog({
                       store.library.ownerId
                     )
                   )
-                } catch {
-                  setError(m.failed)
+                } catch (error) {
+                  setError(templateFailureMessage(error, locale))
                 } finally {
                   setBusy(false)
                 }
@@ -147,19 +147,29 @@ export function TemplateSaveDialog({
           {published
             ? m.published
             : publishing
-              ? m.publishScope
+              ? m.publishScope + ' ' + m.publishHint
               : saved.pendingSync
                 ? m.saveOffline
                 : m.saveOnline}
         </p>
       )}
-      {saved?.syncError && <p role="alert">{m.syncConflict}</p>}
+      {saved?.pendingSync && store.getSnapshot().error === 'syncStorageFailed' ? (
+        <p role="alert">{m.syncStorageFailed}</p>
+      ) : (
+        saved?.syncError && (
+          <p role="alert">{hasTemplateConflict(saved) ? m.syncConflict : m.syncFailed}</p>
+        )
+      )}
       {error && (
         <p role="alert" className="collaboration-template-error">
           {error}
         </p>
       )}
-      <TemplatePreview document={saved?.document ?? document} locale={locale} />
+      <TemplatePreview
+        document={saved?.document ?? document}
+        locale={locale}
+        showDescription={!!saved}
+      />
     </TemplateDialog>
   )
 }

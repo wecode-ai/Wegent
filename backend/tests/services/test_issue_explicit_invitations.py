@@ -26,7 +26,11 @@ from app.models.delivery import (
 from app.models.project_chat_message import ProjectChatMessage
 from app.models.user import User
 from app.models.wework_notification import WeworkNotification
-from app.schemas.delivery import LoopItemUpdate
+from app.schemas.delivery import (
+    LoopItemCollaboratorResponse,
+    LoopItemUpdate,
+    MyWorkItemResponse,
+)
 from app.services.auth.task_token import create_task_token
 from app.services.cloud_projects.access import IssueAction, require_cloud_project_role
 from app.services.delivery.service import delivery_service
@@ -885,7 +889,15 @@ def test_cp14_invitee_can_manage_people_but_not_project_execution(
 
     item = make_issue(test_db, delivery_project, test_user)
     sibling = make_issue(test_db, delivery_project, test_user)
-    loop_item_service.add_collaborator(test_db, item.id, outsider.id, test_user.id)
+    with pytest.raises(HTTPException) as mismatch:
+        loop_item_service.add_collaborator(
+            test_db, item.id, outsider.id, test_user.id, project_id="wrong-project"
+        )
+    assert mismatch.value.status_code == 404
+    assert loop_item_service.list_collaborators(test_db, item.id, test_user.id) == []
+    loop_item_service.add_collaborator(
+        test_db, item.id, outsider.id, test_user.id, project_id=str(delivery_project.id)
+    )
     updated = loop_item_service.update(
         test_db,
         item.id,
@@ -922,6 +934,194 @@ def test_cp14_invitee_can_manage_people_but_not_project_execution(
             ),
         )
     assert denied.value.status_code == 403
+
+
+@pytest.mark.parametrize("provider", ["gitlab", "github"])
+def test_cp14_provider_invitation_is_scoped_and_revocable(
+    test_db: Session,
+    test_user: User,
+    delivery_project: CloudProject,
+    outsider: User,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+) -> None:
+    from app.services.loop_items.external_provider import (
+        external_loop_item_provider as remote,
+    )
+    from tests.services.test_external_loop_item_execution import _mock_issue
+
+    _mock_issue(monkeypatch)
+    delivery_project.metadata_json = {"task_provider": provider}
+    test_db.commit()
+    issue = f"{delivery_project.project_key}-1"
+    sibling = f"{delivery_project.project_key}-2"
+    assert loop_item_service.list_collaborators(test_db, issue, test_user.id) == []
+    assert test_db.get(LoopItem, issue) is None
+    loop_item_service.add_collaborator(test_db, issue, outsider.id, test_user.id)
+    page, _ = loop_item_service.list_my_work_page(test_db, outsider.id)
+    assert [MyWorkItemResponse.model_validate(row).id for row in page] == [issue]
+    detail = remote.get(test_db, issue, outsider.id)
+    assert detail["invited_only"] and detail["can_edit"]
+    assert not detail["permissions"]["execute"]
+    if provider == "gitlab":
+        with pytest.raises(HTTPException) as command:
+            remote.add_comment(test_db, issue, outsider.id, "/move other/project")
+        assert command.value.status_code == 403
+    with pytest.raises(HTTPException) as invalid:
+        remote.update(
+            test_db,
+            issue,
+            outsider.id,
+            LoopItemUpdate(version=detail["version"], status="x,wegent:security:open"),
+        )
+    assert invalid.value.status_code == 422
+    edited = remote.update(
+        test_db,
+        issue,
+        outsider.id,
+        LoopItemUpdate(version=detail["version"], title="Shared", status="completed"),
+    )
+    assert edited["title"] == "Shared"
+    remote.update(
+        test_db,
+        issue,
+        outsider.id,
+        LoopItemUpdate(version=edited["version"], priority="urgent"),
+    )
+    page, _ = loop_item_service.list_my_work_page(test_db, outsider.id)
+    assert page[0]["title"] == "Shared"
+    assert page[0]["priority"] == "urgent"
+    assert page[0]["status"] == "completed"
+    assert page[0]["completed_at"] is not None
+    assert not loop_item_service.list_my_work_page(
+        test_db, outsider.id, include_completed=False
+    )[0]
+    for read in (
+        lambda: require_cloud_project_role(test_db, delivery_project.id, outsider.id),
+        lambda: remote.get(test_db, sibling, outsider.id),
+        lambda: remote.list_comments(test_db, sibling, outsider.id),
+    ):
+        with pytest.raises(HTTPException) as denied:
+            read()
+        assert denied.value.status_code == 404
+    with pytest.raises(HTTPException) as denied:
+        remote.update(
+            test_db,
+            issue,
+            outsider.id,
+            LoopItemUpdate(version=edited["version"], assignee_agent_id="123"),
+        )
+    assert denied.value.status_code == 403
+    remote.update(
+        test_db,
+        issue,
+        test_user.id,
+        LoopItemUpdate(
+            version=edited["version"], assignee_user_id=None, assignee_agent_id=None
+        ),
+    )
+    assert remote.get(test_db, issue, outsider.id)["invited_only"]
+    revoke_invitation_fixture(test_db, issue, outsider.id)
+    assert loop_item_service.list_my_work_page(test_db, outsider.id)[0] == []
+    with pytest.raises(HTTPException) as denied:
+        remote.get(test_db, issue, outsider.id)
+    assert denied.value.status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("archived", "source"), [(True, "delivery"), (True, "manual"), (False, "delivery")]
+)
+def test_invited_viewer_can_find_indexed_provider_issue(
+    archived: bool,
+    source: str,
+    test_db: Session,
+    test_user: User,
+    delivery_project: CloudProject,
+    outsider: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.schemas.base_role import BaseRole
+    from app.schemas.cloud_project import CloudProjectMemberCreate
+    from app.services.cloud_projects.service import cloud_project_service
+    from app.services.loop_items.external_provider import (
+        external_loop_item_provider as remote,
+    )
+    from tests.services.test_external_loop_item_execution import _mock_issue
+
+    _mock_issue(monkeypatch)
+    delivery_project.metadata_json = {
+        "task_provider": "gitlab",
+        "default_issue_security": "related",
+    }
+    test_db.commit()
+    cloud_project_service.add_member(
+        test_db,
+        int(delivery_project.id),
+        test_user.id,
+        CloudProjectMemberCreate(user_id=outsider.id, role=BaseRole.Viewer),
+    )
+    issue = f"{delivery_project.project_key}-1"
+    remote._ensure_index_row(
+        test_db,
+        item_id=issue,
+        project=delivery_project,
+        assignee_type="user",
+        assignee_id=str(test_user.id),
+        assignee_name=test_user.user_name,
+        user_id=test_user.id,
+    )
+    test_db.commit()
+    if archived:
+        remote._unassign_index_row(test_db, issue)
+        test_db.commit()
+        assert test_db.get(LoopItem, issue).deleted_at is not None
+    test_db.add(
+        LoopItemCollaborator(
+            loop_item_id=issue,
+            user_id=outsider.id,
+            source=source,
+            added_by_user_id=test_user.id,
+        )
+    )
+    test_db.commit()
+    schedule = Mock()
+    monkeypatch.setattr("app.core.async_utils.schedule_async_task", schedule)
+    monkeypatch.setattr(test_db, "expire_on_commit", True)
+    for _ in range(2):
+        added = loop_item_service.add_collaborator(
+            test_db, issue, outsider.id, test_user.id
+        )
+        assert LoopItemCollaboratorResponse.model_validate(added).source == "manual"
+        test_db.rollback()
+        row = test_db.get(LoopItem, issue)
+        assert row.deleted_at is None
+        if not archived:
+            assert row.assignee_user_id == test_user.id
+    if source == "manual":
+        schedule.assert_not_called()
+    else:
+        schedule.assert_called_once()
+        assert schedule.call_args.args[1]["kind"] == "issue_participation"
+    page, _ = loop_item_service.list_my_work_page(test_db, outsider.id)
+    assert page[0]["title"] == "External task 1"
+    assert [entry["id"] for entry in page] == [issue]
+    assert page[0]["invited_only"] and page[0]["permissions"]["edit_content"]
+    assert not page[0]["permissions"]["execute"]
+
+    # A provider update commits after the read but before the invitation locks the row.
+    detail = remote.participant_detail(test_db, delivery_project, 1, test_user.id)
+
+    def concurrent_update(*args: object) -> dict[str, object]:
+        test_db.query(LoopItem).filter_by(id=issue).update(
+            {"title": "New title", "status": "completed"}, synchronize_session=False
+        )
+        test_db.flush()
+        return detail
+
+    monkeypatch.setattr(remote, "participant_detail", concurrent_update)
+    loop_item_service.add_collaborator(test_db, issue, outsider.id, test_user.id)
+    row = test_db.get(LoopItem, issue)
+    assert (row.title, row.status) == ("New title", "completed")
 
 
 def test_external_provider_does_not_receive_native_issue_invitations(

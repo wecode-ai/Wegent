@@ -81,6 +81,7 @@ async fn local_backend_registers_device_with_python_compatible_payload() {
         .unwrap();
 
     assert!(registered.is_some());
+    assert_eq!(registered.unwrap().device_type, "local");
     let calls = transport.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].event, "device:register");
@@ -149,17 +150,29 @@ async fn standalone_runner_reports_actual_dynamic_gateway_port() {
 
 #[tokio::test]
 async fn local_backend_accepts_socketio_wrapped_registration_ack() {
-    let transport = RecordingTransport::with_responses(vec![json!([
-        {"success": true, "device_id": "device-1"}
-    ])]);
-    let client = LocalBackendClient::new(local_backend_config(), transport);
+    for (configured_type, effective_type) in [("local", Some("cloud")), ("remote", None)] {
+        let mut ack = json!({"success":true,"device_id":"device-1","device_route_id":"record-route-42","device_record_id":42});
+        if let Some(device_type) = effective_type {
+            ack["device_type"] = json!(device_type);
+        }
+        let transport = RecordingTransport::with_responses(vec![json!([ack])]);
+        let mut config = local_backend_config();
+        config.device_type = configured_type.to_owned();
+        let client = LocalBackendClient::new(config, transport);
 
-    let registered = client
-        .register_device(Duration::from_secs(2))
-        .await
-        .unwrap();
+        let registered = client
+            .register_device(Duration::from_secs(2))
+            .await
+            .unwrap()
+            .unwrap();
 
-    assert!(registered.is_some());
+        assert_eq!(registered.route_id, "record-route-42");
+        assert_eq!(registered.record_id, Some(42));
+        assert_eq!(
+            registered.device_type,
+            effective_type.unwrap_or(configured_type)
+        );
+    }
 }
 
 #[tokio::test]
@@ -185,7 +198,6 @@ async fn local_backend_heartbeat_reports_running_tasks_capabilities_and_auth_fil
     client.set_runtime_transfer_port(Some(23456));
 
     let accepted = client.send_heartbeat(Duration::from_secs(2)).await.unwrap();
-    client.emit_liveness_heartbeat().await.unwrap();
 
     assert!(accepted);
     let calls = transport.calls();
@@ -227,10 +239,7 @@ async fn local_backend_heartbeat_reports_running_tasks_capabilities_and_auth_fil
         calls[0].payload["runtime_auth_files"]["codex"],
         json!({"target_path": expected_auth_path, "exists": true})
     );
-    let emits = transport.emits();
-    assert_eq!(emits.len(), 1);
-    assert_eq!(emits[0].event, "device:heartbeat");
-    assert_eq!(emits[0].payload, calls[0].payload);
+    assert!(transport.emits().is_empty());
 }
 
 #[tokio::test]
@@ -807,11 +816,11 @@ async fn connected_executor_pulls_and_accepts_cloud_runtime_work() {
     assert_eq!(calls[2].payload["execution_id"], 268);
     assert_eq!(calls[2].payload["runtime_task_id"], "codex-queue-268");
     assert_eq!(calls[2].payload["accepted"], true);
-    assert_eq!(transport.emits()[0].event, "device:heartbeat");
+    assert!(transport.emits().is_empty());
 }
 
 #[tokio::test]
-async fn registration_pulls_without_publishing_scheduler_capacity() {
+async fn registration_pulls_runner_catalog_without_publishing_scheduler_capacity() {
     let transport = RecordingTransport::with_responses(vec![
         json!({"success": true}),
         json!({"success": true, "task": null}),
@@ -832,13 +841,10 @@ async fn registration_pulls_without_publishing_scheduler_capacity() {
         calls[1].payload,
         json!({"runner_catalog": {"runtimes": ["codex"], "models": []}, "dispatch_protocol_version": 2})
     );
-    let heartbeats = transport.wait_for_emit_count("device:heartbeat", 1).await;
-    assert!(heartbeats[0].payload.get("runtime_capacity").is_none());
-    assert_eq!(heartbeats[0].payload["runtime_instance_id"], "runtime-1");
 }
 
 #[tokio::test]
-async fn runtime_polling_does_not_block_initial_liveness_heartbeat() {
+async fn runtime_polling_does_not_block_initial_acknowledged_heartbeat() {
     let transport = RecordingTransport::with_responses(vec![json!({"success": true})]);
     let (event_tx, event_rx) = broadcast::channel(8);
     let runner = LocalBackendRunner::new_for_app_sidecar_with_shared_runtime_work_handler(
@@ -849,16 +855,20 @@ async fn runtime_polling_does_not_block_initial_liveness_heartbeat() {
     );
     drop(event_tx);
 
-    timeout(Duration::from_secs(1), runner.connect_and_register())
-        .await
-        .expect("runtime polling must not block registration heartbeat")
-        .unwrap();
+    let runner_task = tokio::spawn(runner.run_forever());
+    let heartbeat = transport.wait_for_call_event("device:heartbeat").await;
+    runner_task.abort();
+    let _ = runner_task.await;
 
-    assert_eq!(transport.emits()[0].event, "device:heartbeat");
+    assert!(heartbeat.payload.get("runtime_capacity").is_none());
+    assert_eq!(heartbeat.payload["runtime_instance_id"], "runtime-1");
 }
 
 #[tokio::test]
 async fn local_backend_relays_events_from_shared_app_runtime_handler() {
+    let _lock = ENV_LOCK.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", home.path().to_str().unwrap());
     let transport = RecordingTransport::default();
     let (event_tx, _) = broadcast::channel(8);
     let handler = Arc::new(RuntimeWorkRpcHandler::with_event_sender(
@@ -873,7 +883,7 @@ async fn local_backend_relays_events_from_shared_app_runtime_handler() {
         event_tx.subscribe(),
     );
     let runner_task = tokio::spawn(runner.run_forever());
-    transport.wait_for_emit_event("device:heartbeat").await;
+    transport.wait_for_call_event("device:heartbeat").await;
 
     event_tx
         .send(json!({
@@ -895,6 +905,9 @@ async fn local_backend_relays_events_from_shared_app_runtime_handler() {
 
 #[tokio::test]
 async fn local_backend_replays_runtime_events_after_reconnecting() {
+    let _lock = ENV_LOCK.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", home.path().to_str().unwrap());
     let transport = RecordingTransport::with_connection_failure_on("runtime:event");
     let (event_tx, _) = broadcast::channel(8);
     let handler = Arc::new(RuntimeWorkRpcHandler::with_event_sender(
@@ -914,7 +927,7 @@ async fn local_backend_replays_runtime_events_after_reconnecting() {
         event_tx.subscribe(),
     );
     let runner_task = tokio::spawn(runner.run_forever());
-    transport.wait_for_emit_event("device:heartbeat").await;
+    transport.wait_for_call_event("device:heartbeat").await;
     let event = json!({
         "type": "event",
         "event": "runtime.task.completed",
@@ -1039,6 +1052,20 @@ impl RecordingTransport {
         .unwrap()
     }
 
+    async fn wait_for_call_event(&self, event: &str) -> RecordedCall {
+        timeout(Duration::from_secs(1), async {
+            loop {
+                let changed = self.notify.notified();
+                if let Some(call) = self.calls().into_iter().find(|call| call.event == event) {
+                    return call;
+                }
+                changed.await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {event}"))
+    }
+
     fn handler(&self, event: &str) -> Option<wegent_executor::local::backend::EventHandler> {
         self.handlers
             .lock()
@@ -1158,6 +1185,10 @@ impl LocalBackendTransport for RecordingTransport {
                 self.notify.notify_waiters();
             }
             self.calls.lock().unwrap().push(call);
+            self.notify.notify_waiters();
+            if *self.connection_failed.lock().unwrap() {
+                return Err("Socket.IO client is not connected".to_owned());
+            }
             Ok(self
                 .responses
                 .lock()

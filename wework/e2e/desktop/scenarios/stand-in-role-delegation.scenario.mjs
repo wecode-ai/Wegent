@@ -17,6 +17,13 @@ import {
   createOwnerFollowupStory,
   ownerFollowupRoles,
 } from '../modules/stand-in-role-owner-followup.mjs'
+import {
+  MULTI_REPO_PROJECT_KEY,
+  createMultiRepoDelegationStory,
+  grantMultiRepoRoleWritePermission,
+  multiRepoRole,
+  prepareMultiRepoFixtures,
+} from '../modules/stand-in-role-multi-repo.mjs'
 import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import { storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
 import {
@@ -30,6 +37,7 @@ import {
   delegatedTaskResultEvents,
   isReplyPredictionRequest,
   mcpToolRequestEvents,
+  modelMessageText,
   readRequestBody,
   requestContainsToolOutput,
   responseCompleted,
@@ -139,6 +147,7 @@ export function createDesktopScenario({
     modelResponseTimeoutMs,
   })
   const ownerFollowup = createOwnerFollowupStory({ reply, tool })
+  const multiRepo = createMultiRepoDelegationStory({ reply, tool, modelResponseTimeoutMs })
 
   function delegate(body, index) {
     const role = roles[index]
@@ -214,9 +223,8 @@ export function createDesktopScenario({
       ) {
         return false
       }
-      const latest = JSON.stringify(
-        (body.input ?? []).filter(item => item.role === 'user').at(-1) ?? ''
-      )
+      const latestUser = (body.input ?? []).findLast(item => item.role === 'user')
+      const latest = JSON.stringify(latestUser ?? '')
       if (browserChecks.handleModel(body, latest, response)) return true
       if (latest.includes(READ_ONLY_FOLLOW_UP)) {
         const result = accountCommandResult(body.input, READ_ONLY_WRITE_CALL)
@@ -266,6 +274,7 @@ export function createDesktopScenario({
           return true
         }
         if (rework.handleResult(body, response, child, latest, results)) return true
+        if (multiRepo.handleResult(body, response, child, latest, results)) return true
         if ([...cancellationTasks.values()].includes(child)) {
           reply(response, [])
           return true
@@ -312,6 +321,7 @@ export function createDesktopScenario({
       }
       if (rework.handleRequest(body, response, latest)) return true
       if (ownerFollowup.handleRequest(body, response, latest, url.origin)) return true
+      if (multiRepo.handleRequest(body, response, modelMessageText(latestUser))) return true
       for (const [index, item] of RETRY_WORK.entries()) {
         if (!latest.includes(item.message)) continue
         retryRuns[index] += 1
@@ -451,13 +461,17 @@ export function createDesktopScenario({
       const selected = catalog.models.find(model => model.runtime === 'codex' && model.is_default)
       assert.ok(selected, 'A real Codex execution route is required')
       const configuredRoles = [...roles, ...ownerFollowupRoles]
-      const workspaces = await Promise.all(
-        configuredRoles.map(async role => {
-          const path = join(workspacePath, role.id)
-          await mkdir(path, { recursive: true })
-          return realpath(path)
-        })
-      )
+      const [workspaces, multiRepos] = await Promise.all([
+        Promise.all(
+          configuredRoles.map(async role => {
+            const path = join(workspacePath, role.id)
+            await mkdir(path, { recursive: true })
+            return realpath(path)
+          })
+        ),
+        prepareMultiRepoFixtures(workspacePath),
+      ])
+      multiRepo.setRepos(multiRepos)
       writingWorkspace = workspaces[1]
       for (const [index, role] of configuredRoles.entries()) {
         await control.command('seedLocalProject', 'body', {
@@ -468,6 +482,13 @@ export function createDesktopScenario({
           }),
         })
       }
+      await control.command('seedLocalProject', 'body', {
+        value: JSON.stringify({
+          projectKey: MULTI_REPO_PROJECT_KEY,
+          name: multiRepoRole.name,
+          roots: [multiRepos.primaryRepo, multiRepos.secondaryRepo],
+        }),
+      })
       const model = {
         runtime: selected.runtime,
         provider: selected.provider,
@@ -484,25 +505,46 @@ export function createDesktopScenario({
             preferences: before.primary?.preferences ?? '',
             model,
           },
-          roles: configuredRoles.map((role, index) => ({
-            ...role,
-            enabled: true,
-            version: 0,
-            model,
-            executionDeviceId: before.executionDeviceId,
-            workspace: {
-              projectKey: role.id,
-              workspacePath: workspaces[index],
-              executionMode: 'current_workspace',
+          roles: [
+            ...configuredRoles.map((role, index) => ({
+              ...role,
+              enabled: true,
+              version: 0,
+              model,
+              executionDeviceId: before.executionDeviceId,
+              workspace: {
+                projectKey: role.id,
+                workspacePath: workspaces[index],
+                executionMode: 'current_workspace',
+              },
+              collaboration: {
+                enabled: false,
+                allProjects: false,
+                projects: [],
+                excludedProjects: [],
+                tags: [],
+              },
+            })),
+            {
+              ...multiRepoRole,
+              enabled: true,
+              version: 0,
+              model,
+              executionDeviceId: before.executionDeviceId,
+              workspace: {
+                projectKey: MULTI_REPO_PROJECT_KEY,
+                executionMode: 'git_worktree',
+                branch: 'develop',
+              },
+              collaboration: {
+                enabled: false,
+                allProjects: false,
+                projects: [],
+                excludedProjects: [],
+                tags: [],
+              },
             },
-            collaboration: {
-              enabled: false,
-              allProjects: false,
-              projects: [],
-              excludedProjects: [],
-              tags: [],
-            },
-          })),
+          ],
         },
       })
       try {
@@ -733,8 +775,20 @@ export function createDesktopScenario({
         await captureScreenshot(control, '05a-completed-delegation-out-of-details.png')
         await control.command('press', POPOVER, { key: 'Escape' })
         await control.command('waitFor', POPOVER, { visible: false })
+        const [chatBeforeDelegation] = JSON.parse(await control.command('getElementMetrics', CHAT))
         await control.command('clickWhenEnabled', PANEL_TOGGLE)
-        await control.command('waitFor', PANEL, { text: '已完成 3/3', visible: true })
+        await control.command('waitFor', `${PANEL}[role="dialog"]`, {
+          text: '已完成 3/3',
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        const [chatWithDelegation] = JSON.parse(await control.command('getElementMetrics', CHAT))
+        assert.ok(chatBeforeDelegation?.width > 0, 'The assistant conversation is visible')
+        assert.equal(
+          chatWithDelegation?.width,
+          chatBeforeDelegation.width,
+          'The delegation popover must not resize the assistant conversation'
+        )
         await control.command('waitFor', `${PANEL} [data-testid="stand-in-sidebar-task"]`, {
           text: ORDINARY_TASK,
           visible: true,
@@ -755,8 +809,8 @@ export function createDesktopScenario({
             visible: true,
           }
         )
-        await captureScreenshot(control, '05b-delegation-and-tasks-panel.png', ROOT)
-        await control.command('clickWhenEnabled', PANEL_TOGGLE)
+        await captureScreenshot(control, '05b-delegation-and-tasks-panel.png')
+        await control.command('press', PANEL, { key: 'Escape' })
         await control.command('waitFor', PANEL, { visible: false })
         assert.equal(reported.size, 2)
         for (const [index, role] of roles.entries()) {
@@ -911,7 +965,7 @@ export function createDesktopScenario({
             timeoutMs: uiTimeoutMs,
           }
         )
-        await captureScreenshot(control, '15-open-earlier-delegation.png', ROOT)
+        await captureScreenshot(control, '15-open-earlier-delegation.png')
         await control.command(
           'clickElementWithText',
           `${PANEL} [data-testid="stand-in-sidebar-task"]`,
@@ -930,6 +984,7 @@ export function createDesktopScenario({
         await browserChecks.verify({
           control,
           rpc,
+          userId: USER,
           uiTimeoutMs,
           modelResponseTimeoutMs,
           writingTaskId,
@@ -968,7 +1023,49 @@ export function createDesktopScenario({
           'Changing one task must leave its role default intact'
         )
         await control.command('navigate', 'body', { value: '/stand-in' })
-        await ownerFollowup.verify({ control, rpc, send, waitForReply, userId: USER, uiTimeoutMs })
+        const specialist = ownerFollowupRoles[1]
+        await control.command(
+          'clickWhenEnabled',
+          `[data-testid="stand-in-overview-role-${specialist.id}"]`
+        )
+        await openStandInSettings(control)
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-advanced-open"]')
+        const manualReview = '[data-testid="stand-in-manual-tool-review"]'
+        await control.command('clickWhenEnabled', `${manualReview}[aria-checked="false"]`)
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-save"]')
+        await control.command('waitFor', '[data-testid="stand-in-saved"]')
+        assert.deepEqual(
+          (await fixtureAssistantRequest(cloud, assistantOwnerToken, { roleId: specialist.id }))
+            .taskPermissions,
+          { permissionMode: 'read-only', commandApproval: 'manual' }
+        )
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-close"]')
+        await control.command('waitFor', '[data-testid="stand-in-profile-panel"]', {
+          visible: false,
+        })
+        await ownerFollowup.verify({
+          control,
+          rpc,
+          send,
+          waitForReply,
+          userId: USER,
+          uiTimeoutMs,
+          modelResponseTimeoutMs,
+        })
+        await grantMultiRepoRoleWritePermission(
+          cloud,
+          assistantOwnerToken,
+          before.executionDeviceId
+        )
+        await multiRepo.verify({
+          control,
+          primarySelector: PRIMARY,
+          editorSelector: EDITOR,
+          uiTimeoutMs,
+          rpc,
+          send,
+          waitForReply,
+        })
       } finally {
         rework.close()
         for (const { response } of waitingModels.values()) {

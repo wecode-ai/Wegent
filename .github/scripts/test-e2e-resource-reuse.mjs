@@ -253,6 +253,9 @@ test("Platform E2E preparation overlaps builds and consumes successful same-run 
   );
   assert.equal(parsed.status, 0, parsed.stderr);
   const jobs = JSON.parse(parsed.stdout);
+  const web = jobs["e2e-tests"];
+  assert(web.needs.includes("build-executor-e2e-runtime"));
+  assert(jobs["platform-e2e-summary"].needs.includes("build-executor-e2e-runtime"));
   const executor = jobs["executor-e2e-tests"];
   const rows = executor.strategy.matrix.include;
   const deviceRows = rows.filter((row) => row.suite === "device");
@@ -276,8 +279,13 @@ test("Platform E2E preparation overlaps builds and consumes successful same-run 
     "Verify retired artifact revision against real MySQL",
     "Run Responses device cancellation E2E",
     "Run cloud model gateway Goal recovery E2E",
+    "Run Codex task token refresh E2E",
   ]) {
-    const condition = executor.steps.find((step) => step.name === name).if;
+    const index = executor.steps.findIndex((step) => step.name === name);
+    const condition = executor.steps[index].if;
+    assert(index < executor.steps.findIndex(
+      (step) => step.name === "Restart Backend for stalled Chat SSE regression",
+    ), name);
     assert.equal(
       rows.filter((matrix) => runInNewContext(condition, { matrix })).length,
       1,
@@ -602,13 +610,21 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
   assert.equal(parsed.status, 0, parsed.stderr);
   const job = JSON.parse(parsed.stdout);
   assert.equal(job["runs-on"], "macos-15");
+  const indexing = job.steps.find((step) => step.run?.includes("mdutil"));
+  assert.equal(indexing.run, "sudo -n /usr/bin/mdutil -d / /System/Volumes/Data");
+  assert.equal(
+    indexing.if,
+    "runner.environment == 'github-hosted' && needs.changes.outputs.wework_desktop_renderer_profile == 'true'",
+  );
+  const checkout = job.steps.findIndex((step) => step.uses?.startsWith("actions/checkout@"));
+  assert(job.steps.indexOf(indexing) < checkout);
   const describe = job.steps.find(
     (step) => step.name === "Describe verified native macOS runtimes",
   );
   assert(describe);
   assert.equal(
     job.env.MACOS_COMPLETE_BUILD,
-    "${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:all')) }}",
+    "${{ !inputs.macos_codex_native_catalog_only && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:all')) }}",
   );
   const build = job.steps.find(
     (step) => step.uses === "./.github/actions/build-wework-macos-e2e",
@@ -623,7 +639,11 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
     rendererGate.if,
     "needs.changes.outputs.wework_desktop_renderer_profile == 'true'",
   );
-  assert.equal(rendererGate.run, "node wework/scripts/profile-renderer.mjs --check");
+  assert.equal(rendererGate.env.RUNNER_PROCESS_DIAGNOSTICS, "1");
+  assert.equal(
+    rendererGate.run,
+    "node .github/scripts/run-with-resource-logging.mjs node wework/scripts/profile-renderer.mjs --check",
+  );
   assert.equal(rendererGate["continue-on-error"], undefined);
   assert(job.steps.indexOf(build) < job.steps.indexOf(rendererGate));
   const executorGate = job.steps.find(
@@ -640,34 +660,11 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
   );
   assert.equal(executorGate["continue-on-error"], undefined);
   assert(job.steps.indexOf(rendererGate) < job.steps.indexOf(executorGate));
-  const threadTiming = job.steps.find(
-    (step) =>
-      step.name === "Capture renderer thread timing after performance failure",
-  );
-  assert(threadTiming);
   assert.equal(
-    threadTiming.if,
-    "failure() && steps.renderer-profile.outcome == 'failure'",
+    job.steps.filter((step) => step.run?.includes("profile-renderer.mjs")).length,
+    2,
+    "Failure evidence should come from the original performance runs",
   );
-  assert.equal(threadTiming["continue-on-error"], true);
-  assert.equal(
-    threadTiming.env.WEWORK_E2E_RESULT_ROOT,
-    "${{ runner.temp }}/wework-renderer-capture",
-  );
-  assert.equal(
-    threadTiming.run,
-    "node wework/scripts/profile-renderer.mjs --capture --thread-timing",
-  );
-  assert(job.steps.indexOf(rendererGate) < job.steps.indexOf(threadTiming));
-  const uploadThreadTiming = job.steps.find(
-    (step) => step.name === "Upload renderer thread timing",
-  );
-  assert.equal(uploadThreadTiming.if, threadTiming.if);
-  assert(job.steps.indexOf(threadTiming) < job.steps.indexOf(uploadThreadTiming));
-  assert.deepEqual(uploadThreadTiming.with.path.trim().split("\n"), [
-    "${{ runner.temp }}/wework-renderer-capture/*/renderer-performance-timing.json",
-    "${{ runner.temp }}/wework-renderer-capture/*/executor-pending.sample.txt",
-  ]);
   const diagnostics = job.steps.find(
     (step) => step.name === "Upload macOS Inspector failure evidence before cleanup",
   );
@@ -915,7 +912,7 @@ test("Windows desktop shards consume packaged dependencies without reinstalling 
   );
 });
 
-test("platform sharding uses eight runners and preserves every provider shard", () => {
+test("eight platform runners execute every browser and provider shard once", () => {
   const result = spawnSync(
     "ruby",
     [
@@ -930,15 +927,22 @@ test("platform sharding uses eight runners and preserves every provider shard", 
   assert.equal(result.status, 0, result.stderr);
   const { matrix, services, options, steps } = JSON.parse(result.stdout);
   assert.deepEqual(Object.keys(matrix), ["include"]);
-  assert.deepEqual(
-    matrix.include.map((row) => row.shardIndex).sort(),
-    [1, 2, 3, 4, 5, 6, 7, 8],
-  );
-  assert.deepEqual(
-    matrix.include.map((row) => row.providerShardIndex).sort(),
-    [1, 2, 3, 4, 5, 6, 7, 8],
-  );
+  for (const key of ["shardIndex", "browserShardIndex", "providerShardIndex"]) {
+    assert.deepEqual(
+      matrix.include.map((row) => row[key]).sort(),
+      [1, 2, 3, 4, 5, 6, 7, 8],
+      key,
+    );
+  }
   assert(matrix.include.every((row) => row.shardTotal === 8));
+  const contracts = steps.filter((step) => /^Verify .*MySQL/.test(step.name));
+  assert.equal(contracts.length, 6);
+  for (const step of contracts) {
+    const assigned = matrix.include.filter((matrix) =>
+      runInNewContext(step.if, { matrix }),
+    );
+    assert.equal(assigned.length, 1, step.name);
+  }
   assert.deepEqual(
     matrix.include
       .filter((row) => row.dingtalkOAuth)
@@ -1211,11 +1215,11 @@ for (const [segments, failFirst] of [
         .map((line) => line.slice(10))
         .join("\n");
       const log = join(root, "segments");
-      const executable = join(root, "xvfb-run");
+      const executable = join(root, "node");
       writeFileSync(
         executable,
         `#!/bin/bash
-printf '%s\\n' "\${@: -1}" >> "$SEGMENT_LOG"
+printf 'node %s\\n' "$*" >> "$SEGMENT_LOG"
 if [[ "$FAIL_FIRST" == true && "\${@: -1}" == plugin-lifecycle ]]; then exit 37; fi
 `,
       );
@@ -1227,7 +1231,7 @@ if [[ "$FAIL_FIRST" == true && "\${@: -1}" == plugin-lifecycle ]]; then exit 37;
           PATH: `${root}:${process.env.PATH}`,
           SEGMENT_LOG: log,
           FAIL_FIRST: String(failFirst),
-          CODEX_BIN: executable,
+          WEWORK_E2E_CODEX_BIN: executable,
           WEWORK_E2E_APP_BIN: executable,
           WEWORK_E2E_EXECUTOR_BIN: executable,
           WEWORK_E2E_BACKEND_RS_BIN: executable,
@@ -1236,9 +1240,13 @@ if [[ "$FAIL_FIRST" == true && "\${@: -1}" == plugin-lifecycle ]]; then exit 37;
         },
       });
       assert.equal(result.status, failFirst ? 37 : 0, result.stderr);
+      const runner = JSON.parse(readFileSync("wework/package.json", "utf8"))
+        .scripts["e2e:desktop:plugins"];
       assert.deepEqual(
         readFileSync(log, "utf8").trim().split("\n"),
-        segments ? segments.split(",") : ["e2e:desktop:plugins"],
+        segments
+          ? segments.split(",").map((segment) => runner + " --segment " + segment)
+          : [runner],
       );
     } finally {
       rmSync(root, { recursive: true, force: true });

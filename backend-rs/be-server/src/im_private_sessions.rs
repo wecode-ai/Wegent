@@ -76,6 +76,11 @@ struct StoredSession {
     state: String,
     #[serde(default)]
     active_task_id: Option<i64>,
+    #[allow(
+        dead_code,
+        reason = "the current stored chat continuation does not change the route's public schema"
+    )]
+    chat_task_id: Option<i64>,
     // `from_dict` rewrites these four keys through `_parse_datetime`; a
     // non-empty string must be a parseable ISO 8601 datetime or the session is
     // dropped. They are read as opaque JSON so an absent key or a non-string
@@ -442,21 +447,9 @@ mod tests {
         assert!(decode_json(&[0xff, 0xfe]).is_none());
     }
 
-    /// Deferred APIs retain Python ownership and registered Rust implementations.
     #[test]
-    fn deferred_route_keeps_python_ownership_and_handler_registration() {
+    fn handler_is_registered() {
         const PATH: &str = "/api/im/private-sessions";
-        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let config = crate::hybrid::load_routes_config(&file).unwrap();
-        assert!(
-            !config
-                .routes
-                .iter()
-                .any(|rule| rule.path == PATH && rule.methods.iter().any(|method| method == "GET")),
-            "GET {PATH} must remain on Python"
-        );
-        let table = crate::RouteTable::compile(config).unwrap();
-        assert!(!table.matches(&http::Method::GET, PATH));
 
         // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
         const GET: u16 = 1 << 1;

@@ -24,6 +24,10 @@ import {
 } from '../modules/stand-in-instance-flows.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
+import {
+  collectProtocolEvents,
+  createDevtoolsClient,
+} from '../../../scripts/ai-verify-devtools.mjs'
 
 const legacyPrompt = 'Keep the local assistant instructions'
 const conversationPrompt = 'VERIFY_LOCAL_EXECUTION_AFTER_ASSISTANT_MIGRATION'
@@ -36,8 +40,9 @@ const referenceReadCall = 'read-assistant-reference'
 const primaryTask = 'stand-in-chat-1-primary'
 const composer = '[data-testid="collaboration-exp-assistant-input"]'
 
-export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
+export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTimeoutMs }) {
   let cloud
+  let localDeviceId
   const rpc = (control, method, params) => requestExecutor(control, method, params, uiTimeoutMs)
   const readCloudAssistant = async () =>
     (
@@ -70,6 +75,10 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         )
         events = [assistantMessage(modelReply)]
       } else if (input.includes(conversationPrompt)) {
+        const targets = modelApplicationContextText(body, 'selectedExecutionTargets')
+        assert.deepEqual(JSON.parse(targets.trim().split('\n').at(-1)), [
+          { kind: 'device', deviceId: localDeviceId },
+        ])
         assert.ok(
           !modelApplicationContextText(body, 'referencedConversations').includes(referenceEvidence),
           'The reference context unexpectedly contained source history'
@@ -89,6 +98,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     },
     async verify(control) {
       const { deviceId } = JSON.parse(await control.command('getLocalExecutorStatus', 'body'))
+      localDeviceId = deviceId
       const before = await readStandInBinding(control, uiTimeoutMs)
       assert.equal(before.status, 'unbound', 'The fixture should have no instance binding')
       assert.equal(
@@ -200,6 +210,19 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         '[data-testid="collaboration-exp-assistant-composer"] [data-testid^="conversation-chip-"]',
         { text: referenceSource, timeoutMs: 3000 }
       )
+      await control.command('pasteText', composer, { value: ' @' })
+      const deviceOption = `[data-testid="mention-execution-${deviceId}"]`
+      await control.command('clickWhenEnabled', '[data-testid="mention-execution-devices"]', {
+        timeoutMs: 3000,
+      })
+      await control.command('clickWhenEnabled', deviceOption, { timeoutMs: 8000 })
+      await control.command('clickWhenEnabled', '[data-testid="mention-execution-use-device"]', {
+        timeoutMs: 3000,
+      })
+      await control.command('waitFor', `${composer} [data-composer-reference-kind="device"]`, {
+        visible: true,
+        timeoutMs: 3000,
+      })
       await control.command(
         'clickWhenEnabled',
         '[data-testid="collaboration-exp-assistant-send"]',
@@ -337,6 +360,59 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       await control.command('waitFor', '[data-testid="stand-in-project-catalog-retry"]', {
         timeoutMs: uiTimeoutMs,
       })
+      await control.command('waitFor', '[data-testid="stand-in-route-error"]', {
+        text: '目标电脑未允许远程访问',
+        timeoutMs: uiTimeoutMs,
+      })
+      const devtools = await createDevtoolsClient(resultDir, uiTimeoutMs)
+      const target = (await devtools({ action: 'targets' })).find(
+        item => item.type === 'window' && new URL(item.url).pathname === '/wework/app/stand-in'
+      )?.id
+      assert.ok(target, 'The assistant renderer must be available to observe the retry')
+      try {
+        await devtools({ action: 'command', target, method: 'Network.enable' })
+        const { cursor } = await collectProtocolEvents(devtools, target)
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="stand-in-project-catalog-retry"]',
+          {
+            timeoutMs: uiTimeoutMs,
+          }
+        )
+        await until(
+          () => collectProtocolEvents(devtools, target, cursor),
+          ({ events }) => {
+            const requested = new Set()
+            const responded = new Set()
+            for (const { method, params } of events) {
+              if (
+                method === 'Network.requestWillBeSent' &&
+                params.request.method === 'GET' &&
+                new URL(params.request.url).pathname === '/api/v1/personal-assistant'
+              ) {
+                requested.add(params.requestId)
+              } else if (
+                method === 'Network.responseReceived' &&
+                requested.has(params.requestId) &&
+                params.response.status === 200
+              ) {
+                responded.add(params.requestId)
+              } else if (method === 'Network.loadingFinished' && responded.has(params.requestId)) {
+                return true
+              }
+            }
+            return false
+          },
+          'Retry must complete a fresh cloud assistant read',
+          uiTimeoutMs
+        )
+      } finally {
+        await devtools({ action: 'detach', target })
+      }
+      await control.command('waitFor', '[data-testid="stand-in-route-error"]', {
+        text: '目标电脑未允许远程访问',
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('waitFor', '[data-testid="stand-in-instance-recovery"]', {
         text: '已有对话和连接范围留在原设备',
         timeoutMs: uiTimeoutMs,
@@ -351,9 +427,11 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         '0',
         'The inaccessible executor must not expose a conversation'
       )
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-open-device-management"]')
       const localChoice = '[data-testid="stand-in-instance-bind-1-' + deviceId + '"]'
       await control.command('clickWhenEnabled', localChoice, { timeoutMs: uiTimeoutMs })
       await assertStandInAccountDevice(1, deviceId, uiTimeoutMs, cloud)
+      await control.command('navigate', 'body', { value: '/stand-in' })
       await control.command('waitFor', peerConversation, { visible: true, timeoutMs: uiTimeoutMs })
       await control.command('waitFor', peerConversation, {
         text: modelReply,

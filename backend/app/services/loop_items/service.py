@@ -12,7 +12,7 @@ import logging
 import tempfile
 import uuid
 from datetime import datetime, timezone
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Callable
 
 from fastapi import HTTPException, status
 from sqlalchemy import (
@@ -47,6 +47,7 @@ from app.models.delivery import (
     loop_node_non_nullable_attributes,
 )
 from app.models.kind import Kind
+from app.models.loop_item_execution import LoopItemExecution
 from app.models.project_chat_message import ProjectChatMessage
 from app.models.task import TaskResource
 from app.models.user import User
@@ -104,6 +105,7 @@ from app.services.loop_item_unread import (
 from app.services.loop_items.access import (
     can_view_item,
     default_issue_security,
+    invited_project_issue_filter,
     issue_participation_filter,
     item_security,
     related_item_filter,
@@ -117,7 +119,10 @@ from app.services.loop_items.ordering import (
     position_siblings,
     sibling_items,
 )
-from app.services.loop_items.participation import participating_item_filter
+from app.services.loop_items.participation import (
+    invited_issue_summary,
+    participating_item_filter,
+)
 from app.services.loop_items.read_context import LoopItemReadContext
 from app.services.loop_items.task_bindings import (
     active_task_binding_query,
@@ -125,6 +130,7 @@ from app.services.loop_items.task_bindings import (
     uncovered_binding_cancellation_targets,
 )
 from app.services.project_automation_domain import (
+    require_creation_assignment,
     runnable_wegent_team,
     status_automation_target,
 )
@@ -186,6 +192,7 @@ def _task_binding_metadata(
             if key
             in {
                 "runtime",
+                "providerInstanceId",
                 "threadId",
                 "workspacePath",
                 "workspaceKind",
@@ -288,10 +295,7 @@ class LoopItemService:
             **item.__dict__,
             "created_at": database_datetime_as_utc(db, item.created_at),
             "updated_at": database_datetime_as_utc(db, item.updated_at),
-            "invited_only": any(
-                source.get("kind") == "issue_invitation"
-                for source in (access.sources if access else ())
-            ),
+            "invited_only": bool(access and access.invited_only),
             "can_view_detail": can_view_detail,
             "can_edit": permissions.edit_content,
             "security_level": (
@@ -379,8 +383,13 @@ class LoopItemService:
         values["execution_error"] = (
             execution.error_message or None if execution else None
         )
-        values["can_approve"] = self._can_approve_run(
-            db, item=item, execution=execution, user_id=user_id, agents=context.agents
+        values["can_approve"] = can_view_detail and self._can_approve_run(
+            db,
+            item=item,
+            execution=execution,
+            user_id=user_id,
+            agents=context.agents,
+            check_live_group=read_context is None,
         )
         values["approval"] = self._approval_view(execution)
         values["human_task_binding"] = context.human_bindings.get(item.id)
@@ -549,8 +558,11 @@ class LoopItemService:
         *,
         include_deleted: bool = False,
         for_update: bool = False,
+        project_id: str | None = None,
     ) -> LoopItem:
         query = db.query(LoopItem).filter(LoopItem.id == item_id)
+        if project_id is not None:
+            query = query.filter(LoopItem.cloud_project_id == project_id)
         if not include_deleted:
             query = query.filter(loop_datetime_is_unset(LoopItem.deleted_at))
         if for_update:
@@ -567,8 +579,9 @@ class LoopItemService:
         user_id: int,
         *,
         action: IssueAction | None = None,
+        access: CloudProjectAccess | None = None,
     ) -> CloudProjectAccess:
-        access = require_item_access(db, item, user_id)
+        access = access or require_item_access(db, item, user_id)
         can_view_detail, _ = self._item_permissions(db, access, item, user_id)
         if not can_view_detail:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "TODO not found")
@@ -599,10 +612,13 @@ class LoopItemService:
             if item.cloud_project_id
             else None
         )
-        if project is not None and project.task_provider != "local":
-            require_cloud_project_role(
-                db, item.cloud_project_id, collaborator_user_id, BaseRole.Viewer
+        if project is not None and project.task_provider in {"github", "gitlab"}:
+            from app.services.loop_items.external_provider import (
+                external_loop_item_provider,
             )
+
+            if external_loop_item_provider._item_number(project, item.id) is None:
+                raise HTTPException(404, "TODO not found")
         collaborator = (
             db.query(LoopItemCollaborator)
             .filter(
@@ -622,6 +638,11 @@ class LoopItemService:
             db.add(collaborator)
         promoted = (
             not item.cloud_project_id and collaborator.source == "team_invitation"
+        ) or (
+            project is not None
+            and project.task_provider != "local"
+            and source == "manual"
+            and collaborator.source != "manual"
         )
         if promoted:
             collaborator.source = source
@@ -629,7 +650,7 @@ class LoopItemService:
             item.version += 1
             item.updated_at = self._now()
         if (
-            created
+            (created or (promoted and project is not None))
             and source == "manual"
             and collaborator_user_id
             not in (
@@ -651,16 +672,109 @@ class LoopItemService:
                     else PersonalIssueInvitationTarget(item.id, item.title)
                 ),
             )
-        if (created or promoted) and commit:
+        # The provider index may have been restored even for an existing invitation.
+        if commit:
             db.commit()
             db.refresh(collaborator)
         return collaborator
 
+    @staticmethod
+    def _index_snapshot(item: LoopItem | None) -> tuple[object, ...] | None:
+        if item is None:
+            return None
+        return (
+            item.title,
+            item.status,
+            item.priority,
+            item.completed_at,
+            item.deleted_at,
+        )
+
+    def _participant_issue(
+        self,
+        db: Session,
+        item_id: str,
+        user_id: int,
+        project_id: str | None,
+        *,
+        edit: bool,
+    ) -> LoopItem | None:
+        from app.services.loop_items.external_provider import (
+            external_loop_item_provider,
+        )
+
+        resolved = external_loop_item_provider.find_project(db, item_id)
+        if resolved:
+            project, number = resolved
+            if item_id != f"{project.project_key}-{number}" or (
+                project_id is not None and str(project.id) != str(project_id)
+            ):
+                raise HTTPException(404, "TODO not found")
+            # Avoid holding a row lock across the provider request.
+            item = db.get(LoopItem, item_id)
+            snapshot = self._index_snapshot(item)
+            detail = external_loop_item_provider.participant_detail(
+                db, project, number, user_id
+            )
+            if edit and not detail["can_edit"]:
+                raise HTTPException(403, "Insufficient permission")
+            if edit:
+                if item is None:
+                    # Serialize first invitations before taking a missing-row gap lock.
+                    db.get(CloudProject, project.id, with_for_update=True)
+                item = db.get(
+                    LoopItem, item_id, with_for_update=True, populate_existing=True
+                )
+            unchanged = snapshot == self._index_snapshot(item)
+            if item is not None and item.cloud_project_id != project.id:
+                raise HTTPException(404, "TODO not found")
+            if item is not None and not loop_datetime_value_is_unset(item.deleted_at):
+                if not (item.metadata_json or {}).get("external_index"):
+                    raise HTTPException(404, "TODO not found")
+                if not edit:
+                    return None
+                if detail["invited_only"] or not unchanged:
+                    raise HTTPException(404, "TODO not found")
+                item.deleted_at = None
+                external_loop_item_provider.clear_index_assignment(item)
+                item.assignee_user_id = detail["assignee_user_id"] or 0
+            if edit and item is not None and unchanged:
+                item.title = detail["title"]
+                item.status = detail["status"]
+                item.priority = detail["priority"]
+                item.completed_at = external_loop_item_provider._completion_time(
+                    detail, item.status
+                )
+            if edit and detail["invited_only"]:
+                invitation = (
+                    db.query(LoopItemCollaborator.id)
+                    .filter_by(loop_item_id=item_id, user_id=user_id, source="manual")
+                    .with_for_update()
+                    .first()
+                )
+                if item is None or invitation is None:
+                    raise HTTPException(404, "TODO not found")
+            if edit and item is None:
+                item = external_loop_item_provider.shadow_row(detail)
+                db.add(item)
+                db.flush()
+            return item
+        item = self._get_item_row(db, item_id, project_id=project_id, for_update=edit)
+        self._require_issue_access(
+            db,
+            item,
+            user_id,
+            allow_no_project=True,
+            action=IssueAction.EDIT_CONTENT if edit else None,
+        )
+        return item
+
     def list_collaborators(
-        self, db: Session, item_id: str, user_id: int
+        self, db: Session, item_id: str, user_id: int, *, project_id: str | None = None
     ) -> list[dict[str, object]]:
-        item = self._get_item_row(db, item_id)
-        self._require_issue_access(db, item, user_id, allow_no_project=True)
+        item = self._participant_issue(db, item_id, user_id, project_id, edit=False)
+        if item is None:
+            return []
         rows = (
             db.query(LoopItemCollaborator, User)
             .join(User, User.id == LoopItemCollaborator.user_id)
@@ -681,22 +795,30 @@ class LoopItemService:
         ]
 
     def add_collaborator(
-        self, db: Session, item_id: str, collaborator_user_id: int, user_id: int
+        self,
+        db: Session,
+        item_id: str,
+        collaborator_user_id: int,
+        user_id: int,
+        *,
+        project_id: str | None = None,
     ) -> dict[str, object]:
-        item = self._get_item_row(db, item_id, for_update=True)
-        self._require_issue_access(
-            db, item, user_id, allow_no_project=True, action=IssueAction.EDIT_CONTENT
-        )
+        item = self._participant_issue(db, item_id, user_id, project_id, edit=True)
+        assert item is not None
         if not item.cloud_project_id and item.created_by_user_id != user_id:
             raise HTTPException(
                 status.HTTP_403_FORBIDDEN, "Only the creator can manage invitations"
             )
-        self.ensure_collaborator(db, item, collaborator_user_id, user_id, "manual")
-        return next(
-            row
-            for row in self.list_collaborators(db, item_id, user_id)
-            if row["user_id"] == collaborator_user_id
+        project_issue = bool(item.cloud_project_id)
+        collaborator = self.ensure_collaborator(
+            db, item, collaborator_user_id, user_id, "manual"
         )
+        recipient = db.get(User, collaborator_user_id)
+        return {
+            **collaborator.__dict__,
+            "user_name": recipient.user_name,
+            "email": recipient.email if project_issue else None,
+        }
 
     @trace_sync("loop_items.create", tracer_name="backend")
     def create(
@@ -711,6 +833,7 @@ class LoopItemService:
         instruction: str | None = None,
         assign_creator_if_unassigned: bool = True,
         apply_project_workflow: bool = True,
+        before_insert: Callable[[CloudProject], None] | None = None,
     ) -> LoopItem:
         self._require_internal_task_project(
             db,
@@ -718,6 +841,65 @@ class LoopItemService:
             user_id,
             BaseRole.Developer,
         )
+        return self._create(
+            db,
+            cloud_project_id,
+            user_id,
+            values,
+            commit=commit,
+            automation_context=automation_context,
+            instruction=instruction,
+            assign_creator_if_unassigned=assign_creator_if_unassigned,
+            apply_project_workflow=apply_project_workflow,
+            before_insert=before_insert,
+        )
+
+    def create_feedback(
+        self,
+        db: Session,
+        project: CloudProject,
+        user_id: int,
+        title: str,
+        description: str,
+        report_id: str,
+        *,
+        can_edit: bool,
+    ) -> LoopItem:
+        if str(project.id) != settings.WEWORK_FEEDBACK_PROJECT_ID.strip():
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid feedback project")
+        self._require_local_task_provider(project)
+        # A report grants no assignment, workflow or project privileges.
+        item = self._create(
+            db,
+            project.id,
+            user_id,
+            LoopItemCreate(
+                title=title, description=description, tags=["feedback", "wework"]
+            ),
+            commit=False,
+            assign_creator_if_unassigned=can_edit,
+            apply_project_workflow=can_edit,
+            notify_creator=can_edit,
+        )
+        item.metadata_json = {**item.metadata_json, "feedback_report_id": report_id}
+        db.commit()
+        return item
+
+    def _create(
+        self,
+        db: Session,
+        cloud_project_id: int,
+        user_id: int,
+        values: LoopItemCreate,
+        *,
+        commit: bool = True,
+        automation_context: dict[str, Any] | None = None,
+        instruction: str | None = None,
+        assign_creator_if_unassigned: bool = True,
+        apply_project_workflow: bool = True,
+        notify_creator: bool = True,
+        before_insert: Callable[[CloudProject], None] | None = None,
+    ) -> LoopItem:
         parent = None
         if values.parent_id is not None:
             parent = self._require_parent(db, values.parent_id, cloud_project_id)
@@ -748,10 +930,15 @@ class LoopItemService:
                         status.HTTP_409_CONFLICT, "Created TODO has been archived"
                     )
                 return existing
+        # Select under the project lock and only for a new Issue. Replays
+        # cannot acquire a rule or grant created after the original insert.
+        if before_insert is not None:
+            before_insert(project)
         sequence = project.next_item_number
         project.next_item_number += 1
         payload = values.model_dump(
             exclude={
+                "assignment_pending",
                 "notify_assignee",
                 "runner_selection",
                 "personal_task",
@@ -1092,7 +1279,6 @@ class LoopItemService:
         from app.services.notification_target import board_notification_target
         from app.services.wework_notifications import notify_issue_participation
 
-        target = board_notification_target(db, project, item)
         assignee_notified = self._notify_updated_assignee(
             db,
             item=item,
@@ -1101,15 +1287,17 @@ class LoopItemService:
             previous_user_id=None,
             notify=values.notify_assignee,
         )
-        if not assignee_notified or item.assignee_user_id != user_id:
+        if notify_creator and (
+            not assignee_notified or item.assignee_user_id != user_id
+        ):
+            target = board_notification_target(db, project, item)
             notify_issue_participation(
                 db, user_id=user_id, actor_user_id=user_id, target=target, created=True
             )
+        db.flush()
         if commit:
             db.commit()
             db.refresh(item)
-        else:
-            db.flush()
         return item
 
     def list(
@@ -1429,10 +1617,9 @@ class LoopItemService:
         item.metadata_json = metadata
         if badges_changed:
             item.version += 1
+        db.flush()
         if commit:
             db.commit()
-        else:
-            db.flush()
         db.refresh(comment)
         if commit and badges_changed:
             from app.services.loop_item_events import publish_loop_item_changed
@@ -2025,8 +2212,8 @@ class LoopItemService:
             values.due_at if "due_at" in values.model_fields_set else item.due_at
         )
         if (
-            effective_start_at is not None
-            and effective_due_at is not None
+            not loop_datetime_value_is_unset(effective_start_at)
+            and not loop_datetime_value_is_unset(effective_due_at)
             and normalize_schedule_datetime(effective_start_at)
             > normalize_schedule_datetime(effective_due_at)
         ):
@@ -2249,7 +2436,7 @@ class LoopItemService:
                         updates=updates,
                         automation_context=automation_context,
                     )
-                cancelled_runs = self._sync_execution_for_assignment(
+                cancelled_runs, _ = self._sync_execution_for_assignment(
                     db,
                     item=item,
                     user_id=user_id,
@@ -2353,10 +2540,9 @@ class LoopItemService:
                 actor_user_id=user_id,
                 automation_run_id=(automation_context or {}).get("run_id"),
             )
+        db.flush()
         if commit:
             db.commit()
-        else:
-            db.flush()
         db.refresh(item)
         if cancelled_runs:
             from app.services.loop_item_executions.cancellation import (
@@ -2681,7 +2867,7 @@ class LoopItemService:
         user_id: int,
         activity_sequence: int | None = None,
         observed_content_revision: int | None = None,
-    ) -> LoopItem:
+    ) -> tuple[LoopItem, int]:
         item = self.get(db, item_id, user_id)
         mark_loop_item_read(
             db,
@@ -2694,15 +2880,18 @@ class LoopItemService:
 
         db.expire(item)
         db.refresh(item)
+        notifications_marked_read = 0
         if not is_unread(item.metadata_json, user_id) and (
             observed_content_revision is None
             or observed_content_revision >= content_revision(item.metadata_json)
         ):
-            mark_issue_notifications_read(db, item_id=item.id, user_id=user_id)
+            notifications_marked_read = mark_issue_notifications_read(
+                db, item_id=item.id, user_id=user_id
+            )
         db.commit()
         db.expire(item)
         db.refresh(item)
-        return item
+        return item, notifications_marked_read
 
     def _notify_updated_assignee(
         self,
@@ -2770,7 +2959,9 @@ class LoopItemService:
         values: LoopItemAssign,
         automation_context: dict[str, Any] | None = None,
         instruction: str | None = None,
+        on_agent_enqueued: Callable[[Session], None] | None = None,
         assignment_comment_id: str | None = None,
+        creation_snapshot: dict[str, Any] | None = None,
         commit: bool = True,
     ) -> LoopItem:
         """Assign a task to an active person, project robot, or Wegent Team.
@@ -2810,12 +3001,18 @@ class LoopItemService:
                 issue_creator_user_id=item.created_by_user_id,
                 user_id=user_id,
             )
+        if creation_snapshot is not None:
+            require_creation_assignment(item, creation_snapshot)
         if item.version != values.version:
-            raise self._issue_version_conflict()
+            if creation_snapshot is None:
+                raise self._issue_version_conflict()
+            # Group assignment delegates to update(), which checks this version.
+            values = values.model_copy(update={"version": item.version})
         previous_assignee_user_id = item.assignee_user_id
         automation_run_requested = bool((automation_context or {}).get("run_id"))
         metadata = dict(item.metadata_json or {})
         assignment_created = False
+        agent_enqueued = False
         if values.assignee_type == "agent":
             agent = db.get(ProjectChatAgent, values.assignee_id)
             if (
@@ -2895,7 +3092,7 @@ class LoopItemService:
                         exclude_none=True
                     ),
                 }
-            cancelled_runs = (
+            cancelled_runs, agent_enqueued = (
                 self._sync_execution_for_assignment(
                     db,
                     item=item,
@@ -2910,7 +3107,7 @@ class LoopItemService:
                     cancel_existing=False,
                 )
                 if assignment_created or automation_run_requested
-                else []
+                else ([], False)
             )
         elif values.assignee_type == "user":
             try:
@@ -2954,7 +3151,7 @@ class LoopItemService:
                 automation_context=automation_context,
                 redeliver=values.redeliver,
             )
-            cancelled_runs = (
+            cancelled_runs, _ = (
                 self._sync_execution_for_assignment(
                     db,
                     item=item,
@@ -2969,7 +3166,7 @@ class LoopItemService:
                     cancel_existing=False,
                 )
                 if assignment_created
-                else []
+                else ([], False)
             )
         elif values.assignee_type == "team":
             try:
@@ -3018,7 +3215,7 @@ class LoopItemService:
                 updates=assignee_updates,
                 automation_context=automation_context,
             )
-            cancelled_runs = (
+            cancelled_runs, _ = (
                 self._sync_execution_for_assignment(
                     db,
                     item=item,
@@ -3033,7 +3230,7 @@ class LoopItemService:
                     cancel_existing=False,
                 )
                 if assignment_created or automation_run_requested
-                else []
+                else ([], False)
             )
         elif values.assignee_type == "group":
             return self.update(
@@ -3110,6 +3307,7 @@ class LoopItemService:
             metadata,
             commit=commit and position_order is None,
             automation_run_id=(automation_context or {}).get("run_id"),
+            after_update=on_agent_enqueued if agent_enqueued else None,
             **assignee_updates,
         )
         if position_order is not None:
@@ -3146,14 +3344,7 @@ class LoopItemService:
     ) -> LoopItem:
         """Approve a pending robot run. Only the robot creator can approve."""
 
-        item = self.get(db, item_id, user_id)
-        self._require_bot_creator_scope(db, project_id, item, user_id)
-        execution = loop_item_execution_service.active_for_item(db, item_id=item.id)
-        if execution is None:
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                "Task is not assigned to a robot",
-            )
+        item, execution, agent = self._approval_scope(db, project_id, item_id, user_id)
         if item.version != values.version:
             raise HTTPException(status.HTTP_409_CONFLICT, "TODO changed")
         loop_item_execution_service.approve(
@@ -3164,12 +3355,7 @@ class LoopItemService:
         # change in one transaction; on a version race it rolls the approval
         # back instead of half-applying it.
         updated = self._versioned_metadata_update(db, item, values.version, metadata)
-        agent = (
-            db.get(ProjectChatAgent, item.assignee_agent_id)
-            if item.assignee_agent_id
-            else None
-        )
-        if agent is not None and agent.created_by_user_id:
+        if agent.created_by_user_id:
             wake_robot_creator(
                 user_id=agent.created_by_user_id,
                 project_id=str(project_id),
@@ -3188,14 +3374,7 @@ class LoopItemService:
     ) -> LoopItem:
         """Reject a pending robot run. Only the robot creator can reject."""
 
-        item = self.get(db, item_id, user_id)
-        self._require_bot_creator_scope(db, project_id, item, user_id)
-        execution = loop_item_execution_service.active_for_item(db, item_id=item.id)
-        if execution is None:
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                "Task is not assigned to a robot",
-            )
+        item, execution, agent = self._approval_scope(db, project_id, item_id, user_id)
         if item.version != values.version:
             raise HTTPException(status.HTTP_409_CONFLICT, "TODO changed")
         rejected_execution = loop_item_execution_service.reject(
@@ -3211,12 +3390,7 @@ class LoopItemService:
         loop_item_execution_service.push_linked_activity_after_commit(
             db, execution=rejected_execution
         )
-        agent = (
-            db.get(ProjectChatAgent, item.assignee_agent_id)
-            if item.assignee_agent_id
-            else None
-        )
-        if agent is not None and agent.created_by_user_id:
+        if agent.created_by_user_id:
             wake_robot_creator(
                 user_id=agent.created_by_user_id,
                 project_id=str(project_id),
@@ -3228,8 +3402,6 @@ class LoopItemService:
         self, db: Session, item_id: str, user_id: int, *, version: int | None = None
     ) -> LoopItem:
         """Remove an Issue and preserve the lifecycle of its project scope."""
-
-        from app.models.loop_item_execution import LoopItemExecution
 
         item = self._get_item_row(db, item_id, for_update=True)
         if not item.cloud_project_id:
@@ -3387,6 +3559,7 @@ class LoopItemService:
         for restored_item in restored_items:
             restored_item.deleted_at = None
             restored_item.version += 1
+        db.flush()
         db.commit()
         for restored_item in restored_items:
             db.refresh(restored_item)
@@ -3918,7 +4091,8 @@ class LoopItemService:
             if unlinked
             else collaboration_permission_service.filter(db, user_id).all()
         )
-        if not project_roles and not unlinked:
+        participating = not (assigned_only or created_only or unlinked)
+        if not project_roles and not unlinked and not participating:
             return [], None
         access_by_project = {
             project.id: CloudProjectAccess(project, ROLES_BY_PRIORITY[priority])
@@ -3928,6 +4102,9 @@ class LoopItemService:
             project_id: access.project
             for project_id, access in access_by_project.items()
         }
+        invitation = (
+            invited_project_issue_filter(user_id) if participating else literal(False)
+        )
         my_work_filters = [loop_datetime_is_unset(LoopItem.deleted_at)]
         if unlinked:
             my_work_filters.extend(
@@ -3944,12 +4121,12 @@ class LoopItemService:
                 ]
             )
         else:
-            my_work_filters.extend(
-                [
-                    LoopItem.cloud_project_id.in_(project_by_id),
-                    related_item_filter(user_id),
-                ]
-            )
+            visible = LoopItem.cloud_project_id.in_(
+                project_by_id
+            ) & related_item_filter(user_id)
+            if participating:
+                visible = or_(visible, invitation)
+            my_work_filters.append(visible)
         if created_only:
             my_work_filters.append(LoopItem.created_by_user_id == user_id)
         if assigned_only:
@@ -3985,6 +4162,7 @@ class LoopItemService:
                 activity.label("cursor_updated_at"),
                 rank.label("attention_rank"),
                 priority.label("attention_priority"),
+                invitation.label("explicit_invitation"),
             )
             .filter(*my_work_filters)
             .order_by(
@@ -4012,6 +4190,21 @@ class LoopItemService:
             if has_more
             else None
         )
+        # Keep guest summaries out of project-level projections and provider fan-out.
+        page_items = items
+        summary_ids = set()
+        for row in rows:
+            item = row[0]
+            if not item.cloud_project_id:
+                continue
+            access = access_by_project.get(item.cloud_project_id)
+            if access is None or (
+                row.explicit_invitation
+                and access.is_viewer
+                and access.project.task_provider in {"gitlab", "github"}
+            ):
+                summary_ids.add(item.id)
+        items = [item for item in page_items if item.id not in summary_ids]
         result: list[dict[str, object]] = []
         item_ids = [item.id for item in items]
         binding_rows = (
@@ -4166,7 +4359,10 @@ class LoopItemService:
                     }
                 )
 
-        for item in items:
+        for item in page_items:
+            if item.id in summary_ids:
+                result.append(invited_issue_summary(item))
+                continue
             execution = executions_by_item.get(item.id)
             metadata = (
                 item.metadata_json if isinstance(item.metadata_json, dict) else {}
@@ -4246,48 +4442,137 @@ class LoopItemService:
                 )
         return result, next_cursor
 
-    @staticmethod
+    @classmethod
     def _can_approve_run(
+        cls,
         db: Session,
         *,
         item: LoopItem,
-        execution: Any,
+        execution: LoopItemExecution | None,
         user_id: int,
         agents: dict[str, ProjectChatAgent] | None = None,
+        check_live_group: bool = False,
     ) -> bool:
         """Whether the current user is the assigned robot's creator and this
         run is waiting for their manual approval."""
 
-        if (
-            execution is None
-            or getattr(execution, "status", None) != "pending_approval"
-        ):
+        if execution is None or execution.status != "pending_approval":
             return False
-        if not item.assignee_agent_id:
+        try:
+            agent = cls._approval_agent(db, item, execution, agents)
+            if agent is None or agent.created_by_user_id != user_id:
+                return False
+            if check_live_group and not item.assignee_agent_id:
+                cls._require_live_group_leader(db, item, execution, agent)
+        except HTTPException:
             return False
-        agent = (
-            agents.get(item.assignee_agent_id)
-            if agents is not None
-            else db.get(ProjectChatAgent, item.assignee_agent_id)
-        )
-        return agent is not None and agent.created_by_user_id == user_id
+        return True
 
-    def _require_bot_creator_scope(
-        self, db: Session, project_id: int, item: LoopItem, user_id: int
+    @staticmethod
+    def _approval_agent(
+        db: Session,
+        item: LoopItem,
+        execution: LoopItemExecution | None,
+        agents: dict[str, ProjectChatAgent] | None = None,
+    ) -> ProjectChatAgent | None:
+        if (
+            execution is not None
+            and item.assignee_agent_id
+            and execution.runtime_origin_context.get("dispatch_kind")
+            == "collaboration_group"
+        ):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "Issue assignment has changed"
+            )
+        agent_id = item.assignee_agent_id or (execution.agent_id if execution else None)
+        if not agent_id:
+            return None
+        agent = (
+            agents.get(agent_id)
+            if agents is not None
+            else db.get(ProjectChatAgent, agent_id)
+        )
+        if agent is None or execution is None or item.assignee_agent_id:
+            return agent
+
+        from app.services.collaboration_group_execution import (
+            collaboration_group_agent_matches,
+            collaboration_group_snapshot_for_dispatch,
+        )
+        from app.services.issue_coordination import current_dispatch_id
+
+        snapshot = collaboration_group_snapshot_for_dispatch(
+            item=item, execution=execution
+        )
+        context = execution.runtime_origin_context
+        if (
+            context.get("dispatch_protocol_version") != 2
+            or context.get("dispatch_id") != current_dispatch_id(item)
+            or context.get("dispatch_task_id") != item.id
+            or context.get("dispatch_role") != "manager"
+            or context.get("manager_agent_id") != agent.id
+            or execution.loop_item_id != item.id
+            or execution.cloud_project_id != item.cloud_project_id
+            or agent.cloud_project_id != item.cloud_project_id
+            or agent.status != "active"
+            or not loop_datetime_value_is_unset(agent.deleted_at)
+            or not collaboration_group_agent_matches(snapshot.get("leader"), agent)
+        ):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "Issue assignment has changed"
+            )
+        return agent
+
+    @staticmethod
+    def _require_live_group_leader(
+        db: Session,
+        item: LoopItem,
+        execution: LoopItemExecution,
+        agent: ProjectChatAgent,
     ) -> None:
+        from app.services.collaboration_group_execution import (
+            collaboration_group_agent_matches,
+        )
+        from app.services.collaboration_permissions import (
+            collaboration_permission_service,
+        )
+
+        group_id = str(execution.runtime_origin_context["collaboration_group_id"])
+        group = collaboration_permission_service.require_project_group(
+            db, item.cloud_project_id, group_id
+        )
+        leader = ((group.json or {}).get("spec") or {}).get("leader")
+        if not collaboration_group_agent_matches(leader, agent):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "Collaboration group leader has changed"
+            )
+
+    def _approval_scope(
+        self, db: Session, project_id: int, item_id: str, user_id: int
+    ) -> tuple[LoopItem, LoopItemExecution, ProjectChatAgent]:
+        item = self._get_item_row(db, item_id, for_update=True)
         if item.cloud_project_id != str(project_id):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "TODO not found")
-        if not item.assignee_agent_id:
+        self._require_issue_access(db, item, user_id, allow_no_project=False)
+        execution = loop_item_execution_service.active_for_item(db, item_id=item.id)
+        if execution is None and not item.assignee_agent_id:
             raise HTTPException(
                 status.HTTP_409_CONFLICT, "Task is not assigned to a robot"
             )
-        agent = db.get(ProjectChatAgent, item.assignee_agent_id)
+        agent = self._approval_agent(db, item, execution)
         if agent is None or agent.created_by_user_id != user_id:
             raise HTTPException(
                 status.HTTP_403_FORBIDDEN,
                 "Only the robot creator can approve or reject this run",
             )
         require_cloud_project_role(db, project_id, user_id, BaseRole.Viewer)
+        if execution is None:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "Task is not assigned to a robot"
+            )
+        if not item.assignee_agent_id:
+            self._require_live_group_leader(db, item, execution, agent)
+        return item, execution, agent
 
     @staticmethod
     def record_assignment_change(
@@ -4377,8 +4662,8 @@ class LoopItemService:
         automation_context: dict[str, Any] | None = None,
         instruction: str | None = None,
         cancel_existing: bool = True,
-    ) -> list:
-        """Synchronize execution records for one assignment.
+    ) -> tuple[list, bool]:
+        """Return cancelled runs and whether a project agent was enqueued.
 
         Assignment creation passes ``cancel_existing=False`` because active
         assignments and their Runs are non-exclusive. Configuration refreshes
@@ -4410,7 +4695,7 @@ class LoopItemService:
             item.status == "completed"
             and status_automation_target(automation_context) != "completed"
         ):
-            return cancelled_runs
+            return cancelled_runs, False
         if target_type == "agent" and agent is not None:
             config = bot_config(agent)
             loop_item_execution_service.create_for_assignment(
@@ -4429,7 +4714,8 @@ class LoopItemService:
                 automation_context=automation_context,
                 instruction=instruction,
             )
-        elif target_type == "team" and team is not None:
+            return cancelled_runs, True
+        if target_type == "team" and team is not None:
             loop_item_execution_service.create_for_team_assignment(
                 db,
                 loop_item_id=item.id,
@@ -4439,7 +4725,7 @@ class LoopItemService:
                 priority=priority,
                 automation_context=automation_context,
             )
-        return cancelled_runs
+        return cancelled_runs, False
 
     def refresh_agent_execution_configuration(
         self,
@@ -4524,6 +4810,7 @@ class LoopItemService:
         *,
         commit: bool = True,
         automation_run_id: str | None = None,
+        after_update: Callable[[Session], None] | None = None,
         **updates: object,
     ) -> LoopItem:
         previous_status = item.status
@@ -4552,10 +4839,12 @@ class LoopItemService:
                 previous_status=previous_status,
                 automation_run_id=automation_run_id,
             )
+        # Terminal projection reloads the Issue, so persist assignment metadata first.
+        if after_update:
+            after_update(db)
+        db.flush()
         if commit:
             db.commit()
-        else:
-            db.flush()
         db.refresh(item)
         return item
 

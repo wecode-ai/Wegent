@@ -7,14 +7,17 @@ license.workspace = true
 description = "Request-scoped SQL handles and task routing contracts"
 
 [dependencies]
+bytes.workspace = true
+futures-util = { workspace = true, features = ["std"] }
 async-trait = { workspace = true }
+brz-ctx = { workspace = true, features = ["tokio"] }
 brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }
 chrono = { workspace = true, features = ["clock", "serde"] }
+tokio = { workspace = true, features = ["rt", "sync"] }
 tracing = { workspace = true }
 wegent-backend-config = { workspace = true }
 
 [dev-dependencies]
-futures-util = { workspace = true, features = ["std"] }
 wegent-http-compat = { workspace = true }
 wegent-backend-test-support = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }

@@ -75,7 +75,9 @@ export interface IssueDetailDraftOptions<TWorkflow = unknown> {
   pendingFields?: ReadonlySet<string>
 }
 
+type DescriptionBase = Pick<IssueDetailDraftSource, 'description' | 'version'>
 type CachedIssueDraft = {
+  descriptionBase?: DescriptionBase
   source: IssueDetailDraftSource
   draft: IssueDetailDraftValue
 }
@@ -124,6 +126,21 @@ export function parseIssueAssigneeTarget(target: IssueAssigneeTarget): {
     assigneeTeamId: target.startsWith('team:') ? Number(target.slice(5)) : null,
     ...(target.startsWith('group:') ? { assigneeGroupId: target.slice(6) } : {}),
   }
+}
+
+/** Project Agents and groups need a persisted Issue for runner selection and assignment. */
+export function issueCreationAssignment(
+  target: IssueAssigneeTarget,
+  projectId: string,
+  notifyAssignee: boolean
+) {
+  const { assigneeUserId, assigneeAgentId, assigneeGroupId } = parseIssueAssigneeTarget(target)
+  if (assigneeUserId != null)
+    return { assignee_user_id: assigneeUserId, notify_assignee: notifyAssignee }
+  if (projectId && (assigneeAgentId || assigneeGroupId)) return { assignment_pending: true }
+  if (assigneeAgentId) return { assignee_agent_id: assigneeAgentId }
+  if (assigneeGroupId) return { assignee_group_id: assigneeGroupId }
+  return {}
 }
 
 function equalTags(left: string[], right: string[]): boolean {
@@ -205,11 +222,11 @@ function createIssueDraftState<TWorkflow>(
     assigneeTarget: initial.assigneeTarget ?? '',
     workflow: initial.workflow ?? null,
   }
+  let baselineDraft = baseline ? from(baseline) : null
   let draft: IssueDetailDraftValue<TWorkflow> = cached
     ? (cached.draft as IssueDetailDraftValue<TWorkflow>)
-    : options.source
-      ? from(options.source)
-      : initialDraft
+    : (baselineDraft ?? initialDraft)
+  let descriptionBase = cached?.descriptionBase
   const restoredContentDirty = Boolean(
     cached &&
     (cached.draft.title !== cached.source.title ||
@@ -266,8 +283,8 @@ function createIssueDraftState<TWorkflow>(
       }
     }
     if (!cacheKey || !cache || !baseline) return
-    if (JSON.stringify(from(baseline)) === JSON.stringify(draft)) cache.delete(cacheKey)
-    else cache.set(cacheKey, { source: baseline, draft } as CachedIssueDraft)
+    if (JSON.stringify(baselineDraft) === JSON.stringify(draft)) cache.delete(cacheKey)
+    else cache.set(cacheKey, { source: baseline, draft, descriptionBase } as CachedIssueDraft)
   }
   const publish = () => {
     const nextDirty = dirty()
@@ -276,7 +293,13 @@ function createIssueDraftState<TWorkflow>(
     listeners.forEach(listener => listener())
   }
   const setDraft = (value: SetStateAction<IssueDetailDraftValue<TWorkflow>>) => {
+    const previous = draft
     draft = typeof value === 'function' ? value(draft) : value
+    if (baseline && draft.description !== previous.description) {
+      if (draft.description === baselineDraft?.description) descriptionBase = undefined
+      else if (!descriptionBase)
+        descriptionBase = { version: baseline.version, description: baseline.description }
+    }
     persist()
     publish()
     return snapshot.dirty
@@ -284,17 +307,21 @@ function createIssueDraftState<TWorkflow>(
   return {
     getSnapshot: () => snapshot,
     getDraft: () => draft,
+    getDescriptionBase: () => descriptionBase,
     subscribe(next: IssueDetailDraftOptions<TWorkflow>, listener: () => void) {
       options = next
       if (next.source && baseline !== next.source) {
+        const incoming = from(next.source)
         draft = mergeIssueDraft(
           draft,
-          baseline ? from(baseline) : null,
-          from(next.source),
+          baselineDraft,
+          incoming,
           baseline?.id === next.source.id &&
             baseline.cloud_project_id === next.source.cloud_project_id,
           next.pendingFields
         )
+        baselineDraft = incoming
+        if (draft.description === incoming.description) descriptionBase = undefined
         baseline = next.source
       }
       if (
@@ -389,6 +416,7 @@ export function useIssueDetailDraft<TWorkflow = unknown>(
     setDraft: state.setDraft,
     setField: state.setField,
     getDraft: state.getDraft,
+    getDescriptionBase: state.getDescriptionBase,
   }
 }
 

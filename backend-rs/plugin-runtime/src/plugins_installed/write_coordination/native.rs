@@ -17,18 +17,35 @@ end
 return redis.call('PEXPIRE', KEYS[1], ARGV[2])
 ";
 
-pub(crate) async fn complete_native_write<T, F>(
-    operation: impl FnOnce(oneshot::Sender<()>) -> F,
-) -> Result<T, tokio::task::JoinError>
+#[derive(Debug)]
+pub(crate) enum NativeWriteSpawnError {
+    Closing,
+    Join,
+}
+
+pub(crate) fn complete_native_write<T, F>(
+    tracker: &Arc<PluginWriteTracker>,
+    operation: impl FnOnce(oneshot::Sender<()>, ActivePluginWriteGuard) -> F + Send + 'static,
+) -> impl Future<Output = Result<T, NativeWriteSpawnError>> + Send + 'static
 where
     T: Send + 'static,
     F: Future<Output = T> + Send + 'static,
 {
-    // Either stop before the transaction or keep ownership of it through cleanup.
-    let (liveness, response) = oneshot::channel();
-    let result = tokio::spawn(operation(liveness).in_current_span()).await;
-    drop(response);
-    result
+    let tracker = Arc::clone(tracker);
+    async move {
+        // Either stop before the transaction or keep ownership of it through cleanup.
+        let guard = tracker.try_enter().ok_or(NativeWriteSpawnError::Closing)?;
+        let (liveness, response) = oneshot::channel();
+        let guarded = GuardedFuture {
+            future: Box::pin(operation(liveness, guard.clone())),
+            _guard: guard,
+        };
+        let result = tokio::spawn(guarded.in_current_span())
+            .await
+            .map_err(|_| NativeWriteSpawnError::Join);
+        drop(response);
+        result
+    }
 }
 
 pub(crate) enum NativeAdmissionError {
@@ -52,6 +69,10 @@ pub(crate) enum NativeAdmissionError {
 pub(crate) struct NativeWriteAdmission<'a> {
     pub deadline: Instant,
     pub is_cancelled: &'a (dyn Fn() -> bool + Sync),
+    /// Shared admission guard retained by any detached lease cleanup task, so
+    /// shutdown drain waits for cleanup to finish without re-entering the
+    /// closed tracker.
+    pub guard: Option<&'a ActivePluginWriteGuard>,
 }
 
 impl NativeWriteAdmission<'_> {
@@ -117,7 +138,14 @@ impl<'a, R: Redis + Clone + 'static> PluginWriteLease<'a, R> {
         for name in names {
             let attempt = match admission.check() {
                 Ok(()) => {
-                    Self::acquire_native_named(redis, user_id, name, admission.deadline).await
+                    Self::acquire_native_named(
+                        redis,
+                        user_id,
+                        name,
+                        admission.deadline,
+                        admission.guard,
+                    )
+                    .await
                 }
                 Err(error) => Err(error),
             };
@@ -177,6 +205,7 @@ impl<'a, R: Redis + Clone + 'static> PluginWriteLease<'a, R> {
                         self.user_id,
                         "@account-policy".to_owned(),
                         admission.deadline,
+                        admission.guard,
                     ),
                 )
                 .await?,
@@ -223,10 +252,9 @@ impl<'a, R: Redis + Clone + 'static> PluginWriteLease<'a, R> {
         }
 
         // Once the MySQL transaction starts, a timed-out commit can still complete.
-        let transaction_deadline = (Instant::now() + ACQUIRE_WAIT).min(self.deadline);
         let result = measure(
             &mut timing.policy_initialize_mixed_ms,
-            tokio::time::timeout_at(transaction_deadline, self.initialize_policy_row(mysql)),
+            self.within_policy_budget(self.initialize_policy_row(mysql)),
         )
         .await
         .map_err(|_| NativeAdmissionError::PolicyTimedOut)?;
@@ -243,6 +271,7 @@ impl<'a, R: Redis + Clone + 'static> PluginWriteLease<'a, R> {
         user_id: i64,
         name: String,
         deadline: Instant,
+        guard: Option<&ActivePluginWriteGuard>,
     ) -> Result<Self, NativeAdmissionError> {
         Self::acquire_native_named_with_cleanup_slots(
             redis,
@@ -250,6 +279,7 @@ impl<'a, R: Redis + Clone + 'static> PluginWriteLease<'a, R> {
             name,
             deadline,
             &PENDING_ADMISSION_CLEANUPS,
+            guard,
         )
         .await
     }
@@ -260,6 +290,7 @@ impl<'a, R: Redis + Clone + 'static> PluginWriteLease<'a, R> {
         name: String,
         deadline: Instant,
         cleanup_slots: &'static Semaphore,
+        guard: Option<&ActivePluginWriteGuard>,
     ) -> Result<Self, NativeAdmissionError> {
         if Instant::now() >= deadline {
             return Err(NativeAdmissionError::Deadline);
@@ -271,25 +302,15 @@ impl<'a, R: Redis + Clone + 'static> PluginWriteLease<'a, R> {
         let mut random = [0_u8; 16];
         getrandom::getrandom(&mut random).map_err(|_| NativeAdmissionError::RedisUnavailable)?;
         let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-        let lease = Self {
-            redis,
-            key,
-            token,
-            user_id,
-            name,
-            additional: Vec::new(),
-            installations: None,
-            verify_timing: None,
-            deadline: Instant::now() + OPERATION_BUDGET,
-        };
+        let operation_deadline = Instant::now() + OPERATION_BUDGET;
         let attempt = R::clone(redis);
-        let key = lease.key.clone();
-        let token = lease.token.clone();
+        let attempt_key = key.clone();
+        let attempt_token = token.clone();
         let mut pending = Box::pin(async move {
             attempt
                 .set_with(
-                    key,
-                    token,
+                    attempt_key,
+                    attempt_token,
                     SetOptions::default()
                         .if_absent()
                         .with_expiration(SetExpiration::Milliseconds(PROVISIONAL_LEASE_MS)),
@@ -297,15 +318,31 @@ impl<'a, R: Redis + Clone + 'static> PluginWriteLease<'a, R> {
                 .await
         });
         match tokio::time::timeout_at(deadline, &mut pending).await {
-            Ok(Ok(true)) => lease.promote_native_set(deadline, permit).await,
+            Ok(Ok(true)) => {
+                let lease = Self {
+                    redis,
+                    key: Some(key),
+                    token: Some(token),
+                    user_id,
+                    name,
+                    additional: Vec::new(),
+                    installations: None,
+                    revisions: Vec::new(),
+                    verify_timing: None,
+                    deadline: operation_deadline,
+                };
+                lease
+                    .promote_native_set(deadline, permit, guard.cloned())
+                    .await
+            }
             Ok(Ok(false)) => Err(NativeAdmissionError::Occupied),
             Ok(Err(_)) => Err(NativeAdmissionError::RedisUnavailable),
             Err(_) => {
                 let redis = R::clone(redis);
-                let key = lease.key;
-                let token = lease.token;
+                let guard = guard.cloned();
                 tokio::spawn(async move {
                     let _permit = permit;
+                    let _guard = guard;
                     if matches!(
                         tokio::time::timeout(PENDING_SET_BUDGET, pending).await,
                         Ok(Ok(true))
@@ -323,16 +360,25 @@ impl<'a, R: Redis + Clone + 'static> PluginWriteLease<'a, R> {
         self,
         deadline: Instant,
         permit: SemaphorePermit<'static>,
+        guard: Option<ActivePluginWriteGuard>,
     ) -> Result<Self, NativeAdmissionError> {
         let failure = if Instant::now() >= deadline {
             NativeAdmissionError::RedisReplyLate
         } else {
             // A late command cannot recreate an expired provisional key or extend
             // a new owner's lease. Keep the comparison and expiration atomic.
+            let key = self
+                .key
+                .as_deref()
+                .expect("a native admission owns its key");
+            let token = self
+                .token
+                .as_deref()
+                .expect("a native admission owns its token");
             let promotion = self.redis.eval::<_, _, _, i64>(
                 NATIVE_LEASE_PROMOTION_SCRIPT,
-                [self.key.as_str()],
-                (self.token.as_str(), LEASE_SECONDS * 1_000),
+                [key],
+                (token, LEASE_SECONDS * 1_000),
             );
             match tokio::time::timeout_at(deadline, promotion).await {
                 Ok(Ok(1)) if Instant::now() < deadline => return Ok(self),
@@ -347,8 +393,11 @@ impl<'a, R: Redis + Clone + 'static> PluginWriteLease<'a, R> {
             token,
             ..
         } = self;
+        let key = key.expect("a native admission owns its key");
+        let token = token.expect("a native admission owns its token");
         tokio::spawn(async move {
             let _permit = permit;
+            let _guard = guard;
             // If cleanup reaches Redis before a pending promotion, the token
             // check also prevents that promotion from restoring the lease.
             PluginWriteLease::<'static, R>::release_key(&redis, user_id, &key, &token).await;

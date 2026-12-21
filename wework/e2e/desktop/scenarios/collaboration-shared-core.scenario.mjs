@@ -5,9 +5,11 @@ import {
 } from '../modules/collaboration-board-issue.mjs'
 import {
   inCollaborationSidebar,
-  revealCollaborationSidebarElement,
+  openCollaborationCatalog,
+  revealCollaborationCatalogLink,
 } from '../modules/collaboration-sidebar-navigation.mjs'
 import { verifyCommentAssignmentTargets } from '../modules/comment-assignment-targets.mjs'
+import { verifyIssueDescriptionMultiLinkEditing } from '../modules/issue-description-links.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -24,7 +26,9 @@ import { createProjectOnlyNavigationRegression } from '../modules/project-only-n
 import { createProjectSpacePickerRegression } from '../modules/project-space-picker.mjs'
 import { getSingleElementMetrics } from '../modules/conversation-layout.mjs'
 import { verifyIssueConversationDrawers } from '../modules/issue-conversation-drawers.mjs'
+import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { verifyCollaborationIssueHome } from '../modules/collaboration-issue-home.mjs'
+import { verifyDeviceFeedWorkbench, verifyProjectWorkbench } from '../modules/project-workbench.mjs'
 import { verifyCollaborationMemberSettings } from '../modules/collaboration-member-settings.mjs'
 import { verifyCollaborationSettingsUx } from '../modules/collaboration-settings-ux.mjs'
 import {
@@ -145,8 +149,20 @@ async function verifySharedDesktopLayout(control) {
     )
   const resize = async (sidebar, handle, width) => {
     const bounds = await metrics(handle)
-    const startX = Math.floor(bounds.left + bounds.width / 2)
-    await control.command('dragBy', handle, { value: JSON.stringify({ x: width - startX, y: 0 }) })
+    const x = Math.floor(bounds.left + bounds.width / 2)
+    const y = Math.floor(bounds.top + bounds.height / 2)
+    // A synthetic pointerdown does not hold the real mouse button. Chromium can
+    // deliver an idle mouse move between synthetic events and end the drag.
+    await withProjectRenderer(async (client, target) => {
+      const send = params =>
+        client({ action: 'command', target, method: 'Input.dispatchMouseEvent', params })
+      await send({ type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 })
+      try {
+        await send({ type: 'mouseMoved', x: width, y, button: 'none', buttons: 1 })
+      } finally {
+        await send({ type: 'mouseReleased', x: width, y, button: 'left', clickCount: 1 })
+      }
+    })
     await waitForWidth(sidebar, width)
   }
   const boardHandle = `${boardSidebar} [data-testid="collaboration-sidebar-resize-handle"]`
@@ -701,11 +717,7 @@ export function createDesktopScenario({
         await projectOnlyNavigation.verify(control, scoped)
         await capture(control, 'collaboration-shared-core-project-only-navigation.png')
 
-        await revealCollaborationSidebarElement(
-          control,
-          scoped('[data-testid="collaboration-primary-devices"]')
-        )
-        await control.command('click', scoped('[data-testid="collaboration-primary-devices"]'))
+        await openCollaborationCatalog(control, 'devices')
         const deviceRow = scoped(`[data-testid="collaboration-devices-row-${remoteDevice.id}"]`)
         await control.command('waitFor', deviceRow, { visible: true, timeoutMs: uiTimeoutMs })
         const currentDeviceRows = scoped(
@@ -721,13 +733,10 @@ export function createDesktopScenario({
           'Only the active local runtime may be labelled as the current device'
         )
         await control.command('click', scoped('[data-testid="collaboration-primary-home"]'))
-        await control.command(
-          'clickThenMacrotask',
-          scoped('[data-testid="collaboration-primary-devices"]'),
-          {
-            target: scoped('[data-testid="collaboration-devices-scope-all"]'),
-          }
-        )
+        const devicesLink = await revealCollaborationCatalogLink(control, 'devices')
+        await control.command('clickThenMacrotask', devicesLink, {
+          target: scoped('[data-testid="collaboration-devices-scope-all"]'),
+        })
         assert.equal(
           Number(await control.command('getElementCount', deviceRow)),
           1,
@@ -794,7 +803,7 @@ export function createDesktopScenario({
         await control.command(
           'waitFor',
           scoped('[data-testid="collaboration-workspace-create-error"]'),
-          { text: 'Request parameter validation failed', timeoutMs: uiTimeoutMs }
+          { text: '分组信息未通过校验，请检查名称、描述和归属后再试。', timeoutMs: uiTimeoutMs }
         )
         assert.equal(
           await control.command(
@@ -893,6 +902,8 @@ export function createDesktopScenario({
           timeoutMs: uiTimeoutMs,
         })
         await capture(control, 'collaboration-shared-core-03-project-created.png')
+        await verifyProjectWorkbench(control, { scoped, request, project, resultDir, capture })
+        await verifyDeviceFeedWorkbench(control, { scoped, request, project, resultDir })
         await verifyPrivateProjectCreation({ control, scoped, request, workspace, project })
         await verifyCollaborationMemberSettings(control, { scoped, owner, request, project })
         await verifyCollaborationSettingsUx(control, { scoped, request, project })
@@ -1121,6 +1132,13 @@ export function createDesktopScenario({
           scoped,
           capture,
         })
+        await verifyIssueDescriptionMultiLinkEditing(control, {
+          request,
+          project,
+          originalIssue: issue,
+          scoped,
+          timeoutMs: uiTimeoutMs,
+        })
         await capture(control, 'collaboration-shared-core-05-shared-issue-detail.png')
         const activitySelector = scoped(`[data-testid="cloud-task-activity-${issue.id}"]`)
         const activityListSelector = scoped('[data-testid="cloud-task-activity-list"]')
@@ -1250,9 +1268,10 @@ export function createDesktopScenario({
           { timeoutMs: uiTimeoutMs }
         )
         await control.command('waitFor', scoped('[data-testid="cloud-todo-tasks"]'), {
-          text: '关联任务',
+          text: '我的任务',
           timeoutMs: uiTimeoutMs,
         })
+        await openIssueLinkedTasks(control, scoped)
         await control.command('waitFor', scoped('[data-testid="cloud-todo-create-task"]'), {
           text: '创建任务',
           timeoutMs: uiTimeoutMs,

@@ -28,6 +28,10 @@ pub async fn resolve_shell<R: Redis>(
     name: &str,
     namespace: &str,
 ) -> MysqlResult<Option<KindRow>> {
+    if namespace == "default" {
+        return wegent_capabilities::shell_lookup::resolve_default_shell(mysql, user_id, name)
+            .await;
+    }
     let key = (user_id, name.to_owned(), namespace.to_owned());
     Ok(
         resolve_shells(mysql, resolvers, redis, std::slice::from_ref(&key))
@@ -74,9 +78,9 @@ mod tests {
 
     #[test]
     fn public_shell_reads_keep_the_requested_name_relation() {
-        let public = normalize(&shell_named_public_statement(1));
+        let public = normalize(&shell_named_public_statement(&["Chat".to_string()]));
         assert!(public.starts_with("SELECT anon_1.name AS anon_1_name, kinds.id AS kinds_id"));
-        assert!(public.contains("FROM (SELECT ? AS name) AS anon_1"));
+        assert!(public.contains("FROM (SELECT 'Chat' AS name) AS anon_1"));
         assert!(public.contains("INNER JOIN kinds ON kinds.name = anon_1.name"));
         assert!(public.contains(
             "AND kinds.kind = 'Shell' AND kinds.user_id = 0 AND kinds.namespace = 'default'"

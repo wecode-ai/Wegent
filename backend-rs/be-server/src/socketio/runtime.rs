@@ -103,6 +103,12 @@ pub enum DeviceJob {
     /// not ported; its recorded query only proves the empty result path, which
     /// is documented in the migration record.
     RegisterSync { user_id: i64, device_id: String },
+    /// An account history refresh retains the exact record selected before the scan.
+    BuiltinHistoryReady {
+        user_id: i64,
+        record_id: i64,
+        device_id: String,
+    },
     /// `_schedule_background_task(sync_pending_plugin_removals(...))` at the end
     /// of the heartbeat handler.
     PluginRemoval { user_id: i64, device_id: String },
@@ -170,6 +176,7 @@ pub struct SocketRuntime {
     /// so the read is never queued behind the capability sync, exactly like
     /// the source's independent event-loop task.
     reconcile_jobs: mpsc::Sender<super::device_reconcile::ReconcileJob>,
+    pub(super) reconcile_cursors: wegent_runtime_execution::device_reconcile::ReconcileCursors,
     rpc_jobs: mpsc::Sender<RuntimeRpcCall>,
     /// Ordinary inbound adapter broadcasts, delivered locally to their room.
     emit_jobs: mpsc::Sender<redis_adapter::AdapterEmit>,
@@ -275,6 +282,7 @@ impl SocketRuntime {
                 jobs,
                 plugin_removal_jobs,
                 reconcile_jobs,
+                reconcile_cursors: Default::default(),
                 rpc_jobs,
                 emit_jobs,
                 auth_sync_jobs,
@@ -332,6 +340,14 @@ impl SocketRuntime {
         if self.emitters.set(Arc::clone(&emitters)).is_err() {
             return Err("Socket.IO emitters installed twice".into());
         }
+        let (history_sender, history_accounts) =
+            mpsc::channel(wegent_plugin_runtime::BuiltinHistoryQueue::CAPACITY);
+        state.builtin_history.install(history_sender)?;
+        tokio::spawn(super::builtin_history::run_worker(
+            history_accounts,
+            Arc::clone(&state),
+            self.jobs.clone(),
+        ));
         // The migrated publishers deliver locally first (`_handle_emit`) and
         // then publish, so the process's own subscribers need these handles.
         set_local_emitters(Arc::clone(&emitters));
@@ -555,7 +571,9 @@ impl SocketRuntime {
     /// parked on the device's remote ACK.
     pub fn enqueue(&self, job: DeviceJob) {
         let (queue, class) = match &job {
-            DeviceJob::RegisterSync { .. } => (&self.jobs, "registration"),
+            DeviceJob::RegisterSync { .. } | DeviceJob::BuiltinHistoryReady { .. } => {
+                (&self.jobs, "registration")
+            }
             DeviceJob::PluginRemoval { .. } => (&self.plugin_removal_jobs, "plugin removal"),
         };
         if let Err(error) = queue.try_send(job) {

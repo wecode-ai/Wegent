@@ -191,14 +191,14 @@ export async function createAutoTaggedIssue(
     'The newly created Issue detail was not opened',
     timeoutMs
   )
-  await control.command('waitFor', scoped('[data-testid="issue-primary-metadata"]'), {
+  await control.command('waitFor', scoped('[data-testid="issue-primary-metadata"] [data-testid="cloud-todo-collaborators"]'), {
     visible: true,
     timeoutMs,
   })
   await control.command('fill', '[data-testid="cloud-todo-detail-tag-input"]', { value: 'auto' })
   await control.command('press', '[data-testid="cloud-todo-detail-tag-input"]', { key: 'Enter' })
   await control.command('pointerClick', scoped('[data-testid="cloud-todo-detail-title"]'))
-  await control.command('waitFor', scoped('[data-testid="issue-primary-metadata"]'), {
+  await control.command('waitFor', scoped('[data-testid="issue-primary-metadata"] [data-testid="cloud-todo-collaborators"]'), {
     visible: true,
     timeoutMs,
   })
@@ -354,6 +354,35 @@ async function verifyManualSessionReply(
           })
           assert.equal(replyText.trim(), CONTINUATION_RESULT)
           return { content, replyId }
+        },
+        async secondReplyMissing() {
+          const messages = await readProjectChatMessages(cloud, issueId, 3_000)
+          const prompt = messages.find(
+            message => message.sender.type === 'user' && message.content.trim() === QUEUED
+          )
+          const replies = messages.filter(
+            message =>
+              message.sender.type === 'agent' &&
+              ((prompt && message.triggerMessageId === prompt.messageId) ||
+                message.content.trim() === QUEUED_RESULT ||
+                message.metadata?.public_execution_reply === QUEUED_RESULT)
+          )
+          console.log('[desktop-e2e] Queued Issue reply snapshot', {
+            promptId: prompt?.messageId,
+            replies: replies.map(message => {
+              const reply = message.metadata?.public_execution_reply
+              return {
+                messageId: message.messageId,
+                status: message.status,
+                traceState: message.traceState,
+                runtimeSequence: message.metadata?.runtime_event_sequence,
+                contentLength: message.content.length,
+                contentMatches: message.content.trim() === QUEUED_RESULT,
+                publicReplyLength: typeof reply === 'string' ? reply.length : 0,
+                publicReplyMatches: reply === QUEUED_RESULT,
+              }
+            }),
+          })
         },
         async completed({ content, replyId }) {
           const replyMessages = await waitForValue(
@@ -695,9 +724,14 @@ export function createDesktopScenario({
   let delegatedActivityEvidence
   const result = `${marker}_RESULT`
   const privateEvidence = `${marker}_PRIVATE`
+  const windowsSandboxConfig =
+    process.platform === 'win32' ? '[windows]\nsandbox = "unelevated"\n' : ''
 
   return {
     requiresCloudEnvironment: true,
+    // Both the desktop and its native peer run filesystem permission probes.
+    codexConfigToml: windowsSandboxConfig,
+    cloudCodexConfigToml: windowsSandboxConfig,
     backendEnv: { WEGENT_BACKEND_PUBLIC_URL: 'http://backend-public-unreachable.invalid:8000' },
     reviewApproval: body => assignmentReview.reviewApproval(body),
 

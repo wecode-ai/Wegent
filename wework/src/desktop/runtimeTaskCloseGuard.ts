@@ -26,6 +26,14 @@ export async function installRuntimeTaskCloseGuard(
   })
 }
 
+export async function requestWindowClose(): Promise<void> {
+  try {
+    await invokeDesktopHost<void>('window.close')
+  } catch (error) {
+    console.error('[window] failed to request close', error)
+  }
+}
+
 export async function closeMainWindowToTray(): Promise<void> {
   await invokeDesktopHost<void>('window.closeToTray')
 }

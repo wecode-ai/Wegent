@@ -53,6 +53,55 @@ describe('desktop host events', () => {
     }
   })
 
+  test('passive work uses the background budget without blocking host or browser cleanup', async () => {
+    const { createTestWebLocks } = await import('@/test/web-locks')
+    const { scheduleDshRequest } = await import('./backgroundRequests')
+    const locks = createTestWebLocks()
+    const held = Promise.withResolvers<void>()
+    const occupied = vi.fn()
+    const occupy = () =>
+      scheduleDshRequest(
+        'background',
+        () => {
+          occupied()
+          return held.promise
+        },
+        undefined,
+        locks
+      )
+    const active = [occupy(), occupy()]
+    await vi.waitFor(() => expect(occupied).toHaveBeenCalledTimes(2))
+    const previousLocks = navigator.locks
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks })
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json({ ok: true, result: 'ready' })
+    )
+    vi.stubGlobal('fetch', fetch)
+    try {
+      const { invokeDesktopHost } = await import('./desktopHost')
+      const passive = [
+        invokeDesktopHost('workspace.listOpeners'),
+        invokeDesktopHost('maintenance.getSystemPressure'),
+        invokeDesktopHost('browser.projectPage', { step: { action: 'inspect' } }),
+      ]
+      await expect(invokeDesktopHost('renderer.startupReady')).resolves.toBe('ready')
+      expect(fetch).toHaveBeenCalledTimes(1)
+      const releasePage = invokeDesktopHost('browser.projectPage', { close: true })
+      const dispatchedBeforeRelease = fetch.mock.calls.length
+      held.resolve()
+      await Promise.all([...passive, ...active, releasePage])
+      expect(dispatchedBeforeRelease).toBe(2)
+      expect(fetch.mock.calls.slice(2).map(([, init]) => init?.priority)).toEqual([
+        'low',
+        'low',
+        'low',
+      ])
+    } finally {
+      held.resolve()
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: previousLocks })
+    }
+  })
+
   test('records pending metadata before a slow response and clears its timer on failure', async () => {
     vi.useFakeTimers()
     vi.stubEnv('VITE_WEWORK_E2E', 'true')
@@ -78,7 +127,8 @@ describe('desktop host events', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  test('times out a stalled attachment request as a transport failure', async () => {
+  test('only logs deadline failures for expired requests and keeps cancellation separate', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.useFakeTimers()
     vi.stubEnv('VITE_WEWORK_E2E', 'true')
     vi.spyOn(console, 'debug').mockImplementation(() => {})
@@ -99,6 +149,15 @@ describe('desktop host events', () => {
 
     await vi.advanceTimersByTimeAsync(15_000)
     await request
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('"stage":"deadline_exceeded"'))
+    warn.mockClear()
+    const controller = new AbortController()
+    const cancelled = expect(
+      invokeDesktopHost('browser.projectPage', { close: true }, controller.signal)
+    ).rejects.toMatchObject({ name: 'DesktopHostTransportError' })
+    controller.abort()
+    await cancelled
+    expect(warn).not.toHaveBeenCalled()
     expect(vi.getTimerCount()).toBe(0)
   })
 

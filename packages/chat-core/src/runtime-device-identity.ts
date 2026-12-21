@@ -50,43 +50,30 @@ function mergeRuntimeDeviceGroups<T extends DeviceIdentity>(
   primaryDevices: T[],
   secondaryDevices: T[]
 ): RuntimeDeviceGroup<T>[] {
-  const merged: RuntimeDeviceGroup<T>[] = []
-
-  const upsertDevice = (device: T) => {
-    let candidate: RuntimeDeviceGroup<T> = {
-      device: withRuntimeRoutes(device),
-      sources: [device],
+  const groups: RuntimeDeviceGroup<T>[] = []
+  const byIdentity = new Map<string, RuntimeDeviceGroup<T>>()
+  const add = (device: T) => {
+    const key = runtimeIdentityKey(device)
+    const existing = key === null ? undefined : byIdentity.get(key)
+    if (existing) {
+      existing.device = mergeRuntimeDeviceRecord(existing.device, device)
+      existing.sources.push(device)
+      return
     }
-    let insertionIndex = merged.length
-    let index = 0
-    while (index < merged.length) {
-      if (!workbenchDevicesShareRuntimeIdentity(merged[index].device, candidate.device)) {
-        index += 1
-        continue
-      }
-      insertionIndex = Math.min(insertionIndex, index)
-      candidate = {
-        device: mergeRuntimeDeviceRecord(merged[index].device, candidate.device),
-        sources: [...merged[index].sources, ...candidate.sources],
-      }
-      merged.splice(index, 1)
-      index = 0
-    }
-    merged.splice(insertionIndex, 0, candidate)
+    const group = { device, sources: [device] }
+    groups.push(group)
+    if (key !== null) byIdentity.set(key, group)
   }
 
-  primaryDevices.forEach(upsertDevice)
-  secondaryDevices.forEach(upsertDevice)
-  return merged
-}
-
-function withRuntimeRoutes<T extends DeviceIdentity>(device: T): T {
-  return {
-    ...device,
-    runtime_routes: mergeRuntimeRoutes(device.runtime_routes ?? [], [
-      runtimeRouteFromDevice(device),
-    ]),
+  primaryDevices.forEach(add)
+  secondaryDevices.forEach(add)
+  for (const group of groups) {
+    group.device = {
+      ...group.device,
+      runtime_routes: mergeRuntimeRoutes(group.sources),
+    }
   }
+  return groups
 }
 
 function mergeRuntimeDeviceRecord<T extends DeviceIdentity>(existing: T, incoming: T): T {
@@ -98,10 +85,6 @@ function mergeRuntimeDeviceRecord<T extends DeviceIdentity>(existing: T, incomin
     app_device_id: preferred.app_device_id ?? fallback.app_device_id ?? null,
     socket_device_id: preferred.socket_device_id ?? fallback.socket_device_id ?? null,
     runtime_instance_id: preferred.runtime_instance_id ?? fallback.runtime_instance_id ?? null,
-    runtime_routes: mergeRuntimeRoutes(existing.runtime_routes ?? [], [
-      ...(incoming.runtime_routes ?? []),
-      runtimeRouteFromDevice(incoming),
-    ]),
   }
 }
 
@@ -117,26 +100,28 @@ function deviceRecordPriority(device: DeviceIdentity): number {
   return 3
 }
 
+// Transport aliases are not proof of identity. Legacy records need both identifiers.
+function runtimeIdentityKey(device: DeviceIdentity): string | null {
+  if (device.runtime_instance_id) {
+    return typeof device.runtime_instance_id === 'string'
+      ? `runtime:${device.runtime_instance_id}`
+      : null
+  }
+  const id = device.device_id?.trim()
+  return Number.isSafeInteger(device.id) && id ? `record:${device.id}:${id}` : null
+}
+
 export function workbenchDevicesShareRuntimeIdentity(
   left: DeviceIdentity,
   right: DeviceIdentity
 ): boolean {
-  if (left.runtime_instance_id || right.runtime_instance_id) {
-    return Boolean(
-      left.runtime_instance_id && left.runtime_instance_id === right.runtime_instance_id
-    )
-  }
-  return Boolean(
-    Number.isSafeInteger(left.id) &&
-    Number.isSafeInteger(right.id) &&
-    left.id === right.id &&
-    left.device_id.trim() &&
-    left.device_id.trim() === right.device_id.trim()
-  )
+  const identity = runtimeIdentityKey(left)
+  return identity !== null && identity === runtimeIdentityKey(right)
 }
 
 function runtimeRouteFromDevice(device: DeviceIdentity): DeviceRuntimeRoute {
   return {
+    record_id: device.id,
     kind: runtimeRouteKind(device),
     device_id: device.device_id,
     runtime_device_id: device.socket_device_id || device.device_id,
@@ -153,14 +138,15 @@ function runtimeRouteKind(device: DeviceIdentity): DeviceRuntimeRouteKind {
   return 'local-ipc'
 }
 
-function mergeRuntimeRoutes(
-  existingRoutes: DeviceRuntimeRoute[],
-  incomingRoutes: DeviceRuntimeRoute[]
-): DeviceRuntimeRoute[] {
+function mergeRuntimeRoutes(sources: DeviceIdentity[]): DeviceRuntimeRoute[] {
   const routes = new Map<string, DeviceRuntimeRoute>()
-  ;[...existingRoutes, ...incomingRoutes].forEach(route => {
+  const add = (route: DeviceRuntimeRoute) => {
     routes.set(`${route.kind}\0${route.device_id}\0${route.runtime_device_id}`, route)
-  })
+  }
+  for (const source of sources) {
+    source.runtime_routes?.forEach(add)
+    add(runtimeRouteFromDevice(source))
+  }
   return Array.from(routes.values()).sort(
     (left, right) => runtimeRoutePriority(left.kind) - runtimeRoutePriority(right.kind)
   )

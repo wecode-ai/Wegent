@@ -12,6 +12,7 @@ run through product services and the running CI infrastructure.
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import time
@@ -86,7 +87,7 @@ def _cards(entries: list[dict], space: str) -> list[dict]:
     ]
 
 
-class SubscriptionExecutionNotificationDirectives(unittest.TestCase):
+class SubscriptionExecutionFixture(unittest.TestCase):
     """Real subscription execution through model and notification services."""
 
     @classmethod
@@ -135,7 +136,9 @@ class SubscriptionExecutionNotificationDirectives(unittest.TestCase):
             self.fail(f"{method} {path}: {response.status_code} {response.text}")
         return response
 
-    def _create_shell_resources(self, shell_type: str) -> dict[str, Any]:
+    def _create_shell_resources(
+        self, shell_type: str, *, coordinate: bool = False
+    ) -> dict[str, Any]:
         suffix = self.suffix
         model_name = f"e2e-model-{suffix}"
         bot_name = f"e2e-bot-{suffix}"
@@ -150,7 +153,11 @@ class SubscriptionExecutionNotificationDirectives(unittest.TestCase):
                         "model_id": "mock-e2e-model",
                         "small_model": "mock-e2e-small-model",
                         "api_key": "mock-api-key",
-                        "base_url": f"http://localhost:9999/v1",
+                        "base_url": (
+                            f"{os.environ['E2E_CLAUDE_MODEL_SERVER_URL'].rstrip('/')}/v1"
+                            if coordinate
+                            else "http://localhost:9999/v1"
+                        ),
                     }
                 }
             },
@@ -191,12 +198,43 @@ class SubscriptionExecutionNotificationDirectives(unittest.TestCase):
                 "shell_name": shell_name,
                 "namespace": "default",
                 "agent_config": {"bind_model": model_name, "bind_model_type": "user"},
-                "system_prompt": "Answer the user directly without tools.",
+                "system_prompt": (
+                    "Submit the business report only through StructuredOutput."
+                    if coordinate
+                    else "Answer the user directly without tools."
+                ),
+                **({"capability_mode": "manual"} if coordinate else {}),
                 "is_active": True,
             },
             expected=(201,),
         ).json()
         self.created.append(("bot", bot["id"]))
+        members = [
+            {
+                "bot_id": bot["id"],
+                "bot_prompt": "",
+                "role": "leader" if coordinate else "worker",
+            }
+        ]
+        if coordinate:
+            member = self._api(
+                "POST",
+                "/api/bots",
+                json={
+                    "name": f"{bot_name}-member",
+                    "shell_name": shell_name,
+                    "namespace": "default",
+                    "agent_config": {
+                        "bind_model": model_name,
+                        "bind_model_type": "user",
+                    },
+                    "capability_mode": "follow_device",
+                    "is_active": True,
+                },
+                expected=(201,),
+            ).json()
+            self.created.append(("bot", member["id"]))
+            members.append({"bot_id": member["id"], "bot_prompt": "", "role": "worker"})
         team = self._api(
             "POST",
             "/api/teams",
@@ -204,7 +242,8 @@ class SubscriptionExecutionNotificationDirectives(unittest.TestCase):
                 "name": team_name,
                 "namespace": "default",
                 "description": "E2E subscription directives",
-                "bots": [{"bot_id": bot["id"], "bot_prompt": "", "role": "worker"}],
+                "bots": members,
+                **({"workflow": {"mode": "coordinate"}} if coordinate else {}),
                 "bind_mode": ["chat"],
                 "requires_workspace": False,
                 "is_active": True,
@@ -252,10 +291,11 @@ class SubscriptionExecutionNotificationDirectives(unittest.TestCase):
         *,
         preserve_history: bool = False,
         history_message_count: int = 10,
+        managed: bool = False,
     ) -> int:
         suffix = self.suffix
         execution_target = {"type": "managed", "device_id": None}
-        if self.shell_type != "Chat":
+        if self.shell_type != "Chat" and not managed:
             execution_target = {
                 "type": "local",
                 "device_id": os.environ.get("E2E_DEVICE_ID", "e2e-platform-device-1"),
@@ -319,21 +359,18 @@ class SubscriptionExecutionNotificationDirectives(unittest.TestCase):
                         "group_name": "E2E group",
                     }
                 ],
+                "expected_channel_binding_revision": 0,
             },
         )
         with SessionLocal() as db:
             user = db.query(User).filter(User.user_name == "admin").first()
-            user.preferences = json.dumps(
-                {
-                    "im_channels": {
-                        str(channel_id): {
-                            "channel_type": "dingtalk",
-                            "sender_id": "900101",
-                            "sender_staff_id": "900101",
-                        }
-                    }
-                }
-            )
+            preferences = json.loads(user.preferences)
+            preferences.setdefault("im_channels", {})[str(channel_id)] = {
+                "channel_type": "dingtalk",
+                "sender_id": "900101",
+                "sender_staff_id": "900101",
+            }
+            user.preferences = json.dumps(preferences)
             db.commit()
         return subscription_id
 
@@ -372,6 +409,13 @@ class SubscriptionExecutionNotificationDirectives(unittest.TestCase):
                         db.commit()
                 elif kind == "messager":
                     with SessionLocal() as db:
+                        user = db.query(User).filter(User.user_name == "admin").one()
+                        preferences = json.loads(user.preferences)
+                        channels = preferences.get("im_channels", {})
+                        if channels.pop(str(identifier), None) is not None:
+                            if not channels:
+                                del preferences["im_channels"]
+                            user.preferences = json.dumps(preferences)
                         db.query(Kind).filter(Kind.id == identifier).delete()
                         db.commit()
                 elif kind == "task":
@@ -411,6 +455,7 @@ class SubscriptionExecutionNotificationDirectives(unittest.TestCase):
                     "status": execution.status,
                     "summary": execution.result_summary,
                     "error": execution.error_message,
+                    "task_id": execution.task_id,
                 }
             state["requests"] = _DingTalkStub.requests
             if state["status"] in (
@@ -478,6 +523,8 @@ class SubscriptionExecutionNotificationDirectives(unittest.TestCase):
         self._wait_private_card(execution)
         return execution
 
+
+class SubscriptionExecutionNotificationDirectives(SubscriptionExecutionFixture):
     def test_chat_real_execution(self) -> None:
         result = self._execute("只输出：测试，现在时间：{{time}}", "Chat")
         self._wait_group_card(result)
@@ -847,18 +894,130 @@ class SubscriptionExecutionNotificationDirectives(unittest.TestCase):
         self.assertEqual(len(_cards(result["requests"], "IM_ROBOT")), 1)
 
 
+class CoordinateSubscriptionNotification(SubscriptionExecutionFixture):
+    def test_silent_report_survives_coordinate_capability_warning(self) -> None:
+        self._assert_coordinate_report_delivery(
+            "No incidents in the scheduled check", "【静默】", []
+        )
+
+    def test_coordinate_report_delivers_mention_once(self) -> None:
+        self._assert_coordinate_report_delivery(
+            "Four playback failures.\nThe manifest requests returned empty responses.",
+            "【@列表：900101,900102】",
+            ["900101", "900102"],
+        )
+
+    def _assert_coordinate_report_delivery(
+        self, summary: str, directive: str, mention_ids: list[str]
+    ) -> None:
+        self.shell_type = "ClaudeCode"
+        marker = f"coordinate-report-{self.suffix}"
+        report = f"{summary}\n{directive}"
+        model_endpoint = "http://localhost:9999/tool-scenarios"
+        self.client.post(
+            model_endpoint,
+            json={
+                "matchText": marker,
+                "steps": [
+                    {
+                        "toolCalls": [
+                            {
+                                "toolName": "StructuredOutput",
+                                "arguments": {"final_report": report},
+                            }
+                        ]
+                    },
+                    {"responseContent": "Structured report submitted."},
+                ],
+            },
+        ).raise_for_status()
+        self.addCleanup(
+            self.client.delete, model_endpoint, params={"matchText": marker}
+        )
+        team = self._create_shell_resources("ClaudeCode", coordinate=True)
+        channel = self._create_messager_channel()
+        subscription = self._create_subscription(
+            f"{marker} Submit the business report through StructuredOutput.",
+            team,
+            channel,
+            managed=True,
+        )
+        notification_settings = self._api(
+            "GET", f"/api/subscriptions/{subscription}/developer/notification-settings"
+        ).json()
+        self.assertEqual(notification_settings["notification_level"], "notify")
+        self.assertEqual(notification_settings["notification_channel_ids"], [channel])
+        self.assertEqual(
+            notification_settings["channel_binding_configs"],
+            [
+                {
+                    "channel_id": channel,
+                    "bind_private": True,
+                    "bind_group": True,
+                    "group_conversation_id": f"cid-e2e-{self.suffix}",
+                    "group_name": "E2E group",
+                }
+            ],
+        )
+        trigger = self._api("POST", f"/api/subscriptions/{subscription}/trigger").json()
+        execution = self._wait_execution(subscription, trigger["id"])
+        if execution["task_id"]:
+            self.created.append(("task", execution["task_id"]))
+        self.assertEqual(execution["status"], "COMPLETED", execution["error"])
+        self.assertEqual(execution["summary"], summary)
+        task = self._api("GET", f"/api/tasks/{execution['task_id']}").json()
+        assistant = next(
+            item for item in task["subtasks"] if item["role"] == "ASSISTANT"
+        )
+        self.assertEqual(assistant["result"]["final_report"], report)
+        transcript = assistant["result"]["value"]
+        self.assertIn("ClaudeCode team capability warning", transcript)
+        self.assertIn("field: capability_mode", transcript)
+        self.assertEqual(transcript.count(report), 1)
+        self.assertLess(
+            transcript.index(report),
+            transcript.index("ClaudeCode team capability warning"),
+        )
+
+        # The webhook is sent after DingTalk delivery, so its arrival closes
+        # the observation window without a fixed delay.
+        self._wait_webhook(execution)
+        group = _cards(execution["requests"], "IM_GROUP")
+        self.assertEqual(len(group), 1 if mention_ids else 0)
+        if mention_ids:
+            card = group[0]
+            self.assertCountEqual(
+                card["imGroupOpenDeliverModel"]["atUserIds"], mention_ids
+            )
+            group_content = card["cardData"]["cardParamMap"]["content"]
+            self.assertEqual(group_content.count(summary), 1)
+            self.assertNotIn(directive, group_content)
+            self.assertNotIn("ClaudeCode team capability warning", group_content)
+        private = _cards(execution["requests"], "IM_ROBOT")
+        self.assertEqual(len(private), 1)
+        private_content = private[0]["cardData"]["cardParamMap"]["content"]
+        self.assertIn(summary, private_content)
+        self.assertNotIn(directive, private_content)
+        self.assertNotIn("ClaudeCode team capability warning", private_content)
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--coordinate", action="store_true")
+    args = parser.parse_args()
     report_dir = Path(os.environ["E2E_REPORT_DIR"])
     report_dir.mkdir(parents=True, exist_ok=True)
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(
-        SubscriptionExecutionNotificationDirectives
+        CoordinateSubscriptionNotification
+        if args.coordinate
+        else SubscriptionExecutionNotificationDirectives
     )
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     (report_dir / "result.json").write_text(
         json.dumps(
             {
                 "sha": os.environ.get("E2E_TEST_SHA"),
-                "command": COMMAND,
+                "command": f"{COMMAND} --coordinate" if args.coordinate else COMMAND,
                 "tests": result.testsRun,
                 "failures": len(result.failures),
                 "errors": len(result.errors),

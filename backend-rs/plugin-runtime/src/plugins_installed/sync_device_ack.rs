@@ -17,11 +17,9 @@ pub(super) const MAX_ROUTE_CHANGES: usize = 2;
 /// payload, a changed Runtime instance, or an exhausted retry budget aborts the
 /// dispatch (the source's `ConnectionError`, whose `str()` is the recorded
 /// error text).
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn await_acknowledgement(
     state: &PluginState,
     user_id: i64,
-    device_id: &str,
     route: &OnlineRoute,
     call: crate::socketio_rpc::SocketIoCall,
     deadline: std::time::Duration,
@@ -40,18 +38,14 @@ pub(super) async fn await_acknowledgement(
         let Some(pending) = call.take() else {
             return Err(RpcError::Closed);
         };
-        tokio::select! {
+        let next = tokio::select! {
+            biased;
             acknowledged = pending.wait(remaining) => return acknowledged,
-            () = poll_until_route_change(state, user_id, route, &socket_id) => {}
-        }
+            next = poll_until_route_change(state, user_id, route, &socket_id) => next.ok_or(RpcError::Closed)?,
+        };
         if !versioned || attempt == MAX_ROUTE_CHANGES {
             return Err(RpcError::Closed);
         }
-        let Some(next) =
-            resolve_reconnected_route(state, user_id, device_id, route, &socket_id).await
-        else {
-            return Err(RpcError::Closed);
-        };
         if !supports_plugin_sync_v2(next.online.get("runtime_features")) {
             return Err(RpcError::Closed);
         }
@@ -60,14 +54,18 @@ pub(super) async fn await_acknowledgement(
                 "Socket.IO Redis adapter is unavailable".into(),
             ));
         };
-        let Some(redis) = state.redis.as_ref() else {
+        // The retry dispatch is still an adapter publish: keep it on the
+        // adapter's connection, not the shared plugin-write session.
+        let Some(redis) = state.socketio_redis.as_ref() else {
             return Err(RpcError::Unavailable(
                 "Socket.IO Redis adapter is unavailable".into(),
             ));
         };
         socket_id = next.socket_id.clone();
+        // The retry is the same source `sio.call`: a peer-close advisory does
+        // not cancel it, only its acknowledgement or the dispatch deadline.
         let next_call = rpc
-            .begin(&socket_id, SYNC_NAMESPACE)
+            .begin_ignoring_peer_close(&socket_id, SYNC_NAMESPACE)
             .map_err(|_| RpcError::Unavailable("callback registration failed".into()))?;
         let data =
             serde_json::to_string(&Value::Array(vec![dispatch.clone()])).expect("serializes");
@@ -108,14 +106,33 @@ async fn poll_until_route_change(
     user_id: i64,
     route: &OnlineRoute,
     socket_id: &str,
-) {
+) -> Option<OnlineRoute> {
     loop {
         tokio::time::sleep(ROUTE_CHECK_INTERVAL).await;
-        if route_changed(
+        if !route_changed(
             read_online_document(state, user_id, route).await.as_ref(),
             socket_id,
         ) {
-            return;
+            continue;
+        }
+        // Resolve the original logical identity even if its submitted alias has
+        // changed. Keep the outstanding ACK live during both route reads.
+        let OnlineRouteResolution::Ready(next) =
+            crate::plugins_installed::online_route::resolve_persisted_route(
+                state,
+                user_id,
+                route.binding.canonical_id(),
+            )
+            .await
+            .ok()?
+        else {
+            return None;
+        };
+        if can_retry_on_route(route, socket_id, &next) {
+            return Some(next);
+        }
+        if !same_runtime(route, &next) {
+            return None;
         }
     }
 }
@@ -140,26 +157,14 @@ pub(super) fn route_changed(online: Option<&Value>, socket_id: &str) -> bool {
     matches!(reported, Some(reported) if !reported.is_empty() && reported != socket_id)
 }
 
-/// Re-resolve the owned route while keeping the dispatch bound to its original Runtime.
-async fn resolve_reconnected_route(
-    state: &PluginState,
-    user_id: i64,
-    device_id: &str,
-    initial: &OnlineRoute,
-    socket_id: &str,
-) -> Option<OnlineRoute> {
-    match resolve_online_route(state, user_id, device_id).await.ok()? {
-        OnlineRouteResolution::Ready(next) if can_retry_on_route(initial, socket_id, &next) => {
-            Some(next)
-        }
-        _ => None,
-    }
+fn same_runtime(initial: &OnlineRoute, next: &OnlineRoute) -> bool {
+    next.binding == initial.binding
+        && next.runtime_device_id == initial.runtime_device_id
+        && next.runtime_instance_id == initial.runtime_instance_id
 }
 
 fn can_retry_on_route(initial: &OnlineRoute, socket_id: &str, next: &OnlineRoute) -> bool {
-    next.runtime_device_id == initial.runtime_device_id
-        && next.runtime_instance_id == initial.runtime_instance_id
-        && next.socket_id != socket_id
+    same_runtime(initial, next) && next.socket_id != socket_id
 }
 
 /// A dispatch failure that keeps the desired snapshot for result recording.
@@ -205,13 +210,29 @@ pub(super) fn error_text(error: &crate::socketio_rpc::RpcError) -> &'static str 
 mod tests {
     use super::*;
 
+    #[tokio::test(start_paused = true)]
+    async fn an_ack_can_cancel_the_route_probe() {
+        let ack_delay = std::time::Duration::from_millis(950);
+        let started = tokio::time::Instant::now();
+        tokio::select! {
+            () = tokio::time::sleep(ROUTE_CHECK_INTERVAL) => panic!("route probe finished before the ACK"),
+            () = tokio::time::sleep(ack_delay) => {}
+        }
+        assert_eq!(started.elapsed(), ack_delay);
+    }
+
     #[test]
     fn reconnect_must_keep_the_initial_runtime_and_change_the_current_socket() {
-        let route = |device: &str, instance: Option<&str>, socket: &str| OnlineRoute {
+        let route = |device: &str, instance: Option<&str>, socket: &str| {
+            OnlineRoute {
+            binding:crate::device_identity::DeviceBinding::from_owned_record(7,&crate::device_identity::DeviceKindRow{
+                id:7,name:device.to_owned(),json:serde_json::json!({"spec":{"deviceId":device,"runtimeInstanceId":instance}}),
+            }).unwrap(),
             runtime_device_id: device.to_owned(),
             runtime_instance_id: instance.map(str::to_owned),
             socket_id: socket.to_owned(),
             online: Value::Null,
+        }
         };
         let initial = route("device", Some("runtime"), "first");
         assert!(can_retry_on_route(

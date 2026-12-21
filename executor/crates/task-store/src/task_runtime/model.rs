@@ -58,6 +58,12 @@ pub struct ProjectDescriptor {
 pub struct ProjectUpdate {
     pub version: i64,
     pub tag_change: Option<ProjectTagChange>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub leader_agent_id: Option<Option<String>>,
     pub name: Option<String>,
     pub description: Option<String>,
     pub tags: Option<Vec<String>>,
@@ -84,7 +90,19 @@ pub struct TaskCreateOptions {
     pub start_at: Option<String>,
     pub due_at: Option<String>,
     pub personal_task: bool,
+    /// Reserve the Issue for interactive assignment after runner selection.
+    pub assignment_pending: bool,
     pub request_id: Option<String>,
+}
+
+impl TaskCreateOptions {
+    pub fn parse_assignment_pending(item: &Value) -> Result<bool, &'static str> {
+        match item.get("assignment_pending") {
+            None => Ok(false),
+            Some(Value::Bool(pending)) => Ok(*pending),
+            Some(_) => Err("assignment_pending must be a boolean"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -112,7 +130,7 @@ pub struct TaskCreate {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct TaskUpdate {
-    #[serde(default, deserialize_with = "deserialize_optional_group_id")]
+    #[serde(default, deserialize_with = "deserialize_optional_id")]
     pub milestone_id: Option<Option<String>>,
     pub position: Option<TaskPosition>,
     pub version: i64,
@@ -122,10 +140,23 @@ pub struct TaskUpdate {
     pub priority: Option<String>,
     pub parent_id: Option<Option<String>>,
     pub tags: Option<Vec<String>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_id",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub assignee_agent_id: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_optional_user_id")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_id",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub assignee_user_id: Option<Option<i64>>,
-    #[serde(default, deserialize_with = "deserialize_optional_group_id")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_id",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub assignee_group_id: Option<Option<String>>,
     pub execution_payload: Option<Value>,
     pub workflow: Option<Option<Value>>,
@@ -147,16 +178,11 @@ fn deserialize_position_anchor<'de, D: serde::Deserializer<'de>>(
     Option::<String>::deserialize(deserializer)
 }
 
-fn deserialize_optional_user_id<'de, D: serde::Deserializer<'de>>(
+// A missing patch field preserves the binding. An explicit null clears it.
+fn deserialize_optional_id<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
-) -> Result<Option<Option<i64>>, D::Error> {
-    Option::<i64>::deserialize(deserializer).map(Some)
-}
-
-fn deserialize_optional_group_id<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(deserializer).map(Some)
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -174,6 +200,7 @@ pub struct ChatAgentCreate {
     #[serde(default)]
     pub allowed_models: Option<Vec<Value>>,
     pub capability_description: Option<String>,
+    pub category: Option<String>,
     #[serde(default)]
     pub capability_mode: Option<String>,
     pub system_prompt: Option<String>,
@@ -211,6 +238,7 @@ pub struct ChatAgentUpdate {
     pub model_namespace: Option<String>,
     pub allowed_models: Option<Vec<Value>>,
     pub capability_description: Option<String>,
+    pub category: Option<String>,
     pub capability_mode: Option<String>,
     pub system_prompt: Option<String>,
     pub status: Option<String>,
@@ -245,6 +273,7 @@ pub struct ChatAgent {
     pub model_namespace: String,
     pub allowed_models: Vec<Value>,
     pub capability_description: String,
+    pub category: String,
     pub capability_mode: String,
     pub system_prompt: String,
     pub status: String,

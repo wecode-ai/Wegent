@@ -20,6 +20,7 @@
   "scenarioOnly": true,
   "paths": [
     "wework/e2e/desktop/modules/cloud-question-attachments.mjs",
+    "wework/e2e/desktop/scenarios/goal-overload-recovery.scenario.mjs",
     "wework/e2e/desktop/modules/cloud-consecutive-questions.mjs",
     "wework/e2e/desktop/modules/human-interaction-archived-task.mjs",
     "wework/e2e/desktop/modules/runtime-im-questions.mjs",

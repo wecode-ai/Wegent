@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
-import { openExplicitModelMenu } from './stand-in-model-execution.scenario.mjs'
 import { selectWorkbenchTheme } from '../modules/appearance-theme.mjs'
 import { pathExists, until } from '../modules/plugin-regression-fixture.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
@@ -13,8 +12,10 @@ import {
   responseCompleted,
   responseCreated,
 } from '../modules/response-protocol.mjs'
+import { withProjectRenderer } from '../modules/project-create-test-utils.mjs'
 import { createStandInDingTalkFixture } from '../modules/stand-in-dingtalk-fixture.mjs'
 import {
+  clickStandInProfile,
   openStandInDetails,
   openStandInMemory,
   openStandInSettings,
@@ -32,6 +33,56 @@ const USER = 9001
 const ROLE = 'triage-assistant'
 const PROVIDER = '@wegent/dsh-connection-dingtalk/dingtalk'
 const testId = name => `[data-testid="${name}"]`
+
+async function waitForMemoryReviewRun(rpc, automationId, runId, timeoutMs) {
+  return until(
+    async () =>
+      (await rpc('runtime.automation_runs.list', { automationId })).items.find(
+        item => item.id === runId
+      ),
+    item => ['succeeded', 'failed', 'cancelled'].includes(item?.status),
+    'The owner memory review run must finish before checking its result',
+    timeoutMs
+  )
+}
+
+async function verifyLearningModelDismissal(control, timeoutMs) {
+  const panel = testId('stand-in-profile-panel')
+  const backdrop = testId('stand-in-profile-backdrop')
+  const menu = testId('model-selector-menu')
+  const selector = testId('stand-in-learning-model-select')
+  const discard = testId('stand-in-discard')
+  await control.command('waitFor', menu, { visible: true, timeoutMs })
+  const selectedModel = await control.command('getText', selector)
+  const [drawer] = JSON.parse(await control.command('getElementMetrics', panel))
+  const [outside] = JSON.parse(await control.command('getElementMetrics', backdrop))
+  assert.ok(drawer.left > outside.left, 'The settings drawer must expose its backdrop')
+  const point = {
+    x: Math.floor((outside.left + drawer.left) / 2),
+    y: Math.floor((outside.top + outside.bottom) / 2),
+  }
+
+  await withProjectRenderer(async (client, target) => {
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await client({
+        action: 'command',
+        target,
+        method: 'Input.dispatchMouseEvent',
+        params: { ...point, type, button: 'left', clickCount: 1 },
+      })
+    }
+  })
+  await control.command('waitFor', menu, { visible: false, timeoutMs })
+  await control.command('waitFor', panel, { visible: true, timeoutMs })
+  assert.equal(await control.command('getElementCount', discard, { visible: true }), '0')
+  assert.equal(await control.command('getText', selector), selectedModel)
+
+  await clickStandInProfile()
+  await control.command('waitFor', discard, { visible: true, timeoutMs })
+  await control.command('clickWhenEnabled', testId('stand-in-keep-editing'), { timeoutMs })
+  await control.command('waitFor', discard, { visible: false, timeoutMs })
+  assert.equal(await control.command('getText', selector), selectedModel)
+}
 
 async function verifyLearningReport(control, capture, stage, expected, options = {}) {
   if (options.refresh) {
@@ -224,25 +275,65 @@ export function createDesktopScenario(options) {
         await control.command('clickWhenEnabled', testId('stand-in-overview-role-' + ROLE))
         await openStandInSettings(control)
         const toggle = testId('stand-in-self-learning-toggle')
-        await control.command('waitFor', toggle + '[aria-checked="false"]')
-        await control.command('clickWhenEnabled', toggle)
-        await openExplicitModelMenu(control, testId('stand-in-learning-model-select'))
+        const learningSelector = testId('stand-in-learning-model-select')
+        const learningReset = testId('stand-in-learning-model-reset')
+        const menu = testId('model-selector-menu')
         const key = JSON.stringify([
           learningModel.runtime,
           learningModel.provider,
           learningModel.model_id,
         ])
         const option = `[data-testid=${JSON.stringify('model-option-' + key)}]`
-        if ((await control.command('getElementCount', option, { visible: true })) === '0') {
-          await control.command(
-            'clickWhenEnabled',
-            testId('model-group-codex-provider:' + learningModel.provider)
-          )
+        const selectLearningModel = async () => {
+          await control.command('waitFor', learningSelector, {
+            text: '选择模型',
+            timeoutMs: options.uiTimeoutMs,
+          })
+          assert.equal(await control.command('getElementCount', learningReset), '0')
+          await control.command('scrollIntoView', learningSelector)
+          await control.command('clickWhenEnabled', learningSelector, {
+            timeoutMs: options.uiTimeoutMs,
+          })
+          await control.command('waitFor', `${menu}[data-panel="advanced"]`, {
+            visible: true,
+            timeoutMs: options.uiTimeoutMs,
+          })
+          assert.equal((await control.command('getText', learningSelector)).trim(), '选择模型')
+          if ((await control.command('getElementCount', option, { visible: true })) === '0') {
+            await control.command(
+              'clickWhenEnabled',
+              testId('model-group-codex-provider:' + learningModel.provider)
+            )
+          }
+          await control.command('clickWhenEnabled', option, { timeoutMs: options.uiTimeoutMs })
         }
-        await control.command('clickWhenEnabled', option, { timeoutMs: options.uiTimeoutMs })
-        const menu = testId('model-selector-menu')
+        await control.command('waitFor', toggle + '[aria-checked="false"]')
+        await control.command('clickWhenEnabled', toggle)
+        await selectLearningModel()
+        await verifyLearningModelDismissal(control, options.uiTimeoutMs)
+        await control.command('waitFor', learningReset, {
+          timeoutMs: options.uiTimeoutMs,
+        })
+        await control.command('scrollIntoView', learningReset)
+        await control.command('waitFor', learningReset, {
+          visible: true,
+          timeoutMs: options.uiTimeoutMs,
+        })
+        await control.command('clickWhenEnabled', learningReset, {
+          timeoutMs: options.uiTimeoutMs,
+        })
+        await control.command('waitFor', learningReset, {
+          visible: false,
+          timeoutMs: options.uiTimeoutMs,
+        })
+        assert.equal(await control.command('getElementCount', learningReset), '0')
+        await selectLearningModel()
         if ((await control.command('getElementCount', menu, { visible: true })) !== '0') {
           await control.command('press', menu, { key: 'Escape' })
+          await control.command('waitFor', menu, {
+            visible: false,
+            timeoutMs: options.uiTimeoutMs,
+          })
         }
         await control.command('clickWhenEnabled', testId('stand-in-save'))
         await control.command('waitFor', testId('stand-in-profile-panel'), { visible: false })
@@ -282,7 +373,18 @@ export function createDesktopScenario(options) {
           45_000
         )
         await control.command('clearSystemNotifications', 'body')
-        await control.command('blurMainWindow', 'body')
+        // macOS can immediately reactivate the only visible window after BrowserWindow.blur().
+        if (process.platform === 'darwin') {
+          await control.command('minimizeMainWindow', 'body')
+          await until(
+            () => control.command('getWorkbenchWindowActivity', 'body'),
+            activity => activity === 'hidden',
+            'Minimize the main window before the background memory review',
+            5000
+          )
+        } else {
+          await control.command('blurMainWindow', 'body')
+        }
         await until(
           async () => JSON.parse(await control.command('getWindowFocusSnapshot', 'body')),
           snapshot => snapshot.tracker?.focused === false,
@@ -311,13 +413,10 @@ export function createDesktopScenario(options) {
           options.modelResponseTimeoutMs
         )
         assert.equal(pending.training.cases.length, DEMONSTRATIONS.length)
-        const finished = await until(
-          async () =>
-            (
-              await rpc('runtime.automation_runs.list', { automationId: arrangement.id })
-            ).items.find(item => item.id === run.run.id),
-          item => ['succeeded', 'failed', 'cancelled'].includes(item?.status),
-          'The background memory review must finish before checking for alerts',
+        const finished = await waitForMemoryReviewRun(
+          rpc,
+          arrangement.id,
+          run.run.id,
           options.modelResponseTimeoutMs
         )
         assert.equal(finished.status, 'succeeded', JSON.stringify(finished))
@@ -345,8 +444,7 @@ export function createDesktopScenario(options) {
           'Observe the native notification channel after the background review',
           options.uiTimeoutMs
         )
-        // The notification assertion needs native blur. Report and proposal clicks use renderer
-        // controls and only require a visible window.
+        if (process.platform === 'darwin') await control.command('restoreMainWindow', 'body')
         await verifyLearningReport(
           control,
           options.captureScreenshot,
@@ -454,7 +552,13 @@ export function createDesktopScenario(options) {
           },
           { keepOpen: true }
         )
+        await control.command('waitFor', testId('stand-in-history-review'), { visible: false })
+        const firstRound = testId('stand-in-learning-round-1')
+        await control.command('waitFor', firstRound, { text: '可在下方撤回' })
+        await control.command('scrollIntoView', firstRound)
+        await options.captureScreenshot(control, 'learning-report-04a-before-undo.png')
         await control.command('clickWhenEnabled', testId('stand-in-ghost-revision-undo'))
+        await control.command('waitFor', firstRound, { text: '已撤回本轮改进' })
         await control.command('waitFor', testId('stand-in-learning-report'), {
           text: '已撤回本轮改进',
         })
@@ -464,11 +568,33 @@ export function createDesktopScenario(options) {
           '0'
         )
         assert.equal(role(await profile()).prompt, ORIGINAL)
+        await control.command('scrollIntoView', firstRound)
         await options.captureScreenshot(control, 'learning-report-05-undone.png')
         // With another owner demonstration, learning must preserve previously validated behavior.
         model = createTrainingModel([NEW_CASE], regressionReply)
         await publishHistory(history, true, [NEW_CASE])
-        await rpc('runtime.automations.run_now', { automationId: arrangement.id })
+        const reviewDeadline =
+          Date.now() + options.modelResponseTimeoutMs * (DEMONSTRATIONS.length + 1)
+        const remainingReviewTime = () => Math.max(1, reviewDeadline - Date.now())
+        const nextRun = await rpc('runtime.automations.run_now', { automationId: arrangement.id })
+        assert.ok(nextRun.run.id)
+        // Arrangement completion starts a separate multi-case Ghost evaluation.
+        const reviewed = await waitForMemoryReviewRun(
+          rpc,
+          arrangement.id,
+          nextRun.run.id,
+          remainingReviewTime()
+        )
+        assert.equal(reviewed.status, 'succeeded', JSON.stringify(reviewed))
+        const newCase = await until(
+          async () =>
+            (await rpc('runtime.stand_in.memory.list', { userId: USER })).items.find(
+              row => row.evidence?.trainingCase?.scene === NEW_CASE[1]
+            ),
+          Boolean,
+          'The second review must collect the new demonstration',
+          remainingReviewTime()
+        )
         const report = await until(
           () =>
             rpc('runtime.stand_in.proposal.get', {
@@ -478,14 +604,10 @@ export function createDesktopScenario(options) {
             }),
           result => result?.iterations === 2,
           'Evaluate the new format request alongside a historical triage incident',
-          options.modelResponseTimeoutMs
+          remainingReviewTime()
         )
         const judged = report.latest.judgments.filter(row => row.round === 'initial')
         const oldIds = new Set(pending.training.evaluation.map(row => row.caseId))
-        const newCase = (await rpc('runtime.stand_in.memory.list', { userId: USER })).items.find(
-          row => row.evidence?.trainingCase?.scene === NEW_CASE[1]
-        )
-        assert.ok(newCase, 'The second review must collect the new demonstration')
         assert.ok(
           judged.some(row => row.caseId === newCase.id && row.verdict === 'candidate_better')
         )
@@ -500,6 +622,22 @@ export function createDesktopScenario(options) {
           (await rpc('runtime.stand_in.learning.run', { userId: USER, roleId: ROLE })).status,
           'already_evaluated'
         )
+        await control.command('setMainWindowSize', 'body', {
+          value: JSON.stringify({ width: 1120, height: 900 }),
+        })
+        await control.command('clickWhenEnabled', testId('stand-in-learning-report-refresh'))
+        const secondRound = testId('stand-in-learning-round-2')
+        await control.command('waitFor', secondRound, {
+          text: '本轮未提出改进建议',
+          timeoutMs: 5000,
+        })
+        await control.command('waitFor', testId('stand-in-learning-block-reason'), {
+          text: 'An export format does not address the delay.',
+          timeoutMs: 5000,
+        })
+        await control.command('waitFor', firstRound, { text: '已撤回本轮改进', timeoutMs: 5000 })
+        await control.command('scrollIntoView', secondRound)
+        await options.captureScreenshot(control, 'learning-report-06-history.png')
       } finally {
         if (arrangement)
           await rpc('runtime.automations.toggle', { automationId: arrangement.id, enabled: false })

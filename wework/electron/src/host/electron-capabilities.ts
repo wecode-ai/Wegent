@@ -1,3 +1,5 @@
+import { DevelopmentPreferencesStore } from './development-cloud.js'
+import { LOCAL_PROXY_SETTINGS_STORAGE_KEY } from '../shared/local-proxy-config.js'
 import { registerModelConfigurationCapabilities } from './model-configuration-capabilities.js'
 import { openInExternalBrowser } from './external-browser.js'
 import type { ModelConfigurationStore } from './model-configuration-store.js'
@@ -14,7 +16,10 @@ import { blurE2EWindow, focusE2EWindow } from './e2e-window-focus.js'
 import { setE2EWindowSize } from './e2e-window-size.js'
 import { withDebuggerSession } from './debugger-session.js'
 import { McpDiscoveryNetworkFault } from './e2e-mcp-discovery-fault.js'
-import { controlInlineVisualizationFrame } from './e2e-inline-visualization.js'
+import {
+  controlInlineVisualizationFrame,
+  controlProjectWorkbenchFrame,
+} from './e2e-inline-visualization.js'
 import {
   app,
   BrowserWindow,
@@ -78,19 +83,18 @@ import {
   openFileInWorkspaceApp,
   saveCustomWorkspaceOpener,
 } from './local-workspace-openers.js'
+import {
+  getDefaultMacFileOpenerIcon,
+  listMacFileOpeners,
+  openMacFileWithApplication,
+} from './macos-file-openers.js'
 import type { DesktopHostEventBroker } from './desktop-host-events.js'
 import type { SecureValueStore } from './secure-value-store.js'
 import type { BrowserAnnotationController } from './browser-annotation-controller.js'
 import { RotatingLog } from '../runtime/rotating-log.js'
 import { registerMicrophoneDiagnostics } from './microphone-diagnostics.js'
-import {
-  closeConnectorAuthorizationWindow,
-  isConnectorAuthorizationWindowOpen,
-  isConnectorAuthorizationUrl,
-  openConnectorAuthorizationWindow,
-} from './connector-authorization-window.js'
 import { readMacosMicrophoneChecks } from './macos-microphone-diagnostics.js'
-import type { WeworkSyncRequest } from './wework-sync-request.js'
+import type { ScopedWeworkSyncRequest } from './wework-sync-request.js'
 import type { ApplicationMenu, ApplicationMenuCapabilityState } from './application-menu.js'
 import { openApplicationLogDirectory } from './application-log-directory.js'
 import {
@@ -289,7 +293,20 @@ export interface ElectronDesktopServices {
     patch: Record<string, unknown>,
     expectedTelemetryConsentRevision?: number
   ) => Promise<Record<string, unknown>>
-  weworkSyncRequest?: (request: WeworkSyncRequest) => Promise<unknown>
+  weworkSyncAccountScope?: (apiBaseUrl?: string) => Promise<{
+    accountScope: string
+    apiBaseUrl: string
+  }>
+  weworkSyncCreatePersonalTask?: (createParams: Record<string, unknown>) => Promise<unknown>
+  weworkSyncRespondToPersonalApproval?: (
+    approvalParams: Record<string, unknown>
+  ) => Promise<unknown>
+  weworkSyncSendPersonalMessage?: (sendParams: Record<string, unknown>) => Promise<unknown>
+  weworkSyncReadPortableFeed?: (
+    accountScope: string,
+    query: Record<string, unknown>
+  ) => Promise<unknown>
+  weworkSyncRequest?: (request: ScopedWeworkSyncRequest) => Promise<unknown>
 }
 
 interface ElectronNotificationInput {
@@ -653,6 +670,7 @@ export function createElectronCapabilityRouter(
       visible: booleanParam(params, 'visible') ?? true,
       navigateExisting: booleanParam(params, 'navigateExisting') ?? true,
       rightWorkspacePanel: booleanParam(params, 'rightWorkspacePanel'),
+      pageFindEnabled: booleanParam(params, 'pageFindEnabled'),
       ...(observer && {
         viewportObserver: {
           id: stringParam(observer, 'id'),
@@ -671,6 +689,13 @@ export function createElectronCapabilityRouter(
     )
   )
   registerBrowserAnnotationCapabilities(router, desktopServices.browserAnnotations)
+  router.register('browser.setFindOpen', params =>
+    browser.setFindOpen(
+      stringParam(params, 'label'),
+      booleanParam(params, 'open') ?? false,
+      booleanParam(params, 'enabled') ?? false
+    )
+  )
   router.register('browser.setBounds', params =>
     browser.setBounds(
       stringParam(params, 'label'),
@@ -796,6 +821,18 @@ export function createElectronCapabilityRouter(
   router.register('browser.removeRequestHeaderRule', params =>
     browser.removeRequestHeaderRule(stringParam(params, 'id'))
   )
+  router.register('browser.projectPage', async (params, context) => {
+    const { projectPage } = await import('./project-source-browser.js')
+    return projectPage(params, context.principal)
+  })
+  router.register('browser.readProjectTable', async params => {
+    const { readProjectTable } = await import('./project-source-table.js')
+    return readProjectTable(
+      stringParam(params, 'url'),
+      numberParam(params, 'table'),
+      params.headersOnly === true
+    )
+  })
   router.register('browser.createBackgroundPage', params =>
     browser.createBackgroundPage(stringParam(params, 'id'))
   )
@@ -1311,6 +1348,13 @@ export function createElectronCapabilityRouter(
     mcpDiscoveryFault ??= new McpDiscoveryNetworkFault(contents.session)
     return mcpDiscoveryFault.configure(params.enabled)
   })
+  router.register('e2e.projectWorkbenchFrame', params => {
+    assertE2EEnabled('Project workbench controls')
+    return controlProjectWorkbenchFrame(
+      e2eHost.captureTarget(optionalStringParam(params, 'windowLabel') ?? 'main'),
+      params
+    )
+  })
   router.register('e2e.inlineVisualizationFrame', params =>
     controlInlineVisualizationFrame(
       e2eHost.captureTarget(optionalStringParam(params, 'windowLabel') ?? 'main'),
@@ -1410,6 +1454,13 @@ export function createElectronCapabilityRouter(
         'preferences_unreadable',
         'Application preferences are unreadable'
       )
+    if (
+      params.restoreCloudLogin === true &&
+      snapshot.readable &&
+      preferences instanceof DevelopmentPreferencesStore
+    ) {
+      return preferences.restoreLogin(snapshot.preferences)
+    }
     return snapshot.preferences
   })
   const updatePreferences = async (
@@ -1449,6 +1500,57 @@ export function createElectronCapabilityRouter(
     }
     return updated
   })
+  router.register('weworkSync.accountScope', params => {
+    if (!desktopServices.weworkSyncAccountScope) {
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Wework cloud synchronization is unavailable'
+      )
+    }
+    return desktopServices.weworkSyncAccountScope(optionalStringParam(params, 'apiBaseUrl'))
+  })
+  router.register('weworkSync.createPersonalTask', params => {
+    if (!desktopServices.weworkSyncCreatePersonalTask) {
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Wework cloud synchronization is unavailable'
+      )
+    }
+    return desktopServices.weworkSyncCreatePersonalTask(recordParam(params, 'createParams'))
+  })
+  router.register('weworkSync.respondToPersonalApproval', params => {
+    if (!desktopServices.weworkSyncRespondToPersonalApproval) {
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Wework cloud synchronization is unavailable'
+      )
+    }
+    return desktopServices.weworkSyncRespondToPersonalApproval({
+      taskId: stringParam(params, 'taskId'),
+      requestUserInputResponse: recordParam(params, 'requestUserInputResponse'),
+    })
+  })
+  router.register('weworkSync.sendPersonalMessage', params => {
+    if (!desktopServices.weworkSyncSendPersonalMessage) {
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Wework cloud synchronization is unavailable'
+      )
+    }
+    return desktopServices.weworkSyncSendPersonalMessage(recordParam(params, 'sendParams'))
+  })
+  router.register('weworkSync.readPortableFeed', params => {
+    if (!desktopServices.weworkSyncReadPortableFeed) {
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Wework cloud synchronization is unavailable'
+      )
+    }
+    return desktopServices.weworkSyncReadPortableFeed(
+      stringParam(params, 'accountScope'),
+      recordParam(params, 'query')
+    )
+  })
   router.register('weworkSync.request', params => {
     if (!desktopServices.weworkSyncRequest) {
       throw new HostCapabilityError(
@@ -1461,6 +1563,7 @@ export function createElectronCapabilityRouter(
     const file = Object.hasOwn(params, 'file') ? recordParam(params, 'file') : null
     return desktopServices.weworkSyncRequest({
       apiBaseUrl: stringParam(params, 'apiBaseUrl'),
+      accountScope: stringParam(params, 'accountScope'),
       path: stringParam(params, 'path'),
       method: method as 'GET' | 'POST' | 'PUT',
       ...(Object.hasOwn(params, 'body') ? { body: params.body } : {}),
@@ -1481,7 +1584,7 @@ export function createElectronCapabilityRouter(
         : {}),
     })
   })
-  registerRendererStorageCapabilities(router, rendererStorage)
+  registerRendererStorageCapabilities(router, rendererStorage, desktopServices.syncLocalModels)
   router.register('pluginCatalog.readOpenAi', () => desktopServices.openAiCatalog.read())
   router.register('pluginCatalog.writeOpenAi', params =>
     desktopServices.openAiCatalog.write(stringParam(params, 'snapshot'))
@@ -1527,36 +1630,6 @@ export function createElectronCapabilityRouter(
     const error = await shell.openPath(path)
     if (error) throw new HostCapabilityError('open_path_failed', error)
   })
-  // Administrator-published connectors authorize inside the app, so the user
-  // keeps their place in the workbench and the flow stays observable.
-  router.register('auth.openConnectorAuthorization', async params => {
-    const url = stringParam(params, 'url')
-    if (!isConnectorAuthorizationUrl(url)) {
-      throw new HostCapabilityError(
-        'invalid_authorization_url',
-        'Connector authorization must use https or a loopback http origin'
-      )
-    }
-    await openConnectorAuthorizationWindow({
-      url,
-      requestId: stringParam(params, 'requestId'),
-      parent: requiredWindow(window),
-      // The consent window can stay open far longer than one host request may
-      // live, so the close travels as a durable event instead of a long call.
-      onClosed: requestId =>
-        desktopServices.events.publish('connectorAuthorization.closed', { requestId }),
-    })
-  })
-  // The poll loop owns the terminal state, so it also owns closing the window;
-  // an early close is how a user cancels. Both are scoped to one attempt.
-  // The state read keeps cancellation working even if the close event is
-  // missed, so no caller depends on one durable delivery.
-  router.register('auth.getConnectorAuthorizationState', params => ({
-    open: isConnectorAuthorizationWindowOpen(stringParam(params, 'requestId')),
-  }))
-  router.register('auth.closeConnectorAuthorization', params => {
-    closeConnectorAuthorizationWindow(stringParam(params, 'requestId'))
-  })
   router.register('shell.showItemInFolder', params =>
     shell.showItemInFolder(stringParam(params, 'path'))
   )
@@ -1566,6 +1639,21 @@ export function createElectronCapabilityRouter(
     })
   )
   registerWorkspaceFileActions(router, () => requiredWindow(window))
+  router.register('workspace.listFileOpeners', params =>
+    listMacFileOpeners(stringParam(params, 'path'), booleanParam(params, 'includeIcons') ?? false)
+  )
+  router.register('workspace.getDefaultFileOpenerIcon', params =>
+    getDefaultMacFileOpenerIcon(stringParam(params, 'path'))
+  )
+  router.register('workspace.openFileWithApplication', async params => {
+    const path = stringParam(params, 'path')
+    const applicationPath = stringParam(params, 'applicationPath')
+    try {
+      await openMacFileWithApplication(path, applicationPath)
+    } catch (error) {
+      throw workspaceOpenerFailure('open_file', applicationPath, path, error)
+    }
+  })
   router.register('workspace.openFile', async params => {
     const opener = stringParam(params, 'opener')
     const path = stringParam(params, 'path')
@@ -1796,7 +1884,8 @@ export function createElectronCapabilityRouter(
 
 export function registerRendererStorageCapabilities(
   router: HostCapabilityRouter,
-  rendererStorage: RendererStorageStore
+  rendererStorage: RendererStorageStore,
+  syncLocalModels?: () => Promise<void>
 ): void {
   router.register('rendererStorage.readRetirements', params =>
     rendererStorage.readRetirements(stringParam(params, 'scope'))
@@ -1811,10 +1900,14 @@ export function registerRendererStorageCapabilities(
     rendererStorage.initialize(stringRecordParam(params, 'entries'))
   )
   router.register('rendererStorage.update', async params => {
-    await rendererStorage.update({
-      clear: requiredBooleanParam(params, 'clear'),
-      changes: nullableStringRecordParam(params, 'changes'),
-    })
+    const clear = requiredBooleanParam(params, 'clear')
+    const changes = nullableStringRecordParam(params, 'changes')
+    await rendererStorage.update({ clear, changes })
+    if (clear || Object.hasOwn(changes, LOCAL_PROXY_SETTINGS_STORAGE_KEY)) {
+      void syncLocalModels?.().catch(() => {
+        console.warn('[runtime] local model synchronization after proxy settings change failed')
+      })
+    }
     return { persisted: true }
   })
 }

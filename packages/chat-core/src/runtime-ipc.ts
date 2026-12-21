@@ -1,4 +1,4 @@
-import { createSocketClient, type AuthenticatedSocketClient } from "./socket";
+import { createSocketClient, type AuthenticatedSocketClient, type SocketAccount } from "./socket";
 import { readRuntimeTranscript } from "./runtime-transcript-transport";
 
 export interface RuntimeEvent {
@@ -25,6 +25,7 @@ export interface RuntimeIpcClientOptions {
   socketBaseUrl: string | (() => string | Promise<string>);
   socketPath: string;
   getToken: () => string | null;
+  account?: SocketAccount;
   clientOrigin?: "web" | "wework";
 }
 
@@ -63,6 +64,7 @@ export function createCloudRuntimeIpcClient(
     path: options.socketPath,
     namespace: WEWORK_RUNTIME_NAMESPACE,
     getToken: options.getToken,
+    account: options.account,
     auth: { client_origin: options.clientOrigin ?? "wework" },
     logger: console,
   });
@@ -95,6 +97,7 @@ export function createCloudRuntimeIpcClient(
     async subscribe(
       handler: (event: RuntimeEvent) => void,
     ): Promise<() => void> {
+      options.account?.signal.throwIfAborted();
       const runtimeHandler = (event: RuntimeEvent) => {
         handler(event);
       };
@@ -114,6 +117,7 @@ export function createCloudRuntimeIpcClient(
       };
       try {
         await client.connect();
+        options.account?.signal.throwIfAborted();
         return cleanup;
       } catch (error) {
         cleanup();
@@ -247,6 +251,11 @@ async function emitRuntimeRequest<T>(
           return;
         }
         if (ack.ok === false || ack.error) {
+          const receipt = readRejectedTaskReceipt(method, ack);
+          if (receipt) {
+            resolve(receipt as T);
+            return;
+          }
           console.warn(
             "[Wework] Cloud runtime RPC request failed",
             JSON.stringify({
@@ -362,6 +371,38 @@ function resolveRelayTimeoutSeconds(
     return Math.ceil(ACK_TIMEOUT_MS / 1000);
   }
   return Math.min(Math.ceil(requested), MAX_COMMAND_TIMEOUT_SECONDS);
+}
+
+function readRejectedTaskReceipt(
+  method: string,
+  ack: RuntimeIpcAck<unknown>,
+): object | undefined {
+  if (ack.ok !== false || !ack.error) return undefined;
+  const { code, message, details } = ack.error;
+  const receipt =
+    method === "runtime.tasks.guidance" && code === "no_active_turn"
+      ? details?.guidanceReceipt
+      : method === "runtime.tasks.rollback" || method === "runtime.tasks.compact"
+        ? details?.taskReceipt
+        : undefined;
+  if (
+    !receipt ||
+    typeof receipt !== "object" ||
+    !("accepted" in receipt) ||
+    receipt.accepted !== false ||
+    !("success" in receipt) ||
+    receipt.success !== false ||
+    !("taskId" in receipt) ||
+    typeof receipt.taskId !== "string" ||
+    !receipt.taskId ||
+    !("error" in receipt) ||
+    typeof receipt.error !== "string" ||
+    receipt.error.trim() !== message ||
+    ("code" in receipt ? receipt.code : "runtime_rpc_failed") !== code
+  ) {
+    return undefined;
+  }
+  return receipt;
 }
 
 function formatRuntimeIpcError(ack: RuntimeIpcAck<unknown>): string {

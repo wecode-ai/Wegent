@@ -1,8 +1,4 @@
-import type {
-  RuntimeMessageSequenceChange,
-  RuntimeMessageSequenceSnapshot,
-  RuntimeMessageSequenceStep,
-} from '@/api/runtimeMessageSequence'
+import type { RuntimeMessageSequenceStep } from '@/api/runtimeMessageSequence'
 import type { ComposerMessageSequenceTarget } from '@/components/chat/composer/useComposerMessageSequence'
 import { composeImageMarkupMessage } from '@/components/chat/image-preview/imageEdit'
 import { readDroppedFiles } from '@/desktop/droppedFiles'
@@ -17,6 +13,7 @@ export function useDesktopPaneMessageSequence({
   scope,
   draftOwner,
   task,
+  normalOnly,
   optimistic,
   deviceId,
   devices,
@@ -26,19 +23,13 @@ export function useDesktopPaneMessageSequence({
   scope: string
   draftOwner: ScopedDraftStore
   task?: RuntimeTaskAddress | null
+  normalOnly: boolean
   optimistic?: boolean
   deviceId?: string | null
   devices: DeviceInfo[]
   services?: WorkbenchServices | null
   create?: ComposerMessageSequenceTarget['submit']
-}):
-  | (ComposerMessageSequenceTarget & {
-      queue?: {
-        snapshot: RuntimeMessageSequenceSnapshot
-        change: (change: RuntimeMessageSequenceChange, revision?: number) => Promise<void>
-      }
-    })
-  | undefined {
+}): ComposerMessageSequenceTarget | undefined {
   const { t } = useTranslation('common')
   const runtime = services?.runtimeWorkApi
   const attachmentApi = services?.attachmentApi
@@ -66,6 +57,7 @@ export function useDesktopPaneMessageSequence({
   return {
     scope,
     draftOwner,
+    normalOnly,
     queue:
       task && sequence.snapshot
         ? {

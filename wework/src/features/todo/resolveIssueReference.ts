@@ -5,13 +5,13 @@ import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
 import type { LocatedProjectSpace } from './projectSpaceSelection'
 
 export interface IssueReferenceResult {
-  project: LocatedProjectSpace
+  project: LocatedProjectSpace | null
   item: CloudLoopItem
 }
 
 export interface IssueReferenceLookup {
   matches: IssueReferenceResult[]
-  failures: Array<{ location: 'local' | 'cloud'; message: string }>
+  failures: Array<{ location: 'local' | 'cloud'; cause: unknown }>
 }
 
 function isMissingIssue(error: unknown): boolean {
@@ -36,6 +36,10 @@ export async function resolveIssueReference(
         if (isMissingIssue(error)) return null
         throw error
       }
+      if (location === 'cloud' && item.invited_only) {
+        if (item.can_view_detail !== true) return null
+        return { item: item as CloudLoopItem, project: null }
+      }
       const project = await api.projects.get(item.cloud_project_id)
       return {
         item: item as CloudLoopItem,
@@ -56,8 +60,7 @@ export async function resolveIssueReference(
         ? [
             {
               location: sources[index].location,
-              message:
-                result.reason instanceof Error ? result.reason.message : String(result.reason),
+              cause: result.reason,
             },
           ]
         : []

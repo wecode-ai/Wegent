@@ -412,12 +412,12 @@ describe('browser adapter for the PC task composer', () => {
     await mount()
     const editor = element('chat-input') as HTMLElement & { value: string }
     await act(async () => {
-      editor.value = '$pdf'
       editor.focus()
+      editor.value = '$pdf'
       editor.dispatchEvent(new KeyboardEvent('keyup', { key: 'f', bubbles: true }))
     })
     expect(readCatalog).toHaveBeenCalledWith({ deviceId: 'device-1', taskId: 'task-1' }, true)
-    expect(element('local-skill-option-pdf')).not.toBeNull()
+    await vi.waitFor(() => expect(element('local-skill-option-pdf')).not.toBeNull())
     await click('local-skill-option-pdf')
     expect(editor.value).toBe('[$pdf](/skills/pdf/SKILL.md) ')
     await click('send-message-button')
@@ -455,8 +455,8 @@ describe('browser adapter for the PC task composer', () => {
     await mount()
     const editor = element('chat-input') as HTMLElement & { value: string }
     await act(async () => {
-      editor.value = 'Review'
       editor.focus()
+      editor.value = 'Review'
     })
     await click('composer-plugin-picker-button')
     expect(readCatalog).toHaveBeenCalledWith(address, true)
@@ -511,8 +511,8 @@ describe('browser adapter for the PC task composer', () => {
     const openSkills = async () => {
       const editor = element('chat-input') as HTMLElement & { value: string }
       await act(async () => {
-        editor.value = '$'
         editor.focus()
+        editor.value = '$'
         editor.dispatchEvent(new KeyboardEvent('keyup', { key: '$', bubbles: true }))
       })
     }

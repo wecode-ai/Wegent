@@ -6,7 +6,8 @@ function linuxIdentity(pid) {
   try {
     stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
   } catch (error) {
-    if (error.code === 'ENOENT') {
+    // A process may exit between opening its procfs stat file and reading it.
+    if (error.code === 'ENOENT' || error.code === 'ESRCH') {
       try {
         process.kill(pid, 0)
       } catch (probeError) {
@@ -88,7 +89,9 @@ export function readNativeProcessIdentity(
     } catch (probeError) {
       if (probeError.code === 'ESRCH') return null
     }
-    throw new Error(`Could not verify process ${pid} identity`, { cause: error })
+    throw new Error(`Could not verify process ${pid} identity: ${error.code ?? error.message}`, {
+      cause: error,
+    })
   }
 }
 

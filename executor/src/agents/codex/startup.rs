@@ -102,6 +102,9 @@ pub(super) async fn recover_stalled_shared_turn(
         ],
     );
     if restarted {
+        if client.executor_shutdown_requested() {
+            return Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned());
+        }
         let mut message =
             format!("codex app-server turn made no model or tool progress for {timeout_seconds}s");
         if client.state.lock().await.private_turn.is_none() {

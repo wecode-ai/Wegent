@@ -19,6 +19,9 @@ from app.services.adapters.task_kinds.task_detail_helpers import get_bots_for_su
 from app.services.adapters.team_kinds import team_kinds_service
 from app.services.execution.readiness_context import TeamReadinessContext
 from app.services.execution.team_readiness import validate_team_execution_readiness
+from app.services.workspaces.collaboration_groups import (
+    WorkspaceCollaborationGroupService,
+)
 from app.services.workspaces.personal_resources import _list_owned_agents
 
 
@@ -87,6 +90,36 @@ def test_personal_catalog_projects_metadata_without_execution_specs(
     assert summaries[0].name == (
         "Review Agent" if metadata == {"displayName": "Review Agent"} else name
     )
+
+
+@pytest.mark.parametrize("collation", ["utf8mb4_0900_ai_ci", "utf8mb4_unicode_ci"])
+def test_workspace_catalog_matches_textual_grants(
+    mysql_db: Session, collation: str
+) -> None:
+    mysql_db.execute(text(f"SET NAMES utf8mb4 COLLATE {collation}"))
+    workspace = _resource("CollaborationWorkspace", "Design", {})
+    group = _resource(
+        "CollaborationGroup", "Review", {"leader": {"kind": "human", "id": "1"}}
+    )
+    mysql_db.add_all([workspace, group])
+    mysql_db.flush()
+    group.namespace = f"workspaces/{workspace.id}"
+    mysql_db.add(
+        ResourceMember(
+            resource_type="CollaborationGroup",
+            resource_id=group.id,
+            entity_type="workspace",
+            entity_id=str(workspace.id),
+            role="Developer",
+            status="approved",
+        )
+    )
+    mysql_db.flush()
+    groups = WorkspaceCollaborationGroupService()
+    assert [
+        item["id"] for item in groups.list_issue_groups(mysql_db, 1, None, None)
+    ] == [group.id]
+    assert groups.list_issue_groups(mysql_db, 2, None, None) == []
 
 
 def _create_namespace_grants(db: Session, member_role: str) -> tuple[Namespace, Kind]:

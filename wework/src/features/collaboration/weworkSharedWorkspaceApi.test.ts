@@ -151,6 +151,10 @@ const deliveryFile: ProjectDeliveryFile = {
 
 function createMockDeliveryApi() {
   return {
+    getCloudProject: vi.fn(async (id: string) => {
+      if (id !== project.id) throw new Error(`Project ${id} was not found`)
+      return project
+    }),
     listCloudProjects: vi.fn().mockResolvedValue({ items: [project] }),
     createCloudProject: vi.fn().mockResolvedValue(project),
     updateCloudProject: vi.fn().mockResolvedValue(project),
@@ -303,7 +307,7 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
       permission_sources: authoritative.permission_sources,
       capability_description: 'Reviewer',
     }
-    vi.mocked(deliveryApi.listCloudProjects).mockResolvedValue({ items: [authoritative] })
+    vi.mocked(deliveryApi.getCloudProject).mockResolvedValue(authoritative)
     vi.mocked(deliveryApi.listCloudProjectMembers).mockResolvedValue([member])
     vi.mocked(deliveryApi.updateCloudProjectMember).mockResolvedValue(member)
     const api = createWeworkDeliverySharedWorkspaceApi(deliveryApi)
@@ -519,6 +523,11 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
       title: 'Child issue',
       parent_id: null,
     })
+    await api.issues.create('project-1', { title: 'Choose a runner', assignmentPending: true })
+    expect(deliveryApi.createLoopItem).toHaveBeenLastCalledWith('project-1', {
+      title: 'Choose a runner',
+      assignment_pending: true,
+    })
 
     await api.issues.update('issue-1', {
       version: 5,
@@ -683,11 +692,12 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
     await api.deliveries.finalize('delivery-1', { fulfillments: [] })
     await api.deliveries.discardDraft('delivery-1')
 
-    await api.executions.list('project-1', { includeTerminal: true })
+    await api.executions.list('project-1', { includeTerminal: true, issueId: 'issue-1' })
     expect(deliveryApi.listLoopItemExecutions).toHaveBeenCalledWith('project-1', {
       agent_id: undefined,
       status: undefined,
       include_terminal: true,
+      loop_item_id: 'issue-1',
     })
     await api.executions.stop('project-1', 5)
   })
@@ -1178,7 +1188,20 @@ describe('createWeworkDeliverySharedWorkspaceApi', () => {
     })
 
     await expect(api.projects.get('project/1')).resolves.toBe(project)
-    expect(client.get).toHaveBeenCalledWith('/v1/cloud-projects/project%2F1')
+    expect(client.get).toHaveBeenCalledWith('/v1/cloud-projects/project%2F1', {
+      cache: 'no-store',
+      signal: expect.any(AbortSignal),
+    })
+
+    const cancellation = new AbortController()
+    client.get.mockImplementationOnce(async (_url: string, options?: { signal?: AbortSignal }) => {
+      await Promise.resolve()
+      options?.signal?.throwIfAborted()
+      return project
+    })
+    const pending = api.projects.get('project/1', cancellation.signal)
+    cancellation.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
 
     await expect(
       api.projects.importMessages('project/1', {

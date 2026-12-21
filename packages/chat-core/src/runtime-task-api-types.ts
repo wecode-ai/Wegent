@@ -154,6 +154,7 @@ export interface RuntimeDeviceWorkspace {
   label?: string | null
   workspaceSource?: 'local' | 'remote' | string | null
   remoteHostId?: string | null
+  remoteAccountScope?: string | null
   repoUrl?: string | null
   repoRootFingerprint?: string | null
   mapped?: boolean
@@ -221,6 +222,7 @@ export interface RuntimeSendResponse {
   taskId: string
   status?: 'queued' | 'running'
   sequenceQueued?: boolean
+  sequenceRevision?: number
   guided?: boolean
   queuePosition?: number | null
   turnId?: string
@@ -298,6 +300,7 @@ export interface RuntimeMessageSequenceStep {
   id: string
   content: string
   mode: QuickPhraseMode
+  additionalContext?: RuntimeAdditionalContext
   attachments?: Attachment[]
   attachmentIds?: number[]
 }
@@ -312,6 +315,7 @@ export interface RuntimeTaskCreateIntent {
   initialMessageSequence?: RuntimeMessageSequenceBatch;
   schemaVersion?: 1 | 2 | 3
   wegentTeamId?: number
+  providerInstanceId?: string
   runtime: RuntimeName
   message: string
   taskId?: string

@@ -9,6 +9,7 @@ description = "Runtime workbench, transcript access, and notification settings"
 [dependencies]
 async-trait.workspace = true
 base64.workspace = true
+brz-collections.workspace = true
 brz-http = { workspace = true, features = ["json"] }
 brz-http-server = { workspace = true, features = ["macros"] }
 brz-json.workspace = true
@@ -26,6 +27,7 @@ tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true
 wegent-device-identity.workspace = true
 wegent-devices.workspace = true
+wegent-backend-persistence.workspace = true
 wegent-http-compat.workspace = true
 wegent-identity.workspace = true
 wegent-project-coordination.workspace = true

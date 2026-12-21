@@ -8,6 +8,8 @@ license = "Apache-2.0"
 
 [package.metadata.wegent]
 source-inputs = [
+    "../shared/data/collaboration-templates.json",
+    "../shared/data/collaboration-templates.en.json",
     "../shared/protocol/runtime_task_create_request_v2.schema.json",
     "../shared/protocol/wework_space_tools_v2.json",
 ]
@@ -44,6 +46,7 @@ rust-version = "1.100.1"
 
 [dependencies]
 wegent-claude-harness = { path = "crates/claude-harness" }
+wegent-acp-harness = { path = "crates/acp-harness" }
 wegent-mcp-runtime = { path = "crates/mcp-runtime" }
 wegent-native-home = { path = "crates/native-home" }
 wegent-multimodal = { path = "crates/multimodal" }

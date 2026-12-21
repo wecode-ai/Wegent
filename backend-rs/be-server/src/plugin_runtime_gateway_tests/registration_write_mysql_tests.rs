@@ -76,6 +76,7 @@ async fn verify_row_wait_budget(
         81001,
         &context.device,
         &plan["payload"],
+        None,
     )
     .await?;
     let mut result = wegent_plugin_runtime::test_support::record_sync_result::SyncResult::from_ack(
@@ -295,6 +296,19 @@ async fn verify_batch_receipt_isolation(
     context: &Context<'_>,
     state: &wegent_plugin_runtime::PluginState,
 ) -> anyhow::Result<()> {
+    // Reserve seven IDs before the peer. Activate them only for registration,
+    // after snapshot dispatch, so all eight writer slots encounter held leases.
+    context
+        .mysql
+        .execute(
+            "INSERT INTO kinds (user_id,kind,namespace,name,json,is_active,created_at,updated_at)
+         SELECT user_id,kind,namespace,CONCAT('busy-peer-',n),json,0,NOW(),NOW() FROM kinds
+         CROSS JOIN (SELECT 1 n UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4
+                     UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7) slots
+         WHERE id=?",
+            (context.id,),
+        )
+        .await?;
     eprintln!("[plugin-local-sync] Inserting the batch receipt peer");
     context.mysql.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active,created_at,updated_at) SELECT user_id,kind,namespace,'batch-receipt-peer',JSON_SET(json,'$.spec.installState','installed'),1,NOW(),NOW() FROM kinds WHERE id=?", (context.id,)).await?;
     eprintln!("[plugin-local-sync] Reading the batch receipt peer");
@@ -337,6 +351,7 @@ async fn verify_batch_receipt_isolation(
                 81001,
                 &context.device,
                 &plan["payload"],
+                None,
             )
             .await?;
         }
@@ -344,11 +359,32 @@ async fn verify_batch_receipt_isolation(
             "[plugin-local-sync] Leasing the blocked batch row (registration={registration})"
         );
         let revision = context.write_revision().await?;
+        let mut blocked = vec![context.id];
+        if registration {
+            context
+                .mysql
+                .execute(
+                    "UPDATE kinds SET is_active=1 WHERE user_id=81001 AND kind='InstalledPlugin'
+                 AND namespace='default' AND name LIKE 'busy-peer-%'",
+                    (),
+                )
+                .await?;
+            let rows: Vec<StoredKind> = context
+                .mysql
+                .fetch_all(
+                    "SELECT id,json FROM kinds WHERE user_id=81001 AND kind='InstalledPlugin'
+                 AND namespace='default' AND name LIKE 'busy-peer-%' AND id < ?",
+                    (peer.id,),
+                )
+                .await?;
+            blocked.extend(rows.into_iter().map(|row| row.id));
+            assert_eq!(blocked.len(), 8);
+        }
         let lease = write_coordination::PluginWriteLease::acquire_installed(
             context.mysql,
             state.redis.as_ref(),
             81001,
-            Some(&[context.id]),
+            Some(&blocked),
         )
         .await?;
         eprintln!("[plugin-local-sync] Recording the batch receipt (registration={registration})");
@@ -409,6 +445,14 @@ async fn verify_batch_receipt_isolation(
         assert_eq!(blocked_revision, revision);
         assert!(Instant::now() >= deadline);
     }
+    context
+        .mysql
+        .execute(
+            "DELETE FROM kinds WHERE user_id=81001 AND kind='InstalledPlugin'
+         AND namespace='default' AND name LIKE 'busy-peer-%'",
+            (),
+        )
+        .await?;
     eprintln!("[plugin-local-sync] Removing the batch receipt peer");
     context
         .mysql

@@ -1,4 +1,4 @@
-import type { WorkspaceStandInSettings } from '@wegent/collaboration'
+import type { RunnerModelIdentity, WorkspaceStandInSettings } from '@wegent/collaboration'
 import { dequal } from 'dequal'
 import type {
   RuntimeCommandApprovalMode,
@@ -64,6 +64,10 @@ export interface StandInTaskPermissions {
   commandApproval?: RuntimeCommandApprovalMode
 }
 
+export interface StandInChannelTaskPolicy {
+  issue?: { crossDevice?: boolean }
+}
+
 export interface StandInIdentity extends Partial<
   Pick<WorkspaceStandInSettings, 'goalMode' | 'model' | 'modelOptions' | 'workspace'>
 > {
@@ -76,6 +80,7 @@ export interface StandInIdentity extends Partial<
   preferences: string
   dingTalkConnectionMode?: 'confirmed'
   taskPermissions?: StandInTaskPermissions
+  channelTaskPolicy?: StandInChannelTaskPolicy
   calendar?: { policy: StandInHandlingPolicy }
   connections?: StandInSourceConnection[]
   collaboration?: StandInRole['collaboration']
@@ -92,7 +97,10 @@ export function primaryWithConnectionMode<T extends StandInIdentity>(
     : { ...next, dingTalkConnectionMode: 'confirmed' }
 }
 
+export type ProtectedOpenCodeModel = NonNullable<RunnerModelIdentity['cloud_model']>
+
 export interface StandInRole extends WorkspaceStandInSettings {
+  protectedOpenCodeModel?: ProtectedOpenCodeModel
   teamRef?: string | null
   id: string
   selfLearningEnabled?: boolean
@@ -101,6 +109,7 @@ export interface StandInRole extends WorkspaceStandInSettings {
   preferences?: string
   name: string
   taskPermissions?: StandInTaskPermissions
+  channelTaskPolicy?: StandInChannelTaskPolicy
   migrationSource?: string
   previousExecutionDevices?: string[]
   calendar?: { policy: StandInHandlingPolicy }

@@ -1,10 +1,11 @@
+import { createAssignmentCatalogLoader } from '@/api/local/assignmentRouting'
+import { isKnownRuntimeProviderId } from '@/providers'
 import {
-  cloudRunnerModels,
-  requiresCloudModelCatalog,
-  resolveRunnerSelection,
-} from '@wegent/collaboration'
-import { requestRunnerSelection } from '@/lib/runner-selection'
+  needsAutomationRunnerValidation,
+  validateAutomationRunnerSelection,
+} from '@wegent/collaboration/runner-selection'
 import {
+  groupAgentModels,
   mapAutomationExecutionCatalog,
   type CollaborationExecutionEnvironmentConfig,
   type CollaborationMember,
@@ -94,31 +95,42 @@ export function createLocalWorkspaceApi(
     (await delivery.projects.list())
       .filter(project => !isDefaultWorkItemProject(project as CloudProject))
       .map(decorateProject)
-  const executionEnvironments = async () => {
+  const projectAgentApi = detailServices?.localProjectChatAgentApi
+  const localExecutionDevices = async () => {
     const devices = await detailServices?.deviceApi.listDevices()
+    return (devices ?? []).filter(
+      device => device.device_type === 'local' || device.device_type === 'app'
+    )
+  }
+  const executionEnvironments = async () => {
+    const [devices, inventory] = await Promise.all([
+      localExecutionDevices(),
+      projectAgentApi?.listEnvironments().catch(() => []),
+    ])
+    const runtimesByDevice = new Map(
+      inventory?.map(environment => [environment.device_key, environment.runtimes])
+    )
     const now = new Date().toISOString()
-    return (devices ?? [])
-      .filter(device => device.device_type === 'local' || device.device_type === 'app')
-      .map(device => ({
-        id: `device:${device.device_id}`,
-        device_id: device.id,
-        device_key: device.device_id,
-        ...(device.app_device_id ? { app_device_id: device.app_device_id } : {}),
-        ...(device.runtime_instance_id ? { runtime_instance_id: device.runtime_instance_id } : {}),
-        ...(device.local_identity_unresolved ? { local_identity_unresolved: true } : {}),
-        is_current_device: true,
-        name: device.name,
-        kind: 'local_device' as const,
-        coding_tools: ['codex'],
-        owner_type: 'user' as const,
-        owner_id: String(userId),
-        owner_name: userName,
-        status:
-          device.status === 'online' || device.status === 'busy'
-            ? ('online' as const)
-            : ('offline' as const),
-        updated_at: now,
-      }))
+    return devices.map(device => ({
+      id: `device:${device.device_id}`,
+      device_id: device.id,
+      device_key: device.device_id,
+      ...(device.app_device_id ? { app_device_id: device.app_device_id } : {}),
+      ...(device.runtime_instance_id ? { runtime_instance_id: device.runtime_instance_id } : {}),
+      ...(device.local_identity_unresolved ? { local_identity_unresolved: true } : {}),
+      is_current_device: true,
+      name: device.name,
+      kind: 'local_device' as const,
+      coding_tools: runtimesByDevice.get(device.device_id) ?? [],
+      owner_type: 'user' as const,
+      owner_id: String(userId),
+      owner_name: userName,
+      status:
+        device.status === 'online' || device.status === 'busy'
+          ? ('online' as const)
+          : ('offline' as const),
+      updated_at: now,
+    }))
   }
   const executionEnvironmentFingerprint = async (
     configuration: CollaborationExecutionEnvironmentConfig
@@ -168,14 +180,14 @@ export function createLocalWorkspaceApi(
     }
     const [project, environments] = await Promise.all([
       delivery.projects.get(projectId),
-      executionEnvironments(),
+      localExecutionDevices(),
     ])
-    const environment = environments.find(candidate => candidate.device_id === input.deviceId)
-    if (!environment?.device_key?.trim()) {
+    const environment = environments.find(candidate => candidate.id === input.deviceId)
+    const deviceKey = environment?.device_id?.trim()
+    if (!environment || !deviceKey) {
       throw new Error(locale === 'zh-CN' ? '未找到执行设备' : 'Execution device was not found')
     }
-    const deviceKey = environment.device_key.trim()
-    if (environment.status !== 'online') {
+    if (environment.status !== 'online' && environment.status !== 'busy') {
       throw new Error(locale === 'zh-CN' ? '执行设备当前不在线' : 'Execution device is offline')
     }
     const configuration: CollaborationExecutionEnvironmentConfig =
@@ -303,11 +315,13 @@ export function createLocalWorkspaceApi(
       role: 'Owner',
     },
   ]
-  const projectAgentApi = detailServices?.localProjectChatAgentApi
   const isProjectBinding = (agent: LocalProjectChatAgent) =>
     Boolean(agent.sourceProjectId && agent.sourceProjectId !== agent.projectId)
   const toProjectAgent = (agent: LocalProjectChatAgent) => ({
     ...agent,
+    ...(agent.sourceProjectId === DEFAULT_WORK_ITEM_PROJECT_ID
+      ? { owner_type: 'workspace' as const, owner_id: LOCAL_WORKSPACE_ID }
+      : {}),
     agent_id: agent.name,
     deletable: isProjectBinding(agent) || !isDefaultLocalAgent(agent),
     can_edit: !isProjectBinding(agent),
@@ -320,14 +334,18 @@ export function createLocalWorkspaceApi(
   const projectChatClient = detailServices?.projectChatClient
   const localAgentResources = async (
     _workspaceId?: string,
-    options?: { forceRefresh?: boolean }
+    options?: { forceRefresh?: boolean; market?: boolean }
   ) => {
     const listedAgents = projectAgentApi
       ? await loadWorkspaceCatalog('agents', () =>
           options?.forceRefresh
             ? projectAgentApi.list(DEFAULT_WORK_ITEM_PROJECT_ID, { forceRefresh: true })
             : projectAgentApi.list(DEFAULT_WORK_ITEM_PROJECT_ID)
-        ).catch(() => [])
+        ).catch(error => {
+          // The market distinguishes an unavailable source from an empty directory.
+          if (options?.market) throw error
+          return []
+        })
       : []
     const defaultAgent = projectAgentApi
       ? await loadWorkspaceCatalog('default-agent', () =>
@@ -351,9 +369,14 @@ export function createLocalWorkspaceApi(
       location: 'local' as const,
       version: agent.version,
       capability_description: agent.capabilityDescription,
+      hasFixedDevice: agent.executionPolicy
+        ? agent.executionPolicy.mode === 'fixed'
+        : Boolean(agent.executionDeviceId?.trim()),
+      hasFixedModel: agent.modelPolicy?.mode === 'fixed',
       system_prompt: agent.systemPrompt,
       systemPrompt: agent.systemPrompt,
       capabilityDescription: agent.capabilityDescription,
+      category: agent.category,
       runtime: agent.runtime,
       owner_type: 'workspace' as const,
       owner_id: LOCAL_WORKSPACE_ID,
@@ -388,104 +411,47 @@ export function createLocalWorkspaceApi(
     const project = await delivery.projects.get(projectId)
     return project.automatic_processing_rules ?? []
   }
-  const validateRunnerSelections = async (projectId: string, rules: WorkspaceAutomationRule[]) => {
-    if (!projectAgentApi) return
-    const agents = await projectAgentApi.list(projectId, { forceRefresh: true })
-    const groups = await projectCollaborationGroups(projectId)
-    const environments = await projectAgentApi.listRunnerEnvironments(projectId)
-    for (const rule of rules) {
-      if (!rule.enabled || rule.targetKind === 'human') continue
-      const group =
-        rule.targetKind === 'collaboration_group'
-          ? groups.find(item => item.id === rule.targetId)
-          : undefined
-      const ids = group
-        ? [group.leader, ...group.members]
-            .filter(item => item.kind === 'agent')
-            .map(item => item.id)
-        : [rule.targetId]
-      const members = [...new Set(ids)].map(id => {
-        const agent = agents.find(item => item.id === id)
-        if (!agent) throw new Error(`Automation agent '${id}' is unavailable`)
-        return agent
-      })
-      const cloudModels = members.some(
-        agent =>
-          agent.executionPolicy &&
-          requiresCloudModelCatalog(agent.modelPolicy, rule.runnerSelection)
-      )
-        ? await projectAgentApi.listModels()
-        : []
-      for (const agent of members) {
-        if (!agent.executionPolicy || !agent.modelPolicy) continue
-        const selection = () => ({
-          ...(agent.executionPolicy?.mode === 'user_select'
-            ? { execution_policy: rule.runnerSelection?.execution_policy }
-            : {}),
-          ...(agent.modelPolicy?.mode === 'user_select'
-            ? { model: rule.runnerSelection?.model }
-            : {}),
-        })
-        const input = {
-          environments,
-          cloudModels: cloudRunnerModels(cloudModels),
-          executionPolicy: agent.executionPolicy,
-          modelPolicy: agent.modelPolicy,
-          runtime: agent.runtime,
-          automatic: true,
-        }
-        try {
-          resolveRunnerSelection({ ...input, selection: selection() })
-        } catch (error) {
-          if (
-            !(error instanceof Error) ||
-            !/^(AUTOMATION_RUNNER_REQUIRED|RUNNER_MODEL_REQUIRED):/.test(error.message)
-          )
-            throw error
-          rule.runnerSelection = {
-            ...rule.runnerSelection,
-            ...(await requestRunnerSelection({
-              environments,
-              cloud_models: cloudModels,
-              cloud_only: agent.executionPolicy.mode !== 'fixed',
-              runtime: agent.runtime,
-              execution_policy: agent.executionPolicy,
-              model_policy: agent.modelPolicy,
-              automatic: true,
-            })),
-          }
-          resolveRunnerSelection({ ...input, selection: selection() })
-        }
-      }
-      // Recheck the entire group after the last choice: one deferred selection
-      // must satisfy every member that delegates that choice to the operator.
-      for (const agent of members) {
-        if (!agent.executionPolicy || !agent.modelPolicy) continue
-        resolveRunnerSelection({
-          environments,
-          cloudModels: cloudRunnerModels(cloudModels),
-          executionPolicy: agent.executionPolicy,
-          modelPolicy: agent.modelPolicy,
-          runtime: agent.runtime,
-          automatic: true,
-          selection: {
-            ...(agent.executionPolicy.mode === 'user_select'
-              ? { execution_policy: rule.runnerSelection?.execution_policy }
-              : {}),
-            ...(agent.modelPolicy.mode === 'user_select'
-              ? { model: rule.runnerSelection?.model }
-              : {}),
-          },
-        })
-      }
+  const validateRule = async (
+    project: CollaborationProject,
+    rule: WorkspaceAutomationRule,
+    previous?: WorkspaceAutomationRule,
+    onUnavailableModel?: 'save_disabled'
+  ) => {
+    if (!projectAgentApi || !needsAutomationRunnerValidation(rule, previous)) return
+    const group =
+      rule.targetKind === 'collaboration_group'
+        ? project.collaboration_groups?.find(group => group.id === rule.targetId)
+        : undefined
+    if (rule.targetKind === 'collaboration_group' && !group) {
+      throw new Error('AUTOMATION_AGENT_UNAVAILABLE')
     }
+    const ids = group ? groupAgentModels(group) : new Map([[rule.targetId, undefined]])
+    if (!ids.size) return
+    const agents = new Map(
+      (await projectAgentApi.list(project.id, { forceRefresh: true })).map(agent => [
+        agent.id,
+        agent,
+      ])
+    )
+    const members = Array.from(ids, ([id, model]) => {
+      const agent = agents.get(id)
+      if (!agent) throw new Error('AUTOMATION_AGENT_UNAVAILABLE')
+      return model ? { ...agent, modelPolicy: { mode: 'fixed' as const, model } } : agent
+    })
+    await validateAutomationRunnerSelection({
+      rule,
+      previous,
+      members,
+      environments: await projectAgentApi.listRunnerEnvironments(project.id),
+      loadCatalog: createAssignmentCatalogLoader(() => projectAgentApi.listModels()),
+      onUnavailableModel,
+    })
   }
   const persistProjectAutomaticProcessingRules = async (
-    projectId: string,
+    project: CollaborationProject,
     rules: WorkspaceAutomationRule[]
   ) => {
-    const project = await delivery.projects.get(projectId)
-    await validateRunnerSelections(projectId, rules)
+    const projectId = project.id
     const updated = await delivery.projects.update(projectId, {
       version: project.version,
       automaticProcessingRules: rules,
@@ -493,7 +459,7 @@ export function createLocalWorkspaceApi(
     return updated.version
   }
   const automationTargetName = async (
-    projectId: string,
+    project: CollaborationProject,
     targetKind: WorkspaceAutomationRule['targetKind'],
     targetId: string
   ) => {
@@ -505,17 +471,15 @@ export function createLocalWorkspaceApi(
     }
     if (targetKind === 'agent') {
       return (
-        (await listProjectAgents(projectId)).find(agent => agent.id === targetId)?.name ?? targetId
+        (await listProjectAgents(project.id)).find(agent => agent.id === targetId)?.name ?? targetId
       )
     }
-    return (
-      (await projectCollaborationGroups(projectId)).find(group => group.id === targetId)?.name ??
-      targetId
-    )
+    return project.collaboration_groups?.find(group => group.id === targetId)?.name ?? targetId
   }
   const localAutomations: NonNullable<SharedWorkspaceApi['automations']> = {
     list: projectAutomaticProcessingRules,
-    async create(projectId, input) {
+    async create(projectId, { onUnavailableModel, ...input }) {
+      const project = await delivery.projects.get(projectId)
       const now = new Date().toISOString()
       const rule: WorkspaceAutomationRule = {
         ...input,
@@ -523,7 +487,7 @@ export function createLocalWorkspaceApi(
         projectId,
         name: String(input.name ?? ''),
         enabled: input.enabled !== false,
-        targetName: await automationTargetName(projectId, input.targetKind, input.targetId),
+        targetName: await automationTargetName(project, input.targetKind, input.targetId),
         nextRunAt: null,
         lastRunAt: null,
         lastRunStatus: null,
@@ -531,13 +495,15 @@ export function createLocalWorkspaceApi(
         createdAt: now,
         updatedAt: now,
       }
-      const rules = await projectAutomaticProcessingRules(projectId)
-      await persistProjectAutomaticProcessingRules(projectId, [...rules, rule])
+      const rules = project.automatic_processing_rules ?? []
+      await validateRule(project, rule, undefined, onUnavailableModel)
+      await persistProjectAutomaticProcessingRules(project, [...rules, rule])
       return rule
     },
     migrateWorkflow: unavailable,
     async update(projectId, automationId, input) {
-      const rules = await projectAutomaticProcessingRules(projectId)
+      const project = await delivery.projects.get(projectId)
+      const rules = project.automatic_processing_rules ?? []
       const current = rules.find(rule => rule.id === automationId)
       if (!current) {
         throw new Error(
@@ -551,31 +517,41 @@ export function createLocalWorkspaceApi(
             : 'The automatic processing rule changed. Refresh and try again.'
         )
       }
+      const targetKind = input.targetKind ?? current.targetKind
+      const targetId = input.targetId ?? current.targetId
       const updated: WorkspaceAutomationRule = {
         ...current,
         ...input,
         id: current.id,
         projectId,
+        targetKind,
+        targetId,
+        targetName:
+          targetKind === current.targetKind && targetId === current.targetId
+            ? current.targetName
+            : await automationTargetName(project, targetKind, targetId),
         name: String(input.name ?? current.name),
         enabled: input.enabled === undefined ? current.enabled : input.enabled !== false,
         version: current.version + 1,
         updatedAt: new Date().toISOString(),
       }
+      await validateRule(project, updated, current)
       await persistProjectAutomaticProcessingRules(
-        projectId,
+        project,
         rules.map(rule => (rule.id === automationId ? updated : rule))
       )
       return updated
     },
     async remove(projectId, automationId) {
-      const rules = await projectAutomaticProcessingRules(projectId)
+      const project = await delivery.projects.get(projectId)
+      const rules = project.automatic_processing_rules ?? []
       const nextRules = rules.filter(rule => rule.id !== automationId)
       if (nextRules.length === rules.length) {
         throw new Error(
           locale === 'zh-CN' ? '未找到自动处理规则' : 'Automatic processing rule was not found'
         )
       }
-      const projectVersion = await persistProjectAutomaticProcessingRules(projectId, nextRules)
+      const projectVersion = await persistProjectAutomaticProcessingRules(project, nextRules)
       return { projectVersion, workflowAutomationId: null }
     },
     async runNow(projectId, automationId) {
@@ -679,9 +655,9 @@ export function createLocalWorkspaceApi(
     },
     resources: {
       devices: { local: executionEnvironments },
-      list: async () => ({
-        agents: await localAgentResources(),
-        execution_environments: await executionEnvironments(),
+      list: async options => ({
+        agents: await localAgentResources(undefined, { market: options?.market }),
+        execution_environments: options?.market ? [] : await executionEnvironments(),
       }),
       async removeAgent(agent) {
         if (!projectAgentApi || agent.version == null) {
@@ -746,8 +722,10 @@ export function createLocalWorkspaceApi(
         },
     projects: {
       ...delivery.projects,
+      location: 'local',
       list: () => loadWorkspaceCatalog('navigation-projects', projects),
-      get: async projectId => decorateProject(await delivery.projects.get(projectId)),
+      get: async (projectId, ...options) =>
+        decorateProject(await delivery.projects.get(projectId, ...options)),
       create: async input => {
         const { includeDefaultAgent = false, ...projectInput } = input
         const project = decorateProject(await delivery.projects.create(projectInput))
@@ -793,10 +771,11 @@ export function createLocalWorkspaceApi(
     },
     issues: {
       ...delivery.issues,
+      batchNotifications: deliveryApi.batchMyWorkChanges,
       ...(coordinationApi
         ? ({
-            async get(issueId: string) {
-              const issue = await delivery.issues.get(issueId)
+            async get(issueId: string, ...options: [signal?: AbortSignal, projectId?: string]) {
+              const issue = await delivery.issues.get(issueId, ...options)
               if (!issue.assignee_group_id) return issue
               const coordination = await coordinationApi.get(
                 userId,
@@ -973,7 +952,7 @@ function toLocalAgentCreateInput(
   if (typeof input.name !== 'string' || !input.name.trim()) {
     throw new Error('Local Agent name is required')
   }
-  if (input.runtime !== 'codex' && input.runtime !== 'claude_code') {
+  if (!isKnownRuntimeProviderId(input.runtime)) {
     throw new Error('Local Agent runtime is invalid')
   }
   return {

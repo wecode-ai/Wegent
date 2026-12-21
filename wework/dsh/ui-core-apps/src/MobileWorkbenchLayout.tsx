@@ -1,3 +1,4 @@
+import { resolveRuntimeProvider } from '@/providers'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
 import type { ProjectChatControls } from '@/components/chat/ChatInput'
 import { ModelSelector } from '@/components/chat/composer/ModelSelector'
@@ -193,9 +194,14 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
     services.standInApi,
     onRefreshWorkLists
   )
-  const currentRuntimeUsesCodex =
-    (runtimeTaskSummary?.runtime ?? currentRuntimeTask?.runtime ?? 'codex').toLowerCase() ===
-    'codex'
+  const currentRuntimeProvider = resolveRuntimeProvider(
+    runtimeTaskSummary?.runtime ?? currentRuntimeTask?.runtime
+  )
+  const currentRuntimeSupportsTaskFork = currentRuntimeProvider.capabilities.supportsTaskFork
+  const currentRuntimeSupportsCompact =
+    currentRuntimeProvider.conversationPolicy.compactMode !== 'unsupported'
+  const currentRuntimeSupportsQueuedGuidance =
+    currentRuntimeProvider.capabilities.supportsQueuedGuidance
   const isCreatingWorktree = isWorktreeCreationPending(
     runtimeTaskSummary,
     paneSession.status.sendPhase,
@@ -275,7 +281,10 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
   const activeDevice = findWorkbenchDevice(state.devices, activeDeviceId)
   const canEditLastUserMessage = Boolean(
     currentRuntimeTask &&
-    currentRuntimeUsesCodex &&
+    currentRuntimeProvider.conversationPolicy.resolveMessageEditPolicy(
+      currentRuntimeTask,
+      runtimeTaskSummary
+    ).kind === 'all' &&
     (activeDevice?.device_type === 'local' || activeDeviceId === 'local-device') &&
     !paneSession.status.isBusy
   )
@@ -389,7 +398,7 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                     availableWidth={0}
                     compact
                   />
-                  {currentRuntimeUsesCodex && (
+                  {currentRuntimeSupportsTaskFork && (
                     <ControlButton
                       variant="unstyled"
                       type="button"
@@ -546,6 +555,11 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                             source={currentRuntimeTask}
                             messages={paneMessages}
                             onCollapse={onCollapse}
+                            onPauseResponse={
+                              paneIsBusy && currentRuntimeTask && !composerDisabled
+                                ? paneSession.pauseCurrentResponse
+                                : undefined
+                            }
                             onSkip={() =>
                               paneSession.skipRequestUserInput(
                                 pendingRequestUserInputPayloads(
@@ -595,6 +609,7 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                         disabledReason={inlineComposerDisabledReason}
                         placeholder={t('workbench.follow_up_placeholder', '要求后续变更')}
                         projectChat={projectChatWithModelSelectorSignal}
+                        runtimeTokenMetricsAddress={currentRuntimeTask ?? null}
                         modelSelectorOverride={null}
                         projectWork={effectiveProjectWork}
                         workspaceTarget={workspaceTarget}
@@ -605,7 +620,7 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                         isStreaming={paneIsBusy}
                         onPause={() => void paneSession.pauseCurrentResponse()}
                         onCompactContext={
-                          currentRuntimeUsesCodex
+                          currentRuntimeSupportsCompact
                             ? () => void paneSession.compactContext()
                             : undefined
                         }
@@ -618,7 +633,9 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                         onResumeQueueWithInput={paneSession.resumeQueuedMessagesWithInput}
                         onClearQueue={paneSession.clearQueuedMessages}
                         onSendQueuedAsGuidance={
-                          currentRuntimeUsesCodex ? paneSession.sendQueuedAsGuidance : undefined
+                          currentRuntimeSupportsQueuedGuidance
+                            ? paneSession.sendQueuedAsGuidance
+                            : undefined
                         }
                         onInterruptAndSendQueuedMessage={paneSession.interruptAndSendQueued}
                         onEditQueuedMessage={paneSession.editQueuedMessage}
@@ -697,6 +714,7 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                 disabledReason={inlineComposerDisabledReason}
                 placeholder={t('workbench.mobile_input_placeholder', '询问 Wework')}
                 projectChat={projectChatWithModelSelectorSignal}
+                runtimeTokenMetricsAddress={currentRuntimeTask ?? null}
                 modelSelectorOverride={null}
                 projectWork={effectiveProjectWork}
                 workspaceTarget={workspaceTarget}
@@ -707,7 +725,9 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                 isStreaming={paneIsBusy}
                 onPause={() => void paneSession.pauseCurrentResponse()}
                 onCompactContext={
-                  currentRuntimeUsesCodex ? () => void paneSession.compactContext() : undefined
+                  currentRuntimeSupportsCompact
+                    ? () => void paneSession.compactContext()
+                    : undefined
                 }
                 taskPlan={paneSession.taskPlan}
                 onCancelQueuedMessage={paneSession.cancelQueuedMessage}
@@ -718,7 +738,9 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                 onResumeQueueWithInput={paneSession.resumeQueuedMessagesWithInput}
                 onClearQueue={paneSession.clearQueuedMessages}
                 onSendQueuedAsGuidance={
-                  currentRuntimeUsesCodex ? paneSession.sendQueuedAsGuidance : undefined
+                  currentRuntimeSupportsQueuedGuidance
+                    ? paneSession.sendQueuedAsGuidance
+                    : undefined
                 }
                 onInterruptAndSendQueuedMessage={paneSession.interruptAndSendQueued}
                 onEditQueuedMessage={paneSession.editQueuedMessage}

@@ -19,18 +19,20 @@ export interface ProjectAgentConfigurationHost {
     adopt(input: import("../ports/SharedWorkspaceApi").PersonalTeamAdoptionInput): Promise<void>
   }): ReactNode
   listTemplateAgentModels?(
-    runtime: "codex" | "claude_code",
+    runtime: import("../templates/types").TemplateAgent["runtime"],
     context?: {
       projectId?: string;
       environmentId?: string;
+      workspaceEnvironment?: import("../types").CollaborationExecutionEnvironment;
       location?: "local" | "cloud";
     },
   ): Promise<{
     models: import("../agent-form/runnerRouting").RunnerModel[];
   }>;
   listTemplateCloudAgentModels?(
-    runtime: "codex" | "claude_code",
+    runtime: import("../templates/types").TemplateAgent["runtime"],
     projectId?: string,
+    location?: "local" | "cloud",
   ): Promise<import("../agent-form/runnerRouting").RunnerModel[]>;
   listTemplateAgentEnvironments?(
     projectId: string,

@@ -12,9 +12,11 @@ mod group_roles;
 mod namespace;
 
 pub use group_roles::{
-    GroupRoleEntry, accessible_namespace_ids, active_namespace_names, effective_roles_in_groups,
-    iter_user_groups_with_roles, list_resources_by_entity_match, organization_names, user_groups,
-    user_groups_for_names,
+    GroupRoleEntry, accessible_namespace_ids, active_namespace_names,
+    check_group_permission_for_names, check_group_permission_on, dedupe_group_roles,
+    effective_roles_for_names, effective_roles_in_groups, group_roles_on,
+    iter_user_groups_with_roles, iter_user_groups_with_roles_for_names,
+    list_resources_by_entity_match, organization_names, user_groups, user_groups_for_names,
 };
 pub use wegent_backend_persistence::entity_query::EntityQuery;
 
@@ -30,7 +32,10 @@ pub enum ResolutionPurpose {
 
 #[async_trait]
 pub trait EntityResolver<R: Redis>: Send + Sync {
-    /// Whether this resolver participates in execution resource resolution.
+    /// Whether execution directory lookups may expose this resolver's provider.
+    /// Entity binding resolution still iterates the type under
+    /// [`EntityResolvers::for_execution`], where the resolver withholds its
+    /// execution grants.
     fn allows_execution(&self) -> bool {
         true
     }
@@ -83,6 +88,7 @@ pub trait EntityResolver<R: Redis>: Send + Sync {
 pub struct EntityResolvers<R: Redis = brz_redis::RedisService> {
     resolvers: BTreeMap<String, Arc<dyn EntityResolver<R>>>,
     active: Vec<(String, i64, Vec<String>)>,
+    execution_scope: bool,
 }
 
 /// Share the registered resolvers with an independently owned registry, the
@@ -94,6 +100,7 @@ impl<R: Redis> Clone for EntityResolvers<R> {
         Self {
             resolvers: self.resolvers.clone(),
             active: self.active.clone(),
+            execution_scope: self.execution_scope,
         }
     }
 }
@@ -115,17 +122,24 @@ impl<R: Redis> EntityResolvers<R> {
         }
     }
 
-    /// Apply adapter execution policies while preserving namespace grants.
+    /// Mark this registry as resolving resources for execution. The source's
+    /// `execution_resource_scope` context leaves every registered entity type
+    /// iterable (`get_all_entity_types`) and lets each resolver withhold
+    /// execution grants, so the registry keeps its resolvers and records the
+    /// scope for them to observe. `get_resource_ids_by_entity` and the
+    /// group-role loops still issue their binding reads under this scope.
     pub fn for_execution(&self) -> Self {
         Self {
-            resolvers: self
-                .resolvers
-                .iter()
-                .filter(|(_, resolver)| resolver.allows_execution())
-                .map(|(name, resolver)| (name.clone(), Arc::clone(resolver)))
-                .collect(),
+            resolvers: self.resolvers.clone(),
             active: self.active.clone(),
+            execution_scope: true,
         }
+    }
+
+    /// `is_execution_resource_scope()`: whether the current resolution serves
+    /// execution resource access rather than discovery or sharing.
+    pub fn is_execution_scope(&self) -> bool {
+        self.execution_scope
     }
 
     /// Public defaults include namespace membership backed by the shared database.
@@ -133,6 +147,7 @@ impl<R: Redis> EntityResolvers<R> {
         let mut registry = Self {
             resolvers: BTreeMap::new(),
             active: Vec::new(),
+            execution_scope: false,
         };
         registry.register("namespace", namespace::NamespaceResolver(mysql));
         registry
@@ -199,6 +214,7 @@ impl<R: Redis> EntityResolvers<R> {
         let mut nested = Self {
             resolvers: self.resolvers.clone(),
             active: self.active.clone(),
+            execution_scope: self.execution_scope,
         };
         nested.active.push(key);
         Some(nested)

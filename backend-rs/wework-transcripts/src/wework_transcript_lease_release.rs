@@ -25,11 +25,12 @@
 //! transaction; the `db.refresh` re-read follows the commit on the shared
 //! pool, exactly where the source issues it.
 use brz_http_server::{EphemeralBytesArena, IntoHttpError, Response, StatusCode};
-use brz_mysql::FromMysqlRow;
+use brz_mysql::{Mysql, RequestMysql};
 
-use crate::TranscriptState;
 use crate::http_compat::FastApiError;
+use crate::text_protocol;
 use crate::wework_transcript_lease_transaction::{self as transaction, Completion};
+#[cfg(test)]
 use crate::wework_transcripts::transcript_error;
 use wegent_http_compat::source_cors;
 
@@ -41,63 +42,6 @@ const RESPONSE_ARENA_BYTES: usize = 1024;
 /// `EPOCH_TIME` (`app.models.wework_transcript`) rendered as the MySQL datetime
 /// SQLAlchemy writes for `datetime(1970, 1, 1)` (zero sub-second part).
 const EPOCH_TIME_SQL: &str = "1970-01-01 00:00:00";
-
-/// `get_transcript(..., for_update=True)` in `release_lease`: the owned row
-/// under the source `with_for_update()` lock. The labeled projection mirrors
-/// the source SQLAlchemy rendering so the prepared statement matches the
-/// recorded exchange.
-const TRANSCRIPT_BY_ID_FOR_UPDATE_QUERY: &str = "SELECT wework_transcripts.id AS wework_transcripts_id, \
-     wework_transcripts.user_id AS wework_transcripts_user_id, \
-     wework_transcripts.transcript_id AS wework_transcripts_transcript_id, \
-     wework_transcripts.parent_transcript_id AS wework_transcripts_parent_transcript_id, \
-     wework_transcripts.forked_at_sequence AS wework_transcripts_forked_at_sequence, \
-     wework_transcripts.title AS wework_transcripts_title, \
-     wework_transcripts.state AS wework_transcripts_state, \
-     wework_transcripts.current_sequence AS wework_transcripts_current_sequence, \
-     wework_transcripts.archived_through_sequence AS wework_transcripts_archived_through_sequence, \
-     wework_transcripts.writer_client_id AS wework_transcripts_writer_client_id, \
-     wework_transcripts.writer_fencing_token AS wework_transcripts_writer_fencing_token, \
-     wework_transcripts.writer_lease_expires_at AS wework_transcripts_writer_lease_expires_at, \
-     wework_transcripts.archived_at AS wework_transcripts_archived_at, \
-     wework_transcripts.created_at AS wework_transcripts_created_at, \
-     wework_transcripts.updated_at AS wework_transcripts_updated_at \
-     FROM wework_transcripts \
-     WHERE wework_transcripts.user_id = ? AND wework_transcripts.transcript_id = ? \
-     LIMIT 1 FOR UPDATE";
-
-/// `db.commit()`'s flush of the dirty `WeworkTranscript` in `release_lease`:
-/// `writer_lease_expires_at = EPOCH_TIME` and the Python-side
-/// `updated_at = utcnow()`, keyed by the primary key. SQLAlchemy renders the
-/// two changed columns in mapper order.
-const UPDATE_LEASE_RELEASED_QUERY: &str = "UPDATE wework_transcripts SET writer_lease_expires_at=?, updated_at=? \
-     WHERE wework_transcripts.id = ?";
-
-/// `db.refresh(transcript)` after the release commits: the row re-read by
-/// primary key. SQLAlchemy renders every mapped column without labels and
-/// carries no user/transcript filter and no `LIMIT`.
-const TRANSCRIPT_REFRESH_QUERY: &str = "SELECT wework_transcripts.id, wework_transcripts.user_id, \
-     wework_transcripts.transcript_id, wework_transcripts.parent_transcript_id, \
-     wework_transcripts.forked_at_sequence, wework_transcripts.title, wework_transcripts.state, \
-     wework_transcripts.current_sequence, wework_transcripts.archived_through_sequence, \
-     wework_transcripts.writer_client_id, wework_transcripts.writer_fencing_token, \
-     wework_transcripts.writer_lease_expires_at, wework_transcripts.archived_at, \
-     wework_transcripts.created_at, wework_transcripts.updated_at \
-     FROM wework_transcripts \
-     WHERE wework_transcripts.id = ?";
-
-/// The locked lookup result: only the fields `_require_lease` needs. The
-/// decoder ignores the remaining labeled columns the statement selects.
-#[derive(Debug, FromMysqlRow)]
-struct LeaseRow {
-    #[mysql(rename = "wework_transcripts_id")]
-    id: i64,
-    #[mysql(rename = "wework_transcripts_writer_client_id")]
-    writer_client_id: String,
-    #[mysql(rename = "wework_transcripts_writer_fencing_token")]
-    writer_fencing_token: i64,
-    #[mysql(rename = "wework_transcripts_writer_lease_expires_at")]
-    writer_lease_expires_at: chrono::NaiveDateTime,
-}
 
 /// `TranscriptLeaseReleaseRequest` (`app.schemas.wework_transcript`): the two
 /// required fields, whose camelCase aliases are the wire names.
@@ -118,13 +62,13 @@ struct LeaseReleased {
 /// write lease, and answers the fixed `{"released": true}` body.
 #[brz_http_server::post("/api/wework-transcripts/:transcript_id/lease/release")]
 async fn release_transcript_lease(
-    #[inject(state)] state: &TranscriptState,
+    #[inject(mysql)] mysql: RequestMysql<'_>,
     transcript_id: &str,
     #[header("origin")] origin: Option<&str>,
     #[auth] user: crate::auth::TransactionSessionUser,
     body: serde_json::Value,
 ) -> Result<Response, FastApiError> {
-    let reply = release_lease_response(state, &user.user_name, transcript_id, &body).await;
+    let reply = release_lease_response(&mysql, &user.user_name, transcript_id, &body).await;
     released_response(reply, origin)
 }
 
@@ -160,13 +104,13 @@ fn released_response(
 /// session, so the user read opens the transaction that the release write
 /// commits; it runs inside this transaction before the row lock.
 async fn release_lease_response(
-    state: &TranscriptState,
+    mysql: &impl Mysql,
     user_name: &str,
     transcript_id: &str,
     body: &serde_json::Value,
 ) -> Result<LeaseReleased, FastApiError> {
     let row_id = transaction::run(
-        &state.mysql,
+        mysql,
         async |transaction| {
             let user = crate::auth::session_user_in_transaction(transaction, user_name)
                 .await
@@ -182,15 +126,17 @@ async fn release_lease_response(
 
     // `db.refresh(transcript)`: the source re-reads the committed row after the
     // session commit (its read-only session-close ROLLBACK is optional
-    // cleanup), but the endpoint renders none of it.
-    state
-        .mysql
-        .fetch_optional::<_, _, brz_mysql::MysqlRow>(TRANSCRIPT_REFRESH_QUERY, (row_id,))
+    // cleanup), but the endpoint renders none of it. The source driver renders
+    // the read as one text `COM_QUERY` with the id inlined.
+    let refresh_query = text_protocol::transcript_refresh_text_statement(row_id);
+    mysql
+        .fetch_optional::<_, _, brz_mysql::MysqlRow>(refresh_query.as_str(), ())
         .await
         .map_err(|error| {
             tracing::error!(%error, "wework_transcripts database dependency failure");
             FastApiError::unhandled()
-        })?;
+        })?
+        .ok_or_else(FastApiError::unhandled)?;
 
     Ok(LeaseReleased { released: true })
 }
@@ -204,62 +150,37 @@ async fn release_lease_on<T: brz_mysql::MysqlTransaction>(
     transcript_id: &str,
     request: &LeaseReleaseRequest,
 ) -> Result<i64, FastApiError> {
-    let transcript: Option<LeaseRow> = transaction
-        .fetch_optional(TRANSCRIPT_BY_ID_FOR_UPDATE_QUERY, (user_id, transcript_id))
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "wework_transcripts database dependency failure");
-            FastApiError::unhandled()
-        })?;
-    let Some(transcript) = transcript else {
-        return Err(transcript_error(
-            brz_http_server::StatusCode::NOT_FOUND,
-            "transcript_not_found",
-            "Wework transcript not found",
-        ));
-    };
-
-    // `_require_lease`: the caller's client id and fencing token must match the
-    // stored writer and the lease must still be active.
-    if transcript.writer_client_id != request.client_id
-        || transcript.writer_fencing_token != request.fencing_token
-        || transcript.writer_lease_expires_at <= utcnow()
-    {
-        return Err(transcript_error(
-            brz_http_server::StatusCode::CONFLICT,
-            "lease_invalid",
-            "Wework transcript write lease is missing, expired, or stale",
-        ));
-    }
-
-    let updated_at = utcnow().format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+    let row_id = transaction::lock_current_lease(
+        transaction,
+        user_id,
+        transcript_id,
+        &request.client_id,
+        request.fencing_token,
+    )
+    .await?;
+    let updated_at = chrono::Utc::now().naive_utc();
+    let updated_at = crate::wework_transcripts_lease::sql_datetime(updated_at);
+    let update_query =
+        text_protocol::lease_expiry_text_statement(EPOCH_TIME_SQL, &updated_at, row_id);
     transaction
-        .execute(
-            UPDATE_LEASE_RELEASED_QUERY,
-            (EPOCH_TIME_SQL, updated_at.as_str(), transcript.id),
-        )
+        .execute(update_query.as_str(), ())
         .await
         .map_err(|error| {
             tracing::error!(%error, "wework_transcripts database dependency failure");
             FastApiError::unhandled()
         })?;
-    Ok(transcript.id)
-}
-
-/// `wework_transcript_service.utcnow`: the current naive UTC timestamp that
-/// every lease comparison and write derives from.
-fn utcnow() -> chrono::NaiveDateTime {
-    chrono::Utc::now().naive_utc()
+    Ok(row_id)
 }
 
 /// `TranscriptLeaseReleaseRequest` body validation: `clientId` is a required
 /// `1..=100` character string and `fencingToken` a required integer `>= 1`.
 /// The source model sets `populate_by_name`, so the snake_case field names are
 /// also accepted. FastAPI validates the body before the endpoint runs, so a
-/// failure renders a 422 without dependency traffic.
+/// failure renders the application's `validation_exception_handler` 422 body
+/// (`app/core/exceptions.py`) without dependency traffic.
 fn parse_lease_release(body: &serde_json::Value) -> Result<LeaseReleaseRequest, FastApiError> {
     let serde_json::Value::Object(object) = body else {
-        return Err(FastApiError::validation(serde_json::json!([
+        return Err(FastApiError::request_validation(serde_json::json!([
             {
                 "type": "model_attributes_type",
                 "loc": ["body"],
@@ -317,34 +238,8 @@ fn parse_lease_release(body: &serde_json::Value) -> Result<LeaseReleaseRequest, 
             None,
         ));
     };
-    let fencing_token = match token_value {
-        serde_json::Value::Number(number) => match number.as_i64() {
-            Some(value) => value,
-            None => {
-                let kind = if number.as_f64().is_some() {
-                    "int_from_float"
-                } else {
-                    "int_parsing"
-                };
-                return Err(body_error(
-                    kind,
-                    "Input should be a valid integer",
-                    "fencingToken",
-                    token_value,
-                    None,
-                ));
-            }
-        },
-        _ => {
-            return Err(body_error(
-                "int_parsing",
-                "Input should be a valid integer",
-                "fencingToken",
-                token_value,
-                None,
-            ));
-        }
-    };
+    let fencing_token = crate::wework_transcript_segment_manifest::parse_int(token_value)
+        .map_err(|(kind, message)| body_error(kind, message, "fencingToken", token_value, None))?;
     if fencing_token < 1 {
         return Err(body_error(
             "greater_than_equal",
@@ -369,7 +264,7 @@ fn present_field<'a>(
     names.iter().find_map(|name| object.get(*name))
 }
 
-/// One FastAPI body-validation entry for a named field.
+/// One FastAPI body-validation entry inside the application's 422 body.
 fn body_error(
     kind: &str,
     message: &str,
@@ -386,7 +281,7 @@ fn body_error(
     if let Some(ctx) = ctx {
         entry["ctx"] = ctx;
     }
-    FastApiError::validation(serde_json::Value::Array(vec![entry]))
+    FastApiError::request_validation(serde_json::Value::Array(vec![entry]))
 }
 
 #[cfg(test)]
@@ -485,26 +380,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn lease_release_statements_match_the_recorded_shapes() {
-        assert!(TRANSCRIPT_BY_ID_FOR_UPDATE_QUERY.trim().ends_with(
-            "WHERE wework_transcripts.user_id = ? \
-                    AND wework_transcripts.transcript_id = ? \
-                    LIMIT 1 FOR UPDATE"
-        ));
-        assert_eq!(
-            UPDATE_LEASE_RELEASED_QUERY,
-            "UPDATE wework_transcripts SET writer_lease_expires_at=?, updated_at=? \
-             WHERE wework_transcripts.id = ?"
-        );
-        assert!(
-            TRANSCRIPT_REFRESH_QUERY
-                .trim()
-                .ends_with("FROM wework_transcripts WHERE wework_transcripts.id = ?")
-        );
-        assert_eq!(EPOCH_TIME_SQL, "1970-01-01 00:00:00");
-    }
-
     /// The locked lookup and the business flush share one writer transaction:
     /// the pool-level handler never sends `FOR UPDATE` (which `brz-mysql`
     /// rejects), and the refresh follows the commit.
@@ -527,7 +402,7 @@ mod tests {
             !handler.contains("FOR_UPDATE"),
             "a pool-level FOR UPDATE read is rejected before reaching MySQL"
         );
-        assert!(handler.contains("TRANSCRIPT_REFRESH_QUERY"));
+        assert!(handler.contains("transcript_refresh_text_statement"));
         // The source endpoint and `get_current_user` share one
         // `Depends(get_db)` session, so the user read is the transaction's
         // first statement, before the row lock.
@@ -545,12 +420,14 @@ mod tests {
             .split("async fn release_lease_on")
             .nth(1)
             .unwrap()
-            .split("fn utcnow")
+            .split("fn parse_lease_release")
             .next()
             .unwrap();
-        assert!(worker.contains("TRANSCRIPT_BY_ID_FOR_UPDATE_QUERY"));
-        assert!(worker.contains("UPDATE_LEASE_RELEASED_QUERY"));
-        assert!(!worker.contains("TRANSCRIPT_REFRESH_QUERY"));
+        assert!(worker.contains("transaction::lock_current_lease"));
+        let lock = include_str!("wework_transcript_lease_transaction.rs");
+        assert!(lock.contains("transcript_by_id_for_update_text_statement"));
+        assert!(worker.contains("lease_expiry_text_statement"));
+        assert!(!worker.contains("transcript_refresh_text_statement"));
     }
 
     #[test]
@@ -559,7 +436,8 @@ mod tests {
         assert_eq!(camel.client_id, "abc");
         assert_eq!(camel.fencing_token, 7);
 
-        let snake = parse_lease_release(&json!({"client_id": "abc", "fencing_token": 7})).unwrap();
+        let snake =
+            parse_lease_release(&json!({"client_id": "abc", "fencing_token": "7"})).unwrap();
         assert_eq!(snake.client_id, "abc");
         assert_eq!(snake.fencing_token, 7);
     }
@@ -570,7 +448,15 @@ mod tests {
             error.status(),
             brz_http_server::StatusCode::UNPROCESSABLE_ENTITY
         );
-        serde_json::from_str(&error.validation_detail()).unwrap()
+        // `validation_exception_handler` (`app/core/exceptions.py`) replaces
+        // FastAPI's default `detail` array with the application envelope.
+        let rendered = error.body_json();
+        assert_eq!(rendered["error_code"], json!(422));
+        assert_eq!(
+            rendered["detail"],
+            json!("Request parameter validation failed")
+        );
+        rendered["errors"].clone()
     }
 
     #[test]
@@ -609,10 +495,5 @@ mod tests {
         let error = body_validation_error(json!("nope"));
         assert_eq!(error[0]["type"], json!("model_attributes_type"));
         assert_eq!(error[0]["loc"], json!(["body"]));
-    }
-
-    #[test]
-    fn utcnow_is_a_naive_current_timestamp() {
-        assert!(utcnow().and_utc().timestamp() > 0);
     }
 }

@@ -10,6 +10,8 @@ from app.schemas.delivery import LoopItemCreate, LoopItemUpdate
 from app.services.cloud_projects.access import IssueAction, issue_update_actions
 from app.services.project_milestones import require_milestone
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 def test_milestone_reference_checks_project_and_deletion(test_db):
     test_db.add_all(

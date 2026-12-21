@@ -39,6 +39,56 @@ pub(super) async fn run<S: EventSink>(
     (retry_spec, outcome)
 }
 
+pub(super) async fn edit_launch_spec(
+    base: &CommandSpec,
+    request: &ExecutionRequest,
+) -> Option<CommandSpec> {
+    use crate::protocol::ClaudeEditBoundary;
+
+    let edit = request.claude_edit.as_ref()?;
+    let source = request.bound_claude_session_id.as_deref()?;
+    let user = request.claude_input_id.as_deref()?;
+    if request.new_session
+        || has_isolated_native_home(request)
+        || request.stand_in_task_permissions.is_some()
+        || request.extra.contains_key("interactive_form_answer")
+        || source == edit.target_session_id
+        || user == edit.replaced_user_id
+        || ![
+            source,
+            &edit.target_session_id,
+            &edit.replaced_user_id,
+            user,
+        ]
+        .into_iter()
+        .all(super::valid_native_uuid)
+    {
+        return None;
+    }
+
+    let spec = super::claude_spec_without_resume(base)
+        .arg("--session-id")
+        .arg(&edit.target_session_id);
+    match &edit.boundary {
+        ClaudeEditBoundary::First {
+            user_offset,
+            journal_end,
+        } => super::journal::first_source_matches(base, request, *user_offset, *journal_end)
+            .await
+            .then_some(spec),
+        ClaudeEditBoundary::After { parent_id } if super::valid_native_uuid(parent_id) => Some(
+            spec.arg("--resume")
+                .arg(source)
+                .arg("--fork-session")
+                .arg("--resume-session-at")
+                .arg(parent_id)
+                .arg("--resume-drops-turn")
+                .arg(&edit.replaced_user_id),
+        ),
+        ClaudeEditBoundary::After { .. } => None,
+    }
+}
+
 fn is_missing_selected_session(spec: &CommandSpec, outcome: &CommandOutcome) -> bool {
     let CommandOutcome::Failure {
         stderr,
@@ -194,6 +244,27 @@ fn resume_argument<'a>(base_spec: &'a CommandSpec, session_id: &'a str) -> &'a s
                 && path.file_stem().is_some_and(|value| value == session_id)
         })
         .unwrap_or(session_id)
+}
+
+pub(super) fn explicit_launch_session(spec: &CommandSpec) -> Option<&str> {
+    let argument = |flag| {
+        spec.args()
+            .windows(2)
+            .find(|args| args[0] == flag)
+            .map(|args| args[1].as_str())
+    };
+    let argument = argument("--session-id").or_else(|| argument("--resume"))?;
+    let path = Path::new(argument);
+    let session = if path.is_absolute() && path.extension().is_some_and(|ext| ext == "jsonl") {
+        path.file_stem()?.to_str()?
+    } else {
+        argument
+    };
+    (!session.is_empty()
+        && session
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte)))
+    .then_some(session)
 }
 
 #[cfg(test)]

@@ -177,23 +177,29 @@ assert_volume_mount() {
     }
 }
 
-assert_image_binary_refreshed() {
+wait_for_executor_home() {
     local name="$1"
     local deadline=$((SECONDS + 10))
     local state
-    # Docker reports Running before the entrypoint finishes refreshing the volume.
+    # Even a new volume can already contain the image binary. Without a token,
+    # the entrypoint logs this only after preparing the home and installing it.
+    local initialized="WEGENT_AUTH_TOKEN is not set; skipping wegent-executor startup"
     while ((SECONDS < deadline)); do
-        if run_docker exec "$name" \
-            bash -lc 'cmp -s /app/executor "$WEGENT_EXECUTOR_HOME/bin/wegent-executor"'; then
+        if run_docker logs "$name" 2>&1 | grep -F "$initialized" >/dev/null; then
+            run_docker exec "$name" \
+                bash -lc 'cmp -s /app/executor "$WEGENT_EXECUTOR_HOME/bin/wegent-executor"' \
+                || fail "persisted Executor binary did not match the current image: $name"
             return
         fi
         state="$(run_docker inspect --format '{{.State.Status}}' "$name")"
         [ "$state" = "running" ] || {
-            fail "container stopped before the image binary was refreshed: $name ($state)"
+            run_docker logs "$name" >&2 || true
+            fail "container stopped before Executor Home was ready: $name ($state)"
         }
         sleep 0.2
     done
-    fail "persisted Executor binary did not match the current image within 10 seconds: $name"
+    run_docker logs "$name" >&2 || true
+    fail "Executor Home was not ready within 10 seconds: $name"
 }
 
 initialize_runtime_identity() {
@@ -274,7 +280,7 @@ first_instance="$RUN_ID-instance-a"
 start_container "$first_container" "$IMAGE" "$first_instance"
 wait_until_running "$first_container"
 assert_volume_mount "$first_container"
-assert_image_binary_refreshed "$first_container"
+wait_for_executor_home "$first_container"
 initialize_runtime_identity "$first_container"
 run_probe "$first_container" seed
 first_container_id="$(run_docker inspect --format '{{.Id}}' "$first_container")"
@@ -293,7 +299,7 @@ rebuilt_instance="$RUN_ID-instance-b"
 start_container "$rebuilt_container" "$REBUILD_IMAGE" "$rebuilt_instance"
 wait_until_running "$rebuilt_container"
 assert_volume_mount "$rebuilt_container"
-assert_image_binary_refreshed "$rebuilt_container"
+wait_for_executor_home "$rebuilt_container"
 initialize_runtime_identity "$rebuilt_container"
 rebuilt_container_id="$(run_docker inspect --format '{{.Id}}' "$rebuilt_container")"
 [ "$first_container_id" != "$rebuilt_container_id" ] || {
@@ -316,7 +322,7 @@ final_container="$CONTAINER_PREFIX-final"
 start_container "$final_container" "$ROLLBACK_IMAGE" "$RUN_ID-instance-c"
 wait_until_running "$final_container"
 assert_volume_mount "$final_container"
-assert_image_binary_refreshed "$final_container"
+wait_for_executor_home "$final_container"
 initialize_runtime_identity "$final_container"
 run_probe "$final_container" verify
 run_probe "$final_container" cleanup

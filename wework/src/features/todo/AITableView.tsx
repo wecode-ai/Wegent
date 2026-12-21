@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { useDialogRequests } from '@/components/common/useDialogRequests'
 import { useTranslation } from '@/hooks/useTranslation'
 import { Checkbox } from '@wegent/collaboration/controls/Checkbox'
@@ -39,6 +40,7 @@ import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import type { AITableApi, AITableField, AITableRecord } from '@/api/aitable'
 import type { CloudProject } from '@/api/deliveries'
 import { track } from '@/telemetry/client'
+import { Tooltip } from '@/components/ui/tooltip'
 
 ModuleRegistry.registerModules([AllCommunityModule])
 
@@ -210,9 +212,9 @@ function CellEditor({ field, record, onCommit }: CellEditorProps) {
 
   if (!isEditable(field)) {
     return (
-      <span className="block truncate text-text-secondary" title={cellText(raw)}>
-        {cellText(raw) || '—'}
-      </span>
+      <Tooltip label={cellText(raw) ?? ''} onlyWhenTruncated="not-full">
+        <span className="block truncate text-text-secondary">{cellText(raw) || '—'}</span>
+      </Tooltip>
     )
   }
 
@@ -292,7 +294,7 @@ function CellEditor({ field, record, onCommit }: CellEditorProps) {
           setEditing(true)
         }}
         className="block w-full truncate rounded px-1 py-0.5 text-left text-sm hover:bg-muted"
-        title={displayText}
+        aria-label={displayText}
       >
         {displayText || <span className="text-text-muted">—</span>}
       </ControlButton>
@@ -347,9 +349,12 @@ function FieldHeader({ displayName, column, context }: IHeaderParams<AITableReco
 
   return (
     <span className="flex min-w-0 flex-1 items-center gap-1">
-      <span className="truncate" title={field ? `${field.name} (${field.type})` : displayName}>
-        {displayName}
-      </span>
+      <Tooltip
+        label={(field ? `${field.name} (${field.type})` : displayName) ?? ''}
+        onlyWhenTruncated="not-full"
+      >
+        <span className="truncate">{displayName}</span>
+      </Tooltip>
       {field && headerContext.canManageFields ? (
         <DeleteIconButton
           type="button"
@@ -358,7 +363,6 @@ function FieldHeader({ displayName, column, context }: IHeaderParams<AITableReco
             event.stopPropagation()
             void headerContext.removeField(field)
           }}
-          title="删除字段"
           aria-label="删除字段"
         />
       ) : null}
@@ -381,7 +385,6 @@ function RecordActions({ data, context }: ICellRendererParams<AITableRecord>) {
       type="button"
       data-testid={`aitable-record-delete-${record.id}`}
       onClick={() => void actionContext.removeRecord(record)}
-      title="删除记录"
       aria-label="删除记录"
     />
   )
@@ -438,9 +441,7 @@ export function AITableView({ api, project }: { api: AITableApi; project: CloudP
   const error =
     mutationError ??
     (snapshot.status === 'error'
-      ? snapshot.error instanceof Error
-        ? snapshot.error.message
-        : '加载表格失败'
+      ? formatOperationError(snapshot.error, t('operation_errors.load_dingtalk_table'))
       : null)
   const setRecords = (change: (current: AITableRecord[]) => AITableRecord[]) =>
     resource.update(data => data && { ...data, records: change(data.records) })

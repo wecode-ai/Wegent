@@ -66,6 +66,51 @@ fn pool_repairs_a_migration_table_removed_from_the_current_database() {
     assert!(schema_is_current(&repaired.connection().unwrap()).unwrap());
 }
 
+#[test]
+fn opening_upgrades_execution_comments_without_rewriting_unreadable_history() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("tasks.sqlite");
+    {
+        let store = LocalTaskStore::open(&path).unwrap();
+        let connection = store.connection().unwrap();
+        connection
+            .execute_batch(
+                "DROP INDEX IF EXISTS ix_comment_execution;
+             INSERT INTO loop_item_comments
+                (message_id, project_id, task_id, sender_type, sender_id, sender_name,
+                 metadata, created_at, updated_at, deleted_at)
+             VALUES ('active','p','t','agent','a','A','{\"execution_id\":7}','t','t',NULL),
+                    ('broken','p','t','agent','a','A','{}','t','t',NULL),
+                    ('removed','p','t','agent','a','A','{\"execution_id\":7}','t','t','t');
+             UPDATE loop_item_comments SET metadata = '{bad' WHERE message_id = 'broken';",
+            )
+            .unwrap();
+        assert!(!store_is_current(&connection).unwrap());
+    }
+
+    let upgraded = LocalTaskStore::open(&path).unwrap();
+    let connection = upgraded.connection().unwrap();
+    assert!(store_is_current(&connection).unwrap());
+    let matched: String = connection
+        .query_row(
+            "SELECT message_id FROM loop_item_comments INDEXED BY ix_comment_execution
+         WHERE deleted_at IS NULL AND json_valid(metadata)
+           AND json_extract(metadata, '$.execution_id') = 7 AND task_id = 't'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(matched, "active");
+    let original: String = connection
+        .query_row(
+            "SELECT metadata FROM loop_item_comments WHERE message_id = 'broken'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(original, "{bad");
+}
+
 fn chat_agent_store() -> (TempDir, LocalTaskStore, LoopItem) {
     let directory = tempfile::tempdir().unwrap();
     let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
@@ -97,6 +142,7 @@ fn make_local_agent(store: &LocalTaskStore, project_id: &str, mode: &str) -> Cha
                 model_namespace: None,
                 allowed_models: Some(Vec::new()),
                 capability_description: None,
+                category: None,
                 capability_mode: Some("follow_device".to_owned()),
                 system_prompt: Some("Be careful.".to_owned()),
                 visibility: Some("creator_admin".to_owned()),
@@ -128,6 +174,7 @@ fn default_chat_agent_input() -> ChatAgentCreate {
         model_namespace: Some("default".to_owned()),
         allowed_models: Some(Vec::new()),
         capability_description: None,
+        category: None,
         capability_mode: Some("follow_device".to_owned()),
         system_prompt: Some(String::new()),
         visibility: Some("creator_admin".to_owned()),
@@ -180,6 +227,7 @@ fn assert_collaboration_round_completion(has_human: bool, retry_member: bool, te
                 model_namespace: None,
                 allowed_models: Some(Vec::new()),
                 capability_description: Some("Collect evidence".to_owned()),
+                category: None,
                 capability_mode: Some("follow_device".to_owned()),
                 system_prompt: Some("Only collect verifiable evidence.".to_owned()),
                 visibility: Some("creator_admin".to_owned()),
@@ -225,6 +273,7 @@ fn assert_collaboration_round_completion(has_human: bool, retry_member: bool, te
                 model_namespace: None,
                 allowed_models: Some(Vec::new()),
                 capability_description: Some("Review evidence".to_owned()),
+                category: None,
                 capability_mode: Some("follow_device".to_owned()),
                 system_prompt: Some("Only review submitted evidence.".to_owned()),
                 visibility: Some("creator_admin".to_owned()),

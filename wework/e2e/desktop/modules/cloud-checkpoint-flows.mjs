@@ -1,16 +1,24 @@
+import {
+  runtimeProjectUiId,
+  standaloneRuntimeProjectKey,
+} from '../../../../packages/chat-core/src/runtime-project.ts'
 import { clickDrawerWithNativeMouse } from './project-create-test-utils.mjs'
 import { createDesktopScenario as createSubagentInterruption } from '../scenarios/streaming-subagent-interruption.scenario.mjs'
 import { waitForRestoredTranscript } from './transcript-restoration.mjs'
 import { resumeBrowserTaskHistory } from '../scenarios/browser-history-resume-regression.mjs'
 import { waitForCompletedOwnerTaskThread } from './runtime-task-evidence.mjs'
 import { createDesktopScenario as createGoalStateSync } from '../scenarios/goal-state-sync.scenario.mjs'
-import { createGuidanceStory } from '../scenarios/native-guidance.scenario.mjs'
+import {
+  assertLateGuidanceReceipt,
+  createGuidanceStory,
+} from '../scenarios/native-guidance.scenario.mjs'
 import { createDesktopScenario as createArchivedForkCleanup } from '../scenarios/archived-fork-cleanup.scenario.mjs'
 import { createDesktopScenario as createArchivedWorktreeCleanup } from '../scenarios/archived-worktree-cleanup.scenario.mjs'
 import { createGoalResumeRouteStory } from '../scenarios/goal-resume-route.scenario.mjs'
 import { createGoalStreamOrderStory } from '../scenarios/goal-stream-order.scenario.mjs'
 import { createDesktopScenario as createGoalNativeCommand } from '../scenarios/goal-native-command.scenario.mjs'
 import { createGoalConcurrencyVerification } from './runtime-goal-concurrency.mjs'
+import { createGoalAdmissionRecovery } from './goal-admission-recovery.mjs'
 import { createConcurrencyExecutionVerification } from './runtime-concurrency-execution.mjs'
 import { createBoardRefreshVerification } from './board-refresh-isolation.mjs'
 import { createDesktopScenario as createMcpResumeRecovery } from '../scenarios/mcp-resume-recovery.scenario.mjs'
@@ -56,6 +64,7 @@ import { WORKTREE_CHECKPOINTS, verifyCloudWorktreeCheckpoint } from './cloud-wor
 import { verifyCloudDeviceLifecycleFlow } from './cloud-device-lifecycle-flow.mjs'
 import {
   verifyCloudSidebarGitClone,
+  verifyDeletedCloudDeviceProjectPruning,
   verifyGitCloneDeviceRecovery,
 } from './cloud-sidebar-project-flow.mjs'
 import { verifyGitCloneRecovery } from './git-clone-recovery-flow.mjs'
@@ -76,6 +85,8 @@ import {
   verifyActiveGoalIdleUnreadLifecycle,
   verifyBusyTurnGoalHandoff,
   verifyCloudGoalRestartRecoveryLifecycle,
+  verifyGoalRestartRecoveryLifecycle,
+  verifyMissingGoalSnapshotReconciliation,
   verifyTaskSupervisorLifecycle,
 } from './goal-flows.mjs'
 
@@ -94,6 +105,7 @@ import {
 
 import {
   ACTIVE_COMPOSER_SELECTOR,
+  ACTIVE_WORKBENCH_SELECTOR,
   CLOUD_DEVICE_ID,
   CLOUD_EXECUTION_MODEL_PROTOCOL_MATRIX_CASES,
   LOCAL_MODEL_CASES,
@@ -164,6 +176,7 @@ async function verifyCloudLateGuidance(cloudEnvironment, address) {
     )
     assert.equal(ack.ok, false)
     assert.equal(ack.error?.code, 'no_active_turn')
+    assertLateGuidanceReceipt(ack.error?.details?.guidanceReceipt, address.taskId)
   })
 }
 
@@ -176,11 +189,6 @@ export async function createCloudProjectFixture(
   await control.command('waitFor', '[data-testid="projects-create-button"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
-  const previousProjectRows = new Set(
-    JSON.parse(await control.command('snapshot', 'body')).testIds.filter(testId =>
-      testId.startsWith('project-row-')
-    )
-  )
   await control.command('click', '[data-testid="projects-create-button"]')
   await control.command('click', '[data-testid="project-create-remote-option"]')
   await control.command('waitFor', '[data-testid="standalone-folder-project-dialog"]', {
@@ -222,12 +230,16 @@ export async function createCloudProjectFixture(
     visible: false,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
-  const projectRow = await waitForStableCloudProjectRow(
-    control,
-    previousProjectRows,
-    `The cloud checkpoint did not register a sidebar project for ${CLOUD_DEVICE_ID}:${workspacePath}`
+  const selectedWorkspace = project =>
+    project?.config?.execution?.deviceId === CLOUD_DEVICE_ID &&
+    project.config?.workspace?.localPath?.replace(/\/+$/, '') === workspacePath.replace(/\/+$/, '')
+  // The registered workspace can reach the sidebar before pane selection settles.
+  const projectUiId = String(
+    runtimeProjectUiId({
+      stateDeviceId: CLOUD_DEVICE_ID,
+      key: standaloneRuntimeProjectKey(workspacePath),
+    })
   )
-  const projectUiId = projectRow.slice('project-row-'.length)
   const projectRowSelector = `[data-testid="project-row-${projectUiId}"]`
   const projectTitle = await control.command(
     'waitFor',
@@ -246,9 +258,7 @@ export async function createCloudProjectFixture(
       const project = workbench?.currentProject
       return (
         String(project?.id) === projectUiId &&
-        project.config?.execution?.deviceId === CLOUD_DEVICE_ID &&
-        project.config?.workspace?.localPath?.replace(/\/+$/, '') ===
-          workspacePath.replace(/\/+$/, '') &&
+        selectedWorkspace(project) &&
         workbench.currentRuntimeTask === null
       )
     },
@@ -277,7 +287,12 @@ export async function openCloudProjectConversation(
     stableMs: COMPOSER_READY_STABILITY_MS,
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
-  await selectE2EModel(control, modelId, modelLabel)
+  await selectE2EModel(
+    control,
+    modelId,
+    modelLabel,
+    ACTIVE_WORKBENCH_SELECTOR + '[data-active-workbench-pane="true"]'
+  )
 }
 
 export async function openRuntimeProjectEditor(control, projectId) {
@@ -300,13 +315,17 @@ async function verifyCloudProjectCreationSources(
   workspacePath,
   cloudEnvironment,
   restartDesktopApp,
-  codexHome
+  executorHome
 ) {
   await control.command('waitFor', '[data-testid="projects-create-button"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
 
-  const homePath = join(resultDir, 'cloud-executor-home')
+  const homePath = cloudEnvironment.remoteExecutorEnv.WEGENT_EXECUTOR_HOME
+  const ownerProjectState = join(homePath, 'runtime-work', 'project-state.json')
+  const localProjectState = join(executorHome, 'runtime-work', 'project-state.json')
+  // Create the same-path local workspace before seeding the ambiguous historical local alias.
+  await createSingleRootLocalProject(control, homePath, 'Same Path Local Workspace')
   await cloudEnvironment.createOfflineLocalSidebarAlias()
 
   const createProjectAndSnapshotRows = async sourceTestId => {
@@ -416,9 +435,7 @@ async function verifyCloudProjectCreationSources(
   let state
   let saved
   while (Date.now() < savedStateDeadline) {
-    state = JSON.parse(
-      await readFile(join(cloudEnvironment.remoteCodexHome, '.codex-global-state.json'), 'utf8')
-    )
+    state = JSON.parse(await readFile(ownerProjectState, 'utf8'))
     saved = Object.values(state['local-projects'] || {}).find(
       project => project.name === 'Cloud edited project'
     )
@@ -435,9 +452,7 @@ async function verifyCloudProjectCreationSources(
   const mirrorDeadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
   let mirror
   while (Date.now() < mirrorDeadline) {
-    const localState = JSON.parse(
-      await readFile(join(codexHome, '.codex-global-state.json'), 'utf8')
-    )
+    const localState = JSON.parse(await readFile(localProjectState, 'utf8'))
     mirror = localState['remote-projects']?.find(project => project.projectKey === saved.id)
     if (mirror?.label === saved.name) break
     await new Promise(resolve => setTimeout(resolve, 100))
@@ -453,9 +468,7 @@ async function verifyCloudProjectCreationSources(
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
     text: 'Cloud edited project',
   })
-  const restartedLocalState = JSON.parse(
-    await readFile(join(codexHome, '.codex-global-state.json'), 'utf8')
-  )
+  const restartedLocalState = JSON.parse(await readFile(localProjectState, 'utf8'))
   const restartedMirror = restartedLocalState['remote-projects'].find(
     project => project.id === mirror.id
   )
@@ -507,7 +520,7 @@ async function verifyCloudProjectCreationSources(
   await runChecked('git', ['rev-parse', '--is-inside-work-tree'], {
     cwd: clonedProjectPath,
   })
-  await verifyCloudSidebarGitClone(control, workspacePath, homePath)
+  await verifyCloudSidebarGitClone(control, workspacePath, homePath, projectId)
   await verifyGitCloneDeviceRecovery(control, workspacePath, cloudEnvironment)
 }
 
@@ -813,6 +826,7 @@ async function verifyCloudCheckpoint({
   codexHome,
   control,
   desktopScenario,
+  executorHome,
   electronUserDataDirectory,
   executorLogPath,
   restartDesktopApp,
@@ -832,7 +846,13 @@ async function verifyCloudCheckpoint({
   }
 
   if (checkpoint === 'plugin-auto-update') {
-    await verifyPluginUpgrade({ cloudEnvironment, control, codexHome, setPhase })
+    await verifyPluginUpgrade({
+      cloudEnvironment,
+      control,
+      codexHome,
+      pluginSyncObservation: desktopScenario.pluginSyncObservation,
+      setPhase,
+    })
     setPhase('cloud-plugin-auto-update-disable-codex-rpc')
     await cloudEnvironment.restartCloudExecutorWithoutCodexPluginRpc()
     setPhase('cloud-plugin-auto-update-fixtures')
@@ -895,9 +915,17 @@ async function verifyCloudCheckpoint({
       workspacePath,
       cloudEnvironment,
       restartDesktopApp,
-      codexHome
+      executorHome
     )
     await verifyGitCloneRecovery(control, cloudEnvironment, setPhase)
+    setPhase('cloud-deleted-device-project-pruning')
+    await verifyDeletedCloudDeviceProjectPruning(
+      control,
+      cloudEnvironment,
+      executorHome,
+      cloudEnvironment.remoteExecutorEnv.WEGENT_EXECUTOR_HOME,
+      restartDesktopApp
+    )
     return
   }
 
@@ -1012,10 +1040,24 @@ async function verifyCloudCheckpoint({
       Number.isInteger(owner.id) && owner.id > 0,
       'The Cloud Runtime fixture needs its owner'
     )
-    return withCloudRuntimeRequest(cloudEnvironment, request =>
+    return withCloudRuntimeRequest(cloudEnvironment, (request, requestAck) =>
       verify((name, scenario) =>
         verifyOwnedRuntimeScenario(name, scenario, {
           request: (method, params) => request(method, params, CLOUD_DEVICE_ID),
+          async requestRejected(method, params) {
+            const ack = await requestAck(method, params, CLOUD_DEVICE_ID)
+            assert.equal(ack.ok, false, 'Cloud Runtime must reject the duplicate recovery')
+            return { success: ack.ok, code: ack.error?.code, error: ack.error?.message }
+          },
+          async requestTaskReceipt(method, params) {
+            const ack = await requestAck(method, params, CLOUD_DEVICE_ID)
+            assert.equal(ack.ok, false, 'Cloud Runtime must preserve the rejection ACK')
+            const receipt = ack.error?.details?.taskReceipt
+            assert.ok(receipt, 'Cloud Runtime did not preserve the Executor task receipt')
+            assert.equal(ack.error.code, receipt.code ?? 'runtime_rpc_failed')
+            assert.equal(ack.error.message, receipt.error)
+            return receipt
+          },
           userId: owner.id,
         })
       )
@@ -1199,6 +1241,17 @@ async function verifyCloudCheckpoint({
         control,
         executorLogPath: remoteExecutorLogPath,
       })
+      setPhase('cloud-goal-missing-clear-snapshot')
+      await verifyMissingGoalSnapshotReconciliation({
+        newChatSelector,
+        verifyTaskOwner,
+        composerSelector,
+        control,
+        clearGoal: address =>
+          withCloudRuntimeRequest(cloudEnvironment, request =>
+            request('runtime.tasks.goal.clear', { address }, CLOUD_DEVICE_ID)
+          ),
+      })
       setPhase('cloud-goal-restart-recovery')
       await verifyCloudGoalRestartRecoveryLifecycle({
         newChatSelector,
@@ -1207,6 +1260,28 @@ async function verifyCloudCheckpoint({
         control,
         executorProcessId: cloudEnvironment.remoteExecutor.pid,
         restartDesktopApp,
+      })
+      setPhase('cloud-goal-executor-restart')
+      await withCloudRuntimeRequest(cloudEnvironment, async request => {
+        const rpc = (method, params) => request(method, params, CLOUD_DEVICE_ID)
+        const { maxConcurrentTasks } = await rpc('runtime.settings.get', {})
+        assert.ok(
+          Number.isInteger(maxConcurrentTasks) && maxConcurrentTasks > 0,
+          'The cloud Executor did not report its concurrency limit'
+        )
+        await verifyGoalRestartRecoveryLifecycle({
+          control,
+          composerSelector,
+          newChatSelector,
+          verifyTaskOwner,
+          executorLogPath: remoteExecutorLogPath,
+          readExecutorProcessId: () => cloudEnvironment.remoteExecutor.pid,
+          readRuntimeWork: () => rpc('runtime.tasks.list', {}),
+          setMaxConcurrentTasks: limit =>
+            rpc('runtime.settings.update', { maxConcurrentTasks: limit }),
+          restartExecutor: () => cloudEnvironment.restartCloudExecutor({ shutdown: 'forced' }),
+          restoredConcurrencyLimit: maxConcurrentTasks,
+        })
       })
       setPhase('cloud-stopped-goal-resume-route')
       const story = createGoalResumeRouteStory()
@@ -1235,6 +1310,7 @@ async function verifyCloudCheckpoint({
       )
       setPhase('cloud-native-continuation-guidance')
       const guidance = createGuidanceStory({
+        resultDir,
         uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
         cloud: {
           codexHome: cloudEnvironment.remoteCodexHome,
@@ -1301,12 +1377,17 @@ async function verifyCloudCheckpoint({
         )
       })
       setPhase('cloud-goal-concurrency')
-      await withOwnedRuntimeScenarios(verify =>
-        verify(
+      await withOwnedRuntimeScenarios(async verify => {
+        await verify(
           'goal-concurrency',
           createGoalConcurrencyVerification({ workspacePath, uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS })
         )
-      )
+        setPhase('cloud-goal-admission-recovery')
+        await verify(
+          'goal-admission-recovery',
+          createGoalAdmissionRecovery({ workspacePath, uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+        )
+      })
       return
     }
     case 'supervisor-lifecycle':
@@ -1601,6 +1682,8 @@ async function verifyCloudCheckpoint({
         control,
         otherTaskRowTestId,
         newChatSelector,
+        resultDir,
+        verifyModifierWheel: false,
         verifyCompletedTask: verifyTaskOwner,
       })
       setPhase('cloud-foreground-guidance')

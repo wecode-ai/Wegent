@@ -20,6 +20,10 @@
 
 - [数据库迁移](./database-migrations.md) - 管理数据库迁移
 
+### 项目协作
+
+- [协作项目多数据源接入](./collaboration-data-sources.md) - 设备同步、开放协议、可选 SDK 和跨系统写回
+
 ### 🔧 后端开发
 
 - [MCP 工具重构指南](./mcp-refactoring-guide.md) - Knowledge MCP 工具重构架构

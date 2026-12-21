@@ -1,5 +1,6 @@
+import { isAssignableProjectAgent } from '../platform/issueAgentChoices'
 import { useCallback, useMemo, useSyncExternalStore, type SetStateAction } from 'react'
-import type { TodoEditorProps, SharedEditorTeam } from './issueEditorSupport'
+import type { TodoEditorProps } from './issueEditorSupport'
 import type { CollaborationAttachment, CollaborationGroup, CollaborationMember } from '../types'
 import type {
   SharedIssueDetailAgent,
@@ -19,7 +20,6 @@ interface Collections {
   projectMembers: CollaborationMember[]
   projectAgents: SharedIssueDetailAgent[]
   projectGroups: CollaborationGroup[]
-  wegentTeams: SharedEditorTeam[]
 }
 interface Observation {
   invitedOnly: boolean
@@ -29,11 +29,19 @@ interface Observation {
   currentDeliveryId: string | null | undefined
   assignee: string | null | undefined
   refreshKey: string | number | undefined
-  loadTeams: TodoEditorProps['loadTeams']
 }
 const mergeGroups = (...groups: CollaborationGroup[][]) => [
   ...new Map(groups.flat().map(group => [group.id, group])).values(),
 ]
+interface CollectionRead {
+  completion: Promise<void>
+  replaced: Promise<void>
+  replace(): void
+}
+interface ArtifactReadBarrier {
+  owner: number
+  promise: Promise<void>
+}
 
 function createCollections(
   port: Port,
@@ -50,13 +58,14 @@ function createCollections(
     projectMembers: [],
     projectAgents: [],
     projectGroups: initial.invitedOnly ? [] : (initial.groups ?? []),
-    wegentTeams: [],
   }
   const listeners = new Set<() => void>()
   let observation = initial
   let started = false
   let lifetime = 0
   const revisions = new Map<keyof Collections | 'currentDelivery', number>()
+  const latestLoads = new Map<'tasks' | 'deliveries', CollectionRead>()
+  let artifactBarrier: ArtifactReadBarrier | undefined
   const update = <K extends keyof Collections>(key: K, value: SetStateAction<Collections[K]>) => {
     snapshot = {
       ...snapshot,
@@ -76,11 +85,23 @@ function createCollections(
     const owner = lifetime
     const revision = (revisions.get(key) ?? 0) + 1
     revisions.set(key, revision)
-    try {
+    const completion = (async () => {
       const result = await read()
       if (listeners.size && owner === lifetime && revisions.get(key) === revision) apply(result)
+    })()
+    if (key === 'tasks' || key === 'deliveries') {
+      let replace!: () => void
+      const replaced = new Promise<void>(resolve => {
+        replace = resolve
+      })
+      const previous = latestLoads.get(key)
+      latestLoads.set(key, { completion, replaced, replace })
+      previous?.replace()
+    }
+    try {
+      await completion
     } catch {
-      // Detail sources remain independent and retain already available data.
+      // Background sources remain independent and retain already available data.
     }
   }
   const refreshTasks = async () => {
@@ -112,6 +133,48 @@ function createCollections(
               : rows
           })
       )
+  }
+  async function waitForEffectiveArtifacts(barrier: ArtifactReadBarrier) {
+    // Observe both effective reads as one barrier. Replacements wake the waiter
+    // even when an obsolete HTTP request has not completed.
+    try {
+      while (listeners.size && barrier.owner === lifetime) {
+        const tasks = latestLoads.get('tasks')
+        const deliveries = latestLoads.get('deliveries')
+        if (!tasks || !deliveries) break
+        const result = await Promise.race([
+          Promise.all([tasks.completion, deliveries.completion]).then(
+            () => ({ ok: true as const }),
+            cause => ({ ok: false as const, cause })
+          ),
+          tasks.replaced,
+          deliveries.replaced,
+        ])
+        if (barrier.owner !== lifetime || !listeners.size) break
+        if (latestLoads.get('tasks') !== tasks || latestLoads.get('deliveries') !== deliveries)
+          continue
+        if (!result) continue
+        if (!result.ok) throw result.cause
+        return
+      }
+      throw new DOMException('Execution artifact read scope changed', 'AbortError')
+    } finally {
+      if (artifactBarrier === barrier) artifactBarrier = undefined
+    }
+  }
+  const refreshExecutionArtifacts = async (propagateFailure = false) => {
+    const refresh = Promise.all([refreshTasks(), refreshDeliveries()])
+    if (!propagateFailure || !issueId) {
+      await refresh
+      return
+    }
+    if (!listeners.size)
+      throw new DOMException('Execution artifact read scope changed', 'AbortError')
+    if (artifactBarrier?.owner === lifetime) return artifactBarrier.promise
+    const barrier = { owner: lifetime, promise: Promise.resolve() }
+    artifactBarrier = barrier
+    barrier.promise = waitForEffectiveArtifacts(barrier)
+    return barrier.promise
   }
   const hydrateCurrentDelivery = () => {
     const id = observation.currentDeliveryId
@@ -147,25 +210,12 @@ function createCollections(
     void load(
       'projectAgents',
       () => port.agents.list(projectId),
-      rows =>
-        update(
-          'projectAgents',
-          rows.filter(row => row.status !== 'inactive')
-        )
+      rows => update('projectAgents', rows.filter(isAssignableProjectAgent))
     )
     void load(
       'projectGroups',
       () => port.collaborationGroups.list(projectId),
       rows => update('projectGroups', mergeGroups(observation.groups ?? [], rows))
-    )
-    void load(
-      'wegentTeams',
-      () => observation.loadTeams?.() ?? Promise.resolve([]),
-      rows =>
-        update(
-          'wegentTeams',
-          rows.filter(row => row.is_active !== false)
-        )
     )
   }
   return {
@@ -182,8 +232,7 @@ function createCollections(
         !started ||
         previous.groups !== next.groups ||
         previous.assignee !== next.assignee ||
-        previous.refreshKey !== next.refreshKey ||
-        previous.loadTeams !== next.loadTeams
+        previous.refreshKey !== next.refreshKey
       ) {
         if (!next.invitedOnly && next.groups?.length)
           update('projectGroups', mergeGroups(snapshot.projectGroups, next.groups))
@@ -197,6 +246,8 @@ function createCollections(
         queueMicrotask(() => {
           if (!listeners.size) {
             lifetime++
+            for (const read of latestLoads.values()) read.replace()
+            latestLoads.clear()
             started = false
           }
         })
@@ -207,9 +258,7 @@ function createCollections(
     refreshTaskBindings: refreshTasks,
     refreshAttachments,
     refreshDeliveries,
-    refreshExecutionArtifacts: async () => {
-      await Promise.all([refreshTasks(), refreshDeliveries()])
-    },
+    refreshExecutionArtifacts,
     setDeliveries: (value: SetStateAction<Collections['deliveries']>) =>
       update('deliveries', value),
     setSelectedDelivery: (value: SetStateAction<Collections['selectedDelivery']>) =>
@@ -244,7 +293,7 @@ export function useIssueDetailCollections(props: TodoEditorProps) {
     item?.can_view_detail,
     item?.invited_only,
   ])
-  const { initialTaskBindings: initialTasks, loadTeams, taskRefreshKey: refreshKey } = props
+  const { initialTaskBindings: initialTasks, taskRefreshKey: refreshKey } = props
   const invitedOnly = item?.invited_only === true
   const groups = project?.collaboration_groups
   const currentDeliveryId = item?.current_delivery_id
@@ -259,7 +308,6 @@ export function useIssueDetailCollections(props: TodoEditorProps) {
         currentDeliveryId: undefined,
         assignee: undefined,
         refreshKey: undefined,
-        loadTeams: undefined,
       }),
     [props.port, issueId, projectId, scope, invitedOnly]
   )
@@ -274,7 +322,6 @@ export function useIssueDetailCollections(props: TodoEditorProps) {
           currentDeliveryId,
           assignee,
           refreshKey,
-          loadTeams,
         },
         listener
       ),
@@ -287,7 +334,6 @@ export function useIssueDetailCollections(props: TodoEditorProps) {
       currentDeliveryId,
       assignee,
       refreshKey,
-      loadTeams,
     ]
   )
   const snapshot = useSyncExternalStore(subscribe, source.getSnapshot, source.getSnapshot)

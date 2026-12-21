@@ -36,6 +36,12 @@ def test_registered_transport_methods_follow_effective_mount(
         assert effective.server is spec.server
         assert effective.token_context is spec.token_context
         expected = set(MCP_TRANSPORT_METHODS)
+        if effective.mount_path in {
+            "/api/mcp/system",
+            "/api/mcp/subscription",
+            "/api/mcp/media-understanding",
+        }:
+            expected = {"HEAD", "DELETE", "OPTIONS"}
         if effective.mount_path == "/api/mcp/interactive-form-question":
             expected.remove("POST")
         assert set(effective.transport_methods) == expected

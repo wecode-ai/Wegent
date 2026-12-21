@@ -1,11 +1,19 @@
 import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
 import { LOCAL_USER } from '@/api/local/localSession'
 import type { ChatInputHandle, ProjectWorkControls } from '@/components/chat/ChatInput'
+import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { BufferedChatInput } from '@/components/layout/BufferedChatInput'
+import { WorkbenchHarnessSelector } from '@/components/layout/WorkbenchHarnessSelector'
+import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { toWorkspaceRuntimeTaskAddress } from '@/features/workbench/projectTaskTracking'
+import { useConversationToolSelection } from '@/features/workbench/useConversationToolSelection'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
 import { useWorkbenchAttachments } from '@/features/workbench/useWorkbenchAttachments'
+import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnership'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
+import { findWorkbenchDevice, resolveLocalWorkbenchDeviceId } from '@/lib/workbench-device'
+import { codeWorkspaceLabels } from './codeWorkspaceLabels'
 import { useTranslation } from '@/hooks/useTranslation'
 import { resolveProjectRuntimeWorkspaceTarget } from '@/lib/workspace-target'
 import { truncateRuntimeTaskTitle } from '@wegent/chat-core/runtime-task-title'
@@ -135,15 +143,7 @@ function ProjectTaskComposer({
     [session]
   )
   const projectWork: ProjectWorkControls = {
-    projectSelectorLabel: t('personalHome.codeWorkspace'),
-    projectMenuLabels: {
-      search: t('personalHome.codeWorkspaceSearch'),
-      empty: t('personalHome.codeWorkspaceEmpty'),
-      emptyHint: t('personalHome.codeWorkspaceHint'),
-      noResults: t('personalHome.codeWorkspaceNoResults'),
-      clear: t('personalHome.codeWorkspaceNone'),
-      addLocal: t('personalHome.codeWorkspaceAdd'),
-    },
+    ...codeWorkspaceLabels(t),
     projects: state.projects,
     devices: state.devices,
     runtimeWork: state.runtimeWork,
@@ -176,6 +176,39 @@ function ProjectTaskComposer({
           source: 'runtime' as const,
         }
       : null)
+  const cloudConnection = useOptionalCloudConnection()
+  const ownershipKey = resolveWorkbenchOwnership(cloudConnection, state.user).key
+  const requestedToolDeviceId =
+    workspaceTarget?.deviceId ??
+    getPreferredStandaloneDeviceId(state.devices, state.standaloneDeviceId)
+  const toolDeviceId =
+    findWorkbenchDevice(state.devices, requestedToolDeviceId)?.device_id ??
+    resolveLocalWorkbenchDeviceId(state.devices, requestedToolDeviceId) ??
+    requestedToolDeviceId
+  const toolSelectionScopeKey = `${scopeKey}:${state.currentProject?.id ?? ''}:${state.selectedDeviceWorkspaceId ?? ''}:${state.standaloneDeviceId ?? ''}:${workspaceTarget?.path ?? ''}`
+  const toolSelection = useConversationToolSelection({
+    enabled: true,
+    catalogEnabled: draft.active !== false,
+    canSwitchTools: true,
+    scopeKey: toolSelectionScopeKey,
+    ownershipKey,
+    deviceId: toolDeviceId,
+    readCatalog: services.standInApi?.catalog,
+    models: projectChat.models,
+    selectedModel: projectChat.selectedModel,
+    onSelectModel: projectChat.setSelectedModel,
+  })
+  const conversationToolSelector = (
+    <WorkbenchHarnessSelector
+      conversationToolLabel={toolSelection.conversationToolLabel}
+      conversationTools={toolSelection.conversationTools}
+      selectedToolId={toolSelection.selectedToolId}
+      catalogError={toolSelection.catalogError}
+      onRetryCatalog={toolSelection.retryCatalog}
+      onConversationToolChange={toolSelection.chooseConversationTool}
+      onOpenChange={toolSelection.setToolMenuOpen}
+    />
+  )
   const removeTaskAttachment = async (id: number) => {
     const source = attachments.getSourceFile(id)
     if (!source) return attachments.removeAttachment(id)
@@ -193,6 +226,7 @@ function ProjectTaskComposer({
       !port ||
       submittingRef.current ||
       !projectChat.isModelSelectionReady ||
+      toolSelection.requiresToolSelection ||
       !attachments.isAttachmentReadyToSend ||
       attachments.errors.size
     )
@@ -331,6 +365,7 @@ function ProjectTaskComposer({
         disabled={submitting || draft.active === false}
         submitDisabled={
           !projectChat.isModelSelectionReady ||
+          toolSelection.requiresToolSelection ||
           !attachments.isAttachmentReadyToSend ||
           attachments.errors.size > 0
         }
@@ -341,6 +376,13 @@ function ProjectTaskComposer({
         submitButtonTestId="personal-home-start-task"
         projectChat={{
           ...projectChat,
+          ...(toolSelection.selectedToolId
+            ? {
+                models: toolSelection.models,
+                selectedModel: toolSelection.selectedModel,
+                getSelectedModel: () => toolSelection.selectedModel,
+              }
+            : {}),
           ...attachments,
           attachments: taskDraft.attachments.attachments,
           uploadingFiles: taskDraft.attachments.uploadingFiles,
@@ -351,6 +393,20 @@ function ProjectTaskComposer({
         }}
         projectWork={projectWork}
         projectWorkBarMiddleContext={draft.projectControl}
+        projectWorkBarTrailingContext={conversationToolSelector}
+        modelSelectorOverride={
+          toolSelection.showToolRequiredModelOverride ? (
+            <ModelSelector
+              models={[]}
+              selectedModel={null}
+              selectedModelOptions={{}}
+              disabled
+              emptyTriggerLabel={t('workbench.conversation_tool_selection_required')}
+              onSelectModel={() => undefined}
+              onSelectModelOption={() => undefined}
+            />
+          ) : undefined
+        }
         workspaceTarget={workspaceTarget}
         workspaceFileApi={workbench.workspaceFileApi}
         goalDraftActive={goalDraftActive}

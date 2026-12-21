@@ -219,7 +219,7 @@ async fn process_event(
     if let Err(error) = session::publish_callback_event(redis, event.subtask_id, &event).await {
         tracing::warn!(%error, "callback channel publish failed");
     }
-    channel::forward_event_to_channel_callbacks(redis, event.task_id, &event).await;
+    dingtalk_card::forward_execution_event(&state.mysql, redis, &event).await;
     Ok(())
 }
 
@@ -238,6 +238,7 @@ async fn deliver_terminal_callback(
         saved
     });
     recovery::track(
+        state.recovery_mode,
         redis,
         event.task_id,
         event.subtask_id,
@@ -374,7 +375,8 @@ async fn deliver_terminal_callback(
     })?;
 
     if !has_pending_execution
-        && let Err(error) = recovery::retire(redis, event.task_id, event.subtask_id).await
+        && let Err(error) =
+            recovery::retire(state.recovery_mode, redis, event.task_id, event.subtask_id).await
     {
         tracing::warn!(%error, "could not retire terminal delivery from recovery index");
     }

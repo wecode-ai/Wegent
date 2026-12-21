@@ -66,6 +66,48 @@ fn channels(preferences: &Value, kind: &str) -> Channels {
 
 pub use wegent_project_coordination::project_store::new_uuid as uuid;
 
+/// Creation participation is a transient IM notice for the authenticated actor.
+pub fn issue_created(user: i64, preferences: &str, payload: Value) -> Option<Pending> {
+    issue_created_with_id(user, preferences, payload, uuid())
+}
+
+pub fn issue_created_with_id(
+    user: i64,
+    preferences: &str,
+    mut payload: Value,
+    id: String,
+) -> Option<Pending> {
+    let preferences = serde_json::from_str(preferences).unwrap_or(Value::Null);
+    let kind = "issue_participation";
+    let channels = channels(&preferences, kind);
+    if !channels.im {
+        return None;
+    }
+    let project = payload["projectId"].as_str()?;
+    let issue = payload["itemId"].as_str()?;
+    let url = format!(
+        "wework://boards/{}/issues/{}",
+        url_encode_path(project),
+        url_encode_path(issue)
+    );
+    payload
+        .as_object_mut()?
+        .retain(|_, value| !value.is_null() && value != "");
+    Some(Pending {
+        notification: json!({
+            "id": id,
+            "user_id": user,
+            "kind": kind,
+            "title": "事项已创建",
+            "body": "打开 Wework 查看事项。",
+            "url": url,
+            "payload": payload,
+        }),
+        channels,
+        stored: false,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn create_on(
     tx: &mut impl MysqlTransaction,
@@ -83,9 +125,82 @@ pub async fn create_on(
     let user_preferences: Option<Preferences> = tx
         .fetch_optional("SELECT preferences FROM users WHERE id=?", (user,))
         .await?;
-    let preferences = user_preferences
-        .and_then(|user| user.preferences)
-        .and_then(|value| serde_json::from_str::<Value>(&value).ok())
+    let preferences = user_preferences.and_then(|user| user.preferences);
+    create_with_preferences_on(
+        tx,
+        user,
+        actor,
+        kind,
+        title,
+        body,
+        payload,
+        preferences.as_deref(),
+    )
+    .await
+}
+
+/// Write a notification using the recipient preferences already available to
+/// the owning command. This keeps the write on the caller's transaction.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_with_preferences_on(
+    tx: &mut impl MysqlTransaction,
+    user: i64,
+    actor: i64,
+    kind: &str,
+    title: &str,
+    body: &str,
+    payload: Value,
+    preferences: Option<&str>,
+) -> MysqlResult<Pending> {
+    let pending = prepare(user, kind, title, body, payload, preferences);
+    if pending.stored {
+        let id = pending.id();
+        let url = pending.notification["url"].as_str().unwrap_or_default();
+        let now = Utc::now().naive_utc();
+        tx.execute("INSERT INTO wework_notifications (id,user_id,actor_user_id,kind,title,body,url,payload,created_at,is_read,read_status_changed_at) VALUES (?,?,?,?,?,?,?,?,?,false,?)",(id,user,actor,kind,title,body,url,Json(pending.notification["payload"].clone()),now,now)).await?;
+    }
+    Ok(pending)
+}
+
+impl Pending {
+    pub fn set_destination(&mut self, destination: String) {
+        self.notification["url"] = Value::String(destination);
+    }
+
+    pub fn id(&self) -> &str {
+        self.notification["id"].as_str().expect("notification id")
+    }
+    pub fn stored(&self) -> bool {
+        self.stored
+    }
+    pub fn fields(&self) -> &Value {
+        &self.notification
+    }
+}
+
+/// Prepare a notification for an owner that flushes its rows as a unit.
+pub fn prepare(
+    user: i64,
+    kind: &str,
+    title: &str,
+    body: &str,
+    payload: Value,
+    preferences: Option<&str>,
+) -> Pending {
+    prepare_with_id(uuid(), user, kind, title, body, payload, preferences)
+}
+
+pub fn prepare_with_id(
+    id: String,
+    user: i64,
+    kind: &str,
+    title: &str,
+    body: &str,
+    payload: Value,
+    preferences: Option<&str>,
+) -> Pending {
+    let preferences = preferences
+        .and_then(|value| serde_json::from_str::<Value>(value).ok())
         .unwrap_or(json!({}));
     let channels = if payload["action"] == STAND_IN_START_FAILED {
         let selected = &preferences["wework_notification_preferences"]["stand_in"];
@@ -97,8 +212,6 @@ pub async fn create_on(
     } else {
         channels(&preferences, kind)
     };
-    let now = Utc::now().naive_utc();
-    let id = uuid();
     let project = payload["projectId"].as_str().unwrap_or("");
     let issue = payload["itemId"].as_str().unwrap_or("");
     let encode = url_encode_path;
@@ -122,14 +235,11 @@ pub async fn create_on(
         url.push_str("/comments/");
         url.push_str(&encode(comment));
     }
-    if channels.in_app {
-        tx.execute("INSERT INTO wework_notifications (id,user_id,actor_user_id,kind,title,body,url,payload,created_at,is_read,read_status_changed_at) VALUES (?,?,?,?,?,?,?,?,?,false,?)",(id.as_str(),user,actor,kind,title,body,url.as_str(),Json(payload.clone()),now,now)).await?;
-    }
-    Ok(Pending {
+    Pending {
         notification: json!({"id":id,"user_id":user,"kind":kind,"title":title,"body":body,"url":url,"payload":payload}),
         channels,
         stored: channels.in_app,
-    })
+    }
 }
 
 pub async fn stand_in_start_failure_on(
@@ -425,6 +535,46 @@ pub async fn deliver_with_issue_im_recipient(
     issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
     pending: Pending,
 ) {
+    emit_inbox(redis, local, &pending).await;
+    let notification = &pending.notification;
+    let user = notification["user_id"].as_i64().unwrap_or(0);
+    if pending.channels.im {
+        let base = wegent_backend_config::env_or_dotenv("FRONTEND_URL")
+            .unwrap_or_else(|| "http://localhost:3000".into());
+        let links = im_links(notification, &base);
+        if let Err(error) =
+            im::send_im(mysql, redis, user, notification, &links, issue_im_recipient).await
+        {
+            tracing::error!(notification_id=%notification["id"],%error,"Wework IM notification delivery failed");
+        }
+    }
+}
+
+/// Keep the notification read and the corresponding channel lookups in one snapshot.
+pub async fn deliver_private_on(
+    tx: &mut impl MysqlTransaction,
+    socketio: Option<&brz_redis::RedisService>,
+    redis: Option<&brz_redis::RedisService>,
+    local: &dyn LocalEmit,
+    pending: &Pending,
+) -> Result<()> {
+    emit_inbox(socketio, local, pending).await;
+    if let Some(redis) = redis.filter(|_| pending.channels.im) {
+        let notification = &pending.notification;
+        let user = notification["user_id"].as_i64().unwrap_or(0);
+        let base = wegent_backend_config::env_or_dotenv("FRONTEND_URL")
+            .unwrap_or_else(|| "http://localhost:3000".into());
+        let links = im_links(notification, &base);
+        im::send_private_on(tx, redis, user, notification, &links).await?;
+    }
+    Ok(())
+}
+
+async fn emit_inbox(
+    redis: Option<&brz_redis::RedisService>,
+    local: &dyn LocalEmit,
+    pending: &Pending,
+) {
     let notification = &pending.notification;
     let user = notification["user_id"].as_i64().unwrap_or(0);
     if let Some(redis) = redis {
@@ -471,16 +621,6 @@ pub async fn deliver_with_issue_im_recipient(
             {
                 tracing::error!(%error,"Wework live notification delivery failed");
             }
-        }
-    }
-    if pending.channels.im {
-        let base = wegent_backend_config::env_or_dotenv("FRONTEND_URL")
-            .unwrap_or_else(|| "http://localhost:3000".into());
-        let links = im_links(notification, &base);
-        if let Err(error) =
-            im::send_im(mysql, redis, user, notification, &links, issue_im_recipient).await
-        {
-            tracing::error!(notification_id=%notification["id"],%error,"Wework IM notification delivery failed");
         }
     }
 }

@@ -123,7 +123,7 @@ API 方法、路径与 Rust 选路清单以 `backend-rs/config/routes.toml` 为�
 
 GitHub PR 等待独立保存汇总状态。一次 GraphQL 请求同时读取当前账号、仓库身份和 PR 状态。CI 待定时，本地 Executor 约每 15 秒刷新一次汇总。为提前发现单项失败，明细会在新 head 的首次汇总后尽快读取，完整读完后约每分钟复查一次。明细读取超时时，已保存的汇总仍可用。观察到符合等待条件的状态后，任务会恢复执行。
 
-排查 GitHub 工作流监听超时时，用订阅的 `observation_id` 在 `dsh-core-runtime.log` 中查找 `observation read`。每条记录包含仓库、工作流或关联 PR 的读取阶段、耗时（毫秒）和结果。用该阶段的 `request_id` 在 `executor.log` 中查找 `Git read admission` 和 `Git read CLI phase`，即可分别核对执行器排队时间和 CLI 调用耗时。
+排查 GitHub 工作流监听超时时，用订阅的 `observation_id` 在 `dsh-core-runtime.log` 中查找 `observation read`。每条记录包含仓库、工作流或关联 PR 的读取阶段、耗时（毫秒）和结果。用该阶段的 `request_id` 在 `executor.log` 中查找 `Git read admission` 和 `Git read CLI phase`，即可分别核对执行器排队时间和 CLI 调用耗时。 精确工作流监听使用运行响应校验仓库身份。关联 PR 有独立的读取期限，查询失败时仍保留已采集的工作流状态。
 
 事件订阅按激活边界等待新变化，不会重播边界之前的历史。初次查询之后、激活之前若已完成，旧共享采集器可能不再产生新完成事件；因此设置订阅后必须立即再读取一次当前状态。若条件已成立，取消等待并直接处理；这次校验不是持续轮询。
 

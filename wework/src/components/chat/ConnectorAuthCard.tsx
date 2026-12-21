@@ -156,7 +156,7 @@ export function CloudConnectorAuthCard({
           ) : (
             <ExternalLink className="mr-2 h-4 w-4" />
           )}
-          {t('workbench.plugins_connector_auth_action')}
+          {busy ? t('common.loading') : t('workbench.plugins_connector_auth_action')}
         </Button>
         {error ? (
           <p

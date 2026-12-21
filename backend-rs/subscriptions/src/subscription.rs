@@ -13,17 +13,7 @@
 //! messages, replying `202 Accepted` to notifications and a JSON-RPC result or
 //! error to every request.
 //!
-//! Scope of this batch: the transport framing, the initialization handshake,
-//! the prompt/resource listings, `tools/list` for the source's four
-//! subscription tools (preview, create, list, and get), and the
-//! `get_subscription` tool body ([`super::subscription_read`]): the owned
-//! active `Subscription` row read and its serialized current state. The
-//! remaining tool bodies (preview block rendering, Redis preview storage, and
-//! task creation) are not migrated, so the transport answers them with the
-//! protocol's `Unknown tool` error instead of inventing a result. The
-//! recorded `initialize` handshake still advertises the source's declared
-//! capabilities because FastMCP registers its prompt, resource, and tool
-//! handlers for every server.
+//! All four advertised tools use the same authenticated call path.
 
 use std::sync::Arc;
 
@@ -36,6 +26,8 @@ use crate::protocol::{self, InboundMessage, RpcRequest};
 use crate::subscription_read;
 use crate::tools::{self, Literal, Param, ParamKind, Tool};
 use crate::transport;
+
+use wegent_mcp_transport::security::{self, McpHeader, McpSecurity};
 
 /// The source's `preview_subscription` parameter definitions
 /// (`app/mcp_server/tools/subscription.py`).
@@ -321,30 +313,34 @@ pub(crate) static SUBSCRIPTION_TOOLS: &[Tool] = &[
 /// `_SUBSCRIPTION_MCP_SPEC.service_name` and the FastMCP server name.
 const SERVER_NAME: &str = "wegent-subscription-mcp";
 
+pub(super) fn initialize_sse_get_security() {
+    McpSecurity::initialize();
+}
+
 /// `GET /api/mcp/subscription/sse`: open the server-to-client SSE stream.
 #[brz_http_server::get("/api/mcp/subscription/sse", access = public)]
 async fn subscription_sse_get(
-    #[header("accept")] accept: Option<&str>,
-    #[header("mcp-protocol-version")] protocol_version: Option<&str>,
-    #[header("origin")] origin: Option<&str>,
+    #[inject(state)] state: &Arc<SubscriptionState>,
+    #[header("authorization")] authorization: Option<McpHeader<'_>>,
+    #[header("host")] host: Option<McpHeader<'_>>,
+    #[header("accept")] accept: Option<McpHeader<'_>>,
+    #[header("mcp-protocol-version")] protocol_version: Option<McpHeader<'_>>,
+    #[header("last-event-id")] last_event_id: Option<McpHeader<'_>>,
+    #[header("origin")] origin: Option<McpHeader<'_>>,
 ) -> Response {
-    let response = if !transport::accepts_sse(accept) {
-        transport::json_response(
-            StatusCode::NOT_ACCEPTABLE,
-            protocol::server_error_body(
-                protocol::INVALID_REQUEST,
-                "Not Acceptable: Client must accept text/event-stream",
-            ),
-        )
-    } else if !protocol::protocol_version_supported(protocol_version) {
-        transport::unsupported_protocol_version(protocol_version)
-    } else {
-        transport::sse_stream_response()
-    };
-    transport::source_cors(response, origin)
+    security::open_stream(
+        &state.auth,
+        authorization.as_deref(),
+        host.as_deref(),
+        accept.as_deref(),
+        protocol_version.as_deref(),
+        last_event_id.as_deref(),
+        origin.as_deref(),
+    )
 }
 
 /// `POST /api/mcp/subscription/sse`: exchange one JSON-RPC message.
+#[allow(clippy::too_many_arguments)]
 #[brz_http_server::post("/api/mcp/subscription/sse", access = public)]
 async fn subscription_sse_post(
     #[inject(state)] state: &Arc<SubscriptionState>,
@@ -353,15 +349,25 @@ async fn subscription_sse_post(
     #[header("mcp-protocol-version")] protocol_version: Option<&str>,
     #[header("authorization")] authorization: Option<&str>,
     #[header("origin")] origin: Option<&str>,
+    #[header("host")] host: Option<&str>,
     body: &[u8],
 ) -> Response {
+    let token =
+        match security::validate_post(&state.auth, authorization, host, origin, content_type) {
+            Ok(token) => token,
+            Err(response) => return transport::source_cors(response, origin),
+        };
     let response = match transport::prepare_message(accept, content_type, protocol_version, body) {
         // `tools/call` may touch dependencies, so the transport awaits the
         // tool body before building the reply.
         Ok(InboundMessage::Request(request)) if request.method == "tools/call" => {
-            let reply =
-                subscription_read::call(state, authorization, &request.id, request.params.as_ref())
-                    .await;
+            let reply = subscription_read::call(
+                state,
+                token.as_ref(),
+                &request.id,
+                request.params.as_ref(),
+            )
+            .await;
             transport::json_response(StatusCode::OK, reply)
         }
         Ok(InboundMessage::Request(request)) => {
@@ -386,11 +392,6 @@ fn dispatch(request: &RpcRequest) -> String {
         "tools/list" => {
             protocol::success_body(&request.id, &tools::tool_listing(SUBSCRIPTION_TOOLS))
         }
-        "tools/call" => protocol::error_body(
-            &request.id,
-            protocol::INVALID_PARAMS,
-            &transport::unknown_tool_message(request.params.as_ref()),
-        ),
         "prompts/list" => protocol::success_body(&request.id, &json!({ "prompts": [] })),
         "resources/list" => protocol::success_body(&request.id, &json!({ "resources": [] })),
         "resources/templates/list" => {
@@ -401,15 +402,19 @@ fn dispatch(request: &RpcRequest) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::protocol::LATEST_PROTOCOL_VERSION;
     use serde_json::Value;
 
-    fn state_with_mysql(mysql: brz_mysql::MysqlService) -> Arc<SubscriptionState> {
+    pub(crate) fn state_with_mysql(mysql: brz_mysql::MysqlService) -> Arc<SubscriptionState> {
         Arc::new(SubscriptionState {
+            task_store: Arc::new(wegent_task_store::task_store::DefaultTaskStore::new(
+                mysql.clone(),
+            )),
             mysql,
             redis: None,
+            socketio_redis: None,
             auth: wegent_backend_config::AuthConfig {
                 jwt_key: "attachment-contract-test-key".into(),
                 legacy_jwt_keys: vec![],
@@ -511,17 +516,7 @@ mod tests {
         assert_eq!(value["error"]["message"], "Method not found");
     }
 
-    #[test]
-    fn unmigrated_tool_calls_report_unknown_tool() {
-        let params = Some(json!({ "name": "preview_subscription" }));
-        let value: Value =
-            serde_json::from_str(&dispatch(&request("tools/call", json!(3), params))).unwrap();
-        assert_eq!(value["error"]["code"], json!(-32602));
-        assert_eq!(
-            value["error"]["message"],
-            "Unknown tool: preview_subscription"
-        );
-    }
+    mod calls;
 
     fn body_bytes(response: &Response) -> &[u8] {
         match response.body() {
@@ -532,50 +527,100 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_requires_the_event_stream_accept_header() {
-        let rejected =
-            subscription_sse_get(Some("application/json"), Some("2025-11-25"), None).await;
+    async fn get_validates_accept_and_protocol_before_the_resume_cursor() {
+        let security = McpSecurity::default();
+        let get = |accept, version, cursor| {
+            security::stream_response(&security, None, accept, version, cursor, None)
+        };
+        let rejected = get(Some("application/json"), Some("1999-01-01"), Some("1"));
         assert_eq!(rejected.status(), StatusCode::NOT_ACCEPTABLE);
         assert_eq!(
-            serde_json::from_slice::<Value>(body_bytes(&rejected)).unwrap()["error"]["code"],
-            json!(-32600)
+            serde_json::from_slice::<Value>(body_bytes(&rejected)).unwrap(),
+            json!({"jsonrpc": "2.0", "id": "server-error", "error": {
+                "code": -32600, "message": "Not Acceptable: Client must accept text/event-stream"
+            }})
         );
 
-        let opened =
-            subscription_sse_get(Some("text/event-stream"), Some("2025-11-25"), None).await;
+        let response = get(Some("text/event-stream"), Some("1999-01-01"), Some("1"));
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body: Value = serde_json::from_slice(body_bytes(&response)).unwrap();
+        assert_eq!(
+            body["error"]["message"],
+            "Bad Request: Unsupported protocol version: 1999-01-01. Supported versions: 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25"
+        );
+
+        let resume = get(Some("text/event-stream"), None, Some("1"));
+        assert_eq!(resume.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body_bytes(&resume), b"Internal Server Error");
+
+        let opened = get(Some("application/json, text/event-stream"), None, Some(""));
         assert_eq!(opened.status(), StatusCode::OK);
+        assert!(matches!(
+            opened.body(),
+            brz_http_server::ResponseBody::Stream(_)
+        ));
     }
 
     #[tokio::test]
-    async fn get_rejects_an_unsupported_protocol_version() {
-        let response =
-            subscription_sse_get(Some("text/event-stream"), Some("1999-01-01"), None).await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let body: Value = serde_json::from_slice(body_bytes(&response)).unwrap();
-        assert!(
-            body["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("Unsupported protocol version: 1999-01-01")
+    async fn get_enforces_the_mcp_host_and_origin_allowlists_before_accept() {
+        let security = McpSecurity::from_allowlists(
+            Some(r#"["mcp.example:*", "exact.example", 123]"#),
+            Some("https://mcp.example, https://[::1]:*"),
         );
+        let get = |host, origin, accept| {
+            security::stream_response(&security, host, accept, None, None, origin)
+        };
+        for host in [None, Some("mcp.example"), Some("mcp.example.invalid:443")] {
+            let rejected = get(host, Some("https://invalid.example"), None);
+            assert_eq!(rejected.status(), StatusCode::MISDIRECTED_REQUEST);
+            assert_eq!(body_bytes(&rejected), b"Invalid Host header");
+        }
+        let rejected = get(
+            Some("mcp.example:443"),
+            Some("https://invalid.example"),
+            None,
+        );
+        assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
+        assert_eq!(body_bytes(&rejected), b"Invalid Origin header");
+
+        for (host, origin) in [
+            ("mcp.example:443", Some("https://mcp.example")),
+            ("exact.example", Some("https://[::1]:8443")),
+            ("exact.example", None),
+            ("123", None),
+        ] {
+            assert_eq!(
+                get(Some(host), origin, Some("text/event-stream")).status(),
+                StatusCode::OK
+            );
+        }
     }
 
     #[tokio::test]
     async fn headerless_requests_do_not_vary_by_origin() {
         let state = test_state().await;
-        let headerless =
-            subscription_sse_get(Some("text/event-stream"), Some("2025-11-25"), None).await;
+        let security = McpSecurity::default();
+        let headerless = security::stream_response(
+            &security,
+            None,
+            Some("text/event-stream"),
+            Some("2025-11-25"),
+            None,
+            None,
+        );
         assert_eq!(
             headerless.cors_policy(),
             brz_http_server::ResponseCors::Skip
         );
 
-        let cross_origin = subscription_sse_get(
+        let cross_origin = security::stream_response(
+            &security,
+            None,
             Some("text/event-stream"),
             Some("2025-11-25"),
+            None,
             Some("https://a.example"),
-        )
-        .await;
+        );
         assert_eq!(
             cross_origin.cors_policy(),
             brz_http_server::ResponseCors::Apply
@@ -587,6 +632,7 @@ mod tests {
             Some("application/json, text/event-stream"),
             Some("application/json"),
             Some("2025-11-25"),
+            None,
             None,
             None,
             body,
@@ -601,6 +647,7 @@ mod tests {
             Some("2025-11-25"),
             None,
             Some("https://a.example"),
+            None,
             body,
         )
         .await;
@@ -621,6 +668,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             initialize,
         )
         .await;
@@ -633,10 +681,24 @@ mod tests {
             None,
             None,
             None,
+            None,
             initialize,
         )
         .await;
-        assert_eq!(unsupported.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(unsupported.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(body_bytes(&unsupported), b"Invalid Content-Type header");
+        let wrong_type = subscription_sse_post(
+            &state,
+            Some("application/json"),
+            Some("application/json-patch+json"),
+            None,
+            None,
+            None,
+            None,
+            initialize,
+        )
+        .await;
+        assert_eq!(wrong_type.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
 
     #[tokio::test]
@@ -647,6 +709,7 @@ mod tests {
             &state,
             Some("application/json, text/event-stream"),
             Some("application/json"),
+            None,
             None,
             None,
             None,
@@ -677,6 +740,7 @@ mod tests {
             Some("2026-07-28"),
             None,
             None,
+            None,
             body,
         )
         .await;
@@ -704,6 +768,7 @@ mod tests {
             Some("2025-11-25"),
             None,
             None,
+            None,
             body,
         )
         .await;
@@ -721,6 +786,7 @@ mod tests {
             Some("application/json, text/event-stream"),
             Some("application/json"),
             Some("2025-11-25"),
+            None,
             None,
             None,
             body,
@@ -790,6 +856,7 @@ mod tests {
             Some("2025-11-25"),
             Some(&token),
             None,
+            None,
             body,
         )
         .await;
@@ -823,8 +890,13 @@ mod tests {
     /// `Authorization: Bearer <task token>` for `state`'s auth config, signed
     /// exactly like the source's `create_task_token`.
     fn task_token_for(state: &SubscriptionState) -> String {
+        scoped_token(state, false)
+    }
+
+    fn scoped_token(state: &SubscriptionState, group: bool) -> String {
         use jsonwebtoken::{Algorithm, EncodingKey, Header};
         let claims = json!({
+            "project_group_execution": group,
             "task_id": 11,
             "subtask_id": 22,
             "user_id": 4097,

@@ -121,6 +121,7 @@ async fn connection(
     rows: Rows,
     queries: Arc<Mutex<Vec<String>>>,
     requests: Arc<Mutex<Vec<super::Query>>>,
+    text_updates: bool,
 ) {
     stream.set_nodelay(true).unwrap();
     handshake(&mut stream).await;
@@ -164,7 +165,10 @@ async fn connection(
                     first_integer,
                 });
                 let (columns, results) = rows(query);
-                if columns.is_empty() && query.starts_with("UPDATE ") {
+                if columns.is_empty() && query.starts_with("INSERT ") {
+                    // A single inserted row with generated primary key 1.
+                    packet(&mut stream, 1, &[0, 1, 1, status, 0, 0, 0]).await;
+                } else if columns.is_empty() && query.starts_with("UPDATE ") {
                     packet(&mut stream, 1, &[0, 1, 0, status, 0, 0, 0]).await;
                 } else {
                     result(&mut stream, columns, results, status, binary_row).await;
@@ -178,6 +182,15 @@ async fn connection(
                     args: 0,
                     first_integer: None,
                 });
+                if text_updates && sql.starts_with("UPDATE ") {
+                    queries.lock().unwrap().push(sql.to_string());
+                    let (columns, _) = rows(&sql);
+                    // Match the prepared UPDATE fixture: an empty schema signals
+                    // one changed row, otherwise the guarded update matched none.
+                    let changed = u8::from(columns.is_empty());
+                    packet(&mut stream, 1, &[0, changed, 0, status, 0, 0, 0]).await;
+                    continue;
+                }
                 if is_text_read(&sql) {
                     queries.lock().unwrap().push(sql.to_string());
                     let (columns, results) = rows(&sql);
@@ -220,9 +233,19 @@ impl MysqlRows {
     pub async fn start_results(
         rows: impl Fn(&str) -> (Row, Vec<Row>) + Send + Sync + 'static,
     ) -> Self {
+        Self::serve(Arc::new(rows), false).await
+    }
+
+    /// Also dispatch text UPDATEs to the fixture and honor their affected-row count.
+    pub async fn start_results_with_text_updates(
+        rows: impl Fn(&str) -> (Row, Vec<Row>) + Send + Sync + 'static,
+    ) -> Self {
+        Self::serve(Arc::new(rows), true).await
+    }
+
+    async fn serve(rows: Rows, text_updates: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("mysql://test:test@{}/test", listener.local_addr().unwrap());
-        let rows: Rows = Arc::new(rows);
         let queries = Arc::new(Mutex::new(Vec::new()));
         let captured = queries.clone();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -233,7 +256,7 @@ impl MysqlRows {
                 tokio::select! {
                     accepted = listener.accept() => {
                         connections.spawn(connection(
-                            accepted.unwrap().0, rows.clone(), captured.clone(), captured_requests.clone(),
+                            accepted.unwrap().0, rows.clone(), captured.clone(), captured_requests.clone(), text_updates,
                         ));
                     }
                     completed = connections.join_next(), if !connections.is_empty() => {

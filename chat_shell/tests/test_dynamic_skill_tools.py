@@ -1069,6 +1069,7 @@ class TestLazySkillProviderToolArgumentForwarding:
                 {
                     "name": "list_files",
                     "run_id": "inner-run",
+                    "mcp_server_label": None,
                     "data": {"input": {"path": "/tmp"}},
                     "tool_arguments_streamed": False,
                     "tool_use_id": "call_outer",

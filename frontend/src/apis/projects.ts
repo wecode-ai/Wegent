@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { apiClient } from './client'
+import { isDeletionTaskIdList, MAX_TASKS_PER_DELETION } from './projectDeletionContract'
 import {
   Project,
   ProjectConfig,
@@ -55,6 +56,24 @@ export interface CreateProjectConversationResponse {
   task: unknown
 }
 
+async function readDeletionData<T>(
+  endpoint: string,
+  signal: AbortSignal,
+  timeoutMs: number
+): Promise<T> {
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  if (signal.aborted) abort()
+  else signal.addEventListener('abort', abort, { once: true })
+  const timeout = setTimeout(abort, timeoutMs)
+  try {
+    return await apiClient.get<T>(endpoint, { signal: controller.signal, cache: 'no-store' })
+  } finally {
+    clearTimeout(timeout)
+    signal.removeEventListener('abort', abort)
+  }
+}
+
 // Project API Services
 export const projectApis = {
   /**
@@ -84,13 +103,71 @@ export const projectApis = {
     projectId: number,
     limit: number = 50,
     cursor?: string,
-    options?: { title?: string; includeTotal?: boolean }
+    options?: { title?: string; includeTotal?: boolean; includePendingCleanup?: boolean }
   ): Promise<ProjectTaskListResponse> => {
     const query = new URLSearchParams({ limit: String(limit) })
     if (cursor) query.set('cursor', cursor)
     if (options?.title) query.set('title', options.title)
     if (options?.includeTotal === false) query.set('include_total', 'false')
+    if (options?.includePendingCleanup) query.set('include_pending_cleanup', 'true')
     return apiClient.get(`/projects/${projectId}/tasks?${query}`)
+  },
+
+  getTaskDeletionCount: async (
+    projectId: number,
+    signal: AbortSignal
+  ): Promise<{ count: number; has_pending_cleanup?: boolean }> => {
+    const preview = await readDeletionData<{ count: number; has_pending_cleanup?: boolean }>(
+      `/projects/${projectId}/tasks?deletion_scope=count`,
+      signal,
+      20_000
+    )
+    if (
+      typeof preview?.count !== 'number' ||
+      !Number.isInteger(preview.count) ||
+      preview.count < 0 ||
+      preview.count > MAX_TASKS_PER_DELETION + 1 ||
+      (preview.has_pending_cleanup !== undefined &&
+        typeof preview.has_pending_cleanup !== 'boolean')
+    ) {
+      throw new Error('Invalid project task deletion count')
+    }
+    return preview
+  },
+
+  getTaskDeletionScope: async (projectId: number, signal: AbortSignal) => {
+    const scope = await readDeletionData<{
+      task_ids: string[]
+      count: number
+      has_more_tasks?: boolean
+    }>(`/projects/${projectId}/tasks?deletion_scope=ids`, signal, 20_000)
+    if (
+      !isDeletionTaskIdList(scope?.task_ids, MAX_TASKS_PER_DELETION) ||
+      scope.task_ids.length !== scope.count ||
+      new Set(scope.task_ids).size !== scope.count ||
+      (scope.has_more_tasks !== undefined && typeof scope.has_more_tasks !== 'boolean')
+    ) {
+      throw new Error('Incomplete project task deletion scope')
+    }
+    return scope
+  },
+
+  getDeletedProjectTaskIds: async (projectId: number, taskIds: string[], signal: AbortSignal) => {
+    const query = new URLSearchParams({ deletion_scope: 'status' })
+    for (const id of taskIds) query.append('task_id', id)
+    const result = await readDeletionData<{ deleted_task_ids: string[] }>(
+      `/projects/${projectId}/tasks?${query}`,
+      signal,
+      10_000
+    )
+    const requested = new Set(taskIds)
+    if (
+      !isDeletionTaskIdList(result?.deleted_task_ids, taskIds.length) ||
+      result.deleted_task_ids.some(id => !requested.delete(id))
+    ) {
+      throw new Error('Invalid project task deletion status')
+    }
+    return result.deleted_task_ids
   },
 
   /**
@@ -114,8 +191,18 @@ export const projectApis = {
    * Delete a project (soft delete)
    * @param projectId - Project ID
    */
-  deleteProject: async (projectId: number): Promise<SuccessMessage> => {
-    return apiClient.delete(`/projects/${projectId}`)
+  deleteProject: async (projectId: number, requireEmpty = false): Promise<SuccessMessage> => {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 60_000)
+    try {
+      return await apiClient.delete(
+        `/projects/${projectId}${requireEmpty ? '?require_empty=true' : ''}`,
+        undefined,
+        { signal: controller.signal }
+      )
+    } finally {
+      clearTimeout(timeout)
+    }
   },
 
   /**

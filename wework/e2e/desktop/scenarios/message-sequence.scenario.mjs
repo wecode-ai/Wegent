@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { openMessageSequence } from '../modules/message-sequence.mjs'
 import { randomUUID } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -6,6 +7,7 @@ import {
   createCloudProjectFixture,
   openCloudProjectConversation,
 } from '../modules/cloud-checkpoint-flows.mjs'
+import { modelApplicationContextText } from '../modules/application-context-model.mjs'
 import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import {
@@ -26,6 +28,7 @@ import {
   CLOUD_ONLY,
   selectE2EModel,
 } from '../modules/shared.mjs'
+import { waitForSettledRuntimeSequence } from '../modules/runtime-task-evidence.mjs'
 import { waitForValue } from '../modules/wait.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 
@@ -33,11 +36,15 @@ const BASE = 'WEWORK_SEQUENCE_EXISTING_CONTEXT'
 const FIRST = 'WEWORK_SEQUENCE_FIRST_MESSAGE'
 const GOAL = 'WEWORK_SEQUENCE_GOAL'
 const LAST = 'WEWORK_SEQUENCE_LAST_MESSAGE'
+const FOLLOW_UP = 'WEWORK_SEQUENCE_SINGLE_FOLLOW_UP'
+const EDITED_FOLLOW_UP = `${FOLLOW_UP}_EDITED`
+const UNSENT_DRAFT = 'Keep this unrelated composer draft.'
 const SETTLED = 'Message sequence conversation is ready.'
 const FIRST_ANSWER = 'The first queued message has finished.'
 const INTERMEDIATE = 'The objective needs another turn.'
 const GOAL_ANSWER = 'The queued Goal is complete.'
 const LAST_ANSWER = 'The final queued message kept the original context.'
+const FOLLOW_UP_ANSWER = 'The standalone message followed the sequence.'
 const COMPLETE_GOAL = 'complete-queued-goal'
 const NEW_FIRST = 'WEWORK_SEQUENCE_NEW_SESSION_GOAL'
 const NEW_LAST = 'WEWORK_SEQUENCE_NEW_SESSION_LAST'
@@ -46,7 +53,7 @@ const NEW_LAST_ANSWER = 'The new conversation executed its entire message group.
 const COMPLETE_NEW_GOAL = 'complete-new-conversation-goal'
 const GROUP_TITLE = 'Sequential project check'
 
-export function createDesktopScenario({ resultDir, workspacePath }) {
+export function createDesktopScenario({ captureScreenshot, resultDir, workspacePath }) {
   let cloud
   let requestCount = 0
   let goalRequests = 0
@@ -83,6 +90,11 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
           input.includes(NEW_GOAL_ANSWER),
           'A fresh session sent its tail before the first Goal completed'
         )
+        assert.match(
+          modelApplicationContextText(body, 'referencedConversations'),
+          /reference:[0-9a-f]{12}:[1-9]\d*/,
+          'The queued message did not deliver its @ conversation reference to the model'
+        )
         output = [assistantMessage(NEW_LAST_ANSWER)]
       } else if (input.includes(NEW_FIRST)) {
         output =
@@ -92,6 +104,10 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
                 COMPLETE_NEW_GOAL,
                 selectTool(body, 'update_goal', { status: 'complete' })
               )
+      } else if (input.includes(FOLLOW_UP)) {
+        assert.ok(input.includes(LAST_ANSWER), 'The standalone message overtook the group')
+        assert.ok(input.includes(EDITED_FOLLOW_UP), 'The queued edit was not sent')
+        output = [assistantMessage(FOLLOW_UP_ANSWER)]
       } else if (input.includes(LAST)) {
         lastSentBeforeGoal ||= !input.includes(GOAL_ANSWER)
         assert.ok(input.includes(FIRST_ANSWER), 'The final message lost the first turn context')
@@ -215,6 +231,52 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
         batch.steps.slice(1).map(step => step.id)
       )
       assert.equal(lastSentBeforeGoal, false)
+      const panel = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="conversation-queue-panel"]`
+      const goalRow = `[data-testid="conversation-queue-row-${batch.steps[1].id}"]`
+      await control.command('waitFor', `${panel}:not(:has(${goalRow}))`, {
+        text: LAST,
+        timeoutMs: 10_000,
+      })
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: FOLLOW_UP })
+      await control.command(
+        'clickWhenEnabled',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
+      )
+      const merged = await waitForValue(
+        get,
+        snapshot => snapshot.steps.some(step => step.content === FOLLOW_UP),
+        'The standalone message was not persisted behind the group while the Goal was running',
+        6_000
+      )
+      assert.deepEqual(
+        merged.steps.slice(0, -1).map(step => step.id),
+        waitingStepIds
+      )
+      const followUpRow = `[data-testid="conversation-queue-row-${merged.steps.at(-1).id}"]`
+      await control.command('waitFor', `${panel}:not(:has(${goalRow})) ${followUpRow}`, {
+        text: FOLLOW_UP,
+        timeoutMs: 10_000,
+      })
+      assert.equal(await control.command('getElementCount', panel, { visible: true }), '1')
+      const followUpId = merged.steps.at(-1).id
+      const openEdit = async () => {
+        await control.command('clickWhenEnabled', `[data-testid="queue-more-button-${followUpId}"]`)
+        await control.command('clickWhenEnabled', `[data-testid="queue-edit-button-${followUpId}"]`)
+        await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, { text: FOLLOW_UP })
+      }
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: UNSENT_DRAFT })
+      await openEdit()
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: 'Discard this edit.' })
+      await control.command('clickWhenEnabled', '[data-testid="cancel-sequence-composer-edit"]')
+      await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, { text: UNSENT_DRAFT })
+      await openEdit()
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: EDITED_FOLLOW_UP })
+      await control.command(
+        'clickWhenEnabled',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
+      )
+      await control.command('waitFor', followUpRow, { text: EDITED_FOLLOW_UP })
+      await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, { text: UNSENT_DRAFT })
     } finally {
       clearTimeout(deadline)
       releaseGoal()
@@ -223,24 +285,26 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
       text: LAST_ANSWER,
       timeoutMs: 15_000,
     })
+    await control.command('waitFor', '[data-testid="message-assistant"]', {
+      text: FOLLOW_UP_ANSWER,
+      timeoutMs: 10_000,
+    })
     await waitForWorkbenchDebugState(
       control,
       snapshot => snapshot.pane?.status?.isBusy === false,
       'The final queued message did not settle'
     )
-    const complete = await waitForValue(
-      get,
-      snapshot => snapshot.steps.length === 0,
-      'The executor did not commit the final message queue settlement',
-      6_000
-    )
+    const complete = await waitForSettledRuntimeSequence(get, address.taskId, 6_000)
     assert.equal(complete.stopReason, null)
     assert.deepEqual(complete.steps, [])
     assert.equal(lastSentBeforeGoal, false)
+    await verifyListPrefillsSequence(control)
     const newTaskId = await verifyNewConversationWithQuickPhrase({
       control,
       openConversation,
       previousTask: address.taskId,
+      previousDevice: address.deviceId,
+      captureScreenshot,
       requestQueue,
       assertDevice,
     })
@@ -266,21 +330,105 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
   }
 }
 
+async function verifyListPrefillsSequence(control) {
+  const listTag = CLOUD_ONLY ? 'ul' : 'ol'
+  const draft = CLOUD_ONLY
+    ? '- **Review** the input\n  - Record the result\n- Summarize the findings'
+    : '3. **Review** the input\n   - Record the result\n4. Summarize the findings'
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '' })
+  await control.command('pasteText', ACTIVE_COMPOSER_SELECTOR, { value: draft })
+  await control.command('waitFor', `${ACTIVE_COMPOSER_SELECTOR} > ${listTag} > li:nth-child(2)`, {
+    text: 'Summarize the findings',
+  })
+  await openMessageSequence(control)
+  assert.equal(
+    await control.command('getValueWhenReady', '[data-testid="sequence-content-1"]'),
+    '**Review** the input\n\n- Record the result'
+  )
+  assert.equal(
+    await control.command('getValueWhenReady', '[data-testid="sequence-content-2"]'),
+    'Summarize the findings'
+  )
+  assert.equal(await control.command('getElementCount', '[data-testid^="sequence-content-"]'), '2')
+  await control.command('clickWhenEnabled', '[data-testid="sequence-return"]')
+  await control.command('waitFor', `${ACTIVE_COMPOSER_SELECTOR} > ${listTag} > li:nth-child(2)`, {
+    text: 'Summarize the findings',
+  })
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: UNSENT_DRAFT })
+}
+
+async function selectSequenceConversationReference(control, step, deviceId, taskId) {
+  const referenceId = `${deviceId}-${taskId}`.replace(/[^a-zA-Z0-9_-]/g, '-')
+  await control.command(
+    'clickWhenEnabled',
+    `[data-testid="conversation-reference-option-${referenceId}"]`
+  )
+  await control.command('waitFor', `${step} [data-composer-conversation-reference="true"]`)
+}
+
+async function verifySequenceEditorTools(control, deviceId, taskId, captureScreenshot) {
+  const step = '[data-testid="sequence-content-2"]'
+  assert.equal(
+    await control.command('getElementCount', `${ACTIVE_COMPOSER_SELECTOR}:not([hidden] *)`),
+    '0',
+    'The ordinary draft editor should be hidden while the message group is open'
+  )
+  await waitForValue(
+    () => control.command('getActiveElementTestId', 'body'),
+    id => id === 'sequence-content-1',
+    'Opening the message group should focus its first message',
+    4_000
+  )
+  await control.command('clickWhenEnabled', '[data-testid="sequence-add"]')
+  await waitForValue(
+    () => control.command('getActiveElementTestId', 'body'),
+    id => id === 'sequence-content-2',
+    'Adding a message should focus its editor',
+    4_000
+  )
+  await captureScreenshot(control, 'sequence-01-editor.png', ACTIVE_WORKBENCH_SELECTOR)
+  await control.command('fill', step, { value: '/plan' })
+  await control.command('waitFor', '[data-testid="slash-command-option-plan"]')
+  await captureScreenshot(control, 'sequence-02-slash.png')
+  await control.command('clickWhenEnabled', '[data-testid="slash-command-option-plan"]')
+  await control.command('waitFor', '[data-testid="sequence-mode-2"][data-value="plan"]')
+  await control.command('waitFor', '[data-testid="sequence-mode-1"][data-value="normal"]')
+  assert.equal(await control.command('getValueWhenReady', step), '')
+  await control.command('fill', step, { value: '@' })
+  await selectSequenceConversationReference(control, step, deviceId, taskId)
+  await captureScreenshot(control, 'sequence-03-reference.png', ACTIVE_WORKBENCH_SELECTOR)
+  await control.command('clickWhenEnabled', '[data-testid="sequence-phrase-2"]')
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="quick-phrase-option-default-summary-progress"]'
+  )
+  await control.command('waitFor', '[data-testid="sequence-mode-2"][data-value="normal"]')
+  await control.command('waitFor', step, { text: '总结目前完成的工作和下一步建议' })
+  await control.command('waitFor', `${step} [data-composer-conversation-reference="true"]`)
+  await captureScreenshot(control, 'sequence-04-phrase.png', ACTIVE_WORKBENCH_SELECTOR)
+  await control.command('clickWhenEnabled', '[data-testid="sequence-remove-2"]')
+}
+
 async function verifyNewConversationWithQuickPhrase({
   control,
   openConversation,
   previousTask,
+  previousDevice,
+  captureScreenshot,
   requestQueue,
   assertDevice,
 }) {
   const composerAction = testId => `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="${testId}"]`
   await openConversation()
   await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: NEW_FIRST })
-  await control.command('clickWhenEnabled', composerAction('composer-message-sequence'))
+  await openMessageSequence(control)
+  await verifySequenceEditorTools(control, previousDevice, previousTask, captureScreenshot)
   await control.command('clickWhenEnabled', '[data-testid="sequence-mode-1"]')
   await control.command('clickWhenEnabled', '[data-testid="sequence-mode-1-option-goal"]')
   await control.command('clickWhenEnabled', '[data-testid="sequence-add"]')
-  await control.command('fill', '[data-testid="sequence-content-2"]', { value: NEW_LAST })
+  const lastStep = '[data-testid="sequence-content-2"]'
+  await control.command('fill', lastStep, { value: NEW_LAST + ' @' })
+  await selectSequenceConversationReference(control, lastStep, previousDevice, previousTask)
   await control.command('clickWhenEnabled', '[data-testid="sequence-save"]')
   await control.command('fill', '[data-testid="sequence-dialog-input"]', { value: GROUP_TITLE })
   await control.command('clickWhenEnabled', '[data-testid="sequence-dialog-submit"]')

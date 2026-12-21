@@ -8,6 +8,7 @@ import {
   findRuntimeWorkTask,
   waitForCompletedOwnerTask,
 } from '../modules/runtime-task-evidence.mjs'
+import { waitForValue } from '../modules/wait.mjs'
 
 const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
 const INPUT = `${ACTIVE} [data-testid="chat-message-input"]`
@@ -70,6 +71,15 @@ export function createDesktopScenario({
   cloudProject,
 }) {
   return {
+    // Only the cloud checkpoint has an archive backend. The local model server cannot serve it.
+    appEnvironment: cloudProject
+      ? undefined
+      : {
+          WEWORK_E2E_CLOUD_BACKEND_URL: '',
+          VITE_WEWORK_E2E_CLOUD_BACKEND_URL: '',
+          WEWORK_E2E_CLOUD_TOKEN: '',
+          VITE_WEWORK_E2E_CLOUD_TOKEN: '',
+        },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
@@ -188,14 +198,17 @@ export function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
       await waitForArchivedTasks(rpc, [chain[0].taskId], true, uiTimeoutMs)
-      // Cleanup can report its failure before the cloud archive refresh restores the row.
-      await control.command('waitFor', parentDelete, {
-        visible: true,
-        enabled: true,
-        timeoutMs: uiTimeoutMs,
-      })
+      // Read the matching row in the same DOM observation that confirms its visibility.
+      const parentRows = JSON.parse(
+        await control.command('getElementMetrics', parentDelete, {
+          value: JSON.stringify({ waitForMatch: true }),
+          visible: true,
+          enabled: true,
+          timeoutMs: uiTimeoutMs,
+        })
+      )
       assert.equal(
-        Number(await control.command('getElementCount', parentDelete)),
+        parentRows.length,
         1,
         'An archive still referenced by an undeleted fork must remain visible'
       )
@@ -261,15 +274,16 @@ export function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
       // Reopening settings can render cached rows before the cloud archive refresh completes.
-      const chainDelete = deleteSelectors.join(', ')
-      await control.command('waitFor', chainDelete, {
-        visible: false,
-        timeoutMs: uiTimeoutMs,
-      })
-      assert.equal(
-        Number(await control.command('getElementCount', chainDelete)),
-        0,
-        'The complete fork chain must be removed after batch cleanup'
+      const staleArchiveSelectors = [
+        ...deleteSelectors,
+        '[data-testid="archived-loading"]',
+        '[data-testid="archived-error"]',
+      ].join(', ')
+      await waitForValue(
+        async () => Number(await control.command('getElementCount', staleArchiveSelectors)),
+        count => count === 0,
+        'The reopened archive list must load successfully without any of the five fork chain rows',
+        uiTimeoutMs
       )
     },
   }

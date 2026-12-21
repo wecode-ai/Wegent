@@ -253,7 +253,7 @@ done
 
 assert_desktop_case "collaboration executor runtime changes retain full coverage including Issue Dispatch" \
   "$full_desktop_expected" \
-  "executor/src/runtime_work/handler/claude_turns.rs"
+  "executor/src/runtime_work/handler/providers/claude/claude_turns.rs"
 
 assert_desktop_case "workbench mode changes select their desktop regression" \
   'wework_desktop_e2e=true

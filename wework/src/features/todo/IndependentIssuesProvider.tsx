@@ -1,3 +1,4 @@
+import type { InitialIssueAssignee } from '@wegent/collaboration/platform'
 import { useState, type ReactNode } from 'react'
 import type { SharedWorkspaceApi } from '@wegent/collaboration'
 import type { PersonalIssuesApi } from '@/api/personalIssues'
@@ -9,6 +10,9 @@ export function IndependentIssuesProvider({
   collaborationApi,
   userId,
   selection,
+  assignee,
+  projectId,
+  mainPanel,
   onSelect,
   onLogin,
   onOpenProjectIssue,
@@ -17,6 +21,9 @@ export function IndependentIssuesProvider({
   collaborationApi?: SharedWorkspaceApi
   api: PersonalIssuesApi | null
   userId: number
+  assignee?: InitialIssueAssignee
+  projectId?: string
+  mainPanel?: HTMLElement | null
   selection: string | null | undefined
   onSelect(selection: string | null | undefined): void
   onLogin(): void
@@ -37,7 +44,11 @@ export function IndependentIssuesProvider({
       {children}
       {api && selection !== undefined ? (
         <IndependentIssueDialog
-          key={selection ?? 'new'}
+          key={userId}
+          creationContainer={assignee ? mainPanel : null}
+          delegation={selection === null}
+          initialProjectId={projectId}
+          initialAssignee={assignee}
           api={api}
           collaborationApi={collaborationApi}
           userId={userId}

@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use std::os::unix::fs::PermissionsExt;
 
 struct Fixture {
     client: CodexAppServerClient,
@@ -278,9 +277,7 @@ done
         let environment = LaunchEnvironment::new();
         let directory = tempfile::tempdir().unwrap();
         let binary = directory.path().join("codex");
-        let script = crate::test_env::with_codex_bundled_catalog(script);
-        fs::write(&binary, script).unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_env::write_codex_fixture(&binary, script);
         let client = CodexAppServerClient::isolated_for_test(
             binary.to_str().unwrap(),
             directory.path().join("native-home"),
@@ -362,6 +359,7 @@ done
 impl Drop for Fixture {
     fn drop(&mut self) {
         shared_codex_app_server_states()
+            .states
             .lock()
             .unwrap()
             .remove(&(self.client.binary.clone(), self.client.home.clone()));

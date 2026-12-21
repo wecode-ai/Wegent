@@ -1,3 +1,5 @@
+import { resolveRuntimeProvider } from '@/providers'
+import { formatOperationError } from '@/lib/operation-error'
 import { reduceWorkbenchMessages } from '@wegent/chat-core'
 import { syncRuntimeGoal } from '@/features/workbench/runtimeTaskLifecycle/goalSynchronization'
 import { includeDraftAttachmentGroup } from '@wegent/collaboration/composer'
@@ -336,7 +338,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
             currentAttachments.forEach(attachment =>
               addExistingAttachmentForScope(inputScopeKey, attachment)
             )
-            setError(response.error || i18n.t('workbench.goal_set_failed'))
+            setError(formatOperationError(response, i18n.t('workbench.goal_set_failed')))
             return false
           }
           syncRuntimeGoal(lifecycleStore, currentRuntimeTask, response.goal)
@@ -511,7 +513,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
 
     if (submittedInput === '/compact') {
       if (!currentRuntimeTask) {
-        setError('当前对话还没有可压缩的 Codex 线程')
+        setError(i18n.t('workbench.compact_context_not_ready'))
         return false
       }
       if (paneIsBusy) {
@@ -522,7 +524,9 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         setError('/compact 不能和附件或代码评论一起发送')
         return false
       }
-      if (currentRuntimeTask.runtime === 'codex') {
+      if (
+        resolveRuntimeProvider(currentRuntimeTask.runtime).conversationPolicy.compactMode === 'rpc'
+      ) {
         const compacted = await compactRuntimePaneTask(currentRuntimeTask, {
           onError: setError,
         })
@@ -746,8 +750,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           if (!reportedError) reportScopeError(errorScopeKey, error)
           throw error
         }
-        primaryError =
-          error instanceof Error ? error.message : i18n.t('workbench.project_chat_send_failed')
+        primaryError = formatOperationError(error, i18n.t('workbench.project_chat_send_failed'))
       } finally {
         // Rejected launches can leave a failed optimistic row without creating an executor task.
         if (!sent && primaryAddress) options.onRuntimeTaskCreationAbandoned?.(primaryAddress)

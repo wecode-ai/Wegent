@@ -11,7 +11,19 @@
 //! [`IntoHttpError`] to keep the recorded response bodies byte-compatible.
 #![deny(unsafe_code)]
 
+pub mod validation;
+
 use brz_http_server::{EphemeralBytesArena, IntoHttpError, Response, StatusCode};
+
+/// Keep untrusted correlation headers bounded and safe for structured logs.
+pub fn log_safe_request_id(value: &str) -> Option<&str> {
+    (!value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte)))
+    .then_some(value)
+}
 
 /// A mapped FastAPI-style HTTP failure: status, JSON body, and extra headers.
 #[derive(Debug)]
@@ -208,12 +220,33 @@ impl FastApiError {
 
 impl IntoHttpError for FastApiError {
     fn into_http_error(self, arena: &EphemeralBytesArena) -> Response {
-        let body = serde_json::to_vec(&self.body)
-            .unwrap_or_else(|_| b"{\"detail\":\"Internal Server Error\"}".to_vec());
+        let body = self.serialized_body();
         let mut output = arena.alloc(body.len());
         output.extend_from_slice(&body);
-        let mut response =
-            Response::bytes(self.status, output.freeze()).content_type("application/json");
+        let response = Response::bytes(self.status, output.freeze());
+        self.finish_http_error(arena, response)
+    }
+}
+
+impl FastApiError {
+    /// Render the same error using owned response bytes, which may carry a
+    /// request resource that must live until the transport releases the body.
+    pub fn into_owned_http_error(
+        self,
+        arena: &EphemeralBytesArena,
+        own: impl FnOnce(Vec<u8>) -> brz_http_server::Bytes,
+    ) -> Response {
+        let response = Response::owned_bytes(self.status, own(self.serialized_body()));
+        self.finish_http_error(arena, response)
+    }
+
+    fn serialized_body(&self) -> Vec<u8> {
+        serde_json::to_vec(&self.body)
+            .unwrap_or_else(|_| b"{\"detail\":\"Internal Server Error\"}".to_vec())
+    }
+
+    fn finish_http_error(self, arena: &EphemeralBytesArena, response: Response) -> Response {
+        let mut response = response.content_type("application/json");
         if !self.headers.is_empty() {
             let length = self
                 .headers

@@ -109,7 +109,7 @@ export function createTrackedCollector(helpers) {
     platform,
     source,
     next,
-    { statusWait, force, includeReviewFeedback, reviewFeedbackSince } = {}
+    { statusWait, force, includeReviewFeedback, reviewFeedbackSince, committedCheckpoint } = {}
   ) {
     const {
       parseProfile,
@@ -172,7 +172,9 @@ export function createTrackedCollector(helpers) {
           invalid,
           fingerprint,
           stableValue,
-        }
+        },
+        committedCheckpoint?.trackStep === 1 &&
+          (committedCheckpoint.trackIndex ?? 0) === (next.trackIndex ?? 0)
       )
     const github = platform === 'github'
     const currentStatus = next.resourceStates?.[target.url]

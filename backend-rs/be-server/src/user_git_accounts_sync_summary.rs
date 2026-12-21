@@ -18,6 +18,8 @@ use crate::auth::{SessionUser, UserRow};
 use crate::http_compat::FastApiError;
 use brz_json::OpaqueJson;
 
+mod sync;
+
 /// `SUPPORTED_PROVIDERS`.
 const SUPPORTED_PROVIDERS: [&str; 5] = ["github", "gitlab", "gitee", "gitea", "gerrit"];
 
@@ -159,6 +161,10 @@ fn resolution_error(message: String) -> FastApiError {
 /// last `@` separates userinfo from the host, and an invalid port raises
 /// `ValueError` before any domain check.
 fn normalize_domain(value: Option<&Value>) -> Result<String, String> {
+    normalize_domain_host(value).map(|(domain, _)| domain)
+}
+
+fn normalize_domain_host(value: Option<&Value>) -> Result<(String, String), String> {
     let raw = text_field(value);
     let raw = raw.trim();
     if raw.is_empty() {
@@ -207,10 +213,13 @@ fn normalize_domain(value: Option<&Value>) -> Result<String, String> {
         return Err("Git account domain is invalid".to_string());
     }
     let host = idna_ascii(&host)?;
-    Ok(match port {
-        Some(port) => format!("{host}:{port}"),
-        None => host,
-    })
+    Ok((
+        match port {
+            Some(port) => format!("{host}:{port}"),
+            None => host.clone(),
+        },
+        host,
+    ))
 }
 
 /// The host and optional port of a netloc's authority. A bracketed IPv6
@@ -303,7 +312,7 @@ mod tests {
     use serde_json::json;
 
     /// A `users` row whose only meaningful field is the stored `git_info`.
-    fn user_row(git_info: Value) -> UserRow {
+    pub(super) fn user_row(git_info: Value) -> UserRow {
         UserRow {
             id: 157,
             user_name: "example-user".to_string(),

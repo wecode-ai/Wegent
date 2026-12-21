@@ -15,6 +15,7 @@
 //! policy.
 
 pub mod auth;
+mod builtin_history;
 pub(crate) use wegent_socket_events::callback_sequencer;
 pub mod chat_control;
 pub(crate) mod chat_device_resolution;
@@ -25,7 +26,7 @@ pub mod chat_send;
 pub mod chat_session;
 pub(crate) mod chat_support;
 pub mod chat_task_join;
-mod chat_trigger;
+pub(crate) mod chat_trigger;
 pub use wegent_device_lifecycle::device;
 pub mod device_auth_sync;
 pub mod device_disconnect;
@@ -55,6 +56,7 @@ pub mod handlers;
 pub(crate) mod issue_discussion;
 mod issue_room_access;
 mod project_chat_comment;
+pub(crate) use project_chat_comment::load_comment_attachments;
 pub mod project_chat_events;
 mod project_chat_mentions;
 pub(crate) mod project_chat_messages;

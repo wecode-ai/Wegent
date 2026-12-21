@@ -26,35 +26,39 @@
 //!    ordered `sort_order ASC`;
 //! 3. per project, `task_store.list_active_project_tasks` reads the
 //!    configured task repository. The public repository reads the base
-//!    `tasks` table once; the private deployment enables the migration
-//!    repository, which reads the base table (legacy rows), probes the owner's
-//!    shard table for migrated legacy ids, then reads the owner's shard table,
-//!    and finally merges both halves with id deduplication.
+//!    `tasks` table once; the private deployment fans the summary query out
+//!    over the base `tasks` index (its migrated copies excluded through
+//!    `NOT EXISTS`) and the owner's shard table, merges, and re-orders.
 //! 4. `ProjectWithTasksResponse` per project with `task_count=len(tasks)`
 //!    and the `_get_project_tasks` projection (`task_title` from
 //!    `spec.title or task.name or "Task #{id}"`, `task_status` from
-//!    `status.phase` defaulting `PENDING`, workspace fields trimmed from
+//!    `status.status` defaulting `PENDING`, workspace fields trimmed from
 //!    `spec.execution.workspace.{source,path}`).
 //!
 //! The response is the `ProjectListResponse` (`total`, `items`).
 //!
-//! `delete_project_endpoint` (recorded case `api-projects-2500`) resolves the
-//! caller's active frontend project, detaches the project's owned tasks via
-//! `task_store.clear_project_for_owned_tasks` unless the origin is `wework`,
-//! then flushes the soft delete (`is_active = False`) and commits; it responds
-//! `204` with an empty body.
+//! `GET /api/projects/{project_id}/tasks` lists one page of an accessible
+//! project's active tasks (`list_project_tasks_endpoint` ->
+//! `project_task_queries.list_project_tasks`): the readable project, the
+//! optional title-filtered total, the cursor/offset page ordered by
+//! `(created_at, id)` descending, and the opaque next-page cursor.
+//!
+//! Project deletion locks the project and checks for remaining tasks before
+//! committing the soft delete. See the delete module for lock ordering.
 use std::sync::Arc;
 
-use brz_http_server::{Response, StatusCode};
+use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlRow};
 use chrono::NaiveDateTime;
 use serde::Deserialize;
 use serde_json::json;
 use wegent_backend_persistence::project_projection::PROJECT_COLUMNS;
+#[cfg(test)]
+use wegent_task_store::task_store::ProjectTaskSummary;
 
 use crate::ProjectsState;
 use crate::http_compat::FastApiError;
-use crate::json_compat::python_json_value;
+
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 /// `_extract_project_device_id`'s project read
@@ -86,7 +90,7 @@ pub async fn project_config_on<Q: MysqlQuery>(
 /// statement matches the recorded exchange; `is_active` is filtered in
 /// SQL and not consumed).
 #[derive(Debug, FromMysqlRow)]
-struct ProjectRow {
+pub(crate) struct ProjectRow {
     projects_id: i64,
     projects_user_id: i64,
     projects_name: String,
@@ -277,8 +281,10 @@ impl<'de> Deserialize<'de> for TaskCrd {
                 let mut status = None;
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
-                        "spec" => spec = map.next_value()?,
-                        "status" => status = map.next_value()?,
+                        // `_task_json`/`_task_spec` guard with `isinstance`:
+                        // a non-object `spec`/`status` behaves as absent.
+                        "spec" => spec = tolerant_section(map.next_value()?),
+                        "status" => status = tolerant_section(map.next_value()?),
                         _ => {
                             let _: serde::de::IgnoredAny = map.next_value()?;
                         }
@@ -327,9 +333,15 @@ impl TaskCrd {
         self.spec.as_ref()
     }
 
-    fn status_phase(&self) -> Option<&str> {
-        self.status.as_ref().and_then(|s| s.phase.as_deref())
+    fn status_value(&self) -> Option<&str> {
+        self.status.as_ref().and_then(|s| s.status.as_deref())
     }
+}
+
+/// Deserialize one CRD section only when it is an object, mirroring the
+/// source's `isinstance(section, dict)` guard.
+fn tolerant_section<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Option<T> {
+    serde_json::from_value(value).ok()
 }
 
 /// `spec` fields consumed by `_task_spec` and `_get_project_tasks`.
@@ -360,11 +372,11 @@ struct TaskWorkspace {
     path: Option<String>,
 }
 
-/// `status.phase` (defaults `"PENDING"` when absent or non-dict).
+/// `status.status` (`"PENDING"` when absent or falsy).
 #[derive(Debug, Clone, Default, Deserialize)]
 struct TaskStatus {
     #[serde(default)]
-    phase: Option<String>,
+    status: Option<String>,
 }
 
 /// Decode one task row by its unqualified column names.
@@ -385,7 +397,7 @@ fn decode_task_row(row: &MysqlRow) -> MysqlResult<ProjectTaskRow> {
 /// The task projection (`ProjectTaskResponse`), in the pydantic model's
 /// field order.
 #[derive(Debug, serde::Serialize)]
-struct ProjectTaskItem {
+pub(crate) struct ProjectTaskItem {
     task_id: i64,
     task_title: String,
     task_status: String,
@@ -541,11 +553,11 @@ fn task_item(task: &ProjectTaskRow, project_id: i64) -> ProjectTaskItem {
                 task.name.clone()
             }
         });
-    // `str(status.get("phase") or "PENDING")` over a non-dict guard.
+    // `str(status.get("status") or "PENDING")` over a non-dict guard.
     let task_status = task
         .crd
-        .status_phase()
-        .filter(|phase| !phase.is_empty())
+        .status_value()
+        .filter(|status| !status.is_empty())
         .unwrap_or("PENDING")
         .to_string();
     // `task_execution_workspace_{source,path}`: trimmed non-empty strings.
@@ -634,7 +646,7 @@ async fn projects_list(
     };
 
     let mut items = Vec::with_capacity(projects.len());
-    for project in &projects {
+    for project in projects {
         // `include_tasks=true` lists the project's tasks; otherwise only the
         // grouped count feeds `task_count`.
         let (tasks, task_count) = if params.include_tasks {
@@ -662,30 +674,73 @@ async fn projects_list(
             (Vec::new(), count)
         };
 
-        items.push(ProjectItem {
-            name: project.projects_name.clone(),
-            description: project.projects_description.clone().unwrap_or_default(),
-            color: project.projects_color.clone(),
-            client_origin: project.projects_client_origin.clone(),
-            config: project
-                .projects_config
-                .as_ref()
-                .map(|config| config.0.clone()),
-            id: project.projects_id,
-            user_id: project.projects_user_id,
-            sort_order: project.projects_sort_order,
-            is_expanded: project.projects_is_expanded != 0,
-            task_count,
-            created_at: pydantic_datetime(project.projects_created_at),
-            updated_at: pydantic_datetime(project.projects_updated_at),
-            tasks,
-        });
+        items.push(project_item(project, tasks, task_count));
     }
 
     Ok(ProjectListResponse {
         total: items.len() as i64,
         items,
     })
+}
+
+fn project_item(
+    project: ProjectRow,
+    tasks: Vec<ProjectTaskItem>,
+    task_count: Option<i64>,
+) -> ProjectItem {
+    ProjectItem {
+        name: project.projects_name,
+        description: project.projects_description.unwrap_or_default(),
+        color: project.projects_color,
+        client_origin: project.projects_client_origin,
+        config: project.projects_config.map(|config| config.0),
+        id: project.projects_id,
+        user_id: project.projects_user_id,
+        sort_order: project.projects_sort_order,
+        is_expanded: project.projects_is_expanded != 0,
+        task_count,
+        created_at: pydantic_datetime(project.projects_created_at),
+        updated_at: pydantic_datetime(project.projects_updated_at),
+        tasks,
+    }
+}
+
+/// Detail access is restricted to the owner, even if the project is shared.
+#[brz_http_server::get("/api/projects/:project_id")]
+async fn get_project(
+    #[inject(state)] state: &Arc<ProjectsState>,
+    #[auth] user: crate::auth::SessionUser,
+    project_id: &str,
+    client_origin: Option<String>,
+) -> Result<ProjectItem, FastApiError> {
+    let project_id = project_id.trim().parse::<i64>().map_err(|_| {
+        FastApiError::request_validation([json!({
+            "type": "int_parsing",
+            "loc": ["path", "project_id"],
+            "msg": "Input should be a valid integer, unable to parse string as an integer",
+            "input": project_id,
+        })])
+    })?;
+    let origin = parse_client_origin(client_origin.as_deref())?;
+    let project = find_active_project(state, project_id, i64::from(user.id), &origin).await?;
+    let rows = state
+        .task_store
+        .list_active_project_task_summaries(
+            project_id,
+            project.projects_user_id,
+            Some(&origin),
+            None,
+            None,
+            0,
+            None,
+        )
+        .await
+        .map_err(task_list::task_list_error)?;
+    let tasks = rows
+        .iter()
+        .map(|task| task_list::summary_task_item(task, project_id))
+        .collect();
+    Ok(project_item(project, tasks, Some(rows.len() as i64)))
 }
 
 /// Dependency failure mapped to the source 500 response.
@@ -701,6 +756,14 @@ struct RemoveTaskFromProjectResponse {
     message: String,
 }
 
+fn active_project_sql(project: i64, owner: i64, origin: &str) -> String {
+    let origin = wegent_backend_persistence::sql_support::quote_sql_literal(origin);
+    format!(
+        "SELECT {PROJECT_COLUMNS} \nFROM projects \nWHERE projects.id = {project} AND projects.user_id = {owner} \
+         AND projects.is_active = true AND projects.client_origin = {origin} \n LIMIT 1"
+    )
+}
+
 /// `_get_active_project`: the active project of `user_id` and `client_origin`.
 ///
 /// The source renders the full `projects` projection and raises
@@ -711,37 +774,13 @@ async fn find_active_project(
     user_id: i64,
     client_origin: &str,
 ) -> Result<ProjectRow, FastApiError> {
-    let sql = format!(
-        "SELECT {PROJECT_COLUMNS} \nFROM projects \n\
-         WHERE projects.id = ? AND projects.user_id = ? \
-         AND projects.is_active = true AND projects.client_origin = ? \n LIMIT 1"
-    );
+    let sql = active_project_sql(project_id, user_id, client_origin);
     let project: Option<ProjectRow> = state
         .mysql
-        .fetch_optional(sql, (project_id, user_id, client_origin))
+        .fetch_optional(sql, ())
         .await
         .map_err(dependency_error)?;
     project.ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))
-}
-
-/// `db.query(Project).filter(...).first()`: the one active project owned by
-/// `user_id` and scoped to `client_origin`. The recorded SQLAlchemy rendering
-/// qualifies every column, filters `is_active = true`, binds the id and owner
-/// as integers, and appends `LIMIT 1`.
-async fn query_active_project<M: Mysql>(
-    mysql: &M,
-    project_id: i64,
-    user_id: i64,
-    client_origin: &str,
-) -> MysqlResult<Option<ProjectRow>> {
-    let sql = format!(
-        "SELECT {PROJECT_COLUMNS} \nFROM projects \n\
-         WHERE projects.id = ? AND projects.user_id = ? \
-         AND projects.is_active = true AND projects.client_origin = ? \n LIMIT 1"
-    );
-    mysql
-        .fetch_optional(sql.as_str(), (project_id, user_id, client_origin))
-        .await
 }
 
 /// `_with_task_project_label(task, None)`: drop `metadata.labels.projectId`
@@ -779,38 +818,15 @@ async fn remove_project_task(
     client_origin: &str,
 ) -> Result<RemoveTaskFromProjectResponse, FastApiError> {
     let user_id = i64::from(user.id);
-    find_active_project(state, project_id, user_id, client_origin).await?;
-
-    let task = state
-        .task_store
-        .get_active_project_task(task_id, project_id, user_id, Some(client_origin))
-        .await
-        .map_err(dependency_error)?;
-    let Some(task) = task else {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Task not found in project",
-        ));
-    };
-
-    // `update_fields(project_id=0)` then `update_json(...)`: one UPDATE that
-    // clears the project link and rewrites the JSON with the label removed.
-    let task_json = task
-        .get_required::<Json<serde_json::Value>>("json")
-        .map_err(dependency_error)?;
-    let payload = clear_project_label(&task_json.0);
-    let updated_at = chrono::Local::now().naive_local();
-    state
-        .task_store
-        .set_task_project_and_json(
-            task_id,
-            0,
-            user_id,
-            &python_json_value(&payload),
-            updated_at,
-        )
-        .await
-        .map_err(dependency_error)?;
+    add_task::change_link(
+        state,
+        user_id,
+        project_id,
+        task_id,
+        client_origin,
+        add_task::Link::Remove,
+    )
+    .await?;
 
     Ok(RemoveTaskFromProjectResponse {
         message: "Task removed from project successfully".to_string(),
@@ -834,67 +850,15 @@ async fn remove_task_from_project(
     remove_project_task(state, &current_user, project_id, task_id, &client_origin).await
 }
 
-/// DELETE /api/projects/{project_id}: the source `delete_project_endpoint`,
-/// injecting the process-lifetime application state.
-#[brz_http_server::delete("/api/projects/:project_id")]
-async fn delete_project(
-    #[inject(state)] state: &Arc<ProjectsState>,
-    #[auth] current_user: crate::auth::SessionUser,
-    project_id: i64,
-    client_origin: Option<String>,
-) -> Result<Response, FastApiError> {
-    // FastAPI validates the query parameter before the endpoint body runs;
-    // an invalid origin surfaces as 422 without any dependency traffic.
-    let client_origin = parse_client_origin(client_origin.as_deref())?;
-    delete_project_inner(state, &current_user, project_id, &client_origin).await
-}
+#[path = "projects_delete.rs"]
+mod delete;
 
-/// Handler body for `DELETE /api/projects/{project_id}`.
-async fn delete_project_inner(
-    state: &Arc<ProjectsState>,
-    user: &crate::auth::SessionUser,
-    project_id: i64,
-    client_origin: &str,
-) -> Result<Response, FastApiError> {
-    let user_id = i64::from(user.id);
+#[cfg(test)]
+use delete::delete_project;
 
-    let project = query_active_project(&state.mysql, project_id, user_id, client_origin)
-        .await
-        .map_err(delete_project_error)?;
-    if project.is_none() {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Project not found",
-        ));
-    }
-
-    // Frontend deletion moves the project's tasks to history; Wework deletion
-    // preserves the project-task links for later restore.
-    if client_origin != "wework" {
-        state
-            .task_store
-            .clear_project_for_owned_tasks(project_id, user_id, Some(client_origin))
-            .await
-            .map_err(delete_project_error)?;
-    }
-
-    // The `project.is_active = False` flush, then `db.commit()`.
-    state
-        .mysql
-        .execute(
-            "UPDATE projects SET is_active=0, updated_at=now() WHERE projects.id = ?",
-            (project_id,),
-        )
-        .await
-        .map_err(delete_project_error)?;
-    state
-        .mysql
-        .execute("COMMIT", ())
-        .await
-        .map_err(delete_project_error)?;
-
-    Ok(Response::empty(StatusCode::NO_CONTENT).content_type("application/json"))
-}
+#[cfg(test)]
+#[path = "projects_detail_tests.rs"]
+mod detail_tests;
 
 /// `delete_project_endpoint`'s dependency failure: the source wraps any
 /// exception as `500 {"detail": "Failed to delete project: <error>"}`.
@@ -911,6 +875,17 @@ pub(super) mod add_task;
 
 #[path = "projects_update/mod.rs"]
 mod update;
+
+#[path = "projects_task_list.rs"]
+mod task_list;
+
+// Keep the task-list read's own items reachable from `use super::*` in the
+// tests without widening their visibility beyond the crate.
+#[cfg(test)]
+pub(crate) use self::task_list::{
+    ListProjectTasksParams, ProjectTasksResponse, decode_task_cursor, encode_task_cursor,
+    list_project_tasks, query_readable_project, summary_task_item,
+};
 
 #[cfg(test)]
 #[path = "projects_tests.rs"]

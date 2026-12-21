@@ -41,7 +41,7 @@ async fn transact(
     context: &Value,
     command: &str,
     digest: &str,
-) -> Result<Value, FastApiError> {
+) -> Result<CommandResult, FastApiError> {
     let scope = command_scope(&project.id, "101", command).unwrap();
     commit_command(mysql, project, plan, context, &scope, digest, command).await
 }
@@ -56,10 +56,18 @@ async fn count(mysql: &MysqlService) -> i64 {
 
 pub(crate) async fn verify_dispatch_transactions(mysql: &MysqlService) {
     mysql
+        .execute(
+            "ALTER TABLE loop_items ADD CONSTRAINT fk_loop_items_assignee_team_id_kinds \
+             FOREIGN KEY (assignee_team_id) REFERENCES kinds(id) ON DELETE SET NULL",
+            (),
+        )
+        .await
+        .unwrap();
+    mysql
         .execute(crate::app_test_support::PROJECT_CHAT_MESSAGES_DDL, ())
         .await
         .unwrap();
-    mysql.execute("CREATE TABLE loop_item_executions (id BIGINT AUTO_INCREMENT PRIMARY KEY,loop_item_id VARCHAR(64),cloud_project_id VARCHAR(64),executor_owner_user_id BIGINT,agent_id VARCHAR(64),team_id BIGINT,automation_run_id VARCHAR(64),execution_environment VARCHAR(30),execution_device_id VARCHAR(128),assigner_user_id BIGINT,status VARCHAR(30),priority_weight BIGINT,queued_at DATETIME(6),attempt_no BIGINT,previous_execution_id BIGINT,execution_scope VARCHAR(255),execution_note TEXT,approval_status VARCHAR(30),execution_payload TEXT,error_message TEXT,max_retries BIGINT,observed_state VARCHAR(30),sync_state VARCHAR(30),runtime_task_id VARCHAR(128),updated_at DATETIME(6),INDEX(execution_scope)) ENGINE=InnoDB",()).await.unwrap();
+    mysql.execute("CREATE TABLE loop_item_executions (id BIGINT AUTO_INCREMENT PRIMARY KEY,loop_item_id VARCHAR(64),cloud_project_id VARCHAR(64),executor_owner_user_id BIGINT,agent_id VARCHAR(64),team_id BIGINT,automation_run_id VARCHAR(64),execution_environment VARCHAR(30),execution_device_id VARCHAR(128),assigner_user_id BIGINT,status VARCHAR(30),priority_weight BIGINT,queued_at DATETIME(6),attempt_no BIGINT,previous_execution_id BIGINT,execution_scope VARCHAR(255),execution_note TEXT,approval_status VARCHAR(30),execution_payload TEXT,error_message TEXT,max_retries BIGINT,observed_state VARCHAR(30),sync_state VARCHAR(30),runtime_task_id VARCHAR(128),updated_at DATETIME(6),INDEX idx_exec_scope_status(execution_scope,status)) ENGINE=InnoDB",()).await.unwrap();
     mysql
         .execute(
             "ALTER TABLE kinds ADD COLUMN namespace VARCHAR(100) DEFAULT 'default',ADD COLUMN created_at DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6),ADD COLUMN updated_at DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6)",
@@ -236,13 +244,17 @@ pub(crate) async fn verify_dispatch_transactions(mysql: &MysqlService) {
     assert!(current.metadata.0["collaboration_group"].is_null());
     assert_eq!(count(mysql).await, 0);
 
-    let plan = assignment(issue(mysql, "ISSUE-ACCEPT").await, &context);
+    let mut plan = assignment(issue(mysql, "ISSUE-ACCEPT").await, &context);
+    plan.admission.as_mut().unwrap().requires_approval = true;
     let (a, b) = tokio::join!(
         transact(mysql, &project, &plan, &context, "accept", "digest"),
         transact(mysql, &project, &plan, &context, "accept", "digest")
     );
     let first = a.unwrap();
-    assert_eq!(first, b.unwrap());
+    let racing_result = b.unwrap();
+    assert_ne!(first.newly_admitted, racing_result.newly_admitted);
+    assert_eq!(first.response, racing_result.response);
+    assert_eq!(first.response["execution"]["status"], "pending_approval");
     assert_eq!(count(mysql).await, 1);
     let row = store::get(mysql, "task", "ISSUE-ACCEPT")
         .await
@@ -251,7 +263,30 @@ pub(crate) async fn verify_dispatch_transactions(mysql: &MysqlService) {
     assert_eq!(row.version, 2);
     assert_eq!(row.metadata.0["read_revisions"]["7"], 2);
     assert_eq!(row.metadata.0["collaboration_group"]["id"], "101");
-    let receipt:brz_mysql::MysqlRow=mysql.fetch_one("SELECT automation_run_id,assigner_user_id,executor_owner_user_id FROM loop_item_executions",()).await.unwrap();
+    let stored_assignee: brz_mysql::MysqlRow = mysql
+        .fetch_one(
+            "SELECT assignee_team_id IS NULL AS team_cleared FROM loop_items WHERE id='ISSUE-ACCEPT'",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        stored_assignee.get_required::<i64>("team_cleared").unwrap(),
+        1
+    );
+    let receipt: brz_mysql::MysqlRow = mysql
+        .fetch_one(
+            "SELECT automation_run_id,assigner_user_id,executor_owner_user_id,execution_payload
+             FROM loop_item_executions",
+            (),
+        )
+        .await
+        .unwrap();
+    let payload: Value =
+        serde_json::from_str(&receipt.get_required::<String>("execution_payload").unwrap())
+            .unwrap();
+    assert_eq!(payload["dispatch_request"]["kind"], "collaboration_group");
+    assert_eq!(payload["origin_context"]["project_coordination"], context);
     assert_eq!(
         receipt.get_required::<String>("automation_run_id").unwrap(),
         ""
@@ -281,12 +316,11 @@ pub(crate) async fn verify_dispatch_transactions(mysql: &MysqlService) {
     )
     .await
     .unwrap();
-    assert_eq!(
-        transact(mysql, &project, &plan, &context, "accept", "digest")
-            .await
-            .unwrap(),
-        first
-    );
+    let replay = transact(mysql, &project, &plan, &context, "accept", "digest")
+        .await
+        .unwrap();
+    assert!(!replay.newly_admitted);
+    assert_eq!(replay.response, first.response);
     let next = assignment(issue(mysql, "ISSUE-AFTER-STOP").await, &context);
     assert_eq!(
         transact(mysql, &project, &next, &context, "old-generation", "digest")

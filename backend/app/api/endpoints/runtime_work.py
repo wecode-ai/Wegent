@@ -8,6 +8,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, sta
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.security import (
     RuntimeAccount,
     get_current_user,
@@ -76,6 +77,7 @@ from shared.telemetry.decorators import (
 )
 
 router = APIRouter()
+reference_router = APIRouter()
 
 
 def _runtime_worktree_payload(request: RuntimeWorktreeDeviceRequest) -> dict:
@@ -96,7 +98,9 @@ async def _runtime_worktree_rpc(
     )
 
 
-@router.get("", response_model=RuntimeWorkListResponse, response_model_by_alias=True)
+@standalone_route(
+    router.get("", response_model=RuntimeWorkListResponse, response_model_by_alias=True)
+)
 async def list_runtime_work_endpoint(
     pending_only: bool = Query(False),
     device_id: str | None = Query(None),
@@ -113,7 +117,7 @@ async def list_runtime_work_endpoint(
     )
 
 
-@router.post("/worktrees/capabilities")
+@standalone_route(router.post("/worktrees/capabilities"))
 async def get_runtime_worktree_capabilities_endpoint(
     request: RuntimeWorktreeDeviceRequest,
     current_user: User = Depends(get_current_user),
@@ -127,7 +131,7 @@ async def get_runtime_worktree_capabilities_endpoint(
     )
 
 
-@router.post("/worktrees/preflight")
+@standalone_route(router.post("/worktrees/preflight"))
 async def preflight_runtime_worktree_endpoint(
     request: RuntimeWorktreePreflightRequest,
     current_user: User = Depends(get_current_user),
@@ -263,10 +267,12 @@ def upsert_device_workspace_endpoint(
     )
 
 
-@router.post(
-    "/device-workspaces/prepare",
-    response_model=DeviceWorkspacePrepareResponse,
-    response_model_by_alias=True,
+@standalone_route(
+    router.post(
+        "/device-workspaces/prepare",
+        response_model=DeviceWorkspacePrepareResponse,
+        response_model_by_alias=True,
+    )
 )
 async def prepare_device_workspace_endpoint(
     payload: DeviceWorkspacePrepareRequest = Body(...),
@@ -340,7 +346,8 @@ async def search_runtime_workspace_endpoint(
     )
 
 
-@router.post(
+# @router.post('/transcript')  # Public route handled by Rust.
+@reference_router.post(
     "/transcript",
     response_model=RuntimeTranscriptResponse | RuntimeTranscriptChunkResponse,
     response_model_by_alias=True,
@@ -380,10 +387,12 @@ async def revert_runtime_file_changes_endpoint(
     )
 
 
-@router.post(
-    "/send",
-    response_model=RuntimeSendResponse,
-    response_model_by_alias=True,
+@standalone_route(
+    router.post(
+        "/send",
+        response_model=RuntimeSendResponse,
+        response_model_by_alias=True,
+    )
 )
 async def send_runtime_message_endpoint(
     request: RuntimeSendRequest,
@@ -549,10 +558,12 @@ async def archive_runtime_task_endpoint(
     )
 
 
-@router.post(
-    "/cancel",
-    response_model=RuntimeTaskCancelResponse,
-    response_model_by_alias=True,
+@standalone_route(
+    router.post(
+        "/cancel",
+        response_model=RuntimeTaskCancelResponse,
+        response_model_by_alias=True,
+    )
 )
 async def cancel_runtime_task_endpoint(
     address: RuntimeTaskAddress,
@@ -625,10 +636,12 @@ async def rename_runtime_task_endpoint(
     )
 
 
-@router.post(
-    "/archived-conversations/list",
-    response_model=ArchivedConversationsListResponse,
-    response_model_by_alias=True,
+@standalone_route(
+    router.post(
+        "/archived-conversations/list",
+        response_model=ArchivedConversationsListResponse,
+        response_model_by_alias=True,
+    )
 )
 async def list_archived_conversations_endpoint(
     request: ArchivedConversationsListRequest | None = Body(default=None),
@@ -756,10 +769,12 @@ async def delete_archived_conversations_bulk_endpoint(
     )
 
 
-@router.post(
-    "/create",
-    response_model=RuntimeTaskCreateResponse,
-    response_model_by_alias=True,
+@standalone_route(
+    router.post(
+        "/create",
+        response_model=RuntimeTaskCreateResponse,
+        response_model_by_alias=True,
+    )
 )
 @trace_async("runtime_work.create", "runtime_work.api")
 async def create_runtime_task_endpoint(
@@ -776,11 +791,13 @@ async def create_runtime_task_endpoint(
     )
 
 
-@router.post(
-    "/materialize",
-    response_model=RuntimeTaskMaterializeResponse,
-    response_model_by_alias=True,
-    response_model_exclude_none=True,
+@standalone_route(
+    router.post(
+        "/materialize",
+        response_model=RuntimeTaskMaterializeResponse,
+        response_model_by_alias=True,
+        response_model_exclude_none=True,
+    )
 )
 @trace_async("runtime_work.materialize", "runtime_work.api")
 async def materialize_runtime_task_endpoint(
@@ -805,8 +822,10 @@ async def materialize_runtime_task_endpoint(
     )
 
 
-@router.post("/llm-responses-proxy/chat/completions")
-@router.post("/llm-responses-proxy/messages")
+# @router.post('/llm-responses-proxy/chat/completions')  # Public route handled by Rust.
+@reference_router.post("/llm-responses-proxy/chat/completions")
+# @router.post('/llm-responses-proxy/messages')  # Public route handled by Rust.
+@reference_router.post("/llm-responses-proxy/messages")
 @router.post("/llm-responses-proxy/v1/messages")
 @trace_async("runtime_work.llm_proxy", "runtime_work.api")
 async def llm_responses_proxy_endpoint(

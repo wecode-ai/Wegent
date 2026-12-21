@@ -24,6 +24,8 @@ export interface ConversationQueuePanelProps {
   translate: CollaborationTranslate
   queuedMessages: QueuedWorkbenchMessage[]
   guidanceMessages: GuidanceWorkbenchMessage[]
+  inlineGuidance?: boolean
+  inlineGuidanceIds?: Pick<ReadonlySet<string>, 'has'>
   onCancelQueuedMessage?: (id: string) => void
   canCancelQueuedMessage?: (id: string) => boolean
   onForceStartQueuedMessage?: (id: string) => void
@@ -32,6 +34,8 @@ export interface ConversationQueuePanelProps {
   onEditQueuedMessage?: (id: string) => void
   canEditQueuedMessage?: (id: string) => boolean
   onReorderQueuedMessages?: (sourceId: string, targetId: string) => void
+  canDragQueuedMessage?: (id: string) => boolean
+  canExpediteQueuedMessage?: (id: string) => boolean
   queuePaused?: boolean
   preserveQueueOrder?: boolean
   resumeQueueLabel?: string
@@ -52,7 +56,11 @@ export function ConversationQueuePanel({
   onEditQueuedMessage,
   canEditQueuedMessage,
   onReorderQueuedMessages,
+  canDragQueuedMessage,
+  canExpediteQueuedMessage,
   queuePaused = false,
+  inlineGuidance = false,
+  inlineGuidanceIds,
   preserveQueueOrder = false,
   resumeQueueLabel,
   getQueueMoveActions,
@@ -60,12 +68,29 @@ export function ConversationQueuePanel({
   onCancelGuidanceMessage,
 }: ConversationQueuePanelProps) {
   const visibleQueuedMessages = useMemo(
-    () => queuedMessages.filter(message => !message.awaitingGuidanceAcceptance),
-    [queuedMessages]
+    () =>
+      queuedMessages.filter(message => {
+        const isSendingGuidance =
+          message.deliveryMode === 'guidance' && message.status === 'sending'
+        if (inlineGuidance && isSendingGuidance && inlineGuidanceIds?.has(message.id)) {
+          return false
+        }
+        if (message.awaitingGuidanceAcceptance) {
+          return Boolean(inlineGuidance && isSendingGuidance)
+        }
+        return true
+      }),
+    [queuedMessages, inlineGuidance, inlineGuidanceIds]
   )
   const queuedMessageIds = useMemo(
-    () => visibleQueuedMessages.filter(canReorderQueuedMessage).map(message => message.id),
-    [visibleQueuedMessages]
+    () =>
+      visibleQueuedMessages
+        .filter(
+          message =>
+            canReorderQueuedMessage(message) && canDragQueuedMessage?.(message.id) !== false
+        )
+        .map(message => message.id),
+    [visibleQueuedMessages, canDragQueuedMessage]
   )
   const displayedQueuedMessages = useMemo(
     () =>
@@ -151,20 +176,30 @@ export function ConversationQueuePanel({
                   runtimeQueued={message.runtimeQueued}
                   runtimeQueuePosition={message.runtimeQueuePosition}
                   mode="queue"
-                  onForceStart={onForceStartQueuedMessage}
-                  onGuide={onSendQueuedAsGuidance}
-                  onInterrupt={onInterruptAndSendQueuedMessage}
+                  onForceStart={message.sequenceTransfer ? undefined : onForceStartQueuedMessage}
+                  onGuide={
+                    canExpediteQueuedMessage?.(message.id) === false
+                      ? undefined
+                      : onSendQueuedAsGuidance
+                  }
+                  onInterrupt={
+                    canExpediteQueuedMessage?.(message.id) === false
+                      ? undefined
+                      : onInterruptAndSendQueuedMessage
+                  }
                   onEdit={
-                    canEditQueuedMessage?.(message.id) === false ? undefined : onEditQueuedMessage
+                    message.sequenceTransfer || canEditQueuedMessage?.(message.id) === false
+                      ? undefined
+                      : onEditQueuedMessage
                   }
                   moves={getQueueMoveActions?.(message.id)}
                   canReorder={
-                    canReorderQueuedMessage(message) &&
+                    reorderable.has(message.id) &&
                     queuedMessageIds.length > 1 &&
                     Boolean(onReorderQueuedMessages)
                   }
                   onCancel={
-                    canCancelQueuedMessage?.(message.id) === false
+                    message.sequenceTransfer || canCancelQueuedMessage?.(message.id) === false
                       ? undefined
                       : onCancelQueuedMessage
                   }

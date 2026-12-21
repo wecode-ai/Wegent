@@ -274,6 +274,7 @@ fn test_authenticator(mysql: brz_mysql::MysqlService) -> AppAuthenticator {
         jwt_algorithm: auth.algorithm.clone(),
         auth,
         mysql: mysql.clone(),
+        admin_password_setup_required_at_startup: None,
         internal_chat: crate::config::InternalChatConfig {
             internal_service_token: None,
             max_extracted_text_length: 0,
@@ -306,21 +307,40 @@ fn user_sql_row(
     ]
 }
 
+#[tokio::test]
+async fn session_user_without_git_credentials_accepts_sql_null() {
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
+
+    let db = MysqlRows::start(|_| {
+        let mut row = user_sql_row(7, "alice", 1);
+        row.iter_mut()
+            .find(|(name, _)| *name == "users_git_info")
+            .unwrap()
+            .1 = Value::Null;
+        row
+    })
+    .await;
+
+    let user = active_user_by_name(&db.mysql, "alice").await.unwrap();
+    assert_eq!(user.id, 7);
+    assert!(user.git_info.0.to_value().is_null());
+}
+
 fn api_key_sql_schema() -> crate::sql_test_support::mysql_rows::Row {
     use crate::sql_test_support::mysql_rows::Value as SqlValue;
     vec![
-        ("user_id", SqlValue::I32(0)),
-        ("key_type", SqlValue::Text("personal".to_string())),
-        ("expires_at", SqlValue::DateTime),
+        ("api_keys_id", SqlValue::I32(0)),
+        ("api_keys_user_id", SqlValue::I32(0)),
+        ("api_keys_expires_at", SqlValue::Null),
     ]
 }
 
-fn api_key_sql_row(user_id: i32, key_type: &str) -> crate::sql_test_support::mysql_rows::Row {
+fn api_key_sql_row(user_id: i32, _key_type: &str) -> crate::sql_test_support::mysql_rows::Row {
     use crate::sql_test_support::mysql_rows::Value as SqlValue;
     vec![
-        ("user_id", SqlValue::I32(user_id)),
-        ("key_type", SqlValue::Text(key_type.to_string())),
-        ("expires_at", SqlValue::Null),
+        ("api_keys_id", SqlValue::I32(7)),
+        ("api_keys_user_id", SqlValue::I32(user_id)),
+        ("api_keys_expires_at", SqlValue::Null),
     ]
 }
 
@@ -497,5 +517,231 @@ async fn runtime_account_maps_database_error_to_internal_failure() {
     assert!(
         queries.iter().any(|sql| sql.contains("FROM api_keys")),
         "expected api_keys query before DB failure, got {queries:?}"
+    );
+}
+
+/// `get_runtime_account` (`verify_api_key(..., update_last_used_at=False)`)
+/// resolves the personal key and its owner with exactly the two recorded text
+/// statements; it must not add the `last_used_at` UPDATE, its commit, or the
+/// post-commit attribute reloads.
+#[tokio::test]
+async fn read_only_runtime_account_reads_the_key_and_owner_without_a_write() {
+    let fixture = crate::sql_test_support::mysql_rows::MysqlRows::start_results(|sql| {
+        if sql.contains("FROM api_keys") {
+            (api_key_sql_schema(), vec![api_key_sql_row(42, "personal")])
+        } else {
+            let row = user_sql_row(42, "alice", 1);
+            (row.clone(), vec![row])
+        }
+    })
+    .await;
+
+    let user = crate::flexible_auth::verify_personal_api_key_read_only(
+        &fixture.mysql,
+        "wg-valid-device-key",
+    )
+    .await
+    .unwrap()
+    .expect("active owner");
+    assert_eq!(user.user_name, "alice");
+
+    let requests: Vec<String> = fixture
+        .requests()
+        .into_iter()
+        .map(|query| query.sql)
+        .filter(|sql| !sql.trim_start().starts_with("SET "))
+        .collect();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(requests[0].contains("FROM api_keys"), "{requests:?}");
+    assert!(requests[1].contains("FROM users"), "{requests:?}");
+    assert!(
+        !requests.iter().any(|sql| sql.starts_with("UPDATE")),
+        "read-only lookup must not write last_used_at: {requests:?}"
+    );
+}
+
+#[tokio::test]
+async fn model_proxy_personal_key_reads_on_the_request_transaction() {
+    use crate::runtime_model_auth::{
+        TransactionRuntimeModelUser, runtime_model_user_in_transaction,
+    };
+    use wegent_backend_persistence::transaction_outcome::{Completion, run};
+
+    let fixture = crate::sql_test_support::mysql_rows::MysqlRows::start_results(|sql| {
+        if sql.contains("FROM api_keys") {
+            (api_key_sql_schema(), vec![api_key_sql_row(42, "personal")])
+        } else {
+            let row = user_sql_row(42, "alice", 1);
+            (row.clone(), vec![row])
+        }
+    })
+    .await;
+    let principal = TransactionRuntimeModelUser::PersonalKeyHash(crate::flexible_auth::hex_sha256(
+        b"wg-valid-device-key",
+    ));
+    let (user, model) = run(
+        &fixture.mysql,
+        async |transaction| {
+            Ok(Completion::Rollback(
+                runtime_model_user_in_transaction(transaction, principal).await?,
+            ))
+        },
+        crate::http_compat::FastApiError::unhandled,
+    )
+    .await
+    .unwrap();
+    assert_eq!(user.user_name, "alice");
+    assert_eq!(model, None);
+    let requests: Vec<_> = fixture
+        .requests()
+        .into_iter()
+        .map(|query| query.sql)
+        .filter(|sql| !sql.trim_start().starts_with("SET "))
+        .collect();
+    assert_eq!(requests.len(), 4, "{requests:?}");
+    assert_eq!(requests[0], "BEGIN");
+    assert!(requests[1].contains("FROM api_keys"));
+    assert!(requests[2].contains("FROM users"));
+    assert_eq!(requests[3], "ROLLBACK");
+}
+
+/// Verify the owner is checked again after the bookkeeping transaction.
+#[tokio::test]
+async fn api_key_update_reloads_key_then_owner_after_commit() {
+    let fixture = crate::sql_test_support::mysql_rows::MysqlRows::start_results(|sql| {
+        if sql.contains("FROM api_keys") {
+            (api_key_sql_schema(), vec![api_key_sql_row(42, "personal")])
+        } else {
+            let row = user_sql_row(42, "alice", 1);
+            (row.clone(), vec![row])
+        }
+    })
+    .await;
+
+    let user = crate::flexible_auth::verify_api_key(&fixture.mysql, "wg-valid-device-key")
+        .await
+        .unwrap()
+        .expect("active owner");
+    assert_eq!(user.user_name, "alice");
+
+    let requests: Vec<String> = fixture
+        .requests()
+        .into_iter()
+        .map(|query| query.sql)
+        .filter(|sql| !sql.trim_start().starts_with("SET "))
+        .collect();
+    let begins: Vec<usize> = requests
+        .iter()
+        .enumerate()
+        .filter(|(_, sql)| sql.eq_ignore_ascii_case("BEGIN"))
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(
+        begins.len(),
+        2,
+        "the write and the reloads are transactions: {requests:?}"
+    );
+    let reload_begin = begins[1];
+    assert!(
+        requests
+            .iter()
+            .take(reload_begin)
+            .any(|sql| sql.starts_with("UPDATE api_keys SET last_used_at=")),
+        "reload transaction must follow the last_used_at write: {requests:?}"
+    );
+    assert_eq!(reload_begin + 3, requests.len() - 1, "{requests:?}");
+    assert!(
+        requests[reload_begin + 1].contains("WHERE api_keys.id = 7"),
+        "{requests:?}"
+    );
+    assert!(
+        requests[reload_begin + 2].contains("FROM users")
+            && requests[reload_begin + 2].contains("WHERE users.id = 42"),
+        "users reload: {requests:?}"
+    );
+    assert!(
+        requests
+            .last()
+            .is_some_and(|sql| sql.eq_ignore_ascii_case("COMMIT")),
+        "reload transaction commits: {requests:?}"
+    );
+}
+
+/// The deferred principal reloads the owner on the handler's transaction.
+#[tokio::test]
+async fn deferred_api_key_reloads_run_inside_the_request_transaction() {
+    let fixture = crate::sql_test_support::mysql_rows::MysqlRows::start_results(|sql| {
+        if sql.contains("FROM api_keys") {
+            (api_key_sql_schema(), vec![api_key_sql_row(42, "personal")])
+        } else {
+            let row = user_sql_row(42, "alice", 1);
+            (row.clone(), vec![row])
+        }
+    })
+    .await;
+
+    let user_id =
+        crate::flexible_auth::verify_api_key_deferred(&fixture.mysql, "wg-valid-device-key")
+            .await
+            .unwrap()
+            .expect("active owner");
+    assert_eq!(user_id, 42);
+    let authenticated: Vec<String> = fixture
+        .requests()
+        .into_iter()
+        .map(|query| query.sql)
+        .filter(|sql| !sql.trim_start().starts_with("SET "))
+        .collect();
+    assert!(
+        authenticated
+            .iter()
+            .any(|sql| sql.starts_with("UPDATE api_keys SET last_used_at=")),
+        "authentication writes last_used_at: {authenticated:?}"
+    );
+    assert!(
+        !authenticated
+            .iter()
+            .any(|sql| sql.starts_with("SELECT") && sql.contains("WHERE api_keys.id = 7")),
+        "the deferred principal must not reload the key before the request transaction: {authenticated:?}"
+    );
+
+    let mut completed = None;
+    fixture
+        .mysql
+        .with_transaction(async |transaction| {
+            completed = Some(
+                crate::flexible_auth::deferred_user_in_transaction(
+                    transaction,
+                    crate::flexible_auth::DeferredFlexibleUser::ApiKey { user_id },
+                )
+                .await
+                .map(|user| user.user_name),
+            );
+            Ok::<(), brz_mysql::MysqlError>(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(completed.unwrap().unwrap(), "alice");
+
+    let request_phase: Vec<String> = fixture
+        .requests()
+        .into_iter()
+        .map(|query| query.sql)
+        .filter(|sql| !sql.trim_start().starts_with("SET "))
+        .collect();
+    let begin = request_phase
+        .iter()
+        .rposition(|sql| sql.eq_ignore_ascii_case("BEGIN"))
+        .expect("the request transaction begins");
+    assert_eq!(begin + 3, request_phase.len(), "{request_phase:?}");
+    assert!(
+        request_phase[begin + 1].contains("WHERE users.id = 42"),
+        "users reload continues the request transaction: {request_phase:?}"
+    );
+    assert!(
+        request_phase
+            .last()
+            .is_some_and(|sql| sql.eq_ignore_ascii_case("COMMIT")),
+        "the request transaction commits: {request_phase:?}"
     );
 }

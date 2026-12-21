@@ -1,12 +1,13 @@
 import { harnessAppsApi } from '@/api/local/harnessApps'
 import {
   beginHarnessAppLaunch,
-  clearHarnessAppLaunch,
+  completeHarnessAppLaunch,
   failHarnessAppLaunch,
 } from '@/features/harness-apps/harnessAppLaunchState'
 import {
   harnessAppDecisionScope,
-  registerHarnessAppTab,
+  harnessAppKey,
+  resolveRunningHarnessAppInstallation,
   storeHarnessAppAdditionalProxyTokens,
   storeHarnessAppContextToken,
   storeHarnessAppDecisionToken,
@@ -21,16 +22,14 @@ import { listLocalHarnessModelOptions } from '@/features/local-harness/localHarn
 import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
 import type { useTranslation } from '@/hooks/useTranslation'
 import { getSmartAppErrorMessage } from '@/lib/smart-app-error-message'
-import { isElectronRuntime } from '@/lib/runtime-environment'
 import { observeHarnessAppLaunchCatalog } from '@/e2e/harness-app-launch-diagnostics'
 
 interface LaunchLifetime {
   closed: boolean
 }
-const launches = new Map<string, { lifetime: LaunchLifetime; promise: Promise<void> }>()
+const launches = new Map<string, LaunchLifetime>()
 export interface HarnessAppLaunchRequest {
   installationId: string
-  onStartupSettled?: (installationId: string) => void
 }
 interface LaunchInput extends HarnessAppLaunchRequest {
   services: WorkbenchContextValue['services']
@@ -42,59 +41,55 @@ interface LaunchInput extends HarnessAppLaunchRequest {
 export function createHarnessAppLaunchActor() {
   let current: LaunchInput | undefined
   let activeLifetime: LaunchLifetime = { closed: false }
-  let revision = 0
   let releaseDiagnostics: (() => void) | undefined
   let prior: LaunchInput | undefined
   const run = () => {
     if (!current || activeLifetime.closed) return
     const lifetime = activeLifetime
     const { installationId, services, projectChat, t } = current
-    const ownerLifetime = lifetime
-    const generation = ++revision
-    const settle = () => {
-      if (
-        current?.installationId === installationId &&
-        revision === generation &&
-        !ownerLifetime.closed
-      )
-        current.onStartupSettled?.(installationId)
-    }
+    const existingLaunch = launches.get(installationId)
+    if (existingLaunch && !existingLaunch.closed) return
+
+    const retry = () => run()
     const modelApi = services.localHarnessModelApi
+    const registered = resolveRunningHarnessAppInstallation(harnessAppKey(installationId))
     if (!modelApi) {
-      settle()
+      if (registered) return
+      beginHarnessAppLaunch(installationId, retry)
+      failHarnessAppLaunch(installationId, t('workbench.smart_apps_model_proxy_unavailable'))
       return
     }
     if (!projectChat.isModelCatalogReady) return
-    const existingLaunch = launches.get(installationId)
-    if (existingLaunch && !existingLaunch.lifetime.closed) {
-      void existingLaunch.promise.finally(settle)
-      return
-    }
-    const retry = () => run()
-    const launch = runHarnessAppRuntimeOperation(installationId, async () => {
+    if (!registered) beginHarnessAppLaunch(installationId, retry)
+
+    launches.set(installationId, lifetime)
+    void runHarnessAppRuntimeOperation(installationId, async () => {
       if (lifetime.closed) return
       const installations = await harnessAppsApi.list()
       const installation = installations.find(item => item.id === installationId)
-      if (!installation || lifetime.closed) {
-        clearHarnessAppLaunch(installationId)
+      if (lifetime.closed) return
+      if (!installation) {
+        unregisterHarnessAppTab(installationId)
+        if (registered) beginHarnessAppLaunch(installationId, retry)
+        failHarnessAppLaunch(installationId, t('workbench.smart_apps_deep_link_unavailable'))
         return
       }
       if (installation.state === 'running' && installation.webUrl) {
-        registerHarnessAppTab(installation)
+        completeHarnessAppLaunch(installation)
         notifyHarnessAppInstallationsChanged({
           type: 'updated',
           installationId,
           installation,
         })
-        if (isElectronRuntime()) clearHarnessAppLaunch(installationId)
         return
       }
       // A reopen can wait behind old route cleanup while its catalog loads.
       // Select once from committed state; later refreshes cannot mix providers.
       const launchModelOptions = current!.modelOptions
       const model = launchModelOptions.find(option => option.key === installation.modelKey)
+      unregisterHarnessAppTab(installationId)
+      if (registered) beginHarnessAppLaunch(installationId, retry)
       if (!model) {
-        beginHarnessAppLaunch(installationId, installation.manifest.displayName, retry)
         failHarnessAppLaunch(
           installationId,
           t('workbench.smart_apps_model_unavailable', '智能工作台配置的模型不可用')
@@ -102,7 +97,6 @@ export function createHarnessAppLaunchActor() {
         return
       }
 
-      beginHarnessAppLaunch(installationId, installation.manifest.displayName, retry)
       const decisionApi = services.localDecisionRouterApi
       const decisionGranted = installation.grantedCapabilities?.decisionModel === true
       let proxyToken: string | null = null
@@ -188,13 +182,12 @@ export function createHarnessAppLaunchActor() {
           assertOpen()
         }
         stage = 'register-tab'
-        registerHarnessAppTab(running)
+        completeHarnessAppLaunch(running)
         notifyHarnessAppInstallationsChanged({
           type: 'updated',
           installationId,
           installation: running,
         })
-        if (isElectronRuntime()) clearHarnessAppLaunch(installationId)
       } catch (error) {
         console.warn(
           `[Wework] Smart app launch diagnostic ${JSON.stringify({
@@ -214,9 +207,7 @@ export function createHarnessAppLaunchActor() {
           contextToken,
           decisionToken,
         })
-        if (lifetime.closed) {
-          clearHarnessAppLaunch(installationId)
-        } else {
+        if (!lifetime.closed) {
           failHarnessAppLaunch(
             installationId,
             getSmartAppErrorMessage(
@@ -230,11 +221,7 @@ export function createHarnessAppLaunchActor() {
     })
       .catch(error => {
         if (!lifetime.closed) {
-          beginHarnessAppLaunch(
-            installationId,
-            t('workbench.smart_apps_title', '智能工作台'),
-            retry
-          )
+          if (registered) beginHarnessAppLaunch(installationId, retry)
           failHarnessAppLaunch(
             installationId,
             getSmartAppErrorMessage(
@@ -246,14 +233,11 @@ export function createHarnessAppLaunchActor() {
         }
       })
       .finally(() => {
-        if (launches.get(installationId)?.promise === launch) launches.delete(installationId)
+        if (launches.get(installationId) === lifetime) launches.delete(installationId)
       })
-    launches.set(installationId, { lifetime, promise: launch })
-    void launch.finally(settle)
   }
   const dispose = () => {
     activeLifetime.closed = true
-    revision += 1
     releaseDiagnostics?.()
     releaseDiagnostics = undefined
     current = undefined
@@ -275,8 +259,7 @@ export function createHarnessAppLaunchActor() {
         prior.projectChat.isModelCatalogReady !== input.projectChat.isModelCatalogReady ||
         prior.services.localHarnessModelApi !== input.services.localHarnessModelApi ||
         prior.services.localDecisionRouterApi !== input.services.localDecisionRouterApi ||
-        prior.t !== input.t ||
-        prior.onStartupSettled !== input.onStartupSettled
+        prior.t !== input.t
       if (!prior || prior.modelOptions !== input.modelOptions) {
         releaseDiagnostics?.()
         releaseDiagnostics = undefined

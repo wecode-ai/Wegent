@@ -95,7 +95,7 @@ where
     M: Mysql,
 {
     let row: Option<UserCacheRow> = mysql
-        .fetch_optional(USER_BY_ID_QUERY, (user_id,))
+        .fetch_optional(USER_BY_ID_QUERY.replacen('?', &user_id.to_string(), 1), ())
         .await
         .map_err(crate::read_error::database_query_failed)?;
     Ok(row.map(|row| row.user_name))

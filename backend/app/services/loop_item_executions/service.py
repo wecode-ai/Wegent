@@ -22,7 +22,8 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException, status
 from sqlalchemy import and_, func, or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.models.delivery import (
     CloudProject,
@@ -41,6 +42,12 @@ from app.schemas.plugin_config import validate_non_secret_plugin_configs
 from app.schemas.project_chat import ProjectChatWorkspaceBindingView
 from app.schemas.runtime_work import RuntimeTaskCreateRequest
 from app.services.execution_permission_scope import execution_resource_scope
+from app.services.loop_item_executions.cancellation import (
+    REVOCATION_NOTE_PREFIX,
+    PendingCancellation,
+    authorization_revoked,
+    execution_cancellation_target,
+)
 from app.services.loop_item_executions.notification import notify_execution_lifecycle
 from app.services.loop_item_executions.profile import (
     WeworkExecutionProfile,
@@ -55,9 +62,20 @@ from app.services.loop_item_executions.runtime_identity import (
     execution_runtime_turn_id,
     runtime_task_id_for,
 )
+from app.services.loop_items.locking import (
+    lock_execution_for_update,
+    lock_existing_issue,
+    lock_issue_executions,
+)
 from app.services.project_automation_domain import (
     TERMINAL_RUN_STATUSES,
     status_automation_target,
+)
+from app.services.project_runner_grants import (
+    checked_offers,
+    project_model_options,
+    resolve_execution_device,
+    resolved_environment,
 )
 from app.services.workspaces.storage import workspace_id_for_project
 
@@ -522,14 +540,13 @@ def _execution_is_claimable_by_device(
     """Check current execution authority, resource grants, and Issue affinity."""
 
     from app.services.collaboration_revocation import execution_authorized
-    from app.services.device.identity import resolve_owned_device_alias
     from app.services.runner_routing import execution_device_authorized
 
     if execution.assignment_pending or execution.execution_environment == "wegent":
         return False
 
-    runner = resolve_owned_device_alias(
-        db, user_id=owner_user_id, device_id=submitted_device_id
+    runner = resolve_execution_device(
+        db, execution, user_id=owner_user_id, device_id=submitted_device_id
     )
     if (
         not execution_authorized(db, execution)
@@ -538,13 +555,9 @@ def _execution_is_claimable_by_device(
     ):
         return False
     if execution.uses_runner_routing:
-        from app.services.device.identity import resolve_owned_device_alias
         from app.services.runner_routing import eligible_runner
 
-        runner = resolve_owned_device_alias(
-            db, user_id=owner_user_id, device_id=submitted_device_id
-        )
-        device_permitted = runner is not None and eligible_runner(db, execution, runner)
+        device_permitted = eligible_runner(db, execution, runner)
     else:
         device_permitted = _matches_issue_device_affinity(
             db,
@@ -650,6 +663,7 @@ class LoopItemExecutionService:
         priority: Optional[str],
         automation_context: dict[str, Any] | None = None,
         instruction: str | None = None,
+        manager_intent: dict[str, Any] | None = None,
     ) -> LoopItemExecution:
         """Prepare and enqueue an assignment that requires synchronous planning."""
         from app.services.loop_item_executions.assignment import prepare_assignment
@@ -668,6 +682,7 @@ class LoopItemExecutionService:
                 priority=priority,
                 automation_context=automation_context,
                 instruction=instruction,
+                manager_intent=manager_intent,
             ),
         )
 
@@ -1206,6 +1221,7 @@ class LoopItemExecutionService:
         row.sync_state = SYNC_IN_SYNC
         row.observed_at = now
         row.termination_reason = "approval_rejected"
+        lock_existing_issue(db, row.loop_item_id)
         self._apply_terminal_projection(
             db,
             execution=row,
@@ -1221,6 +1237,94 @@ class LoopItemExecutionService:
         db.refresh(row)
         return row
 
+    @staticmethod
+    def _before_start(row: LoopItemExecution) -> bool:
+        return row.status in {
+            STATUS_WAITING_RUNTIME,
+            STATUS_PENDING_APPROVAL,
+            STATUS_QUEUED,
+        } or (
+            row.status == STATUS_CLAIMED
+            and not (row.execution_environment == "wegent" and row.runtime_task_id)
+            and loop_datetime_value_is_unset(row.start_requested_at)
+        )
+
+    def _cancel_before_start(
+        self,
+        db: Session,
+        row: LoopItemExecution,
+        note: str | None,
+        *,
+        commit: bool,
+        locked: bool,
+    ) -> LoopItemExecution:
+        terminal = self._transition_terminal(
+            db,
+            execution_id=row.id,
+            terminal_status=STATUS_CANCELLED,
+            note=note,
+            content=note or "AI execution was cancelled.",
+            error=note,
+            commit=commit,
+            expected_status=row.status,
+            expected_version=row.version,
+            observed_state=OBSERVED_CANCELLED,
+            observed_at=utcnow(),
+            termination_reason="cancelled_before_start",
+            locked=row if locked else None,
+        )
+        if terminal is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Execution not found")
+        return terminal
+
+    def revoke_executions(
+        self, db: Session, denied: list[tuple[LoopItemExecution, str]]
+    ) -> list[PendingCancellation]:
+        """Reclassify live attempts under lock before revoking delivery authority."""
+        if not denied:
+            return []
+        reasons = {row.id: reason for row, reason in denied}
+        pending = []
+        groups: dict[tuple[str, bool], list[LoopItemExecution]] = {}
+        for row in lock_issue_executions(db, [execution for execution, _ in denied]):
+            if row.status not in ACTIVE_STATUSES or authorization_revoked(row):
+                continue
+            note = self._execution_note(REVOCATION_NOTE_PREFIX + reasons[row.id])
+            if self._before_start(row):
+                self._cancel_before_start(db, row, note, commit=False, locked=True)
+                continue
+            pending.append(row)
+            key = (note, row.status == STATUS_CANCEL_REQUESTED)
+            groups.setdefault(key, []).append(row)
+
+        # A delivered Start reserves capacity until Runtime confirms the stop.
+        # Preserve the original cancellation time when upgrading a manual stop.
+        for (note, already_requested), group in groups.items():
+            values: dict[str, Any] = {"execution_note": note}
+            if not already_requested:
+                values.update(
+                    status=STATUS_CANCEL_REQUESTED,
+                    cancel_requested_at=utcnow(),
+                    sync_state=SYNC_PENDING,
+                )
+            db.query(LoopItemExecution).filter(
+                LoopItemExecution.id.in_([row.id for row in group])
+            ).update(
+                {**values, "version": LoopItemExecution.version + 1},
+                synchronize_session=False,
+            )
+            # Synchronize just the locked rows, without scanning the identity map.
+            for row in group:
+                for name, value in values.items():
+                    set_committed_value(row, name, value)
+                set_committed_value(row, "version", row.version + 1)
+                db.expire(row, ["updated_at"])
+        db.flush()
+        return [
+            PendingCancellation(row.id, row.status, execution_cancellation_target(row))
+            for row in pending
+        ]
+
     def cancel(
         self,
         db: Session,
@@ -1231,45 +1335,20 @@ class LoopItemExecutionService:
         expected_status: Optional[str] = None,
         expected_version: Optional[int] = None,
     ) -> LoopItemExecution:
-        """Request cancellation and terminalize only when no process can exist.
-
-        A delivered Start or a Runtime-observed process remains
-        ``cancel_requested`` until Runtime confirms that it stopped. This keeps
-        reassignment and user cancellation from manufacturing a terminal fact.
-        """
-
+        """Request cancellation without manufacturing a Runtime stop."""
         row = db.get(LoopItemExecution, execution_id)
         if row is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Execution not found")
-        if row.status in TERMINAL_STATUSES:
+        if row.status in TERMINAL_STATUSES or row.status == STATUS_CANCEL_REQUESTED:
             return row
         if expected_status is not None and row.status != expected_status:
             return row
         if expected_version is not None and row.version != expected_version:
             return row
-        start_was_delivered = not loop_datetime_value_is_unset(row.start_requested_at)
-        if row.status in {
-            STATUS_WAITING_RUNTIME,
-            STATUS_PENDING_APPROVAL,
-            STATUS_QUEUED,
-        } or (row.status == STATUS_CLAIMED and not start_was_delivered):
-            terminal = self._transition_terminal(
-                db,
-                execution_id=execution_id,
-                terminal_status=STATUS_CANCELLED,
-                note=note,
-                content=note or "AI execution was cancelled.",
-                error=note,
-                commit=commit,
-                expected_status=row.status,
-                expected_version=row.version,
-                observed_state=OBSERVED_CANCELLED,
-                observed_at=utcnow(),
-                termination_reason="cancelled_before_start",
-            )
-            if terminal is None:
-                raise HTTPException(status.HTTP_404_NOT_FOUND, "Execution not found")
-            return terminal
+        if note and note.startswith(REVOCATION_NOTE_PREFIX):
+            note = "User cancellation: " + note
+        if self._before_start(row):
+            return self._cancel_before_start(db, row, note, commit=commit, locked=False)
 
         now = utcnow()
         updated = (
@@ -1301,10 +1380,7 @@ class LoopItemExecutionService:
             return current
         if commit:
             db.commit()
-        else:
-            db.flush()
-        db.expire_all()
-        current = db.get(LoopItemExecution, execution_id)
+        current = db.get(LoopItemExecution, execution_id, populate_existing=True)
         if current is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Execution not found")
         if commit:
@@ -1433,15 +1509,12 @@ class LoopItemExecutionService:
         ):
             return None
 
-        from app.services.device.identity import (
-            lock_device_owner,
-            resolve_owned_device_alias,
-        )
+        from app.services.device.identity import lock_device_owner
         from app.services.runner_routing import claim_routing
 
         lock_device_owner(db, owner_user_id)
-        runner = resolve_owned_device_alias(
-            db, user_id=owner_user_id, device_id=execution_device_id
+        runner = resolve_execution_device(
+            db, candidate, user_id=owner_user_id, device_id=execution_device_id
         )
         if runner is None or not claim_routing(db, candidate, runner):
             db.rollback()
@@ -1553,15 +1626,12 @@ class LoopItemExecutionService:
         )
         if candidate is None:
             return None
-        from app.services.device.identity import (
-            lock_device_owner,
-            resolve_owned_device_alias,
-        )
+        from app.services.device.identity import lock_device_owner
         from app.services.runner_routing import claim_routing
 
         lock_device_owner(db, owner_user_id)
-        runner = resolve_owned_device_alias(
-            db, user_id=owner_user_id, device_id=execution_device_id
+        runner = resolve_execution_device(
+            db, candidate, user_id=owner_user_id, device_id=execution_device_id
         )
         if runner is None or not claim_routing(db, candidate, runner):
             db.rollback()
@@ -1623,7 +1693,7 @@ class LoopItemExecutionService:
             request_execution_cancellations,
         )
 
-        pending = []
+        denied = []
         authorized_ids = []
         for execution in (
             db.query(LoopItemExecution)
@@ -1641,14 +1711,8 @@ class LoopItemExecutionService:
                 if permits_execution_start(db, execution, utcnow(), commit=False):
                     authorized_ids.append(execution.id)
             else:
-                cancelled = self.cancel(
-                    db,
-                    execution_id=execution.id,
-                    note="Collaboration authorization revoked before Runtime start",
-                    commit=False,
-                )
-                if cancelled.status == STATUS_CANCEL_REQUESTED:
-                    pending.append(cancelled)
+                denied.append((execution, "issue_or_resource_unavailable"))
+        pending = self.revoke_executions(db, denied)
         now = utcnow()
         updated = (
             db.query(LoopItemExecution)
@@ -2120,15 +2184,17 @@ class LoopItemExecutionService:
         key is (project, task, agent, runtime ids), making this idempotent.
         """
 
-        from app.services.loop_items.locking import lock_existing_issue
-
         lock_existing_issue(db, execution.loop_item_id)
         current = db.get(
             LoopItemExecution,
             execution.id,
             populate_existing=True,
         )
-        if current is None or current.status not in CAPACITY_STATUSES:
+        if (
+            current is None
+            or current.status not in CAPACITY_STATUSES
+            or authorization_revoked(current)
+        ):
             logger.info(
                 "[LoopItemExecution] Activity open skipped for inactive "
                 "execution=%s status=%s",
@@ -2376,41 +2442,36 @@ class LoopItemExecutionService:
         failing after one or two attempts.
         """
 
-        row = db.get(LoopItemExecution, execution_id)
-        if row is None:
-            return row
-        if row.status in TERMINAL_STATUSES:
+        row = db.get(
+            LoopItemExecution,
+            execution_id,
+            options=(
+                load_only(LoopItemExecution.loop_item_id, LoopItemExecution.status),
+            ),
+        )
+        if row is None or row.status in TERMINAL_STATUSES:
             return row
         now = utcnow()
-        should_requeue = requeue_infra or (
-            requeue and row.retry_attempt < row.max_retries
-        )
-        if not should_requeue:
-            result = self._transition_terminal(
-                db,
-                execution_id=execution_id,
-                terminal_status=STATUS_FAILED,
-                note=note,
-                content=error,
-                error=error,
-                expected_status=expected_status,
-                expected_version=expected_version,
-                observed_state=OBSERVED_FAILED,
-                observed_at=observed_at,
-                event_seq=event_seq,
-                termination_reason=termination_reason,
+        if not requeue_infra:
+            # Retry eligibility and the terminal outcome must use the same authority.
+            current = lock_execution_for_update(db, execution_id)
+            if current is None or current.status in TERMINAL_STATUSES:
+                db.rollback()
+                return db.get(LoopItemExecution, execution_id)
+            retry_allowed = (
+                requeue
+                and current.status != STATUS_CANCEL_REQUESTED
+                and current.retry_attempt < current.max_retries
             )
-            return result
-
-        if requeue and not requeue_infra:
             previous = self._transition_terminal(
                 db,
                 execution_id=execution_id,
+                locked=current,
                 terminal_status=STATUS_FAILED,
                 note=note,
                 content=error,
                 error=error,
-                commit=False,
+                commit=not retry_allowed,
                 expected_status=expected_status,
                 expected_version=expected_version,
                 observed_state=OBSERVED_FAILED,
@@ -2418,6 +2479,8 @@ class LoopItemExecutionService:
                 event_seq=event_seq,
                 termination_reason=termination_reason,
             )
+            if not retry_allowed:
+                return previous
             if previous is None or previous.status != STATUS_FAILED:
                 db.rollback()
                 return db.get(LoopItemExecution, execution_id)
@@ -2431,35 +2494,28 @@ class LoopItemExecutionService:
             self.publish_terminal_projection(db, previous)
             return retry
 
+        if row.status == STATUS_CANCEL_REQUESTED:
+            return row
         values: dict[str, Any] = {
             "status": STATUS_QUEUED,
             "queued_at": now,
             "lease_expires_at": EPOCH_TIME,
             "error_message": self._error_text(error)[:2000],
             "version": LoopItemExecution.version + 1,
+            "start_requested_at": EPOCH_TIME,
+            "observed_state": OBSERVED_UNCONFIRMED,
+            "observed_at": EPOCH_TIME,
+            "sync_state": SYNC_PENDING,
+            "termination_reason": "",
         }
-        if requeue_infra:
-            values.update(
-                {
-                    "start_requested_at": EPOCH_TIME,
-                    "observed_state": OBSERVED_UNCONFIRMED,
-                    "observed_at": EPOCH_TIME,
-                    "sync_state": SYNC_PENDING,
-                    "termination_reason": "",
-                }
-            )
-        if requeue and not requeue_infra:
-            values["retry_attempt"] = LoopItemExecution.retry_attempt + 1
         if note:
             values["execution_note"] = self._execution_note(note)
         query = db.query(LoopItemExecution).filter(
             LoopItemExecution.id == execution_id,
-            (
-                LoopItemExecution.status == expected_status
-                if expected_status is not None
-                else LoopItemExecution.status.in_(ACTIVE_STATUSES)
-            ),
+            LoopItemExecution.status.in_(ACTIVE_STATUSES - {STATUS_CANCEL_REQUESTED}),
         )
+        if expected_status is not None:
+            query = query.filter(LoopItemExecution.status == expected_status)
         if expected_version is not None:
             query = query.filter(LoopItemExecution.version == expected_version)
         updated = query.update(values, synchronize_session=False)
@@ -2573,6 +2629,7 @@ class LoopItemExecutionService:
         event_seq: Optional[int] = None,
         termination_reason: Optional[str] = None,
         reconciled: bool = False,
+        locked: LoopItemExecution | None = None,
     ) -> Optional[LoopItemExecution]:
         """Atomically choose and project the first terminal outcome.
 
@@ -2584,9 +2641,21 @@ class LoopItemExecutionService:
 
         if terminal_status not in TERMINAL_STATUSES:
             raise ValueError(f"Unsupported terminal status: {terminal_status}")
-        from app.services.loop_items.locking import lock_execution_issue
-
-        lock_execution_issue(db, execution_id)
+        current = (
+            locked
+            if locked is not None
+            else lock_execution_for_update(db, execution_id)
+        )
+        if current is None:
+            return None
+        if current.id != execution_id:
+            raise ValueError("Mismatched locked execution")
+        if current.status == STATUS_CANCEL_REQUESTED and authorization_revoked(current):
+            # Preserve the observed runtime outcome separately from delivery authority.
+            terminal_status = STATUS_CANCELLED
+            termination_reason = "authorization_revoked"
+            note = content = error = None
+            reconciled = False
         now = utcnow()
         values: dict[str, Any] = {
             "status": terminal_status,
@@ -2641,8 +2710,7 @@ class LoopItemExecutionService:
             )
 
         try:
-            db.expire_all()
-            execution = db.get(LoopItemExecution, execution_id)
+            execution = db.get(LoopItemExecution, execution_id, populate_existing=True)
             if execution is None:
                 raise RuntimeError(
                     f"Terminal execution disappeared after CAS: {execution_id}"
@@ -2657,16 +2725,15 @@ class LoopItemExecutionService:
                 completed_at=now,
                 reconciled=reconciled,
             )
-            notify_execution_lifecycle(
-                db,
-                execution=execution,
-                status=terminal_status,
-                content=content or error or "",
-            )
+            if not authorization_revoked(execution):
+                notify_execution_lifecycle(
+                    db,
+                    execution=execution,
+                    status=terminal_status,
+                    content=content or error or "",
+                )
             if commit:
                 db.commit()
-            else:
-                db.flush()
         except Exception:
             if commit:
                 db.rollback()
@@ -2732,6 +2799,7 @@ class LoopItemExecutionService:
         )
         if execution is None or execution.status not in TERMINAL_STATUSES:
             return False
+        lock_existing_issue(db, execution.loop_item_id)
         activity = self._linked_activity(db, execution)
         before = self._projection_fingerprint(run, activity)
         content, error = self._terminal_projection_content(execution)
@@ -2864,12 +2932,15 @@ class LoopItemExecutionService:
         """Apply the elected execution outcome without committing or pushing."""
 
         from app.models.delivery import ProjectAutomationRun
-        from app.services.loop_items.locking import lock_existing_issue
         from app.services.project_chat.service import project_chat_service
 
-        lock_existing_issue(db, execution.loop_item_id)
         activity = self._linked_activity(db, execution)
+        revoked = authorization_revoked(execution)
+        if revoked:
+            content = error = summary_note = None
         if activity is not None:
+            if revoked:
+                activity.content = ""
             project_chat_service._record_runtime_sequence(
                 activity, execution.last_event_seq
             )
@@ -2900,6 +2971,8 @@ class LoopItemExecutionService:
                 project_chat_service._record_runtime_sequence(
                     child, execution.last_event_seq
                 )
+                if revoked:
+                    child.content = ""
                 child.status = terminal_status
                 child.message_type = "text"
                 child_metadata = dict(child.metadata_json or {})
@@ -3432,6 +3505,7 @@ class LoopItemExecutionService:
             else STATUS_RUNNING
         )
         was_running = row.status == STATUS_RUNNING
+        status_changed = row.status != next_status
         started_at = (
             row.started_at if not loop_datetime_value_is_unset(row.started_at) else now
         )
@@ -3578,10 +3652,9 @@ class LoopItemExecutionService:
         """Build either an App intent or a materialized Executor payload."""
 
         if execution.uses_runner_routing:
-            from app.services.runner_routing import active_device, eligible_runner
+            from app.services.runner_routing import eligible_runner
 
-            environment_id = execution.runtime_selection.get("resolved_environment_id")
-            device = active_device(db, environment_id) if environment_id else None
+            device = resolved_environment(db, execution)
             if device is None or not eligible_runner(db, execution, device):
                 raise WeworkRuntimeConfigurationError(
                     "RUNNER_CONFIGURATION_CONFLICT: runner authorization or model "
@@ -3642,6 +3715,7 @@ class LoopItemExecutionService:
                 user_id=execution.executor_owner_user_id,
                 request=request,
                 **execution_actor_options(execution),
+                **project_model_options(db, execution, request),
             ).payload
             version = origin_context.get("dispatch_protocol_version", 1)
             member_runtime_profiles = (
@@ -3710,6 +3784,7 @@ class LoopItemExecutionService:
                 user_id=execution.executor_owner_user_id,
                 request=request,
                 **execution_actor_options(execution),
+                **project_model_options(db, execution, request),
             )
             execution_request = compiled.payload.get("executionRequest")
             model_config = (
@@ -3836,8 +3911,12 @@ class LoopItemExecutionService:
         return {
             "collaborationDispatchTaskId": dispatch.runtime_task_id,
             "collaborationManagerContext": context.get("execution_prompt"),
+            # Protocol v2 admits members on the server, just like the initial
+            # dispatch. Their credentials never belong on the manager device.
             "collaborationMemberRuntimeProfiles": (
-                self._collaboration_member_runtime_profiles(
+                []
+                if dispatch.runtime_origin_context.get("dispatch_protocol_version") == 2
+                else self._collaboration_member_runtime_profiles(
                     db,
                     execution=execution,
                     task=task,
@@ -3886,20 +3965,30 @@ class LoopItemExecutionService:
             )
             .all()
         )
+        routes = execution.runtime_selection.get("group_runner_requirements") or {}
+        offers = dict(
+            zip(
+                routes,
+                checked_offers(db, execution.cloud_project_id, list(routes.items())),
+                strict=True,
+            )
+        )
+        runner = (
+            resolved_environment(db, execution)
+            if execution.uses_runner_routing
+            else None
+        )
+        by_id = {}
+        for candidate in agents:
+            by_id.setdefault(str(candidate.id), candidate)
+            if team_id := bot_config(candidate).get("wegent_team_id"):
+                by_id.setdefault(str(team_id), candidate)
+        reference_ids = {str(ref.get("id") or "") for ref in references}
         profiles: list[dict[str, Any]] = []
         compiled_agent_ids: set[str] = set()
         for reference in references:
             member_id = str(reference.get("id") or "")
-            agent = next(
-                (
-                    candidate
-                    for candidate in agents
-                    if str(candidate.id) == member_id
-                    or str(bot_config(candidate).get("wegent_team_id") or "")
-                    == member_id
-                ),
-                None,
-            )
+            agent = by_id.get(member_id)
             if agent is None:
                 raise WeworkRuntimeConfigurationError(
                     f"Collaboration group agent '{member_id}' is unavailable"
@@ -3908,19 +3997,11 @@ class LoopItemExecutionService:
                 continue
             compiled_agent_ids.add(agent.id)
             aliases = sorted(
-                {
-                    str(agent.id),
-                    *[
-                        str(value.get("id") or "")
-                        for value in references
-                        if (
-                            str(value.get("id") or "") == str(agent.id)
-                            or str(bot_config(agent).get("wegent_team_id") or "")
-                            == str(value.get("id") or "")
-                        )
-                    ],
-                }
-                - {""}
+                {str(agent.id)}
+                | (
+                    {str(bot_config(agent).get("wegent_team_id") or "")}
+                    & reference_ids - {""}
+                )
             )
             profile = replace(
                 WeworkExecutionProfile.for_project_robot(
@@ -3931,7 +4012,7 @@ class LoopItemExecutionService:
                 execution_prompt="Collaboration member task",
             )
             if execution.uses_runner_routing:
-                from app.services.runner_routing import profile_for_runner
+                from app.services.project_runner_grants import profile_for_runner
 
                 requirements = execution.runtime_selection.get(
                     "group_runner_requirements", {}
@@ -3940,7 +4021,15 @@ class LoopItemExecutionService:
                     raise WeworkRuntimeConfigurationError(
                         "Configure every group member's environment and model policies"
                     )
-                profile = profile_for_runner(db, profile, execution, requirements)
+                profile = profile_for_runner(
+                    db,
+                    profile,
+                    execution,
+                    requirements,
+                    agent_id=agent.id,
+                    authorized=offers.get(agent.id),
+                    runner=runner,
+                )
             template_task_id = (
                 f"{execution.runtime_task_id or runtime_task_id_for(execution.id)}"
                 f"-member-profile-{agent.id}"
@@ -3971,6 +4060,13 @@ class LoopItemExecutionService:
                 ),
                 request=request,
                 **execution_actor_options(execution),
+                **project_model_options(
+                    db,
+                    execution,
+                    request,
+                    member_id=agent.id,
+                    authorized=offers.get(agent.id),
+                ),
             ).payload
             self._detach_collaboration_member_payload(payload)
             profiles.append(
@@ -4036,7 +4132,7 @@ class LoopItemExecutionService:
                 workspace_binding_override=origin_context.get("workspace_binding"),
             )
             if execution.uses_runner_routing:
-                from app.services.runner_routing import profile_for_runner
+                from app.services.project_runner_grants import profile_for_runner
 
                 profile = profile_for_runner(db, profile, execution)
             assigned_prompt = origin_context.get("execution_prompt")
@@ -4093,7 +4189,7 @@ class LoopItemExecutionService:
                 workspace_binding_override=origin_context.get("workspace_binding"),
             )
             if execution.uses_runner_routing:
-                from app.services.runner_routing import profile_for_runner
+                from app.services.project_runner_grants import profile_for_runner
 
                 profile = profile_for_runner(db, profile, execution)
             assigned_prompt = origin_context.get("execution_prompt")
@@ -4249,12 +4345,13 @@ class LoopItemExecutionService:
         *,
         project_id: str,
         viewer_user_id: int,
+        loop_item_id: Optional[str] = None,
         agent_id: Optional[str] = None,
         assigner_user_id: Optional[int] = None,
         status_filter: Optional[str] = None,
         include_terminal: bool = False,
         limit: int = 200,
-    ) -> list[dict]:
+    ) -> tuple[list[dict], dict[int, LoopItemExecution]]:
         """Return queue rows without task display data.
 
         Display fields are filled by the caller (local task rows or the live
@@ -4264,6 +4361,8 @@ class LoopItemExecutionService:
         query = db.query(LoopItemExecution).filter(
             LoopItemExecution.cloud_project_id == project_id
         )
+        if loop_item_id is not None:
+            query = query.filter(LoopItemExecution.loop_item_id == loop_item_id)
         if agent_id:
             query = query.filter(LoopItemExecution.agent_id == agent_id)
         if assigner_user_id is not None:
@@ -4272,24 +4371,31 @@ class LoopItemExecutionService:
             query = query.filter(LoopItemExecution.status == status_filter)
         elif not include_terminal:
             query = query.filter(LoopItemExecution.status.in_(ACTIVE_STATUSES))
-        rows = (
-            query.order_by(
+        executions_by_id = {
+            execution.id: execution
+            for execution in query.order_by(
                 LoopItemExecution.priority_weight.desc(),
                 LoopItemExecution.queued_at.asc(),
                 LoopItemExecution.id.asc(),
             )
             .limit(limit)
             .all()
-        )
+        }
         limits = _agent_limits(
-            db, {execution.agent_id for execution in rows if execution.agent_id}
+            db,
+            {
+                execution.agent_id
+                for execution in executions_by_id.values()
+                if execution.agent_id
+            },
+        )
+        workspace_id = (
+            workspace_id_for_project(db, project_id) if executions_by_id else None
         )
         items = [
             {
                 "id": execution.id,
-                "workspace_id": workspace_id_for_project(
-                    db, execution.cloud_project_id
-                ),
+                "workspace_id": workspace_id,
                 "loop_item_id": execution.loop_item_id,
                 "cloud_project_id": execution.cloud_project_id,
                 "task_title": None,
@@ -4355,7 +4461,7 @@ class LoopItemExecutionService:
                 "created_at": execution.created_at,
                 "updated_at": execution.updated_at,
             }
-            for execution in rows
+            for execution in executions_by_id.values()
         ]
         agent_ids = {
             str(row["agent_id"]) for row in items if row["agent_id"] is not None
@@ -4392,7 +4498,7 @@ class LoopItemExecutionService:
                 row[key] = None
             for key in ("error_message", "execution_note", "termination_reason"):
                 row[key] = ""
-        return items
+        return items, executions_by_id
 
     def active_for_item(
         self, db: Session, *, item_id: str
@@ -4553,6 +4659,17 @@ class LoopItemExecutionService:
             )
         return query.order_by(LoopItemExecution.id.asc()).limit(limit).all()
 
+    @staticmethod
+    def _snapshot_terminal_status(status: str, turn: str) -> str | None:
+        observations = {status, turn}
+        if observations & {"failed", "error"}:
+            return STATUS_FAILED
+        if observations & {"cancelled", "canceled", "interrupted", "aborted"}:
+            return STATUS_CANCELLED
+        if observations & {"completed", "succeeded"}:
+            return STATUS_COMPLETED
+        return None
+
     def reconcile_runtime_snapshot(
         self,
         db: Session,
@@ -4565,10 +4682,7 @@ class LoopItemExecutionService:
     ) -> Optional[LoopItemExecution]:
         """Apply a trusted snapshot and restore its missing activity projection."""
 
-        from app.services.loop_items.locking import lock_execution_issue
-
-        lock_execution_issue(db, execution_id)
-        row = db.get(LoopItemExecution, execution_id)
+        row = lock_execution_for_update(db, execution_id)
         if row is None or row.status not in CAPACITY_STATUSES:
             return row
         logger.info(
@@ -4584,6 +4698,30 @@ class LoopItemExecutionService:
         )
         normalized = runtime_status.lower().strip()
         normalized_turn = (turn_status or "").lower().strip()
+        terminal = self._snapshot_terminal_status(normalized, normalized_turn)
+        if authorization_revoked(row):
+            if (
+                running
+                or normalized in {"running", "in_progress"}
+                or (normalized != "missing" and terminal is None)
+            ):
+                db.commit()
+                return row
+            observed = {
+                STATUS_COMPLETED: OBSERVED_SUCCEEDED,
+                STATUS_FAILED: OBSERVED_FAILED,
+            }.get(terminal, OBSERVED_CANCELLED)
+            return self._transition_terminal(
+                db,
+                execution_id=execution_id,
+                locked=row,
+                terminal_status=STATUS_CANCELLED,
+                observed_state=observed,
+                note=None,
+                content=None,
+                expected_status=row.status,
+                expected_version=row.version,
+            )
         if normalized == "missing" and row.status == STATUS_CANCEL_REQUESTED:
             self.open_execution_activity(
                 db,
@@ -4649,20 +4787,6 @@ class LoopItemExecutionService:
             db.refresh(row)
             self.push_linked_activity_after_commit(db, execution=row)
             return row
-        terminal_observations = {normalized, normalized_turn}
-        if terminal_observations & {"failed", "error"}:
-            terminal = STATUS_FAILED
-        elif terminal_observations & {
-            "cancelled",
-            "canceled",
-            "interrupted",
-            "aborted",
-        }:
-            terminal = STATUS_CANCELLED
-        elif terminal_observations & {"completed", "succeeded"}:
-            terminal = STATUS_COMPLETED
-        else:
-            terminal = None
         if terminal == STATUS_COMPLETED:
             self.open_execution_activity(
                 db,

@@ -37,21 +37,27 @@ _PENDING = "wework_notification_ids"
 
 
 @trace_sync()
-def mark_issue_notifications_read(db: Session, *, item_id: str, user_id: int) -> None:
+def mark_issue_notifications_read(db: Session, *, item_id: str, user_id: int) -> int:
     """Consume the reader's Issue notifications in the Issue read transaction."""
-    db.query(WeworkNotification).filter(
-        WeworkNotification.user_id == user_id,
-        WeworkNotification.is_read.is_(False),
-        or_(
-            WeworkNotification.payload["itemId"].as_string() == item_id,
-            WeworkNotification.payload["issueId"].as_string() == item_id,
-        ),
-    ).update(
-        {
-            "is_read": True,
-            "read_status_changed_at": datetime.now(timezone.utc).replace(tzinfo=None),
-        },
-        synchronize_session=False,
+    return (
+        db.query(WeworkNotification)
+        .filter(
+            WeworkNotification.user_id == user_id,
+            WeworkNotification.is_read.is_(False),
+            or_(
+                WeworkNotification.payload["itemId"].as_string() == item_id,
+                WeworkNotification.payload["issueId"].as_string() == item_id,
+            ),
+        )
+        .update(
+            {
+                "is_read": True,
+                "read_status_changed_at": datetime.now(timezone.utc).replace(
+                    tzinfo=None
+                ),
+            },
+            synchronize_session=False,
+        )
     )
 
 

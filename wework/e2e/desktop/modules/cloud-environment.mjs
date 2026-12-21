@@ -137,7 +137,7 @@ async function startMysqlServer(logPath) {
     '--skip-log-bin',
     '--max-connections=64',
     '--innodb-buffer-pool-size=64M',
-    '--sql-mode=NO_ENGINE_SUBSTITUTION',
+    '--sql-mode=STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION',
   ]
   if (process.platform !== 'win32') {
     serverArgs.push('--user=root', `--socket=${socketPath}`)
@@ -375,6 +375,7 @@ class RealCloudEnvironment {
     backendEnv = {},
     claudeBinary,
     codexBinary,
+    validateExecutorLaunch,
     executorTraceEnvironment = {},
     initialExecutorLatestVersion,
     managedCloudIdentity = false,
@@ -387,6 +388,7 @@ class RealCloudEnvironment {
     this.scenarioBackendEnv = backendEnv
     this.claudeBinary = claudeBinary
     this.codexBinary = codexBinary
+    this.validateExecutorLaunch = validateExecutorLaunch
     this.executorTraceEnvironment = executorTraceEnvironment
     this.initialExecutorLatestVersion = initialExecutorLatestVersion
     this.managedCloudIdentity = managedCloudIdentity
@@ -460,6 +462,8 @@ class RealCloudEnvironment {
     const backendEnv = {
       ...process.env,
       DATABASE_URL: this.databaseUrl,
+      CLOUD_DEVICE_RESTART_BASE_URL: '',
+      CLOUD_DEVICE_RESTART_TOKEN: '',
       REDIS_URL: `redis://127.0.0.1:${this.redisPort}/0`,
       CELERY_BROKER_URL: `redis://127.0.0.1:${this.redisPort}/0`,
       CELERY_RESULT_BACKEND: `redis://127.0.0.1:${this.redisPort}/0`,
@@ -494,9 +498,6 @@ class RealCloudEnvironment {
       ATTACHMENT_S3_ACCESS_KEY: 'desktop-e2e-access-key',
       ATTACHMENT_S3_SECRET_KEY: 'desktop-e2e-secret-key',
       ATTACHMENT_S3_USE_SSL: 'false',
-      ...(this.usePublicSandboxController
-        ? { WEWORK_E2E_SANDBOX_CONTROL_URL: this.nevisSandboxService.endpoint }
-        : {}),
       NEVIS_BASE_URL: this.nevisSandboxService.endpoint,
       NEVIS_MANAGER_ID: 'wework-e2e-manager',
       NEVIS_IMAGE_ID: 'wework-e2e-image',
@@ -578,9 +579,7 @@ class RealCloudEnvironment {
         '-u',
         '-m',
         'uvicorn',
-        ...(this.usePublicSandboxController
-          ? ['--app-dir', join(weworkDir, 'e2e', 'desktop', 'support'), 'cloud-restart-backend:app']
-          : ['app.main:app']),
+        'app.main:app',
         '--host',
         '127.0.0.1',
         '--port',
@@ -608,7 +607,12 @@ class RealCloudEnvironment {
       )
     )
 
-    const backendRsBinary = await resolveBackendRsBinary()
+    await this.startRustGateway(rustLogDirectory)
+  }
+
+  async startRustGateway(rustLogDirectory = join(resultDir, 'backend-rs-logs')) {
+    await mkdir(rustLogDirectory, { recursive: true })
+    const backendRsBinary = (this.backendRsBinary ??= await resolveBackendRsBinary())
     this.rustBackend = spawn(backendRsBinary, [], {
       cwd: join(repoDir, 'backend-rs'),
       env: {
@@ -616,6 +620,7 @@ class RealCloudEnvironment {
         RS_DATABASE_URL_COLLATION: 'utf8mb4_0900_ai_ci',
         WEGENT_RS_LISTEN_HOST: '127.0.0.1',
         WEGENT_RS_LISTEN_PORT: String(this.backendPort),
+        WEGENT_WORKBENCH_API_ORIGIN: this.backendUrl,
         WEGENT_PYTHON_UPSTREAM_URL: `http://127.0.0.1:${this.pythonBackendPort}`,
         WEGENT_RS_ROUTES_FILE: join(repoDir, 'backend-rs', 'config', 'routes.toml'),
         WEGENT_BACKEND_RS_ENV_FILE: join(repoDir, 'backend', '.env.example'),
@@ -643,23 +648,42 @@ class RealCloudEnvironment {
     )
   }
 
+  async stopRustGateway() {
+    await stopProcessGroup(this.rustBackend)
+    this.rustBackend = null
+  }
+
   async configurePublicSandboxRestart() {
     assert.ok(this.usePublicSandboxController)
-    const response = await fetch(
-      `http://127.0.0.1:${this.pythonBackendPort}/__desktop_e2e/configure-sandbox-restart`,
-      {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${this.backendEnv.INTERNAL_SERVICE_TOKEN}` },
-        signal: AbortSignal.timeout(DEFAULT_STEP_TIMEOUT_MS),
-      }
+    // Exercise the unconfigured deployment first, then enable its HTTP provider.
+    await this.stopRustGateway()
+    const executors = [
+      [CLOUD_DEVICE_ID, this.remoteExecutorLogPath],
+      [REMOTE_DOCKER_DEVICE_ID, this.remoteDockerExecutorLogPath],
+    ]
+    const offsets = await Promise.all(
+      executors.map(async ([, path]) => (await readFile(path, 'utf8')).length)
     )
-    assert.equal(response.status, 204, 'Could not configure the public sandbox process controller')
+    this.backendEnv.CLOUD_DEVICE_RESTART_BASE_URL = `${this.nevisSandboxService.endpoint}/e2e`
+    await this.startRustGateway()
+    await Promise.all(
+      executors.map(async ([id, path], index) => {
+        await waitForLogPattern(
+          path,
+          new RegExp(`local backend registered [^\\r\\n]*device_id=${id}(?:\\r?\\n|$)`),
+          {
+            fromOffset: offsets[index],
+            timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+          }
+        )
+        await this.waitForDevice(id, path)
+      })
+    )
   }
 
   async stopBackend() {
-    await stopProcessGroup(this.rustBackend)
+    await this.stopRustGateway()
     await stopProcessGroup(this.pythonBackend)
-    this.rustBackend = null
     this.pythonBackend = null
   }
 
@@ -673,11 +697,11 @@ class RealCloudEnvironment {
         // MySQL bug 35239372 exposes discarded digest slots through this index.
         sql: `SELECT DIGEST AS digest, DIGEST_TEXT AS statementPattern, COUNT_STAR AS statements,
                      SUM_ROWS_EXAMINED AS rowsExamined, SUM_SELECT_SCAN AS firstTableFullScans,
-                     FIRST_SEEN AS firstSeen, LAST_SEEN AS lastSeen
+                     FIRST_SEEN AS firstSeen, LAST_SEEN AS lastSeen, NULL AS serverVersion
               FROM performance_schema.events_statements_summary_by_digest IGNORE INDEX (SCHEMA_NAME)
               WHERE SCHEMA_NAME = %s AND DIGEST IS NOT NULL
               UNION ALL
-              SELECT NULL, NULL, VARIABLE_VALUE, 0, 0, NULL, NULL
+              SELECT NULL, NULL, VARIABLE_VALUE, 0, 0, NULL, NULL, VERSION()
               FROM performance_schema.global_status
               WHERE VARIABLE_NAME = 'Performance_schema_digest_lost'
                 AND EXISTS (SELECT 1 FROM performance_schema.setup_consumers
@@ -700,6 +724,7 @@ class RealCloudEnvironment {
     return {
       mysql: {
         processId: this.mysql.pid,
+        serverVersion: status.serverVersion,
         lost: Number(status.statements),
         digests: rows
           .filter(row => row.digest !== null)
@@ -866,18 +891,30 @@ class RealCloudEnvironment {
         )
       }
     }
+    const published = await this.publishPluginSources(
+      [prebuilt?.path ?? packageRoot],
+      [
+        ...(prebuilt ? ['--prebuilt', '--sha256', prebuilt.sha256] : []),
+        '--slug',
+        slug,
+        '--visibility',
+        visibility,
+      ]
+    )
+    assert.ok(published.pluginId, 'Plugin E2E publisher did not return a plugin ID')
+    assert.ok(published.releaseId, 'Plugin E2E publisher did not return a release ID')
+    return published
+  }
+
+  async publishPluginSources(packageRoots, options) {
     const output = await commandOutputAsync(
       'uv',
       [
         ...backendUvRunArgs,
         'python',
         'scripts/publish_official_plugin.py',
-        prebuilt?.path ?? packageRoot,
-        ...(prebuilt ? ['--prebuilt', '--sha256', prebuilt.sha256] : []),
-        '--slug',
-        slug,
-        '--visibility',
-        visibility,
+        ...packageRoots,
+        ...options,
         '--created-by-user-id',
         '1',
         '--publisher',
@@ -885,10 +922,7 @@ class RealCloudEnvironment {
       ],
       { cwd: join(repoDir, 'backend'), env: this.backendEnv }
     )
-    const published = JSON.parse(output)
-    assert.ok(published.pluginId, 'Plugin E2E publisher did not return a plugin ID')
-    assert.ok(published.releaseId, 'Plugin E2E publisher did not return a release ID')
-    return published
+    return JSON.parse(output)
   }
 
   async assertPluginAutoUpdateComplete(codexHome, expectedCount = 6) {
@@ -957,6 +991,7 @@ class RealCloudEnvironment {
       ...process.env,
       ...this.executorTraceEnvironment,
       ...(this.claudeBinary ? { CLAUDE_BINARY_PATH: this.claudeBinary } : {}),
+      ...(this.validateExecutorLaunch ? { WEGENT_INHERIT_PROCESS_ENVIRONMENT: '1' } : {}),
       CODEX_BIN: this.codexBinary,
       CODEX_HOME: codexHome,
       HOME: home,
@@ -1294,6 +1329,7 @@ class RealCloudEnvironment {
   }
 
   async spawnExecutor(env, logPath) {
+    if (this.validateExecutorLaunch) await this.validateExecutorLaunch(this.executorBinary, env)
     const executor = spawn(this.executorBinary, [], {
       cwd: weworkDir,
       env,
@@ -1415,6 +1451,7 @@ class RealCloudEnvironment {
     })
     env.WEGENT_APP_IPC_DEVICE_ID = appDeviceId
     if (runtimeInstanceId) env.WEGENT_RUNTIME_INSTANCE_ID = runtimeInstanceId
+    if (this.validateExecutorLaunch) await this.validateExecutorLaunch(this.executorBinary, env)
     const executor = spawn(this.executorBinary, [], {
       cwd: weworkDir,
       env,
@@ -1701,6 +1738,7 @@ class RealCloudEnvironment {
       env.DEVICE_TERMINAL_ENABLED = String(interactiveSessions.terminal)
     }
     delete env.WEGENT_APP_IPC_DEVICE_ID
+    if (this.validateExecutorLaunch) await this.validateExecutorLaunch(this.executorBinary, env)
     const executor = spawn(this.executorBinary, [], {
       cwd: weworkDir,
       env,
@@ -2052,8 +2090,15 @@ class RealCloudEnvironment {
 
   async cancelRunningTasks() {
     if (!this.backendUrl || !this.authToken) return
+    const cleanupStartedAt = Date.now()
+    console.log('[desktop-e2e-cloud-cleanup]', { stage: 'list-running-tasks', status: 'started' })
     const work = await fetchJson(`${this.backendUrl}/api/runtime-work`, {
       headers: { Authorization: `Bearer ${this.authToken}` },
+    })
+    console.log('[desktop-e2e-cloud-cleanup]', {
+      stage: 'list-running-tasks',
+      status: 'completed',
+      elapsedMs: Date.now() - cleanupStartedAt,
     })
     const workspaces = [
       ...(work.projects ?? []).flatMap(project => project.deviceWorkspaces ?? []),
@@ -2068,6 +2113,12 @@ class RealCloudEnvironment {
           workspacePath: task.workspacePath,
         }))
     )
+    const cancelStartedAt = Date.now()
+    console.log('[desktop-e2e-cloud-cleanup]', {
+      stage: 'cancel-running-tasks',
+      status: 'started',
+      count: runningTasks.length,
+    })
     await Promise.all(
       runningTasks.map(address =>
         fetchJson(`${this.backendUrl}/api/runtime-work/cancel`, {
@@ -2080,6 +2131,11 @@ class RealCloudEnvironment {
         })
       )
     )
+    console.log('[desktop-e2e-cloud-cleanup]', {
+      stage: 'cancel-running-tasks',
+      status: 'completed',
+      elapsedMs: Date.now() - cancelStartedAt,
+    })
   }
 
   async stop() {

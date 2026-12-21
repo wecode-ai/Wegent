@@ -130,10 +130,11 @@ impl PublicUserReader {
 #[async_trait]
 impl UserByIdReader for PublicUserReader {
     async fn get_by_id(&self, user_id: i64) -> anyhow::Result<Option<UserRecord>> {
-        let row: Option<UserRow> = self
-            .mysql
-            .fetch_optional(USER_BY_ID_QUERY, (user_id,))
-            .await?;
+        let row: Option<UserRow> = {
+            self.mysql
+                .fetch_optional(USER_BY_ID_QUERY, (user_id,))
+                .await?
+        };
         Ok(row.map(UserRecord::from))
     }
 
@@ -146,9 +147,13 @@ impl UserByIdReader for PublicUserReader {
     }
 
     async fn get_entity_by_id(&self, user_id: i64) -> anyhow::Result<Option<UserRecord>> {
+        // The source's pymysql driver sends `db.get(User, id)` as one
+        // `COM_QUERY` with the identity key inlined; binding the id would make
+        // brz-mysql prepend a `COM_STMT_PREPARE` the recorded session does not
+        // contain. Inline the integer key so the read stays text-protocol.
         let row: Option<UserEntityRow> = self
             .mysql
-            .fetch_optional(USER_ENTITY_BY_ID_QUERY, (user_id,))
+            .fetch_optional(entity_by_id_text_query(user_id), ())
             .await?;
         Ok(row.map(UserRecord::from))
     }
@@ -308,12 +313,25 @@ pub fn users_projection() -> &'static str {
 
 /// The `Session.get(User, id)` statement SQLAlchemy renders for the ORM
 /// identity-map lookup: the bare entity columns with no labels and no
-/// `LIMIT`, with the id bound as one parameter.
+/// `LIMIT`. The `?` is a template: `entity_by_id_text_query` inlines the
+/// integer key so the read goes out as the single `COM_QUERY` the source
+/// records.
 pub const USER_ENTITY_BY_ID_QUERY: &str = "SELECT users.id, users.user_name, users.password_hash, \
      users.email, users.git_info, users.is_active, users.`role`, users.auth_source, \
      users.preferences, users.created_at, users.updated_at \
      FROM users \
      WHERE users.id = ?";
+
+/// Render the `db.get(User, id)` template with the integer key inlined.
+///
+/// The source's pymysql driver sends this keyed read as one `COM_QUERY` per
+/// lookup. Binding the id would make the driver emit a `COM_STMT_PREPARE`
+/// first, which the recorded session does not contain, so the statement is
+/// built with no placeholders and sent on the text-protocol path with no
+/// bound arguments. An integer needs no quoting or escaping.
+fn entity_by_id_text_query(user_id: i64) -> String {
+    USER_ENTITY_BY_ID_QUERY.replacen('?', &user_id.to_string(), 1)
+}
 
 /// The by-name ORM statement SQLAlchemy renders for `UserReader.get_by_name`'s
 /// `db.query(User).filter(User.user_name == user_name).first()`: every mapped
@@ -351,6 +369,26 @@ pub async fn get_by_id_refresh<M: brz_mysql::Mysql>(
     row.map(|row| UserRecord::from_mysql_row(&row)).transpose()
 }
 
+/// `db.get(User, user_id)` on a session that has not loaded the caller.
+///
+/// The Source's transcript reauthorization opens a fresh `get_db_session()`
+/// per packet, so there is no identity-map entry: SQLAlchemy issues the
+/// labeled `users_<column>` entity select (no `LIMIT`) and the MySQL driver
+/// inlines the integer key as one text `COM_QUERY`. Mirrors
+/// `collaboration_permission_service.workspace_role`'s first read. Returns
+/// `None` when the row is missing; callers gate the workspace branch on it.
+pub async fn user_entity_fresh_session_is_active<M: brz_mysql::Mysql>(
+    mysql: &M,
+    user_id: i64,
+) -> brz_mysql::MysqlResult<Option<bool>> {
+    let statement = USER_BY_ID_REFRESH_QUERY.replacen('?', &user_id.to_string(), 1);
+    let row: Option<brz_mysql::MysqlRow> = mysql.fetch_optional(statement, ()).await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    Ok(Some(row.get_required::<i8>("users_is_active")? != 0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,7 +419,8 @@ mod tests {
     #[test]
     fn entity_by_id_query_matches_the_session_get_projection() {
         // `Session.get(User, id)` renders the bare entity columns with no
-        // labels and no LIMIT, binding exactly one parameter.
+        // labels and no LIMIT; the template carries one placeholder that the
+        // reader replaces with the inlined key.
         assert!(!USER_ENTITY_BY_ID_QUERY.contains(" AS users_"));
         assert_eq!(USER_ENTITY_BY_ID_QUERY.matches('?').count(), 1);
         assert!(USER_ENTITY_BY_ID_QUERY.contains("WHERE users.id = ?"));
@@ -393,6 +432,16 @@ mod tests {
         ] {
             assert!(USER_ENTITY_BY_ID_QUERY.contains(column), "missing {column}");
         }
+    }
+
+    #[test]
+    fn entity_by_id_read_inlines_the_id_for_the_text_protocol() {
+        // The recorded `db.get(User, id)` is a single COM_QUERY with the key
+        // inlined; the reader must carry no placeholder and no bound argument.
+        let sql = entity_by_id_text_query(1302);
+        assert!(!sql.contains('?'), "{sql}");
+        assert!(sql.contains("WHERE users.id = 1302"), "{sql}");
+        assert!(!sql.to_uppercase().contains("LIMIT"), "{sql}");
     }
 
     #[test]

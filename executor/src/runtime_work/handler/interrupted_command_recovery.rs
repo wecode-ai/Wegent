@@ -68,12 +68,11 @@ fn recover_turn(link: &RuntimeTaskLink, command: &mut RuntimeCommand) -> Option<
     turn.request.project_workspace_path =
         (!link.workspace_path.is_empty()).then(|| link.workspace_path.clone());
     turn.request.runtime_workspace_roots = link.runtime_workspace_roots.clone();
-    for field in [
-        "creation_branch",
-        "deferred_worktree_source_path",
-        project_preparation::DEFERRED_ENVIRONMENT,
-    ] {
+    for field in ["creation_branch", project_preparation::DEFERRED_ENVIRONMENT] {
         turn.request.extra.remove(field);
+    }
+    for field in super::multi_worktree::DEFERRED_WORKTREE_EXTRA_KEYS {
+        turn.request.extra.remove(*field);
     }
     turn.request
         .extra

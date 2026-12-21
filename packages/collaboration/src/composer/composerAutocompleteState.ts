@@ -1,6 +1,10 @@
 import type { RefObject } from 'react'
 import type { ComposerEditorHandle } from './ComposerProseMirrorEditor'
 import type { ComposerTextTrigger } from './composerAutocomplete'
+import type {
+  ComposerExecutionMentionCatalog,
+  ExecutionMentionScope,
+} from './composerExecutionMentions'
 
 export interface ActiveComposerMenu {
   kind: ComposerTextTrigger['kind']
@@ -11,10 +15,12 @@ interface AutocompleteSnapshot {
   editorValue: string
   activeMenu: ActiveComposerMenu | null
   selectedIndex: number
-  modelMenuOpen: boolean
+  modelMenu: 'all' | 'persistent' | null
   modelQuery: string
   modelSelectedIndex: number
   cloudProjectsOpen: boolean
+  executionMentionScope: ExecutionMentionScope | null
+  executionCatalog?: ComposerExecutionMentionCatalog
 }
 
 /** Owns actual picker selection and explicit restore/focus commands for one editor. */
@@ -23,10 +29,11 @@ export function createComposerAutocompleteState(initialValue: string) {
     editorValue: initialValue,
     activeMenu: null,
     selectedIndex: 0,
-    modelMenuOpen: false,
+    modelMenu: null,
     modelQuery: '',
     modelSelectedIndex: 0,
     cloudProjectsOpen: false,
+    executionMentionScope: null,
   }
   const listeners = new Set<() => void>()
   let restoredValue: string | null = initialValue
@@ -41,7 +48,13 @@ export function createComposerAutocompleteState(initialValue: string) {
     snapshot = { ...snapshot, ...patch }
     for (const listener of listeners) listener()
   }
-  const close = () => update({ activeMenu: null, selectedIndex: 0 })
+  const close = () =>
+    update({
+      activeMenu: null,
+      selectedIndex: 0,
+      executionMentionScope: null,
+      executionCatalog: undefined,
+    })
   return {
     getSnapshot: () => snapshot,
     getMentionQuery: () =>
@@ -63,16 +76,28 @@ export function createComposerAutocompleteState(initialValue: string) {
         current?.symbol === activeMenu?.symbol
       )
         return
-      update({ activeMenu })
+      update({
+        activeMenu,
+        ...(activeMenu?.kind !== 'mention' ||
+        activeMenu.trigger.start !== current?.trigger.start ||
+        current?.kind !== 'mention'
+          ? { executionMentionScope: null, executionCatalog: undefined }
+          : {}),
+      })
     },
     setSelectedIndex: (index: number | ((current: number) => number)) =>
       update({
         selectedIndex: typeof index === 'function' ? index(snapshot.selectedIndex) : index,
       }),
-    setModelMenuOpen: (modelMenuOpen: boolean) => update({ modelMenuOpen }),
+    setModelMenu: (modelMenu: AutocompleteSnapshot['modelMenu']) =>
+      update({ modelMenu, modelQuery: '', modelSelectedIndex: 0 }),
     setModelQuery: (modelQuery: string) => update({ modelQuery }),
     setModelSelectedIndex: (modelSelectedIndex: number) => update({ modelSelectedIndex }),
     setCloudProjectsOpen: (cloudProjectsOpen: boolean) => update({ cloudProjectsOpen }),
+    setExecutionMentionScope: (
+      executionMentionScope: ExecutionMentionScope | null,
+      executionCatalog = snapshot.executionCatalog
+    ) => update({ executionMentionScope, executionCatalog }),
     close,
     isRestored: (value: string) => restoredValue === value,
     clearRestoredValue: () => {

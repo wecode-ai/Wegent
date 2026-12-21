@@ -21,8 +21,11 @@ wegent-backend-config = { workspace = true }
 wegent-http-compat = { workspace = true }
 wegent-identity = { workspace = true }
 wegent-mcp-transport = { workspace = true }
+wegent-protocol = { workspace = true }
 wegent-python-compat = { workspace = true }
 wegent-task-store = { workspace = true }
+wegent-execution-runtime.workspace = true
+wegent-socket-events.workspace = true
 
 [dev-dependencies]
 jsonwebtoken = { workspace = true }

@@ -1,7 +1,7 @@
 """Add task timing spans
 
 Revision ID: c2d3e4f5a6b7
-Revises: d91c4a7e2b50
+Revises: e58a37b2904c
 Create Date: 2026-11-18
 """
 
@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "c2d3e4f5a6b7"
-down_revision: str | Sequence[str] | None = "d91c4a7e2b50"
+down_revision: str | Sequence[str] | None = "e58a37b2904c"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

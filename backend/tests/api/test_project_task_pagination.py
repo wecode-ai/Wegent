@@ -65,6 +65,111 @@ def _task(db: Session, project: Project, **overrides: object) -> TaskResource:
     return task
 
 
+def test_deletion_scope_returns_a_bounded_list_for_each_confirmation(
+    client: TestClient,
+    test_db: Session,
+    project: Project,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(project_service, "MAX_TASKS_PER_PROJECT_DELETION", 8)
+    existing = {_task(test_db, project).id for _ in range(7)}
+    unassigned = _task(test_db, project, project_id=None)
+    test_db.commit()
+    url = f"/api/projects/{project.id}/tasks"
+
+    with _selects(test_db) as statements:
+        first = client.get(url, params={"deletion_scope": "ids"}).json()
+    assert first == {
+        "count": len(existing),
+        "task_ids": [str(task_id) for task_id in sorted(existing)],
+    }
+    assert sum("FROM tasks" in sql for sql in statements) == 1
+    assert not test_db.in_transaction()
+
+    unassigned.project_id = project.id
+    test_db.commit()
+
+    replacement = client.get(url, params={"deletion_scope": "ids"}).json()
+    assert replacement["count"] == 8
+    assert "has_more_tasks" not in replacement
+    assert str(unassigned.id) in replacement["task_ids"]
+    gone = client.get(url, params={"deletion_scope": "ids", "cursor": f"{'a' * 32}:50"})
+    assert gone.status_code == 410
+
+    for _ in range(2):
+        _task(test_db, project)
+    test_db.commit()
+    assert client.get(url, params={"deletion_scope": "count"}).json() == {"count": 9}
+    oversized = client.get(url, params={"deletion_scope": "ids"}).json()
+    assert oversized["count"] == 8
+    assert oversized["has_more_tasks"] is True
+    seen = oversized["task_ids"]
+    assert len(seen) == 8
+    assert len(set(seen)) == 8
+    test_db.query(TaskResource).filter(
+        TaskResource.id.in_([int(task_id) for task_id in seen])
+    ).update({TaskResource.is_active: TaskResource.STATE_DELETED})
+    test_db.commit()
+
+    next_scope = client.get(url, params={"deletion_scope": "ids"}).json()
+    assert next_scope["count"] == 2
+    assert "has_more_tasks" not in next_scope
+    assert set(next_scope["task_ids"]).isdisjoint(seen)
+
+
+def test_owner_folder_page_can_include_pending_cleanup(
+    client: TestClient, test_db: Session, project: Project
+) -> None:
+    active = _task(test_db, project)
+    pending = _task(test_db, project, is_active=TaskResource.STATE_PROJECT_DELETING)
+    _task(test_db, project, is_active=TaskResource.STATE_DELETED)
+    test_db.commit()
+    url = f"/api/projects/{project.id}/tasks"
+    assert [item["task_id"] for item in client.get(url).json()["items"]] == [active.id]
+    response = client.get(url, params={"include_pending_cleanup": "true"}).json()
+    assert response["total"] == 2
+    assert {
+        item["task_id"]: item.get("pending_cleanup", False)
+        for item in response["items"]
+    } == {
+        active.id: False,
+        pending.id: True,
+    }
+
+
+def test_deletion_status_only_confirms_deleted_tasks_in_scope(
+    client: TestClient, test_db: Session, project: Project
+) -> None:
+    deleted = TaskResource.STATE_DELETED
+    confirmed = _task(test_db, project, is_active=deleted)
+    other_tasks = [
+        _task(test_db, project, is_active=TaskResource.STATE_PROJECT_DELETING),
+        _task(test_db, project, is_active=deleted, project_id=None),
+        _task(test_db, project, is_active=deleted, client_origin="wework"),
+        _task(test_db, project, is_active=deleted, user_id=project.user_id + 1),
+        _task(test_db, project, is_active=deleted, kind="Workspace"),
+    ]
+    url = f"/api/projects/{project.id}/tasks"
+    params = {
+        "deletion_scope": "status",
+        "task_id": [confirmed.id, *[task.id for task in other_tasks]],
+    }
+    test_db.commit()
+
+    with _selects(test_db) as statements:
+        response = client.get(url, params=params)
+    assert response.status_code == 200
+    assert response.json() == {"deleted_task_ids": [str(confirmed.id)]}
+    task_queries = [sql for sql in statements if "FROM tasks" in sql]
+    assert len(task_queries) == 1
+    assert "tasks.json" not in task_queries[0]
+    assert client.get(url, params={"deletion_scope": "status"}).status_code == 422
+    assert (
+        client.get(url, params={**params, "task_id": [confirmed.id] * 51}).status_code
+        == 422
+    )
+
+
 @contextmanager
 def _selects(
     db: Session, *, mysql_statements: list[str] | None = None

@@ -1,7 +1,7 @@
 import { usePanelResizeDrag } from '@/components/layout/usePanelResizeDrag'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
-import { createAsyncResource } from '@wegent/chat-core/async-resource'
+import { createAsyncResource, type AsyncResourceSnapshot } from '@wegent/chat-core/async-resource'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { useDocumentEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -39,6 +39,7 @@ import {
   type ProcessRow,
   type ProcessTreeNode,
 } from './processTree'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 
 export interface ProcessExplorerViewProps {
   client: ProcessExplorerClient
@@ -95,9 +96,9 @@ export function ProcessExplorerView({
   const snapshot = state.data?.snapshot ?? null
   const error = state.error ?? null
   const load = source.reload
-  // A hidden window stops sampling; the first frame after it is shown is fresh.
+  // Request a complete snapshot when a hidden window becomes visible.
   useDocumentEvent('visibilitychange', () => {
-    if (!document.hidden) void load()
+    if (!document.hidden) void source.resume()
   })
   useWindowEvent('keydown', event => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'w') {
@@ -202,16 +203,17 @@ export function ProcessExplorerView({
           className="min-w-0 max-w-64 flex-1 text-xs"
         />
         <div className="ml-auto flex min-w-0 flex-1 items-center gap-3 text-xs text-text-secondary">
-          <span
-            data-testid="process-explorer-summary"
-            className="min-w-0 flex-1 truncate text-right tabular-nums"
-            title={t('process_explorer.summary_hint')}
-          >
-            CPU {formatCpu(totalCpu)}% ·{' '}
-            {t('process_explorer.summary_memory', { memory: formatMemory(totalMemory) })}
-            {' · '}
-            {t('process_explorer.summary_processes', { processCount: totalCount })}
-          </span>
+          <Tooltip label={t('process_explorer.summary_hint') ?? ''} onlyWhenTruncated="not-full">
+            <span
+              data-testid="process-explorer-summary"
+              className="min-w-0 flex-1 truncate text-right tabular-nums"
+            >
+              CPU {formatCpu(totalCpu)}% ·{' '}
+              {t('process_explorer.summary_memory', { memory: formatMemory(totalMemory) })}
+              {' · '}
+              {t('process_explorer.summary_processes', { processCount: totalCount })}
+            </span>
+          </Tooltip>
           <ControlButton
             variant="unstyled"
             type="button"
@@ -223,11 +225,6 @@ export function ProcessExplorerView({
                 : 'process_explorer.always_on_top'
             )}
             aria-pressed={alwaysOnTop}
-            title={t(
-              alwaysOnTop
-                ? 'process_explorer.always_on_top_active'
-                : 'process_explorer.always_on_top'
-            )}
             className={cn(
               'flex h-7 w-7 items-center justify-center rounded-md border border-border hover:bg-muted',
               alwaysOnTop && 'bg-muted text-text-primary'
@@ -242,7 +239,6 @@ export function ProcessExplorerView({
             data-testid="process-explorer-refresh"
             onClick={() => void load()}
             aria-label={t('process_explorer.refresh')}
-            title={t('process_explorer.refresh')}
             className="flex h-7 w-7 items-center justify-center rounded-md border border-border hover:bg-muted md:min-h-7"
           >
             <RefreshCw className="h-3.5 w-3.5" />
@@ -269,13 +265,14 @@ export function ProcessExplorerView({
       ) : null}
 
       {degradedReasons.length > 0 ? (
-        <div
-          data-testid="process-explorer-degraded"
-          title={degradedDetails || undefined}
-          className="border-b border-border bg-surface px-3 py-1.5 text-xs text-text-secondary"
-        >
-          {t('process_explorer.degraded', { reasons: degradedReasons.join('; ') })}
-        </div>
+        <Tooltip label={(degradedDetails || undefined) ?? ''} onlyWhenTruncated="not-full">
+          <div
+            data-testid="process-explorer-degraded"
+            className="border-b border-border bg-surface px-3 py-1.5 text-xs text-text-secondary"
+          >
+            {t('process_explorer.degraded', { reasons: degradedReasons.join('; ') })}
+          </div>
+        </Tooltip>
       ) : null}
 
       <div className="min-h-0 flex-1 overflow-auto" data-testid="process-explorer-list">
@@ -307,21 +304,25 @@ export function ProcessExplorerView({
                 >
                   {t(column.label)}
                   {index < COLUMN_LABELS.length - 1 ? (
-                    <span
-                      role="separator"
-                      aria-orientation="vertical"
-                      aria-label={t('process_explorer.resize_column_hint')}
-                      aria-valuemin={8}
-                      aria-valuemax={100}
-                      aria-valuenow={Math.round(columnWidths[index] ?? 0)}
-                      title={t('process_explorer.resize_column_hint')}
-                      data-testid={`process-explorer-resize-${index}`}
-                      tabIndex={0}
-                      onPointerDown={event => startResize(event, index)}
-                      onDoubleClick={resetColumnWidths}
-                      onKeyDown={event => resizeWithKeyboard(event, index)}
-                      className="absolute inset-y-0 right-0 z-20 w-2 cursor-col-resize touch-none select-none after:absolute after:inset-y-1 after:left-1/2 after:w-px after:-translate-x-1/2 after:bg-border after:content-[''] hover:after:bg-text-muted focus-visible:after:bg-text-muted focus-visible:outline-none"
-                    />
+                    <Tooltip
+                      label={t('process_explorer.resize_column_hint') ?? ''}
+                      onlyWhenTruncated="not-full"
+                    >
+                      <span
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label={t('process_explorer.resize_column_hint')}
+                        aria-valuemin={8}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.round(columnWidths[index] ?? 0)}
+                        data-testid={`process-explorer-resize-${index}`}
+                        tabIndex={0}
+                        onPointerDown={event => startResize(event, index)}
+                        onDoubleClick={resetColumnWidths}
+                        onKeyDown={event => resizeWithKeyboard(event, index)}
+                        className="absolute inset-y-0 right-0 z-20 w-2 cursor-col-resize touch-none select-none after:absolute after:inset-y-1 after:left-1/2 after:w-px after:-translate-x-1/2 after:bg-border after:content-[''] hover:after:bg-text-muted focus-visible:after:bg-text-muted focus-visible:outline-none"
+                      />
+                    </Tooltip>
                   ) : null}
                 </th>
               ))}
@@ -410,11 +411,6 @@ export function ProcessExplorerView({
                       ? t('process_explorer.copied')
                       : t('process_explorer.copy_launch_details')
                   }
-                  title={
-                    copiedId === selectedRecord.id
-                      ? t('process_explorer.copied')
-                      : t('process_explorer.copy_launch_details')
-                  }
                   onClick={() => void copySelectedDetail()}
                   className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-text-muted hover:bg-muted hover:text-text-primary"
                 >
@@ -427,14 +423,15 @@ export function ProcessExplorerView({
               ) : null}
             </div>
             {selectedLaunch?.command ? (
-              <div
-                data-testid="process-explorer-selection-detail"
-                className="max-h-24 overflow-auto whitespace-pre-wrap break-all font-mono text-xs leading-5 text-text-secondary"
-                title={selectedDetail ?? undefined}
-              >
-                <div>{selectedLaunch.command}</div>
-                {selectedLaunch.args ? <div>{selectedLaunch.args}</div> : null}
-              </div>
+              <Tooltip label={selectedDetail ?? ''} onlyWhenTruncated="not-full">
+                <div
+                  data-testid="process-explorer-selection-detail"
+                  className="max-h-24 overflow-auto whitespace-pre-wrap break-all font-mono text-xs leading-5 text-text-secondary"
+                >
+                  <div>{selectedLaunch.command}</div>
+                  {selectedLaunch.args ? <div>{selectedLaunch.args}</div> : null}
+                </div>
+              </Tooltip>
             ) : null}
           </div>
         ) : (
@@ -458,14 +455,40 @@ interface SnapshotFailure {
 let nextSnapshotSequence = 0
 
 function createProcessSnapshotSource(client: ProcessExplorerClient, refreshIntervalMs: number) {
-  return createAsyncResource<SnapshotRead>(
+  let completeOnResume = false
+  let resumePreview: AsyncResourceSnapshot<SnapshotRead> | undefined
+  const listeners = new Set<() => void>()
+  const resource = createAsyncResource<SnapshotRead>(
     'process-explorer-snapshot',
     async signal => {
       const sequence = ++nextSnapshotSequence
       const startedAt = Date.now()
       traceSnapshotLoad('requested', sequence, startedAt)
       try {
-        const snapshot = await client.snapshot({ waitForSystemProcesses: false })
+        const complete = completeOnResume
+        if (complete) {
+          const loading = resource.getSnapshot()
+          void client.snapshot({ waitForSystemProcesses: false }).then(
+            preview => {
+              if (signal.aborted || resource.getSnapshot() !== loading) return
+              resumePreview = {
+                ...loading,
+                error: undefined,
+                data: {
+                  snapshot: { ...preview, collectingSystemProcesses: true },
+                  sequence,
+                  startedAt,
+                },
+              }
+              listeners.forEach(listener => listener())
+            },
+            () => {
+              // The complete request owns error reporting.
+            }
+          )
+        }
+        const snapshot = await client.snapshot({ waitForSystemProcesses: complete })
+        if (complete && !signal.aborted) completeOnResume = false
         if (signal.aborted)
           traceSnapshotLoad('received', sequence, startedAt, {
             accepted: false,
@@ -502,6 +525,26 @@ function createProcessSnapshotSource(client: ProcessExplorerClient, refreshInter
       },
     }
   )
+  return {
+    getSnapshot: () => resumePreview ?? resource.getSnapshot(),
+    reload: resource.reload,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      const unsubscribe = resource.subscribe(() => {
+        resumePreview = undefined
+        listener()
+      })
+      return () => {
+        unsubscribe()
+        listeners.delete(listener)
+        if (!listeners.size) resumePreview = undefined
+      }
+    },
+    resume() {
+      completeOnResume = true
+      return resource.reload()
+    },
+  }
 }
 
 function traceSnapshotLoad(
@@ -586,12 +629,14 @@ function renderNodes(
               className="relative -my-1.5 w-4 shrink-0 self-stretch before:absolute before:inset-y-0 before:left-1/2 before:w-px before:bg-border/60"
             />
           ))}
-          <span
-            className="truncate"
-            title={exited ? `${record.name} · ${t('process_explorer.exited')}` : record.name}
+          <Tooltip
+            label={
+              (exited ? `${record.name} · ${t('process_explorer.exited')}` : record.name) ?? ''
+            }
+            onlyWhenTruncated="not-full"
           >
-            {record.name}
-          </span>
+            <span className="truncate">{record.name}</span>
+          </Tooltip>
         </div>
       </td>
       <td className="overflow-hidden px-2 py-1.5 text-right tabular-nums">{record.pid}</td>

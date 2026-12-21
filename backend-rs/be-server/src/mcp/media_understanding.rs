@@ -18,7 +18,11 @@
 
 use brz_http_server::{Response, StatusCode};
 use serde_json::json;
+use wegent_mcp_transport::security::{self, McpHeader};
 
+use crate::state::AppState;
+
+use super::media_understanding_tool::{self, CallReply};
 use super::protocol::{self, InboundMessage, RpcRequest};
 use super::tools::{self, Literal, Param, ParamKind, Tool};
 use super::transport;
@@ -88,28 +92,77 @@ pub(crate) static MEDIA_TOOLS: &[Tool] = &[Tool {
     generated_docstring: true,
 }];
 
+/// Open the server-to-client stream for the stateless MCP transport.
+#[brz_http_server::get("/api/mcp/media-understanding/sse", access = public)]
+async fn media_understanding_sse_get(
+    #[inject(state)] state: &AppState,
+    #[header("authorization")] authorization: Option<McpHeader<'_>>,
+    #[header("host")] host: Option<McpHeader<'_>>,
+    #[header("accept")] accept: Option<McpHeader<'_>>,
+    #[header("mcp-protocol-version")] protocol_version: Option<McpHeader<'_>>,
+    #[header("last-event-id")] last_event_id: Option<McpHeader<'_>>,
+    #[header("origin")] origin: Option<McpHeader<'_>>,
+) -> Response {
+    security::open_stream(
+        &state.auth,
+        authorization.as_deref(),
+        host.as_deref(),
+        accept.as_deref(),
+        protocol_version.as_deref(),
+        last_event_id.as_deref(),
+        origin.as_deref(),
+    )
+}
+
 /// `POST /api/mcp/media-understanding/sse`: exchange one JSON-RPC message.
 #[brz_http_server::post("/api/mcp/media-understanding/sse", access = public)]
 async fn media_understanding_sse_post(
+    #[inject(state)] state: &AppState,
     #[header("accept")] accept: Option<&str>,
     #[header("content-type")] content_type: Option<&str>,
     #[header("mcp-protocol-version")] protocol_version: Option<&str>,
+    #[header("authorization")] authorization: Option<&str>,
+    #[header("origin")] origin: Option<&str>,
     body: &[u8],
 ) -> Response {
-    let message = match transport::prepare_message(accept, content_type, protocol_version, body) {
-        Ok(message) => message,
-        Err(response) => return response,
-    };
-    let request = match message {
-        InboundMessage::Request(request) => request,
-        // Notifications and client responses are acknowledged with `202` and
-        // have no persistent effect in stateless mode.
-        InboundMessage::NoReply => return transport::empty_json_response(StatusCode::ACCEPTED),
-    };
-    transport::json_response(StatusCode::OK, dispatch(&request))
+    match transport::prepare_message(accept, content_type, protocol_version, body) {
+        // `tools/call` runs the tool body, which reads MySQL and calls the
+        // fixed multimodal model; await it before framing the reply.
+        Ok(InboundMessage::Request(request)) if request.method == "tools/call" => {
+            let reply =
+                media_understanding_tool::call(state, authorization, request.params.as_ref()).await;
+            let response = match reply {
+                CallReply::Error { code, message } => transport::json_response(
+                    StatusCode::OK,
+                    protocol::error_body(&request.id, code, &message),
+                ),
+                CallReply::Result(result) => transport::json_response(
+                    StatusCode::OK,
+                    protocol::success_body(&request.id, &result),
+                ),
+            };
+            transport::source_cors(response, origin)
+        }
+        message => frame_message(message, origin),
+    }
 }
 
-/// Builds the JSON-RPC reply for one request.
+/// Frame a non-`tools/call` message and apply the source's CORS boundary.
+fn frame_message(message: Result<InboundMessage, Response>, origin: Option<&str>) -> Response {
+    let response = match message {
+        Ok(InboundMessage::Request(request)) => {
+            transport::json_response(StatusCode::OK, dispatch(&request))
+        }
+        // Notifications and client responses are acknowledged with `202` and
+        // have no persistent effect in stateless mode.
+        Ok(InboundMessage::NoReply) => transport::empty_json_response(StatusCode::ACCEPTED),
+        Err(response) => response,
+    };
+    transport::source_cors(response, origin)
+}
+
+/// Builds the JSON-RPC reply for one request (`tools/call` is dispatched
+/// asynchronously in the POST handler).
 fn dispatch(request: &RpcRequest) -> String {
     match request.method.as_str() {
         "initialize" => protocol::success_body(
@@ -123,11 +176,6 @@ fn dispatch(request: &RpcRequest) -> String {
             protocol::success_body(&request.id, &json!({ "resourceTemplates": [] }))
         }
         "tools/list" => protocol::success_body(&request.id, &tools::tool_listing(MEDIA_TOOLS)),
-        "tools/call" => protocol::error_body(
-            &request.id,
-            protocol::INVALID_PARAMS,
-            &transport::unknown_tool_message(request.params.as_ref()),
-        ),
         _ => protocol::error_body(&request.id, protocol::METHOD_NOT_FOUND, "Method not found"),
     }
 }
@@ -182,45 +230,99 @@ mod tests {
     }
 
     #[test]
-    fn deferred_route_keeps_python_ownership_and_handler_registration() {
+    fn registers_both_media_transport_methods() {
         const PATH: &str = "/api/mcp/media-understanding/sse";
         // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
+        const GET: u16 = 1 << 1;
         const POST: u16 = 1 << 5;
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let config = crate::hybrid::load_routes_config(&path).expect("routes file loads");
-        let table = crate::RouteTable::compile(config).expect("routes compile");
-        assert!(!table.matches(&http::Method::POST, PATH));
+
         let registered =
             brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>
                 .into_iter()
                 .flat_map(|entry| (entry.0.routes)())
-                .any(|route| route.path == PATH && route.methods & POST != 0);
-        assert!(registered, "POST {PATH} must be registered by the router");
+                .filter(|route| route.path == PATH)
+                .fold(0, |methods, route| methods | route.methods);
+        assert_eq!(registered & (GET | POST), GET | POST);
+    }
+
+    #[tokio::test]
+    async fn get_opens_a_stateless_event_stream() {
+        let security = security::McpSecurity::default();
+        let get = |accept, cursor| {
+            security::stream_response(&security, None, Some(accept), None, cursor, None)
+        };
+        let rejected = get("application/json", None);
+        assert_eq!(rejected.status(), StatusCode::NOT_ACCEPTABLE);
+        assert_eq!(
+            get("text/event-stream", Some("resume")).status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        let opened = get("text/event-stream", None);
+        assert_eq!(opened.status(), StatusCode::OK);
+        assert!(matches!(
+            opened.body(),
+            brz_http_server::ResponseBody::Stream(_)
+        ));
     }
 
     #[tokio::test]
     async fn post_initialize_returns_the_handshake() {
         let body = br#"{"method":"initialize","params":{"protocolVersion":"2025-11-25"},"jsonrpc":"2.0","id":0}"#;
-        let response = media_understanding_sse_post(
-            Some("application/json, text/event-stream"),
-            Some("application/json"),
+        let response = frame_message(
+            transport::prepare_message(
+                Some("application/json, text/event-stream"),
+                Some("application/json"),
+                None,
+                body,
+            ),
             None,
-            body,
-        )
-        .await;
+        );
         assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[tokio::test]
     async fn post_notification_is_accepted_without_a_reply() {
         let body = br#"{"method":"notifications/initialized","jsonrpc":"2.0"}"#;
-        let response = media_understanding_sse_post(
-            Some("application/json, text/event-stream"),
-            Some("application/json"),
-            Some("2025-11-25"),
-            body,
-        )
-        .await;
+        let response = frame_message(
+            transport::prepare_message(
+                Some("application/json, text/event-stream"),
+                Some("application/json"),
+                Some("2025-11-25"),
+                body,
+            ),
+            None,
+        );
         assert_eq!(response.status(), StatusCode::ACCEPTED);
+    }
+
+    #[tokio::test]
+    async fn headerless_requests_do_not_vary_by_origin() {
+        let body = br#"{"method":"initialize","params":{"protocolVersion":"2025-11-25"},"jsonrpc":"2.0","id":0}"#;
+        let headerless = frame_message(
+            transport::prepare_message(
+                Some("application/json, text/event-stream"),
+                Some("application/json"),
+                None,
+                body,
+            ),
+            None,
+        );
+        assert_eq!(
+            headerless.cors_policy(),
+            brz_http_server::ResponseCors::Skip
+        );
+        let cross_origin = frame_message(
+            transport::prepare_message(
+                Some("application/json, text/event-stream"),
+                Some("application/json"),
+                None,
+                body,
+            ),
+            Some("https://a.example"),
+        );
+        assert_eq!(
+            cross_origin.cors_policy(),
+            brz_http_server::ResponseCors::Apply
+        );
     }
 }

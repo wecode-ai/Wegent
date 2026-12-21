@@ -52,6 +52,18 @@ describe('DSH preload', () => {
       ['cloud-credentials:discard-authorization', 'candidate'],
       ['cloud-credentials:refresh-access-token', 'https://cloud.example/api', 7],
     ])
+    invoke.mockClear()
+    const history = exposeInMainWorld.mock.calls.find(
+      ([name]) => name === 'weworkElectronPortableHistory'
+    )![1]
+    const account = { apiBaseUrl: 'https://cloud.example/api', userId: 7 }
+    const turn = { ...account, transcriptId: 'task-1', sequence: 1 }
+    history.list(account)
+    history.read(turn)
+    expect(invoke.mock.calls).toEqual([
+      ['portable-history:list', account],
+      ['portable-history:read', turn],
+    ])
   })
   test('writes exact clipboard text through the dedicated IPC channel', async () => {
     const exposeInMainWorld = vi.fn()

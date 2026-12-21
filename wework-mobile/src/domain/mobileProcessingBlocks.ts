@@ -1,13 +1,13 @@
 import { settleWorkbenchProcessingBlock } from '../../../packages/chat-core/src/workbench-message-reducer'
-import type { ChatBlockStatus, ChatProcessingBlock, ChatSubagentBlock } from '@/types/runtime'
+import type { ChatBlockStatus, ChatProcessingBlock } from '@/types/runtime'
 
 export function finalizeBlocks(
   blocks: ChatProcessingBlock[] | undefined,
   status: 'done' | 'error'
 ): ChatProcessingBlock[] | undefined {
   return blocks?.map(block =>
-    block.type === 'subagent'
-      ? (settleWorkbenchProcessingBlock(block, status) as ChatSubagentBlock)
+    block.type === 'subagent' || block.type === 'tool'
+      ? (settleWorkbenchProcessingBlock(block, status) as typeof block)
       : isTerminalBlockStatus(block.status)
         ? block
         : { ...block, status, completedAt: block.completedAt ?? Date.now() }

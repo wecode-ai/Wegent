@@ -76,7 +76,7 @@ from app.services.loop_item_status_history import (
     write_status_change,
 )
 from app.services.loop_item_unread import advance_content_revision
-from app.services.loop_items.access import can_view_item
+from app.services.loop_items.access import can_view_item, item_access_from_project
 from app.services.loop_items.change_requests import update_change_request_source
 from app.services.notification_copy import comment_preview
 from app.services.project_chat.agent_permissions import (
@@ -207,7 +207,7 @@ def bot_runtime(row: ProjectChatAgent) -> str:
 
     metadata = row.metadata_json if isinstance(row.metadata_json, dict) else {}
     runtime = metadata.get(BOT_RUNTIME_KEY)
-    if runtime not in {"codex", "claude_code", "wegent", "external"}:
+    if runtime not in {"codex", "claude_code", "acp", "wegent", "external"}:
         raise ValueError(f"Project chat agent '{row.id}' has no valid runtime")
     return runtime
 
@@ -286,7 +286,7 @@ def compiled_bot_config(
     """Compile a project Agent binding into its current execution contract.
 
     A project binding stores only the referenced Team identity. Solo Teams backed
-    by a native Codex or ClaudeCode Shell execute on the Project Runtime, while
+    by a native execution tool Shell execute on the Project Runtime, while
     every other Team keeps the managed Wegent execution path.
     """
 
@@ -358,10 +358,9 @@ def compiled_bot_config(
     if shell is None:
         return config
     shell_type = Shell.model_validate(shell.json).spec.shellType
-    native_runtime = {
-        "Codex": "codex",
-        "ClaudeCode": "claude_code",
-    }.get(shell_type)
+    from app.services.project_agent_teams import SHELL_TO_RUNTIME
+
+    native_runtime = SHELL_TO_RUNTIME.get(shell_type)
     if native_runtime is None:
         return config
 
@@ -1207,6 +1206,7 @@ class ProjectChatService:
                 )
                 item.version += 1
                 self._queue_loop_item_change(db, item)
+                db.flush()
         if commit:
             self._commit(db)
         else:
@@ -2012,7 +2012,8 @@ class ProjectChatService:
             status_value=row.status,
             error=None if row.status == "completed" else error or content,
         )
-        self._advance_task_to_review(db, row)
+        if row.status == "completed":
+            self._advance_task_to_review(db, row)
         self._index_activity_change_requests(db, row)
         # DB-generated timestamps lose subsecond precision. Record the result
         # after its status transition so the activity preserves causal order.
@@ -2533,7 +2534,8 @@ class ProjectChatService:
         row.status = status_value
         row.message_type = "text"
         row.metadata_json = {**metadata, "run_status": status_value}
-        self._advance_task_to_review(db, row)
+        if row.status == "completed":
+            self._advance_task_to_review(db, row)
         self._record_activity_timestamp(row)
         logger.warning(
             "[ProjectChat] Reconciled streaming AI message from loop_item AI state: "
@@ -2704,6 +2706,21 @@ class ProjectChatService:
         task_id: str | None,
         required_role: BaseRole,
     ) -> LoopItem:
+        from app.services.loop_items.service import loop_item_service
+
+        def require_task_access(
+            task: LoopItem, project_access: CloudProjectAccess | None
+        ) -> CloudProjectAccess:
+            # Writes recheck membership after acquiring the Issue row lock.
+            access = (
+                item_access_from_project(db, task, user_id, project_access)
+                if required_role == BaseRole.Viewer
+                else None
+            )
+            return loop_item_service._require_item_access(
+                db, task, user_id, access=access
+            )
+
         task = None
         try:
             access = require_cloud_project_role(
@@ -2712,14 +2729,12 @@ class ProjectChatService:
         except HTTPException as cause:
             if cause.status_code != status.HTTP_404_NOT_FOUND or task_id is None:
                 raise
-            from app.services.loop_items.service import loop_item_service
-
             task = loop_item_service._get_item_row(
                 db, task_id, for_update=required_role != BaseRole.Viewer
             )
             if str(task.cloud_project_id) != str(project_id):
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "Project task not found")
-            access = loop_item_service._require_item_access(db, task, user_id)
+            access = require_task_access(task, None)
         project = access.project
         if task_id is None:
             if not has_permission(access.role, required_role):
@@ -2741,8 +2756,6 @@ class ProjectChatService:
                 )
             return project
         if task is None:
-            from app.services.loop_items.service import loop_item_service
-
             query = db.query(LoopItem).filter(
                 LoopItem.id == task_id,
                 LoopItem.cloud_project_id == project_id,
@@ -2754,7 +2767,7 @@ class ProjectChatService:
             task = query.first()
             if task is None:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "Project task not found")
-            access = loop_item_service._require_item_access(db, task, user_id)
+            access = require_task_access(task, access)
         if not has_permission(access.role, required_role):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Insufficient permission")
         return project
@@ -3152,13 +3165,9 @@ class ProjectChatService:
                 ),
                 "runtime_address": view.runtime_address if runtime_shared else None,
                 "trace_state": (
-                    "available"
-                    if runtime_shared and view.runtime_address is not None
-                    else (
-                        "restricted"
-                        if view.trace_ref is not None
-                        else "history-unavailable"
-                    )
+                    "restricted"
+                    if view.trace_ref is not None
+                    else "history-unavailable"
                 ),
             }
         )

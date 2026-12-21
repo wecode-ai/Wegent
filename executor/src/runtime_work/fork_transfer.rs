@@ -638,12 +638,19 @@ pub fn build_imported_runtime_handle(fork_package: &Value) -> ForkTransferResult
         .cloned()
         .unwrap_or_default();
 
-    if let Some(executor_session) = fork_package
+    runtime_handle.remove("lastShellRevisionTurnId");
+
+    if let Some(mut executor_session) = fork_package
         .get("executorSession")
         .or_else(|| fork_package.get("executor_session"))
         .filter(|value| value.is_object())
         .cloned()
     {
+        if let Some(session) = executor_session.as_object_mut() {
+            session.remove("runtimeTaskId");
+            session.remove("lastUserInput");
+            session.remove("journalProject");
+        }
         runtime_handle.insert("executorSession".to_owned(), executor_session.clone());
         let execution_request_key = if runtime_handle.contains_key("executionRequest") {
             Some("executionRequest")
@@ -659,6 +666,15 @@ pub fn build_imported_runtime_handle(fork_package: &Value) -> ForkTransferResult
             append_unique_inherited_session(execution_request, executor_session);
             execution_request.insert("new_session".to_owned(), Value::Bool(false));
         }
+    }
+
+    if let Some(binding) = runtime_handle
+        .get_mut("executorSession")
+        .and_then(Value::as_object_mut)
+    {
+        binding.remove("runtimeTaskId");
+        binding.remove("lastUserInput");
+        binding.remove("journalProject");
     }
 
     if let Some(messages) = fork_package

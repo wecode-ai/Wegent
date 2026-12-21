@@ -1,6 +1,6 @@
-import { revealCollaborationSidebarElement } from '../modules/collaboration-sidebar-navigation.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { openCollaborationCatalog } from '../modules/collaboration-sidebar-navigation.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   confirmProjectDraftDiscard,
@@ -24,7 +24,7 @@ const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const scoped = selector => `${CONTENT} ${selector}`
 const testId = name => scoped(`[data-testid="${name}"]`)
 
-export async function fillTemplateRoleBindings(control, count) {
+export async function fillTemplateRoleBindings(control, count, onOptions = undefined) {
   const customize = testId('template-customize-main')
   await control.command('waitFor', customize, { visible: true })
   if ((await control.command('getAttribute', customize, { value: 'aria-expanded' })) === 'false') {
@@ -35,13 +35,24 @@ export async function fillTemplateRoleBindings(control, count) {
   await control.command('waitFor', `${coordinator}[aria-expanded="true"]`, { visible: true })
   const listId = await control.command('getAttribute', coordinator, { value: 'aria-controls' })
   assert.ok(listId, 'The coordinator selector must identify its open listbox')
-  // This scenario covers an explicit human coordinator; lifecycle coverage uses the agent default.
-  const humanOption = `[id=${JSON.stringify(listId)}] [role="option"][data-value^="human:"]`
-  await control.command('waitFor', humanOption, { visible: true })
-  await control.command('clickWhenEnabled', humanOption, { visible: true })
+  // Resolve the embedded lead from its own listbox before binding assistants.
+  const leaderOption = `[id=${JSON.stringify(listId)}] [role="option"][data-value="agent:template-agent:main-role-0"]`
+  await control.command('waitFor', leaderOption, { visible: true })
+  await onOptions?.()
+  await control.command('clickWhenEnabled', leaderOption, { visible: true })
   for (let index = 1; index < count; index++) {
-    await control.command('select', testId(`template-role-main-role-${index}`), {
-      value: `agent:template-agent:main-role-${index}`,
+    const target = testId(`template-role-main-role-${index}`)
+    const value = `agent:template-agent:main-role-${index}`
+    if (index === 1 && onOptions) {
+      await control.command('waitFor', target + '[data-value=""]', {
+        visible: true,
+        timeoutMs: 5000,
+      })
+    }
+    await control.command('select', target, { value })
+    await control.command('waitFor', target + '[data-value="' + value + '"]', {
+      visible: true,
+      timeoutMs: 5000,
     })
   }
 }
@@ -52,7 +63,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
   let consumerToken
   let accountTemplate
   const projectName = `模板协作验收-${process.pid}`
-  const savedName = `团队标准流程-${process.pid}`
+  const savedName = `智能体标准流程-${process.pid}`
   const request = async (path, method = 'GET', values, token = cloud.authToken, expected) => {
     const response = await fetch(`${cloud.backendUrl}${path}`, {
       method,
@@ -66,7 +77,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
     return text ? JSON.parse(text) : null
   }
   const capture = (control, name) =>
-    captureScreenshot(control, `collaboration-templates-${name}.png`, CONTENT)
+    captureScreenshot(control, `collaboration-templates-${name}.png`)
   const click = (control, name) => control.command('click', testId(name))
   const wait = (control, name, text, timeoutMs = uiTimeoutMs) =>
     control.command('waitFor', testId(name), { text, timeoutMs })
@@ -97,7 +108,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
     })
   }
 
-  const verifyDeferredCreationRule = async control => {
+  const verifyDeferredCreationRule = async (control, step) => {
     await click(control, 'collaboration-project-settings-automatic-processing')
     const enabled = scoped('[data-testid^="automatic-processing-enabled-"][aria-checked="true"]')
     await control.command(
@@ -110,6 +121,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       0,
       'Templates with deferred native Agent configuration must keep automatic execution disabled'
     )
+    await capture(control, step + '-automatic-processing-disabled')
     await click(control, 'collaboration-project-settings-sharing')
   }
 
@@ -318,8 +330,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await wait(control, 'collaboration-platform-root')
       await expandCollaborationSpaces(control, CONTENT)
-      await revealCollaborationSidebarElement(control, testId('collaboration-primary-templates'))
-      await click(control, 'collaboration-primary-templates')
+      await openCollaborationCatalog(control, 'templates')
       await click(control, 'template-tab-available')
       await wait(
         control,
@@ -328,6 +339,8 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       )
       await capture(control, '00-account-available')
       await click(control, `template-details-${accountTemplate.id}`)
+      await wait(control, 'collaboration-template-preview')
+      await capture(control, '00-account-preview')
       // Singleton workspace routing requires the independently loaded local catalog.
       await wait(control, 'collaboration-workspace-wework-local-workspace')
       await openTemplateProject(control, accountTemplate.document.spec.displayName)
@@ -365,6 +378,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         'A self-contained template must be ready without selecting existing Agents'
       )
       await openProjectTemplateConfiguration(control, CONTENT)
+      await capture(control, '02-create')
       await click(control, 'template-customize-main')
       await control.command('select', testId('template-role-main-role-1'), { value: '' })
       await control.command('waitFor', testId('collaboration-project-name-input'), {
@@ -381,11 +395,20 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         1,
         'Unbound roles did not block template configuration'
       )
-      await fillTemplateRoleBindings(control, 6)
+      await capture(control, '02-roles')
+      await fillTemplateRoleBindings(control, 6, () => capture(control, '02-role-options'))
+      await capture(control, '02-roles-configured')
       await confirmProjectTemplateConfiguration(control, CONTENT)
       await control.command('fill', testId('collaboration-project-name-input'), {
         value: projectName,
       })
+      // Exercise deferred setup explicitly. The current device is preselected by default.
+      await click(control, 'template-environment-selection-toggle')
+      const device = scoped('[data-testid^="template-authorize-environment-"][aria-checked="true"]')
+      await control.command('waitFor', device, { timeoutMs: uiTimeoutMs })
+      await control.command('click', device)
+      await control.command('waitFor', device, { visible: false, timeoutMs: uiTimeoutMs })
+      await click(control, 'template-environment-selection-toggle')
       await capture(control, '03-create-bindings')
       await control.command('clickWhenEnabled', testId('collaboration-project-create-confirm'), {
         timeoutMs: uiTimeoutMs,
@@ -393,7 +416,21 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       // Creation configures template resources before onCreated closes the form.
       await waitForProjectCreateClosed(control, CONTENT, workbenchReadyTimeoutMs)
       await wait(control, 'cloud-project-header-title', projectName, workbenchReadyTimeoutMs)
+      await capture(control, '03-project-board')
       await selectCollaborationProjectView(control, CONTENT, 'manage', uiTimeoutMs)
+      await click(control, 'collaboration-project-settings-members')
+      const row = scoped('[data-testid^="project-agent-row-"]')
+      const root = row + '[data-depth="0"]'
+      await control.command('waitFor', root, { text: '项目负责人', timeoutMs: uiTimeoutMs })
+      assert.equal(Number(await control.command('getElementCount', root)), 1)
+      const rootId = (await control.command('getAttribute', root, { value: 'data-testid' })).slice(
+        'project-agent-row-'.length
+      )
+      assert.equal(
+        Number(await control.command('getElementCount', row + '[data-leader-id="' + rootId + '"]')),
+        5
+      )
+      await capture(control, '03-project-members')
       await click(control, 'collaboration-project-settings-sharing')
       await wait(control, 'project-template-settings')
       await capture(control, '04-sharing-settings')
@@ -401,6 +438,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       // Saving first snapshots the project asynchronously before mounting the dialog.
       await wait(control, 'template-save-name')
       await control.command('fill', testId('template-save-name'), { value: savedName })
+      await capture(control, '04-name')
       await click(control, 'template-save-confirm')
       await wait(control, 'collaboration-template-dialog', '已保存到我的模板')
       await capture(control, '05-saved')
@@ -411,44 +449,71 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       assert.equal(savedDefinition.document.spec.resources.collaboration.groups.length, 1)
       await click(control, 'template-publish')
       await wait(control, 'collaboration-template-dialog', '其他人可以')
+      await wait(control, 'collaboration-template-dialog', savedName)
       await capture(control, '06-publish-confirm')
       await click(control, 'template-publish')
       await wait(control, 'collaboration-template-dialog', '模板已发布')
       await capture(control, '07-published')
       await click(control, 'template-save-close')
-      await verifyDeferredCreationRule(control)
+      await verifyDeferredCreationRule(control, '07')
       await control.command('clickWhenEnabled', testId('project-template-import'), {
         timeoutMs: uiTimeoutMs,
       })
+      await capture(control, '07-select-template')
       await click(control, 'template-details-research-analysis')
+      await wait(control, 'collaboration-template-preview')
+      await capture(control, '07-research-preview')
       await click(control, 'template-use')
       await fillTemplateRoleBindings(control, 3)
       await capture(control, '08-import-bindings')
       await applyBindings(control)
-      await click(control, 'collaboration-project-settings-groups')
-      await wait(control, 'collaboration-project-groups-page', '调研分析小组')
-      await wait(control, 'collaboration-project-groups-page', '产品全流程小组')
-      await capture(control, '09-imported-groups')
+      const verifyTree = async (leader, assistant) => {
+        await click(control, 'collaboration-project-settings-members')
+        await control.command('waitFor', root, {
+          text: '项目负责人',
+          timeoutMs: uiTimeoutMs,
+        })
+        assert.equal(Number(await control.command('getElementCount', root)), 1)
+        const child = row + '[data-depth="1"][data-leader-id="' + rootId + '"]'
+        await control.command('waitFor', child, {
+          text: leader,
+          timeoutMs: uiTimeoutMs,
+        })
+        const leaderId = (
+          await control.command('getAttribute', child, { text: leader, value: 'data-testid' })
+        ).slice('project-agent-row-'.length)
+        await control.command(
+          'waitFor',
+          row + '[data-depth="2"][data-leader-id="' + leaderId + '"]',
+          {
+            text: assistant,
+            timeoutMs: uiTimeoutMs,
+          }
+        )
+      }
+      await verifyTree('协调负责人', '分析核验')
+      await capture(control, '09-imported-assistants')
+      await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)
       await reloadMainWindow(control, 'Template-created project did not reload')
       await wait(control, 'cloud-project-header-title', projectName, workbenchReadyTimeoutMs)
       await selectCollaborationProjectView(control, CONTENT, 'manage', uiTimeoutMs)
-      await click(control, 'collaboration-project-settings-groups')
-      await wait(control, 'collaboration-project-groups-page', '调研分析小组')
+      await verifyTree('协调负责人', '分析核验')
       await capture(control, '10-persisted')
-      await verifyDeferredCreationRule(control)
-      await click(control, 'collaboration-project-settings-groups')
-      await click(control, 'collaboration-group-open-create')
-      await click(control, 'group-template-create')
+      await verifyDeferredCreationRule(control, '10')
+      await click(control, 'project-template-import')
+      await capture(control, '10-select-template')
       await click(control, 'template-details-content-creation')
+      await wait(control, 'collaboration-template-preview')
+      await capture(control, '10-content-preview')
       await click(control, 'template-use')
       await fillTemplateRoleBindings(control, 3)
+      await control.command('fill', testId('template-group-name-main'), { value: '内容负责人' })
+      await capture(control, '11-leader-name')
       await applyBindings(control)
-      await wait(control, 'collaboration-group-detail-name')
-      assert.equal(
-        await control.command('getValue', testId('collaboration-group-detail-name')),
-        '内容创作小组'
-      )
-      await capture(control, '11-group-created-from-template')
+      await verifyTree('内容负责人', '内容审校')
+      await capture(control, '11-leader-created-from-template')
+      await control.command('scrollIntoViewAsUser', row, { text: '内容审校' })
+      await capture(control, '11-last-member')
       await verifyTemplateDeletion(control, { request, captureScreenshot })
     },
   }

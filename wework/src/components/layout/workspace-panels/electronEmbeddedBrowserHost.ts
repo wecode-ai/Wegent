@@ -2,6 +2,7 @@ type ElectronWebviewElement = HTMLElement
 
 interface HostedElectronWebviewClaim {
   active: boolean
+  contentHidden: boolean
   bounds: ElectronEmbeddedBrowserBounds | null
   viewportBounds: ElectronEmbeddedBrowserBounds | null
   interactionBlocked: boolean
@@ -270,7 +271,7 @@ function applyClaim(host: HostedElectronWebview, claim: HostedElectronWebviewCla
       })
     }
   }
-  const visible = claim.active && claim.bounds !== null
+  const visible = claim.active && !claim.contentHidden && claim.bounds !== null
   setHostVisibility(host, visible, claim.interactionBlocked)
 }
 
@@ -320,6 +321,7 @@ function assignOwner(host: HostedElectronWebview, owner: symbol): void {
   } else {
     host.claims.push({
       active: false,
+      contentHidden: false,
       bounds: null,
       viewportBounds: null,
       interactionBlocked: true,
@@ -426,11 +428,13 @@ export function syncElectronEmbeddedBrowserView(
   host: HostedElectronWebview,
   owner: symbol,
   active: boolean,
-  interactionBlocked: boolean
+  interactionBlocked: boolean,
+  contentHidden = false
 ): void {
   const claim = claimForOwner(host, owner)
   if (!claim) return
   claim.active = active
+  claim.contentHidden = contentHidden
   claim.interactionBlocked = interactionBlocked
   if (host.owner === owner) applyClaim(host, claim)
 }

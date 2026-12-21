@@ -2,6 +2,7 @@
 import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
+import { browserMarkdownServices } from '../markdown/MarkdownServices'
 import { WindowedMarkdownChunk } from "../markdown/WindowedMarkdownChunk";
 import {
   createMarkdownWindowingScope,
@@ -22,6 +23,8 @@ import { TaskIssueShareExcerpts } from "../platform/TaskIssueShareExcerpts";
 import { SelectionActionsPopover } from "./SelectionActionsPopover";
 import { AssistantErrorCard } from "./AssistantErrorCard";
 import { GitAccountConfigurationProvider } from "../controls/GitAccountConfiguration";
+import { projectRuntimePaneTranscript } from "@wegent/chat-core/runtime-transcript-page";
+import { AssistantMessage } from "./AssistantMessage";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -74,6 +77,82 @@ const summary: TurnFileChangesSummary = {
 };
 
 describe("shared conversation cards without Electron", () => {
+  it("renders an external assistant message as a standalone assistant bubble", () => {
+    const transcript = projectRuntimePaneTranscript({
+      runtime: "codex",
+      workspacePath: "/workspace",
+      messages: [],
+      turns: [],
+      runtimeTurns: [
+        {
+          id: "assistant-turn:meeting-1",
+          status: "done",
+          source: {
+            source: "assistant_message",
+            provider: "meeting",
+            title: "Weekly sync",
+            url: "https://meeting.example/minute/1",
+          },
+          items: [
+            {
+              id: "assistant-message:meeting-1",
+              type: "assistant_text",
+              content: "Meeting notes are ready",
+              createdAt: "2026-12-09T01:00:01.500Z",
+            },
+          ],
+        },
+      ],
+    });
+    render(
+      <AssistantMessage
+        imageServices={{} as never}
+        devices={[]}
+        message={transcript.messages[0]}
+      />,
+    );
+    expect(element("assistant-message-content").textContent).toContain(
+      "Meeting notes are ready",
+    );
+  });
+  it.each([undefined, "team_tool_permissions_conflict"])(
+    "shows team configuration guidance for a tool permission conflict (%s)",
+    (code) => {
+      render(
+        <AssistantErrorCard
+          error="Codex native subagents cannot isolate distinct Bot tool grants (member: reviewer-2, field: mcp_servers)"
+          errorInfo={code ? { code } : undefined}
+          message={{
+            id: "team-error",
+            role: "assistant",
+            content: "",
+            status: "failed",
+          }}
+          onRetry={vi.fn()}
+          onSwitchModel={vi.fn()}
+        />,
+      );
+      expect(element("assistant-error-title").textContent).toBe(
+        "Team tool permissions cannot be isolated",
+      );
+      expect(element("assistant-error-description").textContent).toContain(
+        "Review the members’ tool settings",
+      );
+      expect(
+        container.querySelector(
+          '[data-testid="assistant-error-switch-model-retry"]',
+        ),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-testid="assistant-error-retry"]'),
+      ).toBeNull();
+      act(() => element("assistant-error-details-toggle").click());
+      expect(element("assistant-error-details").textContent).toContain(
+        "reviewer-2",
+      );
+    },
+  );
+
   it("opens the correct Git account from the error card and preserves retry", async () => {
     const openUrl = vi.fn();
     const retry = vi.fn();
@@ -391,6 +470,35 @@ describe("shared conversation cards without Electron", () => {
     }
   });
 
+  it('copies the live range across messages without claiming editor or cleared selections', () => {
+    container.innerHTML = '<article>first</article><article>second</article><textarea></textarea>'
+    const [first, second] = container.querySelectorAll('article')
+    const selection = document.getSelection()!
+    const state = createMessageTextSelectionState('conversation', false, true)
+    const detach = state.attach(container)
+    document.addEventListener('copy', state.copy)
+    const setData = vi.fn()
+    function copy(target: EventTarget) {
+      const event = new Event('copy', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'clipboardData', { value: { setData } })
+      target.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    try {
+      selection.setBaseAndExtent(first.firstChild!, 3, second.firstChild!, 3)
+      expect(copy(document)).toBe(true)
+      expect(setData).toHaveBeenCalledWith('text/plain', selection.toString())
+      expect(copy(container.querySelector('textarea')!)).toBe(false)
+      selection.removeAllRanges()
+      expect(copy(document)).toBe(false)
+      expect(setData).toHaveBeenCalledOnce()
+    } finally {
+      document.removeEventListener('copy', state.copy)
+      selection.removeAllRanges()
+      detach()
+    }
+  })
+
   it("extracts code selection without code toolbar text or embedded theme CSS", () => {
     container.innerHTML = '<article data-message-id="code-source"><div data-message-selectable-text><p>The path is:</p><div data-testid="markdown-code-block"><div><span data-testid="markdown-code-block-language">plaintext</span><button>Copy code</button></div><style data-pierre-code-theme>.pierre-code-block { color: red }</style><pre><code><span>/Users</span><span>/axb/work</span></code></pre></div></div></article>';
     const code = container.querySelector('code')!;
@@ -635,17 +743,32 @@ describe("shared conversation cards without Electron", () => {
     expect(element("task-issue-share-whole-message").getAttribute("aria-pressed")).toBe("false");
   });
 
-  it("keeps selection actions themed, localized and bound to real callbacks", () => {
+  it("keeps selection actions themed, localized and bound to real callbacks", async () => {
+    const copy = vi
+      .spyOn(browserMarkdownServices, 'copyText')
+      .mockRejectedValueOnce(new Error('denied'))
+      .mockResolvedValueOnce(undefined)
     const add = vi.fn();
     const share = vi.fn();
     render(
       <SelectionActionsPopover
         position={{ left: 50, top: 80 }}
+        selectedText={'  selected\ntext'}
         onAddToConversation={add}
         onShareAsIssue={share}
       />,
     );
     const popup = element("message-selection-actions");
+    try {
+      const button = element('copy-selection-button')
+      await act(async () => button.click())
+      expect(button.textContent).toContain('Copy failed')
+      await act(async () => button.click())
+      expect(copy).toHaveBeenCalledWith('  selected\ntext')
+      expect(button.textContent).toBe('Copied')
+    } finally {
+      copy.mockRestore()
+    }
     expect(popup.dataset.theme).toBe("dark");
     expect(popup.style.left).toBe("50px");
     expect(container.contains(popup)).toBe(false);
@@ -660,3 +783,35 @@ describe("shared conversation cards without Electron", () => {
     expect(popup.textContent).toContain("Add to conversation");
   });
 });
+
+it.each([undefined, "assistant_message"])(
+  "renders notification line breaks for source=%s",
+  (source) => {
+    render(
+      <AssistantMessage
+        message={{
+          id: "notification",
+          role: "assistant",
+          status: "done",
+          createdAt: "",
+          source: source ? { source } : undefined,
+          content:
+            "会议纪要\n负责人：小林\n[查看细节](https://example.com/minutes)",
+        }}
+        devices={[]}
+        imageServices={{
+          identity: (attachment) => attachment.filename,
+          load: vi.fn(),
+          download: vi.fn(),
+        }}
+      />,
+    );
+    const body = container.querySelector(
+      '[data-testid="assistant-message-content"]',
+    )!;
+    expect(body.querySelectorAll("br")).toHaveLength(source ? 2 : 0);
+    expect(body.querySelector("a")?.getAttribute("href")).toBe(
+      "https://example.com/minutes",
+    );
+  },
+);

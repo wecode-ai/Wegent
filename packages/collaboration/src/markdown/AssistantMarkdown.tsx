@@ -82,11 +82,17 @@ const plainRemarkPlugins = [remarkPlainProse]
 const plainRehypePlugins: NonNullable<StreamdownProps['rehypePlugins']> = []
 
 const AssistantMarkdownBlock = memo(function AssistantMarkdownBlock(props: BlockProps) {
-  // The plain AST has only text, paragraphs, and unordered list elements.
+  // Plain prose cannot contain URLs. Omit the transform so Streamdown skips
+  // walking the entire list for links on every append.
   // Use the same Block and element components so streaming preserves row identity.
   const sourceLineAnchors = useContext(MarkdownSourceLinesContext)
   return !sourceLineAnchors && isPlainMarkdownProse(props.content) ? (
-    <Block {...props} remarkPlugins={plainRemarkPlugins} rehypePlugins={plainRehypePlugins} />
+    <Block
+      {...props}
+      remarkPlugins={plainRemarkPlugins}
+      rehypePlugins={plainRehypePlugins}
+      urlTransform={undefined}
+    />
   ) : (
     <Block {...props} />
   )
@@ -112,6 +118,7 @@ export interface AssistantMarkdownProps {
   variant?: 'default' | 'document' | 'process' | 'user'
   sourceLineAnchors?: boolean
   renderLink?: (href: string, text: string, children?: ReactNode) => ReactNode
+  extraRemarkPlugins?: NonNullable<StreamdownProps['remarkPlugins']>
   onOpenFile?: (path: string, options?: MarkdownFileOpenOptions) => void
   renderVisualization?: (part: { file: string; mode?: 'wide'; title?: string }) => ReactNode
 }
@@ -182,6 +189,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
   onOpenFile,
   renderVisualization: renderVisualizationOverride,
   renderLink,
+  extraRemarkPlugins,
 }: AssistantMarkdownProps) {
   const services = useMarkdownServices()
   const renderVisualization = renderVisualizationOverride ?? services.renderVisualization
@@ -216,10 +224,11 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
     ]
     if (variant !== 'user')
       plugins.push([remarkAssistantAnnotations, { isStreaming: annotationsStreaming }])
+    if (extraRemarkPlugins?.length) plugins.push(...extraRemarkPlugins)
     if (preserveLineBreaks) plugins.push(remarkBreaks)
     if (streamdownMode === 'static' && !sourceLineAnchors) plugins.push(remarkPlainProse)
     return plugins
-  }, [variant, annotationsStreaming, preserveLineBreaks, sourceLineAnchors, streamdownMode])
+  }, [variant, annotationsStreaming, extraRemarkPlugins, preserveLineBreaks, sourceLineAnchors, streamdownMode])
   const windowMarkdown = Boolean(services.windowMarkdown) && variant === 'default'
   const [hasStreamed, setHasStreamed] = useState(isStreaming)
   if (isStreaming && !hasStreamed) setHasStreamed(true)
@@ -603,7 +612,8 @@ function areAssistantMarkdownPropsEqual(
     previous.renderVisualization === next.renderVisualization &&
     previous.variant === next.variant &&
     previous.onOpenFile === next.onOpenFile &&
-    previous.renderLink === next.renderLink
+    previous.renderLink === next.renderLink &&
+    previous.extraRemarkPlugins === next.extraRemarkPlugins
   )
 }
 

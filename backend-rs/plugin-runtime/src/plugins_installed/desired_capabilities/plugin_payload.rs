@@ -127,13 +127,28 @@ fn base_payload(
 }
 
 impl PreparedPluginPayload {
+    /// The rendered `cloud_plugin_id`, when the source accepted one.
+    pub(super) fn cloud_plugin_id(&self) -> Option<i64> {
+        self.payload.get("cloud_plugin_id").and_then(Value::as_i64)
+    }
+
+    /// `payload["personal_source_owner"] = True` after the ownership read.
+    pub(super) fn mark_personal_source_owner(&mut self) {
+        self.payload
+            .insert("personal_source_owner".to_string(), Value::Bool(true));
+    }
+
     pub(super) fn release_id(&self) -> Option<i64> {
         self.release_id
     }
 
-    pub(super) fn render(
+    pub(super) fn render(self, release: Option<&PluginReleaseRow>) -> Result<Value, BuildError> {
+        self.render_at(release, None)
+    }
+    pub(super) fn render_at(
         mut self,
         release: Option<&PluginReleaseRow>,
+        issued: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<Value, BuildError> {
         if !self.has_package {
             return Ok(Value::Object(self.payload));
@@ -148,14 +163,14 @@ impl PreparedPluginPayload {
                     "checksum".into(),
                     Value::String(format!("sha256:{}", release.sha256)),
                 );
-                if let Some(components) = release
-                    .scan_report_json
-                    .0
-                    .to_value()
-                    .get("components")
-                    .filter(|value| json_truthy(value))
-                {
-                    self.payload.insert("components".into(), components.clone());
+                // Historical scan reports omitted accountAuth; the release
+                // manifest stays the auth source of truth.
+                let components = super::super::auto_update::components_with_manifest_account_auth(
+                    &release.scan_report_json.0.to_value(),
+                    &release.manifest_json.0.to_value(),
+                );
+                if json_truthy(&components) {
+                    self.payload.insert("components".into(), components);
                 }
             }
             let (download_path, expires_at) = if self.local_http {
@@ -164,7 +179,10 @@ impl PreparedPluginPayload {
                     String::new(),
                 )
             } else {
-                presign_download(&release.storage_key)?
+                presign_download(
+                    &release.storage_key,
+                    issued.unwrap_or_else(chrono::Utc::now),
+                )?
             };
             self.payload
                 .insert("download_path".into(), Value::String(download_path));

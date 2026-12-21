@@ -45,6 +45,34 @@ function processGroupAlive(processGroupId) {
   }
 }
 
+function createTermResistantProcessGroup() {
+  const shellCommand =
+    'trap \'printf "sigterm\\n"\' TERM; printf "ready\\n"; while :; do sleep 60 & wait $!; done'
+  const leaderScript = [
+    "const { spawn } = require('node:child_process')",
+    'const child = spawn("sh", ["-c", ' +
+      JSON.stringify(shellCommand) +
+      '], { stdio: ["ignore", "inherit", "ignore"] })',
+    'child.unref()',
+  ].join('\n')
+  const child = spawn(process.execPath, ['-e', leaderScript], {
+    detached: true,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  })
+  let output = ''
+  child.stdout.setEncoding('utf8')
+  child.stdout.on('data', chunk => {
+    output += chunk
+  })
+  return {
+    child,
+    // The descendant keeps stdout open after its leader exits.
+    hasExited: () => child.exitCode !== null || child.signalCode !== null,
+    isReady: () => output.includes('ready\n'),
+    receivedSigterm: () => output.includes('sigterm\n'),
+  }
+}
+
 test('consumes each checkpoint progress marker only once across chunks', () => {
   const first = consumeCheckpointProgress('', '[desktop-e2e] checkpoint pro')
   assert.deepEqual(first, {
@@ -104,29 +132,17 @@ test(
   'keeps the kill fallback until the whole POSIX process group exits',
   { skip: process.platform === 'win32' },
   async () => {
-    const shellCommand = 'trap "" TERM; sleep 60'
-    const leaderScript = [
-      "const { spawn } = require('node:child_process')",
-      'const child = spawn("sh", ["-c", ' +
-        JSON.stringify(shellCommand) +
-        '], { stdio: "ignore" })',
-      'child.unref()',
-    ].join('\n')
-    const child = spawn(process.execPath, ['-e', leaderScript], {
-      detached: true,
-      stdio: ['ignore', 'ignore', 'ignore'],
-    })
+    const fixture = createTermResistantProcessGroup()
+    const { child } = fixture
     assert.ok(Number.isInteger(child.pid), 'The checkpoint test process must own a process group')
 
     try {
-      await waitFor(() => processGroupAlive(child.pid), 'The process group did not start')
-      await new Promise((resolve, reject) => {
-        child.once('error', reject)
-        child.once('close', resolve)
-      })
+      await waitFor(fixture.isReady, 'The descendant did not install its SIGTERM handler')
+      await waitFor(fixture.hasExited, 'The process group leader did not exit')
+      assert.equal(child.exitCode, 0, 'The process group leader must exit normally')
       assert.ok(processGroupAlive(child.pid), 'The descendant must outlive its leader')
       process.kill(-child.pid, 'SIGTERM')
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await waitFor(fixture.receivedSigterm, 'The descendant did not acknowledge SIGTERM')
       assert.ok(
         processGroupAlive(child.pid),
         'The descendant must survive SIGTERM to exercise SIGKILL'
@@ -139,6 +155,7 @@ test(
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
       if (processGroupAlive(child.pid)) process.kill(-child.pid, 'SIGKILL')
+      child.stdout.destroy()
     }
   }
 )
@@ -147,23 +164,16 @@ test(
   'stopProcessGroup waits for a SIGTERM-resistant descendant',
   { skip: process.platform === 'win32' },
   async () => {
-    const shellCommand = 'trap "" TERM; sleep 60'
-    const leaderScript = [
-      "const { spawn } = require('node:child_process')",
-      'const child = spawn("sh", ["-c", ' +
-        JSON.stringify(shellCommand) +
-        '], { stdio: "ignore" })',
-      'child.unref()',
-    ].join('\n')
-    const child = spawn(process.execPath, ['-e', leaderScript], {
-      detached: true,
-      stdio: ['ignore', 'ignore', 'ignore'],
-    })
+    const fixture = createTermResistantProcessGroup()
+    const { child } = fixture
     assert.ok(Number.isInteger(child.pid), 'The checkpoint test process must own a process group')
 
     try {
-      await waitFor(() => processGroupAlive(child.pid), 'The process group did not start')
+      await waitFor(fixture.isReady, 'The descendant did not install its SIGTERM handler')
+      await waitFor(fixture.hasExited, 'The process group leader did not exit')
+      assert.equal(child.exitCode, 0, 'The process group leader must exit normally')
       await stopProcessGroup(child)
+      await waitFor(fixture.receivedSigterm, 'The descendant did not acknowledge SIGTERM')
       await waitFor(
         () => !processGroupAlive(child.pid),
         'The group cleanup did not stop the descendant'
@@ -171,6 +181,7 @@ test(
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
       if (processGroupAlive(child.pid)) process.kill(-child.pid, 'SIGKILL')
+      child.stdout.destroy()
     }
   }
 )

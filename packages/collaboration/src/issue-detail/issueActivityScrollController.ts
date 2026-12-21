@@ -10,9 +10,24 @@ export interface IssueActivityScrollOptions {
   readRequestKey?: string | null
   visibilityRevision?: string | number | null
   onReadSequence?(sequence: number): Promise<void> | void
-  linear?: boolean
-  compact?: boolean
   cardTestIdPrefix: string
+}
+
+export function scrollActivityToLatest(
+  list: HTMLElement | null,
+  viewport = findTaskCommentScrollContainer(list),
+  behavior: ScrollBehavior = 'auto'
+) {
+  if (!list) return
+  const newestFirst = list.dataset.newestFirst === 'true'
+  if (newestFirst && list !== viewport) {
+    list.scrollIntoView({ block: 'start', behavior })
+    return
+  }
+  if (!viewport) return
+  const top = newestFirst ? 0 : viewport.scrollHeight
+  if (typeof viewport.scrollTo === 'function') viewport.scrollTo({ top, behavior })
+  else viewport.scrollTop = top
 }
 
 /** The activity list DOM owns its read cursor, initial landing and explicit reply follow. */
@@ -25,12 +40,11 @@ export function createIssueActivityScrollController() {
   let followRequested = false
   let initializeRequested = false
   let readState: VisibleReadState = { sequence: 0, pending: new Set() }
-  const scroller = () => resolveTaskCommentScrollContainer(node, input?.linear ?? true)
+  let viewport: HTMLElement | null = null
   const revealCardBottom = (cardId: string, behavior: ScrollBehavior = 'auto') => {
     const card = node?.querySelector<HTMLElement>(
       `[data-testid="${input?.cardTestIdPrefix}${cardId}"]`
     )
-    const viewport = scroller()
     if (!card || !viewport) return
     const bounds = viewport.getBoundingClientRect()
     const rect = card.getBoundingClientRect()
@@ -40,13 +54,8 @@ export function createIssueActivityScrollController() {
         behavior,
       })
   }
-  const scrollTaskCommentsToBottom = (behavior: ScrollBehavior = 'auto') => {
-    const viewport = scroller()
-    if (!viewport) return
-    if (typeof viewport.scrollTo === 'function')
-      viewport.scrollTo({ top: viewport.scrollHeight, behavior })
-    else viewport.scrollTop = viewport.scrollHeight
-  }
+  const scrollToLatestActivity = (behavior: ScrollBehavior = 'auto') =>
+    scrollActivityToLatest(node, viewport, behavior)
   const followSubmittedCard = () => {
     if (!input || !followCard) return
     revealCardBottom(followCard)
@@ -73,33 +82,38 @@ export function createIssueActivityScrollController() {
     if (frame) return
     frame = requestAnimationFrame(() => {
       frame = 0
-      const viewport = scroller()
       if (!node || !input || !viewport) return
       const initialize = initializeRequested
       const follow = followRequested
       initializeRequested = false
       followRequested = false
       if (initialize && input.issueId && !input.loading && initializedIssue !== input.issueId) {
-        const activities = Array.from(
-          viewport.querySelectorAll<HTMLElement>(
-            '[data-activity-sequence], [data-activity-collapsed-first-sequence]'
-          )
-        )
-        if (activities.length) {
+        // Embedded discussions share the Issue viewport. Only explicit navigation should move it.
+        if (viewport !== node || node.dataset.newestFirst === 'true')
           initializedIssue = input.issueId
-          const firstUnread = activities.find(element =>
-            element.dataset.activityCollapsedFirstSequence !== undefined
-              ? Number(element.dataset.activityCollapsedLastSequence) > readState.sequence
-              : activitySequence(element) > readState.sequence
+        else {
+          const activities = Array.from(
+            node.querySelectorAll<HTMLElement>(
+              '[data-activity-sequence], [data-activity-collapsed-first-sequence]'
+            )
           )
-          if (firstUnread)
-            viewport.scrollTop +=
-              firstUnread.getBoundingClientRect().top - viewport.getBoundingClientRect().top
-          else scrollTaskCommentsToBottom()
+          if (activities.length) {
+            initializedIssue = input.issueId
+            const firstUnread = activities.find(element =>
+              element.dataset.activityCollapsedFirstSequence !== undefined
+                ? Number(element.dataset.activityCollapsedLastSequence) > readState.sequence
+                : activitySequence(element) > readState.sequence
+            )
+            if (firstUnread)
+              viewport.scrollTop +=
+                firstUnread.getBoundingClientRect().top - viewport.getBoundingClientRect().top
+            else scrollToLatestActivity()
+          }
         }
       }
       if (!input.loading)
         markVisibleActivitiesRead(
+          node,
           viewport,
           readState,
           input.onReadSequence,
@@ -128,6 +142,7 @@ export function createIssueActivityScrollController() {
           pending: new Set(),
         }
       }
+      viewport = findTaskCommentScrollContainer(list) ?? list
       node = list
       input = next
       if (!next.loading && readState.baseline === undefined)
@@ -144,6 +159,7 @@ export function createIssueActivityScrollController() {
       return () => {
         if (node !== list || input !== next) return
         node = null
+        viewport = null
         cancelAnimationFrame(frame)
         frame = 0
         initializeRequested = false
@@ -151,8 +167,7 @@ export function createIssueActivityScrollController() {
       }
     },
     onScroll(event: Event) {
-      const viewport = scroller()
-      if (!viewport || event.target !== viewport || !input) return
+      if (!viewport || !input || (event.target !== viewport && event.target !== node)) return
       if (followCard) {
         const card = node?.querySelector<HTMLElement>(
           `[data-testid="${input.cardTestIdPrefix}${followCard}"]`
@@ -168,8 +183,11 @@ export function createIssueActivityScrollController() {
     followCard(rootId: string) {
       followCard = rootId
     },
+    checkVisibleRead() {
+      schedule(false, false)
+    },
     revealCardBottom,
-    scrollTaskCommentsToBottom,
+    scrollToLatestActivity,
   }
 }
 
@@ -212,10 +230,12 @@ interface VisibleReadState {
   sequence: number
   revision?: number
   requestKey?: string | null
+  seen?: { revision?: number; sequences: Set<number> }
   pending: Set<string>
 }
 
 function markVisibleActivitiesRead(
+  list: HTMLElement,
   scroller: HTMLElement,
   state: VisibleReadState,
   onReadSequence?: (sequence: number) => Promise<void> | void,
@@ -224,25 +244,46 @@ function markVisibleActivitiesRead(
 ): void {
   if (!onReadSequence) return
   const viewport = scroller.getBoundingClientRect()
+  const unreadContent = unreadRevision !== undefined && unreadRevision > (state.revision ?? -1)
   let visible = false
-  const sequence = activityElements(scroller).reduce((latest, element) => {
+  // A cumulative read cursor must not skip older unseen cards in a sortable feed.
+  if (
+    list.dataset.newestFirst !== undefined &&
+    (!state.seen || state.seen.revision !== unreadRevision)
+  ) {
+    state.seen = { revision: unreadRevision, sequences: new Set() }
+  }
+  const seen = state.seen?.sequences
+  let firstUnseen = Infinity
+  let sequence = 0
+  for (const element of activityElements(list)) {
+    const value = activitySequence(element)
+    if (value <= state.sequence) {
+      if (seen?.size) seen.delete(value)
+      if (!unreadContent) continue
+    } else if (seen?.has(value)) {
+      sequence = Math.max(sequence, value)
+      continue
+    }
     const rect = element.getBoundingClientRect()
     if (rect.height > 0 && rect.bottom > viewport.top && rect.top < viewport.bottom) {
       visible = true
-      return Math.max(latest, activitySequence(element))
+      sequence = Math.max(sequence, value)
+      if (value > state.sequence) seen?.add(value)
+    } else if (seen && value > state.sequence) {
+      firstUnseen = Math.min(firstUnseen, value)
     }
-    return latest
-  }, 0)
+  }
+  if (firstUnseen < sequence) return
   // A content acknowledgement also consumes notifications. Keep it pending while
   // unread messages remain hidden in a folded middle, even if the tail is visible.
-  for (const element of scroller.querySelectorAll<HTMLElement>(
+  for (const element of list.querySelectorAll<HTMLElement>(
     '[data-activity-collapsed-first-sequence]'
   )) {
     const first = Number(element.dataset.activityCollapsedFirstSequence)
     const last = Number(element.dataset.activityCollapsedLastSequence)
     if (first > 0 && last > state.sequence) return
   }
-  const unreadContent = unreadRevision !== undefined && unreadRevision > (state.revision ?? -1)
   if (
     sequence <= state.sequence &&
     !(unreadContent && (visible || (emptyDiscussion && viewport.height > 0)))
@@ -277,11 +318,4 @@ export function findTaskCommentScrollContainer(element: HTMLElement | null): HTM
     current = current.parentElement
   }
   return null
-}
-
-function resolveTaskCommentScrollContainer(
-  element: HTMLElement | null,
-  linear: boolean
-): HTMLElement | null {
-  return linear ? element : findTaskCommentScrollContainer(element)
 }

@@ -1,3 +1,6 @@
+import { weworkIssueScheme } from '@/features/notifications/scheme'
+import { openWeworkScheme } from '@/features/notifications/schemeEvents'
+import { formatOperationError } from '@/lib/operation-error'
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { IssueReferenceResult, IssueReferenceLookup } from './resolveIssueReference'
 import type { CloudLoopItem, CloudProjectMember } from '@/api/deliveries'
@@ -60,6 +63,15 @@ export function GlobalTodoSearch({
     ? trimmedQuery.replace(/[a-z]/g, letter => letter.toUpperCase())
     : null
   const currentLookup = lookup?.query === query && lookup.scope === lookupScope ? lookup : null
+  function selectReference({ project, item }: IssueReferenceResult) {
+    if (project) return onSelectItem(project, item)
+    if (
+      item.invited_only &&
+      item.can_view_detail &&
+      openWeworkScheme(weworkIssueScheme(String(item.cloud_project_id), item.id))
+    )
+      onClose()
+  }
   async function openReference() {
     if (!fullReference || !onResolveReference || currentLookup?.busy) return
     const requestRevision = revision.current
@@ -72,14 +84,14 @@ export function GlobalTodoSearch({
         matches.length === 1 &&
         matches[0].item.can_view_detail !== false
       ) {
-        onSelectItem(matches[0].project, matches[0].item)
+        selectReference(matches[0])
       }
       const error =
         failures.length > 0
           ? failures
               .map(
                 failure =>
-                  `${t(failure.location === 'local' ? 'workbench.global_search_source_local' : 'workbench.global_search_source_cloud')}: ${failure.message}`
+                  `${t(failure.location === 'local' ? 'workbench.global_search_source_local' : 'workbench.global_search_source_cloud')}: ${formatOperationError(failure.cause, t('workbench.global_search_lookup_failed'), t)}`
               )
               .join('; ')
           : matches.length === 0
@@ -92,7 +104,7 @@ export function GlobalTodoSearch({
         query,
         scope: lookupScope,
         busy: false,
-        error: error instanceof Error ? error.message : String(error),
+        error: formatOperationError(error, t('workbench.global_search_lookup_failed'), t),
       })
     }
   }
@@ -187,25 +199,25 @@ export function GlobalTodoSearch({
         <div className="max-h-[560px] overflow-y-auto p-2">
           {currentLookup?.error && (
             <p role="alert" className="px-3 py-2 text-sm text-text-muted">
-              {t('workbench.global_search_lookup_failed')} {currentLookup.error}
+              {currentLookup.error}
             </p>
           )}
           {currentLookup?.matches?.map(({ project, item }) => (
             <ControlButton
               variant="unstyled"
-              key={projectKey(project)}
+              key={project ? projectKey(project) : item.id}
               type="button"
-              data-testid={`cloud-global-search-direct-${projectKey(project)}`}
+              data-testid={`cloud-global-search-direct-${project ? projectKey(project) : item.id}`}
               disabled={item.can_view_detail === false}
-              onClick={() => onSelectItem(project, item)}
+              onClick={() => selectReference({ project, item })}
               className="flex w-full gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-muted disabled:opacity-60"
             >
               {t(
-                project.location === 'local'
+                project?.location === 'local'
                   ? 'workbench.global_search_source_local'
                   : 'workbench.global_search_source_cloud'
               )}{' '}
-              · {project.name} · {item.id} · {item.title}
+              {project && <>· {project.name} </>}· {item.id} · {item.title}
             </ControlButton>
           ))}
           {!normalizedQuery || referenceOnly ? (

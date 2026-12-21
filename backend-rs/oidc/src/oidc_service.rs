@@ -123,12 +123,6 @@ impl OidcService {
     /// with the same transport policy, per the platform HTTP capability's
     /// client-ownership contract.
     ///
-    /// The source's `httpx` clients resolve against the system trust store and
-    /// therefore accept intercepted provider HTTPS dependencies; the shared
-    /// `brz-http` transport validates against the bundled webpki roots only,
-    /// so the deployment's mounted Replay CA is added when one exists and a
-    /// normal host keeps the built-in roots.
-    ///
     /// # Errors
     ///
     /// Returns an error when the discovery endpoint URL is invalid.
@@ -137,10 +131,6 @@ impl OidcService {
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(REQUEST_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
-            .configure(|builder| match crate::http_trust::trust_anchor() {
-                Some(anchor) => builder.add_root_certificate(anchor),
-                None => builder,
-            })
             .build()?;
         let discovery =
             client.endpoint_named(config.discovery_url.clone(), config.discovery_url.clone())?;
@@ -333,6 +323,11 @@ impl OidcService {
             .post(endpoint.as_str())
             .map_err(|error| OidcError::Provider(error.to_string()))?
             .basic_auth(client_id, Some(client_secret))
+            .header("accept", "application/json")
+            .header(
+                "content-type",
+                "application/x-www-form-urlencoded;charset=UTF-8",
+            )
             .form(form)
             .send()
             .await
@@ -615,6 +610,12 @@ mod tests {
                 format!(
                     r#"{{"issuer":"https://issuer.invalid/dex","jwks_uri":"http://{host}/dex/keys"}}"#
                 )
+            } else if request.path() == "/token" {
+                serde_json::json!({
+                    "accept": request.header("accept").map(String::from_utf8_lossy),
+                    "type": request.header("content-type").map(String::from_utf8_lossy),
+                })
+                .to_string()
             } else {
                 self.jwks.clone()
             };
@@ -639,6 +640,25 @@ mod tests {
             let _ = server.serve_until(std::future::pending::<()>()).await;
         });
         (address, task)
+    }
+
+    #[tokio::test]
+    async fn token_request_declares_json_and_utf8_form() {
+        let (address, task) = stub_idp().await;
+        let service = service();
+        service.store_metadata(
+            serde_json::json!({"token_endpoint":format!("http://{address}/token")}).into(),
+        );
+        let headers = service
+            .request_tokens("test", "stub", &[("code", "test")])
+            .await
+            .unwrap();
+        task.abort();
+        assert_eq!(headers["accept"], "application/json");
+        assert_eq!(
+            headers["type"],
+            "application/x-www-form-urlencoded;charset=UTF-8"
+        );
     }
 
     #[tokio::test]

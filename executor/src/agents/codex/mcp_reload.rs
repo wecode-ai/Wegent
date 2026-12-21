@@ -3,6 +3,9 @@
 
 use super::*;
 
+const TASK_TOKEN_RENEWAL_SKEW_SECONDS: i64 = 60 * 60;
+const TASK_TOKEN_VOLATILE_CLAIMS: &[&str] = &["exp", "iat", "nbf", "jti", "subtask_id"];
+
 pub(super) fn mcp_thread_configuration(params: &Value) -> Map<String, Value> {
     params["config"]
         .as_object()
@@ -42,13 +45,45 @@ pub(super) fn thread_context_configuration(params: &Value) -> Map<String, Value>
             json!(format!("{:x}", Sha256::digest(instructions.as_bytes()))),
         );
     }
-    if let Some(token) =
-        params["config"]["shell_environment_policy.set.WEGENT_RUNTIME_AUTH_TOKEN"].as_str()
-    {
-        configuration.insert(
-            "runtimeShellIdentity.sha256".into(),
-            json!(format!("{:x}", Sha256::digest(token.as_bytes()))),
-        );
+    // Record shell credentials without retaining the credential itself in the
+    // in-memory configuration record.
+    for (field, config_key) in [
+        (
+            "runtimeShellIdentity.sha256",
+            "shell_environment_policy.set.WEGENT_RUNTIME_AUTH_TOKEN",
+        ),
+        (
+            "taskShellIdentity.sha256",
+            "shell_environment_policy.set.AUTH_TOKEN",
+        ),
+    ] {
+        if let Some(token) = params["config"][config_key].as_str() {
+            configuration.insert(
+                field.into(),
+                json!(format!("{:x}", Sha256::digest(token.as_bytes()))),
+            );
+        }
+    }
+    if let Some(token) = params["config"]["shell_environment_policy.set.AUTH_TOKEN"].as_str() {
+        if let Some(claims) = task_token_claims(token) {
+            if let Some(expires_at) = claims.get("exp").and_then(Value::as_i64) {
+                configuration.insert("taskShellIdentity.expires_at".into(), json!(expires_at));
+            }
+            let authorization = claims
+                .into_iter()
+                .filter(|(key, _)| !TASK_TOKEN_VOLATILE_CLAIMS.contains(&key.as_str()))
+                .collect::<BTreeMap<_, _>>();
+            configuration.insert(
+                "taskShellIdentity.authorization_sha256".into(),
+                json!(format!(
+                    "{:x}",
+                    Sha256::digest(
+                        serde_json::to_vec(&authorization)
+                            .expect("Task token authorization claims serialize")
+                    )
+                )),
+            );
+        }
     }
     let providers: Map<String, Value> = params["config"]
         .as_object()
@@ -128,6 +163,85 @@ fn changed_mcp_paths(previous: Option<&Value>, desired: Option<&Value>) -> Vec<S
     paths
 }
 
+pub(super) fn thread_reload_decision_fields(
+    thread_id: &str,
+    previous: Option<&Map<String, Value>>,
+    desired: &Map<String, Value>,
+) -> Vec<(&'static str, String)> {
+    let changed = |key: &str| previous.and_then(|config| config.get(key)) != desired.get(key);
+    vec![
+        ("thread_id", thread_id.to_owned()),
+        (
+            "previous_configuration_known",
+            previous.is_some().to_string(),
+        ),
+        ("mcp_servers_changed", changed("mcp_servers").to_string()),
+        (
+            "mcp_changed_paths",
+            changed_mcp_paths(
+                previous.and_then(|config| config.get("mcp_servers")),
+                desired.get("mcp_servers"),
+            )
+            .join(","),
+        ),
+        (
+            "runtime_shell_identity_changed",
+            changed("runtimeShellIdentity.sha256").to_string(),
+        ),
+        (
+            "task_shell_identity_changed",
+            changed("taskShellIdentity.sha256").to_string(),
+        ),
+        (
+            "task_authorization_changed",
+            changed("taskShellIdentity.authorization_sha256").to_string(),
+        ),
+        (
+            "previous_task_expires_at",
+            previous
+                .and_then(|config| config.get("taskShellIdentity.expires_at"))
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+        ),
+        (
+            "desired_task_expires_at",
+            desired
+                .get("taskShellIdentity.expires_at")
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+        ),
+        (
+            "developer_instructions_changed",
+            changed("developerInstructions.sha256").to_string(),
+        ),
+        (
+            "inference_profile_changed",
+            changed("inferenceProfile.sha256").to_string(),
+        ),
+    ]
+}
+
+pub(super) fn log_thread_credential_record(thread_id: &str, configuration: &Map<String, Value>) {
+    if std::env::var_os("VITE_WEWORK_E2E").is_none()
+        && std::env::var_os("WEWORK_E2E_MODEL_API_KEY").is_none()
+    {
+        return;
+    }
+    let Some(fingerprint) = configuration
+        .get("taskShellIdentity.sha256")
+        .and_then(Value::as_str)
+    else {
+        return;
+    };
+    log_executor_event(
+        "codex thread credential recorded",
+        &[
+            ("thread_id", thread_id.to_owned()),
+            ("task_shell_identity_sha256", fingerprint.to_owned()),
+        ],
+    );
+}
+
 pub(super) fn config_reload_resume_thread_id<'a>(
     thread_plan: &'a CodexThreadPlan,
     request: &ExecutionRequest,
@@ -140,20 +254,141 @@ pub(super) fn config_reload_resume_thread_id<'a>(
     else {
         return None;
     };
-    (loaded != Some(&thread_context_configuration(params))
+    let desired = thread_context_configuration(params);
+    let context_reload =
+        thread_context_reload_required(loaded, &desired, chrono::Utc::now().timestamp());
+    (context_reload
         || crate::runtime_work::stand_in_requires_confirmation(request)
         || crate::runtime_work::external_work_kind(request).is_some())
     .then(|| params.get("threadId").and_then(Value::as_str))
     .flatten()
 }
 
+pub(super) fn thread_context_reload_required(
+    previous: Option<&Map<String, Value>>,
+    desired: &Map<String, Value>,
+    now: i64,
+) -> bool {
+    let Some(previous) = previous else {
+        return true;
+    };
+    !non_task_identity_configuration_matches(previous, desired)
+        || task_identity_reload_required(previous, desired, now)
+}
+
+fn non_task_identity_configuration_matches(
+    previous: &Map<String, Value>,
+    desired: &Map<String, Value>,
+) -> bool {
+    let previous_non_task = previous
+        .iter()
+        .filter(|(key, _)| !key.starts_with("taskShellIdentity."));
+    let desired_non_task = desired
+        .iter()
+        .filter(|(key, _)| !key.starts_with("taskShellIdentity."));
+    previous_non_task.clone().count() == desired_non_task.clone().count()
+        && previous_non_task
+            .clone()
+            .all(|(key, value)| desired.get(key) == Some(value))
+}
+
+pub(super) fn task_identity_configuration(
+    configuration: &Map<String, Value>,
+) -> Map<String, Value> {
+    configuration
+        .iter()
+        .filter(|(key, _)| key.starts_with("taskShellIdentity."))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+pub(super) fn thread_context_configuration_after_resume(
+    previous_task_identity: Option<&Map<String, Value>>,
+    mut desired: Map<String, Value>,
+    thread_reloaded: bool,
+) -> Map<String, Value> {
+    if thread_reloaded {
+        return desired;
+    }
+    let Some(previous_task_identity) = previous_task_identity else {
+        return desired;
+    };
+    desired.retain(|key, _| !key.starts_with("taskShellIdentity."));
+    desired.extend(previous_task_identity.clone());
+    desired
+}
+
+fn task_identity_reload_required(
+    previous: &Map<String, Value>,
+    desired: &Map<String, Value>,
+    now: i64,
+) -> bool {
+    let previous_identity = previous.get("taskShellIdentity.sha256");
+    let desired_identity = desired.get("taskShellIdentity.sha256");
+    if desired_identity.is_none() {
+        return previous_identity.is_some()
+            || previous.contains_key("taskShellIdentity.authorization_sha256");
+    }
+    let Some(previous_identity) = previous_identity else {
+        return true;
+    };
+    let Some(desired_identity) = desired_identity else {
+        return true;
+    };
+    let previous_authorization = previous.get("taskShellIdentity.authorization_sha256");
+    let desired_authorization = desired.get("taskShellIdentity.authorization_sha256");
+    if previous_authorization != desired_authorization
+        && (previous_authorization.is_some() || desired_authorization.is_some())
+    {
+        return true;
+    }
+    if previous_identity == desired_identity {
+        // Reloading the same token cannot extend it or improve its authorization.
+        return false;
+    }
+    previous
+        .get("taskShellIdentity.expires_at")
+        .and_then(Value::as_i64)
+        .map(|expires_at| expires_at <= now + TASK_TOKEN_RENEWAL_SKEW_SECONDS)
+        .unwrap_or(true)
+}
+
+fn task_token_claims(token: &str) -> Option<Map<String, Value>> {
+    use base64::{
+        engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD},
+        Engine,
+    };
+
+    let payload = token.split('.').nth(1)?;
+    let decoded = URL_SAFE_NO_PAD
+        .decode(payload)
+        .or_else(|_| URL_SAFE.decode(payload))
+        .ok()?;
+    serde_json::from_slice::<Value>(&decoded)
+        .ok()?
+        .as_object()
+        .cloned()
+}
+
 impl CodexAppServerClient {
+    #[cfg(test)]
     pub(super) async fn prepare_thread_admission(
         &self,
         plan: &CodexThreadPlan,
         request: &ExecutionRequest,
         launch_config: &CodexLaunchConfig,
     ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, String> {
+        self.prepare_thread_admission_with_decision(plan, request, launch_config)
+            .await
+            .map(|(admission, _)| admission)
+    }
+
+    pub(super) async fn prepare_thread_admission_with_decision(
+        &self,
+        plan: &CodexThreadPlan,
+        request: &ExecutionRequest,
+        launch_config: &CodexLaunchConfig,
+    ) -> Result<(Option<tokio::sync::OwnedMutexGuard<()>>, bool), String> {
         if let CodexThreadStart::Direct(thread_id) = &plan.start {
             let gate = self.thread_lifecycle_gate(thread_id).await;
             let _guard = gate.lock().await;
@@ -168,103 +403,90 @@ impl CodexAppServerClient {
             {
                 return Err("The loaded temporary session's runtime instructions changed. Open a new temporary session to apply them; the existing history was preserved.".into());
             }
-            return Ok(None);
+            return Ok((None, false));
         }
         let Some(thread_id) = thread_id_to_activate_before_start(plan) else {
-            return Ok(None);
+            return Ok((None, false));
         };
         let gate = self.thread_lifecycle_gate(thread_id).await;
         let changed = Arc::clone(&self.state.lock().await.thread_activity_changed);
-        with_rpc_timeout("thread admission", codex_rpc_timeout_seconds(), async {
-            loop {
-                let notified = changed.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-                let guard = Arc::clone(&gate).lock_owned().await;
-                // Goal continuation eligibility protects idle restarts, but its
-                // next turn may require this resume before it can start.
-                let active = self.state.lock().await.thread_has_active_turn(thread_id);
-                if active
-                    && matches!(
-                        plan.start,
-                        CodexThreadStart::Request {
-                            operation: "thread/resume",
-                            ..
-                        }
-                    )
-                {
-                    drop(guard);
-                    notified.await;
-                    continue;
-                }
-                let loaded = self
-                    .state
-                    .lock()
-                    .await
-                    .thread_context_configurations
-                    .get(thread_id)
-                    .cloned();
-                if config_reload_resume_thread_id(plan, request, loaded.as_ref()).is_some() {
-                    let diagnostics = std::env::var_os("VITE_WEWORK_E2E").is_some()
-                        || std::env::var_os("WEWORK_E2E_MODEL_API_KEY").is_some();
-                    if let (true, CodexThreadStart::Request { params, .. }) =
-                        (diagnostics, &plan.start)
+        let shutdown_requested = self.state.shutdown_flag();
+        with_rpc_timeout_or_shutdown(
+            "thread admission",
+            codex_rpc_timeout_seconds(),
+            &shutdown_requested,
+            async {
+                loop {
+                    let notified = changed.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    let guard = Arc::clone(&gate).lock_owned().await;
+                    // Goal continuation eligibility protects idle restarts, but its
+                    // next turn may require this resume before it can start.
+                    let active = {
+                        let state = self.state.lock().await;
+                        state.ensure_process_start_allowed()?;
+                        state.thread_has_active_turn(thread_id)
+                    };
+                    if active
+                        && matches!(
+                            plan.start,
+                            CodexThreadStart::Request {
+                                operation: "thread/resume",
+                                ..
+                            }
+                        )
                     {
-                        let desired = thread_context_configuration(params);
-                        let previous = loaded.as_ref();
-                        let changed = |key: &str| {
-                            previous.and_then(|config| config.get(key)) != desired.get(key)
+                        drop(guard);
+                        notified.await;
+                        continue;
+                    }
+                    let (reloaded, diagnostics) = {
+                        let state = self.state.lock().await;
+                        let loaded = state.thread_context_configurations.get(thread_id);
+                        let reloaded =
+                            config_reload_resume_thread_id(plan, request, loaded).is_some();
+                        let diagnostics = if reloaded
+                            && (std::env::var_os("VITE_WEWORK_E2E").is_some()
+                                || std::env::var_os("WEWORK_E2E_MODEL_API_KEY").is_some())
+                        {
+                            if let CodexThreadStart::Request { params, .. } = &plan.start {
+                                let desired = thread_context_configuration(params);
+                                Some(thread_reload_decision_fields(thread_id, loaded, &desired))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
                         };
-                        log_executor_event(
-                            "codex thread admission requires unloading",
-                            &[
-                                ("thread_id", thread_id.to_owned()),
-                                (
-                                    "previous_configuration_known",
-                                    previous.is_some().to_string(),
-                                ),
-                                ("mcp_servers_changed", changed("mcp_servers").to_string()),
-                                (
-                                    "mcp_changed_paths",
-                                    changed_mcp_paths(
-                                        previous.and_then(|config| config.get("mcp_servers")),
-                                        desired.get("mcp_servers"),
-                                    )
-                                    .join(","),
-                                ),
-                                (
-                                    "runtime_shell_identity_changed",
-                                    changed("runtimeShellIdentity.sha256").to_string(),
-                                ),
-                                (
-                                    "developer_instructions_changed",
-                                    changed("developerInstructions.sha256").to_string(),
-                                ),
-                                (
-                                    "inference_profile_changed",
-                                    changed("inferenceProfile.sha256").to_string(),
-                                ),
-                            ],
-                        );
-                    }
-                    if let Err(error) = self
-                        .release_thread_subscription_under_admission(thread_id, true)
-                        .await
-                    {
-                        if !super::is_codex_cloud_config_error(&error) {
-                            return Err(error);
+                        (reloaded, diagnostics)
+                    };
+                    if reloaded {
+                        if let Some(diagnostics) = diagnostics {
+                            log_executor_event(
+                                "codex thread admission requires unloading",
+                                &diagnostics,
+                            );
                         }
-                        // Resume owns recovery when cloud configuration prevented unloading.
-                        log_executor_event(
-                            "codex thread unsubscribe skipped after cloud config failure",
-                            &[("thread_id", thread_id.to_owned()), ("error", error)],
-                        );
+                        if let Err(error) = self
+                            .release_thread_subscription_under_admission(thread_id, true)
+                            .await
+                        {
+                            if !super::is_codex_cloud_config_error(&error) {
+                                return Err(error);
+                            }
+                            // Resume owns recovery when cloud configuration prevented unloading.
+                            log_executor_event(
+                                "codex thread unsubscribe skipped after cloud config failure",
+                                &[("thread_id", thread_id.to_owned()), ("error", error)],
+                            );
+                        }
                     }
+                    self.mark_thread_active_under_admission(thread_id).await;
+                    return Ok((Some(guard), reloaded));
                 }
-                self.mark_thread_active_under_admission(thread_id).await;
-                return Ok(Some(guard));
-            }
-        })
+            },
+        )
         .await
     }
 }
@@ -315,6 +537,198 @@ mod tests {
             }
             loaded = desired;
         }
+    }
+
+    #[test]
+    fn task_token_rotation_waits_for_the_loaded_token_to_expire() {
+        let thread_id = "thread-1";
+        let config_key = "shell_environment_policy.set.AUTH_TOKEN";
+        let request = ExecutionRequest::default();
+        let now = chrono::Utc::now().timestamp();
+
+        for (step, previous_exp, expected_reload) in [
+            ("loaded token still valid", now + 7200, false),
+            ("loaded token expired", now - 1, true),
+            ("loaded token inside renewal window", now + 120, true),
+        ] {
+            let previous_token = synthetic_task_token(previous_exp);
+            let desired_token = synthetic_task_token(now + 86_400);
+            let loaded_params = json!({
+                "threadId": thread_id,
+                "config": {(config_key): previous_token.clone()},
+            });
+            let loaded = thread_context_configuration(&loaded_params);
+            let desired_params = json!({
+                "threadId": thread_id,
+                "config": {(config_key): desired_token.clone()},
+            });
+            let plan = CodexThreadPlan {
+                start: CodexThreadStart::Request {
+                    operation: "thread/resume",
+                    params: desired_params,
+                },
+                resume_requested: true,
+                fork_requested: false,
+            };
+            assert_eq!(
+                config_reload_resume_thread_id(&plan, &request, Some(&loaded)),
+                expected_reload.then_some(thread_id),
+                "{step}"
+            );
+            let saved = serde_json::to_string(&loaded).unwrap();
+            assert!(!saved.contains(&previous_token), "{step}");
+            assert!(!saved.contains(&desired_token), "{step}");
+        }
+    }
+
+    #[test]
+    fn task_authorization_changes_reload_before_expiry() {
+        let thread_id = "thread-1";
+        let config_key = "shell_environment_policy.set.AUTH_TOKEN";
+        let now = chrono::Utc::now().timestamp();
+        let loaded = thread_context_configuration(&json!({
+            "threadId": thread_id,
+            "config": {(config_key): synthetic_task_token_with_role(now + 86_400, "manager")},
+        }));
+        let plan = CodexThreadPlan {
+            start: CodexThreadStart::Request {
+                operation: "thread/resume",
+                params: json!({
+                    "threadId": thread_id,
+                    "config": {(config_key): synthetic_task_token_with_role(now + 86_400, "executor")},
+                }),
+            },
+            resume_requested: true,
+            fork_requested: false,
+        };
+
+        assert_eq!(
+            config_reload_resume_thread_id(&plan, &ExecutionRequest::default(), Some(&loaded)),
+            Some(thread_id)
+        );
+    }
+
+    #[test]
+    fn identical_task_token_does_not_reload_inside_the_renewal_window() {
+        let thread_id = "thread-1";
+        let config_key = "shell_environment_policy.set.AUTH_TOKEN";
+        let token = synthetic_task_token(chrono::Utc::now().timestamp() + 120);
+        let params = json!({
+            "threadId": thread_id,
+            "config": {(config_key): token},
+        });
+        let loaded = thread_context_configuration(&params);
+        let plan = CodexThreadPlan {
+            start: CodexThreadStart::Request {
+                operation: "thread/resume",
+                params,
+            },
+            resume_requested: true,
+            fork_requested: false,
+        };
+
+        assert_eq!(
+            config_reload_resume_thread_id(&plan, &ExecutionRequest::default(), Some(&loaded)),
+            None
+        );
+    }
+
+    #[test]
+    fn removing_task_identity_reloads_the_same_resume_thread() {
+        let thread_id = "thread-1";
+        let config_key = "shell_environment_policy.set.AUTH_TOKEN";
+        let now = chrono::Utc::now().timestamp();
+        let loaded_params = json!({
+            "threadId": thread_id,
+            "config": {(config_key): synthetic_task_token(now + 3600)},
+        });
+        let loaded = thread_context_configuration(&loaded_params);
+        let plan = CodexThreadPlan {
+            start: CodexThreadStart::Request {
+                operation: "thread/resume",
+                params: json!({"threadId": thread_id, "config": {}}),
+            },
+            resume_requested: true,
+            fork_requested: false,
+        };
+        assert_eq!(
+            config_reload_resume_thread_id(&plan, &ExecutionRequest::default(), Some(&loaded)),
+            Some(thread_id)
+        );
+    }
+
+    #[test]
+    fn resume_without_reload_preserves_the_task_identity_loaded_by_native() {
+        let previous_token = synthetic_task_token(1_800_000_000);
+        let previous = thread_context_configuration(&json!({
+            "threadId": "thread-1",
+            "config": {
+                "shell_environment_policy.set.AUTH_TOKEN": previous_token,
+                "mcp_servers.old": {"url": "old"},
+            },
+        }));
+        let previous_task_identity = task_identity_configuration(&previous);
+        let mut preserved = previous.clone();
+        for (index, expires_at) in [1_800_086_400, 1_800_172_800].into_iter().enumerate() {
+            let desired = thread_context_configuration(&json!({
+                "threadId": "thread-1",
+                "config": {
+                    "shell_environment_policy.set.AUTH_TOKEN": synthetic_task_token(expires_at),
+                    (format!("mcp_servers.turn-{index}")): {"url": "current"},
+                },
+            }));
+            preserved = thread_context_configuration_after_resume(
+                Some(&previous_task_identity),
+                desired,
+                false,
+            );
+            assert_eq!(
+                preserved.get("taskShellIdentity.sha256"),
+                previous.get("taskShellIdentity.sha256")
+            );
+            assert_eq!(
+                preserved.get("taskShellIdentity.expires_at"),
+                previous.get("taskShellIdentity.expires_at")
+            );
+            assert_eq!(
+                preserved.get("taskShellIdentity.authorization_sha256"),
+                previous.get("taskShellIdentity.authorization_sha256")
+            );
+        }
+        assert!(!preserved.contains_key("mcp_servers.old"));
+        assert!(preserved.contains_key("mcp_servers.turn-1"));
+
+        let desired = thread_context_configuration(&json!({
+            "threadId": "thread-1",
+            "config": {"shell_environment_policy.set.AUTH_TOKEN": synthetic_task_token(1_800_259_200)},
+        }));
+        let reloaded = thread_context_configuration_after_resume(
+            Some(&previous_task_identity),
+            desired.clone(),
+            true,
+        );
+        assert_eq!(reloaded, desired);
+    }
+
+    fn synthetic_task_token(expires_at: i64) -> String {
+        synthetic_task_token_with_role(expires_at, "executor")
+    }
+
+    fn synthetic_task_token_with_role(expires_at: i64, dispatch_role: &str) -> String {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+        let payload = URL_SAFE_NO_PAD.encode(
+            json!({
+                "task_id": 1,
+                "subtask_id": 1,
+                "user_id": 7,
+                "dispatch_role": dispatch_role,
+                "exp": expires_at,
+                "marker": "synthetic-task-payload",
+            })
+            .to_string(),
+        );
+        format!("e30.{payload}.signature")
     }
 
     #[test]
@@ -522,7 +936,10 @@ mod tests {
 
     #[test]
     fn native_unload_has_no_second_idle_cache_after_the_host_releases_a_thread() {
-        let launch = persistent_codex_app_server_launch_config(&CodexLaunchConfig::default());
+        let launch = persistent_codex_app_server_launch_config(
+            &CodexLaunchConfig::default(),
+            Some(TEST_CODEX_ROUTER_URL),
+        );
         assert!(launch
             .config_overrides
             .contains(&"thread_unload_delay_secs=0".to_owned()));
@@ -537,7 +954,7 @@ mod tests {
         let _activation = crate::services::capability_activation::activate().await;
         ensure_codex_mcp_endpoints().await.unwrap();
         let mut client = CodexAppServerClient::new("mcp-concurrent-admission");
-        client.state = Arc::new(Mutex::new(CodexAppServerSharedState::default()));
+        client.state = SharedCodexState::new(CodexAppServerSharedState::default());
         let mut child = super::super::tests::spawn_idle_app_server_child();
         let pending = Arc::new(Mutex::new(HashMap::new()));
         let notifications = CodexNotificationHub::new();
@@ -622,6 +1039,127 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn admission_decision_returns_the_task_identity_reload_it_used() {
+        let mut client = CodexAppServerClient::new("mcp-task-token-admission");
+        client.state = SharedCodexState::new(CodexAppServerSharedState::default());
+        let now = chrono::Utc::now().timestamp();
+        let previous_params = json!({
+            "threadId": "thread-1",
+            "config": {"shell_environment_policy.set.AUTH_TOKEN": synthetic_task_token(now + 7200)},
+        });
+        client
+            .state
+            .lock()
+            .await
+            .thread_context_configurations
+            .insert(
+                "thread-1".into(),
+                thread_context_configuration(&previous_params),
+            );
+        let plan = CodexThreadPlan {
+            start: CodexThreadStart::Request {
+                operation: "thread/resume",
+                params: json!({
+                    "threadId": "thread-1",
+                    "config": {"shell_environment_policy.set.AUTH_TOKEN": synthetic_task_token(now + 86_400)},
+                }),
+            },
+            resume_requested: true,
+            fork_requested: false,
+        };
+
+        let (admission, reloaded) = client
+            .prepare_thread_admission_with_decision(
+                &plan,
+                &ExecutionRequest::default(),
+                &CodexLaunchConfig::default(),
+            )
+            .await
+            .unwrap();
+
+        assert!(!reloaded);
+        drop(admission);
+    }
+
+    #[tokio::test]
+    async fn expired_task_identity_waits_for_native_unload_before_resume() {
+        use futures_util::task::noop_waker;
+        use std::{future::Future, task::Context};
+
+        let _environment = LaunchEnvironment::new();
+        let _activation = crate::services::capability_activation::activate().await;
+        ensure_codex_mcp_endpoints().await.unwrap();
+        let mut client = CodexAppServerClient::new("mcp-expired-task-admission");
+        client.state = SharedCodexState::new(CodexAppServerSharedState::default());
+        let mut child = super::super::tests::spawn_idle_app_server_child();
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+        let notifications = CodexNotificationHub::new();
+        client.state.lock().await.process = Some(CodexAppServerProcess {
+            stdin: Arc::new(Mutex::new(child.stdin.take().unwrap())),
+            child,
+            pending: Arc::clone(&pending),
+            notifications: notifications.clone(),
+            reader_task: tokio::spawn(async {}),
+        });
+        client.state.lock().await.process_environment =
+            client.process_environment(&BTreeMap::new(), &BTreeMap::new());
+        let now = chrono::Utc::now().timestamp();
+        client
+            .state
+            .lock()
+            .await
+            .thread_context_configurations
+            .insert(
+                "thread-1".into(),
+                thread_context_configuration(&json!({
+                    "threadId": "thread-1",
+                    "config": {"shell_environment_policy.set.AUTH_TOKEN": synthetic_task_token(now - 1)},
+                })),
+            );
+        let plan = CodexThreadPlan {
+            start: CodexThreadStart::Request {
+                operation: "thread/resume",
+                params: json!({
+                    "threadId": "thread-1",
+                    "config": {"shell_environment_policy.set.AUTH_TOKEN": synthetic_task_token(now + 86_400)},
+                }),
+            },
+            resume_requested: true,
+            fork_requested: false,
+        };
+        let waker = noop_waker();
+        let mut context = Context::from_waker(&waker);
+        let request = ExecutionRequest::default();
+        let launch = CodexLaunchConfig::default();
+        let mut admission =
+            Box::pin(client.prepare_thread_admission_with_decision(&plan, &request, &launch));
+        assert!(admission.as_mut().poll(&mut context).is_pending());
+        let responses = std::mem::take(&mut *pending.lock().await);
+        assert_eq!(responses.len(), 1);
+        for (_, response) in responses {
+            response
+                .sender
+                .send(Ok(json!({"status":"unsubscribed"})))
+                .unwrap();
+        }
+        assert!(admission.as_mut().poll(&mut context).is_pending());
+        assert!(!client
+            .state
+            .lock()
+            .await
+            .thread_context_configurations
+            .contains_key("thread-1"));
+        notifications
+            .send(json!({"method":"thread/closed","params":{"threadId":"thread-1"}}))
+            .await;
+        let (admission, reloaded) = admission.await.unwrap();
+        assert!(reloaded);
+        drop(admission);
+        client.finish_thread_activity("thread-1", true).await;
+        client.restart().await;
+    }
+
+    #[tokio::test]
     async fn changed_mcp_grants_wait_for_native_close_not_only_unsubscribe_acknowledgement() {
         use futures_util::task::noop_waker;
         use std::{future::Future, task::Context};
@@ -630,7 +1168,7 @@ mod tests {
         let _activation = crate::services::capability_activation::activate().await;
         ensure_codex_mcp_endpoints().await.unwrap();
         let mut client = CodexAppServerClient::new("mcp-close-barrier");
-        client.state = Arc::new(Mutex::new(CodexAppServerSharedState::default()));
+        client.state = SharedCodexState::new(CodexAppServerSharedState::default());
         let mut child = super::super::tests::spawn_idle_app_server_child();
         let pending = Arc::new(Mutex::new(HashMap::new()));
         let notifications = CodexNotificationHub::new();

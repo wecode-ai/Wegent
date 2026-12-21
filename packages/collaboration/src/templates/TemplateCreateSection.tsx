@@ -145,7 +145,8 @@ export function TemplateCreateSection({
       <div className="collaboration-template-page-heading">
         <h3>{document ? `${m.selected} · ${document.spec.displayName}` : m.title}</h3>
         <div className="collaboration-template-actions">
-          <ControlButton variant="unstyled"
+          <ControlButton
+            variant="unstyled"
             type="button"
             className="collaboration-template-choice"
             data-testid="project-create-choose-template"
@@ -155,7 +156,8 @@ export function TemplateCreateSection({
             {m.discover}
           </ControlButton>
           {document && (
-            <ControlButton variant="unstyled"
+            <ControlButton
+              variant="unstyled"
               type="button"
               className="collaboration-template-choice"
               data-testid="project-create-configure-template"
@@ -166,7 +168,8 @@ export function TemplateCreateSection({
             </ControlButton>
           )}
           {document && (
-            <ControlButton variant="unstyled"
+            <ControlButton
+              variant="unstyled"
               type="button"
               className="collaboration-template-choice"
               data-testid="project-create-clear-template"
@@ -183,6 +186,10 @@ export function TemplateCreateSection({
           )}
         </div>
       </div>
+      {setup.location === 'local' &&
+        document?.spec.resources.collaboration.project.taskAssignment && (
+          <p className="collaboration-template-muted">{m.externalBoardDraft}</p>
+        )}
       {document && configurationHost && (
         <>
           <p className="collaboration-template-muted" data-testid="project-create-template-summary">
@@ -212,7 +219,8 @@ export function TemplateCreateSection({
                   backLabel={m.returnToProject}
                   testId="project-create-template-configuration"
                   footer={
-                    <ControlButton variant="unstyled"
+                    <ControlButton
+                      variant="unstyled"
                       type="button"
                       className="collaboration-primary-button"
                       data-testid="project-create-template-configuration-apply"

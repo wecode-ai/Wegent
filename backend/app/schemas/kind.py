@@ -112,6 +112,14 @@ class EmbeddingConfig(BaseModel):
         description="Additional supported input modalities beyond the implicit "
         "text default (e.g., ['image']). Do not include 'text' in this list.",
     )
+    send_dimensions: Optional[bool] = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description="Whether to send the declared dimensions to the provider as "
+        "the request 'dimensions' parameter. Defaults to true; set false for "
+        "providers with a fixed output size that reject the parameter. The "
+        "declared dimensions still validate vectors.",
+    )
 
 
 class RerankConfig(BaseModel):
@@ -293,6 +301,24 @@ class ModelSpec(BaseModel):
     @model_validator(mode="after")
     def _validate_decision_model(self) -> "ModelSpec":
         validate_decision_model_spec(self.model_dump(mode="json"))
+        interfaces = self.modelConfig.get("interfaces")
+        if interfaces is not None:
+            if not isinstance(interfaces, dict):
+                raise ValueError("Model interfaces must be an object")
+            for protocol, endpoint in interfaces.items():
+                if protocol not in {
+                    "openai-responses",
+                    "openai-chat-completions",
+                    "anthropic-messages",
+                }:
+                    raise ValueError("Unsupported model interface protocol")
+                if not isinstance(endpoint, dict) or any(
+                    key not in {"base_url", "model_id"}
+                    or not isinstance(value, str)
+                    or not value.strip()
+                    for key, value in endpoint.items()
+                ):
+                    raise ValueError("Invalid model interface fields")
         return self
 
     @model_validator(mode="before")

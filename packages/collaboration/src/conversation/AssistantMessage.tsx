@@ -4,6 +4,7 @@ import type {
   RequestUserInputResponse,
   TurnFileChangesSummary,
 } from '@wegent/chat-core/runtime'
+import { recordComponentRenderDiagnostic } from './conversationDiagnostics'
 import type {
   ProcessingBlock,
   RuntimeConversationTurn,
@@ -152,37 +153,43 @@ function projectProcessingSegments(
   })
 }
 
-export function AssistantMessage(props: AssistantMessageProps) {
-  const { message } = props
-  const [projected, setProjected] = useState(() => {
-    const result = getAssistantRenderProjection(message)
-    return {
-      message,
-      result,
-      processingSegments: result.interleaved ? [] : projectProcessingSegments(result.blocks),
+function createAssistantMessageProjector() {
+  let previousMessage: WorkbenchMessage | undefined
+  let previousProjection: ReturnType<typeof getAssistantRenderProjection> | undefined
+  let processingSegments: ReturnType<typeof splitProcessingBlocks> = []
+
+  return (message: WorkbenchMessage) => {
+    const previous = previousProjection
+    // Reasoning is rendered separately from this immutable prose and tool projection.
+    if (
+      previous &&
+      previousMessage &&
+      (previousMessage === message || hasSameAssistantRenderInputs(previousMessage, message))
+    ) {
+      return { result: previous, processingSegments }
     }
-  })
-  // Reasoning is rendered separately. Keep the tool and prose projections
-  // stable when the only thing that changed was the current reasoning text.
-  if (projected.message !== message && !hasSameAssistantRenderInputs(projected.message, message)) {
-    const result = getAssistantRenderProjection(message, false, projected.result)
-    setProjected({
-      message,
-      processingSegments: result.interleaved
-        ? []
-        : !projected.result.interleaved && result.blocks === projected.result.blocks
-          ? projected.processingSegments
-          : projectProcessingSegments(result.blocks, projected.processingSegments),
-      result: result.interleaved
-        ? {
-            ...result,
-            segments: retainProcessingSegments(result.segments, projected.result.segments),
-          }
-        : result,
-    })
-    // React retries this render before committing the updated projection.
-    return null
+
+    const result = getAssistantRenderProjection(message, false, previous)
+    processingSegments = result.interleaved
+      ? []
+      : previous && !previous.interleaved && previous.blocks === result.blocks
+        ? processingSegments
+        : projectProcessingSegments(result.blocks, processingSegments)
+    previousMessage = message
+    previousProjection =
+      result.interleaved && previous
+        ? { ...result, segments: retainProcessingSegments(result.segments, previous.segments) }
+        : result
+    return { result: previousProjection, processingSegments }
   }
+}
+
+export function AssistantMessage(props: AssistantMessageProps) {
+  recordComponentRenderDiagnostic('assistant-message')
+  const { message } = props
+  // The cache changes only object identities. Any render can recompute the projection.
+  const projectMessage = useMemo(createAssistantMessageProjector, [])
+  const { result, processingSegments } = projectMessage(message)
   const thinkingContent =
     !props.isHistoricalTurn && !isCancelledAssistantMessage(message)
       ? getRuntimeMessageActiveThinking(message)
@@ -190,8 +197,8 @@ export function AssistantMessage(props: AssistantMessageProps) {
   return (
     <AssistantMessageContent
       {...props}
-      renderProjection={projected.result}
-      processingSegments={projected.processingSegments}
+      renderProjection={result}
+      processingSegments={processingSegments}
       thinkingContent={thinkingContent}
     />
   )
@@ -262,7 +269,20 @@ function AssistantMessageContent({
     hasBlocks || message.blocks?.some(block => block.type === 'thinking')
   const hasVisibleContent = Boolean(visibleContent.trim())
   const isStreaming = !isHistoricalTurn && !isCancelled && message.status === 'streaming'
-  const hasRunningBlocks = hasRunningProcessingBlocks(displayBlocks)
+  // Prose and reasoning deltas reuse the projected tool history.
+  const { hasRunningBlocks, hasPlanResponse, mcpBlocks } = useMemo(
+    () => ({
+      hasRunningBlocks: hasRunningProcessingBlocks(displayBlocks),
+      hasPlanResponse: displayBlocks.some(
+        block => block.type === 'plan' && Boolean(block.content.trim())
+      ),
+      mcpBlocks: displayBlocks.filter(
+        (block): block is Extract<ProcessingBlock, { type: 'tool' }> =>
+          block.type === 'tool' && Boolean(block.mcpServer)
+      ),
+    }),
+    [displayBlocks]
+  )
   const isAssistantSettled =
     isHistoricalTurn || isCancelled || message.status === 'done' || message.status === 'failed'
   const isAssistantRunning = !isAssistantSettled && (isStreaming || hasRunningBlocks)
@@ -279,9 +299,6 @@ function AssistantMessageContent({
   )
   const isProcessingOnlyBeforeGuidance =
     Boolean(message.runtimeGuidanceSplitBefore) && !hasVisibleContent
-  const hasPlanResponse = displayBlocks.some(
-    block => block.type === 'plan' && Boolean(block.content.trim())
-  )
   const orderedProcessingSegments = useMemo(
     () =>
       hasProcessingAfterContent
@@ -426,6 +443,7 @@ function AssistantMessageContent({
       <AssistantMarkdown
         content={contentBySource.get(content) ?? content}
         isStreaming={isStreaming}
+        preserveLineBreaks={message.source?.source === 'assistant_message'}
         onOpenFile={onOpenWorkspaceFile}
         renderVisualization={renderMessageVisualization}
       />
@@ -579,13 +597,11 @@ function AssistantMessageContent({
           ) : (
             processingTimeline
           )}
-          {displayBlocks.map(block =>
-            block.type === 'tool' && block.mcpServer ? (
-              <Fragment key={`mcp-app:${block.id}`}>
-                {interactions.renderMcpApp?.(block, message.turnId)}
-              </Fragment>
-            ) : null
-          )}
+          {mcpBlocks.map(block => (
+            <Fragment key={`mcp-app:${block.id}`}>
+              {interactions.renderMcpApp?.(block, message.turnId)}
+            </Fragment>
+          ))}
           {showProcessingStatus && shouldShowThinking && !hasVisibleContent && (
             <AssistantThinkingIndicator content={thinkingContent} />
           )}

@@ -49,7 +49,8 @@ export function createAssistantSourcesModel(
   api: StandInExecutorApi | undefined,
   userId: number,
   scope: string,
-  configuredTarget?: Pick<StandInBindingTarget, 'userId' | 'deviceId'>
+  configuredTarget?: Pick<StandInBindingTarget, 'userId' | 'deviceId'>,
+  readStopped = false
 ) {
   let snapshot: SourceSnapshot = {}
   const listeners = new Set<() => void>()
@@ -206,7 +207,10 @@ export function createAssistantSourcesModel(
       if (!current()) return
       if (settings.userId !== ownerId || settings.executionDeviceId !== deviceId)
         throw Object.assign(new Error(), { code: 'permission_denied' })
-      if (settings.lifecycle?.status) {
+      if (
+        settings.lifecycle?.status &&
+        !(readStopped && configuredTarget && settings.lifecycle.status === 'stopped')
+      ) {
         throw Object.assign(new Error(), { code: 'permission_denied' })
       }
       const previous = snapshot.source

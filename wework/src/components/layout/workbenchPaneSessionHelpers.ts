@@ -275,15 +275,6 @@ export function setLruMapValue<K, V>(map: Map<K, V>, key: K, value: V, maxSize: 
   }
 }
 
-export function scheduleRuntimeTurnNavigationLoad(callback: () => void): () => void {
-  if (typeof window.requestIdleCallback === 'function') {
-    const requestId = window.requestIdleCallback(callback, { timeout: 2000 })
-    return () => window.cancelIdleCallback(requestId)
-  }
-  const timeoutId = window.setTimeout(callback, 0)
-  return () => window.clearTimeout(timeoutId)
-}
-
 export function isRuntimeTaskAddress(value: unknown): value is RuntimeTaskAddress {
   if (!value || typeof value !== 'object') return false
   const candidate = value as Partial<RuntimeTaskAddress>

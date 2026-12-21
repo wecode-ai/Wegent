@@ -30,9 +30,12 @@
     "backend-rs/src/background_jobs/runtime_observations/**",
     "docker/device/Dockerfile",
     ".github/scripts/prepare-event-remote-device.mjs",
+    ".github/scripts/prepare-executor-dws.sh",
+    ".github/scripts/prepare-executor-dws-linux-amd64.sh",
     "wework/e2e/desktop/fixtures/event-remote-device/Dockerfile",
     "wework/scripts/package-connection-runtime.mjs",
     "wework/dsh/connection-host/**",
+    "wework/dsh/connection-dingtalk/**",
     "wework/dsh/coordination-runtime/instructions.js",
     "wework/dsh/coordination-runtime/package.json",
     "wework/dsh/coordination-runtime/remote-worker.js",
@@ -47,6 +50,7 @@
     "wework/src/components/layout/EnvironmentSummaryOverview*",
     "wework/src/components/chat/composer/GoalStatusBar*",
     "wework/e2e/desktop/modules/conversation-event-docker.mjs",
+    "wework/e2e/desktop/modules/conversation-event-docker-dingtalk.mjs",
     "wework/e2e/desktop/modules/conversation-event-model.mjs",
     "wework/e2e/desktop/scenarios/conversation-event-remote-docker.scenario.mjs"
   ]

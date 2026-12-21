@@ -4,7 +4,16 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Callable, Literal, Mapping, Optional, Protocol, Sequence
+from typing import (
+    Any,
+    Callable,
+    Generator,
+    Literal,
+    Mapping,
+    Optional,
+    Protocol,
+    Sequence,
+)
 
 from sqlalchemy.orm import Session
 
@@ -71,6 +80,7 @@ class ProjectTaskSummary:
     project_id: int
     created_at: datetime
     updated_at: datetime
+    is_active: int
     json: dict[str, Any]
 
 
@@ -152,7 +162,12 @@ class TaskStore(Protocol):
     ) -> Optional[TaskResource]: ...
 
     def get_by_id_for_update(
-        self, db: Session, *, task_id: int, owner_user_id: Optional[int] = None
+        self,
+        db: Session,
+        *,
+        task_id: int,
+        owner_user_id: Optional[int] = None,
+        nowait: bool = False,
     ) -> Optional[TaskResource]: ...
 
     def get_active_task(
@@ -468,6 +483,7 @@ class TaskStore(Protocol):
         owner_user_id: Optional[int] = None,
         client_origin: Optional[str] = None,
         title: Optional[str] = None,
+        include_pending_cleanup: bool = False,
     ) -> int: ...
 
     def list_active_project_tasks(
@@ -482,7 +498,48 @@ class TaskStore(Protocol):
         before: Optional[tuple[datetime, int]] = None,
         title: Optional[str] = None,
         sort_by: Literal["updated_at", "created_at"] = "updated_at",
+        include_pending_cleanup: bool = False,
     ) -> list[ProjectTaskSummary]: ...
+
+    def list_deleted_project_task_ids(
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        user_id: int,
+        client_origin: str | None,
+        task_ids: Sequence[int],
+    ) -> list[int]: ...
+
+    def iter_project_task_ids_for_deletion(
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        user_id: int,
+        client_origin: str | None,
+        limit: int,
+    ) -> Generator[int, None, None]: ...
+
+    def project_has_tasks_for_deletion(
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        user_id: int,
+        client_origin: str | None,
+        pending_only: bool = False,
+    ) -> bool: ...
+
+    def count_project_tasks_for_deletion(
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        user_id: int,
+        client_origin: str | None,
+        limit: int,
+    ) -> int: ...
 
     def count_active_tasks_by_project(
         self,
@@ -560,7 +617,11 @@ class TaskStore(Protocol):
 
     def set_archive_state(
         self, db: Session, *, task: TaskResource, state: int, commit: bool = True
-    ) -> None: ...
+    ) -> bool: ...
+
+    def archive_active_tasks(
+        self, db: Session, *, tasks: Sequence[TaskResource]
+    ) -> int: ...
 
     def soft_delete_task(
         self, db: Session, *, task: TaskResource, payload: dict[str, Any]
@@ -771,6 +832,15 @@ class SubtaskStore(Protocol):
     def list_by_task_unfiltered(
         self, db: Session, *, task_id: int, owner_user_id: Optional[int] = None
     ) -> list[Subtask]: ...
+
+    def project_deletion_runtime_refs(
+        self,
+        db: Session,
+        *,
+        task_id: int,
+        owner_user_id: int,
+        chat_executor: tuple[str, str],
+    ) -> tuple[list[tuple[str | None, str]], bool]: ...
 
     def list_ids_by_task(
         self,

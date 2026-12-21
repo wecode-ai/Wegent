@@ -10,34 +10,57 @@
 //!
 //! 1. `project_chat_service._require_scope` — the point permission statement
 //!    (`require_cloud_project_role`) with its permission-source reads, the
-//!    `db.get(CloudProject)` entity read, the Issue lookup and
-//!    `can_view_item`;
+//!    `db.get(CloudProject)` entity read, the Issue lookup, and the second
+//!    authorization from `_require_item_access` (`require_cloud_project_role`
+//!    again with its permission-source reads) followed by `can_view_item`;
 //! 2. `_session_executions` — the addressed runtime executions for the project
 //!    Issue and device, post-filtered through the owner's device aliases;
-//! 3. `active_task_binding_query` — the active `execution` binding rows for the
-//!    same addressed session;
-//! 4. `_member_session_owners` — the collaboration member-activity fallback
+//! 3. `active_task_binding_query` — the distinct binding owners, one
+//!    owned-device alias read per owner, and the active `execution` binding
+//!    rows filtered through those aliases;
+//! 4. `_member_session_owners` — the collaboration member and manager fallback
 //!    when neither executions nor bindings own the session.
 //!
-//! Every string value is bound as a statement parameter; the recorded
-//! SQLAlchemy exchange inlined literals, which the replay matcher correlates
-//! with the prepared statement's parameters.
+//! The primary authorization queries use the MySQL text protocol
+//! (`COM_QUERY`): the values are inlined with [`quote_sql_literal`] and the
+//! statements are issued with no bind parameters.
 
 use std::collections::HashSet;
 
 use brz_json::adapters::python_truthy;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 use serde_json::Value;
+use wegent_backend_persistence::sql_support::quote_sql_literal;
 
-use crate::cloud_projects::members::{ProjectEntityRow, project_entity};
-use crate::cloud_projects::{LOOP_ITEMS_COLUMNS, project_access_details, role_for_priority};
-use crate::device_identity::{owned_device_identity_ids, resolve_owned_device_alias};
+use crate::cloud_projects::LOOP_ITEMS_COLUMNS;
+use crate::device_identity::{
+    DeviceKindRow, resolve_owned_device_alias, unambiguous_device_identity_ids,
+};
 use crate::http_compat::FastApiError;
-use crate::loop_tasks::loop_repository::{EXECUTION_COLUMNS, has_permission};
+use crate::loop_tasks::loop_repository::EXECUTION_COLUMNS;
+
+mod manager;
+mod scope;
+#[cfg(test)]
+mod tests;
+
+use scope::require_project_scope;
+pub use scope::{require_project_chat_scope, require_project_execution};
 
 /// `PROJECT_CHAT_MESSAGES` unset sentinel filter for `loop_datetime_is_unset`.
 const UNSET_DATETIME_FILTER: &str =
     "({column} IS NULL OR {column} IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))";
+
+/// Columns decoded by ActivityRow for member and manager authorization.
+const ACTIVITY_COLUMNS: &str = "project_chat_messages.id AS project_chat_messages_id, \
+     project_chat_messages.sender_type AS project_chat_messages_sender_type, \
+     project_chat_messages.sender_id AS project_chat_messages_sender_id, \
+     project_chat_messages.agent_id AS project_chat_messages_agent_id, \
+     project_chat_messages.runtime_device_id AS project_chat_messages_runtime_device_id, \
+     project_chat_messages.runtime_task_id AS project_chat_messages_runtime_task_id, \
+     project_chat_messages.metadata AS project_chat_messages_metadata";
+
+const MANAGER_METADATA: &str = "project_chat_messages.metadata AS project_chat_messages_metadata";
 
 /// One addressed project session (`ProjectSessionScope`).
 pub struct ProjectScope<'a> {
@@ -53,7 +76,32 @@ pub struct ResolvedTranscript {
     pub task_id: String,
 }
 
-/// `resolve_project_transcript`.
+/// Keep full native history scoped to the account owning the resolved task.
+pub(crate) fn require_transcript_owner(caller: i64, owner: i64) -> Result<(), FastApiError> {
+    if caller != owner {
+        return Err(FastApiError::detail(
+            brz_http_server::StatusCode::NOT_FOUND,
+            "Project session binding not found",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn resolve_owned_project_transcript<M: Mysql>(
+    mysql: &M,
+    user_id: i64,
+    device_id: &str,
+    local_task_id: &str,
+    scope: &ProjectScope<'_>,
+) -> Result<ResolvedTranscript, FastApiError> {
+    let project_id = require_project_scope(mysql, user_id, scope, "TODO not found").await?;
+    let resolved =
+        resolve_project_session(mysql, project_id, device_id, local_task_id, scope).await?;
+    require_transcript_owner(user_id, resolved.owner_user_id)?;
+    Ok(resolved)
+}
+
+/// Resolve a recorded project session for a viewer-scoped status read.
 pub async fn resolve_project_transcript<M: Mysql>(
     mysql: &M,
     user_id: i64,
@@ -61,18 +109,22 @@ pub async fn resolve_project_transcript<M: Mysql>(
     local_task_id: &str,
     scope: &ProjectScope<'_>,
 ) -> Result<ResolvedTranscript, FastApiError> {
-    let project_id = require_project_scope(mysql, user_id, scope).await?;
+    let project_id = require_project_scope(mysql, user_id, scope, "Project task not found").await?;
+    resolve_project_session(mysql, project_id, device_id, local_task_id, scope).await
+}
+
+async fn resolve_project_session<M: Mysql>(
+    mysql: &M,
+    project_id: i64,
+    device_id: &str,
+    local_task_id: &str,
+    scope: &ProjectScope<'_>,
+) -> Result<ResolvedTranscript, FastApiError> {
     // `_session_executions` — the addressed executions for the project Issue.
     let candidate_task_ids = candidate_task_ids(local_task_id);
-    let mut executions = session_executions(
-        mysql,
-        project_id,
-        scope.issue_id,
-        device_id,
-        &candidate_task_ids,
-    )
-    .await
-    .map_err(mysql_failure)?;
+    let mut executions = session_executions(mysql, project_id, scope.issue_id, &candidate_task_ids)
+        .await
+        .map_err(mysql_failure)?;
     if !executions.is_empty() {
         let owners: HashSet<i64> = executions
             .iter()
@@ -83,7 +135,7 @@ pub async fn resolve_project_transcript<M: Mysql>(
         for owner in owners {
             aliases.insert(
                 owner,
-                owned_device_identity_ids(mysql, owner, device_id)
+                owned_device_aliases(mysql, owner, device_id)
                     .await
                     .map_err(mysql_failure)?,
             );
@@ -100,8 +152,8 @@ pub async fn resolve_project_transcript<M: Mysql>(
     }
 
     // `active_task_binding_query(...).all()` — the active `execution` binding
-    // rows for the addressed session. The recorded exchange filters the
-    // submitted device address directly.
+    // rows for the addressed session, expanded through the caller's device
+    // aliases.
     let bindings =
         active_task_bindings(mysql, project_id, scope.issue_id, device_id, local_task_id)
             .await
@@ -153,267 +205,72 @@ pub async fn resolve_project_transcript<M: Mysql>(
     })
 }
 
-/// `_require_scope`: permission check, entity read, Issue lookup and item
-/// visibility. Returns the parsed numeric project id.
-async fn require_project_scope<M: Mysql>(
-    mysql: &M,
-    user_id: i64,
-    scope: &ProjectScope<'_>,
-) -> Result<i64, FastApiError> {
-    let project_id = scope
-        .project_id
-        .parse::<i64>()
-        .map_err(|_| FastApiError::unhandled())?;
-    let numeric_user_id = i32::try_from(user_id).unwrap_or(i32::MAX);
-    // `require_cloud_project_role`: the access statement plus its
-    // permission-source reads.
-    let Some(access) = project_access_details(mysql, project_id, numeric_user_id)
-        .await
-        .map_err(mysql_failure)?
-    else {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::NOT_FOUND,
-            "Cloud project not found",
-        ));
-    };
-    // `db.get(CloudProject, str(cloud_project_id))` — a request-owned read
-    // whose entity supplies the projection used by the access helpers.
-    let entity = project_entity(mysql, project_id)
-        .await
-        .map_err(mysql_failure)?;
-    let Some(role) = role_for_priority(access.priority) else {
-        return Err(FastApiError::unhandled());
-    };
-    if !has_permission(role, "Viewer") {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::FORBIDDEN,
-            "Insufficient permission",
-        ));
-    }
-    let task = task_item(mysql, scope.issue_id, project_id)
-        .await
-        .map_err(mysql_failure)?;
-    let Some(task) = task else {
-        // `project.task_provider` is read from the entity returned by the
-        // permission check; a missing entity raises in the source.
-        let Some(entity) = entity.as_ref() else {
-            return Err(FastApiError::unhandled());
-        };
-        let provider = entity
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.0.value.as_ref())
-            .and_then(|metadata| metadata.task_provider.as_deref())
-            .unwrap_or("local");
-        if matches!(provider, "github" | "gitlab") {
-            // External-provider issues are resolved by the external provider
-            // in the source; the caller's role is the only local authority.
-            return Ok(project_id);
-        }
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::NOT_FOUND,
-            "Project task not found",
-        ));
-    };
-    if !can_view_item(mysql, role, entity.as_ref(), &task, user_id)
-        .await
-        .map_err(mysql_failure)?
-    {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::NOT_FOUND,
-            "Project task not found",
-        ));
-    }
-    if !has_permission(role, "Viewer") {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::FORBIDDEN,
-            "Insufficient permission",
-        ));
-    }
-    Ok(project_id)
+/// Only the device identity and alias configuration are used by this lookup.
+async fn owned_device_rows<M: Mysql>(mysql: &M, user_id: i64) -> MysqlResult<Vec<DeviceKindRow>> {
+    mysql.fetch_all(owned_device_statement(user_id), ()).await
 }
 
-/// `ProjectChatService._require_scope` with an explicit required role: the
-/// snapshot reconcile re-checks `Developer` for every candidate activity.
-/// Failures carry the source's status code and detail text.
-pub async fn require_project_chat_scope<M: Mysql>(
-    mysql: &M,
-    user_id: i64,
-    project_id: &str,
-    task_id: Option<&str>,
-    required_role: &str,
-) -> Result<(), (i64, String)> {
-    let internal = || (500, "Internal Server Error".to_string());
-    let not_found = || (404, "Project task not found".to_string());
-    let forbidden = || (403, "Insufficient permission".to_string());
-    let numeric_project_id = project_id.parse::<i64>().map_err(|_| internal())?;
-    let numeric_user_id = i32::try_from(user_id).unwrap_or(i32::MAX);
-    let Some(access) = project_access_details(mysql, numeric_project_id, numeric_user_id)
-        .await
-        .map_err(|_| internal())?
-    else {
-        return Err((404, "Cloud project not found".to_string()));
-    };
-    let Some(role) = role_for_priority(access.priority) else {
-        return Err(internal());
-    };
-    let Some(task_id) = task_id.filter(|value| !value.is_empty()) else {
-        return if has_permission(role, required_role) {
-            Ok(())
-        } else {
-            Err(forbidden())
-        };
-    };
-    let entity = project_entity(mysql, numeric_project_id)
-        .await
-        .map_err(|_| internal())?;
-    let task = task_item(mysql, task_id, numeric_project_id)
-        .await
-        .map_err(|_| internal())?;
-    let Some(task) = task else {
-        let Some(entity) = entity.as_ref() else {
-            return Err(internal());
-        };
-        let provider = entity
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.0.value.as_ref())
-            .and_then(|metadata| metadata.task_provider.as_deref())
-            .unwrap_or("local");
-        if matches!(provider, "github" | "gitlab") {
-            return if has_permission(role, required_role) {
-                Ok(())
-            } else {
-                Err(forbidden())
-            };
-        }
-        return Err(not_found());
-    };
-    if !can_view_item(mysql, role, entity.as_ref(), &task, user_id)
-        .await
-        .map_err(|_| internal())?
-    {
-        return Err(not_found());
-    }
-    if !has_permission(role, required_role) {
-        return Err(forbidden());
-    }
-    Ok(())
-}
-
-/// `can_view_item`: `Maintainer` and above see every Issue; lower roles need an
-/// `open` Issue or a related-item grant.
-async fn can_view_item<M: Mysql>(
-    mysql: &M,
-    role: &str,
-    entity: Option<&ProjectEntityRow>,
-    task: &TaskAccessRow,
-    user_id: i64,
-) -> MysqlResult<bool> {
-    if has_permission(role, "Maintainer") {
-        return Ok(true);
-    }
-    let default_security = entity
-        .and_then(|entity| entity.metadata.as_ref())
-        .and_then(|metadata| metadata.0.value.as_ref())
-        .and_then(|metadata| metadata.default_issue_security.as_deref())
-        .filter(|value| matches!(*value, "open" | "related"))
-        .unwrap_or("open");
-    let security = task
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.0.get("security_level"))
-        .and_then(Value::as_str)
-        .filter(|value| matches!(*value, "open" | "related"))
-        .unwrap_or(default_security);
-    if security == "open" {
-        return Ok(true);
-    }
-    is_related_item(mysql, &task.id, user_id).await
-}
-
-/// `is_related_item`: the related-item grant predicate over `loop_items`.
-async fn is_related_item<M: Mysql>(mysql: &M, item_id: &str, user_id: i64) -> MysqlResult<bool> {
-    let numeric_user_id = i32::try_from(user_id).unwrap_or(i32::MAX);
-    let sql = format!(
-        "SELECT loop_items.id FROM loop_items WHERE loop_items.id = ?{}",
-        related_item_filter_sql(numeric_user_id)
-    );
-    let row: Option<String> = mysql.fetch_optional(sql, (item_id,)).await?;
-    Ok(row.is_some())
-}
-
-/// `related_item_filter(user_id)` (the OR groups of
-/// `app.services.loop_items.access`), rendered as a trailing `AND (...)`.
-fn related_item_filter_sql(user_id: i32) -> String {
-    let unlinked = UNSET_DATETIME_FILTER.replace("{column}", "loop_items.unlinked_at");
-    let deleted = UNSET_DATETIME_FILTER.replace("{column}", "loop_items.deleted_at");
+fn owned_device_statement(user_id: i64) -> String {
     format!(
-        " AND (loop_items.created_by_user_id = {user_id} \
-         OR loop_items.assignee_user_id = {user_id} \
-         OR loop_items.id IN (SELECT loop_items.loop_item_id \n\
-         FROM loop_items \n\
-         WHERE loop_items.task_user_id = {user_id} AND {unlinked} \
-         AND loop_items.resource_type IN ('execution')) \
-         OR loop_items.id IN (SELECT loop_items.loop_item_id \n\
-         FROM loop_items \n\
-         WHERE loop_items.user_id = {user_id} \
-         AND loop_items.resource_type IN ('collaborator')) \
-         OR loop_items.assignee_agent_id IN (SELECT loop_items.id \n\
-         FROM loop_items \n\
-         WHERE loop_items.created_by_user_id = {user_id} \
-         AND loop_items.status = 'active' AND {deleted} \
-         AND loop_items.resource_type IN ('chat_agent')))"
+        "SELECT kinds.id AS kinds_id, kinds.name AS kinds_name, kinds.json AS kinds_json \nFROM kinds \n\
+         WHERE kinds.user_id = {user_id} AND kinds.kind = 'Device' \
+         AND kinds.namespace = 'default' AND kinds.is_active = true"
     )
 }
 
-/// `db.query(LoopItem).filter(...).first()` for the addressed Issue.
-async fn task_item<M: Mysql>(
+/// `owned_device_aliases`: expand an address only through aliases identifying
+/// the same owned device.
+async fn owned_device_aliases<M: Mysql>(
     mysql: &M,
-    issue_id: &str,
-    project_id: i64,
-) -> MysqlResult<Option<TaskAccessRow>> {
-    let deleted = UNSET_DATETIME_FILTER.replace("{column}", "loop_items.deleted_at");
-    let sql = format!(
-        "SELECT {LOOP_ITEMS_COLUMNS} \nFROM loop_items \n\
-         WHERE loop_items.id = ? AND loop_items.cloud_project_id = ? \
-         AND loop_items.resource_type = 'task' AND {deleted} \
-         AND loop_items.resource_type IN ('task') \n LIMIT 1"
-    );
-    mysql
-        .fetch_optional(sql, (issue_id, project_id.to_string()))
-        .await
+    user_id: i64,
+    device_id: &str,
+) -> MysqlResult<Vec<String>> {
+    let devices = owned_device_rows(mysql, user_id).await?;
+    Ok(unambiguous_device_identity_ids(&devices, device_id))
 }
 
 /// `_session_executions`: the addressed executions for one project Issue.
+///
+/// The Source filters only by project, Issue and candidate task ids; the
+/// device address is applied in Python through the owner's aliases.
 async fn session_executions<M: Mysql>(
     mysql: &M,
     project_id: i64,
     issue_id: &str,
-    device_id: &str,
     task_ids: &[String],
 ) -> MysqlResult<Vec<ExecutionRow>> {
     if task_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let placeholders = vec!["?"; task_ids.len()].join(", ");
-    let sql = format!(
+    mysql
+        .fetch_all(
+            session_executions_statement(project_id, issue_id, task_ids),
+            (),
+        )
+        .await
+}
+
+fn session_executions_statement(project_id: i64, issue_id: &str, task_ids: &[String]) -> String {
+    let ids = task_ids
+        .iter()
+        .map(|task_id| quote_sql_literal(task_id))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
         "SELECT {EXECUTION_COLUMNS} \nFROM loop_item_executions \n\
-         WHERE loop_item_executions.cloud_project_id = ? \
-         AND loop_item_executions.loop_item_id = ? \
-         AND loop_item_executions.runtime_device_id = ? \
-         AND loop_item_executions.runtime_task_id IN ({placeholders})"
-    );
-    let mut values = vec![
-        project_id.to_string(),
-        issue_id.to_string(),
-        device_id.to_string(),
-    ];
-    values.extend(task_ids.iter().cloned());
-    mysql.fetch_all(sql, values).await
+         WHERE loop_item_executions.cloud_project_id = {} \
+         AND loop_item_executions.loop_item_id = {} \
+         AND loop_item_executions.runtime_task_id IN ({ids})",
+        quote_sql_literal(&project_id.to_string()),
+        quote_sql_literal(issue_id),
+    )
 }
 
 /// `active_task_binding_query(...).all()` for the addressed session.
+///
+/// The Source expands the caller-scoped identity in three statements: the
+/// distinct owners of the addressed task, one owned-device alias read per
+/// owner, and the final binding rows filtered through those aliases.
 async fn active_task_bindings<M: Mysql>(
     mysql: &M,
     project_id: i64,
@@ -421,25 +278,65 @@ async fn active_task_bindings<M: Mysql>(
     device_id: &str,
     task_id: &str,
 ) -> MysqlResult<Vec<BindingRow>> {
+    let base = binding_base_statement(task_id, project_id, issue_id);
+    let owners: Vec<BindingRow> = mysql.fetch_all(binding_owner_statement(&base), ()).await?;
+    let mut matches: Vec<String> = Vec::new();
+    for owner in owners {
+        let owner_id = i64::from(owner.task_user_id);
+        let aliases = owned_device_aliases(mysql, owner_id, device_id).await?;
+        if aliases.is_empty() {
+            continue;
+        }
+        let devices = aliases
+            .iter()
+            .map(|alias| quote_sql_literal(alias))
+            .collect::<Vec<_>>()
+            .join(", ");
+        matches.push(format!(
+            "loop_items.task_user_id = {owner_id} AND loop_items.device_id IN ({devices})"
+        ));
+    }
+    mysql
+        .fetch_all(binding_rows_statement(&base, &matches), ())
+        .await
+}
+
+/// The `active_task_binding_query` filters shared by the owner and row reads.
+fn binding_base_statement(task_id: &str, project_id: i64, issue_id: &str) -> String {
     let unlinked = UNSET_DATETIME_FILTER.replace("{column}", "loop_items.unlinked_at");
     let deleted = UNSET_DATETIME_FILTER.replace("{column}", "loop_items.deleted_at");
-    let sql = format!(
-        "SELECT {LOOP_ITEMS_COLUMNS} \nFROM loop_items \n\
-         WHERE loop_items.cloud_project_id = ? AND loop_items.loop_item_id = ? \
-         AND loop_items.device_id = ? AND loop_items.task_id = ? AND {unlinked} \
-         AND {deleted} AND loop_items.resource_type IN ('execution')"
-    );
-    mysql
-        .fetch_all(
-            sql,
-            (
-                project_id.to_string(),
-                issue_id.to_string(),
-                device_id.to_string(),
-                task_id.to_string(),
-            ),
-        )
-        .await
+    format!(
+        "FROM loop_items \n\
+         WHERE loop_items.task_id = {} AND {unlinked} \
+         AND {deleted} AND loop_items.cloud_project_id = {} \
+         AND loop_items.loop_item_id = {}",
+        quote_sql_literal(task_id),
+        quote_sql_literal(&project_id.to_string()),
+        quote_sql_literal(issue_id),
+    )
+}
+
+/// `query.with_entities(LoopItemTaskBinding.task_user_id).distinct()`.
+fn binding_owner_statement(base: &str) -> String {
+    format!(
+        "SELECT DISTINCT loop_items.task_user_id AS loop_items_task_user_id \n{base} \
+         AND loop_items.resource_type IN ('execution')"
+    )
+}
+
+/// The final binding read. `filter(or_(*matches) if matches else false())`
+/// renders a single disjunct without the wrapping parenthesis.
+fn binding_rows_statement(base: &str, matches: &[String]) -> String {
+    let predicate = match matches.len() {
+        0 => "false".to_string(),
+        1 => matches[0].clone(),
+        _ => format!("({})", matches.join(") OR (")),
+    };
+    format!(
+        "SELECT {LOOP_ITEMS_COLUMNS} \n{base} AND {predicate} \
+         AND loop_items.resource_type IN ('execution') \
+         ORDER BY loop_items.linked_at DESC, loop_items.id DESC"
+    )
 }
 
 /// `_member_session_owners`: authorize one collaboration member activity to a
@@ -451,35 +348,17 @@ async fn member_session_owners<M: Mysql>(
     device_id: &str,
     local_task_id: &str,
 ) -> Result<HashSet<i64>, FastApiError> {
-    let deleted = UNSET_DATETIME_FILTER.replace("{column}", "project_chat_messages.deleted_at");
-    let sql = format!(
-        "SELECT project_chat_messages.id AS project_chat_messages_id, \
-         project_chat_messages.project_id AS project_chat_messages_project_id, \
-         project_chat_messages.task_id AS project_chat_messages_task_id, \
-         project_chat_messages.agent_id AS project_chat_messages_agent_id, \
-         project_chat_messages.runtime_device_id AS project_chat_messages_runtime_device_id, \
-         project_chat_messages.runtime_task_id AS project_chat_messages_runtime_task_id, \
-         project_chat_messages.metadata AS project_chat_messages_metadata \
-         \nFROM project_chat_messages \n\
-         WHERE project_chat_messages.project_id = ? \
-         AND project_chat_messages.task_id = ? \
-         AND project_chat_messages.runtime_task_id = ? AND {deleted}"
-    );
-    let activities: Vec<ActivityRow> = mysql
-        .fetch_all(
-            sql,
-            (
-                project_id.to_string(),
-                issue_id.to_string(),
-                local_task_id.to_string(),
-            ),
-        )
-        .await
-        .map_err(mysql_failure)?;
+    let sql = member_session_owners_statement(project_id, issue_id, local_task_id);
+    let activities: Vec<ActivityRow> = mysql.fetch_all(sql, ()).await.map_err(mysql_failure)?;
     let mut owners = HashSet::new();
     for activity in activities {
         let metadata = activity.metadata_value();
-        if metadata.get("activity_type").and_then(Value::as_str) != Some("member_execution") {
+        if activity.sender_type != "agent"
+            || !matches!(
+                metadata.get("activity_type").and_then(Value::as_str),
+                Some("member_execution" | "manager_execution")
+            )
+        {
             continue;
         }
         let dispatch =
@@ -500,8 +379,11 @@ async fn member_session_owners<M: Mysql>(
         // `db.get(LoopItem, request.task_id)`.
         let item: Option<String> = mysql
             .fetch_optional(
-                "SELECT loop_items.id FROM loop_items WHERE loop_items.id = ?",
-                (issue_id,),
+                format!(
+                    "SELECT loop_items.id FROM loop_items WHERE loop_items.id = {}",
+                    quote_sql_literal(issue_id)
+                ),
+                (),
             )
             .await
             .map_err(mysql_failure)?;
@@ -514,13 +396,48 @@ async fn member_session_owners<M: Mysql>(
         if !same_owned_device(mysql, &dispatch, &activity, device_id).await? {
             continue;
         }
-        collaboration_member_assignment(
-            mysql, project_id, issue_id, &dispatch, &activity, &metadata,
-        )
-        .await?;
+        if metadata["activity_type"] == "member_execution" {
+            collaboration_member_assignment(
+                mysql, project_id, issue_id, &dispatch, &activity, &metadata,
+            )
+            .await?;
+        } else {
+            let origin = dispatch.runtime_origin_context();
+            if metadata["dispatch_role"] != "manager"
+                || activity.agent_id.as_deref() != Some(activity.sender_id.as_str())
+                || origin["manager_agent_id"] != activity.sender_id
+            {
+                continue;
+            }
+            manager::validate(
+                mysql,
+                project_id,
+                issue_id,
+                activity.id,
+                &dispatch,
+                local_task_id,
+            )
+            .await?;
+        }
         owners.insert(i64::from(dispatch.executor_owner_user_id));
     }
     Ok(owners)
+}
+
+/// `db.query(ProjectChatMessage)` with the project, Issue, runtime task and
+/// unset-`deleted_at` filters.
+fn member_session_owners_statement(project_id: i64, issue_id: &str, local_task_id: &str) -> String {
+    let deleted = UNSET_DATETIME_FILTER.replace("{column}", "project_chat_messages.deleted_at");
+    format!(
+        "SELECT {ACTIVITY_COLUMNS} \
+         \nFROM project_chat_messages \n\
+         WHERE project_chat_messages.project_id = {} \
+         AND project_chat_messages.task_id = {} \
+         AND project_chat_messages.runtime_task_id = {} AND {deleted}",
+        quote_sql_literal(&project_id.to_string()),
+        quote_sql_literal(issue_id),
+        quote_sql_literal(local_task_id),
+    )
 }
 
 impl ActivityRow {
@@ -541,24 +458,40 @@ async fn collaboration_dispatch_for_activity<M: Mysql>(
     issue_id: &str,
     metadata: &Value,
 ) -> Result<Option<ExecutionRow>, FastApiError> {
+    let execution_id = metadata.get("execution_id").and_then(Value::as_i64);
+    let Some(dispatch_id) = metadata
+        .get("dispatch_id")
+        .filter(|value| python_truthy(value))
+        .and_then(Value::as_str)
+    else {
+        let Some(execution_id) = execution_id else {
+            return Ok(None);
+        };
+        let sql = format!(
+            "SELECT {EXECUTION_COLUMNS} \nFROM loop_item_executions \n\
+             WHERE loop_item_executions.cloud_project_id = ? \
+             AND loop_item_executions.loop_item_id = ? \
+             AND loop_item_executions.id = ?"
+        );
+        let execution: Option<ExecutionRow> = mysql
+            .fetch_optional(sql, (project_id.to_string(), issue_id, execution_id))
+            .await
+            .map_err(mysql_failure)?;
+        return Ok(execution
+            .filter(|execution| execution.executor_type() == "collaboration_group_dispatch"));
+    };
+    // A historical dispatch identifier is an independent match on the same Issue.
     let executions = loop_item_executions(mysql, project_id, issue_id)
         .await
         .map_err(mysql_failure)?;
-    let execution_id = metadata.get("execution_id").and_then(Value::as_i64);
-    let dispatch_id = metadata
-        .get("dispatch_id")
-        .filter(|value| python_truthy(value))
-        .and_then(Value::as_str);
     Ok(executions.into_iter().find(|execution| {
         execution.executor_type() == "collaboration_group_dispatch"
             && (Some(execution.id) == execution_id
-                || dispatch_id.is_some_and(|dispatch_id| {
-                    execution
-                        .runtime_origin_context()
-                        .get("dispatch_id")
-                        .and_then(Value::as_str)
-                        == Some(dispatch_id)
-                }))
+                || execution
+                    .runtime_origin_context()
+                    .get("dispatch_id")
+                    .and_then(Value::as_str)
+                    == Some(dispatch_id))
     }))
 }
 
@@ -570,12 +503,12 @@ async fn loop_item_executions<M: Mysql>(
 ) -> MysqlResult<Vec<ExecutionRow>> {
     let sql = format!(
         "SELECT {EXECUTION_COLUMNS} \nFROM loop_item_executions \n\
-         WHERE loop_item_executions.cloud_project_id = ? \
-         AND loop_item_executions.loop_item_id = ?"
+         WHERE loop_item_executions.cloud_project_id = {} \
+         AND loop_item_executions.loop_item_id = {}",
+        quote_sql_literal(&project_id.to_string()),
+        quote_sql_literal(issue_id),
     );
-    mysql
-        .fetch_all(sql, (project_id.to_string(), issue_id.to_string()))
-        .await
+    mysql.fetch_all(sql, ()).await
 }
 
 /// `same_owned_device`: compare the recorded activity address with the
@@ -592,10 +525,9 @@ async fn same_owned_device<M: Mysql>(
     if left == device_id {
         return Ok(true);
     }
-    let aliases =
-        owned_device_identity_ids(mysql, i64::from(dispatch.executor_owner_user_id), left)
-            .await
-            .map_err(mysql_failure)?;
+    let aliases = owned_device_aliases(mysql, i64::from(dispatch.executor_owner_user_id), left)
+        .await
+        .map_err(mysql_failure)?;
     Ok(aliases.iter().any(|alias| alias == device_id))
 }
 
@@ -687,6 +619,9 @@ pub async fn comment_member_assignment<M: Mysql>(
         return Ok(None);
     };
     let activity = ActivityRow {
+        id: 0,
+        sender_type: "agent".to_owned(),
+        sender_id: agent_id.to_owned(),
         agent_id: Some(agent_id.to_owned()),
         runtime_device_id: Some(runtime_device_id.to_owned()),
         runtime_task_id: Some(runtime_task_id.to_owned()),
@@ -729,16 +664,8 @@ async fn manager_assignment<M: Mysql>(
     round_id: &str,
     assignment_id: &str,
 ) -> Result<Option<Value>, FastApiError> {
-    let sql = "SELECT project_chat_messages.id AS project_chat_messages_id, \
-         project_chat_messages.metadata AS project_chat_messages_metadata \
-         \nFROM project_chat_messages \n\
-         WHERE project_chat_messages.project_id = ? \
-         AND project_chat_messages.task_id = ? \
-         ORDER BY project_chat_messages.created_at DESC";
-    let messages: Vec<ManagerMessageRow> = mysql
-        .fetch_all(sql, (project_id.to_string(), issue_id.to_string()))
-        .await
-        .map_err(mysql_failure)?;
+    let sql = manager_assignment_statement(project_id, issue_id);
+    let messages: Vec<ManagerMessageRow> = mysql.fetch_all(sql, ()).await.map_err(mysql_failure)?;
     for message in messages {
         let metadata = message
             .metadata
@@ -767,6 +694,20 @@ async fn manager_assignment<M: Mysql>(
         return Ok(found.cloned());
     }
     Ok(None)
+}
+
+/// `db.query(ProjectChatMessage)` with the project and Issue filters ordered by
+/// `created_at DESC`. Only assignment metadata is consumed.
+fn manager_assignment_statement(project_id: i64, issue_id: &str) -> String {
+    format!(
+        "SELECT {MANAGER_METADATA} \
+         \nFROM project_chat_messages \n\
+         WHERE project_chat_messages.project_id = {} \
+         AND project_chat_messages.task_id = {} \
+         ORDER BY project_chat_messages.created_at DESC",
+        quote_sql_literal(&project_id.to_string()),
+        quote_sql_literal(issue_id),
+    )
 }
 
 fn metadata_string(metadata: &Value, key: &str) -> Option<String> {
@@ -812,16 +753,6 @@ fn mysql_failure(error: brz_mysql::MysqlError) -> FastApiError {
     FastApiError::unhandled()
 }
 
-/// The `loop_items` columns of the addressed Issue consumed by the access
-/// checks.
-#[derive(Debug, FromMysqlRow)]
-struct TaskAccessRow {
-    #[mysql(rename = "loop_items_id")]
-    id: String,
-    #[mysql(rename = "loop_items_metadata")]
-    metadata: Option<Json<Value>>,
-}
-
 /// One `execution` binding row (`LoopItemTaskBinding`) consumed by the session
 /// owner resolution.
 #[derive(Debug, FromMysqlRow)]
@@ -833,6 +764,12 @@ struct BindingRow {
 /// One `project_chat_messages` activity row.
 #[derive(Debug, FromMysqlRow)]
 struct ActivityRow {
+    #[mysql(rename = "project_chat_messages_id")]
+    id: i64,
+    #[mysql(rename = "project_chat_messages_sender_type")]
+    sender_type: String,
+    #[mysql(rename = "project_chat_messages_sender_id")]
+    sender_id: String,
     #[mysql(rename = "project_chat_messages_agent_id")]
     agent_id: Option<String>,
     #[mysql(rename = "project_chat_messages_runtime_device_id")]
@@ -959,92 +896,5 @@ impl ExecutionRow {
     fn matches_local_task(&self, local_task_id: &str) -> bool {
         self.runtime_task_id.as_deref() == Some(local_task_id)
             || self.conversation_task_id() == local_task_id
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn execution(runtime_task_id: Option<&str>, payload: &str) -> ExecutionRow {
-        ExecutionRow {
-            id: 41,
-            executor_owner_user_id: 86,
-            agent_id: String::new(),
-            team_id: 0,
-            runtime_device_id: Some("device-1".to_string()),
-            runtime_task_id: runtime_task_id.map(str::to_string),
-            execution_payload: payload.to_string(),
-        }
-    }
-
-    #[test]
-    fn candidate_task_ids_include_the_manager_base_identity() {
-        assert_eq!(
-            candidate_task_ids("runtime-1"),
-            vec!["runtime-1".to_string()]
-        );
-        assert_eq!(
-            candidate_task_ids("runtime-1-manager-initial"),
-            vec![
-                "runtime-1-manager-initial".to_string(),
-                "runtime-1".to_string()
-            ]
-        );
-    }
-
-    #[test]
-    fn conversation_task_id_prefers_the_recorded_runtime_task() {
-        let row = execution(Some("runtime-9"), "");
-        assert_eq!(row.conversation_task_id(), "runtime-9");
-        assert!(row.matches_local_task("runtime-9"));
-        assert!(!row.matches_local_task("runtime-8"));
-    }
-
-    #[test]
-    fn conversation_task_id_falls_back_to_the_queue_identity() {
-        let row = execution(
-            None,
-            "{\"origin_context\": {\"comment_continue_task_id\": \"task-7\"}}",
-        );
-        assert_eq!(row.conversation_task_id(), "task-7");
-        let row = execution(None, "");
-        assert_eq!(row.conversation_task_id(), "codex-queue-41");
-    }
-
-    #[test]
-    fn group_dispatch_sessions_expose_the_manager_identity() {
-        let payload =
-            "{\"runtime_selection\": {\"executor_kind\": \"collaboration_group_dispatch\"}}";
-        let row = execution(Some("runtime-9"), payload);
-        assert_eq!(row.executor_type(), "collaboration_group_dispatch");
-        assert_eq!(row.conversation_task_id(), "runtime-9-manager-initial");
-    }
-
-    #[test]
-    fn executor_type_matches_the_source_selection_rules() {
-        assert_eq!(execution(None, "").executor_type(), "generic_robot");
-        let mut row = execution(None, "");
-        row.agent_id = "agent-1".to_string();
-        assert_eq!(row.executor_type(), "project_robot");
-        let mut row = execution(None, "");
-        row.team_id = 3;
-        assert_eq!(row.executor_type(), "wegent_team");
-        let row = execution(
-            None,
-            "{\"runtime_selection\": {\"executor_kind\": \"generic_robot\"}, \"agent_id\": \"a\"}",
-        );
-        assert_eq!(row.executor_type(), "generic_robot");
-    }
-
-    #[test]
-    fn related_item_filter_renders_the_source_subqueries() {
-        let sql = related_item_filter_sql(86);
-        assert!(sql.contains("loop_items.created_by_user_id = 86"));
-        assert!(sql.contains("loop_items.assignee_user_id = 86"));
-        assert!(sql.contains("loop_items.resource_type IN ('execution')"));
-        assert!(sql.contains("loop_items.resource_type IN ('collaborator')"));
-        assert!(sql.contains("loop_items.resource_type IN ('chat_agent')"));
-        assert!(sql.contains("'1970-01-01 00:00:01'"));
     }
 }

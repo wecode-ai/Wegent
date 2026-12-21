@@ -3,12 +3,13 @@ import type { DesktopWorkbenchPaneProps } from './desktopWorkbenchMainHelpers'
 import { useElementWidth } from '@wegent/collaboration/dom-events'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type { WorkspaceFileOpenRequest } from '@/types/workspace-files'
-import {
-  type RightWorkspacePanelTab,
-  type RightWorkspacePanelHandle,
+import type {
+  RightWorkspacePanelHandle,
+  RightWorkspacePanelTab,
 } from './workspace-panels/RightWorkspacePanel'
 import { isRightWorkspaceExtensionTab } from './workspace-panels/rightWorkspaceDshSidebar'
 import {
+  RIGHT_SPLIT_MAIN_MIN_WIDTH,
   RIGHT_SPLIT_PANEL_MIN_WIDTH,
   RIGHT_WORKSPACE_COMPACT_PANEL_DEFAULT_WIDTH,
   useResizableRightSplitChat,
@@ -157,6 +158,7 @@ export function useDesktopPaneLayout({
     width: rightSplitChatWidth,
     resizing: rightSplitResizing,
     handleResizeStart: handleRightSplitResizeStart,
+    handleKeyDown: handleRightSplitResizeKeyDown,
   } = useResizableRightSplitChat({
     containerRef: workbenchMainRef,
     onCollapse: closeRightPanel,
@@ -177,28 +179,26 @@ export function useDesktopPaneLayout({
     openFileRequest?.attachment ||
     Object.keys(fileTabs).length
   )
-  const effectiveRightPanelTabs = useMemo<RightWorkspacePanelTab[]>(() => {
-    const availableContextTabs = workItemContextAvailable
-      ? rightPanelTabs
-      : rightPanelTabs.filter(tab => tab !== 'work-item')
-    const workspaceTabs = canBrowseFiles
-      ? availableContextTabs
-      : availableContextTabs.filter(tab => tab !== 'files')
-    const permittedTabs = temporaryChatAvailable
-      ? workspaceTabs
-      : workspaceTabs.filter(tab => !tab.startsWith('chat:'))
-    if (
-      rightPanelView === 'launcher' ||
-      (!canBrowseFiles && rightPanelView === 'files') ||
-      (!temporaryChatAvailable && rightPanelView.startsWith('chat:'))
-    ) {
-      return permittedTabs
-    }
-    return permittedTabs.includes(rightPanelView)
-      ? permittedTabs
-      : [...permittedTabs, rightPanelView]
+  const isRightPanelTabAvailable = useCallback(
+    (tab: RightWorkspacePanelTab) =>
+      (workItemContextAvailable || tab !== 'work-item') &&
+      (canBrowseFiles || tab !== 'files') &&
+      (temporaryChatAvailable || !tab.startsWith('chat:')),
+    [canBrowseFiles, temporaryChatAvailable, workItemContextAvailable]
+  )
+  const effectiveRightPanelTabs = useMemo(() => {
+    const permittedTabs =
+      workItemContextAvailable && canBrowseFiles && temporaryChatAvailable
+        ? rightPanelTabs
+        : rightPanelTabs.filter(isRightPanelTabAvailable)
+    return rightPanelView !== 'launcher' &&
+      isRightPanelTabAvailable(rightPanelView) &&
+      !permittedTabs.includes(rightPanelView)
+      ? [...permittedTabs, rightPanelView]
+      : permittedTabs
   }, [
     canBrowseFiles,
+    isRightPanelTabAvailable,
     rightPanelTabs,
     rightPanelView,
     temporaryChatAvailable,
@@ -265,6 +265,8 @@ export function useDesktopPaneLayout({
   const rightPanelPresent = rightPanelOpen || rightPanelMotion.retained
   const rightPanelSlideOpen = rightPanelInstant ? rightPanelOpen : rightPanelMotion.slideOpen
   const rightPanelSettled = rightPanelInstant || rightPanelMotion.settled
+  const rightPanelVisualPresent =
+    rightPanelSlideOpen || (!rightPanelOpen && rightPanelMotion.retained)
   const rightPanelLayoutExpanded =
     rightPanelPresent && (rightPanelOpen ? rightPanelExpanded : lastOpenPanelExpanded)
   const rightPanelMotionActive =
@@ -287,7 +289,9 @@ export function useDesktopPaneLayout({
     rightPanelPresent && !rightPanelLayoutExpanded && !rightPanelTargetPx
       ? `calc(100% - ${RIGHT_SPLIT_PANEL_MIN_WIDTH}px)`
       : '100%'
-  const availableChatColumnWidth = rightPanelPresent ? rightSplitChatWidth : workbenchContentWidth
+  const availableChatColumnWidth = rightPanelVisualPresent
+    ? rightSplitChatWidth
+    : workbenchContentWidth
   const environmentInfoDocked =
     Boolean(currentRuntimeTask) &&
     availableChatColumnWidth - DOCKED_ENVIRONMENT_INFO_WIDTH >=
@@ -340,7 +344,7 @@ export function useDesktopPaneLayout({
     : rightPanelTargetPx
       ? `${rightPanelTargetPx}px`
       : '100%'
-  const rightTitlebarActionsWidth = rightPanelOpen ? '7rem' : '5rem'
+  const rightTitlebarActionsWidth = rightPanelOpen && rightPanelSlideOpen ? '7rem' : '5rem'
   const rightPanelTabBarWidth = `calc(${rightPanelWidth} - 7rem)`
   const temporaryChatExpanded =
     temporaryChatAvailable && rightPanelExpanded && rightPanelView.startsWith('chat:')
@@ -352,18 +356,25 @@ export function useDesktopPaneLayout({
     effectiveRightPanelTabs.length === 0
   const shouldRenderRightPanel =
     (rightPanelPresent && !suppressLauncherOnExit) || effectiveRightPanelTabs.length > 0
-  // Lock the scroller viewport to the narrowest endpoint width while the panel slides so the
-  // conversation commits its width atomically without intermediate reflows or scroll drift.
-  const rightPanelLockedReservedPx =
-    rightPanelTargetPx !== null ? Math.max(rightPanelTargetPx, dockedEnvFlowPx) : null
+  // Lock the scroller viewport to its destination width only once the slide actually starts so
+  // opening does not snap/freeze during Commit 1 and closing reveals the final layout immediately
+  // without stalling until transition.finished.
   const chatViewportLockedWidth =
-    rightPanelPresent &&
+    rightPanelVisualPresent &&
     !rightPanelLayoutExpanded &&
     !rightPanelSettled &&
-    rightPanelLockedReservedPx !== null &&
-    workbenchContentWidth > rightPanelLockedReservedPx
-      ? workbenchContentWidth - rightPanelLockedReservedPx
+    rightPanelTargetPx !== null &&
+    workbenchContentWidth > rightPanelTargetPx
+      ? rightPanelSlideOpen
+        ? workbenchContentWidth - rightPanelTargetPx
+        : workbenchContentWidth
       : null
+  const environmentInfoPanelSpacerActive =
+    environmentInfoPanelExpanded ||
+    (chatViewportLockedWidth === workbenchContentWidth &&
+      !rightPanelOpen &&
+      !rightPanelSlideOpen &&
+      environmentInfoDockOpen)
   const chatContentResizing = sidebarResizing || rightSplitResizing
   return {
     rightWorkspacePanelRef,
@@ -375,6 +386,12 @@ export function useDesktopPaneLayout({
     environmentInfoPanelElement,
     setEnvironmentInfoPanelRef,
     handleRightSplitResizeStart,
+    handleRightSplitResizeKeyDown,
+    rightPanelMinWidth: RIGHT_SPLIT_PANEL_MIN_WIDTH,
+    rightPanelMaxWidth: Math.max(
+      RIGHT_SPLIT_PANEL_MIN_WIDTH,
+      Math.round(workbenchContentWidth - RIGHT_SPLIT_MAIN_MIN_WIDTH)
+    ),
     rightPanelTransitionDisabled,
     rightPanelPresent,
     rightPanelSlideOpen,
@@ -397,6 +414,7 @@ export function useDesktopPaneLayout({
     environmentInfoDockOpen,
     environmentInfoOpen,
     environmentInfoPanelExpanded,
+    environmentInfoPanelSpacerActive,
     environmentInfoPanelVisible,
     setEnvironmentInfoOpen,
     openSupervisorDialog,
@@ -408,6 +426,7 @@ export function useDesktopPaneLayout({
     temporaryChatAvailable,
     canBrowseFiles,
     effectiveRightPanelTabs,
+    isRightPanelTabAvailable,
     effectiveRightPanelView,
     temporaryChatExpanded,
     shouldRenderRightPanel,

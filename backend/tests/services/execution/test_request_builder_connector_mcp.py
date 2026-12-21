@@ -8,12 +8,14 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from app.models.user import User
 from app.schemas.connector import ConnectorAppWrite
 from app.services.connector_apps import connector_app_service
 from app.services.connector_connections import connector_connection_service
+from app.services.connector_oauth_registrations import save_registration
 from app.services.execution.request_builder import TaskRequestBuilder
 
 
@@ -53,7 +55,10 @@ def test_unauthorized_apps_are_not_exposed(
 def test_authorized_apps_are_exposed(
     test_db: Session, test_admin_user: User, test_user: User
 ) -> None:
-    _create_app(test_db, test_admin_user, slug="connected-app")
+    app = _create_app(test_db, test_admin_user, slug="connected-app")
+    registration = save_registration(
+        test_db, app, app.slug, {"client_id": app.slug, "resource": app.mcp_url}
+    )
     connector_connection_service.save_oauth_connection(
         test_db,
         slug="connected-app",
@@ -64,10 +69,39 @@ def test_authorized_apps_are_exposed(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=registration["registration_id"],
     )
     builder = TaskRequestBuilder(test_db)
 
     assert builder._user_has_callable_connectors(test_user) is True
+
+    _create_app(
+        test_db,
+        test_admin_user,
+        slug="lazy-app",
+        auth_type="none",
+        tool_loading_mode="lazy",
+    )
+    ownership_queries = []
+
+    def count_ownership(_conn, _cursor, statement, parameters, _context, _many):
+        if "ConnectorOAuthRegistration" in parameters:
+            ownership_queries.append(statement)
+
+    bind = test_db.get_bind()
+    event.listen(bind, "before_cursor_execute", count_ownership)
+    try:
+        servers = builder._coding_shell_connector_servers(
+            user=test_user, auth_token="task", message="", shell_type="Codex"
+        )
+    finally:
+        event.remove(bind, "before_cursor_execute", count_ownership)
+
+    assert [server["name"] for server in servers] == [
+        "wegent-connectors",
+        "wegent-connector-lazy-app",
+    ]
+    assert len(ownership_queries) == 1
 
 
 def test_no_auth_apps_are_always_exposed(
@@ -283,15 +317,15 @@ def test_cloud_coding_shell_gets_the_matched_connector_server(monkeypatch) -> No
     builder = TaskRequestBuilder(MagicMock())
     monkeypatch.setattr(
         TaskRequestBuilder,
-        "_user_has_callable_connectors",
-        lambda self, user: False,
-    )
-    monkeypatch.setattr(
-        TaskRequestBuilder,
-        "_authorized_lazy_connector_apps",
-        lambda self, user: [
-            SimpleNamespace(slug="dingding_log", keywords=["钉钉日志", "dingding log"])
-        ],
+        "_connector_loading_modes",
+        lambda self, user: (
+            [],
+            [
+                SimpleNamespace(
+                    slug="dingding_log", keywords=["钉钉日志", "dingding log"]
+                )
+            ],
+        ),
     )
     bot_config: dict = {"shell_type": "ClaudeCode", "mcp_servers": []}
 
@@ -338,13 +372,8 @@ def test_cloud_coding_shell_does_not_double_an_api_prefix(
     builder = TaskRequestBuilder(MagicMock())
     monkeypatch.setattr(
         TaskRequestBuilder,
-        "_user_has_callable_connectors",
-        lambda self, user: False,
-    )
-    monkeypatch.setattr(
-        TaskRequestBuilder,
-        "_authorized_lazy_connector_apps",
-        lambda self, user: [SimpleNamespace(slug="dingding_log", keywords=[])],
+        "_connector_loading_modes",
+        lambda self, user: ([], [SimpleNamespace(slug="dingding_log", keywords=[])]),
     )
     bot_config: dict = {"shell_type": "ClaudeCode", "mcp_servers": []}
 
@@ -367,15 +396,11 @@ def test_coding_shell_can_discover_unmatched_lazy_apps(monkeypatch, shell_type) 
     builder = TaskRequestBuilder(MagicMock())
     monkeypatch.setattr(
         TaskRequestBuilder,
-        "_user_has_callable_connectors",
-        lambda self, user: False,
-    )
-    monkeypatch.setattr(
-        TaskRequestBuilder,
-        "_authorized_lazy_connector_apps",
-        lambda self, user: [
-            SimpleNamespace(slug="dingding_log", keywords=["钉钉日志"])
-        ],
+        "_connector_loading_modes",
+        lambda self, user: (
+            [],
+            [SimpleNamespace(slug="dingding_log", keywords=["钉钉日志"])],
+        ),
     )
     bot_config: dict = {"shell_type": shell_type, "mcp_servers": []}
 
@@ -405,8 +430,7 @@ def test_claude_lazy_apps_share_one_server_and_fit_the_full_tool_name_budget(
         SimpleNamespace(slug="a" * 100, keywords=[]),
         SimpleNamespace(slug="another-app", keywords=[]),
     ]
-    monkeypatch.setattr(builder, "_user_has_callable_connectors", lambda user: False)
-    monkeypatch.setattr(builder, "_authorized_lazy_connector_apps", lambda user: apps)
+    monkeypatch.setattr(builder, "_connector_loading_modes", lambda user: ([], apps))
     bot_config = {"shell_type": "ClaudeCode", "mcp_servers": []}
     builder._attach_connector_mcp_for_coding_shell(
         bot_config, user=SimpleNamespace(id=6), auth_token="t", message="unrelated"
@@ -426,8 +450,7 @@ def test_claude_compact_entry_survives_keyword_and_selected_skill_preloading(
     builder = TaskRequestBuilder(MagicMock())
     slug = "a" * 100
     app = SimpleNamespace(slug=slug, keywords=["write document"])
-    monkeypatch.setattr(builder, "_user_has_callable_connectors", lambda user: False)
-    monkeypatch.setattr(builder, "_authorized_lazy_connector_apps", lambda user: [app])
+    monkeypatch.setattr(builder, "_connector_loading_modes", lambda user: ([], [app]))
     scoped = {
         "name": f"wegent-connector-{slug}",
         "type": "streamable-http",

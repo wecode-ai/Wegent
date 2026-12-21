@@ -1,4 +1,5 @@
-import { useState, type SetStateAction } from 'react'
+import { issueAgentChoices } from '../platform/issueAgentChoices'
+import { useMemo, useState, type SetStateAction } from 'react'
 import { runnerEnvironmentError } from '../execution-environment/runnerEnvironmentError'
 import type { CollaborationTranslate } from '../i18n'
 import { canAssignCollaborationIssue } from '../permissions'
@@ -29,6 +30,15 @@ function createAssignmentScope(getOwner: () => number) {
     inFlight: false,
     successRevision: 0,
   }
+}
+
+export class IssueAssigneeSaveError extends Error {}
+
+export function inactiveRecipientError(error: unknown, translate: CollaborationTranslate) {
+  if (!(error instanceof Error) || error.message !== 'Issue recipient must be an active user') {
+    return null
+  }
+  return new IssueAssigneeSaveError(translate('todo.assignment_inactive_recipient'), { cause: error })
 }
 
 export function useIssueAssigneeController({
@@ -70,7 +80,7 @@ export function useIssueAssigneeController({
     setOperation(createAssignmentScope(collections.getOwner))
   }
   const gate = operation.gate
-  const { projectMembers, projectAgents, projectGroups, wegentTeams } = collections
+  const { projectMembers, projectAgents, projectGroups } = collections
   const outside = useIssueOutsideAssignee(props, item, projectMembers)
   const workspaceAgents = useIssueAssigneeResources(
     editorPort,
@@ -81,12 +91,13 @@ export function useIssueAssigneeController({
   const assignee = projectMembers.find(member => assigneeTarget === `user:${member.user_id}`)
   const assigneeAgent = projectAgents.find(agent => assigneeTarget === `agent:${agent.id}`)
   const assigneeResource = workspaceAgents.find(agent => assigneeTarget === `resource:${agent.id}`)
-  const assigneeTeam = wegentTeams.find(team => assigneeTarget === `team:${team.id}`)
-  const assigneeGroup = projectGroups.find(group => assigneeTarget === `group:${group.id}`)
+  const choices = useMemo(
+    () => issueAgentChoices(projectAgents, projectGroups, projectMembers),
+    [projectAgents, projectGroups, projectMembers]
+  )
+  const assigneeGroup = choices.leaders.find(({ group }) => assigneeTarget === `group:${group.id}`)
   const assigneeName =
     assigneeGroup?.name ||
-    assigneeTeam?.displayName ||
-    assigneeTeam?.name ||
     assigneeAgent?.name ||
     assigneeResource?.name ||
     assignee?.user_name ||
@@ -94,7 +105,7 @@ export function useIssueAssigneeController({
       ? assigneeTarget.startsWith('group:')
         ? item.assignee_group_name
         : assigneeTarget.startsWith('team:')
-          ? item.assignee_team_name
+          ? item.assignee_team_name || choices.byTeam.get(assigneeTarget.slice(5))?.name
           : assigneeTarget.startsWith('agent:')
             ? item.assignee_agent_name
             : item.assignee_name
@@ -119,6 +130,13 @@ export function useIssueAssigneeController({
   }
 
   async function resolveAssigneeTarget(target: IssueAssigneeTarget): Promise<IssueAssigneeTarget> {
+    if (target.startsWith('team:')) {
+      const id = target.slice(5)
+      const agent = choices.byTeam.get(id)
+      if (!agent || choices.leaderIds.has(id))
+        throw new IssueAssigneeSaveError(t('todo.redeliver_assignee_changed', '负责人已变化，请重新选择。'))
+      return `agent:${agent.id}`
+    }
     if (!target.startsWith('resource:')) return target
     if (!project || !editorPort.agentResources) throw new Error('Workspace Agent is not available')
     if (!collections.isActive()) throw new Error('Issue editor scope changed')
@@ -135,7 +153,7 @@ export function useIssueAssigneeController({
     const target = await resolveAssigneeTarget(selectedTarget)
     if (!collections.isActive()) throw new Error('Issue editor scope changed')
     if (redeliver && (!target.startsWith('user:') || target !== issueAssigneeTarget(source)))
-      throw new Error(t('todo.redeliver_assignee_changed', '负责人已变化，请重新选择。'))
+      throw new IssueAssigneeSaveError(t('todo.redeliver_assignee_changed', '负责人已变化，请重新选择。'))
     if (!target)
       return editorPort.issues.update(source.id, {
         version: source.version,
@@ -212,7 +230,7 @@ export function useIssueAssigneeController({
             (legacyLocal && latest.action === 'assign' && previousCount === 0))
         if (!confirmed) {
           synchronizeAssigneeSource(updated, expectedDraftTarget, owner, true)
-          throw new Error(
+          throw new IssueAssigneeSaveError(
             t('todo.redeliver_unconfirmed', '未能确认重新投递，请升级服务后核实投递记录。')
           )
         }
@@ -222,10 +240,18 @@ export function useIssueAssigneeController({
       const conflict =
         isIssueVersionConflict(error) ||
         (error && typeof error === 'object' && 'status' in error && error.status === 409)
-      if (!conflict || !collections.isActive(owner)) throw error
+      if (!collections.isActive(owner) || error instanceof IssueAssigneeSaveError) throw error
+      if (!conflict) {
+        const inactive = inactiveRecipientError(error, t)
+        if (inactive) throw inactive
+        const fallback = shortcut.kind === 'redeliver' ? 'todo.redeliver_failed' : 'todo.reassign_failed'
+        throw new IssueAssigneeSaveError(runnerEnvironmentError(error, t) ?? t(fallback), {
+          cause: error,
+        })
+      }
       const latest = await editorPort.issues.get(source.id)
       synchronizeAssigneeSource(latest, expectedDraftTarget, owner)
-      throw new Error(t('todo.assignment_reselect', '事项已更新，请重新选择负责人。'))
+      throw new IssueAssigneeSaveError(t('todo.assignment_reselect', '事项已更新，请重新选择负责人。'))
     }
   }
 
@@ -246,7 +272,7 @@ export function useIssueAssigneeController({
           setIssueDraftField('assigneeTarget', current =>
             current === next ? issueAssigneeTarget(latest) : current
           )
-        throw error
+        throw inactiveRecipientError(error, t) ?? error
       }
       const latest = fieldSaves.getSource() ?? item
       if (latest?.id === source.id) {
@@ -323,6 +349,7 @@ export function useIssueAssigneeController({
 
   return {
     ...outside,
+    choices,
     workspaceAgents,
     notifyAssignee,
     setNotifyAssignee,

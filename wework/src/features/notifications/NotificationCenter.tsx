@@ -10,6 +10,7 @@ import type {
 } from '@/api/notifications'
 import { createNotificationsApi } from '@/api/notifications'
 import { createRuntimeWorkApi } from '@/api/runtimeWork'
+import { RefreshButton } from '@/components/common/RefreshButton'
 import { DESKTOP_TOP_BAR_BUTTON_CLASS } from '@/components/layout/DesktopTopBar'
 import { SettingsSwitch } from '@/components/settings/settings-ui'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -23,16 +24,20 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   ArrowLeft,
   Bell,
+  Bot,
   CheckCircle2,
   ChevronRight,
-  RefreshCw,
   Settings2,
   UsersRound,
 } from 'lucide-react'
 import { useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { requestIssueDispatch } from './issueDispatch'
 import { createNotificationCenterFeed } from './notificationCenterFeed'
-import { createNotificationCenterSummary, taskTimestamp } from './notificationCenterSummary'
+import {
+  createNotificationCenterSummary,
+  notificationTimestamp,
+  newestFirst,
+} from './notificationCenterSummary'
 import type { NotificationFeedRowProps } from './NotificationFeedRow'
 import { NotificationFeedRow } from './NotificationFeedRow'
 import {
@@ -43,14 +48,22 @@ import {
 import type { IssueDispatchPersonalTaskAction } from './NotificationTaskSourceContext'
 import { useNotificationTaskSource } from './NotificationTaskSourceContext'
 import { formatNotificationTime } from './notificationTime'
-import { useRuntimeInteractions } from './RuntimeInteractionsContext'
+import {
+  PendingInteractionCountContext,
+  useRuntimeInteractions,
+} from './RuntimeInteractionsContext'
 import { weworkIssueScheme, weworkTaskScheme } from './scheme'
 import { openWeworkScheme } from './schemeEvents'
 import { StandInNotificationProcessing } from './StandInNotificationProcessing'
 import { standInStartFailureCopy, type StandInNotification } from './standInNotifications'
 import { useStandInNotifications } from './useStandInNotifications'
 
-type InboxCategory = 'tasks' | WeworkNotificationCategory
+const categories = [
+  { id: 'tasks', icon: CheckCircle2 },
+  { id: 'stand_in', icon: Bot },
+  { id: 'collaboration', icon: UsersRound },
+  { id: 'general', icon: Bell },
+] as const
 
 /**
  * The preview line a category entry shows for its latest cloud notification.
@@ -137,15 +150,6 @@ function NotificationSettings({
   ) => void
   t: (key: string) => string
 }) {
-  const categories: Array<{
-    id: WeworkNotificationPreferenceCategory
-    title: string
-  }> = [
-    { id: 'tasks', title: t('notifications.category_tasks') },
-    { id: 'stand_in', title: t('notifications.category_stand_in') },
-    { id: 'collaboration', title: t('notifications.category_collaboration') },
-    { id: 'general', title: t('notifications.category_general') },
-  ]
   const channelLabels: Record<WeworkNotificationChannel, string> = {
     in_app: t('notifications.channel_in_app'),
     system: t('notifications.channel_system'),
@@ -156,7 +160,7 @@ function NotificationSettings({
     <div data-testid="wework-notifications-settings-panel" className="divide-y divide-border/60">
       {categories.map(category => (
         <section key={category.id} className="px-3 py-3">
-          <h3 className="text-sm font-medium">{category.title}</h3>
+          <h3 className="text-sm font-medium">{t(`notifications.category_${category.id}`)}</h3>
           <div className="mt-2 space-y-2">
             {(Object.keys(channelLabels) as WeworkNotificationChannel[]).flatMap(channel => {
               const enabled = preferences[category.id][channel]
@@ -172,7 +176,7 @@ function NotificationSettings({
                     data-testid={`wework-notifications-setting-${category.id}-${channel}`}
                     checked={enabled}
                     disabled={isDisabled(category.id, channel)}
-                    aria-label={`${category.title} · ${label}`}
+                    aria-label={`${t(`notifications.category_${category.id}`)} · ${label}`}
                     onCheckedChange={checked => onChange(category.id, channel, checked)}
                   />
                 </label>,
@@ -202,12 +206,6 @@ export function NotificationCenter() {
   )
 }
 
-function cloudTimestamp(value: string): number {
-  // The inbox API currently serializes UTC datetimes without a timezone suffix.
-  const normalized = /(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : `${value}Z`
-  return new Date(normalized).getTime()
-}
-
 function markInboxRead(inbox: WeworkInbox | null): WeworkInbox | null {
   if (!inbox) return null
   return {
@@ -218,6 +216,40 @@ function markInboxRead(inbox: WeworkInbox | null): WeworkInbox | null {
       read_at: item.read_at ?? new Date().toISOString(),
     })),
   }
+}
+
+const notificationHeaderAction =
+  'flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus disabled:opacity-50 md:h-7 md:w-7'
+const notificationCategoryAction =
+  'flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus'
+
+function PendingInteractionsEntry({ onClose }: { onClose: () => void }) {
+  const { t } = useTranslation('common')
+  const interactions = useRuntimeInteractions()
+  if (!interactions) return null
+  return (
+    <ControlButton
+      variant="unstyled"
+      type="button"
+      data-testid="wework-notifications-pending"
+      onClick={() => {
+        onClose()
+        interactions.open()
+      }}
+      className={notificationCategoryAction}
+    >
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-medium">{t('interactions.title')}</span>
+        <span className="mt-0.5 block truncate text-xs text-text-secondary">
+          {interactions.pending[0]?.question || t('interactions.empty')}
+        </span>
+      </span>
+      <span data-testid="notification-pending-count" className="text-sm text-text-secondary">
+        {interactions.pending.length}
+      </span>
+      <ChevronRight className="h-4 w-4" />
+    </ControlButton>
+  )
 }
 
 function ConnectedNotificationCenter({
@@ -231,7 +263,7 @@ function ConnectedNotificationCenter({
 }) {
   const { t } = useTranslation('common')
   const taskSource = useNotificationTaskSource()
-  const interactions = useRuntimeInteractions()
+  const pendingInteractionCount = useContext(PendingInteractionCountContext)
   const api = useMemo(
     () =>
       baseUrl && token
@@ -260,7 +292,7 @@ function ConnectedNotificationCenter({
   )
   const buttonRef = useRef<HTMLButtonElement>(null)
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
-  const [category, setCategory] = useState<InboxCategory | null>(null)
+  const [category, setCategory] = useState<WeworkNotificationPreferenceCategory | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const accountKey = notificationPreferenceAccountKey(baseUrl, userId)
   const [feed] = useState(() => createNotificationCenterFeed(accountKey))
@@ -285,7 +317,11 @@ function ConnectedNotificationCenter({
   useDOMEvent('window', 'focus', () => {
     if (!anchor) void refresh()
   })
-  useDOMEvent('window', 'wework-notifications-changed', () => {
+  useDOMEvent('window', 'wework-notifications-changed', event => {
+    if (event instanceof CustomEvent && event.detail?.notificationsMarkedRead === 0) {
+      void feed.reloadAfterIssueRead(event.detail.issueId)
+      return
+    }
     void reload()
   })
   useDOMEvent('window', OPEN_NOTIFICATION_SETTINGS_EVENT, openSettings)
@@ -298,18 +334,22 @@ function ConnectedNotificationCenter({
     preferences.stand_in.system === true,
     userId
   )
+  const cloudUnreadCount =
+    (inboxes.collaboration?.unread_count ?? 0) + (inboxes.general?.unread_count ?? 0)
+  const { items, unreadTaskKeys, unreadMessageCounts } = taskSource ?? {}
   const [summary] = useState(createNotificationCenterSummary)
   const subscribeSummary = useCallback(
     (listener: () => void) =>
       summary.subscribe(listener, {
-        taskSource,
-        collaborationUnreadCount: collaboration.unreadCount,
-        generalInbox: inboxes.general,
+        items,
+        unreadTaskKeys,
+        unreadMessageCounts,
+        alerts: collaboration.alerts,
+        cloudUnreadCount,
       }),
-    [summary, taskSource, collaboration.unreadCount, inboxes.general]
+    [summary, items, unreadTaskKeys, unreadMessageCounts, collaboration.alerts, cloudUnreadCount]
   )
-  const { unreadTasks, sortedTasks, cloudUnreadCount, taskUnreadCount, unreadCount } =
-    useSyncExternalStore(subscribeSummary, summary.getSnapshot)
+  const { local, unreadCount } = useSyncExternalStore(subscribeSummary, summary.getSnapshot)
 
   const close = useCallback(() => {
     anchor?.focus()
@@ -334,7 +374,7 @@ function ConnectedNotificationCenter({
     notification: StandInNotification,
     cloudCategory: WeworkNotificationCategory
   ): Promise<StandInNotification> => {
-    if (notification.synthetic) {
+    if (notification.read_at && notification.runtimeItem) {
       collaboration.markRead([notification])
       return notification
     }
@@ -432,7 +472,10 @@ function ConnectedNotificationCenter({
           general: markInboxRead(current.general),
         }))
       }
-      for (const item of unreadTasks) taskSource?.markRuntimeTaskRead(item.address)
+      for (const inbox of Object.values(local)) {
+        for (const item of inbox.items)
+          if ('task' in item) taskSource?.markRuntimeTaskRead(item.address)
+      }
       await reload()
     })
 
@@ -506,50 +549,53 @@ function ConnectedNotificationCenter({
     })
 
   const selectedCloudCategory =
-    anchor && (category === 'collaboration' || category === 'general') ? category : null
-  const selectedCloudInbox =
-    selectedCloudCategory === 'collaboration'
-      ? { items: collaboration.items, next_offset: inboxes.collaboration?.next_offset ?? null }
-      : selectedCloudCategory
-        ? inboxes[selectedCloudCategory]
-        : null
+    category === 'collaboration' || category === 'general' ? category : null
+  const selectedCloudInbox = selectedCloudCategory && inboxes[selectedCloudCategory]
+  const showCategories = anchor && !category && !settingsOpen
+  const latestCollaboration = useMemo(() => {
+    if (!showCategories) return
+    return collaboration.items.reduce<StandInNotification | undefined>(
+      (latest, item) => (!latest || newestFirst(item, latest) < 0 ? item : latest),
+      undefined
+    )
+  }, [showCategories, collaboration.items])
+  const rows = useMemo(() => {
+    if (category === 'tasks' || category === 'stand_in')
+      return [...local[category].items].sort(newestFirst)
+    if (category === 'collaboration') return [...collaboration.items].sort(newestFirst)
+    return inboxes.general?.items
+  }, [category, local, collaboration.items, inboxes.general])
   const categoryRows = anchor
-    ? [
-        {
-          id: 'tasks' as const,
-          title: t('notifications.category_tasks'),
-          preview: sortedTasks[0]?.task.title,
-          timestamp: sortedTasks[0] ? taskTimestamp(sortedTasks[0]) : 0,
-          unread: taskUnreadCount,
-          icon: CheckCircle2,
-        },
-        {
-          id: 'collaboration' as const,
-          title: t('notifications.category_collaboration'),
-          preview: collaboration.items[0]
-            ? notificationPreview(collaboration.items[0])
-            : api && !inboxes.collaboration && !error
+    ? categories.map(({ id, icon }) => {
+        const title = t(`notifications.category_${id}`)
+        if (id === 'tasks' || id === 'stand_in') {
+          const { latest, unread } = local[id]
+          return {
+            id,
+            title,
+            icon,
+            unread,
+            preview:
+              latest &&
+              ('task' in latest ? latest.task.title : latest.payload.taskTitle || latest.title),
+            timestamp: latest ? notificationTimestamp(latest) : 0,
+          }
+        }
+        const inbox = inboxes[id]
+        const latest = id === 'collaboration' ? latestCollaboration : inbox?.items[0]
+        return {
+          id,
+          title,
+          icon,
+          unread: inbox?.unread_count ?? 0,
+          preview: latest
+            ? notificationPreview(latest)
+            : api && !inbox && !error
               ? t('notifications.loading')
               : undefined,
-          timestamp: collaboration.items[0] ? collaboration.timestamp(collaboration.items[0]) : 0,
-          unread: collaboration.unreadCount,
-          icon: UsersRound,
-        },
-        {
-          id: 'general' as const,
-          title: t('notifications.category_general'),
-          preview: inboxes.general?.items[0]
-            ? notificationPreview(inboxes.general.items[0])
-            : api && !inboxes.general && !error
-              ? t('notifications.loading')
-              : undefined,
-          timestamp: inboxes.general?.items[0]
-            ? cloudTimestamp(inboxes.general.items[0].created_at)
-            : 0,
-          unread: inboxes.general?.unread_count ?? 0,
-          icon: Bell,
-        },
-      ]
+          timestamp: latest ? notificationTimestamp(latest) : 0,
+        }
+      })
     : []
   const selectedCategoryRow = categoryRows.find(row => row.id === category)
 
@@ -565,8 +611,8 @@ function ConnectedNotificationCenter({
           aria-label={
             unreadCount > 0
               ? t('notifications.title_with_count', { count: unreadCount })
-              : interactions?.pending.length
-                ? t('interactions.title_with_count', { count: interactions.pending.length })
+              : pendingInteractionCount
+                ? t('interactions.title_with_count', { count: pendingInteractionCount })
                 : t('notifications.title')
           }
           aria-haspopup="dialog"
@@ -585,7 +631,7 @@ function ConnectedNotificationCenter({
               {unreadCount > 99 ? '99+' : unreadCount}
             </span>
           )}
-          {unreadCount === 0 && Boolean(interactions?.pending.length) && (
+          {unreadCount === 0 && pendingInteractionCount > 0 && (
             <span
               data-testid="wework-notifications-pending-indicator"
               className="absolute right-0 top-0 h-1.5 w-1.5 rounded-full bg-text-primary"
@@ -605,13 +651,13 @@ function ConnectedNotificationCenter({
           onClose={close}
           wide
           header={
-            <div className="flex h-12 items-center gap-2 border-b border-border/60 px-2 md:px-3">
+            <div className="flex h-12 items-center gap-1 border-b border-border/60 px-2 md:pl-4">
               {(category || settingsOpen) && (
                 <ControlButton
                   variant="unstyled"
                   type="button"
                   data-testid="wework-notifications-back"
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:h-7 md:w-7"
+                  className={notificationHeaderAction}
                   aria-label={t('notifications.back')}
                   onClick={() => {
                     setCategory(null)
@@ -640,7 +686,7 @@ function ConnectedNotificationCenter({
                   variant="unstyled"
                   type="button"
                   data-testid="wework-notifications-read-all"
-                  className="min-h-11 text-xs text-text-secondary hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus disabled:opacity-50 md:min-h-0"
+                  className="min-h-11 shrink-0 rounded-lg px-2 text-xs text-text-secondary enabled:hover:bg-muted enabled:hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus disabled:opacity-50 md:min-h-7"
                   disabled={busy || unreadCount === 0}
                   onClick={readAll}
                 >
@@ -648,24 +694,20 @@ function ConnectedNotificationCenter({
                 </ControlButton>
               )}
               {!settingsOpen && (
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid="wework-notifications-refresh"
-                  aria-label={t('notifications.refresh')}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus disabled:opacity-50 md:h-7 md:w-7"
+                <RefreshButton
+                  testId="wework-notifications-refresh"
+                  label={t('notifications.refresh')}
+                  className={notificationHeaderAction}
                   disabled={busy || !api}
-                  onClick={() => void reload()}
-                >
-                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                </ControlButton>
+                  onRefresh={reload}
+                />
               )}
               {!category && !settingsOpen && (
                 <ControlButton
                   variant="unstyled"
                   type="button"
                   data-testid="wework-notifications-settings"
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:h-7 md:w-7"
+                  className={notificationHeaderAction}
                   aria-label={t('notifications.settings')}
                   onClick={openSettings}
                 >
@@ -701,33 +743,8 @@ function ConnectedNotificationCenter({
               />
             </>
           ) : !category ? (
-            <div data-testid="wework-notifications-categories">
-              {interactions && (
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid="wework-notifications-pending"
-                  onClick={() => {
-                    close()
-                    interactions.open()
-                  }}
-                  className="flex min-h-11 w-full items-center gap-3 border-b border-border/60 px-3 py-2 text-left hover:bg-muted"
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-medium">{t('interactions.title')}</span>
-                    <span className="mt-0.5 block truncate text-xs text-text-secondary">
-                      {interactions.pending[0]?.question || t('interactions.empty')}
-                    </span>
-                  </span>
-                  <span
-                    data-testid="notification-pending-count"
-                    className="text-sm text-text-secondary"
-                  >
-                    {interactions.pending.length}
-                  </span>
-                  <ChevronRight className="h-4 w-4" />
-                </ControlButton>
-              )}
+            <div data-testid="wework-notifications-categories" className="space-y-0.5 p-1.5">
+              <PendingInteractionsEntry onClose={close} />
               {categoryRows.map(row => {
                 const Icon = row.icon
                 return (
@@ -736,7 +753,7 @@ function ConnectedNotificationCenter({
                     key={row.id}
                     type="button"
                     data-testid={'wework-notifications-category-' + row.id}
-                    className="flex min-h-11 w-full items-center gap-2 border-b border-border/60 px-3 py-2 text-left last:border-b-0 hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
+                    className={notificationCategoryAction}
                     onClick={() => setCategory(row.id)}
                   >
                     <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted text-text-primary">
@@ -766,40 +783,49 @@ function ConnectedNotificationCenter({
                 )
               })}
             </div>
-          ) : category === 'tasks' ? (
-            <div data-testid="wework-notifications-task-list">
-              {sortedTasks.length === 0 && (
-                <p className="p-3 text-sm text-text-secondary">
-                  {t('notifications.empty_category')}
-                </p>
-              )}
-              {sortedTasks.map(item => (
-                <NotificationFeedRow
-                  key={item.key}
-                  testId={'wework-notification-task-' + item.task.taskId}
-                  title={item.task.title}
-                  body={t('notifications.task_completed', { project: item.projectName })}
-                  timestamp={taskTimestamp(item)}
-                  unread
-                  unreadLabel={t('notifications.unread')}
-                  busy={busy}
-                  onClick={() => openTask(item)}
-                />
-              ))}
-            </div>
           ) : (
-            <div data-testid={'wework-notifications-' + category + '-list'}>
-              {api && !selectedCloudInbox && !error && (
+            <div
+              data-testid={
+                category === 'tasks'
+                  ? 'wework-notifications-task-list'
+                  : 'wework-notifications-' + category + '-list'
+              }
+              className="space-y-0.5 p-1.5"
+            >
+              {selectedCloudCategory && api && !rows && !error && (
                 <p role="status" className="p-3 text-sm text-text-secondary">
                   {t('notifications.loading')}
                 </p>
               )}
-              {selectedCloudInbox?.items.length === 0 && (
+              {rows?.length === 0 && (
                 <p className="p-3 text-sm text-text-secondary">
                   {t('notifications.empty_category')}
                 </p>
               )}
-              {selectedCloudInbox?.items.map(notification => {
+              {rows?.map(row => {
+                if ('task' in row) {
+                  const item = row
+                  const messages = unreadMessageCounts?.get(item.key)
+                  return (
+                    <NotificationFeedRow
+                      key={item.key}
+                      testId={'wework-notification-task-' + item.task.taskId}
+                      title={item.task.title}
+                      body={
+                        messages
+                          ? t('notifications.total_unread', { count: messages })
+                          : t('notifications.task_completed', { project: item.projectName })
+                      }
+                      timestamp={notificationTimestamp(item)}
+                      unread
+                      unreadLabel={t('notifications.unread')}
+                      busy={busy}
+                      onClick={() => openTask(item)}
+                    />
+                  )
+                }
+                const notification: StandInNotification = row
+                const cloudCategory = selectedCloudCategory ?? 'collaboration'
                 const rowProps: NotificationFeedRowProps = {
                   testId:
                     notification.payload.action === 'create_personal_task'
@@ -810,23 +836,21 @@ function ConnectedNotificationCenter({
                     notification.kind === 'issue_dispatch_assignment'
                       ? notification.payload.taskTitle || notification.title
                       : notification.title,
-                  body: notification.body,
+                  body:
+                    category === 'stand_in' && notification.payload.standIn
+                      ? t(`notifications.stand_in_${notification.payload.standIn.status}`)
+                      : notification.body,
                   summary: summaryParts(notification.payload).join(' · '),
                   replyPreview: notification.payload.replyPreview
                     ? t('notifications.in_reply_to', { preview: notification.payload.replyPreview })
                     : undefined,
-                  timestamp:
-                    selectedCloudCategory === 'collaboration'
-                      ? collaboration.timestamp(notification)
-                      : cloudTimestamp(notification.created_at),
-                  unread:
-                    selectedCloudCategory === 'collaboration'
-                      ? collaboration.isUnread(notification)
-                      : !notification.read_at,
+                  timestamp: notificationTimestamp(notification),
+                  unread: category === 'stand_in' || !notification.read_at,
+                  badgeUnread:
+                    category === 'collaboration' && collaboration.alerts.has(notification),
                   unreadLabel: t('notifications.unread'),
                   busy,
-                  onClick: () =>
-                    selectedCloudCategory && openNotification(notification, selectedCloudCategory),
+                  onClick: () => openNotification(notification, cloudCategory),
                   ...(notification.payload.action === 'stand_in_start_failed' &&
                     standInStartFailureCopy(
                       t,
@@ -834,7 +858,8 @@ function ConnectedNotificationCenter({
                       notification.payload.failureCode
                     )),
                 }
-                return notification.kind === 'issue_dispatch_assignment' ? (
+                return category !== 'stand_in' &&
+                  notification.kind === 'issue_dispatch_assignment' ? (
                   <StandInNotificationProcessing
                     key={notification.id}
                     notification={notification}
@@ -842,8 +867,7 @@ function ConnectedNotificationCenter({
                     services={taskSource?.services}
                     userId={userId ?? taskSource?.userId ?? null}
                     onChanged={async () => {
-                      if (selectedCloudCategory)
-                        await markNotificationRead(notification, selectedCloudCategory)
+                      await markNotificationRead(notification, cloudCategory)
                       await reload()
                     }}
                   />
@@ -856,7 +880,7 @@ function ConnectedNotificationCenter({
                   variant="unstyled"
                   type="button"
                   data-testid="wework-notifications-more"
-                  className="w-full p-3 text-sm text-text-secondary hover:bg-muted"
+                  className="w-full rounded-lg p-3 text-sm text-text-secondary hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus"
                   disabled={busy}
                   onClick={() => loadMore(selectedCloudCategory)}
                 >

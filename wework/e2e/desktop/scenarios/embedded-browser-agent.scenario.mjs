@@ -40,6 +40,7 @@ import {
   FRESH_CHAT_PROMPT,
   selectE2EModel,
 } from '../modules/shared.mjs'
+import { verifyEmbeddedBrowserClickCursor } from '../modules/embedded-browser-visibility.mjs'
 
 const ACTIVE_WORKBENCH_SELECTOR =
   '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
@@ -58,11 +59,11 @@ const TRANSIENT_NOTICE_SELECTOR = '[data-testid="transient-notice"]'
 const WORKBENCH_BROWSER_LABEL_SELECTOR =
   '[data-testid="desktop-workbench-content"][data-embedded-browser-label]'
 const BROWSER_LABEL = 'workspace-browser'
-const FIXTURE_PATH = '/embedded-browser-agent-fixture'
+export const FIXTURE_PATH = '/embedded-browser-agent-fixture'
 const VISIBILITY_FIXTURE_PATH = '/embedded-browser-visibility-fixture'
 const REDIRECT_PATH = '/embedded-browser-agent-redirect'
 const BRIDGE_RUNTIME_FILE = 'embedded-browser-bridge.json'
-const READY_TEXT = 'Embedded Browser Agent Fixture'
+export const READY_TEXT = 'Embedded Browser Agent Fixture'
 const FILLED_TEXT = 'filled: Alpha Beta'
 const CLICKED_TEXT = 'clicked: Alpha Beta'
 const DIRECT_FILLED_TEXT = 'filled: Gamma Delta'
@@ -100,7 +101,18 @@ async function readBrowserPanelLabel(control, scopeSelector, timeoutMs) {
   return control.command('getAttribute', selector, { value: 'data-embedded-browser-label' })
 }
 
-function fixtureHtml() {
+export async function verifyTaskBrowserLabel(control, taskId, uiTimeoutMs) {
+  const browserLabel = await readBrowserPanelLabel(control, ACTIVE_WORKBENCH_SELECTOR, uiTimeoutMs)
+  assert.equal(
+    browserLabel,
+    `workspace-browser-${taskId.replace(/[^a-zA-Z0-9_-]/g, '-')}`,
+    'The fresh local task did not expose its task-scoped embedded browser label'
+  )
+
+  return browserLabel
+}
+
+export function fixtureHtml() {
   return `<!doctype html>
 <html>
   <head>
@@ -153,6 +165,18 @@ function fixtureHtml() {
       const result = document.getElementById('agent-result');
       const menuSlot = document.getElementById('agent-menu-slot');
       const menuStatus = document.getElementById('agent-menu-status');
+      let escapeCount = 0;
+      let findCount = 0;
+      document.addEventListener('keydown', event => {
+        if (event.isTrusted && event.key === 'Escape') escapeCount++;
+        if (event.isTrusted && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') findCount++;
+      });
+      Object.defineProperty(globalThis, '__weworkE2eGuestFinds', {
+        get: () => document.hasFocus() ? String(findCount) : 'unfocused'
+      });
+      Object.defineProperty(globalThis, '__weworkE2eGuestEscapes', {
+        get: () => document.hasFocus() ? String(escapeCount) : 'unfocused'
+      });
       Object.defineProperty(globalThis, '__weworkE2eEditorState', {
         get() {
           const editor = document.getElementById('script-editor');
@@ -544,6 +568,13 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
     { value: 'data-embedded-browser-label', visible: true }
   )
   const host = `[data-wework-browser-webview="${label}"]`
+  const webview = `webview[data-wework-browser-label="${label}"]`
+  const focusGuest = async () => {
+    await control.command('waitFor', webview, { visible: true, timeoutMs })
+    await control.command('focusMainWindow', 'body')
+    await control.command('focus', webview)
+    await control.command('waitForDesktopHostEvents', 'body', { timeoutMs })
+  }
   const motionHost = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="right-workspace-panel-motion-host"]`
   const motion = `${shell} [data-testid="right-workspace-panel-motion"]`
   const nativeMotion = `[data-wework-browser-motion="${label}"]`
@@ -556,6 +587,7 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
     })
     let sample
     try {
+      await focusGuest()
       await control.command('pressWindowKey', 'body', { key, value: label })
       await control.command('waitFor', `${shell}[data-panel-present="false"]`, { timeoutMs })
       await control.command('waitFor', host, { visible: false, timeoutMs })
@@ -622,12 +654,171 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
       'Toggling the panel lost the browser URL'
     )
     const sidePanelKey = process.platform === 'win32' ? 'Control+Alt+B' : 'Meta+Alt+B'
+    await focusGuest()
     await control.command('pressWindowKey', 'body', { key: sidePanelKey, value: label })
     await control.command('waitFor', `${shell}[aria-hidden="true"]`, { timeoutMs })
     await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: sidePanelKey })
     await control.command('waitFor', `${shell}[aria-hidden="false"]`, { timeoutMs })
     await control.command('waitFor', host, { visible: true, timeoutMs })
     await control.command('waitFor', `${shell}[data-panel-settled="true"]`, { timeoutMs })
+    await control.command('waitForDesktopHostEvents', 'body', { timeoutMs })
+
+    // Verify guest find and match-navigation forwarding, focus-aware switching with
+    // conversation find, and hiding/reopening the browser without stale find ownership.
+    const isMac = process.platform === 'darwin'
+    const findKey = isMac ? 'Meta+F' : 'Control+F'
+    const nextMatchKey = isMac ? 'Meta+G' : 'Control+G'
+    const previousMatchKey = isMac ? 'Meta+Shift+G' : 'Control+Shift+G'
+    const browserFindBar = '[data-testid="workspace-browser-find-bar"]'
+    const browserFindInput = '[data-testid="workspace-browser-find-input"]'
+    const browserFindCount = '[data-testid="workspace-browser-find-count"]'
+    const conversationFindBar = '[data-testid="conversation-find-bar"]'
+    const conversationFindInput = '[data-testid="conversation-find-input"]'
+
+    await focusGuest()
+    await control.command('pressWindowKey', 'body', { key: findKey, value: label })
+    await control.command('waitFor', browserFindInput, { visible: true, timeoutMs })
+    await control.command('waitFor', browserFindInput + ':focus', { visible: true, timeoutMs })
+    assert.equal(
+      Number(await control.command('getElementCount', conversationFindBar)),
+      0,
+      'Opening browser find from the guest webview must not open conversation find'
+    )
+    await control.command('fill', browserFindInput, { value: 'agent' })
+    await control.command('waitFor', browserFindCount, { text: '1 / ', timeoutMs })
+    const initialFindCount = (await control.command('getText', browserFindCount)).trim()
+    assert.match(initialFindCount, /^1 \/ \d+ (?:results|个结果)$/)
+    const totalFindMatches = Number(initialFindCount.match(/^1 \/ (\d+)/)?.[1] ?? 0)
+    assert.ok(
+      totalFindMatches >= 2,
+      'Expected multiple browser matches for navigation, got ' + initialFindCount
+    )
+
+    await focusGuest()
+    await control.command('pressWindowKey', 'body', { key: nextMatchKey, value: label })
+    await control.command('waitFor', browserFindCount, { text: '2 / ', timeoutMs })
+    await control.command('pressWindowKey', 'body', { key: previousMatchKey, value: label })
+    await control.command('waitFor', browserFindCount, { text: '1 / ', timeoutMs })
+    if (!isMac) {
+      await control.command('pressWindowKey', 'body', { key: 'F3', value: label })
+      await control.command('waitFor', browserFindCount, { text: '2 / ', timeoutMs })
+      await control.command('pressWindowKey', 'body', { key: 'Shift+F3', value: label })
+      await control.command('waitFor', browserFindCount, { text: '1 / ', timeoutMs })
+    }
+
+    await control.command('click', ACTIVE_COMPOSER_SELECTOR)
+    await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: findKey })
+    await control.command('waitFor', conversationFindInput, { visible: true, timeoutMs })
+    await control.command('waitFor', browserFindBar, { visible: false, timeoutMs })
+    assert.equal(
+      Number(await control.command('getElementCount', browserFindBar)),
+      0,
+      'Switching Cmd/Ctrl+F back to the conversation must close browser find'
+    )
+    assert.equal(
+      await control.command('getAttribute', shell, { value: 'aria-hidden' }),
+      'false',
+      'Searching the conversation must keep the right browser panel open'
+    )
+
+    await focusGuest()
+    await control.command('pressWindowKey', 'body', { key: findKey, value: label })
+    await control.command('waitFor', browserFindInput, { visible: true, timeoutMs })
+    await control.command('waitFor', conversationFindBar, { visible: false, timeoutMs })
+    assert.equal(
+      Number(await control.command('getElementCount', conversationFindBar)),
+      0,
+      'Forwarding Cmd/Ctrl+F from the browser guest must dismiss conversation find'
+    )
+
+    await control.command('nativePress', browserFindInput, { key: sidePanelKey })
+    await control.command('waitFor', shell + '[aria-hidden="true"]', { timeoutMs })
+    await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: findKey })
+    await control.command('waitFor', conversationFindInput, { visible: true, timeoutMs })
+    await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: sidePanelKey })
+    await control.command('waitFor', shell + '[aria-hidden="false"]', { timeoutMs })
+    await control.command('waitFor', host, { visible: true, timeoutMs })
+    await control.command('waitFor', shell + '[data-panel-settled="true"]', { timeoutMs })
+    assert.equal(
+      Number(await control.command('getElementCount', browserFindBar)),
+      0,
+      'Reopening a hidden browser tab must not restore a stale find bar alongside conversation find'
+    )
+    assert.equal(Number(await control.command('getElementCount', conversationFindBar)), 1)
+
+    await control.command('nativePress', conversationFindInput, { key: 'Escape' })
+    await control.command('waitFor', conversationFindBar, { visible: false, timeoutMs })
+    await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key: findKey })
+    await control.command('waitFor', conversationFindInput, { visible: true, timeoutMs })
+    assert.equal(
+      Number(await control.command('getElementCount', browserFindBar)),
+      0,
+      'A reopened retained browser must not claim Cmd/Ctrl+F from the conversation'
+    )
+    await control.command('nativePress', conversationFindInput, { key: 'Escape' })
+    await control.command('waitFor', conversationFindBar, { visible: false, timeoutMs })
+
+    const guestEscapes = () =>
+      control.command('getEmbeddedBrowserWindowValue', 'body', {
+        value: JSON.stringify({ label, key: '__weworkE2eGuestEscapes' }),
+        timeoutMs,
+      })
+    await focusGuest()
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await control.command('pressWindowKey', 'body', { key: findKey, value: label })
+      await control.command('waitFor', browserFindInput + ':focus', { visible: true, timeoutMs })
+      assert.equal(await control.command('getValue', browserFindInput), '')
+      await control.command('fill', browserFindInput, { value: 'agent' })
+      await control.command('waitFor', browserFindCount, { text: '1 / ', timeoutMs })
+      // An annotation temporarily owns Escape while the find bar is hidden.
+      await control.command('click', shell + ' [data-testid="workspace-browser-annotate-button"]')
+      await control.command(
+        'waitFor',
+        shell + ' [data-testid="workspace-browser-annotation-close-button"]',
+        {
+          visible: true,
+          timeoutMs,
+        }
+      )
+      await control.command('waitFor', browserFindBar, { visible: false, timeoutMs })
+      assert.equal(
+        await control.command(
+          'nativePress',
+          shell + ' [data-testid="workspace-browser-annotation-close-button"]',
+          { key: findKey }
+        ),
+        'workspace-browser-annotation-close-button',
+        'The annotation toolbar must keep focus instead of opening conversation find'
+      )
+      assert.equal(Number(await control.command('getElementCount', conversationFindBar)), 0)
+      await focusGuest()
+      await control.command('pressWindowKey', 'body', { key: findKey, value: label })
+      await waitForValue(
+        () =>
+          control.command('getEmbeddedBrowserWindowValue', 'body', {
+            value: JSON.stringify({ label, key: '__weworkE2eGuestFinds' }),
+            timeoutMs,
+          }),
+        count => count === String(cycle + 1),
+        'Page find must leave the annotation shortcut and focus in the guest',
+        timeoutMs
+      )
+      await control.command('pressWindowKey', 'body', { key: 'Escape', value: label })
+      await control.command('waitFor', browserFindInput + ':focus', { visible: true, timeoutMs })
+      assert.equal(await control.command('getValue', browserFindInput), 'agent')
+      await focusGuest()
+      await control.command('pressWindowKey', 'body', { key: 'Escape', value: label })
+      await control.command('waitFor', browserFindBar, { visible: false, timeoutMs })
+      // Sending a second key can refocus the guest, so verify focus before doing so.
+      assert.equal(await guestEscapes(), String(cycle), 'Find must consume Esc and keep page focus')
+      await control.command('pressWindowKey', 'body', { key: 'Escape', value: label })
+      await waitForValue(
+        guestEscapes,
+        count => count === String(cycle + 1),
+        'The focused page must receive Esc when find is closed',
+        timeoutMs
+      )
+    }
   } finally {
     await control.command('setReducedMotion', 'body', { value: 'system' })
   }
@@ -1344,12 +1535,7 @@ export function createDesktopScenario({
         )
         await captureSetupRendering('submitted')
         taskId = await waitForRuntimeTaskId(control, uiTimeoutMs)
-        browserLabel = await readBrowserPanelLabel(control, ACTIVE_WORKBENCH_SELECTOR, uiTimeoutMs)
-        assert.equal(
-          browserLabel,
-          `workspace-browser-${taskId.replace(/[^a-zA-Z0-9_-]/g, '-')}`,
-          'The fresh local task did not expose its task-scoped embedded browser label'
-        )
+        browserLabel = await verifyTaskBrowserLabel(control, taskId, uiTimeoutMs)
         // The setup includes a real browser tool call and a model continuation.
         // Wait for the same task's completed turn before timing its DOM rendering.
         await waitForWorkbenchDebugState(
@@ -2674,39 +2860,16 @@ export function createDesktopScenario({
       })
       assert.ok(afterFillInspect.inspectText.includes(DIRECT_FILLED_TEXT))
 
-      const clickPromise = bridgeCall({
-        action: 'click',
-        ref: buttonNode.ref,
-        timeoutMs: 5_000,
-      })
-      await control.command('waitFor', BROWSER_AGENT_CURSOR_SELECTOR, {
-        timeoutMs: uiTimeoutMs,
-      })
-      await control.command('waitFor', BROWSER_AGENT_TAB_ICON_SELECTOR, {
-        timeoutMs: uiTimeoutMs,
-      })
-      const cursorStyle = await control.command('getAttribute', BROWSER_AGENT_CURSOR_SELECTOR, {
-        value: 'style',
-      })
-      assert.ok(
-        cursorStyle.includes('translate3d'),
-        `The host AI cursor did not move to the click target: ${cursorStyle}`
+      const cursorEvidence = await verifyEmbeddedBrowserClickCursor(
+        control,
+        bridgeCall,
+        browserLabel,
+        buttonNode.ref,
+        uiTimeoutMs
       )
-      const clickResult = await clickPromise
-      assert.equal(clickResult.ok, true, `Click failed: ${JSON.stringify(clickResult)}`)
-      assert.equal(clickResult.effect.domChanged, true)
-      await new Promise(resolve => setTimeout(resolve, 1_000))
-      const cursorVisibleAfterClick = await control.command(
-        'getAttribute',
-        BROWSER_AGENT_CURSOR_SELECTOR,
-        {
-          value: 'data-visible',
-        }
-      )
-      assert.equal(
-        cursorVisibleAfterClick,
-        'true',
-        'The host AI cursor disappeared immediately after the click'
+      await writeFile(
+        join(resultDir, 'embedded-browser-click-cursor.json'),
+        JSON.stringify(cursorEvidence, null, 2)
       )
       const finalInspect = await bridgeCall({
         action: 'inspect',
@@ -3207,7 +3370,7 @@ export function createDesktopScenario({
             buttonRef: buttonNode.ref,
             deleteRef: deleteNode.ref,
             fillEffect: fillResult.effect,
-            clickEffect: clickResult.effect,
+            clickEffect: cursorEvidence.clickResult.effect,
             approvalId: deleteApprovalId,
             deleteEffect: approvedDeleteResult.effect,
             waitReason: waitResult.reason,

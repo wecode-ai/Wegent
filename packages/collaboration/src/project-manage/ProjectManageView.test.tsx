@@ -24,6 +24,19 @@ import { createRoot, type Root } from 'react-dom/client'
 let root: Root | undefined
 let container: HTMLDivElement | undefined
 const committedView = createRef<ReturnType<typeof ProjectManageView>>()
+const committedMembers = createRef<ReturnType<typeof ProjectMembersSection>>()
+
+// Capture the real, committed roster so the inspectors do not call hooks outside React.
+vi.mock('./ProjectMembersSection', async importOriginal => {
+  const { ProjectMembersSection: Roster } = await importOriginal<typeof import('./ProjectMembersSection')>()
+  return {
+    ProjectMembersSection(props: Parameters<typeof Roster>[0]) {
+      const tree = Roster(props)
+      useImperativeHandle(committedMembers, () => tree, [tree])
+      return tree
+    },
+  }
+})
 
 function resetView() {
   if (root) act(() => root!.unmount())
@@ -160,13 +173,10 @@ type InspectedElement = {
   props: {
     [key: string]: unknown
     children: unknown
-    onBlur(...args: unknown[]): unknown
-    onChange(...args: unknown[]): unknown
-    onClick(...args: unknown[]): unknown
-    onKeyDown(...args: unknown[]): unknown
-    onOpenChange(...args: unknown[]): unknown
-    onValueChange(...args: unknown[]): unknown
-  }
+  } & Record<
+    'onBlur' | 'onChange' | 'onClick' | 'onKeyDown' | 'onOpenChange' | 'onValueChange',
+    (...args: unknown[]) => unknown
+  >
 }
 
 function findByTestId(node: unknown, testId: string, ownerType?: unknown): InspectedElement | null {
@@ -179,13 +189,8 @@ function findByTestId(node: unknown, testId: string, ownerType?: unknown): Inspe
   }
   if (!node || typeof node !== 'object') return null
   const component = node as { type?: unknown; props?: unknown }
-  if (component.type === ProjectMembersSection) {
-    return findByTestId(
-      ProjectMembersSection(component.props as Parameters<typeof ProjectMembersSection>[0]),
-      testId,
-      ownerType
-    )
-  }
+  if (component.type === ProjectMembersSection)
+    return findByTestId(committedMembers.current, testId, ownerType)
   if (component.type === MemberSearchPicker) {
     return findByTestId(
       MemberSearchPicker(component.props as Parameters<typeof MemberSearchPicker>[0]),
@@ -227,14 +232,8 @@ function findByTestId(node: unknown, testId: string, ownerType?: unknown): Inspe
         }
       ) as InspectedElement['props'],
     }
-  const rendered = findByTestId(element.props?.render, testId, ownerType)
-  if (rendered) return rendered
-  const children = element.props?.children
-  for (const child of Array.isArray(children) ? children : [children]) {
-    const match = findByTestId(child, testId, ownerType)
-    if (match) return match
-  }
-  return null
+  return findByTestId(element.props?.render, testId, ownerType) ??
+    findByTestId(element.props?.children, testId, ownerType)
 }
 
 async function flushPromises() {
@@ -304,9 +303,10 @@ describe('project tag view integration', () => {
         tree = renderView(api, host, current, onUpdated)
         findByTestId(tree, 'cloud-project-tag-rename-input-测试')!.props.onKeyDown({ key: 'Enter' })
       } else {
-        await act(async () => {
-          await menu.onSelect()
-        })
+        vi.spyOn(host, 'confirm').mockResolvedValueOnce(false)
+        await act(async () => menu.onSelect())
+        expect(api.updateProject).not.toHaveBeenCalled()
+        await act(async () => menu.onSelect())
       }
       await vi.waitFor(() => expect(onUpdated).toHaveBeenCalledOnce())
       expect(api.updateProject).toHaveBeenCalledWith('project-a', {

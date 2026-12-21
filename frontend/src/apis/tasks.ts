@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { apiClient } from './client'
+import { isDeletionTaskIdList } from './projectDeletionContract'
 import { getToken } from './user'
 import {
   Task,
@@ -13,6 +14,13 @@ import {
   TaskRuntimeCheck,
 } from '../types/api'
 import { getApiBaseUrl } from '@/lib/runtime-config'
+
+interface ProjectTaskBulkDeleteResult {
+  deleted_task_ids: string[]
+  failed_task_ids: string[]
+  busy_task_ids?: string[]
+  queued_task_ids?: string[]
+}
 
 // Task Request/Response Types
 export interface CreateTaskRequest {
@@ -388,6 +396,44 @@ export const taskApis = {
 
   bulkDeleteTasks: async (taskIds: number[]): Promise<{ message: string; count: number }> => {
     return apiClient.delete('/tasks/bulk', { task_ids: taskIds })
+  },
+
+  bulkDeleteProjectTasks: async (
+    projectId: number,
+    taskIds: string[],
+    isolateCleanupBudget = false
+  ): Promise<ProjectTaskBulkDeleteResult> => {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 60_000)
+    try {
+      const result = await apiClient.delete<ProjectTaskBulkDeleteResult>(
+        '/tasks/bulk',
+        {
+          project_id: projectId,
+          task_ids: taskIds,
+          ...(isolateCleanupBudget && { isolate_cleanup_budget: true }),
+        },
+        { signal: controller.signal }
+      )
+      if (!Array.isArray(result?.deleted_task_ids) || !Array.isArray(result.failed_task_ids)) {
+        throw new Error('Invalid project task deletion response')
+      }
+      const requested = new Set(taskIds)
+      for (const ids of [
+        result.deleted_task_ids,
+        result.failed_task_ids,
+        result.busy_task_ids,
+        result.queued_task_ids,
+      ]) {
+        if (ids === undefined) continue
+        if (!isDeletionTaskIdList(ids, taskIds.length) || ids.some(id => !requested.delete(id))) {
+          throw new Error('Invalid project task deletion response')
+        }
+      }
+      return result
+    } finally {
+      clearTimeout(timeout)
+    }
   },
 
   deleteAllPersonalTasks: async (): Promise<{ message: string; count: number }> => {

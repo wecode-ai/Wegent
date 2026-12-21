@@ -9,9 +9,11 @@ import { type RequestUserInputPayload } from '@/components/chat/RequestUserInput
 import type { ProjectWorkControls } from '@/components/chat/ChatInput'
 import type { ProjectWithTasks, RuntimeSendRequest, RuntimeTaskAddress } from '@/types/api'
 import type { RuntimeTaskComposerCreateOptions } from '@/types/workbench'
+import type { AssistantMessageMotion } from './assistantMessageMotion'
 export interface TemporaryChatPanelProps {
   currentProject: ProjectWithTasks | null
   source: RuntimeTaskAddress | null
+  catalogWorkspace?: Pick<RuntimeTaskAddress, 'deviceId' | 'workspacePath'> | null
   instanceId: string
   testId?: string
   initialInput?: string
@@ -52,8 +54,12 @@ export interface TemporaryChatPanelProps {
   showModelSelector?: boolean
   hideProcessing?: boolean
   isAssistantView?: boolean
+  isDefaultAssistant?: boolean
+  initialAssistantMessageMotion?: AssistantMessageMotion
   markReadWhenActive?: boolean
   nativeConversation?: boolean
+  allowExecutionToolSwitch?: boolean
+  allowConversationToolSelection?: boolean
   allowMessagesDuringApproval?: boolean
   modelControls?: ConversationModelControls
   allowInitialGoal?: boolean
@@ -65,6 +71,8 @@ export interface TemporaryChatPanelProps {
   /** Keep approvals and user-input cards interactive even when readOnly hides the composer. */
   allowRequestUserInput?: boolean
   active?: boolean
+  searchActive?: boolean
+  requireFindFocus?: boolean
   projectWork?: ProjectWorkControls
   showProjectWorkBar?: boolean
   projectWorkBarMiddleContext?: ReactNode

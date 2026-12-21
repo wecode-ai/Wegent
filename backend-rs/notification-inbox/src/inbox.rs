@@ -194,7 +194,7 @@ struct UnreadCountRow {
 
 /// The source `WeworkNotification` column projection, labeled like
 /// SQLAlchemy's query rendering (`<table>_<column>`).
-const NOTIFICATION_COLUMNS: &str = "wework_notifications.id AS wework_notifications_id, \
+pub const NOTIFICATION_COLUMNS: &str = "wework_notifications.id AS wework_notifications_id, \
      wework_notifications.user_id AS wework_notifications_user_id, \
      wework_notifications.actor_user_id AS wework_notifications_actor_user_id, \
      wework_notifications.kind AS wework_notifications_kind, \
@@ -305,11 +305,11 @@ fn unread_count_sql(user_id: i64, category: Option<Category>) -> String {
 /// the process-lifetime application state.
 #[brz_http_server::get("/api/v1/wework-notifications")]
 async fn list_notifications(
-    #[inject(state)] mysql: &MysqlService,
+    #[inject(state)] state: &crate::NotificationInboxState,
     #[auth] user: wegent_identity::auth::SessionUser,
     query: brz_http_server::Query<InboxQuery>,
 ) -> Result<InboxView, FastApiError> {
-    inbox(mysql, &user, &query).await
+    inbox(&state.mysql, &user, &query).await
 }
 
 /// Handler body for `GET /api/v1/wework-notifications`.

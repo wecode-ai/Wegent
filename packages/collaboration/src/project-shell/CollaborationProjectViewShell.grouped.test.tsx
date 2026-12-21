@@ -11,6 +11,8 @@ import {
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { sdkSelectItems, sdkSelectValue } from '../test/selectControl'
+import { ProjectWorkbench } from '../platform/CollaborationPrimaryNavigation'
 import { groupedProjectViewMetadata } from '../workspace-header/projectViewNavigation'
 import {
   CollaborationProjectViewShell,
@@ -130,6 +132,41 @@ function render(overrides: Partial<FixtureProps> = {}) {
 }
 
 describe('grouped project shell', () => {
+  it('refreshes once when the project arrives after a refresh request', () => {
+    const loadProjectSnapshot = vi.fn().mockResolvedValue(null)
+    const input: CollaborationAppInput = {
+      api: {} as CollaborationAppInput['api'],
+      project: null,
+      projects: [],
+      issues: [],
+      host: {
+        capabilities: {},
+        location: { projectId: 'fixture-project', issueId: null, view: 'board' },
+        navigate: vi.fn(),
+      },
+      commands: { loadProjectSnapshot } as CollaborationAppInput['commands'],
+      refreshProjectRequestKey: 1,
+      messages: collaborationMessages.en,
+      translate: createCollaborationTranslator('en'),
+      acceptProjectOptions: () => {},
+    }
+    const owner = createCollaborationAppState(input)
+    const releaseLoading = owner.subscribe(input, vi.fn())
+    expect(loadProjectSnapshot).not.toHaveBeenCalled()
+
+    const loaded = {
+      ...input,
+      project: { id: 'fixture-project', ...props.project } as CollaborationAppInput['project'],
+    }
+    const releaseLoaded = owner.subscribe(loaded, vi.fn())
+    expect(loadProjectSnapshot).toHaveBeenCalledWith('fixture-project', { invalidate: true })
+    const releaseUnchanged = owner.subscribe(loaded, vi.fn())
+    expect(loadProjectSnapshot).toHaveBeenCalledTimes(1)
+    releaseUnchanged()
+    releaseLoaded()
+    releaseLoading()
+  })
+
   it.each(['grouped', 'partial', 'ungrouped'] as const)(
     'retains available extensions without their ordering anchor (%s)',
     metadataKind => {
@@ -287,5 +324,66 @@ describe('grouped project shell', () => {
       '文件',
       '项目设置',
     ])
+  })
+
+  it('keeps only accessible project views when the workbench changes size', async () => {
+    const onViewChange = vi.fn()
+    const navigate = vi.fn()
+    const shell = (
+      <ProjectWorkbench
+        domain="local"
+        projectsLabel="项目"
+        host={{
+          navigate,
+          capabilities: {
+            automation: false,
+            dingtalkAitable: false,
+            projectNavigation: 'projects',
+            workspaceLocations: ['local', 'cloud'],
+          },
+        }}
+      >
+        <CollaborationProjectViewShell
+          {...props}
+          titleIcon={<span>44</span>}
+          project={{ access_role: 'RestrictedAnalyst' }}
+          viewMetadata={undefined}
+          view="gantt"
+          onViewChange={onViewChange}
+        />
+      </ProjectWorkbench>
+    )
+    act(() => root.render(shell))
+    expect(container.querySelector('[data-testid="cloud-project-header-title"]')?.textContent).toBe(
+      '项目Project'
+    )
+    const availableViews = ['board', 'table', 'calendar', 'gantt', 'milestones']
+    expect(
+      [...container.querySelectorAll<HTMLElement>('[role="tab"]')].map(tab => tab.dataset.testid)
+    ).toEqual(availableViews)
+    width = 600
+    act(() => resize())
+    const select = container.querySelector<HTMLElement>(
+      '[data-testid="collaboration-project-view-select"]'
+    )!
+    expect(await sdkSelectValue(select)).toBe('gantt')
+    expect((await sdkSelectItems(select)).map(item => item.value)).toEqual(availableViews)
+    expect(onViewChange).not.toHaveBeenCalled()
+    await sdkSelectValue(select, 'table')
+    expect(onViewChange).toHaveBeenCalledWith('table')
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="project-shell-open-projects"]')!
+        .click()
+    )
+    expect(navigate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        rootView: 'projects',
+        collaborationDomain: 'local',
+        workspaceId: null,
+        projectId: null,
+        issueId: null,
+      })
+    )
   })
 })

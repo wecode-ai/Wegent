@@ -25,6 +25,8 @@ mod request_body;
 mod request_policy;
 pub mod retry_notifications;
 mod sse;
+mod text_generation;
+mod turn_listener;
 mod vision;
 mod websocket;
 
@@ -55,6 +57,8 @@ use fork::{codex_forked_from_thread_id, prepare_fork_request};
 pub use gateway_credentials::GatewayCredentials;
 pub use official_http::{official_http_route, OFFICIAL_HTTP_ROUTE};
 pub use request_policy::CodexRequestMode;
+pub use text_generation::{generate_text, TextGenerationError};
+pub use turn_listener::{model_proxy_router, shared_model_proxy_url, HarnessTurnRoute};
 
 pub const API_KEY: &str = "wework-local-router";
 pub const ROUTE: &str = "/v1/codex-router/responses";
@@ -76,6 +80,7 @@ const RATE_LIMIT_RETRY_DELAYS: [Duration; 5] = [
 const MAX_RATE_LIMIT_RETRIES: u32 = RATE_LIMIT_RETRY_DELAYS.len() as u32;
 const MAX_RATE_LIMIT_RETRY_DELAY: Duration = Duration::from_secs(60);
 const LOCAL_MODEL_PROXY_REQUEST_TIMEOUT_SECONDS: u64 = 300;
+const RESPONSES_LITE_HEADER: &str = "x-openai-internal-codex-responses-lite";
 const FORWARDED_CODEX_REQUEST_HEADERS: [&str; 16] = [
     "user-agent",
     "originator",
@@ -90,7 +95,7 @@ const FORWARDED_CODEX_REQUEST_HEADERS: [&str; 16] = [
     "x-codex-beta-features",
     "x-openai-subagent",
     "x-openai-memgen-request",
-    "x-openai-internal-codex-responses-lite",
+    RESPONSES_LITE_HEADER,
     "openai-beta",
     "x-responsesapi-include-timing-metrics",
 ];
@@ -124,13 +129,6 @@ where
     post(handle_token_route)
         .get(websocket::handle_upgrade)
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
-}
-
-pub fn harness_messages_route<S>() -> MethodRouter<S>
-where
-    S: Clone + Send + Sync + 'static,
-{
-    post(handle_harness_messages).layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -178,7 +176,7 @@ pub fn register_harness(route_scope: &str, mut upstream: LocalModelProxyUpstream
         .expect("local model proxy registry should not be poisoned");
     prune_registry(&mut registry);
     let token = registry
-        .tokens_by_scope
+        .harness_tokens_by_scope
         .get(route_scope)
         .filter(|token| {
             registry.routes.get(*token).is_none_or(|route| {
@@ -190,13 +188,14 @@ pub fn register_harness(route_scope: &str, mut upstream: LocalModelProxyUpstream
         .unwrap_or_else(|| {
             let token = generate_registration_token(&registry);
             registry
-                .tokens_by_scope
+                .harness_tokens_by_scope
                 .insert(route_scope.to_owned(), token.clone());
             token
         });
     registry.routes.insert(
         token.clone(),
         RegisteredUpstream {
+            harness: true,
             upstream,
             gateway_credentials: None,
             vision_sidecar: None,
@@ -237,12 +236,13 @@ struct ResponsesToolCapabilities {
 impl LocalModelProxyUpstream {
     pub fn resolved_request_url(&self) -> String {
         self.request_url.clone().unwrap_or_else(|| {
+            let base = self.base_url.trim_end_matches('/');
             let path = match self.api_format.as_str() {
                 "anthropic-messages" => "/messages",
                 "openai-chat-completions" => "/chat/completions",
                 _ => "/responses",
             };
-            format!("{}{path}", self.base_url.trim_end_matches('/'))
+            format!("{base}{path}")
         })
     }
 
@@ -342,18 +342,28 @@ pub fn upstream_from_model_config(
         .or_else(|| non_empty_string(model_config, "apiKey"))
         .or_else(|| non_empty_string(model_config, "auth_token"))
         .unwrap_or_default();
-    let mut default_headers = header_pairs(model_config.get("default_headers"));
-    if codex_request_mode == CodexRequestMode::Passthrough
-        && model_config["wework_model_kind"] == "cloud"
-    {
+    let cloud = model_config["wework_model_kind"] == "cloud";
+    let interface = model_config["wework_model_interface"]
+        .as_str()
+        .filter(|_| cloud);
+    let mut default_headers = header_pairs(model_config.get("default_headers"), cloud);
+    if let Some(interface) = interface {
+        default_headers.push(("X-Wegent-Model-Interface".to_owned(), interface.to_owned()));
+    }
+    if codex_request_mode == CodexRequestMode::Passthrough && cloud {
         default_headers.push(("X-Wegent-Request-Mode".to_owned(), "passthrough".to_owned()));
     }
+    let base_url = base_url.trim_end_matches('/').to_owned();
     Ok(Some(LocalModelProxyUpstream {
-        base_url: base_url.trim_end_matches('/').to_owned(),
         request_url: non_empty_string(model_config, "responses_url")
             .or_else(|| non_empty_string(model_config, "responsesUrl"))
             .or_else(|| non_empty_string(model_config, "request_url"))
-            .or_else(|| non_empty_string(model_config, "requestUrl")),
+            .or_else(|| non_empty_string(model_config, "requestUrl"))
+            .or_else(|| {
+                (interface.is_some() && base_url.ends_with("/api/runtime-work/llm-responses-proxy"))
+                    .then(|| format!("{base_url}/responses"))
+            }),
+        base_url,
         api_format,
         codex_request_mode,
         convert_custom_tools: non_empty_string(model_config, "tool_profile")
@@ -428,10 +438,11 @@ fn boolean_value(value: &Value, key: &str) -> Option<bool> {
     value.get(key).and_then(Value::as_bool)
 }
 
-fn header_pairs(value: Option<&Value>) -> Vec<(String, String)> {
+fn header_pairs(value: Option<&Value>, cloud: bool) -> Vec<(String, String)> {
     match value {
         Some(Value::Object(headers)) => headers
             .iter()
+            .filter(|(key, _)| !cloud || !key.eq_ignore_ascii_case("x-wegent-model-interface"))
             .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
             .collect(),
         _ => Vec::new(),
@@ -452,6 +463,7 @@ pub struct VisionSidecarUpstream {
 
 #[derive(Debug, Clone)]
 struct RegisteredUpstream {
+    harness: bool,
     text_only: bool,
     require_text_only: bool,
     upstream: LocalModelProxyUpstream,
@@ -477,6 +489,7 @@ struct ModelRequestRouting {
 struct LocalModelProxyRegistry {
     routes: HashMap<String, RegisteredUpstream>,
     tokens_by_scope: HashMap<String, String>,
+    harness_tokens_by_scope: HashMap<String, String>,
 }
 
 const REGISTRY_IDLE_TTL: Duration = Duration::from_secs(60 * 60);
@@ -591,6 +604,7 @@ pub fn register_codex_route(
     registry.routes.insert(
         token.clone(),
         RegisteredUpstream {
+            harness: false,
             upstream,
             gateway_credentials,
             vision_sidecar,
@@ -654,7 +668,7 @@ pub fn require_text_only(token: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn text_only_request(body: &[u8]) -> Result<Vec<u8>, HttpError> {
+fn text_only_request(body: &[u8], responses_lite: bool) -> Result<Vec<u8>, HttpError> {
     let mut value: Value = serde_json::from_slice(body).map_err(|error| HttpError {
         status: StatusCode::BAD_REQUEST,
         detail: format!("invalid text generation request: {error}"),
@@ -662,7 +676,12 @@ fn text_only_request(body: &[u8]) -> Result<Vec<u8>, HttpError> {
     if let Some(object) = value.as_object_mut() {
         object.insert("tools".to_owned(), json!([]));
         object.insert("tool_choice".to_owned(), json!("none"));
-        object.remove("parallel_tool_calls");
+        // Responses Lite requires an explicit false even when no tools are available.
+        if responses_lite {
+            object.insert("parallel_tool_calls".to_owned(), Value::Bool(false));
+        } else {
+            object.remove("parallel_tool_calls");
+        }
         if let Some(input) = object.get_mut("input").and_then(Value::as_array_mut) {
             input.retain(|item| item["type"] != "additional_tools");
             for item in input {
@@ -680,21 +699,6 @@ mod text_only_tests {
     use super::*;
 
     #[test]
-    fn text_only_request_does_not_expose_lite_or_discovered_definitions() {
-        let body = json!({"input":[{"type":"additional_tools","tools":[{"type":"custom","name":"exec"}]},{"type":"tool_search_output","call_id":"search","tools":[{"type":"function","name":"private_tool"}]},{"type":"message","role":"user","content":"Predict text only"}]});
-        let sanitized: Value = serde_json::from_slice(
-            &text_only_request(&serde_json::to_vec(&body).unwrap()).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(sanitized["tools"], json!([]));
-        assert_eq!(sanitized["tool_choice"], "none");
-        assert_eq!(sanitized["input"][0]["tools"], json!([]));
-        assert_eq!(sanitized["input"][1]["content"], "Predict text only");
-        assert!(!sanitized.to_string().contains("private_tool"));
-        assert!(!sanitized.to_string().contains("additional_tools"));
-    }
-
-    #[test]
     fn text_only_request_preserves_prompt_schema_and_model_without_tools() {
         let body = json!({
             "model": "independent-predictor", "input": "Predict next reply",
@@ -703,7 +707,7 @@ mod text_only_tests {
             "text": {"format": {"type": "json_schema"}}
         });
         let sanitized: Value = serde_json::from_slice(
-            &text_only_request(&serde_json::to_vec(&body).unwrap()).unwrap(),
+            &text_only_request(&serde_json::to_vec(&body).unwrap(), false).unwrap(),
         )
         .unwrap();
         assert_eq!(sanitized["tools"], json!([]));
@@ -817,8 +821,16 @@ pub fn unregister_harness(token: &str) {
     let mut registry = registry()
         .lock()
         .expect("local model proxy registry should not be poisoned");
-    let removed = registry.routes.remove(token).is_some();
-    registry.tokens_by_scope.retain(|_, value| value != token);
+    let removed = registry
+        .routes
+        .get(token)
+        .is_some_and(|entry| entry.harness);
+    if removed {
+        registry.routes.remove(token);
+        registry
+            .harness_tokens_by_scope
+            .retain(|_, value| value != token);
+    }
     log_executor_event(
         "harness model proxy unregistered",
         &[
@@ -876,7 +888,8 @@ pub(super) async fn handle(headers: HeaderMap, body: Bytes) -> Result<Response, 
         status: StatusCode::UNAUTHORIZED,
         detail: "missing local model proxy token".to_owned(),
     })?;
-    handle_for_token(token, headers, body).await
+    let identity = request_thread_identity(&body);
+    handle_for_token(token, headers, body, identity).await
 }
 
 struct RequestThreadIdentity {
@@ -937,6 +950,7 @@ use handlers::bound_thread_token;
 use handlers::handle_bound_thread;
 #[cfg(test)]
 use handlers::handle_for_token;
+#[cfg(test)]
 use handlers::handle_harness_messages;
 pub(super) use handlers::handle_token_route;
 #[cfg(any(test, feature = "test-support"))]

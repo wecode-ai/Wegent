@@ -1,8 +1,10 @@
+import { findRuntimeProvider } from '@/providers'
 import { SupersededConversationRead } from '@/features/workbench/runtimeConversationSynchronization'
 
 import { syncRuntimeGoal } from '@/features/workbench/runtimeTaskLifecycle/goalSynchronization'
 import { transcriptRangeFromPage } from '@wegent/chat-core/runtime-transcript-page'
 
+import { scheduleDeferredLoad } from '@/lib/scheduleDeferredLoad'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 
 import {
@@ -22,7 +24,6 @@ import {
   runtimeAddressDebug,
   summarizeWorkbenchMessages,
   debugRuntimePaneMessageFlow,
-  scheduleRuntimeTurnNavigationLoad,
 } from './workbenchPaneSessionHelpers'
 export function hydrateRuntimePaneGoal(context: PaneCommandContext, signal: AbortSignal) {
   const { getRuntimeGoal, lifecycleStore, runtimeTaskLoadTarget } = context.frame
@@ -176,30 +177,14 @@ export function hydrateRuntimePaneTranscript(context: PaneCommandContext, signal
           nextMessages: summarizeWorkbenchMessages(nextMessages),
         })
         if (
-          transcript.runtime === 'codex' &&
+          findRuntimeProvider(transcript.runtime)?.conversationPolicy
+            .preloadTurnNavigationOnPartialTranscript &&
           transcript.fullContent !== true &&
           runtimeTranscriptHasMoreBefore(transcript) &&
           (!transcript.turnNavigation || transcript.turnNavigation.length === 0)
         ) {
-          cancelNavigationLoad = scheduleRuntimeTurnNavigationLoad(() => {
-            void loadRuntimeTranscriptForPane(address, { navigationOnly: true })
-              .then(navigationTranscript => {
-                if (
-                  !signal.aborted &&
-                  isTranscriptScopeCurrent() &&
-                  navigationTranscript.turnNavigation
-                ) {
-                  setTurnNavigation(navigationTranscript.turnNavigation)
-                }
-              })
-              .catch(error => {
-                if (!signal.aborted && isTranscriptScopeCurrent()) {
-                  console.error('[Wework] Runtime turn navigation load failed', {
-                    address,
-                    error,
-                  })
-                }
-              })
+          cancelNavigationLoad = scheduleDeferredLoad(() => {
+            void context.commands.loadTurnNavigation(signal)
           })
         }
       }

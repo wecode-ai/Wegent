@@ -3,7 +3,9 @@ import type { HTMLAttributes, ReactNode } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import { ComposerSendButton, ComposerSendGroup } from '../composer/ComposerSendButton'
 import { activityClassNames as cn } from './activityClassNames'
+import { avatarColorIndex, avatarPalette } from './issueEditorSupport'
 import { formatIssueTimestamp } from './issueTimestamp'
+import { Tooltip } from '../controls/Tooltip'
 
 export function IssueActivityAvatar({
   author,
@@ -15,21 +17,22 @@ export function IssueActivityAvatar({
   compact?: boolean
 }) {
   return (
-    <span
-      title={author}
-      role={agent ? 'img' : undefined}
-      aria-label={agent ? author : undefined}
-      className={cn(
-        'flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold',
-        agent
-          ? compact
-            ? 'bg-text-primary text-background'
-            : 'bg-violet-500/10 text-violet-600'
-          : 'bg-muted text-text-secondary'
-      )}
-    >
-      {agent ? <Bot className="h-4 w-4" /> : author.slice(0, 1).toUpperCase()}
-    </span>
+    <Tooltip label={author ?? ''} onlyWhenTruncated="not-full">
+      <span
+        role={agent ? 'img' : undefined}
+        aria-label={agent ? author : undefined}
+        className={cn(
+          'flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold leading-none',
+          agent
+            ? compact
+              ? 'bg-text-primary text-background'
+              : 'bg-violet-500/10 text-violet-600'
+            : `${avatarPalette[avatarColorIndex(author) % avatarPalette.length]} text-white`
+        )}
+      >
+        {agent ? <Bot className="h-4 w-4" /> : author.slice(0, 1).toUpperCase()}
+      </span>
+    </Tooltip>
   )
 }
 
@@ -38,23 +41,53 @@ export function IssueActivityCard(props: HTMLAttributes<HTMLElement>) {
   return <article {...props} className="task-detail-comment-card" />
 }
 
+export function IssueHistoryTimestamp({ at, className }: { at: string; className?: string }) {
+  const timestamp = formatIssueTimestamp(at)
+  const spaceIndex = timestamp.indexOf(' ')
+  const datePart = spaceIndex >= 0 ? timestamp.slice(0, spaceIndex) : timestamp
+  const timePart = spaceIndex >= 0 ? timestamp.slice(spaceIndex + 1) : ''
+  return (
+    <Tooltip label={timestamp ?? ''} onlyWhenTruncated="not-full">
+      <time dateTime={at} aria-label={timestamp} className={className}>
+        <span className="issue-history-time-full">
+          <span className="issue-history-date-part">{datePart}</span>
+          {timePart ? (
+            <>
+              <span className="issue-history-date-space"> </span>
+              <span className="issue-history-clock-part">{timePart}</span>
+            </>
+          ) : null}
+        </span>
+        <span className="issue-history-date-short" aria-hidden="true">
+          {datePart}
+        </span>
+      </time>
+    </Tooltip>
+  )
+}
+
 export function IssueCreatedActivity({
   author,
   createdAt,
   translate,
+  dateGroup,
 }: {
   author: string
   createdAt: string
   translate: CollaborationTranslate
+  dateGroup?: 'same' | 'new'
 }) {
   return (
-    <div data-testid="cloud-task-status-created" className="task-detail-timeline-system-event">
+    <div
+      data-testid="cloud-task-status-created"
+      data-history-same-day={dateGroup === 'same' ? 'true' : undefined}
+      data-history-new-day={dateGroup === 'new' ? 'true' : undefined}
+      className="task-detail-timeline-system-event"
+    >
       <span className="task-detail-timeline-marker" aria-hidden="true" />
       <div className="task-detail-timeline-system-content text-xs text-text-primary">
         <span className="font-medium">{author}</span> {translate('activity.issue_created')}
-        <time dateTime={createdAt} className="ml-2 text-text-secondary">
-          {formatIssueTimestamp(createdAt)}
-        </time>
+        <IssueHistoryTimestamp at={createdAt} className="ml-2 text-text-secondary" />
       </div>
     </div>
   )

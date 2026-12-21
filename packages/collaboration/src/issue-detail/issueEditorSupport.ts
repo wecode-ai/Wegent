@@ -1,6 +1,6 @@
 import type { MarkdownOutputKind } from '../markdown/MarkdownServices'
 import { type CommentIssueActions, type IssueCommentBoardContext } from './issueCommentActions'
-import { type ReactNode } from 'react'
+import { type ReactNode, type RefCallback } from 'react'
 import { localizeStandardStatuses, type CollaborationTranslate } from '../i18n'
 import type { IssueDetailDraftValue } from './IssueDetailDraft'
 import {
@@ -41,12 +41,6 @@ export interface SharedEditorProject extends CollaborationProject {
     schedule_view?: import('../types').CollaborationScheduleViewConfig
   }
 }
-export interface SharedEditorTeam {
-  id: number
-  name: string
-  displayName?: string | null
-  is_active?: boolean
-}
 export interface SharedIssueDetailExtensionContext {
   commentActions?: CommentIssueActions
   commentAssignment?: import('./useCommentAssignment').CommentAssignment
@@ -58,7 +52,7 @@ export interface SharedIssueDetailExtensionContext {
   members: CollaborationMember[]
   agents: SharedIssueDetailAgent[]
   selectedTaskId?: string | null
-  onExecutionArtifactsChange(): Promise<void>
+  onExecutionArtifactsChange(propagateFailure?: boolean): Promise<void>
   onItemChange(item: SharedEditorIssue): void
 }
 export interface SharedIssueDetailExtensions {
@@ -84,6 +78,7 @@ export interface SharedIssueDetailExtensions {
     readAttachment(attachmentId: string): Promise<Blob>
     onInlineAttachmentIdsChange(attachmentIds: string[]): void
   }): ReactNode
+  executionApprovalTargetRef?: RefCallback<HTMLDivElement>
   renderActivity?(
     context: Omit<SharedIssueDetailExtensionContext, 'project'> & {
       project?: SharedEditorProject
@@ -151,9 +146,9 @@ export function issuePriorityLabels(t: CollaborationTranslate) {
 }
 export const columnDotClasses: Record<string, string> = {
   inbox: 'bg-zinc-400',
-  pending: 'bg-indigo-500',
-  in_progress: 'bg-amber-500',
-  in_review: 'bg-violet-500',
+  pending: 'bg-zinc-400',
+  in_progress: 'bg-blue-500',
+  in_review: 'bg-amber-500',
   completed: 'bg-emerald-500',
 }
 export function memberNameById(
@@ -241,12 +236,21 @@ export const propChipClass =
   'task-detail-pill relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-border bg-background px-3 py-1.5 text-xs text-text-primary transition hover:bg-muted'
 export const overlayControlClass = 'absolute inset-0 h-full w-full cursor-pointer opacity-0'
 export const avatarPalette = [
-  'bg-blue-500',
-  'bg-violet-500',
-  'bg-orange-500',
+  'bg-blue-600',
+  'bg-violet-600',
+  'bg-orange-700',
   'bg-zinc-600',
-  'bg-rose-500',
+  'bg-rose-600',
 ]
+export function avatarColorIndex(name: string, fallbackIndex = 0): number {
+  const normalized = name.trim().toLowerCase()
+  if (!normalized) return Math.abs(fallbackIndex)
+  let hash = 0
+  for (let i = 0; i < normalized.length; i++) {
+    hash = (hash * 31 + normalized.charCodeAt(i)) | 0
+  }
+  return Math.abs(hash)
+}
 export function scheduleRangeLabel(
   startDate: string,
   dueDate: string,
@@ -331,7 +335,6 @@ export type TodoEditorProps = {
   port: TodoEditorPort
   extensions?: SharedIssueDetailExtensions
   translate?: (key: string, fallback?: string, options?: Record<string, string | number>) => string
-  loadTeams?: () => Promise<SharedEditorTeam[]>
   currentUserId?: string | number
   currentAssignment?: CollaborationAssignment | null
   allItems: CloudLoopItem[]
@@ -382,7 +385,12 @@ export type TodoEditorProps = {
   deleteLabel?: string
   selectedTaskId?: string | null
   linkedTaskAction?: (tasks: SharedIssueDetailTaskBinding[]) => ReactNode
+  createTaskLabel?: string
   onCreateTask?: () => void
+  hasTaskApproval?: (task: SharedIssueDetailTaskBinding) => boolean
+  renderTaskApprovalAction?: (task: SharedIssueDetailTaskBinding, openTask?: () => void) => ReactNode
+  renderTaskApprovalSummary?: (task: SharedIssueDetailTaskBinding) => ReactNode
+  onReviewTaskApproval?: (task: SharedIssueDetailTaskBinding) => void
   onOpenTaskConversation?: (task: SharedIssueDetailTaskBinding) => void
   onOpenChildTask?: (task: CloudLoopItem) => void
   onOpenRelatedIssue?: (issue: CloudLoopItem) => void

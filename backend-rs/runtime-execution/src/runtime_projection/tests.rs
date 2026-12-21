@@ -14,7 +14,8 @@ use crate::loop_tasks::loop_repository::EXECUTION_COLUMNS;
 #[test]
 fn statements_bind_every_value_instead_of_inlining_literals() {
     let statement = execution_statement(2, 1, true, true);
-    assert_eq!(statement.matches(" AS loop_item_executions_").count(), 29);
+    assert_eq!(statement.matches(" AS loop_item_executions_").count(), 30);
+    assert!(statement.contains("runtime_instance_id AS loop_item_executions_runtime_instance_id"));
     assert!(statement.contains("runtime_device_id IN (?, ?)"));
     assert!(statement.contains("runtime_task_id IN (?)"));
     assert!(statement.contains("executor_owner_user_id = ?"));
@@ -130,6 +131,31 @@ fn the_final_text_prefers_the_runtime_value() {
     assert_eq!(final_text(&payload), None);
 }
 
+#[test]
+fn completed_response_reads_assistant_output_and_preserves_an_explicit_empty_reply() {
+    let mut payload = json!({
+        "event":"response.completed",
+        "data":{"type":"response.completed","response":{
+            "status":"completed",
+            "output":[
+                {"type":"reasoning","content":[{"type":"output_text","text":"hidden"}]},
+                {"type":"message","role":"user","content":[{"type":"output_text","text":"input"}]},
+                {"type":"message","role":"assistant","content":[
+                    {"type":"output_text","text":"Verified "},
+                    {"type":"output_text","text":"the original Issue."},
+                    {"type":"input_text","text":"excluded"}
+                ]}
+            ]
+        }}
+    });
+    assert_eq!(
+        final_text(&payload).as_deref(),
+        Some("Verified the original Issue.")
+    );
+    payload["data"]["response"]["output"][2]["content"] = json!([{"type":"output_text","text":""}]);
+    assert_eq!(final_text(&payload).as_deref(), Some(""));
+}
+
 /// A transaction that records every read's collapsed SQL and argument count.
 #[derive(Clone, Default)]
 struct RecordingTransaction {
@@ -219,6 +245,19 @@ fn runtime_identity(payload: Value) -> RuntimeIdentity<'static> {
     }
 }
 
+#[test]
+fn runtime_event_uses_the_source_turn_scope_for_private_discussions() {
+    assert!(
+        runtime_identity(json!({"conversationContext": "private_discussion"}))
+            .is_private_discussion()
+    );
+    assert!(
+        !runtime_identity(json!({"data": {"conversationContext": "private_discussion"}}))
+            .is_private_discussion()
+    );
+    assert!(!runtime_identity(json!({})).is_private_discussion());
+}
+
 #[tokio::test]
 async fn a_projection_reuses_the_owner_scoped_execution_read() {
     let recorder = RecordingTransaction::default();
@@ -250,9 +289,11 @@ async fn a_projection_reuses_the_owner_scoped_execution_read() {
     assert!(statements[4].contains("FROM loop_item_executions"));
     assert!(statements[4].contains("executor_owner_user_id = ?"));
     assert!(!statements[4].to_uppercase().contains("LIMIT"));
+    // The owned-device listing inlines its owner id as one text `COM_QUERY`,
+    // so the plain listing carries no bound arguments.
     assert_eq!(
         queries.iter().map(|(_, args)| *args).collect::<Vec<_>>(),
-        vec![1, 3, 2, 1, 3]
+        vec![0, 3, 2, 0, 3]
     );
 }
 
@@ -304,6 +345,25 @@ async fn a_record_route_without_its_row_returns_none_before_the_stream() {
         "{:?}",
         queries
     );
+    let recorder = RecordingTransaction::default();
+    let mut transaction = recorder.clone();
+    let mut identity = runtime_identity(json!({"taskId":"runtime-958444342"}));
+    identity.event_name = "runtime.turn.updated";
+    let (projected, effects) = project_in_transaction(
+        &mut transaction,
+        &crate::TestActivities,
+        3246,
+        "app-record-268663",
+        &identity,
+    )
+    .await
+    .unwrap();
+    assert!(projected.is_none() && effects.matched.is_none());
+    let queries = recorder.queries();
+    assert_eq!(queries.len(), 1, "{queries:?}");
+    assert!(queries[0].0.contains("FROM kinds"));
+    assert!(queries[0].0.contains("AND kinds.id = ?"));
+    assert_eq!(queries[0].1, 2);
 }
 
 #[test]
@@ -319,9 +379,15 @@ fn the_record_route_aliases_keep_the_source_order_and_dedup() {
             }
         }),
     };
+    let canonical = device_identity_ids(&device);
     assert_eq!(
-        record_route_aliases(&device, "app-record-268663"),
+        record_route_aliases(&canonical, "app-record-268663"),
         vec!["app-record-268663".to_owned(), "electron-x".to_owned()]
+    );
+    assert_eq!(canonical, ["app-record-268663", "electron-x"]);
+    assert_eq!(
+        record_route_aliases(&canonical, "app-record-0268663"),
+        ["app-record-0268663", "app-record-268663", "electron-x"]
     );
 }
 
@@ -368,10 +434,80 @@ fn execution_row(runtime_task_id: Option<&str>, payload: &str) -> ExecutionRow {
         approval_status: Some(String::new()),
         approved_by_user_id: None,
         approved_at: None,
+        runtime_instance_id: Some("instance-1".into()),
         runtime_device_id: Some("app-record-267161".into()),
         runtime_task_id: runtime_task_id.map(str::to_owned),
         execution_payload: Some(payload.to_owned()),
         version: Some(1),
+    }
+}
+
+#[test]
+fn only_the_same_execution_can_finish_a_reused_task() {
+    let row = execution_row(Some("thread"), "{}");
+    for (turn, request, expected) in [
+        ("thread-execution-41", None, true),
+        ("thread-execution-40", None, false),
+        ("native", Some("thread-execution-40"), false),
+        ("native", Some("other-execution-41"), false),
+        ("native", Some("thread-execution-41"), true),
+        ("native", None, true),
+    ] {
+        let payload = json!({"subtaskId":turn, "data":{"requestTurnId":request}});
+        let identity = RuntimeIdentity {
+            event_name: "response.completed",
+            runtime_task_id: "thread".into(),
+            payload: &payload,
+        };
+        assert_eq!(
+            super::execution_lookup::matches_claim_turn(&row, &identity),
+            expected
+        );
+    }
+}
+
+#[test]
+fn only_the_same_claim_can_finish_after_an_acknowledgement() {
+    use super::execution_lookup::can_finish_lookup;
+
+    let mut before = execution_row(Some("task"), "{}");
+    before.status = Some("claimed".into());
+    before.observed_state = Some("unconfirmed".into());
+    let mut current = before.clone();
+    current.version = Some(2);
+    current.observed_state = Some("accepted".into());
+    assert!(can_finish_lookup(&before, &current));
+    for changed in [
+        ExecutionRow {
+            status: Some("cancel_requested".into()),
+            ..current.clone()
+        },
+        ExecutionRow {
+            last_event_seq: Some(5),
+            ..current.clone()
+        },
+        ExecutionRow {
+            executor_owner_user_id: Some(8),
+            ..current.clone()
+        },
+        ExecutionRow {
+            attempt_no: Some(2),
+            ..current.clone()
+        },
+        ExecutionRow {
+            runtime_instance_id: Some("other".into()),
+            ..current.clone()
+        },
+        ExecutionRow {
+            version: Some(3),
+            ..current.clone()
+        },
+        ExecutionRow {
+            observed_state: Some("unconfirmed".into()),
+            ..current
+        },
+    ] {
+        assert!(!can_finish_lookup(&before, &changed));
     }
 }
 
@@ -543,11 +679,10 @@ fn the_open_activity_fallback_binds_the_owner_and_every_alias() {
     assert!(matches!(args[4], StatementArg::Int(273)));
 }
 
-/// Non-binding Runtime events skip the second device and execution read: the
-/// first execution read stays, but `handle_runtime_event`'s re-resolution and
-/// re-read never run (`service.py:3243-3248`).
+/// Non-binding events still attempt chat recovery without reading an
+/// execution that cannot consume the event.
 #[tokio::test]
-async fn goal_thread_and_turn_events_skip_the_second_execution_read() {
+async fn goal_thread_and_turn_events_only_read_the_chat_recovery_execution() {
     for event in [
         "runtime.goal.updated",
         "thread/metadata",
@@ -557,7 +692,7 @@ async fn goal_thread_and_turn_events_skip_the_second_execution_read() {
         let mut transaction = recorder.clone();
         let mut identity = runtime_identity(json!({"taskId": "runtime-958444342"}));
         identity.event_name = event;
-        let (projected, _) = project_in_transaction(
+        let (projected, effects) = project_in_transaction(
             &mut transaction,
             &crate::TestActivities,
             3246,
@@ -567,31 +702,32 @@ async fn goal_thread_and_turn_events_skip_the_second_execution_read() {
         .await
         .expect("the projection runs");
         assert!(projected.is_none(), "{event}");
+        assert!(effects.matched.is_none(), "{event}");
+        assert!(effects.settled_reply.is_none(), "{event}");
         let queries = recorder.queries();
         let statements = queries
             .iter()
             .map(|(sql, _)| sql.as_str())
             .collect::<Vec<_>>();
-        // identity + first execution, then the chat projection's candidate and
-        // its fallback. The second identity/execution pair is skipped.
-        assert_eq!(queries.len(), 5, "{event}: {statements:#?}");
-        assert!(statements[0].contains("FROM kinds"), "{event}");
+        assert_eq!(queries.len(), 3, "{event}: {statements:#?}");
         assert!(
-            statements[1].contains("FROM loop_item_executions"),
+            statements[0].contains("FROM project_chat_messages"),
             "{event}"
         );
+        assert!(statements[1].contains("FROM kinds"), "{event}");
         assert!(
-            statements[2].contains("FROM project_chat_messages"),
+            statements[2].contains("FROM loop_item_executions"),
             "{event}"
         );
-        assert!(statements[3].contains("FROM kinds"), "{event}");
+        // The device query inlines its numeric owner, while the execution query binds it.
         assert!(
-            statements[4].contains("FROM loop_item_executions"),
+            statements[1].contains("kinds.user_id = 3246 AND"),
             "{event}"
         );
+        assert!(statements[2].contains("executor_owner_user_id = ?"));
         assert_eq!(
             queries.iter().map(|(_, args)| *args).collect::<Vec<_>>(),
-            vec![1, 3, 2, 1, 3],
+            vec![2, 0, 3],
             "{event}"
         );
     }
@@ -794,8 +930,7 @@ async fn response_completed_discovers_the_turn_activity_before_the_stream() {
     let projected = project_runtime_event(
         &mut transaction,
         &crate::TestActivities,
-        3246,
-        "d30dc060-a1e9-40d6-bbfe-9cecf790f04d",
+        ChatLookup::Deferred(3246, "fixture-device"),
         &identity,
         false,
         &mut Vec::new(),
@@ -806,11 +941,11 @@ async fn response_completed_discovers_the_turn_activity_before_the_stream() {
 
     let queries = recorder.queries();
     let statements: Vec<&str> = queries.iter().map(|(sql, _)| sql.as_str()).collect();
-    assert_eq!(queries.len(), 7, "{statements:#?}");
+    assert_eq!(queries.len(), 6, "{statements:#?}");
     // 1. the bound runtime_turn_id discovery, 2. its trigger fallback,
     // 3. the reconciled identity read, 4. the reconciled completed-execution
-    // scan, 5. the streaming candidate, 6. the owner alias read, 7. the
-    // fallback execution read.
+    // scan, 5. the streaming candidate, 6. its fallback execution read.
+    // The latter shares the same owner alias read.
     // The discovery reads the Source's exact 22-column projection, not `*`.
     assert!(
         statements[0].starts_with(&format!("SELECT {} ", super::activity::ACTIVITY_COLUMNS)),
@@ -869,7 +1004,7 @@ async fn response_completed_discovers_the_turn_activity_before_the_stream() {
     assert_eq!(
         statements[3].matches(" AS loop_item_executions_").count(),
         44,
-        "the Source projects 44 execution columns"
+        "the shared execution read projects 44 columns"
     );
     assert!(
         statements[3].contains("loop_item_executions.status = 'completed'"),
@@ -897,6 +1032,10 @@ async fn response_completed_discovers_the_turn_activity_before_the_stream() {
         "{}",
         statements[4]
     );
+    assert!(statements[5].contains("FROM loop_item_executions"));
+    assert!(statements[5].contains("executor_owner_user_id = ?"));
+    assert!(!statements[5].to_uppercase().contains("LIMIT"));
+    assert_eq!(queries[5].1, 3);
 }
 
 /// One activity whose content is the reconciled placeholder, so the
@@ -909,15 +1048,21 @@ fn reconciled_message(metadata: Value) -> Message {
 
 #[test]
 fn streaming_chunks_preserve_execution_identity_without_a_prior_client_snapshot() {
-    let row = completed_message(
-        json!({"kind":"task_ai_response","execution_id":42,"runtime_turn_id":"reply-turn","run_status":"running","runtime_event_seq":9}),
-        "streaming",
+    let mut row = completed_message(
+        json!({"kind":"task_ai_response","execution_id":42,"runtime_turn_id":"reply-turn","run_status":"starting","runtime_event_seq":9}),
+        "pending",
         "",
         "project-1",
         "issue-1",
     );
-    let view = projected_delta_view(&row, "Live progress");
-    assert_eq!(view["content"], "Live progress");
+    row.content.clear();
+    apply_delta(&mut row, "Live ");
+    assert_eq!(row.status, "streaming");
+    apply_delta(&mut row, "progress");
+    let view = projected_delta_view(&row, "progress");
+    assert_eq!(row.content, "Live progress");
+    assert_eq!(view["status"], "streaming");
+    assert_eq!(view["content"], "progress");
     assert_eq!(view["metadata"]["kind"], "task_ai_response");
     assert_eq!(view["metadata"]["execution_id"], 42);
     assert_eq!(view["metadata"]["runtime_turn_id"], "reply-turn");
@@ -1010,4 +1155,144 @@ fn only_manager_cancellation_propagates_to_its_dispatch() {
             expected
         );
     }
+}
+
+#[tokio::test]
+async fn only_the_exact_admitted_comment_completion_creates_a_public_reply() {
+    let mut execution = execution_row(
+        Some("runtime-1"),
+        r#"{"origin_context":{"comment_trigger_message_id":"trigger-1"}}"#,
+    );
+    execution.status = Some("completed".to_owned());
+    execution.execution_scope = Some("comment:trigger-1".to_owned());
+    let valid_event = json!({
+        "subtaskId": "runtime-1-execution-41",
+        "clientUserMessageId": "trigger-1",
+        "data": {"response": {"output": [{
+            "type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "public answer"}]
+        }]}}
+    });
+    for (pointer, replacement) in [
+        ("", Value::Null),
+        ("/subtaskId", json!("runtime-1-execution-40")),
+        ("/clientUserMessageId", json!("trigger-2")),
+        ("/conversationContext", json!("private_discussion")),
+        ("/data", json!({})),
+    ] {
+        let mut payload = valid_event.clone();
+        if pointer == "/conversationContext" {
+            payload["conversationContext"] = replacement;
+        } else if !pointer.is_empty() {
+            *payload.pointer_mut(pointer).unwrap() = replacement;
+        }
+        let identity = RuntimeIdentity {
+            event_name: "response.completed",
+            runtime_task_id: "runtime-1".to_owned(),
+            payload: &payload,
+        };
+        let mut message = completed_message(
+            json!({"execution_id": 41}),
+            "completed",
+            "trigger-1",
+            "project-1",
+            "issue-1",
+        );
+        message.runtime_device_id = "app-record-267161".to_owned();
+        let mut projected = Projected {
+            message: projected_view(&message),
+            delta: false,
+            terminal_activity: Some((Box::new(message), true)),
+        };
+        let mut tx = RecordingTransaction {
+            queries: Arc::default(),
+            record_writes: true,
+        };
+        public_reply::record(
+            &mut tx,
+            3,
+            "app-record-267161",
+            &execution,
+            &identity,
+            &mut projected,
+        )
+        .await
+        .unwrap();
+        let message = projected.terminal_activity.as_ref().unwrap().0.as_ref();
+        assert_eq!(
+            public_reply::is_public_completion(
+                3,
+                "app-record-267161",
+                &execution,
+                &identity,
+                message,
+            ),
+            pointer.is_empty() || pointer == "/data",
+            "{pointer}",
+        );
+        // Missing current Issue access prevents publication even for the exact turn.
+        assert_eq!(
+            tx.queries().len(),
+            usize::from(pointer.is_empty()),
+            "{pointer}"
+        );
+        assert!(projected.message["metadata"]["public_execution_reply"].is_null());
+    }
+    let mut native_message = completed_message(
+        json!({"execution_id": 41, "runtime_turn_id": "native-turn"}),
+        "completed",
+        "trigger-1",
+        "project-1",
+        "issue-1",
+    );
+    native_message.runtime_device_id = "app-record-267161".to_owned();
+    for (native_turn, request_turn, accepted) in [
+        ("native-turn", "runtime-1-execution-41", true),
+        ("native-turn", "runtime-1-execution-40", false),
+        ("unbound-turn", "runtime-1-execution-41", false),
+    ] {
+        let payload = json!({
+            "subtaskId": "native-turn",
+            "clientUserMessageId": "trigger-1",
+            "data": {"turnId": native_turn, "requestTurnId": request_turn}
+        });
+        let identity = RuntimeIdentity {
+            event_name: "response.completed",
+            runtime_task_id: "runtime-1".to_owned(),
+            payload: &payload,
+        };
+        assert_eq!(
+            public_reply::is_public_completion(
+                3,
+                "app-record-267161",
+                &execution,
+                &identity,
+                &native_message,
+            ),
+            accepted,
+        );
+    }
+}
+
+#[test]
+fn a_public_execution_reply_requires_a_fresh_issue_read() {
+    use wegent_project_coordination::project_chat_message::{
+        shared_message_payload, shared_metadata,
+    };
+
+    let source = json!({
+        "type": "text",
+        "content": "general activity text",
+        "traceRef": "opaque trace",
+        "metadata": {"public_execution_reply": "verified reply"},
+    });
+    assert_eq!(
+        shared_metadata(&source["metadata"], false).get("public_execution_reply"),
+        Some(&json!("verified reply")),
+    );
+    let room_event = shared_message_payload(&source);
+    assert_eq!(room_event["content"], "");
+    assert!(room_event["metadata"]["public_execution_reply"].is_null());
+    assert_eq!(room_event["traceRef"], "opaque trace");
+    assert_eq!(room_event["traceState"], "restricted");
 }

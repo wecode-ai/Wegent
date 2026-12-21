@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 import { templateMessages } from '../templates/messages'
-import { templateRoutingResolver, materializeTemplateAgents } from '../templates/agents'
+import { materializeTemplateAgents } from '../templates/agents'
 import type { CollaborationTemplate } from '../templates/types'
 import { prepareTemplateProject, configureTemplateProject } from '../templates/projectConfiguration'
 import { ensureWorkspaceEnvironmentSharing } from '../execution-environment/ensureWorkspaceEnvironmentSharing'
@@ -35,6 +35,7 @@ interface ProjectDialogInput {
   locale: CollaborationLocale
   messages: PlatformMessages
   projectDialogOpen: boolean
+  projectDialogOpener: HTMLElement | null
   projectTemplate: CollaborationTemplate | null
   projectCreateLocation: CollaborationDomain
   projectWorkspaceId: string | null
@@ -58,6 +59,7 @@ export function renderPlatformProjectCreateDialog({
   locale,
   messages,
   projectDialogOpen,
+  projectDialogOpener,
   projectTemplate,
   projectCreateLocation,
   projectWorkspaceId,
@@ -78,6 +80,7 @@ export function renderPlatformProjectCreateDialog({
       {projectDialogOpen ? (
         <ProjectCreateDialog
           initialTemplate={projectTemplate}
+          returnFocus={projectDialogOpener}
           targets={[
             {
               location: projectCreateLocation,
@@ -129,6 +132,7 @@ export function renderPlatformProjectCreateDialog({
               : undefined
           }
           resourceSetup={{
+            modelHost: host.projectAgentConfiguration,
             location: projectCreateLocation,
             currentUser: host.currentUser ?? {
               id: projectWorkspace?.created_by_user_id ?? 0,
@@ -151,7 +155,7 @@ export function renderPlatformProjectCreateDialog({
             configure: async (project, selection) => {
               creation.assertProjectCreationActive()
               if (selection.template) {
-                await prepareTemplateProject(api, project.id, selection.template, locale)
+                await prepareTemplateProject(api, project.id, selection.template, locale, project)
               }
               creation.assertProjectCreationActive()
               const existingMembers = await api.members.list(project.id)
@@ -224,13 +228,21 @@ export function renderPlatformProjectCreateDialog({
                     selection.collaborationGroupDrafts,
                     templateMessages[locale].partial,
                     undefined,
-                    templateRoutingResolver()
+                    selection.templateRouting
                   )
                 : {
                     drafts: selection.collaborationGroupDrafts,
                     agentIds: new Set<string>(),
+                    createdBindings: new Map<string, string>(),
                   }
               creation.assertProjectCreationActive()
+              const bindingsByResource = new Map<string, string>()
+              for (const { resourceId, projectAgent } of createdAgents) {
+                bindingsByResource.set(resourceId, projectAgent.id)
+                if (selection.template) {
+                  resolvedTemplate.createdBindings.set(projectAgent.id, projectAgent.id)
+                }
+              }
               const templateGroups: CollaborationGroup[] = []
               for (const rawGroupDraft of resolvedTemplate.drafts) {
                 creation.assertProjectCreationActive()
@@ -238,29 +250,24 @@ export function renderPlatformProjectCreateDialog({
                 if (!api.projects.createCollaborationGroup) {
                   throw new Error(
                     locale === 'zh-CN'
-                      ? '当前项目不支持创建协作小组'
-                      : 'This project does not support collaboration groups'
+                      ? '当前项目不支持添加协作成员'
+                      : 'This project does not support assistants'
                   )
                 }
                 const mapParticipant = (participant: typeof groupDraft.leader) => {
                   if (participant.kind === 'human') {
                     return participant
                   }
-                  const projectAgent = createdAgents.find(
-                    ({ resourceId }) => resourceId === participant.id
-                  )?.projectAgent
                   if (resolvedTemplate.agentIds.has(participant.id)) return participant
-                  if (!projectAgent) {
+                  const bindingId = bindingsByResource.get(participant.id)
+                  if (!bindingId) {
                     throw new Error(
                       locale === 'zh-CN'
-                        ? '协作小组中的智能体未成功加入项目'
-                        : 'An Agent in the group was not added to the project'
+                        ? '所选智能体未成功加入项目'
+                        : 'A selected Agent was not added to the project'
                     )
                   }
-                  return {
-                    ...participant,
-                    id: String(projectAgent.id),
-                  }
+                  return { ...participant, id: bindingId }
                 }
                 const leader = mapParticipant(groupDraft.leader)
                 if (!leader.id) {
@@ -292,9 +299,23 @@ export function renderPlatformProjectCreateDialog({
                   project.id,
                   selection.template,
                   templateGroups,
-                  locale
+                  locale,
+                  resolvedTemplate.createdBindings,
+                  project
                 )
                 return api.projects.get(project.id)
+              }
+              const roots = templateGroups.filter(group => group.leader.kind === 'agent')
+              if (roots.length === 1) {
+                const latest = await api.projects.get(project.id)
+                creation.assertProjectCreationActive()
+                if (!latest.leader_agent_id) {
+                  return api.projects.update(project.id, {
+                    version: latest.version,
+                    leaderAgentId: roots[0].leader.id,
+                  })
+                }
+                return latest
               }
             },
           }}

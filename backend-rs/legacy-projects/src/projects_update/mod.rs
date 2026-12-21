@@ -28,6 +28,7 @@
 //! Every non-`HTTPException` failure collapses to
 //! `500 {"detail": "Failed to update project: <error>"}`.
 mod config;
+mod create;
 mod request;
 
 use std::sync::Arc;
@@ -217,10 +218,23 @@ async fn update_project_inner(
     // `task_store.count_active_project_tasks`.
     let task_count = state
         .task_store
-        .count_active_project_tasks(project_id, Some(refreshed.user_id), Some(client_origin))
+        .count_active_project_tasks(
+            project_id,
+            Some(refreshed.user_id),
+            Some(client_origin),
+            None,
+        )
         .await
         .map_err(update_project_error)?;
 
+    response(refreshed, task_count, StatusCode::OK)
+}
+
+fn response(
+    refreshed: RefreshedProject,
+    task_count: i64,
+    status: StatusCode,
+) -> Result<Response, FastApiError> {
     let body = ProjectResponseBody {
         name: refreshed.name,
         description: refreshed.description.unwrap_or_default(),
@@ -238,7 +252,7 @@ async fn update_project_inner(
         updated_at: pydantic_datetime(refreshed.updated_at),
     };
     let bytes = serde_json::to_vec(&body).map_err(|_| FastApiError::internal())?;
-    Ok(Response::owned_bytes(StatusCode::OK, bytes).content_type("application/json"))
+    Ok(Response::owned_bytes(status, bytes).content_type("application/json"))
 }
 
 /// `db.refresh(project)`: the unlabeled `projects` projection re-read by
@@ -249,11 +263,13 @@ async fn refresh_project<M: Mysql>(
 ) -> MysqlResult<Option<RefreshedProject>> {
     let row: Option<MysqlRow> = mysql
         .fetch_optional(
-            "SELECT projects.id, projects.user_id, projects.name, projects.description, \
+            format!(
+                "SELECT projects.id, projects.user_id, projects.name, projects.description, \
              projects.color, projects.client_origin, projects.config, projects.sort_order, \
              projects.is_expanded, projects.is_active, projects.created_at, projects.updated_at \
-             \nFROM projects \nWHERE projects.id = ?",
-            (project_id,),
+             \nFROM projects \nWHERE projects.id = {project_id}"
+            ),
+            (),
         )
         .await?;
     row.map(|row| {

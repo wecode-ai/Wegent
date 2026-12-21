@@ -77,10 +77,14 @@ export class ProcessExplorerService implements ProcessExplorerClient {
     const complete = options.waitForSystemProcesses !== false
     const fresh = options.fresh === true
     if (fresh) {
+      const sequence = ++this.collectSequence
+      // Sample Electron first. A helper born after the system enumeration
+      // cannot be assigned a parent from that table.
+      const metrics = this.options.metrics()
       const system = complete
         ? await this.readFreshSystemTable(this.options.systemTable ?? null)
         : null
-      return this.collectNow(this.currentTime(), system, true)
+      return this.collectNow(this.currentTime(), system, metrics, sequence)
     }
     if (
       this.cached &&
@@ -112,17 +116,16 @@ export class ProcessExplorerService implements ProcessExplorerClient {
   private async collectNow(
     now: number,
     system: SystemProcessTableResult | null,
-    fresh = false
+    freshMetrics?: readonly ElectronProcessMetric[],
+    // A collection must reserve its sequence before waiting on its inputs.
+    sequence = ++this.collectSequence
   ): Promise<ProcessSnapshot> {
-    // Captured before the first await: a slower collection that resumes after a
-    // newer one must not write exit state from its older table.
-    const sequence = ++this.collectSequence
     const tableReadAt = this.systemTableReadAt
     const systemTable = this.options.systemTable ?? null
     const minimumInterval = this.options.minimumSampleIntervalMs ?? 1000
     let metrics: readonly ElectronProcessMetric[]
-    if (fresh) {
-      metrics = this.options.metrics()
+    if (freshMetrics) {
+      metrics = freshMetrics
     } else {
       if (!this.cachedMetrics || now - this.lastMetricsAt >= minimumInterval) {
         this.cachedMetrics = this.options.metrics()
@@ -178,7 +181,7 @@ export class ProcessExplorerService implements ProcessExplorerClient {
     }
     snapshot.collectingSystemProcesses = Boolean(systemTable && !system)
     // A slower preview must not replace a completed table's cached snapshot.
-    if (!fresh && system === this.systemTableResult) {
+    if (!freshMetrics && system === this.systemTableResult) {
       this.cached = snapshot
       this.lastCollectedAt = now
     }

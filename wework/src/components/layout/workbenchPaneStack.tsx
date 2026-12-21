@@ -1,3 +1,7 @@
+import {
+  findModelForSelection,
+  modelSelectionFromRuntimeHandle,
+} from '@wegent/chat-core/runtime-model-selection'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 
 import { ActionMenu } from '@/components/common/ActionMenu'
@@ -11,8 +15,9 @@ import {
   type WorkbenchComposerFocusDetail,
 } from '@/lib/workbenchComposerFocus'
 import { useTranslation } from '@/hooks/useTranslation'
+import { CONVERSATION_FIND_OPENED_EVENT } from '@/lib/embedded-browser'
 import { cn } from '@/lib/utils'
-import type { DeviceInfo, RuntimeWorkListResponse } from '@/types/api'
+import type { DeviceInfo, RuntimeWorkListResponse, UnifiedModel } from '@/types/api'
 import {
   Resizable,
   ResizableHandle,
@@ -29,7 +34,15 @@ import {
   Square,
   X,
 } from 'lucide-react'
-import { useCallback, useRef, useState, type ReactNode } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import {
   WORKBENCH_SIDEBAR_PANE_DRAG_END_EVENT,
   WORKBENCH_SIDEBAR_PANE_DRAG_START_EVENT,
@@ -69,6 +82,7 @@ interface SplitWorkbenchPaneStackProps {
   devices?: DeviceInfo[]
   activePane: WorkbenchPaneIdentity
   layout: WorkbenchLayoutState
+  models?: UnifiedModel[]
   showWorkbenchBackground: boolean
   validRuntimeKeys: string[]
   retainedResourceKeys?: string[]
@@ -87,6 +101,17 @@ interface SplitWorkbenchPaneStackProps {
   ) => void
   onLayoutSizesChange: (splitId: string, sizes: Record<string, number>) => void
   renderPane: (pane: WorkbenchPaneIdentity) => ReactNode
+}
+
+const PaneTitleContext = createContext<{
+  runtimeWork: RuntimeWorkListResponse | null
+  modelsByName: ReadonlyMap<string, UnifiedModel[]>
+} | null>(null)
+
+function usePaneTitleData() {
+  const value = useContext(PaneTitleContext)
+  if (!value) throw new Error('WorkbenchPaneTitle requires PaneTitleContext')
+  return value
 }
 
 interface DropTarget {
@@ -117,6 +142,7 @@ export function SplitWorkbenchPaneStack({
   devices = [],
   activePane,
   layout,
+  models,
   showWorkbenchBackground,
   validRuntimeKeys,
   retainedResourceKeys = [],
@@ -133,6 +159,19 @@ export function SplitWorkbenchPaneStack({
   renderPane,
 }: SplitWorkbenchPaneStackProps) {
   const { t } = useTranslation()
+  const taskModelsByName = useMemo(() => {
+    const index = new Map<string, UnifiedModel[]>()
+    for (const model of models ?? []) {
+      const matches = index.get(model.name)
+      if (matches) matches.push(model)
+      else index.set(model.name, [model])
+    }
+    return index
+  }, [models])
+  const paneTitleData = useMemo(
+    () => ({ runtimeWork, modelsByName: taskModelsByName }),
+    [runtimeWork, taskModelsByName]
+  )
   const activeKey = getWorkbenchPaneKey(activePane)
   const [paneResources, setPaneResources] = useState(() => ({
     signature: '',
@@ -349,7 +388,7 @@ export function SplitWorkbenchPaneStack({
   useDOMEvent('window', WORKBENCH_SIDEBAR_PANE_DRAG_END_EVENT, handleDragEnd)
 
   return (
-    <>
+    <PaneTitleContext.Provider value={paneTitleData}>
       {presentations.map(({ paneKey, ...presentation }) => {
         const pane = resolveCachedPane(paneKey)
         const host = getPaneHost(paneKey)
@@ -364,7 +403,7 @@ export function SplitWorkbenchPaneStack({
           />
         )
       })}
-      {!splitMode && panes[0] ? (
+      {workbenchVisible && !splitMode && panes[0] ? (
         <WorkbenchSplitActionsPortal>
           <WorkbenchPaneMenu
             paneId={panes[0].id}
@@ -397,7 +436,6 @@ export function SplitWorkbenchPaneStack({
             dragged={draggedPaneKey !== null}
             dropTarget={dropTarget}
             resolvePane={resolveCachedPane}
-            runtimeWork={runtimeWork}
             getPaneHost={getPaneHost}
             labels={labels}
             focusedViewPaneId={effectiveFocusedViewPaneId}
@@ -411,7 +449,7 @@ export function SplitWorkbenchPaneStack({
           />
         </div>
       </div>
-    </>
+    </PaneTitleContext.Provider>
   )
 }
 
@@ -476,7 +514,6 @@ function WorkbenchLayoutRenderer({
   dragged,
   dropTarget,
   resolvePane,
-  runtimeWork,
   getPaneHost,
   labels,
   focusedViewPaneId,
@@ -494,7 +531,6 @@ function WorkbenchLayoutRenderer({
   dragged: boolean
   dropTarget: DropTarget | null
   resolvePane: (paneKey: string) => WorkbenchPaneIdentity | null
-  runtimeWork: RuntimeWorkListResponse | null
   getPaneHost: (paneKey: string) => HTMLDivElement | null
   labels: LayoutLabels
   focusedViewPaneId: string | null
@@ -516,7 +552,6 @@ function WorkbenchLayoutRenderer({
         dragged={dragged}
         dropTarget={dropTarget}
         resolvePane={resolvePane}
-        runtimeWork={runtimeWork}
         getPaneHost={getPaneHost}
         labels={labels}
         onFocus={onFocus}
@@ -553,7 +588,6 @@ function WorkbenchLayoutRenderer({
             dragged={dragged}
             dropTarget={dropTarget}
             resolvePane={resolvePane}
-            runtimeWork={runtimeWork}
             getPaneHost={getPaneHost}
             labels={labels}
             focusedViewPaneId={focusedViewPaneId}
@@ -620,7 +654,6 @@ function WorkbenchPaneView({
   dragged,
   dropTarget,
   resolvePane,
-  runtimeWork,
   getPaneHost,
   labels,
   onFocus,
@@ -637,7 +670,6 @@ function WorkbenchPaneView({
   dragged: boolean
   dropTarget: DropTarget | null
   resolvePane: (paneKey: string) => WorkbenchPaneIdentity | null
-  runtimeWork: RuntimeWorkListResponse | null
   getPaneHost: (paneKey: string) => HTMLDivElement | null
   labels: LayoutLabels
   onFocus: (paneId: string) => void
@@ -647,6 +679,12 @@ function WorkbenchPaneView({
 }) {
   const identity = pane.paneKey ? resolvePane(pane.paneKey) : null
   const host = pane.paneKey ? getPaneHost(pane.paneKey) : null
+  // Portal content bubbles through a different React tree from the pane header.
+  useDOMEvent(host, 'pointerdown', () => onFocus(pane.id), {
+    capture: true,
+    enabled: !focused,
+  })
+  useDOMEvent(host, CONVERSATION_FIND_OPENED_EVENT, () => onFocus(pane.id), { enabled: !focused })
   const revealFocusedPane = useCallback((element: HTMLElement | null) => {
     if (!element) return
     const frame = requestAnimationFrame(() =>
@@ -664,8 +702,8 @@ function WorkbenchPaneView({
         'relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
         showWorkbenchBackground ? 'bg-transparent' : 'bg-background'
       )}
-      onPointerDown={() => {
-        if (!focused) onFocus(pane.id)
+      onPointerDown={event => {
+        if (!focused && !host?.contains(event.target as Node)) onFocus(pane.id)
       }}
     >
       {totalPanes > 1 ? (
@@ -679,7 +717,6 @@ function WorkbenchPaneView({
             paneId={pane.id}
             identity={identity}
             emptyTitle={labels.emptyTitle}
-            runtimeWork={runtimeWork}
             onFocus={onFocus}
           />
           <div
@@ -730,7 +767,7 @@ function WorkbenchPaneView({
       <div className={cn(styles.paneContent, 'relative min-h-0 min-w-0 flex-1 overflow-hidden')}>
         {host ? (
           <div
-            data-active-workbench-pane={focused ? 'true' : 'false'}
+            data-active-workbench-pane={focused && activeTestId ? 'true' : 'false'}
             data-testid={focused ? activeTestId : undefined}
             className="h-full min-h-0 min-w-0"
           >
@@ -916,24 +953,29 @@ function WorkbenchPaneTitle({
   paneId,
   identity,
   emptyTitle,
-  runtimeWork,
   onFocus,
 }: {
   paneId: string
   identity: WorkbenchPaneIdentity | null
   emptyTitle: string
-  runtimeWork: RuntimeWorkListResponse | null
   onFocus: (paneId: string) => void
 }) {
   const { t } = useTranslation('common')
+  const { runtimeWork, modelsByName } = usePaneTitleData()
   const address = identity?.currentRuntimeTask
   const listedTask =
     address && indexRuntimeWorkbenchPanes(runtimeWork).get(getWorkbenchPaneKey(identity))?.task
   const lifecycle = useRuntimeTaskLifecycle(listedTask ? null : address)
+  const task = listedTask ?? lifecycle?.task
+  const selection = task?.modelSelection ?? modelSelectionFromRuntimeHandle(task?.runtimeHandle)
+  const catalogModel = selection
+    ? findModelForSelection(modelsByName.get(selection.modelName) ?? [], selection)
+    : null
+  const splitModelLabel = catalogModel?.displayName || catalogModel?.modelId || selection?.modelName
   let title = emptyTitle
   if (address) {
     title =
-      truncateRuntimeTaskTitle((listedTask ?? lifecycle?.task)?.title) ??
+      truncateRuntimeTaskTitle(task?.title) ??
       t('workbench.task_fallback_title', {
         defaultValue: '任务 {{taskId}}',
         taskId: address.taskId,
@@ -946,11 +988,19 @@ function WorkbenchPaneTitle({
       variant="unstyled"
       type="button"
       data-testid={`workbench-pane-title-${paneId}`}
-      className="min-w-0 flex-1 truncate text-left text-sm font-medium text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/70"
-      title={title}
+      className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-sm font-medium text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/70"
+      aria-label={splitModelLabel ? `${title} ${splitModelLabel}` : title}
       onClick={() => onFocus(paneId)}
     >
-      {title}
+      <span className="min-w-0 truncate">{title}</span>
+      {address && splitModelLabel && (
+        <span
+          data-testid={`runtime-local-task-split-model-${address.taskId}`}
+          className="max-w-[50%] shrink-0 truncate text-xs text-text-secondary"
+        >
+          {splitModelLabel}
+        </span>
+      )}
     </ControlButton>
   )
 }

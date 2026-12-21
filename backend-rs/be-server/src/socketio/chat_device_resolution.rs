@@ -17,8 +17,7 @@ use brz_mysql::MysqlError;
 use serde_json::Value;
 
 use crate::device_identity::{
-    DeviceKindRow, DeviceType, KINDS_DEVICE_QUERY, identity_from_device,
-    resolve_owned_device_alias_on,
+    DeviceKindRow, DeviceType, identity_from_device, record_id_from_route, resolve_device_alias,
 };
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_legacy_projects::project_config_on;
@@ -84,6 +83,13 @@ async fn resolve_task_device_id<Q: MysqlQuery>(
     resolve_local_executor_device_id(query, user_id, Some(&device_id)).await
 }
 
+fn kinds_device_query(user_id: i64) -> String {
+    format!(
+        "SELECT {} \nFROM kinds \nWHERE kinds.user_id = {user_id} AND kinds.kind = 'Device' AND kinds.namespace = 'default' AND kinds.is_active = true",
+        crate::responses::create::resolution::KIND_COLUMNS
+    )
+}
+
 /// `resolve_local_executor_device_id`.
 ///
 /// The first read is `resolve_runtime_route_identity`'s aliased-device
@@ -97,7 +103,17 @@ async fn resolve_local_executor_device_id<Q: MysqlQuery>(
     let Some(candidate) = clean_string(device_id) else {
         return Ok(None);
     };
-    let device = resolve_owned_device_alias_on(query, user_id, &candidate).await?;
+    let device = if let Some(record_id) = record_id_from_route(&candidate) {
+        query
+            .fetch_optional::<_, _, DeviceKindRow>(
+                format!("{} AND kinds.id = {record_id}", kinds_device_query(user_id)),
+                (),
+            )
+            .await?
+    } else {
+        let rows: Vec<DeviceKindRow> = query.fetch_all(kinds_device_query(user_id), ()).await?;
+        resolve_device_alias(&rows, &candidate).cloned()
+    };
     let identity = device.as_ref().and_then(identity_from_device);
     // Real App routes return the executor Socket.IO id before the fallback
     // scan; only unresolved or non-App submissions read the list again.
@@ -106,7 +122,7 @@ async fn resolve_local_executor_device_id<Q: MysqlQuery>(
     {
         return Ok(Some(identity.runtime_device_id.clone()));
     }
-    let devices: Vec<DeviceKindRow> = query.fetch_all(KINDS_DEVICE_QUERY, (user_id,)).await?;
+    let devices: Vec<DeviceKindRow> = query.fetch_all(&kinds_device_query(user_id), ()).await?;
     for device in &devices {
         if device.name == candidate {
             if spec_string(device, "deviceType") == Some("app") && identity.is_none() {
@@ -184,6 +200,31 @@ fn spec_string<'a>(device: &'a DeviceKindRow, key: &str) -> Option<&'a str> {
         .and_then(Value::as_str)
 }
 
+pub(crate) async fn default_local<Q: MysqlQuery>(
+    query: &mut Q,
+    user_id: i64,
+) -> Result<Option<String>, DeviceResolutionError> {
+    let devices: Vec<DeviceKindRow> = query.fetch_all(&kinds_device_query(user_id), ()).await?;
+    resolve_local_executor_device_id(query, user_id, default_local_name(&devices)).await
+}
+
+fn default_local_name(devices: &[DeviceKindRow]) -> Option<&str> {
+    let mut selected = None;
+    let mut count = 0;
+    let mut last = None;
+    for device in devices
+        .iter()
+        .filter(|device| spec_string(device, "deviceType").unwrap_or("local") == "local")
+    {
+        count += 1;
+        last = Some(device.name.as_str());
+        if device.json["spec"]["isDefault"] == true {
+            selected = last;
+        }
+    }
+    if count == 1 { last } else { selected }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,5 +249,26 @@ mod tests {
             extract_task_device_id(&json!({"spec": {"device_id": " "}})),
             None
         );
+    }
+
+    #[test]
+    fn local_default_excludes_cloud_and_requires_unambiguous_selection() {
+        let device = |id: i64, spec: Value| DeviceKindRow {
+            id,
+            name: format!("local-{id}"),
+            json: serde_json::json!({"spec":spec}),
+        };
+        let mut rows = vec![
+            device(
+                1,
+                serde_json::json!({"deviceType":"cloud","isDefault":true}),
+            ),
+            device(2, serde_json::json!({})),
+        ];
+        assert_eq!(default_local_name(&rows), Some("local-2"));
+        rows.push(device(3, serde_json::json!({"deviceType":"local"})));
+        assert_eq!(default_local_name(&rows), None);
+        rows[2].json["spec"]["isDefault"] = Value::Bool(true);
+        assert_eq!(default_local_name(&rows), Some("local-3"));
     }
 }

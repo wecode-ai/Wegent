@@ -24,19 +24,9 @@ pub use crate::flexible_auth_error::AuthError;
 /// API key prefix (`app.core.auth_utils.API_KEY_PREFIX`).
 const API_KEY_PREFIX: &str = "wg-";
 
-/// Task-token JWT claims (`app.services.auth.task_token.verify_task_token`).
-/// All source claim fields are kept to mirror the token contract.
-#[allow(dead_code)]
-#[derive(Debug, Deserialize)]
-struct TaskTokenClaims {
-    /// `type` must equal `task_token`.
-    #[serde(rename = "type")]
-    token_type: Option<String>,
-    task_id: Option<i64>,
-    subtask_id: Option<i64>,
-    user_id: Option<i32>,
-    user_name: Option<String>,
-}
+mod scoped;
+use scoped::TaskTokenClaims;
+pub use scoped::{ExecutionScope, ScopedUser};
 
 /// `users` row used by authentication.
 ///
@@ -58,8 +48,128 @@ impl std::ops::Deref for FlexibleUser {
     }
 }
 
+/// Flexible credential whose user-session row the handler resolves on its own
+/// request transaction.
+///
+/// `get_current_user_jwt_apikey_tasktoken` declares `db: Session =
+/// Depends(get_db)`, and FastAPI caches that dependency per request, so the
+/// source's `db.query(User)` is the *same* session transaction as the
+/// endpoint's own reads: the user row is loaded on the transaction's
+/// connection before the first business statement. [`FlexibleUser`] resolves
+/// that row on a pooled connection before the handler and splits the one
+/// Source session across two sockets. This principal defers the user-session
+/// lookup ([`flexible_user_in_transaction`]); API keys and task tokens keep
+/// their eager resolution so every credential path preserves its current
+/// behavior.
+pub enum TransactionFlexibleUser {
+    Session(String),
+    Resolved(UserRow),
+}
+
 const FLEX_MISSING: &str = "Wegent-Flexible-Missing";
 const FLEX_INVALID_API_KEY: &str = "Wegent-Flexible-Invalid-Api-Key";
+
+/// `get_current_user_jwt_apikey_tasktoken` failure classification shared by
+/// both flexible principals.
+fn flexible_failure(error: AuthError) -> brz_http_server::AuthFailure {
+    if error.status() == brz_http_server::StatusCode::INTERNAL_SERVER_ERROR {
+        brz_http_server::AuthFailure::Internal
+    } else if error.detail() == "Missing authentication credentials" {
+        brz_http_server::AuthFailure::missing_credentials(FLEX_MISSING)
+    } else if error.detail() == "Invalid or expired API key" {
+        brz_http_server::AuthFailure::invalid_credentials(FLEX_INVALID_API_KEY)
+    } else {
+        brz_http_server::AuthFailure::invalid_credentials("Bearer")
+    }
+}
+
+/// Response for a rejected flexible credential.
+fn flexible_rejection(
+    failure: brz_http_server::AuthFailure,
+    arena: &brz_http_server::EphemeralBytesArena,
+) -> brz_http_server::Response {
+    use brz_http_server::IntoHttpError as _;
+
+    match failure {
+        brz_http_server::AuthFailure::MissingCredentials {
+            challenge: FLEX_MISSING,
+        } => crate::http_compat::FastApiError::unauthorized("Missing authentication credentials"),
+        brz_http_server::AuthFailure::InvalidCredentials {
+            challenge: FLEX_INVALID_API_KEY,
+        } => crate::http_compat::FastApiError::unauthorized("Invalid or expired API key"),
+        brz_http_server::AuthFailure::Internal | brz_http_server::AuthFailure::Unavailable => {
+            crate::http_compat::FastApiError::detail(
+                brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal server error",
+            )
+        }
+        _ => crate::http_compat::FastApiError::unauthorized("Could not validate credentials"),
+    }
+    .into_http_error(arena)
+}
+
+impl brz_http_server::Authenticator<TransactionFlexibleUser> for crate::auth::AppAuthenticator {
+    async fn authenticate<'a>(
+        &'a self,
+        request: brz_http_server::AuthRequest<'a>,
+    ) -> Result<TransactionFlexibleUser, brz_http_server::AuthFailure> {
+        let authorization = request
+            .header("authorization")
+            .and_then(|value| std::str::from_utf8(value).ok());
+        let x_api_key = request
+            .header("x-api-key")
+            .and_then(|value| std::str::from_utf8(value).ok());
+        let headers = crate::headers::OwnedHeaders::from_pairs([
+            ("authorization", authorization),
+            ("x-api-key", x_api_key),
+        ]);
+        let header_api_key = x_api_key
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .filter(|value| is_api_key(value));
+        let token = extract_authorization_token(authorization);
+        // API keys resolve before the session chain in the source dependency
+        // and keep the existing eager lookup.
+        if header_api_key.is_some() || is_api_key(&token) {
+            return get_current_user(&self.state().auth, &self.state().mysql, &headers.view())
+                .await
+                .map(TransactionFlexibleUser::Resolved)
+                .map_err(flexible_failure);
+        }
+        // A user-session JWT is the credential whose row the source loads on
+        // the request transaction.
+        if !token.is_empty()
+            && let Ok(user_name) = crate::auth::verify_token(&self.state().auth, &token)
+        {
+            return Ok(TransactionFlexibleUser::Session(user_name));
+        }
+        // Task-token fallback (and every rejection detail) keeps the eager
+        // dependency behavior.
+        get_current_user(&self.state().auth, &self.state().mysql, &headers.view())
+            .await
+            .map(TransactionFlexibleUser::Resolved)
+            .map_err(flexible_failure)
+    }
+
+    fn api_log_id<'a>(
+        &'a self,
+        principal: &'a TransactionFlexibleUser,
+    ) -> Option<&'a dyn std::fmt::Display> {
+        match principal {
+            TransactionFlexibleUser::Session(user_name) => Some(user_name),
+            TransactionFlexibleUser::Resolved(user) => Some(&user.user_name),
+        }
+    }
+
+    fn reject(
+        &self,
+        _request: brz_http_server::AuthRequest<'_>,
+        failure: brz_http_server::AuthFailure,
+        arena: &brz_http_server::EphemeralBytesArena,
+    ) -> brz_http_server::Response {
+        flexible_rejection(failure, arena)
+    }
+}
 
 impl brz_http_server::Authenticator<FlexibleUser> for crate::auth::AppAuthenticator {
     async fn authenticate<'a>(
@@ -79,17 +189,7 @@ impl brz_http_server::Authenticator<FlexibleUser> for crate::auth::AppAuthentica
         get_current_user(&self.state().auth, &self.state().mysql, &headers.view())
             .await
             .map(FlexibleUser)
-            .map_err(|error| {
-                if error.status() == brz_http_server::StatusCode::INTERNAL_SERVER_ERROR {
-                    brz_http_server::AuthFailure::Internal
-                } else if error.detail() == "Missing authentication credentials" {
-                    brz_http_server::AuthFailure::missing_credentials(FLEX_MISSING)
-                } else if error.detail() == "Invalid or expired API key" {
-                    brz_http_server::AuthFailure::invalid_credentials(FLEX_INVALID_API_KEY)
-                } else {
-                    brz_http_server::AuthFailure::invalid_credentials("Bearer")
-                }
-            })
+            .map_err(flexible_failure)
     }
 
     fn api_log_id<'a>(&'a self, principal: &'a FlexibleUser) -> Option<&'a dyn std::fmt::Display> {
@@ -102,36 +202,383 @@ impl brz_http_server::Authenticator<FlexibleUser> for crate::auth::AppAuthentica
         failure: brz_http_server::AuthFailure,
         arena: &brz_http_server::EphemeralBytesArena,
     ) -> brz_http_server::Response {
-        use brz_http_server::IntoHttpError as _;
-
-        match failure {
-            brz_http_server::AuthFailure::MissingCredentials {
-                challenge: FLEX_MISSING,
-            } => {
-                crate::http_compat::FastApiError::unauthorized("Missing authentication credentials")
-            }
-            brz_http_server::AuthFailure::InvalidCredentials {
-                challenge: FLEX_INVALID_API_KEY,
-            } => crate::http_compat::FastApiError::unauthorized("Invalid or expired API key"),
-            brz_http_server::AuthFailure::Internal | brz_http_server::AuthFailure::Unavailable => {
-                crate::http_compat::FastApiError::detail(
-                    brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-                    "Internal server error",
-                )
-            }
-            _ => crate::http_compat::FastApiError::unauthorized("Could not validate credentials"),
-        }
-        .into_http_error(arena)
+        flexible_rejection(failure, arena)
     }
 }
 
-/// `api_keys` row (`app.models.api_key.APIKey`).
+/// The key type and active flag are checked in SQL. The key id is used
+/// to update last_used_at after verifying the owner.
+const API_KEY_COLUMNS: &str = "api_keys.id AS api_keys_id, \
+     api_keys.user_id AS api_keys_user_id, api_keys.key_hash AS api_keys_key_hash, \
+     api_keys.key_prefix AS api_keys_key_prefix, api_keys.name AS api_keys_name, \
+     api_keys.key_type AS api_keys_key_type, api_keys.description AS api_keys_description, \
+     api_keys.expires_at AS api_keys_expires_at, api_keys.last_used_at AS api_keys_last_used_at, \
+     api_keys.is_active AS api_keys_is_active, api_keys.created_at AS api_keys_created_at, \
+     api_keys.updated_at AS api_keys_updated_at";
+
+/// `users` columns as `db.query(User).filter(User.id == id)` renders them.
+const USER_LABELED_COLUMNS: &str = "users.id AS users_id, \
+     users.user_name AS users_user_name, users.password_hash AS users_password_hash, \
+     users.email AS users_email, users.git_info AS users_git_info, \
+     users.is_active AS users_is_active, users.`role` AS users_role, \
+     users.auth_source AS users_auth_source, users.preferences AS users_preferences, \
+     users.created_at AS users_created_at, users.updated_at AS users_updated_at";
+
 #[derive(Debug, brz_mysql::FromMysqlRow)]
-struct ApiKeyRow {
+struct ApiKeyEntityRow {
+    #[mysql(rename = "api_keys_id")]
+    id: i32,
+    #[mysql(rename = "api_keys_user_id")]
     user_id: i32,
-    #[mysql(rename = "key_type")]
-    key_type: String,
+    #[mysql(rename = "api_keys_expires_at")]
     expires_at: Option<chrono::NaiveDateTime>,
+}
+
+fn unexpired_api_key(record: Option<ApiKeyEntityRow>) -> Option<ApiKeyEntityRow> {
+    record.filter(|record| {
+        record
+            .expires_at
+            .is_none_or(|expires_at| expires_at >= chrono::Utc::now().naive_utc())
+    })
+}
+
+/// Find the active personal key matching the SHA-256 hash.
+fn find_api_key_text_query(key_hash: &str) -> String {
+    let key_hash = crate::sql_support::quote_sql_literal(key_hash);
+    format!(
+        "SELECT {API_KEY_COLUMNS} \nFROM api_keys \n\
+         WHERE api_keys.key_hash = {key_hash} AND api_keys.key_type = 'personal' \
+         AND api_keys.is_active = true \n LIMIT 1"
+    )
+}
+
+/// `db.query(User).filter(User.id == user_id).first()`: the labeled entity
+/// read with the identity key inlined.
+pub fn user_by_id_text_query(user_id: i32) -> String {
+    format!("SELECT {USER_LABELED_COLUMNS} \nFROM users \nWHERE users.id = {user_id} \n LIMIT 1")
+}
+
+/// The post-commit `user.user_name` attribute refresh (`db.refresh`): the
+/// labeled entity read by primary key, no `LIMIT`.
+fn reload_user_text_query(user_id: i32) -> String {
+    format!("SELECT {USER_LABELED_COLUMNS} \nFROM users \nWHERE users.id = {user_id}")
+}
+
+/// `api_key_record.last_used_at = datetime.utcnow()`: the bookkeeping write
+/// with the microsecond timestamp and primary key inlined.
+fn last_used_at_update_text_query(api_key_id: i32, now: &str) -> String {
+    format!(
+        "UPDATE api_keys SET last_used_at='{now}', updated_at=now() \
+         WHERE api_keys.id = {api_key_id}"
+    )
+}
+
+/// Wework endpoints accept only a personal key, even after flexible authentication.
+pub async fn wework_api_user(
+    mysql: &impl brz_mysql::Mysql,
+    x_api_key: Option<&str>,
+    authorization: Option<&str>,
+) -> Result<UserRow, crate::http_compat::FastApiError> {
+    use crate::http_compat::FastApiError;
+    let bearer = authorization
+        .and_then(|value| value.trim().split_once(char::is_whitespace))
+        .filter(|(kind, _)| kind.eq_ignore_ascii_case("bearer"))
+        .map(|(_, token)| token.trim());
+    let reject = || FastApiError::unauthorized("A valid personal Wegent API key is required");
+    let key = x_api_key
+        .into_iter()
+        .chain(bearer)
+        .find(|v| v.starts_with("wg-"))
+        .ok_or_else(reject)?;
+    verify_api_key(mysql, key)
+        .await
+        .map_err(|_| FastApiError::internal())?
+        .ok_or_else(reject)
+}
+
+/// `verify_api_key`: active, unexpired, personal key owned by an active user.
+///
+/// Update last_used_at and recheck the owner after the write commits.
+pub async fn verify_api_key<M>(
+    mysql: &M,
+    api_key: &str,
+) -> Result<Option<UserRow>, brz_mysql::MysqlError>
+where
+    M: brz_mysql::Mysql,
+{
+    verify_api_key_with(mysql, api_key, true).await
+}
+
+/// `verify_api_key(db, api_key, update_last_used_at=False)`: resolve the
+/// key's active owner as a read-only lookup.
+///
+/// `app.core.security.get_runtime_account` (the runtime-account dependency)
+/// selects the personal key and its owner but never writes `last_used_at`, so
+/// the recorded chain is exactly the labeled `api_keys` select and the owner
+/// `users` read, both as inline text `COM_QUERY` statements.
+pub async fn verify_personal_api_key_read_only<M>(
+    mysql: &M,
+    api_key: &str,
+) -> Result<Option<UserRow>, brz_mysql::MysqlError>
+where
+    M: brz_mysql::Mysql,
+{
+    verify_api_key_with(mysql, api_key, false).await
+}
+
+/// Verify a personal key on the same read-only request transaction as the
+/// endpoint's subsequent reads.
+pub(crate) async fn verify_personal_api_key_on<T: brz_mysql::MysqlTransaction>(
+    transaction: &mut T,
+    key_hash: &str,
+) -> brz_mysql::MysqlResult<Option<UserRow>> {
+    let record = transaction
+        .fetch_optional(find_api_key_text_query(key_hash), ())
+        .await?;
+    let Some(record) = unexpired_api_key(record) else {
+        return Ok(None);
+    };
+    let user: Option<UserRow> = transaction
+        .fetch_optional(user_by_id_text_query(record.user_id), ())
+        .await?;
+    Ok(user.filter(|user| user.is_active != 0))
+}
+
+async fn verify_api_key_with<M>(
+    mysql: &M,
+    api_key: &str,
+    update_last_used_at: bool,
+) -> Result<Option<UserRow>, brz_mysql::MysqlError>
+where
+    M: brz_mysql::Mysql,
+{
+    use brz_mysql::MysqlTransaction as _;
+
+    let Some((user, key_id)) = resolve_api_key(mysql, api_key, update_last_used_at).await? else {
+        return Ok(None);
+    };
+    if !update_last_used_at {
+        return Ok(Some(user));
+    }
+    let refreshed: Option<UserRow> = mysql
+        .with_transaction(async |transaction| {
+            // Python reads api_key_record.name before user.user_name after commit.
+            let key: Option<ApiKeyEntityRow> = transaction
+                .fetch_optional(
+                    format!(
+                        "SELECT {API_KEY_COLUMNS} \nFROM api_keys \nWHERE api_keys.id = {key_id}"
+                    ),
+                    (),
+                )
+                .await?;
+            if key.is_none() {
+                return Ok(None);
+            }
+            transaction
+                .fetch_optional(reload_user_text_query(user.id), ())
+                .await
+        })
+        .await?;
+    Ok(refreshed.filter(|user| user.is_active != 0))
+}
+
+/// Verify the active owner before optionally updating the key's last usage.
+async fn resolve_api_key<M>(
+    mysql: &M,
+    api_key: &str,
+    update_last_used_at: bool,
+) -> Result<Option<(UserRow, i32)>, brz_mysql::MysqlError>
+where
+    M: brz_mysql::Mysql,
+{
+    use brz_mysql::MysqlTransaction as _;
+
+    let key_hash = hex_sha256(api_key.as_bytes());
+    let record: Option<ApiKeyEntityRow> = mysql
+        .fetch_optional(find_api_key_text_query(&key_hash), ())
+        .await?;
+    let Some(record) = unexpired_api_key(record) else {
+        return Ok(None);
+    };
+    let user: Option<UserRow> = mysql
+        .fetch_optional(user_by_id_text_query(record.user_id), ())
+        .await?;
+    let Some(user) = user.filter(|user| user.is_active != 0) else {
+        return Ok(None);
+    };
+    if update_last_used_at {
+        let now = chrono::Utc::now()
+            .naive_utc()
+            .format("%Y-%m-%d %H:%M:%S%.6f")
+            .to_string();
+        let update = last_used_at_update_text_query(record.id, &now);
+        mysql
+            .with_transaction(async |transaction| {
+                transaction.execute(update.as_str(), ()).await.map(|_| ())
+            })
+            .await?;
+    }
+    Ok(Some((user, record.id)))
+}
+
+/// Defer the owner recheck to the handler's request transaction.
+pub(crate) async fn verify_api_key_deferred<M>(
+    mysql: &M,
+    api_key: &str,
+) -> Result<Option<i32>, brz_mysql::MysqlError>
+where
+    M: brz_mysql::Mysql,
+{
+    Ok(resolve_api_key(mysql, api_key, true)
+        .await?
+        .map(|(user, _)| user.id))
+}
+
+/// Complete a [`TransactionFlexibleUser`] on the handler's request
+/// transaction.
+///
+/// A user-session principal becomes the source `db.query(User)` statement on
+/// that transaction, so the endpoint's later reads continue the same
+/// connection and transaction. Eagerly resolved API-key and task-token
+/// principals keep their already loaded row.
+pub async fn flexible_user_in_transaction<T>(
+    transaction: &mut T,
+    principal: TransactionFlexibleUser,
+) -> Result<UserRow, crate::auth::AuthFailure>
+where
+    T: brz_mysql::MysqlTransaction,
+{
+    match principal {
+        TransactionFlexibleUser::Session(user_name) => {
+            crate::auth::session_user_in_transaction(transaction, &user_name).await
+        }
+        TransactionFlexibleUser::Resolved(user) => Ok(user),
+    }
+}
+
+/// Flexible credential whose Source `get_db` session continues into the
+/// endpoint. Both the user-session row lookup and the personal-API-key
+/// post-commit attribute reloads are deferred to the handler's request
+/// transaction, so the first endpoint read continues the transaction the
+/// authentication left open.
+#[derive(Clone)]
+pub enum DeferredFlexibleUser {
+    Task(i32),
+    Session(String),
+    ApiKey { user_id: i32 },
+}
+
+/// Failure while completing a [`DeferredFlexibleUser`] on the request
+/// transaction.
+#[derive(Debug)]
+pub enum DeferredUserError {
+    Unauthorized,
+    Mysql(brz_mysql::MysqlError),
+}
+
+impl brz_http_server::Authenticator<DeferredFlexibleUser> for crate::auth::AppAuthenticator {
+    async fn authenticate<'a>(
+        &'a self,
+        request: brz_http_server::AuthRequest<'a>,
+    ) -> Result<DeferredFlexibleUser, brz_http_server::AuthFailure> {
+        let authorization = request
+            .header("authorization")
+            .and_then(|value| std::str::from_utf8(value).ok());
+        let x_api_key = request
+            .header("x-api-key")
+            .and_then(|value| std::str::from_utf8(value).ok());
+        let header_api_key = x_api_key
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .filter(|value| is_api_key(value));
+        if let Some(api_key) = header_api_key {
+            return deferred_api_key(&self.state().mysql, api_key).await;
+        }
+        let token = extract_authorization_token(authorization);
+        if is_api_key(&token) {
+            return deferred_api_key(&self.state().mysql, &token).await;
+        }
+        if !token.is_empty()
+            && let Ok(user_name) = crate::auth::verify_token(&self.state().auth, &token)
+        {
+            return Ok(DeferredFlexibleUser::Session(user_name));
+        }
+        if token.is_empty() {
+            return Err(flexible_failure(AuthError::missing_credentials()));
+        }
+        task_principal(&self.state().auth, &token)
+            .map(DeferredFlexibleUser::Task)
+            .ok_or_else(|| flexible_failure(AuthError::invalid_credentials()))
+    }
+
+    fn api_log_id<'a>(
+        &'a self,
+        principal: &'a DeferredFlexibleUser,
+    ) -> Option<&'a dyn std::fmt::Display> {
+        match principal {
+            DeferredFlexibleUser::Task(id) => Some(id),
+            DeferredFlexibleUser::Session(user_name) => Some(user_name),
+            DeferredFlexibleUser::ApiKey { user_id } => Some(user_id as &dyn std::fmt::Display),
+        }
+    }
+
+    fn reject(
+        &self,
+        _request: brz_http_server::AuthRequest<'_>,
+        failure: brz_http_server::AuthFailure,
+        arena: &brz_http_server::EphemeralBytesArena,
+    ) -> brz_http_server::Response {
+        flexible_rejection(failure, arena)
+    }
+}
+
+async fn deferred_api_key<M>(
+    mysql: &M,
+    api_key: &str,
+) -> Result<DeferredFlexibleUser, brz_http_server::AuthFailure>
+where
+    M: brz_mysql::Mysql,
+{
+    match verify_api_key_deferred(mysql, api_key).await {
+        Ok(Some(user_id)) => Ok(DeferredFlexibleUser::ApiKey { user_id }),
+        Ok(None) => Err(flexible_failure(AuthError::invalid_api_key())),
+        Err(error) => Err(flexible_failure(AuthError::dependency(error))),
+    }
+}
+
+/// Complete a [`DeferredFlexibleUser`] on the handler's request transaction.
+///
+/// Recheck the active owner of the verified API key, or load the session user.
+pub async fn deferred_user_in_transaction<T>(
+    transaction: &mut T,
+    principal: DeferredFlexibleUser,
+) -> Result<UserRow, DeferredUserError>
+where
+    T: brz_mysql::MysqlTransaction,
+{
+    match principal {
+        DeferredFlexibleUser::Task(id) => {
+            let user: Option<UserRow> = transaction
+                .fetch_optional(user_by_id_text_query(id), ())
+                .await
+                .map_err(DeferredUserError::Mysql)?;
+            user.filter(|v| v.is_active != 0)
+                .ok_or(DeferredUserError::Unauthorized)
+        }
+        DeferredFlexibleUser::Session(user_name) => {
+            crate::auth::session_user_in_transaction(transaction, &user_name)
+                .await
+                .map_err(|_| DeferredUserError::Unauthorized)
+        }
+        DeferredFlexibleUser::ApiKey { user_id } => {
+            let user: Option<UserRow> = transaction
+                .fetch_optional(reload_user_text_query(user_id), ())
+                .await
+                .map_err(DeferredUserError::Mysql)?;
+            user.filter(|user| user.is_active != 0)
+                .ok_or(DeferredUserError::Unauthorized)
+        }
+    }
 }
 
 /// API key shape (`is_api_key`): non-empty and `wg-` prefixed.
@@ -173,44 +620,6 @@ pub fn extract_authorization_token(authorization: Option<&str>) -> String {
     header.trim().to_string()
 }
 
-/// `verify_api_key`: active, unexpired, personal key owned by an active user.
-pub(crate) async fn verify_api_key<M>(
-    mysql: &M,
-    api_key: &str,
-) -> Result<Option<UserRow>, brz_mysql::MysqlError>
-where
-    M: brz_mysql::Mysql,
-{
-    let key_hash = hex_sha256(api_key.as_bytes());
-    let record: Option<ApiKeyRow> = mysql
-        .fetch_optional(
-            "SELECT user_id, key_type, expires_at FROM api_keys \
-             WHERE key_hash = ? AND is_active = 1 LIMIT 1",
-            (key_hash.as_str(),),
-        )
-        .await?;
-    let Some(record) = record else {
-        return Ok(None);
-    };
-    // An expired key never authenticates (NULL `expires_at` means no expiry).
-    if let Some(expires_at) = record.expires_at {
-        let now = chrono::Utc::now().naive_utc();
-        if expires_at < now {
-            return Ok(None);
-        }
-    }
-    if record.key_type != "personal" {
-        return Ok(None);
-    }
-    let user: Option<UserRow> = mysql
-        .fetch_optional(crate::user_reader::USER_BY_ID_QUERY, (record.user_id,))
-        .await?;
-    Ok(match user {
-        Some(user) if user.is_active != 0 => Some(user),
-        _ => None,
-    })
-}
-
 /// Lowercase hex SHA-256 of `value`.
 pub fn hex_sha256(value: &[u8]) -> String {
     let digest = Sha256::digest(value);
@@ -246,29 +655,27 @@ where
     })
 }
 
+fn task_principal(config: &AuthConfig, token: &str) -> Option<i32> {
+    TaskTokenClaims::verified(config, token).map(|claims| claims.user_id)
+}
+
 /// `verify_task_token` fallback: `type=task_token` JWT resolving a user id.
 async fn verify_task_token_user<M>(
     config: &AuthConfig,
     mysql: &M,
     token: &str,
-) -> Result<Option<UserRow>, brz_mysql::MysqlError>
+) -> Result<Option<ScopedUser>, brz_mysql::MysqlError>
 where
     M: brz_mysql::Mysql,
 {
-    let Some(claims) = decode_with_keys::<TaskTokenClaims>(config, token) else {
-        return Ok(None);
-    };
-    if claims.token_type.as_deref() != Some("task_token") {
-        return Ok(None);
-    }
-    let Some(user_id) = claims.user_id else {
+    let Some(claims) = TaskTokenClaims::verified(config, token) else {
         return Ok(None);
     };
     let user: Option<UserRow> = mysql
-        .fetch_optional(crate::user_reader::USER_BY_ID_QUERY, (user_id,))
+        .fetch_optional(crate::user_reader::USER_BY_ID_QUERY, (claims.user_id,))
         .await?;
     Ok(match user {
-        Some(user) if user.is_active != 0 => Some(user),
+        Some(user) if user.is_active != 0 => Some(ScopedUser(user, claims.scope())),
         _ => None,
     })
 }
@@ -283,6 +690,16 @@ where
     M: brz_mysql::Mysql,
     H: crate::headers::Headers,
 {
+    get_scoped_user(config, mysql, headers)
+        .await
+        .map(|user| user.0)
+}
+
+async fn get_scoped_user<M: brz_mysql::Mysql, H: crate::headers::Headers>(
+    config: &AuthConfig,
+    mysql: &M,
+    headers: &H,
+) -> Result<ScopedUser, AuthError> {
     let x_api_key = headers
         .header("x-api-key")
         .map(str::trim)
@@ -293,7 +710,7 @@ where
     // Priority 1: X-API-Key header.
     if let Some(api_key) = x_api_key.filter(|key| is_api_key(key)) {
         return match verify_api_key(mysql, &api_key).await {
-            Ok(Some(user)) => Ok(user),
+            Ok(Some(user)) => Ok(ScopedUser(user, ExecutionScope::Personal)),
             Ok(None) => Err(AuthError::invalid_api_key()),
             Err(error) => Err(AuthError::dependency(error)),
         };
@@ -303,13 +720,13 @@ where
     if !token.is_empty() {
         if is_api_key(&token) {
             return match verify_api_key(mysql, &token).await {
-                Ok(Some(user)) => Ok(user),
+                Ok(Some(user)) => Ok(ScopedUser(user, ExecutionScope::Personal)),
                 Ok(None) => Err(AuthError::invalid_api_key()),
                 Err(error) => Err(AuthError::dependency(error)),
             };
         }
         match verify_jwt_token_with_db(config, mysql, &token).await {
-            Ok(Some(user)) => return Ok(user),
+            Ok(Some(user)) => return Ok(ScopedUser(user, ExecutionScope::Personal)),
             Ok(None) => {}
             Err(error) => return Err(AuthError::dependency(error)),
         }
@@ -362,6 +779,57 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
+
+    #[test]
+    fn api_key_lookup_reads_the_source_entity() {
+        let sql = find_api_key_text_query("abc123");
+        assert!(!sql.contains('?'), "{sql}");
+        assert!(sql.starts_with("SELECT api_keys.id AS api_keys_id,"));
+        assert!(sql.contains("api_keys.updated_at AS api_keys_updated_at \nFROM api_keys"));
+        assert!(
+            sql.contains(
+                "WHERE api_keys.key_hash = 'abc123' AND api_keys.key_type = 'personal' \
+                 AND api_keys.is_active = true"
+            ),
+            "{sql}"
+        );
+        assert!(sql.ends_with(" \n LIMIT 1"), "{sql}");
+    }
+
+    /// The owner read (seq 2875) is the labeled `users` entity with the id
+    /// inlined and the source's `LIMIT 1`.
+    #[test]
+    fn owner_read_is_the_recorded_text_statement() {
+        let sql = user_by_id_text_query(157);
+        assert!(!sql.contains('?'), "{sql}");
+        assert!(sql.starts_with("SELECT users.id AS users_id,"), "{sql}");
+        assert!(
+            sql.contains("FROM users \nWHERE users.id = 157 \n LIMIT 1"),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn post_commit_owner_refresh_reads_by_primary_key_without_limit() {
+        let user = reload_user_text_query(157);
+        assert!(user.starts_with("SELECT users.id AS users_id,"), "{user}");
+        assert!(
+            user.ends_with("FROM users \nWHERE users.id = 157"),
+            "{user}"
+        );
+        assert!(!user.to_uppercase().contains("LIMIT"), "{user}");
+    }
+
+    /// The bookkeeping write (seq 2892) inlines the microsecond timestamp and
+    /// the primary key and keeps `updated_at=now()`.
+    #[test]
+    fn last_used_at_update_is_the_recorded_text_statement() {
+        assert_eq!(
+            last_used_at_update_text_query(4062, "2026-11-29 21:12:00.279151"),
+            "UPDATE api_keys SET last_used_at='2026-11-29 21:12:00.279151', \
+             updated_at=now() WHERE api_keys.id = 4062"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -390,6 +858,10 @@ mod task_jwt_compatibility {
                 .unwrap()
                 .extend(delta.as_object().unwrap().clone());
             let token = crate::jwt_compat::tests::sign(&claims, b"test-key");
+            assert_eq!(
+                super::task_principal(&config, &token),
+                expected.then_some(1)
+            );
             assert_eq!(
                 super::decode_with_keys::<serde_json::Value>(&config, &token).is_some(),
                 expected,

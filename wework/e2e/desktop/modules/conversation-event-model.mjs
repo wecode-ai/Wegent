@@ -42,6 +42,48 @@ export function createConversationEventModel({
   const completed = new Set()
   function events(body, phase) {
     const marker = `${MARKER}_${phase}`
+    if (phase === 'timer') {
+      const input = modelRequestTexts(body, 'user')
+      if (input.includes('"eventType":"timer.elapsed"')) {
+        assert.ok(input.includes('"providerId":"wework/timer"'))
+        assert.ok(!completed.has(phase), 'Timer delivered twice')
+        completed.add(phase)
+        return [assistantMessage(`${marker}_DONE`)]
+      }
+      const resourceId = `${marker}_delay`
+      const subscribeId = `${marker}_subscribe`
+      const discover = !requestContainsToolOutput(body, resourceId)
+      if (requestContainsToolOutput(body, subscribeId)) {
+        const output = readMcpToolOutput(body, subscribeId)
+        const wait = findEventFact(output, value => value.subscription)?.subscription
+        assert.equal(wait?.status, 'armed', output)
+        assert.equal(wait.timeout_seconds, 3)
+        return [assistantMessage(`${marker}_WAITING`)]
+      }
+      const callId = discover ? resourceId : subscribeId
+      const source = discover
+        ? undefined
+        : findEventFact(
+            readMcpToolOutput(body, resourceId),
+            value => value.providerId === 'wework/timer'
+          )
+      if (!discover) assert.equal(source?.kind, 'delay')
+      return mcpToolRequestEvents(body, {
+        toolName: 'invoke_capability',
+        directToolName: 'mcp__wework_control__invoke_capability',
+        argumentsValue: discover
+          ? {
+              name: 'list_connection_event_resources',
+              arguments: { provider_id: 'wework/timer', kind: 'delay', query: '0.05' },
+            }
+          : {
+              name: 'subscribe_connection_events',
+              arguments: { subscription_key: marker, source, continuation: `${marker} 继续任务` },
+            },
+        searchCallId: `${callId}_search`,
+        toolCallId: callId,
+      }).events
+    }
     const workflowConflict = phase === 'workflow_conflict'
     const workflowCompletion = ['workflow', 'workflow_replay'].includes(phase)
     const reviewFeedback = phase === 'review_feedback'
@@ -169,7 +211,10 @@ export function createConversationEventModel({
         assert.equal(external.payload.head_sha, 'a'.repeat(40))
         assert.equal(external.url, 'https://github.com/org/repo/pull/17')
       }
-      if (['goal', 'human', 'resumed_goal', 'timeout'].includes(phase) && !goalCompleted) {
+      if (
+        ['goal', 'recovery', 'human', 'resumed_goal', 'timeout'].includes(phase) &&
+        !goalCompleted
+      ) {
         return selectedToolCall(
           `${marker}_complete`,
           selectTool(body, 'update_goal', { status: 'complete' })
@@ -328,9 +373,11 @@ export function createConversationEventModel({
             item.id ===
             (preexistingChecks
               ? 'preexisting-checks-record'
-              : ['human', 'workflow_replay'].includes(phase)
-                ? 'long-archive-record'
-                : 'archive-record')
+              : phase === 'recovery'
+                ? 'recovery-record'
+                : ['human', 'workflow_replay'].includes(phase)
+                  ? 'long-archive-record'
+                  : 'archive-record')
         )
         assert.ok(sources[phase])
       }

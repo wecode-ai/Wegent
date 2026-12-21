@@ -4,8 +4,10 @@ import {
   WorkbenchQueueActionsContext,
   WorkbenchSidebarRemindersContext,
 } from './workbenchContexts'
+import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import { useRuntimeTaskReminders, type RuntimeTaskReminderState } from './runtimeTaskReminders'
 import { AttachmentDownloadProvider } from '@/components/chat/AttachmentDownloadProvider'
+import { AttachmentPreviewProvider } from '@/components/chat/AttachmentPreviewProvider'
 import { WorkspaceFileReaderProvider } from '@/components/chat/WorkspaceFileReaderProvider'
 import { DesktopGitAccountConfigurationProvider } from '@/components/settings/DesktopGitAccountConfigurationProvider'
 import { QuestionDiscussionScope } from '@/features/notifications/QuestionDiscussionScope'
@@ -52,10 +54,11 @@ const WorkbenchReminderProjection = memo(function WorkbenchReminderProjection({
     runtimeApi: services.runtimeWorkApi,
     publish,
   })
-  const { unreadTaskKeys, unreadMessageCounts, markRuntimeTaskRead } = runtimeTaskReminders
+  const { unreadTaskKeys, unreadMessageCounts, markRuntimeTaskRead, unreadKeySource } =
+    runtimeTaskReminders
   const sidebarReminders = useMemo(
-    () => ({ unreadTaskKeys, unreadMessageCounts, markRuntimeTaskRead }),
-    [unreadTaskKeys, unreadMessageCounts, markRuntimeTaskRead]
+    () => ({ unreadTaskKeys, unreadMessageCounts, markRuntimeTaskRead, unreadKeySource }),
+    [unreadTaskKeys, unreadMessageCounts, markRuntimeTaskRead, unreadKeySource]
   )
   return (
     <RuntimeTaskRemindersContext.Provider value={runtimeTaskReminders}>
@@ -85,6 +88,7 @@ export function WorkbenchContextProviders({
   publishTaskReminders: (reminders: RuntimeTaskReminderState) => void
   children: ReactNode
 }) {
+  recordComponentRenderDiagnostic('workbench-context-providers')
   const { forceStartRuntimeTask, reorderQueuedRuntimeTask, setWorkbenchError } = value
   const queueActions = useMemo(
     () => ({ forceStartRuntimeTask, reorderQueuedRuntimeTask, setWorkbenchError }),
@@ -113,7 +117,9 @@ export function WorkbenchContextProviders({
                         services={paneValue.services}
                         publish={publishTaskReminders}
                       >
-                        <QuestionDiscussionScope>{children}</QuestionDiscussionScope>
+                        <AttachmentPreviewProvider>
+                          <QuestionDiscussionScope>{children}</QuestionDiscussionScope>
+                        </AttachmentPreviewProvider>
                       </WorkbenchReminderProvider>
                     </WorkbenchQueueActionsContext.Provider>
                   </WorkbenchCloudDeviceRestarts>

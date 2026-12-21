@@ -17,20 +17,11 @@ use super::minio_client::MinioConfig;
 use super::storage;
 use crate::AttachmentState;
 
-/// `ContextType.ATTACHMENT`.
-const CONTEXT_TYPE_ATTACHMENT: &str = "attachment";
-
 /// Source `ATTACHMENT_STREAM_CHUNK_SIZE` (1 MiB). The target returns the
 /// buffered bytes in one body; the chunk size bounds the streaming loop in
 /// the source and is not observable in the response.
 #[allow(dead_code)]
 const ATTACHMENT_STREAM_CHUNK_SIZE: usize = 1024 * 1024;
-
-/// Image extensions (`ContextService.IMAGE_EXTENSIONS`).
-const IMAGE_EXTENSIONS: [&str; 6] = [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp"];
-
-/// Video extensions (`DocumentParser.VIDEO_EXTENSIONS`).
-const VIDEO_EXTENSIONS: [&str; 6] = [".mp4", ".avi", ".mkv", ".mov", ".flv", ".wmv"];
 
 /// 404 `{"detail": "Attachment not found"}`.
 fn attachment_not_found() -> crate::http_compat::FastApiError {
@@ -70,34 +61,33 @@ fn request_url(request: &AnonymousRequest<'_>) -> String {
     url
 }
 
-/// `_build_content_disposition`: a latin-1-encodable filename gets a quoted
+/// `_build_content_disposition`: a printable ASCII filename gets a quoted
 /// `filename="..."` (backslash and quote escaped); any other filename uses
 /// RFC 5987 `filename*=UTF-8''<percent-encoded>`.
 pub fn build_content_disposition(disposition: &str, filename: &str) -> String {
-    if is_latin1(filename) {
+    if filename.bytes().all(|byte| (32..=126).contains(&byte)) {
         let escaped = filename.replace('\\', "\\\\").replace('"', "\\\"");
         return format!("{disposition}; filename=\"{escaped}\"");
     }
     format!(
         "{disposition}; filename*=UTF-8''{}",
-        percent_encode(filename)
+        encode_component(filename, false)
     )
-}
-
-/// `filename.encode("latin-1")` succeeding: every code point fits one byte,
-/// so the quoted form carries the name verbatim.
-fn is_latin1(value: &str) -> bool {
-    value.chars().all(|character| (character as u32) <= 0xFF)
 }
 
 /// `urllib.parse.quote(filename)` with its default safe set: unreserved
 /// characters plus `/`.
 fn percent_encode(value: &str) -> String {
+    encode_component(value, true)
+}
+
+fn encode_component(value: &str, keep_slash: bool) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(value.len());
     for &byte in value.as_bytes() {
-        let unreserved =
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/');
+        let unreserved = byte.is_ascii_alphanumeric()
+            || matches!(byte, b'-' | b'.' | b'_' | b'~')
+            || (keep_slash && byte == b'/');
         if unreserved {
             out.push(byte as char);
         } else {
@@ -107,21 +97,6 @@ fn percent_encode(value: &str) -> String {
         }
     }
     out
-}
-
-/// `ContextService.is_video_context`.
-#[allow(dead_code)]
-fn is_video_context(context: &SubtaskContextRow) -> bool {
-    let extension = context.file_extension().to_lowercase();
-    context.context_type == CONTEXT_TYPE_ATTACHMENT
-        && VIDEO_EXTENSIONS.contains(&extension.as_str())
-}
-
-#[allow(dead_code)]
-fn is_image_context(context: &SubtaskContextRow) -> bool {
-    let extension = context.file_extension().to_lowercase();
-    context.context_type == CONTEXT_TYPE_ATTACHMENT
-        && IMAGE_EXTENSIONS.contains(&extension.as_str())
 }
 
 /// `download_purpose = "preview" if purpose == "preview" else "download"`:
@@ -140,7 +115,7 @@ fn session_download_purpose(purpose: Option<&str>) -> DownloadPurpose {
 fn attachment_disposition(download_purpose: DownloadPurpose) -> &'static str {
     match download_purpose {
         DownloadPurpose::Playback | DownloadPurpose::Preview => "inline",
-        DownloadPurpose::Download | DownloadPurpose::Share => "attachment",
+        DownloadPurpose::Download | DownloadPurpose::Open | DownloadPurpose::Share => "attachment",
     }
 }
 
@@ -286,6 +261,20 @@ pub(super) async fn download_attachment(
             }
         },
     };
+    stream_attachment(state, &context, download_purpose, range_header)
+        .await
+        .map(DownloadOutcome::Download)
+}
+
+/// The API-key and browser exits share the policy, external resolver and
+/// stored-object read after their respective access checks.
+pub(super) async fn stream_attachment(
+    state: &AttachmentState,
+    context: &SubtaskContextRow,
+    download_purpose: DownloadPurpose,
+    range_header: Option<&str>,
+) -> Result<AttachmentDownload, crate::http_compat::FastApiError> {
+    let attachment_id = context.id;
     let disposition = attachment_disposition(download_purpose);
 
     // `_require_attachment_download_allowed(db, context, download_purpose)`:
@@ -294,7 +283,9 @@ pub(super) async fn download_attachment(
     // failure raises the source's unhandled 500.
     let policy_purpose = match download_purpose {
         DownloadPurpose::Playback => super::download_policy::Purpose::Playback,
-        DownloadPurpose::Download => super::download_policy::Purpose::Download,
+        DownloadPurpose::Download | DownloadPurpose::Open => {
+            super::download_policy::Purpose::Download
+        }
         DownloadPurpose::Share => super::download_policy::Purpose::Share,
         DownloadPurpose::Preview => super::download_policy::Purpose::Preview,
     };
@@ -333,15 +324,18 @@ pub(super) async fn download_attachment(
             // `download_attachment`'s `range_header` (`Header(None, alias
             // "Range")`), forwarded by `_stream_remote_media`.
             range_header,
-            reference: ExternalMediaReference::from_context(&context),
+            reference: ExternalMediaReference::from_context(context),
         })
         .await?
     {
-        return Ok(DownloadOutcome::Download(response));
+        return Ok(response);
     }
 
-    // `application media download policy`.
-    if state.media_policy.download_unsupported(
+    if download_purpose == DownloadPurpose::Open {
+        if let Some(url) = context.video_url() {
+            return super::open_download::generated_video(state, url, context, range_header).await;
+        }
+    } else if state.media_policy.download_unsupported(
         &context.context_type,
         &context.file_extension(),
         &context.storage_backend(),
@@ -382,9 +376,9 @@ pub(super) async fn download_attachment(
         }
     };
 
-    let mime_type = stored.mime_type();
+    let mime_type = context.mime_type();
     let media_type = super::content_type::content_type_value(&mime_type);
-    let filename = stored.original_filename();
+    let filename = context.original_filename();
     let content_disposition = build_content_disposition(disposition, &filename);
 
     let mut response = HttpResponse::new(Binary::new(bytes));
@@ -397,9 +391,7 @@ pub(super) async fn download_attachment(
     response = response
         .header("x-accel-buffering", "no")
         .map_err(attachment_header_error)?;
-    Ok(DownloadOutcome::Download(AttachmentDownload::Binary(
-        response,
-    )))
+    Ok(AttachmentDownload::Binary(response))
 }
 
 /// `_get_attachment_context`: load the context
@@ -414,6 +406,17 @@ pub(super) async fn get_attachment_context(
     attachment_id: i64,
     user_id: i32,
 ) -> Result<SubtaskContextRow, crate::http_compat::FastApiError> {
+    authorized_context(state, attachment_id, user_id, attachment_not_found).await
+}
+
+/// A missing or non-attachment row is always a 404. The open API reports
+/// a denied ACL separately, while the browser deliberately hides it.
+pub(super) async fn authorized_context(
+    state: &AttachmentState,
+    attachment_id: i64,
+    user_id: i32,
+    denied: fn() -> crate::http_compat::FastApiError,
+) -> Result<SubtaskContextRow, crate::http_compat::FastApiError> {
     let context = match context_store::get_context_optional(&state.mysql, attachment_id).await {
         Ok(context) => context,
         Err(error) => {
@@ -424,7 +427,7 @@ pub(super) async fn get_attachment_context(
     let Some(context) = context else {
         return Err(attachment_not_found());
     };
-    if context.context_type != CONTEXT_TYPE_ATTACHMENT {
+    if context.context_type != context_store::CONTEXT_TYPE_ATTACHMENT {
         return Err(attachment_not_found());
     }
     let has_access = match context_store::ensure_attachment_access(
@@ -443,7 +446,7 @@ pub(super) async fn get_attachment_context(
         }
     };
     if !has_access {
-        return Err(attachment_not_found());
+        return Err(denied());
     }
     Ok(context)
 }
@@ -531,23 +534,20 @@ mod tests {
         );
     }
 
-    /// The source quotes any name that `encode("latin-1")` accepts, not only
-    /// ASCII ones, so a codepoint up to U+00FF keeps the verbatim form.
     #[test]
-    fn latin1_filenames_use_quoted_disposition() {
+    fn disposition_encodes_non_ascii_and_control_characters() {
         assert_eq!(
-            build_content_disposition("attachment", "caf\u{e9}.pdf"),
-            "attachment; filename=\"caf\u{e9}.pdf\""
+            build_content_disposition("attachment", "café/file.txt"),
+            "attachment; filename*=UTF-8''caf%C3%A9%2Ffile.txt"
         );
         assert_eq!(
-            build_content_disposition("attachment", "na\u{ef}ve \u{ff}.txt"),
-            "attachment; filename=\"na\u{ef}ve \u{ff}.txt\""
+            build_content_disposition("attachment", "a\r\nb.txt"),
+            "attachment; filename*=UTF-8''a%0D%0Ab.txt"
         );
     }
 
     #[test]
     fn non_ascii_filenames_use_rfc5987() {
-        // Beyond latin-1, the name uses the RFC 5987 form.
         assert_eq!(
             build_content_disposition("attachment", "示例项目思维导图_清晰版.png"),
             concat!(
@@ -565,14 +565,6 @@ mod tests {
         assert_eq!(percent_encode("a b"), "a%20b");
         assert_eq!(percent_encode("a-b.c_d~e"), "a-b.c_d~e");
         assert_eq!(percent_encode("a b/示例"), "a%20b/%E7%A4%BA%E4%BE%8B");
-    }
-
-    #[test]
-    fn latin1_check_spans_exactly_one_byte() {
-        assert!(is_latin1("report.pdf"));
-        assert!(is_latin1("\u{e9}"));
-        assert!(!is_latin1("\u{100}"));
-        assert!(!is_latin1("示例"));
     }
 
     #[test]

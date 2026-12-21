@@ -21,6 +21,7 @@ export interface MarkdownWindowingScope {
   setHeight(content: string, width: number, height: number): void
   onChunkLayout(element: HTMLElement, materialized?: boolean): void
   captureNativeScrollRange(): void
+  canReadViewport(): boolean
   registerViewportCheck(check: (viewport: DOMRect) => (() => void) | undefined): () => void
   getViewportRenders(): Array<() => void>
 }
@@ -29,16 +30,18 @@ export function createMarkdownWindowingScope(
   scrollElementRef: RefObject<HTMLElement | null> | undefined,
   onChunkLayout: (element: HTMLElement, materialized?: boolean) => void,
   rootFontSize = 16,
-  onNativeScrollRange?: () => void
+  onNativeScrollRange?: () => void,
+  canReadViewport = () => true
 ): MarkdownWindowingScope {
   const heights = new Map<string, number>()
 
   return {
     rootFontSize,
-    ...createViewportChecks(scrollElementRef),
+    ...createViewportChecks(scrollElementRef, canReadViewport),
     scrollElementRef,
     onChunkLayout,
     captureNativeScrollRange: () => onNativeScrollRange?.(),
+    canReadViewport,
     getHeight(content, width) {
       if (!isPositiveFinite(width)) return undefined
       const key = JSON.stringify([content, width])
@@ -63,7 +66,8 @@ export function createMarkdownWindowingScope(
 }
 
 function createViewportChecks(
-  scrollElementRef: RefObject<HTMLElement | null> | undefined
+  scrollElementRef: RefObject<HTMLElement | null> | undefined,
+  canReadViewport: () => boolean
 ): Pick<MarkdownWindowingScope, 'registerViewportCheck' | 'getViewportRenders'> {
   const checks = new Set<(viewport: DOMRect) => (() => void) | undefined>()
   return {
@@ -73,7 +77,7 @@ function createViewportChecks(
     },
     getViewportRenders() {
       const scroller = scrollElementRef?.current
-      if (!scroller || checks.size === 0) return []
+      if (!scroller || checks.size === 0 || !canReadViewport()) return []
       const viewport = scroller.getBoundingClientRect()
       if (!isPositiveFinite(viewport.width) || !isPositiveFinite(viewport.height)) return []
       const renders: Array<() => void> = []

@@ -21,7 +21,6 @@ PUBLIC_HOST=${WEGENT_RS_LISTEN_HOST:-0.0.0.0}
 PUBLIC_PORT=${WEGENT_RS_LISTEN_PORT:-8000}
 PYTHON_UPSTREAM_PORT=${WEGENT_PYTHON_UPSTREAM_PORT:-8004}
 RS_TARGET_DIR=${WEGENT_RS_TARGET_DIR:-$BACKEND_RS_DIR/target}
-ROUTES_FILE=${WEGENT_RS_ROUTES_FILE:-$BACKEND_RS_DIR/config/routes.toml}
 PYTHON_UVICORN=${WEGENT_PYTHON_UVICORN:-$BACKEND_DIR/.venv/bin/uvicorn}
 PYTHON_RELOAD=${WEGENT_PYTHON_RELOAD:-true}
 STATE_FILE=${WEGENT_HYBRID_STATE_FILE:-}
@@ -59,7 +58,6 @@ Environment:
   WEGENT_PYTHON_UVICORN        Uvicorn executable (default: Backend .venv)
   WEGENT_PYTHON_RELOAD         true for local development, false for containers
   WEGENT_PYTHON_UPSTREAM_PORT  Loopback Python port (default: 8004)
-  WEGENT_RS_ROUTES_FILE        TOML route selection file
   WEGENT_RS_PROJECT_DIR        Rust Backend project directory
   WEGENT_RS_BINARY_NAME        Rust Backend binary name
   WEGENT_RS_BINARY_PATH        Prebuilt Rust Backend binary; skips Cargo build
@@ -134,34 +132,64 @@ if [ ! -x "$PYTHON_UVICORN" ]; then
     echo "Error: Backend uvicorn executable not found: $PYTHON_UVICORN" >&2
     exit 1
 fi
-if [ ! -f "$ROUTES_FILE" ]; then
-    echo "Error: Rust route config not found: $ROUTES_FILE" >&2
-    exit 1
+
+# Match each server's actual bind address without connecting to an existing
+# listener: connect can block on a full accept queue even on loopback.
+PROBE_PYTHON=${PYTHON_CMD:-}
+if [ -z "$PROBE_PYTHON" ]; then
+    LC_ALL=C IFS= read -r -n 4096 -d '' uvicorn_shebang < "$PYTHON_UVICORN" || true
+    uvicorn_shebang=${uvicorn_shebang%%$'\n'*}
+    case "$uvicorn_shebang" in
+        \#!/*)
+            read -r uvicorn_interpreter _ <<< "${uvicorn_shebang#\#!}"
+            case "$uvicorn_interpreter" in
+                /*/python*|/*/pypy*)
+                    if [ -x "$uvicorn_interpreter" ]; then
+                        PROBE_PYTHON=$uvicorn_interpreter
+                    fi
+                    ;;
+            esac
+            ;;
+    esac
 fi
-
-port_is_listening() {
-    local port=$1
-    if command -v lsof >/dev/null 2>&1; then
-        lsof -Pi :"$port" -sTCP:LISTEN -t >/dev/null 2>&1
-        return
-    fi
-    if command -v ss >/dev/null 2>&1; then
-        ss -H -lnt "sport = :$port" 2>/dev/null | grep -q .
-        return
-    fi
-    return 1
-}
-
-for port_spec in \
-    "$PUBLIC_PORT:public gateway" \
-    "$PYTHON_UPSTREAM_PORT:Python upstream"; do
-    port=${port_spec%%:*}
-    label=${port_spec#*:}
-    if port_is_listening "$port"; then
-        echo "Error: $label port $port is already in use" >&2
+if [ -z "$PROBE_PYTHON" ]; then
+    if command -v python3 >/dev/null 2>&1; then
+        PROBE_PYTHON=python3
+    elif command -v python >/dev/null 2>&1 && [[ "$(python --version 2>&1)" == "Python 3."* ]]; then
+        PROBE_PYTHON=python
+    else
+        echo "Error: Python 3 is required for Backend port checks" >&2
         exit 1
     fi
-done
+fi
+"$PROBE_PYTHON" -I -S - "$PUBLIC_HOST" "$PUBLIC_PORT" "$PYTHON_UPSTREAM_PORT" <<'PY'
+import errno
+import ipaddress
+import socket
+import sys
+
+for host, port, label in (
+    (sys.argv[1], int(sys.argv[2]), "public gateway"),
+    ("127.0.0.1", int(sys.argv[3]), "Python upstream"),
+):
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        print(f"Error: invalid {label} IP address: {host}", file=sys.stderr)
+        sys.exit(2)
+    family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
+    with socket.socket(family, socket.SOCK_STREAM) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            listener.bind((host, port))
+            listener.listen(1)
+        except OSError as error:
+            if error.errno == errno.EADDRINUSE:
+                print(f"Error: {label} port {port} is already in use", file=sys.stderr)
+            else:
+                print(f"Error: cannot bind {label} {host}:{port}: {error}", file=sys.stderr)
+            sys.exit(1)
+PY
 
 BUILD_PID=""
 PYTHON_PID=""
@@ -233,26 +261,26 @@ else
     fi
 fi
 
-echo "Starting Rust gateway on http://$PUBLIC_HOST:$PUBLIC_PORT"
-echo "Fallback upstream: http://127.0.0.1:$PYTHON_UPSTREAM_PORT"
-echo "Route config: $ROUTES_FILE"
-echo "Dotenv file: $RS_ENV_FILE"
-(
-    # Rust resolves its default config/example.env relative to the current
-    # working directory. Run it from the Rust project root so the default and
-    # any relative `--env-file` stay consistent.
-    cd "$BACKEND_RS_DIR"
-    export WEGENT_RS_LISTEN_HOST="$PUBLIC_HOST"
-    export WEGENT_RS_LISTEN_PORT="$PUBLIC_PORT"
-    export WEGENT_PYTHON_UPSTREAM_URL="http://127.0.0.1:$PYTHON_UPSTREAM_PORT"
-    export WEGENT_RS_ROUTES_FILE="$ROUTES_FILE"
-    export WEGENT_BACKEND_RS_ENV_FILE="$RS_ENV_FILE"
-    export BREEZE_LOG_DIR="$BREEZE_LOG_DIR"
-    export BREEZE_PROFILE_LOG_PATH="$BREEZE_PROFILE_LOG_PATH"
-    exec "$RS_BINARY"
-) &
-RUST_PID=$!
-write_state
+start_rust() {
+    echo "Starting Rust gateway on http://$PUBLIC_HOST:$PUBLIC_PORT"
+    echo "Fallback upstream: http://127.0.0.1:$PYTHON_UPSTREAM_PORT"
+    echo "Dotenv file: $RS_ENV_FILE"
+    (
+        # Rust resolves its default config/example.env relative to the current
+        # working directory. Run it from the Rust project root so the default and
+        # any relative `--env-file` stay consistent.
+        cd "$BACKEND_RS_DIR"
+        export WEGENT_RS_LISTEN_HOST="$PUBLIC_HOST"
+        export WEGENT_RS_LISTEN_PORT="$PUBLIC_PORT"
+        export WEGENT_PYTHON_UPSTREAM_URL="http://127.0.0.1:$PYTHON_UPSTREAM_PORT"
+        export WEGENT_BACKEND_RS_ENV_FILE="$RS_ENV_FILE"
+        export BREEZE_LOG_DIR="$BREEZE_LOG_DIR"
+        export BREEZE_PROFILE_LOG_PATH="$BREEZE_PROFILE_LOG_PATH"
+        exec "$RS_BINARY"
+    ) &
+    RUST_PID=$!
+    write_state
+}
 
 wait_for_backend() {
     local pid=$1
@@ -280,12 +308,14 @@ wait_for_backend() {
     fi
 }
 
+start_rust
 wait_for_backend "$RUST_PID" "$PUBLIC_PORT" "Rust gateway"
 
 echo "Starting Python Backend upstream on http://127.0.0.1:$PYTHON_UPSTREAM_PORT"
 (
     cd "$BACKEND_DIR"
     export DB_INITIALIZATION_OWNER=rust
+    export WEGENT_PYTHON_FALLBACK=1
     # brz-http-gateway 0.1.4 does not install hyper-util's pool timer. Keep
     # upstream sockets alive beyond the longest CI job so its pooled client
     # cannot reuse a socket that Uvicorn expired during the run.

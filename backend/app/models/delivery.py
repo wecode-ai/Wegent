@@ -22,6 +22,7 @@ from sqlalchemy import (
     inspect,
     or_,
     select,
+    text,
 )
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.hybrid import hybrid_property
@@ -38,9 +39,9 @@ def _numeric_id() -> str:
     return str(secrets.randbelow(9_000_000_000_000_000_000) + 1)
 
 
-def project_parent_relationships():
+def project_parent_relationships(project_id: int | None = None):
     """Project containment remains in the relationship table used by v1."""
-    return (
+    parents = (
         select(
             ResourceMember.resource_id.label("project_id"),
             cast(func.min(ResourceMember.entity_id), Integer).label("workspace_id"),
@@ -53,6 +54,9 @@ def project_parent_relationships():
         .group_by(ResourceMember.resource_id)
         .having(func.count(func.distinct(ResourceMember.entity_id)) == 1)
     )
+    if project_id is not None:
+        parents = parents.where(ResourceMember.resource_id == project_id)
+    return parents
 
 
 class LoopNode(Base):
@@ -170,6 +174,16 @@ class LoopNode(Base):
 
     __mapper_args__ = {"polymorphic_on": resource_type, "polymorphic_identity": "node"}
     __table_args__ = (
+        Index(
+            "idx_agent_projects",
+            "resource_type",
+            text(
+                "(CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS CHAR(24)))"
+            ),
+            "status",
+            "id",
+            "cloud_project_id",
+        ).ddl_if(dialect="mysql"),
         Index("idx_loop_items_project_type", "cloud_project_id", "resource_type"),
         Index("idx_loop_items_parent_type", "parent_id", "resource_type", "sort_order"),
         Index(
@@ -188,6 +202,55 @@ class LoopNode(Base):
     )
 
 
+# Rust owns these resources. Register their discriminators for LoopNode reads.
+class WorkbenchRelease(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_release"}
+
+
+class WorkbenchAsset(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_asset"}
+
+
+class WorkbenchGrant(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_grant"}
+
+
+class WorkbenchPreference(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_preference"}
+
+
+class WorkbenchInstall(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_install"}
+
+
+class WorkbenchArchive(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_archive"}
+
+
+class WorkbenchSession(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_session"}
+
+
+class WorkbenchData(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_data"}
+
+
+class WorkbenchLink(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_link"}
+
+
+class WorkbenchAudit(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_audit"}
+
+
+class WorkbenchOperation(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_operation"}
+
+
+class WorkbenchAction(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "wb_action"}
+
+
 class ProjectMilestone(LoopNode):
     """Project delivery milestone stored as a unified node."""
 
@@ -198,6 +261,12 @@ class LoopItemActiveAssignment(LoopNode):
     """Current-assignment index nodes; parent is the Issue, loop item is the event."""
 
     __mapper_args__ = {"polymorphic_identity": "assignment_index"}
+
+
+class LoopItemChangeRequestIndex(LoopNode):
+    """Exact project PR lookup. The parent is the authoritative task binding."""
+
+    __mapper_args__ = {"polymorphic_identity": "change_request_index"}
 
 
 class StandInIssueInbox(LoopNode):

@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, test, vi, type MockInstance } from 'vitest'
 import { RuntimeSupervisor, terminateProcessTree } from './runtime-supervisor.js'
 import { temporaryDirectory } from './test-helpers.js'
+import { RotatingLog } from './rotating-log.js'
 
 vi.mock('node:fs/promises', { spy: true })
 
@@ -56,6 +57,43 @@ describe('RuntimeSupervisor', () => {
       }
     }
   )
+
+  test.each([0, 23])('a log flush failure preserves the confirmed exit result: %i', async code => {
+    const directory = await temporaryDirectory('supervisor-flush-failure-')
+    const supervisor = track(
+      new RuntimeSupervisor({
+        command: process.execPath,
+        args: [
+          '-e',
+          `process.stdin.resume(); process.stdin.on('end', () => process.exit(${code}))`,
+        ],
+        name: 'flush-failure-test',
+        log: { path: join(directory.path, 'runtime.log') },
+      })
+    )
+    const child = await supervisor.start()
+    const flush = vi
+      .spyOn(RotatingLog.prototype, 'flush')
+      .mockRejectedValueOnce(new Error('synthetic log storage failure'))
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const stopped = supervisor.stop({ request: () => child.stdin.end(), timeoutMs: 1_000 })
+      if (code === 0) {
+        await expect(stopped).resolves.toBeUndefined()
+        expect(supervisor.state()).toBe('stopped')
+        expect(supervisor.pid()).toBeNull()
+        expect(diagnostic).toHaveBeenCalled()
+      } else {
+        await expect(stopped).rejects.toThrow('Managed executor shutdown failed (exit: 23)')
+        expect(supervisor.state()).toBe('failed')
+      }
+    } finally {
+      flush.mockRestore()
+      diagnostic.mockRestore()
+      await supervisor.stop()
+      await directory.remove()
+    }
+  })
 
   test('stops when a Linux process group contains only orphaned dead members', async () => {
     await withLinuxProcessGroup(

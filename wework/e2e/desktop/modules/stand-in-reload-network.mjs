@@ -6,6 +6,58 @@ import {
   writeDiagnosticFile,
 } from '../../../scripts/ai-verify-devtools.mjs'
 
+const readSources = new Set(['account', 'legacy', 'local'])
+const readPhases = new Set(['start', 'end', 'settled', 'invalidate'])
+const readStages = new Set([
+  'read',
+  'setup',
+  'identity',
+  'account',
+  'selection',
+  'binding',
+  'profile',
+])
+const readReasons = new Set([
+  'current',
+  'revision-changed',
+  'owner-changed',
+  'observation',
+  'devices',
+  'configured-device',
+  'stop-intent',
+  'profile',
+])
+
+/** Retain scheduling evidence without exporting arbitrary console payloads. */
+export function summarizeStandInReloadReads(events) {
+  const records = []
+  for (const { method, params } of events) {
+    if (method !== 'Runtime.consoleAPICalled') continue
+    const [label, payload] = params.args ?? []
+    if (label?.value !== '[Wework] Stand-in read diagnostic') continue
+    if (typeof payload?.value !== 'string' || payload.value.length > 4096) continue
+    let read
+    try {
+      read = JSON.parse(payload.value)
+    } catch {
+      continue
+    }
+    if (!read || !readSources.has(read.source) || !readPhases.has(read.phase)) continue
+    const record = { source: read.source, phase: read.phase }
+    if (readStages.has(read.stage)) record.stage = read.stage
+    if (readReasons.has(read.reason)) record.reason = read.reason
+    for (const key of ['revision', 'currentRevision', 'pendingRevision', 'elapsedMs']) {
+      if (Number.isSafeInteger(read[key]) && read[key] >= 0) record[key] = read[key]
+    }
+    const timestamp = typeof read.timestamp === 'string' ? Date.parse(read.timestamp) : NaN
+    if (Number.isFinite(timestamp)) record.timestamp = new Date(timestamp).toISOString()
+    if (typeof read.pending === 'boolean') record.pending = read.pending
+    if (records.length === 128) records.shift()
+    records.push(record)
+  }
+  return records
+}
+
 export function summarizeStandInReloadResponses(events) {
   const wallClockOffsets = new Map()
   const responses = new Map()
@@ -81,6 +133,7 @@ export async function observeStandInReloadNetwork(resultDir, timeoutMs, reload) 
     if (views.length !== 1) throw new Error('Expected one assistant workbench renderer')
     target = views[0].id
     await command('Network.enable', { maxPostDataSize: 0 })
+    await command('Runtime.enable')
     before = await collectProtocolEvents(client, target)
     await command('Tracing.start', {
       categories: 'toplevel,devtools.timeline',
@@ -102,6 +155,10 @@ export async function observeStandInReloadNetwork(resultDir, timeoutMs, reload) 
             attached: batch.attached,
             lostEvents: batch.lost,
             responses: summarizeStandInReloadResponses(batch.events),
+          })
+          await writeDiagnosticFile(join(resultDir, 'stand-in-reload-reads.json'), {
+            lostEvents: batch.lost,
+            reads: summarizeStandInReloadReads(batch.events),
           })
         }
       } catch (error) {

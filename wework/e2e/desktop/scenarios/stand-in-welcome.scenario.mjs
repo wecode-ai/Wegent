@@ -41,6 +41,9 @@ const templates = byId('stand-in-chat-templates')
 const closeTemplates = byId('stand-in-welcome-close')
 const more = byId('stand-in-welcome-more')
 const library = byId('stand-in-template-library')
+const findBar = byId('conversation-find-bar')
+const findInput = byId('conversation-find-input')
+const findShortcut = process.platform === 'darwin' ? 'Meta+F' : 'Control+F'
 const input = `${STORY_CHAT} ${byId('chat-message-input')}`
 const send = `${STORY_CHAT} ${byId('send-message-button')}`
 const roleId = 'welcome-dingtalk-support'
@@ -235,7 +238,11 @@ export function createDesktopScenario(options) {
     return call(body, 'propose_profile', proposal, 'welcome-add')
   }
 
-  async function verifyDingTalk(control, cloudModel) {
+  async function verifyDingTalk(
+    control,
+    cloudModel,
+    { accountLabel = 'Fixture · Fixture Organization' } = {}
+  ) {
     await chooseExample(control, 'dingtalk_reply')
     await captureScreenshot(control, '02-dingtalk-editable-draft.png')
     const before = await storyUntil(
@@ -268,7 +275,7 @@ export function createDesktopScenario(options) {
     })
     await control.command('waitFor', proposal, { text: supportName })
     await control.command('waitFor', proposal, { text: '每条新消息', timeoutMs: uiTimeoutMs })
-    await control.command('waitFor', proposal, { text: 'Fixture · Fixture Organization' })
+    await control.command('waitFor', proposal, { text: accountLabel })
     await control.command('waitFor', proposal, { text: '自动帮我处理' })
     assert.deepEqual((await load(control)).primary.connections, before.primary.connections)
     assert.ok(!(await load(control)).roles.some(role => role.id === roleId))
@@ -295,7 +302,7 @@ export function createDesktopScenario(options) {
       sessionStrategy: 'reuse',
     })
     await control.command('waitFor', byId('stand-in-proposal-result'), {
-      text: 'Fixture · Fixture Organization',
+      text: accountLabel,
       timeoutMs: uiTimeoutMs,
     })
     await captureScreenshot(control, '04-dingtalk-configuration-saved.png')
@@ -408,14 +415,12 @@ export function createDesktopScenario(options) {
     await control.command('clickWhenEnabled', byId('stand-in-connections-open'))
     await control.command('clickWhenEnabled', byId('stand-in-add-dingtalk-connection'))
     const scopeOpen = byId('stand-in-dingtalk-open-scope-group-scoped-group')
-    const processingToggle = byId('stand-in-processing-settings-toggle')
     const policyPrefix = 'stand-in-dingtalk-policy-scoped-group'
     const confirmSwitch = byId(`${policyPrefix}-confirm-replies`)
     const authDialog = byId(`${policyPrefix}-authorization-dialog`)
     const keepConfirm = byId(`${policyPrefix}-keep-confirmation`)
     const allowReplies = byId(`${policyPrefix}-allow-replies`)
     await control.command('clickWhenEnabled', scopeOpen)
-    await control.command('clickWhenEnabled', processingToggle)
     await control.command('waitFor', `${confirmSwitch}[aria-checked="false"]`)
     await control.command('clickWhenEnabled', confirmSwitch)
     await control.command('waitFor', `${confirmSwitch}[aria-checked="true"]`)
@@ -434,7 +439,6 @@ export function createDesktopScenario(options) {
       'Turning on per-send confirmation in scope view must persist immediately'
     )
     await control.command('clickWhenEnabled', scopeOpen)
-    await control.command('clickWhenEnabled', processingToggle)
     await control.command('clickWhenEnabled', confirmSwitch)
     await control.command('waitFor', authDialog)
     const dialogText = await control.command('getText', authDialog)
@@ -517,6 +521,12 @@ export function createDesktopScenario(options) {
       await fixture.install(control, rpc, target)
       await fixture.setAuthState('scoped-ready')
     },
+    setDingTalkAuthState: state => fixture.setAuthState(state),
+    dingTalkAuthState: () => fixture.authState(),
+    dingTalkFixturePaths: () => ({
+      ...fixture.paths(),
+      messagesPath,
+    }),
     async prepareApp(context) {
       await fixture.prepareApp(context)
       await writeFile(messagesPath, dingTalkMessages([]))
@@ -716,6 +726,12 @@ export function createDesktopScenario(options) {
       await control.command('waitFor', input, { visible: true })
       await captureScreenshot(control, '01-empty-assistant-conversation.png')
 
+      // The empty assistant starter keeps conversation find available.
+      await control.command('nativePress', input, { key: findShortcut })
+      await control.command('waitFor', findInput, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('nativePress', findInput, { key: 'Escape' })
+      await control.command('waitFor', findBar, { visible: false, timeoutMs: uiTimeoutMs })
+
       const inputBounds = async () =>
         JSON.parse(await control.command('getElementMetrics', input))[0]
       const expandedInput = await inputBounds()
@@ -729,8 +745,15 @@ export function createDesktopScenario(options) {
       )
       await control.command('clickWhenEnabled', templates)
       await control.command('waitFor', composerTemplates, { visible: true })
+      // An open template chooser hides the conversation and must not open find.
+      await control.command('nativePress', input, { key: findShortcut })
       await control.command('clickWhenEnabled', more)
       await control.command('waitFor', library)
+      assert.equal(
+        await control.command('getElementCount', findBar, { visible: true }),
+        '0',
+        'An open template chooser must not open conversation find'
+      )
       const selectors = grouped.map(id => byId(`stand-in-template-library-${id}`)).join(',')
       const rows = JSON.parse(
         await control.command('getElementMetrics', selectors, { value: 'includeText' })

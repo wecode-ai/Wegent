@@ -15,12 +15,14 @@ use crate::board_snapshot::external_provider;
 use crate::board_snapshot::repository::ProjectRow;
 use crate::http_compat::FastApiError;
 
-use super::page_cache;
-use super::{PARENT_MARKER, PageIssue, STATUS_PREFIX};
+use super::page_cache::PageCacheKey;
+use super::{
+    PARENT_MARKER, PROVIDER_REQUEST_FAILED_PREFIX, PageIssue, ProjectState, STATUS_PREFIX,
+};
 
 /// Read one external issue with the same provider credentials as issue pages.
 pub async fn get_issue(
-    client: &brz_http::Client,
+    client: &brz_http::RequestHttp<'_>,
     zinfo_key: &str,
     project: &ProjectRow,
     number: i64,
@@ -39,6 +41,65 @@ pub async fn get_issue(
     })
 }
 
+/// `ExternalLoopItemProvider._get_issues` deduplicates in pointer order.
+/// GitLab accepts a repeated iid filter. GitHub reads individual issues in
+/// parallel and returns the successful ones in input order.
+pub(crate) async fn selected_issues(
+    client: &brz_http::RequestHttp<'_>,
+    zinfo_key: &str,
+    project: &ProjectRow,
+    numbers: &[i64],
+) -> Result<Vec<PageIssue>, FastApiError> {
+    use futures_util::{StreamExt, stream};
+    if numbers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let kind = project.task_provider();
+    if kind == "github" {
+        let results = stream::iter(numbers.iter().copied())
+            .map(|number| get_issue(client, zinfo_key, project, number))
+            .buffered(8)
+            .collect::<Vec<_>>()
+            .await;
+        return Ok(results.into_iter().filter_map(Result::ok).collect());
+    }
+    if kind != "gitlab" {
+        return Err(FastApiError::detail(
+            StatusCode::CONFLICT,
+            "Project is not external",
+        ));
+    }
+    let conflict = |error: String| FastApiError::detail(StatusCode::CONFLICT, error);
+    let (config, token) =
+        external_provider::resolve_provider_config(zinfo_key, project).map_err(conflict)?;
+    let repository = external_provider::provider_repository(&config).map_err(conflict)?;
+    let base = external_provider::api_base(&kind, &config);
+    let mut issues = Vec::new();
+    for ids in numbers.chunks(100) {
+        let url = selected_gitlab_url(&base, &repository, ids);
+        let values = external_provider::request_json(client, &token, &kind, &url)
+            .await
+            .map_err(external_provider::RequestError::into_fastapi)?;
+        let batch: Vec<PageIssue> =
+            serde_json::from_value(values).map_err(|_| FastApiError::unhandled())?;
+        issues.extend(batch);
+    }
+    Ok(issues)
+}
+
+fn selected_gitlab_url(base: &str, repository: &str, ids: &[i64]) -> String {
+    let query = ids
+        .iter()
+        .map(|id| format!("iids%5B%5D={id}"))
+        .collect::<Vec<_>>()
+        .join("&");
+    format!(
+        "{base}/projects/{}/issues?{query}&state=all&per_page={}",
+        url_encode_path(repository),
+        ids.len()
+    )
+}
+
 /// `_request_issue_page` -> `_request`: fetch one page of issues from the
 /// provider API, through the source's 30-second issue-page cache
 /// (`_list_issue_page`). Mirrors the source URL construction and header
@@ -47,8 +108,8 @@ pub async fn get_issue(
 /// [`ProviderError::NotFound`]; the caller turns those into the source's
 /// `502 "Provider request failed: {e}"` and `404 "TODO not found"`.
 pub(super) async fn request_issue_page(
-    client: &brz_http::Client,
-    zinfo_key: &str,
+    state: &ProjectState,
+    http: &brz_http::RequestHttp<'_>,
     project: &ProjectRow,
     item_status: &str,
     parent_id: Option<&str>,
@@ -57,35 +118,23 @@ pub(super) async fn request_issue_page(
 ) -> Result<Vec<PageIssue>, ProviderError> {
     // The cache stores the raw issue JSON values (the source caches the raw
     // dicts); each read re-projects them into `PageIssue` rows.
-    if let Some(values) = page_cache::cached_page(
-        &project.id,
-        project.version,
-        item_status,
-        parent_id,
-        page,
-        limit,
-    ) {
-        return project_page(values);
-    }
-    let values = fetch_issue_page(
-        client,
-        zinfo_key,
-        project,
-        item_status,
-        parent_id,
-        page,
-        limit,
-    )
-    .await?;
-    page_cache::store_page(
-        &project.id,
-        project.version,
-        item_status,
-        parent_id,
-        page,
-        limit,
-        values.clone(),
-    );
+    let key = PageCacheKey::new(project, item_status, parent_id, page, limit);
+    let values = state
+        .issue_page_cache
+        .pages(&project.id)
+        .get_or_try_load(
+            key,
+            fetch_issue_page(
+                http,
+                &state.jwt_key,
+                project,
+                item_status,
+                parent_id,
+                page,
+                limit,
+            ),
+        )
+        .await?;
     project_page(values)
 }
 
@@ -100,7 +149,7 @@ fn project_page(values: Vec<serde_json::Value>) -> Result<Vec<PageIssue>, Provid
 
 /// `_request_issue_page` -> `_request`: the uncached provider HTTP fetch.
 async fn fetch_issue_page(
-    client: &brz_http::Client,
+    client: &brz_http::RequestHttp<'_>,
     zinfo_key: &str,
     project: &ProjectRow,
     item_status: &str,
@@ -110,9 +159,9 @@ async fn fetch_issue_page(
 ) -> Result<Vec<serde_json::Value>, ProviderError> {
     let task_provider = project.task_provider();
     let (config, token) = external_provider::resolve_provider_config(zinfo_key, project)
-        .map_err(ProviderError::Failed)?;
+        .map_err(ProviderError::Configuration)?;
     let repository =
-        external_provider::provider_repository(&config).map_err(ProviderError::Failed)?;
+        external_provider::provider_repository(&config).map_err(ProviderError::Configuration)?;
 
     let default_domain = if task_provider == "github" {
         "github.com"
@@ -184,16 +233,7 @@ async fn fetch_issue_page(
 
     let url = format!("{api_base}{path}?{query_string}");
 
-    let mut request = client.get(&url).map_err(|error| {
-        ProviderError::Failed(external_provider::python_httpx_error_text(&error))
-    })?;
-    if task_provider == "github" {
-        request = request
-            .header("Authorization", format!("Bearer {token}"))
-            .header("Accept", "application/vnd.github+json");
-    } else {
-        request = request.header("PRIVATE-TOKEN", token.as_str());
-    }
+    let request = issue_page_request(client, &url, &task_provider, &token)?;
     let response = request.send().await.map_err(|error| {
         ProviderError::Failed(external_provider::python_httpx_error_text(&error))
     })?;
@@ -217,12 +257,44 @@ async fn fetch_issue_page(
     Ok(batch)
 }
 
+fn issue_page_request(
+    client: &brz_http::RequestHttp<'_>,
+    url: &str,
+    task_provider: &str,
+    token: &str,
+) -> Result<brz_http::RequestBuilder, ProviderError> {
+    external_provider::issue_request(client, token, task_provider, url)
+        .map_err(|error| ProviderError::Failed(external_provider::python_httpx_error_text(&error)))
+}
+
 /// A provider-page failure classified the way the source's `_request` does.
-pub(super) enum ProviderError {
+#[derive(Clone, Debug)]
+pub enum ProviderError {
+    /// The project has unusable provider credentials or repository settings.
+    Configuration(String),
     /// `httpx.HTTPStatusError` with a `404` status.
     NotFound,
     /// Any other `httpx.HTTPError`; carries httpx's rendered error text.
     Failed(String),
+}
+
+impl ProviderError {
+    pub(super) fn into_fastapi(self) -> FastApiError {
+        match self {
+            Self::Configuration(detail) => FastApiError::detail(StatusCode::CONFLICT, detail),
+            Self::NotFound => FastApiError::detail(StatusCode::NOT_FOUND, "TODO not found"),
+            Self::Failed(detail) => FastApiError::detail(
+                StatusCode::BAD_GATEWAY,
+                format!("{PROVIDER_REQUEST_FAILED_PREFIX}{detail}"),
+            ),
+        }
+    }
+}
+
+impl From<std::io::Error> for ProviderError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Failed(error.to_string())
+    }
 }
 
 /// `httpx.HTTPStatusError.__str__`: `raise_for_status` renders the failed
@@ -284,6 +356,50 @@ fn url_encode_query(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn issue_page_requires_credentials_before_requesting_the_provider() {
+        let pool = brz_http::Client::new();
+        let context = brz_http_server::Context::default();
+        let client = pool.with_context(&context);
+        let project = ProjectRow::with_task_provider("gitlab");
+        let error = fetch_issue_page(&client, "unused", &project, "completed", None, 1, 100)
+            .await
+            .unwrap_err()
+            .into_fastapi();
+
+        assert_eq!(error.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            error.detail_message(),
+            Some("Provider credential is not configured")
+        );
+    }
+
+    #[test]
+    fn issue_page_request_uses_source_user_agent() {
+        let pool = brz_http::Client::new();
+        let context = brz_http_server::Context::default();
+        let client = pool.with_context(&context);
+        let request = issue_page_request(
+            &client,
+            "https://gitlab.example/api/v4/projects/example/issues",
+            "gitlab",
+            "test-token",
+        )
+        .unwrap_or_else(|_| panic!("invalid issue page request"))
+        .build()
+        .expect("valid request headers");
+
+        assert_eq!(request.headers()["user-agent"], "python-httpx/0.28.1");
+    }
+
+    #[test]
+    fn selected_gitlab_issues_preserve_pointer_order_and_page_size() {
+        assert_eq!(
+            selected_gitlab_url("https://git.example/api/v4", "owner/sub/repo", &[7, 1, 4]),
+            "https://git.example/api/v4/projects/owner%2Fsub%2Frepo/issues?iids%5B%5D=7&iids%5B%5D=1&iids%5B%5D=4&state=all&per_page=3"
+        );
+    }
 
     #[test]
     fn url_encode_path_percent_encodes_slash() {

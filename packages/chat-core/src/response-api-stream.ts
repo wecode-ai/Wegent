@@ -35,6 +35,8 @@ import {
 export {
   createResponseApiStreamState,
   handlesResponseApiEvent,
+  normalizeContextUsage,
+  recordField,
   RESPONSE_API_STREAM_EVENTS,
 } from "./response-api-decoder";
 export type { ResponseApiStreamState } from "./response-api-decoder";
@@ -43,6 +45,7 @@ const chunkEvents = new Set([
   "response.output_text.delta",
   "response.refusal.delta",
   "response.output_text.done",
+  "response.output_text.discarded",
   "response.refusal.done",
   "response.reasoning_summary_text.delta",
   "thread/tokenUsage/updated",
@@ -166,6 +169,22 @@ export function emitDecodedResponseApiEvent(
     return;
   }
 
+  if (eventName === "response.output_text.discarded") {
+    const itemIds = Array.isArray(data.item_ids)
+      ? data.item_ids.filter(
+          (id): id is string => typeof id === "string" && id.length > 0,
+        )
+      : [];
+    if (itemIds.length > 0) {
+      handlers.onChatChunk?.({
+        ...base,
+        content: "",
+        discardedItemIds: itemIds,
+      });
+    }
+    return;
+  }
+
   if (eventName === "response.reasoning_summary_text.delta") {
     const content = stringField(data, "delta") ?? "";
     if (!content) {
@@ -237,6 +256,7 @@ export function emitDecodedResponseApiEvent(
     handlers.onRuntimeWorkChanged?.({
       taskId,
       ...(base.deviceId ? { deviceId: base.deviceId } : {}),
+      ...(data.transcriptChanged === true ? { transcriptChanged: true } : {}),
       ...(typeof data.archived === "boolean"
         ? { archived: data.archived }
         : {}),
@@ -255,7 +275,10 @@ export function emitDecodedResponseApiEvent(
   }
 
   if (eventName === "runtime.sequence.updated") {
-    handlers.onRuntimeMessageSequenceChanged?.(base);
+    handlers.onRuntimeMessageSequenceChanged?.({
+      ...base,
+      deliveredAttempt: stringField(data, "deliveredAttempt"),
+    });
     return;
   }
 
@@ -349,11 +372,14 @@ export function emitDecodedResponseApiEvent(
       normalizeContextUsage(recordField(data, "token_usage")) ??
       contextUsageFromResponseData(data);
     if (!contextUsage) return;
+    const nativeTurnId =
+      stringField(data, "turnId") ?? stringField(data, "turn_id");
 
     handlers.onChatChunk?.({
       ...base,
       content: "",
       result: { contextUsage },
+      ...(nativeTurnId ? { turnId: nativeTurnId } : {}),
     });
     return;
   }

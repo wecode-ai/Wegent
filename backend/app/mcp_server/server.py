@@ -1169,6 +1169,13 @@ def _normalize_prefix(prefix: str) -> str:
 def _apply_mount_prefix(spec: McpAppSpec, prefix: str) -> McpAppSpec:
     effective_spec = replace(spec, mount_path=f"{prefix}{spec.mount_path}")
     # Restrict only the migrated API mount; unprefixed aliases remain Python-owned.
+    if effective_spec.mount_path in {
+        f"/api{SYSTEM_MCP_MOUNT_PATH}",
+        f"/api{SUBSCRIPTION_MCP_MOUNT_PATH}",
+        "/api/mcp/media-understanding",
+    }:
+        # Preserve HEAD, previously implicit with GET, and session cleanup.
+        return replace(effective_spec, transport_methods=("HEAD", "DELETE", "OPTIONS"))
     if effective_spec.mount_path == "/api/mcp/interactive-form-question":
         return replace(
             effective_spec,

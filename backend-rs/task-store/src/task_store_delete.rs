@@ -1,0 +1,277 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+//! Task deletion uses the same physical task/subtask pair as message edits.
+//! The subtask status change and the task soft delete commit together.
+
+use brz_mysql::{MysqlError, MysqlResult, MysqlRow, MysqlService, MysqlTransaction};
+use chrono::{DateTime, Local};
+
+use crate::sql_support::{
+    StatementArg::{Int, Str},
+    render_source_text,
+};
+use crate::task_store::{
+    DeletedSubtasks, MessageEditOwnership, MessageEditTables, failed_assistant_subtasks_statement,
+    mark_subtasks_deleted_statement, soft_delete_task_statement,
+};
+use crate::task_store_edit::owner_matches_task_id;
+
+fn subtask_update(
+    table: &str,
+    task_id: i64,
+    owner: Option<i64>,
+    updated_at: String,
+) -> MysqlResult<String> {
+    let mut args = vec![Int(1), Str("DELETE".into()), Str(updated_at), Int(task_id)];
+    if let Some(id) = owner {
+        args.push(Int(id));
+    }
+    render_source_text(
+        &mark_subtasks_deleted_statement(table, owner.is_some()),
+        &args,
+    )
+}
+
+fn task_update(table: &str, task_id: i64, json: String, updated_at: String) -> MysqlResult<String> {
+    render_source_text(
+        &soft_delete_task_statement(table),
+        &[Str(json), Int(0), Str(updated_at), Int(task_id)],
+    )
+}
+
+async fn delete_subtasks(
+    tx: &mut impl MysqlTransaction,
+    table: &str,
+    task_id: i64,
+    filter: Option<i64>,
+) -> MysqlResult<DeletedSubtasks> {
+    let mut ids = vec![task_id];
+    ids.extend(filter);
+    let failed_assistant: Vec<MysqlRow> = tx
+        .fetch_all(
+            failed_assistant_subtasks_statement(table, filter.is_some()),
+            ids,
+        )
+        .await?;
+    let queued_at = Local::now().naive_local();
+    let updated_at = Local::now().format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+    let sql = subtask_update(table, task_id, filter, updated_at)?;
+    let rows_affected = tx.execute(sql, ()).await?.rows_affected;
+    Ok(DeletedSubtasks {
+        rows_affected,
+        failed_assistant,
+        queued_at,
+    })
+}
+
+/// Resolve legacy owner and copy again after external executor cleanup. An
+/// index mismatch must abort both writes, even if the old shard still exists.
+pub async fn delete_owned_task(
+    mysql: &MysqlService,
+    store: &dyn crate::task_store::TaskStore,
+    task_id: i64,
+    owner: i64,
+    payload: impl FnOnce(DateTime<Local>) -> String + Send,
+) -> MysqlResult<DeletedSubtasks> {
+    let Some(lookup) = store.task_lookup(task_id) else {
+        let tables = store.message_edit_tables(task_id).await?;
+        return commit_task_delete(mysql, &tables, task_id, owner, payload).await;
+    };
+    mysql
+        .with_transaction(async move |tx| {
+            let (tasks, subtasks) =
+                lookup(task_id, owner, true)
+                    .resolve(tx)
+                    .await?
+                    .ok_or_else(|| MysqlError::InvalidQuery {
+                        reason: "task owner changed during cleanup".into(),
+                    })?;
+            let filter = (tasks == crate::task_store::TASKS_TABLE).then_some(owner);
+            write_delete(tx, &tasks, &subtasks, task_id, filter, payload).await
+        })
+        .await
+}
+
+/// Use the same owner-filtered lookup for the executor list before cleanup.
+pub async fn cleanup_rows(
+    mysql: &MysqlService,
+    store: &dyn crate::task_store::TaskStore,
+    task_id: i64,
+    owner: i64,
+) -> MysqlResult<Vec<MysqlRow>> {
+    let Some(lookup) = store.task_lookup(task_id) else {
+        return store
+            .list_subtasks_by_task_unfiltered(task_id, Some(owner))
+            .await;
+    };
+    mysql
+        .with_transaction(async move |tx| {
+            let (tasks, subtasks) =
+                lookup(task_id, owner, true)
+                    .resolve(tx)
+                    .await?
+                    .ok_or_else(|| MysqlError::InvalidQuery {
+                        reason: "task owner changed before cleanup".into(),
+                    })?;
+            let filter = tasks == crate::task_store::TASKS_TABLE;
+            let sql = crate::task_store::subtasks_by_task_unfiltered_statement(&subtasks, filter);
+            let mut args = vec![task_id];
+            if filter {
+                args.push(owner);
+            }
+            tx.fetch_all(crate::task_store_edit::edit_sql(sql, &args)?, ())
+                .await
+        })
+        .await
+}
+
+/// Return queued metrics only after the transaction has committed.
+pub async fn commit_task_delete(
+    mysql: &MysqlService,
+    tables: &MessageEditTables,
+    task_id: i64,
+    owner: i64,
+    payload: impl FnOnce(DateTime<Local>) -> String + Send,
+) -> MysqlResult<DeletedSubtasks> {
+    mysql
+        .with_transaction(async move |tx| {
+            finish_task_delete(tx, tables, task_id, owner, payload).await
+        })
+        .await
+}
+
+/// Finalize within an existing transaction holding the verified project claim.
+pub async fn finish_task_delete(
+    tx: &mut impl MysqlTransaction,
+    tables: &MessageEditTables,
+    task_id: i64,
+    owner: i64,
+    payload: impl FnOnce(DateTime<Local>) -> String + Send,
+) -> MysqlResult<DeletedSubtasks> {
+    let filter = match tables.ownership {
+        MessageEditOwnership::StatementFilter => Some(owner),
+        MessageEditOwnership::OwnershipProbe => {
+            if !owner_matches_task_id(tx, &tables.tasks, &tables.subtasks, task_id, owner).await? {
+                return Ok(DeletedSubtasks::unchanged());
+            }
+            None
+        }
+    };
+    write_delete(
+        tx,
+        &tables.tasks,
+        &tables.subtasks,
+        task_id,
+        filter,
+        payload,
+    )
+    .await
+}
+
+async fn write_delete(
+    tx: &mut impl MysqlTransaction,
+    tasks: &str,
+    subtasks: &str,
+    task_id: i64,
+    filter: Option<i64>,
+    payload: impl FnOnce(DateTime<Local>) -> String + Send,
+) -> MysqlResult<DeletedSubtasks> {
+    let deleted = delete_subtasks(tx, subtasks, task_id, filter).await?;
+    let status_at = Local::now();
+    let json = payload(status_at);
+    let updated_at = Local::now().format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+    tx.execute(task_update(tasks, task_id, json, updated_at)?, ())
+        .await?;
+    Ok(deleted)
+}
+
+pub async fn pending_executor_refs(
+    tx: &mut impl MysqlTransaction,
+    tables: &MessageEditTables,
+    task_id: i64,
+    owner: i64,
+) -> MysqlResult<Vec<MysqlRow>> {
+    let table = &tables.subtasks;
+    let filter = match tables.ownership {
+        MessageEditOwnership::OwnershipProbe => {
+            if !owner_matches_task_id(tx, &tables.tasks, table, task_id, owner).await? {
+                return Err(MysqlError::RowNotFound);
+            }
+            String::new()
+        }
+        MessageEditOwnership::StatementFilter => format!(
+            " AND {table}.task_id IN (SELECT {}.id FROM {} WHERE {}.user_id = {owner})",
+            tables.tasks, tables.tasks, tables.tasks
+        ),
+    };
+    let sql = format!(
+        "SELECT DISTINCT {table}.executor_namespace AS {table}_executor_namespace, \
+        {table}.executor_name AS {table}_executor_name \nFROM {table} \n\
+        WHERE {table}.task_id = ? AND {table}.executor_name != '' \
+        AND {table}.executor_deleted_at IS NOT true{filter}"
+    );
+    tx.fetch_all(sql, (task_id,)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn delete_preserves_failed_rows_and_their_queue_clock_until_commit() {
+        use wegent_backend_test_support::mysql_rows::{MysqlRows, Value};
+        let database = MysqlRows::start_results_with_text_updates(|sql| {
+            if sql.starts_with("UPDATE") {
+                return (vec![], vec![]);
+            }
+            let row = vec![("id", Value::I64(7))];
+            (row.clone(), vec![row])
+        })
+        .await;
+        let tables = MessageEditTables {
+            tasks: "tasks".into(),
+            subtasks: "subtasks".into(),
+            ownership: MessageEditOwnership::StatementFilter,
+        };
+        let before = Local::now().naive_local();
+        let deleted = commit_task_delete(&database.mysql, &tables, 8, 9, |_| "{}".into())
+            .await
+            .unwrap();
+        assert_eq!(deleted.failed_assistant.len(), 1);
+        assert_eq!(
+            deleted.failed_assistant[0]
+                .get_required::<i64>("id")
+                .unwrap(),
+            7
+        );
+        assert!((before..=Local::now().naive_local()).contains(&deleted.queued_at));
+        assert!(database.requests().iter().any(|q| q.sql == "COMMIT"));
+    }
+
+    #[test]
+    fn delete_updates_inline_values_without_reinterpreting_json() {
+        let stamp = "2026-01-01 00:00:01.123456";
+        assert_eq!(
+            subtask_update("subtasks_0001", 7, None, stamp.into()).unwrap(),
+            "UPDATE subtasks_0001 SET executor_deleted_at=1, status='DELETE', updated_at='2026-01-01 00:00:01.123456' WHERE subtasks_0001.task_id = 7"
+        );
+        assert_eq!(
+            task_update(
+                "tasks_0001",
+                7,
+                r#"{"note": "isn't it?"}"#.into(),
+                stamp.into()
+            )
+            .unwrap(),
+            r#"UPDATE tasks_0001 SET json='{"note": "isn\'t it?"}', is_active=0, updated_at='2026-01-01 00:00:01.123456' WHERE tasks_0001.id = 7"#
+        );
+    }
+
+    #[test]
+    fn base_subtask_delete_keeps_owner_filter() {
+        let sql = subtask_update("subtasks", 8, Some(9), "2026-01-01 00:00:00".into()).unwrap();
+        assert!(sql.ends_with("WHERE subtasks.task_id = 8 AND subtasks.task_id IN (SELECT tasks.id \nFROM tasks \nWHERE tasks.user_id = 9)"));
+    }
+}

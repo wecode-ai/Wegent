@@ -163,6 +163,34 @@ fn global_streamable_http_mcp_is_normalized_for_claude() {
 }
 
 #[test]
+fn request_mcp_auth_is_forwarded_as_claude_headers() {
+    let request = ExecutionRequest {
+        task_id: "1".to_owned(),
+        mcp_servers: vec![json!({
+            "name": "weiboFetchServer",
+            "type": "streamable-http",
+            "url": "http://mcp.example/internal/server/wegent-fetch",
+            "auth": {
+                "Authorization": "Bearer test-token",
+                "mcp-proxy-wegent-user": "tongda"
+            }
+        })],
+        ..ExecutionRequest::default()
+    };
+
+    let options = extract_claude_options(&request, &BTreeMap::new());
+
+    assert_eq!(options.mcp_servers["weiboFetchServer"]["type"], "http");
+    assert_eq!(
+        options.mcp_servers["weiboFetchServer"]["headers"],
+        json!({
+            "Authorization": "Bearer test-token",
+            "mcp-proxy-wegent-user": "tongda"
+        })
+    );
+}
+
+#[test]
 fn mcp_variables_are_replaced_using_execution_context() {
     let request = ExecutionRequest {
         task_id: "1".to_owned(),

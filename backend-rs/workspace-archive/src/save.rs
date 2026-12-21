@@ -3,7 +3,7 @@
 use anyhow::Result;
 use chrono::Utc;
 use serde_json::{Value, json};
-use wegent_executor_manager::executor_manager::ExecutorManager;
+use wegent_executor_manager::executor_manager::{ArchiveOutcome, ExecutorManager};
 use wegent_python_compat::json_compat::python_truthy;
 use wegent_task_store::task_store::TaskStore;
 
@@ -19,19 +19,22 @@ pub async fn archive(
     executor: &str,
     namespace: &str,
 ) -> Result<()> {
-    if crate::config::env_or_dotenv("WORKSPACE_ARCHIVE_ENABLED")
-        .is_some_and(|value| value.eq_ignore_ascii_case("false"))
-    {
+    if !super::sandbox::archive_enabled() {
         return Ok(());
     }
     let storage = ArchiveStorage::from_env()?;
-    let (url, key) = storage.generate_upload_url(http, task_id).await?;
+    let context = brz_http_server::Context::current();
+    let http = &http.with_context(&context);
+    let (url, key) = storage.generate_upload_url(http, task_id, None).await?;
     let max_size = number("WORKSPACE_ARCHIVE_MAX_SIZE_MB", 2048)?;
     let result = match executor_manager
-        .archive_workspace(task_id, &url, executor, namespace, max_size)
+        .archive_workspace(task_id, &url, executor, namespace, max_size, "executor")
         .await
     {
-        Ok(result) if python_truthy(&result) => result,
+        // The deletion flow archives an `executor`, so the sandbox-only
+        // `EMPTY_SANDBOX` outcome cannot arise here; a failed call or a falsy
+        // body falls back to the uploaded-object recovery.
+        Ok(ArchiveOutcome::Archived(result)) if python_truthy(&result) => result,
         _ => {
             let size = storage
                 .archive_size(http, &key)
@@ -71,7 +74,7 @@ pub async fn archive(
     Ok(())
 }
 
-fn number(name: &str, default: u64) -> Result<u64> {
+pub(crate) fn number(name: &str, default: u64) -> Result<u64> {
     Ok(crate::config::env_or_dotenv(name)
         .map(|value| value.parse())
         .transpose()?

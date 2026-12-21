@@ -90,8 +90,15 @@ async fn issue_conversations_do_not_depend_on_intake_or_current_assignment() {
         .unwrap();
 }
 
+fn issue_handler(root: &Path, device: &str) -> RuntimeWorkRpcHandler {
+    // Construction runs recovery before the fixture can replace the store.
+    let _guard = crate::test_env::lock();
+    let _home = super::super::tests::ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.to_str().unwrap());
+    RuntimeWorkRpcHandler::new(device, "unused")
+}
+
 fn paused_issue_fixture(root: &Path) -> (RuntimeWorkRpcHandler, LocalTaskStore, Value, Value) {
-    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let mut handler = issue_handler(root, "mac");
     handler.store = RuntimeWorkStore::new(root.join("runtime.json"));
     handler.task_store_path = Arc::new(root.join("tasks.sqlite"));
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
@@ -118,92 +125,10 @@ fn paused_issue_fixture(root: &Path) -> (RuntimeWorkRpcHandler, LocalTaskStore, 
     (handler, store, origin, settings)
 }
 
-#[tokio::test]
-async fn issue_delegation_rechecks_current_source_and_lists_enabled_roles() {
-    let root = tempfile::tempdir().unwrap();
-    let (handler, store, mut origin, mut settings) = paused_issue_fixture(root.path());
-    settings["roles"][0]["enabled"] = json!(true);
-    settings["roles"][0]["collaboration"]["policy"]["automatic"] = json!(true);
-    let mut specialist = crate::test_env::stand_in_role("mac");
-    specialist["id"] = json!("specialist");
-    specialist["name"] = json!("Dev Assistant");
-    specialist["prompt"] = json!("Fix code and run tests");
-    specialist["enabled"] = json!(true);
-    specialist["taskPermissions"] =
-        json!({"permissionMode": "full-access", "commandApproval": "ai"});
-    let mut paused = crate::test_env::stand_in_role("mac");
-    paused["id"] = json!("paused-specialist");
-    paused["enabled"] = json!(false);
-    settings["roles"].as_array_mut().unwrap().push(specialist);
-    settings["roles"].as_array_mut().unwrap().push(paused);
-    let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
-    origin["deviceId"] = json!("mac");
-    origin["askBeforeAct"] = json!(true);
-    origin["trigger"] = json!("assignment");
-    handler.store.update_task("issue-chat", |link| {
-        link.runtime_handle = json!({"origin":origin,"executionRequest":{"user_id":7,"runtime_command_id":"turn"}});
-    });
-    let actor = handler.local_task_link("issue-chat").unwrap();
-    // Unbound or superseded Issue conversations cannot delegate specialist tasks.
-    assert!(handler
-        .validate_issue_delegation_context(&store, &actor, &settings, 7)
-        .await
-        .is_err());
-    let issue_identity = super::stand_in::stand_in_issue_identity(
-        &json!({
-            "userId": 7,
-            "id": origin["standInId"],
-            "projectStore": origin["projectStore"],
-            "projectId": origin["cloudProjectId"],
-        }),
-        &json!({"id": origin["loopItemId"]}),
-    );
-    handler
-        .store
-        .bind_issue_conversation(&issue_identity, "issue-chat")
-        .unwrap();
-    let request: ExecutionRequest =
-        serde_json::from_value(json!({"task_id":"issue-chat","origin":origin})).unwrap();
-    let identity = crate::task_runtime::mcp::stand_in_identity(&request).unwrap();
-    let listed = handler
-        .role_delegation_operation(&identity, "list_delegate_roles", &json!({}), Some("turn"))
-        .await
-        .unwrap();
-    assert_eq!(listed["roles"].as_array().unwrap().len(), 1);
-    assert_eq!(listed["roles"][0]["id"], "specialist");
-    assert_eq!(
-        listed["roles"][0]["responsibilities"],
-        "Fix code and run tests"
-    );
-    assert!(handler
-        .read_stand_in_conversations(&identity, "read_task", &json!({"taskId":"issue-chat"}))
-        .await
-        .is_err());
-    // Disabled roles cannot be delegated.
-    assert!(handler
-        .role_delegation_operation(
-            &identity,
-            "delegate_role_task",
-            &json!({"roleId":"paused-specialist","requestId":"bad","title":"Fix","message":"Work"}),
-            Some("turn"),
-        )
-        .await
-        .is_err());
-    let issue = handler
-        .validate_issue_delegation_context(&store, &actor, &settings, 7)
-        .await
-        .unwrap();
-    assert_eq!(issue["title"], "Review");
-    let mut disabled_source = settings.clone();
-    disabled_source["roles"][0]["enabled"] = json!(false);
-    let disabled_source = store
-        .save_personal_stand_in(7, "mac", disabled_source)
-        .unwrap();
-    assert!(handler
-        .validate_issue_delegation_context(&store, &actor, &disabled_source, 7)
-        .await
-        .is_err());
-}
+#[path = "stand_in_issue_activation_tests.rs"]
+mod activation;
+#[path = "stand_in_issue_coordination_tests.rs"]
+mod coordination;
 
 #[tokio::test]
 async fn issue_review_recovers_the_published_reply_and_stops_after_tag_revocation() {
@@ -534,7 +459,7 @@ async fn queued_stand_in_turns_recheck_current_issue_execution_permission() {
 #[tokio::test]
 async fn a_public_issue_request_cannot_change_its_trusted_origin_kind() {
     let root = tempfile::tempdir().unwrap();
-    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let mut handler = issue_handler(root.path(), "mac");
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
     handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
@@ -568,7 +493,7 @@ fn a_failed_outbox_write_never_exposes_an_uncommitted_reply() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("state/runtime.json");
     fs::create_dir_all(&path).unwrap();
-    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let mut handler = issue_handler(root.path(), "mac");
     handler.store = RuntimeWorkStore::new(path.clone());
     let origin = json!({"type":"issue_dispatch","initiatedBy":"stand_in"});
     handler.upsert_local_task(RuntimeTaskLink {
@@ -589,7 +514,7 @@ fn a_failed_outbox_write_never_exposes_an_uncommitted_reply() {
 #[test]
 fn autonomous_group_turn_only_queues_start_and_final_output() {
     let root = tempfile::tempdir().unwrap();
-    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let mut handler = issue_handler(root.path(), "mac");
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
     handler.upsert_local_task(RuntimeTaskLink {
         local_task_id: "issue-chat".into(),
@@ -631,7 +556,7 @@ fn autonomous_group_turn_only_queues_start_and_final_output() {
 #[test]
 fn public_issue_replies_are_distinct_durable_messages_not_turn_aggregates() {
     let root = tempfile::tempdir().unwrap();
-    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let mut handler = issue_handler(root.path(), "mac");
     let path = root.path().join("runtime.json");
     handler.store = RuntimeWorkStore::new(path.clone());
     handler.upsert_local_task(RuntimeTaskLink {
@@ -711,7 +636,7 @@ fn public_issue_replies_are_distinct_durable_messages_not_turn_aggregates() {
 #[test]
 fn issue_conversations_reuse_history_but_reassignment_is_a_new_wakeup() {
     let root = tempfile::tempdir().unwrap();
-    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let mut handler = issue_handler(root.path(), "mac");
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
     let config = json!({"id":"review","userId":7,"projectId":"project","projectStore":"cloud"});
     let issue = json!({"id":"one"});
@@ -747,7 +672,7 @@ fn a_reserved_legacy_conversation_survives_restart_before_native_task_creation()
     let store = RuntimeWorkStore::new(path.clone());
     let config = json!({"id":"review","userId":7,"projectId":"project","projectStore":"cloud"});
     let issue = json!({"id":"one"});
-    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let mut handler = issue_handler(root.path(), "mac");
     handler.store = store.clone();
     let identity = handler.stand_in_task_id(&config, &issue);
     store
@@ -769,7 +694,7 @@ fn a_reserved_legacy_conversation_survives_restart_before_native_task_creation()
 #[test]
 fn mentions_and_assignments_respect_the_same_device_reservation_without_a_current_grant() {
     let root = tempfile::tempdir().unwrap();
-    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let mut handler = issue_handler(root.path(), "mac");
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
     let config = json!({"id":"review","userId":7,"projectId":"project","projectStore":"cloud"});
     let issue = json!({"id":"one"});
@@ -800,5 +725,59 @@ fn mentions_and_assignments_respect_the_same_device_reservation_without_a_curren
             .use_stand_in_issue_reservation(&config, &issue, &established)
             .unwrap(),
         "An established reservation takes precedence over an older local alias"
+    );
+}
+
+#[tokio::test]
+async fn reassigned_project_conversation_can_only_follow_its_own_issue() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, mut origin, mut settings) = paused_issue_fixture(root.path());
+    settings["roles"][0]["enabled"] = json!(true);
+    settings["roles"][0]["collaboration"]["policy"]["automatic"] = json!(true);
+    let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+    origin["deviceId"] = json!("mac");
+    origin["trigger"] = json!("assignment");
+    handler.store.update_task("issue-chat", |link| {
+        link.runtime_handle = json!({"origin":origin,"executionRequest":{"user_id":7,"runtime_command_id":"turn"}});
+    });
+    let link = handler.local_task_link("issue-chat").unwrap();
+    let binding = super::stand_in_task_permissions::issue_conversation_identity(&origin);
+    handler
+        .store
+        .bind_issue_conversation(&binding, "issue-chat")
+        .unwrap();
+    let project = origin["cloudProjectId"].as_str().unwrap();
+    let issue = origin["loopItemId"].as_str().unwrap();
+    let version = store.get_task(project, issue).unwrap().version;
+    let mut request = ExecutionRequest::default();
+    request.extra.insert("origin".into(), origin.clone());
+    let identity = crate::task_runtime::mcp::stand_in_identity(&request).unwrap();
+    store
+        .update_task(
+            project,
+            issue,
+            serde_json::from_value(json!({"version":version,"assignee_user_id":8})).unwrap(),
+        )
+        .unwrap();
+    let error = handler
+        .validate_followup_role(&store, 7, &settings["roles"][0], &link)
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, "Issue is no longer assigned to you");
+    let mut args = json!({"projectStore":"local","projectId":project,"issueId":issue});
+    let result = handler
+        .issue_follow_operation(&identity, "follow_issue", &args, Some("turn"))
+        .await
+        .unwrap();
+    assert_eq!(result["follow"]["taskId"], "issue-chat");
+    assert_eq!(result["follow"]["source"]["id"], issue);
+    args["issueId"] = json!("other");
+    assert_eq!(
+        handler
+            .issue_follow_operation(&identity, "follow_issue", &args, Some("turn"))
+            .await
+            .unwrap_err()
+            .code,
+        "permission_denied"
     );
 }

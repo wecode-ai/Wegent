@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { useMemo, useSyncExternalStore } from 'react'
 import type { TFunction } from 'i18next'
 import type { LocalHarnessPreference } from '@/lib/local-harness'
@@ -123,11 +124,7 @@ function createLocalHarnessResumeSource() {
           publish({
             sessionId: session.sessionId,
             pending: false,
-            error:
-              error instanceof Error
-                ? error.message
-                : (input?.t('workbench.harness_start_failed', '启动编码工具失败') ??
-                  next.t('workbench.harness_start_failed', '启动编码工具失败')),
+            error: formatOperationError(error, (input ?? next).t('workbench.harness_start_failed')),
           })
         })
     }, 0)

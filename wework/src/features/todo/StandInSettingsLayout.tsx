@@ -1,5 +1,12 @@
 import { useTranslation } from '@/hooks/useTranslation'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
+import {
+  ScrollArea,
+  ScrollAreaContent,
+  ScrollAreaScrollbar,
+  ScrollAreaThumb,
+  ScrollAreaViewport,
+} from '@wegent/collaboration/controls/ScrollArea'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowLeft, ChevronRight, X } from 'lucide-react'
 import type { ReactNode } from 'react'
@@ -31,18 +38,30 @@ export function StandInSettingsPanel({
       suspended={suspended}
       render={
         <section
-          className="h-full min-h-0 overflow-clip px-5 text-base text-text-primary"
+          className="h-full min-h-0 overflow-clip text-base text-text-primary"
           data-testid={testId}
         />
       }
     >
       <div className="flex h-full min-h-0 w-full flex-col" data-testid={contentTestId}>
-        <div
-          className={`flex min-h-0 flex-1 flex-col ${calendarOpen ? 'overflow-hidden' : 'overflow-y-auto overscroll-y-contain'}`}
-        >
-          {children}
-        </div>
-        {actions}
+        <ScrollArea type="auto" className="flex-1">
+          <ScrollAreaViewport
+            className="overscroll-y-contain scrollbar-none"
+            style={{ overflowX: 'hidden', overflowY: calendarOpen ? 'hidden' : 'auto' }}
+          >
+            <ScrollAreaContent
+              className={`flex flex-col px-5 ${calendarOpen ? 'h-full' : 'min-h-full'}`}
+            >
+              {children}
+            </ScrollAreaContent>
+          </ScrollAreaViewport>
+          {!calendarOpen && (
+            <ScrollAreaScrollbar orientation="vertical" data-testid={`${testId}-scrollbar`}>
+              <ScrollAreaThumb />
+            </ScrollAreaScrollbar>
+          )}
+        </ScrollArea>
+        <div className="shrink-0 px-5">{actions}</div>
       </div>
     </DialogSurface>
   )

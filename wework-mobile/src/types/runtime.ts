@@ -1,5 +1,9 @@
 export type DeviceStatus = 'online' | 'offline' | 'busy'
 import type { ModelType, ModelOptions, UnifiedModel } from '../../../packages/chat-core/src/models'
+import type {
+  RuntimeAssistantDisplayItem,
+  WorkbenchMessage,
+} from '../../../packages/chat-core/src/runtime-conversation'
 import type { Attachment, TurnFileChangesSummary } from '../../../packages/chat-core/src/runtime'
 export type { Attachment }
 export type { ModelType, ModelOptions, UnifiedModel }
@@ -133,7 +137,12 @@ export interface RuntimeWorkListResponse {
   totalTasks: number
 }
 
-export interface RuntimeTranscriptMessage {
+type RuntimeAssistantMetadata = Pick<
+  WorkbenchMessage,
+  'runtimeStatus' | 'stoppedNotice' | 'runtimeGuidanceSplitBefore' | 'runtimeGuidanceContinuation'
+>
+
+export interface RuntimeTranscriptMessage extends RuntimeAssistantMetadata {
   id: string
   runtimeItemId?: string
   role: 'user' | 'assistant' | 'system' | 'tool' | string
@@ -149,10 +158,8 @@ export interface RuntimeTranscriptMessage {
   errorType?: string | null
   error_type?: string | null
   blocks?: RuntimeChatBlock[] | null
-  runtimeItems?: (
-    | { id: string; type: 'assistant_text'; content: string; createdAt?: string | number | null }
-    | { id: string; type: 'block'; block: RuntimeChatBlock }
-  )[]
+  runtimeItems?: RuntimeAssistantDisplayItem[]
+  durationMs?: number
   fileChanges?: RuntimeFileChangesSummary | null
   file_changes?: RuntimeFileChangesSummary | null
   createdAt?: string | number | null
@@ -169,6 +176,7 @@ export interface RuntimeTranscriptResponse {
   title?: string | null
   running?: boolean
   messages: RuntimeTranscriptMessage[]
+  supersededTurnIds?: string[]
   hasMoreBefore?: boolean
   beforeCursor?: string | null
 }
@@ -306,7 +314,7 @@ export interface ConversationItem {
   pinnedOrder?: number | null
 }
 
-export interface ChatMessage {
+export interface ChatMessage extends RuntimeAssistantMetadata {
   pendingDelivery?: boolean
   id: string
   runtimeItemId?: string
@@ -316,7 +324,8 @@ export interface ChatMessage {
   role: 'user' | 'assistant' | 'system'
   content: string
   attachments?: Attachment[]
-  textItems?: ChatTextItem[]
+  runtimeDisplayItems?: RuntimeAssistantDisplayItem[]
+  durationMs?: number
   blocks?: ChatProcessingBlock[]
   fileChanges?: ChatFileChangesSummary
   streamingThinkingContent?: string
@@ -325,12 +334,6 @@ export interface ChatMessage {
   completedAt?: number
   error?: string
   errorType?: string
-}
-
-export interface ChatTextItem {
-  id: string
-  content: string
-  streamOffset?: number
 }
 
 export type ChatBlockStatus = 'generating_arguments' | 'pending' | 'streaming' | 'done' | 'error'

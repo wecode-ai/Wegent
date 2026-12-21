@@ -10,12 +10,15 @@ import { SelectTrigger as UiSelectTrigger } from '@ui-sdk/react/select'
 import { Archive, ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, Search } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 
+import type { CollaborationTranslate } from '../i18n'
 import { IssueListTitle } from '../issue-card/IssueListTitle'
 import { IssueOpenControl } from '../issue-card/IssueOpenControl'
+import { executionErrorText } from '../issue-detail/activityDisplayBody'
 import { formatIssueTimestamp } from '../issue-detail/issueTimestamp'
 import { canEditCollaborationIssue } from '../permissions'
 import type { CollaborationAssignment, CollaborationIssue, CollaborationPriority } from '../types'
 import type { IssueStatusFailure } from './bulkIssueStatus'
+import { Tooltip } from '../controls/Tooltip'
 
 type IssueTableSortKey =
   | 'title'
@@ -38,6 +41,10 @@ type IssueRowOptions = {
   buttonTestId?: string
   active?: boolean
   assigneeName?: string | null
+  assigneeAvatar?: ReactNode
+  statusIcon?: ReactNode
+  meta?: ReactNode
+  hideInlineReference?: boolean
   ref?(row: HTMLTableRowElement | null): void
   titleTrailing?: ReactNode
   details?: ReactNode
@@ -49,9 +56,13 @@ type ProjectIssueTableProps<Issue extends CollaborationIssue> = {
   emptyLabel: string
   issueLabel: string
   statusLabel: string
-  priorityColumn?: { label: string; values: Record<CollaborationPriority, string> }
+  priorityColumn?: {
+    label: string
+    values: Record<CollaborationPriority, string>
+  }
   assignmentsLabel: string
   executionLabel?: string
+  translate?: CollaborationTranslate
   updatedLabel: string
   startAtLabel?: string
   dueAtLabel?: string
@@ -132,6 +143,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
   priorityColumn,
   assignmentsLabel,
   executionLabel,
+  translate,
   updatedLabel,
   startAtLabel = 'Start',
   dueAtLabel = 'End',
@@ -321,11 +333,11 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
       setBatchFailures(failures)
       setSelectedIssueIds(new Set(failures.map(failure => failure.issueId)))
       if (failures.length === 0) setBatchStatus('')
-    } catch (error) {
+    } catch {
       setBatchFailures(
         selectedIssues.map(issue => ({
           issueId: issue.id,
-          message: error instanceof Error ? error.message : batchFailedLabel,
+          message: batchFailedLabel,
         }))
       )
     } finally {
@@ -608,7 +620,10 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                 <IssueOpenControl<HTMLTableRowElement>
                   key={issue.id}
                   onOpen={() => onOpen(issue)}
-                  buttonProps={{ title: issue.title, 'aria-current': row?.active || undefined }}
+                  buttonProps={{
+                    'aria-label': issue.title,
+                    'aria-current': row?.active || undefined,
+                  }}
                   testId={row?.buttonTestId ?? `collaboration-issue-table-open-${issue.id}`}
                   renderRow={(button, onRowClick) => (
                     <tr
@@ -634,16 +649,35 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                         {row?.details}
                       </td>
                       <td className="collaboration-issue-table-status">
-                        {statusName(issue.status)}
+                        {row?.statusIcon ? (
+                          <span className="collaboration-issue-table-status-cell">
+                            {row.statusIcon}
+                            <span className="min-w-0 break-words">{statusName(issue.status)}</span>
+                          </span>
+                        ) : (
+                          statusName(issue.status)
+                        )}
                       </td>
                       {priorityColumn && <td>{priorityColumn.values[issue.priority]}</td>}
                       <td className="collaboration-issue-table-assignee">
                         {assignee ? (
-                          <span data-testid={`cloud-todo-card-assignee-${issue.id}`}>
-                            {assignee}
-                          </span>
+                          row?.assigneeAvatar ? (
+                            <span className="collaboration-issue-table-assignee-cell">
+                              {row.assigneeAvatar}
+                              <span
+                                className="line-clamp-2 min-w-0 break-words"
+                                data-testid={`cloud-todo-card-assignee-${issue.id}`}
+                              >
+                                {assignee}
+                              </span>
+                            </span>
+                          ) : (
+                            <span data-testid={`cloud-todo-card-assignee-${issue.id}`}>
+                              {assignee}
+                            </span>
+                          )
                         ) : (
-                          '—'
+                          <span className="text-text-muted">—</span>
                         )}
                       </td>
                       <td className="collaboration-issue-table-secondary">
@@ -656,13 +690,17 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                         {issue.due_at?.slice(0, 10) || '—'}
                       </td>
                       {executionLabel ? (
-                        <td
-                          className="collaboration-issue-table-secondary"
-                          data-testid={`collaboration-issue-table-execution-${issue.id}`}
-                          title={issue.execution_error || undefined}
+                        <Tooltip
+                          label={executionErrorText(issue.execution_error, translate)}
+                          onlyWhenTruncated="not-full"
                         >
-                          {issue.execution_state || '—'}
-                        </td>
+                          <td
+                            className="collaboration-issue-table-secondary"
+                            data-testid={`collaboration-issue-table-execution-${issue.id}`}
+                          >
+                            {issue.execution_state || '—'}
+                          </td>
+                        </Tooltip>
                       ) : null}
                       <td className="collaboration-issue-table-updated collaboration-issue-table-secondary">
                         <time dateTime={issue.updated_at}>
@@ -678,7 +716,6 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                               className="collaboration-issue-table-delete"
                               data-testid={`collaboration-issue-table-delete-${issue.id}`}
                               onClick={() => onDelete(issue)}
-                              title={deleteLabel}
                               type="button"
                             >
                               <Archive aria-hidden="true" />
@@ -693,19 +730,28 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                     title={issue.title}
                     issueId={issue.id}
                     reference={
-                      showIssueKey
+                      showIssueKey && !row?.hideInlineReference
                         ? projectKey
                           ? `${projectKey}-${issue.sequence_number}`
                           : `#${issue.sequence_number}`
                         : undefined
                     }
                   />
-                  {issue.created_at && (
-                    <time dateTime={issue.created_at} className="block text-xs text-text-secondary">
-                      {formatIssueTimestamp(issue.created_at)}
-                    </time>
+                  {row?.meta ? (
+                    <div className="collaboration-issue-table-meta">{row.meta}</div>
+                  ) : (
+                    <>
+                      {issue.created_at && (
+                        <time
+                          dateTime={issue.created_at}
+                          className="block text-xs text-text-secondary"
+                        >
+                          {formatIssueTimestamp(issue.created_at)}
+                        </time>
+                      )}
+                      {row?.titleTrailing}
+                    </>
                   )}
-                  {row?.titleTrailing}
                 </IssueOpenControl>
               )
             })}

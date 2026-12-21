@@ -36,6 +36,7 @@ class ProjectTaskResponse(BaseModel):
     task_id: int = Field(..., description="Task ID")
     task_title: str = Field(..., description="Task title")
     task_status: str = Field(..., description="Task status")
+    pending_cleanup: bool = Field(default=False, exclude_if=lambda pending: not pending)
     device_id: Optional[str] = Field(None, description="Device ID used for execution")
     execution_workspace_source: Optional[str] = Field(
         None, description="Task execution workspace source"
@@ -64,6 +65,23 @@ class ProjectTaskListResponse(BaseModel):
     items: list[ProjectTaskResponse] = Field(default_factory=list)
     has_more: bool = Field(..., description="Whether another task page exists")
     next_cursor: Optional[str] = Field(None, description="Cursor for the next page")
+
+
+class ProjectTaskDeletionScope(BaseModel):
+    """The owning user's bounded list of task IDs for one deletion round."""
+
+    task_ids: list[str]
+    count: int
+    has_more_tasks: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
+class ProjectTaskDeletionCount(BaseModel):
+    count: int
+    has_pending_cleanup: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
+class ProjectTaskDeletionStatus(BaseModel):
+    deleted_task_ids: list[str]
 
 
 class ProjectExecutionConfig(BaseModel):

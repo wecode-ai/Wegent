@@ -25,5 +25,27 @@
       "position": 1000
     }
   },
-  "paths": ["wework/e2e/desktop/modules/base-board-status-grouping.mjs"]
+  "paths": [
+    "wework/e2e/desktop/modules/project-workbench.mjs",
+    "wework/src/features/todo/DesktopProjectWorkbench.tsx",
+    "packages/collaboration/src/project-workbench/*",
+    "packages/smart-app-sdk/*",
+    "examples/project-workbench/*",
+    "examples/project-integrations/*",
+    "packages/collaboration/src/project-integrations/*",
+    "wework/collectors/*",
+    "wework/dsh/connection-host/project-*.js",
+    "wework/electron/src/host/project-source-*.ts",
+    "wework/src/features/todo/ProjectProgramProvider.tsx",
+    "wework/src/features/todo/programAccount.ts",
+    "wework/src/features/todo/programRecovery.ts",
+    "wework/src/features/todo/programTransport.ts",
+    "wework/src/features/todo/projectIntegrations.ts",
+    "wework/src/features/todo/workbenchFeedModels.ts",
+    "wework/e2e/desktop/modules/base-board-status-grouping.mjs",
+    "wework/e2e/desktop/modules/collaboration-device-cleanup.mjs",
+    "wework/e2e/desktop/modules/issue-description-links.mjs",
+    "wework/src/features/todo/task-description-ui/*",
+    "wework/dsh/ui-cloud-work/src/DeviceSection.tsx"
+  ]
 }

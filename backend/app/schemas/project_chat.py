@@ -19,7 +19,7 @@ BotVisibility = Literal["public", "creator_admin", "private"]
 BotExecutionEnvironment = Literal["local", "cloud"]
 BotExecutionMode = Literal["auto", "manual_approval"]
 BotCapabilityMode = Literal["follow_device", "manual"]
-BotRuntime = Literal["codex", "claude_code", "wegent"]
+BotRuntime = Literal["codex", "claude_code", "acp", "wegent"]
 BotWorkspacePolicy = Literal["project", "git_worktree"]
 WorkspaceBindingType = Literal["backend_project", "device_project", "standalone"]
 
@@ -320,6 +320,7 @@ class LoopItemExecutionBatchCreate(ProjectChatSchema):
         default=None, min_length=1, max_length=255
     )
     manager_agent_id: str | None = Field(default=None, min_length=1, max_length=128)
+    runner_selection: RunnerSelection | None = None
     items: list[LoopItemExecutionBatchItem] = Field(min_length=1, max_length=20)
 
 

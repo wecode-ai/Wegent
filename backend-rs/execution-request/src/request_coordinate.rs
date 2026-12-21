@@ -128,7 +128,7 @@ async fn build_member(
 ) -> Result<Value, FastApiError> {
     let spec = &input.bot.json.0["spec"];
     let capability_mode = spec["capability_mode"].as_str().unwrap_or("manual");
-    let (shell_type, base_image) = resolve_shell_type(state, input).await?;
+    let (shell_type, base_image) = resolve_shell_type(state, input, input.team.user_id).await?;
     let ghost_ref = &spec["ghostRef"];
     let ghost_namespace = ghost_ref["namespace"].as_str().unwrap_or("default");
     let ghost_name = ghost_ref["name"].as_str().unwrap_or("");
@@ -227,6 +227,7 @@ async fn member_model(
             let resolved = state
                 .llm_proxy_credentials
                 .provider_api_key(CredentialRequest {
+                    http: None,
                     api_key,
                     api_key_template: env.get("_api_key_template").and_then(Value::as_str),
                     user_id: input.user_id,

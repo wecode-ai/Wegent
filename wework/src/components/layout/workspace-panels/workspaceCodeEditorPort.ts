@@ -5,9 +5,14 @@ import { publishSelectedTextSelection, writeSelectedTextDragData } from '@/lib/s
 type WorkspaceEditor = Editor<EditorType, undefined, undefined>
 type WorkspaceCodeView = CodeViewHandle<undefined, undefined>
 
-function selectedEditorText(editor: WorkspaceEditor): string | null {
+function selectedEditorText(editor: WorkspaceEditor, action: 'draft' | 'drag'): string | null {
   const selection = editor.getViewState().selections?.[0]
-  if (!selection) return null
+  if (
+    !selection ||
+    (selection.start.line === selection.end.line &&
+      selection.start.character === selection.end.character)
+  )
+    return null
   const text = editor.getText()
   const lines = text.split('\n')
   const offset = (position: { line: number; character: number }) =>
@@ -15,7 +20,12 @@ function selectedEditorText(editor: WorkspaceEditor): string | null {
     position.character
   const start = offset(selection.start)
   const end = offset(selection.end)
-  return start === end ? null : text.slice(Math.min(start, end), Math.max(start, end))
+  if (start === end) return null
+  const selected = text.slice(Math.min(start, end), Math.max(start, end))
+  // Select All includes the file terminator. Omit only that newline for a draft.
+  return action === 'draft' && selected.length === text.length
+    ? selected.replace(/\r?\n$/, '')
+    : selected
 }
 
 /** Bind selection and line navigation to the actual Pierre view and editor instances. */
@@ -26,6 +36,18 @@ export function createWorkspaceCodeEditorPort(path: string) {
   let host: HTMLElement | null = null
   let binding: { view: WorkspaceCodeView } | null = null
   let lineTarget: { lineStart?: number; lineEnd?: number } | null = null
+  let interactive = true
+  let pendingFocus = false
+  const focusEditor = (target: WorkspaceEditor | null = editor) => {
+    if (!target) return
+    if (!interactive) {
+      pendingFocus = true
+      return
+    }
+    pendingFocus = false
+    // CodeView owns the viewport. Focusing its newly attached virtual rows must not scroll them.
+    target.focus({ preventScroll: true })
+  }
   const setEditor = (next: WorkspaceEditor | null) => {
     content?.removeAttribute('data-testid')
     editor = next
@@ -42,7 +64,9 @@ export function createWorkspaceCodeEditorPort(path: string) {
     const rect = nativeSelection?.rangeCount
       ? nativeSelection.getRangeAt(0).getBoundingClientRect()
       : null
-    publishSelectedTextSelection(source, editor ? selectedEditorText(editor) : null, rect)
+    // Pierre can retain a range with no visible anchor while the editor is being rebound.
+    const text = editor && rect && rect.height > 0 ? selectedEditorText(editor, 'draft') : null
+    publishSelectedTextSelection(source, text, rect)
   }
   const reveal = () => {
     const { lineStart, lineEnd } = lineTarget ?? {}
@@ -55,7 +79,7 @@ export function createWorkspaceCodeEditorPort(path: string) {
     )
     const start = Math.min(first, last) - 1
     const end = Math.max(first, last) - 1
-    editor.focus()
+    focusEditor(editor)
     editor.setSelections([
       {
         start: { line: start, character: 0 },
@@ -73,7 +97,7 @@ export function createWorkspaceCodeEditorPort(path: string) {
         onAttach: (attached, instance) => {
           setEditor(attached)
           options.onAttach?.(attached, instance)
-          attached.focus()
+          focusEditor(attached)
           reveal()
         },
         onChange: event => {
@@ -96,16 +120,20 @@ export function createWorkspaceCodeEditorPort(path: string) {
       view: WorkspaceCodeView,
       container: HTMLElement | null,
       lineStart?: number,
-      lineEnd?: number
+      lineEnd?: number,
+      nextInteractive = true
     ) {
       host = container
       const next = { view }
       binding = next
+      const becameInteractive = !interactive && nextInteractive
+      interactive = nextInteractive
       const changed =
         !lineTarget || lineTarget.lineStart !== lineStart || lineTarget.lineEnd !== lineEnd
       lineTarget = { lineStart, lineEnd }
       setEditor(editor)
       if (changed) reveal()
+      else if (becameInteractive && pendingFocus) focusEditor()
       publishSelection()
       return () => {
         if (binding !== next) return
@@ -118,7 +146,7 @@ export function createWorkspaceCodeEditorPort(path: string) {
       }
     },
     onDragStart(event: React.DragEvent) {
-      const text = binding && editor ? selectedEditorText(editor) : null
+      const text = binding && editor ? selectedEditorText(editor, 'drag') : null
       if (text) writeSelectedTextDragData(event.dataTransfer, text)
     },
   }

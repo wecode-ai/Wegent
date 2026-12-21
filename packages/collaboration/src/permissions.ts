@@ -22,6 +22,18 @@ function resolveProjectRole(project: ProjectRoleSource): CollaborationRole {
   );
 }
 
+export function canDeleteIssueComment(
+  project: ProjectRoleSource,
+  message: import('@wegent/chat-core').ProjectChatMessage,
+  viewer: string | number | null | undefined
+): boolean {
+  const role = resolveProjectRole(project)
+  const admin = role === 'Maintainer' || role === 'Owner'
+  if (message.sender.type === 'user')
+    return admin || (viewer != null && String(viewer) === String(message.sender.id))
+  return admin && message.sender.type === 'agent' && message.metadata.execution_dispatch === 'comment_only'
+}
+
 /** Developer and above may change Issue content. */
 function canModifyIssues(role: CollaborationRole): boolean {
   return role === "Owner" || role === "Maintainer" || role === "Developer";
@@ -45,6 +57,19 @@ export function canAssignCollaborationIssue(
   project: ProjectRoleSource,
 ): boolean {
   return canModifyIssues(resolveProjectRole(project));
+}
+
+/** The project roster and the issue composer must agree on assignment eligibility. */
+export function canDelegateIssueInProject(
+  project: Partial<ProjectRoleSource> & { task_provider?: string },
+): boolean {
+  return (
+    (project.task_provider === "local" || project.task_provider === "backend") &&
+    canAssignCollaborationIssue({
+      project_store: project.project_store ?? "backend",
+      access_role: project.access_role,
+    })
+  );
 }
 
 export function canStartWorkOnCollaborationIssue(

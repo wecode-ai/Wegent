@@ -14,6 +14,12 @@ import {
   subscribeRuntimeConversation,
 } from './runtimeConversationCache'
 import { isRuntimeTaskBusyError } from './runtimePaneStatus'
+import {
+  confirmRuntimeSequenceTransfer,
+  hasPendingRuntimeMessageSequence,
+  hasObservedRuntimeSequenceTransfer,
+  retainRuntimeMessageSequence,
+} from './runtimeMessageSequenceStore'
 import { logRuntimeQueueStage } from './runtimeQueueDiagnostics'
 import {
   createRuntimeQueuedUserMessage,
@@ -66,6 +72,7 @@ class RuntimeConversationQueueController {
   private dependencies: QueueDependencies | null = null
   private unsubscribeConversation: (() => void) | null = null
   private unsubscribeLifecycle: (() => void) | null = null
+  private releaseSequence: (() => void) | undefined
   private scheduled = false
   private readonly inFlight = new Map<string, ConversationOperation>()
   private cancellationOperation: ConversationOperation | null = null
@@ -170,7 +177,11 @@ class RuntimeConversationQueueController {
     }
   }
 
-  async send(message: RuntimePaneQueuedMessage, settleOnAcceptance = false): Promise<boolean> {
+  async send(
+    message: RuntimePaneQueuedMessage,
+    settleOnAcceptance = false,
+    silentBusyRetry = false
+  ): Promise<boolean> {
     this.clearInvalidatedRequest()
     const dependencies = this.dependencies
     const asyncAnswer = message.requestUserInputResponse?.delivery === 'async'
@@ -220,6 +231,7 @@ class RuntimeConversationQueueController {
       const result = await sendRuntimeQueuedMessage(this.address, message, dependencies, {
         isCurrent: operation.isCurrent,
         initialGoal: message.initialGoal,
+        silentBusyRetry,
         onError: error => {
           sendError = error
         },
@@ -233,7 +245,17 @@ class RuntimeConversationQueueController {
       })
       if (result.sequenceQueued) {
         this.busyBlocks.delete(message.id)
-        settleRuntimeConversationAcceptedMessage(this.address, message.id)
+        if (hasObservedRuntimeSequenceTransfer(this.address, message.id, result.sequenceRevision)) {
+          settleRuntimeConversationAcceptedMessage(this.address, message.id)
+        } else {
+          this.update(message.id, {
+            status: 'queued',
+            runtimeQueued: true,
+            sequenceTransfer: true,
+            sequenceTransferRevision: result.sequenceRevision,
+          })
+          confirmRuntimeSequenceTransfer(this.address, result.sequenceRevision)
+        }
       } else if (result.queued) {
         this.busyBlocks.delete(message.id)
         this.log('queue-send-writeback', message, {
@@ -287,14 +309,15 @@ class RuntimeConversationQueueController {
   }
 
   private schedule = (): void => {
+    const hasWork = this.inFlight.size > 0 || this.messages().length > 0
+    if (hasWork) this.releaseSequence ??= retainRuntimeMessageSequence(this.address)
+    else {
+      this.releaseSequence?.()
+      this.releaseSequence = undefined
+    }
     if (this.scheduled) return
     // Detached controllers still need a pump to release their subscriptions.
-    if (
-      this.bindings.size > 0 &&
-      this.inFlight.size === 0 &&
-      !this.pendingResume &&
-      this.messages().length === 0
-    ) {
+    if (this.bindings.size > 0 && !hasWork && !this.pendingResume) {
       this.lastDispatchDiagnostic = null
       return
     }
@@ -350,12 +373,20 @@ class RuntimeConversationQueueController {
       return
     }
     const canStartGoal = Boolean(next.initialGoal) && !lifecycle?.derived.isTurnActive
-    if (!lifecycle?.continuable || (lifecycle.derived.isBusy && !canStartGoal)) {
+    const appendWhileBusy =
+      lifecycle?.derived.isBusy &&
+      !next.startNewSession &&
+      !next.requestUserInputResponse &&
+      hasPendingRuntimeMessageSequence(this.address)
+    if (
+      !lifecycle?.continuable ||
+      (lifecycle.derived.isBusy && !canStartGoal && !appendWhileBusy)
+    ) {
       this.observeDispatch(lifecycle?.continuable ? 'task-busy' : 'not-continuable', lifecycle)
       return
     }
     this.observeDispatch('ready', lifecycle)
-    void this.send(next)
+    void this.send(next, false, appendWhileBusy)
   }
 
   private reconcileStartedMessages(lifecycle: RuntimeTaskLifecycleSnapshot | null): void {
@@ -369,12 +400,20 @@ class RuntimeConversationQueueController {
         settleRuntimeConversationAcceptedMessage(this.address, message.id)
       }
     }
-    const started = this.messages().filter(
+    const settled = this.messages().filter(
       message =>
-        message.runtimeQueued && runtimeConversationMessageHasStartedTurn(this.address, message.id)
+        message.runtimeQueued &&
+        ((message.sequenceTransfer &&
+          hasObservedRuntimeSequenceTransfer(
+            this.address,
+            message.id,
+            message.sequenceTransferRevision
+          )) ||
+          runtimeConversationMessageHasStartedTurn(this.address, message.id))
     )
-    if (started.length === 0) return
-    for (const message of started) {
+    if (settled.length === 0) return
+    for (const message of settled) {
+      if (message.sequenceTransfer) continue
       appendAcceptedRuntimeConversationMessage(
         this.address,
         createRuntimeQueuedUserMessage(message),
@@ -382,7 +421,7 @@ class RuntimeConversationQueueController {
         new Set(message.runtimeTurnIdsBeforeStart ?? [])
       )
     }
-    const ids = new Set(started.map(message => message.id))
+    const ids = new Set(settled.map(message => message.id))
     cacheRuntimeConversationQueuedMessages(
       this.address,
       this.messages().filter(message => !ids.has(message.id))
@@ -464,6 +503,8 @@ class RuntimeConversationQueueController {
     )
     this.unsubscribeConversation?.()
     this.unsubscribeLifecycle?.()
+    this.releaseSequence?.()
+    this.releaseSequence = undefined
     this.unsubscribeConversation = null
     this.unsubscribeLifecycle = null
     this.dependencies = null

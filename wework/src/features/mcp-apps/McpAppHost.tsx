@@ -6,7 +6,6 @@ import type { RuntimeMcpAppsApi } from '@/api/mcpApps'
 import type { ToolBlock } from '@wegent/chat-core/runtime-conversation'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { useTranslation } from '@/hooks/useTranslation'
-import { useWindowEvent } from '@wegent/collaboration/dom-events'
 import { appDisplayModes } from './hostContext'
 import { record } from './mcpAppDocument'
 import { createMcpAppState } from './mcpAppState'
@@ -84,7 +83,6 @@ export function McpAppHost({
     },
     [resource]
   )
-  useWindowEvent('message', resource.wheel)
   if (!app) return null
   const availableModes = appDisplayModes(descriptor)
   const resultTitle = [block.toolOutput, descriptor?.result]
@@ -140,7 +138,6 @@ export function McpAppHost({
               size="icon"
               className="h-7 w-7 text-text-secondary"
               data-testid="mcp-app-retry"
-              title={t('mcp_apps.retry')}
               aria-label={t('mcp_apps.retry')}
               onClick={resource.retry}
             >
@@ -154,7 +151,6 @@ export function McpAppHost({
               className="h-7 w-7 text-text-secondary"
               data-testid="mcp-app-expand"
               disabled={!closed && !panelDismissed && availableModes.length < 2}
-              title={t('mcp_apps.expand')}
               aria-label={t('mcp_apps.expand')}
               onClick={resource.expand}
             >
@@ -171,7 +167,6 @@ export function McpAppHost({
               size="icon"
               className="h-7 w-7 text-text-secondary"
               data-testid="mcp-app-close"
-              title={t('mcp_apps.close')}
               aria-label={t('mcp_apps.close')}
               disabled={closing}
               onClick={() => {

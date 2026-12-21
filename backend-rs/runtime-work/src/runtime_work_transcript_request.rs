@@ -18,6 +18,8 @@ use crate::runtime_work_projection::normalize_workspace_path;
 
 /// `VALIDATION_FAILED` (the application's `validation_exception_handler`).
 const VALIDATION_FAILED: &str = "Request parameter validation failed";
+/// `TRANSCRIPT_CHUNK_BYTES`: the fixed v2 transfer chunk size (360 KiB).
+pub const TRANSCRIPT_CHUNK_BYTES: i64 = 360 * 1024;
 
 /// `_normalized_address`: trim the task id, normalize the workspace path, and
 /// expose only the resolved `wegentTeam` id from the private runtime handle.
@@ -106,10 +108,48 @@ pub fn transcript_payload(request: &TranscriptRequest, address: &NormalizedAddre
     if request.conversation_context_only {
         payload.insert("conversationContextOnly".to_string(), Value::Bool(true));
     }
+    for (value, alias) in [
+        (request.refresh.map(Value::from), "refresh"),
+        (request.navigation_only.map(Value::from), "navigationOnly"),
+        (
+            request.interaction_history_only.map(Value::from),
+            "interactionHistoryOnly",
+        ),
+        (
+            request
+                .reconcile_client_user_message_ids
+                .as_ref()
+                .map(|ids| json!(ids)),
+            "reconcileClientUserMessageIds",
+        ),
+        (
+            request.transcript_protocol_version.map(Value::from),
+            "transcriptProtocolVersion",
+        ),
+    ] {
+        if let Some(value) = value {
+            payload.insert(alias.to_string(), value);
+        }
+    }
+    if let Some(transfer) = request.transcript_transfer.as_ref() {
+        payload.insert(
+            "transcriptTransfer".to_string(),
+            json!({"snapshotId": transfer.snapshot_id, "offset": transfer.offset}),
+        );
+    }
     Value::Object(payload)
 }
 
+/// `RuntimeTranscriptTransferRequest`: a validated continuation offset into an
+/// immutable v2 snapshot.
+#[derive(Clone)]
+pub struct TranscriptTransferRequest {
+    pub snapshot_id: String,
+    pub offset: i64,
+}
+
 /// `RuntimeTranscriptRequest` after pydantic validation.
+#[derive(Clone)]
 pub struct TranscriptRequest {
     pub device_id: String,
     pub workspace_path: Option<String>,
@@ -121,9 +161,16 @@ pub struct TranscriptRequest {
     pub after_cursor: Option<String>,
     pub include_full_content: bool,
     pub conversation_context_only: bool,
+    pub refresh: Option<bool>,
+    pub navigation_only: Option<bool>,
+    pub interaction_history_only: Option<bool>,
+    pub reconcile_client_user_message_ids: Option<Vec<String>>,
+    pub transcript_protocol_version: Option<i64>,
+    pub transcript_transfer: Option<TranscriptTransferRequest>,
 }
 
 /// `ProjectSessionScope`.
+#[derive(Clone)]
 pub struct ProjectSessionRequest {
     pub project_id: String,
     pub issue_id: String,
@@ -193,6 +240,50 @@ impl TranscriptRequest {
             &["conversationContextOnly", "conversation_context_only"],
             &mut errors,
         );
+        let refresh = optional_bool_field(object, "refresh", &["refresh"], &mut errors);
+        let navigation_only = optional_bool_field(
+            object,
+            "navigationOnly",
+            &["navigationOnly", "navigation_only"],
+            &mut errors,
+        );
+        let interaction_history_only = optional_bool_field(
+            object,
+            "interactionHistoryOnly",
+            &["interactionHistoryOnly", "interaction_history_only"],
+            &mut errors,
+        );
+        let reconcile_client_user_message_ids = optional_string_list(
+            object,
+            "reconcileClientUserMessageIds",
+            &[
+                "reconcileClientUserMessageIds",
+                "reconcile_client_user_message_ids",
+            ],
+            &mut errors,
+        );
+        let transcript_protocol_version = optional_strict_int(
+            object,
+            "transcriptProtocolVersion",
+            &["transcriptProtocolVersion", "transcript_protocol_version"],
+            1,
+            2,
+            &mut errors,
+        );
+        let transcript_transfer = optional_transcript_transfer(object, &mut errors);
+        // `validate_transcript_transfer`: a continuation offset requires protocol 2.
+        if errors.is_empty()
+            && matches!(&transcript_transfer, Some(Some(_)))
+            && !matches!(&transcript_protocol_version, Some(Some(2)))
+        {
+            errors.push(pydantic_error(
+                "value_error",
+                &["body"],
+                "Value error, Transcript transfer requires protocol 2",
+                body,
+                None,
+            ));
+        }
         match (
             device_id,
             local_task_id,
@@ -217,6 +308,12 @@ impl TranscriptRequest {
                 after_cursor: after_cursor.flatten(),
                 include_full_content: include,
                 conversation_context_only: only,
+                refresh: refresh.flatten(),
+                navigation_only: navigation_only.flatten(),
+                interaction_history_only: interaction_history_only.flatten(),
+                reconcile_client_user_message_ids: reconcile_client_user_message_ids.flatten(),
+                transcript_protocol_version: transcript_protocol_version.flatten(),
+                transcript_transfer: transcript_transfer.flatten(),
             }),
             _ => Err(errors),
         }
@@ -228,7 +325,7 @@ fn field<'a>(object: &'a Map<String, Value>, names: &[&str]) -> Option<&'a Value
     names.iter().find_map(|name| object.get(*name))
 }
 
-fn required_nonempty(
+pub(super) fn required_nonempty(
     object: &Map<String, Value>,
     alias: &str,
     names: &[&str],
@@ -269,7 +366,7 @@ fn required_nonempty(
     }
 }
 
-fn optional_string_field(
+pub(super) fn optional_string_field(
     object: &Map<String, Value>,
     alias: &str,
     names: &[&str],
@@ -421,8 +518,236 @@ fn bool_field(
     }
 }
 
+fn optional_bool_field(
+    object: &Map<String, Value>,
+    alias: &str,
+    names: &[&str],
+    errors: &mut Vec<Value>,
+) -> Option<Option<bool>> {
+    match field(object, names) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::Bool(value)) => Some(Some(*value)),
+        Some(other) => {
+            errors.push(pydantic_error(
+                "bool_type",
+                &["body", alias],
+                "Input should be a valid boolean",
+                other,
+                None,
+            ));
+            None
+        }
+    }
+}
+
+fn optional_string_list(
+    object: &Map<String, Value>,
+    alias: &str,
+    names: &[&str],
+    errors: &mut Vec<Value>,
+) -> Option<Option<Vec<String>>> {
+    match field(object, names) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::Array(items)) => {
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                if let Value::String(value) = item {
+                    values.push(value.clone());
+                } else {
+                    errors.push(pydantic_error(
+                        "string_type",
+                        &["body", alias],
+                        "Input should be a valid string",
+                        item,
+                        None,
+                    ));
+                    return None;
+                }
+            }
+            Some(Some(values))
+        }
+        Some(other) => {
+            errors.push(pydantic_error(
+                "list_type",
+                &["body", alias],
+                "Input should be a valid list",
+                other,
+                None,
+            ));
+            None
+        }
+    }
+}
+
+/// `Optional[int]` with `strict=True`: JSON integers only, no coercion.
+fn optional_strict_int(
+    object: &Map<String, Value>,
+    alias: &str,
+    names: &[&str],
+    minimum: i64,
+    maximum: i64,
+    errors: &mut Vec<Value>,
+) -> Option<Option<i64>> {
+    match field(object, names) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::Number(number)) => {
+            let Some(value) = number.as_i64() else {
+                errors.push(pydantic_error(
+                    "int_type",
+                    &["body", alias],
+                    "Input should be a valid integer",
+                    &Value::Number(number.clone()),
+                    None,
+                ));
+                return None;
+            };
+            if value < minimum {
+                errors.push(pydantic_error(
+                    "greater_than_equal",
+                    &["body", alias],
+                    &format!("Input should be greater than or equal to {minimum}"),
+                    &Value::Number(number.clone()),
+                    Some(json!({"ge": minimum})),
+                ));
+                return None;
+            }
+            if value > maximum {
+                errors.push(pydantic_error(
+                    "less_than_equal",
+                    &["body", alias],
+                    &format!("Input should be less than or equal to {maximum}"),
+                    &Value::Number(number.clone()),
+                    Some(json!({"le": maximum})),
+                ));
+                return None;
+            }
+            Some(Some(value))
+        }
+        Some(other) => {
+            errors.push(pydantic_error(
+                "int_type",
+                &["body", alias],
+                "Input should be a valid integer",
+                other,
+                None,
+            ));
+            None
+        }
+    }
+}
+
+fn optional_transcript_transfer(
+    object: &Map<String, Value>,
+    errors: &mut Vec<Value>,
+) -> Option<Option<TranscriptTransferRequest>> {
+    let Some(value) = object.get("transcriptTransfer") else {
+        return Some(None);
+    };
+    if value.is_null() {
+        return Some(None);
+    }
+    let Some(scope) = value.as_object() else {
+        errors.push(pydantic_error(
+            "dict_type",
+            &["body", "transcriptTransfer"],
+            "Input should be a valid dictionary",
+            value,
+            None,
+        ));
+        return None;
+    };
+    let snapshot_id = transfer_snapshot_id(scope, errors);
+    let offset = transfer_offset(scope, errors);
+    Some(match (snapshot_id, offset) {
+        (Some(snapshot_id), Some(offset)) => Some(TranscriptTransferRequest {
+            snapshot_id,
+            offset,
+        }),
+        _ => None,
+    })
+}
+
+/// `snapshotId`: `^[a-f0-9]{64}$`.
+fn transfer_snapshot_id(scope: &Map<String, Value>, errors: &mut Vec<Value>) -> Option<String> {
+    match scope.get("snapshotId") {
+        None => {
+            errors.push(pydantic_error(
+                "missing",
+                &["body", "transcriptTransfer", "snapshotId"],
+                "Field required",
+                &Value::Object(scope.clone()),
+                None,
+            ));
+            None
+        }
+        Some(Value::String(text))
+            if text.len() == 64
+                && text
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) =>
+        {
+            Some(text.clone())
+        }
+        Some(other) => {
+            errors.push(pydantic_error(
+                "string_pattern_mismatch",
+                &["body", "transcriptTransfer", "snapshotId"],
+                "String should match pattern '^[a-f0-9]{64}$'",
+                other,
+                Some(json!({"pattern": "^[a-f0-9]{64}$"})),
+            ));
+            None
+        }
+    }
+}
+
+/// `offset`: an integer greater than zero and a multiple of the chunk size.
+fn transfer_offset(scope: &Map<String, Value>, errors: &mut Vec<Value>) -> Option<i64> {
+    let Some(value) = scope.get("offset") else {
+        errors.push(pydantic_error(
+            "missing",
+            &["body", "transcriptTransfer", "offset"],
+            "Field required",
+            &Value::Object(scope.clone()),
+            None,
+        ));
+        return None;
+    };
+    let Some(offset) = value.as_i64() else {
+        errors.push(pydantic_error(
+            "int_type",
+            &["body", "transcriptTransfer", "offset"],
+            "Input should be a valid integer",
+            value,
+            None,
+        ));
+        return None;
+    };
+    if offset <= 0 {
+        errors.push(pydantic_error(
+            "greater_than",
+            &["body", "transcriptTransfer", "offset"],
+            "Input should be greater than 0",
+            value,
+            Some(json!({"gt": 0})),
+        ));
+        return None;
+    }
+    if offset % TRANSCRIPT_CHUNK_BYTES != 0 {
+        errors.push(pydantic_error(
+            "multiple_of",
+            &["body", "transcriptTransfer", "offset"],
+            &format!("Input should be a multiple of {TRANSCRIPT_CHUNK_BYTES}"),
+            value,
+            Some(json!({"multiple_of": TRANSCRIPT_CHUNK_BYTES})),
+        ));
+        return None;
+    }
+    Some(offset)
+}
+
 /// One pydantic `ValidationError.errors()` entry.
-fn pydantic_error(
+pub(super) fn pydantic_error(
     kind: &str,
     location: &[&str],
     message: &str,
@@ -510,6 +835,20 @@ mod tests {
     }
 
     #[test]
+    fn interaction_history_flag_preserves_explicit_false() {
+        for (field, flag) in [
+            ("interactionHistoryOnly", true),
+            ("interaction_history_only", false),
+        ] {
+            let mut input = body();
+            input[field] = json!(flag);
+            let request = TranscriptRequest::validated(&input).unwrap();
+            let payload = transcript_payload(&request, &normalized_address(&request));
+            assert_eq!(payload["interactionHistoryOnly"], flag);
+        }
+    }
+
+    #[test]
     fn payload_omits_false_and_empty_flags() {
         let request = TranscriptRequest::validated(&body()).expect("valid request");
         let payload = transcript_payload(&request, &normalized_address(&request));
@@ -547,6 +886,60 @@ mod tests {
                 "includeFullContent": true,
                 "conversationContextOnly": true,
             })
+        );
+    }
+
+    #[test]
+    fn payload_carries_the_recorded_protocol_and_transfer_continuation() {
+        let request = TranscriptRequest::validated(&json!({
+            "deviceId": "app-record-274348",
+            "taskId": "01a21264",
+            "threadId": "01a21264",
+            "workspacePath": "/Users/example/workspace/sample-project",
+            "limit": 5,
+            "transcriptProtocolVersion": 2,
+            "transcriptTransfer": {
+                "snapshotId": "dc7576a3e54a88c26111e1c39d56446778cea700c2b5aac856d624785e1b7129",
+                "offset": 368640,
+            },
+        }))
+        .expect("valid request");
+        assert_eq!(request.transcript_protocol_version, Some(2));
+        let payload = transcript_payload(&request, &normalized_address(&request));
+        assert_eq!(
+            payload,
+            json!({
+                "deviceId": "app-record-274348",
+                "workspacePath": "/Users/example/workspace/sample-project",
+                "taskId": "01a21264",
+                "limit": 5,
+                "transcriptProtocolVersion": 2,
+                "transcriptTransfer": {
+                    "snapshotId": "dc7576a3e54a88c26111e1c39d56446778cea700c2b5aac856d624785e1b7129",
+                    "offset": 368640,
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn transfer_continuation_requires_protocol_two() {
+        assert!(
+            TranscriptRequest::validated(&json!({
+                "deviceId": "d",
+                "taskId": "t",
+                "transcriptTransfer": {"snapshotId": "a".repeat(64), "offset": 368640},
+            }))
+            .is_err()
+        );
+        assert!(
+            TranscriptRequest::validated(&json!({
+                "deviceId": "d",
+                "taskId": "t",
+                "transcriptProtocolVersion": 2,
+                "transcriptTransfer": {"snapshotId": "a".repeat(64), "offset": 1},
+            }))
+            .is_err()
         );
     }
 }

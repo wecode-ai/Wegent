@@ -25,11 +25,11 @@ const context = (action, label = '') => ({
   workflow: 'Wework E2E', event_name: 'pull_request', run_id: 1, ref: 'refs/pull/1/merge',
   event: { action, label: { name: label }, pull_request: { number: 1 } },
 })
-const evaluate = (expression, github) => runInNewContext(expression, {
-  github, always: () => true, cancelled: () => false,
+const evaluate = (expression, github, inputs = {}) => runInNewContext(expression, {
+  github, inputs, always: () => true, cancelled: () => false,
 })
-const group = github => desktop.concurrency.group.replace(/\$\{\{(.*?)\}\}/g,
-  (_, expression) => String(evaluate(expression, github)))
+const group = (github, inputs) => desktop.concurrency.group.replace(/\$\{\{(.*?)\}\}/g,
+  (_, expression) => String(evaluate(expression, github, inputs)))
 
 test('ci:all supersedes ordinary work for the same PR; unrelated labels cannot cancel it', () => {
   assert.equal(group(context('synchronize')), group(context('labeled', 'ci:all')))
@@ -38,6 +38,13 @@ test('ci:all supersedes ordinary work for the same PR; unrelated labels cannot c
   another.event.pull_request.number = 2
   assert.notEqual(group(context('synchronize')), group(another))
   assert.equal(desktop.concurrency['cancel-in-progress'], true)
+})
+
+test('macOS native catalog dispatches do not cancel a full desktop dispatch', () => {
+  const github = { ...context(), event_name: 'workflow_dispatch', ref: 'refs/heads/main' }
+  const full = group(github, { macos_codex_native_catalog_only: false })
+  const catalogOnly = group(github, { macos_codex_native_catalog_only: true })
+  assert.notEqual(full, catalogOnly)
 })
 
 test('unrelated labels execute neither desktop builds nor a replacement success summary', () => {
@@ -56,6 +63,9 @@ test('renderer performance runs for affected inputs and explicit full regression
   const outputPath = workflowOutput(t)
   for (const [path, forceAll, expected] of [
     ['.github/workflows/wework-e2e.yml', false, false],
+    ['.github/actions/build-wework-macos-e2e/action.yml', false, true],
+    ['wework/src/components/chat/ChatInput.test.tsx', false, false],
+    ['wework/electron/src/host/tray-icon.test.ts', false, false],
     ['wework/src/components/chat/ChatMessage.tsx', false, true],
     ['wework/scripts/profile-renderer.mjs', false, true],
     ['wework/src/desktop/localExecutor.ts', false, true],
@@ -83,6 +93,55 @@ test('renderer performance runs for affected inputs and explicit full regression
     })
     assert.equal(readFileSync(output, 'utf8').split('\n').includes('renderer_profile=true'), expected, path)
   }
+})
+
+test('a mixed PR keeps feature, catalog and permission checks across modules', t => {
+  const outputPath = workflowOutput(t)
+  const paths = [
+    'executor/src/agents/codex.rs',
+    'backend-rs/be-server/src/startup/routes.rs',
+    'wework/src/features/todo/TaskActivityView.tsx',
+    'wework/src/features/cloud-connection/CloudConnectionProvider.tsx',
+    'wework/e2e/desktop/modules/task-flow-main.mjs',
+    'frontend/src/app/page.tsx',
+  ]
+  const classify = (event, forceAll = false) => {
+    const output = outputPath(event + forceAll)
+    execFileSync('bash', ['-e', '-c',
+      'git() { printf "%s\\n" "$CHANGED_PATHS"; }\n' + desktop.jobs.changes.steps.find(step => step.id === 'classify').run,
+    ], {
+      cwd: new URL('../../', import.meta.url),
+      env: {
+        ...process.env, BASE_SHA: 'base', HEAD_SHA: 'head', CHANGED_PATHS: paths.join('\n'),
+        FORCE_ALL: String(forceAll), GITHUB_EVENT_NAME: event, GITHUB_OUTPUT: output,
+      },
+    })
+    const lines = readFileSync(output, 'utf8').split('\n')
+    if (event === 'pull_request' && !forceAll) assert(lines.includes('executor=true'))
+    const checkpoints = new Set()
+    for (const line of lines) {
+      const match = line.match(/^wework_desktop_(core|cloud)_e2e_matrix=(.*)$/)
+      if (!match) continue
+      for (const row of JSON.parse(match[2]).include) {
+        for (const name of row.segments.split(',')) checkpoints.add(match[1] + ':' + name)
+      }
+    }
+    return checkpoints
+  }
+  const pr = classify('pull_request')
+  for (const checkpoint of [
+    'core:dots-closed-loops', 'core:project-space-tool-discovery', 'core:security-boundaries',
+    'core:project-member-overrides', 'core:subagent-command-approval', 'core:subagent-mcp-approval',
+    'core:permission-modes', 'cloud:permission-modes', 'cloud:cloud-http-authorization',
+    'cloud:stand-in-permissions', 'cloud:plugin-account-auth-oauth', 'cloud:cloud-project-creation',
+    'core:collaboration-issue-assignment-activity', 'cloud:stand-in-connections',
+    'core:goal-lifecycle', 'core:workspace-attachments', 'cloud:workspace-attachments',
+  ]) assert(pr.has(checkpoint), checkpoint)
+  const all = classify('pull_request', true)
+  assert.deepEqual(classify('merge_group'), all)
+  assert(pr.size < all.size)
+  assert(!pr.has('cloud:plugin-uninstall-reinstall-race'))
+  for (const name of pr) assert(all.has(name), name)
 })
 
 test('obsolete main warmups cancel and branch dispatches cannot populate shared caches', () => {

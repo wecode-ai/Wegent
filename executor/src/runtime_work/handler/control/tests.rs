@@ -94,12 +94,12 @@ pub(super) fn seed(handler: &RuntimeWorkRpcHandler, task: &str) -> RuntimeTaskLi
 }
 
 pub(super) fn context(task: &str) -> ControlContext {
+    context_for_device("control-test-device", task)
+}
+
+pub(super) fn context_for_device(device: &str, task: &str) -> ControlContext {
     let mut request = ExecutionRequest::default();
-    crate::runtime_work::api_context::inject_current_session(
-        &mut request,
-        "control-test-device",
-        task,
-    );
+    crate::runtime_work::api_context::inject_current_session(&mut request, device, task);
     ControlContext::from_request(&request).unwrap()
 }
 
@@ -143,6 +143,7 @@ fn control_context_preserves_personal_authority_and_denies_all_dispatch_aliases(
         "stand_in_coordinator",
         "stand_in_task",
         "project_coordinator",
+        "project_automation",
     ] {
         let mut restricted = original.clone();
         restricted
@@ -457,6 +458,7 @@ fn local_creation_binds_project_or_issue_and_preserves_personal_scope() {
             let _native: Vec<_> = [
                 "CODEX_HOME",
                 "WEGENT_CODEX_HOME",
+                "WEGENT_CLAUDE_HOME",
                 "WEGENT_WORKBENCH_HOME",
                 "WEGENT_CAPABILITIES_HOME",
                 "CODEX_SQLITE_HOME",
@@ -464,7 +466,14 @@ fn local_creation_binds_project_or_issue_and_preserves_personal_scope() {
             .into_iter()
             .map(|key| EnvGuard::set(key, root.path().join(key).to_str().unwrap()))
             .collect();
-            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            // Parallel handlers can inherit the process-wide Home. Keep both stores on
+            // the same private database so Issue bindings still observe runtime writes.
+            let database = root.path().join("control.sqlite");
+            handler.store = RuntimeWorkStore::open_device(
+                root.path().join("control-runtime.json"), &database, true,
+            );
+            handler.task_store_path = Arc::new(database);
             let mut caller = seed(&handler, "caller");
             caller.runtime_handle["origin"] = json!({"type":"board_task","cloudProjectId":"old-project","loopItemId":"old-issue","projectStore":"local"});
             caller.runtime_handle["executionRequest"]["origin"] = caller.runtime_handle["origin"].clone();
@@ -1030,8 +1039,7 @@ async fn local_control_inherits_only_its_persisted_cloud_account() {
         .is_none());
 
     handler.store.update_task("caller", |link| {
-        link.runtime_handle["personalRuntimeControlScope"] =
-            json!({"controlUserId":7,"controlBackendUrl":"https://first.example"});
+        link.runtime_handle["personalRuntimeControlScope"] = json!({"controlUserId":7});
     });
     handler.store = RuntimeWorkStore::new(path);
     assert!(handler
@@ -1039,7 +1047,18 @@ async fn local_control_inherits_only_its_persisted_cloud_account() {
         .await
         .unwrap()
         .is_some());
+    // The same account through another HTTP entry point keeps its saved scope.
     *handler.backend_connection.lock().unwrap() = Some(connection("https://second.example"));
+    assert!(handler
+        .trusted_control_account_scope(&caller)
+        .await
+        .unwrap()
+        .is_some());
+    // A different authenticated account never inherits the saved scope.
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        authenticated_user_id: Some(8),
+        ..connection("https://second.example")
+    });
     assert!(handler
         .trusted_control_account_scope(&caller)
         .await
@@ -1079,8 +1098,7 @@ async fn desktop_control_uses_the_verified_session_for_its_bound_root() {
     handler.store.update_task("caller", |link| {
         link.runtime_handle["executionRequest"]["user_id"] = json!(7);
         link.runtime_handle["personalRuntimeControl"] = json!(true);
-        link.runtime_handle["personalRuntimeControlScope"] =
-            json!({"controlUserId":7,"controlBackendUrl":backend_url});
+        link.runtime_handle["personalRuntimeControlScope"] = json!({"controlUserId":7});
     });
     let validated = handler
         .control_account_connection(&caller)

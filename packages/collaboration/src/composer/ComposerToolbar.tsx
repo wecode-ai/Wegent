@@ -16,13 +16,19 @@ import {
 } from './ComposerSendButton'
 import { ComposerModePill, GoalDraftPill } from './GoalDraftPill'
 
-import type { ModelSelectorCloseReason, ParallelModelSelection } from '../controls/model-selector-types'
+import type {
+  ModelSelectorCloseReason,
+  ParallelModelSelection,
+} from '../controls/model-selector-types'
 
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
+  restrictedRuntimePermissionModes,
+  runtimeCommandApprovalAiHelp,
   runtimeCommandApprovalMode,
   runtimePermissionMode,
+  supportedRuntimeCommandApprovals,
 } from '@wegent/chat-core/runtime-permission'
 import {
   PermissionModeSelector,
@@ -33,8 +39,11 @@ import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 export interface ComposerToolbarProps {
   translate: CollaborationTranslate
   hideFeatureActions?: boolean
+  showActionHints?: boolean
+  showPermissionSummary?: boolean
   renderFeatureMenus?: (compact: boolean, permissionSelector: ReactNode) => ReactNode
   renderTrailingActions?: (compact: boolean) => ReactNode
+  statusActions?: ReactNode
   contextUsageIndicator?: ReactNode
   workspaceMenu?: ReactNode
   renderModelSelector: (
@@ -86,12 +95,16 @@ export interface ComposerToolbarProps {
 }
 
 const COMPACT_TOOLBAR_WIDTH = 475
+const LOW_PRIORITY_STATUS_ACTIONS_HIDE_WIDTH = 640
 
 export function ComposerToolbar({
   translate: t,
   renderFeatureMenus,
   renderTrailingActions,
+  statusActions,
   hideFeatureActions = false,
+  showActionHints = false,
+  showPermissionSummary = showActionHints,
   contextUsageIndicator,
   workspaceMenu,
   renderModelSelector,
@@ -139,6 +152,7 @@ export function ComposerToolbar({
 }: ComposerToolbarProps) {
   const toolbarRef = useRef<HTMLDivElement>(null)
   const [compact, setCompact] = useState(false)
+  const [hideLowPriorityStatusActions, setHideLowPriorityStatusActions] = useState(false)
   const modelChangePending = Boolean(
     activeModel &&
     (!selectedModel ||
@@ -161,16 +175,23 @@ export function ComposerToolbar({
   useLayoutEffect(() => {
     const toolbar = toolbarRef.current
     if (!toolbar || typeof ResizeObserver === 'undefined') return
-    const updateCompact = (width: number) => setCompact(width < COMPACT_TOOLBAR_WIDTH)
-    updateCompact(toolbar.getBoundingClientRect().width)
+    const updateLayout = (width: number) => {
+      setCompact(width < COMPACT_TOOLBAR_WIDTH)
+      setHideLowPriorityStatusActions(width < LOW_PRIORITY_STATUS_ACTIONS_HIDE_WIDTH)
+    }
+    updateLayout(toolbar.getBoundingClientRect().width)
     const observer = new ResizeObserver(entries => {
       const entry = entries[0]
-      if (entry) updateCompact(entry.contentRect.width)
+      if (entry) updateLayout(entry.contentRect.width)
     })
     observer.observe(toolbar)
     return () => observer.disconnect()
   }, [])
 
+  const permissionModel = selectedModel ?? activeModel
+  const supportedPermissionModes = restrictedRuntimePermissionModes(permissionModel)
+  const commandApprovals = supportedRuntimeCommandApprovals(permissionModel)
+  const aiCommandApprovalHelp = runtimeCommandApprovalAiHelp(permissionModel, t)
   const selectedPermissionControls: ComposerPermissionControls | null =
     permissionControls === undefined
       ? {
@@ -195,9 +216,18 @@ export function ComposerToolbar({
     showExecutionTools && selectedPermissionControls ? (
       <PermissionModeSelector
         translate={t}
-        iconOnly
+        iconOnly={!showPermissionSummary}
+        showSummary={showPermissionSummary}
         density="dense"
         {...selectedPermissionControls}
+        supportedModes={supportedPermissionModes ?? selectedPermissionControls.supportedModes}
+        supportedCommandApprovals={commandApprovals}
+        aiCommandApprovalHelp={aiCommandApprovalHelp}
+        onCommandApprovalChange={
+          commandApprovals?.length === 0
+            ? undefined
+            : selectedPermissionControls.onCommandApprovalChange
+        }
         disabled={disabled || selectedPermissionControls.disabled}
       />
     ) : null
@@ -206,7 +236,11 @@ export function ComposerToolbar({
     <div
       ref={toolbarRef}
       data-testid="composer-toolbar"
+      data-action-hints={showActionHints || undefined}
       data-compact={compact ? 'true' : 'false'}
+      data-low-priority-status-actions={
+        hideLowPriorityStatusActions ? 'hidden' : 'visible'
+      }
       className={cn(
         'mt-auto flex min-h-7 min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 pt-1 max-md:min-h-11 max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11',
         className
@@ -219,6 +253,7 @@ export function ComposerToolbar({
         {!hideFeatureActions && (
           <AddContextMenu
             translate={t}
+            showCommandHints={showActionHints}
             disabled={disabled}
             onFileSelect={onFileSelect}
             onDraw={showAttachmentActions ? onDraw : undefined}
@@ -263,6 +298,7 @@ export function ComposerToolbar({
         data-composer-toolbar-group="actions"
         className="ml-auto flex min-w-40 flex-1 items-center justify-end gap-1.5"
       >
+        {showExecutionTools && !hideLowPriorityStatusActions ? statusActions : null}
         {showExecutionTools ? contextUsageIndicator : null}
         {showModelSelector
           ? (modelSelectorOverride ??
@@ -308,7 +344,7 @@ export function ComposerToolbar({
                 <span className="h-3.5 w-3.5 rounded-sm bg-current" aria-hidden="true" />
               </ControlButton>
             </Tooltip>
-          ) : isStreaming && canSend ? (
+          ) : isStreaming && canSend && followUpBehavior !== 'send-only' ? (
             <ComposerSendGroup>
               <ComposerSendButton
                 label={primaryBusyLabel}

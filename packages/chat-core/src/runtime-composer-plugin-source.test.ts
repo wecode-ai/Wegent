@@ -77,6 +77,34 @@ describe('runtime composer plugin source', () => {
     })
   })
 
+  it('limits the Wework inventory to plugins registered in the selected runtime', () => {
+    const value = snapshot()
+    value.marketplaces = []
+    value.store.plugins = [
+      {
+        name: 'pdf',
+        packageId: 'pdf-1',
+        marketplace: 'wegent',
+        pluginPath: '/store/pdf',
+        enabled: true,
+      },
+      {
+        name: 'another',
+        packageId: 'another-1',
+        marketplace: 'wegent',
+        pluginPath: '/store/another',
+        enabled: true,
+      },
+    ]
+    value.runtime = 'claude_code'
+    value.runtimePluginIds = ['pdf@wegent']
+    expect(
+      composerAppsFromRuntimeSnapshot(value, address.deviceId, translate).map(app => app.id)
+    ).toEqual(['plugin:pdf'])
+    value.runtime = 'acp'
+    expect(composerAppsFromRuntimeSnapshot(value, address.deviceId, translate)).toEqual([])
+  })
+
   it('coalesces menu readers, addresses the task and refreshes after settlement', async () => {
     const read = vi.fn().mockResolvedValue(snapshot())
     const resolveAsset = vi.fn().mockResolvedValue('data:image/svg+xml;base64,PHN2Zy8+')
@@ -118,6 +146,26 @@ describe('runtime composer plugin source', () => {
     await expect(source.listApps()).rejects.toThrow('image offline')
     expect(await source.listApps()).toHaveLength(1)
     expect(read).toHaveBeenCalledTimes(3)
+  })
+
+  it('offers retry for an unavailable installed inventory without hiding known plugins or skills', async () => {
+    const incomplete = decodeRuntimeComposerSnapshot(address, {
+      ...wire,
+      skills: [{ skills: [{ name: 'review', path: '/skills/review/SKILL.md' }] }],
+      partial: true,
+      unavailableSources: ['codex-marketplaces'],
+    })
+    const available = { ...snapshot(), unavailableSources: incomplete.unavailableSources }
+    const read = vi.fn().mockResolvedValueOnce(incomplete).mockResolvedValue(available)
+    const source = createRuntimeComposerPluginSource(read, address, translate, async path => path)
+
+    const failedApps = expect(source.listApps()).rejects.toThrow(
+      'Could not read the installed Codex plugins'
+    )
+    await expect(source.listSkills()).resolves.toEqual(incomplete.skills)
+    await failedApps
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(await source.listApps()).toHaveLength(1)
   })
 
   it('exposes the installed package for chat authorization without enabling the inaccessible app', () => {

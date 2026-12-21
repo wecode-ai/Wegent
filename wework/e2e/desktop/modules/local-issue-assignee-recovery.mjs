@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 
+import { selectNativeRunner } from './local-template-runner.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { selectWorkspaceIssueAgent, waitForValue } from './workspace-agent-setup.mjs'
 
@@ -21,7 +22,8 @@ export async function verifyLocalIssueAssigneeRecovery(
       display_name: title,
       namespace: source.namespace,
       runtime: source.runtime,
-      execution_policy: { mode: 'user_select' },
+      // An explicit pool requires a model choice even when the local device has a default.
+      execution_policy: { mode: 'project_pool' },
       model_policy: { mode: 'user_select' },
       system_prompt: marker,
       execution_environment: source.execution_environment,
@@ -69,11 +71,11 @@ export async function verifyLocalIssueAssigneeRecovery(
   )
   const binding = createdBindings[0]
   assert.equal(binding.id, resource.id, 'The project binding must reference the workspace Team')
-  assert.deepEqual(binding.execution_policy, { mode: 'user_select' })
+  assert.deepEqual(binding.execution_policy, { mode: 'project_pool' })
   assert.deepEqual(binding.model_policy, { mode: 'user_select' })
   await control.command('click', '[data-testid="runner-selection-cancel"]')
   await control.command('waitFor', scoped('[data-testid="cloud-todo-save-error"]'), {
-    text: '已取消执行配置选择',
+    text: create ? '任务已创建，已取消指派。重新提交可继续指派同一任务。' : '已取消执行配置选择',
     timeoutMs,
   })
   const issue = (await rpc('todos.list', { project_id: project.id })).find(
@@ -95,20 +97,22 @@ export async function verifyLocalIssueAssigneeRecovery(
     'Failed assignment lost the resource selection needed for retry'
   )
 
-  // Fixed devices can supply their default model without opening a dialog.
-  // Repair the workspace Team once. The project binding resolves its current policies.
+  // Retry the existing binding with a native model choice on create and a fixed runner on edit.
+  const policy = create
+    ? { execution_policy: { mode: 'user_select' }, model_policy: { mode: 'user_select' } }
+    : { execution_policy: source.execution_policy, model_policy: source.model_policy }
   const configured = await rpc('chat_agents.update', {
     project_id: resource.project_id,
     agent_id: resource.id,
     agent: {
       version: resource.version,
-      execution_policy: source.execution_policy,
-      model_policy: source.model_policy,
+      ...policy,
     },
   })
-  assert.deepEqual(configured.execution_policy, source.execution_policy)
-  assert.deepEqual(configured.model_policy, source.model_policy)
+  assert.deepEqual(configured.execution_policy, policy.execution_policy)
+  assert.deepEqual(configured.model_policy, policy.model_policy)
   await control.command('clickWhenEnabled', save)
+  if (create) await selectNativeRunner(control, timeoutMs)
   await control.command('waitFor', save, { visible: false, timeoutMs })
   await control.command('waitFor', scoped('[data-testid="cloud-task-activity-list"]'), {
     text: completion,

@@ -15,32 +15,9 @@
 //! `latest_for_item` statement.
 use serde::Serialize;
 use serde_json::{Map, Value, json};
+use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 use crate::loop_tasks::loop_repository::EXECUTION_COLUMNS;
-
-/// The bare `loop_items` entity column list SQLAlchemy renders for
-/// `Session.get(ProjectChatAgent, id)`: every mapped column, no labels, no
-/// `LIMIT`. Matches the recorded exchange byte-for-byte.
-const CHAT_AGENT_ENTITY_COLUMNS: &str = "loop_items.id, loop_items.resource_type, \
-     loop_items.project_space, loop_items.cloud_project_id, loop_items.parent_id, \
-     loop_items.loop_item_id, loop_items.delivery_id, loop_items.public_id, \
-     loop_items.project_key, loop_items.name, loop_items.title, loop_items.description, \
-     loop_items.storage_prefix, loop_items.sequence_number, \
-     loop_items.next_item_number, loop_items.created_by_user_id, \
-     loop_items.updated_by_user_id, loop_items.assignee_user_id, loop_items.user_id, \
-     loop_items.added_by_user_id, loop_items.source, loop_items.status, \
-     loop_items.priority, loop_items.due_at, loop_items.sort_order, \
-     loop_items.current_delivery_id, loop_items.local_project_id, loop_items.device_id, \
-     loop_items.is_default, loop_items.task_user_id, loop_items.assignee_agent_id, \
-     loop_items.assignee_team_id, loop_items.task_id, loop_items.task_title, \
-     loop_items.backend_task_id, loop_items.linked_by_user_id, loop_items.linked_at, \
-     loop_items.unlinked_at, loop_items.path, loop_items.kind, loop_items.display_name, \
-     loop_items.relative_path, loop_items.object_key, loop_items.content_type, \
-     loop_items.size_bytes, loop_items.sha256, loop_items.source_task_binding_id, \
-     loop_items.source_task_snapshot, loop_items.markdown_object_key, \
-     loop_items.chat_object_key, loop_items.manifest_object_key, loop_items.metadata, \
-     loop_items.version, loop_items.created_at, loop_items.updated_at, \
-     loop_items.completed_at, loop_items.delivered_at, loop_items.deleted_at";
 
 /// One `loop_item_executions` row projected by `_with_execution_state`.
 /// The column set mirrors the source's full-entity `latest_for_item`
@@ -99,11 +76,15 @@ pub(super) struct ExecutionRow {
 }
 
 /// One `ProjectChatAgent` row for the assignee-name and AI-state
-/// projections: the columns the source reads from the ORM entity.
+/// projections: the columns the source reads from the ORM entity. The
+/// `Session.get` rendering labels every mapped column `loop_items_<column>`.
 #[derive(Debug, brz_mysql::FromMysqlRow)]
 pub(super) struct AgentEntityRow {
+    #[mysql(rename = "loop_items_name")]
     name: Option<String>,
+    #[mysql(rename = "loop_items_title")]
     title: Option<String>,
+    #[mysql(rename = "loop_items_created_by_user_id")]
     pub(super) created_by_user_id: Option<i32>,
 }
 
@@ -123,34 +104,39 @@ impl ExecutionRow {
     /// task regardless of terminal state. SQLAlchemy renders the labeled
     /// full-entity projection with the string `loop_item_id` inlined as a
     /// quoted literal in a COM_QUERY.
-    pub(super) async fn latest_for_item<M: brz_mysql::Mysql>(
-        mysql: &M,
+    pub(super) async fn latest_for_item(
+        mysql: &mut impl MysqlQuery,
         item_id: &str,
     ) -> Result<Option<Self>, brz_mysql::MysqlError> {
+        let columns = { EXECUTION_COLUMNS.to_owned() };
         mysql
             .fetch_optional(
                 &format!(
-                    "SELECT {EXECUTION_COLUMNS} \nFROM loop_item_executions \n\
-                     WHERE loop_item_executions.loop_item_id = '{item_id}' \
-                     ORDER BY loop_item_executions.id DESC \n LIMIT 1"
+                    "SELECT {columns} \nFROM loop_item_executions \n\
+                     WHERE loop_item_executions.loop_item_id = {} \
+                     ORDER BY loop_item_executions.id DESC \n LIMIT 1",
+                    wegent_backend_persistence::sql_support::quote_sql_literal(item_id)
                 ),
                 (),
             )
             .await
     }
 
-    /// `db.get(ProjectChatAgent, agent_id)`: the `Session.get` rendering —
-    /// bare entity columns, no `LIMIT`, id inlined as a quoted literal.
-    pub(super) async fn chat_agent<M: brz_mysql::Mysql>(
-        mysql: &M,
+    /// `db.get(ProjectChatAgent, agent_id)`: the `Session.get` rendering — the
+    /// labeled `loop_items_<column>` entity projection, no `LIMIT`, id inlined
+    /// as a quoted literal.
+    pub(super) async fn chat_agent(
+        mysql: &mut impl MysqlQuery,
         agent_id: &str,
     ) -> Result<Option<AgentEntityRow>, brz_mysql::MysqlError> {
         mysql
             .fetch_optional(
                 &format!(
-                    "SELECT {CHAT_AGENT_ENTITY_COLUMNS} \nFROM loop_items \n\
-                     WHERE loop_items.id = '{agent_id}' \
-                     AND loop_items.resource_type IN ('chat_agent')"
+                    "SELECT {} \nFROM loop_items \n\
+                     WHERE loop_items.id = {} \
+                     AND loop_items.resource_type IN ('chat_agent')",
+                    crate::cloud_projects::LOOP_ITEMS_COLUMNS,
+                    wegent_backend_persistence::sql_support::quote_sql_literal(agent_id),
                 ),
                 (),
             )
@@ -287,8 +273,8 @@ pub(super) fn execution_display_state(execution: &ExecutionRow) -> String {
 /// project the authoritative execution attempt onto the task AI metadata.
 /// Returns `None` for a run awaiting approval. The base view never carries a
 /// cached AI state, so `existing` starts empty on this read path.
-pub(super) async fn execution_ai_state<M: brz_mysql::Mysql>(
-    mysql: &M,
+pub(super) async fn execution_ai_state(
+    mysql: &mut impl MysqlQuery,
     execution: &ExecutionRow,
 ) -> Result<Option<Value>, brz_mysql::MysqlError> {
     if execution.status.as_deref() == Some("pending_approval") {
@@ -380,8 +366,8 @@ pub(super) async fn execution_ai_state<M: brz_mysql::Mysql>(
 }
 
 /// `db.get(Kind, id)`: the team's `name` when the row exists.
-pub(super) async fn kind_name<M: brz_mysql::Mysql>(
-    mysql: &M,
+pub(super) async fn kind_name(
+    mysql: &mut impl MysqlQuery,
     team_id: i64,
 ) -> Result<Option<String>, brz_mysql::MysqlError> {
     #[derive(Debug, brz_mysql::FromMysqlRow)]

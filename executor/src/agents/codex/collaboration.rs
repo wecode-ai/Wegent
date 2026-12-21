@@ -39,24 +39,40 @@ pub(super) fn thread_config(request: &ExecutionRequest) -> Map<String, Value> {
             json!(false),
         );
     }
-    if issue_origin(request).is_none() || codex_single_mode(request) {
+    let issue = issue_origin(request).is_some();
+    let stand_in = request
+        .extra
+        .get("origin")
+        .is_some_and(crate::runtime_work::is_stand_in_origin);
+    if !(issue || stand_in) || codex_single_mode(request) {
         return config;
     }
     let policy = concat!(
-        "In this Wework collaboration Issue, the primary agent delegates substantial ",
+        "In this Wework execution, the primary agent delegates substantial ",
         "assigned work to native subagents without requiring the user to request delegation. ",
         "Discover collaboration tools through Code Mode, pass the complete requirements ",
-        "and authorization limits, review the worker's evidence, and return a concise result. ",
+        "and authorization limits. When a worker's result is required to complete the assignment, ",
+        "keep the current turn open and call the native wait_agent tool after independent work is done. ",
+        "Choose a wait duration suited to the delegated work. A timeout or unrelated message does not resolve ",
+        "the dependency. Read the completion message and verify the evidence before completing the required ",
+        "follow-up actions under the original authorization. Acknowledge progress without finalizing the task ",
+        "while required work is pending. On a native subagent completion continuation, reconcile the already ",
+        "completed steps and finish the remaining work without duplicating external actions. ",
         "Answer simple questions directly. Keep routine execution progress internal by default; ",
-        "normally publish only a brief useful acknowledgment, verified results, material blockers or required questions. ",
+        "normally report only a brief useful acknowledgment, verified results, material blockers or required questions. ",
         "Honor explicit user requests for progress updates. ",
         "If you are a delegated subagent, perform your bounded assignment and return evidence ",
-        "to the parent without publishing Issue comments or recursively delegating by default. ",
+        "to the parent without publishing on its behalf or recursively delegating by default. ",
         "Child agents share the workspace; preserve shared edits and verify the combined outcome. ",
         "Use inherited model and reasoning settings unless explicitly instructed otherwise. ",
         "Delegation never expands native permissions or bypasses approvals."
     );
     // Native resolves root, mode and spawn-tool guidance independently.
+    let policy = if issue {
+        format!("{policy} Complete any required Issue writeback or reassignment when authorized.")
+    } else {
+        policy.to_owned()
+    };
     config.extend(
         [
             "root_agent_usage_hint_text",
@@ -64,7 +80,7 @@ pub(super) fn thread_config(request: &ExecutionRequest) -> Map<String, Value> {
             "usage_hint_text",
         ]
         .into_iter()
-        .map(|key| (format!("features.multi_agent_v2.{key}"), json!(policy))),
+        .map(|key| (format!("features.multi_agent_v2.{key}"), json!(&policy))),
     );
     config.insert("agents.enabled".into(), json!(true));
     config.insert("features.multi_agent_v2".into(), json!(true));

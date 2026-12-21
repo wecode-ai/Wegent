@@ -87,6 +87,7 @@ export function browserOcclusionReducer(
 }
 export interface WorkspaceBrowserPanelProps {
   active: boolean
+  expanded?: boolean
   hideToolbar?: boolean
   label?: string
   transferFromLabel?: string
@@ -278,6 +279,7 @@ export interface BrowserSessionState {
   invalidTlsCertificate: EmbeddedBrowserInvalidTlsCertificateEvent | null
   zoomPercent: number
   findOpen: boolean
+  findFocusRequest: number
   findQuery: string
   findResult: BrowserFindState | null
   findUnavailable: boolean
@@ -322,6 +324,7 @@ export interface BrowserSessionRuntime {
   viewportObserver: BrowserViewportObserver | null
   findRequestSequence: number
   findPageUrl: string | null
+  findFocusOwned: boolean
   deviceResizeState: {
     pointerId: number
     edge: BrowserDeviceResizeEdge
@@ -340,6 +343,7 @@ export interface BrowserSessionOptions extends WorkspaceBrowserPanelProps {
   geometry: GeometrySnapshot | null
 }
 export interface BrowserSessionDom {
+  readonly panel: HTMLDivElement | null
   readonly host: HTMLDivElement | null
   readonly addressInput: HTMLInputElement | null
 }
@@ -367,6 +371,7 @@ export interface BrowserSessionModel {
   hasQueuedTweaks: boolean
   originalViewEnabled: boolean
   canUsePageFind: boolean
+  scheduleReconciliation: () => void
   set: <K extends keyof BrowserSessionState>(
     key: K,
     value: BrowserSessionState[K] | ((current: BrowserSessionState[K]) => BrowserSessionState[K])
@@ -415,6 +420,7 @@ export function createBrowserSessionInitial(options: BrowserSessionOptions) {
     invalidTlsCertificate: null,
     zoomPercent: BROWSER_ZOOM_DEFAULT_PERCENT,
     findOpen: false,
+    findFocusRequest: 0,
     findQuery: '',
     findResult: null,
     findUnavailable: false,
@@ -448,6 +454,7 @@ export function createBrowserSessionInitial(options: BrowserSessionOptions) {
     viewportObserver: null,
     findRequestSequence: 0,
     findPageUrl: null,
+    findFocusOwned: false,
     deviceResizeState: null,
   }
   return { state, runtime }

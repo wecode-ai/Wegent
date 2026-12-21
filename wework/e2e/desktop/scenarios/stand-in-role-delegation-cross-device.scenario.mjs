@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createCloudTeamMemberStory } from '../modules/cloud-team-member-devices.mjs'
+import { createLegacyCloudResultStory } from '../modules/stand-in-legacy-cloud-result.mjs'
 import { openStandInManualCreate } from '../modules/stand-in-profile-navigation.mjs'
 import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -71,6 +72,7 @@ export function createDesktopScenario({
   workbenchReadyTimeoutMs,
 }) {
   const cloudTeam = createCloudTeamMemberStory()
+  const legacyCloudResult = createLegacyCloudResultStory()
   const reciprocal = createReciprocalDelegation(RESULT, FINAL)
   let localDeviceId
   const localFollowup = standInTaskFollowup({
@@ -87,7 +89,8 @@ export function createDesktopScenario({
   const remoteFollowup = standInTaskFollowup({
     name: 'remote',
     deviceId: () => CLOUD_DEVICE_ID,
-    first: '在云机器上执行 pwd，告诉我工作目录。',
+    discoverCloudDevice: true,
+    first: '找一台云设备，在那台设备创建任务执行 pwd，告诉我工作目录。',
     next: '再帮我执行下 ls。',
     matchDelivery: (latest, taskId) =>
       latest.includes('An assistant task on the selected device has finished.') &&
@@ -135,6 +138,7 @@ export function createDesktopScenario({
       recovery.release()
       releaseTeamSlot.resolve()
       reciprocal.release()
+      legacyCloudResult.release()
     },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname)) {
@@ -157,6 +161,11 @@ export function createDesktopScenario({
       const cloudTeamEvents = cloudTeam.model(body, latest)
       if (cloudTeamEvents) {
         reply(response, cloudTeamEvents)
+        return true
+      }
+      const legacyCloudEvents = await legacyCloudResult.handleModel(request, body, latest)
+      if (legacyCloudEvents) {
+        if (!response.destroyed) reply(response, legacyCloudEvents)
         return true
       }
       for (const [index, work] of TEAM_RESTART_WORK.entries()) {
@@ -260,8 +269,29 @@ export function createDesktopScenario({
           JSON.stringify(input).includes(dirname(cloud.remoteCodexHome)),
           'The role must execute in the configured cloud Executor home'
         )
-        if (reciprocal.isInitialRequest(body)) workerTurns++
+        const modelListCall = 'remote-specialist-list-models'
+        if (
+          reciprocal.isInitialRequest(body) &&
+          !input.some(item => item.call_id?.startsWith(modelListCall))
+        ) {
+          workerTurns++
+        }
         await work.promise
+        if (!requestContainsToolOutput(body, modelListCall)) {
+          reply(
+            response,
+            mcpToolRequestEvents(body, {
+              toolName: 'list_models',
+              directToolName: 'mcp__wework_stand_in__list_models',
+              argumentsValue: {},
+              toolCallId: modelListCall,
+              searchCallId: `${modelListCall}-search`,
+            }).events
+          )
+          return true
+        }
+        const catalog = JSON.parse(readMcpToolOutput(body, modelListCall))
+        assert.ok(catalog.cloud_models.some(model => model.source === 'cloud'))
         reply(response, reciprocal.delegate(body))
         return true
       }
@@ -421,6 +451,14 @@ export function createDesktopScenario({
       const { teams } = await rpc('runtime.stand_in.personal.get', { userId })
       const sourceTeam = teams.find(team => team.name === TEAM_NAME)
       assert.equal(sourceTeam.memberRoutes[roleId].executionDeviceId, CLOUD_DEVICE_ID)
+      const openTeamConversation = async () => {
+        await click('stand-in-teams-open')
+        await click(`stand-in-team-open-${sourceTeam.id}`)
+        await control.command('waitFor', input + '[contenteditable="true"]', {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+      }
       const teamTaskId = `stand-in-team-chat-${userId}-${sourceTeam.id}-@primary`
       const readTeamBranches = () =>
         rpc('runtime.stand_in.role_task.branches', { userId, taskId: teamTaskId })
@@ -471,8 +509,7 @@ export function createDesktopScenario({
                 timeoutMs: uiTimeoutMs,
               })
               await captureScreenshot(control, '01-role-device-offline.png', ROOT)
-              await click('stand-in-teams-open')
-              await click(`stand-in-team-open-${sourceTeam.id}`)
+              await openTeamConversation()
               await control.command('fill', input, { value: TEAM_REQUEST })
               await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
               await control.command('waitFor', CHAT, {
@@ -530,8 +567,7 @@ export function createDesktopScenario({
       const previousPid = cloud.remoteExecutor.pid
       try {
         await cloud.updateRuntimeSettings({ max_concurrent_stand_in_tasks: 1 })
-        await click('stand-in-teams-open')
-        await click(`stand-in-team-open-${sourceTeam.id}`)
+        await openTeamConversation()
         for (const [index, work] of TEAM_RESTART_WORK.entries()) {
           await control.command('fill', input, { value: work.request })
           await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
@@ -601,9 +637,12 @@ export function createDesktopScenario({
         )
       } finally {
         releaseTeamSlot.resolve()
-        await cloud.updateRuntimeSettings({
-          max_concurrent_stand_in_tasks: previousSettings.max_concurrent_stand_in_tasks,
-        })
+        // A failed beforeSpawn leaves the isolated executor stopped. Preserve that failure.
+        if (cloud.remoteExecutor.exitCode === null && cloud.remoteExecutor.signalCode === null) {
+          await cloud.updateRuntimeSettings({
+            max_concurrent_stand_in_tasks: previousSettings.max_concurrent_stand_in_tasks,
+          })
+        }
       }
       await control.command('waitFor', row, {
         text: english ? 'Cancelled' : '已取消',
@@ -671,14 +710,18 @@ export function createDesktopScenario({
           }),
       }
       const localContinuation = await localFollowup.verify({ ...followupControls, rpc })
-      const remoteContinuation = await remoteFollowup.verify({ ...followupControls, rpc: remote })
+      const { taskPermissions } = await reciprocalVerification.accountGrant('@primary')
+      const remoteContinuation = await remoteFollowup.verify({
+        ...followupControls,
+        rpc: remote,
+        expectedTaskPermissions: taskPermissions ?? { permissionMode: 'read-only' },
+      })
       await writeFile(
         join(resultDir, 'stand-in-task-followup-evidence.json'),
         JSON.stringify({ local: localContinuation, remote: remoteContinuation }, null, 2)
       )
       assert.ok(!(await control.command('getText', CHAT)).includes(TEAM_RESULT))
-      await click('stand-in-teams-open')
-      await click(`stand-in-team-open-${sourceTeam.id}`)
+      await openTeamConversation()
       await control.command('waitFor', `${CHAT} ${testId('assistant-message-content')}`, {
         text: TEAM_RESULT,
         timeoutMs: modelResponseTimeoutMs,
@@ -718,6 +761,15 @@ export function createDesktopScenario({
           timeoutMs: modelResponseTimeoutMs,
         })
       )
+      await legacyCloudResult.verify({
+        cloud,
+        localRpc: rpc,
+        remote,
+        localDevice: original.executionDeviceId,
+        userId,
+        resultDir,
+        timeoutMs: modelResponseTimeoutMs,
+      })
     },
   }
 }

@@ -48,21 +48,35 @@ impl CodexAppServerClient {
         retain_registration: impl FnOnce(Option<ModelActionRegistration>) + Send,
     ) -> Result<String, String> {
         ensure_codex_mcp_endpoints().await?;
-        let launch = build_codex_launch_config_with_route_scope(
-            request,
-            &request.task_id,
-            gateway_credentials,
-        )?;
+        let launch = {
+            let _launch = crate::services::capability_activation::begin_execution().await;
+            let owner = self.for_request(request)?;
+            let _snapshot = owner.state.config_snapshot().await?;
+            build_codex_launch_config_with_route_scope(
+                request,
+                &request.task_id,
+                gateway_credentials,
+            )?
+        };
         let mut params = thread_resume_params(thread_id, request, &launch);
         params["excludeTurns"] = json!(true);
         if let Some(path) = thread_path {
             params["path"] = json!(path);
         }
         self.ensure_process_for_launch_config(&launch).await?;
+        let process_generation = self.current_process_generation().await;
         let gate = self.thread_lifecycle_gate(thread_id).await;
         let _admission = gate.lock().await;
         let configuration = mcp_reload::thread_context_configuration(&params);
-        self.reload_model_action_context(thread_id, &configuration)
+        let previous_task_identity = {
+            let state = self.state.lock().await;
+            state
+                .thread_context_configurations
+                .get(thread_id)
+                .map(mcp_reload::task_identity_configuration)
+        };
+        let thread_reloaded = self
+            .reload_model_action_context(thread_id, &configuration)
             .await?;
         // A cold resume can recover a Goal before the resume response arrives.
         bind_local_proxy_thread(&launch, thread_id)?;
@@ -73,17 +87,25 @@ impl CodexAppServerClient {
                     _control_context: launch.control_mcp_execution.clone(),
                 }),
         );
-        let response = self
-            .request_for_launch_config("thread/resume", params, &launch)
+        let (response, request_restarted) = self
+            .request_for_model_action_launch_config("thread/resume", params, &launch, None)
             .await?;
+        let process_restarted =
+            request_restarted || self.current_process_generation().await != process_generation;
         let resumed =
             thread_id_from_response("thread/resume", &response, launch.model_provider.as_deref())?;
         bind_local_proxy_thread(&launch, &resumed)?;
+        let next_configuration = mcp_reload::thread_context_configuration_after_resume(
+            previous_task_identity.as_ref(),
+            configuration,
+            thread_reloaded || process_restarted,
+        );
+        mcp_reload::log_thread_credential_record(&resumed, &next_configuration);
         self.state
             .lock()
             .await
             .thread_context_configurations
-            .insert(resumed.clone(), configuration);
+            .insert(resumed.clone(), next_configuration);
         log_executor_event(
             "codex model action thread resumed",
             &[
@@ -98,10 +120,14 @@ impl CodexAppServerClient {
         &self,
         thread_id: &str,
         configuration: &Map<String, Value>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let state = self.state.lock().await;
-        if state.thread_context_configurations.get(thread_id) == Some(configuration) {
-            return Ok(());
+        if !mcp_reload::thread_context_reload_required(
+            state.thread_context_configurations.get(thread_id),
+            configuration,
+            chrono::Utc::now().timestamp(),
+        ) {
+            return Ok(false);
         }
         // The caller owns one activity reference. Never unload another live action or turn.
         if state.active_threads.get(thread_id).copied().unwrap_or(0) > 1
@@ -111,16 +137,11 @@ impl CodexAppServerClient {
         }
         log_executor_event(
             "codex model action reloads thread configuration",
-            &[
-                ("thread_id", thread_id.to_owned()),
-                (
-                    "previous_configuration_known",
-                    state
-                        .thread_context_configurations
-                        .contains_key(thread_id)
-                        .to_string(),
-                ),
-            ],
+            &mcp_reload::thread_reload_decision_fields(
+                thread_id,
+                state.thread_context_configurations.get(thread_id),
+                configuration,
+            ),
         );
         drop(state);
         let result = self
@@ -128,7 +149,7 @@ impl CodexAppServerClient {
             .await;
         // Unloading retires the old subscription generation, not the owning activity.
         self.state.lock().await.renew_thread_generation(thread_id);
-        result
+        result.map(|()| true)
     }
 
     /// Caller cancellation detaches the worker without dropping its resources.
@@ -198,7 +219,7 @@ mod tests {
         let _activation = crate::services::capability_activation::activate().await;
         ensure_codex_mcp_endpoints().await.unwrap();
         let mut client = CodexAppServerClient::new("model-action-idle-cleanup");
-        client.state = Arc::new(Mutex::new(CodexAppServerSharedState::default()));
+        client.state = SharedCodexState::new(CodexAppServerSharedState::default());
         let mut child = super::super::tests::spawn_idle_app_server_child();
         let pending = Arc::new(Mutex::new(HashMap::new()));
         client.state.lock().await.process = Some(CodexAppServerProcess {
@@ -283,6 +304,70 @@ mod tests {
             .await
             .thread_context_configurations
             .contains_key("thread-1"));
+    }
+
+    #[tokio::test]
+    async fn model_action_task_token_rotation_before_expiry_retains_the_loaded_session() {
+        let client = CodexAppServerClient::new("unused-task-token-model-action");
+        let now = chrono::Utc::now().timestamp();
+        let previous = Map::from_iter([
+            ("taskShellIdentity.sha256".into(), json!("previous")),
+            ("taskShellIdentity.expires_at".into(), json!(now + 7200)),
+        ]);
+        client
+            .state
+            .lock()
+            .await
+            .thread_context_configurations
+            .insert("thread-1".into(), previous);
+        let desired = Map::from_iter([
+            ("taskShellIdentity.sha256".into(), json!("next")),
+            ("taskShellIdentity.expires_at".into(), json!(now + 86_400)),
+        ]);
+
+        assert!(!client
+            .reload_model_action_context("thread-1", &desired)
+            .await
+            .unwrap());
+        assert_eq!(
+            client.state.lock().await.thread_context_configurations["thread-1"]
+                ["taskShellIdentity.sha256"],
+            json!("previous")
+        );
+    }
+
+    #[tokio::test]
+    async fn model_action_process_restart_records_the_desired_task_identity() {
+        let client = CodexAppServerClient::new("model-action-process-restart");
+        let previous = Map::from_iter([
+            ("taskShellIdentity.sha256".into(), json!("previous")),
+            ("taskShellIdentity.expires_at".into(), json!(1)),
+        ]);
+        let desired = Map::from_iter([
+            ("taskShellIdentity.sha256".into(), json!("next")),
+            ("taskShellIdentity.expires_at".into(), json!(86_400)),
+        ]);
+        let previous_generation = client.current_process_generation().await;
+
+        let mut child = super::super::tests::spawn_idle_app_server_child();
+        client.state.lock().await.process = Some(CodexAppServerProcess {
+            stdin: Arc::new(Mutex::new(child.stdin.take().unwrap())),
+            child,
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            notifications: CodexNotificationHub::new(),
+            reader_task: tokio::spawn(async {}),
+        });
+        let current_generation = client.current_process_generation().await;
+
+        let next = mcp_reload::thread_context_configuration_after_resume(
+            Some(&previous),
+            desired.clone(),
+            previous_generation != current_generation,
+        );
+        client.restart().await;
+
+        assert_ne!(current_generation, previous_generation);
+        assert_eq!(next, desired);
     }
 
     #[tokio::test]

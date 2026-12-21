@@ -228,7 +228,8 @@ pub(super) fn capability(name: &str) -> Value {
         "resolve_model" => object(
             json!({"device_id":string(),"name":string(),
             "resolution":{"enum":["unique","missing","ambiguous"]},
-            "model":{"type":["object","null"]},"candidates":array(json!({"type":"object"}))}),
+            "model":{"type":["object","null"]},"candidates":array(json!({"type":"object"})),
+            "next_cursor":nullable(string())}),
             &["device_id", "name", "resolution", "model", "candidates"],
         ),
         "list_conversations" | "search_conversations" => conversation_page(),
@@ -286,7 +287,9 @@ pub(super) fn capability(name: &str) -> Value {
         "get_runtime_settings" => settings(),
         "get_runtime_capacity" => capacity(),
         "list_models" => model_catalog(),
-        _ => unreachable!("Missing public output contract for {name}"),
+        _ => super::catalog::assistants::output(name)
+            .or_else(|| super::catalog::assistant_calendar::output(name))
+            .unwrap_or_else(|| unreachable!("Missing public output contract for {name}")),
     }
 }
 

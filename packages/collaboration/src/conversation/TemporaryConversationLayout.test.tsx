@@ -82,4 +82,73 @@ describe('shared temporary conversation layout', () => {
     expect(panel.getAttribute('aria-busy')).toBe('false')
     expect(container.querySelector('textarea')).toBe(composer)
   })
+  it('overlays the expanded top fade over messages without remounting the composer', () => {
+    const renderExpanded = (options: {
+      expanded?: boolean
+      count: number
+      bodyOverrideVisible?: boolean
+      showWorkbenchBackground?: boolean
+      composer?: boolean
+      onRestoreConversation?: () => void
+    }) => {
+      act(() =>
+        root.render(
+          <TemporaryConversationLayout
+            expanded={options.expanded ?? true}
+            messageCount={options.count}
+            bodyOverride={<div data-testid="starter-body">模板</div>}
+            bodyOverrideVisible={options.bodyOverrideVisible ?? false}
+            emptyStateText="暂无会话消息"
+            showWorkbenchBackground={options.showWorkbenchBackground ?? false}
+            onRestoreConversation={options.onRestoreConversation}
+            translate={createCollaborationTranslator('zh-CN')}
+            composer={options.composer === false ? null : <textarea defaultValue="保留草稿" />}
+          >
+            <div data-testid="message-area">消息区域</div>
+          </TemporaryConversationLayout>
+        )
+      )
+    }
+
+    renderExpanded({ expanded: false, count: 0 })
+    const input = container.querySelector('textarea')!
+    input.value = '继续输入'
+    const shell = () =>
+      container.querySelector('[data-testid="right-workspace-chat-composer-shell"]')!
+    expect(shell().className).not.toContain('-mt-6')
+
+    renderExpanded({ expanded: true, count: 0 })
+    expect(container.querySelector('textarea')).toBe(input)
+    expect(input.value).toBe('继续输入')
+    expect(shell().className).not.toContain('-mt-6')
+
+    renderExpanded({ count: 2 })
+    expect(container.querySelector('textarea')).toBe(input)
+    expect(input.value).toBe('继续输入')
+    expect(shell().className).toContain('-mt-6')
+    expect(shell().className).toContain('z-10')
+    expect(shell().querySelector('.bg-gradient-to-t')).not.toBeNull()
+
+    renderExpanded({ count: 2, bodyOverrideVisible: true })
+    expect(container.querySelector('textarea')).toBe(input)
+    expect(shell().className).not.toContain('-mt-6')
+    expect(shell().querySelector('.bg-gradient-to-t')).toBeNull()
+
+    renderExpanded({ count: 2, showWorkbenchBackground: true })
+    expect(container.querySelector('textarea')).toBe(input)
+    expect(shell().className).toContain('bg-transparent')
+    expect(shell().className).toContain('-mt-6')
+    expect(shell().querySelector('.bg-gradient-to-t')).toBeNull()
+
+    renderExpanded({ count: 2, composer: false, onRestoreConversation: () => {} })
+    expect(shell().className).toContain('-mt-6')
+    expect(shell().className).toContain('pt-6')
+    expect(
+      container.querySelector('[data-testid="restore-conversation-from-expanded-workspace-button"]')
+    ).not.toBeNull()
+
+    renderExpanded({ count: 2, composer: false })
+    expect(shell().className).not.toContain('-mt-6')
+    expect(shell().className).not.toContain('pt-6')
+  })
 })

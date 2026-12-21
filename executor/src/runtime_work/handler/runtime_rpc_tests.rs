@@ -27,7 +27,7 @@ fn compiled_continuation_records_the_verified_route_and_owner() {
     assert_eq!(
         payload["executionRequest"]["compiledContinuationAccount"],
         json!({
-            "controlUserId": 7, "controlBackendUrl": "https://external.example", "taskId": "native-task"
+            "controlUserId": 7, "taskId": "native-task"
         })
     );
     payload["executionRequest"]["user_id"] = json!(8);
@@ -111,6 +111,71 @@ fn runtime_rpc_dispatch_retains_control_creation_routes() {
                 .unwrap_err();
             assert_eq!(error.code, "invalid_request");
         });
+}
+
+#[tokio::test]
+async fn only_verified_local_app_chat_creation_persists_personal_control() {
+    let (mut handler, root) = isolated_runtime_work_handler("desktop-create-scope");
+    handler
+        .startup_recovery_deferred
+        .store(true, Ordering::Release);
+    handler.turn_scheduler = Arc::new(Mutex::new(RuntimeTurnScheduler::new(
+        RuntimeSettings {
+            max_concurrent_tasks: 0,
+            max_concurrent_stand_in_tasks: 0,
+            max_concurrent_agent_tasks: 0,
+        },
+        VecDeque::new(),
+    )));
+    let create = |task, user| {
+        json!({
+            "method":"runtime.tasks.create",
+            "payload":{
+                "taskId":task, "workspacePath":root, "message":"Hello",
+                "runtimeHandle":{"executionDeviceId":"device-1"},
+                "executionRequest":{"task_id":task,"subtask_id":task,"user_id":user,"prompt":"Hello"},
+            }
+        })
+    };
+    let connection = ConnectionConfig {
+        backend_url: "http://127.0.0.1".into(),
+        auth_token: "desktop-session".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    };
+    let key = super::super::runtime_owner::connection_owner_key(&connection);
+    *handler.backend_connection.lock().unwrap() = Some(connection);
+    *handler.verified_connection_owner.lock().unwrap() = Some((key, None));
+    handler
+        .handle_app_runtime_rpc(create("denied", 7))
+        .await
+        .unwrap();
+    *handler.verified_connection_owner.lock().unwrap() = Some((key, Some(7)));
+    let mut spoofed = create("untrusted", 7);
+    spoofed["appIpc"] = json!(true);
+    spoofed["payload"]["personalRuntimeControl"] = json!(true);
+    spoofed["payload"]["personalRuntimeControlScope"] = json!({"controlUserId":7});
+    handler.handle_runtime_rpc(spoofed).await.unwrap();
+    handler
+        .handle_app_runtime_rpc(create("other-account", 8))
+        .await
+        .unwrap();
+    handler
+        .handle_app_runtime_rpc(create("verified", 7))
+        .await
+        .unwrap();
+    for task in ["denied", "untrusted", "other-account", "verified"] {
+        assert!(handler.queued_local_task_position(task).is_some(), "{task}");
+        let handle = handler.local_task_link(task).unwrap().runtime_handle;
+        if task == "verified" {
+            assert_eq!(handle["personalRuntimeControl"], true);
+            assert_eq!(handle["personalRuntimeControlScope"]["controlUserId"], 7);
+        } else {
+            assert!(handle["personalRuntimeControl"].is_null(), "{task}");
+            assert!(handle["personalRuntimeControlScope"].is_null(), "{task}");
+        }
+    }
+    let _ = fs::remove_dir_all(root);
 }
 
 #[tokio::test]
@@ -204,6 +269,108 @@ async fn local_role_task_listing_requires_an_owned_conversation_not_a_cloud_gran
         handler.handle_runtime_rpc(unscoped).await.unwrap_err().code,
         "permission_denied"
     );
+}
+
+#[tokio::test]
+async fn project_snapshot_projects_only_the_canonical_task_lifecycle() {
+    use crate::runtime_work::lifecycle::{
+        native_execution_epoch, NativeExecutionPhase, NativeExecutionState,
+    };
+
+    let (handler, root) = isolated_runtime_work_handler("project-task-snapshot");
+    let epoch = native_execution_epoch();
+    let mut task =
+        RuntimeTaskLink::new_pending("canonical".into(), "/private/path".into(), "Private".into());
+    task.updated_at = 50;
+    task.thread_id = Some("thread-alias".into());
+    task.runtime_handle = json!({
+        "messages":[{"content":"Private transcript"}],
+        "executionRequest":{"prompt":"Private request"},
+        "modelSelection":{"model":"Private model"},
+    });
+    task.execution_state = Some(NativeExecutionState {
+        revision: "9".into(),
+        epoch: epoch.into(),
+        updated_at: 50,
+        native_sequence: 7,
+        process_generation: Some(10),
+        phase: NativeExecutionPhase::Idle,
+        turn_id: None,
+        latest_turn_id: Some("native-turn".into()),
+        outcome: Some("failed".into()),
+        execution_outcome: Some("failed".into()),
+        request_turn_id: Some("request-turn".into()),
+        continuation: false,
+        started_at: Some(40),
+        completed_at: Some(50),
+        duration_ms: Some(10),
+        error: Some("Private failure details".into()),
+    });
+    handler.store.try_upsert_task(task).unwrap();
+    let call = |task_id, scope| {
+        handler.handle_runtime_rpc(json!({
+            "method":"runtime.tasks.project_snapshot",
+            "appTaskAccessScope":scope,
+            "payload":{"taskId":task_id},
+        }))
+    };
+    assert_eq!(
+        call("canonical", None::<&str>).await.unwrap_err().code,
+        "permission_denied"
+    );
+    assert_eq!(
+        call("canonical", Some("stand-in-owner"))
+            .await
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+    let authority = Some("project-session");
+    assert_eq!(
+        call("thread-alias", authority).await.unwrap(),
+        json!({"success":true,"task":null})
+    );
+    let response = call("canonical", authority).await.unwrap();
+    let mut expected = json!({
+        "taskId": "canonical",
+        "status": "failed",
+        "running": false,
+        "threadStatus": "idle",
+        "turnStatus": "failed",
+        "continuable": true,
+        "updatedAt": 50,
+        "completedAt": 50,
+        "interactionStatus": null,
+        "goalStatus": null,
+        "supervisorCompletionPending": false,
+        "lastTurnId": "native-turn",
+        "executionState": {
+            "epoch": epoch, "revision": "9", "phase": "idle",
+            "turnId": null, "latestTurnId": "native-turn", "outcome": "failed",
+            "executionOutcome": "failed", "continuation": false,
+            "startedAt": 40, "completedAt": 50, "durationMs": 10,
+        },
+    });
+    if let Some(revision) = handler
+        .store
+        .read_task("canonical", |task| task.snapshot_revision.clone())
+        .flatten()
+    {
+        expected["snapshotRevision"] = json!(revision);
+    }
+    assert_eq!(response, json!({"success":true,"task":expected}));
+
+    handler
+        .store
+        .update_task_without_snapshot("canonical", |task| {
+            task.status = "archived".into();
+        })
+        .unwrap();
+    assert_eq!(
+        call("canonical", authority).await.unwrap(),
+        json!({"success":true,"task":null})
+    );
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -341,6 +508,7 @@ fn slow_plugin_catalog_does_not_block_detail_but_fences_writes() {
     let _lock = crate::test_env::lock();
     let root = tempfile::tempdir().unwrap();
     let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+    let _codex = ScalarEnv::set("WEGENT_CODEX_HOME", root.path().to_str().unwrap());
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

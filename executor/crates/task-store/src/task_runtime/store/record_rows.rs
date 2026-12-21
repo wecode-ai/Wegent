@@ -1,5 +1,6 @@
 use super::*;
 use sha2::{Digest, Sha256};
+use std::sync::LazyLock;
 
 pub(super) fn project_agent_runtime(metadata: &Value) -> &str {
     metadata["runtime"].as_str().unwrap_or("codex")
@@ -62,6 +63,7 @@ pub(super) fn map_chat_agent(row: LoopItem) -> ChatAgent {
                     .unwrap_or_default()
             }),
         capability_description: text("capability_description", ""),
+        category: text("category", "other"),
         capability_mode: metadata
             .get("capability_mode")
             .and_then(Value::as_str)
@@ -552,14 +554,18 @@ pub(super) fn execution_agent_name(
     name: Option<String>,
     title: Option<String>,
 ) -> Option<String> {
+    chat_agent_display_name(metadata)
+        .map(ToOwned::to_owned)
+        .or_else(|| name.filter(|value| !value.trim().is_empty()))
+        .or_else(|| title.filter(|value| !value.trim().is_empty()))
+}
+
+pub(super) fn chat_agent_display_name(metadata: &Value) -> Option<&str> {
     metadata
         .get("display_name")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
-        .or_else(|| name.filter(|value| !value.trim().is_empty()))
-        .or_else(|| title.filter(|value| !value.trim().is_empty()))
 }
 
 pub(super) fn local_execution_display_state(
@@ -582,14 +588,28 @@ pub(super) fn local_execution_display_state(
     .to_owned()
 }
 
-pub(super) fn execution_row(
-    connection: &Connection,
-    execution_id: i64,
-) -> Result<LocalExecution, TaskRuntimeError> {
-    let mut statement = connection.prepare(
+// A priority edit belongs to the Issue, regardless of the number of pending
+// executions. Freeze the weight when claiming so later edits preserve history.
+pub(super) static QUEUED_WEIGHT: LazyLock<String> = LazyLock::new(|| {
+    let cases = PRIORITY_WEIGHTS
+        .iter()
+        .map(|(name, weight)| format!("WHEN '{name}' THEN {weight}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "CASE WHEN e.started_at IS NULL AND t.id IS NOT NULL
+              THEN CASE t.priority {cases} ELSE 0 END
+              ELSE e.priority_weight END"
+    )
+});
+
+pub(super) static EXECUTION_SELECT: LazyLock<String> = LazyLock::new(|| {
+    format!(
         "SELECT e.id, e.loop_item_id, e.cloud_project_id, e.agent_id,
                 e.assigner_user_id, e.execution_environment, e.execution_device_id,
-                e.status, e.priority_weight, e.queued_at, e.started_at, e.completed_at,
+                e.status, CASE WHEN e.status IN ('pending_approval', 'queued', 'waiting_runtime')
+                               THEN {} ELSE e.priority_weight END AS effective_weight,
+                e.queued_at, e.started_at, e.completed_at,
                 e.lease_expires_at, e.heartbeat_at, e.retry_attempt, e.error_message,
                 e.execution_note, e.approval_status, e.approved_by_user_id,
                 e.rejected_reason, e.runtime_device_id, e.runtime_task_id,
@@ -602,9 +622,18 @@ pub(super) fn execution_row(
                 a.name, a.title, a.metadata, e.runtime_instance_id
          FROM loop_item_executions e
          LEFT JOIN loop_items t ON t.id = e.loop_item_id
-         LEFT JOIN loop_items a ON a.id = e.agent_id
-         WHERE e.id = ?1",
-    )?;
+         LEFT JOIN loop_items a ON a.id = e.agent_id",
+        *QUEUED_WEIGHT
+    )
+});
+
+pub(super) fn execution_row(
+    connection: &Connection,
+    execution_id: i64,
+) -> Result<LocalExecution, TaskRuntimeError> {
+    static BY_ID: LazyLock<String> =
+        LazyLock::new(|| format!("{} WHERE e.id = ?1", *EXECUTION_SELECT));
+    let mut statement = connection.prepare_cached(&BY_ID)?;
     statement
         .query_row(params![execution_id], map_execution)
         .map_err(TaskRuntimeError::from)

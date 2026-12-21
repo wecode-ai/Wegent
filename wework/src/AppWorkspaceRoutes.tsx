@@ -20,10 +20,8 @@ import { useAuth } from '@/features/auth/useAuth'
 import { WorkbenchProvider } from '@/features/workbench/WorkbenchProvider'
 import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnership'
 import { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
-import {
-  createDefaultWorkbenchServices,
-  type WorkbenchServices,
-} from '@/features/workbench/workbenchServices'
+import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import { useResolvedWorkbenchServices } from '@/features/workbench/useWorkbenchServiceGraph'
 import { ReplyPredictionCoordinator } from '@/features/reply-predictions/ReplyPredictionCoordinator'
 import { OidcCallbackPage } from '@/pages/OidcCallbackPage'
 import { LoginPage } from '@/pages/LoginPage'
@@ -33,9 +31,8 @@ import { stripAppBasePath } from '@/config/runtime'
 import { AppIframe } from '@/components/topnav/AppIframe'
 import { HarnessAppLaunchSurface } from '@/features/harness-apps/HarnessAppLaunchSurface'
 import {
-  clearHarnessAppLaunch,
   harnessAppInstallationIdFromPath,
-  useHarnessAppLaunchState,
+  useHarnessAppTabState,
 } from '@/features/harness-apps/harnessAppLaunchState'
 import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
 import { useCloudConnection } from '@/features/cloud-connection/useCloudConnection'
@@ -47,7 +44,7 @@ import { COLLABORATION_EXP_PATH } from '../dsh/ui-collaboration-exp/routing'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { inferWorkspaceTabKind, type WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
-import { resolveRunningHarnessApp } from '@/features/harness-apps/harnessAppTabs'
+import type { HarnessAppInstallation } from '@/api/local/harnessApps'
 import type { User } from '@/types/api'
 import { WorkspaceTabPortalOwner } from '@/components/topnav/TitlebarActionsPortal'
 import { DshAppSurface } from '@/features/dsh-runtime/DshAppSurface'
@@ -86,7 +83,8 @@ function workspaceTabPath(tab: WorkspaceTab): string {
 
 function workspaceTabIframe(
   tab: WorkspaceTab,
-  wegentUrl: string | null | undefined
+  wegentUrl: string | null | undefined,
+  harnessApp: HarnessAppInstallation | null
 ): { appKey: string; embeddedBrowserLabel?: string; src: string; title: string } | null {
   const tabUrl = new URL(tab.contentRoute, window.location.origin)
   const tabPath = stripAppBasePath(tabUrl.pathname)
@@ -106,13 +104,12 @@ function workspaceTabIframe(
     }
     return src ? { appKey: app.id, src, title: app.label } : null
   }
-  const harnessApp = resolveRunningHarnessApp(appId)
-  return harnessApp
+  return harnessApp?.webUrl
     ? {
-        appKey: harnessApp.key,
-        embeddedBrowserLabel: harnessApp.nativeLabel,
-        src: harnessApp.url,
-        title: harnessApp.title,
+        appKey: appId,
+        embeddedBrowserLabel: `smart-app:${harnessApp.id}`,
+        src: harnessApp.webUrl,
+        title: harnessApp.manifest.displayName,
       }
     : null
 }
@@ -215,7 +212,8 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   const dshWorkspaceTabId = dshWorkspaceTabIdFromPath(tabPath)
   const dshWorkspaceTabActive = Boolean(dshWorkspaceTabId)
   const harnessAppInstallationId = harnessAppInstallationIdFromPath(tabPath)
-  const iframe = workspaceTabIframe(tab, cloudWebUrl)
+  const { launch: harnessAppLaunch, installation } = useHarnessAppTabState(harnessAppInstallationId)
+  const iframe = workspaceTabIframe(tab, cloudWebUrl, installation)
   const auxiliaryRoute = routes.find(route => route.path === tabPath) ?? null
   const inferredNativeKind = inferWorkspaceTabKind(tabPath)
   const retainedNativeKind = nativeWorkbenchKind ?? inferredNativeKind
@@ -228,27 +226,8 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
     nativeDshApp?.workspaceKinds?.includes(inferredNativeKind)
   )
   const auxiliaryActive = Boolean(auxiliaryRoute || surfaceDshApp) || dshWorkspaceTabActive
-  const harnessAppLaunch = useHarnessAppLaunchState(harnessAppInstallationId)
   const harnessAppLaunchActive = Boolean(harnessAppLaunch)
-  const [harnessAppStartupOwner, setHarnessAppStartupOwner] = useState(() => ({
-    installationId: harnessAppInstallationId,
-    pending: Boolean(harnessAppInstallationId),
-  }))
-  if (harnessAppStartupOwner.installationId !== harnessAppInstallationId) {
-    setHarnessAppStartupOwner({
-      installationId: harnessAppInstallationId,
-      pending: Boolean(harnessAppInstallationId),
-    })
-  }
-  const settleHarnessAppStartup = useCallback((settledInstallationId: string) => {
-    setHarnessAppStartupOwner(current =>
-      current.installationId === settledInstallationId ? { ...current, pending: false } : current
-    )
-  }, [])
-  const harnessAppStartupPending =
-    smartAppsEnabled &&
-    harnessAppStartupOwner.installationId === harnessAppInstallationId &&
-    harnessAppStartupOwner.pending
+  const harnessAppRouteActive = smartAppsEnabled && Boolean(harnessAppInstallationId)
   const nativeWorkbenchActive =
     nativeWorkbenchRoute && !iframe && !auxiliaryActive && !harnessAppLaunchActive
   const unavailableRouteActive =
@@ -256,7 +235,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
     !iframe &&
     !auxiliaryActive &&
     !harnessAppLaunchActive &&
-    !harnessAppStartupPending
+    !harnessAppRouteActive
   const [surfaceHistory, setSurfaceHistory] = useState(() => ({
     iframe,
     hasMountedProvider: !iframe,
@@ -270,7 +249,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
       : (iframe ?? surfaceHistory.iframe)
   const nextSurfaceHistory = {
     iframe: nextIframe,
-    hasMountedProvider: surfaceHistory.hasMountedProvider || !iframe || harnessAppStartupPending,
+    hasMountedProvider: surfaceHistory.hasMountedProvider || !iframe || harnessAppRouteActive,
     hasMountedWorkbench: surfaceHistory.hasMountedWorkbench || nativeWorkbenchActive,
   }
   if (
@@ -282,7 +261,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   }
 
   const renderedIframe = iframe ?? surfaceHistory.iframe
-  const renderProvider = surfaceHistory.hasMountedProvider || !iframe || harnessAppStartupPending
+  const renderProvider = surfaceHistory.hasMountedProvider || !iframe || harnessAppRouteActive
   const renderWorkbench = surfaceHistory.hasMountedWorkbench || nativeWorkbenchActive
   // Fixed native tabs behave like desktop tabs: mount once, preserve their
   // effects and in-memory UI state, and remove them from layout and paint while inactive.
@@ -292,13 +271,9 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
   // disconnects their effects. Keep the current iframe route connected while
   // inactive; AppIframe hides the native WebView through its active prop.
   const keepIframeActive = Boolean(iframe)
-  // A reopened launch can be queued behind the old tab's cleanup before it
-  // establishes shared launch state. Keep that tab's pending owner connected too.
-  const keepHarnessAppLaunchActive = Boolean(
-    harnessAppInstallationId && (harnessAppLaunchActive || harnessAppStartupPending)
-  )
+  // Keep a Smart app's launcher connected even while a reopen waits in the lifecycle queue.
   const keepSurfaceActive =
-    keepNativeWorkbenchActive || keepIframeActive || keepHarnessAppLaunchActive
+    keepNativeWorkbenchActive || keepIframeActive || harnessAppRouteActive || harnessAppLaunchActive
 
   const [surfaceBinding] = useState(createWorkspaceTabSurfaceBinding)
   const bindSurface = useCallback(
@@ -407,7 +382,6 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
                 harnessAppInstallationId && smartAppsEnabled
                   ? {
                       installationId: harnessAppInstallationId,
-                      onStartupSettled: settleHarnessAppStartup,
                     }
                   : undefined
               }
@@ -429,26 +403,23 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
               {workbenchContent}
             </WorkbenchProvider>
           ) : null}
-          {harnessAppLaunch ? <HarnessAppLaunchSurface launch={harnessAppLaunch} /> : null}
+          {harnessAppInstallationId && (harnessAppLaunch || (harnessAppRouteActive && !iframe)) ? (
+            <HarnessAppLaunchSurface
+              installationId={harnessAppInstallationId}
+              title={tab.title}
+              launch={harnessAppLaunch}
+            />
+          ) : null}
           {renderedIframe ? (
             <div
-              className={cn(
-                'absolute inset-0',
-                !iframe && 'hidden',
-                harnessAppLaunchActive && 'pointer-events-none opacity-0'
-              )}
+              className={cn('absolute inset-0', (!iframe || harnessAppLaunchActive) && 'hidden')}
               aria-hidden={!iframe || harnessAppLaunchActive}
             >
               <AppIframe
-                active={active && Boolean(iframe)}
+                active={active && Boolean(iframe) && !harnessAppLaunchActive}
                 appKey={renderedIframe.appKey}
                 edgeToEdge={Boolean(harnessAppInstallationId) || renderedIframe.appKey === 'wegent'}
                 embeddedBrowserLabel={renderedIframe.embeddedBrowserLabel}
-                onReady={
-                  harnessAppInstallationId
-                    ? () => clearHarnessAppLaunch(harnessAppInstallationId)
-                    : undefined
-                }
                 src={renderedIframe.src}
                 title={renderedIframe.title}
                 waitForContent={Boolean(harnessAppInstallationId)}
@@ -485,41 +456,7 @@ export function AppRoutes({
     user
   )
   const lifecycleStore = useMemo(() => new RuntimeTaskLifecycleStore(ownershipKey), [ownershipKey])
-  const workbenchIdentityId = workbenchIdentity?.id
-  const workbenchIdentityName = workbenchIdentity?.user_name
-  const workbenchIdentityEmail = workbenchIdentity?.email
-  const runtimeServiceUser = useMemo<User | undefined>(
-    () =>
-      workbenchIdentityId !== undefined
-        ? {
-            id: workbenchIdentityId,
-            user_name: workbenchIdentityName ?? '',
-            email: workbenchIdentityEmail ?? '',
-          }
-        : undefined,
-    [workbenchIdentityEmail, workbenchIdentityId, workbenchIdentityName]
-  )
-  const services = useMemo(
-    () =>
-      createDefaultWorkbenchServices({
-        isConnected: cloudConnection.isConnected,
-        backendUrl: cloudConnection.backendUrl,
-        apiBaseUrl: cloudConnection.apiBaseUrl,
-        socketBaseUrl: cloudConnection.socketBaseUrl,
-        socketPath: cloudConnection.socketPath,
-        token: cloudConnection.token,
-        user: runtimeServiceUser,
-      }),
-    [
-      cloudConnection.apiBaseUrl,
-      cloudConnection.backendUrl,
-      cloudConnection.isConnected,
-      cloudConnection.socketBaseUrl,
-      cloudConnection.socketPath,
-      cloudConnection.token,
-      runtimeServiceUser,
-    ]
-  )
+  const services = useResolvedWorkbenchServices(workbenchIdentity, cloudConnection)
   const routeSession = useMemo(
     () => createAppRouteSession({ tabs: tabsSession, lifecycleStore }),
     [tabsSession, lifecycleStore]

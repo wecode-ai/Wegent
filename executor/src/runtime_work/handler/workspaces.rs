@@ -6,14 +6,6 @@ use super::*;
 
 impl RuntimeWorkRpcHandler {
     pub(super) async fn upsert_local_project(&self, payload: Value) -> Result<Value, AppIpcError> {
-        if !payload_runtime_is_codex(&payload) {
-            return Ok(json!({
-                "success": false,
-                "accepted": false,
-                "error": "Only Codex local projects support multiple roots",
-                "code": "unsupported_runtime",
-            }));
-        }
         let project_key = string_field(&payload, "projectKey")
             .or_else(|| string_field(&payload, "project_key"))
             .ok_or_else(|| AppIpcError::new("bad_request", "projectKey is required"))?;
@@ -35,6 +27,7 @@ impl RuntimeWorkRpcHandler {
                 "roots must contain at least one workspace path",
             ));
         }
+        let mut canonical_roots = Vec::with_capacity(roots.len());
         for root in &roots {
             let canonical = fs::canonicalize(root).map_err(|_| {
                 AppIpcError::new(
@@ -48,9 +41,7 @@ impl RuntimeWorkRpcHandler {
                     format!("workspace root is not a directory: {root}"),
                 ));
             }
-            if let Ok(mut opened_roots) = self.opened_workspace_roots.lock() {
-                opened_roots.insert(canonical);
-            }
+            canonical_roots.push(canonical);
         }
         let default_project_space = payload
             .get("defaultProjectSpace")
@@ -67,65 +58,49 @@ impl RuntimeWorkRpcHandler {
             default_project_space,
             ai_settings,
         )
-        .map_err(|error| AppIpcError::new("codex_global_state_error", error))?;
-        Ok(json!({
-            "success": true,
-            "accepted": true,
-            "deviceId": self.device_id,
-            "projectKey": project.key,
-            "name": project.name,
-            "roots": project.roots,
-            "defaultProjectSpace": project.default_project_space,
-            "aiSettings": project.ai_settings,
-            "runtime": "codex",
-        }))
+        .map_err(|error| AppIpcError::new("project_state_error", error))?;
+        if let Ok(mut opened_roots) = self.opened_workspace_roots.lock() {
+            opened_roots.extend(canonical_roots);
+        }
+        Ok(project_response(
+            &payload,
+            json!({
+                "success": true,
+                "accepted": true,
+                "deviceId": self.device_id,
+                "projectKey": project.key,
+                "name": project.name,
+                "roots": project.roots,
+                "defaultProjectSpace": project.default_project_space,
+                "aiSettings": project.ai_settings,
+            }),
+        ))
     }
 
     pub(super) async fn open_workspace(&self, payload: Value) -> Result<Value, AppIpcError> {
-        if !payload_runtime_is_codex(&payload) {
-            return Ok(json!({
-                "success": false,
-                "error": "Only Codex runtime workspaces can be opened without a turn",
-                "code": "unsupported_runtime",
-            }));
-        }
         let workspace_path = workspace_path(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "workspacePath is required"))?;
         let label = string_field(&payload, "label").or_else(|| string_field(&payload, "name"));
         let canonical = fs::canonicalize(&workspace_path).ok();
-        if let Some(canonical) = canonical.as_ref() {
+        let project = open_codex_global_project(&workspace_path, label.as_deref())
+            .map_err(|error| AppIpcError::new("project_state_error", error))?;
+        if let Some(canonical) = canonical {
             if let Ok(mut roots) = self.opened_workspace_roots.lock() {
-                roots.insert(canonical.clone());
+                roots.insert(canonical);
             }
         }
-        let project = match open_codex_global_project(&workspace_path, label.as_deref()) {
-            Ok(project) => project,
-            Err(error) => {
-                if let Some(canonical) = canonical.as_ref() {
-                    if let Ok(mut roots) = self.opened_workspace_roots.lock() {
-                        roots.remove(canonical);
-                    }
-                }
-                return Err(AppIpcError::new("codex_global_state_error", error));
-            }
-        };
 
-        Ok(json!({
-            "success": true,
-            "accepted": true,
-            "workspacePath": project.workspace_path,
-            "runtime": "codex",
-        }))
+        Ok(project_response(
+            &payload,
+            json!({
+                "success": true,
+                "accepted": true,
+                "workspacePath": project.workspace_path,
+            }),
+        ))
     }
 
     pub(super) async fn rename_workspace(&self, payload: Value) -> Result<Value, AppIpcError> {
-        if !payload_runtime_is_codex(&payload) {
-            return Ok(json!({
-                "success": false,
-                "error": "Only Codex runtime workspaces can be renamed without a turn",
-                "code": "unsupported_runtime",
-            }));
-        }
         let workspace_path = workspace_path(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "workspacePath is required"))?;
         let label = string_field(&payload, "label")
@@ -134,42 +109,49 @@ impl RuntimeWorkRpcHandler {
         let project_key =
             string_field(&payload, "projectKey").or_else(|| string_field(&payload, "project_key"));
         let project = rename_codex_global_project(project_key.as_deref(), &workspace_path, &label)
-            .map_err(|error| AppIpcError::new("codex_global_state_error", error))?;
+            .map_err(|error| AppIpcError::new("project_state_error", error))?;
 
-        Ok(json!({
-            "success": true,
-            "accepted": true,
-            "workspacePath": project.workspace_path,
-            "runtime": "codex",
-        }))
+        Ok(project_response(
+            &payload,
+            json!({
+                "success": true,
+                "accepted": true,
+                "workspacePath": project.workspace_path,
+            }),
+        ))
     }
 
     pub(super) async fn remove_workspace(&self, payload: Value) -> Result<Value, AppIpcError> {
-        if !payload_runtime_is_codex(&payload) {
-            return Ok(json!({
-                "success": false,
-                "error": "Only Codex runtime workspaces can be removed without a turn",
-                "code": "unsupported_runtime",
-            }));
-        }
         let workspace_path = workspace_path(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "workspacePath is required"))?;
         let project_key =
             string_field(&payload, "projectKey").or_else(|| string_field(&payload, "project_key"));
-        let workspace_path =
-            remove_codex_global_project(project_key.as_deref(), &workspace_path)
-                .map_err(|error| AppIpcError::new("codex_global_state_error", error))?;
+        let workspace_path = remove_codex_global_project(project_key.as_deref(), &workspace_path)
+            .map_err(|error| AppIpcError::new("project_state_error", error))?;
         if let Ok(canonical) = fs::canonicalize(&workspace_path) {
             if let Ok(mut roots) = self.opened_workspace_roots.lock() {
                 roots.remove(&canonical);
             }
         }
 
-        Ok(json!({
-            "success": true,
-            "accepted": true,
-            "workspacePath": workspace_path,
-            "runtime": "codex",
-        }))
+        Ok(project_response(
+            &payload,
+            json!({
+                "success": true,
+                "accepted": true,
+                "workspacePath": workspace_path,
+            }),
+        ))
     }
+}
+
+fn project_response(request: &Value, mut response: Value) -> Value {
+    // Older clients sent a Codex discriminator and expect it back.
+    if request["runtime"]
+        .as_str()
+        .is_some_and(|runtime| is_codex_runtime(runtime.trim()))
+    {
+        response["runtime"] = json!("codex");
+    }
+    response
 }

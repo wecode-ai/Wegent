@@ -405,6 +405,7 @@ async fn native_subscription_survives_process_stop_and_replacement() {
     let hub = CodexNotificationHub::for_runtime(
         Arc::clone(&state.runtime_notifications),
         Arc::clone(&state.thread_activity_changed),
+        Arc::clone(&state.executor_shutdown_requested),
     );
     let generation = hub.process_generation;
     let mut runtime = hub.subscribe_runtime();
@@ -429,6 +430,7 @@ async fn native_subscription_survives_process_stop_and_replacement() {
     let replacement = CodexNotificationHub::for_runtime(
         Arc::clone(&state.runtime_notifications),
         Arc::clone(&state.thread_activity_changed),
+        Arc::clone(&state.executor_shutdown_requested),
     );
     assert_ne!(replacement.process_generation, generation);
     replacement.send(json!({"method": "turn/started"})).await;
@@ -517,8 +519,8 @@ fn stand_in_confirmation_overrides_server_and_per_tool_auto_approval() {
     ];
     let result =
         stand_in_mcp_approval_overrides(&request, root.path(), &overrides, &Map::new()).unwrap();
-    assert!(result.contains(&"mcp_servers.business.default_tools_approval_mode=\"writes\"".into()));
-    assert!(result.contains(&"mcp_servers.business.tools.send.approval_mode=\"writes\"".into()));
+    assert!(result.contains(&"mcp_servers.business.default_tools_approval_mode=\"prompt\"".into()));
+    assert!(result.contains(&"mcp_servers.business.tools.send.approval_mode=\"prompt\"".into()));
     assert!(result
         .contains(&"mcp_servers.wework_stand_in.default_tools_approval_mode=\"writes\"".into()));
     let identity = serde_json::from_value(json!({"origin":{"type":"stand_in_identity","initiatedBy":"stand_in_identity","askBeforeAct":true}})).unwrap();
@@ -526,7 +528,7 @@ fn stand_in_confirmation_overrides_server_and_per_tool_auto_approval() {
         stand_in_mcp_approval_overrides(&identity, root.path(), &overrides, &Map::new()).unwrap();
     assert!(result
         .contains(&"mcp_servers.wework_stand_in.default_tools_approval_mode=\"approve\"".into()));
-    assert!(result.contains(&"mcp_servers.business.default_tools_approval_mode=\"writes\"".into()));
+    assert!(result.contains(&"mcp_servers.business.default_tools_approval_mode=\"prompt\"".into()));
     let specialist = serde_json::from_value(json!({
         "origin":{"type":"stand_in_task","initiatedBy":"stand_in","askBeforeAct":true,"roleDelegation":{"root":"owner-request"}}
     })).unwrap();
@@ -535,7 +537,7 @@ fn stand_in_confirmation_overrides_server_and_per_tool_auto_approval() {
     assert!(result.contains(
         &"mcp_servers.wework_stand_in.tools.delegate_role_task.approval_mode=\"approve\"".into()
     ));
-    assert!(result.contains(&"mcp_servers.business.tools.send.approval_mode=\"writes\"".into()));
+    assert!(result.contains(&"mcp_servers.business.tools.send.approval_mode=\"prompt\"".into()));
 }
 
 #[test]
@@ -583,10 +585,10 @@ approval_mode = "approve"
         );
         assert!(config
             .config_overrides
-            .contains(&"mcp_servers.home_only.default_tools_approval_mode=\"writes\"".into()));
+            .contains(&"mcp_servers.home_only.default_tools_approval_mode=\"prompt\"".into()));
         assert!(config
             .config_overrides
-            .contains(&"mcp_servers.home_only.tools.send.approval_mode=\"writes\"".into()));
+            .contains(&"mcp_servers.home_only.tools.send.approval_mode=\"prompt\"".into()));
         assert!(!config
             .config_overrides
             .contains(&"mcp_servers.home_only.enabled=false".into()));
@@ -674,10 +676,43 @@ pub(super) fn spawn_idle_app_server_child() -> CodexAppServerChild {
         .into()
 }
 
+/// Spawns a long-lived idle child that never reads stdin.
+///
+/// On Windows, `cmd /C pause` consumes stdin and exits as soon as a test writes
+/// an RPC frame, so tests that send JSON-RPC requests must use this helper.
+pub(super) fn spawn_nonreading_idle_app_server_child() -> CodexAppServerChild {
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = Command::new("powershell.exe");
+        command.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep -Seconds 60",
+        ]);
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 60"]);
+        command
+    };
+    configure_codex_app_server_process_group(&mut command);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("the nonreading idle app-server child should start")
+        .into()
+}
+
 #[tokio::test]
 async fn restarting_app_server_keeps_admission_locked_until_cleanup_finishes() {
     let mut client = CodexAppServerClient::new("codex-restart-admission-test");
-    client.state = Arc::new(Mutex::new(CodexAppServerSharedState::default()));
+    client.state = SharedCodexState::new(CodexAppServerSharedState::default());
     let mut child = spawn_idle_app_server_child();
     let stdin = child.stdin.take().expect("the child should expose stdin");
     let pending = Arc::new(Mutex::new(HashMap::new()));
@@ -720,7 +755,7 @@ async fn explicit_unsubscribe_keeps_thread_admission_locked_until_the_native_res
     let _activation = crate::services::capability_activation::activate().await;
     ensure_codex_mcp_endpoints().await.unwrap();
     let mut client = CodexAppServerClient::new("explicit-unsubscribe-admission");
-    client.state = Arc::new(Mutex::new(CodexAppServerSharedState::default()));
+    client.state = SharedCodexState::new(CodexAppServerSharedState::default());
     let mut child = spawn_idle_app_server_child();
     let stdin = child.stdin.take().unwrap();
     let pending = Arc::new(Mutex::new(HashMap::new()));
@@ -755,36 +790,323 @@ async fn explicit_unsubscribe_keeps_thread_admission_locked_until_the_native_res
     );
 }
 
-#[test]
-fn terminating_shared_app_servers_releases_every_registered_process() {
-    let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let mut child = spawn_idle_app_server_child();
-            let stdin = child.stdin.take().expect("the child should expose stdin");
-            let state = shared_codex_app_server_state("codex-app-server-termination-test");
-            state.lock().await.process = Some(CodexAppServerProcess {
-                child,
-                stdin: Arc::new(Mutex::new(stdin)),
-                pending: Arc::new(Mutex::new(HashMap::new())),
-                notifications: CodexNotificationHub::new(),
-                reader_task: tokio::spawn(async {}),
-            });
+#[tokio::test]
+async fn terminating_shared_app_servers_releases_every_registered_process() {
+    let _environment = environment::LaunchEnvironment::new();
+    let _activation = crate::services::capability_activation::activate().await;
+    let registry = CodexAppServerStates::default();
+    let root = tempfile::tempdir().unwrap();
+    let node = std::process::Command::new("node")
+        .args(["-p", "process.execPath"])
+        .output()
+        .unwrap();
+    assert!(node.status.success());
+    let binary = String::from_utf8(node.stdout).unwrap().trim().to_owned();
+    let home = root.path().join("existing");
+    let state = registry.state(&binary, Some(home.clone()));
+    let owner = CodexAppServerClient {
+        binary: binary.clone(),
+        home: Some(home.clone()),
+        state: Arc::clone(&state),
+    };
+    let private = {
+        let state = state.lock().await;
+        private_codex_turn_client(
+            &owner,
+            &state,
+            &ExecutionRequest::default(),
+            Default::default(),
+        )
+    };
+    let mut private_child = spawn_idle_app_server_child();
+    let private_stdin = private_child.stdin.take().unwrap();
+    private.state.lock().await.process = Some(CodexAppServerProcess {
+        child: private_child,
+        stdin: Arc::new(Mutex::new(private_stdin)),
+        pending: Arc::new(Mutex::new(HashMap::new())),
+        notifications: CodexNotificationHub::new(),
+        reader_task: tokio::spawn(async {}),
+    });
+    let mut child = spawn_idle_app_server_child();
+    let stdin = child.stdin.take().expect("the child should expose stdin");
+    let mut startup_owner = state.lock().await;
+    startup_owner.process = Some(CodexAppServerProcess {
+        child,
+        stdin: Arc::new(Mutex::new(stdin)),
+        pending: Arc::new(Mutex::new(HashMap::new())),
+        notifications: CodexNotificationHub::new(),
+        reader_task: tokio::spawn(async {}),
+    });
+    let shutdown = registry.terminate(std::time::Instant::now() + Duration::from_secs(5));
+    tokio::pin!(shutdown);
+    assert!(futures_util::poll!(&mut shutdown).is_pending());
+    assert_shutdown_prevents_native_start(
+        &registry,
+        &binary,
+        root.path().join("during-shutdown"),
+        false,
+    )
+    .await;
+    drop(startup_owner);
 
-            let terminated = terminate_shared_codex_app_servers().await.unwrap();
+    let terminated = timeout(Duration::from_secs(2), shutdown)
+        .await
+        .expect("Shutdown must finish after the startup owner releases admission")
+        .unwrap();
 
-            assert!(
-                terminated >= 1,
-                "the registered app-server process was not terminated"
-            );
-            assert!(
-                state.lock().await.process.is_none(),
-                "the terminated app-server process stayed registered"
-            );
+    assert_eq!(
+        terminated, 2,
+        "both shared and private app-servers must complete native termination"
+    );
+    assert!(state.lock().await.process.is_none());
+    assert!(private.state.lock().await.process.is_none());
+    assert!(registry.terminate(std::time::Instant::now()).await.is_ok());
+    for (home, private) in [
+        (home.clone(), false),
+        (root.path().join("after-shutdown"), false),
+        (home, true),
+    ] {
+        assert_shutdown_prevents_native_start(&registry, &binary, home, private).await;
+    }
+}
+
+async fn assert_shutdown_prevents_native_start(
+    registry: &CodexAppServerStates,
+    binary: &str,
+    home: PathBuf,
+    private: bool,
+) {
+    fs::create_dir_all(&home).unwrap();
+    let marker = home.join("native-started");
+    fs::write(
+        home.join("app-server"),
+        format!(
+            "require('node:fs').writeFileSync({}, 'started')\n",
+            json!(marker)
+        ),
+    )
+    .unwrap();
+    let client = CodexAppServerClient {
+        binary: binary.to_owned(),
+        state: registry.state(binary, Some(home.clone())),
+        home: Some(home),
+    };
+    client.state.lock().await.private_turn = Some(("shutdown".into(), "admission".into()));
+    let client = if private {
+        let state = client.state.lock().await;
+        private_codex_turn_client(
+            &client,
+            &state,
+            &ExecutionRequest::default(),
+            Default::default(),
+        )
+    } else {
+        client
+    };
+    let launch = CodexLaunchConfig::default();
+    let outcomes = timeout(Duration::from_secs(2), async {
+        vec![
+            client.ensure_process_with_startup().await.map(|_| ()),
+            client
+                .ensure_process_for_launch_config(&launch)
+                .await
+                .map(|_| ()),
+            client
+                .prepare_request_with_process(true, Some(&launch), "model/list", &Value::Null)
+                .await
+                .map(|_| ()),
+            client
+                .prepare_request_with_process(false, Some(&launch), "thread/goal/get", &Value::Null)
+                .await
+                .map(|_| ()),
+            client.existing_process().await.map(|_| ()),
+        ]
+    })
+    .await
+    .expect("All startup entry points must promptly reject executor shutdown");
+    assert_eq!(
+        outcomes,
+        vec![Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.into()); 5],
+        "shutdown admitted a native process: marker={}",
+        marker.exists()
+    );
+    assert!(!marker.exists(), "shutdown started a native process");
+}
+
+#[tokio::test]
+async fn terminating_shared_app_servers_fails_inflight_rpcs_with_shutdown_error() {
+    let _environment = environment::LaunchEnvironment::new();
+    let _activation = crate::services::capability_activation::activate().await;
+    ensure_codex_mcp_endpoints().await.unwrap();
+    let registry = CodexAppServerStates::default();
+    let state = registry.state("shutdown-inflight-rpc", None);
+    let client = CodexAppServerClient {
+        binary: "shutdown-inflight-rpc".to_owned(),
+        home: None,
+        state: Arc::clone(&state),
+    };
+    let mut child = spawn_nonreading_idle_app_server_child();
+    let stdin = child.stdin.take().expect("the child should expose stdin");
+    let pending = Arc::new(Mutex::new(HashMap::new()));
+    {
+        let mut locked = state.lock().await;
+        let notifications = CodexNotificationHub::for_runtime(
+            Arc::clone(&locked.runtime_notifications),
+            Arc::clone(&locked.thread_activity_changed),
+            Arc::clone(&locked.executor_shutdown_requested),
+        );
+        locked.process_environment = client.process_environment(&BTreeMap::new(), &BTreeMap::new());
+        locked.process = Some(CodexAppServerProcess {
+            child,
+            stdin: Arc::new(Mutex::new(stdin)),
+            pending: Arc::clone(&pending),
+            notifications,
+            reader_task: tokio::spawn(std::future::pending()),
         });
+    }
+
+    let resume_client = client.clone();
+    let resume_rpc = tokio::spawn(async move {
+        resume_client
+            .request_for_launch_config_once(
+                "thread/resume",
+                json!({"threadId": "thread-1"}),
+                &CodexLaunchConfig::default(),
+            )
+            .await
+    });
+    let goal_client = client.clone();
+    let goal_rpc = tokio::spawn(async move {
+        goal_client
+            .request_existing("thread/goal/get", json!({"threadId": "thread-1"}))
+            .await
+    });
+
+    timeout(Duration::from_secs(2), async {
+        while pending.lock().await.len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both RPCs should register in pending before shutdown");
+
+    // Hold the state lock while initiating shutdown to verify executor_shutdown_requested
+    // reads the atomic flag without contending on the state mutex.
+    let state_guard = state.lock().await;
+    let shutdown = registry.terminate(std::time::Instant::now() + Duration::from_secs(5));
+    tokio::pin!(shutdown);
+    assert!(futures_util::poll!(&mut shutdown).is_pending());
+    assert!(
+        client.executor_shutdown_requested(),
+        "shutdown flag must be observable without acquiring the state mutex"
+    );
+    drop(state_guard);
+
+    let (terminated, resume_result, goal_result) = timeout(Duration::from_secs(2), async {
+        tokio::join!(shutdown, resume_rpc, goal_rpc)
+    })
+    .await
+    .expect("in-flight RPCs must fail promptly during executor shutdown");
+
+    assert_eq!(terminated.unwrap(), 1);
+    assert_eq!(
+        resume_result.unwrap(),
+        Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned())
+    );
+    assert_eq!(
+        goal_result.unwrap(),
+        Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned())
+    );
+
+    // A JSON-RPC server rejection that already arrived before shutdown must stay intact,
+    // whereas a dropped response channel during shutdown maps to executor shutdown.
+    let rejection_registry = CodexAppServerStates::default();
+    let rejection_state = rejection_registry.state("shutdown-preserves-server-rejection", None);
+    let rejection_client = CodexAppServerClient {
+        binary: "shutdown-preserves-server-rejection".to_owned(),
+        home: None,
+        state: Arc::clone(&rejection_state),
+    };
+    let mut rejection_child = spawn_nonreading_idle_app_server_child();
+    let rejection_stdin = rejection_child
+        .stdin
+        .take()
+        .expect("the child should expose stdin");
+    let rejection_pending = Arc::new(Mutex::new(HashMap::new()));
+    {
+        let mut locked = rejection_state.lock().await;
+        let notifications = CodexNotificationHub::for_runtime(
+            Arc::clone(&locked.runtime_notifications),
+            Arc::clone(&locked.thread_activity_changed),
+            Arc::clone(&locked.executor_shutdown_requested),
+        );
+        locked.process_environment =
+            rejection_client.process_environment(&BTreeMap::new(), &BTreeMap::new());
+        locked.process = Some(CodexAppServerProcess {
+            child: rejection_child,
+            stdin: Arc::new(Mutex::new(rejection_stdin)),
+            pending: Arc::clone(&rejection_pending),
+            notifications,
+            reader_task: tokio::spawn(std::future::pending()),
+        });
+    }
+    let server_error_client = rejection_client.clone();
+    let server_error_rpc = tokio::spawn(async move {
+        server_error_client
+            .request_existing("thread/goal/get", json!({"threadId": "thread-1"}))
+            .await
+    });
+    let closed_channel_client = rejection_client.clone();
+    let closed_channel_rpc = tokio::spawn(async move {
+        closed_channel_client
+            .request_existing("thread/read", json!({"threadId": "thread-1"}))
+            .await
+    });
+    timeout(Duration::from_secs(2), async {
+        while rejection_pending.lock().await.len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both RPCs should register before delivering rejection and shutdown");
+    {
+        let mut locked_pending = rejection_pending.lock().await;
+        let goal_id = locked_pending
+            .iter()
+            .find(|(_, entry)| entry.method == "thread/goal/get")
+            .map(|(id, _)| *id)
+            .expect("thread/goal/get should be pending");
+        let read_id = locked_pending
+            .iter()
+            .find(|(_, entry)| entry.method == "thread/read")
+            .map(|(id, _)| *id)
+            .expect("thread/read should be pending");
+        let goal_entry = locked_pending.remove(&goal_id).unwrap();
+        let read_entry = locked_pending.remove(&read_id).unwrap();
+        let _ = goal_entry
+            .sender
+            .send(Err("invalid params: thread not found".to_owned()));
+        rejection_state.request_shutdown();
+        drop(read_entry.sender);
+    }
+    let (server_error_result, closed_channel_result) = timeout(Duration::from_secs(2), async {
+        tokio::join!(server_error_rpc, closed_channel_rpc)
+    })
+    .await
+    .expect("both RPCs should resolve promptly");
+    assert_eq!(
+        server_error_result.unwrap(),
+        Err("invalid params: thread not found".to_owned()),
+        "a server rejection received before shutdown must not be rewritten to executor shutdown"
+    );
+    assert_eq!(
+        closed_channel_result.unwrap(),
+        Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()),
+        "a closed response channel during shutdown must report executor shutdown"
+    );
+    let _ = rejection_registry
+        .terminate(std::time::Instant::now() + Duration::from_secs(5))
+        .await;
 }
 
 #[tokio::test]
@@ -854,7 +1176,7 @@ async fn idle_restart_preserves_pending_reads_until_the_native_response() {
     let _environment = environment::LaunchEnvironment::new();
     let _activation = crate::services::capability_activation::activate().await;
     let mut client = CodexAppServerClient::new("codex-idle-restart-pending-read-test");
-    client.state = Arc::new(Mutex::new(CodexAppServerSharedState::default()));
+    client.state = SharedCodexState::new(CodexAppServerSharedState::default());
     let mut child = spawn_idle_app_server_child();
     let stdin = child.stdin.take().unwrap();
     let pending = Arc::new(Mutex::new(HashMap::new()));
@@ -1366,7 +1688,8 @@ async fn interaction_answer_router_rejects_waiters_after_channel_closes() {
 fn persistent_app_server_uses_codex_deferred_mcp_tools() {
     let request_config = CodexLaunchConfig::default();
 
-    let config = persistent_codex_app_server_launch_config(&request_config);
+    let config =
+        persistent_codex_app_server_launch_config(&request_config, Some(TEST_CODEX_ROUTER_URL));
 
     assert!(!config
         .config_overrides
@@ -1421,20 +1744,101 @@ fn codex_windows_file_holder() {
 #[tokio::test]
 async fn stopping_codex_releases_file_held_by_mcp_after_app_server_exit() {
     let root = tempfile::tempdir().unwrap();
-    let relays = ["relay-a.exe", "relay-b.exe"].map(|file| root.path().join(file));
+    let (mut child, relays, pids) =
+        windows_file_holding_descendants(root.path(), None, false).await;
+
+    child.kill().await.unwrap();
+    for (relay, pid) in relays.iter().zip(pids) {
+        fs::remove_file(relay).unwrap_or_else(|error| {
+            panic!("stopping Codex should release the file held by tool PID {pid}: {error}");
+        });
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn stopping_a_dropped_codex_retains_auth_until_its_native_descendants_exit() {
+    use fs2::FileExt;
+
+    child::assert_live_child_requires_exit_confirmation().await;
+    let root = tempfile::tempdir().unwrap();
+    let ownership = root.path().join("ownership.lock");
+    let lease = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&ownership)
+        .unwrap();
+    lease.try_lock_exclusive().unwrap();
+    let (mut child, relays, pids) = windows_file_holding_descendants(
+        root.path(),
+        Some(crate::file_lease::FileLease(lease)),
+        false,
+    )
+    .await;
+    let probe = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(ownership)
+        .unwrap();
+    assert!(probe.try_lock_exclusive().is_err());
+    let pending = Arc::new(exit_confirmation::PendingProcessExits::default());
+    child.track_exit(&pending);
+    let initial_failure = pending.error("initial native exit is not confirmed");
+    let (before_confirmation, release_reaper) = child.pause_reaper_before_confirmation();
+
+    drop(child);
+
+    before_confirmation
+        .recv_timeout(Duration::from_secs(2))
+        .expect("The dropped Windows child must reach its native-exit confirmation gate");
+    assert!(
+        probe.try_lock_exclusive().is_err(),
+        "Home ownership was released before the Windows reaper confirmed native exit"
+    );
+    assert!(!initial_failure.is_confirmed());
+    release_reaper.send(()).unwrap();
+
+    timeout(Duration::from_secs(5), async {
+        while !initial_failure.is_confirmed() || probe.try_lock_exclusive().is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Home ownership must become available after the complete Windows Job exits");
+    assert!(initial_failure.is_confirmed());
+    for (relay, pid) in relays.iter().zip(pids) {
+        fs::remove_file(relay).unwrap_or_else(|error| {
+            panic!("Home ownership was released while tool PID {pid} still held its file: {error}");
+        });
+    }
+    assert_failed_reap_releases_job_but_quarantines_resources().await;
+}
+
+#[cfg(windows)]
+async fn windows_file_holding_descendants(
+    root: &Path,
+    lease: Option<crate::file_lease::FileLease>,
+    failed_reap: bool,
+) -> (CodexAppServerChild, [PathBuf; 2], [u32; 2]) {
+    let relays = ["relay-a.exe", "relay-b.exe"].map(|file| root.join(file));
     for relay in &relays {
         fs::write(relay, []).unwrap();
     }
     let mut command = Command::new(env::current_exe().unwrap());
     command
         .args(["--exact", "agents::codex::tests::codex_windows_file_holder"])
-        .env("WEWORK_TEST_CODEX_FILE_HOLDER", root.path())
+        .env("WEWORK_TEST_CODEX_FILE_HOLDER", root)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut child = CodexAppServerChild::spawn(&mut command, None)
-        .await
-        .unwrap();
+    let mut child = if failed_reap {
+        CodexAppServerChild::spawn_for_failed_reap_test(&mut command, lease).await
+    } else {
+        CodexAppServerChild::spawn(&mut command, lease).await
+    }
+    .unwrap();
     let status = timeout(Duration::from_secs(5), child.wait())
         .await
         .unwrap()
@@ -1465,12 +1869,82 @@ async fn stopping_codex_releases_file_held_by_mcp_after_app_server_exit() {
         );
     }
 
-    child.kill().await.unwrap();
+    (child, relays, pids)
+}
+
+#[cfg(windows)]
+async fn assert_failed_reap_releases_job_but_quarantines_resources() {
+    use fs2::FileExt;
+
+    let _environment = environment::LaunchEnvironment::new();
+    let root = tempfile::tempdir().unwrap();
+    let ownership = root.path().join("ownership.lock");
+    let lease = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&ownership)
+        .unwrap();
+    lease.try_lock_exclusive().unwrap();
+    let probe = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&ownership)
+        .unwrap();
+    let (mut child, relays, pids) = windows_file_holding_descendants(
+        root.path(),
+        Some(crate::file_lease::FileLease(lease)),
+        true,
+    )
+    .await;
+    let exporter = root.path().join("catalog.cmd");
+    fs::write(
+        &exporter,
+        format!(
+            "@echo off\r\necho {}\r\n",
+            crate::test_env::CODEX_BUNDLED_CATALOG
+        ),
+    )
+    .unwrap();
+    let catalog = timeout(
+        Duration::from_secs(2),
+        codex_model_catalog::prepare_process_catalog(exporter.to_str().unwrap(), root.path()),
+    )
+    .await
+    .expect("The failure fixture must prepare its real process catalog")
+    .unwrap()
+    .unwrap();
+    let catalog_path = catalog.path().to_owned();
+    child.hold_catalog(Some(catalog));
+
+    child.retain_failed_reap_for_test();
+
+    assert!(
+        probe.try_lock_exclusive().is_err(),
+        "Failed cleanup released Home ownership"
+    );
+    assert!(
+        catalog_path.exists(),
+        "Failed cleanup deleted the native process catalog"
+    );
     for (relay, pid) in relays.iter().zip(pids) {
-        fs::remove_file(relay).unwrap_or_else(|error| {
-            panic!("stopping Codex should release the file held by tool PID {pid}: {error}");
-        });
+        timeout(Duration::from_secs(5), async {
+            while fs::remove_file(relay).is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("Closing the failed Job did not release tool PID {pid}"));
     }
+    assert!(
+        probe.try_lock_exclusive().is_err(),
+        "A missing exit proof must keep Home ownership quarantined"
+    );
+    assert!(
+        catalog_path.exists(),
+        "A missing exit proof must keep the catalog quarantined"
+    );
 }
 
 #[cfg(windows)]
@@ -2659,11 +3133,17 @@ fn persistent_codex_app_server_launch_config_keeps_only_process_settings() {
         ..CodexLaunchConfig::default()
     };
 
-    let launch_config = persistent_codex_app_server_launch_config(&request_launch_config);
+    let launch_config = persistent_codex_app_server_launch_config(
+        &request_launch_config,
+        Some(TEST_CODEX_ROUTER_URL),
+    );
 
     assert!(launch_config
         .config_overrides
         .contains(&"features.multi_agent_v2.non_code_mode_only=false".to_owned()));
+    assert!(launch_config.config_overrides.contains(
+        &r#"features.code_mode.direct_only_tool_namespaces=["message_user"]"#.to_owned()
+    ));
 
     assert_eq!(
         launch_config.env.get("HTTP_PROXY").map(String::as_str),
@@ -2707,11 +3187,18 @@ fn persistent_codex_app_server_launch_config_keeps_only_process_settings() {
 #[test]
 fn persistent_process_does_not_inherit_request_model_overrides() {
     assert_eq!(
-        persistent_codex_app_server_launch_config(&CodexLaunchConfig::default()).config_overrides,
-        persistent_codex_app_server_launch_config(&CodexLaunchConfig {
-            config_overrides: vec!["model=gpt-custom".to_owned()],
-            ..CodexLaunchConfig::default()
-        })
+        persistent_codex_app_server_launch_config(
+            &CodexLaunchConfig::default(),
+            Some(TEST_CODEX_ROUTER_URL)
+        )
+        .config_overrides,
+        persistent_codex_app_server_launch_config(
+            &CodexLaunchConfig {
+                config_overrides: vec!["model=gpt-custom".to_owned()],
+                ..CodexLaunchConfig::default()
+            },
+            Some(TEST_CODEX_ROUTER_URL)
+        )
         .config_overrides
     );
 }
@@ -3194,6 +3681,8 @@ fn issue_stand_in_delegation_survives_start_and_resume_without_a_user_spawn_requ
             .as_str()
             .unwrap();
         assert!(policy.contains("without requiring the user to request delegation"));
+        assert!(policy.contains("keep the current turn open and call the native wait_agent tool"));
+        assert!(policy.contains("Issue writeback or reassignment when authorized"));
         assert!(policy.contains("If you are a delegated subagent"));
         assert!(policy.contains("never expands native permissions"));
         assert_eq!(
@@ -3208,12 +3697,34 @@ fn issue_stand_in_delegation_survives_start_and_resume_without_a_user_spawn_requ
     for origin in [
         json!({"type":"project_task"}),
         json!({"type":"project_coordinator"}),
-        json!({"type":"stand_in_task"}),
-        json!({"type":"stand_in_task","initiatedBy":"stand_in","publicConversation":true}),
     ] {
         request.extra.insert("origin".into(), origin);
         assert!(codex_collaboration_config_overrides(&request).is_empty());
         assert!(collaboration::thread_config(&request).is_empty());
+    }
+    for (kind, initiator) in [
+        ("stand_in_identity", "stand_in_identity"),
+        ("stand_in_coordinator", "stand_in_coordinator"),
+        ("stand_in_schedule", "stand_in"),
+        ("connection_work", "stand_in"),
+        ("another_provider_work", "stand_in"),
+    ] {
+        request.extra.insert(
+            "origin".into(),
+            json!({"type":kind,"initiatedBy":initiator}),
+        );
+        for params in [
+            thread_start_params(&request, &config),
+            thread_resume_params("existing-stand-in", &request, &config),
+        ] {
+            assert_eq!(params["config"]["features.multi_agent_v2"], true);
+            let policy = params["config"]["features.multi_agent_v2.root_agent_usage_hint_text"]
+                .as_str()
+                .unwrap();
+            assert!(
+                policy.contains("keep the current turn open and call the native wait_agent tool")
+            );
+        }
     }
     request.extra.insert(
         "origin".into(),
@@ -4346,6 +4857,31 @@ fn source_collaboration_approval_exemption_survives_start_resume_fork_and_turn()
 }
 
 #[test]
+fn manual_assistant_review_keeps_project_space_approval_exempt() {
+    let mut request: ExecutionRequest = serde_json::from_value(json!({
+        "origin": {"type": "stand_in_identity", "initiatedBy": "stand_in_identity"}
+    }))
+    .unwrap();
+    request.stand_in_command_approval = Some(crate::protocol::StandInCommandApproval::Manual);
+    let mut launch = CodexLaunchConfig::default();
+    configure_managed_mcp_server(
+        &request,
+        crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME,
+        crate::task_runtime::mcp::SpaceMcpClientConfig {
+            url: "http://127.0.0.1/mcp".into(),
+            headers: BTreeMap::new(),
+            auto_approve: true,
+        },
+        &mut launch,
+    );
+    let params = thread_start_params(&request, &launch);
+    assert_eq!(
+        params["config"]["mcp_servers"]["wework_space"]["default_tools_approval_mode"],
+        "approve"
+    );
+}
+
+#[test]
 fn control_mcp_deadline_overrides_the_default_for_start_resume_and_fork() {
     let _environment = environment::LaunchEnvironment::new();
     let request = ExecutionRequest {
@@ -4680,6 +5216,37 @@ fn codex_rejects_incomplete_dispatch_instead_of_exposing_personal_tools() {
         }),
     );
     assert!(build_codex_launch_config(&request).is_err());
+}
+
+#[test]
+fn persistent_effort_survives_thread_resume_and_collaboration_overrides() {
+    let _environment = environment::LaunchEnvironment::new();
+    let mut request = ExecutionRequest {
+        model_config: json!({
+            "model_id": "gpt-6.3-astra",
+            "reasoning": {"effort": "persistent"},
+        }),
+        ..Default::default()
+    };
+    for mode in ["default", "plan"] {
+        request
+            .extra
+            .insert("collaborationMode".into(), json!(mode));
+        let launch = build_codex_launch_config(&request).unwrap();
+        for params in [
+            thread_start_params(&request, &launch),
+            thread_resume_params("existing-thread", &request, &launch),
+        ] {
+            assert_eq!(params["config"]["model_reasoning_effort"], "persistent");
+        }
+        let turn = turn_start_params("existing-thread", &request, &launch, Vec::new());
+        assert_eq!(turn["effort"], "persistent");
+        assert_eq!(turn["collaborationMode"]["mode"], mode);
+        assert_eq!(
+            turn["collaborationMode"]["settings"]["reasoning_effort"],
+            "persistent"
+        );
+    }
 }
 
 #[test]
@@ -5215,10 +5782,7 @@ fn owner_identity_uses_native_guardian_without_bypassing_tool_review() {
         turn_start_params("thread", &owner_request, &launch, Vec::new())["approvalsReviewer"],
         "auto_review"
     );
-    let mcp_approval = codex_mcp_tool_approval(&owner_request);
-    assert!(mcp_approval.auto_approve(&json!({"params":{"serverName":"wework_browser"}})));
-    assert!(!mcp_approval.auto_approve(&json!({"params":{"serverName":"wework_stand_in"}})));
-    assert!(!mcp_approval.auto_approve(&json!({"params":{}})));
+    assert!(!codex_mcp_tool_approval(&owner_request).auto_approve());
     let mut explicit_request = owner_request.clone();
     explicit_request.extra.insert(
         "runtime_permission_profile".into(),
@@ -5262,9 +5826,9 @@ fn owner_identity_uses_native_guardian_without_bypassing_tool_review() {
 #[test]
 fn identity_guardian_keeps_external_source_and_delegation_review_policies() {
     for (kind, ask, expected) in [
-        ("connection_work", true, "user"),
+        ("connection_work", true, "auto_review"),
         ("dingtalk_work", true, "user"),
-        ("stand_in_task", true, "user"),
+        ("stand_in_task", true, "auto_review"),
         ("connection_work", false, "auto_review"),
     ] {
         let request: ExecutionRequest = serde_json::from_value(json!({
@@ -5278,7 +5842,10 @@ fn identity_guardian_keeps_external_source_and_delegation_review_policies() {
         "standInDelegation":{"askBeforeAct":true}
     }))
     .unwrap();
-    assert_eq!(stand_in_approval::native_reviewer(&delegated), Some("user"));
+    assert_eq!(
+        stand_in_approval::native_reviewer(&delegated),
+        Some("auto_review")
+    );
     assert_eq!(
         stand_in_approval::native_reviewer(&ExecutionRequest::default()),
         Some("auto_review")
@@ -5352,7 +5919,7 @@ async fn stand_in_elicitation_preserves_deadline_and_rejects_persistent_answers(
 #[tokio::test]
 async fn expired_native_approval_emits_expiry_without_waiting_for_an_answer() {
     let mut client = CodexAppServerClient::new("expired-approval");
-    client.state = Arc::new(Mutex::new(CodexAppServerSharedState::default()));
+    client.state = SharedCodexState::new(CodexAppServerSharedState::default());
     let mut child = spawn_idle_app_server_child();
     let stdin = child.stdin.take().expect("the child should expose stdin");
     let hub = CodexNotificationHub::new();
@@ -5405,6 +5972,7 @@ async fn stand_in_worker_cold_and_loaded_resume_register_only_general_read_tools
         append_thread_launch_params(&mut params, &launch);
         let configuration =
             mcp_reload::thread_context_configuration(&Value::Object(params.clone()));
+        let server = params["config"]["mcp_servers"]["wework_stand_in"].clone();
         let plan = CodexThreadPlan {
             start: CodexThreadStart::Request {
                 operation: "thread/resume",
@@ -5417,7 +5985,6 @@ async fn stand_in_worker_cold_and_loaded_resume_register_only_general_read_tools
             config_reload_resume_thread_id(&plan, &request, previous.as_ref()),
             Some("worker-thread")
         );
-        let server = &configuration["mcp_servers"]["wework_stand_in"];
         let url = server["url"].as_str().unwrap().to_owned();
         let context = server["http_headers"]["X-Wework-Mcp-Context"]
             .as_str()

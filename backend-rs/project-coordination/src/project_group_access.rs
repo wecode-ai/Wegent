@@ -131,7 +131,7 @@ pub async fn authorize(
     Ok(snapshot)
 }
 
-fn participants(group: &Value) -> Result<Vec<&Value>> {
+pub(crate) fn participants(group: &Value) -> Result<Vec<&Value>> {
     let mut values = vec![&group["leader"]];
     if let Some(members) = group["members"].as_array() {
         values.extend(members)
@@ -227,20 +227,24 @@ pub async fn resolve_agent(mut mysql: &MysqlService, project_id: &str, id: &str)
 }
 
 async fn resolve_agent_on(query: &mut impl MysqlQuery, project_id: &str, id: &str) -> Result<Node> {
-    query.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE} AND (id=? OR CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS CHAR)=?) ORDER BY (id=?) DESC LIMIT 1"),(project_id,id,id,id)).await?.context("Collaboration group member Agent is unavailable")
+    let exact: Option<Node> = query.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE id=? AND resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE}"),(id,project_id)).await?;
+    if let Some(agent) = exact {
+        return Ok(agent);
+    }
+    // Older group definitions may store a Team ID instead of a Project Agent ID.
+    query.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE} AND CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS CHAR)=? LIMIT 1"),(project_id,id)).await?.context("Collaboration group member Agent is unavailable")
 }
 
-pub async fn apply_assignment_on(
+/// The caller holds the Issue row lock through assignment and admission.
+pub async fn apply_locked_assignment_on(
     tx: &mut impl MysqlTransaction,
     project: &Node,
+    current: &Node,
     issue: &Node,
     actor: i64,
     automation: &Value,
 ) -> brz_mysql::MysqlResult<()> {
-    let current = store::locked(tx, "task", &issue.id)
-        .await?
-        .ok_or(brz_mysql::MysqlError::RowNotFound)?;
-    if current.version != issue.version {
+    if current.id != issue.id || current.version != issue.version {
         return Err(brz_mysql::MysqlError::InvalidQuery {
             reason: "Issue changed before group assignment".into(),
         });
@@ -268,7 +272,7 @@ pub async fn apply_assignment_on(
             last["trigger"] = json!("collaboration_group_assignment");
         }
     }
-    tx.execute("UPDATE loop_items SET assignee_user_id=0,assignee_agent_id='',assignee_team_id=0,status='in_progress',completed_at=?,sort_order=0,metadata=?,version=version+1,updated_by_user_id=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(store::UNSET,Json(metadata),actor,issue.id.as_str())).await?;
+    tx.execute("UPDATE loop_items SET assignee_user_id=0,assignee_agent_id='',assignee_team_id=NULL,status='in_progress',completed_at=?,sort_order=0,metadata=?,version=version+1,updated_by_user_id=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",(store::UNSET,Json(metadata),actor,issue.id.as_str())).await?;
     Ok(())
 }
 

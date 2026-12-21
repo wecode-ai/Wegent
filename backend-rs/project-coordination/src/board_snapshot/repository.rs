@@ -15,16 +15,20 @@ use chrono::NaiveDateTime;
 use serde::Deserialize;
 
 use crate::cloud_projects::{
-    LOOP_ITEMS_COLUMNS, project_access_point_statement, role_for_priority,
+    AccessSession, LOOP_ITEMS_COLUMNS, project_access_point_statement, role_for_priority,
 };
 
-/// Whether a datetime equals the unset sentinel or is NULL
-/// (`loop_datetime_value_is_unset`).
+/// Whether a datetime equals an unset sentinel or is NULL
+/// (`loop_datetime_value_is_unset`). Both `_MYSQL_UNSET_DATETIMES` values
+/// (`1970-01-01 00:00:00` and `1970-01-01 00:00:01`) are unset.
 pub fn datetime_is_unset(value: Option<NaiveDateTime>) -> bool {
     match value {
         None => true,
-        // `_MYSQL_UNSET_DATETIME` sentinel in `app.models.delivery`.
-        Some(value) => value.format("%Y-%m-%d %H:%M:%S").to_string() == "1970-01-01 00:00:01",
+        // `_MYSQL_UNSET_DATETIMES` sentinels in `app.models.delivery`.
+        Some(value) => {
+            let value = value.format("%Y-%m-%d %H:%M:%S").to_string();
+            value == "1970-01-01 00:00:00" || value == "1970-01-01 00:00:01"
+        }
     }
 }
 
@@ -51,6 +55,10 @@ pub struct ProjectMetadata {
     /// capability descriptions stored inside the project metadata.
     #[serde(default)]
     member_capabilities: Option<serde_json::Map<String, serde_json::Value>>,
+    /// `legacy_device_revocations`: device ids whose V1 owner-installed
+    /// binding was revoked for this project.
+    #[serde(default)]
+    pub legacy_device_revocations: Option<Vec<i64>>,
 }
 
 /// Read a string field from a typed project metadata row.
@@ -72,12 +80,16 @@ fn project_provider_config(metadata: &Option<Json<ProjectMetadata>>) -> Option<&
         .and_then(|json| json.0.provider_config.as_ref())
 }
 
-/// Typed metadata for a binding row. Only `workflow_node_id`,
-/// `model_selection`, `execution_context`, `change_requests`, and the
-/// dispatch/assignment ids rendered by `LoopItemTaskBindingResponse` are
-/// consumed.
+/// Typed metadata for a binding row. Only `stand_in_pending`,
+/// `workflow_node_id`, `model_selection`, `execution_context`,
+/// `change_requests`, and the dispatch/assignment ids rendered by
+/// `LoopItemTaskBindingResponse` are consumed.
 #[derive(Debug, Deserialize)]
 pub struct BindingMetadata {
+    /// `LoopItemTaskBinding.stand_in_pending`: kept raw so the source's
+    /// `isinstance(value, bool)` guard decides the projection.
+    #[serde(default)]
+    stand_in_pending: Option<serde_json::Value>,
     #[serde(default)]
     workflow_node_id: Option<String>,
     #[serde(default)]
@@ -241,8 +253,10 @@ impl<'a> BotConfig<'a> {
         self.raw_string("permission_migration_reason")
     }
 
-    /// `(metadata or {}).get("authorization_version")`: whether the agent is
-    /// an authorization-versioned definition.
+    pub(crate) fn project_only(&self) -> bool {
+        self.raw("authorization_version").is_some_and(|v| v == 3)
+    }
+
     pub fn has_authorization_version(&self) -> bool {
         self.raw("authorization_version").is_some_and(truthy)
     }
@@ -322,8 +336,6 @@ pub struct ProjectRow {
     pub name: Option<String>,
     #[mysql(rename = "loop_items_description")]
     pub description: Option<String>,
-    #[mysql(rename = "loop_items_created_by_user_id")]
-    pub created_by_user_id: i32,
     #[mysql(rename = "loop_items_status")]
     pub status: String,
     #[mysql(rename = "loop_items_version")]
@@ -348,7 +360,6 @@ impl ProjectRow {
             project_key: Some("WEWORK".to_string()),
             name: None,
             description: None,
-            created_by_user_id: 1,
             status: "active".to_string(),
             version: 1,
             created_at: None,
@@ -433,13 +444,13 @@ pub struct BindingRow {
     #[mysql(rename = "loop_items_id")]
     pub id: String,
     #[mysql(rename = "loop_items_cloud_project_id")]
-    pub cloud_project_id: String,
+    pub cloud_project_id: Option<String>,
     #[mysql(rename = "loop_items_loop_item_id")]
     pub loop_item_id: Option<String>,
     #[mysql(rename = "loop_items_task_user_id")]
     pub task_user_id: i32,
     #[mysql(rename = "loop_items_device_id")]
-    pub device_id: String,
+    pub device_id: Option<String>,
     #[mysql(rename = "loop_items_task_id")]
     pub task_id: String,
     #[mysql(rename = "loop_items_task_title")]
@@ -453,7 +464,8 @@ pub struct BindingRow {
     #[mysql(rename = "loop_items_unlinked_at")]
     pub unlinked_at: Option<NaiveDateTime>,
     #[mysql(rename = "loop_items_metadata")]
-    pub metadata: Option<Json<BindingMetadata>>,
+    // SQL NULL and a JSON null both mean no binding metadata.
+    pub metadata: Option<Json<Option<BindingMetadata>>>,
 }
 
 impl BindingRow {
@@ -463,12 +475,21 @@ impl BindingRow {
         value.filter(|value| !value.is_empty())
     }
 
+    /// `LoopItemTaskBinding.stand_in_pending`: the metadata value when it is
+    /// a JSON boolean, otherwise `None` (`isinstance(value, bool)`).
+    pub fn stand_in_pending(&self) -> Option<bool> {
+        self.metadata
+            .as_ref()
+            .and_then(|json| json.0.as_ref()?.stand_in_pending.as_ref())
+            .and_then(serde_json::Value::as_bool)
+    }
+
     /// `LoopItemTaskBinding.workflow_node_id`: the metadata value when it is
     /// a non-empty string, otherwise `None`.
     pub fn workflow_node_id(&self) -> Option<String> {
         self.metadata
             .as_ref()
-            .and_then(|json| json.0.workflow_node_id.clone())
+            .and_then(|json| json.0.as_ref()?.workflow_node_id.clone())
             .filter(|value| !value.is_empty())
     }
 
@@ -477,7 +498,7 @@ impl BindingRow {
         Self::metadata_text(
             self.metadata
                 .as_ref()
-                .and_then(|json| json.0.human_assignment_id.clone()),
+                .and_then(|json| json.0.as_ref()?.human_assignment_id.clone()),
         )
     }
 
@@ -486,7 +507,7 @@ impl BindingRow {
         Self::metadata_text(
             self.metadata
                 .as_ref()
-                .and_then(|json| json.0.dispatch_id.clone()),
+                .and_then(|json| json.0.as_ref()?.dispatch_id.clone()),
         )
     }
 
@@ -495,7 +516,7 @@ impl BindingRow {
         Self::metadata_text(
             self.metadata
                 .as_ref()
-                .and_then(|json| json.0.dispatch_round_id.clone()),
+                .and_then(|json| json.0.as_ref()?.dispatch_round_id.clone()),
         )
     }
 
@@ -504,7 +525,7 @@ impl BindingRow {
         Self::metadata_text(
             self.metadata
                 .as_ref()
-                .and_then(|json| json.0.assignment_id.clone()),
+                .and_then(|json| json.0.as_ref()?.assignment_id.clone()),
         )
     }
 
@@ -514,7 +535,7 @@ impl BindingRow {
         let value: Option<serde_json::Value> = self
             .metadata
             .as_ref()
-            .and_then(|json| json.0.model_selection.as_ref())
+            .and_then(|json| json.0.as_ref()?.model_selection.as_ref())
             .and_then(|raw| serde_json::from_str(raw.get()).ok());
         value
             .filter(|value: &serde_json::Value| value.is_object())
@@ -528,7 +549,7 @@ impl BindingRow {
         let value: Option<serde_json::Value> = self
             .metadata
             .as_ref()
-            .and_then(|json| json.0.execution_context.as_ref())
+            .and_then(|json| json.0.as_ref()?.execution_context.as_ref())
             .and_then(|raw| serde_json::from_str(raw.get()).ok());
         value
             .filter(|value: &serde_json::Value| value.is_object())
@@ -541,7 +562,7 @@ impl BindingRow {
     pub fn change_requests(&self) -> Vec<brz_json::RawJson> {
         self.metadata
             .as_ref()
-            .and_then(|json| json.0.change_requests.as_deref())
+            .and_then(|json| json.0.as_ref()?.change_requests.as_deref())
             .map(|entries| {
                 entries
                     .iter()
@@ -633,8 +654,6 @@ struct ProjectAccessRecord {
     name: Option<String>,
     #[mysql(rename = "loop_items_description")]
     description: Option<String>,
-    #[mysql(rename = "loop_items_created_by_user_id")]
-    created_by_user_id: i32,
     #[mysql(rename = "loop_items_status")]
     status: String,
     #[mysql(rename = "loop_items_version")]
@@ -670,7 +689,6 @@ impl ProjectAccessRecord {
                 project_key: self.project_key,
                 name: self.name,
                 description: self.description,
-                created_by_user_id: self.created_by_user_id,
                 status: self.status,
                 version: self.version,
                 created_at: self.created_at,
@@ -729,13 +747,80 @@ impl<'a, M: Mysql> BoardSnapshotRepository<'a, M> {
         user_id: i32,
         authenticated_user_id: i32,
     ) -> MysqlResult<Option<ProjectAccess>> {
+        self.require_cloud_project_role_with_session(
+            project_id,
+            user_id,
+            authenticated_user_id,
+            AccessSession::Request,
+            project_access_point_statement(user_id, project_id),
+        )
+        .await
+    }
+
+    /// `require_cloud_project_role` when the caller is not in the checking
+    /// session's identity map: the source's `runner_catalog.annotate_queue`
+    /// candidate resolution runs after `list_queue` and `annotate_queue` reload
+    /// rows, so `project_sources`' `db.get(User, user_id)` issues the labeled
+    /// `users` entity read rather than reusing a loaded one.
+    pub async fn require_cloud_project_role_fresh(
+        &self,
+        project_id: i64,
+        user_id: i32,
+    ) -> MysqlResult<Option<ProjectAccess>> {
+        self.require_cloud_project_role_with_session(
+            project_id,
+            user_id,
+            user_id,
+            AccessSession::Fresh,
+            project_access_point_statement(user_id, project_id),
+        )
+        .await
+    }
+
+    pub(crate) async fn runner_project_role(
+        &self,
+        project_id: i64,
+        user_id: i32,
+    ) -> MysqlResult<Option<ProjectAccess>> {
+        self.require_cloud_project_role_with_session(
+            project_id,
+            user_id,
+            user_id,
+            AccessSession::Fresh,
+            crate::cloud_projects::project_access_point_statement(user_id, project_id),
+        )
+        .await
+    }
+
+    pub(crate) async fn work_item_project_role(
+        &self,
+        project_id: i64,
+        user_id: i32,
+    ) -> MysqlResult<Option<ProjectAccess>> {
+        self.require_cloud_project_role_with_session(
+            project_id,
+            user_id,
+            user_id,
+            AccessSession::Request,
+            crate::cloud_projects::project_access_point_statement(user_id, project_id),
+        )
+        .await
+    }
+
+    async fn require_cloud_project_role_with_session(
+        &self,
+        project_id: i64,
+        user_id: i32,
+        authenticated_user_id: i32,
+        session: AccessSession,
+        statement: String,
+    ) -> MysqlResult<Option<ProjectAccess>> {
         // The source inlines the user and project ids into the statement, so it
         // carries no bind parameters. This is the recorded
         // `project_access_query` point form: the direct, workspace-inherited,
         // and public (`authenticated_users`) grants reduced to
         // `min(priority)`, joined to the active project row and its active
         // parent workspace.
-        let statement = project_access_point_statement(user_id, project_id);
         let record: Option<ProjectAccessRecord> = self.mysql.fetch_optional(statement, ()).await?;
         let Some(record) = record else {
             return Ok(None);
@@ -749,6 +834,7 @@ impl<'a, M: Mysql> BoardSnapshotRepository<'a, M> {
             user_id,
             access.workspace_id,
             authenticated_user_id,
+            session,
         )
         .await?;
         Ok(Some(access))
@@ -759,14 +845,18 @@ impl<'a, M: Mysql> BoardSnapshotRepository<'a, M> {
         project_entity(self.mysql, project_id).await
     }
 
-    /// `loop_item_service.list_project_task_bindings`: active execution
-    /// rows whose `loop_item_id` is in `item_ids`. Source orders by
-    /// `loop_item_id.asc(), linked_at.desc(), id.desc()`. Returns an empty
-    /// list when `item_ids` is empty (matching the source short-circuit). The
-    /// recorded COM_QUERY inlines every id literal.
+    /// `loop_item_service.list_project_task_bindings_for_access`: active
+    /// execution rows of the caller (`task_user_id`) whose `loop_item_id` is in
+    /// `item_ids`, with both `unlinked_at` and `deleted_at` unset. Source
+    /// orders by `loop_item_id.asc(), linked_at.desc(), id.desc()`. Returns an
+    /// empty list when `item_ids` is empty (matching the source short-circuit).
+    /// The recorded COM_QUERY inlines every id literal: the source compares the
+    /// string `cloud_project_id` against `access.project.id` (a Python `str`),
+    /// so the project id renders as a quoted literal like the item ids.
     pub async fn list_project_task_bindings(
         &self,
         project_id: &str,
+        user_id: i32,
         item_ids: &[String],
     ) -> MysqlResult<Vec<BindingRow>> {
         if item_ids.is_empty() {
@@ -779,14 +869,30 @@ impl<'a, M: Mysql> BoardSnapshotRepository<'a, M> {
             .join(", ");
         let sql = format!(
             "SELECT {LOOP_ITEMS_COLUMNS} \nFROM loop_items \n\
-             WHERE loop_items.cloud_project_id = {project_id} \
+             WHERE loop_items.cloud_project_id = '{project_id}' \
+             AND loop_items.task_user_id = {user_id} \
              AND loop_items.loop_item_id IN ({quoted}) \
              AND (loop_items.unlinked_at IS NULL OR loop_items.unlinked_at IN \
+                 ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
+             AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
                  ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
              AND loop_items.resource_type IN ('execution') \
              ORDER BY loop_items.loop_item_id ASC, loop_items.linked_at DESC, loop_items.id DESC",
         );
         self.mysql.fetch_all(sql, ()).await
+    }
+
+    pub async fn creator_user_name(&self, user_id: i32) -> MysqlResult<Option<String>> {
+        #[derive(Debug, FromMysqlRow)]
+        struct UserNameRow {
+            #[mysql(rename = "users_user_name")]
+            user_name: String,
+        }
+        let sql = format!(
+            "SELECT users.user_name AS users_user_name \nFROM users \nWHERE users.id = {user_id}"
+        );
+        let row: Option<UserNameRow> = self.mysql.fetch_optional(sql, ()).await?;
+        Ok(row.map(|row| row.user_name))
     }
 
     /// `project_chat_service.list_agents`: chat-agent rows for the project,

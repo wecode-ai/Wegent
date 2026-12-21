@@ -10,27 +10,53 @@
 //! within the file-size bound; `TaskStore` extends this trait, so
 //! `dyn TaskStore` still exposes the methods.
 //!
-//! The public store renders one `SELECT count(tasks.id)` statement per call.
-//! A sharded deployment overrides `count_active_project_tasks` with
-//! `len(list_active_project_tasks(...))`, reusing the merge the list read
-//! performs, so its dependency stream is the two list queries.
+//! `count_active_project_tasks` counts one filtered source (`tasks`); a
+//! deployment with several disjoint task sources overrides it with one count
+//! per source and sums them.
 use std::collections::HashMap;
 
 use async_trait::async_trait;
 use brz_mysql::{Mysql, MysqlResult, MysqlRow};
 
+use crate::task_store_project_summaries::count_active_project_task_summaries_read;
 use crate::task_store_statements::{StatementArg, TASKS_TABLE};
 
+/// Physical source for one owner's project deletion. The optional filter
+/// restricts the existence check to this source's visible tasks. Detachment
+/// still visits every owned row, including copies, on the same transaction.
+pub struct ProjectDeletionSource {
+    pub table: String,
+    pub filter: Option<String>,
+    pub detach: DetachMode,
+}
+
+#[derive(Clone, Copy)]
+pub enum DetachMode {
+    /// Avoid locking a range by writing the selected primary keys in order.
+    ById,
+    /// Synchronize the matching primary keys before one bulk update.
+    Bulk,
+}
+
 /// `task_store.count_active_project_tasks`: how many active tasks belong to
-/// `project_id`, optionally owned by `owner_user_id` and scoped to a client
-/// origin.
+/// `project_id`, optionally owned by `owner_user_id`, scoped to a client
+/// origin, and matching the `title` keywords.
 #[async_trait]
 pub trait TaskStoreProjectCount: Send + Sync {
+    fn project_deletion_sources(&self, _owner: i64) -> Vec<ProjectDeletionSource> {
+        vec![ProjectDeletionSource {
+            table: TASKS_TABLE.into(),
+            filter: None,
+            detach: DetachMode::ById,
+        }]
+    }
+
     async fn count_active_project_tasks(
         &self,
         project_id: i64,
         owner_user_id: Option<i64>,
         client_origin: Option<&str>,
+        title: Option<&str>,
     ) -> MysqlResult<i64>;
 
     /// `task_store.count_active_tasks_by_project`: the active-task count of
@@ -134,40 +160,18 @@ pub async fn count_active_tasks_by_project_read<M: Mysql>(
 
 /// `SqlAlchemyTaskStore.count_active_project_tasks`: the single
 /// `count(tasks.id)` read of the base `tasks` table. The predicate order
-/// mirrors the source `db.query(func.count(TaskResource.id))` rendering
-/// (`project_id`, `is_active`, then the optional `user_id` and
-/// `client_origin`). Public as the base-store read a sharded deployment's
-/// no-owner branch falls back to.
+/// mirrors the source `_filter_active_project_tasks(...).filter(project_id)`
+/// rendering (kind/is_active/status, the optional `user_id` and
+/// `client_origin`, the optional title filter, then `project_id`).
 pub async fn count_active_project_tasks_read<M: Mysql>(
     mysql: &M,
     project_id: i64,
     owner_user_id: Option<i64>,
     client_origin: Option<&str>,
+    title: Option<&str>,
 ) -> MysqlResult<i64> {
-    let mut sql = String::from(
-        "SELECT count(tasks.id) AS count_1 \nFROM tasks \n\
-         WHERE tasks.project_id = ? AND tasks.is_active = 1",
-    );
-    let mut owner = None;
-    if let Some(user_id) = owner_user_id {
-        sql.push_str(" AND tasks.user_id = ?");
-        owner = Some(user_id);
-    }
-    let mut origin = None;
-    if let Some(client_origin) = client_origin {
-        sql.push_str(" AND tasks.client_origin = ?");
-        origin = Some(client_origin);
-    }
-    let rows: Vec<MysqlRow> = match (owner, origin) {
-        (Some(owner), Some(origin)) => mysql.fetch_all(sql, (project_id, owner, origin)).await?,
-        (Some(owner), None) => mysql.fetch_all(sql, (project_id, owner)).await?,
-        (None, Some(origin)) => mysql.fetch_all(sql, (project_id, origin)).await?,
-        (None, None) => mysql.fetch_all(sql, (project_id,)).await?,
-    };
-    match rows.first() {
-        Some(row) => row.get_required("count_1"),
-        None => Ok(0),
-    }
+    count_active_project_task_summaries_read(mysql, project_id, owner_user_id, client_origin, title)
+        .await
 }
 
 #[async_trait]
@@ -177,8 +181,16 @@ impl<M: Mysql> TaskStoreProjectCount for crate::task_store_default::DefaultTaskS
         project_id: i64,
         owner_user_id: Option<i64>,
         client_origin: Option<&str>,
+        title: Option<&str>,
     ) -> MysqlResult<i64> {
-        count_active_project_tasks_read(&self.mysql, project_id, owner_user_id, client_origin).await
+        count_active_project_tasks_read(
+            &self.mysql,
+            project_id,
+            owner_user_id,
+            client_origin,
+            title,
+        )
+        .await
     }
 
     async fn count_active_tasks_by_project(

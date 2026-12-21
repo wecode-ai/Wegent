@@ -45,18 +45,21 @@ function mergeConnectorRows(
   })
 }
 
+type ConnectionAction = 'refresh' | 'authorize'
+
 /** Catalog reads and authorization receipts are fenced by one settings account owner. */
 export function createConnectorConnectionsSource({ apiBaseUrl, token }: ConnectorConnectionsProps) {
   let snapshot = {
     apps: [] as ConnectorConnectionRow[],
     loading: Boolean(apiBaseUrl && token),
     error: null as string | null,
-    pendingSlug: null as string | null,
+    pending: null as { slug: string; action: ConnectionAction } | null,
   }
   const listeners = new Set<() => void>()
   let translator: ReturnType<typeof useTranslation>['t'] | undefined
   let epoch = 0
   let readRevision = 0
+  let actionRevision = 0
   const publish = (patch: Partial<typeof snapshot>) => {
     snapshot = { ...snapshot, ...patch }
     listeners.forEach(listener => listener())
@@ -98,12 +101,18 @@ export function createConnectorConnectionsSource({ apiBaseUrl, token }: Connecto
       }
     },
     retry: load,
-    async updateConnection(app: ConnectorConnectionRow, action: 'refresh' | 'authorize') {
-      if (!apiBaseUrl || !token || !active() || !translator) return
+    cancelAuthorization() {
+      if (snapshot.pending?.action !== 'authorize') return
+      actionRevision++
+      publish({ pending: null })
+    },
+    async updateConnection(app: ConnectorConnectionRow, action: ConnectionAction) {
+      if (!apiBaseUrl || !token || !active() || !translator || snapshot.pending) return
       const generation = epoch
+      const revision = ++actionRevision
       const t = translator
-      const current = () => active() && generation === epoch
-      publish({ pendingSlug: app.slug, error: null })
+      const current = () => active() && generation === epoch && revision === actionRevision
+      publish({ pending: { slug: app.slug, action }, error: null })
       try {
         if (action === 'refresh') {
           await refreshWegentConnector(apiBaseUrl, token, app.slug)
@@ -130,7 +139,7 @@ export function createConnectorConnectionsSource({ apiBaseUrl, token }: Connecto
               : connectorAuthorizationErrorMessage(cause, app.name, t),
         })
       } finally {
-        if (current()) publish({ pendingSlug: null })
+        if (current()) publish({ pending: null })
       }
     },
   }

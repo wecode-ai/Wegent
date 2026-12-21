@@ -19,6 +19,7 @@ pub mod connection_events;
 pub mod connector;
 pub mod dispatch;
 mod execution;
+pub mod feedback;
 pub use execution::is_runtime_read_method;
 mod openai;
 pub mod pipeline;
@@ -26,7 +27,8 @@ mod status;
 pub mod workday_calendar;
 
 pub use execution::{
-    project_group_task_labels, AgentKind, ExecutionRequest, KnowledgeBaseScope,
+    project_group_task_labels, AgentKind, ClaudeEditBoundary, ClaudeEditFork, ExecutionRequest,
+    KnowledgeBaseScope, StandInChannelTaskPolicy, StandInChannelTaskRestriction,
     StandInCommandApproval, StandInPermissionMode, StandInTaskPermissions,
     FULL_KB_TOOL_ACCESS_MODE,
 };

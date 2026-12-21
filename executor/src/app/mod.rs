@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub mod cli;
+mod maintenance;
 mod shutdown;
 #[cfg(all(test, windows))]
 mod windows_plugin_recovery_tests;
@@ -20,6 +21,7 @@ use crate::server::{self, ServerConfig};
 use crate::services::updater::UpdaterService;
 use crate::version::get_version;
 use cli::CliArgs;
+use futures_util::future::BoxFuture;
 use std::env;
 use std::fmt;
 use std::net::SocketAddr;
@@ -30,6 +32,7 @@ pub enum AppError {
     Cli(cli::CliError),
     Config(crate::config::device::ConfigError),
     Server(String),
+    AgentShutdown(crate::agents::AgentShutdownError),
     ServerConfig(crate::server::ServerConfigError),
     Upgrade(String),
 }
@@ -40,6 +43,7 @@ impl AppError {
             Self::Cli(_) => 2,
             Self::Config(_) => 1,
             Self::Server(_) => 1,
+            Self::AgentShutdown(_) => 1,
             Self::ServerConfig(_) => 1,
             Self::Upgrade(_) => 1,
         }
@@ -52,6 +56,7 @@ impl fmt::Display for AppError {
             Self::Cli(error) => write!(formatter, "{error}"),
             Self::Config(error) => write!(formatter, "{error}"),
             Self::Server(error) => write!(formatter, "{error}"),
+            Self::AgentShutdown(error) => write!(formatter, "{error}"),
             Self::ServerConfig(error) => write!(formatter, "{error}"),
             Self::Upgrade(error) => write!(formatter, "{error}"),
         }
@@ -174,6 +179,14 @@ pub async fn run_with_shell_environment(
         None
     };
     let python_prewarm = crate::python_runtime::prewarm::start();
+    if plan.local_sidecar.as_ref().is_some_and(|sidecar| {
+        matches!(
+            sidecar.transport,
+            LocalSidecarTransport::LocalEndpoint | LocalSidecarTransport::Stdio
+        )
+    }) {
+        tokio::spawn(maintenance::maintain_desktop_home());
+    }
     if plan
         .local_sidecar
         .as_ref()
@@ -194,10 +207,11 @@ pub async fn run_with_shell_environment(
     // take the agent processes it drove down with us instead of letting them
     // outlive this executor, and release the blocking reads parked on their
     // stdio.
+    crate::agents::agent_shutdown_deadline();
     terminate_configuration_process_groups();
     let stopped = crate::agents::terminate_agent_processes()
         .await
-        .map_err(AppError::Server);
+        .map_err(AppError::AgentShutdown);
     if let Some(task) = python_prewarm {
         task.abort();
     }
@@ -246,10 +260,13 @@ async fn serve_runtime_plan(
             .await
             .map_err(AppError::Server),
         (Some(http_server), Some(local_sidecar)) => {
-            let server_config = http_server.server_config();
+            // Restored turns can configure the model router as soon as the sidecar starts.
+            let listener = server::bind(http_server.server_config())
+                .await
+                .map_err(AppError::Server)?;
             let local_sidecar_future = serve_local_sidecar(config, local_sidecar, desktop_recovery);
             tokio::select! {
-                result = server::serve(server_config) => result.map_err(AppError::Server),
+                result = server::serve_bound(listener) => result.map_err(AppError::Server),
                 result = local_sidecar_future => result.map_err(AppError::Server),
             }
         }
@@ -280,15 +297,17 @@ fn log_shell_environment_load(result: Option<Result<Option<ShellEnvironmentLoad>
     }
 }
 
-async fn serve_local_sidecar(
+fn serve_local_sidecar(
     config: crate::config::device::DeviceConfig,
     plan: LocalSidecarPlan,
     desktop_recovery: Option<RwLockWriteGuard<'static, ()>>,
-) -> Result<(), String> {
+) -> BoxFuture<'static, Result<(), String>> {
+    // Select the transport before allocating its future so the startup poll
+    // does not carry the stack frames of all transport implementations.
     match plan.transport {
-        LocalSidecarTransport::RemoteBackend => serve_remote_local_backend(config).await,
-        LocalSidecarTransport::Stdio => serve_local_app_sidecar(config).await,
-        LocalSidecarTransport::LocalEndpoint => {
+        LocalSidecarTransport::RemoteBackend => Box::pin(serve_remote_local_backend(config)),
+        LocalSidecarTransport::Stdio => Box::pin(serve_local_app_sidecar(config)),
+        LocalSidecarTransport::LocalEndpoint => Box::pin(async move {
             let endpoint = required_environment("WEGENT_APP_IPC_ENDPOINT")?;
             let owner_token = required_environment("WEGENT_APP_IPC_OWNER_TOKEN")?;
             let token = required_environment("WEGENT_APP_IPC_TOKEN")?;
@@ -302,7 +321,7 @@ async fn serve_local_sidecar(
                 recover_plugin_runtimes,
             )
             .await
-        }
+        }),
     }
 }
 

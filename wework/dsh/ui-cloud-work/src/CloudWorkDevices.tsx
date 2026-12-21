@@ -1,0 +1,377 @@
+import { useCallback, useDeferredValue, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Cloud, Monitor, Search, Server, X } from 'lucide-react'
+import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
+import { SelectField } from '@wegent/collaboration/controls/SelectField'
+import { IconButton } from '@wegent/collaboration/controls/IconButton'
+import { SegmentedControl } from '@wegent/collaboration/controls/SegmentedControl'
+import { TextField } from '@wegent/collaboration/controls/TextField'
+import { useProjectDeviceVisibility } from '@/features/cloud-devices/useProjectDeviceVisibility'
+import {
+  cloudDeviceRestartKey,
+  useWorkbenchCloudDeviceRestarts,
+} from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
+import { useTranslation } from '@/hooks/useTranslation'
+import type { DeviceInfo } from '@/types/devices'
+import { DeviceCard, StatusPill } from './DeviceSection'
+import { DeviceTerminalPanel, type DeviceTerminal } from './DeviceTerminalPanel'
+import { createDeviceSessionStarts } from './deviceSessionStarts'
+import {
+  deviceDisplayName,
+  deviceGroups,
+  noMatches,
+  pageSize,
+  type DeviceKind,
+  pageFor,
+  registeredComputers,
+  type DeviceFilter,
+} from './cloudWorkInventory'
+import { CloudWorkPagination } from './CloudWorkPagination'
+
+function computer(device: DeviceInfo) {
+  return device.device_type === 'local' || device.device_type === 'app'
+}
+
+function DeviceRow({
+  device,
+  current,
+  selected,
+  onSelect,
+}: {
+  device: DeviceInfo
+  current: boolean
+  selected: boolean
+  onSelect: () => void
+}) {
+  const { t } = useTranslation('common')
+  const name = deviceDisplayName(device)
+  const isCloud = device.device_type === 'cloud'
+  const Icon = computer(device) ? Monitor : isCloud ? Cloud : Server
+  const label = current
+    ? t('workbench.cloud_work_this_computer')
+    : computer(device)
+      ? t('workbench.cloud_work_computer')
+      : isCloud
+        ? t('workbench.environment_cloud_device')
+        : t('workbench.cloud_work_remote')
+  const restarting = useWorkbenchCloudDeviceRestarts()?.isRestarting(device)
+  return (
+    <div
+      data-testid={'connection-device-' + device.device_id}
+      className={cn(
+        'relative flex min-h-12 items-center gap-3 rounded-xl px-3 py-2 focus-within:ring-2 focus-within:ring-focus',
+        selected ? 'bg-focus/10 text-focus' : 'hover:bg-muted'
+      )}
+    >
+      <Icon className={cn('size-5 shrink-0', !selected && 'text-text-secondary')} aria-hidden />
+      <div className="min-w-0 flex-1">
+        <h3>
+          <Button
+            variant="unstyled"
+            type="button"
+            data-testid={'cloud-work-select-' + device.device_id}
+            aria-pressed={selected}
+            aria-describedby={'device-meta-' + device.device_id}
+            title={name}
+            onClick={onSelect}
+            className="block w-full truncate text-left text-sm font-medium after:absolute after:inset-0 max-md:!min-h-0"
+          >
+            {name}
+          </Button>
+        </h3>
+        <div
+          id={'device-meta-' + device.device_id}
+          className={cn('truncate text-xs', !selected && 'text-text-secondary')}
+        >
+          {label}
+        </div>
+      </div>
+      <StatusPill
+        compact
+        dotOnly
+        status={device.status}
+        pendingLabel={restarting ? t('workbench.connection_status_restarting') : null}
+      />
+    </div>
+  )
+}
+export function CloudWorkDevices({
+  cloud,
+  registrations,
+  currentInstance,
+  onComputerChanged,
+  onDeviceChanged,
+  pending,
+  failed,
+  renderAssistant,
+}: {
+  cloud: DeviceInfo[]
+  registrations?: DeviceInfo[]
+  currentInstance?: string | null
+  onComputerChanged: (deletedId?: number) => Promise<void>
+  onDeviceChanged: () => Promise<void>
+  pending: boolean
+  failed: boolean
+  renderAssistant?: (locate: (deviceId: string) => (() => void) | undefined) => ReactNode
+}) {
+  const { t } = useTranslation('common')
+  const [filter, setFilter] = useState<DeviceFilter>('online')
+  const searchInput = useRef<HTMLInputElement>(null)
+  const [search, setSearch] = useState('')
+  const [requested, setPage] = useState(0)
+  const [starts] = useState(createDeviceSessionStarts)
+  const [terminals, setTerminals] = useState<DeviceTerminal[]>([])
+  const visibility = useProjectDeviceVisibility()
+  const progress = useWorkbenchCloudDeviceRestarts()?.progress
+  const computers = useMemo(() => {
+    const { current, others } = registeredComputers(registrations, currentInstance)
+    return { local: deviceGroups(current), others: deviceGroups(others) }
+  }, [registrations, currentInstance])
+
+  const [kind, setKind] = useState<DeviceKind>('any')
+  const [selectedId, select] = useState<string>()
+  const byType = useMemo(() => {
+    const hosts: DeviceInfo[] = []
+    const remote: DeviceInfo[] = []
+    for (const device of cloud) {
+      if (device.device_type === 'remote') remote.push(device)
+      else hosts.push(device)
+    }
+    return {
+      hosts,
+      cloudDevices: deviceGroups(hosts),
+      remote: deviceGroups(remote),
+      offlineKeys: new Set(hosts.filter(d => d.status === 'offline').map(cloudDeviceRestartKey)),
+    }
+  }, [cloud])
+  const hosts = useMemo(() => {
+    if (!progress || !byType.offlineKeys.size) return byType.cloudDevices
+    const restarting = new Set(
+      Object.keys(progress).filter(key => {
+        const phase = progress[key]?.phase
+        return byType.offlineKeys.has(key) && phase && phase !== 'idle' && phase !== 'recovered'
+      })
+    )
+    return restarting.size
+      ? deviceGroups(byType.hosts, d => restarting.has(cloudDeviceRestartKey(d)))
+      : byType.cloudDevices
+  }, [byType, progress])
+  const deferredQuery = useDeferredValue(search.trim().toLowerCase())
+  const query = search ? deferredQuery : ''
+  const includeComputers = kind === 'any' || kind === 'computer'
+
+  const groups = [
+    kind === 'any' || kind === 'cloud' ? hosts.matches(query) : noMatches,
+    includeComputers ? computers.local.matches(query) : noMatches,
+    kind === 'any' || kind === 'remote' ? byType.remote.matches(query) : noMatches,
+    includeComputers ? computers.others.matches(query) : noMatches,
+  ]
+  const count = (status: DeviceFilter) => groups.reduce((n, g) => n + g[status].length, 0)
+  const { rows, page, pages } = pageFor(requested, ...groups.map(g => g[filter]))
+  const selected = rows.find(d => d.device_id === selectedId) ?? rows[0]
+  const locate = useCallback(
+    (id: string) => {
+      let offset = 0
+      for (const group of [hosts, computers.local, byType.remote, computers.others]) {
+        const index = group.positions.get(id)
+        if (index !== undefined) {
+          const targetPage = Math.floor((index + offset) / pageSize)
+          return () => {
+            setKind('any')
+            setFilter('all')
+            setSearch('')
+            setPage(targetPage)
+            select(id)
+          }
+        }
+        offset += group.results.all.length
+      }
+    },
+    [hosts, computers.local, computers.others, byType.remote]
+  )
+  const kindLabels = {
+    any: t('workbench.cloud_work_any_type'),
+    cloud: t('workbench.environment_cloud_device'),
+    remote: t('workbench.cloud_work_remote'),
+    computer: t('workbench.cloud_work_computer'),
+  }
+  const totals = {
+    cloud: hosts.results.all.length,
+    remote: byType.remote.results.all.length,
+    computer: computers.local.results.all.length + computers.others.results.all.length,
+  }
+  if (page !== requested) setPage(page)
+  const changeSearch = (value: string) => {
+    setSearch(value)
+    setPage(0)
+  }
+  const openTerminal = (terminal: DeviceTerminal) => {
+    setTerminals(current => [
+      ...current.filter(item => item.device.device_id !== terminal.device.device_id),
+      terminal,
+    ])
+  }
+
+  return (
+    <>
+      {renderAssistant?.(locate)}
+      <div className="[container-type:inline-size]">
+        <div className="grid min-w-0 rounded-2xl border border-border [@container_(min-width:675px)]:grid-cols-[minmax(280px,34%)_minmax(0,1fr)]">
+          <div className="min-w-0 rounded-t-2xl border-b border-border bg-surface/70 p-3 [@container_(min-width:675px)]:rounded-l-2xl [@container_(min-width:675px)]:rounded-tr-none [@container_(min-width:675px)]:border-b-0 [@container_(min-width:675px)]:border-r">
+            <h2 className="sr-only">{t('workbench.cloud_work_devices')}</h2>
+            <SegmentedControl<DeviceFilter>
+              className="md:!w-full"
+              label={t('workbench.cloud_work_filter')}
+              value={filter}
+              options={(['online', 'offline', 'all'] as const).map(value => ({
+                value,
+                testId: 'cloud-work-filter-' + value,
+                label: (
+                  <>
+                    {t('workbench.cloud_work_filter_' + value)}{' '}
+                    <span className="ml-1 text-xs tabular-nums text-text-secondary">
+                      {count(value)}
+                    </span>
+                  </>
+                ),
+              }))}
+              onChange={value => {
+                setFilter(value)
+                setPage(0)
+              }}
+            />
+            <div className="mb-2 mt-3 flex items-center gap-2">
+              <div className="relative min-w-0 flex-1">
+                <Search
+                  aria-hidden
+                  className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-text-muted"
+                />
+                <TextField
+                  ref={searchInput}
+                  data-testid="cloud-work-device-search"
+                  aria-label={t('workbench.cloud_work_search')}
+                  placeholder={t('workbench.cloud_work_search_short')}
+                  title={t('workbench.cloud_work_search')}
+                  density="compact"
+                  className={cn('w-full pl-9', search && 'pr-11 md:pr-8')}
+                  value={search}
+                  onChange={event => changeSearch(event.target.value)}
+                />
+                {search && (
+                  <div className="absolute inset-y-0 right-0 flex items-center">
+                    <IconButton
+                      type="button"
+                      data-testid="cloud-work-search-clear"
+                      aria-label={t('workbench.cloud_work_clear')}
+                      onClick={() => {
+                        changeSearch('')
+                        searchInput.current?.focus()
+                      }}
+                    >
+                      <X aria-hidden />
+                    </IconButton>
+                  </div>
+                )}
+              </div>
+
+              <SelectField<DeviceKind>
+                testId="cloud-work-device-type"
+                accessibleLabel={t('workbench.cloud_work_type')}
+                density="compact"
+                appearance="outline"
+                className={cn(
+                  'w-auto shrink-0 gap-1',
+                  kind !== 'any' && 'border-focus/20 bg-focus/10 text-focus'
+                )}
+                triggerContent={
+                  kind === 'any'
+                    ? t('workbench.cloud_work_type')
+                    : kind === 'computer'
+                      ? t('workbench.cloud_work_computer_short')
+                      : kindLabels[kind]
+                }
+                value={kind}
+                options={(['any', 'cloud', 'remote', 'computer'] as const).map(value => ({
+                  value,
+                  label: kindLabels[value] + (value === 'any' ? '' : ' (' + totals[value] + ')'),
+                }))}
+                onChange={value => {
+                  setKind(value)
+                  setPage(0)
+                }}
+              />
+            </div>
+            <div className="space-y-0.5">
+              {rows.map(device => (
+                <DeviceRow
+                  device={device}
+                  key={device.device_id}
+                  current={computers.local.positions.has(device.device_id)}
+                  selected={device === selected}
+                  onSelect={() => select(device.device_id)}
+                />
+              ))}
+            </div>
+            <CloudWorkPagination
+              page={page}
+              pages={pages}
+              testId="cloud-work-devices"
+              openPage={setPage}
+            />
+          </div>
+          {selected ? (
+            <DeviceCard
+              starts={starts}
+              key={selected.device_id}
+              device={selected}
+              isCurrentComputer={computers.local.positions.has(selected.device_id)}
+              visibility={visibility}
+              onChanged={computer(selected) ? onComputerChanged : onDeviceChanged}
+              onOpenTerminal={openTerminal}
+            />
+          ) : (
+            !pending &&
+            !failed && (
+              <div
+                role="status"
+                data-testid="cloud-work-devices-empty"
+                className="flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-text-secondary"
+              >
+                {t(
+                  query || kind !== 'any'
+                    ? 'workbench.cloud_work_no_matches'
+                    : !count('all')
+                      ? 'workbench.cloud_work_no_devices'
+                      : filter === 'offline'
+                        ? 'workbench.cloud_work_no_offline'
+                        : 'workbench.cloud_work_no_online'
+                )}
+                {(query || kind !== 'any' || count('all') > 0) && (
+                  <Button
+                    data-testid="cloud-work-clear-filters"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setKind('any')
+                      setFilter('all')
+                      changeSearch('')
+                    }}
+                  >
+                    {t('workbench.cloud_work_reset')}
+                  </Button>
+                )}
+              </div>
+            )
+          )}
+        </div>
+      </div>
+      {terminals.map(terminal => (
+        <DeviceTerminalPanel
+          key={terminal.device.device_id}
+          terminal={terminal}
+          onClose={() => setTerminals(current => current.filter(item => item !== terminal))}
+        />
+      ))}
+    </>
+  )
+}

@@ -163,6 +163,8 @@ pub(crate) struct RuntimeTaskLink {
     pub ephemeral: bool,
     pub runtime_project_key: Option<String>,
     pub runtime_workspace_roots: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub managed_worktree_paths: Vec<String>,
     pub project_instructions: String,
     pub project_plugin_ids: Vec<String>,
     #[serde(skip)]
@@ -183,7 +185,10 @@ pub(crate) struct RuntimeTaskLink {
 
 impl RuntimeTaskLink {
     pub fn supervisor_completion_id(&self) -> Option<String> {
-        let supervisor = self.supervisor.as_ref()?;
+        self.completion_id_for(self.supervisor.as_ref()?)
+    }
+
+    fn completion_id_for(&self, supervisor: &RuntimeSupervisorState) -> Option<String> {
         let completed_at = self.completed_at?;
         if supervisor.mode != "auto"
             || supervisor.status == "disabled"
@@ -201,13 +206,15 @@ impl RuntimeTaskLink {
     }
 
     fn supervisor_completion_pending(&self) -> bool {
-        self.supervisor_completion_id()
-            .is_some_and(|completion_id| {
-                self.supervisor
-                    .as_ref()
-                    .and_then(|supervisor| supervisor.reviewed_completion(&completion_id))
-                    != Some(true)
-            })
+        self.supervisor_completion_pending_for(self)
+    }
+
+    pub(super) fn supervisor_completion_pending_for(&self, lifecycle: &Self) -> bool {
+        self.supervisor.as_ref().is_some_and(|supervisor| {
+            lifecycle
+                .completion_id_for(supervisor)
+                .is_some_and(|id| supervisor.reviewed_completion(&id) != Some(true))
+        })
     }
 
     pub fn restore_legacy_supervisor_review(&mut self) {
@@ -282,6 +289,7 @@ impl RuntimeTaskLink {
             ephemeral: false,
             runtime_project_key: None,
             runtime_workspace_roots: Vec::new(),
+            managed_worktree_paths: Vec::new(),
             project_instructions: String::new(),
             project_plugin_ids: Vec::new(),
             list_order: None,
@@ -333,6 +341,7 @@ impl RuntimeTaskLink {
             ephemeral: false,
             runtime_project_key: None,
             runtime_workspace_roots: Vec::new(),
+            managed_worktree_paths: Vec::new(),
             project_instructions: String::new(),
             project_plugin_ids: Vec::new(),
             list_order: None,
@@ -477,6 +486,10 @@ impl RuntimeTaskLink {
                 .as_ref()
                 .map(|link| link.runtime_workspace_roots.clone())
                 .unwrap_or_default(),
+            managed_worktree_paths: local_link
+                .as_ref()
+                .map(|link| link.managed_worktree_paths.clone())
+                .unwrap_or_default(),
             project_instructions: local_link
                 .as_ref()
                 .map(|link| link.project_instructions.clone())
@@ -502,6 +515,33 @@ impl RuntimeTaskLink {
         }
     }
 
+    pub(crate) fn associated_worktree_paths(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut paths = Vec::new();
+        let source = if !self.managed_worktree_paths.is_empty() {
+            self.managed_worktree_paths.as_slice()
+        } else {
+            std::slice::from_ref(&self.workspace_path)
+        };
+        for path in source {
+            let trimmed = path.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let key = super::util::normalize_workspace_path(trimmed);
+            if seen.insert(key) {
+                paths.push(trimmed.to_owned());
+            }
+        }
+        paths
+    }
+
+    pub(crate) fn references_worktree_path(&self, path: &str) -> bool {
+        self.associated_worktree_paths()
+            .iter()
+            .any(|candidate| super::worktrees::same_path(candidate, path))
+    }
+
     pub(crate) fn has_platform_history(&self) -> bool {
         self.execution_backend
             .as_ref()
@@ -512,8 +552,49 @@ impl RuntimeTaskLink {
         self.project_list_summary(false)
     }
 
+    pub(super) fn context_search_summary(&self) -> Self {
+        let mut handle = Map::new();
+        if let Some(origin) = self.runtime_handle.get("origin") {
+            handle.insert("origin".into(), origin.clone());
+        }
+        let request = &self.runtime_handle["executionRequest"];
+        let identity = ["user_id", "standInDelegation", "standInSourceBindings"]
+            .into_iter()
+            .filter_map(|key| {
+                request
+                    .get(key)
+                    .map(|value| (key.to_owned(), value.clone()))
+            })
+            .collect();
+        handle.insert("executionRequest".into(), Value::Object(identity));
+        self.with_runtime_handle(Value::Object(handle))
+    }
+
     pub(super) fn task_list_summary(&self) -> Self {
         self.project_list_summary(true)
+    }
+
+    pub(crate) fn shell_execution_snapshot(&self) -> Self {
+        let handle = self.runtime_handle.as_object().map(|handle| {
+            handle
+                .iter()
+                .filter(|(field, _)| {
+                    !matches!(
+                        field.as_str(),
+                        "messages"
+                            | "completedTranscriptMessages"
+                            | "transcriptSnapshotMessages"
+                            | "userMessagePresentations"
+                    )
+                })
+                .map(|(field, value)| (field.clone(), value.clone()))
+                .collect()
+        });
+        self.with_runtime_handle(
+            handle
+                .map(Value::Object)
+                .unwrap_or_else(|| self.runtime_handle.clone()),
+        )
     }
 
     fn project_list_summary(&self, share_connection_events: bool) -> Self {
@@ -525,6 +606,22 @@ impl RuntimeTaskLink {
         } else {
             None
         };
+        let runtime_handle = Value::Object(project_runtime_handle_list(
+            &self.runtime_handle,
+            events.is_some(),
+        ));
+        self.with_projected_handle(runtime_handle, events.unwrap_or_default())
+    }
+
+    pub(super) fn with_runtime_handle(&self, runtime_handle: Value) -> Self {
+        self.with_projected_handle(runtime_handle, TaskListEventHistory::default())
+    }
+
+    fn with_projected_handle(
+        &self,
+        runtime_handle: Value,
+        task_list_connection_events: TaskListEventHistory,
+    ) -> Self {
         Self {
             snapshot_revision: self.snapshot_revision.clone(),
             local_task_id: self.local_task_id.clone(),
@@ -546,11 +643,8 @@ impl RuntimeTaskLink {
             updated_at: self.updated_at,
             recency_at: self.recency_at,
             completed_at: self.completed_at,
-            runtime_handle: Value::Object(project_runtime_handle_list(
-                &self.runtime_handle,
-                events.is_some(),
-            )),
-            task_list_connection_events: events.unwrap_or_default(),
+            runtime_handle,
+            task_list_connection_events,
             execution_state: self.execution_state.clone(),
             gateway_binding: self.gateway_binding.clone(),
             execution_backend: self.execution_backend.clone(),
@@ -558,6 +652,7 @@ impl RuntimeTaskLink {
             ephemeral: self.ephemeral,
             runtime_project_key: self.runtime_project_key.clone(),
             runtime_workspace_roots: self.runtime_workspace_roots.clone(),
+            managed_worktree_paths: self.managed_worktree_paths.clone(),
             project_instructions: self.project_instructions.clone(),
             project_plugin_ids: self.project_plugin_ids.clone(),
             list_order: self.list_order,
@@ -797,6 +892,7 @@ impl Default for RuntimeTaskLink {
             ephemeral: false,
             runtime_project_key: None,
             runtime_workspace_roots: Vec::new(),
+            managed_worktree_paths: Vec::new(),
             project_instructions: String::new(),
             project_plugin_ids: Vec::new(),
             list_order: None,
@@ -820,6 +916,7 @@ pub(crate) struct RuntimeWorkspaceLink {
     pub updated_at: i64,
     pub workspace_source: String,
     pub remote_host_id: Option<String>,
+    pub remote_account_scope: Option<String>,
     pub project_key: String,
     pub project_kind: String,
     pub project_source: String,
@@ -844,6 +941,7 @@ impl Default for RuntimeWorkspaceLink {
             updated_at: now_ms(),
             workspace_source: "local".to_owned(),
             remote_host_id: None,
+            remote_account_scope: None,
             project_key: String::new(),
             project_kind: "local".to_owned(),
             project_source: "legacy_root".to_owned(),
@@ -884,22 +982,18 @@ fn runtime_task_sort_time(link: &RuntimeTaskLink) -> i64 {
 pub(crate) fn archived_conversations_response(
     mut links: Vec<RuntimeTaskLink>,
     device_id: &str,
+    worktrees: &super::worktrees::WorktreeManager,
 ) -> Value {
     links.sort_by_key(|link| Reverse(link.updated_at));
-    let items = links
-        .iter()
-        .map(|link| archived_conversation_item(link, device_id))
-        .collect::<Vec<_>>();
-    let total = items.len();
-
+    let mut items = Vec::with_capacity(links.len());
+    let archive_root = worktrees.archive_root_resolver();
     let mut groups = std::collections::HashMap::<String, (String, u64)>::new();
     for link in &links {
-        let project_key = archived_conversation_project_key(link);
-        let entry = groups
-            .entry(project_key.clone())
-            .or_insert_with(|| (workspace_label(&project_key), 0));
-        entry.1 += 1;
+        let (key, name) = archived_conversation_project(link, &archive_root);
+        items.push(archived_conversation_item(link, device_id, &key, &name));
+        groups.entry(key).or_insert((name, 0)).1 += 1;
     }
+    let total = items.len();
     let mut project_groups = groups
         .into_iter()
         .map(|(project_key, (project_name, count))| {
@@ -1090,9 +1184,12 @@ fn local_task_json_with_location(
     Value::Object(task)
 }
 
-fn archived_conversation_item(link: &RuntimeTaskLink, device_id: &str) -> Value {
-    let project_key = archived_conversation_project_key(link);
-    let project_name = workspace_label(&project_key);
+fn archived_conversation_item(
+    link: &RuntimeTaskLink,
+    device_id: &str,
+    project_key: &str,
+    project_name: &str,
+) -> Value {
     let selection = link
         .runtime_handle
         .get("modelSelection")
@@ -1127,10 +1224,17 @@ fn archived_conversation_item(link: &RuntimeTaskLink, device_id: &str) -> Value 
     })
 }
 
-fn archived_conversation_project_key(link: &RuntimeTaskLink) -> String {
-    link.group_workspace_path
+pub(super) fn archived_conversation_project(
+    link: &RuntimeTaskLink,
+    archive_root: impl FnOnce(&str) -> Option<String>,
+) -> (String, String) {
+    let key = link
+        .group_workspace_path
         .clone()
-        .unwrap_or_else(|| workspace_group_path(&link.workspace_path))
+        .or_else(|| archive_root(&link.workspace_path))
+        .unwrap_or_else(|| workspace_group_path(&link.workspace_path));
+    let name = workspace_label(&key);
+    (key, name)
 }
 
 fn archived_cleanup_runtime_handle(link: &RuntimeTaskLink) -> Value {
@@ -1211,6 +1315,7 @@ fn apply_runtime_handle_identity(
     permissions: Option<crate::protocol::StandInTaskPermissions>,
 ) {
     use super::stand_in_task_permissions::TASK_PERMISSIONS;
+    super::issue_wakeups::export(runtime_handle);
     runtime_handle.remove(TASK_PERMISSIONS);
     if let Some(permissions) = permissions {
         runtime_handle.insert(TASK_PERMISSIONS.to_owned(), json!(permissions));
@@ -1335,6 +1440,8 @@ fn runtime_handle_list_payload_key(key: &str) -> bool {
             | CONNECTION_EVENT_SUBSCRIPTIONS
             | "collaborationMemberRuntimeProfiles"
             | "personalPipeline"
+            | super::handler::NATIVE_CHILD_RESULTS
+            | super::handler::NATIVE_CHILD_PARENT_OUTCOME
             | "messages"
             | "userMessagePresentations"
             | "cachedMessage"

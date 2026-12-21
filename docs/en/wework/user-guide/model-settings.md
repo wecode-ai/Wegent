@@ -10,7 +10,7 @@ sidebar_position: 19
 
 ## Run multiple models in split view
 
-In a new regular Codex task in Wework desktop with another compatible model available, select the primary model in the composer’s model picker, then choose **Select multiple models** in the same menu and check additional available Codex models. Use **Primary model settings** in the menu to change the primary model or its reasoning effort while keeping the other selections. The picker shows how many models are selected. Sending gives each model the same first message and attachments, opens a separate task per model, and places them side by side. You can select up to four models, including the primary model. With four models, the panes open in a 2×2 grid with the primary model in the upper left. Follow up in any pane. The sidebar shows each grouped task’s model so you can select and archive tasks individually.
+In a new regular Codex task in Wework desktop with another compatible model available, select the primary model in the composer’s model picker, then choose **Select multiple models** in the same menu and check additional available Codex models. Use **Primary model settings** in the menu to change the primary model or its reasoning effort while keeping the other selections. The picker shows how many models are selected. Sending gives each model the same first message and attachments, opens a separate task per model, and places them side by side. You can select up to four models, including the primary model. With four models, the panes open in a 2×2 grid with the primary model in the upper left. Each task pane shows its model in the title bar. Follow up in any pane, or use the sidebar to select or archive grouped tasks individually.
 
 Each task uses the selected execution target and workspace mode. Tasks in a shared directory use the same directory. In new-worktree mode, each task gets its own worktree.
 
@@ -71,6 +71,16 @@ Canceling does not save changes; discarding unsaved changes requires confirmatio
 
 This configuration UI improvement introduces no legacy migration, automatic regrouping or cleanup. Existing model IDs, conversation references and stored credentials are retained.
 
+## Multiple interfaces for one model
+
+In **Settings → Personal → Models**, edit the local provider and expand the model’s **Protocol and tool settings → Additional interfaces**. Enable a protocol, select a saved connection, and optionally set the upstream model ID and request path. Save the provider. The model appears once in the task picker.
+
+For a cloud model, open **Model settings → Edit model → JSON** in Wegent Web. Add entries under `modelConfig.interfaces`, keyed by `openai-responses`, `openai-chat-completions`, or `anthropic-messages`. Each entry can override `base_url` and `model_id` and uses the credentials from `modelConfig.env`.
+
+Codex prefers a configured Responses interface and Claude Code prefers Messages. Without a matching interface, the model uses its original interface through the existing protocol conversion.
+
+With Antigravity installed, choose it as the execution tool in a new conversation. The model picker lists enabled local and cloud models with a Chat Completions interface, including alternate interfaces on an existing model. Codex, Claude Code, and Antigravity use the same Wework model proxy port on the execution device.
+
 ## Confirming model catalog sync to a cloud device
 
 When selecting a local model that needs to be synced to a cloud device, review the device and model in the confirmation dialog, then sync or cancel. Multiple requests are confirmed individually in arrival order; confirming one does not approve later requests. While syncing, duplicate submission and cancellation are disabled. A failure remains visible so you can retry or cancel. Each subsequent request focuses Cancel; after the final response, focus returns to the original control.
@@ -90,3 +100,9 @@ Open **Settings → Models and accounts**. The OpenAI account entry retains the 
 Standalone models and provider connections have separate storage. Only their phone-local runtime catalog is combined. Keys remain in secure storage; Backend login, logout and account switching do not change local configuration. Unsaved provider/model edits require discard confirmation on leaving. Provider deletion confirms the affected models and retains conversations.
 
 Reply suggestions are under **Settings → General → AI assistance**. See [Reply suggestions](reply-suggestions.md).
+
+## Force sync Codex credentials
+
+Connect to the cloud and enable the Codex subscription. Open the lower-left account menu → **Settings → Personal → Models → Codex account → Manage account → Codex auth sync**. Save fresh credentials from a local file or an online device. Under **Target device**, select one trusted online executor and choose **Force sync**. Verify the name, ID and credential digest before choosing **Replace and sync**. Cancel leaves the device unchanged.
+
+Only the selected device receives the replacement. Automatic sync still fills missing files only. The target executor must support force sync. Codex reloads the updated credentials when you retry in the original conversation. A busy device keeps its credentials. Sync again after tasks and background terminals finish. A verified write confirms file integrity only. If token refresh still fails, sign in again on the source device and save fresh credentials.

@@ -46,13 +46,6 @@ const LIST_INSTALLED_QUERY: &str = "SELECT {cols} FROM kinds WHERE kinds.user_id
      kinds.kind = 'InstalledPlugin' AND kinds.namespace = 'default' AND kinds.is_active IS true \
      ORDER BY kinds.id ASC";
 
-/// `db.get(Plugin, id)` — the by-primary-key lookup the source uses for a
-/// stored catalog id.
-const PLUGIN_BY_ID_QUERY: &str = "SELECT {cols} FROM plugins WHERE plugins.id = ?";
-
-/// `db.get(PluginRelease, id)`.
-const RELEASE_BY_ID_QUERY: &str = "SELECT {cols} FROM plugin_releases WHERE plugin_releases.id = ?";
-
 /// `_can_access_plugin`'s own grant read when no grants are preloaded.
 const PLUGIN_GRANTS_QUERY: &str = "SELECT {cols} FROM resource_members WHERE \
      resource_members.resource_type IN ('Plugin', 'PLUGIN') AND resource_members.resource_id = ? \
@@ -100,9 +93,11 @@ async fn get_plugin<Q: MysqlQuery>(
             return Ok(Some((*row).clone()));
         }
     }
-    let row: Option<PluginRow> = mysql
-        .fetch_optional(PLUGIN_BY_ID_QUERY.replace("{cols}", PLUGIN_COLUMNS), (id,))
-        .await?;
+    let statement = format!(
+        "SELECT {} FROM plugins WHERE plugins.id = {id}",
+        PLUGIN_COLUMNS
+    );
+    let row: Option<PluginRow> = mysql.fetch_optional(statement, ()).await?;
     Ok(row)
 }
 
@@ -112,12 +107,11 @@ async fn get_release<Q: MysqlQuery>(
     mysql: &mut Q,
     id: i64,
 ) -> MysqlResult<Option<PluginReleaseRow>> {
-    let row: Option<PluginReleaseRow> = mysql
-        .fetch_optional(
-            RELEASE_BY_ID_QUERY.replace("{cols}", RELEASE_COLUMNS),
-            (id,),
-        )
-        .await?;
+    let statement = format!(
+        "SELECT {} FROM plugin_releases WHERE plugin_releases.id = {id}",
+        RELEASE_COLUMNS
+    );
+    let row: Option<PluginReleaseRow> = mysql.fetch_optional(statement, ()).await?;
     Ok(row)
 }
 
@@ -184,7 +178,7 @@ fn sql(template: &str, cols: &str) -> String {
 }
 
 /// `_can_access_plugin` when the caller passes no preloaded grants/context.
-async fn plugin_can_access<Q, R>(
+pub(super) async fn plugin_can_access<Q, R>(
     mysql: &mut Q,
     redis: Option<&R>,
     resolvers: &EntityResolvers<R>,
@@ -525,6 +519,12 @@ async fn repair_current_account_auth<Q: MysqlQuery>(
     Ok(true)
 }
 
+#[derive(Default)]
+pub(super) struct CatalogChanges {
+    pub count: usize,
+    pub renamed_names: std::collections::BTreeSet<String>,
+}
+
 /// Source `reconcile_stale_installed_catalog_refs`. Returns the changed count.
 pub(super) async fn reconcile_installed_catalog_refs<Q, R>(
     mysql: &mut Q,
@@ -532,18 +532,101 @@ pub(super) async fn reconcile_installed_catalog_refs<Q, R>(
     resolvers: &EntityResolvers<R>,
     user_id: i64,
     installed_ids: Option<&[i64]>,
-) -> MysqlResult<usize>
+) -> MysqlResult<CatalogChanges>
 where
     Q: MysqlQuery + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
 {
-    let mut rows: Vec<InstalledKindRow> = mysql
-        .fetch_all(sql(LIST_INSTALLED_QUERY, KIND_COLUMNS), (user_id,))
-        .await?;
-    rows.retain(|row| installed_ids.is_none_or(|ids| ids.contains(&row.id)));
+    let rows: Vec<InstalledKindRow> = match installed_ids {
+        None => {
+            mysql
+                .fetch_all(sql(LIST_INSTALLED_QUERY, KIND_COLUMNS), (user_id,))
+                .await?
+        }
+        Some([]) => return Ok(CatalogChanges::default()),
+        Some(ids) => {
+            let (filter, id_arguments) = crate::sql_support::id_in_clause("kinds.id", ids);
+            let statement = format!(
+                "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.user_id = ? AND \
+                 kinds.kind = 'InstalledPlugin' AND kinds.namespace = 'default' \
+                 AND kinds.is_active IS true AND {filter} ORDER BY kinds.id ASC"
+            );
+            let mut arguments = vec![crate::sql_support::StatementArg::Int(user_id)];
+            arguments.extend(id_arguments);
+            mysql.fetch_all(statement, arguments).await?
+        }
+    };
+    repair_rows(mysql, redis, resolvers, user_id, rows).await
+}
+
+/// An installation scopes catalog repair to its URL identity. Never try to
+/// repair an unrelated installation merely because it precedes this one.
+pub(super) async fn reconcile_for_install<Q, R>(
+    mysql: &mut Q,
+    redis: Option<&R>,
+    resolvers: &EntityResolvers<R>,
+    user_id: i64,
+    plugin_id: i64,
+) -> MysqlResult<CatalogChanges>
+where
+    Q: MysqlQuery + crate::permissions::EntityQuery,
+    R: brz_redis::Redis,
+{
+    let sql = sql(LIST_INSTALLED_QUERY, KIND_COLUMNS).replacen('?', &user_id.to_string(), 1);
+    let rows: Vec<InstalledKindRow> = mysql.fetch_all(sql, ()).await?;
     if rows.is_empty() {
-        return Ok(0);
+        return Ok(CatalogChanges::default());
     }
+    let Some(target) = get_plugin(&[], mysql, plugin_id).await? else {
+        return Ok(CatalogChanges::default());
+    };
+    let mut candidates = Vec::new();
+    for row in rows {
+        let json = row.json.0.to_value();
+        if !candidate_for(&json, &target) {
+            continue;
+        }
+        let key = source_str(&json, "pluginKey");
+        let market = source_str(&json, "marketplace");
+        let request = PluginMatch {
+            user_id,
+            plugin_key: key.trim(),
+            plugin_id: json.pointer("/spec/pluginId").and_then(as_int),
+            marketplace: &market,
+        };
+        if matching_published_plugin(None, Some(&target), mysql, redis, resolvers, &request)
+            .await?
+            .is_some_and(|matched| matched.id == plugin_id)
+        {
+            candidates.push(row);
+        }
+    }
+    repair_rows(mysql, redis, resolvers, user_id, candidates).await
+}
+
+fn candidate_for(json: &Value, target: &PluginRow) -> bool {
+    let key = source_str(json, "pluginKey").trim().to_lowercase();
+    source_type(json) == Some("marketplace")
+        && source_str(json, "providerKey") != "wegent-marketplace"
+        && (key == target.name.to_lowercase() || key == target.slug.to_lowercase())
+}
+
+async fn repair_rows<Q, R>(
+    mysql: &mut Q,
+    redis: Option<&R>,
+    resolvers: &EntityResolvers<R>,
+    user_id: i64,
+    rows: Vec<InstalledKindRow>,
+) -> MysqlResult<CatalogChanges>
+where
+    Q: MysqlQuery + crate::permissions::EntityQuery,
+    R: brz_redis::Redis,
+{
+    if rows.is_empty() {
+        return Ok(CatalogChanges::default());
+    }
+    let retained_legacy =
+        super::builtin_cloud::legacy_manual_installations_on(mysql, &rows).await?;
     let mut changed = 0usize;
 
     // Group marketplace installs by their catalog identity, preserving the
@@ -553,6 +636,9 @@ where
     let mut matched_local: Option<PluginRow> = None;
     let mut by_key: Vec<((String, String), Vec<usize>)> = Vec::new();
     for (index, row) in rows.iter().enumerate() {
+        if retained_legacy.contains(&row.id) {
+            continue;
+        }
         let json = row.json.0.to_value();
         if source_type(&json) != Some("marketplace") {
             continue;
@@ -656,7 +742,39 @@ where
     // typed transaction early (`brz-mysql` rejects transaction control through
     // `execute`), and on the pooled caller autocommit already persisted each
     // write. Returning `changed` lets the caller keep the source's outcome.
-    Ok(changed)
+    let renamed_names = if changed == 0 {
+        Default::default()
+    } else {
+        #[derive(brz_mysql::FromMysqlRow)]
+        struct CurrentName {
+            id: i64,
+            name: String,
+        }
+        let old_names: std::collections::BTreeMap<_, _> =
+            rows.iter().map(|row| (row.id, row.name.as_str())).collect();
+        let ids: Vec<_> = old_names.keys().copied().collect();
+        let (filter, args) = crate::sql_support::id_in_clause("id", &ids);
+        let names: Vec<CurrentName> = mysql
+            .fetch_all(
+                format!("SELECT id,name FROM kinds FORCE INDEX(PRIMARY) WHERE {filter}"),
+                args,
+            )
+            .await?;
+        names
+            .into_iter()
+            .flat_map(|row| {
+                old_names
+                    .get(&row.id)
+                    .filter(|old| **old != row.name.as_str())
+                    .map(|old| vec![old.to_string(), row.name])
+                    .unwrap_or_default()
+            })
+            .collect()
+    };
+    Ok(CatalogChanges {
+        count: changed,
+        renamed_names,
+    })
 }
 
 #[cfg(test)]
@@ -729,8 +847,8 @@ mod tests {
         assert_eq!(queries.len(), 2);
         assert!(queries.iter().all(|query| {
             query.sql.contains("FROM plugin_releases")
-                && query.sql.contains("plugin_releases.id = ?")
-                && query.first_integer == Some(38)
+                && query.sql.contains("plugin_releases.id = 38")
+                && query.args == 0
         }));
     }
 
@@ -786,6 +904,18 @@ mod tests {
     }
 
     /// A `PluginRow` with the fields the identity-map logic reads.
+    #[test]
+    fn installation_repair_filters_before_loading_unrelated_catalog_ids() {
+        let target = plugin_row(7);
+        let mut doc = serde_json::json!({"spec":{"pluginId":42,"source":{
+            "type":"marketplace","pluginKey":"other"}}});
+        assert!(!candidate_for(&doc, &target));
+        doc["spec"]["source"]["pluginKey"] = serde_json::json!(" SLUG ");
+        assert!(candidate_for(&doc, &target));
+        doc["spec"]["source"]["providerKey"] = serde_json::json!("wegent-marketplace");
+        assert!(!candidate_for(&doc, &target));
+    }
+
     fn plugin_row(id: i64) -> PluginRow {
         PluginRow {
             id,

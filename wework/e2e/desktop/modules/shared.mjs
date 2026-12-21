@@ -204,6 +204,14 @@ const BACKGROUND_COMPLETION_RESTORE_PROMPT =
   'WEWORK_DESKTOP_E2E_BACKGROUND_COMPLETION_RESTORE: complete after another conversation opens.'
 const BACKGROUND_COMPLETION_RESTORE_TEXT =
   'WEWORK_DESKTOP_E2E_BACKGROUND_COMPLETION_RESTORE_COMPLETE'
+const BACKGROUND_COMPLETION_RESTORE_SCROLL_TEXT = [
+  BACKGROUND_COMPLETION_RESTORE_TEXT,
+  ...Array.from(
+    { length: 24 },
+    (_, index) =>
+      `Background completion restore paragraph ${String(index + 1).padStart(2, '0')}. ${'Scrollable restore content '.repeat(8).trimEnd()}`
+  ),
+].join('\n\n')
 const BACKGROUND_FOLLOW_UP_RESTORE_PROMPT =
   'WEWORK_DESKTOP_E2E_BACKGROUND_FOLLOW_UP_RESTORE: finish while another conversation is open.'
 const BACKGROUND_FOLLOW_UP_RESTORE_TEXT = 'WEWORK_DESKTOP_E2E_BACKGROUND_FOLLOW_UP_RESTORE_COMPLETE'
@@ -1047,7 +1055,7 @@ function redisCliBinary(
   )
 }
 
-async function stopDesktopAppProcess(app, { forceSnapshot, shutdownSnapshot } = {}) {
+async function stopDesktopAppProcess(app, { forceSnapshot, shutdownSnapshot, requestQuit } = {}) {
   if (!app) return
   if (forceSnapshot) {
     await crashOwnedProcessTree(app, forceSnapshot)
@@ -1066,7 +1074,7 @@ async function stopDesktopAppProcess(app, { forceSnapshot, shutdownSnapshot } = 
     }
     if (shutdownSnapshot) {
       try {
-        await stopOwnedProcessTree(app, shutdownSnapshot)
+        await stopOwnedProcessTree(app, shutdownSnapshot, { requestQuit })
       } catch (error) {
         if (error instanceof InvalidOwnedProcessSnapshotError) {
           // Omitted descendants cannot be authorized by a degraded snapshot.
@@ -1077,6 +1085,9 @@ async function stopDesktopAppProcess(app, { forceSnapshot, shutdownSnapshot } = 
       }
       return
     }
+  }
+  await requestQuit?.()
+  if (!app.launcher) {
     await stopProcessGroup(app)
     return
   }
@@ -1404,6 +1415,19 @@ async function waitForLogPattern(
   while (Date.now() - startedAt < timeoutMs) {
     const content = await readFile(logPath, 'utf8').catch(() => '')
     if (pattern.test(content.slice(fromOffset))) return content
+    // Logs rotate at 5 MiB into `<logPath>.1`; when scanning from the start,
+    // check the immediately rotated segment so lines emitted right before
+    // rotation are not missed.
+    if (fromOffset === 0) {
+      const rotatedPath = `${logPath}.1`
+      const rotatedExists = await access(rotatedPath)
+        .then(() => true)
+        .catch(() => false)
+      if (rotatedExists) {
+        const rotated = await readFile(rotatedPath, 'utf8').catch(() => '')
+        if (pattern.test(rotated)) return rotated
+      }
+    }
     await new Promise(resolvePromise => setTimeout(resolvePromise, 100))
   }
   throw new Error(`Timed out waiting for ${pattern} in ${logPath} after offset ${fromOffset}`)
@@ -1942,6 +1966,7 @@ export {
   WINDOW_LIFECYCLE_COMPLETION_TEXT,
   BACKGROUND_COMPLETION_RESTORE_PROMPT,
   BACKGROUND_COMPLETION_RESTORE_TEXT,
+  BACKGROUND_COMPLETION_RESTORE_SCROLL_TEXT,
   BACKGROUND_FOLLOW_UP_RESTORE_PROMPT,
   BACKGROUND_FOLLOW_UP_RESTORE_TEXT,
   WINDOW_LIFECYCLE_SCROLL_MARKER,

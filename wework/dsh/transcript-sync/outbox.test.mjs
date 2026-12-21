@@ -7,6 +7,31 @@ import test from 'node:test'
 import { checkSqliteBudget } from '../test-support/sqlite-budget.mjs'
 import { SqliteSyncOutbox } from './outbox.js'
 
+test('replaces a revoked portable receipt without shifting subsequent source sequences', t => {
+  const outbox = new SqliteSyncOutbox(':memory:')
+  t.after(() => outbox.close())
+  const taskId = 'continued-task'
+  const first = { taskId, receiptId: 'first', turnId: 'native-1' }
+  const oldSecond = { taskId, receiptId: 'old-second', turnId: 'native-2', turnSequence: 2 }
+  const newSecond = { ...oldSecond, receiptId: 'new-second', turnId: 'native-2-replacement' }
+  const third = { taskId, receiptId: 'third', turnId: 'native-3', turnSequence: 3 }
+  outbox.ingestPortablePage([first, oldSecond, third], 'old')
+  assert.equal(outbox.ingestPortablePage([newSecond], 'conflict'), true)
+  assert.equal(outbox.portableReceiptAt(taskId, 2), oldSecond.receiptId)
+  assert.equal(outbox.hasPortableReceipt(newSecond.receiptId), false)
+  assert.equal(
+    outbox.ingestPortablePage([newSecond], 'replacement', new Set([oldSecond.receiptId])),
+    false
+  )
+  assert.equal(outbox.portableReceiptAt(taskId, 2), newSecond.receiptId)
+  assert.equal(outbox.hasPortableReceipt(oldSecond.receiptId), false)
+  outbox.removePortablePending(outbox.firstForSession(`portable:${taskId}`))
+  const subsequent = outbox.firstForSession(`portable:${taskId}`)
+  assert.equal(subsequent.baseSequence, 1)
+  assert.equal(subsequent.cloudSequence, 2)
+  assert.equal(outbox.portableReceiptAt(taskId, 3), third.receiptId)
+})
+
 test('stores only durable turn locators across a month of intensive offline use', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'wework-sync-outbox-'))
   t.after(() => rm(directory, { recursive: true, force: true }))

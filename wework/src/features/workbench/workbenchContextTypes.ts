@@ -113,6 +113,13 @@ export interface RuntimeTaskLaunchBatch {
   reconcile?: (address: RuntimeTaskAddress) => void
 }
 
+type RollbackTaskPreparation = () => void | Promise<void>
+
+export type RuntimeTaskPreparation =
+  | void
+  | RollbackTaskPreparation
+  | { executionDeviceId?: string; rollback: RollbackTaskPreparation }
+
 export interface SendCurrentInputOptions {
   initialMessageSequence?: RuntimeTaskCreateRequest['initialMessageSequence']
   prepareInitialMessageSequence?: (
@@ -141,7 +148,7 @@ export interface SendCurrentInputOptions {
   onRuntimeTaskOptimisticRemoved?: (address: RuntimeTaskAddress) => void
   prepareRuntimeTask?: (
     address: RuntimeTaskAddress
-  ) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>
+  ) => RuntimeTaskPreparation | Promise<RuntimeTaskPreparation>
   additionalContext?: RuntimeAdditionalContext
   cloudProjectId?: string
   origin?: RuntimeTaskCreateRequest['origin']
@@ -159,13 +166,16 @@ export interface CreateTemporaryRuntimeTaskOptions {
   onRuntimeTaskOptimisticOpen?: SendCurrentInputOptions['onRuntimeTaskOptimisticOpen']
 }
 
+export type ProjectRuntimeTaskDraft = Omit<RuntimeTaskCreateRequest, 'runtime'> &
+  Partial<Pick<RuntimeTaskCreateRequest, 'runtime'>>
+
 export interface CreateProjectRuntimeTaskOptions {
   wegentTeamId?: number
   project?: ProjectWithTasks | null
   /** Select a project workspace without mutating the global workbench
    * selection, for embedded project-space composers. */
   deviceWorkspaceId?: number | null
-  taskRequest?: RuntimeTaskCreateRequest | null
+  taskRequest?: ProjectRuntimeTaskDraft | null
   /** Override the globally selected project execution strategy. Pass null to
    * bind the task to the selected project's main workspace. */
   workspaceExecution?: RuntimeTaskCreateRequest['execution'] | null
@@ -226,6 +236,7 @@ export interface RuntimePaneGuidanceResult {
 }
 
 export interface RuntimeTaskModelSelectionControls {
+  fixedModelName?: string
   /** Whether the conversation's persisted selection has been loaded, even when it has none. */
   selectionResolved: boolean
   /** Whether the resolved selection can be used to send, i.e. its model is available. */
@@ -394,7 +405,8 @@ export interface WorkbenchContextValue {
   loadRuntimeTranscriptForPane: RuntimeTranscriptLoader
   searchRuntimeTranscriptForPane: (
     address: RuntimeTaskAddress,
-    query: string
+    query: string,
+    options?: { outcomeOnly?: boolean }
   ) => Promise<RuntimeTranscriptSearchResponse>
   subscribeRuntimeTaskStream: (
     address: RuntimeTaskAddress,
@@ -441,7 +453,7 @@ export interface WorkbenchContextValue {
     address: RuntimeTaskAddress
   ) => Promise<RuntimeTaskIMNotificationSubscriptionResponse>
   refreshWorkLists: RefreshWorkLists
-  refreshDevices: () => Promise<void>
+  refreshDevices: (options?: { cloudOnly?: boolean }) => Promise<void>
   upgradeDevice: (deviceId: string) => Promise<void>
   createProject: (
     data: CreateProjectRequest,

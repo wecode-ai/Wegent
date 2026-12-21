@@ -98,12 +98,27 @@ pub(crate) fn refresh_runtime_projection_additional_context(
     let Some(mut task) = load_runtime_projection_task(connection, task_id)? else {
         return Ok(());
     };
+    if !update_projection_context(connection, task_id, &mut task)? {
+        return Ok(());
+    }
+    connection.execute(
+        "UPDATE loop_items SET metadata = ?1 WHERE id = ?2 AND resource_type = 'task'",
+        params![task.metadata.to_string(), task_id],
+    )?;
+    Ok(())
+}
+
+pub(super) fn update_projection_context(
+    connection: &Connection,
+    task_id: &str,
+    task: &mut RuntimeProjectionTask,
+) -> Result<bool, TaskRuntimeError> {
     let Some(projection) = task
         .metadata
         .get(RUNTIME_PROJECTION_METADATA_KEY)
         .and_then(Value::as_object)
     else {
-        return Ok(());
+        return Ok(false);
     };
     let source_title = projection
         .get("source_title")
@@ -114,7 +129,7 @@ pub(crate) fn refresh_runtime_projection_additional_context(
         .and_then(Value::as_str)
         .unwrap_or_default();
     let has_additional_context =
-        projection_has_intrinsic_context(&task, source_title, source_description)
+        projection_has_intrinsic_context(task, source_title, source_description)
             || projection_has_related_context(connection, task_id)?;
     if task
         .metadata
@@ -122,14 +137,28 @@ pub(crate) fn refresh_runtime_projection_additional_context(
         .and_then(Value::as_bool)
         == Some(has_additional_context)
     {
-        return Ok(());
+        return Ok(false);
     }
     task.metadata["has_additional_context"] = json!(has_additional_context);
-    connection.execute(
-        "UPDATE loop_items SET metadata = ?1 WHERE id = ?2 AND resource_type = 'task'",
-        params![task.metadata.to_string(), task_id],
-    )?;
-    Ok(())
+    Ok(true)
+}
+
+const ITEM_BY_ID: &str = "SELECT id, resource_type, project_space, cloud_project_id, parent_id,
+                    public_id, project_key, name, title, description, sequence_number,
+                    next_item_number, status, priority, sort_order, current_delivery_id,
+                    metadata, version, created_at, updated_at, completed_at,
+                    assignee_agent_id, created_by_user_id, assignee_user_id
+             FROM loop_items
+             WHERE id = ?1 AND resource_type = ?2 AND deleted_at IS NULL";
+
+pub(super) fn get_item_fields(
+    connection: &Connection,
+    id: &str,
+    resource_type: &str,
+) -> Result<Option<LoopItem>, rusqlite::Error> {
+    connection
+        .query_row(ITEM_BY_ID, params![id, resource_type], map_loop_item_fields)
+        .optional()
 }
 
 pub(crate) fn get_item_from(
@@ -138,17 +167,9 @@ pub(crate) fn get_item_from(
     resource_type: &str,
 ) -> Result<Option<LoopItem>, rusqlite::Error> {
     connection
-        .query_row(
-            "SELECT id, resource_type, project_space, cloud_project_id, parent_id,
-                    public_id, project_key, name, title, description, sequence_number,
-                    next_item_number, status, priority, sort_order, current_delivery_id,
-                    metadata, version, created_at, updated_at, completed_at,
-                    assignee_agent_id, created_by_user_id, assignee_user_id
-             FROM loop_items
-             WHERE id = ?1 AND resource_type = ?2 AND deleted_at IS NULL",
-            params![id, resource_type],
-            |row| map_loop_item(connection, row),
-        )
+        .query_row(ITEM_BY_ID, params![id, resource_type], |row| {
+            map_loop_item(connection, row)
+        })
         .optional()
 }
 

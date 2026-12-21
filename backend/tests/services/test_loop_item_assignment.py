@@ -1576,6 +1576,86 @@ def test_manual_approval_flow_only_creator_can_approve(
     assert execution.approved_by_user_id == test_user.id
 
 
+def test_group_manager_approval_is_bound_to_the_current_assignment(
+    test_db: Session, test_user: User
+) -> None:
+    project = _make_project(test_db, test_user)
+    item = _make_item(test_db, project, test_user)
+    group, leader, successor = _collaboration_group(test_db, project, test_user)
+    leader.metadata_json = {**leader.metadata_json, "execution_mode": "manual_approval"}
+    test_db.commit()
+    member = _make_member(test_db, project, "other-approver", BaseRole.Developer)
+
+    with patch(
+        "app.services.workspaces.service.workspace_service.list_project_collaboration_groups",
+        return_value=[group],
+    ):
+        item = loop_item_service.assign(
+            test_db,
+            project_id=int(project.id),
+            item_id=item.id,
+            user_id=test_user.id,
+            values=LoopItemAssign(
+                version=item.version, assignee_type="group", assignee_id=group["id"]
+            ),
+        )
+    assert not item.assignee_agent_id
+    dispatch = _active_execution(test_db, item)
+    assert dispatch.agent_id == leader.id
+    assert dispatch.status == "pending_approval"
+
+    def approve(user_id: int) -> LoopItem:
+        return loop_item_service.approve_run(
+            test_db,
+            project_id=int(project.id),
+            item_id=item.id,
+            user_id=user_id,
+            values=LoopItemApproval(version=item.version),
+        )
+
+    assert loop_item_service.response_values(test_db, item, test_user.id)["can_approve"]
+    assert not loop_item_service.response_values(test_db, item, member.id)[
+        "can_approve"
+    ]
+    with pytest.raises(HTTPException, match="Only the robot creator"):
+        approve(member.id)
+
+    group_record = test_db.get(Kind, int(group["id"]))
+    original = group_record.json
+    group_record.json = {
+        **original,
+        "spec": {**original["spec"], "leader": {"kind": "agent", "id": successor.id}},
+    }
+    test_db.commit()
+    assert not loop_item_service.response_values(test_db, item, test_user.id)[
+        "can_approve"
+    ]
+    with pytest.raises(HTTPException, match="group leader has changed"):
+        approve(test_user.id)
+
+    group_record.json = original
+    assigned_metadata = item.metadata_json
+    item.metadata_json = {
+        **assigned_metadata,
+        "collaboration_group_assignment_key": "new-assignment",
+    }
+    test_db.commit()
+    assert not loop_item_service.response_values(test_db, item, test_user.id)[
+        "can_approve"
+    ]
+    with pytest.raises(HTTPException, match="dispatch is no longer active"):
+        approve(test_user.id)
+
+    item.metadata_json = assigned_metadata
+    test_db.commit()
+    version_before_approval = item.version
+    approved = approve(test_user.id)
+    assert approved.version == version_before_approval + 1
+    execution = _active_execution(test_db, approved)
+    assert execution.status == "queued"
+    assert execution.approved_by_user_id == test_user.id
+
+
 def test_reject_run_cancels_with_reason(test_db: Session, test_user: User) -> None:
     project = _make_project(test_db, test_user)
     bot = _make_bot(test_db, project, test_user, mode="manual_approval")

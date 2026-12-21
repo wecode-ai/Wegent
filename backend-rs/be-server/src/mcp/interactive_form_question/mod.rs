@@ -543,14 +543,12 @@ mod tests {
     }
 
     #[test]
-    fn get_and_post_cutover_selects_both_transport_methods() {
+    fn only_post_is_enabled_for_the_registered_transport() {
         const PATH: &str = "/api/mcp/interactive-form-question/sse";
         // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
         const GET: u16 = 1 << 1;
         const POST: u16 = 1 << 5;
-        let table = crate::app_test_support::cutover_route_table(&[(PATH, &["GET", "POST"])]);
-        assert!(table.matches(&http::Method::GET, PATH));
-        assert!(table.matches(&http::Method::POST, PATH));
+
         let mut selected = 0u16;
         for entry in
             brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>

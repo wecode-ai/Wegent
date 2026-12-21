@@ -36,6 +36,13 @@ pub(super) fn public_access_value(value: &Value) -> Result<Value, FastApiError> 
             )
         })?,
     };
+    // `PublicAccessGrant`'s `BeforeValidator` normalizes the retained legacy
+    // `Developer` value to the read-only `Viewer` grant.
+    let role = if role == "Developer" {
+        "Viewer".to_owned()
+    } else {
+        role
+    };
     let mut dump = Map::new();
     dump.insert("role".to_owned(), Value::String(role));
     Ok(Value::Object(dump))
@@ -382,7 +389,7 @@ fn default_pull_request_statuses() -> Vec<Value> {
 
 /// `ProjectWorkflowDefinition.model_dump()` with schema defaults. Unknown
 /// keys are ignored; the declared keys are emitted in declaration order.
-pub(super) fn workflow_definition_value(value: &Value) -> Result<Value, FastApiError> {
+pub(crate) fn workflow_definition_value(value: &Value) -> Result<Value, FastApiError> {
     let object = model_object(FIELD_WORKFLOW_DEFINITION, value)?;
     let version = match object.get("version") {
         None | Some(Value::Null) => 1,

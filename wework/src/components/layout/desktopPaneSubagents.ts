@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import type { TFunction } from 'i18next'
 import type { RuntimeTaskAddress } from '@/types/api'
 import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
@@ -85,11 +86,10 @@ export function createDesktopPaneSubagents(state: DesktopPaneWorkspaceState) {
             [threadId]: {
               loading: false,
               messages: [],
-              error:
-                error instanceof Error
-                  ? error.message
-                  : (input?.tChat('subagent.history_load_failed') ??
-                    next.tChat('subagent.history_load_failed')),
+              error: formatOperationError(
+                error,
+                (input ?? next).tChat('subagent.history_load_failed')
+              ),
             },
           }))
         })

@@ -1,3 +1,4 @@
+import type { ProjectRuntimeTaskDraft } from '@/features/workbench/workbenchContextTypes'
 import type {
   LocatedCloudProject,
   LocatedLoopItem,
@@ -13,7 +14,7 @@ import {
 } from '@/features/notifications/NotificationTaskSourceContext'
 import { track } from '@/telemetry/client'
 import { runtimeConversationKey } from '@/features/workbench/runtimeConversationCache'
-import type { RuntimeTaskAddress, RuntimeTaskCreateRequest } from '@/types/api'
+import type { RuntimeTaskAddress } from '@/types/api'
 import { projectSpaceKey, projectSpaceRef, sameProjectSpace } from './projectSpaceSelection'
 import { projectExecutionEnvironmentTaskRequest } from './projectExecutionEnvironmentTaskRequest'
 import { workItemTaskInput } from './workItemTaskInput'
@@ -365,7 +366,7 @@ export function createCloudTodoProjectActions(data: CloudTodoWorkspaceData) {
   function openCreatedItemRuntimeTask(
     item: LocatedLoopItem,
     project: LocatedCloudProject,
-    taskRequest?: RuntimeTaskCreateRequest
+    taskRequest?: ProjectRuntimeTaskDraft
   ) {
     const resolvedTaskRequest =
       taskRequest ?? projectExecutionEnvironmentTaskRequest(project as CollaborationProject)
@@ -410,7 +411,6 @@ export function createCloudTodoProjectActions(data: CloudTodoWorkspaceData) {
       backgroundAfterSend,
       dispatch: assignment,
       taskRequest: {
-        runtime: 'codex',
         message: initialInput,
         title: assignment.taskTitle,
         cloudProjectId: String(project.id),
