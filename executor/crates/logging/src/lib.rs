@@ -45,15 +45,13 @@ impl Default for RecentLogRingBuffer {
 impl RecentLogRingBuffer {
     fn push(&mut self, line: &str) {
         let raw = line.as_bytes();
-        let slice = if raw.len() + 1 > RING_BUFFER_MAX_BYTES {
-            let keep = RING_BUFFER_MAX_BYTES.saturating_sub(1);
-            let start = raw.len() - keep;
-            let aligned = next_char_boundary(line, start);
+        if raw.len() + 1 > RING_BUFFER_MAX_BYTES {
+            // Never slice off the start of an oversized line before redaction:
+            // removing a leading prefix like `token=` would hide a secret label.
             self.ever_dropped = true;
-            &raw[aligned..]
-        } else {
-            raw
-        };
+            return;
+        }
+        let slice = raw;
         let needed = slice.len() + 1;
         while self.bytes.len().saturating_add(needed) > RING_BUFFER_MAX_BYTES {
             self.ever_dropped = true;
@@ -105,9 +103,9 @@ impl RecentLogRingBuffer {
         let truncated = self.ever_dropped || skip > 0;
         if skip > 0 {
             if let Some(newline) = text.find('\n') {
-                if newline + 1 < text.len() {
-                    text.drain(..=newline);
-                }
+                text.drain(..=newline);
+            } else {
+                text.clear();
             }
         }
         Some(ExecutorLogTail {
@@ -350,12 +348,10 @@ pub fn read_recent_executor_log_tail(max_bytes: usize) -> Option<ExecutorLogTail
                     start += 1;
                 }
                 if let Some(newline) = prefix[start..].find('\n') {
-                    let cut = start + newline + 1;
-                    if cut < prefix.len() {
-                        start = cut;
-                    }
+                    prefix.drain(..start + newline + 1);
+                } else {
+                    prefix.clear();
                 }
-                prefix.drain(..start);
                 truncated = true;
             }
             if !prefix.is_empty() && !prefix.ends_with('\n') {
@@ -423,9 +419,9 @@ pub fn read_file_tail(path: &Path, max_bytes: usize) -> io::Result<Option<Execut
     };
     if truncated {
         if let Some(newline) = text.find('\n') {
-            if newline + 1 < text.len() {
-                text.drain(..=newline);
-            }
+            text.drain(..=newline);
+        } else {
+            text.clear();
         }
     }
     Ok(Some(ExecutorLogTail {
@@ -459,13 +455,6 @@ fn read_rolling_family_tail(primary: &Path, max_bytes: usize) -> Option<Executor
         }
     }
     Some(current)
-}
-
-fn next_char_boundary(value: &str, mut index: usize) -> usize {
-    while index < value.len() && !value.is_char_boundary(index) {
-        index += 1;
-    }
-    index
 }
 
 fn rolling_log_config_from_device(config: &DeviceConfig) -> RollingLogConfig {
@@ -570,6 +559,14 @@ mod tests {
         let tight = read_file_tail(&rotated, 10).unwrap().unwrap();
         assert_eq!(tight.content, "old-3\n");
         assert!(tight.truncated);
+
+        // An oversized single line without an earlier newline must be dropped on
+        // truncation so a leading credential label cannot be stripped before redaction.
+        let single_secret = dir.join("single-secret.log");
+        fs::write(&single_secret, "token=super-secret-value-1234567890\n").unwrap();
+        let truncated_secret = read_file_tail(&single_secret, 16).unwrap().unwrap();
+        assert_eq!(truncated_secret.content, "");
+        assert!(truncated_secret.truncated);
 
         fs::remove_dir_all(dir).unwrap();
     }

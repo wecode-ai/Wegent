@@ -54,7 +54,8 @@ fn redaction_patterns() -> &'static RedactionPatterns {
             r#"(?i)(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|secret|token|cookie)["']?\s*[:=]\s*)[^\s,"'&;}\r\n]+"#,
         )
         .expect("credential_pair regex"),
-        url_userinfo: Regex::new(r"(?i)(https?://[^\s/:@]+:)[^@\s]+@").expect("url_userinfo regex"),
+        url_userinfo: Regex::new(r#"(?i)(https?://[^\s/:@"'<>]+:)[^\s/?#"'<>]+@"#)
+            .expect("url_userinfo regex"),
         query_secret: Regex::new(
             r#"(?i)([?&](?:token|access_token|refresh_token|auth|auth_token|code|ticket|key|api_key|secret|sig|signature|password)=)[^&\s#"']+"#,
         )
@@ -113,16 +114,25 @@ fn bound_redacted_tail(content: String, max_bytes: usize) -> (String, bool) {
     while start < content.len() && !content.is_char_boundary(start) {
         start += 1;
     }
-    let mut slice = &content[start..];
-    if let Some(newline) = slice.find('\n') {
-        if newline + 1 < slice.len() {
-            slice = &slice[newline + 1..];
-        }
-    }
+    let slice = &content[start..];
+    let slice = match slice.find('\n') {
+        Some(newline) => &slice[newline + 1..],
+        None => "",
+    };
     (slice.to_owned(), true)
 }
 
-fn collect_diagnostics_logs(executor_home: &Path, max_bytes: usize) -> Vec<Value> {
+fn resolve_executor_logs_dir(executor_home: &Path, configured_log_dir: Option<&Path>) -> PathBuf {
+    configured_log_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| executor_home.join("logs"))
+}
+
+fn collect_diagnostics_logs(
+    executor_home: &Path,
+    configured_log_dir: Option<&Path>,
+    max_bytes: usize,
+) -> Vec<Value> {
     let mut logs = Vec::new();
     let mut remaining_total = (max_bytes.saturating_mul(2)).min(1_536 * 1024);
     if let Some(tail) = read_recent_executor_log_tail(max_bytes.min(remaining_total)) {
@@ -139,7 +149,7 @@ fn collect_diagnostics_logs(executor_home: &Path, max_bytes: usize) -> Vec<Value
     }
 
     let child_cap = (max_bytes / 2).min(MAX_CHILD_LOG_BYTES);
-    let logs_dir = executor_home.join("logs");
+    let logs_dir = resolve_executor_logs_dir(executor_home, configured_log_dir);
     for file_name in ALLOWLISTED_CHILD_LOGS {
         if remaining_total == 0 {
             break;
@@ -147,7 +157,7 @@ fn collect_diagnostics_logs(executor_home: &Path, max_bytes: usize) -> Vec<Value
         let candidate = logs_dir.join(file_name);
         let cap = child_cap.min(remaining_total);
         if let Ok(Some(tail)) = read_file_tail(&candidate, cap) {
-            if !tail.content.is_empty() {
+            if !tail.content.is_empty() || tail.truncated {
                 let (redacted, post_truncated) =
                     bound_redacted_tail(redact_diagnostic_text(&tail.content), cap);
                 remaining_total = remaining_total.saturating_sub(redacted.len());
@@ -248,9 +258,14 @@ impl RuntimeWorkRpcHandler {
             .unwrap_or(DEFAULT_TAIL_MAX_BYTES);
         let max_bytes = requested.clamp(MIN_TAIL_MAX_BYTES, MAX_TAIL_MAX_BYTES);
         let executor_home = crate::config::paths::executor_home();
+        let configured_log_dir = std::env::var("WEGENT_EXECUTOR_LOG_DIR")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
         let device_id = self.device_id.clone();
         let logs = tokio::task::spawn_blocking(move || {
-            collect_diagnostics_logs(&executor_home, max_bytes)
+            collect_diagnostics_logs(&executor_home, configured_log_dir.as_deref(), max_bytes)
         })
         .await
         .map_err(|error| AppIpcError::new("diagnostics_failed", error.to_string()))?;
@@ -277,6 +292,7 @@ mod tests {
             "token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.signature123456\n",
             "key=sk-1234567890abcdefghij\n",
             "https://user:pass@example.com/path?code=secretcode&foo=bar\n",
+            "https://alice:first@second@internal/path\n",
             "contact alice.smith@example.com at /home/alice/project and /Users/bob/work\n",
             "win C:\\Users\\carol\\repo\n",
         );
@@ -286,6 +302,8 @@ mod tests {
         assert!(!redacted.contains("eyJhbGciOiJIUzI1NiJ9"));
         assert!(!redacted.contains("sk-1234567890abcdefghij"));
         assert!(!redacted.contains("user:pass@"));
+        assert!(!redacted.contains("first@second"));
+        assert!(redacted.contains("https://alice:[REDACTED]@internal/path"));
         assert!(!redacted.contains("secretcode"));
         assert!(!redacted.contains("alice.smith@example.com"));
         assert!(!redacted.contains("/home/alice"));
@@ -311,11 +329,11 @@ mod tests {
         .unwrap();
         fs::write(
             codex_logs.join("codex.log"),
-            format!("{}tail-marker\n", "a".repeat(8192)),
+            format!("{}\ntail-marker\n", "a".repeat(8192)),
         )
         .unwrap();
 
-        let logs = collect_diagnostics_logs(root.path(), 4096);
+        let logs = collect_diagnostics_logs(root.path(), None, 4096);
         let space = logs
             .iter()
             .find(|item| item["name"] == "space-mcp.log")
@@ -332,5 +350,20 @@ mod tests {
             .expect("codex.log");
         assert_eq!(codex["truncated"], json!(true));
         assert!(codex["content"].as_str().unwrap().contains("tail-marker"));
+
+        let custom_logs = tempfile::tempdir().unwrap();
+        fs::write(
+            custom_logs.path().join("wework-browser-mcp.log"),
+            format!("token={}secret-tail\n", "x".repeat(4096)),
+        )
+        .unwrap();
+        let custom_collected =
+            collect_diagnostics_logs(root.path(), Some(custom_logs.path()), 4096);
+        let browser = custom_collected
+            .iter()
+            .find(|item| item["name"] == "wework-browser-mcp.log")
+            .expect("configured log dir should be honored");
+        assert_eq!(browser["truncated"], json!(true));
+        assert!(!browser["content"].as_str().unwrap().contains("secret-tail"));
     }
 }

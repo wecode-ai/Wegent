@@ -269,6 +269,7 @@ describe('FeedbackBundleManager', () => {
       'openai=sk-1234567890abcdefghijklmnop github=ghp_1234567890abcdefghijklmnop',
       'GET /callback?code=opaque-code-123&page=2',
       'url=https://api.example.com/hook?access_token=secret123&page=2',
+      'proxy=https://alice:first@second@internal/path',
       'contact=dev@example.org',
       'mac=/Users/alex/repo linux=/home/alex/repo win=C:\\Users\\alex\\repo',
     ].join('\n')
@@ -284,9 +285,47 @@ describe('FeedbackBundleManager', () => {
     expect(sanitized).not.toContain('ghp_1234567890abcdefghijklmnop')
     expect(sanitized).not.toContain('opaque-code-123')
     expect(sanitized).not.toContain('secret123')
+    expect(sanitized).not.toContain('first@second')
+    expect(sanitized).toContain('https://alice:[REDACTED]@internal/path')
     expect(sanitized).toContain('page=2')
     expect(sanitized).not.toContain('dev@example.org')
     expect(sanitized).toContain('~/repo')
     expect(sanitized).toContain('~\\repo')
+  })
+
+  it('discards incomplete leading credential lines when tail truncation splits a line', async () => {
+    const root = await createTempDir()
+    const logDirectory = join(root, 'logs')
+    await mkdir(logDirectory, { recursive: true })
+    await writeFile(join(logDirectory, 'executor.log'), 'recent-ok\n')
+    await writeFile(join(logDirectory, 'executor.log.1'), 'password=opaque-split-secret-value\n')
+
+    const manager = new FeedbackBundleManager({
+      channel: new FeedbackChannel(),
+      captureScreenshot: async () => null,
+      logDirectories: [logDirectory],
+      cacheDirectory: join(root, 'cache'),
+      maxLogFamilyBytes: 32,
+      collectSystemMetadata: () => ({ appVersion: '1.0.0' }),
+    })
+
+    const preview = await manager.preview({
+      includeRuntimeLogs: true,
+      includeTaskInfo: false,
+      includeScreenshot: false,
+      includeSystemInfo: false,
+      note: 'Split credential line check',
+      taskContext: null,
+      composerDiagnostics: null,
+      attachments: [],
+    })
+
+    const rotatedEntry = preview.entries.find(
+      entry => entry.archivePath === 'logs/executor/executor.log.1'
+    )
+    expect(rotatedEntry).toBeDefined()
+    expect(rotatedEntry?.content).toContain('[truncated: omitted')
+    expect(rotatedEntry?.content).not.toContain('opaque-split-secret-value')
+    await manager.discard(preview.stagingId)
   })
 })

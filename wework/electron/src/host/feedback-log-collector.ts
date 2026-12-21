@@ -391,9 +391,9 @@ async function readFileTailUtf8(
     let text = buffer.subarray(start, totalRead).toString('utf8')
     if (truncated) {
       const newlineIndex = text.indexOf('\n')
-      if (newlineIndex >= 0 && newlineIndex < text.length - 1) {
-        text = text.slice(newlineIndex + 1)
-      }
+      // Always discard the incomplete leading line on truncation so a leading
+      // credential label (e.g. `password=`) cannot be stripped before redaction.
+      text = newlineIndex >= 0 ? text.slice(newlineIndex + 1) : ''
     }
     return { content: text, truncated, omittedBytes: offset }
   } finally {
@@ -421,9 +421,7 @@ function truncateTextTailBytes(
   while (start < bytes.length && (bytes[start] & 0xc0) === 0x80) start += 1
   let text = bytes.subarray(start).toString('utf8')
   const newlineIndex = text.indexOf('\n')
-  if (newlineIndex >= 0 && newlineIndex < text.length - 1) {
-    text = text.slice(newlineIndex + 1)
-  }
+  text = newlineIndex >= 0 ? text.slice(newlineIndex + 1) : ''
   return { text, truncated: true }
 }
 
