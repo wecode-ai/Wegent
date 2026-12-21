@@ -165,7 +165,9 @@ impl AttachmentUploadBackend for MediaHosting {
         self.ordinary.backend_type()
     }
     async fn ensure_ready(&self) -> Result<(), UploadBackendError> {
-        self.ordinary.ensure_ready().await
+        // The ordinary bucket is intentionally absent. Ordinary writes still
+        // fail at store_object; images use the nearby media bucket.
+        Ok(())
     }
     async fn store_object(
         &self,
