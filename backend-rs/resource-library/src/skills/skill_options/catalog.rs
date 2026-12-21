@@ -4,13 +4,10 @@ use super::{API_VERSION, FullRow, FullSpec, Labels, Metadata, Skill, SkillSpec, 
 use crate::resource_library_listings::{
     handler::parse_bool_query,
     models::format_datetime,
-    repository::{KIND_COLUMNS, KindRow, quote_literal},
+    repository::{KIND_COLUMNS, quote_literal},
     skill_bindings::default_skill_ids_for_user,
 };
-use crate::skills::{
-    sanitize_source,
-    update::{manageable, owned},
-};
+use crate::skills::{sanitize_source, update::require_manageable};
 use crate::{ResourceLibraryState, auth::SessionUser, http_compat::FastApiError};
 use brz_http_server::{Query, StatusCode};
 use brz_mysql::{FromMysqlRow, Json};
@@ -31,22 +28,7 @@ async fn get_skill(
     query: Query<SkillQuery>,
 ) -> Result<Skill, FastApiError> {
     if parse_bool_query(query.for_edit.as_deref(), "for_edit")? {
-        let row = manageable(
-            state,
-            skill_id,
-            i64::from(user.id),
-            &user.role,
-            "You don't have permission to update this skill",
-        )
-        .await?;
-        if row.kinds_user_id == 0 {
-            return Err(FastApiError::detail(
-                StatusCode::FORBIDDEN,
-                "System skills use public management",
-            ));
-        }
-        let doc = owned(state, row.kinds_id, row.kinds_user_id).await?;
-        return Ok(edit_metadata(row, &doc["spec"]));
+        return get_skill_for_edit(state, user, skill_id).await;
     }
     let sql = format!(
         "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.id = {skill_id} AND kinds.user_id = {} AND kinds.kind = 'Skill' AND kinds.is_active = true LIMIT 1",
@@ -61,10 +43,55 @@ async fn get_skill(
         .ok_or_else(|| FastApiError::not_found("Skill not found"))
 }
 
-fn edit_metadata(row: KindRow, spec: &Value) -> Skill {
-    let description = spec["description"].as_str().unwrap_or_default().to_owned();
-    let source = spec
-        .get("source")
+#[derive(FromMysqlRow)]
+struct EditorRow {
+    id: i64,
+    user_id: i64,
+    name: String,
+    namespace: String,
+    description: Option<Json<Value>>,
+    source: Option<Json<Value>>,
+}
+
+async fn get_skill_for_edit(
+    state: &ResourceLibraryState,
+    user: SessionUser,
+    skill_id: i64,
+) -> Result<Skill, FastApiError> {
+    let row: EditorRow = state.mysql.fetch_optional(
+        "SELECT id, user_id, name, namespace, JSON_EXTRACT(json, '$.spec.description') AS description, JSON_EXTRACT(json, '$.spec.source') AS source FROM kinds WHERE id = ? AND kind = 'Skill' AND is_active = true LIMIT 1",
+        (skill_id,),
+    ).await.map_err(database_error)?
+        .ok_or_else(|| FastApiError::not_found("Skill not found"))?;
+    require_manageable(
+        state,
+        row.user_id,
+        &row.namespace,
+        i64::from(user.id),
+        &user.role,
+        "You don't have permission to update this skill",
+    )
+    .await?;
+    if row.user_id == 0 {
+        return Err(FastApiError::detail(
+            StatusCode::FORBIDDEN,
+            "System skills use public management",
+        ));
+    }
+    Ok(edit_metadata(row))
+}
+
+fn edit_metadata(row: EditorRow) -> Skill {
+    let description = row
+        .description
+        .as_ref()
+        .and_then(|value| value.0.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let source = row
+        .source
+        .as_ref()
+        .map(|value| &value.0)
         .and_then(Value::as_object)
         .map(|source| {
             Value::Object(
@@ -80,12 +107,12 @@ fn edit_metadata(row: KindRow, spec: &Value) -> Skill {
         api_version: API_VERSION.to_owned(),
         kind: "Skill",
         metadata: Metadata {
-            name: row.kinds_name,
-            namespace: row.kinds_namespace,
+            name: row.name,
+            namespace: row.namespace,
             display_name: (),
             labels: Labels {
-                id: row.kinds_id.to_string(),
-                user_id: row.kinds_user_id.to_string(),
+                id: row.id.to_string(),
+                user_id: row.user_id.to_string(),
             },
         },
         spec: SkillSpec::Full(Box::new(FullSpec {

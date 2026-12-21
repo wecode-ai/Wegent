@@ -236,8 +236,26 @@ pub(super) async fn manageable(
         .await
         .map_err(db)?
         .ok_or_else(missing)?;
-    let owner = skill.kinds_user_id;
-    let ns = &skill.kinds_namespace;
+    require_manageable(
+        state,
+        skill.kinds_user_id,
+        &skill.kinds_namespace,
+        uid,
+        role,
+        denied,
+    )
+    .await?;
+    Ok(skill)
+}
+
+pub(in crate::skills) async fn require_manageable(
+    state: &ResourceLibraryState,
+    owner: i64,
+    ns: &str,
+    uid: i64,
+    role: &str,
+    denied: &str,
+) -> Result<(), FastApiError> {
     if uid != owner
         && role != "admin"
         && (ns == "default" || !permitted(state, uid, ns, "Maintainer").await?)
@@ -247,9 +265,9 @@ pub(super) async fn manageable(
             denied.to_owned(),
         ));
     }
-    Ok(skill)
+    Ok(())
 }
-pub(super) async fn owned(
+async fn owned(
     state: &ResourceLibraryState,
     skill_id: i64,
     owner: i64,

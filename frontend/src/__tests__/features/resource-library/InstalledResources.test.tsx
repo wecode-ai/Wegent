@@ -26,6 +26,7 @@ import {
   updateSkillFromGit,
 } from '@/apis/skills'
 import type { Skill } from '@/types/api'
+import { toast as sonnerToast } from 'sonner'
 import {
   InstalledResources,
   SharedSkillActionsProvider,
@@ -38,6 +39,10 @@ import type {
 const mockPush = jest.fn()
 const mockToast = jest.fn()
 let mockUserId: number | null = 1
+
+jest.mock('sonner', () => ({
+  toast: { error: jest.fn(), success: jest.fn(), info: jest.fn() },
+}))
 
 function render(view: ReactNode) {
   return renderComponent(view, { wrapper: SharedSkillActionsProvider })
@@ -725,6 +730,68 @@ describe('InstalledResources', () => {
       expect(screen.getByTestId('add-skill-default-button-92')).toBeEnabled()
       expect(screen.queryByTestId('remove-skill-default-button-92')).not.toBeInTheDocument()
       expect(mockedListGroupInstallsBatch).toHaveBeenCalledTimes(2)
+    } finally {
+      mockUserId = 1
+    }
+  })
+
+  it.each([
+    ['default', 'account'],
+    ['git', 'account'],
+    ['default', 'view'],
+    ['git', 'view'],
+  ] as const)('isolates a pending %s failure when switching %s', async (action, change) => {
+    const update = action === 'default' ? addSkillToMyDefault : updateSkillFromGit
+    let failUpdate = (_error: Error) => {}
+    jest.mocked(update).mockImplementationOnce(
+      () =>
+        new Promise<never>((_resolve, reject) => {
+          failUpdate = reject
+        })
+    )
+    mockedListGroupInstallsBatch.mockResolvedValue({
+      items: [
+        makeInstall('skill', {
+          installed_reference: { skill_id: 92 },
+          skill_actions: {
+            can_edit: true,
+            can_edit_share_scope: false,
+            can_update_from_git: true,
+            can_download: true,
+            can_enable_default: true,
+          },
+        }),
+      ],
+      total: 1,
+      page: 1,
+      limit: 100,
+    })
+    const view = <InstalledResources resourceType="skill" groupNamespaces={['engineering']} />
+    const { rerender } = render(view)
+    const button =
+      action === 'default' ? 'add-skill-default-button-92' : 'update-skill-from-git-button-92'
+    fireEvent.click(await screen.findByTestId(button))
+    expect(update).toHaveBeenCalledWith(92)
+    try {
+      if (change === 'account') {
+        mockUserId = 2
+        rerender(<InstalledResources resourceType="skill" groupNamespaces={['engineering']} />)
+        expect(await screen.findByTestId(button)).toBeEnabled()
+      } else {
+        rerender(<div>Another view for the same account</div>)
+      }
+      const error = new Error('Skill update failed')
+      await act(async () => failUpdate(error))
+      if (change === 'account') {
+        expect(mockToast).not.toHaveBeenCalled()
+        expect(sonnerToast.error).not.toHaveBeenCalled()
+      } else if (action === 'default') {
+        expect(mockToast).toHaveBeenCalledWith(
+          expect.objectContaining({ description: error.message })
+        )
+      } else {
+        expect(sonnerToast.error).toHaveBeenCalledWith(error.message)
+      }
     } finally {
       mockUserId = 1
     }

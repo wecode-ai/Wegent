@@ -203,6 +203,7 @@ export function SharedSkillActionsProvider({ children }: { children: ReactNode }
 }
 
 function AccountSkillActionsProvider({ children }: { children: ReactNode }) {
+  const activeAccount = useRef(false)
   const pendingGitSkillIds = useRef(new Set<number>())
   const [updatingGitSkillIds, setUpdatingGitSkillIds] = useState<ReadonlySet<number>>(
     () => new Set()
@@ -211,6 +212,13 @@ function AccountSkillActionsProvider({ children }: { children: ReactNode }) {
   const activeDefaultChange = useRef<((skillId: number, enabled: boolean) => void) | null>(null)
   const pendingDefaultUpdate = useRef(false)
   const [updatingDefault, setUpdatingDefault] = useState(false)
+
+  useLayoutEffect(() => {
+    activeAccount.current = true
+    return () => {
+      activeAccount.current = false
+    }
+  }, [])
 
   const refreshSharedSkills = useCallback((skillId?: number) => {
     activeSkillRefresh.current?.(skillId)
@@ -230,6 +238,9 @@ function AccountSkillActionsProvider({ children }: { children: ReactNode }) {
       if (!applyDefaultChange) return false
       applyDefaultChange(skillId, enabled)
       return true
+    } catch (error) {
+      if (!activeAccount.current) return false
+      throw error
     } finally {
       pendingDefaultUpdate.current = false
       setUpdatingDefault(false)
@@ -245,6 +256,9 @@ function AccountSkillActionsProvider({ children }: { children: ReactNode }) {
       try {
         await (update ? update() : updateSkillFromGit(skillId))
         return activeSkillRefresh.current !== null
+      } catch (error) {
+        if (!activeAccount.current) return false
+        throw error
       } finally {
         updating.delete(skillId)
         setUpdatingGitSkillIds(new Set(updating))

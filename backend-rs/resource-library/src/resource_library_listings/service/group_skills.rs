@@ -406,7 +406,7 @@ mod tests {
     async fn git_actions_depend_on_source_membership_and_complete_git_location() {
         let db = MysqlRows::start_results(|_| {
             let rows = vec![
-                super::super::tests::kind(7, "Skill", "demo", r#"{"spec":{"source":{"type":"git","repo_url":"https://example.com/demo","skill_path":"demo"}}}"#),
+                super::super::tests::kind(7, "Skill", "demo", r#"{"spec":{"tags":"legacy","source":{"type":"git","repo_url":"https://example.com/demo","skill_path":"demo"}}}"#),
                 super::super::tests::kind(8, "Skill", "draft", r#"{"spec":{"source":{"type":"git","repo_url":"https://example.com/demo","skill_path":" "}}}"#),
             ];
             (rows[0].clone(), rows)

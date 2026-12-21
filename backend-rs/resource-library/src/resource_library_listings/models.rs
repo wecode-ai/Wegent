@@ -10,8 +10,17 @@
 //! `resource_library_service.list_public` projection. Field presence follows the
 //! pydantic models: optional members stay present as JSON null.
 
+use brz_json::JsonProjection;
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
+
+fn optional_projection<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(JsonProjection::<T>::deserialize(deserializer)?.value)
+}
 
 /// `RESOURCE_KIND_BY_TYPE`: capability-center resource type to CRD Kind.
 pub const RESOURCE_TYPE_KINDS: [(&str, &str); 6] = [
@@ -273,6 +282,7 @@ pub struct KindSpec {
     pub display_name: Option<JsonScalar>,
     pub description: Option<JsonScalar>,
     pub icon: Option<JsonScalar>,
+    #[serde(deserialize_with = "optional_projection")]
     pub tags: Option<Vec<JsonScalar>>,
     pub version: Option<JsonScalar>,
     pub visible: Option<JsonScalar>,
@@ -292,6 +302,7 @@ pub struct KindSpec {
     pub legacy_force_preload: Option<JsonScalar>,
     /// `_extract_exceptions`: the stored exception rules.
     pub exceptions: Option<Vec<Option<ExceptionEntry>>>,
+    #[serde(deserialize_with = "optional_projection")]
     pub capability: Option<Capability>,
     /// `_delete_legacy_agent_installations`' `spec.sourceRef`.
     #[serde(rename = "sourceRef")]
@@ -350,6 +361,7 @@ pub struct Capability {
     pub display_name: Option<JsonScalar>,
     pub description: Option<JsonScalar>,
     pub icon: Option<JsonScalar>,
+    #[serde(deserialize_with = "optional_projection")]
     pub tags: Option<Vec<JsonScalar>>,
     pub version: Option<JsonScalar>,
     #[serde(rename = "publishedBy")]
