@@ -16,6 +16,7 @@ fn task_item() -> TaskItemRow {
     TaskItemRow {
         id: "BUG55C8CC-8".to_string(),
         cloud_project_id: Some("4436375037871421266".to_string()),
+        created_by_user_id: Some(6177),
         metadata: None,
     }
 }
@@ -67,7 +68,7 @@ async fn collaborator_rows_query_matches_source() {
     assert!(sql.contains("FROM loop_items INNER JOIN users ON users.id = loop_items.user_id"));
     assert!(sql.contains(
         "WHERE loop_items.loop_item_id = 'BUG55C8CC-8' \
-         AND loop_items.resource_type IN ('collaborator') \
+         AND NOT (loop_items.source <=> 'team_invitation') AND loop_items.resource_type IN ('collaborator') \
          ORDER BY loop_items.created_at, loop_items.id"
     ));
     // Both projections carry their labeled columns.
@@ -128,9 +129,10 @@ fn project_row(default_issue_security: Option<String>) -> ProjectListRow {
 /// including pydantic's naive-datetime `isoformat()`.
 #[test]
 fn serializes_the_recorded_collaborator_shape() {
-    let value =
-        crate::json_contract_tests::serialized(collaborator_response(&collaborator_row()).unwrap())
-            .unwrap();
+    let value = crate::json_contract_tests::serialized(
+        collaborator_response(&collaborator_row(), true).unwrap(),
+    )
+    .unwrap();
     assert_eq!(
         value,
         json!({
@@ -146,6 +148,14 @@ fn serializes_the_recorded_collaborator_shape() {
     );
 }
 
+/// `collaborator_user.email if item.cloud_project_id else None`: an unlinked
+/// item never exposes the collaborator address.
+#[test]
+fn unlinked_items_hide_the_collaborator_email() {
+    let response = collaborator_response(&collaborator_row(), false).unwrap();
+    assert_eq!(response.email, None);
+}
+
 /// `created_at` keeps sub-second precision with six fractional digits and a
 /// NULL column maps to the source's unhandled-exception body.
 #[test]
@@ -157,14 +167,14 @@ fn created_at_serialization() {
         ),
         ..collaborator_row()
     };
-    let response = collaborator_response(&row).unwrap();
+    let response = collaborator_response(&row, true).unwrap();
     assert_eq!(response.created_at, "2026-10-10T13:57:44.123456");
 
     let missing = CollaboratorRow {
         created_at: None,
         ..collaborator_row()
     };
-    let error = collaborator_response(&missing).unwrap_err();
+    let error = collaborator_response(&missing, true).unwrap_err();
     assert_eq!(error.detail_message(), Some("Internal server error"));
 }
 
@@ -180,4 +190,44 @@ async fn non_decimal_project_id_is_cloud_project_not_found() {
     let error = require_item_access(&mysql, &item, 6177).await.unwrap_err();
     assert_eq!(error.detail_message(), Some("Cloud project not found"));
     assert!(mysql.queries().is_empty());
+}
+
+#[tokio::test]
+async fn collaborator_grants_read_status_and_role_with_the_same_role_filter() {
+    use crate::cloud_projects::members::approved_membership;
+
+    let mysql = KindQueryCapture::default();
+    async {
+        for (kind, id) in [("Workspace", 8), ("CloudProject", 9)] {
+            approved_membership(&mysql, kind, id, 7).await.unwrap();
+        }
+    }
+    .await;
+    let queries = mysql.queries();
+    assert_eq!(queries.len(), 2);
+    for (query, kind) in queries.iter().zip(["Workspace", "CloudProject"]) {
+        assert!(
+            query
+                .sql
+                .starts_with("SELECT resource_members.status AS resource_members_status, resource_members.`role` AS resource_members_role")
+        );
+        assert!(
+            query
+                .sql
+                .contains(&format!("resource_members.resource_type = '{kind}'"))
+        );
+        assert!(query.sql.contains(
+            "resource_members.`role` IN ('Owner', 'Maintainer', 'Developer', 'Viewer', 'Reporter')"
+        ));
+    }
+}
+
+#[test]
+fn task_credentials_require_an_explicit_project_scope() {
+    let task = DeferredFlexibleUser::Task(12);
+    for scope in [None, Some(""), Some("  ")] {
+        assert!(check_scope(&task, scope).is_err());
+        assert!(check_scope(&DeferredFlexibleUser::ApiKey { user_id: 12 }, scope).is_ok());
+    }
+    assert!(check_scope(&task, Some("321")).is_ok());
 }

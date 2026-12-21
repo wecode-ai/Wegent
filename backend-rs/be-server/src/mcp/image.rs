@@ -6,19 +6,18 @@
 //! stateless streamable-HTTP transport (`app/mcp_server/server.py`,
 //! `_IMAGE_MCP_SPEC` and `app/mcp_server/tools/image_generation.py`).
 //!
-//! The mounted Starlette app serves the MCP streamable-HTTP transport at
-//! `/sse` with `stateless_http=True` and `json_response=True`. `POST` migrates
-//! the initialization handshake, the empty prompt/resource listings, and the
-//! `generate_image` tool listing. The recorded surface is the client's
-//! `server/discover` probe, which the transport rejects with the SDK's
-//! unsupported-protocol-version error before dispatch.
-//!
-//! The `generate_image` tool body (model selection plus attachment
-//! persistence) is not migrated yet, so `tools/call` answers with the
-//! protocol's `Unknown tool` error instead of inventing a result.
+//! The streamable HTTP transport uses stateless JSON replies. A tool failure
+//! is a text result inside a successful JSON-RPC exchange.
+mod context;
+mod generate;
+mod references;
+mod result;
+pub(crate) use generate::client;
 
+use crate::state::AppState;
 use brz_http_server::{Response, StatusCode};
 use serde_json::json;
+use wegent_mcp_transport::security::{self, McpHeader};
 
 use super::protocol::{self, InboundMessage, RpcRequest};
 use super::tools::{self, Literal, Param, ParamKind, Tool};
@@ -69,9 +68,32 @@ pub(crate) static IMAGE_TOOLS: &[Tool] = &[Tool {
     generated_docstring: true,
 }];
 
+#[brz_http_server::get("/api/mcp/image/sse", access = public)]
+async fn image_sse_get(
+    #[inject(state)] state: &AppState,
+    #[header("authorization")] authorization: Option<McpHeader<'_>>,
+    #[header("host")] host: Option<McpHeader<'_>>,
+    #[header("accept")] accept: Option<McpHeader<'_>>,
+    #[header("mcp-protocol-version")] protocol_version: Option<McpHeader<'_>>,
+    #[header("last-event-id")] last_event_id: Option<McpHeader<'_>>,
+    #[header("origin")] origin: Option<McpHeader<'_>>,
+) -> Response {
+    security::open_stream(
+        &state.auth,
+        authorization.as_deref(),
+        host.as_deref(),
+        accept.as_deref(),
+        protocol_version.as_deref(),
+        last_event_id.as_deref(),
+        origin.as_deref(),
+    )
+}
+
 /// `POST /api/mcp/image/sse`: exchange one JSON-RPC message.
 #[brz_http_server::post("/api/mcp/image/sse", access = public)]
 async fn image_sse_post(
+    #[inject(state)] state: &AppState,
+    #[header("authorization")] authorization: Option<&str>,
     #[header("accept")] accept: Option<&str>,
     #[header("content-type")] content_type: Option<&str>,
     #[header("mcp-protocol-version")] protocol_version: Option<&str>,
@@ -79,6 +101,22 @@ async fn image_sse_post(
     body: &[u8],
 ) -> Response {
     let response = match transport::prepare_message(accept, content_type, protocol_version, body) {
+        Ok(InboundMessage::Request(request))
+            if request.method == "tools/call"
+                && request
+                    .params
+                    .as_ref()
+                    .is_some_and(|p| p["name"] == "generate_image") =>
+        {
+            let result = generate::call(
+                state,
+                authorization,
+                &request.params.as_ref().unwrap()["arguments"],
+            )
+            .await;
+            let text = tools::text_result(crate::json_compat::python_json_value_no_ascii(&result));
+            transport::json_response(StatusCode::OK, protocol::success_body(&request.id, &text))
+        }
         Ok(InboundMessage::Request(request)) => {
             transport::json_response(StatusCode::OK, dispatch(&request))
         }
@@ -180,7 +218,14 @@ mod tests {
     #[tokio::test]
     async fn recorded_discover_probe_is_rejected_before_dispatch() {
         let body = br#"{"jsonrpc":"2.0","id":"server-discover-probe-1","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#;
+        let db = crate::sql_test_support::mysql_rows::MysqlRows::start(|_| {
+            panic!("handshake must not read MySQL")
+        })
+        .await;
+        let state = crate::app_test_support::app(db.mysql.clone());
         let response = image_sse_post(
+            &state,
+            None,
             Some("application/json, text/event-stream"),
             Some("application/json"),
             Some("2026-07-28"),
@@ -205,7 +250,14 @@ mod tests {
     #[tokio::test]
     async fn post_initialize_returns_the_handshake() {
         let body = br#"{"method":"initialize","params":{"protocolVersion":"2025-11-25"},"jsonrpc":"2.0","id":0}"#;
+        let db = crate::sql_test_support::mysql_rows::MysqlRows::start(|_| {
+            panic!("handshake must not read MySQL")
+        })
+        .await;
+        let state = crate::app_test_support::app(db.mysql.clone());
         let response = image_sse_post(
+            &state,
+            None,
             Some("application/json, text/event-stream"),
             Some("application/json"),
             None,
@@ -219,24 +271,14 @@ mod tests {
     }
 
     #[test]
-    fn route_table_defers_the_registered_image_post_handler() {
+    fn registered_image_stream_and_rpc_handlers() {
         const PATH: &str = "/api/mcp/image/sse";
-        // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
-        const POST: u16 = 1 << 5;
-
-        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let config = crate::hybrid::load_routes_config(&file).expect("routes file loads");
-        let table = crate::RouteTable::compile(config).expect("routes compile");
-        assert!(!table.matches(&http::Method::POST, PATH));
-        for method in [http::Method::GET, http::Method::PUT, http::Method::DELETE] {
-            assert!(!table.matches(&method, PATH));
-        }
-
         let registered =
             brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>
                 .into_iter()
                 .flat_map(|entry| (entry.0.routes)())
-                .any(|route| route.path == PATH && route.methods & POST != 0);
-        assert!(registered, "POST {PATH} must be registered by the router");
+                .filter(|route| route.path == PATH)
+                .fold(0u16, |mask, route| mask | route.methods);
+        assert_eq!(registered, (1 << 1) | (1 << 5));
     }
 }

@@ -8,6 +8,8 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.api.router import standalone_route
+
 logger = logging.getLogger(__name__)
 
 from app.api.dependencies import get_db
@@ -60,7 +62,7 @@ from shared.telemetry.decorators import trace_sync
 router = APIRouter()
 
 
-@router.get("/search", response_model=GroupListResponse)
+@standalone_route(router.get("/search", response_model=GroupListResponse))
 def search_groups_endpoint(
     q: str = Query(
         "",
@@ -129,7 +131,9 @@ def create_group_endpoint(
 # ============================================================================
 
 
-@router.get("/{group_name:path}/members", response_model=list[GroupMemberResponse])
+@standalone_route(
+    router.get("/{group_name:path}/members", response_model=list[GroupMemberResponse])
+)
 def list_members(
     group_name: str = Path(
         ..., description="Group name (may contain slashes for subgroups)"
@@ -207,9 +211,11 @@ def list_members(
     return result
 
 
-@router.get(
-    "/{group_name:path}/entity-members",
-    response_model=list[GroupEntityMemberResponse],
+@standalone_route(
+    router.get(
+        "/{group_name:path}/entity-members",
+        response_model=list[GroupEntityMemberResponse],
+    )
 )
 @trace_sync("list_entity_members", "groups.api")
 def list_entity_members(
@@ -660,10 +666,12 @@ def add_member_endpoint(
         )
 
 
-@router.post(
-    "/{group_name:path}/members/by-username",
-    response_model=AddMemberResult,
-    status_code=status.HTTP_200_OK,
+@standalone_route(
+    router.post(
+        "/{group_name:path}/members/by-username",
+        response_model=AddMemberResult,
+        status_code=status.HTTP_200_OK,
+    )
 )
 def add_member_by_username_endpoint(
     group_name: str = Path(
@@ -744,9 +752,11 @@ def update_member_role_endpoint(
         )
 
 
-@router.put(
-    "/{group_name:path}/members/batch/roles",
-    response_model=GroupMemberBatchUpdateResponse,
+@standalone_route(
+    router.put(
+        "/{group_name:path}/members/batch/roles",
+        response_model=GroupMemberBatchUpdateResponse,
+    )
 )
 @trace_sync("batch_update_group_member_roles", "groups.api")
 def update_member_roles_batch_endpoint(
@@ -777,8 +787,10 @@ def update_member_roles_batch_endpoint(
         )
 
 
-@router.delete(
-    "/{group_name:path}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT
+@standalone_route(
+    router.delete(
+        "/{group_name:path}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT
+    )
 )
 def remove_member_endpoint(
     group_name: str = Path(
@@ -962,7 +974,7 @@ def get_group_with_children_endpoint(
     return GroupWithChildrenResponse(group=group, children=children)
 
 
-@router.get("/{group_name:path}", response_model=GroupResponse)
+@standalone_route(router.get("/{group_name:path}", response_model=GroupResponse))
 def get_group_endpoint(
     group_name: str = Path(
         ..., description="Group name (may contain slashes for subgroups)"

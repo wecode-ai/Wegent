@@ -8,7 +8,7 @@ use super::*;
 
 /// `execution_processing_actor(execution, ai_state)`: only a running run with
 /// a non-empty projected agent name identifies the current AI actor.
-pub(super) fn execution_processing_actor(
+pub(crate) fn execution_processing_actor(
     execution: &ExecutionFullRow,
     ai_state: Option<&Value>,
 ) -> Option<Value> {
@@ -28,7 +28,7 @@ pub(super) fn execution_processing_actor(
 
 /// `execution_human_waiting_since(execution)`: a finished attempt returns work
 /// to people; execution timestamps are UTC.
-pub(super) fn execution_human_waiting_since(execution: &ExecutionFullRow) -> Option<String> {
+pub(crate) fn execution_human_waiting_since(execution: &ExecutionFullRow) -> Option<String> {
     if !matches!(
         display_state(execution).as_str(),
         "succeeded" | "failed" | "cancelled"
@@ -60,7 +60,7 @@ pub fn metadata_security_level(metadata: &ItemMetadata) -> Option<&'static str> 
 /// The newest run's fields and the presented AI state, which can come from
 /// cached item metadata when no execution exists.
 pub(super) async fn execution_overlay(
-    repository: &LoopItemRepository<'_, brz_mysql::MysqlService>,
+    repository: &LoopItemRepository<'_, impl brz_mysql::Mysql>,
     item: &TaskItemFullRow,
     user_id: i32,
     assignee_agent: Option<&ChatAgentRow>,
@@ -183,8 +183,8 @@ pub(super) fn approval_view(execution: &ExecutionFullRow) -> Option<Value> {
 /// metadata, including the `ProjectChatMessage` terminal-state and lease
 /// checks.
 pub(super) async fn present_cached_ai_state(
-    _state: &LoopItemReads<'_>,
-    repository: &LoopItemRepository<'_, brz_mysql::MysqlService>,
+    _state: &LoopItemReads<'_, impl brz_mysql::Mysql>,
+    repository: &LoopItemRepository<'_, impl brz_mysql::Mysql>,
     item: &TaskItemFullRow,
     ai_state: Option<&Value>,
     context: &SharedContext,
@@ -254,7 +254,10 @@ pub(super) async fn present_cached_ai_state(
         .and_then(parse_ai_state_datetime);
     if message.is_none()
         || parsed_expiry.is_none()
-        || parsed_expiry.is_some_and(|expiry| expiry < chrono::Utc::now().naive_utc())
+        || parsed_expiry.is_some_and(|expiry| {
+            let now = chrono::Utc::now();
+            expiry < now.naive_utc()
+        })
     {
         state.insert("status".to_string(), json!("unknown"));
         state.insert("sync_state".to_string(), json!("stale"));

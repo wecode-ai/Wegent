@@ -113,6 +113,7 @@ pub(super) async fn authorize_project<M: Mysql>(
     Ok(crate::cloud_projects::ProjectAccessRow {
         project: access.0,
         priority: access.1,
+        workspace_id: None,
     })
 }
 

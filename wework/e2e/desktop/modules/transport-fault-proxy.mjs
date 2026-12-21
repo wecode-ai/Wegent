@@ -170,6 +170,10 @@ export class TransportFaultProxy {
       unscoped: !url.search,
       receivedAt: new Date().toISOString(),
     }
+    const source = url.searchParams.get('source_device_id')
+    if (source) {
+      entry.sourceDeviceFingerprint = createHash('sha256').update(source).digest('hex')
+    }
     const requestId = request.headers['x-request-id']
     if (typeof requestId === 'string') {
       entry.requestIdFingerprint = createHash('sha256').update(requestId).digest('hex')

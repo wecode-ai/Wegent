@@ -15,6 +15,7 @@ from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core import security
 from app.core.cache import cache_manager
 from app.models.kind import Kind
@@ -360,7 +361,7 @@ def _matches_version_filter(
     return parsed_executor_version <= target_version
 
 
-@router.get("/devices", response_model=AdminDeviceListResponse)
+@standalone_route(router.get("/devices", response_model=AdminDeviceListResponse))
 async def get_all_devices(
     page: int = Query(1, ge=1, description="Page number"),
     limit: int = Query(20, ge=1, le=100, description="Items per page"),
@@ -482,7 +483,7 @@ async def get_all_devices(
     return AdminDeviceListResponse(items=items, total=total)
 
 
-@router.get("/stats", response_model=AdminDeviceStats)
+@standalone_route(router.get("/stats", response_model=AdminDeviceStats))
 async def get_device_stats(
     db: Session = Depends(get_db),
     current_user: User = Depends(security.get_admin_user),

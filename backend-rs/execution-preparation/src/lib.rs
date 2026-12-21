@@ -30,6 +30,7 @@ pub mod provider_guidance;
 pub mod reasoning;
 pub mod resolution;
 pub mod skills;
+pub mod subscription;
 pub mod subtask_bot;
 
 pub fn dependency(error: brz_mysql::MysqlError) -> FastApiError {

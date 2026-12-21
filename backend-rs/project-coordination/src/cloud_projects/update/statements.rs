@@ -58,8 +58,9 @@ pub(super) const INSERT_GRANT_SQL: &str = "INSERT INTO resource_members \
 /// `LIMIT`, scoped to the `project` polymorphic identity. The id is bound.
 pub(super) fn entity_project_sql() -> String {
     format!(
-        "SELECT {}\nFROM loop_items \n\
+        "SELECT {}, {}\nFROM loop_items \n\
          WHERE loop_items.id = ? AND loop_items.resource_type IN ('project')",
+        crate::cloud_projects::WORKSPACE_ID_COLUMN,
         crate::cloud_projects::entity_columns(),
     )
 }
@@ -137,7 +138,7 @@ mod tests {
     #[test]
     fn entity_project_sql_is_the_unlabeled_entity_projection() {
         let sql = entity_project_sql();
-        assert!(sql.starts_with("SELECT loop_items.id, loop_items.resource_type"));
+        assert!(sql.contains("AS anon_1, loop_items.id, loop_items.resource_type"));
         assert!(!sql.contains(" AS loop_items_"));
         assert!(
             sql.contains("WHERE loop_items.id = ? AND loop_items.resource_type IN ('project')")

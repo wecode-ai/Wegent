@@ -15,8 +15,10 @@ use wegent_python_compat::json_compat;
 use wegent_resource_store::crd;
 use wegent_task_store::task_store;
 
+mod capacity;
 pub mod cloud_device_deletion;
 mod cloud_upgrade_threshold;
+mod code_server;
 pub mod device_command;
 pub mod device_commands;
 pub mod device_identity_lock;
@@ -27,7 +29,9 @@ pub mod device_upgrade;
 pub mod devices;
 pub mod executor_version;
 
+#[derive(Clone)]
 pub struct DevicesState {
+    pub capacity_probe: Arc<dyn device_upgrade::CapacityProbe>,
     pub mysql: brz_mysql::MysqlService,
     pub redis: Option<brz_redis::RedisService>,
     pub socketio_redis: Option<brz_redis::RedisService>,
@@ -65,6 +69,7 @@ pub fn registered_routes() -> Vec<(&'static str, u16)> {
         .collect()
 }
 
+pub mod remote_devices;
 pub mod runner_catalog;
 pub mod runtime_features;
 mod runtime_profiles;

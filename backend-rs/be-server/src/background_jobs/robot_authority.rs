@@ -7,68 +7,62 @@ use super::super::project::{
     agents, authority, groups, issues,
     store::{LIVE, Node},
 };
-use super::{
-    model::{COLUMNS, Execution},
-    state,
-};
+use super::{ProjectCancellations, model::Execution};
 use crate::{AppState, device_identity::DeviceKindRow};
+use std::sync::Arc;
 use wegent_backend_persistence::mysql_query::MysqlQuery;
-use wegent_project_coordination::loop_item_executions::REVOCATION_NOTE_PREFIX;
+use wegent_project_coordination::loop_item_executions::{SweepAuthority, sweep_revoked_work};
 
-pub(super) async fn revoke(app: &AppState, row: &Execution) -> Result<Option<Execution>> {
-    let note = format!("{REVOCATION_NOTE_PREFIX}issue_or_resource_unavailable");
-    state::cancel(app, row, &note).await
-}
-
-pub(super) async fn sweep(app: &AppState, mut on_stop: impl FnMut(Execution)) -> Result<()> {
-    // Bound this pass even when new work arrives ahead of the running range.
-    let high_water: i64 = app
-        .mysql
-        .fetch_one("SELECT COALESCE(MAX(id), 0) FROM loop_item_executions", ())
-        .await?;
-    let mut cursor = (String::new(), String::new(), 0_i64);
-    loop {
-        let (status, device, id) = &cursor;
-        // The status/device index carries the primary key as its final component.
-        let rows: Vec<Execution> = app.mysql.fetch_all(
-            format!("SELECT {COLUMNS} FROM loop_item_executions
-                     WHERE id <= ? AND status IN ('pending_approval','waiting_runtime','queued','claimed','running')
-                     AND (status > ? OR (status = ? AND execution_device_id > ?)
-                          OR (status = ? AND execution_device_id = ? AND id > ?))
-                     ORDER BY loop_item_executions.status, loop_item_executions.execution_device_id, loop_item_executions.id LIMIT 100"),
-            (high_water, status.as_str(), status.as_str(), device.as_str(), status.as_str(), device.as_str(), *id),
-        ).await?;
-        let Some(last) = rows.last() else { break };
-        let done = rows.len() < 100;
-        cursor = (
-            last.status.clone(),
-            last.execution_device_id.clone(),
-            last.id,
-        );
-        for row in rows {
-            match authorized(app, &row).await {
-                Ok(true) => continue,
-                Ok(false) => {}
-                Err(error) if provider_unavailable(&error) => {
-                    tracing::warn!(
-                        execution_id = row.id,
-                        "Execution authority unavailable during sweep"
-                    );
-                    continue;
-                }
-                Err(error) => return Err(error),
-            }
-            if let Some(cancelled) = revoke(app, &row).await?
-                && cancelled.status == "cancel_requested"
-            {
-                on_stop(cancelled);
-            }
-        }
-        if done {
-            break;
+#[async_trait::async_trait]
+impl SweepAuthority for ProjectCancellations {
+    async fn team_ready(
+        &self,
+        team: &wegent_resource_store::kind_rows::KindRow,
+        user_id: i32,
+    ) -> brz_mysql::MysqlResult<bool> {
+        match agents::scan_readiness(&self.0, team, i64::from(user_id)).await {
+            Ok(()) => Ok(true),
+            Err(error) if infrastructure(&error) => Err(brz_mysql::MysqlError::InvalidQuery {
+                reason: error.to_string(),
+            }),
+            Err(_) => Ok(false),
         }
     }
-    Ok(())
+
+    async fn binding_current(&self, row: &Execution) -> brz_mysql::MysqlResult<bool> {
+        // Coordination authority is checked in its own fresh session.
+        match crate::project_coordination::require_execution_binding(
+            &self.0,
+            &row.cloud_project_id,
+            row.assigner_user_id,
+            &row.context(),
+        )
+        .await
+        {
+            Ok(()) => Ok(true),
+            Err(error) if infrastructure(&error) => Err(brz_mysql::MysqlError::InvalidQuery {
+                reason: error.to_string(),
+            }),
+            Err(_) => Ok(false),
+        }
+    }
+}
+
+pub(super) async fn revoke(app: &AppState, row: &Execution) -> Result<Option<Execution>> {
+    let note = format!(
+        "{}issue_or_resource_unavailable",
+        wegent_project_coordination::loop_item_executions::REVOCATION_NOTE_PREFIX
+    );
+    super::state::cancel(app, row, &note).await
+}
+
+pub(super) async fn sweep(app: &Arc<AppState>) -> Result<Vec<i64>> {
+    Ok(sweep_revoked_work(
+        &app.mysql,
+        app.redis.as_ref(),
+        &ProjectCancellations(Arc::clone(app)),
+    )
+    .await?)
 }
 
 pub(crate) async fn authorized(app: &AppState, row: &Execution) -> Result<bool> {
@@ -415,8 +409,8 @@ pub(crate) async fn verify_revocation_sweep(mysql: &brz_mysql::MysqlService) -> 
         ).await?;
     }
     // A missing project denies both attempts. Only delivered work requires a stop.
-    let mut ids = Vec::new();
-    sweep(&app, |row| ids.push(row.id)).await?;
+    let ids = sweep(&app).await?;
+    use wegent_project_coordination::project_execution::COLUMNS;
     let rows: Vec<Execution> = mysql.fetch_all(
         format!("SELECT {COLUMNS} FROM loop_item_executions WHERE loop_item_id='missing-issue' ORDER BY id"),
         (),

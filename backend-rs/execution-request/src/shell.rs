@@ -28,6 +28,10 @@ pub async fn resolve_shell<R: Redis>(
     name: &str,
     namespace: &str,
 ) -> MysqlResult<Option<KindRow>> {
+    if namespace == "default" {
+        return wegent_capabilities::shell_lookup::resolve_default_shell(mysql, user_id, name)
+            .await;
+    }
     let key = (user_id, name.to_owned(), namespace.to_owned());
     Ok(
         resolve_shells(mysql, resolvers, redis, std::slice::from_ref(&key))

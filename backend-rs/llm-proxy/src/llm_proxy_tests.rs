@@ -331,3 +331,16 @@ async fn stream_allows_progress_past_ten_minutes_but_rejects_idle_reads() {
     assert!(stream.next().await.unwrap().is_err());
     assert!(stream.next().await.is_none());
 }
+
+#[test]
+fn queue_and_proxy_share_model_filters_but_keep_distinct_projections() {
+    let columns = wegent_resource_store::kind_rows::KIND_COLUMNS;
+    let queue = model_query(columns, 7, "team", "model'1");
+    let proxy = model_kind_statement(7, "team", "model'1");
+    assert!(queue.starts_with(&format!("SELECT {columns} ")));
+    assert!(!proxy.contains("kinds_created_at"));
+    assert_eq!(
+        queue.split_once("FROM").unwrap().1,
+        proxy.split_once("FROM").unwrap().1
+    );
+}

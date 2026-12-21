@@ -96,9 +96,9 @@ fn the_bot_model_config_is_resolved_before_the_knowledge_acl() {
     // `erp:membership` and breaks the recorded Redis lane. The create flow
     // has no row-capable MySQL fake, so pin the call order at the source
     // level.
-    let source = include_str!("request.rs");
+    let source = include_str!("request/compile.rs");
     let skills = source
-        .find("let mut skills = get_bot_skills(")
+        .find("let skill_build = get_bot_skills(")
         .expect("skills resolution");
     let bot_config = source
         .find("built_agent_config =")

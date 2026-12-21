@@ -73,6 +73,20 @@ where
     ))
 }
 
+/// Load the active device models used to reconcile a user-owned plugin installation.
+pub async fn plugin_device_snapshot<Q: MysqlQuery>(
+    query: &mut Q,
+    user: i64,
+) -> MysqlResult<DeviceIdentitySnapshot> {
+    let sql = format!(
+        "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, kinds.kind AS kinds_kind, kinds.name AS kinds_name, kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, kinds.updated_at AS kinds_updated_at FROM kinds WHERE kinds.user_id = {user} AND kinds.kind = 'Device' AND kinds.namespace = 'default' AND kinds.is_active IS true"
+    );
+    let rows: Vec<wegent_device_identity::DeviceKindRow> = query.fetch_all(sql, ()).await?;
+    Ok(DeviceIdentitySnapshot::from_devices_by_user(HashMap::from(
+        [(user, rows)],
+    )))
+}
+
 /// Select the newest canonical-device row without performing any I/O.
 pub fn coalesce_plugin_device_rows_resolved<R, F>(
     rows: Vec<R>,
@@ -399,6 +413,13 @@ where
         inline_installed_kind_filter(&scopes)
     );
     let rows: Vec<R> = query.fetch_all(&b_statement, ()).await?;
+    let owned_snapshot;
+    let devices = if devices.is_none() && matches!(installed_ids, Some([_])) && !rows.is_empty() {
+        owned_snapshot = plugin_device_snapshot(query, user_id).await?;
+        Some(&owned_snapshot)
+    } else {
+        devices
+    };
     let selected = match devices {
         Some(snapshot) => coalesce_plugin_device_rows_resolved(rows.clone(), |owner, id| {
             snapshot.resolve_persisted_shared(owner, id)

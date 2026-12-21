@@ -18,6 +18,7 @@ from fastapi import (
 )
 from pydantic import ValidationError
 
+from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.schemas.site import (
@@ -74,7 +75,7 @@ def _raise_sites_error(error: Exception) -> NoReturn:
     raise error
 
 
-@router.get("", response_model=SiteListResponse)
+@standalone_route(router.get("", response_model=SiteListResponse))
 async def list_sites(
     app_type: SiteAppType = Query(default="web"),
     q: str | None = Query(default=None),
@@ -99,7 +100,9 @@ async def list_sites(
         _raise_sites_error(error)
 
 
-@router.get("/{siteid}/analytics", response_model=SiteAnalyticsResponse)
+@standalone_route(
+    router.get("/{siteid}/analytics", response_model=SiteAnalyticsResponse)
+)
 async def get_site_analytics(
     siteid: str,
     request: Request,
@@ -145,9 +148,11 @@ async def get_site_analytics(
         _raise_sites_error(error)
 
 
-@router.get(
-    "/{siteid}/collaborators",
-    response_model=SiteCollaboratorListResponse,
+@standalone_route(
+    router.get(
+        "/{siteid}/collaborators",
+        response_model=SiteCollaboratorListResponse,
+    )
 )
 async def list_site_collaborators(
     siteid: str,
@@ -166,7 +171,7 @@ async def list_site_collaborators(
         _raise_sites_error(error)
 
 
-@router.get("/{siteid}/access", response_model=SiteAccessPolicy)
+@standalone_route(router.get("/{siteid}/access", response_model=SiteAccessPolicy))
 async def get_site_access_policy(
     siteid: str,
     current_user: User = Depends(security.get_current_user),
@@ -215,10 +220,12 @@ async def update_site_access_policy(
         _raise_sites_error(error)
 
 
-@router.post(
-    "/{siteid}/collaborators",
-    response_model=SiteCollaborator,
-    status_code=status.HTTP_201_CREATED,
+@standalone_route(
+    router.post(
+        "/{siteid}/collaborators",
+        response_model=SiteCollaborator,
+        status_code=status.HTTP_201_CREATED,
+    )
 )
 async def add_site_collaborator(
     siteid: str,
@@ -298,7 +305,7 @@ async def publish_site(
         _raise_sites_error(error)
 
 
-@router.put("/{siteid}/network", response_model=SiteResponse)
+@standalone_route(router.put("/{siteid}/network", response_model=SiteResponse))
 async def update_site_network(
     siteid: str,
     request: SiteNetworkUpdateRequest,
@@ -349,7 +356,7 @@ async def update_site(
         _raise_sites_error(error)
 
 
-@router.patch("/{siteid}", response_model=SiteResponse)
+@standalone_route(router.patch("/{siteid}", response_model=SiteResponse))
 async def update_site_metadata(
     siteid: str,
     request: SiteMetadataUpdateRequest,
@@ -395,9 +402,11 @@ async def update_site_metadata(
         _raise_sites_error(error)
 
 
-@router.get(
-    "/{siteid}/environment-variables",
-    response_model=EnvironmentSnapshot,
+@standalone_route(
+    router.get(
+        "/{siteid}/environment-variables",
+        response_model=EnvironmentSnapshot,
+    )
 )
 async def get_environment_variables(
     siteid: str,
@@ -419,10 +428,12 @@ async def get_environment_variables(
         _raise_sites_error(error)
 
 
-@router.patch(
-    "/{siteid}/environment-variables",
-    response_model=EnvironmentRevision,
-    status_code=status.HTTP_201_CREATED,
+@standalone_route(
+    router.patch(
+        "/{siteid}/environment-variables",
+        response_model=EnvironmentRevision,
+        status_code=status.HTTP_201_CREATED,
+    )
 )
 async def patch_environment_variables(
     siteid: str,

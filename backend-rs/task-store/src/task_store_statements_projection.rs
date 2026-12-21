@@ -49,10 +49,8 @@ pub fn task_projection(table: &str) -> String {
 /// every terminal status update.
 pub fn regular_active_task_statement(table: &str) -> String {
     format!(
-        "SELECT id, user_id, kind, name, namespace, json, is_active, \
-         created_at, updated_at, project_id, client_origin, is_group_chat \n\
-         FROM `{table}` \n\
-         WHERE id = ? AND kind = 'Task' AND namespace != 'system' AND is_active = 1 \n LIMIT 1"
+        "SELECT {} FROM {table} WHERE {table}.id = ? AND {table}.kind = 'Task' AND {table}.namespace != 'system' AND {table}.is_active = 1 LIMIT 1",
+        task_projection(table)
     )
 }
 
@@ -99,4 +97,16 @@ pub fn assistant_subtasks_by_task_statement(table: &str) -> String {
         "SELECT {projection} \nFROM {table} \n\
          WHERE {table}.task_id = ? AND {table}.`role` = 'ASSISTANT'"
     )
+}
+
+/// A primary-key refresh qualifies the mapped columns without assigning aliases.
+pub fn subtask_refresh_projection(table: &str) -> String {
+    SUBTASK_MAPPED_COLUMNS
+        .iter()
+        .map(|column| match *column {
+            "role" => format!("{table}.`role`"),
+            name => format!("{table}.{name}"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }

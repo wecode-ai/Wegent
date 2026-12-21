@@ -36,6 +36,13 @@ pub(super) fn public_access_value(value: &Value) -> Result<Value, FastApiError> 
             )
         })?,
     };
+    // `PublicAccessGrant`'s `BeforeValidator` normalizes the retained legacy
+    // `Developer` value to the read-only `Viewer` grant.
+    let role = if role == "Developer" {
+        "Viewer".to_owned()
+    } else {
+        role
+    };
     let mut dump = Map::new();
     dump.insert("role".to_owned(), Value::String(role));
     Ok(Value::Object(dump))

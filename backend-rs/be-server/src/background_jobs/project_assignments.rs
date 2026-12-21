@@ -631,19 +631,29 @@ pub(crate) async fn record_manual_human(
 }
 
 pub(crate) fn history(metadata: &mut Value, user: i64, kind: &str, id: &str, name: &str) {
+    history_at(metadata, user, kind, id, name, Utc::now().naive_utc());
+}
+
+pub(crate) fn history_at(
+    metadata: &mut Value,
+    user: i64,
+    kind: &str,
+    id: &str,
+    name: &str,
+    at: chrono::NaiveDateTime,
+) {
     if kind != "group"
         && let Some(fields) = metadata.as_object_mut()
     {
         fields.remove("collaboration_group");
         fields.remove("collaboration_group_assignment_key");
     }
-    if !metadata["assignment_history"].is_array() {
-        metadata["assignment_history"] = json!([]);
-    }
-    let history = metadata["assignment_history"]
-        .as_array_mut()
-        .expect("assignment history array");
-    history.push(json!({"by_user_id":user,"to_type":kind,"to_id":id,"to_name":name,"action":if history.is_empty(){"assign"}else{"reassign"},"at":iso(Utc::now().naive_utc())}));
+    let mut history = metadata["assignment_history"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    history.push(json!({"by_user_id":user,"to_type":kind,"to_id":id,"to_name":name,"action":if history.is_empty(){"assign"}else{"reassign"},"at":iso(at)}));
+    metadata["assignment_history"] = json!(history);
 }
 pub(crate) fn has_status(project: &Node, status: &str) -> bool {
     project.metadata.0["board_config"]["statuses"]

@@ -58,7 +58,7 @@ pub(crate) struct TeamSpecInput {
     #[serde(rename = "displayConfig")]
     pub(crate) display_config: Option<TeamDisplayConfigInput>,
     #[serde(rename = "inputPlaceholder")]
-    pub(crate) input_placeholder: Option<BTreeMap<String, Option<OpaqueJson>>>,
+    pub(crate) input_placeholder: Option<Placeholder>,
     pub(crate) bind_mode: Option<OpaqueJson>,
     pub(crate) description: Option<OpaqueJson>,
     #[serde(rename = "collaborationModel")]
@@ -502,8 +502,7 @@ pub(crate) fn team_item(
     // `dump_team_display_config` runs on the typed `TeamDisplayConfig` model, so
     // the response only ever carries the declared `show_final_answer_only` key.
     let display_config = crd.input.display_config.clone().unwrap_or_default();
-    let placeholder_fields = compact_fields(&crd.input.input_placeholder);
-    let input_placeholder = (!placeholder_fields.is_empty()).then_some(placeholder_fields);
+    let input_placeholder = &crd.input.input_placeholder;
     let quick_phrases = crd
         .input
         .quick_phrases
@@ -757,3 +756,25 @@ mod tests;
 
 #[cfg(test)]
 mod access_policy_tests;
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub(crate) struct Placeholder {
+    en: Option<String>,
+    zh: Option<String>,
+    mobile: Option<Localized>,
+    desktop: Option<Localized>,
+}
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Localized {
+    en: Option<String>,
+    zh: Option<String>,
+}
+
+#[test]
+fn team_placeholder_preserves_null_locales_and_device_defaults() {
+    let p: Placeholder = serde_json::from_str(r#"{"zh":"x","mobile":{"en":"y"}}"#).unwrap();
+    assert_eq!(
+        serde_json::to_value(p).unwrap(),
+        serde_json::json!({"en":null,"zh":"x","desktop":null,"mobile":{"en":"y","zh":null}})
+    );
+}

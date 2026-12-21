@@ -2,16 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Focused tests for the task-completion transaction boundary.
-//!
-//! `on_task_completed` (`app/services/subscription/task_completion_handler.py:
-//! 78-181`) opens one session and resolves the execution, applies
-//! `update_execution_status` and writes the subscription statistics inside it;
-//! the commit at the end of that status update closes the block. Recording
-//! `20261027105553` (case `f742360f-b080-4725-b980-6af764719500`) shows the
-//! boundary as query sequences 5..11 on one connection — the lookup, the status
-//! read, the CAS write, the reload, the statistics read and its write, then
-//! `COMMIT` — while the later notification block is autocommit.
+//! `on_task_completed` resolves the execution, applies the status CAS, reloads
+//! the execution and writes subscription statistics in one transaction.
+//! Recording `20261027105553` shows these queries at sequences 5..11 on one
+//! connection. Notifications run after the commit.
 #![cfg(test)]
 
 use brz_mysql::Json;
@@ -121,7 +115,7 @@ fn normalize(sql: &str) -> String {
     sql.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn running_execution() -> Execution {
+pub(crate) fn running_execution() -> Execution {
     let clock = NaiveDateTime::default();
     Execution {
         id: 2_539_501,
@@ -129,6 +123,7 @@ fn running_execution() -> Execution {
         subscription_id: 264_564,
         task_id: 501_652_180_355_339,
         inbox_message_id: 0,
+        trigger_type: "cron".to_string(),
         trigger_reason: String::new(),
         prompt: String::new(),
         status: "RUNNING".to_string(),
@@ -142,8 +137,9 @@ fn running_execution() -> Execution {
     }
 }
 
-fn completed_event(execution: &Execution) -> TaskCompletedEvent<'static> {
+pub(crate) fn completed_event(execution: &Execution) -> TaskCompletedEvent<'static> {
     TaskCompletedEvent {
+        dispatch_rejected: false,
         task_id: execution.task_id,
         user_id: execution.user_id,
         status: "COMPLETED",
@@ -342,7 +338,7 @@ async fn the_execution_lookup_runs_inside_the_handler_transaction() {
     let ctx = context(&mysql, &redis, &manager);
     let event = completed_event(&running_execution());
 
-    handle_task_completed(&ctx, &event).await;
+    handle_task_completed(&ctx, &event, false).await;
 
     let transactions = mysql.transactions.lock().unwrap();
     assert_eq!(
@@ -367,7 +363,7 @@ async fn the_execution_lookup_runs_inside_the_handler_transaction() {
     assert!(
         statements
             .iter()
-            .any(|statement| statement.contains("FROM `tasks_0030`")),
+            .any(|statement| statement.contains("FROM tasks_0030")),
         "the auto-delete cleanup read shares the boundary: {statements:?}"
     );
 }
@@ -415,15 +411,10 @@ async fn the_status_cas_runs_on_the_callers_transaction() {
         .expect("the CAS read is answered by the fake");
 
     assert!(applied.is_none(), "the fake returns no row");
-    assert_eq!(
-        transaction.statements.len(),
-        1,
-        "{:?}",
-        transaction.statements
-    );
+    assert_eq!(transaction.statements.len(), 1);
     assert_eq!(
         transaction.statements[0],
-        normalize(&model::execution_status_read())
+        normalize(&model::execution_status_read().replace('?', "2539501"))
     );
     assert_eq!(transaction.commits, 0, "the caller owns the commit");
 }
@@ -445,15 +436,13 @@ async fn the_pooled_transition_opens_one_boundary() {
     assert_eq!(transactions[0].commits, 1);
     assert_eq!(
         transactions[0].statements,
-        vec![normalize(&model::execution_status_read())]
+        vec![normalize(
+            &model::execution_status_read().replace('?', "2539501")
+        )]
     );
 }
 
-/// The statistics write belongs to the status transaction, not to the block that
-/// runs after it: `_update_subscription_statistics` mutates the ORM entity and
-/// lets the session flush it, which is why the recorded write is query sequence
-/// 10 and the commit is 11. Driving the write with a transaction handle proves
-/// it lands inside the caller's boundary and that the boundary is still open.
+/// The ORM statistics flush uses the original UTC clock in the caller's open transaction.
 #[tokio::test]
 async fn the_statistics_write_runs_on_the_callers_transaction() {
     let mut transaction = RecordingTransaction::default();
@@ -461,6 +450,7 @@ async fn the_statistics_write_runs_on_the_callers_transaction() {
         id: 264_564,
         user_id: 3650,
         name: "sub-household-hotsearch".to_string(),
+        namespace: "default".to_string(),
         json: Json(serde_json::json!({
             "apiVersion": "agent.wegent.io/v1",
             "kind": "Subscription",
@@ -468,9 +458,8 @@ async fn the_statistics_write_runs_on_the_callers_transaction() {
             "status": {"state": "Available", "executionCount": 2254},
             "_internal": {"execution_count": 2254}
         })),
-        is_active: 1,
     };
-    let now = crate::background_jobs::subscription::state::now_micros();
+    let now = "2025-01-02T03:04:05.123000".parse().unwrap();
 
     write_statistics(
         &mut transaction,
@@ -487,15 +476,22 @@ async fn the_statistics_write_runs_on_the_callers_transaction() {
         transaction.commits, 0,
         "the caller's boundary is still open after the statistics write"
     );
+    assert_eq!(transaction.statements.len(), 1);
+    let doc = &subscription.json.0;
     assert_eq!(
-        transaction.statements.len(),
-        1,
-        "{:?}",
-        transaction.statements
+        doc["status"]["lastExecutionTime"],
+        "2025-01-02T03:04:05.123000"
+    );
+    assert_eq!(
+        doc["_internal"]["last_execution_time"],
+        doc["status"]["lastExecutionTime"]
     );
     assert_eq!(
         transaction.statements[0],
-        "UPDATE kinds SET json=?, updated_at=now() WHERE kinds.id = ?"
+        format!(
+            "UPDATE kinds SET json='{}', updated_at=now() WHERE kinds.id = 264564",
+            wegent_python_compat::py_json::python_dumps(&subscription.json.0)
+        )
     );
     assert_eq!(
         subscription.json.0["status"]["lastExecutionStatus"], "COMPLETED",
@@ -643,6 +639,7 @@ pub(crate) fn execution_row(status: &str) -> Row {
         ("subscription_id", SqlValue::I64(264_564)),
         ("task_id", SqlValue::I64(501_652_180_355_339)),
         ("inbox_message_id", SqlValue::I64(0)),
+        ("trigger_type", SqlValue::Text("cron".to_string())),
         ("trigger_reason", SqlValue::Text(String::new())),
         ("prompt", SqlValue::Text(String::new())),
         ("status", SqlValue::Text(status.to_string())),
@@ -661,6 +658,7 @@ pub(crate) fn subscription_row() -> Row {
         ("id", SqlValue::I64(264_564)),
         ("user_id", SqlValue::I64(3650)),
         ("name", SqlValue::Text("daily-briefing".to_string())),
+        ("namespace", SqlValue::Text("default".to_string())),
         (
             "json",
             SqlValue::Bytes(
@@ -717,11 +715,12 @@ async fn an_already_cancelled_execution_still_runs_the_executor_cleanup_transact
     };
     let execution = running_execution();
     let event = TaskCompletedEvent {
+        dispatch_rejected: false,
         status: "CANCELLED",
         ..completed_event(&execution)
     };
 
-    handle_task_completed(&ctx, &event).await;
+    handle_task_completed(&ctx, &event, false).await;
 
     let queries = server.queries();
     assert_latest_before_cleanup(&queries);
@@ -740,7 +739,7 @@ async fn an_already_cancelled_execution_still_runs_the_executor_cleanup_transact
     assert!(
         queries
             .iter()
-            .any(|q| q.contains("FROM `tasks_0030`") && q.contains("kind = 'Task'")),
+            .any(|q| q.contains("FROM tasks_0030") && q.contains("kind = 'Task'")),
         "cleanup must probe the subscription task inside its transaction: {queries:?}"
     );
 }
@@ -757,6 +756,7 @@ async fn fail_unsaved_result_cleans_up_when_a_concurrent_writer_already_finished
     let mut execution = running_execution();
     execution.status = "CANCELLED".to_string();
     let event = TaskCompletedEvent {
+        dispatch_rejected: false,
         status: "COMPLETED",
         ..completed_event(&execution)
     };
@@ -818,7 +818,7 @@ async fn fail_unsaved_result_cleans_up_when_a_concurrent_writer_already_finished
         .expect("fallback reloads the originally selected execution");
     let cleanup = selected
         .iter()
-        .position(|request| request.sql.contains("FROM `tasks_0030`"))
+        .position(|request| request.sql.contains("FROM tasks_0030"))
         .expect("cancelled run still prepares cleanup");
     assert!(resolved < cleanup, "{selected:?}");
     assert_eq!(selected[resolved].first_integer, Some(execution.id));
@@ -871,7 +871,7 @@ async fn fail_unsaved_result_cleans_up_when_a_concurrent_writer_already_finished
     assert!(
         queries
             .iter()
-            .any(|q| q.contains("FROM `tasks_0030`") && q.contains("kind = 'Task'")),
+            .any(|q| q.contains("FROM tasks_0030") && q.contains("kind = 'Task'")),
         "concurrent terminal state during fallback must still release the executor: {queries:?}"
     );
 }
@@ -888,7 +888,7 @@ fn assert_latest_before_cleanup(queries: &[String]) {
     );
     let cleanup = queries
         .iter()
-        .position(|query| query.contains("FROM `tasks_0030`"));
+        .position(|query| query.contains("FROM tasks_0030"));
     assert!(
         matches!((latest, cleanup), (Some(latest), Some(cleanup)) if latest < cleanup),
         "cancelled execution needs the status-free latest lookup before cleanup: {queries:?}"
@@ -908,7 +908,7 @@ async fn terminal_completion_refreshes_a_lost_transition_before_cleanup() {
         let event = completed_event(&execution);
         let committed = Arc::new(AtomicBool::new(false));
         let read_view = Arc::clone(&committed);
-        let server = MysqlRows::start_results(move |sql| {
+        let server = MysqlRows::start_results_with_text_updates(move |sql| {
             if sql.contains("FROM background_executions") {
                 let status = if read_view.load(Ordering::SeqCst) {
                     "CANCELLED"
@@ -951,7 +951,7 @@ async fn terminal_completion_refreshes_a_lost_transition_before_cleanup() {
                 .is_none()
             );
         } else {
-            handle_task_completed(&ctx, &event).await;
+            handle_task_completed(&ctx, &event, false).await;
         }
         let queries = server.queries();
         let refreshes: Vec<_> = server
@@ -976,7 +976,7 @@ async fn terminal_completion_refreshes_a_lost_transition_before_cleanup() {
             .filter(|q| q.starts_with("UPDATE background_executions"))
             .collect();
         assert_eq!(updates.len(), 1, "one CAS attempt: {queries:?}");
-        assert!(updates[0].contains("version = ?"), "{:?}", updates[0]);
+        assert!(updates[0].ends_with("background_executions.version = 0"));
         assert!(
             !queries.iter().any(|q| q.starts_with("UPDATE kinds")),
             "a lost CAS must not rewrite subscription statistics: {queries:?}"
@@ -984,7 +984,7 @@ async fn terminal_completion_refreshes_a_lost_transition_before_cleanup() {
         assert!(
             queries
                 .iter()
-                .any(|q| q.contains("FROM `tasks_0030`") && q.contains("kind = 'Task'")),
+                .any(|q| q.contains("FROM tasks_0030") && q.contains("kind = 'Task'")),
             "the committed CANCELLED row must still release the executor (fallback={fallback}): {queries:?}"
         );
         assert!(

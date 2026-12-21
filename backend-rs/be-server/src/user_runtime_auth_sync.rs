@@ -55,17 +55,13 @@ async fn force_sync_codex_auth(
 #[test]
 fn force_sync_is_registered_and_requires_one_pinned_target() {
     const PATH: &str = "/api/users/me/runtime-configs/codex/force-sync";
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-    let table =
-        crate::RouteTable::compile(crate::hybrid::load_routes_config(&path).unwrap()).unwrap();
-    assert!(table.matches(&http::Method::POST, PATH));
-    assert!(!table.matches(&http::Method::GET, PATH));
-    assert!(
+    let methods =
         brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>
             .into_iter()
             .flat_map(|entry| (entry.0.routes)())
-            .any(|route| route.path == PATH && route.methods & (1 << 5) != 0)
-    );
+            .filter(|route| route.path == PATH)
+            .fold(0, |bits, route| bits | route.methods);
+    assert_eq!(methods, 1 << 5);
     assert!(
         serde_json::from_value::<ForceSync>(
             json!({"device_id":"cloud","auth_json_sha256":"saved"})

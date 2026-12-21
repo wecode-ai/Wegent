@@ -11,7 +11,7 @@
 //! normalization and ordering, the `LocalTaskSummary` pydantic-compatible
 //! projection, and the response models.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use brz_json::adapters::python_truthy;
 use serde::Serialize;
@@ -55,10 +55,10 @@ fn device_rank(device_type: ListingDeviceType) -> u8 {
 
 /// `_runtime_workspace_order_key`.
 pub(crate) fn workspace_order_key(
-    entry: &((String, String), WorkspaceListing),
+    entry: &WorkspaceEntry,
     device_order: &HashMap<String, usize>,
 ) -> (usize, usize, String) {
-    let ((device_id, workspace_path), listing) = entry;
+    let ((device_id, workspace_path, _), listing) = entry;
     (
         device_order
             .get(device_id)
@@ -73,39 +73,60 @@ pub(crate) fn workspace_order_key(
 pub(crate) struct WorkspaceListing {
     pub(crate) reporting_device_id: String,
     pub(crate) order_index: usize,
+    pub(crate) workspace_kind: Option<String>,
     pub(crate) tasks: Vec<LocalTaskSummary>,
     pub(crate) label: Option<String>,
     pub(crate) workspace_source: Option<String>,
     pub(crate) remote_host_id: Option<String>,
 }
 
-impl WorkspaceListing {
-    /// `_runtime_workspace_listing_rank`: the reporting device owns the
-    /// workspace, or it is a remote host's workspace.
-    fn rank(&self, owner_device_id: &str) -> u8 {
-        u8::from(self.reporting_device_id == owner_device_id)
-    }
+type WorkspaceKey = (String, String, Option<String>);
+pub(crate) type WorkspaceEntry = (WorkspaceKey, WorkspaceListing);
+
+/// A device can expose multiple projects at one path. A remote projection
+/// has no owner project key and yields to every direct report at that path.
+#[derive(Default)]
+pub(crate) struct WorkspaceGroups {
+    entries: Vec<WorkspaceEntry>,
+    positions: HashMap<WorkspaceKey, usize>,
+    owner_locations: HashSet<(String, String)>,
 }
 
-/// `_list_online_runtime_workspaces`'s merge rule: keep the higher rank and
-/// let the later device win a tie.
-pub(crate) fn merge_listing(
-    grouped: &mut HashMap<(String, String), WorkspaceListing>,
-    key: (String, String),
-    listing: WorkspaceListing,
-) {
-    if let Some(existing) = grouped.get(&key)
-        && listing.rank(&key.0) < existing.rank(&key.0)
-    {
-        return;
+impl WorkspaceGroups {
+    pub(crate) fn insert(&mut self, key: WorkspaceKey, listing: WorkspaceListing) {
+        let direct = listing.reporting_device_id == key.0;
+        if direct {
+            self.owner_locations.insert((key.0.clone(), key.1.clone()));
+        }
+        // Preserve first insertion order for equal sort keys, like Python dict.
+        if let Some(&index) = self.positions.get(&key) {
+            let old = &mut self.entries[index].1;
+            if direct || old.reporting_device_id != key.0 {
+                *old = listing;
+            }
+        } else {
+            self.positions.insert(key.clone(), self.entries.len());
+            self.entries.push((key, listing));
+        }
     }
-    grouped.insert(key, listing);
+
+    pub(crate) fn into_entries(mut self) -> Vec<WorkspaceEntry> {
+        self.entries.retain(|((device, path, _), listing)| {
+            listing.reporting_device_id == *device
+                || !self
+                    .owner_locations
+                    .contains(&(device.clone(), path.clone()))
+        });
+        self.entries
+    }
 }
 
 /// A reported workspace after `_iter_runtime_workspaces` normalization.
 pub(crate) struct RawWorkspace<'a> {
     pub(crate) workspace_path: &'a str,
     tasks: &'a [Value],
+    project_key: Option<String>,
+    workspace_kind: Option<String>,
     pub(crate) label: Option<String>,
     pub(crate) workspace_source: Option<String>,
     pub(crate) remote_host_id: Option<String>,
@@ -139,6 +160,15 @@ pub(crate) fn iter_runtime_workspaces(result: &Map<String, Value>) -> Vec<RawWor
         normalized.push(RawWorkspace {
             workspace_path,
             tasks,
+            project_key: object
+                .get("projectKey")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .map(str::to_owned),
+            workspace_kind: first_truthy(object, &["workspaceKind", "workspace_kind"])
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             label: workspace_label(object),
             workspace_source: workspace_source(object),
             remote_host_id: workspace_remote_host_id(object),
@@ -146,9 +176,6 @@ pub(crate) fn iter_runtime_workspaces(result: &Map<String, Value>) -> Vec<RawWor
     }
     normalized
 }
-
-/// One `(owner_device_id, workspace_path)` key and its merged listing.
-pub(crate) type WorkspaceEntry = ((String, String), WorkspaceListing);
 
 /// `_list_runtime_workspaces_for_device`'s result projection.
 pub(crate) fn project_workspaces(
@@ -174,11 +201,18 @@ pub(crate) fn project_workspaces(
             let task_path = task_workspace_path(task, &workspace_path)?;
             tasks.push(local_task_summary(task, &task_path)?);
         }
+        let owner_project_key =
+            if owner_device_id == reporting_device_id && workspace_source != Some("remote") {
+                workspace.project_key
+            } else {
+                None
+            };
         entries.push((
-            (owner_device_id, workspace_path),
+            (owner_device_id, workspace_path, owner_project_key),
             WorkspaceListing {
                 reporting_device_id: reporting_device_id.to_string(),
                 order_index,
+                workspace_kind: workspace.workspace_kind,
                 tasks,
                 label: workspace.label,
                 workspace_source: workspace.workspace_source,
@@ -219,8 +253,12 @@ fn runtime_workspace_owner_device_id(
 pub(crate) fn runtime_workspace_kind_fields_from_tasks(
     workspace_path: &str,
     tasks: &[LocalTaskSummary],
+    workspace_kind: Option<&str>,
 ) -> (String, Option<String>) {
-    if tasks.iter().any(|task| task.workspace_kind == "chat") {
+    if workspace_kind == Some("workspace") {
+        return ("workspace".to_string(), None);
+    }
+    if workspace_kind == Some("chat") || tasks.iter().any(|task| task.workspace_kind == "chat") {
         return ("chat".to_string(), None);
     }
     if let Some(task) = tasks.iter().find(|task| task.workspace_kind == "worktree") {
@@ -375,7 +413,7 @@ pub(crate) fn local_task_summary(
     let (workspace_kind, worktree_id) = runtime_task_kind_fields(task, workspace_path);
     let title = required_string(task, &["title"], "title")?;
     let runtime = required_string(task, &["runtime"], "runtime")?;
-    if runtime != "codex" && runtime != "claude_code" {
+    if !matches!(runtime.as_str(), "codex" | "claude_code" | "acp") {
         return Err("runtime".to_string());
     }
     Ok(LocalTaskSummary {
@@ -691,6 +729,8 @@ pub(crate) struct RuntimeProjectRef {
     name: String,
     description: String,
     color: Option<String>,
+    #[serde(rename = "ownerProjectKey", skip_serializing_if = "Option::is_none")]
+    owner_project_key: Option<String>,
 }
 
 impl RuntimeProjectRef {
@@ -699,6 +739,7 @@ impl RuntimeProjectRef {
         device_id: &str,
         workspace_path: &str,
         label: Option<&str>,
+        owner_project_key: Option<String>,
     ) -> Self {
         let display_name = label
             .map(str::trim)
@@ -714,7 +755,11 @@ impl RuntimeProjectRef {
             });
         Self {
             id: None,
-            key: format!("{device_id}:{workspace_path}"),
+            key: match &owner_project_key {
+                Some(key) => format!("{device_id}:project:{key}"),
+                None => format!("{device_id}:{workspace_path}"),
+            },
+            owner_project_key,
             name: display_name,
             description: workspace_path.to_string(),
             color: None,
@@ -780,3 +825,6 @@ pub(crate) struct RuntimeWorkListResponse {
     pub(crate) chats: Vec<RuntimeDeviceWorkspace>,
     pub(crate) total_tasks: usize,
 }
+
+mod conversations;
+mod detail;

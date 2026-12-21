@@ -18,9 +18,8 @@ use crate::http_compat::FastApiError;
 use wegent_access::group_membership::ErpContext;
 
 use super::models::{
-    ALL_KINDS, Capability, CursorPayload, DiscoveryList, DiscoveryParams, ExampleConversation,
-    JsonScalar, KindPayload, Listing, Version, format_datetime, resource_type_for_kind,
-    scalar_to_int,
+    ALL_KINDS, Capability, CursorPayload, DiscoveryList, DiscoveryParams, JsonScalar, KindPayload,
+    Listing, Version, format_datetime, resource_type_for_kind, scalar_to_int,
 };
 use super::repository::{
     CursorPosition, KindPayloadRow, KindRow, ListingRow, QueryParts, build_discovery_query,
@@ -29,7 +28,12 @@ use super::repository::{
 use super::skill_bindings::{is_personally_installed, user_default_skill_ids};
 
 mod detail;
+mod examples;
+mod group_installs;
+mod install;
 mod publication;
+pub(crate) mod update_publication;
+pub(super) use publication::require_publish_permission;
 mod published;
 
 /// The rows a listing projection reads.
@@ -294,6 +298,28 @@ async fn to_listing<M>(
 where
     M: Mysql,
 {
+    project_listing(
+        mysql,
+        erp,
+        source,
+        user_id,
+        ListingContext::KnownCount(install_count),
+    )
+    .await
+}
+
+enum ListingContext<'a> {
+    KnownCount(i64),
+    CurrentUser { current_user_name: &'a str },
+}
+
+async fn project_listing<M: Mysql>(
+    mysql: &M,
+    erp: &ErpContext<'_, impl brz_redis::Redis>,
+    source: &Source<'_>,
+    user_id: i64,
+    context: ListingContext<'_>,
+) -> MysqlResult<Listing> {
     let capability = effective_capability(source);
     let resource_type = resource_type_for_kind(source.kind).unwrap_or_default();
     let version = listing_version(source, &capability);
@@ -306,12 +332,17 @@ where
         .as_ref()
         .and_then(publisher_id)
         .unwrap_or(source.user_id);
-    let publisher_user_name = if publisher_user_id > 0 {
-        fetch_user_name(mysql, publisher_user_id)
+    let publisher_user_name = match context {
+        _ if publisher_user_id <= 0 => None,
+        ListingContext::KnownCount(_) => fetch_user_name(mysql, publisher_user_id)
             .await?
-            .map(|row| row.user_name)
-    } else {
-        None
+            .map(|row| row.user_name),
+        ListingContext::CurrentUser { current_user_name } if publisher_user_id == user_id => {
+            Some(current_user_name.to_owned())
+        }
+        ListingContext::CurrentUser { .. } => {
+            group_installs::publisher_name(mysql, publisher_user_id).await?
+        }
     };
     let system = source.user_id == 0;
     let display_name = if system {
@@ -353,6 +384,15 @@ where
     } else {
         Vec::new()
     };
+    // Authenticated listings fetch the publication after the publisher, then probe
+    // personal installation before resolving the Team's target groups.
+    let (install_count, installed) = match context {
+        ListingContext::KnownCount(count) => (count, None),
+        ListingContext::CurrentUser { .. } => (
+            detail::fetch_install_count(mysql, source.id).await?,
+            Some(is_personally_installed(mysql, erp, source, user_id).await?),
+        ),
+    };
     let target_groups = if source.kind == "Team" {
         agent_group_names(mysql, source).await?
     } else {
@@ -364,7 +404,10 @@ where
                 .unwrap_or_default(),
         )
     };
-    let is_installed = is_personally_installed(mysql, erp, source, user_id).await?;
+    let is_installed = match installed {
+        Some(installed) => installed,
+        None => is_personally_installed(mysql, erp, source, user_id).await?,
+    };
     Ok(Listing {
         id: source.id,
         resource_type: resource_type.to_owned(),
@@ -394,7 +437,7 @@ where
         },
         install_count,
         is_installed,
-        example_conversations: example_conversations(source),
+        example_conversations: examples::stored(source)?,
         bind_modes,
         allow_personal_install: capability
             .allow_personal_install
@@ -581,36 +624,6 @@ fn normalize_group_names(values: Vec<String>) -> Vec<String> {
     result
 }
 
-/// `_marketplace_examples` for an Agent listing.
-fn example_conversations(source: &Source<'_>) -> Vec<ExampleConversation> {
-    if source.kind != "Team" {
-        return Vec::new();
-    }
-    let Some(entries) = source
-        .payload
-        .and_then(|payload| payload.spec.capability.as_ref())
-        .and_then(|capability| capability.marketplace.as_ref())
-        .and_then(|marketplace| marketplace.example_conversations.as_ref())
-    else {
-        return Vec::new();
-    };
-    entries
-        .iter()
-        .filter_map(|entry| {
-            let title = entry.title.as_ref()?;
-            let url = entry.url.as_ref()?;
-            match (title, url) {
-                (JsonScalar::Text(title), JsonScalar::Text(url)) => Some(ExampleConversation {
-                    title: title.trim().to_owned(),
-                    url: url.trim().to_owned(),
-                }),
-                _ => None,
-            }
-        })
-        .collect()
-}
-
-/// `_capability_publisher_id`: booleans and unparsable values are absent.
 fn publisher_id(value: &JsonScalar) -> Option<i64> {
     match value {
         JsonScalar::Bool(_) => None,

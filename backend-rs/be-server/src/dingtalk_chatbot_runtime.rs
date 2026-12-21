@@ -36,6 +36,8 @@ mod dedup;
 mod execution;
 mod follow_up;
 mod lifecycle;
+mod restart;
+pub(crate) use lifecycle::ChannelStatus;
 pub use lifecycle::RunningNativeDingTalkChat;
 mod startup;
 pub use startup::{DefaultStaffMapper, serve_with_dingtalk};

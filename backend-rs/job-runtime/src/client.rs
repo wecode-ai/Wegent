@@ -49,9 +49,11 @@ impl BackgroundJobsClient {
             .map_err(|_| anyhow::anyhow!("background-job providers were initialized twice"))
     }
 
-    /// The allowlist limits Rust submission without changing Python consumers.
+    /// Only submit jobs registered by this server.
     pub fn is_enabled(&self, name: &str) -> bool {
-        self.config.allows(name)
+        self.providers
+            .get()
+            .is_some_and(|p| p.policies.contains_key(name))
     }
 
     pub fn configuration(&self) -> &BackgroundJobsConfig {
@@ -84,7 +86,7 @@ impl BackgroundJobsClient {
         deduplication_key: &str,
     ) -> Result<Option<brz_schedule::JobRecord>> {
         if !self.is_enabled(name) {
-            bail!("background job is not allowed by this Rust deployment: {name}");
+            bail!("background job is not registered in this runtime: {name}");
         }
         let providers = self
             .providers
@@ -105,7 +107,7 @@ impl BackgroundJobsClient {
         expires_at: Option<DateTime<Utc>>,
     ) -> Result<SubmitResult> {
         if !self.is_enabled(name) {
-            bail!("background job is not allowed by this Rust deployment: {name}");
+            bail!("background job is not registered in this runtime: {name}");
         }
         let providers = self
             .providers
@@ -120,7 +122,7 @@ impl BackgroundJobsClient {
         job.max_failures = *providers
             .policies
             .get(name)
-            .context("allowed background job has no registered failure policy")?;
+            .context("registered background job has no failure policy")?;
         if let Some(at) = run_at {
             job.run_at_ms = at.timestamp_millis();
         }

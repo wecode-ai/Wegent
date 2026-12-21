@@ -33,10 +33,11 @@ use serde_json::{Value, json};
 
 use crate::TaskMutationsState;
 use brz_http_server::StatusCode;
-use wegent_chat_history::chat_repository::ChatHistoryRepository;
 use wegent_http_compat::FastApiError;
 use wegent_identity::auth::SessionUser;
-use wegent_task_store::task_store::{MessageEditCommit, subtask_column_index};
+use wegent_task_store::task_store::{
+    MessageEditCommit, edit_accessible_task, edit_task_column, subtask_column_index,
+};
 
 /// `SubtaskRole.USER` — the only editable role.
 const USER_ROLE: &str = "USER";
@@ -90,11 +91,6 @@ async fn edit_user_message_inner(
         .await
         .map_err(dependency_error)?
         .ok_or_else(message_not_found)?;
-    let _contexts = ChatHistoryRepository::new(&state.views.mysql, &*state.views.task_store)
-        .list_contexts_by_subtask_ids(&[subtask_id])
-        .await
-        .map_err(dependency_error)?;
-
     let owner_id: i64 = subtask_column(&subtask, "user_id")?;
     if owner_id != user_id {
         return Err(message_not_found());
@@ -108,10 +104,7 @@ async fn edit_user_message_inner(
 
     // `task_access_store.is_group_chat`: an inaccessible task is not a group
     // chat, so only the accessible row is inspected.
-    let task = state
-        .views
-        .task_store
-        .get_accessible_task(task_id)
+    let task = edit_accessible_task(&state.views.mysql, &*state.views.task_store, task_id)
         .await
         .map_err(dependency_error)?;
     if is_group_chat(task.as_ref()).map_err(dependency_error)? {
@@ -138,7 +131,7 @@ async fn edit_user_message_inner(
         .message_edit_tables(task_id)
         .await
         .map_err(dependency_error)?;
-    let deleted_rows = match wegent_task_store::task_store::commit_message_edit(
+    let (deleted_rows, changed_at) = match wegent_task_store::task_store::commit_message_edit(
         &state.views.mysql,
         &tables,
         task_id,
@@ -154,11 +147,13 @@ async fn edit_user_message_inner(
                 "Task not found",
             ));
         }
-        MessageEditCommit::Deleted(rows) => rows,
+        MessageEditCommit::Deleted(rows, time) => (rows, time),
     };
     let deleted_count = i64::try_from(deleted_rows.len()).unwrap_or(i64::MAX);
 
-    publish_task_run_metrics(state, &deleted_rows).await;
+    if let Some(time) = changed_at {
+        publish_task_run_metrics(state, &deleted_rows, time).await;
+    }
 
     Ok(MessageEditResponse {
         success: true,
@@ -175,10 +170,10 @@ fn is_group_chat(task: Option<&MysqlRow>) -> brz_mysql::MysqlResult<bool> {
     let Some(task) = task else {
         return Ok(false);
     };
-    if task.get_required::<i8>("is_group_chat")? != 0 {
+    if edit_task_column::<i8>(task, "is_group_chat")? != 0 {
         return Ok(true);
     }
-    let task_json: Option<Json<Value>> = task.get("json")?;
+    let task_json: Option<Json<Value>> = edit_task_column(task, "json")?;
     let Some(task_json) = task_json else {
         return Ok(false);
     };
@@ -196,11 +191,14 @@ fn is_group_chat(task: Option<&MysqlRow>) -> brz_mysql::MysqlResult<bool> {
 /// `TaskRunMetricHooks._after_commit`: every deleted assistant subtask
 /// publishes its current (deleted) state. The store failure is swallowed like
 /// the source's listener, so a Redis error never changes the committed result.
-async fn publish_task_run_metrics(state: &TaskMutationsState, rows: &[MysqlRow]) {
+async fn publish_task_run_metrics(
+    state: &TaskMutationsState,
+    rows: &[MysqlRow],
+    now: NaiveDateTime,
+) {
     let Some(redis) = state.views.redis.as_ref() else {
         return;
     };
-    let now = chrono::Local::now().naive_local();
     let mut events = Vec::new();
     for row in rows {
         let Ok(role) = subtask_column::<String>(row, "role") else {
@@ -244,8 +242,14 @@ async fn publish_task_run_metrics(state: &TaskMutationsState, rows: &[MysqlRow])
     if events.is_empty() {
         return;
     }
-    if let Err(error) =
-        wegent_execution_runtime::task_run_metrics::record_events(redis, &events).await
+    let published = chrono::Local::now();
+
+    if let Err(error) = wegent_execution_runtime::task_run_metrics::record_events_at(
+        redis,
+        &events,
+        published.naive_local(),
+    )
+    .await
     {
         tracing::warn!(%error, "task run metrics publish failed");
     }

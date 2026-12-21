@@ -37,6 +37,9 @@ where
     S: RustApi,
 {
     async fn call(&self, mut request: Request<Incoming>, peer_addr: SocketAddr) -> GatewayResponse {
+        if let Some(response) = super::reject_invalid_request_target(request.uri()) {
+            return response;
+        }
         // The source's request-id middleware publishes the id to the handler
         // (`request.state.request_id` / `get_request_id()`) before the route
         // runs (`app/main.py:718-724`), so the handler sees the same value the

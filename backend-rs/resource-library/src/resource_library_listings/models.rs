@@ -329,12 +329,20 @@ pub struct SourceRef {
     pub kind_id: Option<JsonScalar>,
 }
 
+// Missing settings use the listing defaults. JSON null is a present,
+// falsy value, including for the publishStatus comparison.
+fn present_scalar<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<JsonScalar>, D::Error> {
+    Ok(Some(
+        Option::<JsonScalar>::deserialize(d)?.unwrap_or(JsonScalar::Bool(false)),
+    ))
+}
+
 /// `kinds.json.spec.capability`.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Capability {
     pub visibility: Option<JsonScalar>,
-    #[serde(rename = "publishStatus")]
+    #[serde(rename = "publishStatus", deserialize_with = "present_scalar")]
     pub publish_status: Option<JsonScalar>,
     #[serde(rename = "displayName")]
     pub display_name: Option<JsonScalar>,
@@ -344,9 +352,9 @@ pub struct Capability {
     pub version: Option<JsonScalar>,
     #[serde(rename = "publishedBy")]
     pub published_by: Option<JsonScalar>,
-    #[serde(rename = "allowPersonalInstall")]
+    #[serde(rename = "allowPersonalInstall", deserialize_with = "present_scalar")]
     pub allow_personal_install: Option<JsonScalar>,
-    #[serde(rename = "allowGroupInstall")]
+    #[serde(rename = "allowGroupInstall", deserialize_with = "present_scalar")]
     pub allow_group_install: Option<JsonScalar>,
     #[serde(rename = "targetGroups")]
     pub target_groups: Option<Vec<JsonScalar>>,
@@ -379,15 +387,8 @@ impl Capability {
 #[serde(default)]
 pub struct MarketplaceConfig {
     #[serde(rename = "exampleConversations")]
-    pub example_conversations: Option<Vec<ExampleConversationInput>>,
-}
-
-/// One stored `exampleConversations` entry.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct ExampleConversationInput {
-    pub title: Option<JsonScalar>,
-    pub url: Option<JsonScalar>,
+    // Defer validation of stored CRD entries until the Team response is built.
+    pub example_conversations: Option<serde_json::Value>,
 }
 
 /// One decoded discovery cursor payload
@@ -429,4 +430,17 @@ pub(super) fn scalar_to_int(value: &JsonScalar) -> Option<i64> {
         JsonScalar::Float(value) => Some(*value as i64),
         JsonScalar::Text(value) => value.trim().parse().ok(),
     }
+}
+
+#[test]
+fn capability_absence_and_explicit_null_have_different_defaults() {
+    let missing: Capability = serde_json::from_str("{}").unwrap();
+    assert!(missing.publish_status.is_none() && missing.allow_personal_install.is_none());
+    let cap: Capability = serde_json::from_str(
+        r#"{"publishStatus":null,"allowPersonalInstall":null,"allowGroupInstall":null}"#,
+    )
+    .unwrap();
+    assert_ne!(cap.publish_status.unwrap().text(), "published");
+    assert!(cap.allow_personal_install.unwrap().is_falsy());
+    assert!(cap.allow_group_install.unwrap().is_falsy());
 }

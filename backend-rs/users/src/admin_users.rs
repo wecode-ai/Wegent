@@ -95,7 +95,7 @@ impl UserListQuery {
             &mut errors,
         );
         if !errors.is_empty() {
-            return Err(FastApiError::validation(errors));
+            return Err(FastApiError::request_validation(errors));
         }
         Ok(UserListParams {
             page,
@@ -135,7 +135,7 @@ fn parse_int<'a>(
     let Some(value) = raw else {
         return default;
     };
-    match value.parse::<i64>() {
+    match wegent_http_compat::validation::lax_i64(value) {
         Ok(parsed) if parsed < min => {
             errors.push(validation_error(
                 "greater_than_equal",
@@ -212,10 +212,12 @@ fn where_clause(params: &UserListParams) -> (String, Vec<String>) {
     }
     if let Some(search) = &params.search {
         let pattern = format!("%{search}%");
-        conditions.push(
-            "(lower(users.user_name) LIKE lower(?) OR lower(users.email) LIKE lower(?))"
-                .to_string(),
-        );
+        let predicate = "lower(users.user_name) LIKE lower(?) OR lower(users.email) LIKE lower(?)";
+        conditions.push(if conditions.is_empty() {
+            predicate.to_owned()
+        } else {
+            format!("({predicate})")
+        });
         args.push(pattern.clone());
         args.push(pattern);
     }
@@ -457,6 +459,19 @@ mod tests {
     }
 
     #[test]
+    fn search_including_inactive_uses_a_standalone_disjunction() {
+        let mut p = params(1, 20);
+        p.include_inactive = true;
+        p.search = Some("ji".to_owned());
+        for (sql, args) in [count_sql(&p), list_sql(&p)] {
+            assert!(sql.contains(
+                "WHERE lower(users.user_name) LIKE lower(?) OR lower(users.email) LIKE lower(?)"
+            ));
+            assert_eq!(args, ["%ji%", "%ji%"]);
+        }
+    }
+
+    #[test]
     fn query_defaults_when_absent() {
         let query = UserListQuery::default();
         assert_eq!(
@@ -510,7 +525,7 @@ mod tests {
                 error.status(),
                 brz_http_server::StatusCode::UNPROCESSABLE_ENTITY
             );
-            assert!(error.validation_detail().contains(field));
+            assert_eq!(error.body_json()["errors"][0]["loc"][1], field);
         }
         for value in ["0", "101", "abc"] {
             let query = UserListQuery {
@@ -567,3 +582,4 @@ mod tests {
         assert!(require_admin("admin").is_ok());
     }
 }
+mod mutations;

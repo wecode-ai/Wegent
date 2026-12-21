@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core import security
 from app.models.api_key import KEY_TYPE_PERSONAL, APIKey
 from app.models.user import User
@@ -26,7 +27,7 @@ from app.schemas.api_key import (
 router = APIRouter()
 
 
-@router.get("", response_model=APIKeyListResponse)
+@standalone_route(router.get("", response_model=APIKeyListResponse))
 async def list_api_keys(
     db: Session = Depends(get_db),
     current_user: User = Depends(security.get_current_user),
@@ -47,8 +48,10 @@ async def list_api_keys(
     )
 
 
-@router.post(
-    "", response_model=APIKeyCreatedResponse, status_code=status.HTTP_201_CREATED
+@standalone_route(
+    router.post(
+        "", response_model=APIKeyCreatedResponse, status_code=status.HTTP_201_CREATED
+    )
 )
 async def create_api_key(
     api_key_create: APIKeyCreate,
@@ -129,7 +132,7 @@ async def toggle_api_key_status(
     return APIKeyResponse.model_validate(api_key)
 
 
-@router.delete("/{key_id}", status_code=status.HTTP_204_NO_CONTENT)
+@standalone_route(router.delete("/{key_id}", status_code=status.HTTP_204_NO_CONTENT))
 async def delete_api_key(
     key_id: int,
     db: Session = Depends(get_db),

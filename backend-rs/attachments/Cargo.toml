@@ -33,6 +33,7 @@ wegent-http-compat.workspace = true
 wegent-identity.workspace = true
 wegent-knowledge-access.workspace = true
 wegent-media.workspace = true
+wegent-network-policy.workspace = true
 wegent-python-compat.workspace = true
 wegent-storage.workspace = true
 wegent-task-store.workspace = true

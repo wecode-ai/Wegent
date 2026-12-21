@@ -27,6 +27,8 @@ pub(crate) fn build(app: &AppState) -> TaskViewsState {
 /// Bind mutating task routes to the retained store and executor client.
 pub(crate) fn mutations(app: &AppState) -> wegent_task_mutations::TaskMutationsState {
     wegent_task_mutations::TaskMutationsState {
+        socketio_rpc: app.socketio_rpc.clone(),
+        cancelled_tasks: app.completion_app.get().cloned().unwrap_or_default(),
         views: Arc::new(build(app)),
         executor_manager: app.executor_manager.clone(),
         user_reader: Arc::clone(&app.user_reader),

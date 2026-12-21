@@ -154,7 +154,7 @@ fn issue_refreshed_token(
     let access_token = create_token(
         &auth.jwt_key,
         &auth.algorithm,
-        access_claims(&user.user_name, user.id, true)?,
+        access_claims(&user.user_name, user.id, true, chrono::Utc::now())?,
     )?;
     Ok(WeworkTokenRefreshResponse {
         access_token,

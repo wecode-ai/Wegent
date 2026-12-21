@@ -24,16 +24,28 @@ pub(crate) fn dispatch_request(
     state: &AppState,
     request: &crate::responses::create::dispatch::ExecutionRequest,
 ) -> Result<DispatchRequest, String> {
+    dispatch_request_at(state, request, chrono::Utc::now().timestamp())
+}
+
+pub(crate) fn dispatch_request_at(
+    state: &AppState,
+    request: &crate::responses::create::dispatch::ExecutionRequest,
+    issued: i64,
+) -> Result<DispatchRequest, String> {
     let payload = crate::responses::create::dispatch::assemble(request, false, true);
     let claims = json!({
         "type": PURPOSE,
         "task_id": request.task_id,
         "subtask_id": request.subtask_id,
         "user_id": request.user_id,
-        "exp": chrono::Utc::now().timestamp() + 24 * 60 * 60,
+        "exp": issued + 24 * 60 * 60,
     });
-    let token = crate::responses::create::tokens::sign(&state.auth, &claims, PURPOSE)
-        .map_err(|_| "Could not sign executor binding credential".to_owned())?;
+    let token = wegent_identity::wework_auth_tokens::sign_ordered_jwt(
+        &state.auth.jwt_key,
+        &state.auth.algorithm,
+        &wegent_python_compat::json_compat::python_json_compact(&claims),
+    )
+    .map_err(|_| "Could not sign executor binding credential".to_owned())?;
     let body = serde_json::to_value(payload)
         .map_err(|_| "Could not serialize executor dispatch request".to_owned())?;
     Ok(DispatchRequest {

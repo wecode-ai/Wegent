@@ -16,7 +16,10 @@ use super::{
 use crate::AppState;
 
 pub(super) async fn prepare(app: &AppState) -> Result<usize> {
-    let rows:Vec<Execution>=app.mysql.fetch_all(format!("SELECT {COLUMNS} FROM loop_item_executions WHERE status='queued' AND JSON_TYPE(JSON_EXTRACT(CASE WHEN JSON_VALID(execution_payload) THEN execution_payload ELSE '{{}}' END,'$.runtime_selection.assignment_request'))='OBJECT' ORDER BY id"),()).await?;
+    use wegent_project_coordination::loop_item_executions::queue_targets::PENDING;
+    let rows: Vec<Execution> = app.mysql.fetch_all(format!(
+        "SELECT {COLUMNS} FROM loop_item_executions WHERE status='queued' AND {PENDING} = 1 ORDER BY id"
+    ), ()).await?;
     prepare_rows(app, rows).await
 }
 
@@ -253,7 +256,7 @@ async fn plan_for_issue(app: &AppState, row: &Execution, issue: &Node) -> Result
     }
     Ok(Some(Plan {
         owner: plan.owner,
-        team: plan.team_id,
+        team: plan.execution_team_id(),
         environment: plan.environment,
         device: plan.device_id,
         status: status.to_owned(),

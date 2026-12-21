@@ -29,6 +29,7 @@ pub(crate) use native::{
 };
 pub(super) use scoped::BatchLeasePoll;
 pub(crate) use scoped::installation_write_revision;
+pub(super) use scoped::{installation_scope, installed_write_name};
 
 const LEASE_SECONDS: u64 = 180;
 pub(super) const ACQUIRE_WAIT: Duration = Duration::from_secs(3);

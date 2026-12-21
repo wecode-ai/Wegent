@@ -43,6 +43,7 @@ pub use plugins_installed::{
 
 #[derive(Clone)]
 pub struct PluginState {
+    pub devices: Option<Arc<wegent_devices::DevicesState>>,
     pub builtin_history: BuiltinHistoryQueue,
     pub mysql: brz_mysql::MysqlService,
     pub redis: Option<brz_redis::RedisService>,
@@ -58,14 +59,15 @@ pub struct PluginState {
 }
 
 brz_http_server::registry!(
-    dependencies(state: Arc<PluginState>),
+    dependencies(state: Arc<PluginState>, attachment_http: brz_http::Client),
     auth = auth::AppAuthenticator
 );
 
 pub fn routes(
     state: Arc<PluginState>,
 ) -> Result<brz_http_server::Router<auth::AppAuthenticator>, brz_http_server::RegistryError> {
-    brz_http_server::handlers!(state = state)
+    let attachment_http = state.attachment_http.clone();
+    brz_http_server::handlers!(state = state, attachment_http = attachment_http)
 }
 
 pub fn registered_routes() -> Vec<(&'static str, u16)> {

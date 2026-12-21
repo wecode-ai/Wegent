@@ -10,18 +10,18 @@ use super::{EMPLOYEE_ID_PREFERENCE_KEY, random_uuid_v4, store_employee_id_prefer
 use crate::sql_support::StatementArg;
 use crate::user_reader::USER_ENTITY_BY_ID_QUERY;
 
-pub(super) struct ResolvedUser {
-    pub(super) id: i32,
-    pub(super) user_name: String,
-    pub(super) is_active: bool,
-    pub(super) created: bool,
+pub(crate) struct ResolvedUser {
+    pub(crate) id: i32,
+    pub(crate) user_name: String,
+    pub(crate) is_active: bool,
+    pub(crate) created: bool,
 }
 
 const RESOLUTION_FAILED: &str = "CLI OIDC user resolution failed";
 
 /// Commit before applying defaults or checking the account's active state.
 /// Reload before commit on this writer, so a replica cannot hide the new row.
-pub(super) async fn resolve_user(
+pub(crate) async fn resolve_user(
     mysql: &MysqlService,
     user_name: &str,
     email: &str,

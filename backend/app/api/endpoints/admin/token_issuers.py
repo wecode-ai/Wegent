@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.exceptions import CustomHTTPException
 from app.core.security import get_admin_user
 from app.models.user import User
@@ -96,7 +97,7 @@ async def delete_signing_key(
     return None
 
 
-@router.get("/token-issuers", response_model=TokenIssuerListResponse)
+@standalone_route(router.get("/token-issuers", response_model=TokenIssuerListResponse))
 async def list_token_issuers(
     db: Session = Depends(get_db),
     _: User = Depends(get_admin_user),

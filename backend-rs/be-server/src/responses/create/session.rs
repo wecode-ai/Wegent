@@ -25,6 +25,9 @@ use wegent_task_store::projection::task_column;
 
 use super::continuation;
 
+mod initial;
+pub(crate) use initial::InitialSession;
+
 /// The ids `setup_chat_session` returns to the caller.
 pub struct ChatSessionSetup {
     pub task_id: i64,
@@ -53,6 +56,8 @@ pub struct ChatSessionSetup {
     /// task). `ExecutionSessionSetup.existing_subtasks` carries them to the
     /// memory-context builder and the pipeline-handoff branch.
     pub existing_subtasks: Vec<brz_mysql::MysqlRow>,
+    /// Bounded subscriptions prepare a separate newest-first memory window.
+    pub memory_history: Option<Vec<brz_mysql::MysqlRow>>,
     /// The Task CRD the request built or reused (`session.task` in the
     /// source): the endpoint hands it to `build_execution_request`, and the
     /// memory save reads its `workspaceRef` and `is_group_chat`.
@@ -65,6 +70,45 @@ pub struct ChatSessionSetup {
     /// in `chat_session.py:157-166`), `None` when the column is NULL/zero. The
     /// memory metadata uses this value, never the label fallback.
     pub raw_project_id: Option<i64>,
+}
+
+impl ChatSessionSetup {
+    /// The memory writer uses its own window on bounded subscription turns,
+    /// leaving the regular conversation history available for the model.
+    pub(super) async fn memory_save_request(
+        &self,
+        state: &crate::AppState,
+        input: &str,
+        user_id: i64,
+        user_name: &str,
+        team_id: i64,
+    ) -> brz_mysql::MysqlResult<super::memory_context::SaveRequest> {
+        use super::memory_context;
+        let is_group_chat = memory_context::is_group_chat(&self.task_json);
+        let messages = memory_context::build_context_messages(
+            &state.mysql,
+            state.task_store.as_ref(),
+            self.task_id,
+            self.memory_history
+                .as_deref()
+                .unwrap_or(&self.existing_subtasks),
+            input,
+            user_id,
+            user_name,
+            is_group_chat,
+        )
+        .await?;
+        Ok(memory_context::SaveRequest {
+            messages,
+            user_id: user_id.to_string(),
+            team_id: team_id.to_string(),
+            task_id: self.task_id.to_string(),
+            subtask_id: self.user_subtask_id.to_string(),
+            workspace_id: memory_context::workspace_id(&self.task_json),
+            project_id: memory_context::metadata_project_id(self.raw_project_id),
+            is_group_chat,
+        })
+    }
 }
 
 /// `setup_chat_session` inputs after resolution.
@@ -141,26 +185,32 @@ pub async fn setup_chat_session(
     input: &SetupChatSessionInput<'_>,
 ) -> Result<ChatSessionSetup, FastApiError> {
     let pending_name = task_creation::pending_task_name();
-    let workspace = |task_id: i64| {
-        let name = format!("workspace-{task_id}");
-        let payload = build_workspace_payload(&name, "default", &input.repository);
-        WorkspacePayload {
-            name,
-            namespace: "default".to_string(),
-            json: python_json_value(&payload),
-        }
-    };
-    let shell = CreateTaskShellRequest {
-        user_id: input.user_id,
-        client_origin: input.client_origin,
-        is_group_chat: input.crd.is_group_chat,
-        project_id: input.project_id,
-        created_at: input.created_at,
-        updated_at: input.updated_at,
+    let writes = SessionWrites {
         pending_name: &pending_name,
-        workspace: &workspace,
+        workspace_created: input.created_at,
+        workspace_updated: input.updated_at,
+        renamed: input.updated_at,
+        assistant_completed: input.completed_at,
     };
+    setup_with_writes(store, transaction, input, &writes).await
+}
 
+/// The scheduler creates each row at a separate instant. HTTP callers can
+/// still supply a single timestamp for their whole unit of work.
+pub(crate) struct SessionWrites<'a> {
+    pub pending_name: &'a str,
+    pub workspace_created: &'a str,
+    pub workspace_updated: &'a str,
+    pub renamed: &'a str,
+    pub assistant_completed: &'a str,
+}
+
+pub(crate) async fn setup_with_writes(
+    store: &dyn TaskStore,
+    transaction: &mut brz_mysql::MysqlTransactionService,
+    input: &SetupChatSessionInput<'_>,
+    writes: &SessionWrites<'_>,
+) -> Result<ChatSessionSetup, FastApiError> {
     // `previous_response_id` follow-up: the recorded conversation's Task is
     // reused, marked `PENDING`, and only gains the paired subtasks
     // (`prepare_execution_session`'s `task_id` branch). The Task row was read
@@ -210,6 +260,7 @@ pub async fn setup_chat_session(
             store,
             transaction,
             input,
+            writes,
             continuation.task_id,
             0,
             None,
@@ -221,6 +272,28 @@ pub async fn setup_chat_session(
         )
         .await;
     }
+
+    let workspace = |task_id: i64| {
+        let name = format!("workspace-{task_id}");
+        let payload = build_workspace_payload(&name, "default", &input.repository);
+        WorkspacePayload {
+            name,
+            namespace: "default".to_string(),
+            json: python_json_value(&payload),
+        }
+    };
+    let shell = CreateTaskShellRequest {
+        user_id: input.user_id,
+        client_origin: input.client_origin,
+        is_group_chat: input.crd.is_group_chat,
+        project_id: input.project_id,
+        created_at: input.created_at,
+        workspace_created_at: writes.workspace_created,
+        updated_at: input.updated_at,
+        workspace_updated_at: writes.workspace_updated,
+        pending_name: writes.pending_name,
+        workspace: &workspace,
+    };
 
     let (task_id, workspace_id) = store
         .create_task_shell_with_workspace(transaction, &shell)
@@ -263,6 +336,7 @@ pub async fn setup_chat_session(
         store,
         transaction,
         input,
+        writes,
         task_id,
         workspace_id,
         rename,
@@ -304,6 +378,7 @@ async fn append_subtasks(
     store: &dyn TaskStore,
     transaction: &mut brz_mysql::MysqlTransactionService,
     input: &SetupChatSessionInput<'_>,
+    writes: &SessionWrites<'_>,
     task_id: i64,
     workspace_id: i64,
     rename: Option<(String, String)>,
@@ -332,6 +407,16 @@ async fn append_subtasks(
         task_id,
         input.user_id,
         history_window,
+    )
+    .await
+    .map_err(internal)?;
+    let memory_history = load_memory_history(
+        store,
+        &mut *transaction,
+        task_id,
+        input.user_id,
+        history_window,
+        super::memory_context::context_limit(),
     )
     .await
     .map_err(internal)?;
@@ -375,6 +460,17 @@ async fn append_subtasks(
         Default::default()
     };
 
+    // The allocator runs before SQLAlchemy flushes the pending Task
+    // rename on entering the subtask savepoint.
+    let reserved = if rename.is_some() {
+        store
+            .reserve_new_turn_ids(task_id, input.create_assistant)
+            .await
+            .map_err(internal)?
+    } else {
+        None
+    };
+
     // qs29: `create_new_task`'s `UPDATE tasks SET name, json`, emitted after
     // the executor reads and before the subtask savepoint.
     if let Some((name, payload)) = rename {
@@ -385,7 +481,7 @@ async fn append_subtasks(
                 input.user_id,
                 &name,
                 &payload,
-                input.updated_at,
+                writes.renamed,
             )
             .await
             .map_err(internal)?;
@@ -409,7 +505,7 @@ async fn append_subtasks(
 
     let bot_ids = python_json_value(&serde_json::json!(input.bot_ids));
     let user_result = input.user_result.map(python_json_value);
-    let (mut user_subtask, assistant_subtask) = subtask_rows(
+    let (mut user_subtask, mut assistant_subtask) = subtask_rows(
         input.user_id,
         task_id,
         input.team_id,
@@ -418,6 +514,11 @@ async fn append_subtasks(
         input.completed_at,
         ids,
     );
+    if let Some((user, assistant)) = reserved {
+        user_subtask.id = user;
+        assistant_subtask.id = assistant;
+    }
+    assistant_subtask.completed_at = writes.assistant_completed;
     if let Some(result) = user_result.as_deref() {
         user_subtask.result = result;
     }
@@ -457,6 +558,7 @@ async fn append_subtasks(
         assistant_executor_deleted: false,
         assistant_created_at: inserted.assistant_created_at,
         existing_subtasks,
+        memory_history,
     })
 }
 
@@ -496,6 +598,40 @@ fn missing_task(task_id: i64) -> FastApiError {
 }
 
 /// Keep subscription preparation bounded without changing ordinary chat reads.
+/// A zero subscription history limit turns off chat history only. The memory
+/// context still reserves one slot for the incoming user message.
+pub(crate) async fn load_memory_history(
+    store: &dyn TaskStore,
+    sql: &mut dyn crate::request_sql::RequestSql,
+    task_id: i64,
+    user_id: i64,
+    history_window: Option<i64>,
+    context_limit: usize,
+) -> brz_mysql::MysqlResult<Option<Vec<brz_mysql::MysqlRow>>> {
+    if history_window.is_none() {
+        return Ok(None);
+    }
+    let limit = context_limit.saturating_sub(1);
+    if limit == 0 {
+        return Ok(Some(Vec::new()));
+    }
+    let mut rows = store
+        .list_subtasks_history_window_on(
+            sql,
+            task_id,
+            user_id,
+            crate::task_store::SubtaskHistoryWindow {
+                limit: i64::try_from(limit).unwrap_or(i64::MAX),
+                before_message_id: None,
+                summary_checkpoint_only: false,
+                selection: wegent_task_store::task_store_history::HistorySelection::Memory,
+            },
+        )
+        .await?;
+    rows.reverse();
+    Ok(Some(rows))
+}
+
 pub(crate) async fn load_existing_subtasks(
     store: &dyn TaskStore,
     sql: &mut dyn crate::request_sql::RequestSql,

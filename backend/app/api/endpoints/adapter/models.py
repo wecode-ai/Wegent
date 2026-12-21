@@ -10,6 +10,7 @@ from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core import security
 from app.models.kind import Kind
 from app.models.user import User
@@ -71,7 +72,7 @@ def list_model_names(
     return {"data": data}
 
 
-@router.get("/unified/{model_name}")
+@standalone_route(router.get("/unified/{model_name}"))
 def get_unified_model(
     model_name: str,
     model_type: Optional[str] = Query(
@@ -403,7 +404,7 @@ async def test_model_connection(
         return {"success": False, "message": f"Connection failed: {str(e)}"}
 
 
-@router.post("/fetch-available-models")
+@standalone_route(router.post("/fetch-available-models"))
 def fetch_available_models(
     fetch_data: dict,
     current_user: User = Depends(security.get_current_user),

@@ -2,11 +2,11 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! `GET /api/smart-apps/marketplace` handler.
+//! Smart app marketplace and owner listings.
 use brz_http_server::{HttpResponse, StatusCode};
 
 use super::models::SmartAppMarketplaceListResponse;
-use super::service::{ListError, MarketplaceQuery, list_marketplace};
+use super::service::{ListError, MarketplaceQuery, list_marketplace, list_owned};
 use crate::SmartAppsState;
 use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
@@ -21,15 +21,31 @@ async fn list_smart_apps_marketplace(
     #[auth] user: SessionUser,
     query: brz_http_server::Query<MarketplaceQuery>,
 ) -> Result<HttpResponse<SmartAppMarketplaceListResponse>, FastApiError> {
-    match list_marketplace(
-        &state.mysql,
-        state.redis.as_ref(),
-        &state.entity_resolvers,
-        i64::from(user.id),
-        &query,
+    list_response(
+        list_marketplace(
+            &state.mysql,
+            state.redis.as_ref(),
+            &state.entity_resolvers,
+            i64::from(user.id),
+            &user.user_name,
+            &query,
+        )
+        .await,
     )
-    .await
-    {
+}
+
+#[brz_http_server::get("/api/smart-apps/owned")]
+async fn list_owned_smart_apps(
+    #[inject(state)] state: &SmartAppsState,
+    #[auth] user: SessionUser,
+) -> Result<HttpResponse<SmartAppMarketplaceListResponse>, FastApiError> {
+    list_response(list_owned(&state.mysql, i64::from(user.id), &user.user_name).await)
+}
+
+fn list_response(
+    result: Result<SmartAppMarketplaceListResponse, ListError>,
+) -> Result<HttpResponse<SmartAppMarketplaceListResponse>, FastApiError> {
+    match result {
         // `response_model=SmartAppMarketplaceListResponse` renders as JSON;
         // the serializable view keeps that content type.
         Ok(response) => Ok(HttpResponse::new(response)),
@@ -46,6 +62,17 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpStream;
+
+    #[test]
+    fn owned_listing_is_registered_once() {
+        assert_eq!(
+            crate::registered_routes()
+                .iter()
+                .filter(|(path, _)| *path == "/api/smart-apps/owned")
+                .count(),
+            1
+        );
+    }
 
     // A dedicated test group (separate from the crate's real `http_apis`
     // group) so the probe's route does not collide with the real handler.

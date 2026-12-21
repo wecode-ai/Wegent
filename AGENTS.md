@@ -31,47 +31,14 @@ Web and Wework must use one collaboration implementation in `packages/collaborat
 
 ## Backend migration ownership
 
-`backend-rs/` is the default implementation for new Backend APIs. Add new API
-handlers in Rust, register them with `Application`, and select them in the active
-route table; do not add a duplicate Python implementation as a fallback.
+Implement new APIs in `backend-rs/` and register their handlers with
+`Application`. Check the method and path in the assembled router when
+changing an existing API. The gateway forwards unmatched requests to
+`backend/`. A Rust handler's response, including a 404, is final.
 
-Existing APIs that have not migrated remain owned by `backend/`. Do not infer
-ownership from a shared utility, a Rust foundation module, or the existence of
-a similarly named Python route. An existing API is Rust-owned only when both of
-these are true:
-
-1. `backend-rs` registers a Rust handler for it.
-2. An active `WEGENT_RS_ROUTES_FILE` rule selects its method and path for Rust
-   (the repository default is `backend-rs/config/routes.toml`).
-
-The checked-in default route table is the inventory of active Rust-owned APIs,
-including migrated and newly added routes; every other request is forwarded to
-Python. Use the following ownership rules for every API change:
-
-| Change                                                    | Where to implement it                                                           |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| New Backend API                                           | `backend-rs/`; add the handler, active route entry, and focused tests together. |
-| Existing API not selected for Rust                        | `backend/`                                                                      |
-| Existing API already selected for and implemented by Rust | `backend-rs/`                                                                   |
-
-### Finding Rust-owned APIs
-
-`backend-rs/config/routes.toml` is the checked-in inventory of public APIs
-selected for Rust. Before changing an existing API, inspect each `[[routes]]`
-entry for the matching method and path, then confirm its Rust handler is
-registered by `Application`. If the task specifies `WEGENT_RS_ROUTES_FILE`, use
-that file instead. Do not maintain a separate hand-written API inventory: the
-route configuration must remain the single source of truth. Creating or
-migrating a Rust API must update the handler, its route entry, and focused
-compatibility tests together.
-
-Do not duplicate a behavior change in both implementations merely because the
-hybrid gateway has a Python fallback. For a new API, its Rust handler, route
-entry, and focused tests are part of the feature change. Moving an existing
-Python-owned API to Rust or adding/upgrading Rust dependencies remains migration
-work and needs explicit task scope. If the handler registration and route
-selection do not agree, stop and ask for direction rather than choosing an owner
-by guesswork.
+Keep Python-only endpoints and Legacy mode functional. Migrate an existing
+endpoint or upgrade Rust dependencies only within explicit task scope.
+Include focused compatibility tests when ownership changes.
 
 ## Domain model
 

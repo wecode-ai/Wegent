@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.auth_utils import verify_api_key
 from app.core.security import get_api_key_from_header
 from app.models.user import User
@@ -39,7 +40,7 @@ def current_api_user(
     return user
 
 
-@router.get("/devices", response_model=WeworkDeviceList)
+@standalone_route(router.get("/devices", response_model=WeworkDeviceList))
 @trace_async("wework_api.devices", "wework.api")
 async def list_devices(
     db: Session = Depends(get_db),
@@ -49,7 +50,7 @@ async def list_devices(
     return WeworkDeviceList(data=[WeworkDevice(**device) for device in devices])
 
 
-@router.get("/conversations")
+@standalone_route(router.get("/conversations"))
 async def list_conversations(
     limit: int = Query(20, ge=1, le=100),
     after: str | None = None,
@@ -78,7 +79,7 @@ async def list_conversations(
     }
 
 
-@router.get("/conversations/{conversation_id}")
+@standalone_route(router.get("/conversations/{conversation_id}"))
 async def get_conversation(
     conversation_id: str,
     limit: int = Query(20, ge=1, le=200),
@@ -97,7 +98,7 @@ async def cancel_response(
     return await service.cancel_response(db, user.id, response_id)
 
 
-@router.get("/models")
+@standalone_route(router.get("/models"))
 def list_models(
     execution: Literal["wework"] = "wework",
     db: Session = Depends(get_db),

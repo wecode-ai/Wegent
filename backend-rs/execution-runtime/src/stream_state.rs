@@ -16,7 +16,7 @@ use brz_redis::{Redis, RedisKey2};
 const CANCEL_KEY_PREFIX: &str = "chat:cancel:";
 const CANCEL_INTENT_KEY_PREFIX: &str = "chat:cancel-intent:";
 /// Registration must preserve cancellation admitted before the owner starts.
-pub const REGISTER_SCRIPT: &str = "\
+pub const REGISTER_SCRIPT: &str = "
 if redis.call('EXISTS', KEYS[2]) == 0 then
     return redis.call('DEL', KEYS[1])
 end
@@ -136,4 +136,11 @@ pub async fn is_cancelled<R: Redis>(redis: &R, key: &str) -> bool {
         redis.get::<_, String>(key).await,
         Ok(Some(flag)) if flag == "true"
     )
+}
+
+#[test]
+fn registration_preserves_the_python_multiline_script() {
+    assert_eq!(REGISTER_SCRIPT.len(), 95);
+    assert!(REGISTER_SCRIPT.starts_with("\nif redis.call('EXISTS', KEYS[2])"));
+    assert!(REGISTER_SCRIPT.ends_with("return 0\n"));
 }

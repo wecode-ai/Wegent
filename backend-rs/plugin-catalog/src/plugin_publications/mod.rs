@@ -9,19 +9,15 @@
 //! (`GET /api/plugins/publication-requests`,
 //! `app/api/endpoints/plugin_publications.py`) call
 //! `PluginPublicationService.list_requests`
-//! (`app/services/plugin_publication_service.py:563`) and project each row
-//! through `_summary` (`:2100`). The two route variants differ only in
-//! authentication and the `is_admin` filter; the shared row projections,
-//! per-row lookups, and `_summary` projection live here.
+//! and share batched summary lookups and projection.
 //!
-//! The recorded exchanges show the source's SQLAlchemy renderings: the
-//! `count(*)` subquery wrapping the filtered labeled projection, the ordered
-//! page query with the terminal-rank ordering, and per-row `plugins`, current
-//! revision, submitter, and revision-check reads in `_summary` order. Two
-//! trailing `ROLLBACK` session cleanups close the source request session;
-//! Replay classifies them as optional, so no rollback is issued.
+//! After count and page selection, batch queries fetch plugins, submitters,
+//! revisions and checks in that order.
 
 mod admin;
+mod batch;
+mod detail;
+pub(crate) mod gitlab_events;
 mod sql;
 mod summary;
 mod user;

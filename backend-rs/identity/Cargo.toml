@@ -10,6 +10,7 @@ description = "Session and service authentication with explicit identity depende
 test-support = []
 
 [dependencies]
+url.workspace = true
 getrandom = { workspace = true }
 anyhow = { workspace = true }
 regex = { workspace = true }

@@ -147,7 +147,6 @@ class AttachmentS3Upload(unittest.TestCase):
             ATTACHMENT_S3_BUCKET=cls.bucket,
             ATTACHMENT_S3_REGION="us-east-1",
             WEGENT_BACKEND_RS_ENV_FILE=str(empty_env),
-            WEGENT_RS_ROUTES_FILE=str(ROOT / "backend-rs/config/routes.toml"),
             WEGENT_RS_LISTEN_HOST="127.0.0.1",
             WEGENT_RS_LISTEN_PORT="0",
             WEGENT_PYTHON_UPSTREAM_URL="http://127.0.0.1:1",

@@ -10,7 +10,7 @@
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
 
 use super::models::{SmartAppReleaseRow, SmartAppRow};
-use crate::sql_support::StatementArg;
+use crate::sql_support::quote_sql_literal;
 
 /// `db.get(SmartApp, id)`.
 pub const FIND_SMART_APP: &str = "SELECT smart_apps.id, smart_apps.owner_user_id, smart_apps.name, smart_apps.display_name, smart_apps.summary, smart_apps.description_md, smart_apps.source_type, smart_apps.visibility, smart_apps.status, smart_apps.tags_json, smart_apps.icon_storage_key, smart_apps.screenshots_json, smart_apps.extensions_json, smart_apps.latest_release_id, smart_apps.featured_rank, smart_apps.is_listed, smart_apps.created_at, smart_apps.updated_at, smart_apps.published_at \nFROM smart_apps \nWHERE smart_apps.id = ?";
@@ -54,7 +54,10 @@ pub async fn find_smart_app<M>(mysql: &M, id: i64) -> MysqlResult<Option<SmartAp
 where
     M: Mysql,
 {
-    mysql.fetch_optional(FIND_SMART_APP, (id,)).await
+    let select = crate::smart_apps_marketplace::db::SMART_APP_SELECT;
+    mysql
+        .fetch_optional(format!("{select}smart_apps.id = {id}"), ())
+        .await
 }
 
 /// `_latest_release`: the app's latest release row, or `None`.
@@ -127,38 +130,29 @@ pub async fn find_smart_app_grant<M>(
 where
     M: Mysql,
 {
-    // `entity_id.in_(namespace_ids or {"-1"})`: an empty namespace set keeps
-    // the SQL valid with a never-matching sentinel.
-    let namespace_ids: Vec<String> = if namespace_ids.is_empty() {
-        vec!["-1".to_owned()]
-    } else {
-        namespace_ids.to_vec()
-    };
-    let placeholders = vec!["?"; namespace_ids.len()].join(", ");
-    let sql = format!(
-        "SELECT resource_members.id AS resource_members_id \nFROM resource_members \n\
-         WHERE resource_members.resource_type IN ('SmartApp', 'SMART_APP') AND \
-         resource_members.resource_id = ? AND resource_members.status IN \
-         ('approved', 'APPROVED') AND (resource_members.entity_type = 'user' AND \
-         resource_members.entity_id = ? OR resource_members.entity_type = 'namespace' \
-         AND resource_members.entity_id IN ({placeholders})) \n LIMIT 1"
-    );
-    let params = grant_params(smart_app_id, user_id, &namespace_ids);
-    let row: Option<MemberIdRow> = mysql.fetch_optional(sql, params).await?;
+    let sql = grant_sql(smart_app_id, user_id, namespace_ids);
+    let row: Option<MemberIdRow> = mysql.fetch_optional(sql, ()).await?;
     Ok(row.is_some())
 }
 
-/// The grant query's bind values. `resource_members.resource_id` is an
-/// integer column, so the Smart app id stays an integer (the source's integer
-/// bind); the identity columns are text. Replay matches the materialized
-/// statement tokens, so binding the id as text would change the value family.
-fn grant_params(smart_app_id: i64, user_id: i64, namespace_ids: &[String]) -> Vec<StatementArg> {
-    let mut params = vec![
-        StatementArg::Int(smart_app_id),
-        StatementArg::Str(user_id.to_string()),
-    ];
-    params.extend(namespace_ids.iter().cloned().map(StatementArg::Str));
-    params
+fn grant_sql(smart_app_id: i64, user_id: i64, namespace_ids: &[String]) -> String {
+    let namespaces = if namespace_ids.is_empty() {
+        "'-1'".to_owned()
+    } else {
+        namespace_ids
+            .iter()
+            .map(|id| quote_sql_literal(id))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!(
+        "SELECT resource_members.id AS resource_members_id \nFROM resource_members \n\
+         WHERE resource_members.resource_type IN ('SmartApp', 'SMART_APP') AND \
+         resource_members.resource_id = {smart_app_id} AND resource_members.status IN \
+         ('approved', 'APPROVED') AND (resource_members.entity_type = 'user' AND \
+         resource_members.entity_id = '{user_id}' OR resource_members.entity_type = 'namespace' \
+         AND resource_members.entity_id IN ({namespaces})) \n LIMIT 1"
+    )
 }
 
 #[cfg(test)]
@@ -166,12 +160,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn grant_params_bind_the_integer_resource_id() {
-        let params = grant_params(2, 89, &["285".to_owned(), "42".to_owned()]);
-        assert_eq!(params.len(), 4);
-        assert!(matches!(params[0], StatementArg::Int(2)));
-        assert!(matches!(&params[1], StatementArg::Str(value) if value == "89"));
-        assert!(matches!(&params[2], StatementArg::Str(value) if value == "285"));
-        assert!(matches!(&params[3], StatementArg::Str(value) if value == "42"));
+    fn grant_query_keeps_the_integer_resource_id_and_text_entities() {
+        let sql = grant_sql(2, 89, &["285".into(), "42".into()]);
+        assert!(sql.contains("resource_id = 2 AND"));
+        assert!(sql.contains("entity_id = '89' OR"));
+        assert!(sql.contains("entity_id IN ('285', '42')"));
+        assert!(grant_sql(2, 89, &[]).contains("entity_id IN ('-1')"));
     }
 }

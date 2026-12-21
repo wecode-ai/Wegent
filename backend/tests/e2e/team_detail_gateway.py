@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import os
 import secrets
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -47,8 +48,8 @@ class TeamDetailGateway(unittest.TestCase):
         assert settings.DATABASE_URL.startswith("mysql"), "Real MySQL is required"
         with Redis.from_url(os.environ["REDIS_URL"]) as redis:
             assert redis.ping(), "Real Redis is required"
-        cls.python_log = Path(os.environ["E2E_PYTHON_LOG"])
-        assert cls.python_log.is_file(), "Python process log is required"
+        cls.api_log = Path(os.environ["E2E_RUST_API_LOG"])
+        assert cls.api_log.is_file(), "Rust gateway API log is required"
         cls.client = httpx.Client(base_url=base_url, timeout=30, trust_env=False)
         cls.addClassCleanup(cls.client.close)
 
@@ -124,15 +125,24 @@ class TeamDetailGateway(unittest.TestCase):
         return team_id
 
     def _detail(self, team_id: int, user_index: int, status: int = 200) -> dict:
+        path = f"/api/teams/{team_id}"
+        request_id = uuid.uuid4().hex
         response = self.client.get(
-            f"/api/teams/{team_id}", headers=self.headers[user_index]
+            path, headers={**self.headers[user_index], "X-Request-ID": request_id}
         )
         self.assertEqual(response.status_code, status, "Team detail HTTP status")
-        self.assertIn(
-            f"GET /api/teams/{team_id}",
-            self.python_log.read_text(),
-            "The public gateway must forward team details to the real Python handler",
-        )
+        # Match this request, including repeat reads after the author is deleted.
+        deadline = time.monotonic() + 5
+        while not any(
+            f"[API] GET {path} {status} " in line and request_id in line
+            for line in self.api_log.read_text().splitlines()
+        ):
+            self.assertLess(
+                time.monotonic(),
+                deadline,
+                f"Rust gateway did not log GET {path} ({request_id})",
+            )
+            time.sleep(0.05)
         return response.json()
 
     def test_system_team_without_author_returns_null_user(self) -> None:

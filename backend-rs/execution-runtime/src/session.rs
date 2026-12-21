@@ -303,15 +303,20 @@ async fn finalize_block_state<R: Redis>(redis: &R, subtask_id: i64, key: &str) -
     let blocks_key = blocks_key(subtask_id);
     if let Some((index, mut block)) = block_index::find(redis, subtask_id, &current).await? {
         block.insert("status".into(), Value::String("done".into()));
-        redis
-            .lset(&blocks_key, index, python_dumps(&Value::Object(block)))
-            .await?;
-        redis.expire(&blocks_key, STREAMING_TTL).await?;
-        redis
-            .expire(block_index::key(subtask_id), STREAMING_TTL)
-            .await?;
+        let mut write = brz_redis::pipe();
+        write
+            .lset(&blocks_key, index, python_dumps(&Value::Object(block)))?
+            .del((key,))?
+            .expire(&blocks_key, STREAMING_TTL)?
+            .expire(block_index::key(subtask_id), STREAMING_TTL)?;
+        let mut replies = redis.pipe(write).await?;
+        replies.take::<()>().await?;
+        for _ in 0..3 {
+            replies.take::<i64>().await?;
+        }
+    } else {
+        redis.del(key).await?;
     }
-    redis.del(key).await?;
     Ok(())
 }
 
@@ -406,6 +411,10 @@ pub async fn add_block<R: Redis>(
                 .await?;
         }
         None => {
+            if block.get("type").and_then(Value::as_str) == Some("tool") {
+                let timestamp = block["timestamp"].as_i64().unwrap_or_else(now_epoch_ms);
+                block.insert("timestamp".into(), json!(timestamp));
+            }
             let length = redis
                 .rpush(&blocks_key, (python_dumps(&Value::Object(block.clone())),))
                 .await?;
@@ -453,10 +462,10 @@ pub async fn add_text_content<R: Redis>(
             redis.append(&content_key, content).await?;
             redis.expire(&content_key, STREAMING_TTL).await?;
             redis.expire(&blocks_key, STREAMING_TTL).await?;
-            redis.expire(&text_key, STREAMING_TTL).await?;
             redis
                 .expire(block_index::key(subtask_id), STREAMING_TTL)
                 .await?;
+            redis.expire(&text_key, STREAMING_TTL).await?;
         }
         None => {
             // `create_text_block` derives both the id and the timestamp from a
@@ -508,10 +517,10 @@ pub async fn add_thinking_content<R: Redis>(
             redis.append(&content_key, content).await?;
             redis.expire(&content_key, STREAMING_TTL).await?;
             redis.expire(&blocks_key, STREAMING_TTL).await?;
-            redis.expire(&thinking_key, STREAMING_TTL).await?;
             redis
                 .expire(block_index::key(subtask_id), STREAMING_TTL)
                 .await?;
+            redis.expire(&thinking_key, STREAMING_TTL).await?;
         }
         None => {
             let timestamp = now_epoch_ms();

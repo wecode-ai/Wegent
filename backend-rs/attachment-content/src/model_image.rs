@@ -16,19 +16,13 @@
 //!    `thumbnail((1568, 1568), LANCZOS, reducing_gap=3.0)`, and saves it as
 //!    `PNG` with `optimize=True`.
 //!
-//! Every step below mirrors Pillow 13.0.0 (the version the recording source
-//! runs) so the produced bytes match the source byte-for-byte:
+//! The pipeline follows the Pillow 12.0.0 dependency in backend/uv.lock.
 //! `Image.py:thumbnail`/`resize`, `libImaging/Resample.c` (the pass order,
 //! coefficient precomputation, the 22-bit fixed-point convolution, and the
 //! `+0.5` accumulator bias), `libImaging/Convert.c`'s premultiplied `RGBa`
 //! round trip, and `libImaging/ZipEncode.c` (adaptive scanline filters plus
 //! `deflateInit2(level=9, windowBits=15, memLevel=9, Z_FILTERED)`). PNG IDAT
 //! chunks are bounded by `ImageFile.MAXBLOCK` (65536).
-//!
-//! Pillow 13.0.0 changed only one resample rule from 12.x: when the height is
-//! scaled down more than twice as much as the width, the vertical pass runs
-//! first. Both passes quantize their intermediate to 8 bits, so the order is
-//! part of the output and reproduces the recording.
 //!
 //! Decoding covers the non-interlaced 8-bit PNG modes (grayscale, RGB, RGBA,
 //! gray+alpha, and palette), which is the set the recording corpus contains;

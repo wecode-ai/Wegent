@@ -44,6 +44,7 @@ enum DirectScope {
 pub struct CapabilityLookup<'a> {
     state: &'a ResourceReadinessState,
     pub user_id: i64,
+    single: bool,
     /// `names`: pending/resolved lookup names per kind (sorted like the
     /// source's `sorted(names)` before each batch).
     names: HashMap<String, BTreeSet<String>>,
@@ -65,6 +66,7 @@ impl<'a> CapabilityLookup<'a> {
         Self {
             state,
             user_id,
+            single: false,
             names: HashMap::new(),
             direct: HashMap::new(),
             references: HashMap::new(),
@@ -72,6 +74,17 @@ impl<'a> CapabilityLookup<'a> {
             model_reference_names: BTreeSet::new(),
             group_names: None,
         }
+    }
+
+    pub fn single(state: &'a ResourceReadinessState, user_id: i64) -> Self {
+        Self {
+            single: true,
+            ..Self::new(state, user_id)
+        }
+    }
+
+    pub fn is_single(&self) -> bool {
+        self.single
     }
 
     /// `self.names[kind].add(name)`: collect a dependency name without a read.

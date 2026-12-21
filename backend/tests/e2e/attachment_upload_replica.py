@@ -280,7 +280,13 @@ class AttachmentUploadReplica(unittest.TestCase):
                     "index_dispatch_payload": {
                         "attachment_id": original_id,
                         "document_id": document_id,
-                        "knowledge_base_id": kb_id,
+                        "knowledge_base_id": str(kb_id),
+                        "retriever_name": "replica-test",
+                        "retriever_namespace": "default",
+                        "embedding_model_name": "replica-test",
+                        "embedding_model_namespace": "default",
+                        "user_id": self.user.id,
+                        "user_name": self.user.user_name,
                         "index_generation": 1,
                     },
                 },
@@ -308,7 +314,9 @@ class AttachmentUploadReplica(unittest.TestCase):
             self.assertEqual(row["status"], "ready")
             self.assertEqual(row["binary_data"], converted)
             self.assertIsNone(self.fixture.attachment(converted_id, replica=True))
-            self.fixture.assert_primary_refresh(converted_id, since, count=2)
+            self.fixture.assert_primary_refresh(
+                converted_id, since, python_callback=True
+            )
             with Redis.from_url(os.environ["REDIS_URL"]) as broker:
                 published = [
                     json.loads(message)

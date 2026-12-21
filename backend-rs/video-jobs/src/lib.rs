@@ -11,6 +11,7 @@ mod create;
 pub use create::dispatch;
 mod poll;
 mod recovery;
+mod schedule;
 mod store;
 
 use anyhow::Result;

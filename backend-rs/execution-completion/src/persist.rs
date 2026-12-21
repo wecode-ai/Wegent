@@ -16,6 +16,9 @@ use wegent_execution_runtime::session;
 use wegent_python_compat::py_json::python_dumps;
 use wegent_task_store::task_store::subtask_column_index;
 
+#[path = "guarded_terminal.rs"]
+mod guarded_terminal;
+
 #[path = "pipeline_status.rs"]
 mod pipeline_status;
 use pipeline_status::collaboration_status;
@@ -27,7 +30,7 @@ mod persist_status;
 mod persist_terminal;
 use persist_status::read_status;
 use persist_status::update_task_status_on;
-use persist_status::{lock_task, update_locked_task_status};
+use persist_status::{StatusWrite, lock_task, update_locked_task_status};
 use persist_terminal::{lock_subtask, update_subtask_status_on};
 
 /// `TaskStatus`'s field order (`app/schemas/kind.py`), used to render the task
@@ -70,7 +73,7 @@ const TASK_SPEC_ORDER: [&str; 12] = [
 ];
 
 /// The `status.result` model's field order (`SubtaskResult`).
-const TASK_RESULT_ORDER: [&str; 18] = [
+const TASK_RESULT_ORDER: [&str; 20] = [
     "usage",
     "value",
     "blocks",
@@ -78,12 +81,14 @@ const TASK_RESULT_ORDER: [&str; 18] = [
     "silent_exit",
     "stop_reason",
     "file_changes",
+    "_chat_metrics",
     "loaded_skills",
     "messages_chain",
     "context_metrics",
     "executor_session",
     "reasoning_content",
     "retrieval_summary",
+    "task_file_changes",
     "silent_exit_reason",
     "context_compactions",
     "deferred_user_input",
@@ -138,7 +143,10 @@ fn render_task_crd(payload: Map<String, Value>) -> Map<String, Value> {
             Value::Object(reorder(&metadata, &TASK_METADATA_ORDER)),
         );
     }
-    if let Some(Value::Object(spec)) = out.get("spec").cloned() {
+    if let Some(Value::Object(mut spec)) = out.get("spec").cloned() {
+        if let Some(Value::Object(team)) = spec.get_mut("teamRef") {
+            *team = reorder(team, &["name", "namespace", "user_id"]);
+        }
         out.insert(
             "spec".into(),
             Value::Object(reorder(&spec, &TASK_SPEC_ORDER)),
@@ -222,6 +230,7 @@ enum PendingTransition {
         Option<String>,
         CollaborationStatus,
         crate::chat_metrics::RunLabels,
+        Option<NaiveDateTime>,
     ),
     Replay(Transition),
 }
@@ -241,8 +250,17 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
     delivery: Option<(Delivery<'_>, Option<&Value>)>,
 ) -> MysqlResult<Option<Transition>> {
     let normalized_status = status.to_uppercase();
-    let (task_table, subtask_table) =
-        super::resolve_tables(ctx.task_store, ctx.tables, task_id).await?;
+    let subscription = ctx.subscription_stream;
+    let Some((task_table, subtask_table, write)) = guarded_terminal::resolve_attempt(
+        ctx,
+        task_id,
+        subtask_id,
+        device_attempt.is_some() || ctx.dispatch_rejected || subscription,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
     let mysql = ctx
         .mysql
         .route(wegent_backend_persistence::task_routing::ByTaskId(
@@ -253,23 +271,44 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
         // Message edits and pipeline claims lock the task before its subtasks.
         let device_result = matches!(delivery, Some((Delivery::Device(_), _)))
             && matches!(normalized_status.as_str(), "COMPLETED" | "FAILED");
-        let task = if device_result {
-            let projection = wegent_task_store::task_store_statements::task_projection(&task_table);
-            transaction.fetch_optional(format!(
+        let (task, row) = if write.guarded() {
+            let Some(pair) = guarded_terminal::lock_attempt(
+                transaction,
+                &task_table,
+                &subtask_table,
+                task_id,
+                subtask_id,
+            )
+            .await?
+            else {
+                return Ok(None);
+            };
+            pair
+        } else {
+            let task = if device_result {
+                let projection =
+                    wegent_task_store::task_store_statements::task_projection(&task_table);
+                transaction.fetch_optional(format!(
                 "SELECT {projection} FROM {task_table} WHERE id=? AND kind='Task' AND is_active IN (1,2,4) FOR UPDATE"
             ), (task_id,)).await?
-        } else {
-            lock_task(transaction, &task_table, task_id).await?
-        };
-        let Some(task) = task else {
-            return Ok(None);
-        };
-        let Some(row) = lock_subtask(transaction, &subtask_table, subtask_id).await? else {
-            return Ok(None);
+            } else {
+                lock_task(transaction, &task_table, task_id).await?
+            };
+            let Some(task) = task else {
+                return Ok(None);
+            };
+            let Some(row) = lock_subtask(transaction, &subtask_table, subtask_id).await? else {
+                return Ok(None);
+            };
+            (task, row)
         };
         if subtask_column::<i64>(&row, "task_id") != Some(task_id)
             || device_attempt.is_some_and(|attempt| {
                 task_column::<i64>(&task, "user_id") != Some(attempt.owner_id)
+                    || (normalized_status == "FAILED"
+                        && !attempt.name.starts_with("device-")
+                        && task_column::<Json<Value>>(&task, "json")
+                            .is_some_and(|json| cancelled_task(&json.0)))
             })
         {
             return Ok(None);
@@ -348,10 +387,22 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
             executor_name,
             executor_namespace,
             device_attempt,
+            ctx.dispatch_rejected,
+            subscription,
         )
         .await?
         else {
             return Ok(None);
+        };
+        let changed_at = if subscription
+            && device_attempt.is_none()
+            && !ctx.dispatch_rejected
+            && matches!(normalized_status.as_str(), "FAILED" | "COMPLETED")
+            && subtask_column::<String>(&row, "role").as_deref() == Some("ASSISTANT")
+        {
+            Some(chrono::Local::now().naive_local())
+        } else {
+            None
         };
         let labels = super::metrics::labels(&row, &task);
         let task_status = update_locked_task_status(
@@ -362,7 +413,7 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
             task_id,
             subtask_id,
             delivery,
-            true,
+            write,
             false,
             None,
             result,
@@ -375,6 +426,7 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
             metrics_message,
             task_status,
             labels,
+            changed_at,
         )))
     };
     let committed =
@@ -401,11 +453,11 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
             }
             outcome => outcome?,
         };
-    let (row, metrics_message, task_status, labels) = match committed {
+    let (row, metrics_message, task_status, labels, changed_at) = match committed {
         None => return Ok(None),
         Some(PendingTransition::Replay(transition)) => return Ok(Some(transition)),
-        Some(PendingTransition::Written(row, message, advance, labels)) => {
-            (row, message, advance, labels)
+        Some(PendingTransition::Written(row, message, advance, labels, changed_at)) => {
+            (row, message, advance, labels, changed_at)
         }
     };
     super::metrics::record(
@@ -416,7 +468,19 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
         result,
         labels,
     );
-    publish_task_run_metrics(ctx, &row, subtask_id, &normalized_status, metrics_message).await;
+    // update_fields_if_status is a bulk UPDATE. It does not dirty an ORM
+    // instance, so the session's task-run metrics flush hook does not run.
+    if !write.guarded() || (subscription && device_attempt.is_none() && !ctx.dispatch_rejected) {
+        publish_task_run_metrics_at(
+            ctx,
+            &row,
+            subtask_id,
+            &normalized_status,
+            metrics_message,
+            changed_at,
+        )
+        .await;
+    }
     if let Err(failure) =
         session::cleanup_streaming_state(ctx.redis, subtask_id, Some(task_id)).await
     {
@@ -519,6 +583,8 @@ pub async fn persist_executor_failure<M: Mysql>(
                 None,
                 None,
                 None,
+                false,
+                false,
             )
             .await?
             else {
@@ -533,7 +599,7 @@ pub async fn persist_executor_failure<M: Mysql>(
                 task_id,
                 subtask_id,
                 None,
-                true,
+                StatusWrite::Terminal,
                 false,
                 Some("FAILED"),
                 None,
@@ -556,7 +622,18 @@ pub async fn publish_task_run_metrics<M: Mysql, R: Redis>(
     status: &str,
     message: Option<String>,
 ) {
-    let Some(event) = subtask_metric_event(
+    publish_task_run_metrics_at(ctx, row, subtask_id, status, message, None).await;
+}
+
+async fn publish_task_run_metrics_at<M: Mysql, R: Redis>(
+    ctx: &CompletionStore<'_, M, R>,
+    row: &MysqlRow,
+    subtask_id: i64,
+    status: &str,
+    message: Option<String>,
+    changed_at: Option<NaiveDateTime>,
+) {
+    let Some(mut event) = subtask_metric_event(
         subtask_column::<String>(row, "role").as_deref(),
         subtask_column::<NaiveDateTime>(row, "created_at"),
         subtask_id,
@@ -565,6 +642,9 @@ pub async fn publish_task_run_metrics<M: Mysql, R: Redis>(
     ) else {
         return;
     };
+    if let Some(changed_at) = changed_at {
+        event.state_changed_at = changed_at;
+    }
     if let Err(failure) = wegent_execution_runtime::task_run_metrics::record_events(
         ctx.redis,
         std::slice::from_ref(&event),
@@ -604,144 +684,16 @@ fn subtask_metric_event(
     )
 }
 
-/// The statements `_update_subtask_sync` issues, in recorded order: the
-/// `subtask_store.get_by_id` read of the assistant subtask (whose
-/// `subqueryload(Subtask.contexts)` is the second read), then the status-only
-/// flush. `ctx.tables` carries the deployment's `{{subtasks}}` template so the
-/// first statement renders the task's shard, exactly like the recorded
-/// `subtasks_0711` read.
-///
-/// Exposed so the create path's focused test can pin the read and its position
-/// without a database.
-pub fn running_transition_statements(tables: sql::Tables) -> [String; 3] {
-    [
-        format!("{} FOR UPDATE", sql::subtask_by_id(tables)),
-        sql::contexts_by_subtask(),
-        sql::update_subtask_running(tables),
-    ]
-}
+#[path = "device_running.rs"]
+mod device_running;
+pub use device_running::DeviceTurn;
 
-pub async fn mark_subtask_running<M: Mysql, R: Redis>(
-    ctx: &CompletionStore<'_, M, R>,
-    task_id: i64,
-    subtask_id: i64,
-    shell: Option<&str>,
-) -> MysqlResult<bool> {
-    let (task_table, _) = super::resolve_tables(ctx.task_store, ctx.tables, task_id).await?;
-    let Some(row) = commit_subtask_running(
-        ctx.mysql,
-        ctx.tables,
-        &task_table,
-        task_id,
-        subtask_id,
-        shell,
-    )
-    .await?
-    else {
-        return Ok(false);
-    };
-    if subtask_column::<String>(&row, "status").as_deref() == Some("PENDING") {
-        publish_task_run_metrics(ctx, &row, subtask_id, "RUNNING", None).await;
-    }
-    Ok(true)
-}
-
-/// Commit both startup states before any dispatch. Lock the Task first, in the
-/// same order as turn creation and executor binding.
-pub async fn commit_subtask_running<M: Mysql>(
-    mysql: &M,
-    tables: sql::Tables,
-    task_table: &str,
-    task_id: i64,
-    subtask_id: i64,
-    shell: Option<&str>,
-) -> MysqlResult<Option<MysqlRow>> {
-    let [read_subtask, read_contexts, update_running] = running_transition_statements(tables);
-    mysql
-        .route(wegent_backend_persistence::task_routing::ByTaskId(task_id as u64))
-        .with_transaction(async |tx| {
-            let task: Option<MysqlRow> = tx
-                .fetch_optional(
-                    wegent_task_store::task_store::task_for_update_first_statement(task_table),
-                    (task_id,),
-                )
-                .await?;
-            let Some(task) = task else { return Ok(None) };
-            if !sql::is_active_task(&task) {
-                return Ok(None);
-            }
-            let Json(payload) = task_column::<Json<Value>>(&task, "json")
-                .ok_or_else(|| MysqlError::ColumnNotFound("task json".into()))?;
-            let Some(status) = sql::dispatchable_task_status(&payload) else {
-                return Ok(None);
-            };
-            let task_is_running = status == "RUNNING";
-            let Some(row) = tx
-                .fetch_optional::<_, _, MysqlRow>(read_subtask, (subtask_id,))
-                .await?
-            else {
-                return Ok(None);
-            };
-            if subtask_column::<String>(&row, "role").as_deref() != Some("ASSISTANT")
-                || subtask_column::<i64>(&row, "task_id") != Some(task_id)
-            {
-                return Ok(None);
-            }
-            // subtasks.updated_at is DATETIME(0). Sending fractions lets MySQL
-            // round RUNNING into the future, past legitimate stream activity.
-            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-            match subtask_column::<String>(&row, "status").as_deref() {
-                Some("RUNNING") => {}
-                Some("PENDING") => {
-                    // Preserve the eager context read in the dispatch transaction.
-                    let _: Vec<MysqlRow> = tx.fetch_all(read_contexts, (subtask_id,)).await?;
-                    let updated = if let Some(shell) = shell {
-                        let mut result = subtask_column::<Json<Value>>(&row, "result")
-                            .map(|value| value.0)
-                            .filter(Value::is_object)
-                            .unwrap_or_else(|| Value::Object(Map::new()));
-                        result["_chat_metrics"] = super::metrics::startup_labels(&row, &task)
-                            .with_shell(shell)
-                            .metadata();
-                        tx.execute(
-                            format!(
-                                "UPDATE {} SET status=?, result=?, updated_at=? WHERE id=? AND task_id=? AND status='PENDING'",
-                                tables.subtasks
-                            ),
-                            (
-                                "RUNNING",
-                                python_dumps(&result),
-                                now.as_str(),
-                                subtask_id,
-                                task_id,
-                            ),
-                        )
-                        .await?
-                    } else {
-                        tx.execute(update_running, ("RUNNING", now.as_str(), subtask_id))
-                            .await?
-                    };
-                    if updated.rows_affected != 1 {
-                        return Ok(None);
-                    }
-                }
-                _ => return Ok(None),
-            }
-            if !task_is_running && let Value::Object(mut payload) = payload {
-                payload["status"]["status"] = Value::String("RUNNING".into());
-                payload["status"]["updatedAt"] = Value::String(local_isoformat());
-                complete_task_model(&mut payload);
-                let json = python_dumps(&Value::Object(render_task_crd(payload)));
-                tx.execute(
-                    sql::update_task_json_statement(task_table),
-                    (json, now, task_id),
-                )
-                .await?;
-            }
-            Ok(Some(row))
-        })
-        .await
-}
+#[path = "persist_running.rs"]
+mod persist_running;
+pub use persist_running::{
+    commit_subtask_running, mark_subscription_running, mark_subtask_running,
+    running_transition_statements,
+};
 
 /// Update a video completion's task status and record an auto-advance receipt
 /// in the same writer transaction as the completed subtask.
@@ -767,7 +719,7 @@ pub async fn update_video_completion_on(
         task_id,
         subtask_id,
         Some((Delivery::Callback, Some(&event))),
-        true,
+        StatusWrite::Terminal,
         true,
         None,
         Some(result),
@@ -819,20 +771,19 @@ pub async fn update_task_status<M: Mysql, R: Redis>(
     }
 }
 
-/// `datetime.now()` in the `DATETIME(6)` form the source binds to its columns.
-fn local_datetime() -> String {
-    chrono::Local::now()
-        .naive_local()
-        .format("%Y-%m-%d %H:%M:%S%.6f")
-        .to_string()
+fn local_datetime(now: chrono::DateTime<chrono::Local>) -> String {
+    now.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
 }
 
-/// `datetime.now().isoformat()`: microsecond precision, no offset.
-fn local_isoformat() -> String {
-    chrono::Local::now()
-        .naive_local()
-        .format("%Y-%m-%dT%H:%M:%S%.6f")
-        .to_string()
+fn local_isoformat(now: chrono::DateTime<chrono::Local>) -> String {
+    now.format("%Y-%m-%dT%H:%M:%S%.6f").to_string()
+}
+
+fn cancelled_task(task: &Value) -> bool {
+    matches!(
+        task["status"]["status"].as_str(),
+        Some("CANCELLING" | "CANCELLED" | "DELETE")
+    )
 }
 
 #[cfg(test)]
@@ -843,6 +794,18 @@ mod persist_status_read_tests;
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn stalled_sweep_respects_concurrent_task_cancellation() {
+        for status in ["CANCELLING", "CANCELLED", "DELETE"] {
+            assert!(cancelled_task(
+                &serde_json::json!({"status":{"status":status}})
+            ));
+        }
+        assert!(!cancelled_task(
+            &serde_json::json!({"status":{"status":"RUNNING"}})
+        ));
+    }
 
     /// `_before_flush` tracks assistant subtasks: a user subtask, an untracked
     /// row, and a missing creation stamp publish nothing.
@@ -868,6 +831,26 @@ mod tests {
         assert!(event.sync_failure);
         assert!(!event.record_total);
         assert_eq!(event.message.as_deref(), Some("boom"));
+    }
+
+    #[test]
+    fn completed_assistant_result_and_team_follow_source_field_order() {
+        let stored = json!({
+            "spec": {"teamRef":{"name":"team","user_id":7,"namespace":"default"}},
+            "status": {"result":{
+                "loaded_skills":[], "silent_exit_reason":null, "_chat_metrics":{},
+                "task_file_changes":[], "file_changes":[], "retrieval_summary":null
+            }}
+        });
+        let rendered = render_task_crd(stored.as_object().unwrap().clone());
+        assert_eq!(
+            rendered["spec"]["teamRef"].to_string(),
+            r#"{"name":"team","namespace":"default","user_id":7}"#
+        );
+        assert_eq!(
+            rendered["status"]["result"].to_string(),
+            r#"{"file_changes":[],"_chat_metrics":{},"loaded_skills":[],"retrieval_summary":null,"task_file_changes":[],"silent_exit_reason":null}"#
+        );
     }
 
     #[test]

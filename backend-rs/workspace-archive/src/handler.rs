@@ -209,6 +209,22 @@ async fn archive_sandbox_workspace(
     };
     let owner_id = projected_task_column::<i64>(&task, "user_id")?;
 
+    if !sandbox::archive_enabled() {
+        return Err(FastApiError::detail(
+            StatusCode::CONFLICT,
+            "workspace_archive_disabled",
+        ));
+    }
+    let generation = wegent_identity::wework_auth_tokens::uuid4_hex()?;
+    if !state
+        .task_store
+        .reserve_sandbox_archive(task_id, owner_id, &generation)
+        .await
+        .map_err(internal_error)?
+    {
+        return Err(archive_failed());
+    }
+
     // `archive_service.archive_workspace(..., runtime_type="sandbox")`; the
     // source returns `EMPTY_SANDBOX` when the sandbox has no data, every other
     // failure as `None` (rendered as a 500), and a descriptor when archived.
@@ -219,32 +235,29 @@ async fn archive_sandbox_workspace(
         task_id,
         &request.executor_name,
         &request.executor_namespace,
-        service::RUNTIME_TYPE_SANDBOX,
+        &generation,
     )
     .await
     {
-        SandboxArchiveOutcome::Archived(archive) => archive,
-        // `SandboxArchiveResponse(task_id=task_id, archive=None)`: the source
-        // acknowledges an empty sandbox without persisting an archive.
-        SandboxArchiveOutcome::EmptySandbox => {
-            return Ok(ManualArchiveResponse {
-                success: true,
-                task_id,
-                archive: None,
-            });
-        }
+        SandboxArchiveOutcome::Archived(archive) => Some(archive),
+        SandboxArchiveOutcome::EmptySandbox => None,
         SandboxArchiveOutcome::Failed => return Err(archive_failed()),
     };
 
     // Upload may take minutes. Patch only status.archive on the current row,
     // so changes made while the sandbox was uploading survive.
-    let descriptor = serde_json::to_string(&archive).map_err(|_| archive_failed())?;
+    let descriptor = archive
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| archive_failed())?;
     let saved = state
         .task_store
-        .save_task_archive(
+        .finish_sandbox_archive(
             task_id,
             owner_id,
-            &descriptor,
+            &generation,
+            descriptor.as_deref(),
             chrono::Local::now().naive_local(),
         )
         .await
@@ -252,16 +265,18 @@ async fn archive_sandbox_workspace(
     if !saved {
         return Err(archive_failed());
     }
-    state
-        .task_store
-        .refresh_task(task_id, owner_id)
-        .await
-        .map_err(internal_error)?;
+    if archive.is_some() {
+        state
+            .task_store
+            .refresh_task(task_id, owner_id)
+            .await
+            .map_err(internal_error)?;
+    }
 
     Ok(ManualArchiveResponse {
         success: true,
         task_id,
-        archive: Some(archive),
+        archive,
     })
 }
 

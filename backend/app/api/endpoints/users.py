@@ -12,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core import security
 from app.models.subtask_context import ContextStatus, ContextType
 from app.models.system_config import SystemConfig
@@ -143,7 +144,7 @@ class WegentRuntimeUserResponse(BaseModel):
     user: str
 
 
-@router.get("/features", response_model=FeatureFlags)
+@standalone_route(router.get("/features", response_model=FeatureFlags))
 async def get_feature_flags(
     _current_user: User = Depends(security.get_current_user),
 ):
@@ -163,7 +164,9 @@ async def get_feature_flags(
     )
 
 
-@router.get("/me/wegent-runtime", response_model=WegentRuntimeUserResponse)
+@standalone_route(
+    router.get("/me/wegent-runtime", response_model=WegentRuntimeUserResponse)
+)
 async def read_wegent_runtime_user(
     authorization: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
@@ -203,7 +206,7 @@ async def read_wegent_runtime_user(
     )
 
 
-@router.put("/me", response_model=UserInDB)
+@standalone_route(router.put("/me", response_model=UserInDB))
 async def update_current_user_endpoint(
     user_update: UserUpdate,
     db: Session = Depends(get_db),
@@ -234,9 +237,11 @@ async def update_current_user_endpoint(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
-@router.get(
-    "/me/runtime-configs/{runtime}",
-    response_model=UserRuntimeConfigResponse,
+@standalone_route(
+    router.get(
+        "/me/runtime-configs/{runtime}",
+        response_model=UserRuntimeConfigResponse,
+    )
 )
 async def get_user_runtime_config(
     runtime: str,
@@ -287,9 +292,11 @@ async def update_user_runtime_config(
         ) from exc
 
 
-@router.put(
-    "/me/proxy-config",
-    response_model=UserProxyConfigResponse,
+@standalone_route(
+    router.put(
+        "/me/proxy-config",
+        response_model=UserProxyConfigResponse,
+    )
 )
 async def update_user_proxy_config(
     request: UserProxyConfigRequest,
@@ -312,9 +319,11 @@ async def update_user_proxy_config(
         ) from exc
 
 
-@router.get(
-    "/me/proxy-config",
-    response_model=UserProxyConfigResponse,
+@standalone_route(
+    router.get(
+        "/me/proxy-config",
+        response_model=UserProxyConfigResponse,
+    )
 )
 async def get_user_proxy_config(
     db: Session = Depends(get_db),
@@ -612,7 +621,7 @@ def _is_ready_attachment_context(context: object) -> bool:
     )
 
 
-@router.get("/recent-teams", response_model=list[QuickAccessTeam])
+@standalone_route(router.get("/recent-teams", response_model=list[QuickAccessTeam]))
 @trace_sync("get_user_recent_teams", "users.api")
 def get_user_recent_teams(
     is_code: bool = False,
@@ -632,9 +641,11 @@ def get_user_recent_teams(
     return [_quick_access_team_from_data(team) for team in teams]
 
 
-@router.post(
-    "/quick-launch/prepare-preset",
-    response_model=QuickLaunchPreparePresetResponse,
+@standalone_route(
+    router.post(
+        "/quick-launch/prepare-preset",
+        response_model=QuickLaunchPreparePresetResponse,
+    )
 )
 async def prepare_quick_launch_preset(
     request: QuickLaunchPreparePresetRequest,
@@ -803,7 +814,7 @@ class SearchUsersResponse(BaseModel):
 # ==================== User Search ====================
 
 
-@router.get("/search", response_model=SearchUsersResponse)
+@standalone_route(router.get("/search", response_model=SearchUsersResponse))
 async def search_users(
     q: str = Query(..., min_length=1, description="Search query"),
     limit: int = Query(
@@ -854,7 +865,9 @@ async def get_users_by_ids(
 # ==================== Available Notification Channels ====================
 
 
-@router.get("/me/available-channels", response_model=list[NotificationChannelInfo])
+@standalone_route(
+    router.get("/me/available-channels", response_model=list[NotificationChannelInfo])
+)
 async def get_user_available_channels(
     db: Session = Depends(get_db),
     current_user: User = Depends(security.get_current_user),

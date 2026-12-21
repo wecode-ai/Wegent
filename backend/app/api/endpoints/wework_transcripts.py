@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.security import get_current_user
 from app.models.user import User
 from app.models.wework_transcript import (
@@ -69,10 +70,12 @@ def get_transcript_endpoint(
     )
 
 
-@router.put(
-    "/{transcript_id}/lease/{fencing_token}",
-    response_model=TranscriptLeaseResponse,
-    response_model_by_alias=True,
+@standalone_route(
+    router.put(
+        "/{transcript_id}/lease/{fencing_token}",
+        response_model=TranscriptLeaseResponse,
+        response_model_by_alias=True,
+    )
 )
 def renew_lease_endpoint(
     transcript_id: str,
@@ -182,7 +185,7 @@ def archive_transcript_endpoint(
     return _transcript_response(db, transcript)
 
 
-@router.get("/{transcript_id}/archives/{archive_id}/download")
+@standalone_route(router.get("/{transcript_id}/archives/{archive_id}/download"))
 def get_archive_download_endpoint(
     transcript_id: str,
     archive_id: int,

@@ -6,7 +6,6 @@ use anyhow::{Result, bail};
 use brz_schedule::{Completion, HandlerOptions, Job, JobContext, Schedule, Trigger};
 use serde_json::Value;
 
-use super::config::BackgroundJobsConfig;
 type BuiltRegistry = (
     brz_schedule::Registry,
     Vec<Schedule>,
@@ -209,14 +208,10 @@ impl BackgroundJobRegistry {
         Ok(())
     }
 
-    pub(super) fn build(self, config: &BackgroundJobsConfig) -> Result<BuiltRegistry> {
-        config.validate_registered(self.handlers.keys().map(String::as_str))?;
+    pub(super) fn build(self) -> Result<BuiltRegistry> {
         let mut registry = brz_schedule::Registry::default();
         let mut policies = BTreeMap::new();
         for (name, entry) in self.handlers {
-            if !config.allows(&name) {
-                continue;
-            }
             policies.insert(name.clone(), entry.max_failures);
             registry.register_with(name, entry.options, move |context, payload| {
                 let future = (entry.handler)(context, payload);
@@ -230,17 +225,12 @@ impl BackgroundJobRegistry {
         let schedules = self
             .schedules
             .into_iter()
-            .filter(|schedule| config.allows(&schedule.job.kind))
             .map(|mut schedule| {
                 schedule.job.max_failures = policies[&schedule.job.kind];
                 schedule
             })
             .collect();
-        let startup = self
-            .startup
-            .into_iter()
-            .filter(|(name, _)| config.allows(name))
-            .collect();
+        let startup = self.startup;
         Ok((registry, schedules, policies, startup))
     }
 }
@@ -251,9 +241,9 @@ mod tests {
     use brz_schedule::{JobProvider, JobStatus, Worker, WorkerOptions, memory::MemoryProvider};
 
     #[tokio::test]
-    async fn allowlist_limits_schedules_startup_and_worker_claims() {
+    async fn registration_enables_schedules_startup_and_worker_claims() {
         let mut registry = BackgroundJobRegistry::default();
-        for name in ["allowed", "outside_range"] {
+        for name in ["allowed", "second"] {
             registry
                 .register(name, |_, _| async { Ok(Value::Null) })
                 .unwrap();
@@ -262,17 +252,11 @@ mod tests {
                 .unwrap();
             registry.startup(name, Duration::ZERO).unwrap();
         }
-        let config = BackgroundJobsConfig {
-            scheduler_enabled: true,
-            worker_enabled: true,
-            job_allowlist: ["allowed".to_owned()].into_iter().collect(),
-            shutdown_grace: Duration::from_secs(1),
-        };
-        let (handlers, schedules, policies, startup) = registry.build(&config).unwrap();
-        assert_eq!(schedules.len(), 1);
+        let (handlers, schedules, policies, startup) = registry.build().unwrap();
+        assert_eq!(schedules.len(), 2);
         assert_eq!(schedules[0].job.kind, "allowed");
-        assert_eq!(startup, [("allowed".to_owned(), Duration::ZERO)]);
-        assert_eq!(policies.len(), 1);
+        assert_eq!(startup.len(), 2);
+        assert_eq!(policies.len(), 2);
         assert!(policies.contains_key("allowed"));
 
         let provider = Arc::new(MemoryProvider::new(10).unwrap());

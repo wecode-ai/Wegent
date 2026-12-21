@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.config import settings
 from app.core.security import create_access_token
 from app.models.user import User
@@ -65,7 +66,7 @@ def _build_frontend_url(path: str, frontend_base_path: str | None = None) -> str
     return f"{base_url}{app_base_path}{normalized_path}"
 
 
-@router.get("/callback")
+@standalone_route(router.get("/callback"))
 async def oidc_callback(
     code: str = Query(..., description="Authorization code"),
     state: str = Query(..., description="State parameter"),
