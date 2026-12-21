@@ -3,9 +3,11 @@ import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 import { ACTIVE_COMPOSER_SELECTOR } from '../modules/shared.mjs'
+import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 
 const TOGGLE_TESTID = '[data-testid="developer-command-toggle-window-activation-logs"]'
 const SHORTCUT_KEY = 'Meta+Alt+Shift+P'
+const PREFERENCE_WRITE_TIMEOUT_MS = 15_000
 
 function preferencesPath(electronUserDataDirectory) {
   return join(electronUserDataDirectory, 'app-preferences.json')
@@ -51,6 +53,17 @@ async function clickWindowActivationToggle(control, timeoutMs) {
   await control.command('click', TOGGLE_TESTID)
 }
 
+// The click returns before the menu's fire-and-forget run chain finishes the
+// preference write; poll the persisted file for the observable outcome.
+async function waitForPreference(electronUserDataDirectory, enabled, timeoutMs) {
+  await waitForValue(
+    () => readPreferences(electronUserDataDirectory),
+    preferences => preferences.windowActivationDiagnosticsEnabled === enabled,
+    `The window activation preference did not become ${enabled}`,
+    Math.min(PREFERENCE_WRITE_TIMEOUT_MS, timeoutMs)
+  )
+}
+
 async function readToggleLabel(control, timeoutMs) {
   await openDeveloperCommandMenu(control, timeoutMs)
   const label = await control.command('getText', TOGGLE_TESTID)
@@ -73,12 +86,7 @@ export function createDesktopScenario(options) {
 
       // Enable through the real hidden Developer Commands menu and preference bridge.
       await clickWindowActivationToggle(control, timeoutMs)
-      const enabled = await readPreferences(electronUserDataDirectory)
-      assert.equal(
-        enabled.windowActivationDiagnosticsEnabled,
-        true,
-        'Toggling the command did not persist the preference'
-      )
+      await waitForPreference(electronUserDataDirectory, true, timeoutMs)
 
       // The persisted toggle must survive a restart and the main process must
       // write attribution records for the startup presentation paths.
@@ -106,8 +114,7 @@ export function createDesktopScenario(options) {
 
       // Disable again through the menu and verify the persisted value flips back.
       await clickWindowActivationToggle(control, timeoutMs)
-      const disabled = await readPreferences(electronUserDataDirectory)
-      assert.equal(disabled.windowActivationDiagnosticsEnabled, false)
+      await waitForPreference(electronUserDataDirectory, false, timeoutMs)
 
       // Disabled means zero cost: a restart writes no new attribution records.
       const logBeforeSecondRestart = await readMainLog(electronUserDataDirectory)
