@@ -18,7 +18,7 @@ use crate::{
     loop_node_storage::{LoopNodeSchema, json_literal},
     project_store,
 };
-use brz_mysql::{Json, Mysql, MysqlResult, MysqlRow, MysqlTransaction};
+use brz_mysql::{Json, MysqlResult, MysqlRow, MysqlTransaction};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use wegent_backend_persistence::sql_support::quote_sql_literal as q;
@@ -190,6 +190,24 @@ pub async fn bind_on(
     item: &TaskItemFullRow,
     user: i32,
     input: &TaskBindingInput<'_>,
+) -> MysqlResult<BindingRow> {
+    let id = persist_on(tx, item, user, input).await?;
+    // Read our own write before commit, while the binding is still locked.
+    tx.fetch_one(
+        format!(
+            "SELECT {CLOUD_CONTEXT_COLUMNS} FROM loop_items \
+             WHERE loop_items.id = ? AND loop_items.resource_type = 'execution'"
+        ),
+        (id,),
+    )
+    .await
+}
+
+async fn persist_on(
+    tx: &mut impl MysqlTransaction,
+    item: &TaskItemFullRow,
+    user: i32,
+    input: &TaskBindingInput<'_>,
 ) -> MysqlResult<String> {
     let aliases = owned_device_aliases_on(tx, user, input.device_id).await?;
     let ids = binding_device_literals(aliases);
@@ -292,24 +310,6 @@ pub async fn bind_on(
             .await?;
     }
     Ok(id)
-}
-
-pub async fn refresh(mysql: &impl Mysql, id: &str) -> MysqlResult<BindingRow> {
-    let row:MysqlRow=mysql.fetch_one(format!("SELECT {} FROM loop_items WHERE loop_items.id = {} AND loop_items.resource_type IN ('execution')",super::assignment_repository::LOOP_ITEMS_UNLABELED,q(id)),()).await?;
-    Ok(BindingRow {
-        id: row.get_required("id")?,
-        cloud_project_id: row.get("cloud_project_id")?,
-        loop_item_id: row.get("loop_item_id")?,
-        task_user_id: row.get_required("task_user_id")?,
-        device_id: row.get("device_id")?,
-        task_id: row.get_required("task_id")?,
-        task_title: row.get("task_title")?,
-        backend_task_id: row.get("backend_task_id")?,
-        linked_by_user_id: row.get_required("linked_by_user_id")?,
-        linked_at: row.get("linked_at")?,
-        unlinked_at: row.get("unlinked_at")?,
-        metadata: row.get("metadata")?,
-    })
 }
 
 #[cfg(test)]
