@@ -27,6 +27,19 @@ const EMPTY_OUTPUTS: ConversationOutputsSnapshot = { outputs: [], sources: [] }
 export function buildConversationOutputs(
   messages: readonly WorkbenchMessage[]
 ): ConversationOutputsSnapshot {
+  return projectOutputs(messages, false)
+}
+
+export function buildSummaryOutputs(
+  messages: readonly WorkbenchMessage[]
+): ConversationOutputsSnapshot {
+  return projectOutputs(messages, true)
+}
+
+function projectOutputs(
+  messages: readonly WorkbenchMessage[],
+  includeSpreadsheetLinks: boolean
+): ConversationOutputsSnapshot {
   const outputs = new Map<string, ConversationOutput>()
   const sources = new Map<string, ConversationOutputSource>()
   const imageAliases = new Map<string, string>()
@@ -66,12 +79,26 @@ export function buildConversationOutputs(
       })
     }
 
-    for (const reference of getAssistantReferences(
+    const links = extractMarkdownLinks(message.content)
+    // Only promote explicit links in the panel, never intermediate files from fileChanges.
+    const spreadsheets: { path: string; title: string }[] = []
+    if (includeSpreadsheetLinks) {
+      for (const link of links) {
+        const target = classifyMarkdownLink(link.href)
+        if (target.kind !== 'file' || target.isDirectory) continue
+        if (/\.(xlsx|csv)$/i.test(target.path) && !outputPaths.has(target.path)) {
+          spreadsheets.push({ path: target.path, title: link.title })
+        }
+      }
+    }
+
+    const references = getAssistantReferences(
       message.references,
       message.content,
       message.fileChanges,
       citations
-    )) {
+    )
+    for (const reference of [...spreadsheets, ...references]) {
       if (sourcePaths.has(reference.path) && !outputPaths.has(reference.path)) continue
       const resource = { kind: 'file', path: reference.path } as const
       addLatest(outputs, resourceKey(resource), {
@@ -82,7 +109,7 @@ export function buildConversationOutputs(
       })
     }
 
-    for (const link of extractMarkdownLinks(message.content)) {
+    for (const link of links) {
       const target = classifyMarkdownLink(link.href)
       if (target.kind === 'file' && /\.html?$/i.test(target.path)) {
         const resource = { kind: 'file', path: target.path } as const
