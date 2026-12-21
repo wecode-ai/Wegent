@@ -186,18 +186,4 @@ pub fn registered_routes() -> Vec<(&'static str, u16)> {
         .collect()
 }
 
-/// FastAPI boolean query parsing (pydantic v2 accepted literals).
-pub(crate) fn query_bool(name: &str, value: &str) -> Result<bool, http_compat::FastApiError> {
-    match value.to_ascii_lowercase().as_str() {
-        "true" | "1" | "yes" | "on" | "y" | "t" => Ok(true),
-        "false" | "0" | "no" | "off" | "n" | "f" => Ok(false),
-        _ => Err(http_compat::FastApiError::request_validation(
-            serde_json::json!([{
-                "type": "bool_parsing",
-                "loc": ["query", name],
-                "msg": "Input should be a valid boolean, unable to interpret input",
-                "input": value,
-            }]),
-        )),
-    }
-}
+use wegent_http_compat::validation::query_bool;
