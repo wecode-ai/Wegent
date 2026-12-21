@@ -365,6 +365,38 @@ export function buildMarkdownReport(
     )
   }
 
+  const contributors = data.contributors ?? []
+  if (contributors.length > 0) {
+    lines.push(
+      '',
+      '## Top latency contributors',
+      '',
+      '| Rank | Category | Label | Duration | Share | Calls |',
+      '| ---: | --- | --- | ---: | ---: | ---: |'
+    )
+    for (const contributor of contributors) {
+      lines.push(
+        `| ${contributor.rank} | ${contributor.category} | ${escapeMarkdownTableCell(
+          contributor.label
+        )} | ${formatDuration(contributor.duration_ms)} | ${contributor.share_percent.toFixed(
+          1
+        )}% | ${contributor.span_count} |`
+      )
+    }
+  }
+
+  const insights = data.insights ?? []
+  if (insights.length > 0) {
+    lines.push('', '## Suggested investigations', '')
+    for (const insight of insights) {
+      lines.push(
+        `${insight.rank}. [${insight.category}] ${escapeMarkdownTableCell(
+          insight.label
+        )}: ${escapeMarkdownTableCell(insight.detail)}`
+      )
+    }
+  }
+
   if (gaps.length > 0) {
     lines.push(
       '',

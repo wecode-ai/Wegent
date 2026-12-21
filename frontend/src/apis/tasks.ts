@@ -267,8 +267,30 @@ export interface TaskTimingResponse {
   session_end_at_ms?: number | null
   triage: TaskTimingCategory[]
   coverage: TaskTimingCategory[]
+  contributors?: TaskTimingContributor[]
+  insights?: TaskTimingInsight[]
   spans: TaskTimingSpan[]
   has_spans?: boolean
+}
+
+export interface TaskTimingContributor {
+  category: string
+  label: string
+  actor_id: string
+  actor_type: string
+  status: string
+  duration_ms: number
+  share_percent: number
+  span_count: number
+  rank: number
+}
+
+export interface TaskTimingInsight {
+  category: string
+  label: string
+  detail: string
+  suggestion: string
+  rank: number
 }
 
 export interface GeneratePromptDraftRequest {

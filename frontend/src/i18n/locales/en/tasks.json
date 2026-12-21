@@ -262,6 +262,21 @@
       "coverage": "Observed coverage {{observed}} · {{percent}}",
       "hint": "Waiting for user covers time after control is returned to the user; parallel model, tool, and subagent execution is counted once; unobserved means no telemetry record exists and does not imply idle time."
     },
+    "contributors": {
+      "title": "Top latency contributors",
+      "investigations": "Suggested investigations"
+    },
+    "suggestions": {
+      "model_dominates": "Model calls take most of the observed time. Check prompt and context size, and compare provider TTFT against Generation time.",
+      "tool_dominates": "A tool call takes most of the observed time. Inspect the slowest tool's arguments, output size, and retry behavior.",
+      "context_assembly_dominates": "Context assembly takes a large share. Check attachment sync size, message history length, and skill loading.",
+      "queue_dominates": "The task waited in queue before dispatch. Check executor availability and dispatch concurrency.",
+      "environment_setup_dominates": "Environment setup takes a large share. Check workspace provisioning and dependency installation.",
+      "waiting_user_dominates": "Most observed time waited for the user. This is interaction latency, not system latency.",
+      "subagent_dominates": "Subagent execution takes most of the observed time. Inspect the subagent's own spans for the inner bottleneck.",
+      "agent_dominates": "Agent self time dominates. Inspect the span table for the largest agent intervals and check state I/O or event processing.",
+      "unobserved_gap": "A large part of the session has no span coverage. Check whether the executor or chat shell emitted timing events for that window."
+    },
     "categories": {
       "tool": {
         "description": "Tool execution initiated by an agent",

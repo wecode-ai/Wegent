@@ -69,6 +69,8 @@ struct TaskTimingResponse {
     session_end_at_ms: Option<i64>,
     triage: Vec<TimingCategory>,
     coverage: Vec<TimingCategory>,
+    contributors: Vec<TimingContributor>,
+    insights: Vec<TimingInsight>,
     spans: Vec<SpanView>,
     has_spans: bool,
 }
@@ -87,6 +89,29 @@ struct TimingCategory {
     duration_ms: i64,
     sample_count: usize,
     observed: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct TimingContributor {
+    category: &'static str,
+    label: String,
+    actor_id: String,
+    actor_type: String,
+    status: String,
+    duration_ms: i64,
+    share_percent: f64,
+    span_count: usize,
+    rank: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct TimingInsight {
+    category: &'static str,
+    label: String,
+    detail: String,
+    /// i18n key suffix under timing.suggestions resolved by the frontend.
+    suggestion: &'static str,
+    rank: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -299,8 +324,11 @@ fn aggregate(
         .zip(observed_ms)
         .map(|((start, end), observed)| (end - start).max(0) - observed);
     let has_spans = !spans.is_empty();
-    let triage = triage_categories(&spans, window);
+    let intervals = category_intervals(&spans, window);
+    let triage = triage_categories(&spans, &intervals, window);
     let coverage = coverage_categories(&spans, window);
+    let contributors = latency_contributors(&spans, &intervals, window);
+    let insights = latency_insights(&contributors, &triage, unobserved_ms, wall_time_ms);
     TaskTimingResponse {
         task_id,
         owner_user_id,
@@ -312,6 +340,8 @@ fn aggregate(
         session_end_at_ms: session.end_at_ms,
         triage,
         coverage,
+        contributors,
+        insights,
         spans,
         has_spans,
     }
@@ -460,7 +490,21 @@ mod timestamp_tests {
     }
 }
 
-fn triage_categories(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<TimingCategory> {
+/// Exclusive interval sets behind each triage category. Both the category
+/// summary and the latency contributor ranking share this one attribution.
+struct CategoryIntervals {
+    model: Vec<(i64, i64)>,
+    tool: Vec<(i64, i64)>,
+    subagent: Vec<(i64, i64)>,
+    context_assembly: Vec<(i64, i64)>,
+    agent: Vec<(i64, i64)>,
+    waiting_user: Vec<(i64, i64)>,
+    queue: Vec<(i64, i64)>,
+    environment_setup: Vec<(i64, i64)>,
+    other: Vec<(i64, i64)>,
+}
+
+fn category_intervals(spans: &[SpanView], window: Option<(i64, i64)>) -> CategoryIntervals {
     let tool_intervals = clip_intervals(intervals_by_kinds(spans, &["tool"], window), window);
     let model_intervals = clip_intervals(
         intervals_by_actor_types(spans, &["agent"], &["model"], window),
@@ -500,50 +544,314 @@ fn triage_categories(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<Timi
         &clip_intervals(other_intervals(spans, window), window),
         &attributed_intervals,
     );
+    CategoryIntervals {
+        model: model_intervals,
+        tool: tool_intervals,
+        subagent: exclusive_subagent_intervals,
+        context_assembly: context_assembly_intervals,
+        agent: agent_intervals,
+        waiting_user: exclusive_waiting_intervals,
+        queue: queue_intervals,
+        environment_setup: environment_intervals,
+        other: exclusive_other_intervals,
+    }
+}
+
+fn span_category(span: &SpanView) -> Option<&'static str> {
+    if span.kind == "agent" && span.actor_type == "model" {
+        return Some("model");
+    }
+    match span.kind.as_str() {
+        "agent" => Some("agent"),
+        "subagent" => Some("subagent"),
+        "tool" => Some("tool"),
+        "waiting_user" => Some("waiting_user"),
+        "context_assembly" => Some("context_assembly"),
+        "queue" => Some("queue"),
+        "provision" => Some("environment_setup"),
+        _ => is_other_kind(&span.kind).then_some("other"),
+    }
+}
+
+fn span_interval(span: &SpanView, window: Option<(i64, i64)>) -> Option<(i64, i64)> {
+    let start = span.start_at_ms?;
+    let end = span
+        .end_at_ms
+        .filter(|end| *end >= start)
+        .or_else(|| span.duration_ms.map(|duration| start + duration))
+        .unwrap_or_else(|| window.map(|(_, end)| end).unwrap_or(start));
+    Some((start, end))
+}
+
+fn overlap_ms(span: (i64, i64), intervals: &[(i64, i64)]) -> i64 {
+    intervals
+        .iter()
+        .map(|&(start, end)| span.1.min(end) - span.0.max(start))
+        .filter(|ms| *ms > 0)
+        .sum()
+}
+
+const MAX_CONTRIBUTORS: usize = 6;
+
+const MAX_INSIGHTS: usize = 4;
+
+/// Rank individual spans by their share of each category's exclusive time so
+/// the top entries add up consistently with the triage summary.
+fn latency_contributors(
+    spans: &[SpanView],
+    intervals: &CategoryIntervals,
+    window: Option<(i64, i64)>,
+) -> Vec<TimingContributor> {
+    let observed_ms = union_ms(&clip_intervals(observable_intervals(spans, window), window)) as f64;
+    if observed_ms <= 0.0 {
+        return Vec::new();
+    }
+    // (category, actor_id, actor_type, label, status, attributed_ms, span_count)
+    let mut buckets: Vec<(&'static str, String, String, String, String, i64, usize)> = Vec::new();
+    for span in spans {
+        let Some(category) = span_category(span) else {
+            continue;
+        };
+        let Some(interval) = span_interval(span, window) else {
+            continue;
+        };
+        let clipped = clip_intervals(vec![interval], window);
+        if clipped.is_empty() {
+            continue;
+        }
+        let exclusive = match category {
+            "model" => &intervals.model,
+            "tool" => &intervals.tool,
+            "subagent" => &intervals.subagent,
+            "context_assembly" => &intervals.context_assembly,
+            "agent" => &intervals.agent,
+            "waiting_user" => &intervals.waiting_user,
+            "queue" => &intervals.queue,
+            "environment_setup" => &intervals.environment_setup,
+            _ => &intervals.other,
+        };
+        let attributed_ms: i64 = clipped
+            .iter()
+            .map(|&interval| overlap_ms(interval, exclusive))
+            .sum();
+        if attributed_ms <= 0 {
+            continue;
+        }
+        let actor_id = span.actor_id.clone();
+        let actor_type = span.actor_type.clone();
+        let label = if span.actor_label.is_empty() {
+            category.to_string()
+        } else {
+            span.actor_label.clone()
+        };
+        let status = span.status.clone();
+        if let Some(bucket) = buckets
+            .iter_mut()
+            .find(|bucket| bucket.0 == category && bucket.1 == actor_id && bucket.2 == actor_type)
+        {
+            bucket.5 += attributed_ms;
+            bucket.6 += 1;
+            if bucket.3.is_empty() {
+                bucket.3 = label;
+            }
+            if bucket.4 != "failed" && status == "failed" {
+                bucket.4 = status;
+            }
+        } else {
+            buckets.push((
+                category,
+                actor_id,
+                actor_type,
+                label,
+                status,
+                attributed_ms,
+                1,
+            ));
+        }
+    }
+    buckets.sort_by(|left, right| right.5.cmp(&left.5));
+    buckets
+        .into_iter()
+        .take(MAX_CONTRIBUTORS)
+        .enumerate()
+        .map(
+            |(rank, (category, actor_id, actor_type, label, status, duration_ms, span_count))| {
+                TimingContributor {
+                    category,
+                    label,
+                    actor_id,
+                    actor_type,
+                    status,
+                    duration_ms,
+                    share_percent: (duration_ms as f64 / observed_ms * 1000.0).round() / 10.0,
+                    span_count,
+                    rank: rank + 1,
+                }
+            },
+        )
+        .collect()
+}
+
+/// Heuristic bottleneck candidates with a concrete investigation hint. Only
+/// categories with real samples produce insights; the thresholds are
+/// percentage-of-observed-time gates so they scale with the session length.
+fn latency_insights(
+    contributors: &[TimingContributor],
+    triage: &[TimingCategory],
+    unobserved_ms: Option<i64>,
+    wall_time_ms: Option<i64>,
+) -> Vec<TimingInsight> {
+    let category_ms = |kind: &str| {
+        triage
+            .iter()
+            .find(|category| category.kind == kind)
+            .map(|category| category.duration_ms)
+            .unwrap_or(0)
+    };
+    let observed_ms = triage
+        .iter()
+        .filter(|category| category.kind != "gap")
+        .map(|category| category.duration_ms)
+        .sum::<i64>();
+    let wall = wall_time_ms.unwrap_or(0);
+    // Dominance heuristics are only meaningful when observed time covers a
+    // reasonable part of the session; otherwise the unobserved-gap insight
+    // is the actionable one.
+    let dominance_meaningful =
+        observed_ms > 0 && (wall <= 0 || observed_ms as f64 / wall as f64 >= 0.5);
+    let mut insights: Vec<TimingInsight> = Vec::new();
+    let unobserved = unobserved_ms.unwrap_or(0);
+    if wall > 0 && unobserved > 0 && (unobserved as f64 / wall as f64) >= 0.3 {
+        insights.push(TimingInsight {
+            category: "gap",
+            label: format!("{unobserved}ms without telemetry"),
+            detail: format!(
+                "{:.0}% of wall time has no span coverage",
+                (unobserved as f64 / wall as f64) * 100.0
+            ),
+            suggestion: "unobserved_gap",
+            rank: 0,
+        });
+    }
+    if !dominance_meaningful {
+        if insights.is_empty() {
+            return Vec::new();
+        }
+        return finalize_insights(insights);
+    }
+    let share = |ms: i64| ms as f64 / observed_ms as f64;
+    let top = contributors.first();
+    if let Some(contributor) = top
+        && contributor.duration_ms > 0
+        && share(contributor.duration_ms) >= 0.3
+    {
+        let suggestion = match contributor.category {
+            "model" => "model_dominates",
+            "tool" => "tool_dominates",
+            "context_assembly" => "context_assembly_dominates",
+            "queue" => "queue_dominates",
+            "environment_setup" => "environment_setup_dominates",
+            "waiting_user" => "waiting_user_dominates",
+            "subagent" => "subagent_dominates",
+            _ => "agent_dominates",
+        };
+        insights.push(TimingInsight {
+            category: contributor.category,
+            label: contributor.label.clone(),
+            detail: format!(
+                "{}ms of exclusive time, {:.0}% of observed time",
+                contributor.duration_ms, contributor.share_percent
+            ),
+            suggestion,
+            rank: 0,
+        });
+    }
+    let queue_ms = category_ms("queue");
+    if queue_ms > 0 && share(queue_ms) >= 0.2 {
+        insights.push(TimingInsight {
+            category: "queue",
+            label: format!("{queue_ms}ms queued before dispatch"),
+            detail: "Queue time is a dispatch-side wait, not execution work".to_string(),
+            suggestion: "queue_dominates",
+            rank: 0,
+        });
+    }
+    let context_ms = category_ms("context_assembly");
+    if context_ms > 0 && share(context_ms) >= 0.25 {
+        insights.push(TimingInsight {
+            category: "context_assembly",
+            label: format!("{context_ms}ms building context"),
+            detail:
+                "Context assembly covers attachment sync, message building, and agent construction"
+                    .to_string(),
+            suggestion: "context_assembly_dominates",
+            rank: 0,
+        });
+    }
+    finalize_insights(insights)
+}
+
+fn finalize_insights(mut insights: Vec<TimingInsight>) -> Vec<TimingInsight> {
+    insights.truncate(MAX_INSIGHTS);
+    insights
+        .into_iter()
+        .enumerate()
+        .map(|(rank, mut insight)| {
+            insight.rank = rank + 1;
+            insight
+        })
+        .collect()
+}
+
+fn triage_categories(
+    spans: &[SpanView],
+    intervals: &CategoryIntervals,
+    window: Option<(i64, i64)>,
+) -> Vec<TimingCategory> {
     let mut categories = vec![
         category_with_samples(
             "model",
-            union_ms(&model_intervals),
+            union_ms(&intervals.model),
             model_sample_count(spans),
         ),
         category_with_samples(
             "tool",
-            union_ms(&tool_intervals),
+            union_ms(&intervals.tool),
             sample_count(spans, &["tool"]),
         ),
         category_with_samples(
             "subagent",
-            union_ms(&exclusive_subagent_intervals),
+            union_ms(&intervals.subagent),
             sample_count(spans, &["subagent"]),
         ),
         category_with_samples(
             "context_assembly",
-            union_ms(&context_assembly_intervals),
+            union_ms(&intervals.context_assembly),
             sample_count(spans, &["context_assembly"]),
         ),
         category_with_samples(
             "agent",
-            union_ms(&agent_intervals),
+            union_ms(&intervals.agent),
             agent_self_sample_count(spans),
         ),
         category_with_samples(
             "waiting_user",
-            union_ms(&exclusive_waiting_intervals),
+            union_ms(&intervals.waiting_user),
             sample_count(spans, &["waiting_user"]),
         ),
         category_with_samples(
             "queue",
-            union_ms(&queue_intervals),
+            union_ms(&intervals.queue),
             sample_count(spans, &["queue"]),
         ),
         category_with_samples(
             "environment_setup",
-            union_ms(&environment_intervals),
+            union_ms(&intervals.environment_setup),
             sample_count(spans, &["provision"]),
         ),
         category_with_samples(
             "other",
-            union_ms(&exclusive_other_intervals),
+            union_ms(&intervals.other),
             other_sample_count(spans),
         ),
     ];
@@ -1470,5 +1778,125 @@ mod tests {
 
         assert_eq!(first.wall_time_ms, second.wall_time_ms);
         assert_eq!(first.session_end_at_ms, second.session_end_at_ms);
+    }
+
+    #[test]
+    fn contributors_rank_exclusive_category_time() {
+        let rows = vec![
+            span("agent", 0, 20),
+            span("context_assembly", 0, 6),
+            model_span(8, 12),
+        ];
+        let response = aggregate(1, 7, "RUNNING", session(None, None), rows, Vec::new(), 20);
+
+        assert_eq!(response.contributors.len(), 3);
+        let first = &response.contributors[0];
+        assert_eq!(first.rank, 1);
+        assert_eq!(first.category, "agent");
+        assert_eq!(first.duration_ms, 10);
+        let context = response
+            .contributors
+            .iter()
+            .find(|contributor| contributor.category == "context_assembly")
+            .unwrap();
+        assert_eq!(context.duration_ms, 6);
+        let model = response
+            .contributors
+            .iter()
+            .find(|contributor| contributor.category == "model")
+            .unwrap();
+        assert_eq!(model.duration_ms, 4);
+        assert_eq!(model.actor_type, "model");
+        // Shares are computed against observed time, never above 100%.
+        assert!(
+            response
+                .contributors
+                .iter()
+                .all(|contributor| contributor.share_percent <= 100.0)
+        );
+    }
+
+    #[test]
+    fn contributors_collapse_repeated_actor_calls() {
+        let rows = vec![span("agent", 0, 30), model_span(2, 10), model_span(15, 25)];
+        let response = aggregate(1, 7, "RUNNING", session(None, None), rows, Vec::new(), 30);
+
+        let model = response
+            .contributors
+            .iter()
+            .find(|contributor| contributor.category == "model")
+            .unwrap();
+        assert_eq!(model.span_count, 2);
+        assert_eq!(model.duration_ms, 18);
+        assert_eq!(model.actor_id, "provider/model");
+    }
+
+    #[test]
+    fn contributors_cap_ranked_entries() {
+        let mut rows = vec![span("agent", 0, 10)];
+        for index in 0..7 {
+            let mut tool = span("tool", 20 + index * 10, 28 + index * 10);
+            tool.actor_id = format!("tool-{index}");
+            tool.actor_label = format!("Tool call {index}");
+            rows.push(tool);
+        }
+        let response = aggregate(
+            1,
+            7,
+            "RUNNING",
+            session(Some(0), Some(90)),
+            rows,
+            Vec::new(),
+            90,
+        );
+
+        assert_eq!(response.contributors.len(), 6);
+        assert!(
+            response
+                .contributors
+                .iter()
+                .all(|contributor| contributor.rank >= 1 && contributor.rank <= 6)
+        );
+    }
+
+    #[test]
+    fn insights_flag_dominant_category_and_unobserved_gap() {
+        let rows = vec![span("agent", 0, 4)];
+        let response = aggregate(
+            1,
+            7,
+            "COMPLETED",
+            session(Some(0), Some(10)),
+            rows,
+            Vec::new(),
+            10,
+        );
+
+        assert!(
+            response
+                .insights
+                .iter()
+                .any(|insight| insight.suggestion == "unobserved_gap")
+        );
+        // A 4ms agent window inside a 10ms session is not dominant.
+        assert!(
+            !response
+                .insights
+                .iter()
+                .any(|insight| insight.suggestion == "agent_dominates")
+        );
+    }
+
+    #[test]
+    fn insights_flag_dominant_model_contributor() {
+        let rows = vec![span("agent", 0, 40), model_span(2, 38)];
+        let response = aggregate(1, 7, "RUNNING", session(None, None), rows, Vec::new(), 40);
+
+        assert!(
+            response
+                .insights
+                .iter()
+                .any(|insight| insight.suggestion == "model_dominates")
+        );
     }
 }

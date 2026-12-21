@@ -289,6 +289,8 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
     category => category.kind !== 'gap' && category.observed && category.duration_ms > 0
   )
   const gapCategory = legendCategories.find(category => category.kind === 'gap')
+  const contributors = data.contributors ?? []
+  const insights = data.insights ?? []
 
   return (
     <div className="space-y-6">
@@ -394,6 +396,78 @@ function TimingContent({ data }: { data: TaskTimingResponse }) {
           {t('timing.summary.hint')}
         </p>
       </section>
+
+      {contributors.length > 0 ? (
+        <section
+          className="rounded-lg border border-border bg-surface p-3"
+          aria-labelledby="task-timing-contributors-title"
+          data-testid="task-timing-contributors"
+        >
+          <h3
+            id="task-timing-contributors-title"
+            className="border-l-2 border-primary pl-2 text-xs font-semibold uppercase tracking-wide text-text-primary"
+          >
+            {t('timing.contributors.title')}
+          </h3>
+          <div className="mt-2 space-y-1.5">
+            {contributors.map(contributor => (
+              <div
+                key={contributor.rank}
+                className="flex items-center gap-2 text-xs"
+                data-testid="task-timing-contributor"
+                data-category={contributor.category}
+              >
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${categoryDot(contributor.category)}`}
+                />
+                <span className="w-24 shrink-0 truncate font-medium text-text-primary">
+                  {t(`timing.summary.${contributor.category}`, {
+                    defaultValue: contributor.category,
+                  })}
+                </span>
+                <span className="min-w-0 flex-1 truncate" title={contributor.label}>
+                  {contributor.label}
+                </span>
+                <span className="w-12 shrink-0 text-right font-mono tabular-nums text-text-muted">
+                  ×{contributor.span_count}
+                </span>
+                <span className="w-16 shrink-0 text-right font-mono tabular-nums text-text-primary">
+                  {formatDuration(contributor.duration_ms)}
+                </span>
+                <span className="w-10 shrink-0 text-right font-mono tabular-nums text-text-muted">
+                  {Math.round(contributor.share_percent)}%
+                </span>
+              </div>
+            ))}
+          </div>
+          {insights.length > 0 ? (
+            <div className="mt-3 border-t border-border pt-2" data-testid="task-timing-insights">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-text-muted">
+                {t('timing.contributors.investigations')}
+              </p>
+              <ul className="mt-1 space-y-1">
+                {insights.map(insight => (
+                  <li
+                    key={insight.rank}
+                    className="flex items-start gap-1.5 text-[11px] leading-4 text-text-muted"
+                    data-testid="task-timing-insight"
+                    data-suggestion={insight.suggestion}
+                  >
+                    <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-warning" />
+                    <span className="min-w-0 flex-1">
+                      <span className="text-text-primary">{insight.label}</span>
+                      {' — '}
+                      {t(`timing.suggestions.${insight.suggestion}`, {
+                        defaultValue: insight.detail,
+                      })}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
 
       <section aria-labelledby="task-timing-timeline-title" data-testid="task-timing-timeline">
         <div className="rounded-lg border border-border bg-surface p-3">

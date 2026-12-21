@@ -56,6 +56,39 @@ const timingResponse: TaskTimingResponse = {
     { kind: 'agent', duration_ms: 12_000, sample_count: 1, observed: true },
     { kind: 'tool', duration_ms: 4_000, sample_count: 1, observed: true },
   ],
+  contributors: [
+    {
+      category: 'model',
+      label: 'Model call: dsv4',
+      actor_id: 'provider/dsv4',
+      actor_type: 'model',
+      status: 'completed',
+      duration_ms: 10_000,
+      share_percent: 83.3,
+      span_count: 1,
+      rank: 1,
+    },
+    {
+      category: 'agent',
+      label: 'Agent execution',
+      actor_id: 'agent',
+      actor_type: 'runtime',
+      status: 'completed',
+      duration_ms: 8_000,
+      share_percent: 66.7,
+      span_count: 1,
+      rank: 2,
+    },
+  ],
+  insights: [
+    {
+      category: 'model',
+      label: '10000ms of exclusive time, 83% of observed time',
+      detail: '10000ms of exclusive time, 83% of observed time',
+      suggestion: 'model_dominates',
+      rank: 1,
+    },
+  ],
 
   spans: [
     {
@@ -694,5 +727,42 @@ describe('TaskTimingPanel', () => {
     expect(waitingBar.style.width).toBe('2px')
     expect(afterBar.style.left).toBe('calc(50% - 1px + 2px)')
     expect(afterBar.style.width).toBe('calc(50% - 1px)')
+  })
+
+  it('renders top latency contributors with rank, calls, and share', async () => {
+    mockGetTaskTiming.mockResolvedValue(timingResponse)
+    renderPanel()
+
+    const section = await screen.findByTestId('task-timing-contributors')
+    const rows = within(section).getAllByTestId('task-timing-contributor')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].dataset.category).toBe('model')
+    expect(rows[0]).toHaveTextContent('Model call: dsv4')
+    expect(rows[0]).toHaveTextContent('10s')
+    expect(rows[0]).toHaveTextContent('83%')
+    expect(rows[1].dataset.category).toBe('agent')
+  })
+
+  it('renders suggested investigations for dominant contributors', async () => {
+    mockGetTaskTiming.mockResolvedValue(timingResponse)
+    renderPanel()
+
+    const insights = await screen.findAllByTestId('task-timing-insight')
+    expect(insights).toHaveLength(1)
+    expect(insights[0].dataset.suggestion).toBe('model_dominates')
+    expect(insights[0]).toHaveTextContent('timing.suggestions.model_dominates')
+  })
+
+  it('omits the contributors section when the backend returns none', async () => {
+    mockGetTaskTiming.mockResolvedValue({
+      ...timingResponse,
+      contributors: [],
+      insights: [],
+    })
+    renderPanel()
+
+    await screen.findByTestId('task-timing-summary')
+    expect(screen.queryByTestId('task-timing-contributors')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('task-timing-insights')).not.toBeInTheDocument()
   })
 })

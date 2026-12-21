@@ -258,6 +258,21 @@
       "coverage": "观测覆盖 {{observed}} · {{percent}}",
       "hint": "等待用户指系统交还控制权后的时间；模型调用、工具调用与子 Agent 并行时只计一次；未观测表示没有采样记录，不代表空闲。"
     },
+    "contributors": {
+      "title": "耗时贡献排行",
+      "investigations": "建议排查"
+    },
+    "suggestions": {
+      "model_dominates": "模型调用占观测时间大头。检查提示词与上下文规模，并对比 Provider TTFT 与生成时间。",
+      "tool_dominates": "单个工具调用占观测时间大头。检查最慢工具的参数、输出规模与重试行为。",
+      "context_assembly_dominates": "上下文组装占比较高。检查附件同步规模、消息历史长度与技能加载。",
+      "queue_dominates": "任务分发前在队列中等待较久。检查执行器可用性与分发并发度。",
+      "environment_setup_dominates": "环境准备占比较高。检查工作区供给与依赖安装。",
+      "waiting_user_dominates": "观测时间主要在等待用户。这是交互延迟，不是系统延迟。",
+      "subagent_dominates": "子 Agent 执行占观测时间大头。进入子 Agent 自身的 span 定位内部瓶颈。",
+      "agent_dominates": "Agent 自身时间占大头。检查 span 表中最大的 Agent 区间，排查状态 I/O 或事件处理。",
+      "unobserved_gap": "会话中有大段时间没有 span 覆盖。检查该时间窗内 executor 或 chat shell 是否发出了 timing 事件。"
+    },
     "categories": {
       "tool": {
         "description": "Agent 发起的工具执行",
