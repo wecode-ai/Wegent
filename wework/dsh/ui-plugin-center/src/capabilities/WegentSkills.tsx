@@ -1,4 +1,4 @@
-import { TextField } from '@wegent/collaboration/controls'
+import { Checkbox, TextField } from '@wegent/collaboration/controls'
 import { useContext, useMemo, useState, useSyncExternalStore } from 'react'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { RefreshCw, Search } from 'lucide-react'
@@ -13,6 +13,7 @@ import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnect
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { SkillInstallDialog } from './SkillInstallDialog'
+import { checkKey, localCompatibility, needsSetup, type PreviewCheck } from './skillCompatibility'
 import { installation } from './skillOrigin'
 
 interface CatalogProps {
@@ -27,6 +28,7 @@ export function WegentSkills(props: CatalogProps) {
   const { t } = useTranslation('capabilities')
   const api = cloud?.apiBaseUrl
   const userId = cloud?.user?.id
+  const role = cloud?.user?.role
   const getToken = cloud?.getTokenForAccount
   const token = cloud?.token
   const source = useMemo(() => {
@@ -36,15 +38,15 @@ export function WegentSkills(props: CatalogProps) {
       getToken: () => (getToken ? getToken(api, userId) : token),
       redirectOnUnauthorized: false,
     })
-    return createWegentSkillSource(client, JSON.stringify([api, userId]))
-  }, [api, userId, getToken, token])
+    return createWegentSkillSource(client, JSON.stringify([api, userId]), { id: userId, role })
+  }, [api, userId, role, getToken, token])
   if (!source || !cloud?.isConnected)
     return (
       <p className="py-8 text-text-secondary" data-testid="skills-wegent-login">
         {t('signIn')}
       </p>
     )
-  return <Catalog key={source.account} {...props} source={source} />
+  return <Catalog key={JSON.stringify([source.account, role])} {...props} source={source} />
 }
 
 function Catalog({
@@ -60,6 +62,8 @@ function Catalog({
   const [keyword, setKeyword] = useState('')
   const [history, setHistory] = useState([''])
   const [selected, setSelected] = useState<SkillCatalogEntry | null>(null)
+  const [hideSetup, setHideSetup] = useState(false)
+  const [checks, setChecks] = useState(() => new Map<string, PreviewCheck>())
   const cursor = history[history.length - 1]
   const resource = useMemo(
     () =>
@@ -84,11 +88,30 @@ function Catalog({
         const text = [item.name, item.displayName, item.description, item.author, item.namespace]
           .join(' ')
           .toLocaleLowerCase()
-        return { item, previous, text }
+        return { item, previous, text, key: checkKey(item) }
       }),
     [source, snapshot.data, installedPaths, projectPath]
   )
-  const items = view === 'market' || !search ? rows : rows?.filter(row => row.text.includes(search))
+  const assessed = useMemo(
+    () =>
+      rows?.map(({ item, previous, text, key }) => {
+        const check = checks.get(key)
+        const installed =
+          previous && previous.version === item.version && previous.updatedAt === item.updated_at
+            ? previous.requirements
+            : undefined
+        const local = localCompatibility(
+          item,
+          check?.status === 'downloaded' ? check.requirements : installed
+        )
+        return { item, previous, text, local, access: check?.status ?? item.downloadHint } as const
+      }),
+    [rows, checks]
+  )
+  const matching =
+    view === 'market' || !search ? assessed : assessed?.filter(row => row.text.includes(search))
+  const items = hideSetup ? matching?.filter(row => !needsSetup(row.local)) : matching
+  const hidden = (matching?.length ?? 0) - (items?.length ?? 0)
   const next = snapshot.data?.next
   return (
     <>
@@ -117,7 +140,10 @@ function Catalog({
           disabled={busy}
           data-testid="wegent-refresh"
           aria-label={t('refresh')}
-          onClick={() => void resource.reload()}
+          onClick={() => {
+            setChecks(new Map())
+            void resource.reload()
+          }}
         >
           <RefreshCw />
         </Button>
@@ -148,14 +174,27 @@ function Catalog({
           </Button>
         )}
       </form>
-      <p className="mb-3 text-sm text-text-secondary">{t('sourceHint')}</p>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm text-text-secondary">
+        <p>{t('sourceHint')}</p>
+        <label className="flex min-h-11 items-center gap-2 md:min-h-0">
+          <Checkbox
+            data-testid="wegent-hide-setup"
+            checked={hideSetup}
+            onCheckedChange={checked => setHideSetup(checked === true)}
+          />
+          {t('hideSetup')}
+          {hidden > 0 && <span>{t('hiddenCount', { count: hidden })}</span>}
+        </label>
+      </div>
       {snapshot.status === 'error' && <p role="alert">{t('cloudFailed')}</p>}
       {busy && <p role="status">{t('loading')}</p>}
       <div className="min-h-0 flex-1 divide-y divide-border overflow-y-auto" aria-busy={busy}>
         {snapshot.status === 'ready' && !items?.length && (
-          <p className="py-8 text-center text-text-secondary">{t('noSearchResults')}</p>
+          <p className="py-8 text-center text-text-secondary">
+            {t(hidden ? 'pageHidden' : 'noSearchResults')}
+          </p>
         )}
-        {items?.map(({ item, previous }) => {
+        {items?.map(({ item, previous, local, access }) => {
           const changed =
             previous &&
             (previous.version !== item.version ||
@@ -181,6 +220,12 @@ function Catalog({
                   ]
                     .filter(Boolean)
                     .join(' · ')}
+                </p>
+                <p
+                  className="mt-1 text-sm text-text-secondary"
+                  data-testid={`wegent-compatibility-${item.id}`}
+                >
+                  {t(access)} · {t(local)}
                 </p>
                 {previous && (
                   <p className="text-sm text-text-secondary">
@@ -228,6 +273,15 @@ function Catalog({
           kind="wegent"
           wegent={{ source, item: selected, installedPaths }}
           projectPath={projectPath}
+          onChecked={check =>
+            setChecks(current => {
+              const next = new Map(current)
+              next.set(checkKey(selected), check)
+              const oldest = next.keys().next().value
+              if (next.size > 100 && oldest) next.delete(oldest)
+              return next
+            })
+          }
           onClose={() => setSelected(null)}
           onInstalled={onInstalled}
         />

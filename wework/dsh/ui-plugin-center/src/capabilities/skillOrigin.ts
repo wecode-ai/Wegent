@@ -1,3 +1,4 @@
+import type { SkillRequirements } from '@/api/local/capabilities'
 import type { SkillCatalogEntry, WegentSkillSource } from '@/api/wegentSkillSource'
 export interface WegentSelection {
   source: WegentSkillSource
@@ -5,6 +6,7 @@ export interface WegentSelection {
   installedPaths: ReadonlySet<string>
 }
 interface Receipt {
+  requirements?: SkillRequirements
   path: string
   digest: string
   version?: string
@@ -31,14 +33,18 @@ export function recordInstall(
   selection: WegentSelection,
   projectPath: string | undefined,
   path: string,
-  digest: string
+  digest: string,
+  requirements?: SkillRequirements
 ) {
   const { version, updated_at: updatedAt } = selection.item
   const manifest = path.replaceAll('\\', '/') + '/SKILL.md'
   const receiptKey = key(selection, projectPath)
   forgetInstallation(manifest)
   localStorage.setItem(pathKey(manifest), receiptKey)
-  localStorage.setItem(receiptKey, JSON.stringify({ version, updatedAt, digest, path: manifest }))
+  localStorage.setItem(
+    receiptKey,
+    JSON.stringify({ version, updatedAt, digest, path: manifest, requirements })
+  )
 }
 
 function pathKey(path: string) {

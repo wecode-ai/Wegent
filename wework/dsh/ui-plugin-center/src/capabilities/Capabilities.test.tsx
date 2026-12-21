@@ -3,6 +3,8 @@ import { useState } from 'react'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import '@/i18n'
 import * as api from '@/api/local/capabilities'
+import { localCompatibility, needsSetup } from './skillCompatibility'
+import type { SkillCatalogEntry } from '@/api/wegentSkillSource'
 import { CapabilityWorkspace } from './CapabilityWorkspace'
 import { SkillInstallDialog } from './SkillInstallDialog'
 vi.mock('@/api/local/capabilities', async original => ({
@@ -29,6 +31,26 @@ beforeEach(() => {
   vi.mocked(api.discardSkillPreview).mockResolvedValue({})
 })
 describe('Plugins capability workspace', () => {
+  test('keeps same-name copies and unreviewed releases visible and trusts the actual archive', () => {
+    const item: SkillCatalogEntry = {
+      id: 42,
+      name: 'mermaid-diagram',
+      version: '2.0.0',
+      namespace: 'default',
+      description: '',
+      origin: 'published',
+      official: true,
+      downloadHint: 'check',
+      bindShells: ['Chat'],
+    }
+    expect(localCompatibility(item)).toBe('provider')
+    expect(needsSetup(localCompatibility({ ...item, official: false }))).toBe(false)
+    expect(needsSetup(localCompatibility({ ...item, version: '3.0.0' }))).toBe(false)
+    const flags = { provider: false, mcp: false, scripts: false }
+    expect(needsSetup(localCompatibility(item, flags))).toBe(false)
+    expect(localCompatibility(item, { ...flags, mcp: true })).toBe('mcp')
+    expect(localCompatibility(item, { ...flags, mcp: true, provider: true })).toBe('both')
+  })
   test('switches between plugins and skills without loading unused panels', async () => {
     render(
       <CapabilityWorkspace>

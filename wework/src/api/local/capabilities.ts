@@ -7,7 +7,13 @@ export type { StandaloneSkill }
 function inventory() {
   return resolveRuntimeProviderExtension('plugins').skillInventory
 }
+export interface SkillRequirements {
+  mcp: boolean
+  provider: boolean
+  scripts: boolean
+}
 export interface SkillPreview {
+  requirements?: SkillRequirements
   token: string
   skills: Array<{ name: string; description: string; path: string }>
 }

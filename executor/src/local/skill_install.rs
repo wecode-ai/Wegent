@@ -274,8 +274,11 @@ fn preview_package(request: &Request, home: &Path) -> Result<Value, String> {
                 .map_err(|_| "Invalid skill archive")?;
             extract_capability_archive(&archive, &content)?;
             // Web uploads can supply the name separately from the SKILL.md frontmatter.
-            normalize_wegent_manifest(&content, name)?;
+            let requirements = normalize_wegent_manifest(&content, name)?;
             fs::write(stage.join("wegent"), b"").map_err(io_error)?;
+            let mut preview = finish_preview(&stage, &token)?;
+            preview["requirements"] = requirements;
+            return Ok(preview);
         }
         finish_preview(&stage, &token)
     })();
@@ -285,7 +288,7 @@ fn preview_package(request: &Request, home: &Path) -> Result<Value, String> {
     result
 }
 
-fn normalize_wegent_manifest(root: &Path, name: &str) -> Result<(), String> {
+fn normalize_wegent_manifest(root: &Path, name: &str) -> Result<Value, String> {
     let mut entries = fs::read_dir(root).map_err(io_error)?;
     let folder = entries
         .next()
@@ -297,14 +300,26 @@ fn normalize_wegent_manifest(root: &Path, name: &str) -> Result<(), String> {
     }
     let path = folder.join("SKILL.md");
     let text = fs::read_to_string(&path).map_err(io_error)?;
-    if !parse_frontmatter_content(&text).contains_key("name") && safe_name(name) {
+    let metadata = parse_frontmatter_content(&text);
+    if !metadata.contains_key("name") && safe_name(name) {
         let (header, body) = text.split_once('\n').ok_or("Missing skill frontmatter")?;
         if header.trim() != "---" {
             return Err("Missing skill frontmatter".to_owned());
         }
         fs::write(path, format!("---\nname: {name}\n{body}")).map_err(io_error)?;
     }
-    Ok(())
+    // Only disclose flags to the renderer. MCP configuration can contain secrets.
+    let declared = |key: &str| {
+        metadata.get(key).is_some_and(|value| {
+            // The existing frontmatter reader represents a nested mapping as an empty scalar.
+            !matches!(value.as_str(), "{}" | "[]" | "null" | "~" | "false")
+        })
+    };
+    Ok(json!({
+        "mcp": declared("mcpServers") || declared("mcp_servers"),
+        "provider": declared("provider"),
+        "scripts": folder.join("scripts").is_dir(),
+    }))
 }
 
 fn preview_local(request: &Request, home: &Path) -> Result<Value, String> {

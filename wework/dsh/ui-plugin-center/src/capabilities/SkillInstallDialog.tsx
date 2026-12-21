@@ -13,6 +13,7 @@ import {
   installSkills,
 } from '@/api/local/capabilities'
 import { useTranslation } from '@/hooks/useTranslation'
+import { localCompatibility, type PreviewCheck } from './skillCompatibility'
 import { CapabilityDialog } from './CapabilityDialog'
 
 const SOURCES_KEY = 'wework.skill-repositories'
@@ -29,12 +30,14 @@ export function SkillInstallDialog({
   wegent,
   projectPath,
   onClose,
+  onChecked,
   onInstalled,
 }: {
   kind: 'git' | 'local' | 'draft' | 'wegent'
   wegent?: WegentSelection
   projectPath: string
   onClose: () => void
+  onChecked?: (result: PreviewCheck) => void
   onInstalled: (warning?: boolean) => void
 }) {
   const { t } = useTranslation('capabilities')
@@ -72,19 +75,26 @@ export function SkillInstallDialog({
     }
   }
   async function readSource() {
+    let downloaded = false
     setBusy(true)
     setError('')
     try {
-      const result = wegent
-        ? await previewWegentSkill(wegent.item.name, await wegent.source.download(wegent.item))
-        : kind === 'draft'
-          ? await previewDraft(name.trim(), description.trim(), source.trim())
-          : await previewSkills(
-              source.trim(),
-              kind === 'git' ? 'git' : 'local',
-              gitRef.trim() || undefined
-            )
+      let result
+      if (wegent) {
+        const archive = await wegent.source.download(wegent.item)
+        downloaded = true
+        result = await previewWegentSkill(wegent.item.name, archive)
+      } else if (kind === 'draft') {
+        result = await previewDraft(name.trim(), description.trim(), source.trim())
+      } else {
+        result = await previewSkills(
+          source.trim(),
+          kind === 'git' ? 'git' : 'local',
+          gitRef.trim() || undefined
+        )
+      }
       if (!previewResource.accept(result)) return
+      if (wegent) onChecked?.({ status: 'downloaded', requirements: result.requirements })
       setPage(0)
       setSelected(wegent || kind === 'draft' ? result.skills.map(skill => skill.path) : [])
       if (kind === 'git' && remember) {
@@ -106,6 +116,8 @@ export function SkillInstallDialog({
         typeof e === 'object' &&
         'status' in e &&
         [401, 403, 404].includes(Number(e.status))
+      if (downloaded) onChecked?.({ status: 'archiveFailed' })
+      else if (denied && e.status !== 401) onChecked?.({ status: 'unavailable' })
       setError(t(denied ? 'downloadDenied' : wegent ? 'downloadFailed' : 'previewFailed'))
     } finally {
       setBusy(false)
@@ -126,7 +138,7 @@ export function SkillInstallDialog({
       if (wegent) {
         try {
           if (!result.digest) throw new Error('Missing local digest')
-          recordInstall(wegent, target, result.installed[0], result.digest)
+          recordInstall(wegent, target, result.installed[0], result.digest, preview.requirements)
         } catch {
           warning = true
         }
@@ -172,6 +184,15 @@ export function SkillInstallDialog({
                   : 'readSource'
           )}
         </p>
+        {wegent && (
+          <p
+            className="text-sm text-text-secondary"
+            data-testid="wegent-preview-compatibility"
+            role="status"
+          >
+            {t(localCompatibility(wegent.item, preview?.requirements))}
+          </p>
+        )}
         {!preview && wegent ? (
           <div className="break-words space-y-2">
             <h3 className="font-medium">{wegent.item.displayName || wegent.item.name}</h3>

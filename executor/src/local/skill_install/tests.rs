@@ -236,7 +236,7 @@ fn wegent_import_supplies_missing_name_and_updates_only_unmodified_copies() {
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         zip.start_file("source/SKILL.md", zip::write::FileOptions::default())
             .unwrap();
-        write!(zip, "---\ndescription: Example\n---\n{body}").unwrap();
+        write!(zip, "---\ndescription: Example\nmcpServers:\n  tool:\n    url: https://example.org\nprovider:\n  module: provider\n---\n{body}").unwrap();
         let source = STANDARD.encode(zip.finish().unwrap().into_inner());
         dispatch(
             request(
@@ -247,7 +247,12 @@ fn wegent_import_supplies_missing_name_and_updates_only_unmodified_copies() {
         .unwrap()
     };
     let install_version = |version: &str, digest: Value| {
-        let token = preview(version)["token"].clone();
+        let result = preview(version);
+        assert_eq!(
+            result["requirements"],
+            json!({"mcp":true,"provider":true,"scripts":false})
+        );
+        let token = result["token"].clone();
         dispatch(
             request(
                 json!({"action":"install","token":token, "paths":["source"],"replaceDigest":digest}),

@@ -213,7 +213,7 @@ If the Issue summary above the composer cannot read its task count, use its retr
 | Project menus, members, assignment, archive all chats, archive/restore, boards, execution environments                    | [Project operations](./projects.md#project-controls)                                                                        |
 | File path menus, IDE, terminal, message actions, Diff review, tabs                                                        | [Workbench operations](./workbench.md#workspace-controls)                                                                   |
 
-Open **Left sidebar → Plugins → Skills** to create or import local skills and download from Wegent. See [Manage standalone skills](./plugins-and-skills.md#standalone-skills).
+Open **Left sidebar → Plugins → Skills** to create or import local skills or open **Wegent** to check download access, review local compatibility, filter skills, and download them. See [Manage standalone skills](./plugins-and-skills.md#standalone-skills).
 
 Recover personal plugin account sync: **Left sidebar → Plugins → Personal creations → your plugin → More actions → Sync to current account**. Available only for the current account’s owned cloud listing with its local original; see [Sync a personal plugin to the current account](./plugins-and-skills.md#sync-personal-plugin-to-account).
 
