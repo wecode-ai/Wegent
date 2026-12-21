@@ -200,6 +200,9 @@ export function CloudWorkDevices({
     remote: byType.remote.results.all.length,
     computer: computers.local.results.all.length + computers.others.results.all.length,
   }
+  // Reserve one page from the unfiltered inventory, including a possible pager.
+  const deviceCount = totals.cloud + totals.remote + totals.computer
+  const pageRows = Math.min(deviceCount, pageSize)
   if (page !== requested) setPage(page)
   const changeSearch = (value: string) => {
     setSearch(value)
@@ -216,8 +219,8 @@ export function CloudWorkDevices({
     <>
       {renderAssistant?.(locate)}
       <div className="[container-type:inline-size]">
-        <div className="grid min-w-0 rounded-2xl border border-border [@container_(min-width:675px)]:grid-cols-[minmax(280px,34%)_minmax(0,1fr)]">
-          <div className="min-w-0 rounded-t-2xl border-b border-border bg-surface/70 p-3 [@container_(min-width:675px)]:rounded-l-2xl [@container_(min-width:675px)]:rounded-tr-none [@container_(min-width:675px)]:border-b-0 [@container_(min-width:675px)]:border-r">
+        <div className="grid min-w-0 grid-cols-1 grid-rows-[auto_23rem] rounded-2xl border border-border [@container_(min-width:675px)]:grid-cols-[minmax(280px,34%)_minmax(0,1fr)] [@container_(min-width:675px)]:grid-rows-[minmax(23rem,auto)]">
+          <div className="flex min-w-0 flex-col rounded-t-2xl border-b border-border bg-surface/70 p-3 [@container_(min-width:675px)]:rounded-l-2xl [@container_(min-width:675px)]:rounded-tr-none [@container_(min-width:675px)]:border-b-0 [@container_(min-width:675px)]:border-r">
             <h2 className="sr-only">{t('workbench.cloud_work_devices')}</h2>
             <SegmentedControl<DeviceFilter>
               className="md:!w-full"
@@ -301,7 +304,14 @@ export function CloudWorkDevices({
                 }}
               />
             </div>
-            <div className="space-y-0.5">
+            <div
+              className="grid grid-cols-1 gap-0.5"
+              style={{
+                gridTemplateRows: pageRows
+                  ? `repeat(${pageRows}, minmax(3.25rem, 1fr))`
+                  : undefined,
+              }}
+            >
               {rows.map(device => (
                 <DeviceRow
                   device={device}
@@ -312,12 +322,16 @@ export function CloudWorkDevices({
                 />
               ))}
             </div>
-            <CloudWorkPagination
-              page={page}
-              pages={pages}
-              testId="cloud-work-devices"
-              openPage={setPage}
-            />
+            {deviceCount > pageSize && (
+              <div className="mt-auto min-h-14 md:min-h-11">
+                <CloudWorkPagination
+                  page={page}
+                  pages={pages}
+                  testId="cloud-work-devices"
+                  openPage={setPage}
+                />
+              </div>
+            )}
           </div>
           {selected ? (
             <DeviceCard
@@ -335,7 +349,7 @@ export function CloudWorkDevices({
               <div
                 role="status"
                 data-testid="cloud-work-devices-empty"
-                className="flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-text-secondary"
+                className="flex flex-col items-center justify-center gap-3 overflow-y-auto p-6 text-center text-sm text-text-secondary"
               >
                 {t(
                   query || kind !== 'any'
