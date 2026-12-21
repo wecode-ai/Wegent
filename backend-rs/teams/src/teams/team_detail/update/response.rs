@@ -4,10 +4,7 @@
 
 //! TeamInDB includes BotSummary rather than the full BotInDB and owner.
 use super::super::summary_components;
-use super::{
-    FastApiError, KindRecord, OpaqueJson, TeamsState, cached_kind, conversion, internal, missing,
-    repo,
-};
+use super::{FastApiError, KindRecord, OpaqueJson, TeamsState, cached_kind, conversion, repo};
 use crate::teams::team_conversion::{agent_type_from_shell, datetime_value};
 use brz_json::RawJson;
 use serde::Serialize;
@@ -85,12 +82,15 @@ fn config(model: &KindRecord, owner: i64) -> Value {
     }
 }
 
-pub(super) async fn refresh(state: &TeamsState, id: i64) -> Result<TeamInDb, FastApiError> {
-    let row: Refreshed = state.mysql.fetch_optional(
+pub(super) async fn refresh(
+    mut mysql: impl brz_mysql::MysqlExecutor,
+    id: i64,
+) -> brz_mysql::MysqlResult<repo::KindRow> {
+    let row: Refreshed = mysql.fetch_one(
         "SELECT kinds.id, kinds.user_id, kinds.kind, kinds.name, kinds.namespace, \
          kinds.json, kinds.is_active, kinds.created_at, kinds.updated_at \nFROM kinds \nWHERE kinds.id = ?",
         (id,),
-    ).await.map_err(internal)?.ok_or_else(missing)?;
+    ).await?;
     let team = repo::KindRow {
         id: row.id,
         user_id: row.user_id,
@@ -101,6 +101,13 @@ pub(super) async fn refresh(state: &TeamsState, id: i64) -> Result<TeamInDb, Fas
         created_at: row.created_at,
         updated_at: row.updated_at,
     };
+    Ok(team)
+}
+
+pub(super) async fn summary(
+    state: &TeamsState,
+    team: repo::KindRow,
+) -> Result<TeamInDb, FastApiError> {
     let converted = conversion::team_conversion(&team);
     let mut bots = Vec::new();
     for member in converted.members {

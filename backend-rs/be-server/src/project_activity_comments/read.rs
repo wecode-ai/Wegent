@@ -3,9 +3,9 @@
 //! Read comments after authorizing a specific Issue.
 
 use brz_http_server::{Query, StatusCode};
+use brz_mysql::MysqlExecutor;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_identity::auth::UserRow;
 use wegent_identity::flexible_auth::{
     DeferredFlexibleUser, DeferredUserError, deferred_user_in_transaction,
@@ -162,7 +162,7 @@ async fn list_activity_comments(
 }
 
 async fn read_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     state: &AppState,
     http: &brz_http::RequestHttp<'_>,
     project_id: &str,
@@ -205,7 +205,7 @@ pub(super) struct CommentAccess {
 }
 
 pub(super) async fn authorize_comments(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     state: &AppState,
     http: &brz_http::RequestHttp<'_>,
     project_number: i64,
@@ -312,7 +312,7 @@ pub(super) async fn authorize_comments(
 }
 
 pub(super) async fn visible_external(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     state: &AppState,
     http: &brz_http::RequestHttp<'_>,
     project_id: &str,

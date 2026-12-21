@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlRow, MysqlTransaction};
 use serde_json::{Map, Value, json};
-use wegent_backend_persistence::{mysql_query::MysqlQuery, sql_support::quote_sql_literal};
+use wegent_backend_persistence::sql_support::quote_sql_literal;
 use wegent_project_coordination::{
     cloud_projects::{ProjectAccessRow, role_for_priority},
     loop_tasks::{
@@ -39,7 +40,7 @@ fn select_item(item: &str, locked: bool) -> String {
 }
 
 pub(crate) async fn item_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     item_id: &str,
     locked: bool,
 ) -> MysqlResult<Option<Item>> {
@@ -60,7 +61,7 @@ pub(super) fn item_from_row(row: MysqlRow) -> MysqlResult<Item> {
 }
 
 pub(crate) async fn require_access(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     item: &Item,
     actor: i32,
     earlier_access: Option<&ItemReadAccess>,
@@ -96,7 +97,7 @@ pub(crate) async fn require_access(
 }
 
 pub(crate) async fn refresh_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     item_id: &str,
 ) -> MysqlResult<TaskItemFullRow> {
     let item_id = quote_sql_literal(item_id);
@@ -288,7 +289,7 @@ pub(super) fn conflict() -> FastApiError {
 }
 
 pub(super) async fn project_node(
-    q: &mut impl MysqlQuery,
+    q: &mut impl MysqlExecutor,
     project: &str,
 ) -> MysqlResult<store::Node> {
     store::get_on(q, "project", project)

@@ -14,7 +14,7 @@ use crate::plugins_installed::desired_capabilities::load_installed_plugins_for_i
 use crate::plugins_installed::plugin_sync_protocol::{self, PluginSyncState};
 use crate::plugins_installed::write_coordination::{business_revision, coordination_error};
 use crate::plugins_marketplace::db::{InstalledKindRow, KIND_COLUMNS};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 use wegent_plugin_store::PluginDeviceInstallationRow;
 
 use super::{
@@ -45,7 +45,7 @@ pub(super) async fn record_versioned_result<Q>(
     delta: bool,
 ) -> MysqlResult<()>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     let Some(metadata) = payload.get("plugin_sync") else {
         return Ok(());

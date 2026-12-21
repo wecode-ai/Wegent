@@ -5,12 +5,12 @@
 
 use std::collections::BTreeMap;
 
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{
     FromMysqlRow, Json, Mysql, MysqlResult, MysqlTransaction, MysqlValue, MysqlValueWriter,
 };
 use chrono::{NaiveDateTime, Utc};
 use serde_json::{Value, json};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 /// Automation writes fence existing rows by primary key, locks and versions.
 /// A waiting record lock at REPEATABLE READ can inherit the gap on an InnoDB
@@ -118,7 +118,7 @@ pub async fn get(mysql: &impl Mysql, kind: &str, id: &str) -> MysqlResult<Option
 }
 
 pub async fn get_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     kind: &str,
     id: &str,
 ) -> MysqlResult<Option<Node>> {

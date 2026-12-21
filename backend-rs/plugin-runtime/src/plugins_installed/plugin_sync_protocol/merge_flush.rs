@@ -13,9 +13,9 @@
 //! new committed value.
 
 use brz_json::OpaqueJson;
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult};
 use serde_json::{Map, Value};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 use crate::json_compat::{python_json_compact, python_json_value};
 
@@ -40,7 +40,7 @@ const REVISION_INCREMENT_SQL: &str = "coalesce(CASE JSON_EXTRACT(JSON_EXTRACT(ki
 /// A missing row is the source's `lock_plugin_sync_state` default document: the
 /// same transaction persists the advanced document, so there is nothing to
 /// patch or read back.
-pub(super) async fn flush_merged_sync_state<Q: MysqlQuery>(
+pub(super) async fn flush_merged_sync_state<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     state: &mut PluginSyncState,
@@ -51,7 +51,7 @@ pub(super) async fn flush_merged_sync_state<Q: MysqlQuery>(
 
 /// Merge an ACK only if neither a complete snapshot nor a newer dispatch for
 /// this plugin has advanced the target's watermark.
-pub(in crate::plugins_installed) async fn flush_acknowledgement<Q: MysqlQuery>(
+pub(in crate::plugins_installed) async fn flush_acknowledgement<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     state: &mut PluginSyncState,
