@@ -196,7 +196,7 @@ pub async fn bind_on(
     tx.fetch_one(
         format!(
             "SELECT {CLOUD_CONTEXT_COLUMNS} FROM loop_items \
-             WHERE loop_items.id = ? AND loop_items.resource_type = 'execution'"
+             WHERE loop_items.id = ? AND loop_items.resource_type = 'execution' FOR UPDATE"
         ),
         (id,),
     )
