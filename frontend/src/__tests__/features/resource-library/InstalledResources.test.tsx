@@ -529,45 +529,20 @@ describe('InstalledResources', () => {
         description: 'First result',
       }),
     })
-    const displayNameMatch = makeInstall('skill', {
-      id: 32,
-      listing_id: 102,
-      listing: makeListing('skill', {
-        id: 102,
-        name: 'display-match',
-        display_name: 'Needle Display',
-        description: 'Second result',
-      }),
-    })
-    const descriptionMatch = makeInstall('skill', {
-      id: 33,
-      listing_id: 103,
-      listing: makeListing('skill', {
-        id: 103,
-        name: 'description-match',
-        display_name: 'Description Match',
-        description: 'Contains the needle in its description',
-      }),
-    })
     const unrelated = makeInstall('skill', {
       id: 34,
       listing_id: 104,
-      skill_author: 'Example Author',
       listing: makeListing('skill', {
         id: 104,
         name: 'unrelated',
         display_name: 'Unrelated Skill',
         description: 'Does not match',
-        feature_tags: ['review code'],
       }),
     })
 
     mockedListGroupInstallsBatch.mockImplementation(async (_namespaces, params) => ({
-      items:
-        params?.keyword === 'needle'
-          ? [nameMatch, displayNameMatch, nameMatch, descriptionMatch]
-          : [unrelated],
-      total: params?.keyword === 'needle' ? 4 : 1,
+      items: params?.keyword === 'needle' ? [nameMatch, nameMatch] : [unrelated],
+      total: params?.keyword === 'needle' ? 2 : 1,
       page: 1,
       limit: 100,
     }))
@@ -581,8 +556,6 @@ describe('InstalledResources', () => {
     )
 
     expect(await screen.findByText('Name Match')).toBeInTheDocument()
-    expect(screen.getByText('Needle Display')).toBeInTheDocument()
-    expect(screen.getByText('Description Match')).toBeInTheDocument()
     expect(screen.queryByText('Unrelated Skill')).not.toBeInTheDocument()
     expect(screen.getAllByTestId('resource-listing-card-101')).toHaveLength(1)
     expect(mockedListMyInstalls).not.toHaveBeenCalled()
@@ -602,23 +575,21 @@ describe('InstalledResources', () => {
     fireEvent.click(detailButton)
     expect(screen.getByTestId('resource-detail-dialog')).toBeInTheDocument()
 
-    for (const keyword of ['EXAMPLE AUTHOR', 'Review Code']) {
-      rerender(
-        <InstalledResources
-          resourceType="skill"
-          keyword={keyword}
-          groupNamespaces={['engineering', 'product']}
-        />
-      )
-      expect(await screen.findByTestId('view-shared-skill-34-button')).toBeVisible()
-      expect(screen.queryByTestId('view-shared-skill-31-button')).not.toBeInTheDocument()
-      expect(mockedListGroupInstallsBatch).toHaveBeenLastCalledWith(['engineering', 'product'], {
-        resourceType: 'skill',
-        keyword: keyword.toLowerCase(),
-        page: 1,
-        limit: 100,
-      })
-    }
+    rerender(
+      <InstalledResources
+        resourceType="skill"
+        keyword="UNREL"
+        groupNamespaces={['engineering', 'product']}
+      />
+    )
+    expect(await screen.findByTestId('view-shared-skill-34-button')).toBeVisible()
+    expect(screen.queryByTestId('view-shared-skill-31-button')).not.toBeInTheDocument()
+    expect(mockedListGroupInstallsBatch).toHaveBeenLastCalledWith(['engineering', 'product'], {
+      resourceType: 'skill',
+      keyword: 'unrel',
+      page: 1,
+      limit: 100,
+    })
   })
 
   it('updates each shared-skill switch without a new request during a pending refresh', async () => {
@@ -832,13 +803,15 @@ describe('InstalledResources', () => {
             completeUpdate = () => resolve({})
           })
       )
+      let completeStalePage: () => void = () => undefined
       mockedListMyInstalls
-        .mockResolvedValueOnce({
-          items: action === 'git' ? [install] : [],
-          total: action === 'git' ? 1 : 0,
-          page: 1,
-          limit: 100,
-        })
+        .mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              completeStalePage = () =>
+                resolve({ items: [install], total: 101, page: 1, limit: 100 })
+            })
+        )
         .mockResolvedValueOnce({
           items: [{ ...install, listing: { ...install.listing!, display_name: 'Updated skill' } }],
           total: 1,
@@ -858,7 +831,9 @@ describe('InstalledResources', () => {
       await waitFor(() => expect(mockedListMyInstalls).toHaveBeenCalledTimes(1))
       await act(async () => completeUpdate())
       expect(await screen.findByText('Updated skill')).toBeVisible()
+      await act(async () => completeStalePage())
       expect(mockedListMyInstalls).toHaveBeenCalledTimes(2)
+      expect(screen.getByText('Updated skill')).toBeVisible()
     }
   )
 

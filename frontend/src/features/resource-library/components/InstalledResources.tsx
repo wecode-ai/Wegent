@@ -172,14 +172,15 @@ function buildConfigurableSkill(install: InstalledResource, binding?: SkillBindi
 }
 
 async function loadAllInstallPages(
-  loadPage: (page: number) => Promise<{ items: ResourceLibraryInstall[]; total: number }>
+  loadPage: (page: number) => Promise<{ items: ResourceLibraryInstall[]; total: number }>,
+  isCurrent: () => boolean
 ): Promise<ResourceLibraryInstall[]> {
   const installs: ResourceLibraryInstall[] = []
   let page = 1
 
   while (true) {
     const response = await loadPage(page)
-    if (response.items.length === 0) break
+    if (!isCurrent() || response.items.length === 0) break
 
     installs.push(...response.items)
     if (installs.length >= response.total) break
@@ -359,6 +360,7 @@ function InstalledResourceList({
 
   const loadInstalls = useCallback(async () => {
     const requestGeneration = ++requestGenerationRef.current
+    const isCurrent = () => requestGeneration === requestGenerationRef.current
     const requestDefaultChanges = { scope, skills: new Map<number, boolean>() }
     pendingDefaultChanges.current = requestDefaultChanges
     setIsLoading(true)
@@ -379,27 +381,31 @@ function InstalledResourceList({
                   limit: INSTALLS_PAGE_LIMIT,
                   ...(groupKeyword ? { keyword: groupKeyword } : {}),
                 })
-              : loadAllInstallPages(page =>
-                  resourceLibraryApi.listGroupInstallsBatch(selectedGroupNamespaces, {
-                    resourceType,
-                    page,
-                    limit: INSTALLS_PAGE_LIMIT,
-                  })
+              : loadAllInstallPages(
+                  page =>
+                    resourceLibraryApi.listGroupInstallsBatch(selectedGroupNamespaces, {
+                      resourceType,
+                      page,
+                      limit: INSTALLS_PAGE_LIMIT,
+                    }),
+                  isCurrent
                 )
             : []
-          : loadAllInstallPages(page =>
-              resourceLibraryApi.listMyInstalls({
-                resourceType,
-                page,
-                limit: INSTALLS_PAGE_LIMIT,
-              })
+          : loadAllInstallPages(
+              page =>
+                resourceLibraryApi.listMyInstalls({
+                  resourceType,
+                  page,
+                  limit: INSTALLS_PAGE_LIMIT,
+                }),
+              isCurrent
             ),
         !isGroupMode && resourceType === 'skill'
           ? fetchMyDefaultSkillBindings()
           : Promise.resolve([]),
       ])
 
-      if (requestGeneration === requestGenerationRef.current) {
+      if (isCurrent()) {
         const items = Array.isArray(results) ? results : results.items
         if (!Array.isArray(results)) {
           const lastPage = Math.max(1, Math.ceil(results.total / INSTALLS_PAGE_LIMIT))
@@ -417,11 +423,11 @@ function InstalledResourceList({
         if (!isGroupMode) setSkillBindings(bindings)
       }
     } catch {
-      if (requestGeneration === requestGenerationRef.current) {
+      if (isCurrent()) {
         setHasError(true)
       }
     } finally {
-      if (requestGeneration === requestGenerationRef.current) {
+      if (isCurrent()) {
         pendingDefaultChanges.current = null
         setIsLoading(false)
       }

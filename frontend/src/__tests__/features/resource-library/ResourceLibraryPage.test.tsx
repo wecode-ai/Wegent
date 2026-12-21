@@ -288,6 +288,7 @@ jest.mock('@/hooks/useTranslation', () => ({
         'search.placeholder': '搜索资源',
         'search.agent_placeholder': '搜索智能体或描述',
         'search.skill_placeholder': '搜索技能',
+        'search.team_skill_placeholder': '按技能名称前缀搜索',
         'search.model_placeholder': '搜索模型名称',
         'search.shell_placeholder': '搜索执行器名称',
         'search.retriever_placeholder': '搜索检索器名称',
@@ -903,6 +904,10 @@ describe('ResourceLibraryPage', () => {
     mockSearchParams = new URLSearchParams('tab=mine&type=skill&source=group')
     render(<ResourceLibraryPage />)
 
+    expect(screen.getByTestId('resource-library-header-search-input')).toHaveAttribute(
+      'placeholder',
+      '按技能名称前缀搜索'
+    )
     expect(screen.getByTestId('resource-library-team-select')).toHaveTextContent('全部团队')
     expect(screen.getByTestId('resource-library-team-select')).toHaveClass('h-11')
     expect(screen.getByTestId('resource-library-team-select')).not.toHaveClass('lg:h-10')

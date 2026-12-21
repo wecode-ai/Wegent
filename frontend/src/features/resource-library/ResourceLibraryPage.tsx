@@ -751,7 +751,9 @@ function ResourceLibraryContent() {
   const pageTitle = isMineView ? t('mine.title') : t('title')
   const pageDescription = isMineView ? t('mine.description') : t('description')
   const headerSearchPlaceholderKey = isMineView
-    ? getResourceSearchPlaceholderKey(managedResourceType)
+    ? showsTeamSkills
+      ? 'search.team_skill_placeholder'
+      : getResourceSearchPlaceholderKey(managedResourceType)
     : resourceType === 'agent' || resourceType === 'skill'
       ? getResourceSearchPlaceholderKey(resourceType)
       : 'search.placeholder'
