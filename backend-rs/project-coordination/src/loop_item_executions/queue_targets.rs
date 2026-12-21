@@ -8,7 +8,9 @@ use super::{
     runner_annotation::{
         IssueMeta, RunnerContext, device_grants, legacy_project_environment_ids, route_id,
     },
-    runner_eligibility::eligible_runner,
+    runner_eligibility::{
+        IssueBinding, IssueSource, RunnerPredicate, check_execution, issue_binding, session_matches,
+    },
 };
 use crate::{
     RunnerCloudModels,
@@ -17,7 +19,7 @@ use crate::{
     loop_tasks::loop_repository::EXECUTION_COLUMNS,
 };
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
-use chrono::{NaiveDateTime, Utc};
+use chrono::NaiveDateTime;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use wegent_python_compat::{py_set_order::SetOrder, py_str_set_order::PyStrSetOrder};
@@ -106,20 +108,6 @@ pub(crate) async fn project_devices(
     Ok(ids)
 }
 
-fn readable_workspaces_sql(user: i32) -> String {
-    format!(
-        "SELECT kinds.id FROM kinds LEFT OUTER JOIN (SELECT resource_members.resource_id AS \
-         resource_id, CASE resource_members.`role` WHEN 'Owner' THEN 'Maintainer' WHEN \
-         'Reporter' THEN 'Viewer' ELSE resource_members.`role` END AS `role` FROM \
-         resource_members WHERE resource_members.resource_type = 'Workspace' AND \
-         resource_members.entity_type = 'user' AND resource_members.entity_id = '{user}' AND \
-         resource_members.status = 'approved' AND resource_members.`role` IN ('Owner', \
-         'Maintainer', 'Developer', 'Viewer', 'Reporter')) AS anon_1 ON anon_1.resource_id = \
-         kinds.id WHERE kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true AND \
-         (kinds.user_id = {user} OR anon_1.resource_id IS NOT NULL)"
-    )
-}
-
 /// A fixed device outside the project's consent set may still be visible via
 /// the user's own devices or a readable workspace. Never expose other names.
 pub(crate) async fn visible_environment(
@@ -127,7 +115,7 @@ pub(crate) async fn visible_environment(
     user: i32,
     id: i64,
 ) -> MysqlResult<bool> {
-    let workspaces = readable_workspaces_sql(user);
+    let workspaces = wegent_access::workspace_visibility::readable_workspace_ids_sql(user);
     let row: Option<(i64,)> = mysql
         .fetch_optional(
             format!(
@@ -143,17 +131,29 @@ pub(crate) async fn visible_environment(
     Ok(row.is_some())
 }
 
-async fn visible(mysql: &impl Mysql, execution: &QueueExecution) -> MysqlResult<Vec<i64>> {
-    // Discovery only nominates a candidate. eligible_runner revalidates
-    // authorizations for the exact agent, device and model before delivery.
-    let policy = &execution.selection["runner_routing"]["execution_policy"];
-    if policy["mode"] == "fixed" {
-        return Ok(super::runner_annotation::integer(&policy["environment_id"])
-            .filter(|id| *id > 0)
-            .into_iter()
-            .collect());
-    }
-    let user = execution.assigner_user_id;
+type Visibility = HashMap<(i32, String), Vec<i64>>;
+
+async fn visible<'a>(
+    mysql: &impl Mysql,
+    cache: &'a mut Visibility,
+    key: &(i32, String),
+) -> MysqlResult<&'a [i64]> {
+    let entry = match cache.entry(key.clone()) {
+        std::collections::hash_map::Entry::Occupied(entry) => return Ok(entry.into_mut()),
+        std::collections::hash_map::Entry::Vacant(entry) => entry,
+    };
+    let (user, project) = key;
+    let user = *user;
+    let ids = visible_environment_ids(mysql, user, project.parse().ok()).await?;
+    Ok(entry.insert(ids.order()))
+}
+
+/// Personal devices and readable workspace grants, plus project grants when present.
+pub(crate) async fn visible_environment_ids(
+    mysql: &impl Mysql,
+    user: i32,
+    project: Option<i64>,
+) -> MysqlResult<SetOrder> {
     #[derive(FromMysqlRow)]
     struct DeviceId {
         #[mysql(rename = "kinds_id")]
@@ -166,7 +166,12 @@ async fn visible(mysql: &impl Mysql, execution: &QueueExecution) -> MysqlResult<
          'default' AND kinds.kind = 'Device' AND kinds.is_active = true"
         ), (),
     ).await?;
-    let workspaces: Vec<(i64,)> = mysql.fetch_all(readable_workspaces_sql(user), ()).await?;
+    let workspaces: Vec<(i64,)> = mysql
+        .fetch_all(
+            wegent_access::workspace_visibility::readable_workspace_ids_sql(user),
+            (),
+        )
+        .await?;
     let mut workspace_ids = SetOrder::new();
     for (id,) in workspaces {
         workspace_ids.add(id)
@@ -175,11 +180,11 @@ async fn visible(mysql: &impl Mysql, execution: &QueueExecution) -> MysqlResult<
     for id in workspace_ids.order() {
         shared.update(&device_grants(mysql, "workspace", &id.to_string()).await?);
     }
-    if let Ok(id) = execution.cloud_project_id.parse::<i64>() {
+    if let Some(id) = project {
         shared.update(&project_devices(mysql, id, None).await?);
     }
     let owned: SetOrder = owned.into_iter().map(|d| d.id).collect();
-    Ok(owned.union(&shared).order())
+    Ok(owned.union(&shared))
 }
 
 fn id_filter(ids: &[i64]) -> String {
@@ -297,28 +302,63 @@ fn add_device(targets: &mut Targets, d: &KindRow) {
     }
 }
 
+/// Full execution projection used by background dispatch and recovery scans.
+pub fn execution_columns() -> String {
+    format!(
+        "{EXECUTION_COLUMNS}, loop_item_executions.dispatch_device_id AS loop_item_executions_dispatch_device_id, \
+        loop_item_executions.next_dispatch_at AS loop_item_executions_next_dispatch_at"
+    )
+}
+
+fn offered_runner_ids(execution: &QueueExecution) -> Option<Vec<i64>> {
+    let route = &execution.selection["runner_routing"];
+    route.get("project_device_offer")?;
+    Some(
+        route["execution_policy"]["environment_id"]
+            .as_str()
+            .filter(|v| v.len() <= 19 && v.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|id| *id > 0)
+            .into_iter()
+            .collect(),
+    )
+}
+
 async fn routed(
     mysql: &impl Mysql,
     redis: Option<&brz_redis::RedisService>,
     cloud: &dyn RunnerCloudModels,
+    authority: &dyn super::SweepAuthority,
     targets: &mut Targets,
 ) -> MysqlResult<()> {
     let rows: Vec<ExecutionRow> = mysql
         .fetch_all(
-        format!(
-            "SELECT {EXECUTION_COLUMNS} FROM loop_item_executions WHERE loop_item_executions.status \
-         = 'queued' AND loop_item_executions.execution_device_id = '' AND {ROUTED} = 1"
-        ), (),
-    ).await?;
+            format!(
+                "SELECT {} FROM loop_item_executions WHERE loop_item_executions.status \
+         = 'queued' AND loop_item_executions.execution_device_id = '' AND {ROUTED} = 1",
+                execution_columns()
+            ),
+            (),
+        )
+        .await?;
+    let mut visibility = HashMap::new();
     let mut queued = Vec::with_capacity(rows.len());
     let mut all = SetOrder::new();
     for row in rows {
         let execution = QueueExecution::from_row(&row);
-        let ids = visible(mysql, &execution).await?;
-        for &id in &ids {
-            all.add(id)
+        let offered = offered_runner_ids(&execution);
+        let key = (
+            execution.assigner_user_id,
+            execution.cloud_project_id.clone(),
+        );
+        let ids = match &offered {
+            Some(ids) => ids.as_slice(),
+            None => visible(mysql, &mut visibility, &key).await?,
+        };
+        for &id in ids {
+            all.add(id);
         }
-        queued.push((execution, ids));
+        queued.push((execution, (key, offered)));
     }
     let rows: Vec<KindRow> = mysql
         .fetch_all(
@@ -336,28 +376,66 @@ async fn routed(
         queued.iter().map(|(execution, _)| execution),
     )
     .await?;
-    for (execution, ids) in queued {
+    // Only routed targets deduplicate against each other. Bound and unbound
+    // targets are merged after all routing decisions.
+    let mut routed_targets = Targets::new();
+    let mut bindings = HashMap::new();
+    for (execution, (key, offered)) in queued {
+        let ids = offered.as_ref().unwrap_or_else(|| &visibility[&key]);
+        let mut predicate = RunnerPredicate::default();
+        let mut checked = false;
         for id in ids {
-            if let Some(d) = devices.get(&id)
-                && (d.namespace == "default"
-                    || execution.selection["runner_routing"]
-                        .get("project_device_offer")
-                        .is_some())
-                && !route_id(d).is_empty()
-                && eligible_runner(
+            let Some(d) = devices.get(id) else {
+                continue;
+            };
+            let target = (d.user_id, route_id(d));
+            if target.1.is_empty() || routed_targets.contains(&target) {
+                continue;
+            }
+            if !checked {
+                if check_execution(
                     mysql,
                     redis,
-                    cloud,
                     &execution,
-                    d,
-                    RunnerContext::Discovery(&offers),
+                    IssueSource::Sweep(authority),
+                    None,
+                    None,
+                    false,
                 )
                 .await?
+                .is_some()
+                {
+                    break;
+                }
+                let issue = &execution.loop_item_id;
+                if let std::collections::hash_map::Entry::Vacant(entry) =
+                    bindings.entry(issue.clone())
+                {
+                    entry.insert(issue_binding(mysql, issue, None).await?);
+                }
+                checked = true;
+            }
+            let bound = &bindings[&execution.loop_item_id];
+            if *bound == IssueBinding::Unavailable {
+                break;
+            }
+            if session_matches(mysql, &execution, d.id).await?
+                && predicate
+                    .matches(
+                        mysql,
+                        cloud,
+                        &execution,
+                        d,
+                        bound,
+                        RunnerContext::Discovery(&offers),
+                    )
+                    .await?
             {
-                add_device(targets, d);
+                routed_targets.insert(target);
             }
         }
     }
+    targets.extend(routed_targets);
     Ok(())
 }
 
@@ -390,10 +468,21 @@ fn cleanup_target(row: Cleanup, now: NaiveDateTime) -> Option<(i64, String)> {
     (!id.is_empty()).then_some((user, id))
 }
 
-pub async fn discover(
+/// Select devices for queued executions before evaluating due cleanup work.
+pub async fn execution_targets(
     mysql: &impl Mysql,
     redis: Option<&brz_redis::RedisService>,
     cloud: &dyn RunnerCloudModels,
+    authority: &dyn super::SweepAuthority,
+) -> MysqlResult<Targets> {
+    discover_on(mysql, redis, cloud, authority).await
+}
+
+async fn discover_on(
+    mysql: &impl Mysql,
+    redis: Option<&brz_redis::RedisService>,
+    cloud: &dyn RunnerCloudModels,
+    authority: &dyn super::SweepAuthority,
 ) -> MysqlResult<Targets> {
     let bound: Vec<(Option<i64>, Option<String>)> = mysql
         .fetch_all(
@@ -412,8 +501,17 @@ pub async fn discover(
         .filter(|(u, d)| *u != 0 && !d.is_empty())
         .collect();
     unbound(mysql, &mut targets).await?;
-    routed(mysql, redis, cloud, &mut targets).await?;
-    let now = Utc::now().naive_utc();
+    routed(mysql, redis, cloud, authority, &mut targets).await?;
+    Ok(targets)
+}
+
+/// Include due cleanup intents using the same clock as the persisted deadlines.
+/// The caller samples it after execution discovery and just before this read.
+pub async fn append_due_cleanup(
+    mysql: &impl Mysql,
+    targets: &mut Targets,
+    now: NaiveDateTime,
+) -> MysqlResult<()> {
     let cleanup: Vec<Cleanup> = mysql
         .fetch_all(
         format!(
@@ -426,22 +524,22 @@ pub async fn discover(
             .into_iter()
             .filter_map(|row| cleanup_target(row, now)),
     );
-    Ok(targets)
+    Ok(())
 }
 const QUEUED: &str = "loop_item_executions.status = 'queued' AND loop_item_executions.execution_environment IN ('local', 'cloud')";
 pub const PENDING: &str = "coalesce(lower(json_type(JSON_EXTRACT(JSON_EXTRACT(CASE WHEN \
          (json_valid(loop_item_executions.execution_payload) = 1) THEN \
-         loop_item_executions.execution_payload ELSE '{}' END, '$.\"runtime_selection\"'), \
-         '$.\"assignment_request\"'))) = 'object', 0)";
+         loop_item_executions.execution_payload ELSE '{}' END, '$.\\\"runtime_selection\\\"'), \
+         '$.\\\"assignment_request\\\"'))) = 'object', 0)";
 const ROUTED: &str = "coalesce(lower(json_type(CASE WHEN (lower(json_type(JSON_EXTRACT(CASE WHEN \
          (json_valid(loop_item_executions.execution_payload) = 1) THEN \
-         loop_item_executions.execution_payload ELSE '{}' END, '$.\"runtime_selection\"'))) = \
+         loop_item_executions.execution_payload ELSE '{}' END, '$.\\\"runtime_selection\\\"'))) = \
          'object') THEN JSON_EXTRACT(JSON_EXTRACT(CASE WHEN \
          (json_valid(loop_item_executions.execution_payload) = 1) THEN \
-         loop_item_executions.execution_payload ELSE '{}' END, '$.\"runtime_selection\"'), \
-         '$.\"runner_routing\"') ELSE JSON_EXTRACT(CASE WHEN \
+         loop_item_executions.execution_payload ELSE '{}' END, '$.\\\"runtime_selection\\\"'), \
+         '$.\\\"runner_routing\\\"') ELSE JSON_EXTRACT(CASE WHEN \
          (json_valid(loop_item_executions.execution_payload) = 1) THEN \
-         loop_item_executions.execution_payload ELSE '{}' END, '$.\"runner_routing\"') END)) = \
+         loop_item_executions.execution_payload ELSE '{}' END, '$.\\\"runner_routing\\\"') END)) = \
          'object', 0)";
 
 pub(crate) struct DenialEvidence {
@@ -467,6 +565,7 @@ pub(crate) async fn log_denial(
         status: String,
         #[mysql(rename = "resource_members_role")]
         role: String,
+        #[mysql(rename = "resource_members_entity_type")]
         entity_type: String,
     }
     let workspace = project(mysql, project_id).await?.and_then(|p| p.workspace);
@@ -479,8 +578,10 @@ pub(crate) async fn log_denial(
         ),
         None => scope,
     };
+    let columns = "resource_members.resource_id AS resource_members_resource_id, resource_members.status AS resource_members_status, \
+         resource_members.`role` AS resource_members_role, resource_members.entity_type AS resource_members_entity_type";
     let sql = format!(
-        "SELECT resource_members.resource_id AS resource_members_resource_id, resource_members.status AS resource_members_status, resource_members.`role` AS resource_members_role, resource_members.entity_type FROM resource_members \
+        "SELECT {columns} FROM resource_members \
          WHERE resource_members.resource_type = 'Device' AND {scopes} ORDER BY resource_members.id"
     );
     let grants: Vec<Grant> = mysql.fetch_all(sql, ()).await?;
@@ -562,6 +663,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn visibility_is_shared_only_within_one_scan_user_and_project() {
+        use crate::sql_test_support::KindQueryCapture;
+        let mysql = KindQueryCapture::default();
+        let mut cache = Visibility::new();
+        for (user, project, misses) in [(1, "5", 1), (1, "5", 1), (1, "6", 2), (2, "5", 3)] {
+            visible(&mysql, &mut cache, &(user, project.to_owned()))
+                .await
+                .unwrap();
+            assert_eq!(mysql.queries().len(), misses * 4);
+        }
+        visible(&mysql, &mut Visibility::new(), &(1, "5".to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(mysql.queries().len(), 16);
+    }
+
+    #[test]
+    fn execution_json_paths_escape_the_key_quotes_in_text_queries() {
+        for filter in [PENDING, ROUTED] {
+            assert!(filter.contains(r#"'$.\"runtime_selection\"'"#));
+        }
+        assert!(PENDING.contains(r#"'$.\"assignment_request\"'"#));
+        assert_eq!(ROUTED.matches(r#"'$.\"runner_routing\"'"#).count(), 2);
+    }
+
+    #[tokio::test]
     async fn no_unbound_executions_skips_the_grant_lookup() {
         use crate::sql_test_support::KindQueryCapture;
         let mysql = KindQueryCapture::default();
@@ -596,7 +723,7 @@ mod tests {
         };
         for count in [1, 400] {
             let mysql = KindQueryCapture::default();
-            assert_eq!(visible(&mysql, &execution).await.unwrap(), vec![82]);
+            assert_eq!(offered_runner_ids(&execution).unwrap(), vec![82]);
             assert!(mysql.queries().is_empty());
             let offers = DiscoveryOffers::load(&mut &mysql, std::iter::repeat_n(&execution, count))
                 .await
@@ -619,5 +746,14 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(mysql.queries().len(), 1);
+    }
+
+    #[test]
+    fn owned_workspaces_are_excluded_from_the_membership_branch() {
+        let sql = wegent_access::workspace_visibility::readable_workspace_ids_sql(42);
+        let (owned, joined) = sql.split_once(" UNION ALL ").unwrap();
+        assert!(owned.ends_with("kinds.user_id = 42"));
+        assert!(joined.contains("resource_members.entity_id = '42'"));
+        assert!(joined.contains("kinds.user_id != 42"));
     }
 }

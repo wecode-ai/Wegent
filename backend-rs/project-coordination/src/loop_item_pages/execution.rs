@@ -108,10 +108,11 @@ impl ExecutionRow {
         mysql: &mut impl MysqlQuery,
         item_id: &str,
     ) -> Result<Option<Self>, brz_mysql::MysqlError> {
+        let columns = { EXECUTION_COLUMNS.to_owned() };
         mysql
             .fetch_optional(
                 &format!(
-                    "SELECT {EXECUTION_COLUMNS} \nFROM loop_item_executions \n\
+                    "SELECT {columns} \nFROM loop_item_executions \n\
                      WHERE loop_item_executions.loop_item_id = {} \
                      ORDER BY loop_item_executions.id DESC \n LIMIT 1",
                     wegent_backend_persistence::sql_support::quote_sql_literal(item_id)

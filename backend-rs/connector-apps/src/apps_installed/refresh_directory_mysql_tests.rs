@@ -15,18 +15,20 @@ async fn stale_binding_blocks_use_of_unexpired_grant_in_all_catalog_modes() {
         let mysql = mysql.clone();
         async move {
             seed_current_grant(&mysql).await;
-            let mut app = oauth_app_at("http://127.0.0.1:1");
-            app.id = 2;
-            app.tool_loading_mode = "lazy".into();
+            async fn catalog_app(mysql: &MysqlService) -> ConnectorApp {
+                let row = db::find_connector_app_by_slug(mysql, SLUG).await.unwrap().unwrap();
+                service::row_to_app(&row)
+            }
             mysql.execute(
                 "INSERT INTO kinds (id, user_id, kind, name, namespace, json, created_at, updated_at) \
                  VALUES (2, 0, 'ConnectorApp', ?, 'system', \
-                 JSON_OBJECT('spec', JSON_OBJECT('authType', 'oauth2', 'oauthClientEpoch', 'old', 'mcpUrl', ?)), NOW(), NOW()), \
+                 JSON_OBJECT('spec', JSON_OBJECT('authType', 'oauth2', 'oauthClientEpoch', 'old', 'toolLoadingMode', 'lazy', 'mcpUrl', ?)), NOW(), NOW()), \
                  (9002, 0, 'ConnectorOAuthRegistration', 'dcr', 'system', \
                  JSON_OBJECT('spec', JSON_OBJECT('appId', 2, 'epoch', 'old')), NOW(), NOW())",
-                (SLUG, app.mcp_url.as_str()),
+                (SLUG, "http://127.0.0.1:1"),
             ).await.unwrap();
-            let apps = [app];
+            let apps = [catalog_app(&mysql).await];
+            assert_eq!(apps[0].oauth_epoch, "old");
             let before = service::installed_apps(&mysql, &apps, &user(), true)
                 .await
                 .unwrap();
@@ -46,6 +48,8 @@ async fn stale_binding_blocks_use_of_unexpired_grant_in_all_catalog_modes() {
                 "UPDATE kinds SET json = JSON_SET(json, '$.spec.oauthClientEpoch', 'new') WHERE id = 2",
                 (),
             ).await.unwrap();
+            let apps = [catalog_app(&mysql).await];
+            assert_eq!(apps[0].oauth_epoch, "new");
             for compact in [false, true] {
                 let after = service::installed_apps(&mysql, &apps, &user(), compact)
                     .await
@@ -89,8 +93,7 @@ async fn stale_binding_blocks_use_of_unexpired_grant_in_all_catalog_modes() {
                 service::session_headers(&mysql, &apps[0], &user()).await,
                 Err(service::SessionError::AuthorizationRequired)
             ));
-            let mut current_app = apps[0].clone();
-            current_app.mcp_url = replacement.into();
+            let current_app = catalog_app(&mysql).await;
             assert!(service::session_headers(&mysql, &current_app, &user()).await.is_ok());
         }
     })

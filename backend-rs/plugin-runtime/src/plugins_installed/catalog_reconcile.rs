@@ -556,6 +556,72 @@ where
             mysql.fetch_all(statement, arguments).await?
         }
     };
+    repair_rows(mysql, redis, resolvers, user_id, rows).await
+}
+
+/// An installation scopes catalog repair to its URL identity. Never try to
+/// repair an unrelated installation merely because it precedes this one.
+pub(super) async fn reconcile_for_install<Q, R>(
+    mysql: &mut Q,
+    redis: Option<&R>,
+    resolvers: &EntityResolvers<R>,
+    user_id: i64,
+    plugin_id: i64,
+) -> MysqlResult<CatalogChanges>
+where
+    Q: MysqlQuery + crate::permissions::EntityQuery,
+    R: brz_redis::Redis,
+{
+    let sql = sql(LIST_INSTALLED_QUERY, KIND_COLUMNS).replacen('?', &user_id.to_string(), 1);
+    let rows: Vec<InstalledKindRow> = mysql.fetch_all(sql, ()).await?;
+    if rows.is_empty() {
+        return Ok(CatalogChanges::default());
+    }
+    let Some(target) = get_plugin(&[], mysql, plugin_id).await? else {
+        return Ok(CatalogChanges::default());
+    };
+    let mut candidates = Vec::new();
+    for row in rows {
+        let json = row.json.0.to_value();
+        if !candidate_for(&json, &target) {
+            continue;
+        }
+        let key = source_str(&json, "pluginKey");
+        let market = source_str(&json, "marketplace");
+        let request = PluginMatch {
+            user_id,
+            plugin_key: key.trim(),
+            plugin_id: json.pointer("/spec/pluginId").and_then(as_int),
+            marketplace: &market,
+        };
+        if matching_published_plugin(None, Some(&target), mysql, redis, resolvers, &request)
+            .await?
+            .is_some_and(|matched| matched.id == plugin_id)
+        {
+            candidates.push(row);
+        }
+    }
+    repair_rows(mysql, redis, resolvers, user_id, candidates).await
+}
+
+fn candidate_for(json: &Value, target: &PluginRow) -> bool {
+    let key = source_str(json, "pluginKey").trim().to_lowercase();
+    source_type(json) == Some("marketplace")
+        && source_str(json, "providerKey") != "wegent-marketplace"
+        && (key == target.name.to_lowercase() || key == target.slug.to_lowercase())
+}
+
+async fn repair_rows<Q, R>(
+    mysql: &mut Q,
+    redis: Option<&R>,
+    resolvers: &EntityResolvers<R>,
+    user_id: i64,
+    rows: Vec<InstalledKindRow>,
+) -> MysqlResult<CatalogChanges>
+where
+    Q: MysqlQuery + crate::permissions::EntityQuery,
+    R: brz_redis::Redis,
+{
     if rows.is_empty() {
         return Ok(CatalogChanges::default());
     }
@@ -838,6 +904,18 @@ mod tests {
     }
 
     /// A `PluginRow` with the fields the identity-map logic reads.
+    #[test]
+    fn installation_repair_filters_before_loading_unrelated_catalog_ids() {
+        let target = plugin_row(7);
+        let mut doc = serde_json::json!({"spec":{"pluginId":42,"source":{
+            "type":"marketplace","pluginKey":"other"}}});
+        assert!(!candidate_for(&doc, &target));
+        doc["spec"]["source"]["pluginKey"] = serde_json::json!(" SLUG ");
+        assert!(candidate_for(&doc, &target));
+        doc["spec"]["source"]["providerKey"] = serde_json::json!("wegent-marketplace");
+        assert!(!candidate_for(&doc, &target));
+    }
+
     fn plugin_row(id: i64) -> PluginRow {
         PluginRow {
             id,

@@ -513,3 +513,4 @@ mod tests {
         assert_eq!(rendered["items"][0]["name_zh"], "产品与设计");
     }
 }
+mod update;

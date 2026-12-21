@@ -60,11 +60,15 @@ const API_KEY_COLUMNS: &str = "api_keys.id AS api_keys_id, \
 /// sibling endpoints that will reuse this lookup.
 #[derive(Debug, FromMysqlRow)]
 pub struct UserRow {
+    #[mysql(rename = "users_id")]
     pub id: i64,
     #[allow(dead_code)]
+    #[mysql(rename = "users_user_name")]
     pub user_name: String,
+    #[mysql(rename = "users_is_active")]
     pub is_active: bool,
     #[allow(dead_code)]
+    #[mysql(rename = "users_role")]
     pub role: String,
 }
 
@@ -361,10 +365,7 @@ where
     Q: MysqlQuery,
 {
     query
-        .fetch_optional(
-            "SELECT id, user_name, is_active, `role` FROM users WHERE user_name = ? LIMIT 1",
-            (user_name,),
-        )
+        .fetch_optional(crate::auth::user_by_name_text_query(user_name), ())
         .await
 }
 

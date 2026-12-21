@@ -531,6 +531,7 @@ pub(super) fn fixture_plugin_state(
     redis: &brz_redis::RedisService,
 ) -> PluginState {
     PluginState {
+        devices: None,
         mysql: mysql.clone(),
         redis: Some(redis.clone()),
         auth: crate::config::AuthConfig {

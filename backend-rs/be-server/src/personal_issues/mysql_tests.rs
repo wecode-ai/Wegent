@@ -226,6 +226,7 @@ async fn assert_comment_timestamp(
 async fn verify_assignment_auth(state: &std::sync::Arc<AppState>) -> anyhow::Result<()> {
     let routes = brz_http_server::handlers!(
         state = state.clone(),
+        mysql = state.mysql.clone(),
         attachment_http = state.attachment_http.clone()
     )?;
     let server = crate::http_server::Server::bind_with_authenticator(

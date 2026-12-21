@@ -319,11 +319,14 @@ fn add_change_request_badges(metadata: &mut Value, content: &str) {
 }
 
 pub fn update_change_request_source(metadata: &mut Value, source: &str, content: &str) {
-    let regex = regex::Regex::new(r#"https?://[^\s<>\"'`\])}]+"#).expect("static URL pattern");
+    let regex =
+        regex::Regex::new(r#"(?i)https?://[^\s<>\"'`\])}（）【】］》」』”’、。，；：！？]+"#)
+            .expect("static URL pattern");
     let mut urls = std::collections::BTreeSet::new();
     for found in regex.find_iter(content) {
         let raw = found.as_str().trim_end_matches([
-            '.', ',', ';', ':', '!', '?', '。', '，', '；', '：', '！', '？',
+            '.', ',', ';', ':', '!', '?', '。', '，', '；', '：', '！', '？', '、', '）', ']',
+            '】', '］', '〉', '》', '」', '』', '”', '’',
         ]);
         if let Ok(url) = url::Url::parse(raw) {
             if !url.username().is_empty() || url.password().is_some() {
@@ -855,6 +858,20 @@ mod tests {
         assert_eq!(result["nodes"][2]["status"], "blocked");
         assert_eq!(result["nodes"][3]["status"], "blocked");
     }
+    #[test]
+    fn issue_links_end_before_localized_punctuation() {
+        let mut metadata = json!({});
+        update_change_request_source(
+            &mut metadata,
+            "issue",
+            "https://gitlab.example/acme/app/-/merge_requests/3（已合并）HTTPS://github.com/acme/app/pull/7，待审核",
+        );
+        let badges = metadata["badges"].as_array().unwrap();
+        assert_eq!(badges.len(), 2);
+        assert_eq!(badges[0]["label"], "#7");
+        assert_eq!(badges[1]["label"], "!3");
+    }
+
     #[test]
     fn source_badges_preserve_unmanaged_and_other_activities_and_remove_only_their_source() {
         let mut metadata = json!({"badges":[{"id":"legacy","label":"old"}]});

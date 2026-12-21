@@ -217,3 +217,53 @@ async fn source_preservation_capability_comes_from_catalog_ownership() {
     assert!(payloads[2].get("personal_source_owner").is_none());
     assert_eq!(fixture.queries().len(), 1);
 }
+
+#[tokio::test]
+async fn snapshot_retry_reuses_only_its_own_signing_clock() {
+    let mut release = super::super::auto_update::tests::release_row(1, 2);
+    release.status = "ready".into();
+    release.scan_status = "passed".into();
+    let clock = DispatchClock::new();
+    assert!(dispatch_time(None, Some(&clock)).await.unwrap().is_none());
+    assert!(clock.get().is_none());
+    let first = dispatch_time(Some(&release), Some(&clock)).await.unwrap();
+    assert!(first.is_some());
+    assert_eq!(
+        dispatch_time(Some(&release), Some(&clock)).await.unwrap(),
+        first
+    );
+    assert!(dispatch_time(Some(&release), None).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn persisted_replacement_reads_installs_in_source_order_and_rechecks_single_owner() {
+    let fixture = MysqlRows::start_results(|sql| {
+        assert!(sql.contains("kinds.user_id = 7"));
+        assert!(!sql.contains('?'));
+        (installed_row(0, json!({})), vec![])
+    })
+    .await;
+    let mut keys = PackageKeys::default();
+    let mut query = &fixture.mysql;
+    let payload = build_persisted(&mut query, 7, "target", None, &mut keys)
+        .await
+        .unwrap();
+    assert_eq!(
+        payload,
+        json!({"mode":"replace","skills":[],"mcps":[],"plugins":[]})
+    );
+    load_delta_plugins(&mut query, 7, "target", &[42], None, None)
+        .await
+        .unwrap();
+    let reads = fixture.queries();
+    assert_eq!(reads.len(), 4);
+    for (sql, kind) in reads.iter().zip([
+        "InstalledSkill",
+        "InstalledPlugin",
+        "InstalledMCP",
+        "InstalledPlugin",
+    ]) {
+        assert!(sql.contains(&format!("kinds.kind = '{kind}'")));
+    }
+    assert!(reads[3].contains("kinds.id IN (42)"));
+}

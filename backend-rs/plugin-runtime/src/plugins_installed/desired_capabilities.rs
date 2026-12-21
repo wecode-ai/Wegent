@@ -182,6 +182,11 @@ pub(super) async fn build_local_plugins<Q: MysqlQuery>(
     ))
 }
 
+mod legacy;
+pub(crate) use legacy::DispatchClock;
+use legacy::{Issue, dispatch_time};
+pub(super) use legacy::{PackageKeys, build_persisted};
+
 async fn render_plugin_batch<Q: MysqlQuery>(
     query: &mut Q,
     user_id: i64,
@@ -199,13 +204,11 @@ async fn render_plugin_batch<Q: MysqlQuery>(
             .into_iter()
             .map(|row| (row.id, row))
             .collect();
-    let mut plugins: Vec<_> = prepared
-        .into_iter()
-        .map(|payload| {
-            let release = payload.release_id().and_then(|id| releases.get(&id));
-            payload.render(release)
-        })
-        .collect::<Result<_, _>>()?;
+    let mut plugins = Vec::with_capacity(prepared.len());
+    for payload in prepared {
+        let release = payload.release_id().and_then(|id| releases.get(&id));
+        plugins.push(payload.render(release)?);
+    }
     super::personal_source::mark_owned_payloads(query, user_id, &mut plugins).await?;
     Ok(plugins)
 }
@@ -238,7 +241,7 @@ pub(super) async fn restrict_local_plugin<Q: MysqlQuery>(
         return Ok(serde_json::json!({}));
     }
     if row.is_active && is_synced_install(&document) && !hidden.contains(&row.id) {
-        plugins.push(plugin_payload(query, &row, None, true).await?);
+        plugins.push(plugin_payload(query, &row, None, true, None).await?);
     }
     let mut removed = Vec::new();
     if plugins.is_empty() {
@@ -330,36 +333,8 @@ fn python_text(value: &Value) -> String {
     }
 }
 
-/// One `db.query(Kind).filter(user_id, kind, namespace='default')` read.
-async fn installed_kind_rows<Q: MysqlQuery>(
-    query: &mut Q,
-    user_id: i64,
-    kind: &str,
-) -> MysqlResult<Vec<InstalledKindRow>> {
-    let sql = format!(
-        "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.user_id = ? AND kinds.kind = '{kind}' \
-         AND kinds.namespace = 'default'"
-    );
-    query.fetch_all(&sql, (user_id,)).await
-}
-
-/// One `db.query(Kind).filter(user_id, kind, namespace='default', id IN ids)`
-/// read, with SQLAlchemy's empty-list guard.
-async fn installed_kind_rows_for_ids<Q: MysqlQuery>(
-    query: &mut Q,
-    user_id: i64,
-    kind: &str,
-    only_ids: &[i64],
-) -> MysqlResult<Vec<InstalledKindRow>> {
-    let (filter, id_arguments) = crate::sql_support::id_in_clause("kinds.id", only_ids);
-    let sql = format!(
-        "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.user_id = ? AND kinds.kind = '{kind}' \
-         AND kinds.namespace = 'default' AND {filter}"
-    );
-    let mut arguments = vec![crate::sql_support::StatementArg::Int(user_id)];
-    arguments.extend(id_arguments);
-    query.fetch_all(&sql, arguments).await
-}
+mod installed_reads;
+use installed_reads::{installed_kind_rows, installed_kind_rows_for_ids};
 
 /// `db.get(PluginRelease, id)`.
 pub(super) async fn get_release<Q: MysqlQuery>(
@@ -490,7 +465,7 @@ async fn load_installed_plugins<Q: MysqlQuery>(
     binding: Option<&DeviceBinding>,
 ) -> Result<Vec<Value>, BuildError> {
     let rows = installed_kind_rows(query, user_id, "InstalledPlugin").await?;
-    resolve_plugin_payloads(query, user_id, device_id, rows, binding, None).await
+    resolve_plugin_payloads(query, user_id, device_id, rows, binding, None, None).await
 }
 
 /// `_load_installed_plugins(only_ids=...)`: the same desired-plugin payloads
@@ -518,10 +493,11 @@ pub(crate) async fn load_installed_plugins_for_ids_with_devices<Q: MysqlQuery>(
     binding: Option<&DeviceBinding>,
 ) -> Result<Vec<Value>, BuildError> {
     let rows = installed_kind_rows_for_ids(query, user_id, "InstalledPlugin", only_ids).await?;
-    resolve_plugin_payloads(query, user_id, device_id, rows, binding, devices).await
+    resolve_plugin_payloads(query, user_id, device_id, rows, binding, devices, None).await
 }
 
 /// `_device_release_overrides`: preserve an exhausted retry's actual release.
+#[allow(clippy::too_many_arguments)]
 async fn device_release_overrides<Q: MysqlQuery>(
     query: &mut Q,
     user_id: i64,
@@ -530,6 +506,7 @@ async fn device_release_overrides<Q: MysqlQuery>(
     resolve_target: bool,
     binding: Option<&DeviceBinding>,
     devices: Option<&DeviceIdentitySnapshot>,
+    delta: bool,
 ) -> Result<(HashMap<i64, i64>, bool), BuildError> {
     if device_id.is_empty() || installed_rows.is_empty() {
         return Ok((HashMap::new(), false));
@@ -538,11 +515,17 @@ async fn device_release_overrides<Q: MysqlQuery>(
         .iter()
         .map(|installed| installed.id)
         .collect();
-    let (filter, mut arguments) = crate::sql_support::id_in_clause("installed_kind_id", &ids);
-    arguments.push(crate::sql_support::StatementArg::Int(user_id));
-    let rows: Vec<PluginDeviceInstallationRow> = query.fetch_all(
+    let rows: Vec<PluginDeviceInstallationRow> = if delta {
+        let filter = wegent_plugin_store::inline_installed_kind_filter(&ids);
+        query.fetch_all(format!("SELECT {DEVICE_COLUMNS} FROM plugin_device_installations WHERE plugin_device_installations.user_id = {user_id} AND {filter}"),()).await?
+    } else {
+        let (filter, mut arguments) = crate::sql_support::id_in_clause("installed_kind_id", &ids);
+        arguments.push(crate::sql_support::StatementArg::Int(user_id));
+        let rows: Vec<PluginDeviceInstallationRow> = query.fetch_all(
         format!("SELECT {DEVICE_COLUMNS} FROM plugin_device_installations WHERE {filter} AND user_id=?"), arguments
     ).await?;
+        rows
+    };
     if rows.is_empty() {
         if let Some(binding) = binding {
             return Ok((HashMap::new(), binding.is_cloud()));
@@ -570,7 +553,11 @@ async fn device_release_overrides<Q: MysqlQuery>(
                 .map(|row| (user_id, row.device_id.clone()))
                 .chain(std::iter::once((user_id, device_id.to_owned())))
                 .collect();
-            owned_snapshot = DeviceIdentitySnapshot::load_on(query, identities).await?;
+            owned_snapshot = if delta {
+                wegent_plugin_store::plugin_device_snapshot(query, user_id).await?
+            } else {
+                DeviceIdentitySnapshot::load_on(query, identities).await?
+            };
             if let Some(binding) = binding {
                 binding.pin_snapshot(&mut owned_snapshot);
             }
@@ -623,6 +610,7 @@ async fn resolve_plugin_payloads<Q: MysqlQuery>(
     rows: Vec<InstalledKindRow>,
     binding: Option<&DeviceBinding>,
     devices: Option<&DeviceIdentitySnapshot>,
+    delta: Option<Issue<'_>>,
 ) -> Result<Vec<Value>, BuildError> {
     let marked: std::collections::BTreeMap<_, _> = rows
         .iter()
@@ -636,6 +624,7 @@ async fn resolve_plugin_payloads<Q: MysqlQuery>(
         !marked.is_empty(),
         binding,
         devices,
+        delta.is_some(),
     )
     .await?;
     let hidden = super::builtin_cloud::hidden_installations(query, target_is_cloud, marked).await?;
@@ -643,6 +632,24 @@ async fn resolve_plugin_payloads<Q: MysqlQuery>(
         .into_iter()
         .filter(|row| !hidden.contains(&row.id))
         .collect();
+    if let Some(mut dispatch) = delta {
+        let mut plugins = Vec::new();
+        for row in &rows {
+            if row.is_active && is_synced_install(&row.json.0.to_value()) {
+                plugins.push(
+                    plugin_payload(
+                        query,
+                        row,
+                        overrides.get(&row.id).copied(),
+                        false,
+                        Some(&mut dispatch),
+                    )
+                    .await?,
+                );
+            }
+        }
+        return Ok(plugins);
+    }
     let prepared = rows
         .iter()
         .filter_map(|row| {
@@ -665,6 +672,7 @@ async fn plugin_payload<Q: MysqlQuery>(
     installed: &InstalledKindRow,
     release_id_override: Option<i64>,
     local_http: bool,
+    dispatch: Option<&mut Issue<'_>>,
 ) -> Result<Value, BuildError> {
     let json = installed.json.0.to_value();
     let mut payload = plugin_payload::prepare(installed, &json, release_id_override, local_http);
@@ -677,12 +685,23 @@ async fn plugin_payload<Q: MysqlQuery>(
         Some(id) => get_release(query, id).await?,
         None => None,
     };
-    payload.render(release.as_ref())
+    let issued = match dispatch {
+        Some(Issue::Delta(clock)) => dispatch_time(release.as_ref(), *clock).await?,
+        Some(Issue::Full(keys)) => {
+            keys.retain_key(installed.id, release.as_ref());
+            None
+        }
+        None => None,
+    };
+    payload.render_at(release.as_ref(), issued)
 }
 
 /// `plugin_package_storage.presign_download`: a MinIO SigV4 query URL plus the
 /// source's independent UTC expiry read.
-fn presign_download(storage_key: &str) -> Result<(String, String), DependencyFailure> {
+fn presign_download(
+    storage_key: &str,
+    now: chrono::DateTime<Utc>,
+) -> Result<(String, String), DependencyFailure> {
     let config = wegent_storage::plugin_package::plugin_storage_config();
     if config.host().is_empty() || config.access_key.is_empty() || config.secret_key.is_empty() {
         return Err(DependencyFailure(
@@ -691,7 +710,7 @@ fn presign_download(storage_key: &str) -> Result<(String, String), DependencyFai
                 .to_string(),
         ));
     }
-    let now = Utc::now();
+
     let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
     let url = s3_presign::presign(
         config.scheme(),
@@ -896,3 +915,60 @@ mod batch_mysql_tests;
 
 #[cfg(test)]
 mod local_plugin_tests;
+
+/// A delta includes tombstones only for owned, visible installs that no longer have a payload.
+pub(super) async fn load_delta_plugins<Q: MysqlQuery>(
+    query: &mut Q,
+    user: i64,
+    device: &str,
+    ids: &[i64],
+    binding: Option<&DeviceBinding>,
+    dispatch: Option<&DispatchClock>,
+) -> Result<Vec<Value>, BuildError> {
+    let rows = installed_reads::dispatched_kind_rows(query, user, "InstalledPlugin", ids).await?;
+    resolve_plugin_payloads(
+        query,
+        user,
+        device,
+        rows,
+        binding,
+        None,
+        Some(Issue::Delta(dispatch)),
+    )
+    .await
+}
+
+pub(super) async fn build_delta<Q: MysqlQuery>(
+    query: &mut Q,
+    user: i64,
+    device: &str,
+    id: i64,
+    binding: Option<&DeviceBinding>,
+    dispatch: Option<&DispatchClock>,
+) -> Result<Value, BuildError> {
+    let plugins = load_delta_plugins(query, user, device, &[id], binding, dispatch).await?;
+    let rows = installed_kind_rows_for_ids(query, user, "InstalledPlugin", &[id]).await?;
+    let hidden = super::builtin_cloud::hidden_for_target(
+        query,
+        user,
+        device,
+        rows.iter()
+            .filter_map(super::builtin_cloud::marked_row)
+            .collect(),
+        binding,
+        None,
+    )
+    .await?;
+    let mut removed = Vec::new();
+    for row in rows {
+        if !hidden.contains(&row.id) && plugins.iter().all(|p| p["installed_plugin_id"] != row.id) {
+            let document = row.json.0.to_value();
+            let spec = object_or_empty(document.get("spec"));
+            let source = object_or_empty(spec.get("source"));
+            removed.push(serde_json::json!({"installed_plugin_id":row.id,"name":plugin_payload_name(&row,&document,&spec,&source),"marketplace":spec.get("marketplace").or_else(||source.get("marketplace"))}));
+        }
+    }
+    Ok(
+        serde_json::json!({"scope":"plugin_delta","plugins":plugins,"mode":"merge","removed_plugins":removed}),
+    )
+}

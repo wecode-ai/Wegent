@@ -39,7 +39,7 @@ fn next_manager(session: &str, round: &str) -> String {
     format!("collaboration-manager-{}", sha256_hex(&identity))
 }
 
-fn manager_session<'a>(
+pub(crate) fn manager_session<'a>(
     initial: &str,
     task: &str,
     dispatch: &str,

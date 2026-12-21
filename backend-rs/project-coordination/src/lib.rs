@@ -149,8 +149,8 @@ impl ProjectState {
     }
 }
 
-pub struct LoopItemReads<'a> {
-    pub mysql: &'a MysqlService,
+pub struct LoopItemReads<'a, M = MysqlService> {
+    pub mysql: &'a M,
     pub user_reader: &'a dyn UserByIdReader,
 }
 

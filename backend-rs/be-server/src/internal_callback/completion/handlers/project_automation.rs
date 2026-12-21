@@ -18,17 +18,7 @@ pub(crate) async fn handle_project_automation_task_completed<M: Mysql, R: Redis>
     ctx: &Completion<'_, M, R>,
     event: &TaskCompletedEvent<'_>,
 ) {
-    if let Some(app) = ctx.app {
-        match Box::pin(crate::background_jobs::robot::managed::complete(app, event)).await {
-            Ok(true) => return,
-            Ok(false) => {}
-            Err(error) => {
-                tracing::error!(task_id=event.task_id,%error,"managed execution completion failed; queue reconciliation will repair it");
-                return;
-            }
-        }
-    }
-    if let Err(error) = crate::background_jobs::project::completion::complete(
+    if let Err(error) = crate::background_jobs::project::completion::complete_with_event(
         ctx.mysql,
         ctx.redis,
         crate::task_store::TableTemplates {
@@ -39,6 +29,7 @@ pub(crate) async fn handle_project_automation_task_completed<M: Mysql, R: Redis>
         event.user_id,
         event.status,
         None,
+        ctx.app.map(|app| (app, event)),
     )
     .await
     {

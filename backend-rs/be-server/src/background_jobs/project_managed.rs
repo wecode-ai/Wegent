@@ -451,7 +451,8 @@ async fn dispatch_inner(
                 .as_deref()
                 .context("Executor target is unavailable")?;
             if request.is_subscription {
-                let dispatch = crate::executor_binding::dispatch_request(state, request)
+                let issued = chrono::Utc::now().timestamp();
+                let dispatch = crate::executor_binding::dispatch_request_at(state, request, issued)
                     .map_err(anyhow::Error::msg)?;
                 let url = create::executor_client::executor_responses_url(target_url);
                 return crate::responses::dispatch::send_executor(&http, &url, &dispatch)

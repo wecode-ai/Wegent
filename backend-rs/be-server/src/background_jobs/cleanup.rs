@@ -6,11 +6,15 @@ use std::{
     time::Duration,
 };
 
+use crate::sql_support::{StatementArg, render_source_text};
 use anyhow::{Context, Result};
+use brz_collections::BrzHashSet;
 use brz_mysql::{FromMysqlCol, Json, MysqlRow};
 use brz_redis::{Redis, RedisBytes};
 use chrono::{Local, NaiveDateTime};
+use futures_util::TryStreamExt;
 use serde_json::{Value, json};
+use wegent_task_store::task_store_statements::{subtask_column_index, subtask_projection};
 
 use super::{BackgroundJobRegistry, JobContext, with_lock_watchdog};
 use crate::{AppState, task_store_maintenance::MaintenanceScan};
@@ -45,6 +49,14 @@ pub(super) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState
     registry.register(JOB, move |context, _| {
         let state = state.clone();
         async move {
+            if let Ok(Some(saved)) = read_cursor(&state).await {
+                let interval =
+                    i64::try_from(number("TASK_EXECUTOR_CLEANUP_INTERVAL_SECONDS", 600)?)?;
+                let now = Local::now().naive_local();
+                if recently_executed(&saved, now, interval) {
+                    return Ok(json!({"skipped":"recently_executed"}));
+                }
+            }
             Ok(with_lock_watchdog(
                 &state.background_jobs,
                 &context,
@@ -122,13 +134,13 @@ struct Subtask {
 impl Subtask {
     fn read(row: MysqlRow) -> Result<Self> {
         Ok(Self {
-            id: required(&row, "id")?,
-            task_id: required(&row, "task_id")?,
-            status: required(&row, "status")?,
+            id: row.get_at(subtask_column_index("id").unwrap())?,
+            task_id: row.get_at(subtask_column_index("task_id").unwrap())?,
+            status: row.get_at(subtask_column_index("status").unwrap())?,
             namespace: column(&row, "executor_namespace")?.unwrap_or_default(),
             executor: column(&row, "executor_name")?.unwrap_or_default(),
             deleted: column::<bool>(&row, "executor_deleted_at")?.unwrap_or(false),
-            updated: required(&row, "updated_at")?,
+            updated: row.get_at(subtask_column_index("updated_at").unwrap())?,
         })
     }
 
@@ -144,11 +156,7 @@ impl Subtask {
 }
 
 fn column<T: FromMysqlCol>(row: &MysqlRow, name: &str) -> Result<Option<T>> {
-    Ok(row.get::<T>(name)?)
-}
-
-fn required<T: FromMysqlCol>(row: &MysqlRow, name: &str) -> Result<T> {
-    column(row, name)?.with_context(|| format!("missing maintenance subtask field: {name}"))
+    Ok(row.get_at::<Option<T>>(subtask_column_index(name).expect("mapped subtask field"))?)
 }
 
 struct Task {
@@ -175,7 +183,13 @@ impl Task {
         })
     }
 
-    fn eligible(&self, subtask: &Subtask, settings: &Settings, now: NaiveDateTime) -> bool {
+    fn eligible(
+        &self,
+        subtask: &Subtask,
+        settings: &Settings,
+        now: NaiveDateTime,
+        chat_cutoff: NaiveDateTime,
+    ) -> bool {
         let labels = &self.payload["metadata"]["labels"];
         if labels["preserveExecutor"] == "true" {
             return false;
@@ -193,8 +207,7 @@ impl Task {
         {
             return false;
         }
-        labels["type"] == "subscription"
-            || self.updated <= now - chrono::Duration::hours(settings.chat_hours)
+        labels["type"] == "subscription" || self.updated <= chat_cutoff
     }
 }
 
@@ -207,9 +220,39 @@ fn valid_task_payload(value: &Value) -> bool {
             .is_some_and(Value::is_string)
 }
 
-async fn cleanup(state: &AppState, context: &JobContext) -> Result<Value> {
-    let settings = Settings::load()?;
-    let now = Local::now().naive_local();
+async fn cleanup_now() -> Result<NaiveDateTime> {
+    Ok(chrono::DateTime::<Local>::from(std::time::SystemTime::now()).naive_local())
+}
+
+/// Both database scans use one wall-clock sample. Age checks on already
+/// delivered rows use the same instant in their data's clock domain.
+#[derive(Clone, Copy)]
+struct CleanupTimes {
+    database: NaiveDateTime,
+    records: NaiveDateTime,
+}
+
+impl CleanupTimes {
+    async fn sample() -> Result<Self> {
+        let database = Local::now().naive_local();
+        let records = database;
+        Ok(Self { database, records })
+    }
+
+    fn cutoff(self, settings: &Settings) -> NaiveDateTime {
+        self.database - chrono::Duration::hours(settings.chat_hours)
+    }
+
+    fn lookback(self, settings: &Settings) -> MaintenanceScan {
+        MaintenanceScan::CleanupLookback {
+            after: self.database - chrono::Duration::hours(settings.lookback_hours),
+            cutoff: self.cutoff(settings),
+            limit: settings.lookback_limit,
+        }
+    }
+}
+
+async fn read_cursor(state: &AppState) -> Result<Option<Value>> {
     let redis = state
         .redis
         .as_ref()
@@ -218,20 +261,27 @@ async fn cleanup(state: &AppState, context: &JobContext) -> Result<Value> {
         .get::<_, RedisBytes>(CURSOR)
         .await?
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes.as_ref()).ok());
-    let interval = i64::try_from(number("TASK_EXECUTOR_CLEANUP_INTERVAL_SECONDS", 600)?)?;
-    if saved
-        .as_ref()
-        .and_then(|value| value["updated_at"].as_str())
+    Ok(saved)
+}
+
+fn recently_executed(saved: &Value, now: NaiveDateTime, interval: i64) -> bool {
+    saved["updated_at"]
+        .as_str()
         .and_then(|value| NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f").ok())
         .is_some_and(|at| now - at < chrono::Duration::seconds(interval))
-    {
-        return Ok(json!({"skipped":"recently_executed"}));
-    }
+}
+
+async fn cleanup(state: &AppState, context: &JobContext) -> Result<Value> {
+    let settings = Settings::load()?;
+    let times = CleanupTimes::sample().await?;
+    let now = times.records;
+    // Re-read under the lease. A competing worker may have advanced the cursor.
+    let saved = read_cursor(state).await?;
     let mut last_id = match saved.and_then(|value| value["last_scanned_subtask_id"].as_i64()) {
         Some(id) => id.max(0),
-        None => initial_cursor(state, now).await?,
+        None => initial_cursor(state, times.database).await?,
     };
-    let cutoff = now - chrono::Duration::hours(settings.chat_hours);
+    let cutoff = times.cutoff(&settings);
     let mut scanned = 0;
     let mut deleted = 0;
     for _ in 0..50 {
@@ -262,11 +312,7 @@ async fn cleanup(state: &AppState, context: &JobContext) -> Result<Value> {
     if deleted < 2000 {
         let rows = state
             .task_store
-            .scan_maintenance_subtasks(&MaintenanceScan::CleanupLookback {
-                after: now - chrono::Duration::hours(settings.lookback_hours),
-                cutoff,
-                limit: settings.lookback_limit,
-            })
+            .scan_maintenance_subtasks(&times.lookback(&settings))
             .await?;
         scanned += rows.len();
         deleted += cleanup_batch(
@@ -289,7 +335,7 @@ async fn initial_cursor(state: &AppState, now: NaiveDateTime) -> Result<i64> {
         })
         .await?;
     if let Some(row) = recent.first() {
-        return Ok(required::<i64>(row, "id")?.saturating_sub(1).max(0));
+        return Ok(row.get_required::<i64>("id")?.saturating_sub(1).max(0));
     }
     let latest = state
         .task_store
@@ -297,7 +343,7 @@ async fn initial_cursor(state: &AppState, now: NaiveDateTime) -> Result<i64> {
         .await?;
     Ok(latest
         .first()
-        .map(|row| required::<i64>(row, "id"))
+        .map(|row| row.get_required::<i64>("id"))
         .transpose()?
         .unwrap_or(0)
         .max(0))
@@ -312,7 +358,7 @@ async fn write_cursor(state: &AppState, last_id: i64, now: NaiveDateTime) -> Res
 
 #[derive(Default)]
 struct Group {
-    tasks: BTreeSet<i64>,
+    tasks: Vec<i64>,
     subtasks: BTreeMap<i64, BTreeSet<i64>>,
     latest: Option<NaiveDateTime>,
     blocked: bool,
@@ -328,6 +374,156 @@ impl Group {
             self.latest
                 .map_or(subtask.updated, |value| value.max(subtask.updated)),
         );
+    }
+}
+
+fn task_bindings(table: &str, task_id: i64) -> String {
+    format!(
+        "SELECT {} \nFROM {table} \nWHERE {table}.task_id = {task_id} \
+         AND {table}.executor_name IS NOT NULL AND {table}.executor_name != '' \
+         AND {table}.executor_deleted_at = false",
+        subtask_projection(table),
+    )
+}
+
+/// The shared-executor check uses the base mapper and first-seen key order.
+/// Keep dynamic values in the driver's literal encoder, outside the projection.
+fn shared_bindings(keys: &[(String, String)]) -> Result<String> {
+    let mut filters = Vec::with_capacity(keys.len());
+    for (namespace, name) in keys {
+        filters.push(render_source_text(
+            "coalesce(subtasks.executor_namespace, ?) = ? AND subtasks.executor_name = ?",
+            &[
+                StatementArg::Str(String::new()),
+                StatementArg::Str(namespace.clone()),
+                StatementArg::Str(name.clone()),
+            ],
+        )?);
+    }
+    let mut condition = filters.join(" OR ");
+    if filters.len() > 1 {
+        condition = format!("({condition})");
+    }
+    Ok(format!(
+        "SELECT {} \nFROM subtasks \nWHERE subtasks.executor_name IS NOT NULL \
+         AND subtasks.executor_name != '' AND subtasks.executor_deleted_at = false AND {condition}",
+        subtask_projection("subtasks"),
+    ))
+}
+
+type Key = (String, String);
+
+#[derive(Default)]
+struct Bindings {
+    keys: Vec<Key>,
+    groups: BTreeMap<Key, Group>,
+}
+
+impl Bindings {
+    async fn load_task(&mut self, state: &AppState, table: &str, id: i64) -> Result<()> {
+        let mut rows = std::pin::pin!(state.mysql.fetch(task_bindings(table, id), ()));
+        while let Some(row) = rows.try_next().await? {
+            let subtask = Subtask::read(row)?;
+            if subtask.executor.is_empty() || subtask.deleted {
+                continue;
+            }
+            let key = (subtask.namespace.clone(), subtask.executor.clone());
+            let group = self.groups.entry(key).or_insert_with_key(|key| {
+                self.keys.push(key.clone());
+                Group::default()
+            });
+            if !group.subtasks.contains_key(&id) {
+                group.tasks.push(id);
+            }
+            group.add(&subtask);
+        }
+        Ok(())
+    }
+
+    fn check_shared(&mut self, key: Key, task_id: i64, id: i64, updated: NaiveDateTime) {
+        if let Some(group) = self.groups.get_mut(&key) {
+            if let Some(ids) = group.subtasks.get_mut(&task_id) {
+                ids.insert(id);
+                group.latest = Some(group.latest.map_or(updated, |at| at.max(updated)));
+            } else {
+                group.blocked = true;
+            }
+        }
+    }
+
+    fn remove_index_rows(&mut self, resolved: &BTreeMap<i64, String>) {
+        for group in self.groups.values_mut() {
+            group.tasks.retain(|id| !resolved.contains_key(id));
+            group.subtasks.retain(|id, _| !resolved.contains_key(id));
+        }
+    }
+
+    /// The base mapper's result alone cannot establish exclusive use when
+    /// runtime bindings can also live in other tables. Revalidate before any
+    /// archive or deletion. Every read failure aborts the entire batch.
+    async fn verify_shards(
+        &mut self,
+        state: &AppState,
+        context: &JobContext,
+        indirect: Vec<i64>,
+    ) -> Result<()> {
+        let tables = state.task_store.subtask_tables();
+        if tables.len() == 1 {
+            return Ok(());
+        }
+        let mut resolved = BTreeMap::new();
+        for id in indirect {
+            let pair = state.task_store.message_edit_tables(id).await?;
+            if pair.subtasks != state.task_store.cleanup_subtask_table(id) {
+                resolved.insert(id, pair.subtasks);
+            }
+        }
+        if !resolved.is_empty() {
+            self.remove_index_rows(&resolved);
+            for (&id, table) in &resolved {
+                self.load_task(state, table, id).await?;
+            }
+        }
+        if self.keys.is_empty() {
+            return Ok(());
+        }
+        // A narrow, streaming read checks the other models without retaining
+        // their prompts/results. Include the base again for newly resolved keys.
+        let names = self
+            .keys
+            .iter()
+            .map(|(_, name)| render_source_text("?", &[StatementArg::Str(name.clone())]))
+            .collect::<brz_mysql::MysqlResult<Vec<_>>>()?
+            .join(", ");
+        for table in tables {
+            if table == "subtasks" && resolved.is_empty() {
+                continue;
+            }
+            check_cancel(context)?;
+            let statement = format!(
+                "SELECT id, task_id, executor_namespace, executor_name, updated_at FROM {table} \
+                 WHERE executor_deleted_at = false AND executor_name IN ({names})"
+            );
+            type Binding = (i64, i64, Option<String>, String, NaiveDateTime);
+            let mut rows = std::pin::pin!(state.mysql.fetch::<_, _, Binding>(statement, ()));
+            while let Some((id, task_id, ns, executor, updated)) = rows.try_next().await? {
+                let key = (ns.unwrap_or_default(), executor);
+                if resolved.get(&task_id).is_some_and(|live| live != &table) {
+                    // A stale index row cannot authorize mutation of the copy.
+                    if let Some(group) = self.groups.get_mut(&key)
+                        && !group
+                            .subtasks
+                            .get(&task_id)
+                            .is_some_and(|ids| ids.contains(&id))
+                    {
+                        group.blocked = true;
+                    }
+                    continue;
+                }
+                self.check_shared(key, task_id, id, updated);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -349,72 +545,62 @@ async fn cleanup_batch(
     let ids = candidates
         .iter()
         .map(|row| row.task_id)
-        .collect::<BTreeSet<_>>()
+        .collect::<BrzHashSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
     let tasks = state
         .task_store
-        .list_tasks_by_ids(&ids)
+        .list_cleanup_tasks(&ids)
         .await?
         .into_iter()
         .filter_map(Task::read)
         .map(|task| (task.id, task))
         .collect::<BTreeMap<_, _>>();
+    // Chat uses the scan cutoff, while stale and code ages are evaluated
+    // after loading the candidate task projections.
+    let filtered_at = cleanup_now().await?;
     let valid = candidates
         .iter()
         .filter(|row| {
             tasks
                 .get(&row.task_id)
-                .is_some_and(|task| task.eligible(row, settings, now))
+                .is_some_and(|task| task.eligible(row, settings, filtered_at, cutoff))
         })
         .map(|row| row.task_id)
-        .collect::<BTreeSet<_>>();
-    let mut groups: BTreeMap<(String, String), Group> = BTreeMap::new();
+        .collect::<BrzHashSet<_>>();
+    let mut bindings = Bindings::default();
+    let mut indirect = Vec::new();
     for id in valid {
-        let mut after_id = 0;
-        loop {
-            let rows = state
-                .task_store
-                .list_executor_reference_page_on(&mut &state.mysql, id, after_id)
-                .await?;
-            if rows.is_empty() {
-                break;
-            }
-            after_id = rows.last().unwrap().get_required("id")?;
-            for subtask in rows.into_iter().map(Subtask::read) {
-                let subtask = subtask?;
-                if subtask.executor.is_empty() || subtask.deleted {
-                    continue;
-                }
-                let group = groups
-                    .entry((subtask.namespace.clone(), subtask.executor.clone()))
-                    .or_default();
-                group.tasks.insert(id);
-                group.add(&subtask);
-            }
-        }
-    }
-    if groups.is_empty() {
-        return Ok(0);
-    }
-    for row in state
-        .task_store
-        .scan_maintenance_subtasks(&MaintenanceScan::RuntimeExecutors)
-        .await?
-    {
-        let subtask = Subtask::read(row)?;
-        if let Some(group) = groups.get_mut(&(subtask.namespace.clone(), subtask.executor.clone()))
-        {
-            if !group.tasks.contains(&subtask.task_id) {
-                group.blocked = true;
-            }
-            group.add(&subtask);
-        }
-    }
-    let mut deleted = 0;
-    for ((namespace, executor), group) in groups {
         check_cancel(context)?;
-        if group.blocked || executor.starts_with("device-") {
+        if state.task_store.task_lookup(id).is_some() {
+            indirect.push(id);
+        }
+        let table = state.task_store.cleanup_subtask_table(id);
+        bindings.load_task(state, &table, id).await?;
+    }
+    // Release the read before resolving additional tables or doing archive I/O.
+    if !bindings.keys.is_empty() {
+        let mut shared = std::pin::pin!(state.mysql.fetch(shared_bindings(&bindings.keys)?, ()));
+        while let Some(row) = shared.try_next().await? {
+            let subtask = Subtask::read(row)?;
+            bindings.check_shared(
+                (subtask.namespace, subtask.executor),
+                subtask.task_id,
+                subtask.id,
+                subtask.updated,
+            );
+        }
+    }
+    bindings.verify_shards(state, context, indirect).await?;
+    let mut deleted = 0;
+    let Bindings { keys, mut groups } = bindings;
+    for key in keys {
+        let group = groups
+            .remove(&key)
+            .expect("group indexed on first insertion");
+        let (namespace, executor) = key;
+        check_cancel(context)?;
+        if group.tasks.is_empty() || group.blocked || executor.starts_with("device-") {
             continue;
         }
         match delete_group(state, context, &tasks, &group, &namespace, &executor, now).await {
@@ -501,6 +687,96 @@ fn check_cancel(context: &JobContext) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn scan_bounds_share_one_database_instant_across_midnight() {
+        let database =
+            NaiveDateTime::parse_from_str("2025-01-01 00:00:00.123456", "%F %T%.f").unwrap();
+        let times = CleanupTimes {
+            database,
+            records: database - chrono::Duration::days(35),
+        };
+        let mut config = settings();
+        config.chat_hours = 24;
+        config.lookback_hours = 96;
+        let MaintenanceScan::CleanupLookback { after, cutoff, .. } = times.lookback(&config) else {
+            panic!("expected lookback scan")
+        };
+        assert_eq!(cutoff, times.cutoff(&config));
+        assert_eq!(cutoff.to_string(), "2024-12-31 00:00:00.123456");
+        assert_eq!(after.to_string(), "2024-12-28 00:00:00.123456");
+        assert_ne!(
+            cutoff,
+            times.records - chrono::Duration::hours(config.chat_hours)
+        );
+        config.chat_hours = 2;
+        assert_eq!(
+            times.cutoff(&config).to_string(),
+            "2024-12-31 22:00:00.123456"
+        );
+    }
+
+    #[tokio::test]
+    async fn ordinary_cleanup_uses_one_sample_for_both_domains() {
+        {
+            let times = CleanupTimes::sample().await.unwrap();
+            assert_eq!(times.database, times.records);
+        }
+    }
+
+    #[test]
+    fn cleanup_queries_select_mapped_bindings_in_first_seen_order() {
+        let sql = task_bindings("subtasks_0004", 12);
+        assert!(sql.contains("subtasks_0004.id AS subtasks_0004_id"));
+        assert!(sql.contains("WHERE subtasks_0004.task_id = 12"));
+        assert!(!sql.contains("LIMIT"));
+        let keys = vec![("second".into(), "a'b".into()), ("".into(), "x".into())];
+        let shared = shared_bindings(&keys).unwrap();
+        assert!(shared.ends_with(
+            r#"AND (coalesce(subtasks.executor_namespace, '') = 'second' AND subtasks.executor_name = 'a\'b' OR coalesce(subtasks.executor_namespace, '') = '' AND subtasks.executor_name = 'x')"#
+        ));
+        assert!(
+            !shared_bindings(&keys[..1])
+                .unwrap()
+                .contains("AND (coalesce")
+        );
+    }
+
+    #[test]
+    fn stale_indexes_and_other_tasks_never_authorize_deletion() {
+        let now = Local::now().naive_local();
+        let sub = subtask(now);
+        let key = (sub.namespace.clone(), sub.executor.clone());
+        let mut bindings = Bindings::default();
+        let mut group = Group::default();
+        group.tasks.push(sub.task_id);
+        group.add(&sub);
+        bindings.groups.insert(key.clone(), group);
+        bindings.check_shared(key.clone(), sub.task_id, 13, now);
+        assert!(!bindings.groups[&key].blocked);
+        bindings.check_shared(key.clone(), 44, 15, now);
+        assert!(bindings.groups[&key].blocked);
+        bindings.remove_index_rows(&BTreeMap::from([(sub.task_id, "subtasks_0007".to_owned())]));
+        assert!(bindings.groups[&key].tasks.is_empty());
+        assert!(bindings.groups[&key].subtasks.is_empty());
+    }
+
+    #[test]
+    fn cleanup_cursor_skips_only_within_interval() {
+        let now = NaiveDateTime::parse_from_str("2026-01-02 00:05:00", "%F %T").unwrap();
+        assert!(recently_executed(
+            &json!({"updated_at":"2026-01-01T23:55:00.1"}),
+            now,
+            600
+        ));
+        assert!(!recently_executed(
+            &json!({"updated_at":"2026-01-01T23:55:00"}),
+            now,
+            600
+        ));
+        assert!(!recently_executed(&json!({"updated_at":"bad"}), now, 600));
+        assert!(!recently_executed(&Value::Null, now, 600));
+    }
+
     fn settings() -> Settings {
         Settings {
             chat_hours: 2,
@@ -551,17 +827,24 @@ mod tests {
             !task(now, json!({"preserveExecutor":"true"}), "COMPLETED").eligible(
                 &subtask,
                 &settings(),
-                now
+                now,
+                now - chrono::Duration::hours(2)
             )
         );
         assert!(
             !task(now, json!({"taskType":"code"}), "COMPLETED").eligible(
                 &subtask,
                 &settings(),
-                now
+                now,
+                now - chrono::Duration::hours(2)
             )
         );
-        assert!(task(now, json!({}), "COMPLETED").eligible(&subtask, &settings(), now));
+        assert!(task(now, json!({}), "COMPLETED").eligible(
+            &subtask,
+            &settings(),
+            now,
+            now - chrono::Duration::hours(2)
+        ));
     }
 
     #[test]
@@ -569,11 +852,16 @@ mod tests {
         let now = Local::now().naive_local();
         let subtask = subtask(now);
         let mut running = task(now, json!({}), "RUNNING");
-        assert!(!running.eligible(&subtask, &settings(), now));
+        assert!(!running.eligible(&subtask, &settings(), now, now - chrono::Duration::hours(2)));
         running.updated = now - chrono::Duration::hours(25);
-        assert!(running.eligible(&subtask, &settings(), now));
+        assert!(running.eligible(&subtask, &settings(), now, now - chrono::Duration::hours(2)));
         let mut subscription = task(now, json!({"type":"subscription"}), "PENDING");
         subscription.updated = now;
-        assert!(subscription.eligible(&subtask, &settings(), now));
+        assert!(subscription.eligible(
+            &subtask,
+            &settings(),
+            now,
+            now - chrono::Duration::hours(2)
+        ));
     }
 }

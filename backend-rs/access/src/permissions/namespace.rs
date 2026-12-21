@@ -4,7 +4,9 @@
 
 //! Public namespace entity resolver backed by the shared resource-members table.
 use super::*;
+use brz_collections::BrzHashSet;
 use brz_mysql::{FromMysqlRow, Mysql};
+use std::collections::{HashMap, HashSet};
 pub(super) struct NamespaceResolver(pub brz_mysql::MysqlService);
 #[derive(FromMysqlRow)]
 struct IdRow {
@@ -33,13 +35,22 @@ impl<R: Redis> EntityResolver<R> for NamespaceResolver {
         entity_ids: &[String],
         purpose: ResolutionPurpose,
     ) -> MysqlResult<Vec<String>> {
-        let ids: Vec<i64> = entity_ids.iter().filter_map(|id| id.parse().ok()).collect();
+        let mut ids = Vec::new();
+        let mut originals = HashMap::new();
+        for text in entity_ids {
+            if let Ok(id) = text.trim().parse::<i64>()
+                && originals.insert(id, text).is_none()
+            {
+                ids.push(id);
+            }
+        }
         let hits =
             namespace_entity_matches(&self.0, redis, registry, user_id, &ids, purpose).await?;
-        Ok(entity_ids
-            .iter()
-            .filter(|id| id.parse::<i64>().is_ok_and(|id| hits.contains(&id)))
-            .cloned()
+        let hits: HashSet<_> = hits.into_iter().collect();
+        Ok(ids
+            .into_iter()
+            .filter(|id| hits.contains(id))
+            .map(|id| originals[&id].clone())
             .collect())
     }
 
@@ -170,55 +181,45 @@ where
     M: Mysql,
     R: brz_redis::Redis,
 {
-    if namespace_ids.is_empty() {
-        return Ok(Vec::new());
+    // Load a frontier once, including any nested namespaces. Cycles alone
+    // do not confer membership.
+    let mut visited = HashSet::new();
+    let mut pending: BrzHashSet<i64> = namespace_ids.iter().copied().collect();
+    let mut members = Vec::new();
+    while !pending.is_empty() {
+        visited.extend(pending.iter().copied());
+        let ids = pending
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let rows: Vec<BindingRow> = mysql.fetch_all(format!(
+            "SELECT {} \nFROM resource_members \nWHERE resource_members.resource_type = 'Namespace' AND resource_members.resource_id IN ({ids}) AND resource_members.status = 'approved' AND (resource_members.entity_type != 'user' OR resource_members.entity_id = '{user_id}')",
+            crate::group_queries::MEMBER_COLUMNS), ()).await?;
+        pending = rows
+            .iter()
+            .filter_map(BindingRow::child_namespace)
+            .filter(|id| !visited.contains(id))
+            .collect();
+        members.extend(rows);
     }
-    let ids = namespace_ids
-        .iter()
-        .map(|id| id.to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut matched: Vec<i64> = Vec::new();
+    resolve_memberships(resolvers, redis, user_id, purpose, Vec::new(), members).await
+}
 
-    // 1) Direct user memberships of those namespaces.
-    let direct: Vec<IdRow> = mysql
-        .fetch_all(
-            &format!(
-                "SELECT resource_members.resource_id AS resource_members_resource_id \n\
-                 FROM resource_members \n\
-                 WHERE resource_members.resource_type = 'Namespace' \
-                 AND resource_members.resource_id IN ({ids}) \
-                 AND resource_members.entity_type = 'user' \
-                 AND resource_members.entity_id = '{}' \
-                 AND resource_members.status = 'approved'",
-                user_id
-            ),
-            (),
-        )
-        .await?;
-    matched.extend(
-        direct
-            .into_iter()
-            .map(|row| row.resource_members_resource_id),
-    );
+impl BindingRow {
+    fn child_namespace(&self) -> Option<i64> {
+        if self.resource_members_entity_type != "namespace" {
+            return None;
+        }
+        self.resource_members_entity_id.trim().parse().ok()
+    }
+}
 
-    // 2) Non-user entity members of those namespaces, delegated per type.
-    let entity_members: Vec<BindingRow> = mysql
-        .fetch_all(
-            &format!(
-                "SELECT resource_members.resource_id AS resource_members_resource_id, \
-                 resource_members.entity_id AS resource_members_entity_id, \
-                 resource_members.entity_type AS resource_members_entity_type \n\
-                 FROM resource_members \n\
-                 WHERE resource_members.resource_type = 'Namespace' \
-                 AND resource_members.resource_id IN ({ids}) \
-                 AND resource_members.entity_type != 'user' \
-                 AND resource_members.status = 'approved'"
-            ),
-            (),
-        )
-        .await?;
-    resolve_memberships(resolvers, redis, user_id, purpose, matched, entity_members).await
+// Preserve Source insertion order for both resolver calls and their IDs.
+#[derive(Default)]
+struct EntityBindings<'a> {
+    ids: Vec<String>,
+    parents: HashMap<&'a str, Vec<i64>>,
 }
 
 async fn resolve_memberships<R: Redis>(
@@ -229,26 +230,54 @@ async fn resolve_memberships<R: Redis>(
     mut matched: Vec<i64>,
     entity_members: Vec<BindingRow>,
 ) -> MysqlResult<Vec<i64>> {
-    let mut groups = std::collections::BTreeMap::<&str, Vec<&BindingRow>>::new();
+    let mut parents = HashMap::<i64, Vec<i64>>::new();
+    let mut kinds = Vec::new();
+    let mut groups = HashMap::<&str, EntityBindings>::new();
     for row in &entity_members {
-        groups
-            .entry(&row.resource_members_entity_type)
-            .or_default()
-            .push(row);
+        let parent = row.resource_members_resource_id;
+        let id = row.resource_members_entity_id.as_str();
+        match row.resource_members_entity_type.as_str() {
+            "user" => matched.push(parent),
+            "namespace" => {
+                if let Some(child) = row.child_namespace() {
+                    parents.entry(child).or_default().push(parent);
+                }
+            }
+            kind => {
+                let group = groups.entry(kind).or_insert_with(|| {
+                    kinds.push(kind);
+                    EntityBindings::default()
+                });
+                group
+                    .parents
+                    .entry(id)
+                    .or_insert_with(|| {
+                        group.ids.push(id.to_owned());
+                        Vec::new()
+                    })
+                    .push(parent);
+            }
+        }
     }
-    for (entity_type, rows) in groups {
-        let ids = rows
-            .iter()
-            .map(|row| row.resource_members_entity_id.clone())
-            .collect::<Vec<_>>();
+    for kind in kinds {
+        let group = &groups[kind];
         let hits = resolvers
-            .match_bindings(redis, user_id, entity_type, &ids, purpose)
+            .match_bindings(redis, user_id, kind, &group.ids, purpose)
             .await?;
-        matched.extend(
-            rows.iter()
-                .filter(|row| hits.contains(&row.resource_members_entity_id))
-                .map(|row| row.resource_members_resource_id),
-        );
+        for id in hits {
+            if let Some(resources) = group.parents.get(id.as_str()) {
+                matched.extend(resources);
+            }
+        }
+    }
+    let mut seen = HashSet::new();
+    matched.retain(|id| seen.insert(*id));
+    let mut cursor = 0;
+    while cursor < matched.len() {
+        if let Some(resources) = parents.get(&matched[cursor]) {
+            matched.extend(resources.iter().copied().filter(|id| seen.insert(*id)));
+        }
+        cursor += 1;
     }
     Ok(matched)
 }
@@ -405,5 +434,36 @@ mod tests {
                 .unwrap(),
             ["allowed"]
         );
+    }
+    #[tokio::test]
+    async fn nested_cycles_only_grant_from_a_real_membership() {
+        let registry = registry();
+        let child = |parent, id| BindingRow {
+            resource_members_entity_type: "namespace".into(),
+            ..binding(parent, id)
+        };
+        let rows = vec![
+            child(1, "2"),
+            child(2, "1"),
+            child(3, "4"),
+            child(4, "3"),
+            child(5, "bad"),
+            child(6, "1"),
+            BindingRow {
+                resource_members_entity_type: "user".into(),
+                ..binding(2, "7")
+            },
+        ];
+        let hits = resolve_memberships(
+            &registry,
+            None,
+            7,
+            ResolutionPurpose::ResourceAccess,
+            vec![],
+            rows,
+        )
+        .await
+        .unwrap();
+        assert_eq!(hits, [2, 1, 6]);
     }
 }

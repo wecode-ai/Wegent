@@ -69,7 +69,7 @@ impl ListQuery {
         let submitted_before =
             parse_datetime(&self.submitted_before, "submittedBefore", &mut errors);
         if !errors.is_empty() {
-            return Err(FastApiError::validation(errors));
+            return Err(FastApiError::request_validation(errors));
         }
         if let (Some(after), Some(before)) = (submitted_after, submitted_before)
             && after > before
@@ -82,10 +82,12 @@ impl ListQuery {
         Ok(ListParams {
             page,
             limit,
-            status: self.status.clone(),
-            risk_level: self.risk_level.clone(),
-            submitter: self.submitter.clone(),
-            query: self.query.clone(),
+            // The source guards these with `if status:` / `if risk_level:` /
+            // `if submitter:` / `if query:`, so an empty value is no filter.
+            status: self.status.clone().filter(|value| !value.is_empty()),
+            risk_level: self.risk_level.clone().filter(|value| !value.is_empty()),
+            submitter: self.submitter.clone().filter(|value| !value.is_empty()),
+            query: self.query.clone().filter(|value| !value.is_empty()),
             submitted_after,
             submitted_before,
         })

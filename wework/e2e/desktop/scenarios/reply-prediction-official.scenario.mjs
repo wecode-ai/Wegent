@@ -14,6 +14,7 @@ import {
   assistantMessage,
   createSse,
   isReplyPredictionRequest,
+  modelMessageText,
   readRequestBody,
   responseCompleted,
   responseCreated,
@@ -24,17 +25,86 @@ const MODEL = 'gpt-6.1-sol'
 const MARKER = 'WEWORK_OFFICIAL_REPLY_PREDICTION'
 const SUGGESTION = '请继续验证官方模型的回复建议。'
 const GHOST = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="chat-message-input-prediction"]`
+const TITLE_PROMPT = 'Summarize the example release notes'
+const GENERATED_TITLE = '整理版本说明'
+const FOREGROUND_ANSWER = 'The example release is ready.'
 
 // Only the subscription model service is simulated. Electron, OAuth account
 // loading, Codex forks, proxy authorization, persistence and IPC remain real.
 export function createDesktopScenario(options) {
   const subscription = createCloudConfigModelService()
+  const prediction = createOfficialPredictionStory(options)
+  const titles = subscription.plan(TITLE_PROMPT, body => {
+    assert.equal(body.model, MODEL)
+    if (body.tool_choice !== 'none') return { text: FOREGROUND_ANSWER }
+    assert.equal(body.parallel_tool_calls, false)
+    assert.deepEqual(body.tools, [])
+    return { text: GENERATED_TITLE }
+  })
   return {
-    ...createOfficialPredictionStory(options),
+    ...prediction,
     prepareApp: subscription.prepareApp,
     attachServer: subscription.attachServer,
     close: subscription.close,
+    async handleHttp(request, response, url) {
+      if (await prediction.handleHttp(request, response, url)) return true
+      if (request.method !== 'POST' || url.pathname !== '/backend-api/codex/responses') return false
+      const body = await readRequestBody(request)
+      if (
+        !body.input?.some(
+          item => item.role === 'user' && modelMessageText(item).includes(TITLE_PROMPT)
+        )
+      )
+        return false
+      if (body.tool_choice === 'none') {
+        assert.equal(request.headers['x-openai-internal-codex-responses-lite'], 'true')
+      }
+      return subscription.handleHttp(request, response, url)
+    },
+    async verify(control) {
+      await prediction.verify(control)
+      await verifyFriendlyTitle(control, options.modelResponseTimeoutMs)
+      assert.equal(titles.count, 2, 'Expected one foreground turn and one title request')
+    },
   }
+}
+
+async function verifyFriendlyTitle(control, timeoutMs) {
+  const preferences = JSON.parse(
+    await control.command('setAppPreferences', 'body', {
+      value: JSON.stringify({
+        replyPredictionsEnabled: false,
+        friendlyTaskTitlesEnabled: true,
+        friendlyTaskTitleModel: null,
+      }),
+    })
+  )
+  assert.equal(preferences.friendlyTaskTitlesEnabled, true)
+  await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
+  await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR)
+  await selectE2EModel(control, MODEL, 'GPT-6.1 Sol', ACTIVE_WORKBENCH_SELECTOR, 'openai')
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: TITLE_PROMPT })
+  await control.command(
+    'clickWhenEnabled',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
+  )
+  await control.command(
+    'waitFor',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+    {
+      text: FOREGROUND_ANSWER,
+      timeoutMs,
+    }
+  )
+  await control.command('waitFor', '[data-testid="workbench-pane-task-title"]', {
+    text: GENERATED_TITLE,
+    visible: true,
+  })
+  const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+  const address = snapshot.workbench.currentRuntimeTask
+  assert.ok(address?.taskId)
+  const { task } = await requestExecutor(control, 'runtime.tasks.get', { address }, timeoutMs)
+  assert.equal(task.title, GENERATED_TITLE)
 }
 
 export function createOfficialPredictionStory({

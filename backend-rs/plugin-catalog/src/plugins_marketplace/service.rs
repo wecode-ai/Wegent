@@ -889,8 +889,10 @@ mod tests {
             let encoded = serde_json::to_value(item).unwrap();
             assert_eq!(encoded["latestReleaseId"], 7);
             assert_eq!(
-                encoded["connectionReleaseSha256"].as_str(),
-                (connection_bundle || previously_confirmed).then_some(release.sha256.as_str())
+                encoded.get("connectionReleaseSha256"),
+                Some(&serde_json::json!(
+                    (connection_bundle || previously_confirmed).then_some(release.sha256.as_str())
+                ))
             );
         }
     }

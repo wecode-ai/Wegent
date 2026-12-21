@@ -24,7 +24,7 @@ struct InstallationName {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginRevision {
-    pub(super) id: i64,
+    pub(in crate::plugins_installed) id: i64,
     pub(super) name: String,
     pub(super) revision: i64,
 }
@@ -209,6 +209,10 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         self.installations.as_deref()
     }
 
+    pub(in crate::plugins_installed) fn owns_name(&self, name: &str) -> bool {
+        self.name == name && self.key.is_some()
+    }
+
     pub(crate) fn owns_installation(&self, id: i64) -> bool {
         self.installations
             .as_ref()
@@ -312,6 +316,13 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         result
     }
 
+    pub(in crate::plugins_installed) async fn install_revisions<T: MysqlTransaction>(
+        &self,
+        tx: &mut T,
+    ) -> MysqlResult<Vec<PluginRevision>> {
+        read_named_revisions(tx, self.user_id, &self.name, &None, true).await
+    }
+
     pub async fn read_plugin_revisions<T: MysqlTransaction>(
         &self,
         tx: &mut T,
@@ -351,7 +362,7 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         Ok(())
     }
 
-    pub(super) async fn commit_plugin_revision<T: MysqlTransaction>(
+    pub(in crate::plugins_installed) async fn commit_plugin_revision<T: MysqlTransaction>(
         &self,
         tx: &mut T,
         expected: &PluginRevision,
@@ -361,7 +372,7 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
     }
 
     /// `advance_plugin_revision`: the write-revision CAS without a lease read.
-    async fn advance_plugin_revision<T: MysqlTransaction>(
+    pub(in crate::plugins_installed) async fn advance_plugin_revision<T: MysqlTransaction>(
         &self,
         tx: &mut T,
         expected: &PluginRevision,
@@ -506,7 +517,7 @@ pub(super) fn normalize_names(names: &mut Vec<String>) {
 
 /// `_response_scopes` followed by `acquire_plugin_write_locks`: the scope read
 /// projects ids only, then every installation's name is read separately.
-pub(super) async fn installation_scope<T: MysqlTransaction>(
+pub(in crate::plugins_installed) async fn installation_scope<T: MysqlTransaction>(
     tx: &mut T,
     user_id: i64,
     ids: Option<&[i64]>,
@@ -558,7 +569,7 @@ pub(super) async fn installation_scope<T: MysqlTransaction>(
 ///
 /// The source raises `HTTPException(404, "Installed plugin not found")` when
 /// the row vanished between the scope read and the name read.
-pub(super) async fn installed_write_name<T: MysqlTransaction>(
+pub(in crate::plugins_installed) async fn installed_write_name<T: MysqlTransaction>(
     tx: &mut T,
     user_id: i64,
     installed_id: i64,
@@ -581,13 +592,24 @@ pub(super) async fn read_revisions_for<T: MysqlTransaction>(
     name: &str,
     owned: &Option<Vec<i64>>,
 ) -> MysqlResult<Vec<PluginRevision>> {
+    read_named_revisions(tx, user_id, name, owned, false).await
+}
+
+/// The parent row does not exist yet during first installation.
+async fn read_named_revisions<T: MysqlTransaction>(
+    tx: &mut T,
+    user_id: i64,
+    name: &str,
+    owned: &Option<Vec<i64>>,
+    allow_missing: bool,
+) -> MysqlResult<Vec<PluginRevision>> {
     let statement = format!(
         "SELECT kinds.id, kinds.json FROM kinds WHERE kinds.user_id = {user_id} AND \
          kinds.kind = 'InstalledPlugin' AND kinds.namespace = 'default' AND kinds.name = {}",
         crate::plugins_installed::sql_text::quote(name)
     );
     let rows: Vec<InstallationRevision> = tx.fetch_all(statement, ()).await?;
-    if rows.is_empty() {
+    if !allow_missing && rows.is_empty() {
         return Err(coordination_error("plugin_write_conflict"));
     }
     let mut revisions = Vec::with_capacity(rows.len());

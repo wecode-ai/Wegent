@@ -35,6 +35,19 @@ fn user(prompt: &str) -> RenderingRow {
 mod paging_tests {
     use super::*;
 
+    #[test]
+    fn running_assistant_with_no_result_returns_an_empty_page() {
+        let mut row = assistant(Value::Null);
+        row.status = "RUNNING".into();
+        row.result = None;
+        let response: SubtaskRecordResponse = read_subtask_record(&row, "0:0", 0).into();
+        assert_eq!(
+            serde_json::to_value(response).unwrap(),
+            json!({"id": row.id, "role":"assistant", "status":"RUNNING", "content":"",
+                "cursor":"0:0", "next_cursor":null, "has_more":false, "total_units":0})
+        );
+    }
+
     /// The recorded first page: two units fit, the third does not, so the
     /// cursor stops at its boundary.
     #[test]
@@ -173,6 +186,18 @@ mod rendering_tests {
                     .to_string()
             ]
         );
+    }
+
+    #[test]
+    fn nested_tool_output_is_escaped_before_character_paging() {
+        let row =
+            assistant(json!({"blocks":[{"type":"tool","tool_output":[{"text":"a\n\u{3000}中"}]}]}));
+        let content = "[tool: tool] input={}\noutput: [{'text': 'a\\n\\u3000中'}]";
+        let split = content.find("3000").unwrap();
+        let page = read_subtask_record(&row, "0:0", split as i64);
+        assert_eq!(page.content, &content[..split]);
+        let tail = read_subtask_record(&row, page.next_cursor.as_deref().unwrap(), 0);
+        assert_eq!(tail.content, &content[split..]);
     }
 
     #[test]

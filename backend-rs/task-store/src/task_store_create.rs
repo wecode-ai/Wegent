@@ -30,6 +30,11 @@ use crate::task_store_statements::{
 /// trait, so `dyn TaskStore` still exposes every method.
 #[async_trait]
 pub trait TaskStoreCreate: Send + Sync {
+    /// Reserve a user-scoped key for a placeholder. Base tables use AUTO_INCREMENT.
+    async fn reserve_placeholder(&self, _user_id: i64) -> MysqlResult<Option<(String, i64)>> {
+        Ok(None)
+    }
+
     /// Physical or routed tables for an existing turn, resolved on the caller's transaction.
     async fn message_storage_tables_on(
         &self,
@@ -106,6 +111,22 @@ pub trait TaskStoreCreate: Send + Sync {
         sql: &mut dyn RequestSql,
         task_id: i64,
     ) -> MysqlResult<crate::task_store_executor_reference::AssistantExecutor>;
+
+    /// A migrated legacy task uses the verified index owner for its new
+    /// subtasks. Base tables still use AUTO_INCREMENT.
+    async fn reserve_owner_turn_ids(&self, _owner: i64) -> MysqlResult<Option<(i64, i64)>> {
+        Ok(None)
+    }
+
+    /// Reserve identifiers for the new task's turn before the task rename
+    /// flush. Single-table stores leave both identifiers to AUTO_INCREMENT.
+    async fn reserve_new_turn_ids(
+        &self,
+        _task_id: i64,
+        _with_assistant: bool,
+    ) -> MysqlResult<Option<(i64, i64)>> {
+        Ok(None)
+    }
 
     /// The subtask `begin_nested()` block (qs30-34) for an executor the caller
     /// already resolved.
@@ -350,6 +371,8 @@ pub struct CreateTaskShellRequest<'a> {
     pub project_id: i64,
     pub created_at: &'a str,
     pub updated_at: &'a str,
+    pub workspace_created_at: &'a str,
+    pub workspace_updated_at: &'a str,
     /// The placeholder name (`task-pending-{uuid4().hex}`); the caller supplies
     /// a fresh value so the row is never a stale literal.
     pub pending_name: &'a str,
@@ -421,8 +444,8 @@ async fn insert_task_shell_rows(
         namespace: &workspace.namespace,
         json: &workspace.json,
         is_active: 1,
-        created_at: request.created_at,
-        updated_at: request.updated_at,
+        created_at: request.workspace_created_at,
+        updated_at: request.workspace_updated_at,
         project_id: 0,
         client_origin: request.client_origin,
         is_group_chat: 0,
@@ -655,6 +678,8 @@ mod tests {
             project_id: 2571,
             created_at: "2026-10-25 19:09:17.335721",
             updated_at: "2026-10-25 19:09:17.335721",
+            workspace_created_at: "2026-10-25 19:09:17.335722",
+            workspace_updated_at: "2026-10-25 19:09:17.335723",
             pending_name: "task-pending-7bb581d77ac088dffe1f3b75c2fab96e",
             workspace: &workspace,
         };
@@ -718,6 +743,8 @@ mod tests {
                 project_id: 2571,
                 created_at: "2026-10-25 19:09:17.335721",
                 updated_at: "2026-10-25 19:09:17.335721",
+                workspace_created_at: "2026-10-25 19:09:17.335722",
+                workspace_updated_at: "2026-10-25 19:09:17.335723",
                 pending_name: "task-pending-7bb581d77ac088dffe1f3b75c2fab96e",
                 workspace: &workspace,
             };

@@ -1,6 +1,7 @@
 //! Resolve one effective project roster from three bounded database reads.
 
 mod add;
+pub use add::invite_member;
 
 use std::collections::{HashMap, HashSet};
 
@@ -168,13 +169,14 @@ async fn grants(
     project_id: i64,
     workspace_id: i64,
 ) -> MysqlResult<Vec<Grant>> {
+    let columns = "resource_members.id AS resource_members_id, \
+         resource_members.resource_type AS resource_members_resource_type, \
+         resource_members.entity_id AS resource_members_entity_id, \
+         resource_members.`role` AS resource_members_role, resource_members.status AS resource_members_status";
     query
         .fetch_all(
             format!(
-                "SELECT resource_members.id AS resource_members_id, \
-                 resource_members.resource_type AS resource_members_resource_type, \
-                 resource_members.entity_id AS resource_members_entity_id, \
-                 resource_members.`role` AS resource_members_role, resource_members.status AS resource_members_status \nFROM resource_members \n\
+                "SELECT {columns} \nFROM resource_members \n\
                  WHERE resource_members.entity_type = 'user' AND \
                  (resource_members.resource_type = 'CloudProject' AND resource_members.resource_id = {project_id} \
                  OR resource_members.resource_type = 'Workspace' AND resource_members.resource_id = {workspace_id})"
@@ -189,6 +191,8 @@ async fn users(query: &mut impl MysqlQuery, ids: &[i32]) -> MysqlResult<Vec<User
     if ids.is_empty() {
         return Ok(Vec::new());
     }
+    let columns =
+        { "users.id AS users_id, users.user_name AS users_user_name, users.email AS users_email" };
     let ids = ids
         .iter()
         .map(i32::to_string)
@@ -197,9 +201,8 @@ async fn users(query: &mut impl MysqlQuery, ids: &[i32]) -> MysqlResult<Vec<User
     query
         .fetch_all(
             format!(
-                "SELECT users.id AS users_id, users.user_name AS users_user_name, users.email AS users_email \nFROM users \n\
+                "SELECT {columns} \nFROM users \n\
                  WHERE users.id IN ({ids}) AND users.is_active IS true ORDER BY users.id",
-
             ),
             (),
         )
@@ -417,6 +420,15 @@ mod tests {
             assert_eq!(member.capability_description, "Review");
             assert_eq!(member.permission_sources.len(), if inherit { 2 } else { 1 });
         }
+    }
+
+    #[tokio::test]
+    async fn scoped_roster_reads_only_contact_fields_in_participant_order() {
+        let mysql = KindQueryCapture::default();
+        users(&mut &mysql, &[3, 463, 86]).await.unwrap();
+        let sql = &mysql.queries()[0].sql;
+        assert!(sql.starts_with("SELECT users.id AS users_id, users.user_name AS users_user_name, users.email AS users_email "));
+        assert!(sql.contains("users.id IN (3, 463, 86)"));
     }
 
     #[tokio::test]

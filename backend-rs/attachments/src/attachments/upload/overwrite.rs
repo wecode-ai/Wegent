@@ -2,14 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! `ContextService.overwrite_attachment` / `overwrite_attachment_internal`:
-//! the shared trusted overwrite (`_overwrite_attachment_impl`).
-//!
-//! Two source callers share this stage:
-//! `POST /api/attachments/upload?overwrite_attachment_id=...` (owner-checked
-//! `get_context`) and
-//! `PUT /api/knowledge/documents/{document_id}/content`
-//! (`KnowledgeService.update_document_content`, trusted internal path).
+//! Owner-checked attachment overwrite for `POST /api/attachments/upload`.
 //!
 //! Source order (`app/services/context/context_service.py`):
 //! 1. `_validate_attachment_input` — extension support, size, MIME type;
@@ -30,7 +23,6 @@ use std::sync::Arc;
 
 use brz_mysql::{MysqlError, MysqlResult, MysqlTransaction, MysqlValue, MysqlValueWriter};
 use serde_json::{Map, Value};
-use wegent_backend_persistence::request_sql::StatementArgs;
 
 use super::backend::StoreObjectRequest;
 use super::store::{OverwriteContextRow, refresh_context, type_data_json};
@@ -67,16 +59,12 @@ const IMAGE_PID_KEYS: [&str; 4] = [
     "image_pid_error",
 ];
 
-/// The failure classes `_overwrite_attachment_impl` can surface, kept separate
-/// because each source caller maps them differently.
+/// Preserve the upload response body for document parse failures.
 pub enum OverwriteError {
     /// `_validate_attachment_input`'s `ValueError`, `NotFoundException`, or a
     /// dependency/transport failure: `<status> {"detail": <message>}`.
     Detail(FastApiError),
-    /// `DocumentParseError` (`_parse_and_update_context`): the upload endpoint
-    /// renders 400 `{"message", "error_code"}`; a caller that only catches
-    /// `ValueError` (the knowledge path) lets it reach the application's
-    /// generic 500 handler.
+    /// The upload endpoint renders document parse failures as HTTP 400.
     Parse(Value),
 }
 
@@ -90,15 +78,6 @@ impl OverwriteError {
                 StatusCode::BAD_REQUEST,
                 serde_json::json!({ "detail": body }),
             ),
-        }
-    }
-
-    /// The status and detail of a [`Self::Detail`] failure, for callers that
-    /// re-map the source `ValueError`/`NotFoundException` themselves.
-    pub fn into_detail(self) -> Option<FastApiError> {
-        match self {
-            Self::Detail(error) => Some(error),
-            Self::Parse(_) => None,
         }
     }
 }
@@ -293,18 +272,6 @@ fn with_encryption(mut type_data: Map<String, Value>, encrypt: bool) -> Map<Stri
     type_data
 }
 
-/// A statement the caller's own pending unit-of-work changes need written with
-/// the overwrite's first flush.
-///
-/// The source's session holds every dirty instance, so its first `db.flush()`
-/// writes the attachment reset **and** whatever else the caller mutated, inside
-/// one transaction. A caller that also changed another row passes that write
-/// here so the transaction boundaries stay identical.
-pub struct Preflush {
-    pub sql: String,
-    pub params: StatementArgs,
-}
-
 /// `_overwrite_attachment_impl`'s result: the refreshed row the caller renders
 /// plus the truncation info the upload response carries.
 pub struct OverwriteOutcome {
@@ -316,21 +283,16 @@ pub struct OverwriteOutcome {
 /// `_overwrite_attachment_impl`: reset, store, parse, commit, then
 /// `db.refresh(context)`.
 ///
-/// `owner_user_id` selects `get_context`'s ownership filter: `Some(user_id)`
-/// for `overwrite_attachment`, `None` for the trusted
-/// `overwrite_attachment_internal` path.
-///
 /// `extra_type_data` is the endpoint-owned image-pid metadata. The source
 /// merges it after the overwrite with a second commit; folding it into the
 /// reset flush leaves the same stored `type_data` without a second write.
-pub async fn overwrite_attachment_internal(
+pub(super) async fn overwrite_attachment_internal(
     state: UploadServices<'_>,
-    owner_user_id: Option<i64>,
+    owner_user_id: i64,
     context_id: i64,
     filename: &str,
     binary_data: &[u8],
     extra_type_data: &Map<String, Value>,
-    caller_flush: Option<Preflush>,
 ) -> Result<OverwriteOutcome, OverwriteError> {
     // `_validate_attachment_input`.
     let (extension, mime_type) =
@@ -339,7 +301,7 @@ pub async fn overwrite_attachment_internal(
     let backend = Arc::clone(state.attachment_upload);
     let backend_type = backend.backend_type().to_string();
 
-    // `get_context(db, context_id[, user_id])`.
+    // `get_context(db, context_id, user_id)`.
     let row = load_context(state.mysql, owner_user_id, context_id).await?;
     let Some(row) = row else {
         return Err(OverwriteError::Detail(super::attachment_not_found()));
@@ -399,12 +361,6 @@ pub async fn overwrite_attachment_internal(
     state
         .mysql
         .with_transaction(async |transaction| {
-            // The caller's other pending attribute changes flush with the
-            // reset: the source's one `db.flush()` covers every dirty instance
-            // in the session.
-            if let Some(preflush) = caller_flush {
-                transaction.execute(preflush.sql, preflush.params).await?;
-            }
             // `_reset_attachment_context` + `db.flush()`.
             attributes.flush_reset(transaction, context_id).await?;
 
@@ -502,31 +458,22 @@ pub async fn overwrite_attachment_internal(
     }
 }
 
-/// `get_context(db, context_id[, user_id])`.
+/// `get_context(db, context_id, user_id)`.
 async fn load_context<M>(
     mysql: &M,
-    owner_user_id: Option<i64>,
+    owner_user_id: i64,
     context_id: i64,
 ) -> Result<Option<OverwriteContextRow>, OverwriteError>
 where
     M: brz_mysql::Mysql,
 {
-    let row = match owner_user_id {
-        Some(user_id) => {
-            mysql
-                .fetch_optional(
-                    super::store::OVERWRITE_CONTEXT_OWNED_QUERY,
-                    (context_id, user_id),
-                )
-                .await
-        }
-        None => {
-            mysql
-                .fetch_optional(super::store::OVERWRITE_CONTEXT_QUERY, (context_id,))
-                .await
-        }
-    };
-    row.map_err(|error| OverwriteError::Detail(mysql_failure(error)))
+    mysql
+        .fetch_optional(
+            super::store::OVERWRITE_CONTEXT_OWNED_QUERY,
+            (context_id, owner_user_id),
+        )
+        .await
+        .map_err(|error| OverwriteError::Detail(mysql_failure(error)))
 }
 
 /// Keep the source's operational error category: a failed overwrite is the
@@ -599,12 +546,11 @@ mod tests {
         let state = crate::test_support::state(fixture.mysql.clone());
         let outcome = overwrite_attachment_internal(
             state.upload_services(),
-            Some(7),
+            7,
             42,
             "notes.doc",
             b"legacy",
             &Map::new(),
-            None,
         )
         .await;
 

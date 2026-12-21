@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.security import get_admin_user
 from app.models.kind import Kind
 from app.models.marketplace_resource import MarketplaceResource
@@ -288,9 +289,11 @@ async def _read_smart_app_package(package: UploadFile) -> bytes:
     return b"".join(chunks)
 
 
-@router.get(
-    "/marketplace-resources",
-    response_model=AdminMarketplaceResourceList,
+@standalone_route(
+    router.get(
+        "/marketplace-resources",
+        response_model=AdminMarketplaceResourceList,
+    )
 )
 @trace_async()
 async def list_marketplace_resources(
@@ -356,9 +359,11 @@ async def list_marketplace_resources(
     )
 
 
-@router.put(
-    "/marketplace-resources/{resource_id}",
-    response_model=AdminMarketplaceResource,
+@standalone_route(
+    router.put(
+        "/marketplace-resources/{resource_id}",
+        response_model=AdminMarketplaceResource,
+    )
 )
 @trace_async()
 async def update_marketplace_resource(
@@ -426,9 +431,11 @@ async def update_marketplace_resource(
     )
 
 
-@router.get(
-    "/marketplace-plugins",
-    response_model=AdminMarketplacePluginList,
+@standalone_route(
+    router.get(
+        "/marketplace-plugins",
+        response_model=AdminMarketplacePluginList,
+    )
 )
 @trace_async()
 async def list_marketplace_plugins(
@@ -538,9 +545,11 @@ async def update_marketplace_plugin(
     return _plugin_response(plugin, release)
 
 
-@router.get(
-    "/marketplace-smart-apps",
-    response_model=AdminMarketplaceSmartAppList,
+@standalone_route(
+    router.get(
+        "/marketplace-smart-apps",
+        response_model=AdminMarketplaceSmartAppList,
+    )
 )
 @trace_async()
 async def list_marketplace_smart_apps(

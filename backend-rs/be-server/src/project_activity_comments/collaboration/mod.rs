@@ -2,6 +2,7 @@
 
 //! Native collaboration public replies. Persist the reply and its Issue effects atomically.
 mod author;
+pub(crate) use author::manager_session;
 mod authority;
 mod publication;
 

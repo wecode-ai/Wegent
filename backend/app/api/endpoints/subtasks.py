@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from sse_starlette.sse import EventSourceResponse
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.schemas.subtask import (
@@ -41,7 +42,9 @@ router = APIRouter()
 _MAX_CURSOR_ID = 2**63 - 1
 
 
-@router.get("", response_model=SubtaskListResponse | TaskHistoryPageResponse)
+@standalone_route(
+    router.get("", response_model=SubtaskListResponse | TaskHistoryPageResponse)
+)
 def list_subtasks(
     task_id: int = Query(..., description="Task ID"),
     page: int = Query(1, ge=1, description="Page number"),
@@ -114,7 +117,7 @@ def list_subtasks(
     return {"total": total, "items": items}
 
 
-@router.get("/{subtask_id}", response_model=SubtaskInDB)
+@standalone_route(router.get("/{subtask_id}", response_model=SubtaskInDB))
 def get_subtask(
     subtask_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -190,7 +193,7 @@ def delete_subtask(
     return {"message": "Subtask deleted successfully"}
 
 
-@router.post("/{subtask_id}/edit", response_model=MessageEditResponse)
+@standalone_route(router.post("/{subtask_id}/edit", response_model=MessageEditResponse))
 def edit_user_message(
     subtask_id: int,
     request: MessageEditRequest,

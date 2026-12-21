@@ -137,10 +137,12 @@ fn pop_label_string(labels: &mut Map<String, Value>, key: &str) -> String {
 /// hook reads `subtask.created_at`, which loads the ORM's expired timestamp
 /// group before the enclosing savepoint is released.
 ///
-/// Recorded: `SELECT subtasks_0438.created_at, subtasks_0438.updated_at
+/// Recorded: `SELECT subtasks_0438.created_at AS subtasks_0438_created_at, subtasks_0438.updated_at AS subtasks_0438_updated_at
 /// \nFROM subtasks_0438 \nWHERE subtasks_0438.id = 904623193040252`.
 pub fn inserted_subtask_timestamps_statement(table: &str) -> String {
-    format!("SELECT {table}.created_at, {table}.updated_at \nFROM {table} \nWHERE {table}.id = ?")
+    format!(
+        "SELECT {table}.created_at AS {table}_created_at, {table}.updated_at AS {table}_updated_at \nFROM {table} \nWHERE {table}.id = ?"
+    )
 }
 
 /// The paired insert result and the executor fields the assistant row carries.
@@ -423,7 +425,7 @@ mod tests {
     fn the_expired_timestamp_read_matches_the_recorded_statement() {
         assert_eq!(
             inserted_subtask_timestamps_statement("subtasks_0438"),
-            "SELECT subtasks_0438.created_at, subtasks_0438.updated_at \n\
+            "SELECT subtasks_0438.created_at AS subtasks_0438_created_at, subtasks_0438.updated_at AS subtasks_0438_updated_at \n\
              FROM subtasks_0438 \nWHERE subtasks_0438.id = ?"
         );
     }

@@ -18,6 +18,7 @@
 //! the unauthenticated read-only projection of a shared task.
 
 mod auth;
+pub use auth::ExecutorUser;
 pub(crate) mod handler;
 mod models;
 mod public;

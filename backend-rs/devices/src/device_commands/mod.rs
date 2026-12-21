@@ -36,6 +36,7 @@ mod defaults_skills;
 mod defaults_workspace;
 mod post_process;
 mod request;
+pub(crate) use request::session_path;
 mod response;
 mod shlex;
 
@@ -222,6 +223,15 @@ pub fn remote_command_allowed(key: &str, device_type: &str) -> bool {
         || REMOTE_MUTATING_COMMAND_KEYS.contains(&key)
         || RUNTIME_AUTH_COMMAND_KEYS.contains(&key)
         || registered_scope(key).is_some_and(|types| types.contains(&device_type))
+}
+
+/// Only the built-in home query can be delegated to the executor without
+/// losing user-provided arguments, environment, or a configured override.
+pub(crate) fn native_home_query(key: &str, no_args: bool, no_env: bool) -> bool {
+    key == "home_dir"
+        && no_args
+        && no_env
+        && configured_commands().is_ok_and(|commands| !commands.contains_key(key))
 }
 
 /// Preserve native command dispatch while respecting explicit Git overrides.

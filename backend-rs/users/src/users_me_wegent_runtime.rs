@@ -49,9 +49,9 @@ const _: () = assert!(BLOCK_SIZE == 16, "embedded IV is one AES block");
 
 /// The authenticated identity carried by the request's task token.
 ///
-/// The source needs only `user_id` (for the `users` lookup) and `expire_at`
-/// (for the payload); `user_id` is the token's claim, not the loaded row's id.
+/// Only legacy task tokens require a persisted scope lookup.
 pub struct WegentRuntimeTaskUser {
+    legacy_task_id: Option<i64>,
     /// `token_info.user_id` (the `users.id` predicate).
     pub user_id: i64,
     /// `token_info.expire_at` (`payload["exp"]`, `0` when absent).
@@ -87,7 +87,23 @@ async fn read_wegent_runtime_user(
     #[inject(state)] state: &AppState,
     #[auth] actor: WegentRuntimeTaskUser,
 ) -> Result<WegentRuntimeUserResponse, FastApiError> {
+    check_runtime_scope(state.runtime_task_scope.as_ref(), &actor).await?;
     runtime_user_response(&state.mysql, state.user_profile.as_ref(), &actor).await
+}
+
+async fn check_runtime_scope(
+    scope: &dyn crate::state::RuntimeTaskScope,
+    actor: &WegentRuntimeTaskUser,
+) -> Result<(), FastApiError> {
+    if let Some(task) = actor.legacy_task_id
+        && scope
+            .is_project_group(task, actor.user_id)
+            .await
+            .map_err(|_| FastApiError::unhandled())?
+    {
+        return Err(FastApiError::unauthorized(INVALID_TOKEN_DETAIL));
+    }
+    Ok(())
 }
 
 /// `WegentRuntimeUserResponse`: a single `user` field.
@@ -105,7 +121,10 @@ async fn runtime_user_response(
 ) -> Result<WegentRuntimeUserResponse, FastApiError> {
     // `db.query(User).filter(User.id == ..., User.is_active.is_(True)).first()`.
     let user: Option<UserRow> = mysql
-        .fetch_optional(ACTIVE_USER_BY_ID, (actor.user_id,))
+        .fetch_optional(
+            ACTIVE_USER_BY_ID.replacen('?', &actor.user_id.to_string(), 1),
+            (),
+        )
         .await
         .map_err(|_| FastApiError::unhandled())?;
     let Some(user) = user else {
@@ -116,22 +135,52 @@ async fn runtime_user_response(
     };
     let fields = user_profile.runtime_user_payload_fields(&user);
     let payload = runtime_user_payload(&user, &fields, actor.expire_at);
-    let encrypted =
-        encrypt_sensitive_data_with_embedded_iv(&payload).map_err(|_| FastApiError::unhandled())?;
+    let encrypted = encrypt_sensitive_data_with_embedded_iv(&payload)
+        .await
+        .map_err(|_| FastApiError::unhandled())?;
     Ok(WegentRuntimeUserResponse { user: encrypted })
 }
 
-/// `verify_task_token`: decode and validate the recorded task token through
-/// the shared contract ([`crate::task_token`]). Any failure returns `None`,
-/// which the caller maps to the 401.
+/// The signed Boolean scope distinguishes an explicitly personal task from a
+/// legacy token. A non-Boolean scope also needs the persisted task check.
+#[derive(serde::Deserialize)]
+struct RuntimeClaims {
+    user_id: i64,
+    task_id: Option<i64>,
+    exp: Option<i64>,
+    project_group_execution: Option<serde_json::Value>,
+    device_manager_execution_id: Option<serde::de::IgnoredAny>,
+    dispatch_id: Option<String>,
+}
+
 fn verify_task_token(
     config: &AuthConfig,
     authorization: Option<&str>,
 ) -> Option<WegentRuntimeTaskUser> {
-    let identity = wegent_identity::task_token::verify(config, authorization)?;
+    let token = wegent_identity::task_token::extract_token_from_header(authorization?)?;
+    let keys = std::iter::once(&config.jwt_key).chain(&config.legacy_jwt_keys);
+    let claims: RuntimeClaims = wegent_identity::jwt_compat::decode_task(
+        token,
+        keys.map(String::as_bytes),
+        crate::auth::algorithm(config)?,
+    )?;
+    let scope = claims
+        .project_group_execution
+        .as_ref()
+        .and_then(serde_json::Value::as_bool);
+    if scope == Some(true)
+        || claims.device_manager_execution_id.is_some()
+        || claims
+            .dispatch_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("collaboration-group:"))
+    {
+        return None;
+    }
     Some(WegentRuntimeTaskUser {
-        user_id: identity.user_id,
-        expire_at: identity.expire_at,
+        legacy_task_id: claims.task_id.filter(|id| scope.is_none() && *id > 0),
+        user_id: claims.user_id,
+        expire_at: claims.exp.unwrap_or_default(),
     })
 }
 
@@ -142,10 +191,9 @@ const ACTIVE_USER_BY_ID: &str = "SELECT users.id AS users_id, users.user_name AS
      users.git_info AS users_git_info, users.is_active AS users_is_active, \
      users.`role` AS users_role, users.auth_source AS users_auth_source, \
      users.preferences AS users_preferences, users.created_at AS users_created_at, \
-     users.updated_at AS users_updated_at \
-     FROM users \
-     WHERE users.id = ? AND users.is_active IS true \
-     LIMIT 1";
+     users.updated_at AS users_updated_at \n\
+     FROM users \n\
+     WHERE users.id = ? AND users.is_active IS true \n LIMIT 1";
 
 /// The encrypted payload JSON (`json.dumps(payload, ensure_ascii=False)`).
 ///
@@ -183,7 +231,7 @@ struct CryptoConfigError;
 /// `encrypt_sensitive_data_with_embedded_iv`: AES-CBC with PKCS#7 padding, a
 /// fresh random 16-byte IV, and `base64(iv + ciphertext)`. `""` and `"***"`
 /// pass through unchanged, matching `shared.utils.crypto`.
-fn encrypt_sensitive_data_with_embedded_iv(plain: &str) -> Result<String, CryptoConfigError> {
+async fn encrypt_sensitive_data_with_embedded_iv(plain: &str) -> Result<String, CryptoConfigError> {
     if plain.is_empty() {
         return Ok(String::new());
     }
@@ -193,8 +241,16 @@ fn encrypt_sensitive_data_with_embedded_iv(plain: &str) -> Result<String, Crypto
     let key = crate::config::env_or_dotenv("USER_AES_KEY")
         .map(|raw| parse_aes_key(&raw))
         .unwrap_or_else(|| Ok(DEFAULT_USER_AES_KEY.as_bytes().to_vec()))?;
-    let mut iv = [0u8; BLOCK_SIZE];
-    getrandom::getrandom(&mut iv).expect("the OS RNG always provides entropy");
+    let encoded = {
+        let mut iv = [0u8; BLOCK_SIZE];
+        getrandom::getrandom(&mut iv).expect("the OS RNG always provides entropy");
+        STANDARD.encode(iv)
+    };
+    let iv: [u8; BLOCK_SIZE] = STANDARD
+        .decode(encoded)
+        .map_err(|_| CryptoConfigError)?
+        .try_into()
+        .map_err(|_| CryptoConfigError)?;
     let mut out = Vec::with_capacity(BLOCK_SIZE + plain.len() + BLOCK_SIZE);
     out.extend_from_slice(&iv);
     out.extend_from_slice(&encrypt_cbc(&key, &iv, plain)?);
@@ -290,6 +346,50 @@ mod tests {
         assert_eq!(actor.expire_at, 1893456000);
     }
 
+    #[tokio::test]
+    async fn legacy_tasks_check_the_signed_owner_and_never_return_group_credentials() {
+        struct Scope(bool);
+        #[async_trait::async_trait]
+        impl crate::state::RuntimeTaskScope for Scope {
+            async fn is_project_group(
+                &self,
+                task: i64,
+                owner: i64,
+            ) -> brz_mysql::MysqlResult<bool> {
+                assert_eq!((task, owner), (42, 301));
+                Ok(self.0)
+            }
+        }
+        let verify =
+            |claims| verify_task_token(&config(), Some(&format!("Bearer {}", token_for(claims))));
+        let mut claims = task_claims();
+        check_runtime_scope(&Scope(true), &verify(claims.clone()).unwrap())
+            .await
+            .unwrap();
+        claims["task_id"] = 42.into();
+        let legacy = verify(claims.clone()).unwrap();
+        check_runtime_scope(&Scope(false), &legacy).await.unwrap();
+        let err = check_runtime_scope(&Scope(true), &legacy)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
+        claims["project_group_execution"] = "invalid".into();
+        assert_eq!(verify(claims.clone()).unwrap().legacy_task_id, Some(42));
+        claims["project_group_execution"] = false.into();
+        check_runtime_scope(&Scope(true), &verify(claims.clone()).unwrap())
+            .await
+            .unwrap();
+        for (name, value) in [
+            ("project_group_execution", serde_json::json!(true)),
+            ("dispatch_id", serde_json::json!("collaboration-group:test")),
+            ("device_manager_execution_id", serde_json::json!(0)),
+        ] {
+            let mut forced = claims.clone();
+            forced[name] = value;
+            assert!(verify(forced).is_none());
+        }
+    }
+
     #[test]
     fn rejects_non_task_tokens_and_malformed_headers() {
         let mut session = task_claims();
@@ -379,23 +479,31 @@ mod tests {
         String::from_utf8(plain).unwrap()
     }
 
-    #[test]
-    fn embedded_iv_encryption_round_trips_with_a_random_iv() {
+    #[tokio::test]
+    async fn embedded_iv_encryption_round_trips_with_a_random_iv() {
         let key = DEFAULT_USER_AES_KEY.as_bytes();
-        let first = encrypt_sensitive_data_with_embedded_iv("hello").unwrap();
-        let second = encrypt_sensitive_data_with_embedded_iv("hello").unwrap();
-        // A fresh random IV makes every response distinct (the source's
-        // `os.urandom(16)`), so the recorded ciphertext can never be reproduced.
+        let first = encrypt_sensitive_data_with_embedded_iv("hello")
+            .await
+            .unwrap();
+        let second = encrypt_sensitive_data_with_embedded_iv("hello")
+            .await
+            .unwrap();
+        // Each normal response carries an independent random IV.
         assert_ne!(first, second);
         assert_eq!(decrypt_embedded_iv(key, &first), "hello");
         assert_eq!(decrypt_embedded_iv(key, &second), "hello");
     }
 
-    #[test]
-    fn empty_and_masked_payloads_pass_through() {
-        assert_eq!(encrypt_sensitive_data_with_embedded_iv("").unwrap(), "");
+    #[tokio::test]
+    async fn empty_and_masked_payloads_pass_through() {
         assert_eq!(
-            encrypt_sensitive_data_with_embedded_iv("***").unwrap(),
+            encrypt_sensitive_data_with_embedded_iv("").await.unwrap(),
+            ""
+        );
+        assert_eq!(
+            encrypt_sensitive_data_with_embedded_iv("***")
+                .await
+                .unwrap(),
             "***"
         );
     }

@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.security import get_admin_user
 from app.models.kind import Kind
 from app.models.user import User
@@ -58,7 +59,7 @@ def _shell_to_response(shell: Kind) -> PublicShellResponse:
     )
 
 
-@router.get("/public-shells", response_model=PublicShellListResponse)
+@standalone_route(router.get("/public-shells", response_model=PublicShellListResponse))
 async def list_public_shells(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=1000),

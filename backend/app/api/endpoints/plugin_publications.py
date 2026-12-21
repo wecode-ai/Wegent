@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
 from app.api.marketplace_upload import read_marketplace_package
+from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.schemas.plugin_publication import (
@@ -70,8 +71,10 @@ def create_plugin_publication_request(
         ) from exc
 
 
-@router.get(
-    "/publication-requests", response_model=PluginPublicationRequestListResponse
+@standalone_route(
+    router.get(
+        "/publication-requests", response_model=PluginPublicationRequestListResponse
+    )
 )
 def list_plugin_publication_requests(
     page: int = Query(default=1, ge=1),
@@ -96,9 +99,11 @@ def list_plugin_publication_requests(
     )
 
 
-@router.get(
-    "/publication-requests/{request_id}",
-    response_model=PluginPublicationRequestDetail,
+@standalone_route(
+    router.get(
+        "/publication-requests/{request_id}",
+        response_model=PluginPublicationRequestDetail,
+    )
 )
 def get_plugin_publication_request(
     request_id: int,

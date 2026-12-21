@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use brz_http_server::Response;
 
 use super::add_task::{add_task_to_project, parse_project_task_create, with_task_project_label};
 
@@ -515,6 +516,7 @@ fn delete_project_declares_the_empty_response() {
                 crate::auth::SessionUser,
                 i64,
                 Option<String>,
+                Option<String>,
             ) -> Result<Response, FastApiError>,
     {
     }
@@ -673,7 +675,7 @@ async fn the_public_store_clears_the_project_with_one_update() {
 }
 
 /// `GET /api/projects/{project_id}/tasks` declares `response_model`
-/// `ProjectTaskListResponse`, so the handler returns the typed model (rendered
+/// as a union, so the handler returns the typed model (rendered
 /// as `application/json`).
 #[test]
 fn list_project_tasks_declares_the_json_response_model() {
@@ -689,11 +691,87 @@ fn list_project_tasks_declares_the_json_response_model() {
                 Option<String>,
                 Option<String>,
                 Option<String>,
-            ) -> Result<ProjectTaskListResponse, FastApiError>,
+                Option<String>,
+            ) -> Result<ProjectTasksResponse, FastApiError>,
     {
     }
 
     assert_json_route(list_project_tasks);
+}
+
+#[tokio::test]
+async fn task_page_database_failure_uses_the_application_exception_response() {
+    use crate::auth::{SessionUser, UserRow};
+    use crate::sql_test_support::mysql_pool_server::capture_queries_until;
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
+    use crate::task_store::DefaultTaskStore;
+    use brz_mysql::MysqlService;
+
+    let projects = MysqlRows::start(|_| {
+        vec![
+            ("projects_id", Cell::I64(8)),
+            ("projects_user_id", Cell::I64(4)),
+            ("projects_name", Cell::Text("example".into())),
+            ("projects_description", Cell::Null),
+            ("projects_color", Cell::Null),
+            ("projects_client_origin", Cell::Text("frontend".into())),
+            ("projects_config", Cell::Null),
+            ("projects_sort_order", Cell::I64(0)),
+            ("projects_is_expanded", Cell::I8(1)),
+            ("projects_created_at", Cell::DateTime),
+            ("projects_updated_at", Cell::DateTime),
+        ]
+    })
+    .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("mysql://test:test@{}/test", listener.local_addr().unwrap());
+    let (stop, done) = tokio::sync::oneshot::channel();
+    let failing_tasks = tokio::spawn(capture_queries_until(listener, done));
+    let state = Arc::new(ProjectsState {
+        mysql: projects.mysql.clone(),
+        task_store: Arc::new(DefaultTaskStore::new(
+            MysqlService::connect_lazy(&url).unwrap(),
+        )),
+    });
+    let user = SessionUser(UserRow {
+        id: 4,
+        user_name: "reader".into(),
+        users_password_hash: String::new(),
+        email: None,
+        git_info: Json(brz_json::OpaqueJson::from(serde_json::json!([]))),
+        is_active: 1,
+        role: "user".into(),
+        auth_source: String::new(),
+        preferences: String::new(),
+        created_at: Default::default(),
+        updated_at: Default::default(),
+    });
+
+    let error = list_project_tasks(
+        &state,
+        user,
+        8,
+        None,
+        None,
+        None,
+        None,
+        Some("false".into()),
+        None,
+        None,
+    )
+    .await
+    .expect_err("the task query failed");
+    stop.send(()).unwrap();
+    let queries = failing_tasks.await.unwrap();
+    assert_eq!(queries.len(), 1);
+    assert!(queries[0].contains("FROM tasks"));
+    assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        error.body_json(),
+        serde_json::json!({
+            "error_code": 500, "detail": "Internal server error"
+        })
+    );
 }
 
 fn summary(

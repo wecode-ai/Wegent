@@ -505,43 +505,53 @@ pub fn decode_session_claims(config: &AuthConfig, token: &str) -> Option<Session
 /// Database user row (`users` table) for authentication.
 ///
 /// The projection mirrors the source SQLAlchemy `db.query(User)` column list
-/// exactly (all twelve mapped columns, aliased `<table>_<column>`), so the
+/// exactly (all mapped columns, aliased `<table>_<column>`), so the
 /// prepared statement matches the recorded exchange for replay. Only `id`
 /// and `is_active` are consumed by the devices endpoint. The result columns
 /// carry the `users_<column>` aliases, so every field is renamed.
-#[derive(Debug, FromMysqlRow)]
+#[derive(Debug)]
 pub struct UserRow {
-    #[mysql(rename = "users_id")]
     pub id: i32,
     #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "users_user_name")]
     pub user_name: String,
     #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "users_password_hash")]
     pub users_password_hash: String,
     #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "users_email")]
     pub email: Option<String>,
     #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "users_git_info")]
     pub git_info: Json<brz_json::OpaqueJson>,
-    #[mysql(rename = "users_is_active")]
     pub is_active: i8,
     #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "users_role")]
     pub role: String,
     #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "users_auth_source")]
     pub auth_source: String,
     #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "users_preferences")]
     pub preferences: String,
     #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "users_created_at")]
     pub created_at: chrono::NaiveDateTime,
     #[allow(dead_code, reason = "selected to match source column list")]
-    #[mysql(rename = "users_updated_at")]
     pub updated_at: chrono::NaiveDateTime,
+}
+
+impl FromMysqlRow for UserRow {
+    fn from_mysql_row(row: brz_mysql::MysqlRow) -> brz_mysql::MysqlResult<Self> {
+        Ok(Self {
+            id: row.get_required("users_id")?,
+            user_name: row.get_required("users_user_name")?,
+            users_password_hash: row.get_required("users_password_hash")?,
+            email: row.get("users_email")?,
+            // Accounts without Git credentials can store SQL NULL or JSON null.
+            git_info: row.get("users_git_info")?.unwrap_or_else(|| {
+                Json(brz_json::OpaqueJson::from_serializable(brz_json::JsonNull))
+            }),
+            is_active: row.get_required("users_is_active")?,
+            role: row.get_required("users_role")?,
+            auth_source: row.get_required("users_auth_source")?,
+            preferences: row.get_required("users_preferences")?,
+            created_at: row.get_required("users_created_at")?,
+            updated_at: row.get_required("users_updated_at")?,
+        })
+    }
 }
 
 /// The source `db.query(User).filter(User.user_name == username).first()`
@@ -566,7 +576,7 @@ pub const USER_BY_NAME_QUERY: &str = "SELECT users.id AS users_id, users.user_na
 /// arguments) and reproduces the source line layout exactly, including the
 /// ` \n` separators and the leading space of ` LIMIT 1`. [`USER_BY_NAME_QUERY`]
 /// stays prepared for callers outside this recorded exchange.
-fn user_by_name_text_query(user_name: &str) -> String {
+pub fn user_by_name_text_query(user_name: &str) -> String {
     format!(
         "SELECT users.id AS users_id, users.user_name AS users_user_name, users.password_hash AS users_password_hash, users.email AS users_email, users.git_info AS users_git_info, users.is_active AS users_is_active, users.`role` AS users_role, users.auth_source AS users_auth_source, users.preferences AS users_preferences, users.created_at AS users_created_at, users.updated_at AS users_updated_at \nFROM users \nWHERE users.user_name = {} \n LIMIT 1",
         quote_literal(user_name)
@@ -576,7 +586,7 @@ fn user_by_name_text_query(user_name: &str) -> String {
 /// `quote_literal`: pymysql single-quoted string escaping for the request
 /// value the source renders inline. Iterates characters so multi-byte UTF-8
 /// stays intact.
-fn quote_literal(value: &str) -> String {
+pub fn quote_literal(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('\'');
     for character in value.chars() {
@@ -625,7 +635,7 @@ where
     active_user_by_name(mysql, &user_name).await
 }
 
-pub(crate) async fn active_user_by_name<M: brz_mysql::Mysql>(
+pub async fn active_user_by_name<M: brz_mysql::Mysql>(
     mysql: &M,
     user_name: &str,
 ) -> Result<UserRow, AuthFailure> {

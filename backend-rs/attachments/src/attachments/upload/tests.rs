@@ -181,7 +181,10 @@ async fn hosted_materials_persist_ready_references_without_binary_storage_or_par
                 }
             ));
             assert_eq!(transaction.statements.len(), 1);
-            assert!(transaction.statements[0].contains("status='ready', binary_data=X''"));
+            assert_eq!(
+                transaction.statements[0],
+                "UPDATE subtask_contexts SET status='ready', type_data=?, updated_at=now() WHERE subtask_contexts.id = ?"
+            );
             let persisted: Value =
                 serde_json::from_str(transaction.first_parameters[0].as_ref().unwrap()).unwrap();
             assert_eq!(
@@ -604,6 +607,8 @@ async fn the_parsed_upload_tail_refreshes_the_context_after_commit() {
                 truncation_info: None,
             },
         ),
+        7,
+        None,
     )
     .await
     .expect("the parsed tail succeeds");
@@ -634,7 +639,9 @@ async fn the_parsed_upload_tail_refreshes_the_context_after_commit() {
                 UploadOutcome::ParseFailed {
                     body: serde_json::json!({"detail": "parse failed"})
                 }
-            )
+            ),
+            7,
+            None
         )
         .await
         .is_err()

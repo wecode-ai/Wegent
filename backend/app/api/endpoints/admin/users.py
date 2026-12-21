@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.security import get_admin_user, get_password_hash
 from app.models.user import User
 from app.schemas.admin import (
@@ -42,7 +43,7 @@ def _user_to_response(user: User) -> AdminUserResponse:
     )
 
 
-@router.get("/users", response_model=AdminUserListResponse)
+@standalone_route(router.get("/users", response_model=AdminUserListResponse))
 async def list_all_users(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
@@ -87,8 +88,10 @@ async def get_user_by_id_endpoint(
     return _user_to_response(user)
 
 
-@router.post(
-    "/users", response_model=AdminUserResponse, status_code=status.HTTP_201_CREATED
+@standalone_route(
+    router.post(
+        "/users", response_model=AdminUserResponse, status_code=status.HTTP_201_CREATED
+    )
 )
 async def create_user(
     user_data: AdminUserCreate,
@@ -143,7 +146,7 @@ async def create_user(
     return _user_to_response(new_user)
 
 
-@router.put("/users/{user_id}", response_model=AdminUserResponse)
+@standalone_route(router.put("/users/{user_id}", response_model=AdminUserResponse))
 async def update_user(
     user_data: AdminUserUpdate,
     user_id: int = Path(..., description="User ID"),
@@ -208,7 +211,9 @@ async def update_user(
     return _user_to_response(user)
 
 
-@router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+@standalone_route(
+    router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+)
 async def delete_user(
     user_id: int = Path(..., description="User ID"),
     db: Session = Depends(get_db),
@@ -239,7 +244,9 @@ async def delete_user(
     return None
 
 
-@router.post("/users/{user_id}/reset-password", response_model=AdminUserResponse)
+@standalone_route(
+    router.post("/users/{user_id}/reset-password", response_model=AdminUserResponse)
+)
 async def reset_user_password(
     password_data: PasswordReset,
     user_id: int = Path(..., description="User ID"),
@@ -280,7 +287,9 @@ async def reset_user_password(
     return _user_to_response(user)
 
 
-@router.post("/users/{user_id}/toggle-status", response_model=AdminUserResponse)
+@standalone_route(
+    router.post("/users/{user_id}/toggle-status", response_model=AdminUserResponse)
+)
 async def toggle_user_status(
     user_id: int = Path(..., description="User ID"),
     db: Session = Depends(get_db),

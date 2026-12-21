@@ -146,6 +146,22 @@ fn granularity_seconds(name: &str) -> Option<(&'static str, i64)> {
     })
 }
 
+/// Mirror Uvicorn's default trusted proxy walk for limiter keys.
+pub fn client_ip(forwarded: Option<&str>) -> &str {
+    let mut hosts = forwarded
+        .unwrap_or_default()
+        .rsplit(',')
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let Some(last) = hosts.next() else {
+        return "unknown";
+    };
+    std::iter::once(last)
+        .chain(hosts)
+        .find(|host| *host != "127.0.0.1")
+        .unwrap_or(last)
+}
+
 /// `get_api_key_from_request`: X-API-Key > Authorization Bearer >
 /// wegent-source (each `wg-` prefixed, `#username` stripped), else the
 /// client IP.
@@ -224,6 +240,17 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn limit_address_skips_trusted_proxies_from_the_right() {
+        assert_eq!(
+            client_ip(Some("192.0.2.3, 198.51.100.7, 127.0.0.1")),
+            "198.51.100.7"
+        );
+        assert_eq!(client_ip(Some("127.0.0.1, 127.0.0.1")), "127.0.0.1");
+        assert_eq!(client_ip(Some(" , ")), "unknown");
+        assert_eq!(client_ip(None), "unknown");
+    }
+
     use super::*;
 
     fn headers<'a>(pairs: &'a [(&'a str, &'a str)]) -> crate::headers::HeaderSlice<'a> {

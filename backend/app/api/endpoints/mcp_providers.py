@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core import security
 from app.schemas.mcp_providers import (
     MCPProviderKeysRequest,
@@ -31,7 +32,7 @@ router = APIRouter(tags=["mcp-providers"])
 logger = setup_logger("api.mcp_providers")
 
 
-@router.get("", response_model=MCPProviderListResponse)
+@standalone_route(router.get("", response_model=MCPProviderListResponse))
 async def list_mcp_providers(
     current_user: UserInDB = Depends(security.get_current_user),
 ) -> MCPProviderListResponse:
@@ -55,7 +56,7 @@ def _parse_user_preferences(prefs_data: Optional[str]) -> UserPreferences:
         return UserPreferences()
 
 
-@router.post("/test", response_model=MCPTestResponse)
+@standalone_route(router.post("/test", response_model=MCPTestResponse))
 async def test_mcp_connection(
     request: MCPTestRequest,
     current_user: UserInDB = Depends(security.get_current_user),
@@ -92,7 +93,9 @@ async def test_mcp_connection(
         return MCPTestResponse(success=False, error=str(e))
 
 
-@router.post("/{provider_key}/servers", response_model=MCPServerListResponse)
+@standalone_route(
+    router.post("/{provider_key}/servers", response_model=MCPServerListResponse)
+)
 async def get_provider_servers(
     provider_key: str,
     db: Session = Depends(get_db),

@@ -25,6 +25,10 @@
 use brz_mysql::MysqlTransaction;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use wegent_task_store::sql_support::{
+    StatementArg::{Int, Str},
+    render_source_text,
+};
 
 use crate::SubscriptionState;
 use crate::http_compat::FastApiError;
@@ -32,7 +36,7 @@ use crate::subscriptions_list::convert::{SubscriptionItem, pydantic_datetime};
 
 use super::{
     calculate_next_execution_time, code_wiki_id, code_wiki_rejected, crd, find_subscription,
-    internal_error, invalidate_kind_cache, not_found, now_utc, updated_at_bind,
+    internal_error, invalidate_kind_cache, not_found, updated_at_bind,
 };
 
 /// `db.commit()`'s flush of the rewritten `enabled` flag.
@@ -152,10 +156,11 @@ async fn apply_toggle<T: MysqlTransaction>(
             .unwrap_or("cron")
             .to_string();
         let config = super::update::extract_trigger_config(spec.get("trigger"));
-        let next_value = calculate_next_execution_time(&trigger_type, &config, now_utc())
-            .map(pydantic_datetime)
-            .map(|value| json!(value))
-            .unwrap_or(Value::Null);
+        let next_value =
+            calculate_next_execution_time(&trigger_type, &config, chrono::Utc::now().naive_utc())
+                .map(pydantic_datetime)
+                .map(|value| json!(value))
+                .unwrap_or(Value::Null);
         set(&mut internal, "next_execution_time", next_value);
     } else {
         set(&mut internal, "next_execution_time", Value::Null);
@@ -165,11 +170,14 @@ async fn apply_toggle<T: MysqlTransaction>(
     document.insert("_internal".to_string(), internal);
 
     let json = crd::python_json_dumps(&Value::Object(document));
-    let updated_at = updated_at_bind(now_utc());
+    let updated_at = updated_at_bind(chrono::Utc::now().naive_utc());
     transaction
         .execute(
-            TOGGLE_SUBSCRIPTION_QUERY,
-            (json, updated_at, subscription_id),
+            render_source_text(
+                TOGGLE_SUBSCRIPTION_QUERY,
+                &[Str(json), Str(updated_at), Int(subscription_id)],
+            )?,
+            (),
         )
         .await?;
 

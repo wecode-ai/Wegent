@@ -29,12 +29,42 @@ async fn bulk_delete_tasks_route(
     let origin = validated_origin(client_origin.as_deref())?;
     body.validate()
         .map_err(|detail| FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, detail))?;
+    if let Some(project) = body.project_id {
+        return Ok(super::project_delete::batch(
+            state,
+            i64::from(current_user.id),
+            project,
+            &origin,
+            &body.task_ids,
+        )
+        .await);
+    }
     let count =
         delete_task::bulk_delete_tasks(state, i64::from(current_user.id), &body.task_ids, &origin)
             .await?;
     Ok(TaskArchiveBatchResponse {
         message: "Tasks deleted successfully",
         count,
+        project: None,
+    })
+}
+
+/// `DELETE /api/tasks/archived`: soft delete every archived chat owned by the
+/// caller. Registered before the `{task_id}` route so the literal segment is
+/// not captured as an integer path parameter.
+#[brz_http_server::delete("/api/tasks/archived")]
+async fn delete_archived_tasks_route(
+    #[inject(state)] state: &TaskMutationsState,
+    client_origin: Option<String>,
+    #[auth] current_user: SessionUser,
+) -> Result<TaskArchiveBatchResponse, FastApiError> {
+    let origin = validated_origin(client_origin.as_deref())?;
+    let count =
+        delete_task::delete_archived_tasks(state, i64::from(current_user.id), &origin).await?;
+    Ok(TaskArchiveBatchResponse {
+        message: "Archived chats deleted successfully",
+        count,
+        project: None,
     })
 }
 

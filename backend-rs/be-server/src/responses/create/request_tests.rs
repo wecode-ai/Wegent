@@ -113,7 +113,18 @@ fn skill_fixture(sql: &str, automatic: bool, preload: bool) -> (Row, Vec<Row>) {
             },
         ));
     }
-    if sql.contains("'Skill'") && sql.contains("kinds.id = ?") {
+    if sql.contains("AS publish_status") && sql.contains("kinds.id IN (11)") {
+        let row = vec![
+            ("kinds_id", SqlValue::I64(11)),
+            ("kinds_user_id", SqlValue::I64(0)),
+            ("kinds_namespace", SqlValue::Text("default".into())),
+            ("visibility", SqlValue::Text("public".into())),
+            ("publish_status", SqlValue::Text("published".into())),
+        ];
+        return (row.clone(), vec![row]);
+    }
+    if sql.contains("'Skill'") && (sql.contains("kinds.id = ?") || sql.contains("kinds.id IN (11)"))
+    {
         return kind_result(stored_kind(
             11,
             0,
@@ -142,6 +153,11 @@ fn skill_fixture(sql: &str, automatic: bool, preload: bool) -> (Row, Vec<Row>) {
             || sql.contains("'Skill'")
             || sql.contains("'ConnectorApp'")
             || sql.contains("FROM `tasks`")
+            || (sql.contains("SELECT tasks.id AS tasks_id")
+                && sql.contains(
+                    "WHERE tasks.id = ? AND tasks.kind = 'Task' AND tasks.is_active IN (1, 2)"
+                ))
+            || sql.contains("tasks.namespace != 'system' AND tasks.is_active = 1 LIMIT 1")
             || sql.contains("FROM subtasks")
             || sql.contains("FROM subtask_contexts"),
         "unexpected query: {sql}"
@@ -277,9 +293,8 @@ async fn unproven_chat_continuation_carries_the_explicit_fallback_marker() {
     );
 }
 
-#[tokio::test]
-async fn web_chat_dispatches_coordinate_workers_and_keeps_pipeline_on_its_current_bot() {
-    let leader = stored_kind(
+fn pipeline_leader() -> KindRow {
+    stored_kind(
         2,
         0,
         "Bot",
@@ -288,11 +303,24 @@ async fn web_chat_dispatches_coordinate_workers_and_keeps_pipeline_on_its_curren
             "modelRef": {"name": "test-model", "namespace": "default"},
             "shellRef": {"name": "ClaudeCode", "namespace": "default"},
         }),
-    );
-    let fixture = MysqlRows::start_results(coordinate_fixture).await;
-    let state = crate::app_test_support::app(fixture.mysql.clone());
+    )
+}
 
+#[tokio::test]
+async fn web_chat_dispatches_coordinate_workers_and_keeps_pipeline_on_its_current_bot() {
+    let leader = pipeline_leader();
     for mode in ["coordinate", "pipeline", "solo"] {
+        let fixture = MysqlRows::start_results(move |sql| {
+            // The pipeline resolves its current stage before loading dependent kinds.
+            if mode == "pipeline" && sql.contains(
+                "kinds.user_id = 0 AND kinds.kind = ? AND kinds.namespace = ? AND kinds.name = ?",
+            ) {
+                return kind_result(pipeline_leader());
+            }
+            coordinate_fixture(sql)
+        })
+        .await;
+        let state = crate::app_test_support::app(fixture.mysql.clone());
         let team = stored_kind(
             1,
             0,
@@ -383,7 +411,18 @@ async fn web_chat_dispatches_coordinate_workers_and_keeps_pipeline_on_its_curren
 }
 
 fn coordinate_fixture(sql: &str) -> (Row, Vec<Row>) {
-    if sql.contains("'Skill'") && sql.contains("kinds.id = ?") {
+    if sql.contains("AS publish_status") && sql.contains("kinds.id IN (11)") {
+        let row = vec![
+            ("kinds_id", SqlValue::I64(11)),
+            ("kinds_user_id", SqlValue::I64(0)),
+            ("kinds_namespace", SqlValue::Text("default".into())),
+            ("visibility", SqlValue::Text("public".into())),
+            ("publish_status", SqlValue::Text("published".into())),
+        ];
+        return (row.clone(), vec![row]);
+    }
+    if sql.contains("'Skill'") && (sql.contains("kinds.id = ?") || sql.contains("kinds.id IN (11)"))
+    {
         return kind_result(stored_kind(
             11,
             0,
@@ -427,14 +466,18 @@ fn coordinate_fixture(sql: &str) -> (Row, Vec<Row>) {
             "ClaudeCode",
             json!({"shellType": "ClaudeCode"}),
         ));
-        row.splice(
-            0..0,
-            [
-                ("requested_owner_id", SqlValue::I64(0)),
-                ("requested_name", SqlValue::Text("ClaudeCode".into())),
-                ("requested_namespace", SqlValue::Text("default".into())),
-            ],
-        );
+        if sql.contains("anon_1.name") {
+            row.insert(0, ("anon_1_name", SqlValue::Text("ClaudeCode".into())));
+        } else {
+            row.splice(
+                0..0,
+                [
+                    ("requested_owner_id", SqlValue::I64(0)),
+                    ("requested_name", SqlValue::Text("ClaudeCode".into())),
+                    ("requested_namespace", SqlValue::Text("default".into())),
+                ],
+            );
+        }
         return (row.clone(), vec![row]);
     }
     if sql.contains("kinds.user_id = 0 AND kinds.kind = ?") {
@@ -675,12 +718,12 @@ async fn an_invalid_flat_model_fails_before_reading_skills_or_shell() {
 /// resolved and the builder must not issue the identical second `kinds` read.
 #[test]
 fn a_resolved_subtask_bot_skips_the_builder_reread() {
-    let source = include_str!("../../../../execution-request/src/request.rs");
+    let source = include_str!("../../../../execution-request/src/request/compile.rs");
     let guard = source
-        .find("let subtask_bot = if input.subtask_bot_resolved {")
+        .find("if input.subtask_bot_resolved {")
         .expect("the resolved-bot guard");
     let read = source
-        .find("super::subtask_bot::bot_by_id(state.mysql, input.bot_ids.first().copied())")
+        .find("crate::subtask_bot::bot_by_id(state.mysql, input.bot_ids.first().copied())")
         .expect("the bot-by-id read");
     assert!(
         guard < read,
@@ -688,13 +731,12 @@ fn a_resolved_subtask_bot_skips_the_builder_reread() {
     );
     let trigger = include_str!("../../socketio/chat_trigger.rs");
     assert!(
-        trigger.contains("subtask_bot_resolved: true,"),
+        trigger.contains("subtask_bot_resolved: fallback.is_none(),"),
         "the /chat trigger reuses the Bot it resolved for the member lookup"
     );
     let other_callers = [
         include_str!("seam.rs"),
-        include_str!("../../background_jobs/code_wiki_task.rs"),
-        include_str!("../../background_jobs/subscription_execution.rs"),
+        include_str!("../../background_jobs/subscription_dispatch.rs"),
         include_str!("../../background_jobs/project_managed.rs"),
     ];
     for caller in other_callers {

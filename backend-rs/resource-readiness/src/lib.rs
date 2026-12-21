@@ -16,8 +16,15 @@ use wegent_identity::{auth, user_reader};
 
 mod shells_unified;
 mod v1_resources;
+pub use v1_resources::handler::{ResourcesQuery, parse_include_readiness};
+pub use v1_resources::readiness::{ReadinessContext, agent_display_name};
+pub use v1_resources::repository::OwnedKindRow;
+
+pub use v1_resources::market::MarketActivity;
 
 pub struct ResourceReadinessState {
+    pub activity: MarketActivity,
+    pub runtime_task_scope: Arc<dyn wegent_backend_users::state::RuntimeTaskScope>,
     pub mysql: brz_mysql::MysqlService,
     pub redis: Option<brz_redis::RedisService>,
     pub erp: Arc<dyn ErpProvider + Send + Sync>,

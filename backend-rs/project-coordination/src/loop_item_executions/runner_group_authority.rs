@@ -16,8 +16,8 @@ use super::{
     executions::QueueExecution,
     runner_annotation::{IssueMeta, integer, truthy},
     runner_eligibility::{
-        ChatAgentRow, ExecutionGrant, kind_by_id, require_agent_use, require_project_agent,
-        require_project_team, resolve_agents,
+        AgentReads, ChatAgentRow, ExecutionGrant, chat_agent_by_id, kind_by_id, require_agent_use,
+        require_project_agent, require_project_team,
     },
 };
 use crate::{
@@ -35,7 +35,7 @@ pub(super) async fn require_current_group(
     issue: &IssueMeta,
     access: &ExecutionGrant,
     project_id: i64,
-    retained_agent: Option<&ChatAgentRow>,
+    agents: AgentReads<'_>,
     for_comment: bool,
 ) -> MysqlResult<bool> {
     let delegated = execution.origin["dispatch_protocol_version"] == 2;
@@ -105,23 +105,36 @@ pub(super) async fn require_current_group(
     let Ok(members) = participants(&snapshot) else {
         return Ok(false);
     };
-    let identities: HashSet<_> = members.into_iter().map(member_identity).collect();
-    if !identities.is_subset(&current) {
-        return Ok(false);
-    }
-    let ids = identities
-        .iter()
-        .filter(|(kind, _)| *kind == "agent")
-        .map(|(_, id)| id.clone())
-        .collect();
-    let agents = resolve_agents(mysql, &execution.cloud_project_id, ids, retained_agent).await?;
-    for (kind, id) in identities {
+    // Snapshot roles are ordered and can refer to the same participant.
+    for member in members {
+        let (kind, id) = member_identity(member);
+        if !current.contains(&(kind, id.clone())) {
+            return Ok(false);
+        }
         let allowed = if kind == "human" {
             id.parse().is_ok_and(|id| humans.contains(&id))
         } else if delegated {
-            require_delegated_agent(mysql, execution, access.workspace_id, &id, agents.get(&id))
-                .await?
+            require_delegated_agent(
+                mysql,
+                &execution.cloud_project_id,
+                execution.assigner_user_id,
+                access.workspace_id,
+                &id,
+                agents.retained,
+            )
+            .await?
         } else {
+            // A numeric Team reference must not inherit a binding's runtime profile.
+            let loaded;
+            let retained = if let Some(agent) = agents.retained.filter(|agent| agent.id == id) {
+                Some(agent)
+            } else {
+                loaded = chat_agent_by_id(mysql, &id).await?;
+                loaded.as_ref()
+            };
+            if retained.is_none() && !id.bytes().all(|b| b.is_ascii_digit()) {
+                return Ok(false);
+            }
             require_agent_use(
                 mysql,
                 redis,
@@ -129,7 +142,7 @@ pub(super) async fn require_current_group(
                 access.workspace_id,
                 &id,
                 None,
-                agents.get(&id),
+                AgentReads { retained, ..agents },
             )
             .await?
         };
@@ -235,29 +248,39 @@ fn bound_comment(execution: &QueueExecution) -> bool {
 
 async fn require_delegated_agent(
     mysql: &impl Mysql,
-    execution: &QueueExecution,
+    project_id: &str,
+    assigner: i32,
     workspace_id: Option<i64>,
     id: &str,
     retained_agent: Option<&ChatAgentRow>,
 ) -> MysqlResult<bool> {
-    let project_id = &execution.cloud_project_id;
-    // A delegated member can refer to either a project Agent or a Team.
-    if let Some(agent) = retained_agent {
-        return Ok(require_project_agent(
-            mysql,
-            project_id,
-            workspace_id,
-            agent,
-            execution.assigner_user_id,
-        )
-        .await?
-        .is_some());
+    // The initial existence check distinguishes a direct Agent from a
+    // numeric Team reference. Once classified, a revoked Agent cannot fall
+    // through to a Team of the same ID during the authorization read.
+    let loaded;
+    let agent = if let Some(retained) = retained_agent.filter(|agent| agent.id == id) {
+        Some(retained)
+    } else if chat_agent_by_id(mysql, id).await?.is_some() {
+        loaded = chat_agent_by_id(mysql, id).await?;
+        let Some(agent) = loaded.as_ref() else {
+            return Ok(false);
+        };
+        Some(agent)
+    } else {
+        None
+    };
+    if let Some(agent) = agent {
+        return Ok(
+            require_project_agent(mysql, project_id, workspace_id, agent, assigner)
+                .await?
+                .is_some(),
+        );
     }
     let Ok(team_id) = id.parse::<i64>() else {
         return Ok(false);
     };
     Ok(
-        require_project_team(mysql, project_id, workspace_id, team_id, false)
+        require_project_team(mysql, project_id, workspace_id, team_id, None)
             .await?
             .is_some(),
     )
@@ -326,4 +349,41 @@ async fn personal_team_bindings_match(
         })
         .collect();
     Ok(current == expected)
+}
+
+#[tokio::test]
+async fn revoked_delegated_agent_cannot_be_reinterpreted_as_a_team() {
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let first = AtomicBool::new(true);
+    let db = MysqlRows::start(move |_| {
+        let status = if first.swap(false, Ordering::Relaxed) {
+            "active"
+        } else {
+            "disabled"
+        };
+        vec![
+            ("loop_items_id", Value::Text("42".into())),
+            ("loop_items_cloud_project_id", Value::Text("7".into())),
+            ("loop_items_status", Value::Text(status.into())),
+            ("loop_items_created_by_user_id", Value::Null),
+            ("loop_items_deleted_at", Value::Null),
+            ("loop_items_metadata", Value::Null),
+            ("loop_items_name", Value::Null),
+            ("loop_items_title", Value::Null),
+        ]
+    })
+    .await;
+    assert!(
+        !require_delegated_agent(&db.mysql, "7", 1, Some(3), "42", None)
+            .await
+            .unwrap()
+    );
+    let queries = db.queries();
+    assert_eq!(queries.len(), 2);
+    assert!(
+        queries
+            .iter()
+            .all(|sql| sql.contains("loop_items.id = '42'"))
+    );
 }
