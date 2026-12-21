@@ -205,11 +205,28 @@ where
     }
 
     pub(super) fn device_command_handler(&self) -> EventHandler {
+        let pages = Arc::new(crate::local::git_commands::file_pages::FilePages::default());
         let command_handler = Arc::clone(&self.command_handler);
         Arc::new(move |payload| {
+            let pages = Arc::clone(&pages);
             let command_handler = Arc::clone(&command_handler);
             Box::pin(async move {
                 if let Some(command_key) = payload.get("command_key").and_then(Value::as_str) {
+                    if crate::local::git_commands::review::supports(command_key)
+                        && matches!(payload["args"][0].as_str(), Some("summary" | "file"))
+                    {
+                        let args = payload["args"]
+                            .as_array()?
+                            .iter()
+                            .map(|v| v.as_str().map(str::to_owned))
+                            .collect::<Option<Vec<_>>>()?;
+                        let path = payload["cwd"].as_str()?;
+                        return Some(
+                            pages
+                                .read(path.into(), path, None, command_key, &args)
+                                .await,
+                        );
+                    }
                     if command_key == "task_artifact" {
                         return Some(json!(crate::artifact_workspace::command(payload).await));
                     }

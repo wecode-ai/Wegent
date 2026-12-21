@@ -38,6 +38,35 @@ afterEach(() => vi.unstubAllGlobals())
 beforeEach(installReactNativeAbortGlobals)
 
 describe('Mobile uses the PC cloud runtime command transport', () => {
+  it('joins remote snapshot pages without trimming diff content at boundaries', async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(response(' +中文  ', { diffCursor: 'next' }))
+      .mockResolvedValueOnce(response('  🌐\n'))
+    const api = new RuntimeApi(config, undefined, undefined, {
+      request,
+      isAppDevice: () => true,
+      executeCommand: vi.fn(),
+    })
+    await expect(
+      api.getWorkspaceGitDiff(
+        target.deviceId,
+        target.path,
+        { mode: 'branch' },
+        undefined,
+        target.taskId,
+        'a.ts'
+      )
+    ).resolves.toBe('+中文    🌐')
+    expect(request.mock.calls[1][1]).toEqual({
+      root: target.path,
+      path: target.path,
+      taskId: target.taskId,
+      commandKey: 'git_branch_diff',
+      args: ['file', 'a.ts', 'a.ts', 'next'],
+    })
+  })
+
   it.each([
     [{ mode: 'branch' }, 'git_branch_diff'],
     [{ mode: 'unstaged' }, 'git_diff_unstaged'],
@@ -171,7 +200,15 @@ describe('Mobile uses the PC cloud runtime command transport', () => {
 describe('Mobile workspace changes state', () => {
   const api = () => ({
     getWorkspaceGitBranch: vi.fn().mockResolvedValue('feature/selected'),
-    getWorkspaceGitDiff: vi.fn().mockResolvedValue(patch),
+    getWorkspaceGitSummary: vi.fn().mockResolvedValue([
+      {
+        path: 'src/file.ts',
+        oldPath: 'src/file.ts',
+        status: 'modified',
+        additions: 2,
+        deletions: 1,
+      },
+    ]),
     isWorkspaceGitRepository: vi.fn().mockResolvedValue(true),
   })
   it('returns the exact owner, mode and shared PC per-file statistics', async () => {
@@ -180,7 +217,6 @@ describe('Mobile workspace changes state', () => {
     expect(result).toMatchObject({
       target,
       selection: { mode: 'branch' },
-      branchName: 'feature/selected',
       fileCount: 1,
       additions: 2,
       deletions: 1,
@@ -194,7 +230,7 @@ describe('Mobile workspace changes state', () => {
         },
       ],
     })
-    expect(service.getWorkspaceGitDiff).toHaveBeenCalledWith(
+    expect(service.getWorkspaceGitSummary).toHaveBeenCalledWith(
       target.deviceId,
       target.path,
       { mode: 'branch' },
@@ -207,12 +243,11 @@ describe('Mobile workspace changes state', () => {
 
   it('keeps empty and detached repositories truthful without inventing a branch', async () => {
     const service = api()
-    service.getWorkspaceGitBranch.mockResolvedValue('')
-    service.getWorkspaceGitDiff.mockResolvedValue('')
+    expect(service.getWorkspaceGitBranch).not.toHaveBeenCalled()
+    service.getWorkspaceGitSummary.mockResolvedValue([])
     await expect(
       loadMobileWorkspaceChanges(service, target, { mode: 'branch' })
     ).resolves.toMatchObject({
-      branchName: '',
       files: [],
       fileCount: 0,
       additions: 0,
@@ -222,7 +257,7 @@ describe('Mobile workspace changes state', () => {
 
   it('uses a distinct non-Git state only after a failed read and a confirmed negative probe', async () => {
     const service = api()
-    service.getWorkspaceGitBranch.mockRejectedValueOnce(new Error('Git failed'))
+    service.getWorkspaceGitSummary.mockRejectedValueOnce(new Error('Git failed'))
     service.isWorkspaceGitRepository.mockResolvedValue(false)
     await expect(
       loadMobileWorkspaceChanges(service, target, { mode: 'branch' })
@@ -240,7 +275,7 @@ describe('Mobile workspace changes state', () => {
     async message => {
       const service = api()
       const failure = new Error(message)
-      service.getWorkspaceGitDiff.mockRejectedValueOnce(failure)
+      service.getWorkspaceGitSummary.mockRejectedValueOnce(failure)
       service.isWorkspaceGitRepository.mockRejectedValueOnce(new Error(message))
       await expect(loadMobileWorkspaceChanges(service, target, { mode: 'branch' })).rejects.toBe(
         failure
@@ -251,7 +286,7 @@ describe('Mobile workspace changes state', () => {
   it('does not publish an aborted old-device result or issue a capability probe after cancellation', async () => {
     const service = api()
     let resolve!: (value: string) => void
-    service.getWorkspaceGitDiff.mockImplementationOnce(
+    service.getWorkspaceGitSummary.mockImplementationOnce(
       () =>
         new Promise<string>(done => {
           resolve = done
@@ -272,7 +307,7 @@ describe('Mobile workspace changes state', () => {
 
   it('allows an explicit retry without caching failed or cross-device results', async () => {
     const service = api()
-    service.getWorkspaceGitDiff.mockRejectedValueOnce(new Error('device disconnected'))
+    service.getWorkspaceGitSummary.mockRejectedValueOnce(new Error('device disconnected'))
     await expect(loadMobileWorkspaceChanges(service, target, { mode: 'unstaged' })).rejects.toThrow(
       'device disconnected'
     )
@@ -280,7 +315,8 @@ describe('Mobile workspace changes state', () => {
     await expect(
       loadMobileWorkspaceChanges(service, next, { mode: 'unstaged' })
     ).resolves.toMatchObject({ target: next, fileCount: 1 })
-    expect(service.getWorkspaceGitDiff).toHaveBeenLastCalledWith(
+    expect(service.getWorkspaceGitBranch).not.toHaveBeenCalled()
+    expect(service.getWorkspaceGitSummary).toHaveBeenLastCalledWith(
       next.deviceId,
       next.path,
       { mode: 'unstaged' },

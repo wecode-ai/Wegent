@@ -1,3 +1,4 @@
+import { takeGitPreview } from '@/services/mobileWorkspaceGit'
 vi.mock('@/services/errorAlerts', () => ({
   showErrorAlert: vi.fn(),
   copyErrorDetails: vi.fn().mockResolvedValue(undefined),
@@ -100,6 +101,7 @@ describe('FileChangesView', () => {
   let api: {
     getWorkspaceGitBranch: ReturnType<typeof vi.fn>
     getWorkspaceGitDiff: ReturnType<typeof vi.fn>
+    getWorkspaceGitSummary: ReturnType<typeof vi.fn>
     isWorkspaceGitRepository: ReturnType<typeof vi.fn>
   }
   const onNavigate = vi.fn()
@@ -129,6 +131,11 @@ describe('FileChangesView', () => {
     vi.clearAllMocks()
     api = {
       getWorkspaceGitBranch: vi.fn().mockResolvedValue('feature/work'),
+      getWorkspaceGitSummary: vi
+        .fn()
+        .mockResolvedValue([
+          { path: 'src/file.ts', status: 'modified', additions: 1, deletions: 1 },
+        ]),
       getWorkspaceGitDiff: vi.fn().mockResolvedValue(patch),
       isWorkspaceGitRepository: vi.fn().mockResolvedValue(true),
     }
@@ -140,7 +147,7 @@ describe('FileChangesView', () => {
   it('renders real changed files and opens a diff with its complete original owner and comparison mode', async () => {
     const selection = { mode: 'branch' } as const
     await render({ selection })
-    expect(api.getWorkspaceGitDiff).toHaveBeenCalledWith(
+    expect(api.getWorkspaceGitSummary).toHaveBeenCalledWith(
       target.deviceId,
       target.path,
       selection,
@@ -150,6 +157,20 @@ describe('FileChangesView', () => {
     expect(element('files-changes-list')?.props.data).toMatchObject([
       { path: 'src/file.ts', additions: 1, deletions: 1 },
     ])
+    expect(api.getWorkspaceGitDiff).not.toHaveBeenCalled()
+    const toggle = () => act(() => element('files-change-toggle-src/file.ts')!.props.onPress())
+    await toggle()
+    await toggle()
+    await toggle()
+    expect(api.getWorkspaceGitDiff).toHaveBeenCalledExactlyOnceWith(
+      target.deviceId,
+      target.path,
+      selection,
+      expect.any(AbortSignal),
+      target.taskId,
+      'src/file.ts',
+      undefined
+    )
     expect(element('files-change-inline-src/file.ts')).toBeDefined()
     expect(JSON.stringify(renderer.toJSON())).toContain('+new value')
     expect(JSON.stringify(renderer.toJSON())).not.toContain('未以内联方式加载')
@@ -160,8 +181,32 @@ describe('FileChangesView', () => {
     })
   })
 
+  it('hands pending file content to fullscreen and clears the previous comparison on refresh', async () => {
+    let finish!: (text: string) => void
+    api.getWorkspaceGitDiff.mockReturnValueOnce(
+      new Promise<string>(resolve => {
+        finish = resolve
+      })
+    )
+    await render()
+    const toggle = () => act(() => element('files-change-toggle-src/file.ts')!.props.onPress())
+    await toggle()
+    await act(() => element('files-change-open-src/file.ts')!.props.onPress())
+    const request = onNavigate.mock.calls[0][0].request
+    const signal = new AbortController().signal
+    const pending = takeGitPreview(request, signal)
+    await act(async () => finish(patch))
+    await expect(pending).resolves.toBe(patch)
+    await expect(takeGitPreview(request, signal)).resolves.toBeUndefined()
+    expect(api.getWorkspaceGitDiff).toHaveBeenCalledOnce()
+    await act(() => element('file-preview-more')!.props.onPress())
+    await act(() => element('files-changes-refresh')!.props.onPress())
+    await toggle()
+    expect(api.getWorkspaceGitDiff).toHaveBeenCalledTimes(2)
+  })
+
   it('uses the empty state only for a successful empty diff and keeps the all-files and close controls usable', async () => {
-    api.getWorkspaceGitDiff.mockResolvedValueOnce('')
+    api.getWorkspaceGitSummary.mockResolvedValueOnce([])
     await render()
     expect(element('files-changes-empty')).toBeDefined()
     expect(JSON.stringify(renderer.toJSON())).toContain('没有未暂存的更改')
@@ -182,6 +227,17 @@ describe('FileChangesView', () => {
     }
   )
 
+  it('renders the list without waiting for branch metadata and isolates file failures', async () => {
+    api.getWorkspaceGitBranch.mockReturnValueOnce(new Promise(() => {}))
+    api.getWorkspaceGitDiff.mockRejectedValueOnce(new Error('unavailable'))
+    await render({ selection: { mode: 'branch' } })
+    await act(() => element('files-change-toggle-src/file.ts')!.props.onPress())
+    expect(element('files-changes-list')).toBeDefined()
+    await act(() => element('files-change-retry-src/file.ts')!.props.onPress())
+    expect(element('files-change-inline-src/file.ts')).toBeDefined()
+    expect(api.getWorkspaceGitSummary).toHaveBeenCalledOnce()
+  })
+
   it('shows the actual current branch and the primary-branch label without offering an unsupported selector', async () => {
     await render({ selection: { mode: 'branch' } })
     expect(element('files-changes-comparison')).toBeDefined()
@@ -192,17 +248,17 @@ describe('FileChangesView', () => {
   })
 
   it('does not describe a command failure as an empty workspace and retries the real operation', async () => {
-    api.getWorkspaceGitDiff.mockRejectedValueOnce(new Error('Git unavailable'))
+    api.getWorkspaceGitSummary.mockRejectedValueOnce(new Error('Git unavailable'))
     await render()
     expect(element('files-changes-empty')).toBeUndefined()
     expect(element('files-changes-retry')).toBeDefined()
     await act(() => element('files-changes-retry')!.props.onPress())
     expect(element('files-changes-list')).toBeDefined()
-    expect(api.getWorkspaceGitDiff).toHaveBeenCalledTimes(2)
+    expect(api.getWorkspaceGitSummary).toHaveBeenCalledTimes(2)
   })
 
   it('explains a confirmed non-Git directory without presenting a failed load or an empty diff', async () => {
-    api.getWorkspaceGitDiff.mockRejectedValueOnce(new Error('git command failed'))
+    api.getWorkspaceGitSummary.mockRejectedValueOnce(new Error('git command failed'))
     api.isWorkspaceGitRepository.mockResolvedValueOnce(false)
     await render()
     expect(element('files-changes-not-git')).toBeDefined()
@@ -216,7 +272,7 @@ describe('FileChangesView', () => {
   })
 
   it('keeps permission and probe failures actionable without claiming the directory is not Git', async () => {
-    api.getWorkspaceGitDiff.mockRejectedValueOnce(new Error('HTTP 403'))
+    api.getWorkspaceGitSummary.mockRejectedValueOnce(new Error('HTTP 403'))
     api.isWorkspaceGitRepository.mockRejectedValueOnce(new Error('Device offline'))
     await render()
     expect(element('files-changes-not-git')).toBeUndefined()
@@ -229,20 +285,20 @@ describe('FileChangesView', () => {
 
   it('aborts and hides previous workspace results when the owning device changes', async () => {
     let resolve!: (value: string) => void
-    api.getWorkspaceGitDiff.mockReturnValueOnce(
+    api.getWorkspaceGitSummary.mockReturnValueOnce(
       new Promise(done => {
         resolve = done
       })
     )
     await render()
-    const signal = api.getWorkspaceGitDiff.mock.calls[0][3] as AbortSignal
-    api.getWorkspaceGitDiff.mockResolvedValueOnce('')
+    const signal = api.getWorkspaceGitSummary.mock.calls[0][3] as AbortSignal
+    api.getWorkspaceGitSummary.mockResolvedValueOnce([])
     await act(() => renderer.update(tree({ target: { ...target, deviceId: 'new-device' } })))
     expect(signal.aborted).toBe(true)
     await act(async () => resolve(patch))
     expect(element('files-changes-list')).toBeUndefined()
     expect(element('files-changes-empty')).toBeDefined()
-    expect(api.getWorkspaceGitDiff).toHaveBeenLastCalledWith(
+    expect(api.getWorkspaceGitSummary).toHaveBeenLastCalledWith(
       'new-device',
       target.path,
       { mode: 'unstaged' },
@@ -254,7 +310,7 @@ describe('FileChangesView', () => {
   it('clears previous counts and files when a refresh fails instead of presenting them as current', async () => {
     await render()
     expect(element('files-changes-list')).toBeDefined()
-    api.getWorkspaceGitDiff.mockRejectedValueOnce(new Error('Refresh failed'))
+    api.getWorkspaceGitSummary.mockRejectedValueOnce(new Error('Refresh failed'))
     await act(() => element('file-preview-more')!.props.onPress())
     await act(() => element('files-changes-refresh')!.props.onPress())
     expect(element('files-changes-list')).toBeUndefined()
@@ -264,12 +320,16 @@ describe('FileChangesView', () => {
   })
 
   it('defers large inline layouts while preserving the complete file diff action', async () => {
+    api.getWorkspaceGitSummary.mockResolvedValueOnce([
+      { path: 'src/file.ts', status: 'modified', additions: 151, deletions: 1 },
+    ])
     api.getWorkspaceGitDiff.mockResolvedValueOnce(
       patch + '\n' + Array.from({ length: 150 }, (_, index) => '+line ' + index).join('\n')
     )
     await render()
+    await act(() => element('files-change-toggle-src/file.ts')!.props.onPress())
     expect(element('files-change-inline-src/file.ts')).toBeUndefined()
-    expect(JSON.stringify(renderer.toJSON())).toContain('未以内联方式加载此差异')
+    expect(JSON.stringify(renderer.toJSON())).toContain('查看完整内容')
     expect(element('files-changes-list')?.props.data[0].additions).toBe(151)
     await act(() => element('files-change-open-src/file.ts')!.props.onPress())
     expect(onNavigate).toHaveBeenCalledWith({
@@ -279,10 +339,20 @@ describe('FileChangesView', () => {
   })
 
   it('shows binary and rename metadata instead of a fabricated text diff', async () => {
-    api.getWorkspaceGitDiff.mockResolvedValueOnce(
-      'diff --git a/icon.png b/icon.png\nBinary files a/icon.png and b/icon.png differ\ndiff --git a/old.ts b/new.ts\nsimilarity index 100%\nrename from old.ts\nrename to new.ts'
-    )
+    api.getWorkspaceGitSummary.mockResolvedValueOnce([
+      { path: 'icon.png', status: 'modified', additions: 0, deletions: 0 },
+      { path: 'new.ts', oldPath: 'old.ts', status: 'renamed', additions: 0, deletions: 0 },
+    ])
+    api.getWorkspaceGitDiff
+      .mockResolvedValueOnce(
+        'diff --git a/icon.png b/icon.png\nBinary files a/icon.png and b/icon.png differ'
+      )
+      .mockResolvedValueOnce(
+        'diff --git a/old.ts b/new.ts\nsimilarity index 100%\nrename from old.ts\nrename to new.ts'
+      )
     await render()
+    await act(() => element('files-change-toggle-icon.png')!.props.onPress())
+    await act(() => element('files-change-toggle-new.ts')!.props.onPress())
     expect(JSON.stringify(renderer.toJSON())).toContain('二进制文件已更改。')
     expect(JSON.stringify(renderer.toJSON())).toContain('重命名自 old.ts')
     expect(element('files-changes-list')?.props.data).toMatchObject([

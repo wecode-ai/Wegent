@@ -1,3 +1,4 @@
+import { takeGitPreview } from './mobileWorkspaceGit'
 import type { WorkspaceFileChunkResponse } from '../../../packages/chat-core/src/workspace-files'
 import {
   isLikelyTextContent,
@@ -317,13 +318,16 @@ export class MobileFileStore {
       const patch =
         request.kind === 'diff'
           ? await this.api.readFileChangesDiff(request.summary, request.taskId)
-          : await this.api.getWorkspaceGitDiff(
+          : ((await takeGitPreview(request, options.signal)) ??
+            (await this.api.getWorkspaceGitDiff(
               request.target.deviceId,
               request.target.path,
               request.selection,
               options.signal,
-              request.target.taskId
-            )
+              request.target.taskId,
+              request.path,
+              request.oldPath
+            )))
       throwIfAborted(options.signal)
       const text = selectFileDiff(patch, request)
       file.write(text)
