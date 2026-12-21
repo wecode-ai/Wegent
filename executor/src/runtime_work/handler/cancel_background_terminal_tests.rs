@@ -121,3 +121,167 @@ async fn failed_terminal_cleanup_reports_the_stop_as_pending() {
     );
     assert_eq!(clean_requests(&handler, root).await.len(), 1);
 }
+
+/// Mock of the reported Windows scenario: a real PowerShell loop writes ten
+/// numbered files (scaled from 10 s to 1 s apart) as a Codex background
+/// terminal, and the fake app-server kills it only on an explicit cleanup.
+#[cfg(windows)]
+mod powershell_loop {
+    use super::*;
+    use std::process::{Child, Command, Stdio};
+
+    const FILES: usize = 10;
+    const INTERVAL_MS: u64 = 1000;
+    const OBSERVE: Duration = Duration::from_secs(4);
+
+    struct Loop {
+        child: Child,
+        dir: PathBuf,
+    }
+
+    impl Loop {
+        fn start(root: &Path) -> Self {
+            let dir = root.join("model-test");
+            fs::create_dir_all(&dir).unwrap();
+            let script = format!(
+                "1..{FILES} | ForEach-Object {{ \
+                   $p = Join-Path '{}' ('STOP-R1-{{0:D2}}.txt' -f $_); \
+                   if (Test-Path $p) {{ throw 'refusing to overwrite' }}; \
+                   [IO.File]::WriteAllText($p, (Get-Date -Format o)); Write-Output $p; \
+                   if ($_ -lt {FILES}) {{ Start-Sleep -Milliseconds {INTERVAL_MS} }} }}; \
+                 Write-Output 'Created and verified {FILES}'",
+                dir.display()
+            );
+            let child = Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("powershell.exe should start");
+            // `thread/backgroundTerminals/clean` stops this process, like Codex does.
+            fs::write(
+                root.join("thread_backgroundTerminals_clean.kill-pid"),
+                child.id().to_string(),
+            )
+            .unwrap();
+            Self { child, dir }
+        }
+
+        fn files(&self) -> BTreeMap<String, String> {
+            fs::read_dir(&self.dir)
+                .unwrap()
+                .map(|entry| {
+                    let path = entry.unwrap().path();
+                    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                    (name, fs::read_to_string(&path).unwrap_or_default())
+                })
+                .collect()
+        }
+
+        async fn wait_for(&self, count: usize, limit: Duration) {
+            let deadline = std::time::Instant::now() + limit;
+            while self.files().len() < count {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "loop wrote only {} of {count} files",
+                    self.files().len()
+                );
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    }
+
+    impl Drop for Loop {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    /// Teaches the fake app-server to kill the recorded process on cleanup.
+    fn install_kill_on_clean(root: &Path) {
+        let script = root.join("native-history.ps1");
+        let source = fs::read_to_string(&script).unwrap();
+        let hook = "$method = $request.method.Replace('/', '_')";
+        assert!(source.contains(hook));
+        let source = source.replace(
+            hook,
+            &format!(
+                "{hook}\n  $killFile = Join-Path $PSScriptRoot ($method + '.kill-pid')\n  \
+                 if (Test-Path $killFile) {{ Stop-Process -Id ([int][IO.File]::ReadAllText($killFile)) -Force -ErrorAction SilentlyContinue; Remove-Item $killFile }}"
+            ),
+        );
+        fs::write(script, source).unwrap();
+    }
+
+    /// Stops after `stop_after` files; returns (files at stop, files after observing).
+    async fn stop_after(
+        label: &str,
+        stop_after: usize,
+        command_status: &str,
+    ) -> (BTreeMap<String, String>, BTreeMap<String, String>, Value) {
+        let (handler, root) = running_turn(label, command_status);
+        install_kill_on_clean(&root);
+        fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
+        let shell = Loop::start(&root);
+        shell.wait_for(stop_after, Duration::from_secs(30)).await;
+
+        let response = cancel(&handler).await;
+        let at_stop = shell.files();
+        tokio::time::sleep(OBSERVE).await;
+        let after = shell.files();
+        drop(shell);
+        clean_requests(&handler, root).await;
+        (at_stop, after, response)
+    }
+
+    #[tokio::test]
+    async fn stop_after_second_file_writes_nothing_more() {
+        let (at_stop, after, response) = stop_after("ps-loop-stop-2", 2, "inProgress").await;
+        assert_eq!(response["cleanupPending"], false);
+        assert!(at_stop.len() >= 2 && at_stop.len() < FILES);
+        assert_eq!(
+            after, at_stop,
+            "no new file and no changed content after stop"
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_after_third_file_writes_nothing_more() {
+        let (at_stop, after, response) = stop_after("ps-loop-stop-3", 3, "inProgress").await;
+        assert_eq!(response["cleanupPending"], false);
+        assert!(at_stop.len() >= 3 && at_stop.len() < FILES);
+        assert_eq!(
+            after, at_stop,
+            "no new file and no changed content after stop"
+        );
+    }
+
+    /// Without the cleanup (the behaviour before this fix) the loop keeps writing.
+    #[tokio::test]
+    async fn stop_without_terminal_cleanup_reproduces_the_reported_bug() {
+        let (at_stop, after, _) = stop_after("ps-loop-stop-no-clean", 2, "completed").await;
+        assert!(
+            after.len() > at_stop.len(),
+            "an uncleaned background terminal keeps writing after the stop"
+        );
+    }
+
+    #[tokio::test]
+    async fn uninterrupted_loop_writes_all_ten_files() {
+        let (_handler, root) = isolated_runtime_work_handler("ps-loop-control");
+        fs::create_dir_all(&root).unwrap();
+        let shell = Loop::start(&root);
+        shell
+            .wait_for(
+                FILES,
+                Duration::from_millis(INTERVAL_MS * FILES as u64 + 20_000),
+            )
+            .await;
+        let files = shell.files();
+        assert_eq!(files.len(), FILES);
+        assert!(files.values().all(|content| !content.is_empty()));
+        drop(shell);
+        let _ = fs::remove_dir_all(root);
+    }
+}
