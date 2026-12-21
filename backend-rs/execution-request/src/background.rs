@@ -13,9 +13,17 @@ pub(super) async fn build(
     input: &BuildExecutionRequestInput<'_>,
     is_subscription: bool,
     preload_skills: &[Value],
+    lead_model: Option<serde_json::Map<String, Value>>,
 ) -> Result<ExecutionRequest, FastApiError> {
-    let mut request =
-        request::build_request(state, input, is_subscription, preload_skills, None).await?;
+    let mut request = request::build_request(
+        state,
+        input,
+        is_subscription,
+        preload_skills,
+        None,
+        lead_model,
+    )
+    .await?;
     let mut configs = request.bot.as_array().cloned().unwrap_or_default();
     let leader_id = configs.first().and_then(|bot| bot["id"].as_i64());
     for member in additional_members(&request.collaboration_model, &input.team.json.0) {
@@ -49,9 +57,15 @@ pub(super) async fn build(
             team_member_prompt: member["prompt"].as_str(),
             ..*input
         };
-        let compiled =
-            request::build_request(state, &member_input, is_subscription, preload_skills, None)
-                .await?;
+        let compiled = request::build_request(
+            state,
+            &member_input,
+            is_subscription,
+            preload_skills,
+            None,
+            None,
+        )
+        .await?;
         if let Some(config) = compiled.bot.as_array().and_then(|bots| bots.first()) {
             configs.push(config.clone());
         }

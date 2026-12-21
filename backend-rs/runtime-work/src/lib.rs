@@ -50,7 +50,7 @@ pub use runtime_request::{
 };
 pub use runtime_rpc::{
     CallFailure, RuntimeRpcError, call as call_owned_runtime, relay_role_result_ready,
-    runner_catalog,
+    runner_catalog, send_im_question_answer,
 };
 pub use runtime_rpc_policy::personal_events_allowed;
 pub use runtime_transcript_search::request::SearchRequest;
@@ -66,7 +66,7 @@ pub use runtime_work_im_notifications::{
     PrivateSession, decode_json, parse_private_session, private_session_key, unix_seconds,
 };
 pub use runtime_work_projection::{RuntimeModelSelection, optional_model_selection};
-pub use runtime_work_transcript::{owned_transcript, require_personal_control};
+pub use runtime_work_transcript::{TranscriptPurpose, owned_transcript, require_personal_control};
 pub use runtime_work_transcript_access::{
     ProjectScope, ResolvedTranscript, comment_manager_dispatch, comment_member_assignment,
     require_project_chat_scope, require_project_execution, resolve_project_transcript,

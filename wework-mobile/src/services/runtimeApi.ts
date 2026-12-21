@@ -1,3 +1,5 @@
+import type { WorkspaceChangeSummary } from '@/types/workspaceGit'
+import { gitRelativePath } from '@/domain/mobileWorkspaceGit'
 import type {
   AssistantConfigurationProposal,
   AssistantDefinitionInput,
@@ -203,10 +205,14 @@ export class RuntimeApi {
     catalog_error?: string | null
   }> {
     if (this.local?.runtime.ownsDevice(deviceId)) return this.local.listModels()
-    // APP catalogs use the same server-authorized read as PC Wework.
+    // Scope before the server refreshes online runners, as in PC Wework.
     const rows = await this.request<
       { id: string; models: RunnerModel[]; catalog_error?: string | null }[]
-    >('/v1/resources/execution-environments')
+    >(`/v1/resources/execution-environments?device_id=${deviceRecordId}`).catch(error => {
+      if (error instanceof RuntimeApiError && error.status === 404)
+        throw new RuntimeApiError('设备已不可用，请刷新设备列表', error.status, error.detail)
+      throw error
+    })
     const row = rows.find(candidate => candidate.id === String(deviceRecordId))
     if (!row) throw new Error('设备已不可用，请刷新设备列表')
     if (!Array.isArray(row.models)) throw new Error('设备返回了无效的模型目录')
@@ -295,7 +301,9 @@ export class RuntimeApi {
     signal?: AbortSignal,
     taskId?: string
   ): Promise<string> {
-    return this.readWorkspaceGitCommand(deviceId, path, 'git_branch', { signal, taskId })
+    return this.readWorkspaceGitCommand(deviceId, path, 'git_branch', { signal, taskId }).then(
+      result => workspaceGitCommandOutput(result, 'git_branch')
+    )
   }
 
   listWorkspaceGitBranches(deviceId: string, path: string): Promise<string[]> {
@@ -305,57 +313,118 @@ export class RuntimeApi {
     })
   }
 
-  async getWorkspaceGitDiff(
+  async getWorkspaceGitSummary(
     deviceId: string,
     path: string,
     selection: WorkspaceGitSelection,
     signal?: AbortSignal,
     taskId?: string
-  ): Promise<string> {
-    const command = workspaceGitDiffCommand(selection)
-    return this.readWorkspaceGitCommand(deviceId, path, command.commandKey, {
+  ): Promise<WorkspaceChangeSummary[]> {
+    const { commandKey } = workspaceGitDiffCommand(selection)
+    const result = await this.readWorkspaceGitCommand(deviceId, path, commandKey, {
       signal,
       taskId,
-      timeoutSeconds: 30,
-      maxOutputBytes: 5 * 1024 * 1024,
+      args: ['summary'],
     })
+    assertDeviceCommandSucceeded(result, '无法读取更改')
+    if (
+      result.stdout_truncated ||
+      result.exit_code ||
+      !Array.isArray(result.stdout) ||
+      !result.stdout.every((file): file is WorkspaceChangeSummary => {
+        if (!file || typeof file !== 'object') return false
+        const row = file as Partial<WorkspaceChangeSummary>
+        return (
+          typeof row.path === 'string' &&
+          !!row.path &&
+          (row.oldPath === undefined || typeof row.oldPath === 'string') &&
+          Number.isSafeInteger(row.additions) &&
+          Number.isSafeInteger(row.deletions) &&
+          ['added', 'deleted', 'modified', 'renamed'].includes(row.status ?? '')
+        )
+      })
+    )
+      throw new Error('Invalid Git change summary')
+    return result.stdout
+  }
+
+  async getWorkspaceGitDiff(
+    deviceId: string,
+    path: string,
+    selection: WorkspaceGitSelection,
+    signal?: AbortSignal,
+    taskId?: string,
+    file?: string,
+    oldPath?: string
+  ): Promise<string> {
+    const { commandKey } = workspaceGitDiffCommand(selection)
+    const relative = (name: string) =>
+      gitRelativePath(normalizeAbsoluteWorkspacePath(path, 'Workspace path must be absolute'), name)
+    const args =
+      file === undefined ? undefined : ['file', relative(file), relative(oldPath ?? file)]
+    const parts: string[] = []
+    const seen = new Set<string>()
+    let cursor: string | undefined
+    do {
+      const page: RuntimeDeviceCommandResponse & { diffCursor?: string } =
+        await this.readWorkspaceGitCommand(deviceId, path, commandKey, {
+          signal,
+          taskId,
+          args: cursor && args ? [...args, cursor] : args,
+        })
+      if (
+        !args ||
+        (!cursor && !page.diffCursor) ||
+        !page.success ||
+        page.stdout_truncated ||
+        page.exit_code
+      )
+        return workspaceGitCommandOutput(page, commandKey)
+      if (typeof page.stdout !== 'string' || !page.stdout) throw new Error('Invalid Git diff page')
+      parts.push(page.stdout)
+      cursor = page.diffCursor
+      if (cursor && (seen.has(cursor) || seen.size >= 200))
+        throw new Error('Invalid Git diff cursor')
+      if (cursor) seen.add(cursor)
+    } while (cursor)
+    return parts.join('').trim()
   }
 
   private async readWorkspaceGitCommand(
     deviceId: string,
     path: string,
     commandKey: string,
-    options: {
-      signal?: AbortSignal
-      taskId?: string
-      timeoutSeconds?: number
-      maxOutputBytes?: number
-    } = {}
-  ): Promise<string> {
+    options: { signal?: AbortSignal; taskId?: string; args?: string[] }
+  ): Promise<RuntimeDeviceCommandResponse> {
     throwIfAborted(options.signal)
     if (!deviceId.trim()) throw new Error('Workspace target device is required')
     const normalizedPath = normalizeAbsoluteWorkspacePath(path, 'Workspace path must be absolute')
     if (!this.runtime) throw new Error('Runtime command connection is unavailable')
+    const timeoutSeconds = commandKey === 'git_branch' ? 10 : 30
+    const maxOutputBytes = commandKey === 'git_branch' ? 4096 : 5 * 1024 * 1024
+    const args = options.args ? { args: options.args } : {}
     const response = this.runtime.isAppDevice?.(deviceId)
       ? await this.readWorkspaceCommand(deviceId, normalizedPath, options.taskId, {
           commandKey,
           path: normalizedPath,
-          timeoutSeconds: options.timeoutSeconds ?? 10,
-          maxOutputBytes: options.maxOutputBytes ?? 4096,
+          timeoutSeconds,
+          maxOutputBytes,
           signal: options.signal,
+          ...args,
         })
       : await this.runtime.executeCommand(
           deviceId,
           {
             command_key: commandKey,
             path: normalizedPath,
-            timeout_seconds: options.timeoutSeconds ?? 10,
-            max_output_bytes: options.maxOutputBytes ?? 4096,
+            timeout_seconds: timeoutSeconds,
+            max_output_bytes: maxOutputBytes,
+            ...args,
           },
           options.signal
         )
     throwIfAborted(options.signal)
-    return workspaceGitCommandOutput(response, commandKey)
+    return response
   }
 
   async isWorkspaceGitRepository(

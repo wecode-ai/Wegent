@@ -332,6 +332,7 @@ describe('RuntimeStream', () => {
         timeout_seconds: branch ? 10 : 30,
         params: {
           command_key: branch ? 'git_branch' : 'git_branch_diff',
+          ...(branch ? {} : { args: ['summary'] }),
           path: '/worktrees/repo',
           timeout_seconds: branch ? 10 : 30,
           max_output_bytes: branch ? 4096 : 5 * 1024 * 1024,
@@ -344,7 +345,7 @@ describe('RuntimeStream', () => {
           exit_code: 0,
           stdout: branch
             ? 'feature/review\n'
-            : 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+新内容\n',
+            : [{ path: 'a', status: 'modified', additions: 1, deletions: 1 }],
           stderr: '',
         },
       })
@@ -362,11 +363,14 @@ describe('RuntimeStream', () => {
         signal
       )
     ).resolves.toMatchObject({
-      branchName: 'feature/review',
       fileCount: 1,
       additions: 1,
       deletions: 1,
     })
+    expect(emit).toHaveBeenCalledOnce()
+    await expect(api.getWorkspaceGitBranch('cloud-owner', '/worktrees/repo', signal)).resolves.toBe(
+      'feature/review'
+    )
     expect(emit).toHaveBeenCalledTimes(2)
     expect(io).toHaveBeenCalledOnce()
     expect(fetch).not.toHaveBeenCalled()

@@ -133,7 +133,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 限制事项跨设备执行 | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 运行环境 → 事项允许跨设备执行 | 默认开启。关闭并保存后，事项会话只能在当前执行设备上新建或续跑任务。见[限制事项跨设备执行](./personal-stand-in.md#stand-in-issue-cross-device)。 |
 | 配置助理运行环境                | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 运行环境                        | 默认助理在运行环境页选择执行设备，选择后立即生效，点击运行环境行可配置模型、思考档位和工作目录。见[助理档案逐项操作](./personal-stand-in.md#role-execution-device)                                                                                                                                                          |
 | 停止或启动单个助理 | 左侧栏 → 我的助理 → 选择助理 → 助理详情 → 管理助理 | 停止该助理并取消它运行中和排队的任务。也可在对话底部点击 **启动助理**。见[助理档案逐项操作](./personal-stand-in.md#role-execution-device)。 |
-| 停止或恢复设备上的助理 | 左侧栏 → 云端工作 → 设备 → 设备上的助理 | 停止或恢复默认助理当前执行设备上的助理接收与任务。设备不可用或已停止时，可选择其他可用执行设备。见[执行设备与旧档案恢复](./personal-stand-in.md#instance-binding-and-stopping)。 |
+| 停止或恢复设备上的助理 | 左侧栏 → 云端工作 → 设备上的助理 | 停止或恢复默认助理当前执行设备上的助理接收与任务。设备不可用或已停止时，可选择其他可用执行设备。见[执行设备与旧档案恢复](./personal-stand-in.md#instance-binding-and-stopping)。 |
 | 删除已停止的助理 | 左侧栏 → 我的助理 → 在停止页面找到自己添加的助理 → 删除助理 | 删除后设备保持停止。见[设置助理](./personal-stand-in.md#assistant-first-use)。 |
 | 迁移助理到云端 | 左侧栏 → 我的助理 → 首次设置 | 云端账号没有助理定义且检测到旧档案时，可导入助理名称和职责。见[执行设备与旧档案恢复](./personal-stand-in.md#instance-binding-and-stopping)。 |
 | 下载助理定义备份 | 左侧栏 → 我的助理 → 默认助理 → 助理详情 → 管理助理 → 下载助理定义备份 | 登录云端后导出此实例发现的冲突定义。见[执行设备与旧档案恢复](./personal-stand-in.md#instance-binding-and-stopping)。 |
@@ -160,6 +160,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 查看版本 / 检查更新             | 左下角账户菜单 → 关于 / 检查更新                                                           | 检查更新与关于是不同操作，见[设置与数据](./settings.md)                                                                                                                                                                                                         |
 | 查看剩余额度                    | 左下角账户菜单 → Codex 剩余额度 / Antigravity 剩余额度 / 云端额度                          | Codex 额度在本地订阅开启时显示，Antigravity 额度在登录官方账号且未启用自定义网关时按模型分组显示，见[账户菜单的额度查询](./settings.md#account-menu-quota-details)                                                                                      |
 | 按顺序发送消息 | 个人任务输入区 → 快捷短语 → 按顺序发送… | 编辑并确认一组消息，可用模式取决于会话工具。见[按顺序发送消息](./tasks.md#sequential-messages)。 |
+| 诊断窗口意外获得焦点 | 按 Cmd+Option+Shift+P / Ctrl+Alt+Shift+P → 开启窗口激活日志 | 隐藏的 Developer Commands 菜单；仅桌面客户端。默认关闭，按安装持久化；记录是哪条代码路径呈现了窗口。见[窗口激活日志](./developer-guide/wework-performance-diagnostics.md#window-activation-logs)。 |
 
 输入框上方的红色错误条可通过右侧 **关闭提示** 收起，见[输入区逐项操作](./tasks.md#task-controls)。
 
@@ -169,7 +170,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 
 需要反馈问题或导出运行日志时，打开任意 Wework 桌面页面右上角的 **反馈问题** 图标。插件、我的助理、已安排和设置页面都提供同一入口；任务页面还可以附加当前任务上下文。详见[获取帮助](./troubleshooting.md#getting-help)。
 
-从这些入口打开的反馈对话框均提供两个选项。选择 **让 AI 排查** 可打开本机排障草稿，选择 **人工反馈** 可打开反馈表单。详见[让本机 AI 排查 Wework](./troubleshooting.md#ai-troubleshooting)。
+从这些入口打开的反馈对话框均提供两个选项。选择 **让 AI 排查** 可打开本机排障草稿，选择 **人工反馈** 可填写问题、核对接收方并预览附件，也可只导出到本机。详见[让本机 AI 排查 Wework](./troubleshooting.md#ai-troubleshooting)。
 
 如果看到页面错误或启动失败界面，可在 **刷新页面** 旁选择 **复制调试信息**。详见[获取帮助](./troubleshooting.md#getting-help)。
 
@@ -240,7 +241,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 左侧栏 → 已安排   | 查看定时任务                                                                                                                     | `/automations` |
 | 左侧栏 → 插件     | 查找、安装、更新插件、管理应用授权及移除自定义市场，见[插件与 Skills](./plugins-and-skills.md)                                   | `/plugins`     |
 | 左侧栏 → 应用     | 打开应用页面                                                                                                                     | `/sites`       |
-| 左侧栏 → 云端工作 | 查看设备与云端项目、选择本机显示哪些设备的项目、重命名设备，并在「已注册的电脑」中删除其他离线电脑的注册记录。桌面端可查看本机版本。支持重启的部署可从设备菜单或“有新版本”徽标重启云设备，见[设备与云端工作](./devices.md) | `/cloud-work`  |
+| 左侧栏 → 云端工作 | 按状态、类型和搜索词筛选，选择设备后在详情中管理项目显示和设备名称，或在「离线」中删除其他电脑的注册记录。桌面端可查看本机版本。支持重启的部署可从设备菜单或“有新版本”徽标重启云设备，见[设备与云端工作](./devices.md) | `/cloud-work`  |
 | 任务输入框 → 需升级          | 云设备符合版本提醒条件时，打开[云设备升级提醒](./devices.md#cloud-device-upgrade-reminder)以重启设备 | 桌面端 |
 | 我的助理 → 发送消息 → 云设备需要升级 | 发送消息时可能同时弹出提醒，发送无需等待选择。**稍后处理** 关闭弹窗，**立即重启升级** 发起升级。显示条件见[云设备升级提醒](./devices.md#cloud-device-upgrade-reminder) | 桌面端 |
 

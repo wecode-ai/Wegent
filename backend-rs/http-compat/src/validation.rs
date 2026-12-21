@@ -4,6 +4,26 @@
 use super::FastApiError;
 use serde_json::{Value, json};
 
+fn boolean_literal(value: &str) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" | "y" | "t" => Some(true),
+        "false" | "0" | "no" | "off" | "n" | "f" => Some(false),
+        _ => None,
+    }
+}
+
+/// FastAPI boolean query parsing (Pydantic v2 accepted literals).
+pub fn query_bool(name: &str, value: &str) -> Result<bool, FastApiError> {
+    boolean_literal(value).ok_or_else(|| {
+        FastApiError::request_validation(json!([{
+            "type": "bool_parsing",
+            "loc": ["query", name],
+            "msg": "Input should be a valid boolean, unable to interpret input",
+            "input": value,
+        }]))
+    })
+}
+
 /// Integer strings may contain separators between digits and a zero fraction.
 /// Keep the original spelling for callers' error payloads.
 pub fn lax_i64(raw: &str) -> Result<i64, std::num::ParseIntError> {
@@ -210,11 +230,7 @@ fn visit(value: &mut Value, rule: Rule, path: &mut Vec<Value>, errors: &mut Vec<
                 return;
             }
             let normalized = if let Some(s) = value.as_str() {
-                match s.to_ascii_lowercase().as_str() {
-                    "1" | "y" | "yes" | "on" | "true" | "t" => Some(true),
-                    "0" | "n" | "no" | "off" | "false" | "f" => Some(false),
-                    _ => None,
-                }
+                boolean_literal(s)
             } else {
                 match value.as_f64() {
                     Some(1.0) => Some(true),

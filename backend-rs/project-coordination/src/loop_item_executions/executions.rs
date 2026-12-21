@@ -464,7 +464,8 @@ impl ExecutionView {
         let waiting_runtime_reason =
             (status == "waiting_runtime").then(|| row.execution_note.clone().unwrap_or_default());
         Self {
-            runner_routing: routed.then(|| selection.clone()),
+            runner_routing: routed
+                .then(|| super::runner_annotation::routing_view(selection.clone())),
             id: row.id,
             workspace_id: workspace_id
                 .filter(|value| *value != 0)

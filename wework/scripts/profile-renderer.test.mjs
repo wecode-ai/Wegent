@@ -90,7 +90,7 @@ test('exports only allowlisted renderer trace timing and preserves missing threa
       { ...worker, pid: 11, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 2, dur: 2 },
       { ...primary, ph: 'I', name: 'wework-profile:idle-end', ts: 4, args },
       { ...primary, ph: 'X', name: 'RunTask', ts: 5, dur: 3, tdur: 2 },
-      { ...primary, ph: 'I', name: 'wework-profile:turn-started', ts: 10, args },
+      { ...primary, ph: 'I', name: 'wework-profile:turn-started', ts: 10, args, tts: 1 },
       { ...primary, ph: 'I', name: 'wework-profile:single-task-start', ts: 15 },
       { ...primary, ph: 'X', name: 'RunTask', ts: 15, dur: 8, tdur: 6, tts: 2, args },
       {
@@ -136,7 +136,7 @@ test('exports only allowlisted renderer trace timing and preserves missing threa
       { ...primary, ph: 'X', name: 'RunTask', ts: 2, dur: 2, tdur: 1 },
       { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 2, dur: 2, tdur: 1 },
       { ...primary, ph: 'I', name: 'wework-profile:idle-end', ts: 4, s: 't' },
-      { ...primary, ph: 'I', name: 'wework-profile:turn-started', ts: 10, s: 't' },
+      { ...primary, ph: 'I', name: 'wework-profile:turn-started', ts: 10, s: 't', tts: 1 },
       { ...primary, ph: 'I', name: 'wework-profile:single-task-start', ts: 15, s: 't' },
       { ...primary, ph: 'X', name: 'RunTask', ts: 15, dur: 8, tdur: 6, tts: 2 },
       {

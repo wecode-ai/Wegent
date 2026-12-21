@@ -430,6 +430,28 @@ pub(super) async fn cloud_model_config(
     // cloud config's `creator`, a second read after the compile's own
     // `_get_user` (`runtime_work_service.py:4670`).
     let user = super::runtime::user_row(state, user_id).await?;
+    let mut model_config = base_cloud_model_config(state, &user, selection).await?;
+    crate::responses::create::runtime_config::apply_user_runtime_config(
+        &state.mysql,
+        &mut model_config,
+        i64::from(user.id),
+        Some(&user.preferences),
+    )
+    .await?;
+    let reasoning = merged_reasoning(&model_config, &selection.options);
+    runtime_rpc::apply_model_options(&mut model_config, &Value::Object(selection.options.clone()));
+    if let Some(reasoning) = reasoning {
+        model_config["reasoning"] = reasoning;
+    }
+    Ok(model_config)
+}
+
+// The Team compiler attaches the user's runtime settings after compiling its Bots.
+pub(super) async fn base_cloud_model_config(
+    state: &AppState,
+    user: &crate::auth::UserRow,
+    selection: &ModelSelection,
+) -> Result<Value, FastApiError> {
     let namespace = selection
         .options
         .get("weworkCloudModelNamespace")
@@ -443,7 +465,7 @@ pub(super) async fn cloud_model_config(
     let preferred = "openai-responses";
     let (config, spec, _) = crate::llm_proxy::resolve_model_config_with_spec(
         &state.llm_model_lookup(),
-        &user,
+        user,
         &selection.model_name,
         &selection.model_type,
         namespace,
@@ -518,18 +540,6 @@ pub(super) async fn cloud_model_config(
         for (key, value) in wework_model_config_options(&spec, upstream_api_format)? {
             object.insert(key, value);
         }
-    }
-    crate::responses::create::runtime_config::apply_user_runtime_config(
-        &state.mysql,
-        &mut model_config,
-        i64::from(user.id),
-        Some(&user.preferences),
-    )
-    .await?;
-    let reasoning = merged_reasoning(&model_config, &selection.options);
-    runtime_rpc::apply_model_options(&mut model_config, &Value::Object(selection.options.clone()));
-    if let Some(reasoning) = reasoning {
-        model_config["reasoning"] = reasoning;
     }
     Ok(model_config)
 }

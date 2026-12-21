@@ -238,7 +238,9 @@ describe('live workspace diffs', () => {
       '/worktree',
       request.selection,
       expect.any(AbortSignal),
-      request.target.taskId
+      request.target.taskId,
+      request.path,
+      request.oldPath
     )
     store.invalidate(request)
     expect(native.files.has(first.document.uri)).toBe(true)

@@ -188,8 +188,20 @@ struct Create {
     body: String,
     url: Option<String>,
     item_id: Option<String>,
+    #[serde(default, deserialize_with = "project_id")]
     project_id: Option<i64>,
     recipient_user_id: Option<i32>,
+}
+
+// Desktop clients send decimal strings for project IDs outside JS's safe integer range.
+fn project_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+    let value = <Option<Value> as serde::Deserialize>::deserialize(d)?;
+    value
+        .map(|id| {
+            wegent_project_coordination::project_authority::integer(&id)
+                .ok_or_else(|| serde::de::Error::custom("Invalid project_id"))
+        })
+        .transpose()
 }
 
 impl Create {
@@ -339,6 +351,24 @@ fn destinations_and_message_constraints() {
     }
     assert!(Create::parse(json!({"title":"a","body":"b","item_id":"i"})).is_err());
     assert!(Create::parse(json!({"title":" a ","body":" b "})).is_ok());
+}
+
+#[test]
+fn notification_project_ids_preserve_decimal_precision() {
+    let parse = |id: Value| Create::parse(json!({"title":"notice","body":"text","project_id":id}));
+    for id in [json!("4235952492900831746"), json!(4235952492900831746_i64)] {
+        assert_eq!(parse(id).unwrap().project_id, Some(4235952492900831746));
+    }
+    assert_eq!(parse(Value::Null).unwrap().project_id, None);
+    for id in [
+        json!("0"),
+        json!("-1"),
+        json!("9223372036854775808"),
+        json!(1.5),
+        json!(true),
+    ] {
+        assert!(parse(id).is_err());
+    }
 }
 
 #[test]

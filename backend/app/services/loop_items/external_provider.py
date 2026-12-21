@@ -333,6 +333,7 @@ class ExternalLoopItemProvider:
         *,
         automation_context: dict[str, Any] | None = None,
         instruction: str | None = None,
+        commit: bool = True,
     ) -> dict[str, object]:
         access = require_cloud_project_role(db, project_id, user_id, BaseRole.Viewer)
         project = access.project
@@ -464,7 +465,8 @@ class ExternalLoopItemProvider:
                 group=group,
                 user_id=user_id,
             )
-        db.commit()
+        if commit:
+            db.commit()
         return self._response(db, project, issue, access, user_id)
 
     def attach_gitlab_upload(
@@ -476,6 +478,8 @@ class ExternalLoopItemProvider:
         content_type: str,
         source: BinaryIO,
         max_size_bytes: int,
+        *,
+        before_publish: Callable[[], None] | None = None,
     ) -> dict[str, object] | None:
         project, number = self._resolve_project(db, item_id)
         if project.task_provider != "gitlab":
@@ -483,9 +487,16 @@ class ExternalLoopItemProvider:
         access = require_issue_access(db, project.id, item_id, user_id)
         if access.is_viewer:
             raise HTTPException(403, "Insufficient permission")
+        if before_publish is not None:
+            # Feedback owns its transaction. Keep the provider configuration
+            # detached while contacting GitLab and release the read connection.
+            db.expunge(project)
+            db.commit()
         issue = self._get_issue(project, number)
         if not self._response(db, project, issue, access, user_id)["can_view_detail"]:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "TODO not found")
+        if before_publish is not None:
+            db.commit()
         description = str(issue.get("description") or "")
         if filename in description:
             attachment = next(
@@ -496,6 +507,8 @@ class ExternalLoopItemProvider:
                 ),
                 None,
             )
+            if attachment is not None and before_publish is not None:
+                before_publish()
             if attachment is not None and "wegent://attachments/" in description:
                 native_markdown = (
                     f"[{filename}]({self._decode_attachment_id(str(attachment['id']))[1]})\n"
@@ -515,7 +528,7 @@ class ExternalLoopItemProvider:
                 self._store_external_attachment(
                     str(attachment["id"]), source, max_size_bytes
                 )
-            return attachment
+                return attachment
 
         length = 0
         with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024) as staged:
@@ -544,6 +557,10 @@ class ExternalLoopItemProvider:
             if not url:
                 match = GITLAB_PROVIDER_UPLOAD_PATTERN.search(provider_markdown)
                 url = match.group("url") if match else ""
+            if not url:
+                raise HTTPException(
+                    status.HTTP_502_BAD_GATEWAY, "Missing GitLab upload URL"
+                )
             attachment = self._gitlab_attachment_values(
                 project,
                 item_id,
@@ -559,6 +576,8 @@ class ExternalLoopItemProvider:
                 f"<!-- wegent-attachment:{attachment['id']} -->"
             )
             attachment["markdown"] = markdown
+            if before_publish is not None:
+                before_publish()
             self._update_issue(
                 project,
                 number,

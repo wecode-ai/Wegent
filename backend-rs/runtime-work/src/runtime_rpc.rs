@@ -38,7 +38,7 @@ use crate::{
 };
 
 use super::mcp_app_ownership;
-use super::runtime_rpc_policy::{self, STAND_IN_ROLE_START_METHOD, TaskGrant};
+use super::runtime_rpc_policy::{self, STAND_IN_ROLE_START_METHOD, TaskGrant, TaskScope};
 
 /// `DEFAULT_RUNTIME_RPC_TIMEOUT_SECONDS`.
 const DEFAULT_TIMEOUT_SECONDS: i64 = 30;
@@ -251,13 +251,45 @@ pub async fn call(
         method,
         payload,
         timeout_seconds,
-        allow_app_device_task_reading,
+        TaskScope::for_read(allow_app_device_task_reading),
         authenticated_login,
         None,
         false,
         false,
     )
     .await
+}
+
+/// Send only the server-built answer to the task recorded at IM delivery.
+/// Never derive this scope from a field on a public RPC or HTTP request.
+pub async fn send_im_question_answer(
+    app: &RuntimeRequestServices<'_>,
+    user_id: i64,
+    address: &Value,
+    payload: Value,
+) -> Result<Value, Box<CallFailure>> {
+    let device = address["deviceId"].as_str().ok_or(CallFailure::Internal)?;
+    if address["taskId"].as_str().is_none_or(str::is_empty)
+        || payload["taskId"] != address["taskId"]
+        || payload["deviceId"] != device
+    {
+        return Err(CallFailure::Internal.into());
+    }
+    call_with_device_read(
+        app,
+        user_id,
+        device,
+        "runtime.tasks.send",
+        payload,
+        600,
+        TaskScope::ImQuestionAnswer,
+        None,
+        None,
+        false,
+        false,
+    )
+    .await
+    .map_err(Box::new)
 }
 
 #[allow(clippy::result_large_err, clippy::too_many_arguments)]
@@ -268,7 +300,7 @@ pub(super) async fn call_with_device_read(
     method: &str,
     payload: Value,
     timeout_seconds: i64,
-    allow_app_device_task_reading: bool,
+    scope: TaskScope,
     authenticated_login: Option<(&str, i64)>,
     personal_device_read: Option<i64>,
     compiled_continuation: bool,
@@ -283,15 +315,14 @@ pub(super) async fn call_with_device_read(
         )));
     }
 
-    let grant = runtime_rpc_policy::authorize(&route, method, allow_app_device_task_reading)
-        .ok_or_else(|| {
-            CallFailure::Rpc(rpc_route_error(
-                "remote_control_disabled",
-                REMOTE_CONTROL_DISABLED_MESSAGE,
-                false,
-                &route.logical_device_id,
-            ))
-        })?;
+    let grant = scope.authorize(&route, method, &payload).ok_or_else(|| {
+        CallFailure::Rpc(rpc_route_error(
+            "remote_control_disabled",
+            REMOTE_CONTROL_DISABLED_MESSAGE,
+            false,
+            &route.logical_device_id,
+        ))
+    })?;
     if (grant == TaskGrant::AssistantShareDefinition && payload["userId"].as_i64() != Some(user_id))
         || (grant == TaskGrant::StandInOwner && !stand_in_owner_payload(method, user_id, &payload))
     {
@@ -426,7 +457,9 @@ pub(super) async fn call_with_device_read(
             json!({"actorUserId":user_id,"taskId":request["payload"]["taskId"]});
     }
     match grant {
-        TaskGrant::ProjectRead => request["appTaskAccessScope"] = json!("project-session"),
+        TaskGrant::ProjectRead | TaskGrant::ImQuestionAnswer => {
+            request["appTaskAccessScope"] = json!("project-session")
+        }
         TaskGrant::StandInRole => request["appTaskAccessScope"] = json!("stand-in-role-task"),
         TaskGrant::AssistantShareDefinition => {
             request["appTaskAccessScope"] = json!("assistant-share-definition")
