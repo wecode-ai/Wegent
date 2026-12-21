@@ -10,13 +10,11 @@ use serde_json::Value;
 use crate::http_compat::FastApiError;
 use crate::state::AppState;
 
-use super::{
-    ExecutionRequest, build_failure_message, mark_subtask_running, recover_before_dispatch, routing,
-};
+use super::{ExecutionRequest, build_failure_message, recover_before_dispatch, routing};
 
 const PUBLISH_UNLESS_DELETING: &str = r"
 if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
-redis.call('PUBLISH', ARGV[1], ARGV[2])
+redis.call('PUBLISH', 'socketio', ARGV[1])
 return 1
 ";
 
@@ -37,13 +35,14 @@ pub(super) async fn resolve_device_route_id(
     {
         return Ok(Some(device_id.to_string()));
     }
-    match crate::device_identity::resolve_owned_device_alias(
-        &state.mysql,
-        request.user_id,
-        device_id,
-    )
-    .await
-    {
+    let registration = if request.is_subscription {
+        crate::device_identity::resolve_session_device(&state.mysql, request.user_id, device_id)
+            .await
+    } else {
+        crate::device_identity::resolve_owned_device_alias(&state.mysql, request.user_id, device_id)
+            .await
+    };
+    match registration {
         Ok(Some(device)) => Ok(Some(crate::device_identity::device_connection_route_id(
             &device,
         ))),
@@ -77,7 +76,6 @@ pub(super) async fn dispatch_device_turn(
     device_route: &str,
 ) -> Result<(), FastApiError> {
     set_subtask_executor(state, request, device_route).await?;
-    mark_subtask_running(state, request).await?;
     let Some(redis) = state.redis.as_ref() else {
         tracing::error!(task_id = request.task_id, "device dispatch has no Redis");
         return Err(FastApiError::internal());
@@ -104,25 +102,23 @@ pub(super) async fn dispatch_device_turn(
         return Err(FastApiError::internal());
     }
     let mut payload = super::super::dispatch::device_execution_payload(request, device_route);
-    if let Some(user) = payload.get_mut("user").and_then(Value::as_object_mut) {
-        user.remove("git_token");
-        user.remove("gitToken");
+    apply_device_binding(&mut payload, request.user_id, device_route);
+    let host = crate::socketio_emit::uuid4_hex();
+    if !request.request_id.is_empty() {
+        let request_id = request.request_id.clone();
+        payload["request_id"] = Value::String(request_id);
     }
-    payload["git_auth_transport"] = serde_json::json!("device_local");
-    let message = crate::socketio_emit::device_execution_message(
+    let message = crate::socketio_emit::device_execution_message_with_host(
         "task:execute",
         &payload,
         "/local-executor",
         &format!("device:{}:{device_route}", request.user_id),
+        &host,
     );
     use brz_redis::Redis as _;
     let fence_key = format!("task:delete-fence:{}", request.task_id);
     let published: Result<i64, _> = redis
-        .eval(
-            PUBLISH_UNLESS_DELETING,
-            [fence_key],
-            [crate::socketio_emit::SOCKETIO_CHANNEL, message.as_str()],
-        )
+        .eval(PUBLISH_UNLESS_DELETING, [fence_key], [message.as_str()])
         .await;
     match published {
         Ok(1) => Ok(()),
@@ -137,6 +133,18 @@ pub(super) async fn dispatch_device_turn(
     }
 }
 
+/// The binding committed before dispatch supersedes any previous executor.
+/// Keep the user's field order when removing credentials from the wire view.
+fn apply_device_binding(payload: &mut Value, owner: i64, route: &str) {
+    payload["executor_name"] = Value::String(format!("device-{route}"));
+    payload["executor_namespace"] = Value::String(format!("user-{owner}"));
+    if let Some(user) = payload.get_mut("user").and_then(Value::as_object_mut) {
+        user.shift_remove("git_token");
+        user.shift_remove("gitToken");
+    }
+    payload["git_auth_transport"] = serde_json::json!("device_local");
+}
+
 /// `SubtaskStore.update_executor_info` (`dispatcher.py:417-454`): the subtask's
 /// executor identity must name the device before its progress/result events
 /// pass the device namespace's ownership check.
@@ -146,103 +154,90 @@ async fn set_subtask_executor(
     runtime_device_id: &str,
 ) -> Result<(), FastApiError> {
     let redis = state.redis.as_ref().ok_or_else(FastApiError::internal)?;
-    let tables = state.task_store.table_templates();
-    let mysql = state
-        .mysql
-        .route(crate::task_routing::ByTaskId(request.task_id as u64));
-    // `update_executor_info`'s `db.query(...).first()` is a different shape
-    // from the shared no-limit `db.refresh` helper, so this call site adds the
-    // Source's `LIMIT 1`.
-    let read = format!(
-        "{} \n LIMIT 1",
-        crate::task_store_statements::subtask_by_id_labeled_refresh_statement(tables.subtasks)
-    );
-    // `_set_subtask_executor`'s subtask session also loads the subtask's
-    // contexts (`WHERE subtask_id IN (?) ORDER BY id ASC`) before the update.
-    let contexts = format!(
-        "SELECT {} \nFROM subtask_contexts \n\
-         WHERE subtask_contexts.subtask_id IN (?) \
-         ORDER BY subtask_contexts.id ASC",
-        crate::task_store_listing::subtask_context_columns()
-    );
-    use brz_mysql::MysqlTransaction as _;
-    let now = chrono::Local::now().naive_local();
-    mysql
-        .with_transaction(async |transaction| {
+    let turn = wegent_execution_completion::persist::DeviceTurn {
+        task: request.task_id,
+        assistant: request.subtask_id,
+        owner: request.user_id,
+    };
+    let tables = state
+        .task_store
+        .message_edit_tables(turn.task)
+        .await
+        .map_err(|_| FastApiError::internal())?;
+    let route = state
+        .task_store
+        .task_write_route_on(&mut &state.mysql, request.task_id)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, task_id = request.task_id, "device binding task route lookup failed");
+            FastApiError::internal()
+        })?;
+    let mysql = match route.user_key() {
+        Some(owner) => state.mysql.route(owner),
+        None => state
+            .mysql
+            .route(crate::task_routing::ByTaskId(request.task_id as u64)),
+    };
+    crate::transaction_outcome::run(
+        &mysql,
+        async |transaction| {
             let registration = crate::device_records::lock_online_device_for_binding(
                 transaction,
                 redis,
                 request.user_id,
                 runtime_device_id,
+                request.is_subscription,
             )
-            .await?;
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, subtask_id = request.subtask_id, "executor update failed");
+                FastApiError::internal()
+            })?;
             if !registration.is_some_and(|device| {
                 crate::device_identity::device_connection_route_id(&device) == runtime_device_id
             }) {
-                return Ok(Err(FastApiError::detail(
+                return Err(FastApiError::detail(
                     StatusCode::BAD_REQUEST,
                     "Selected device is offline",
-                )));
+                ));
             }
-            // A paused device registration must not lock out cancelling the turn.
-            let task: Option<brz_mysql::MysqlRow> = transaction
-                .fetch_optional(
-                    format!(
-                        "SELECT id FROM {} WHERE id=? AND kind='Task' AND is_active IN (1, 2) FOR UPDATE",
-                        tables.tasks
-                    ),
-                    (request.task_id,),
-                )
-                .await?;
-            if task.is_none() {
-                return Ok(Err(FastApiError::detail(
-                    StatusCode::CONFLICT,
-                    "Task is no longer dispatchable",
-                )));
-            }
-            // The turn has just been committed. Read it on the binding writer
-            // after taking the device owner lock that protects registration.
-            let row: Option<brz_mysql::MysqlRow> = transaction
-                .fetch_optional(read, (request.subtask_id,))
-                .await?;
-            if row.is_none() {
-                return Ok(Err(FastApiError::detail(
-                    StatusCode::NOT_FOUND,
-                    "Subtask not found",
-                )));
-            }
-            let _: Vec<brz_mysql::MysqlRow> = transaction
-                .fetch_all(contexts, (request.subtask_id,))
-                .await?;
-            let updated = transaction
-                .execute(
-                    format!(
-                        "UPDATE {table} SET executor_namespace=?, executor_name=?, updated_at=? \
-                         WHERE {table}.id=? AND task_id=? AND status IN ('PENDING', 'RUNNING')",
-                        table = tables.subtasks
-                    ),
-                    (
-                        format!("user-{}", request.user_id),
-                        format!("device-{runtime_device_id}"),
-                        now,
-                        request.subtask_id,
-                        request.task_id,
-                    ),
-                )
-                .await?;
-            if updated.rows_affected == 0 {
-                return Ok(Err(FastApiError::detail(
+            if !turn
+                .bind(transaction, &tables, runtime_device_id)
+                .await
+                .map_err(|error| {
+                    tracing::error!(%error, "device binding failed");
+                    FastApiError::internal()
+                })?
+            {
+                return Err(FastApiError::detail(
                     StatusCode::CONFLICT,
                     "Subtask is no longer dispatchable",
-                )));
+                ));
             }
-            Ok(Ok(()))
-        })
+            Ok(crate::transaction_outcome::Completion::Commit(()))
+        },
+        FastApiError::internal,
+    )
+    .await?;
+    if !turn
+        .mark_running(
+            &mysql,
+            state.task_store.as_ref(),
+            &tables,
+            runtime_device_id,
+        )
         .await
         .map_err(|error| {
-            tracing::error!(%error, subtask_id = request.subtask_id, "executor update failed");
+            tracing::error!(%error, "device running transition failed");
             FastApiError::internal()
         })?
+    {
+        return Err(FastApiError::detail(
+            StatusCode::CONFLICT,
+            "Subtask is no longer dispatchable",
+        ));
+    }
+    Ok(())
 }
 
 /// Dispatch the Responses turn through the ordinary traditional-device path.
@@ -323,4 +318,36 @@ pub(crate) fn enqueue_responses_device(
         StatusCode::SERVICE_UNAVAILABLE,
         "Device dispatch queue unavailable",
     ))
+}
+
+#[test]
+fn device_binding_overwrites_stale_executor_and_preserves_public_user_order() {
+    let mut payload = serde_json::json!({
+        "user": {
+            "id": 7, "name": "test", "git_domain": null, "git_token": "private",
+            "git_id": 1, "gitToken": "private", "git_login": "test", "git_email": null
+        },
+        "executor_name": "old",
+        "executor_namespace": ""
+    });
+    apply_device_binding(&mut payload, 7, "app-record-42");
+    assert_eq!(payload["executor_name"], "device-app-record-42");
+    assert_eq!(payload["executor_namespace"], "user-7");
+    assert_eq!(payload["git_auth_transport"], "device_local");
+    assert_eq!(
+        payload["user"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        [
+            "id",
+            "name",
+            "git_domain",
+            "git_id",
+            "git_login",
+            "git_email"
+        ]
+    );
 }

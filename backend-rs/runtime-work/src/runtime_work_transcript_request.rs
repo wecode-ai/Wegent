@@ -325,7 +325,7 @@ fn field<'a>(object: &'a Map<String, Value>, names: &[&str]) -> Option<&'a Value
     names.iter().find_map(|name| object.get(*name))
 }
 
-fn required_nonempty(
+pub(super) fn required_nonempty(
     object: &Map<String, Value>,
     alias: &str,
     names: &[&str],
@@ -366,7 +366,7 @@ fn required_nonempty(
     }
 }
 
-fn optional_string_field(
+pub(super) fn optional_string_field(
     object: &Map<String, Value>,
     alias: &str,
     names: &[&str],
@@ -747,7 +747,7 @@ fn transfer_offset(scope: &Map<String, Value>, errors: &mut Vec<Value>) -> Optio
 }
 
 /// One pydantic `ValidationError.errors()` entry.
-fn pydantic_error(
+pub(super) fn pydantic_error(
     kind: &str,
     location: &[&str],
     message: &str,

@@ -199,7 +199,7 @@ pub(super) struct ValidationEntry<'a> {
     kind: &'static str,
     loc: [&'a str; 2],
     msg: String,
-    input: &'a str,
+    input: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ctx: Option<ValidationContext>,
 }
@@ -213,32 +213,42 @@ enum ValidationContext {
 }
 
 impl<'a> ValidationEntry<'a> {
+    pub(super) fn missing(field: &'a str) -> Self {
+        Self {
+            kind: "missing",
+            loc: ["query", field],
+            msg: "Field required".to_owned(),
+            input: None,
+            ctx: None,
+        }
+    }
+
     pub(super) fn pattern(field: &'a str, value: &'a str) -> Self {
         Self {
             kind: "string_pattern_mismatch",
             loc: ["query", field],
             msg: format!("String should match pattern '{RESOURCE_TYPE_PATTERN}'"),
-            input: value,
+            input: Some(value),
             ctx: None,
         }
     }
 
-    fn too_long(field: &'a str, value: &'a str, max: usize) -> Self {
+    pub(super) fn too_long(field: &'a str, value: &'a str, max: usize) -> Self {
         Self {
             kind: "string_too_long",
             loc: ["query", field],
             msg: format!("String should have at most {max} characters"),
-            input: value,
+            input: Some(value),
             ctx: None,
         }
     }
 
-    fn too_short(field: &'a str, value: &'a str, min: usize) -> Self {
+    pub(super) fn too_short(field: &'a str, value: &'a str, min: usize) -> Self {
         Self {
             kind: "string_too_short",
             loc: ["query", field],
             msg: format!("String should have at least {min} character"),
-            input: value,
+            input: Some(value),
             ctx: None,
         }
     }
@@ -248,7 +258,7 @@ impl<'a> ValidationEntry<'a> {
             kind: "int_parsing",
             loc: ["query", field],
             msg: "Input should be a valid integer, unable to parse string as an integer".to_owned(),
-            input: value,
+            input: Some(value),
             ctx: None,
         }
     }
@@ -258,7 +268,7 @@ impl<'a> ValidationEntry<'a> {
             kind: "bool_parsing",
             loc: ["query", field],
             msg: "Input should be a valid boolean, unable to interpret input".to_owned(),
-            input: value,
+            input: Some(value),
             ctx: None,
         }
     }
@@ -268,7 +278,7 @@ impl<'a> ValidationEntry<'a> {
             kind: "greater_than_equal",
             loc: ["query", field],
             msg: format!("Input should be greater than or equal to {ge}"),
-            input: value,
+            input: Some(value),
             ctx: Some(ValidationContext::GreaterThanEqual { ge }),
         }
     }
@@ -278,7 +288,7 @@ impl<'a> ValidationEntry<'a> {
             kind: "less_than_equal",
             loc: ["query", field],
             msg: format!("Input should be less than or equal to {le}"),
-            input: value,
+            input: Some(value),
             ctx: Some(ValidationContext::LessThanEqual { le }),
         }
     }

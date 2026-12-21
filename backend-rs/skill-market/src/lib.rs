@@ -81,6 +81,10 @@ pub trait SkillMarketProvider: Send + Sync {
     fn name(&self) -> &str;
     /// Market URL for navigation.
     fn market_url(&self) -> &str;
+    /// Download one package using the authenticated caller's identity.
+    async fn download(&self, _key: &str, _user: &str) -> Result<Download, String> {
+        Err("Skill downloads are unavailable".to_owned())
+    }
     /// Search the market (`ISkillMarketProvider.search`).
     async fn search(&self, params: &SearchParams) -> Result<SearchResult, String>;
 }
@@ -271,12 +275,17 @@ impl SearchQuery {
         let page = parse_int(&self.page, "page", 1, 1, i64::MAX, &mut errors);
         let page_size = parse_int(&self.page_size, "pageSize", 20, 1, 100, &mut errors);
         if !errors.is_empty() {
-            return Err(FastApiError::validation(errors));
+            // FastAPI's `RequestValidationError` is reformatted by the app's
+            // own `validation_exception_handler`.
+            return Err(FastApiError::request_validation(errors));
         }
         Ok(SearchQueryParams {
+            // `_resolve_provider` tests `if provider_key:`, but the source
+            // passes `keyword`/`tags` through to the provider unchanged,
+            // including a present empty string.
             provider: self.provider.clone().filter(|value| !value.is_empty()),
-            keyword: self.keyword.clone().filter(|value| !value.is_empty()),
-            tags: self.tags.clone().filter(|value| !value.is_empty()),
+            keyword: self.keyword.clone(),
+            tags: self.tags.clone(),
             page,
             page_size,
         })
@@ -296,37 +305,151 @@ fn parse_int<'a>(
     let Some(value) = raw else {
         return default;
     };
-    match value.parse::<i64>() {
-        Ok(parsed) if parsed < min => {
-            errors.push(QueryValidationError {
-                kind: "greater_than_equal",
-                loc: ["query", field],
-                msg: format!("Input should be greater than or equal to {min}"),
-                input: value,
-            });
-            default
+    let Some(parsed) = parse_pydantic_int(value) else {
+        errors.push(QueryValidationError {
+            kind: "int_parsing",
+            loc: ["query", field],
+            msg: "Input should be a valid integer, unable to parse string as an integer"
+                .to_string(),
+            input: value,
+        });
+        return default;
+    };
+    if parsed < i128::from(min) {
+        errors.push(QueryValidationError {
+            kind: "greater_than_equal",
+            loc: ["query", field],
+            msg: format!("Input should be greater than or equal to {min}"),
+            input: value,
+        });
+        return default;
+    }
+    if parsed > i128::from(max) {
+        errors.push(QueryValidationError {
+            kind: "less_than_equal",
+            loc: ["query", field],
+            msg: format!("Input should be less than or equal to {max}"),
+            input: value,
+        });
+        return default;
+    }
+    i64::try_from(parsed).unwrap_or(default)
+}
+
+/// Pydantic's lax `int` parsing of a query string: surrounding whitespace,
+/// digit-separating underscores, a sign, and an all-zero fractional part.
+/// Values outside `i128` keep their sign's extreme sentinel, which the
+/// bounds comparisons classify correctly.
+fn parse_pydantic_int(raw: &str) -> Option<i128> {
+    let normalized = strip_digit_underscores(raw.trim())?;
+    let (negative, unsigned) = match normalized.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (
+            false,
+            normalized.strip_prefix('+').unwrap_or(normalized.as_str()),
+        ),
+    };
+    let whole = match unsigned.split_once('.') {
+        Some((whole, fraction)) if !fraction.is_empty() && fraction.bytes().all(|b| b == b'0') => {
+            whole
         }
-        Ok(parsed) if parsed > max => {
-            errors.push(QueryValidationError {
-                kind: "less_than_equal",
-                loc: ["query", field],
-                msg: format!("Input should be less than or equal to {max}"),
-                input: value,
-            });
-            default
-        }
-        Ok(parsed) => parsed,
-        Err(_) => {
-            errors.push(QueryValidationError {
-                kind: "int_parsing",
-                loc: ["query", field],
-                msg: "Input should be a valid integer, unable to parse string as an integer"
-                    .to_string(),
-                input: value,
-            });
-            default
+        Some(_) => return None,
+        None => unsigned,
+    };
+    if whole.is_empty() || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    match whole.parse::<i128>() {
+        Ok(value) if negative => Some(-value),
+        Ok(value) => Some(value),
+        Err(_) if negative => Some(i128::MIN),
+        Err(_) => Some(i128::MAX),
+    }
+}
+
+/// Python's single underscores between digits; any other placement is not an
+/// integer.
+fn strip_digit_underscores(text: &str) -> Option<String> {
+    if !text.contains('_') {
+        return Some(text.to_owned());
+    }
+    let bytes = text.as_bytes();
+    let mut normalized = String::with_capacity(text.len());
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte == b'_' {
+            let previous_is_digit = index > 0 && bytes[index - 1].is_ascii_digit();
+            let next_is_digit = index + 1 < bytes.len() && bytes[index + 1].is_ascii_digit();
+            if !previous_is_digit || !next_is_digit {
+                return None;
+            }
+        } else {
+            normalized.push(*byte as char);
         }
     }
+    Some(normalized)
+}
+
+pub struct Download {
+    pub filename: String,
+    pub content_type: String,
+    pub content: Vec<u8>,
+}
+
+fn disposition(filename: &str) -> String {
+    let name = if filename.is_empty() {
+        "download.zip"
+    } else {
+        filename
+    };
+    let name = name.replace(['\r', '\n'], "").replace('"', "'");
+    let fallback: String = name
+        .chars()
+        .map(|ch| if ch.is_ascii() { ch } else { '_' })
+        .collect();
+    let mut header = format!("attachment; filename=\"{fallback}\"");
+    if !name.is_ascii() {
+        use std::fmt::Write;
+        header.push_str("; filename*=UTF-8''");
+        for b in name.bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+                header.push(char::from(b));
+            } else {
+                let _ = write!(header, "%{b:02X}");
+            }
+        }
+    }
+    header
+}
+
+#[brz_http_server::get("/api/skill-market/download/*skill_key")]
+async fn download_skill(
+    #[inject(registry)] registry: &SkillMarketRegistry,
+    #[auth] user: SessionUser,
+    skill_key: &str,
+    query: Query<SearchQuery>,
+) -> Result<brz_http_server::HttpResponse<brz_http_server::Binary>, FastApiError> {
+    let provider = resolve_provider(registry, query.provider.as_deref())?;
+    let result = provider
+        .download(skill_key, &user.user_name)
+        .await
+        .map_err(|message| {
+            FastApiError::json_body(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"detail":{"error":message,"details":{"skillKey":skill_key}}}),
+            )
+        })?;
+    brz_http_server::HttpResponse::new(brz_http_server::Binary::new(result.content))
+        .header("content-disposition", &disposition(&result.filename))
+        .and_then(|res| res.header("content-type", &result.content_type))
+        .map_err(|_| FastApiError::internal())
+}
+#[test]
+fn download_disposition_sanitizes_filename() {
+    assert_eq!(
+        disposition("a\r\n\".zip"),
+        "attachment; filename=\"a'.zip\""
+    );
+    assert!(disposition("包.zip").ends_with("UTF-8''%E5%8C%85.zip"));
 }
 
 /// GET /api/skill-market/search: the endpoint free function, injecting the
@@ -542,10 +665,33 @@ mod tests {
         .validated()
         .unwrap_err();
         assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        // The app's `validation_exception_handler` replaces FastAPI's default
+        // `{"detail": [...]}` body.
+        let body = error.body_json();
+        assert_eq!(body["error_code"], 422);
+        assert_eq!(body["detail"], "Request parameter validation failed");
+        assert_eq!(body["errors"][0]["type"], "int_parsing");
+        assert_eq!(body["errors"][0]["loc"], json!(["query", "page"]));
+    }
+
+    /// Pydantic reads an `int` query with surrounding whitespace, a sign, a
+    /// zero fractional part and digit-separating underscores.
+    #[test]
+    fn pydantic_int_forms_are_accepted() {
+        for (raw, expected) in [(" 2 ", 2), ("+2", 2), ("2.0", 2), ("1_0", 10)] {
+            let params = SearchQuery {
+                page: Some(raw.to_string()),
+                page_size: None,
+                ..Default::default()
+            }
+            .validated()
+            .unwrap();
+            assert_eq!(params.page, expected, "{raw}");
+        }
     }
 
     #[test]
-    fn empty_optional_values_behave_like_absent_ones() {
+    fn empty_provider_behaves_like_absent_but_filters_are_passed_through() {
         let params = SearchQuery {
             provider: Some(String::new()),
             keyword: Some(String::new()),
@@ -554,9 +700,11 @@ mod tests {
         }
         .validated()
         .unwrap();
+        // `_resolve_provider` tests `if provider_key:`; the source hands the
+        // other two strings to the provider unchanged.
         assert_eq!(params.provider, None);
-        assert_eq!(params.keyword, None);
-        assert_eq!(params.tags, None);
+        assert_eq!(params.keyword, Some(String::new()));
+        assert_eq!(params.tags, Some(String::new()));
     }
 
     #[test]

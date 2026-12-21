@@ -4,10 +4,9 @@
 //! Cross-process guard for a single rotating refresh token. The Python
 //! connector runtime uses the same fields and conditional writes.
 
-use brz_mysql::{Mysql, MysqlResult};
-use std::collections::hash_map::RandomState;
-use std::hash::BuildHasher;
+use brz_mysql::{Mysql, MysqlError, MysqlResult, MysqlTransaction};
 use std::time::Duration;
+use wegent_identity::sql_support::quote_sql_literal;
 
 use super::super::{connection, service::ConnectorApp};
 use super::{RefreshDisposition, RefreshError, RefreshOutcome, reload};
@@ -18,25 +17,48 @@ pub(super) enum Claim {
     Expired,
 }
 
+// Match the JSON string comparison used by SQLAlchemy, including JSON null.
+fn claim_statement(owner: &str, id: i64, refresh: &str) -> String {
+    const REFRESH: &str =
+        r#"JSON_EXTRACT(JSON_EXTRACT(kinds.json, '$.\"spec\"'), '$.\"refreshTokenEncrypted\"')"#;
+    const OWNER: &str =
+        r#"JSON_EXTRACT(JSON_EXTRACT(kinds.json, '$.\"spec\"'), '$.\"oauthRefreshOwner\"')"#;
+    format!(
+        "UPDATE kinds SET json=json_set(kinds.json, '$.spec.oauthRefreshOwner', {}, \
+         '$.spec.oauthRefreshDeadline', unix_timestamp() + 90), updated_at=kinds.updated_at \
+         WHERE kinds.id = {id} AND kinds.is_active = 1 \
+         AND CASE {REFRESH} WHEN 'null' THEN NULL ELSE JSON_UNQUOTE({REFRESH}) END = {} \
+         AND CASE {OWNER} WHEN 'null' THEN NULL ELSE JSON_UNQUOTE({OWNER}) END IS NULL",
+        quote_sql_literal(owner),
+        quote_sql_literal(refresh),
+    )
+}
+
 pub(super) async fn claim<M: Mysql>(mysql: &M, id: i64, refresh: &str) -> MysqlResult<Claim> {
-    let entropy = RandomState::new();
-    let owner = format!("{:016x}{:016x}", entropy.hash_one(0), entropy.hash_one(1));
-    let acquired = mysql
-        .execute(
-            "UPDATE kinds SET json = JSON_SET(json, '$.spec.oauthRefreshOwner', ?, \
-                '$.spec.oauthRefreshDeadline', UNIX_TIMESTAMP() + 90) \
-             WHERE id = ? AND is_active = 1 \
-               AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.refreshTokenEncrypted')) = ? \
-               AND JSON_EXTRACT(json, '$.spec.oauthRefreshOwner') IS NULL",
-            (owner.as_str(), id, refresh),
-        )
-        .await?;
+    let owner = wegent_identity::wework_auth_tokens::uuid4_hex()
+        .map_err(|_| MysqlError::InvalidQuery {
+            reason: "cannot generate connector refresh owner".into(),
+        })?
+        .replace('-', "");
+
+    mysql
+        .with_transaction(async |tx| claim_in_transaction(tx, id, refresh, owner).await)
+        .await
+}
+
+async fn claim_in_transaction(
+    tx: &mut impl MysqlTransaction,
+    id: i64,
+    refresh: &str,
+    owner: String,
+) -> MysqlResult<Claim> {
+    let acquired = tx.execute(claim_statement(&owner, id, refresh), ()).await?;
     if acquired.rows_affected > 0 {
         return Ok(Claim::Acquired(owner));
     }
     // A previous process may have sent the request and died before saving the
     // replacement. Never replay that version after the lease becomes stale.
-    let expired = mysql
+    let expired = tx
         .execute(
             "UPDATE kinds SET json = JSON_REMOVE(JSON_SET(json, '$.spec.status', 'expired', \
                 '$.spec.refreshTokenEncrypted', CAST('null' AS JSON)), \

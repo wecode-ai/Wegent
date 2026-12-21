@@ -293,7 +293,7 @@ pub(crate) async fn enqueue_intent_on(
         crate::sql_support::StatementArg::Str(issue.cloud_project_id.clone()),
         crate::sql_support::StatementArg::Int(input.owner),
         crate::sql_support::StatementArg::Str(input.agent_id.clone()),
-        crate::sql_support::StatementArg::Int(input.team_id),
+        crate::sql_support::StatementArg::Int(input.execution_team_id()),
         crate::sql_support::StatementArg::Str(automation_run_id.unwrap_or_default().to_owned()),
         crate::sql_support::StatementArg::Str(input.environment.clone()),
         crate::sql_support::StatementArg::Str(input.device_id.clone()),

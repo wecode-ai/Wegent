@@ -27,6 +27,7 @@ pub(super) async fn workspace_repository(
     task_store: &dyn wegent_task_store::task_store::TaskStore,
     task_json: &Value,
     user_id: i64,
+    _direct_builder: bool,
 ) -> Option<(Value, String)> {
     let reference = task_json.get("spec")?.get("workspaceRef")?;
     let name = reference.get("name")?.as_str()?;
@@ -34,22 +35,30 @@ pub(super) async fn workspace_repository(
         .get("namespace")
         .and_then(Value::as_str)
         .unwrap_or("default");
-    let row = match task_store
-        .get_workspace_by_ref(user_id, name, namespace)
-        .await
-    {
+    let detached = wegent_execution_preparation::subscription::history_limit().is_some();
+    let result = if detached {
+        task_store
+            .workspace_for_edit(user_id, name, namespace)
+            .await
+    } else {
+        task_store
+            .get_workspace_by_ref(user_id, name, namespace)
+            .await
+    };
+    let row = match result {
         Ok(row) => row,
         Err(error) => {
             tracing::warn!(%error, name, "failed to build workspace: workspace read failed");
             return None;
         }
     }?;
-    let json = row
-        .get::<Json<OpaqueJson>>("json")
-        .ok()
-        .flatten()?
-        .0
-        .to_value();
+    let json = if detached {
+        wegent_task_store::projection::task_column::<Json<OpaqueJson>>(&row, "json")?
+    } else {
+        row.get::<Json<OpaqueJson>>("json").ok().flatten()?
+    }
+    .0
+    .to_value();
     let repository = json.get("spec")?.get("repository")?;
     let text = |key: &str| {
         repository

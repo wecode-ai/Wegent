@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.security import authenticate_user, create_access_token
 from app.schemas.user import (
     AdminPasswordSetupRequest,
@@ -44,7 +45,7 @@ def login_swagger(
     return {"access_token": access_token, "token_type": "bearer"}
 
 
-@router.post("/login", response_model=Token)
+@standalone_route(router.post("/login", response_model=Token))
 def login(db: Session = Depends(get_db), login_data: LoginRequest = Body(...)):
     """
     JSON format login interface

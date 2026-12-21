@@ -91,6 +91,12 @@ impl SitesError {
     }
 }
 
+pub(super) struct WriteHeaders<'a> {
+    pub username: &'a str,
+    pub key: &'a str,
+    pub request_id: Option<&'a str>,
+}
+
 /// The retained client plus its resolved base URL and bearer token.
 pub struct SitesClient {
     http: Client,
@@ -166,9 +172,59 @@ impl SitesClient {
             .http
             .endpoint_named(url, profile)
             .map_err(|_| SitesError::InvalidUrl)?;
+        self.send_json(endpoint.get().query(query), username).await
+    }
+
+    /// The deployment endpoint accepts the project identity in the body.
+    /// This POST has no idempotency or request-id header.
+    pub(super) async fn set_network(
+        &self,
+        site_id: &str,
+        username: &str,
+        network: &str,
+    ) -> Result<Option<Value>, SitesError> {
+        let url = format!("{}/api/v1/projects/deploy/network", self.base_url()?);
+        let endpoint = self
+            .http
+            .endpoint_named(url, "http://sites/api/v1/projects/deploy/network")
+            .map_err(|_| SitesError::InvalidUrl)?;
+        let request = endpoint.post().json(&json!({
+            "username": username,
+            "project_id": site_id,
+            "network": network,
+        }));
+        self.send_json(request, username).await
+    }
+
+    pub(super) async fn write_json(
+        &self,
+        method: brz_http::Method,
+        profile: &'static str,
+        path: &str,
+        headers: WriteHeaders<'_>,
+        body: &Value,
+    ) -> Result<Option<Value>, SitesError> {
+        let url = format!("{}{path}", self.base_url()?);
+        let endpoint = self
+            .http
+            .endpoint_named(url, profile)
+            .map_err(|_| SitesError::InvalidUrl)?;
         let mut request = endpoint
-            .get()
-            .query(query)
+            .request(method)
+            .header("idempotency-key", headers.key.to_owned())
+            .json(body);
+        if let Some(id) = headers.request_id {
+            request = request.header("x-request-id", id.to_owned())
+        }
+        self.send_json(request, headers.username).await
+    }
+
+    async fn send_json(
+        &self,
+        request: brz_http::RequestBuilder,
+        username: &str,
+    ) -> Result<Option<Value>, SitesError> {
+        let mut request = request
             // `httpx.AsyncClient` defaults; `accept-encoding` is not projectable.
             .header("accept", ACCEPT)
             .header("user-agent", USER_AGENT);

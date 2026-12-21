@@ -410,6 +410,8 @@ pub async fn handle(
                 .personal_device_read
                 .then_some(user_id)
                 .filter(|_| !project_transcript),
+            false,
+            false,
         )
         .await;
         if let Some((retain, instance)) = owned_app {

@@ -202,6 +202,7 @@ async fn the_new_operation_reads_revisions_then_account_state() {
         &mut query,
         91,
         "@operation:i:o",
+        None,
         INSTANCE,
         OPERATION,
         "hash",
@@ -213,7 +214,87 @@ async fn the_new_operation_reads_revisions_then_account_state() {
     assert_eq!(statements.len(), 2, "{statements:#?}");
     // `_acquire_plugin_write_lock`: `read_plugin_revisions` on the operation name.
     assert!(statements[0].contains("SELECT kinds.id, kinds.json FROM kinds"));
-    assert!(statements[0].contains("kinds.name = ?"));
+    assert!(statements[0].contains("kinds.name = '@operation:i:o'"));
+    assert!(
+        statements
+            .iter()
+            .all(|s| s.contains("kinds.user_id = 91") && !s.contains('?'))
+    );
     // `_replay_operation` -> `lock_plugin_sync_state`.
     assert!(statements[1].contains("kinds.kind = 'PluginSyncState'"));
+}
+
+#[test]
+fn empty_source_device_is_optional_but_required_ids_stay_strict() {
+    assert!(valid_source_device(None));
+    assert!(valid_source_device(Some("")));
+    assert!(valid_source_device(Some("device:1")));
+    assert!(!valid_source_device(Some(" ")));
+    assert!(!valid_source_device(Some("../x")));
+    assert!(!valid_identifier(""));
+}
+
+#[tokio::test]
+async fn disabled_mutation_checks_the_existing_order_without_advancing_it() {
+    let mut transaction = RecordingTransaction::default();
+    let operation = local_mutation::LocalIntentRequest {
+        user: 91,
+        name: "@operation:i:o",
+        instance: "i",
+        operation: "o",
+        hash: "hash",
+        target: 7,
+        order: 11,
+    };
+    let error = operation
+        .lookup(&mut &mut transaction, None)
+        .await
+        .unwrap_err();
+    let http = map_local_error(error);
+    assert_eq!(http.status(), StatusCode::CONFLICT);
+    assert_eq!(http.body_json(), json!({"detail":"LOCAL_SYNC_DISABLED"}));
+    let sql = transaction.statements();
+    assert_eq!(sql.len(), 3);
+    assert!(sql[0].contains("kinds.name = '@operation:i:o'"));
+    assert!(sql[1].contains("kinds.kind = 'PluginSyncState'"));
+    assert_eq!(sql[1], sql[2]);
+}
+
+#[test]
+fn install_slot_uses_persisted_revision_before_public_projection() {
+    let mut row = super::super::KindRow {
+        id: 85,
+        json: crate::plugins_installed::test_support::installed_document(85),
+    };
+    row.json["spec"]["revision"] = json!(7);
+    let mut state = json!({"spec":{}});
+    let item = remember_install(&mut state, &row, "device", "op", 3, "hash").unwrap();
+    assert!(item["spec"].get("revision").is_none());
+    assert_eq!(
+        state["spec"]["localIntents"]["device"]["85"]["installedRevision"],
+        7
+    );
+    assert_eq!(state["spec"]["localIntentOrders"]["device"]["85"], 3);
+    assert!(remember_install(&mut state, &row, "device", "older", 2, "hash").is_err());
+}
+
+#[test]
+fn missing_release_or_plugin_is_a_terminal_local_rejection() {
+    for reason in [
+        "MARKETPLACE_PLUGIN_NOT_FOUND",
+        "INSTALLABLE_RELEASE_NOT_FOUND",
+    ] {
+        assert_eq!(
+            map_local_error(coordination_error(reason)).status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            map_install_error(coordination_error(reason)).status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(
+        map_local_error(coordination_error("plugin_write_unavailable")).status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
 }

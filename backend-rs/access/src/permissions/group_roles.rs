@@ -11,7 +11,7 @@
 //! `kinds.namespace IN (…)` group term and an organization term of the same
 //! shape, both derived from the group-role map this module produces.
 mod scoped;
-pub use scoped::group_roles_on;
+pub use scoped::{check_group_permission_on, group_roles_on};
 
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult, MysqlService};
 use brz_redis::Redis;
@@ -547,7 +547,10 @@ where
     if !include_namespace_entities {
         entries.retain(|entry| entry.source_entity_type.as_deref() != Some("namespace"));
     }
-    Ok(effective_roles_in_groups(&entries, group_names))
+    Ok(effective_roles_in_groups(
+        &dedupe_group_roles(entries),
+        group_names,
+    ))
 }
 
 /// `group_permission.check_group_permission`: `has_permission` over the
@@ -601,11 +604,12 @@ pub async fn user_groups_for_names<R: Redis>(
     user_id: i64,
     names: &[String],
 ) -> MysqlResult<Vec<String>> {
-    let entries = iter_user_groups_with_roles(mysql, resolvers, redis, user_id).await?;
-    let mut groups: Vec<String> = effective_roles_in_groups(&entries, names)
-        .into_iter()
-        .map(|(name, _role)| name)
-        .collect();
+    let mut groups: Vec<String> =
+        effective_roles_for_names(mysql, resolvers, redis, user_id, names, true)
+            .await?
+            .into_iter()
+            .map(|(name, _role)| name)
+            .collect();
     groups.sort();
     Ok(groups)
 }

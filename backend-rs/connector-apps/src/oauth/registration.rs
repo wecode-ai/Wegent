@@ -214,7 +214,7 @@ impl Profile {
 
 const REGISTRATION: &str = "kinds.kind = 'ConnectorOAuthRegistration' AND kinds.namespace = 'system' AND kinds.user_id = 0 AND kinds.is_active = 1";
 
-fn by_id(id: i64) -> String {
+pub(crate) fn by_id(id: i64) -> String {
     format!("SELECT {KIND_COLUMNS} FROM kinds WHERE {REGISTRATION} AND kinds.id = {id} LIMIT 1")
 }
 

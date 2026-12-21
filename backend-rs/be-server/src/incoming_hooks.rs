@@ -4,10 +4,7 @@
 #[cfg(test)]
 mod tests {
     #[test]
-    fn registered_route_keeps_python_ownership() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let table = crate::RouteTable::compile(crate::load_routes_config(&path).unwrap()).unwrap();
-        assert!(!table.matches(&http::Method::POST, "/api/v1/incoming-hooks/token-value"));
+    fn route_is_registered() {
         // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
         const POST: u16 = 1 << 5;
         let registered = wegent_project_scheduler::registered_routes()

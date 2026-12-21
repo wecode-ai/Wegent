@@ -2,30 +2,9 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-/// Deferred APIs retain Python ownership and registered Rust implementations.
 #[test]
-fn deferred_route_keeps_python_ownership_and_handler_registration() {
+fn handler_is_registered() {
     const PATH: &str = "/api/skill-market/providers";
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-    let config = crate::hybrid::load_routes_config(&file).unwrap();
-    assert!(
-        !config
-            .routes
-            .iter()
-            .any(|rule| rule.path == PATH && rule.methods.iter().any(|method| method == "GET")),
-        "GET {PATH} must remain on Python"
-    );
-    let table = crate::RouteTable::compile(config).unwrap();
-    assert!(!table.matches(&http::Method::GET, PATH));
-    // Other methods also retain Python ownership.
-    for method in [
-        http::Method::POST,
-        http::Method::PUT,
-        http::Method::PATCH,
-        http::Method::DELETE,
-    ] {
-        assert!(!table.matches(&method, PATH));
-    }
 
     // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
     const GET: u16 = 1 << 1;

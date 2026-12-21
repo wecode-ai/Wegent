@@ -87,22 +87,29 @@ fn auto_update_blocked_matches_source_rules() {
         updated_at: chrono::NaiveDateTime::default(),
     };
     assert!(auto_update_blocked(&row, 5));
+    assert!(!InstallIntent::Reconcile.resets_attempts(&row, 5));
+    assert!(
+        !InstallIntent::Prepare {
+            reset_failures: false
+        }
+        .resets_attempts(&row, 5)
+    );
+    assert!(
+        InstallIntent::Prepare {
+            reset_failures: true
+        }
+        .resets_attempts(&row, 5)
+    );
     let mut other = row;
     other.attempt_count -= 1;
     assert!(!auto_update_blocked(&other, 5));
 }
 
 #[test]
-fn flush_orders_updates_by_identity_map_not_iteration() {
-    // The recorded sync-device cases prove the source's flush order: the
-    // iteration visits the desired installs in `_desired_installs` result
-    // order. Each UPDATE is emitted at `db.commit()` in identity-map
-    // order: the load order, primary key ascending.
-    // The flush must therefore sort by identity-map position.
+fn flush_orders_updates_by_primary_key_even_when_select_order_differs() {
     let mut identity_map = Vec::new();
     let mut flush = PendingFlush::default();
-    // load order: row 101 (kind 201) before 102 (kind 202).
-    for (id, kind) in [(101_i64, 201_i64), (102, 202)] {
+    for (id, kind) in [(102_i64, 202_i64), (101, 201), (103, 203)] {
         identity_map.push(PluginDeviceInstallationRow {
             id,
             installed_kind_id: kind,
@@ -118,37 +125,36 @@ fn flush_orders_updates_by_identity_map_not_iteration() {
             updated_at: chrono::NaiveDateTime::default(),
         });
     }
-    // Iteration visits 102 (identity-map index 1) before 101 (index 0);
-    // the flush must still emit 101 first because it follows the map.
-    flush.updates.push((1, vec!["state='pending'".to_string()]));
-    flush.updates.push((0, vec!["state='pending'".to_string()]));
-    flush.updates.sort_by_key(|(index, _)| *index);
+    for index in [2, 0, 1] {
+        flush
+            .updates
+            .push((index, vec!["state='pending'".to_string()]));
+    }
+    flush.order_updates(&identity_map);
     let order: Vec<i64> = flush
         .updates
         .iter()
         .map(|(index, _)| identity_map[*index].id)
         .collect();
-    assert_eq!(order, vec![101, 102]);
+    assert_eq!(order, vec![101, 102, 103]);
 }
 
 #[test]
-fn flush_update_statement_binds_updated_at() {
-    // Every flushed UPDATE of this table carries `updated_at` because
-    // `PluginDeviceInstallation.updated_at` declares `onupdate=datetime.now`
-    // (app/models/plugin_marketplace.py). The value is bound as a prepared
-    // statement parameter (like `catalog_write`'s reset UPDATE) so its
-    // current-time generation is comparable under the verification policy's
-    // time rules rather than baked into the SQL text.
-    let statement = format!(
-        "UPDATE plugin_device_installations SET {}, updated_at=? WHERE \
-         plugin_device_installations.id = ?",
-        "state='pending', error_code='', error_message=''"
-    );
-    assert!(statement.contains(
-        "SET state='pending', error_code='', error_message='', updated_at=? WHERE \
-         plugin_device_installations.id = ?"
-    ));
-    assert_eq!(flush_timestamp().len(), "YYYY-MM-DD HH:MM:SS.ffffff".len());
+fn flush_update_renders_each_rows_time() {
+    let fields = [
+        "state='pending'".to_owned(),
+        "error_code=''".to_owned(),
+        "error_message=''".to_owned(),
+    ];
+    for value in ["2026-01-01 12:00:00.123000", "2026-01-01 12:00:00"] {
+        let now = chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f").unwrap();
+        assert_eq!(
+            pending_update(&fields, now, 42),
+            format!(
+                "UPDATE plugin_device_installations SET state='pending', error_code='', error_message='', updated_at='{value}' WHERE plugin_device_installations.id = 42"
+            )
+        );
+    }
 }
 
 #[test]

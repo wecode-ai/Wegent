@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
 from app.api.marketplace_upload import read_marketplace_package
+from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.schemas.smart_app import (
@@ -55,7 +56,9 @@ def _raise_storage_unavailable(exc: MarketplaceArtifactStorageError) -> NoReturn
     ) from exc
 
 
-@router.get("/marketplace", response_model=SmartAppMarketplaceListResponse)
+@standalone_route(
+    router.get("/marketplace", response_model=SmartAppMarketplaceListResponse)
+)
 def list_marketplace(
     q: str = "",
     source: str = "",
@@ -71,7 +74,7 @@ def list_marketplace(
         _raise_storage_unavailable(exc)
 
 
-@router.get("/owned", response_model=SmartAppOwnedListResponse)
+@standalone_route(router.get("/owned", response_model=SmartAppOwnedListResponse))
 def list_owned(
     db: Session = Depends(get_db),
     current_user: User = Depends(security.get_current_user),
@@ -96,7 +99,7 @@ def get_marketplace_item(
         _raise_storage_unavailable(exc)
 
 
-@router.get("/marketplace/{smart_app_id}/artifact")
+@standalone_route(router.get("/marketplace/{smart_app_id}/artifact"))
 def download_marketplace_artifact(
     smart_app_id: int,
     token: str = Query(..., description="Short-lived Smart app download token"),
@@ -138,7 +141,9 @@ def download_marketplace_artifact(
     )
 
 
-@router.post("/submissions/init", response_model=SmartAppSubmissionInitResponse)
+@standalone_route(
+    router.post("/submissions/init", response_model=SmartAppSubmissionInitResponse)
+)
 def init_submission(
     request: SmartAppSubmissionInitRequest,
     db: Session = Depends(get_db),
@@ -152,7 +157,7 @@ def init_submission(
         _raise_storage_unavailable(exc)
 
 
-@router.put("/submissions/{submission_id}/artifact", status_code=204)
+@standalone_route(router.put("/submissions/{submission_id}/artifact", status_code=204))
 @trace_async("upload_smart_app_submission_artifact", "marketplace.api")
 async def upload_submission_artifact(
     submission_id: int,
@@ -191,9 +196,11 @@ async def upload_submission_artifact(
     return Response(status_code=204)
 
 
-@router.post(
-    "/submissions/{submission_id}/complete",
-    response_model=SmartAppSubmissionCompleteResponse,
+@standalone_route(
+    router.post(
+        "/submissions/{submission_id}/complete",
+        response_model=SmartAppSubmissionCompleteResponse,
+    )
 )
 def complete_submission(
     submission_id: int,

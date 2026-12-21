@@ -14,6 +14,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.constants import CLIENT_ORIGIN_FRONTEND, SUPPORTED_CLIENT_ORIGINS
 from app.core.security import get_current_user
 from app.models.user import User
@@ -54,7 +55,9 @@ ClientOriginQuery = Annotated[
 ]
 
 
-@router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
+@standalone_route(
+    router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
+)
 def create_project_endpoint(
     project_create: ProjectCreate,
     current_user: User = Depends(get_current_user),
@@ -180,7 +183,7 @@ async def delete_project_worktree_endpoint(
         )
 
 
-@router.get("/{project_id}", response_model=ProjectWithTasksResponse)
+@standalone_route(router.get("/{project_id}", response_model=ProjectWithTasksResponse))
 def get_project_endpoint(
     project_id: int = Path(..., description="Project ID"),
     client_origin: ClientOriginQuery = CLIENT_ORIGIN_FRONTEND,
@@ -206,7 +209,9 @@ def get_project_endpoint(
     return project
 
 
-@router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+@standalone_route(
+    router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+)
 def delete_project_endpoint(
     project_id: int = Path(..., description="Project ID"),
     require_empty: bool = Query(
@@ -352,11 +357,13 @@ async def start_project_code_server_session_endpoint(
 # ============================================================================
 
 
-@router.get(
-    "/{project_id}/tasks",
-    response_model=ProjectTaskListResponse
-    | ProjectTaskDeletionScope
-    | ProjectTaskDeletionCount,
+@standalone_route(
+    router.get(
+        "/{project_id}/tasks",
+        response_model=ProjectTaskListResponse
+        | ProjectTaskDeletionScope
+        | ProjectTaskDeletionCount,
+    )
 )
 def list_project_tasks_endpoint(
     project_id: int = Path(..., description="Project ID"),
@@ -401,10 +408,12 @@ def list_project_tasks_endpoint(
     )
 
 
-@router.post(
-    "/{project_id}/tasks",
-    response_model=AddTaskToProjectResponse,
-    status_code=status.HTTP_201_CREATED,
+@standalone_route(
+    router.post(
+        "/{project_id}/tasks",
+        response_model=AddTaskToProjectResponse,
+        status_code=status.HTTP_201_CREATED,
+    )
 )
 def add_task_to_project_endpoint(
     project_id: int = Path(..., description="Project ID"),
@@ -437,9 +446,11 @@ def add_task_to_project_endpoint(
         )
 
 
-@router.delete(
-    "/{project_id}/tasks/{task_id}",
-    response_model=RemoveTaskFromProjectResponse,
+@standalone_route(
+    router.delete(
+        "/{project_id}/tasks/{task_id}",
+        response_model=RemoveTaskFromProjectResponse,
+    )
 )
 def remove_task_from_project_endpoint(
     project_id: int = Path(..., description="Project ID"),

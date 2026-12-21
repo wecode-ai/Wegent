@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.security import get_current_user
 from app.models.delivery import (
     ProjectIncomingEvent,
@@ -290,11 +291,13 @@ def list_incoming_events(
     ]
 
 
-@public_router.post(
-    "/{token}",
-    response_model=ProjectIncomingReceipt,
-    status_code=status.HTTP_202_ACCEPTED,
-    name="receive_project_incoming_hook",
+@standalone_route(
+    public_router.post(
+        "/{token}",
+        response_model=ProjectIncomingReceipt,
+        status_code=status.HTTP_202_ACCEPTED,
+        name="receive_project_incoming_hook",
+    )
 )
 async def receive_project_incoming_hook(
     token: str,

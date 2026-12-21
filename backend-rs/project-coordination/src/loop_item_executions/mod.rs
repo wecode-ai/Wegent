@@ -9,7 +9,7 @@ pub mod agent_offer;
 mod comment_authority;
 pub use comment_authority::CommentExecution;
 mod executions;
-pub use executions::ACTIVE_STATUSES;
+pub use executions::{ACTIVE_STATUSES, ExecutionRow};
 mod handler;
 pub mod queue_targets;
 pub(crate) mod runner_annotation;
@@ -18,10 +18,13 @@ mod runner_group_authority;
 mod statuses;
 pub(crate) use statuses::assignment_progress;
 pub use statuses::manager_round_outcomes;
-mod transaction_view;
-pub use transaction_view::TransactionView;
+pub use wegent_backend_persistence::transaction_view::TransactionView;
 pub(crate) mod revocation;
-pub use revocation::{CancellationPublication, ExecutionCancellations, REVOCATION_NOTE_PREFIX};
-pub(crate) use revocation::{PendingCancellations, revoke_unauthorized_project_work};
+pub use revocation::{
+    CancellationPublication, ExecutionCancellations, PendingCancellations, REVOCATION_NOTE_PREFIX,
+    SweepAuthority, cancel_archived, refresh_cancellations, revoke_workspace_work,
+    sweep_revoked_work,
+};
+pub(crate) use revocation::{recheck_updated_project, revoke_unauthorized_project_work};
 #[cfg(feature = "test-support")]
 pub use revocation::{verify_revocation_request, verify_revocation_scope};

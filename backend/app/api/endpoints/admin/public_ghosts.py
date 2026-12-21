@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.security import get_admin_user
 from app.models.kind import Kind
 from app.models.user import User
@@ -58,7 +59,7 @@ def _ghost_to_response(ghost: Kind) -> PublicGhostResponse:
     )
 
 
-@router.get("/public-ghosts", response_model=PublicGhostListResponse)
+@standalone_route(router.get("/public-ghosts", response_model=PublicGhostListResponse))
 async def list_public_ghosts(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=1000),
@@ -130,7 +131,9 @@ async def create_public_ghost(
     return _ghost_to_response(new_ghost)
 
 
-@router.put("/public-ghosts/{ghost_id}", response_model=PublicGhostResponse)
+@standalone_route(
+    router.put("/public-ghosts/{ghost_id}", response_model=PublicGhostResponse)
+)
 async def update_public_ghost(
     ghost_data: PublicGhostUpdate,
     ghost_id: int = Path(..., description="Ghost ID"),
@@ -186,7 +189,9 @@ async def update_public_ghost(
     return _ghost_to_response(ghost)
 
 
-@router.delete("/public-ghosts/{ghost_id}", status_code=status.HTTP_204_NO_CONTENT)
+@standalone_route(
+    router.delete("/public-ghosts/{ghost_id}", status_code=status.HTTP_204_NO_CONTENT)
+)
 async def delete_public_ghost(
     ghost_id: int = Path(..., description="Ghost ID"),
     db: Session = Depends(get_db),

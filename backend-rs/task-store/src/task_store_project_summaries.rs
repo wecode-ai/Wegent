@@ -78,7 +78,8 @@ pub struct ProjectTaskSummaryQuery<'a> {
     pub title: Option<&'a str>,
     pub owner_user_id: Option<i64>,
     pub project_id: i64,
-    pub limit: i64,
+    /// None selects all tasks for project detail, newest update first.
+    pub limit: Option<i64>,
     pub offset: i64,
 }
 
@@ -93,6 +94,12 @@ impl ProjectTaskSummaryQuery<'_> {
         );
         self.push_filters(&mut sql);
         sql.push_str(&format!(" AND {table}.project_id = ?"));
+        if self.limit.is_none() {
+            sql.push_str(&format!(
+                " ORDER BY {table}.updated_at DESC, {table}.id DESC"
+            ));
+            return sql;
+        }
         if self.before.is_some() {
             // `or_(created_at < before, and_(created_at == before, id < before_id))`.
             sql.push_str(&format!(
@@ -123,12 +130,15 @@ impl ProjectTaskSummaryQuery<'_> {
     pub fn select_args(&self, source_ids: &[i64]) -> Vec<StatementArg> {
         let mut args = self.filter_args(source_ids);
         args.push(StatementArg::Int(self.project_id));
+        let Some(limit) = self.limit else {
+            return args;
+        };
         if let Some((created_at, task_id)) = self.before {
             args.push(StatementArg::DateTime(created_at));
             args.push(StatementArg::DateTime(created_at));
             args.push(StatementArg::Int(task_id));
         }
-        args.push(StatementArg::Int(self.limit));
+        args.push(StatementArg::Int(limit));
         if self.offset > 0 {
             args.push(StatementArg::Int(self.offset));
         }
@@ -248,7 +258,7 @@ pub trait TaskStoreProjectSummaries: Send + Sync {
         before: Option<(NaiveDateTime, i64)>,
         title: Option<&str>,
         skip: i64,
-        limit: i64,
+        limit: Option<i64>,
     ) -> MysqlResult<Vec<ProjectTaskSummary>>;
 }
 
@@ -262,7 +272,7 @@ async fn list_single_source<M: Mysql>(
     before: Option<(NaiveDateTime, i64)>,
     title: Option<&str>,
     skip: i64,
-    limit: i64,
+    limit: Option<i64>,
 ) -> MysqlResult<Vec<ProjectTaskSummary>> {
     let query = ProjectTaskSummaryQuery {
         table: "tasks",
@@ -300,7 +310,7 @@ pub async fn count_active_project_task_summaries_read<M: Mysql>(
         title,
         owner_user_id,
         project_id,
-        limit: 0,
+        limit: Some(0),
         offset: 0,
     };
     let rows: Vec<MysqlRow> = mysql
@@ -323,7 +333,7 @@ impl<M: Mysql> TaskStoreProjectSummaries for DefaultTaskStore<M> {
         before: Option<(NaiveDateTime, i64)>,
         title: Option<&str>,
         skip: i64,
-        limit: i64,
+        limit: Option<i64>,
     ) -> MysqlResult<Vec<ProjectTaskSummary>> {
         list_single_source(
             &self.mysql,
@@ -385,7 +395,7 @@ mod tests {
             title: None,
             owner_user_id: Some(1796),
             project_id: 2773,
-            limit: 51,
+            limit: Some(51),
             offset: 0,
         };
         let expected = "SELECT tasks.id AS tasks_id, tasks.name AS tasks_name, \
@@ -421,7 +431,7 @@ mod tests {
             title: None,
             owner_user_id: Some(74),
             project_id: 3092,
-            limit: 0,
+            limit: Some(0),
             offset: 0,
         };
         let sql = normalize(&query.count_statement());
@@ -446,7 +456,7 @@ mod tests {
             title: Some("Ping An"),
             owner_user_id: Some(7),
             project_id: 3,
-            limit: 11,
+            limit: Some(11),
             offset: 4,
         };
         let sql = normalize(&query.select_statement());
@@ -485,7 +495,15 @@ mod tests {
         let mysql = KindQueryCapture::default();
         let store = DefaultTaskStore::new(mysql.clone());
         let rows = store
-            .list_active_project_task_summaries(2773, 1796, Some("frontend"), None, None, 0, 51)
+            .list_active_project_task_summaries(
+                2773,
+                1796,
+                Some("frontend"),
+                None,
+                None,
+                0,
+                Some(51),
+            )
             .await
             .unwrap();
         assert!(rows.is_empty());

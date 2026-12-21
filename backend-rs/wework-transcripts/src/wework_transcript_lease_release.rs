@@ -25,11 +25,12 @@
 //! transaction; the `db.refresh` re-read follows the commit on the shared
 //! pool, exactly where the source issues it.
 use brz_http_server::{EphemeralBytesArena, IntoHttpError, Response, StatusCode};
-use brz_mysql::{FromMysqlRow, Mysql, RequestMysql};
+use brz_mysql::{Mysql, RequestMysql};
 
 use crate::http_compat::FastApiError;
 use crate::text_protocol;
 use crate::wework_transcript_lease_transaction::{self as transaction, Completion};
+#[cfg(test)]
 use crate::wework_transcripts::transcript_error;
 use wegent_http_compat::source_cors;
 
@@ -41,20 +42,6 @@ const RESPONSE_ARENA_BYTES: usize = 1024;
 /// `EPOCH_TIME` (`app.models.wework_transcript`) rendered as the MySQL datetime
 /// SQLAlchemy writes for `datetime(1970, 1, 1)` (zero sub-second part).
 const EPOCH_TIME_SQL: &str = "1970-01-01 00:00:00";
-
-/// The locked lookup result: only the fields `_require_lease` needs. The
-/// decoder ignores the remaining labeled columns the statement selects.
-#[derive(Debug, FromMysqlRow)]
-struct LeaseRow {
-    #[mysql(rename = "wework_transcripts_id")]
-    id: i64,
-    #[mysql(rename = "wework_transcripts_writer_client_id")]
-    writer_client_id: String,
-    #[mysql(rename = "wework_transcripts_writer_fencing_token")]
-    writer_fencing_token: i64,
-    #[mysql(rename = "wework_transcripts_writer_lease_expires_at")]
-    writer_lease_expires_at: chrono::NaiveDateTime,
-}
 
 /// `TranscriptLeaseReleaseRequest` (`app.schemas.wework_transcript`): the two
 /// required fields, whose camelCase aliases are the wire names.
@@ -163,39 +150,18 @@ async fn release_lease_on<T: brz_mysql::MysqlTransaction>(
     transcript_id: &str,
     request: &LeaseReleaseRequest,
 ) -> Result<i64, FastApiError> {
-    let lock_query =
-        text_protocol::transcript_by_id_for_update_text_statement(user_id, transcript_id);
-    let transcript: Option<LeaseRow> = transaction
-        .fetch_optional(lock_query.as_str(), ())
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "wework_transcripts database dependency failure");
-            FastApiError::unhandled()
-        })?;
-    let Some(transcript) = transcript else {
-        return Err(transcript_error(
-            brz_http_server::StatusCode::NOT_FOUND,
-            "transcript_not_found",
-            "Wework transcript not found",
-        ));
-    };
-
-    // `_require_lease`: the caller's client id and fencing token must match the
-    // stored writer and the lease must still be active.
-    if transcript.writer_client_id != request.client_id
-        || transcript.writer_fencing_token != request.fencing_token
-        || transcript.writer_lease_expires_at <= utcnow()
-    {
-        return Err(transcript_error(
-            brz_http_server::StatusCode::CONFLICT,
-            "lease_invalid",
-            "Wework transcript write lease is missing, expired, or stale",
-        ));
-    }
-
-    let updated_at = utcnow().format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+    let row_id = transaction::lock_current_lease(
+        transaction,
+        user_id,
+        transcript_id,
+        &request.client_id,
+        request.fencing_token,
+    )
+    .await?;
+    let updated_at = chrono::Utc::now().naive_utc();
+    let updated_at = crate::wework_transcripts_lease::sql_datetime(updated_at);
     let update_query =
-        text_protocol::lease_released_text_statement(EPOCH_TIME_SQL, &updated_at, transcript.id);
+        text_protocol::lease_expiry_text_statement(EPOCH_TIME_SQL, &updated_at, row_id);
     transaction
         .execute(update_query.as_str(), ())
         .await
@@ -203,13 +169,7 @@ async fn release_lease_on<T: brz_mysql::MysqlTransaction>(
             tracing::error!(%error, "wework_transcripts database dependency failure");
             FastApiError::unhandled()
         })?;
-    Ok(transcript.id)
-}
-
-/// `wework_transcript_service.utcnow`: the current naive UTC timestamp that
-/// every lease comparison and write derives from.
-fn utcnow() -> chrono::NaiveDateTime {
-    chrono::Utc::now().naive_utc()
+    Ok(row_id)
 }
 
 /// `TranscriptLeaseReleaseRequest` body validation: `clientId` is a required
@@ -460,11 +420,13 @@ mod tests {
             .split("async fn release_lease_on")
             .nth(1)
             .unwrap()
-            .split("fn utcnow")
+            .split("fn parse_lease_release")
             .next()
             .unwrap();
-        assert!(worker.contains("transcript_by_id_for_update_text_statement"));
-        assert!(worker.contains("lease_released_text_statement"));
+        assert!(worker.contains("transaction::lock_current_lease"));
+        let lock = include_str!("wework_transcript_lease_transaction.rs");
+        assert!(lock.contains("transcript_by_id_for_update_text_statement"));
+        assert!(worker.contains("lease_expiry_text_statement"));
         assert!(!worker.contains("transcript_refresh_text_statement"));
     }
 
@@ -533,10 +495,5 @@ mod tests {
         let error = body_validation_error(json!("nope"));
         assert_eq!(error[0]["type"], json!("model_attributes_type"));
         assert_eq!(error[0]["loc"], json!(["body"]));
-    }
-
-    #[test]
-    fn utcnow_is_a_naive_current_timestamp() {
-        assert!(utcnow().and_utc().timestamp() > 0);
     }
 }

@@ -10,7 +10,7 @@
 //! `db.query(User).filter(User.user_name == username)`; the public reader
 //! follows that direct lookup.
 use brz_mysql::FromMysqlRow;
-use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
+use jsonwebtoken::Algorithm;
 
 use super::error::ApiError;
 use crate::auth::SessionClaims;
@@ -226,24 +226,7 @@ fn decode_session_token(token: &str, keys: &[String], algorithm: &str) -> Option
     if !algorithm.eq_ignore_ascii_case("HS256") {
         return None;
     }
-    let mut last_error = None;
-    for key in keys {
-        let mut validation = Validation::new(Algorithm::HS256);
-        // python-jose's default decode validates only the signature and `exp`
-        // when present; it does not require `exp` to exist.
-        validation.required_spec_claims.clear();
-        validation.validate_aud = false;
-        match decode::<SessionClaims>(
-            token,
-            &DecodingKey::from_secret(key.as_bytes()),
-            &validation,
-        ) {
-            Ok(data) => return Some(data.claims),
-            Err(error) => last_error = Some(error),
-        }
-    }
-    let _ = last_error;
-    None
+    wegent_identity::jwt_compat::decode_jose(token, keys, Algorithm::HS256)
 }
 
 #[cfg(test)]

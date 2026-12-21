@@ -25,7 +25,7 @@ const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 const DEFAULT_HISTORY_LIMIT: i64 = 0;
 
 /// The inputs of one `stateless_runtime_service` call.
-pub(super) struct Completion<'a> {
+pub(crate) struct Completion<'a> {
     pub model: &'a str,
     pub input: &'a Value,
     pub instructions: Option<&'a Value>,
@@ -52,7 +52,7 @@ fn chat_shell_token() -> String {
 }
 
 /// `complete_text`: buffer the chat-shell response and extract its text.
-pub(super) async fn complete_text(request: &Completion<'_>) -> Result<String, FastApiError> {
+pub(crate) async fn complete_text(request: &Completion<'_>) -> Result<String, FastApiError> {
     let mut response = send(request, false).await?;
     let mut body = Vec::new();
     loop {
@@ -75,7 +75,7 @@ pub(super) async fn complete_text(request: &Completion<'_>) -> Result<String, Fa
 }
 
 /// `create_response` / `create_streaming_response`: post to chat-shell.
-pub(super) async fn send(
+pub(crate) async fn send(
     request: &Completion<'_>,
     stream: bool,
 ) -> Result<brz_http::Response, FastApiError> {

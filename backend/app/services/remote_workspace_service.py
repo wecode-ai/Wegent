@@ -215,6 +215,53 @@ class RemoteWorkspaceService:
         )
         return response
 
+    def fetch_file_bytes(
+        self,
+        db: Session,
+        task_id: int,
+        user_id: int,
+        path: str,
+    ) -> tuple[bytes, str]:
+        """
+        Fetch raw file bytes from the remote workspace.
+
+        Returns a tuple of (file_content, filename).
+        Raises HTTPException on failure.
+        """
+        sandbox_payload, executor_name, _, normalized_path = self._resolve_request_path(
+            db, task_id, user_id, path
+        )
+        logger.info(
+            "[remote_workspace] fetch_file_bytes start task_id=%s user_id=%s path=%s normalized_path=%s",
+            task_id,
+            user_id,
+            path,
+            normalized_path,
+        )
+
+        if self._is_sandbox_available(sandbox_payload):
+            sandbox_base_url = str(sandbox_payload.get("base_url", "")).rstrip("/")
+            content, _ = self._download_file_via_sandbox(
+                base_url=sandbox_base_url,
+                path=normalized_path,
+            )
+        else:
+            content, _ = self._download_file(
+                task_id=task_id,
+                executor_name=executor_name,
+                path=normalized_path,
+            )
+
+        filename = posixpath.basename(normalized_path) or "download"
+        logger.info(
+            "[remote_workspace] fetch_file_bytes success task_id=%s user_id=%s normalized_path=%s size=%s",
+            task_id,
+            user_id,
+            normalized_path,
+            len(content),
+        )
+        return content, filename
+
     def _download_filename(self, path: str, content_type: str | None) -> str:
         filename = posixpath.basename(path) or "download"
         media_type = (content_type or "").split(";", maxsplit=1)[0].strip().lower()

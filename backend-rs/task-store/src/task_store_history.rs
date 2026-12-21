@@ -4,7 +4,32 @@
 
 //! Bounded internal history reads: sort ids, then load only selected payloads.
 
+use crate::task_store_edit::{MessageEditOwnership, MessageEditTables, TaskTablePlan};
 use brz_mysql::{MysqlResult, MysqlRow};
+
+/// The task was loaded by id. History selects its own table again, this
+/// time with the known owner. Only an owner-checked copy may omit the
+/// statement's owner subquery. A missing copy uses the guarded base table.
+pub async fn legacy_history_tables(
+    mysql: &brz_mysql::MysqlService,
+    plan: TaskTablePlan,
+) -> MysqlResult<Option<MessageEditTables>> {
+    for check in plan.checks {
+        let found: Option<(i64,)> = mysql.fetch_optional(check.sql, ()).await?;
+        if found != Some((check.expected,)) {
+            return Ok(check.fallback.map(|(tasks, subtasks)| MessageEditTables {
+                tasks,
+                subtasks,
+                ownership: MessageEditOwnership::StatementFilter,
+            }));
+        }
+    }
+    Ok(Some(MessageEditTables {
+        tasks: plan.tables.0,
+        subtasks: plan.tables.1,
+        ownership: MessageEditOwnership::OwnershipProbe,
+    }))
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct SubtaskHistoryWindow {
@@ -19,6 +44,8 @@ pub enum HistorySelection {
     Ready,
     All,
     Cache,
+    /// Completed user/assistant turns used by memory context, independent of chat retention.
+    Memory,
 }
 
 #[derive(Debug, Clone)]
@@ -41,6 +68,9 @@ pub fn history_ids_statement(table: &str, window: SubtaskHistoryWindow) -> Strin
             statement.push_str(" AND status IN ('COMPLETED', 'CANCELLED', 'FAILED')");
         }
         HistorySelection::All => {}
+        HistorySelection::Memory => {
+            statement.push_str(" AND status IN ('COMPLETED') AND `role` IN ('USER', 'ASSISTANT')")
+        }
         HistorySelection::Cache => {
             statement.push_str(
                 " AND status = 'COMPLETED' AND \
@@ -83,11 +113,21 @@ pub async fn history_candidates_on(
         return Ok(Vec::new());
     }
     use crate::task_store_statements::StatementArg;
-    let mut statement = history_ids_statement(tables.subtasks, window).replacen(
-        "*/ id FROM",
-        "*/ id, message_id, created_at FROM",
-        1,
-    );
+    // A memory lookup on an owner-checked shard has no JSON predicates.
+    // Read just the indexed ordering columns and keep the physical aliases.
+    let mut statement = if matches!(window.selection, HistorySelection::Memory)
+        && owner_user_id.is_none()
+        && window.before_message_id.is_none()
+        && !window.summary_checkpoint_only
+    {
+        memory_candidate_statement(tables.subtasks)
+    } else {
+        history_ids_statement(tables.subtasks, window).replacen(
+            "*/ id FROM",
+            "*/ id, message_id, created_at FROM",
+            1,
+        )
+    };
     let mut args = vec![StatementArg::Int(task_id)];
     if let Some(owner_user_id) = owner_user_id {
         statement = statement.replacen(
@@ -111,15 +151,25 @@ pub async fn history_candidates_on(
         .into_iter()
         .map(|row| {
             Ok(HistoryCandidate {
-                id: row.get_required("id")?,
-                message_id: row.get("message_id")?,
-                created_at: row.get("created_at")?,
+                id: row.get_at(0)?,
+                message_id: row.get_at(1)?,
+                created_at: row.get_at(2)?,
             })
         })
         .collect::<MysqlResult<Vec<_>>>()?;
     candidates.sort_by_key(|row| std::cmp::Reverse(row.key()));
     candidates.dedup_by_key(|row| row.id);
     Ok(candidates)
+}
+
+fn memory_candidate_statement(table: &str) -> String {
+    format!(
+        "SELECT {table}.id AS {table}_id, {table}.message_id AS {table}_message_id, \
+         {table}.created_at AS {table}_created_at FROM {table} \
+         WHERE {table}.task_id = ? AND {table}.status IN ('COMPLETED') \
+         AND {table}.`role` IN ('USER', 'ASSISTANT') \
+         ORDER BY {table}.message_id DESC, {table}.created_at DESC, {table}.id DESC LIMIT ?"
+    )
 }
 
 pub async fn history_payloads_on(
@@ -183,9 +233,107 @@ fn summary_checkpoint_predicate(table: &str) -> String {
     )
 }
 
+/// The history detail endpoint checks the task owner before reading the turn.
+/// Resolve legacy task migrations through the store, as for the summary list.
+pub async fn history_task_owner(
+    mysql: &brz_mysql::MysqlService,
+    store: &dyn crate::task_store::TaskStore,
+    task_id: i64,
+) -> MysqlResult<Option<i64>> {
+    let tables = store.message_edit_tables(task_id).await?;
+    let query = crate::task_store_statements::task_by_id_labeled_refresh_statement(&tables.tasks);
+    let sql = format!(
+        "{} \n LIMIT 1",
+        query.replacen('?', &task_id.to_string(), 1)
+    );
+    let row: Option<MysqlRow> = mysql.fetch_optional(sql, ()).await?;
+    row.as_ref()
+        .map(|row| crate::task_store_edit::edit_task_column(row, "user_id"))
+        .transpose()
+}
+
+/// The ordinary store checks task ownership in the same statement as the read.
+pub async fn base_history_subtask(
+    mysql: &brz_mysql::MysqlService,
+    subtask_id: i64,
+    owner: i64,
+) -> MysqlResult<Option<MysqlRow>> {
+    use crate::task_store_statements::subtask_projection;
+    let columns = subtask_projection("subtasks");
+    mysql.fetch_optional(
+        format!(
+            "SELECT {columns} FROM subtasks WHERE subtasks.id = {subtask_id} \
+             AND subtasks.task_id IN (SELECT tasks.id FROM tasks WHERE tasks.user_id = {owner}) LIMIT 1"
+        ),
+        (),
+    ).await
+}
+
+/// Load associations only after the store has checked the subtask's owner.
+pub async fn owned_history_subtask(
+    mysql: &brz_mysql::MysqlService,
+    store: &dyn crate::task_store::TaskStore,
+    subtask_id: i64,
+    owner: i64,
+) -> MysqlResult<Option<MysqlRow>> {
+    store.history_subtask(mysql, subtask_id, owner).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn legacy_history_checks_owner_and_copy_before_dropping_owner_filter() {
+        use crate::task_store_edit::TableCheck;
+        use wegent_backend_test_support::mysql_rows::{MysqlRows, Value};
+        for (owner, migrated) in [(8, false), (7, false), (7, true)] {
+            let fixture = MysqlRows::start_results(move |sql| {
+                let (row, exists) = if sql.contains("user_id") {
+                    (vec![("user_id", Value::I64(owner))], true)
+                } else {
+                    (vec![("id", Value::I64(42))], migrated)
+                };
+                (row.clone(), if exists { vec![row] } else { vec![] })
+            })
+            .await;
+            let plan = TaskTablePlan {
+                tables: ("tasks_0007".into(), "subtasks_0007".into()),
+                checks: vec![
+                    TableCheck {
+                        sql: "SELECT user_id FROM tasks WHERE id = 42 AND user_id = 7".into(),
+                        expected: 7,
+                        fallback: None,
+                    },
+                    TableCheck {
+                        sql: "SELECT id FROM tasks_0007 WHERE id = 42".into(),
+                        expected: 42,
+                        fallback: Some(("tasks".into(), "subtasks".into())),
+                    },
+                ],
+            };
+            let tables = legacy_history_tables(&fixture.mysql, plan).await.unwrap();
+            if owner != 7 {
+                assert!(tables.is_none());
+                assert_eq!(fixture.queries().len(), 1);
+                continue;
+            }
+            let tables = tables.unwrap();
+            assert_eq!(fixture.queries().len(), 2);
+            assert_eq!(
+                tables.subtasks,
+                if migrated {
+                    "subtasks_0007"
+                } else {
+                    "subtasks"
+                }
+            );
+            assert_eq!(
+                matches!(tables.ownership, MessageEditOwnership::OwnershipProbe),
+                migrated
+            );
+        }
+    }
 
     #[test]
     fn history_window_filters_before_sorting_ids_and_bounds_the_query() {
@@ -210,6 +358,15 @@ mod tests {
         assert!(queries[1].contains("= 'BOOLEAN'"));
         assert!(queries[1].contains("'true' LIMIT 1) = 1"));
         assert!(!queries[1].contains("EXISTS"));
+    }
+
+    #[test]
+    fn memory_uses_completed_dialog_turns_in_descending_order() {
+        let sql = memory_candidate_statement("subtasks_0042");
+        assert!(sql.starts_with("SELECT subtasks_0042.id AS subtasks_0042_id, "));
+        assert!(sql.contains("status IN ('COMPLETED')"));
+        assert!(sql.contains("`role` IN ('USER', 'ASSISTANT')"));
+        assert!(sql.ends_with("ORDER BY subtasks_0042.message_id DESC, subtasks_0042.created_at DESC, subtasks_0042.id DESC LIMIT ?"));
     }
 
     #[test]

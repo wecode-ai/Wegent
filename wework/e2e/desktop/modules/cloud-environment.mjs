@@ -462,6 +462,8 @@ class RealCloudEnvironment {
     const backendEnv = {
       ...process.env,
       DATABASE_URL: this.databaseUrl,
+      CLOUD_DEVICE_RESTART_BASE_URL: '',
+      CLOUD_DEVICE_RESTART_TOKEN: '',
       REDIS_URL: `redis://127.0.0.1:${this.redisPort}/0`,
       CELERY_BROKER_URL: `redis://127.0.0.1:${this.redisPort}/0`,
       CELERY_RESULT_BACKEND: `redis://127.0.0.1:${this.redisPort}/0`,
@@ -496,9 +498,6 @@ class RealCloudEnvironment {
       ATTACHMENT_S3_ACCESS_KEY: 'desktop-e2e-access-key',
       ATTACHMENT_S3_SECRET_KEY: 'desktop-e2e-secret-key',
       ATTACHMENT_S3_USE_SSL: 'false',
-      ...(this.usePublicSandboxController
-        ? { WEWORK_E2E_SANDBOX_CONTROL_URL: this.nevisSandboxService.endpoint }
-        : {}),
       NEVIS_BASE_URL: this.nevisSandboxService.endpoint,
       NEVIS_MANAGER_ID: 'wework-e2e-manager',
       NEVIS_IMAGE_ID: 'wework-e2e-image',
@@ -580,9 +579,7 @@ class RealCloudEnvironment {
         '-u',
         '-m',
         'uvicorn',
-        ...(this.usePublicSandboxController
-          ? ['--app-dir', join(weworkDir, 'e2e', 'desktop', 'support'), 'cloud-restart-backend:app']
-          : ['app.main:app']),
+        'app.main:app',
         '--host',
         '127.0.0.1',
         '--port',
@@ -658,15 +655,30 @@ class RealCloudEnvironment {
 
   async configurePublicSandboxRestart() {
     assert.ok(this.usePublicSandboxController)
-    const response = await fetch(
-      `http://127.0.0.1:${this.pythonBackendPort}/__desktop_e2e/configure-sandbox-restart`,
-      {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${this.backendEnv.INTERNAL_SERVICE_TOKEN}` },
-        signal: AbortSignal.timeout(DEFAULT_STEP_TIMEOUT_MS),
-      }
+    // Exercise the unconfigured deployment first, then enable its HTTP provider.
+    await this.stopRustGateway()
+    const executors = [
+      [CLOUD_DEVICE_ID, this.remoteExecutorLogPath],
+      [REMOTE_DOCKER_DEVICE_ID, this.remoteDockerExecutorLogPath],
+    ]
+    const offsets = await Promise.all(
+      executors.map(async ([, path]) => (await readFile(path, 'utf8')).length)
     )
-    assert.equal(response.status, 204, 'Could not configure the public sandbox process controller')
+    this.backendEnv.CLOUD_DEVICE_RESTART_BASE_URL = `${this.nevisSandboxService.endpoint}/e2e`
+    await this.startRustGateway()
+    await Promise.all(
+      executors.map(async ([id, path], index) => {
+        await waitForLogPattern(
+          path,
+          new RegExp(`local backend registered [^\\r\\n]*device_id=${id}(?:\\r?\\n|$)`),
+          {
+            fromOffset: offsets[index],
+            timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+          }
+        )
+        await this.waitForDevice(id, path)
+      })
+    )
   }
 
   async stopBackend() {

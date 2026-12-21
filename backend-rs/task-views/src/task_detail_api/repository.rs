@@ -46,16 +46,36 @@ pub async fn get_active_non_deleted_task(
         .filter(|task| !json_status_is_delete(&task.json)))
 }
 
-/// `SqlAlchemyTaskAccessStore._get_accessible_task`'s owner id through the
-/// store's active-task owner projection.
+// The ORM labels these projections with the physical table name.
+fn decode_projection(row: &MysqlRow) -> brz_mysql::MysqlResult<TaskRow> {
+    let index = |name| wegent_task_store::task_store::task_column_index(name).expect("task column");
+    Ok(TaskRow {
+        id: row.get_at(index("id"))?,
+        user_id: row.get_at(index("user_id"))?,
+        json: row.get_at::<Json<Value>>(index("json"))?.0,
+        project_id: row.get_at(index("project_id"))?,
+        client_origin: row.get_at(index("client_origin"))?,
+    })
+}
+
+pub(crate) async fn active_detail(
+    state: &crate::TaskViewsState,
+    task_id: i64,
+) -> brz_mysql::MysqlResult<Option<TaskRow>> {
+    let tables = state.task_store.message_edit_tables(task_id).await?;
+    let query = wegent_task_store::task_store::active_task_projection_statement(&tables.tasks)
+        .replacen('?', &task_id.to_string(), 1);
+    let row: Option<MysqlRow> = state.mysql.fetch_optional(query, ()).await?;
+    row.as_ref().map(decode_projection).transpose()
+}
+
 pub(crate) async fn get_accessible_task_owner(
-    task_store: &dyn wegent_task_store::task_store::TaskStore,
+    state: &crate::TaskViewsState,
     task_id: i64,
 ) -> brz_mysql::MysqlResult<Option<i64>> {
-    let row = task_store.get_task_owner_id(task_id).await?;
-    Ok(row
-        .as_ref()
-        .and_then(|row| row.get_required::<i64>("user_id").ok()))
+    Ok(active_detail(state, task_id)
+        .await?
+        .map(|task| task.user_id))
 }
 
 /// The `/chat` `task:join` fork-history lineage read.
@@ -99,12 +119,16 @@ pub async fn get_task_owner_for_caller(
 
 /// `task_store.get_by_id` with the owner filter, through the store.
 pub(crate) async fn get_task_by_id_with_owner(
-    task_store: &dyn wegent_task_store::task_store::TaskStore,
+    state: &crate::TaskViewsState,
     task_id: i64,
     owner_user_id: i64,
 ) -> brz_mysql::MysqlResult<Option<TaskRow>> {
-    let row = task_store.get_task_owned(task_id, owner_user_id).await?;
-    row.as_ref().map(decode_task_row).transpose()
+    let tables = state.task_store.message_edit_tables(task_id).await?;
+    let query = task_owned_labeled_statement(&tables.tasks)
+        .replacen('?', &task_id.to_string(), 1)
+        .replacen('?', &owner_user_id.to_string(), 1);
+    let row: Option<MysqlRow> = state.mysql.fetch_optional(query, ()).await?;
+    row.as_ref().map(decode_projection).transpose()
 }
 
 /// `task_store.get_workspace_by_ref`, through the store.
@@ -115,9 +139,9 @@ pub async fn get_workspace_by_ref(
     namespace: &str,
 ) -> brz_mysql::MysqlResult<Option<TaskRow>> {
     let row = task_store
-        .get_workspace_by_ref(owner_user_id, name, namespace)
+        .workspace_for_edit(owner_user_id, name, namespace)
         .await?;
-    row.as_ref().map(decode_task_row).transpose()
+    row.as_ref().map(decode_projection).transpose()
 }
 
 /// `ShardedTaskStore._is_json_deleted`.
@@ -235,34 +259,105 @@ pub struct SubtaskRow {
     pub reply_to_subtask_id: Option<i64>,
 }
 
+/// Resolve a bounded window only after checking ownership. Keep history payloads
+/// and attachment contexts out of the candidate scan.
+pub(crate) async fn recent_history(
+    state: &crate::TaskViewsState,
+    task_id: i64,
+    owner: i64,
+) -> brz_mysql::MysqlResult<SubtaskListing> {
+    use wegent_task_store::task_store_statements::{
+        owner_matches_task_id_labeled_statement, subtask_projection,
+    };
+    let tables = state.task_store.message_edit_tables(task_id).await?;
+    let check = owner_matches_task_id_labeled_statement(&tables.tasks)
+        .replacen('?', &task_id.to_string(), 1)
+        .replacen('?', &owner.to_string(), 1);
+    let owned: Option<MysqlRow> = state.mysql.fetch_optional(check, ()).await?;
+    let mut listing = SubtaskListing {
+        subtasks: vec![],
+        contexts: None,
+    };
+    if owned.is_none() && !state.task_store.task_owner_matches(task_id, owner).await? {
+        return Ok(listing);
+    }
+    let t = &tables.subtasks;
+    let candidates: Vec<MysqlRow> = state.mysql.fetch_all(format!(
+        "SELECT {t}.id AS {t}_id, {t}.message_id AS {t}_message_id, {t}.created_at AS {t}_created_at FROM {t} WHERE {t}.task_id = {task_id} ORDER BY {t}.message_id DESC, {t}.created_at DESC, {t}.id DESC LIMIT 100"
+    ), ()).await?;
+    if candidates.is_empty() {
+        return Ok(listing);
+    }
+    let ids = candidates
+        .iter()
+        .rev()
+        .map(|row| row.get_at::<i64>(0).map(|id| id.to_string()))
+        .collect::<brz_mysql::MysqlResult<Vec<_>>>()?
+        .join(", ");
+    let rows: Vec<MysqlRow> = state
+        .mysql
+        .fetch_all(
+            format!(
+                "SELECT {} FROM {t} WHERE {t}.id IN ({ids})",
+                subtask_projection(t)
+            ),
+            (),
+        )
+        .await?;
+    for row in &rows {
+        let subtask = decode_subtask(row, &format!("{t}_"))?;
+        if subtask.task_id == task_id {
+            listing.subtasks.push(subtask);
+        }
+    }
+    // Match the bounded ORM history association. ContextRow only decodes
+    // public metadata; never serialize the underlying attachment bytes.
+    if !listing.subtasks.is_empty() {
+        let selected = listing
+            .subtasks
+            .iter()
+            .map(|row| row.id.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let query = wegent_task_store::task_store_listing::attached_subtask_contexts_statement()
+            .replacen('?', &selected, 1);
+        listing.contexts = Some(state.mysql.fetch_all(query, ()).await?);
+    }
+    Ok(listing)
+}
+
 fn decode_subtask_row(row: &MysqlRow) -> brz_mysql::MysqlResult<SubtaskRow> {
+    decode_subtask(row, "")
+}
+
+fn decode_subtask(row: &MysqlRow, prefix: &str) -> brz_mysql::MysqlResult<SubtaskRow> {
     Ok(SubtaskRow {
-        id: row.get_required("id")?,
-        user_id: row.get_required("user_id")?,
-        task_id: row.get_required("task_id")?,
-        team_id: row.get("team_id")?,
-        title: row.get("title")?,
+        id: row.get_required(&format!("{prefix}id"))?,
+        user_id: row.get_required(&format!("{prefix}user_id"))?,
+        task_id: row.get_required(&format!("{prefix}task_id"))?,
+        team_id: row.get(&format!("{prefix}team_id"))?,
+        title: row.get(&format!("{prefix}title"))?,
         bot_ids: row
-            .get_required::<brz_mysql::Json<OpaqueJson>>("bot_ids")?
+            .get_required::<brz_mysql::Json<OpaqueJson>>(&format!("{prefix}bot_ids"))?
             .0,
-        role: row.get_required("role")?,
-        executor_namespace: row.get("executor_namespace")?,
-        executor_name: row.get("executor_name")?,
-        prompt: row.get("prompt")?,
-        message_id: row.get_required("message_id")?,
-        parent_id: row.get("parent_id")?,
-        status: row.get_required("status")?,
-        progress: row.get_required("progress")?,
+        role: row.get_required(&format!("{prefix}role"))?,
+        executor_namespace: row.get(&format!("{prefix}executor_namespace"))?,
+        executor_name: row.get(&format!("{prefix}executor_name"))?,
+        prompt: row.get(&format!("{prefix}prompt"))?,
+        message_id: row.get_required(&format!("{prefix}message_id"))?,
+        parent_id: row.get(&format!("{prefix}parent_id"))?,
+        status: row.get_required(&format!("{prefix}status"))?,
+        progress: row.get_required(&format!("{prefix}progress"))?,
         result: row
-            .get::<brz_mysql::Json<OpaqueJson>>("result")?
+            .get::<brz_mysql::Json<OpaqueJson>>(&format!("{prefix}result"))?
             .map(|json| json.0),
-        error_message: row.get("error_message")?,
-        created_at: row.get("created_at")?,
-        updated_at: row.get("updated_at")?,
-        completed_at: row.get("completed_at")?,
-        sender_type: row.get("sender_type")?,
-        sender_user_id: row.get("sender_user_id")?,
-        reply_to_subtask_id: row.get("reply_to_subtask_id")?,
+        error_message: row.get(&format!("{prefix}error_message"))?,
+        created_at: row.get(&format!("{prefix}created_at"))?,
+        updated_at: row.get(&format!("{prefix}updated_at"))?,
+        completed_at: row.get(&format!("{prefix}completed_at"))?,
+        sender_type: row.get(&format!("{prefix}sender_type"))?,
+        sender_user_id: row.get(&format!("{prefix}sender_user_id"))?,
+        reply_to_subtask_id: row.get(&format!("{prefix}reply_to_subtask_id"))?,
     })
 }
 
@@ -336,7 +431,8 @@ where
 {
     let rows: Vec<MysqlRow> = Mysql::fetch_all(
         mysql,
-        "SELECT resource_members.id AS resource_members_id, \
+        format!(
+            "SELECT resource_members.id AS resource_members_id, \
          resource_members.resource_type AS resource_members_resource_type, \
          resource_members.resource_id AS resource_members_resource_id, \
          resource_members.entity_type AS resource_members_entity_type, \
@@ -354,9 +450,10 @@ where
          resource_members.created_at AS resource_members_created_at, \
          resource_members.updated_at AS resource_members_updated_at \n\
          FROM resource_members \nWHERE resource_members.resource_type = 'Task' \
-         AND resource_members.resource_id = ? AND resource_members.status = 'approved' \
-         AND resource_members.copied_resource_id = 0",
-        (task_id,),
+         AND resource_members.resource_id = {task_id} AND resource_members.status = 'approved' \
+         AND resource_members.copied_resource_id = 0"
+        ),
+        (),
     )
     .await?;
     Ok(rows.len())

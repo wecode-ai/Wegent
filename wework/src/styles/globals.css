@@ -132,8 +132,20 @@ body[data-collaboration-modal-open] .electron-titlebar-drag-region {
 
 .wework-collaboration-desktop .collaboration-platform-sidebar {
   height: 100%;
+  padding-inline: 0;
+  padding-bottom: 0;
   background: transparent;
   border: 0;
+}
+
+.wework-collaboration-desktop
+  .collaboration-navigation-content
+  > :not(.collaboration-platform-sidebar-footer) {
+  margin-inline: 8px;
+}
+
+.wework-collaboration-desktop .collaboration-platform-sidebar-footer {
+  @apply px-1.5;
 }
 
 /* Chromium can omit promoted sidebar overlays from the active dialog's backdrop filter. */

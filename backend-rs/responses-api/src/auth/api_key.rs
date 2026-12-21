@@ -101,11 +101,13 @@ impl ApiKeyReloadRow {
     }
 }
 
-/// The `users` columns as `db.refresh(user)` renders them: SQLAlchemy's
-/// unlabeled full-entity projection read by primary key.
-const USER_RELOAD_COLUMNS: &str = "users.id, users.user_name, users.password_hash, users.email, \
-     users.git_info, users.is_active, users.`role`, users.auth_source, users.preferences, \
-     users.created_at, users.updated_at";
+/// Accessing an expired user attribute produces the labeled ORM projection.
+const USER_RELOAD_COLUMNS: &str = "users.id AS users_id, users.user_name AS users_user_name, \
+         users.password_hash AS users_password_hash, users.email AS users_email, \
+         users.git_info AS users_git_info, users.is_active AS users_is_active, \
+         users.`role` AS users_role, users.auth_source AS users_auth_source, \
+         users.preferences AS users_preferences, users.created_at AS users_created_at, \
+         users.updated_at AS users_updated_at";
 
 /// `db.refresh(current_user)`: SQLAlchemy expires the ORM object on the write
 /// commit (`cancel_response`'s `db.commit()`), so the later
@@ -119,8 +121,8 @@ pub async fn reload_current_user(
 ) -> Result<(), brz_mysql::MysqlError> {
     let _: Option<brz_mysql::MysqlRow> = mysql
         .fetch_optional(
-            &format!("SELECT {USER_RELOAD_COLUMNS} \nFROM users \nWHERE users.id = ?"),
-            (user_id,),
+            &format!("SELECT {USER_RELOAD_COLUMNS} \nFROM users \nWHERE users.id = {user_id}"),
+            (),
         )
         .await?;
     Ok(())
@@ -218,43 +220,16 @@ pub async fn authenticate_api_key(
         return Err(AuthError::ApiKeyExpired);
     }
 
-    // `last_used_at` bookkeeping write (UPDATE + COMMIT). The source renders
-    // `datetime.utcnow()` (microsecond precision, naive UTC) as an inlined
-    // literal, so the recorded UPDATE carries the recording-time timestamp
-    // while a faithful replay emits a replay-time value that can never match
-    // byte-for-byte. brz-mysql routes every statement through sqlx's
-    // prepared path, so this literal-only write is emitted as
-    // COM_STMT_EXECUTE (no bound parameters), never the recorded COM_QUERY
-    // text command; the SDK exposes no raw text-protocol escape hatch. The
-    // replay engine's `mysql sql_values` time rules (repair
-    // 3e89636ba0b5e9f5, planned through the coordinator's `mysql-time`
-    // dependency rule) cover exactly this form: a tokenized UPDATE template
-    // whose `last_used_at` slot is validated against replay_now, matching
-    // across the COM_QUERY/COM_STMT_EXECUTE protocol difference. Until that
-    // rule is applied the write stays unmatched; its failure is swallowed so
-    // the request proceeds while the response — which never reads
-    // `last_used_at` — still matches.
+    use brz_mysql::MysqlTransaction as _;
     let now = chrono::Utc::now()
         .naive_utc()
         .format("%Y-%m-%d %H:%M:%S%.6f")
         .to_string();
-    if let Err(error) = mysql
-        .execute(
-            &format!(
-                "UPDATE api_keys SET last_used_at='{now}', updated_at=now() \
-                 WHERE api_keys.id = {}",
-                record.id
-            ),
-            (),
-        )
+    let statement = last_used_at_update_sql(record.id, &now);
+    mysql
+        .with_transaction(async |tx| tx.execute(statement.as_str(), ()).await.map(|_| ()))
         .await
-    {
-        tracing::warn!(%error, "[auth] last_used_at update failed; continuing");
-    }
-    // The source's helper session ends this write with `db.commit()`.
-    // `brz-mysql`'s `ai-strict` rejects a pooled `COMMIT` because the service
-    // manages autocommit itself, and the pooled `UPDATE` above is already
-    // durable; no manual commit is issued.
+        .map_err(AuthError::dependency)?;
     // SQLAlchemy expires the ORM object on commit; the endpoint's later
     // `api_key_record.name` read reloads the row by primary key (full
     // labeled projection, literal id).
@@ -575,12 +550,7 @@ async fn service_user_on(
 /// labeled projection with the name inlined as a literal.
 fn user_by_name_literal(username: &str) -> String {
     format!(
-        "SELECT users.id AS users_id, users.user_name AS users_user_name, \
-         users.password_hash AS users_password_hash, users.email AS users_email, \
-         users.git_info AS users_git_info, users.is_active AS users_is_active, \
-         users.`role` AS users_role, users.auth_source AS users_auth_source, \
-         users.preferences AS users_preferences, users.created_at AS users_created_at, \
-         users.updated_at AS users_updated_at \nFROM users \n\
+        "SELECT {USER_RELOAD_COLUMNS} \nFROM users \n\
          WHERE users.user_name = '{}' \n LIMIT 1",
         username.replace('\'', "\\'")
     )

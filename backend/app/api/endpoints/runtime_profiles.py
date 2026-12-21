@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core.security import get_current_user
 from app.models.user import User
 from app.schemas.runtime_profile import (
@@ -24,7 +25,7 @@ project_router = APIRouter()
 reference_router = APIRouter()
 
 
-@router.get("", response_model=list[RuntimeProfileView])
+@standalone_route(router.get("", response_model=list[RuntimeProfileView]))
 async def list_runtime_profiles(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),

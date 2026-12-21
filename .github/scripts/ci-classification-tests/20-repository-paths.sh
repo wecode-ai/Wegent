@@ -49,7 +49,7 @@ for path in backend-rs/be-server/src/cloud_projects.rs \
   backend-rs/project-coordination/src/cloud_projects/environment_authorization.rs \
   backend-rs/project-coordination/src/cloud_projects/execution_environments.rs \
   backend-rs/project-coordination/src/loop_item_executions/executions.rs \
-  backend-rs/config/routes.toml; do
+  backend-rs/be-server/src/startup/routes.rs; do
   assert_case "Rust permission changes run Rust, backend, and E2E guards: $path" \
     "$rust_permission_expected" "$path"
 done

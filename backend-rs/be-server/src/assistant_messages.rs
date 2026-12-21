@@ -730,16 +730,6 @@ mod tests {
     }
 
     #[test]
-    fn route_table_owns_create_poll_and_ack() {
-        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let table =
-            crate::RouteTable::compile(crate::hybrid::load_routes_config(&file).unwrap()).unwrap();
-        assert!(table.matches(&http::Method::GET, "/api/v1/assistant-messages"));
-        assert!(table.matches(&http::Method::POST, "/api/v1/assistant-messages"));
-        assert!(table.matches(&http::Method::POST, "/api/v1/assistant-messages/ack"));
-    }
-
-    #[test]
     fn inbox_queries_are_user_and_device_bounded() {
         assert_eq!(
             page(Vec::new(), 9),

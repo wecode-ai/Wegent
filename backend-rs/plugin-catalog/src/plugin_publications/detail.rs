@@ -1,0 +1,368 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+//! Submitter-only publication timeline and revision review.
+use super::{
+    sql::*,
+    summary::{PluginPublicationRequestSummary, iso_datetime},
+};
+use crate::{CatalogState, http_compat::FastApiError};
+use brz_http_server::{Query, StatusCode};
+use brz_mysql::{FromMysqlRow, Json, Mysql};
+use chrono::NaiveDateTime;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use wegent_identity::flexible_auth::FlexibleUser;
+mod review;
+use review::{Revision, revision};
+
+#[derive(Deserialize)]
+struct Selection {
+    revision: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Detail {
+    #[serde(flatten)]
+    summary: PluginPublicationRequestSummary,
+    enterprise_plugin_id: Option<i64>,
+    revision: Revision,
+    revisions: Vec<Revision>,
+    checks: Vec<Check>,
+    events: Vec<Event>,
+    gitlab: Option<Gitlab>,
+    action_eligibility: Actions,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Gitlab {
+    project_url: Option<String>,
+    source_branch: Option<String>,
+    merge_request_iid: Option<i64>,
+    merge_request_url: Option<String>,
+    merge_request_status: Option<String>,
+    pipeline_id: Option<i64>,
+    pipeline_url: Option<String>,
+    pipeline_status: Option<String>,
+    commit_sha: Option<String>,
+}
+fn text(s: &str) -> Option<String> {
+    (!s.is_empty()).then(|| s.to_owned())
+}
+fn gitlab(r: &RevisionRow) -> Option<Gitlab> {
+    (!r.gitlab_project_id.is_empty() || r.merge_request_iid != 0).then(|| Gitlab {
+        project_url: text(&r.gitlab_project_url),
+        source_branch: text(&r.source_branch),
+        merge_request_iid: nonzero(r.merge_request_iid),
+        merge_request_url: text(&r.merge_request_url),
+        merge_request_status: text(&r.merge_request_status),
+        pipeline_id: nonzero(r.pipeline_id),
+        pipeline_url: text(&r.pipeline_url),
+        pipeline_status: text(&r.pipeline_status),
+        commit_sha: text(&r.commit_sha),
+    })
+}
+fn nonzero(x: i64) -> Option<i64> {
+    (x != 0).then_some(x)
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Actions {
+    can_withdraw: bool,
+    can_create_revision: bool,
+    can_view_enterprise_plugin: bool,
+    can_return: bool,
+    can_accept: bool,
+    can_reconcile: bool,
+    blocked_reasons: Vec<String>,
+}
+fn actions(status: &str, target: i64, checks: &[CheckRow]) -> Actions {
+    Actions {
+        can_withdraw: matches!(
+            status,
+            "uploading"
+                | "submitted"
+                | "automatic_checking"
+                | "automatic_check_failed"
+                | "awaiting_admin"
+                | "admin_review"
+                | "changes_requested"
+                | "admin_accepted"
+                | "draft_mr_open"
+                | "ci_running"
+                | "code_changes_requested"
+                | "merge_ready"
+        ),
+        can_create_revision: matches!(
+            status,
+            "changes_requested"
+                | "automatic_check_failed"
+                | "code_changes_requested"
+                | "publish_failed"
+                | "withdrawn"
+                | "closed"
+        ),
+        can_view_enterprise_plugin: status == "published" && target != 0,
+        can_return: false,
+        can_accept: false,
+        can_reconcile: false,
+        blocked_reasons: checks
+            .iter()
+            .filter(|c| {
+                c.severity == "blocker" && matches!(c.status.as_str(), "blocked" | "failed")
+            })
+            .map(|c| c.check_code.clone())
+            .collect(),
+    }
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Check {
+    id: i64,
+    check_code: String,
+    title: String,
+    severity: String,
+    status: String,
+    summary: Option<String>,
+    evidence: Vec<String>,
+    job_url: Option<String>,
+    acknowledgement_required: bool,
+    acknowledged: bool,
+}
+impl From<CheckRow> for Check {
+    fn from(c: CheckRow) -> Self {
+        Self {
+            id: c.id,
+            check_code: c.check_code,
+            title: c.title,
+            severity: c.severity,
+            status: c.status,
+            summary: text(&c.summary),
+            evidence: serde_json::from_value(
+                serde_json::to_value(c.evidence_json.0).unwrap_or_default(),
+            )
+            .unwrap_or_default(),
+            job_url: text(&c.job_url),
+            acknowledgement_required: c.acknowledgement_required,
+            acknowledged: c.acknowledged,
+        }
+    }
+}
+#[derive(FromMysqlRow)]
+struct EventRow {
+    #[mysql(rename = "plugin_publication_events_id")]
+    id: i64,
+    #[mysql(rename = "plugin_publication_events_event_type")]
+    event_type: String,
+    #[mysql(rename = "plugin_publication_events_actor_type")]
+    actor_type: String,
+    #[mysql(rename = "plugin_publication_events_actor_name")]
+    actor_name: String,
+    #[mysql(rename = "plugin_publication_events_message")]
+    message: String,
+    #[mysql(rename = "plugin_publication_events_payload_json")]
+    payload: Json<Value>,
+    #[mysql(rename = "plugin_publication_events_created_at")]
+    created_at: NaiveDateTime,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Failure {
+    job_name: String,
+    stage: Option<String>,
+    status: String,
+    reason: Option<String>,
+    job_url: Option<String>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Event {
+    id: i64,
+    event_type: String,
+    actor_type: String,
+    actor_name: Option<String>,
+    message: String,
+    required_changes: Vec<String>,
+    failure_details: Vec<Failure>,
+    created_at: String,
+}
+impl From<EventRow> for Event {
+    fn from(e: EventRow) -> Self {
+        let required_changes = e.payload.0["requiredChanges"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(100)
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(500).collect())
+            .collect();
+        let failure_details = e.payload.0["failureDetails"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(50)
+            .filter_map(|v| serde_json::from_value(v.clone()).ok())
+            .collect();
+        Self {
+            id: e.id,
+            event_type: e.event_type,
+            actor_type: e.actor_type,
+            actor_name: text(&e.actor_name),
+            message: e.message,
+            required_changes,
+            failure_details,
+            created_at: iso_datetime(e.created_at),
+        }
+    }
+}
+fn db_error(e: impl std::fmt::Display) -> FastApiError {
+    tracing::error!(%e,"publication detail read failed");
+    FastApiError::internal()
+}
+fn missing() -> FastApiError {
+    FastApiError::detail(StatusCode::NOT_FOUND, "Publication revision not found")
+}
+
+#[brz_http_server::get("/api/plugins/publication-requests/:request_id")]
+async fn get_publication_request(
+    #[inject(state)] state: &CatalogState,
+    #[auth] user: FlexibleUser,
+    request_id: i64,
+    query: Query<Selection>,
+) -> Result<Detail, FastApiError> {
+    if query.revision.is_some_and(|v| v < 1) {
+        return Err(FastApiError::detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Input should be greater than or equal to 1",
+        ));
+    }
+    load(&state.mysql, user.id.into(), request_id, query.revision).await
+}
+async fn load<M: Mysql>(
+    db: &M,
+    user_id: i64,
+    id: i64,
+    number: Option<i64>,
+) -> Result<Detail, FastApiError> {
+    let request: Option<RequestRow> = db
+        .fetch_optional(
+            format!(
+                "SELECT {REQUEST_COLUMNS} FROM plugin_publication_requests WHERE \
+             plugin_publication_requests.id = ?"
+            ),
+            (id,),
+        )
+        .await
+        .map_err(db_error)?;
+    let r = request
+        .filter(|r| r.submitter_user_id == user_id)
+        .ok_or_else(|| {
+            FastApiError::detail(StatusCode::NOT_FOUND, "Publication request not found")
+        })?;
+    let summary = super::batch::summaries(db, std::slice::from_ref(&r))
+        .await
+        .map_err(db_error)?
+        .pop()
+        .ok_or_else(missing)?;
+    let current = current_revision(db, id, r.current_revision_id)
+        .await
+        .map_err(db_error)?
+        .ok_or_else(missing)?;
+    let selected = if let Some(n) = number {
+        db.fetch_optional(
+            format!(
+                "SELECT {REVISION_COLUMNS} FROM plugin_publication_revisions WHERE \
+             plugin_publication_revisions.request_id = ? AND \
+             plugin_publication_revisions.revision = ? LIMIT 1"
+            ),
+            (id, n),
+        )
+        .await
+        .map_err(db_error)?
+        .ok_or_else(missing)?
+    } else {
+        current
+    };
+    let checks = checks_for_revision(db, selected.id)
+        .await
+        .map_err(db_error)?;
+    let other;
+    let active = if selected.id == r.current_revision_id {
+        &checks
+    } else {
+        other = checks_for_revision(db, r.current_revision_id)
+            .await
+            .map_err(db_error)?;
+        &other
+    };
+    let action_eligibility = actions(&r.aggregate_status, r.target_plugin_id, active);
+    let all: Vec<RevisionRow> = db
+        .fetch_all(
+            format!(
+                "SELECT {REVISION_COLUMNS} FROM plugin_publication_revisions WHERE \
+             plugin_publication_revisions.request_id = ? ORDER BY \
+             plugin_publication_revisions.revision ASC"
+            ),
+            (id,),
+        )
+        .await
+        .map_err(db_error)?;
+    let mut revisions = Vec::with_capacity(all.len());
+    for row in all {
+        let cs = checks_for_revision(db, row.id).await.map_err(db_error)?;
+        revisions.push(revision(&row, &cs));
+    }
+    let cols = [
+        "id",
+        "revision_id",
+        "event_type",
+        "actor_type",
+        "actor_id",
+        "actor_name",
+        "message",
+        "payload_json",
+        "external_event_id",
+        "created_at",
+    ]
+    .map(|k| format!("plugin_publication_events.{k} AS plugin_publication_events_{k}"))
+    .join(", ");
+    let events: Vec<EventRow> = db
+        .fetch_all(
+            format!(
+                "SELECT {cols} FROM plugin_publication_events WHERE \
+             plugin_publication_events.revision_id = ? ORDER BY \
+             plugin_publication_events.created_at ASC, plugin_publication_events.id"
+            ),
+            (selected.id,),
+        )
+        .await
+        .map_err(db_error)?;
+    Ok(Detail {
+        summary,
+        enterprise_plugin_id: nonzero(r.target_plugin_id),
+        revision: revision(&selected, &checks),
+        revisions,
+        checks: checks.into_iter().map(Check::from).collect(),
+        events: events.into_iter().map(Event::from).collect(),
+        gitlab: gitlab(&selected),
+        action_eligibility,
+    })
+}
+
+#[test]
+fn submitter_actions_never_grant_administration() {
+    let a = actions("awaiting_admin", 0, &[]);
+    assert!(a.can_withdraw);
+    assert!(!a.can_accept && !a.can_reconcile && !a.can_return);
+    assert!(actions("closed", 0, &[]).can_create_revision);
+    assert!(actions("published", 1, &[]).can_view_enterprise_plugin);
+    assert!(
+        crate::registered_routes()
+            .iter()
+            .any(|(p, m)| *p == "/api/plugins/publication-requests/:request_id" && m & 2 != 0)
+    );
+}

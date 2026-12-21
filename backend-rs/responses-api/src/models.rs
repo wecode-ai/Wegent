@@ -71,6 +71,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn registers_shell_models_without_the_old_agent_route() {
+        const GET: u16 = 1 << 1;
+        const POST: u16 = 1 << 5;
+        let routes = crate::registered_routes();
+        assert_eq!(
+            routes
+                .iter()
+                .filter(|(path, methods)| *path == MODELS_PATH && methods & GET != 0)
+                .count(),
+            1
+        );
+        assert!(!routes.iter().any(|(path, methods)| {
+            *path == "/api/v1/agent-models" || (*path == MODELS_PATH && methods & POST != 0)
+        }));
+    }
+
+    #[test]
     fn requires_a_supported_shell_type() {
         for input in [None, Some(""), Some(" ")] {
             let error = parse_shell_type(input).unwrap_err();

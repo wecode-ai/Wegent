@@ -656,32 +656,16 @@ async fn create_response_flow(
     // long-term-memory context build touches each existing subtask
     // (`memory/utils.py:207-214`), i.e. one primary-key refresh per row.
     if enable_chat_bot && memory_context::enabled() {
-        let is_group_chat = memory_context::is_group_chat(&setup.task_json);
-        let messages = memory_context::build_context_messages(
-            &state.mysql,
-            state.task_store.as_ref(),
-            setup.task_id,
-            &setup.existing_subtasks,
-            &input_text,
-            i64::from(user.id),
-            &user.user_name,
-            is_group_chat,
-        )
-        .await
-        .map_err(dependency)?;
-        // `chat_session.py:137-170`: the prepared context goes to the
-        // fire-and-forget mem0 save with the task/team/workspace metadata; its
-        // failures are logged in the background and never change the response.
-        let save = memory_context::SaveRequest {
-            messages,
-            user_id: user.id.to_string(),
-            team_id: team.id.to_string(),
-            task_id: setup.task_id.to_string(),
-            subtask_id: setup.user_subtask_id.to_string(),
-            workspace_id: memory_context::workspace_id(&setup.task_json),
-            project_id: memory_context::metadata_project_id(setup.raw_project_id),
-            is_group_chat,
-        };
+        let save = setup
+            .memory_save_request(
+                state,
+                &input_text,
+                i64::from(user.id),
+                &user.user_name,
+                team.id,
+            )
+            .await
+            .map_err(dependency)?;
         // `chat_session.py:137-170`: the startup-owned responses supervisor
         // runs the fire-and-forget save; a full queue is logged, never silent.
         state

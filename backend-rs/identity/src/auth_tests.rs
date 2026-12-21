@@ -307,6 +307,25 @@ fn user_sql_row(
     ]
 }
 
+#[tokio::test]
+async fn session_user_without_git_credentials_accepts_sql_null() {
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
+
+    let db = MysqlRows::start(|_| {
+        let mut row = user_sql_row(7, "alice", 1);
+        row.iter_mut()
+            .find(|(name, _)| *name == "users_git_info")
+            .unwrap()
+            .1 = Value::Null;
+        row
+    })
+    .await;
+
+    let user = active_user_by_name(&db.mysql, "alice").await.unwrap();
+    assert_eq!(user.id, 7);
+    assert!(user.git_info.0.to_value().is_null());
+}
+
 fn api_key_sql_schema() -> crate::sql_test_support::mysql_rows::Row {
     use crate::sql_test_support::mysql_rows::Value as SqlValue;
     vec![
@@ -588,7 +607,7 @@ async fn model_proxy_personal_key_reads_on_the_request_transaction() {
 
 /// Verify the owner is checked again after the bookkeeping transaction.
 #[tokio::test]
-async fn api_key_update_reloads_only_the_owner_after_commit() {
+async fn api_key_update_reloads_key_then_owner_after_commit() {
     let fixture = crate::sql_test_support::mysql_rows::MysqlRows::start_results(|sql| {
         if sql.contains("FROM api_keys") {
             (api_key_sql_schema(), vec![api_key_sql_row(42, "personal")])
@@ -630,10 +649,14 @@ async fn api_key_update_reloads_only_the_owner_after_commit() {
             .any(|sql| sql.starts_with("UPDATE api_keys SET last_used_at=")),
         "reload transaction must follow the last_used_at write: {requests:?}"
     );
-    assert_eq!(reload_begin + 2, requests.len() - 1, "{requests:?}");
+    assert_eq!(reload_begin + 3, requests.len() - 1, "{requests:?}");
     assert!(
-        requests[reload_begin + 1].contains("FROM users")
-            && requests[reload_begin + 1].contains("WHERE users.id = 42"),
+        requests[reload_begin + 1].contains("WHERE api_keys.id = 7"),
+        "{requests:?}"
+    );
+    assert!(
+        requests[reload_begin + 2].contains("FROM users")
+            && requests[reload_begin + 2].contains("WHERE users.id = 42"),
         "users reload: {requests:?}"
     );
     assert!(

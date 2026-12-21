@@ -11,6 +11,7 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.models.subtask_context import ContextType, SubtaskContext
 from app.services.auth.internal_service_token import verify_internal_service_token
 from app.services.context.context_service import context_service
@@ -24,7 +25,7 @@ router = APIRouter(
 
 
 @trace_sync("download_attachment", "attachments.internal")
-@router.get("/{attachment_id}/download")
+@standalone_route(router.get("/{attachment_id}/download"))
 def download_attachment(attachment_id: int, db: Session = Depends(get_db)) -> Response:
     """Download attachment binary content for converter service.
 
