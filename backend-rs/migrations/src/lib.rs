@@ -16,7 +16,6 @@ mod plugin_publication;
 mod rows;
 mod runtime_profiles;
 mod schema_changes;
-mod skill_search;
 
 const VERSION_TABLE: &str =
     "CREATE TABLE IF NOT EXISTS alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)";

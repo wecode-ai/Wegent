@@ -37,7 +37,6 @@ from app.models.marketplace_resource import MarketplaceResource
 from app.models.namespace import Namespace
 from app.models.resource_member import MemberStatus, ResourceMember
 from app.models.share_link import ResourceType
-from app.models.skill_search import PREFIX_LENGTH, bindings, documents, prefixes
 from app.models.user import User
 from app.schemas.base_role import BaseRole, has_permission
 from app.schemas.namespace import GroupRole
@@ -105,27 +104,6 @@ def _system_marketplace_recommendation_score_expression(db: Session):
 
 def _escape_sql_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-def _group_skill_search_matches(keyword: str, is_mysql: bool):
-    # UTF-8 never ends in 0xff. Incrementing the final byte gives the exclusive
-    # upper bound for every indexed suffix starting with this prefix.
-    prefix = keyword[:PREFIX_LENGTH].encode()
-    upper = prefix[:-1] + bytes([prefix[-1] + 1])
-    low_key = func.unhex(prefix.hex()) if is_mysql else prefix
-    high_key = func.unhex(upper.hex()) if is_mysql else upper
-    matches = select(prefixes.c.skill_id).where(
-        prefixes.c.prefix >= low_key, prefixes.c.prefix < high_key
-    )
-    if len(keyword) > PREFIX_LENGTH:
-        matches = matches.join(documents, documents.c.skill_id == prefixes.c.skill_id)
-        exact = func.unhex(keyword.encode().hex()) if is_mysql else keyword.encode()
-        matches = matches.where(
-            func.instr(cast(documents.c.search_text, LargeBinary), exact) > 0
-        )
-    # The semijoin can begin with the team index for a narrow scope and a
-    # common prefix, or with the prefix index when the keyword is selective.
-    return matches
 
 
 def _group_skill_binding_source(binding, is_mysql: bool):
@@ -1196,27 +1174,26 @@ class ResourceLibraryService:
                 "false"
             )
 
-        normalized_keyword = (keyword or "").strip().lower()
+        skill_filters = [
+            Kind.kind == "Skill",
+            Kind.is_active.is_(True),
+            visible,
+        ]
+        name_prefix = (keyword or "").strip()
+        if name_prefix:
+            # Leave the indexed name column bare so MySQL can use a range scan.
+            skill_filters.append(
+                Kind.name.like(f"{_escape_sql_like(name_prefix)}%", escape="\\")
+            )
+
         owned = db.query(
             Kind.id.label("install_id"),
             Kind.id.label("skill_id"),
             Kind.updated_at.label("updated_at"),
         ).filter(
-            Kind.kind == "Skill",
-            Kind.is_active.is_(True),
+            *skill_filters,
             Kind.namespace.in_(namespaces),
-            visible,
         )
-        if normalized_keyword:
-            matches = _group_skill_search_matches(normalized_keyword, is_mysql)
-            return self._searched_group_skill_candidates(
-                db,
-                owned.filter(Kind.id.in_(matches)),
-                matches,
-                binding_namespaces,
-                visible,
-                is_mysql,
-            )
         if not binding_namespaces:
             return owned.subquery()
         binding = aliased(Kind)
@@ -1230,43 +1207,8 @@ class ResourceLibraryService:
                 binding.is_active.is_(True),
                 binding.namespace.in_(binding_namespaces),
                 *valid,
-                Kind.kind == "Skill",
-                Kind.is_active.is_(True),
-                visible,
+                *skill_filters,
                 Kind.namespace != binding.namespace,
-            )
-        )
-        return owned.union_all(bound).subquery()
-
-    def _searched_group_skill_candidates(
-        self,
-        db: Session,
-        owned,
-        matches,
-        binding_namespaces: list[str],
-        visible,
-        is_mysql: bool,
-    ) -> Subquery:
-        if not binding_namespaces:
-            return owned.subquery()
-        binding = aliased(Kind)
-        source_id, valid = _group_skill_binding_source(binding, is_mysql)
-        bound = (
-            db.query(binding.id, Kind.id, binding.updated_at)
-            .select_from(binding)
-            .join(bindings, bindings.c.binding_id == binding.id)
-            .join(Kind, Kind.id == bindings.c.skill_id)
-            .filter(
-                binding.kind == SKILL_BINDING_KIND,
-                binding.is_active.is_(True),
-                binding.namespace.in_(binding_namespaces),
-                source_id == Kind.id,
-                *valid,
-                Kind.kind == "Skill",
-                Kind.is_active.is_(True),
-                Kind.id.in_(matches),
-                Kind.namespace != binding.namespace,
-                visible,
             )
         )
         return owned.union_all(bound).subquery()

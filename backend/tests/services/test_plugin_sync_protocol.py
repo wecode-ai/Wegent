@@ -14,7 +14,6 @@ from sqlalchemy.orm import sessionmaker
 
 from app.models.kind import Kind
 from app.models.plugin_marketplace import PluginDeviceInstallation
-from app.models.skill_search import SEARCH_TABLES
 from app.models.user import User
 from app.schemas.device import DeviceType
 from app.services.device import plugin_sync_protocol as protocol
@@ -37,15 +36,9 @@ def snapshot_sessions(tmp_path):
         f"sqlite:///{tmp_path / 'plugin-sync.db'}",
         connect_args={"check_same_thread": False, "timeout": 30},
     )
-    Kind.metadata.create_all(
-        engine,
-        tables=[
-            User.__table__,
-            Kind.__table__,
-            PluginDeviceInstallation.__table__,
-            *SEARCH_TABLES,
-        ],
-    )
+    User.__table__.create(engine)
+    Kind.__table__.create(engine)
+    PluginDeviceInstallation.__table__.create(engine)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     with factory() as db:
         db.add(User(id=1, user_name="owner", password_hash="unused"))

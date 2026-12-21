@@ -1373,11 +1373,13 @@ def test_namespace_grant_preserves_catalog_and_binding_access_boundaries(
 
 def test_group_skill_install_pages_omit_hidden_skills(test_db, test_user):
     group = _create_group_with_member(test_db, test_user)
-    visible = _create_skill(test_db, user_id=test_user.id, name="listed-skill")
+    visible = _create_skill(test_db, user_id=test_user.id, name="db_order%processing")
     hidden_direct = _create_skill(
         test_db, user_id=test_user.id, name=visible.name, namespace=group
     )
-    hidden_bound = _create_skill(test_db, user_id=test_user.id, name="hidden-bound")
+    hidden_bound = _create_skill(test_db, user_id=test_user.id, name="db_order%hidden")
+    visible.json["spec"]["displayName"] = "Capacity Tool"
+    visible.json["spec"]["description"] = "Order review description"
     visible.json["spec"]["author"] = "Review_Lead"
     visible.json["spec"]["tags"] = ["capacity", "review", "数据库_100%"]
     flag_modified(visible, "json")
@@ -1419,15 +1421,17 @@ def test_group_skill_install_pages_omit_hidden_skills(test_db, test_user):
         visible.id,
         hidden_direct.id,
     }
-    for keyword, total in (
-        ("  REVIEW_LEAD  ", 1),
-        ("capacity review", 2),
-        ("review_lead capacity", 1),
-        ("库", 1),
-        ("数据", 1),
-        ("库_100%", 1),
-        ("_100_", 0),
-        ("review_lead capacity with a different suffix", 0),
+    wildcard_decoy = _create_skill(
+        test_db, user_id=test_user.id, name="dbXorderYprocessing", namespace=group
+    )
+    for keyword, expected in (
+        ("  DB_ORDER%  ", {visible.id, hidden_direct.id}),
+        ("dbXorderY", {wildcard_decoy.id}),
+        ("order%processing", set()),
+        ("Capacity Tool", set()),
+        ("Order review", set()),
+        ("Review_Lead", set()),
+        ("数据库", set()),
     ):
         matching_page = resource_library_service.list_group_installs_batch(
             test_db,
@@ -1435,13 +1439,11 @@ def test_group_skill_install_pages_omit_hidden_skills(test_db, test_user):
             current_user=test_user,
             resource_type="skill",
             page=1,
-            limit=1,
+            limit=10,
             keyword=keyword,
         )
-        assert matching_page.total == total
-        assert len(matching_page.items) == min(total, 1)
-        if total == 1:
-            assert matching_page.items[0].listing_id == visible.id
+        assert matching_page.total == len(expected)
+        assert {item.listing_id for item in matching_page.items} == expected
 
     missing_page = resource_library_service.list_group_installs_batch(
         test_db,
@@ -1450,39 +1452,10 @@ def test_group_skill_install_pages_omit_hidden_skills(test_db, test_user):
         resource_type="skill",
         page=3,
         limit=1,
-        keyword="capacity review",
+        keyword="db_order%",
     )
     assert missing_page.total == 2
     assert missing_page.items == []
-    hidden_bound.json["spec"]["visible"] = True
-    hidden_bound.json["spec"]["tags"] = {"legacy": "object-only-tag"}
-    flag_modified(hidden_bound, "json")
-    test_db.commit()
-    ignored_tag = resource_library_service.list_group_installs_batch(
-        test_db,
-        group_namespaces=[group],
-        current_user=test_user,
-        resource_type="skill",
-        page=1,
-        limit=1,
-        keyword="object-only-tag",
-    )
-    assert ignored_tag.total == 0
-
-    visible.json["spec"]["tags"] = ["最新标记"]
-    flag_modified(visible, "json")
-    test_db.commit()
-    for keyword, expected in (("数据库", []), ("新标", [visible.id])):
-        updated_page = resource_library_service.list_group_installs_batch(
-            test_db,
-            group_namespaces=[group],
-            current_user=test_user,
-            resource_type="skill",
-            page=1,
-            limit=1,
-            keyword=keyword,
-        )
-        assert [item.listing_id for item in updated_page.items] == expected
 
 
 def test_group_install_list_includes_group_owned_skill(test_db, test_user):
