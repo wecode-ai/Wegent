@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel
 
+from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.services.skill_market import (
@@ -124,7 +125,7 @@ def _resolve_provider(provider_key: Optional[str]) -> ISkillMarketProvider:
     )
 
 
-@router.get("/providers", response_model=ProvidersResponse)
+@standalone_route(router.get("/providers", response_model=ProvidersResponse))
 async def list_providers(
     current_user: User = Depends(security.get_current_user),
 ) -> ProvidersResponse:
@@ -171,7 +172,7 @@ async def check_availability(
         return AvailableResponse(available=False)
 
 
-@router.get("/search", response_model=SearchResultResponse)
+@standalone_route(router.get("/search", response_model=SearchResultResponse))
 async def search_skills(
     provider: Optional[str] = Query(None, description="Skill market provider key"),
     keyword: Optional[str] = Query(None, description="Keyword search"),

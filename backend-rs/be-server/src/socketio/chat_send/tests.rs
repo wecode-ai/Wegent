@@ -521,7 +521,7 @@ async fn the_first_available_bot_reads_members_in_order() {
             {"botRef": {"name": "second", "namespace": "ns-b"}},
         ]}
     });
-    let resolved = resolve_first_available_bot(&cache, 6501, &team)
+    let resolved = resolve_first_available_bot(&cache, 6501, &team, None)
         .await
         .expect("the capture fake fails no read");
     assert!(resolved.is_none());
@@ -538,9 +538,10 @@ async fn a_team_without_members_resolves_no_bot() {
     let mysql = crate::sql_test_support::KindQueryCapture::default();
     let cache: crate::task_skills::kinds::KindCacheStore<'_, _> =
         crate::task_skills::kinds::KindCacheStore::sql(&mysql);
-    let resolved = resolve_first_available_bot(&cache, 6501, &json!({"spec": {"members": []}}))
-        .await
-        .expect("no member means no read");
+    let resolved =
+        resolve_first_available_bot(&cache, 6501, &json!({"spec": {"members": []}}), None)
+            .await
+            .expect("no member means no read");
     assert!(resolved.is_none());
     assert!(mysql.queries().is_empty());
 }
@@ -709,4 +710,70 @@ fn the_two_user_refreshes_keep_their_recorded_projections() {
     let send = include_str!("handle.rs");
     let send_production = send.split("#[cfg(test)]").next().expect("production");
     assert!(send_production.contains("get_by_id_refresh"));
+}
+
+#[tokio::test]
+async fn device_rest_bot_misses_stay_on_the_session_transaction() {
+    let mysql = crate::sql_test_support::KindQueryCapture::default();
+    let cache: crate::task_skills::kinds::KindCacheStore<'_, _> =
+        crate::task_skills::kinds::KindCacheStore::sql(&mysql);
+    let team = json!({"spec":{"members":[{"botRef":{"name":"assistant","namespace":"default"}}]}});
+    let mut sql = RecordingSql::default();
+    let bots = resolution::resolve_team_bots_on(&mut sql, &cache, 17, &team)
+        .await
+        .unwrap();
+    assert!(bots.bot_ids.is_empty());
+    let row = resolve_first_available_bot(&cache, 17, &team, Some(&mut sql))
+        .await
+        .unwrap();
+    assert!(row.is_none());
+    let calls = sql.calls.lock().unwrap();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[..2], calls[2..]);
+    assert!(mysql.queries().is_empty());
+}
+
+#[tokio::test]
+async fn device_rest_bot_reads_use_the_deployment_index_and_data_cache() {
+    use brz_redis::Redis;
+    let lease = crate::sql_test_support::redis_lease::RedisLease::start().await;
+    let redis = brz_redis::RedisService::single(&lease.address)
+        .await
+        .unwrap();
+    redis
+        .set("kind:v2:idx:personal:Bot:17:default:assistant", "42")
+        .await
+        .unwrap();
+    redis
+        .set(
+            "kind:v2:data:Bot:42",
+            json!({
+                "id":42,"user_id":17,"kind":"Bot","name":"assistant","namespace":"default",
+                "json":{"spec":{}},"is_active":true
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let mysql =
+        brz_mysql::MysqlService::connect_lazy("mysql://test:test@127.0.0.1:1/test").unwrap();
+    let mut app = crate::app_test_support::app(mysql);
+    Arc::get_mut(&mut app).unwrap().redis = Some(redis.clone());
+    assert!(handle::bot_reader(&app, true).kind_store().redis.is_none());
+    Arc::get_mut(&mut app).unwrap().kind_cache_redis = Some(redis);
+    assert!(handle::bot_reader(&app, false).kind_store().redis.is_none());
+    let cache = handle::bot_reader(&app, true);
+    let mut sql = RecordingSql::default();
+    let team = json!({"spec":{"members":[{"botRef":{"name":"assistant","namespace":"default"}}]}});
+    let bots = resolution::resolve_team_bots_on(&mut sql, &cache, 17, &team)
+        .await
+        .unwrap();
+    assert_eq!(bots.bot_ids, [42]);
+    let bot = resolve_first_available_bot(&cache, 17, &team, Some(&mut sql))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(bot.id, 42);
+    assert_eq!(bot.is_active, 1);
+    assert!(sql.calls.lock().unwrap().is_empty());
 }

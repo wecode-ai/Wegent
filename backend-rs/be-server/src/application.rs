@@ -18,11 +18,6 @@ impl Application {
     /// Assemble public routes from a state already created by either entrypoint.
     pub async fn build(state: Arc<AppState>) -> Result<Self> {
         let _ = state.completion_app.set(Arc::downgrade(&state));
-        // The subscription follows distribution-owned IM startup and is ready
-        // before terminal routes receive traffic.
-        if let Some(redis) = state.redis.as_ref() {
-            wegent_terminal::start_invalidation_listener(redis.clone()).await;
-        }
         let routes = match startup::routes::build(state.clone()).await {
             Ok(routes) => routes,
             Err(error) => {

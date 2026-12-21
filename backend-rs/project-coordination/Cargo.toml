@@ -11,6 +11,7 @@ test-support = []
 
 [dependencies]
 wegent-access.workspace = true
+wegent-attachments.workspace = true
 wegent-execution-preparation.workspace = true
 chrono-tz.workspace = true
 brz-schedule.workspace = true
@@ -33,7 +34,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha1.workspace = true
 sha2.workspace = true
-tokio = { workspace = true, features = ["sync", "time"] }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing.workspace = true
 url.workspace = true
 wegent-backend-config.workspace = true

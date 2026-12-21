@@ -12,7 +12,7 @@
 //! `/v1/responses`; without a `model_ref` the caller's model and config pass
 //! through unchanged.
 
-mod chat_shell;
+pub(crate) mod chat_shell;
 mod handler;
 mod request;
 

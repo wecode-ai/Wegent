@@ -26,6 +26,8 @@
 //! ordered by `delivered_at DESC`. `_delivery_response` renders the row fields,
 //! its `delivery_asset` rows ordered by `relative_path`, and the
 //! `metadata.fulfillments` list.
+mod detail;
+
 use chrono::NaiveDateTime;
 use serde::Serialize;
 
@@ -90,12 +92,20 @@ where
         .cloud_project_id
         .as_deref()
         .and_then(|value| value.parse().ok())
-        .ok_or_else(internal_message)?;
-    let access = BoardSnapshotRepository::new(mysql)
+        .ok_or_else(|| FastApiError::not_found("Cloud project not found"))?;
+    let Some(access) = BoardSnapshotRepository::new(mysql)
         .require_cloud_project_role(project_number, user_id)
         .await
         .map_err(internal_error)?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Cloud project not found"))?;
+    else {
+        if crate::loop_tasks::issue_invitation::permits_read(mysql, &item.id, user_id)
+            .await
+            .map_err(internal_error)?
+        {
+            return Ok(item);
+        }
+        return Err(FastApiError::not_found("Cloud project not found"));
+    };
     if !has_permission(&access.role, "Viewer") {
         return Err(FastApiError::forbidden("Insufficient permission"));
     }
@@ -164,13 +174,14 @@ async fn find_access_item<M>(mysql: &M, item_id: &str) -> MysqlResult<Option<Acc
 where
     M: Mysql,
 {
+    let item_id = wegent_backend_persistence::sql_support::quote_sql_literal(item_id);
     mysql
         .fetch_optional(
             &format!(
                 "SELECT {LOOP_ITEMS_COLUMNS} \nFROM loop_items \n\
-                 WHERE loop_items.id = ? AND loop_items.resource_type IN ('task') \n LIMIT 1"
+                 WHERE loop_items.id = {item_id} AND loop_items.resource_type IN ('task') \n LIMIT 1"
             ),
-            (item_id,),
+            (),
         )
         .await
 }
@@ -181,15 +192,16 @@ async fn list_deliveries<M>(mysql: &M, item_id: &str) -> MysqlResult<Vec<Deliver
 where
     M: Mysql,
 {
+    let item_id = wegent_backend_persistence::sql_support::quote_sql_literal(item_id);
     mysql
         .fetch_all(
             &format!(
                 "SELECT {LOOP_ITEMS_COLUMNS} \nFROM loop_items \n\
-                 WHERE loop_items.loop_item_id = ? AND loop_items.status = 'delivered' \
+                 WHERE loop_items.loop_item_id = {item_id} AND loop_items.status = 'delivered' \
                  AND loop_items.resource_type IN ('delivery') \n\
                  ORDER BY loop_items.delivered_at DESC"
             ),
-            (item_id,),
+            (),
         )
         .await
 }
@@ -200,15 +212,16 @@ async fn list_assets<M>(mysql: &M, delivery_id: &str) -> MysqlResult<Vec<Deliver
 where
     M: Mysql,
 {
+    let delivery_id = wegent_backend_persistence::sql_support::quote_sql_literal(delivery_id);
     mysql
         .fetch_all(
             &format!(
                 "SELECT {LOOP_ITEMS_COLUMNS} \nFROM loop_items \n\
-                 WHERE loop_items.delivery_id = ? \
+                 WHERE loop_items.delivery_id = {delivery_id} \
                  AND loop_items.resource_type IN ('delivery_asset') \n\
                  ORDER BY loop_items.relative_path"
             ),
-            (delivery_id,),
+            (),
         )
         .await
 }
@@ -228,8 +241,13 @@ where
         .map(asset_response)
         .collect();
 
+    let metadata = row.metadata.as_ref().and_then(|json| json.0.value.as_ref());
     Ok(DeliveryResponse {
+        has_notes: metadata.and_then(|m| m.has_notes),
+        message_count: metadata.and_then(|m| m.message_count),
         id: row.id.clone(),
+        title: row.title.clone().unwrap_or_default(),
+        version: row.version,
         loop_item_id: row.loop_item_id.clone().unwrap_or_default(),
         created_by_user_id: i64::from(row.created_by_user_id.unwrap_or(0)),
         source_task_binding_id: normalize_binding_id(row.source_task_binding_id.as_deref()),
@@ -237,6 +255,11 @@ where
         status: row.status.clone().unwrap_or_default(),
         created_at: row.created_at.map(isoformat).unwrap_or_default(),
         delivered_at: isoformat_unset(row.delivered_at),
+        delivery_correlation_id: metadata
+            .filter(|_| row.status.as_deref() == Some("delivered"))
+            .and_then(|m| m.delivery_correlation_id.as_ref())
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
         assets,
         fulfillments: fulfillment_values(row),
     })
@@ -301,7 +324,11 @@ struct DeliveryListResponse {
 /// assets, and its fulfillments.
 #[derive(Debug, Serialize)]
 struct DeliveryResponse {
+    has_notes: Option<bool>,
+    message_count: Option<i64>,
     id: String,
+    title: String,
+    version: i64,
     loop_item_id: String,
     created_by_user_id: i64,
     source_task_binding_id: Option<i64>,
@@ -309,6 +336,7 @@ struct DeliveryResponse {
     status: String,
     created_at: String,
     delivered_at: Option<String>,
+    delivery_correlation_id: Option<String>,
     assets: Vec<DeliveryAssetResponse>,
     fulfillments: Vec<serde_json::Value>,
 }
@@ -349,6 +377,14 @@ struct AccessMetadata {
 /// `loop_items` projection.
 #[derive(Debug, FromMysqlRow)]
 struct DeliveryRow {
+    #[mysql(rename = "loop_items_title")]
+    title: Option<String>,
+    #[mysql(rename = "loop_items_version")]
+    version: i64,
+    #[mysql(rename = "loop_items_markdown_object_key")]
+    markdown_object_key: Option<String>,
+    #[mysql(rename = "loop_items_chat_object_key")]
+    chat_object_key: Option<String>,
     #[mysql(rename = "loop_items_id")]
     id: String,
     #[mysql(rename = "loop_items_loop_item_id")]
@@ -373,6 +409,9 @@ struct DeliveryRow {
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default)]
 struct DeliveryMetadata {
+    has_notes: Option<bool>,
+    message_count: Option<i64>,
+    delivery_correlation_id: Option<serde_json::Value>,
     fulfillments: Option<serde_json::Value>,
 }
 

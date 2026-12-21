@@ -12,6 +12,7 @@
 //! keep the statement identical to the recorded exchange but is not projected
 //! into the response; `key_prefix` is the already-masked display value
 //! (`wg-<8 chars>...`) the source persists at creation time.
+mod mutations;
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
 use serde::Serialize;
 
@@ -51,16 +52,20 @@ async fn api_keys(state: &AppState, user_id: i32) -> Result<APIKeyListResponse, 
 /// labeled rendering. Only the projected columns are decoded; `user_id`,
 /// `key_hash`, `key_type`, and `updated_at` are selected to keep the statement
 /// identical to the recorded exchange.
-const API_KEYS_QUERY: &str = "SELECT api_keys.id AS api_keys_id, \
+macro_rules! api_key_select { () => { "SELECT api_keys.id AS api_keys_id, \
      api_keys.user_id AS api_keys_user_id, api_keys.key_hash AS api_keys_key_hash, \
      api_keys.key_prefix AS api_keys_key_prefix, api_keys.name AS api_keys_name, \
      api_keys.key_type AS api_keys_key_type, api_keys.description AS api_keys_description, \
      api_keys.expires_at AS api_keys_expires_at, api_keys.last_used_at AS api_keys_last_used_at, \
      api_keys.is_active AS api_keys_is_active, api_keys.created_at AS api_keys_created_at, \
      api_keys.updated_at AS api_keys_updated_at \
-     FROM api_keys \
-     WHERE api_keys.user_id = ? AND api_keys.key_type = ? \
-     ORDER BY api_keys.created_at DESC";
+     FROM api_keys" }; }
+const API_KEY_SELECT: &str = api_key_select!();
+const API_KEYS_QUERY: &str = concat!(
+    api_key_select!(),
+    " WHERE api_keys.user_id = ? AND api_keys.key_type = ? \
+     ORDER BY api_keys.created_at DESC"
+);
 
 /// One `api_keys` row, projected to the columns the response reads.
 #[derive(Debug, FromMysqlRow)]

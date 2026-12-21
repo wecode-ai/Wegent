@@ -2,6 +2,9 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+//! Bot list and update handlers. Updates resolve and authorize component references
+//! before persisting the Bot and Ghost in one transaction.
+//!
 //! `GET /api/bots` — the current user's Bot list with scope support
 //! (`app.api.endpoints.adapter.bots.list_bots`).
 //!
@@ -20,5 +23,13 @@
 //! dependent.
 
 pub mod conversion;
+pub mod detail;
 pub mod handler;
 pub mod repository;
+
+mod base_ghost;
+mod create;
+pub(crate) use create::document;
+pub(crate) use update::dump;
+mod update;
+mod update_skills;

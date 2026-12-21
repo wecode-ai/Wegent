@@ -21,6 +21,7 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true
 wegent-protocol.workspace = true
+wegent-resource-store.workspace = true
 wegent-access.workspace = true
 wegent-backend-persistence.workspace = true
 wegent-http-compat.workspace = true

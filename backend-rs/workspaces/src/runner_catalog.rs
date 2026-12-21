@@ -28,16 +28,15 @@
 //!    refreshed document is what the response renders;
 //! 7. `db.commit()`.
 //!
-//! The `runtime.runner.catalog` RPC that polls a connected device over its
-//! `/local-executor` Socket.IO session is not ported: the recorded exchange
-//! proves the refresh returned exactly the persisted report
-//! (`save_catalog`'s JSON comparison emitted no `UPDATE`), and the lock read
-//! keeps the source's statement and reads that report under the row lock.
-use std::collections::{BTreeSet, HashMap, HashSet};
+//! Connected devices refresh concurrently. Persist valid reports only after
+//! reloading the latest configuration under a row lock.
+use std::collections::{HashMap, HashSet};
+use wegent_python_compat::py_set_order::SetOrder;
 
 use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction, MysqlTransactionService};
 use serde_json::{Map, Value, json};
+use wegent_access::workspace_visibility::readable_workspace_ids_sql;
 use wegent_backend_persistence::transaction_outcome::{self, Completion};
 use wegent_identity::flexible_auth::{TransactionFlexibleUser, flexible_user_in_transaction};
 use wegent_python_compat::json_compat::{python_str, python_truthy};
@@ -72,13 +71,8 @@ const RESOURCE_MEMBER_COLUMNS: &str = "resource_members.id AS resource_members_i
      resource_members.created_at AS resource_members_created_at, \
      resource_members.updated_at AS resource_members_updated_at";
 
-/// `COLLABORATION_ROLE_ALIASES` from `app.schemas.base_role`: retained legacy
-/// grants are interpreted on read, never rewritten in the stored row.
-const ROLE_ALIAS_CASE: &str = "CASE resource_members.`role` WHEN 'Owner' THEN 'Maintainer' \
-     WHEN 'Reporter' THEN 'Viewer' ELSE resource_members.`role` END";
-
 /// `VALID_CLOUD_PROJECT_MEMBER_ROLES` (`cloud_project_visibility`).
-const VALID_WORKSPACE_MEMBER_ROLES: &str =
+pub(super) const VALID_WORKSPACE_MEMBER_ROLES: &str =
     "('Owner', 'Maintainer', 'Developer', 'Viewer', 'Reporter')";
 
 /// `device_grants`' executable roles (`runner_routing.device_grants`).
@@ -116,7 +110,6 @@ struct OwnedDeviceRow {
 /// One readable-workspace id (`select(Kind.id)`).
 #[derive(Debug, FromMysqlRow)]
 struct WorkspaceIdRow {
-    #[mysql(rename = "kinds_id")]
     id: i64,
 }
 
@@ -160,6 +153,7 @@ struct RunnerCatalogResponse(Vec<RunnerCatalogEntry>);
 pub struct RunnerCatalogQuery {
     #[serde(default)]
     pub project_id: Option<String>,
+    pub device_id: Option<String>,
 }
 
 /// FastAPI's unhandled-exception response.
@@ -182,13 +176,6 @@ fn catalog_failure() -> FastApiError {
 fn owned_devices_sql(user_id: i32) -> String {
     format!(
         "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE kinds.user_id = {user_id} AND kinds.namespace = 'default' AND kinds.kind = 'Device' AND kinds.is_active = true"
-    )
-}
-
-/// `cloud_project_visibility.readable_workspace_ids` for the caller.
-fn readable_workspace_ids_sql(user_id: i32) -> String {
-    format!(
-        "SELECT kinds.id \nFROM kinds LEFT OUTER JOIN (SELECT resource_members.resource_id AS resource_id, {ROLE_ALIAS_CASE} AS `role` \nFROM resource_members \nWHERE resource_members.resource_type = 'Workspace' AND resource_members.entity_type = 'user' AND resource_members.entity_id = '{user_id}' AND resource_members.status = 'approved' AND resource_members.`role` IN {VALID_WORKSPACE_MEMBER_ROLES}) AS anon_1 ON anon_1.resource_id = kinds.id \nWHERE kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true AND (kinds.user_id = {user_id} OR anon_1.resource_id IS NOT NULL)"
     )
 }
 
@@ -517,6 +504,7 @@ async fn runner_catalog_rows(
     projects: &dyn ProjectEnvironments,
     user_id: i32,
     project_id: Option<&str>,
+    device_id: Option<&str>,
 ) -> Result<Vec<RunnerCatalogEntry>, FastApiError> {
     // `require_cloud_project_role` + `project_environment_ids`, computed on the
     // request session. The source recomputes the id set for
@@ -544,51 +532,107 @@ async fn runner_catalog_rows(
         .fetch_all(owned_devices_sql(user_id), ())
         .await
         .map_err(dependency_error)?;
-    let mut ids: HashSet<i64> = owned.iter().map(|row| row.id).collect();
+    let owned: SetOrder = owned.iter().map(|row| row.id).collect();
+    let mut shared = SetOrder::new();
     let workspaces: Vec<WorkspaceIdRow> = mysql
         .fetch_all(readable_workspace_ids_sql(user_id), ())
         .await
         .map_err(dependency_error)?;
-    let workspace_ids: BTreeSet<i64> = workspaces.iter().map(|row| row.id).collect();
-    for workspace_id in workspace_ids {
+    let workspace_ids: SetOrder = workspaces.iter().map(|row| row.id).collect();
+    for workspace_id in workspace_ids.order() {
         let grants: Vec<DeviceGrantRow> = mysql
             .fetch_all(workspace_device_grants_sql(workspace_id), ())
             .await
             .map_err(dependency_error)?;
-        ids.extend(grants.iter().map(|grant| grant.resource_id));
+        shared.update(&grants.iter().map(|grant| grant.resource_id).collect());
     }
     if let Some(project_ids) = &project_ids {
-        ids.extend(project_ids.iter().copied());
+        shared.update(&project_ids.iter().copied().collect());
     }
 
-    let (sql, arguments) = devices_by_ids_sql(&ids.into_iter().collect::<Vec<_>>());
-    let devices: Vec<DeviceKindRow> = mysql
-        .fetch_all(sql, arguments)
-        .await
+    let (sql, arguments) = devices_by_ids_sql(&owned.union(&shared).order());
+    let sql = wegent_backend_persistence::sql_support::render_source_text(&sql, &arguments)
         .map_err(dependency_error)?;
+    let mut devices: Vec<DeviceKindRow> =
+        mysql.fetch_all(sql, ()).await.map_err(dependency_error)?;
 
+    let route = |device: &DeviceKindRow| {
+        runtime_device_route_id(
+            device.id,
+            &device.name,
+            spec_of(document_of(&device.json.0)),
+        )
+    };
+    if let Some(filter) = device_id {
+        devices.retain(|device| device.id.to_string() == filter || route(device) == filter);
+        if devices.is_empty() {
+            return Err(FastApiError::detail(
+                brz_http_server::StatusCode::NOT_FOUND,
+                "Execution environment not found",
+            ));
+        }
+    }
     let statuses = execution_environment_statuses(presence, &devices).await;
-
+    let reports =
+        futures_util::future::join_all(devices.iter().zip(&statuses).map(|(device, status)| {
+            let key = route(device);
+            let owner = device.user_id;
+            let online = status == "online";
+            async move {
+                if !online {
+                    return None;
+                }
+                Some(
+                    presence
+                        .refresh_catalog(owner, &key)
+                        .await
+                        .and_then(|report| {
+                            if report["success"] == false {
+                                return Err(report["code"]
+                                    .as_str()
+                                    .filter(|v| !v.is_empty())
+                                    .unwrap_or("runtime_rpc_invalid_response")
+                                    .to_owned());
+                            }
+                            wegent_devices::runner_catalog::normalize(&report)
+                                .ok_or_else(|| "runner_catalog_invalid".to_string())
+                        }),
+                )
+            }
+        }))
+        .await;
     let mut entries = Vec::with_capacity(devices.len());
-    for (device, status) in devices.iter().zip(statuses) {
-        // `save_catalog` re-reads the device document under the row lock for a
-        // connected device before the response renders it.
-        let locked = if status == "online" {
-            let row: Option<DeviceJsonRow> = mysql
-                .fetch_optional(locked_document_sql(device.id), ())
-                .await
-                .map_err(dependency_error)?;
-            row.map(|row| row.json.0)
-        } else {
-            None
-        };
-        let document = locked.as_ref().unwrap_or(&device.json.0);
-        entries.push(catalog_entry(
-            device,
-            document,
-            &status,
-            project_ids.as_ref(),
-        )?);
+    for ((device, status), report) in devices.iter().zip(statuses).zip(reports) {
+        let mut document = &device.json.0;
+        let mut locked;
+        let mut error = None;
+        match report {
+            Some(Ok(catalog)) => {
+                let row: Option<DeviceJsonRow> = mysql
+                    .fetch_optional(locked_document_sql(device.id), ())
+                    .await
+                    .map_err(dependency_error)?;
+                locked = row.ok_or_else(internal_error)?.json.0;
+                if locked["spec"]["runnerCatalog"] != catalog {
+                    locked["spec"]["runnerCatalog"] = catalog;
+                    mysql
+                        .execute(
+                            "UPDATE kinds SET json=? WHERE kinds.id = ?",
+                            (Json(&locked), device.id),
+                        )
+                        .await
+                        .map_err(dependency_error)?;
+                }
+                document = &locked;
+            }
+            Some(Err(code)) => error = Some(code),
+            None => {}
+        }
+        let mut entry = catalog_entry(device, document, &status, project_ids.as_ref())?;
+        if error.is_some() {
+            entry.catalog_error = error;
+        }
+        entries.push(entry);
     }
     Ok(entries)
 }
@@ -619,6 +663,7 @@ async fn list_runner_catalog(
                 state.project_environments.as_ref(),
                 user.id,
                 project_id,
+                query.0.device_id.as_deref().filter(|id| !id.is_empty()),
             )
             .await?;
             Ok(Completion::Commit(entries))

@@ -27,6 +27,8 @@
 //! On flush the source's internal Kind cache invalidates the row's data and
 //! personal-index keys; the transaction then commits.
 
+use std::collections::HashMap;
+
 use chrono::{NaiveDateTime, Utc};
 use serde_json::Value;
 
@@ -34,7 +36,8 @@ use crate::SubscriptionState;
 use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
 use crate::subscriptions_list::KindRow;
-use crate::subscriptions_list::convert::SubscriptionItem;
+use crate::subscriptions_list::convert::{SubscriptionItem, internal_i64, internal_object};
+use crate::subscriptions_list::workspaces::{RepoFields, extract_repo_fields};
 
 mod body;
 mod crd;
@@ -46,7 +49,10 @@ mod update;
 pub(crate) use body::Update;
 pub(crate) use crd::{build_crd_document, python_json_dumps};
 pub(crate) use cron::OneTime;
-pub use cron::calculate_next_execution_time;
+pub use cron::{
+    WorkdayCalendarUnavailable, calculate_next_execution_time,
+    calculate_next_execution_time_checked,
+};
 pub use update::random_token_urlsafe;
 pub(crate) use update::{
     active_workspace, build_trigger_value, create_or_get_workspace, filter_existing_market_users,
@@ -83,12 +89,64 @@ const DEVICES_QUERY: &str = "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds
      WHERE kinds.user_id = ? AND kinds.kind = 'Device' \
      AND kinds.namespace = 'default' AND kinds.is_active = true";
 
-/// `db.refresh(subscription)` — SQLAlchemy re-selects the row by primary key.
-const REFRESH_SUBSCRIPTION_QUERY: &str = "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
-     kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
-     kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
-     kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
-     kinds.updated_at AS kinds_updated_at \nFROM kinds \nWHERE kinds.id = ?";
+#[brz_http_server::get("/api/subscriptions/:subscription_id")]
+async fn get_subscription(
+    #[inject(state)] state: &SubscriptionState,
+    subscription_id: i64,
+    #[auth] user: SessionUser,
+) -> Result<SubscriptionItem, FastApiError> {
+    use crate::subscriptions_list::convert::convert_to_subscription_in_db;
+    let user_id = i64::from(user.0.id);
+    let sql = FIND_SUBSCRIPTION_QUERY
+        .replacen('?', &subscription_id.to_string(), 1)
+        .replacen('?', &user_id.to_string(), 1);
+    let row: KindRow = state
+        .mysql
+        .fetch_optional(sql, ())
+        .await
+        .map_err(internal_error)?
+        .ok_or_else(not_found)?;
+    let fields = subscription_repo_fields(state, i64::from(row.user_id), &row.json.0).await?;
+    Ok(convert_to_subscription_in_db(&row, &fields))
+}
+
+/// `resolve_workspace_repo_fields(db, user_id=subscription.user_id, ...)`: an
+/// explicit `_internal.workspace_id` resolves through the active Workspace of
+/// the application-selected repository, otherwise the legacy
+/// `spec.workspaceRef` name resolves through the owner's Workspace.
+pub(crate) async fn subscription_repo_fields(
+    state: &SubscriptionState,
+    user_id: i64,
+    document: &Value,
+) -> Result<HashMap<i64, RepoFields>, FastApiError> {
+    let workspace_id = internal_i64(&internal_object(document), "workspace_id").unwrap_or_default();
+    let mut fields = HashMap::new();
+    if workspace_id != 0 {
+        fields = state
+            .workspace_repository
+            .fetch_repo_fields(&state.mysql, &[workspace_id])
+            .await
+            .map_err(internal_error)?;
+    } else if let Some(reference) = document.pointer("/spec/workspaceRef")
+        && let Some(name) = reference.get("name").and_then(Value::as_str)
+        && let Some(workspace) = state
+            .task_store
+            .workspace_for_edit(
+                user_id,
+                name,
+                reference
+                    .get("namespace")
+                    .and_then(Value::as_str)
+                    .unwrap_or("default"),
+            )
+            .await
+            .map_err(internal_error)?
+    {
+        let json: brz_mysql::Json<Value> = workspace.get_at(5).map_err(internal_error)?;
+        fields.insert(0, extract_repo_fields(&json.0));
+    }
+    Ok(fields)
+}
 
 /// `PUT /api/subscriptions/{subscription_id}`.
 #[brz_http_server::put("/api/subscriptions/:subscription_id")]
@@ -185,7 +243,7 @@ async fn find_subscription<T: brz_mysql::MysqlTransaction>(
 /// (`CachedKindReader.on_change`): the data key plus the owner's personal index
 /// key. `user_id == 0` also clears the public index; a non-default namespace
 /// also clears the group index.
-pub(crate) async fn invalidate_kind_cache<R: brz_redis::Redis>(
+pub async fn invalidate_kind_cache<R: brz_redis::Redis>(
     redis: Option<&R>,
     kind: &str,
     resource_id: i64,

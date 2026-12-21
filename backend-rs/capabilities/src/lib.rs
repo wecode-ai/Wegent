@@ -20,6 +20,7 @@ use wegent_task_store::task_store;
 pub mod kind_store;
 pub mod read_error;
 pub mod shell_lookup;
+pub mod skill_access;
 pub mod skills_unified;
 pub mod state;
 pub mod task_skills;

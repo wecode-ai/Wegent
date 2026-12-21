@@ -252,10 +252,12 @@ async fn session_aliases_load_only_the_owners_active_default_devices() {
     assert_eq!(queries.len(), 1);
     assert_eq!(queries[0].first_integer, None);
     assert_eq!(queries[0].args, 0);
-    assert_eq!(
-        queries[0].sql.split_once(" FROM ").unwrap().0,
-        "SELECT kinds.id AS kinds_id, kinds.name AS kinds_name, kinds.json AS kinds_json"
-    );
+    {
+        assert_eq!(
+            queries[0].sql.split_once(" FROM ").unwrap().0,
+            "SELECT kinds.id AS kinds_id, kinds.name AS kinds_name, kinds.json AS kinds_json"
+        );
+    }
     for filter in [
         "kinds.user_id = 19",
         "kinds.kind = 'Device'",
@@ -334,4 +336,22 @@ fn runtime_route_identity_reduces_the_source_members() {
         json: serde_json::json!({"spec": {"deviceType": "local"}}),
     };
     assert!(identity_from_device(&unroutable).is_none());
+}
+
+#[tokio::test]
+async fn runtime_route_reads_the_source_kind_projection() {
+    let mysql = wegent_backend_test_support::KindQueryCapture::default();
+    assert!(
+        resolve_runtime_route_identity(&mysql, 19, "cloud-route")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let queries = mysql.queries();
+    assert_eq!(queries.len(), 1);
+    assert_eq!(queries[0].args, 0);
+    assert_eq!(
+        queries[0].sql,
+        "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, kinds.kind AS kinds_kind, kinds.name AS kinds_name, kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, kinds.updated_at AS kinds_updated_at FROM kinds WHERE kinds.user_id = 19 AND kinds.kind = 'Device' AND kinds.namespace = 'default' AND kinds.is_active = true"
+    );
 }

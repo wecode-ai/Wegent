@@ -75,7 +75,9 @@ pub async fn index(
     let mut command = cmd("ZADD");
     command.arg(QUEUE).arg("NX");
     for entry in page {
-        command.arg(retry_at(now())).arg(entry.member.as_str());
+        command
+            .arg(epoch_text(retry_at(now())))
+            .arg(entry.member.as_str());
     }
     redis.command::<i64>(command).await?;
     Ok(last.id)
@@ -116,7 +118,7 @@ impl Reservation {
                 [QUEUE],
                 [
                     self.member.as_str(),
-                    self.reserved_until.to_string().as_str(),
+                    epoch_text(self.reserved_until).as_str(),
                 ],
             )
             .await?;
@@ -234,8 +236,8 @@ pub async fn reserve_due(
             RESERVE_DUE,
             [QUEUE],
             [
-                now.as_secs_f64().to_string(),
-                reserved_until.to_string(),
+                epoch_text(now.as_secs_f64()),
+                epoch_text(reserved_until),
                 limit.to_string(),
             ],
         )
@@ -249,6 +251,12 @@ pub async fn reserve_due(
         .collect())
 }
 
+// Python repr selects the even final digit when two shortest decimals
+// round-trip to the same epoch. Redis Lua receives these as strings.
+fn epoch_text(seconds: f64) -> String {
+    serde_json::to_string(&seconds).expect("finite epoch seconds")
+}
+
 fn retry_at(now: Duration) -> f64 {
     now.as_secs_f64() + RETRY_DELAY.as_secs_f64()
 }
@@ -259,6 +267,14 @@ mod tests {
     use brz_redis::{RedisService, SetExpiration, SetOptions};
     use wegent_backend_test_support::mysql_rows::{MysqlRows, Value};
     use wegent_task_store::legacy_pipeline_recovery::{CommittedPair, LegacyIntent};
+
+    #[test]
+    fn epoch_arguments_use_even_rounding_and_preserve_whole_seconds() {
+        let now = Duration::from_secs_f64(1_797_419_372.628_906_2);
+        assert_eq!(epoch_text(now.as_secs_f64()), "1797419372.6289062");
+        assert_eq!(epoch_text(retry_at(now)), "1797419377.6289062");
+        assert_eq!(epoch_text(1_700_000_000.0), "1700000000.0");
+    }
 
     async fn disposable_redis() -> RedisService {
         let address = std::env::var("WEGENT_TEST_REDIS_ADDRESS").unwrap();

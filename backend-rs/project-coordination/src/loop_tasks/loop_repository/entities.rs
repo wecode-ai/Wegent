@@ -69,7 +69,16 @@ impl<M: Mysql> LoopItemRepository<'_, M> {
         &self,
         item: &TaskItemFullRow,
     ) -> MysqlResult<Vec<TaskItemFullRow>> {
-        let project_id = quote_literal(&item.cloud_project_id);
+        // Legacy personal Issues use the empty sentinel. Nullable schemas
+        // persist NULL for the same scope. Neither can cross into a project.
+        let scope = if item.cloud_project_id.is_empty() {
+            "(loop_items.cloud_project_id IS NULL OR loop_items.cloud_project_id = '')".to_owned()
+        } else {
+            format!(
+                "loop_items.cloud_project_id = {}",
+                quote_literal(&item.cloud_project_id)
+            )
+        };
         let item_id = quote_literal(&item.id);
         let parent_predicate = match item.parent_id.as_deref() {
             Some(parent) => format!("loop_items.id = {}", quote_literal(parent)),
@@ -79,7 +88,7 @@ impl<M: Mysql> LoopItemRepository<'_, M> {
             .fetch_all(
                 &format!(
                     "SELECT {CLOUD_CONTEXT_COLUMNS} \nFROM loop_items \n\
-                     WHERE loop_items.cloud_project_id = {project_id} \
+                     WHERE {scope} \
                      AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
                      ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
                      AND (loop_items.parent_id = {item_id} OR {parent_predicate}) \

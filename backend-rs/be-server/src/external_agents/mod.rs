@@ -13,7 +13,7 @@ use sha2::Sha256;
 
 use crate::http_compat::FastApiError;
 
-pub(crate) use queue::{DELIVERY_JOB, enqueue, register_jobs};
+pub(crate) use queue::{enqueue, register_jobs};
 
 const AGENT_KIND: &str = "external_agent";
 const INVOCATION_KIND: &str = "external_invocation";

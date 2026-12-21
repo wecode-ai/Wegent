@@ -181,7 +181,7 @@ fn timeouts_clamp_to_the_source_default_and_cap() {
 
 #[test]
 fn schema_version_one_drops_the_version_keys() {
-    let negotiated = negotiate_runtime_task_create_payload(
+    let negotiated = payload::negotiate_runtime_task_create_payload(
         json!({"schemaVersion": 1, "schema_version": 1, "taskId": "t"}),
         None,
     )
@@ -197,18 +197,19 @@ fn v2_payloads_require_an_advertising_runtime() {
     let declined =
         json!({"runtimeTaskCreate": {"schemaVersions": [2], "features": {"attachments": false}}});
     assert_eq!(
-        negotiate_runtime_task_create_payload(payload.clone(), Some(&declined)).unwrap_err(),
+        payload::negotiate_runtime_task_create_payload(payload.clone(), Some(&declined))
+            .unwrap_err(),
         vec!["attachments".to_string()]
     );
     let silent = json!({"runtimeTaskCreate": {"schemaVersions": [2], "features": {}}});
     assert_eq!(
-        negotiate_runtime_task_create_payload(payload.clone(), Some(&silent)).unwrap(),
+        payload::negotiate_runtime_task_create_payload(payload.clone(), Some(&silent)).unwrap(),
         payload
     );
     let advertised =
         json!({"runtimeTaskCreate": {"schemaVersions": [2], "features": {"attachments": true}}});
     assert_eq!(
-        negotiate_runtime_task_create_payload(payload.clone(), Some(&advertised)).unwrap(),
+        payload::negotiate_runtime_task_create_payload(payload.clone(), Some(&advertised)).unwrap(),
         payload
     );
 }
@@ -218,12 +219,13 @@ fn v1_runtimes_downgrade_a_feature_free_v2_payload() {
     let payload = json!({"schemaVersion": 2, "taskId": "t"});
     let v1 = json!({"runtimeTaskCreate": {"schemaVersions": [1]}});
     assert_eq!(
-        negotiate_runtime_task_create_payload(payload, Some(&v1)).unwrap(),
+        payload::negotiate_runtime_task_create_payload(payload, Some(&v1)).unwrap(),
         json!({"taskId": "t"})
     );
     let v3 = json!({"runtimeTaskCreate": {"schemaVersions": [3]}});
     assert_eq!(
-        negotiate_runtime_task_create_payload(json!({"schemaVersion": 2}), Some(&v3)).unwrap_err(),
+        payload::negotiate_runtime_task_create_payload(json!({"schemaVersion": 2}), Some(&v3))
+            .unwrap_err(),
         vec!["schemaVersion:2".to_string()]
     );
 }
@@ -236,7 +238,7 @@ fn nested_skill_and_worktree_uses_require_features() {
         "execution": {"workspace": {"source": "git_worktree"}},
     });
     assert_eq!(
-        negotiate_runtime_task_create_payload(payload, None).unwrap_err(),
+        payload::negotiate_runtime_task_create_payload(payload, None).unwrap_err(),
         vec!["skills".to_string(), "worktree".to_string()]
     );
 }
@@ -405,7 +407,11 @@ fn model_configs_nested_in_the_payload_receive_the_account_proxy() {
         "modelConfig": {"base_url": "http://provider"},
         "nested": {"model_config": {"base_url": "http://provider"}, "other": 1},
     });
-    apply_runtime_proxy(&mut payload, "http://proxy:8080");
+    apply_runtime_proxy(
+        RUNTIME_TASK_CREATE_METHOD,
+        &mut payload,
+        "http://proxy:8080",
+    );
     assert_eq!(
         payload["modelConfig"]["proxy"],
         json!({"url": "http://proxy:8080"})
@@ -498,6 +504,46 @@ fn optional_reads_can_return_null_without_accepting_invalid_runtime_responses() 
         assert_eq!(
             project(Value::Null, method, params).unwrap_err().code,
             "runtime_rpc_invalid_response"
+        );
+    }
+}
+
+#[test]
+fn intent_requires_v2_and_explicit_device_support() {
+    let features =
+        json!({"runtimeTaskCreate":{"schemaVersions":[2],"features":{"intentCompilation":true}}});
+    let payload = json!({"schemaVersion":2});
+    assert_eq!(
+        payload::negotiate_create(CREATE_FROM_INTENT, payload.clone(), Some(&features)).unwrap(),
+        payload
+    );
+    for (body, device) in [(json!({}), Some(&features)), (payload, None)] {
+        assert_eq!(
+            payload::negotiate_create(CREATE_FROM_INTENT, body, device).unwrap_err(),
+            ["intentCompilation"]
+        );
+    }
+}
+
+#[test]
+fn intent_compiler_receives_account_policy_even_when_proxy_is_unset() {
+    for url in ["", "http://proxy:8080"] {
+        let mut body =
+            json!({"executionRequest":{"model_config":{}},"creationProxyPolicy":{"url":"stale"}});
+        assert!(needs_account_runtime_proxy(
+            DeviceType::Remote,
+            CREATE_FROM_INTENT,
+            &body
+        ));
+        assert!(!needs_account_runtime_proxy(
+            DeviceType::App,
+            CREATE_FROM_INTENT,
+            &body
+        ));
+        apply_runtime_proxy(CREATE_FROM_INTENT, &mut body, url);
+        assert_eq!(
+            body["creationProxyPolicy"],
+            json!({"url":if url.is_empty(){Value::Null}else{json!(url)}})
         );
     }
 }

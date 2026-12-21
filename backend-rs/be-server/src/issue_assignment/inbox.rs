@@ -18,12 +18,21 @@ pub(super) async fn stage(
     recipient: i32,
     assignment: &str,
 ) -> MysqlResult<InboxAdvance> {
+    Ok(stage_assignment(tx, scope, recipient, assignment).await?.0)
+}
+
+pub(super) async fn stage_assignment(
+    tx: &mut brz_mysql::MysqlTransactionService,
+    scope: &Scope<'_>,
+    recipient: i32,
+    assignment: &str,
+) -> MysqlResult<(InboxAdvance, brz_mysql::MysqlRow)> {
     let payload = json!({
         "assignmentId": assignment,
         "itemId": scope.issue,
         "projectId": scope.project
     });
-    stage_wakeup(tx, scope.issue, recipient, payload).await
+    stage_with_issue(tx, scope.issue, recipient, payload).await
 }
 
 /// Lock the Issue before its recipient inbox for both mentions and assignments.

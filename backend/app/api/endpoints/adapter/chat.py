@@ -22,6 +22,7 @@ from pydantic import BaseModel, model_validator
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core import security
 from app.models.kind import Kind
 from app.models.subtask import SubtaskRole
@@ -182,7 +183,7 @@ class CorrectionRequest(BaseModel):
     search_engine: Optional[str] = None  # Search engine name to use
 
 
-@router.post("/correct")
+@standalone_route(router.post("/correct"))
 async def correct_response(
     request: CorrectionRequest,
     db: Session = Depends(get_db),

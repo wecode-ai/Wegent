@@ -34,8 +34,6 @@ members = [
     "job-runtime",
     "knowledge",
     "knowledge-access",
-    "knowledge-jobs",
-    "knowledge-mcp",
     "legacy-projects",
     "llm-proxy",
     "mcp-providers",
@@ -59,6 +57,7 @@ members = [
     "project-polling",
     "project-scheduler",
     "python-compat",
+    "quick-launch",
     "remote-workspace",
     "resource-library",
     "resource-readiness",
@@ -106,20 +105,21 @@ async-trait = "0.1"
 base64 = "0.23.1"
 bcrypt = "0.19"
 brotli = { version = "8.0.4", default-features = false }
-brz-collections = { version = "=0.0.1", features = ["cpython-set"] }
+brz-collections = { version = "=0.0.2", features = ["cpython-set"] }
+brz-ctx = "=0.1.3"
 brz-ds = { version = "=0.0.9", default-features = false }
 brz-http = "=0.0.17"
-brz-http-gateway = "=0.2.24"
-brz-http-server = "=0.0.38"
-brz-json = "=0.0.11"
-brz-logs = "=0.0.17"
+brz-http-gateway = "=0.2.27"
+brz-http-server = "=0.0.41"
+brz-json = "=0.0.12"
+brz-logs = "=0.0.18"
 # Use one metrics registry across Breeze components.
 brz-metrics = "=0.0.13"
 brz-mysql = "=0.0.37"
-brz-redis = "=0.0.24"
-brz-schedule = "=0.0.1"
-brz-schedule-redis = "=0.0.1"
-brz-socket-io = "=0.0.11"
+brz-redis = "=0.0.25"
+brz-schedule = "=0.0.5"
+brz-schedule-redis = "=0.0.5"
+brz-socket-io = "=0.0.13"
 bytes = "1"
 cbc = "0.1"
 chardetng = "=1.0.0"
@@ -196,8 +196,6 @@ wegent-mcp-transport = { path = "mcp-transport" }
 wegent-mcp-providers = { path = "mcp-providers" }
 wegent-knowledge = { path = "knowledge" }
 wegent-knowledge-access = { path = "knowledge-access" }
-wegent-knowledge-jobs = { path = "knowledge-jobs" }
-wegent-knowledge-mcp = { path = "knowledge-mcp" }
 wegent-legacy-projects = { path = "legacy-projects" }
 wegent-llm-proxy = { path = "llm-proxy" }
 wegent-teams = { path = "teams" }
@@ -223,6 +221,7 @@ wegent-oidc = { path = "oidc" }
 wegent-onboarding = { path = "onboarding" }
 wegent-protocol = { path = "../shared/rust/protocol" }
 wegent-python-compat = { path = "python-compat" }
+wegent-quick-launch = { path = "quick-launch" }
 wegent-remote-workspace = { path = "remote-workspace" }
 wegent-resource-library = { path = "resource-library" }
 wegent-resource-readiness = { path = "resource-readiness" }

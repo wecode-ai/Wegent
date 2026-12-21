@@ -219,18 +219,22 @@ async fn verify_project_invitation(mysql: &MysqlService) {
             .is_none()
     );
     // Group dispatches store Team ids while project grants belong to the binding.
-    use crate::loop_item_executions::runner_eligibility::{require_project_agent, resolve_agents};
-    let mut agents = resolve_agents(
-        mysql,
-        "1001",
-        ["4001".to_owned(), second.clone(), "4002".to_owned()].into(),
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(agents.len(), 2);
-    assert_eq!(agents[&second].id, second);
-    let bound = agents.remove("4001").unwrap();
+    use crate::loop_item_executions::runner_eligibility::{
+        chat_agent_by_id, require_project_agent, require_project_team,
+    };
+    let bound = chat_agent_by_id(mysql, &second).await.unwrap().unwrap();
+    assert!(
+        require_project_team(mysql, "1001", Some(2001), 4001, None)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        require_project_team(mysql, "1001", Some(2001), 4002, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(bound.id, second);
     assert!(
         require_project_agent(mysql, "1001", Some(2001), &bound, 7)
@@ -239,10 +243,9 @@ async fn verify_project_invitation(mysql: &MysqlService) {
             .is_some()
     );
     assert!(
-        resolve_agents(mysql, "1002", ["4001".to_owned()].into(), None)
+        require_project_team(mysql, "1002", Some(2001), 4001, None)
             .await
             .unwrap()
-            .remove("4001")
             .is_none()
     );
     mysql
@@ -252,13 +255,37 @@ async fn verify_project_invitation(mysql: &MysqlService) {
         )
         .await
         .unwrap();
+    // This Team also has an active legacy binding created by its owner.
+    // A group can use that binding, but it cannot authorize the disabled one.
     assert!(
-        resolve_agents(mysql, "1001", ["4001".to_owned()].into(), None)
+        require_project_team(mysql, "1001", Some(2001), 4001, None)
             .await
             .unwrap()
-            .remove("4001")
+            .is_some()
+    );
+    assert!(
+        require_project_team(mysql, "1001", Some(2001), 4001, Some(&second))
+            .await
+            .unwrap()
             .is_none()
     );
+    mysql
+        .execute(
+            "UPDATE loop_items SET status='disabled' WHERE id='agent'",
+            (),
+        )
+        .await
+        .unwrap();
+    assert!(
+        require_project_team(mysql, "1001", Some(2001), 4001, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    mysql
+        .execute("UPDATE loop_items SET status='active' WHERE id='agent'", ())
+        .await
+        .unwrap();
     mysql
         .execute(
             "UPDATE loop_items SET status='active' WHERE id=?",
@@ -284,10 +311,9 @@ async fn verify_project_invitation(mysql: &MysqlService) {
     }
     remove(mysql, "1001", &second, 7, 1).await.unwrap();
     assert!(
-        resolve_agents(mysql, "1001", ["4001".to_owned()].into(), None)
+        require_project_team(mysql, "1001", Some(2001), 4001, Some(&second))
             .await
             .unwrap()
-            .remove("4001")
             .is_none()
     );
     assert!(

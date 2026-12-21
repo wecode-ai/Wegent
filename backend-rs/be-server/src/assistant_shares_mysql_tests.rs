@@ -413,6 +413,7 @@ async fn verify_owner_sync_auth(state: &std::sync::Arc<AppState>) -> anyhow::Res
     let auth = AppAuthenticator::new(state.authentication_services());
     let routes = brz_http_server::handlers!(
         state = state.clone(),
+        mysql = state.mysql.clone(),
         attachment_http = state.attachment_http.clone()
     )?;
     let server =

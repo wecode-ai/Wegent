@@ -19,6 +19,7 @@ pub fn automation_write_options() -> brz_mysql::MysqlTransactionOptions {
     brz_mysql::MysqlTransactionOptions::default()
         .with_isolation_level(brz_mysql::MysqlIsolationLevel::ReadCommitted)
 }
+pub mod scheduled;
 
 pub const UNSET: &str = "1970-01-01 00:00:01";
 pub const LIVE: &str =

@@ -41,6 +41,7 @@ async fn assert_mcp_session_uses_renewed_grant(
     let mut app = oauth_app();
     app.id = 9001;
     for database in [&writer, &replica] {
+        seed_connector_user(database).await;
         seed_current_grant(database).await;
         expire_refresh_fixture(database).await;
         bind_registration(database, &app, &endpoint).await;

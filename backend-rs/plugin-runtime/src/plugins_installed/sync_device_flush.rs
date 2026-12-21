@@ -27,7 +27,6 @@ pub(super) struct DesiredInsert {
     pub(super) user_id: i64,
     pub(super) device_id: String,
     pub(super) release_id: i64,
-    pub(super) now: chrono::NaiveDateTime,
 }
 
 /// `(last_sync_at, updated_at)` for a newly materialized pending row.
@@ -44,11 +43,11 @@ pub(super) fn pending_row_times(
 }
 
 impl PendingFlush {
-    /// Emit the collected INSERTs (iteration order) and UPDATEs (identity-map
-    /// order, primary key ascending), then the caller's COMMIT. The UPDATE
-    /// collection is sorted by identity-map position first: the iteration may
-    /// visit rows in any order, but the source's flush follows the identity
-    /// map populated by the leading read.
+    // SQLAlchemy orders persistent rows by primary key, independent of SELECT order.
+    pub(super) fn order_updates(&mut self, rows: &[PluginDeviceInstallationRow]) {
+        self.updates.sort_by_key(|(index, _)| rows[*index].id);
+    }
+
     /// Run the source's flush boundary: guard first (when the session is
     /// dirty), then emit the recorded INSERT/UPDATE statements.
     pub(super) async fn flush_with_guard<Q>(
@@ -76,48 +75,47 @@ impl PendingFlush {
     where
         Q: MysqlQuery,
     {
-        self.updates.sort_by_key(|(index, _)| *index);
+        self.order_updates(identity_map);
         for insert in &self.inserts {
-            let (last_sync_at, updated_at) = pending_row_times(insert.now);
-            session
-                .execute(
-                    INSERT_INSTALLATION_QUERY,
-                    (
-                        insert.installed_kind_id,
-                        insert.user_id,
-                        insert.device_id.as_str(),
-                        insert.release_id,
-                        0_i64,
-                        "pending",
-                        "",
-                        "",
-                        0_i64,
-                        last_sync_at,
-                        updated_at,
-                    ),
-                )
-                .await?;
+            let now = Local::now();
+            let (last_sync_at, updated_at) = pending_row_times(now.naive_local());
+            let device = super::super::sql_text::quote(&insert.device_id);
+            let installed = insert.installed_kind_id;
+            let user = insert.user_id;
+            let release = insert.release_id;
+            let last = timestamp_literal(last_sync_at);
+            let updated = timestamp_literal(updated_at);
+            let columns = INSERT_INSTALLATION_QUERY
+                .split_once("VALUES")
+                .expect("installation insert has a VALUES clause")
+                .0;
+            session.execute(format!("{columns}VALUES ({installed}, {user}, {device}, {release}, 0, 'pending', '', '', 0, {last}, {updated})"), ()).await?;
         }
         for (index, assigns) in &self.updates {
             let row = &identity_map[*index];
-            let statement = format!(
-                "UPDATE plugin_device_installations SET {}, updated_at=? WHERE \
-                 plugin_device_installations.id = ?",
-                assigns.join(", ")
-            );
+            let now = Local::now();
             session
-                .execute(statement, (flush_timestamp(), row.id))
+                .execute(pending_update(assigns, now.naive_local(), row.id), ())
                 .await?;
         }
         Ok(())
     }
 }
 
-/// `datetime.now()`'s per-statement value (`YYYY-MM-DD HH:MM:SS.ffffff`),
-/// re-evaluated for every flushed UPDATE like SQLAlchemy's `onupdate`.
-pub(super) fn flush_timestamp() -> String {
-    Local::now()
-        .naive_local()
-        .format("%Y-%m-%d %H:%M:%S%.6f")
-        .to_string()
+/// Render the ORM flush with a fresh timestamp for each updated installation.
+pub(super) fn pending_update(assigns: &[String], now: chrono::NaiveDateTime, id: i64) -> String {
+    let timestamp = timestamp_literal(now);
+    format!(
+        "UPDATE plugin_device_installations SET {}, updated_at={timestamp} WHERE plugin_device_installations.id = {id}",
+        assigns.join(", ")
+    )
+}
+
+fn timestamp_literal(value: chrono::NaiveDateTime) -> String {
+    let format = if value.and_utc().timestamp_subsec_micros() == 0 {
+        "'%Y-%m-%d %H:%M:%S'"
+    } else {
+        "'%Y-%m-%d %H:%M:%S%.6f'"
+    };
+    value.format(format).to_string()
 }

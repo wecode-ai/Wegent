@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.schemas.subscription import (
@@ -78,7 +79,9 @@ def follow_subscription(
     )
 
 
-@router.delete("/{subscription_id}/follow", status_code=status.HTTP_200_OK)
+@standalone_route(
+    router.delete("/{subscription_id}/follow", status_code=status.HTTP_200_OK)
+)
 def unfollow_subscription(
     subscription_id: int,
     db: Session = Depends(get_db),
@@ -208,9 +211,11 @@ def update_follow_settings(
 # ========== Developer Notification Settings Endpoints ==========
 
 
-@router.get(
-    "/{subscription_id}/developer/notification-settings",
-    response_model=DeveloperNotificationSettingsResponse,
+@standalone_route(
+    router.get(
+        "/{subscription_id}/developer/notification-settings",
+        response_model=DeveloperNotificationSettingsResponse,
+    )
 )
 def get_developer_notification_settings(
     subscription_id: int,
@@ -231,9 +236,11 @@ def get_developer_notification_settings(
     )
 
 
-@router.put(
-    "/{subscription_id}/developer/notification-settings",
-    response_model=DeveloperNotificationSettingsResponse,
+@standalone_route(
+    router.put(
+        "/{subscription_id}/developer/notification-settings",
+        response_model=DeveloperNotificationSettingsResponse,
+    )
 )
 def update_developer_notification_settings(
     subscription_id: int,
@@ -516,8 +523,10 @@ def get_invitations_sent(
 user_router = APIRouter()
 
 
-@user_router.get(
-    "/following-subscriptions", response_model=FollowingSubscriptionsListResponse
+@standalone_route(
+    user_router.get(
+        "/following-subscriptions", response_model=FollowingSubscriptionsListResponse
+    )
 )
 def get_following_subscriptions(
     page: int = Query(1, ge=1, description="Page number"),
@@ -537,8 +546,10 @@ def get_following_subscriptions(
     )
 
 
-@user_router.get(
-    "/subscription-invitations", response_model=SubscriptionInvitationsListResponse
+@standalone_route(
+    user_router.get(
+        "/subscription-invitations", response_model=SubscriptionInvitationsListResponse
+    )
 )
 def get_pending_invitations(
     page: int = Query(1, ge=1, description="Page number"),

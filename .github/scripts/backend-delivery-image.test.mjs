@@ -15,7 +15,6 @@ import {
   assertHealthy,
   assertLegacyTraffic,
   assertStopped,
-  assertRouteOwnership,
   collectAndCleanup,
   collectRustLogs,
   containerLogs,
@@ -144,7 +143,7 @@ test("delivery inputs select the real image without selecting unrelated UI chang
   for (const file of [
     "docker/backend/Dockerfile",
     "backend/app/main.py",
-    "backend-rs/config/routes.toml",
+    "backend-rs/be-server/src/startup/routes.rs",
     "backend-rs/scripts/start-hybrid-backend.sh",
     "backend-rs/execution-completion/Cargo.toml",
     "shared/setup.py",
@@ -228,31 +227,6 @@ test("shutdown must exit with the expected signal, without OOM or a still-runnin
   );
 });
 
-test("probes fail if route selection no longer covers both real implementations", () => {
-  const rust = { methods: ["GET"], path: "/api/users/me" };
-  assert.doesNotThrow(() => assertRouteOwnership([rust]));
-  assert.throws(() => assertRouteOwnership([]));
-  assert.throws(() =>
-    assertRouteOwnership([rust, { methods: ["GET"], path: "/api/*path" }]),
-  );
-  assert.throws(() =>
-    assertRouteOwnership([
-      rust,
-      { methods: ["GET"], path: "/api/knowledge-bases/:id" },
-    ]),
-  );
-});
-
-test("both Legacy probes must reach Python through the gateway", () => {
-  const rust = { methods: ["GET"], path: "/api/users/me" };
-  for (const route of [
-    { methods: ["GET"], path: "/api/legacy-delivery/*path" },
-    { methods: ["POST"], path: "/api/knowledge-bases/:id" },
-  ]) {
-    assert.throws(() => assertRouteOwnership([rust, route]));
-  }
-});
-
 test("delivery logs retain requests on both Docker output streams", () => {
   const logs = containerLogs("hybrid", (command, args) => {
     assert.equal(command, "docker");
@@ -286,6 +260,9 @@ test("Legacy evidence rejects bypasses, duplicate requests and local GET leakage
   const current = local + get + post;
   const legacy = get + post;
   assert.doesNotThrow(() => assertLegacyTraffic(current, legacy));
+  const identity = "request : GET /api/users/me  probe\n";
+  assert.throws(() => assertLegacyTraffic(current + identity, legacy));
+  assert.throws(() => assertLegacyTraffic(current, legacy + identity));
   assert.throws(() => assertLegacyTraffic(local, legacy));
   assert.throws(() => assertLegacyTraffic(current, get));
   assert.throws(() => assertLegacyTraffic(current, post));

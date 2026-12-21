@@ -74,7 +74,7 @@ pub(super) struct CollaborationGroupItem {
 
 /// `CollaborationGroupListResponse`: the endpoint's list envelope.
 #[derive(Debug, Serialize)]
-struct CollaborationGroupListResponse {
+pub struct CollaborationGroupListResponse {
     items: Vec<CollaborationGroupItem>,
 }
 
@@ -201,6 +201,38 @@ pub(super) fn group_response(
     project_id: &str,
 ) -> Result<CollaborationGroupItem, FastApiError> {
     let (owner_type, owner_id) = group_owner(row, project_id)?;
+    group_values(row, workspace_id, owner_type, owner_id)
+}
+
+/// Workspace grants are scoped by the viewer check in the endpoint. Their
+/// owner is the workspace itself irrespective of the group's namespace.
+pub async fn workspace_groups(
+    mysql: &impl Mysql,
+    workspace_id: i64,
+) -> Result<CollaborationGroupListResponse, FastApiError> {
+    use wegent_resource_store::kind_rows::KIND_COLUMNS;
+    let sql = format!(
+        "SELECT {KIND_COLUMNS} FROM kinds INNER JOIN resource_members \
+        ON kinds.id = resource_members.resource_id WHERE resource_members.resource_type = 'CollaborationGroup' \
+        AND resource_members.entity_type = 'workspace' AND resource_members.entity_id = '{workspace_id}' \
+        AND resource_members.status = 'approved' AND kinds.kind = 'CollaborationGroup' \
+        AND kinds.is_active IS true ORDER BY kinds.name, kinds.id"
+    );
+    let rows: Vec<CollaborationGroupRow> =
+        mysql.fetch_all(sql, ()).await.map_err(internal_error)?;
+    let items = rows
+        .iter()
+        .map(|row| group_values(row, workspace_id, "workspace", workspace_id))
+        .collect::<Result<_, _>>()?;
+    Ok(CollaborationGroupListResponse { items })
+}
+
+fn group_values(
+    row: &CollaborationGroupRow,
+    workspace_id: i64,
+    owner_type: &str,
+    owner_id: i64,
+) -> Result<CollaborationGroupItem, FastApiError> {
     let payload = row
         .json
         .as_ref()
@@ -380,6 +412,14 @@ mod tests {
         assert_eq!(item.version, 3);
         assert_eq!(item.created_by_user_id, 86);
         assert_eq!(item.created_at, "1970-01-01T00:00:00");
+    }
+
+    #[test]
+    fn workspace_grant_uses_the_queried_owner() {
+        let item = super::group_values(&row("projects/7", json!({})), 8, "workspace", 8).unwrap();
+        assert_eq!(item.owner_type, "workspace");
+        assert_eq!(item.owner_id, "8");
+        assert_eq!(item.workspace_id, "8");
     }
 
     #[test]

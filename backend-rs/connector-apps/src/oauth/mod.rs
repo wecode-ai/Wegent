@@ -21,10 +21,10 @@ use crate::apps_installed::{
 };
 use crate::{ConnectorState, config, http_compat::FastApiError};
 
-mod grant;
+pub(crate) mod grant;
 mod page;
 mod provider;
-mod registration;
+pub(crate) mod registration;
 mod session;
 
 use provider::Metadata;

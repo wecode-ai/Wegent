@@ -15,10 +15,13 @@ brz-redis = { workspace = true, features = ["metrics", "slow-log"] }
 chrono = { workspace = true, features = ["clock", "serde"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
+tokio = { workspace = true, features = ["macros"] }
 tracing.workspace = true
 wegent-access.workspace = true
+wegent-backend-persistence.workspace = true
 wegent-capabilities.workspace = true
 wegent-chat-history.workspace = true
+wegent-device-identity.workspace = true
 wegent-execution-runtime.workspace = true
 wegent-executor-manager.workspace = true
 wegent-http-compat.workspace = true

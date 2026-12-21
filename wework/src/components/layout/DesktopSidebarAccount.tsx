@@ -171,7 +171,7 @@ export function DesktopSidebarAccount({
   const settingsLabel = t('workbench.account_and_settings', '账户与设置')
   const accountClassName = cn(
     'flex min-w-0 flex-1 items-center text-left text-[rgb(var(--color-sidebar-text-primary))]',
-    compact ? 'h-7 w-7 justify-center rounded-lg' : 'h-12 gap-2.5 rounded-[10px] py-1.5 pl-2',
+    compact ? 'h-7 w-7 justify-center rounded-lg' : 'h-full gap-2.5 rounded-[10px] py-1.5 pl-2',
     requiresCloudLogin
       ? 'hover:bg-[rgb(var(--color-sidebar-hover))] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus'
       : !compact && (hasAvailableAppUpdate ? 'pr-[72px]' : 'pr-10')
@@ -216,7 +216,7 @@ export function DesktopSidebarAccount({
               requiresCloudLogin
                 ? 'gap-1'
                 : 'group-hover/account:bg-[rgb(var(--color-sidebar-hover))] group-focus-within/account:bg-[rgb(var(--color-sidebar-hover))]',
-              compact ? 'h-7 rounded-lg' : 'h-12 rounded-[10px]'
+              compact ? 'h-7 rounded-lg' : 'h-[60px] rounded-[10px]'
             )}
           >
             {requiresCloudLogin && (

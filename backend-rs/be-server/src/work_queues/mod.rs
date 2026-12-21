@@ -12,6 +12,9 @@
 //! The handler reads the authenticated user's unread message counts; the
 //! `TeamsUser` extraction (`#[auth]`) runs before any dependency SQL, and a
 //! request without valid credentials would be rejected before this handler.
+mod inbox;
+mod listing;
+mod messages;
 use std::collections::BTreeMap;
 
 use crate::http_compat::FastApiError;

@@ -8,8 +8,6 @@ use serde_json::{Value, json};
 
 #[test]
 fn only_supported_methods_are_selected_and_registered() {
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-    let table = crate::RouteTable::compile(crate::load_routes_config(&file).unwrap()).unwrap();
     for (operation, writable) in [
         (":team_id/access", true),
         ("resource-options", false),
@@ -20,10 +18,6 @@ fn only_supported_methods_are_selected_and_registered() {
         ("access-groups", false),
     ] {
         let pattern = format!("/api/v1/collaboration-agents/{operation}");
-        let path = pattern.replace(":team_id", "3001");
-        assert!(table.matches(&http::Method::GET, &path));
-        assert_eq!(table.matches(&http::Method::PATCH, &path), writable);
-        assert!(!table.matches(&http::Method::POST, &path));
         let mut methods = 0;
         for entry in
             brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>

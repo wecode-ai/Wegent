@@ -8,7 +8,7 @@ import type {
   EnvironmentHostService,
 } from '@/features/dsh-runtime/conversationHostServices'
 import { WEWORK_HOST_SERVICES } from '@/features/dsh-runtime/conversationHostServices'
-import { buildConversationOutputs } from '@/features/dsh-runtime/conversationOutputs'
+import { buildSummaryOutputs } from '@/features/dsh-runtime/conversationOutputs'
 import type { ConversationSummarySurfaceServices } from '@/features/dsh-runtime/conversationSummarySurface'
 import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -30,7 +30,7 @@ import { TaskSupervisorStatusButton } from './TaskSupervisorControl'
 import type { PaneTranscript } from './workbenchPaneConversationPresentation'
 
 const EMPTY_MESSAGES: readonly WorkbenchMessage[] = []
-const EMPTY_OUTPUTS = buildConversationOutputs(EMPTY_MESSAGES)
+const EMPTY_OUTPUTS = buildSummaryOutputs(EMPTY_MESSAGES)
 const readEmptyOutputs = () => EMPTY_OUTPUTS
 const ignoreTranscript = () => () => {}
 const EnvironmentContribution = memo(DshContributionSlotSurface)
@@ -158,7 +158,7 @@ export function EnvironmentInfoPopover({
     return () => {
       const messages = transcript.getSnapshot().messages
       if (messages !== lastMessages) {
-        currentOutputs = buildConversationOutputs(messages)
+        currentOutputs = buildSummaryOutputs(messages)
         lastMessages = messages
       }
       return currentOutputs

@@ -32,6 +32,7 @@ from celery.signals import (
     after_setup_task_logger,
     task_postrun,
     task_prerun,
+    worker_init,
     worker_process_init,
     worker_shutdown,
     worker_shutting_down,
@@ -56,34 +57,6 @@ def build_beat_schedule() -> dict:
             "task": "app.tasks.subscription_tasks.check_due_subscriptions",
             "schedule": float(settings.FLOW_SCHEDULER_INTERVAL_SECONDS),
         },
-        "scan-robot-queue": {
-            "task": "app.tasks.robot_queue_tasks.scan_robot_queue",
-            "schedule": float(settings.ROBOT_QUEUE_SCAN_INTERVAL_SECONDS),
-            "options": {
-                # A maintenance scan older than one interval has been replaced
-                # by a newer scan and must not delay execution tasks.
-                "expires": float(settings.ROBOT_QUEUE_SCAN_INTERVAL_SECONDS),
-                "priority": 0,
-            },
-        },
-        "check-due-project-automations": {
-            "task": "app.tasks.project_automation_tasks.check_due_project_automations",
-            "schedule": float(settings.FLOW_SCHEDULER_INTERVAL_SECONDS),
-        },
-        "check-pending-project-incoming-events": {
-            "task": (
-                "app.tasks.project_automation_tasks."
-                "check_pending_project_incoming_events"
-            ),
-            "schedule": float(settings.FLOW_SCHEDULER_INTERVAL_SECONDS),
-        },
-        "check-due-project-event-subscriptions": {
-            "task": (
-                "app.tasks.project_automation_tasks."
-                "check_due_project_event_subscriptions"
-            ),
-            "schedule": float(settings.FLOW_SCHEDULER_INTERVAL_SECONDS),
-        },
         "scan-stale-index-tasks": {
             "task": "app.tasks.knowledge_tasks.scan_stale_index_tasks",
             "schedule": 5 * 60,  # every 5 minutes
@@ -97,10 +70,6 @@ def build_beat_schedule() -> dict:
         "sync-external-documents": {
             "task": "app.tasks.external_document_sync_tasks.sync_external_documents",
             "schedule": crontab.from_string(settings.EXTERNAL_DOC_SYNC_CRON),
-        },
-        "sync-plugin-upstreams": {
-            "task": "app.tasks.plugin_marketplace_tasks.sync_plugin_upstreams",
-            "schedule": 6 * 60 * 60,
         },
     }
 
@@ -178,6 +147,25 @@ celery_app.conf.update(
 
 
 # Configure Celery logging to use the same format as backend (with request_id)
+# Rust owns these periodic jobs. Stale Beat messages must not run a second
+# scanner. Keep event-driven workers used by the remaining Python endpoints.
+_RUST_PERIODIC_TASKS = (
+    "app.tasks.robot_queue_tasks.scan_robot_queue",
+    "app.tasks.plugin_marketplace_tasks.sync_plugin_upstreams",
+    "app.tasks.project_automation_tasks.check_due_project_automations",
+    "app.tasks.project_automation_tasks.check_pending_project_incoming_events",
+    "app.tasks.project_automation_tasks.check_due_project_event_subscriptions",
+)
+
+
+@worker_init.connect
+def retire_rust_periodic_tasks(sender, **kwargs):
+    """Remove retired tasks after discovery, before building consumer strategies."""
+    if sender.app is celery_app:
+        for name in _RUST_PERIODIC_TASKS:
+            sender.app.tasks.pop(name, None)
+
+
 def _apply_backend_format(logger: logging.Logger) -> None:
     """
     Apply backend log format to all existing handlers of *logger*,

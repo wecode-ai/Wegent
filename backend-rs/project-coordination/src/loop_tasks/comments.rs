@@ -15,22 +15,20 @@
 //! 3. For a local task: `loop_item_service.get` (`_get_item_row` plus
 //!    `_require_item_access`), the comment rows in creation order, and the
 //!    author-name lookup for the remaining rows.
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use brz_http_server::StatusCode;
 use chrono::{NaiveDateTime, Utc};
 
 use crate::ProjectState;
 use crate::board_snapshot::external_provider as provider;
-use crate::board_snapshot::repository::{BoardSnapshotRepository, ProjectRow};
+use crate::board_snapshot::repository::ProjectRow;
 use crate::http_compat::FastApiError;
-use crate::loop_item_pages::projection::{datetime_reformat, issue_response};
+use crate::loop_item_pages::projection::{datetime_reformat, selected_issue_response};
 
 use super::auth::FlexibleUser;
 use super::item_access::{item_number, require_cloud_project_role, todo_not_found};
-use super::item_response::metadata_security_level;
 use super::loop_repository::{CommentRow, LoopItemRepository, has_permission};
-use crate::cloud_projects::cloud_project_not_found;
 
 /// `ISSUE_LIST_PAGE_SIZE` (`app.services.loop_items.external_provider`).
 const ISSUE_LIST_PAGE_SIZE: usize = 100;
@@ -57,14 +55,14 @@ async fn list_loop_item_comments(
     item_id: &str,
     #[auth] current_user: FlexibleUser,
 ) -> Result<Vec<LoopItemCommentResponse>, FastApiError> {
-    list_comments(state, item_id, current_user.id).await
+    list_comments(state, item_id, &current_user).await
 }
 
 /// `list_loop_item_comments`'s external/local dispatch.
 async fn list_comments(
     state: &ProjectState,
     item_id: &str,
-    user_id: i32,
+    user: &FlexibleUser,
 ) -> Result<Vec<LoopItemCommentResponse>, FastApiError> {
     let repository = LoopItemRepository::new(&state.mysql);
     // `external_loop_item_provider.is_external_item(db, item_id)`.
@@ -73,9 +71,9 @@ async fn list_comments(
         .await
         .map_err(internal)?;
     if external.is_some() {
-        external_comments(state, item_id, user_id).await
+        external_comments(state, item_id, user).await
     } else {
-        local_comments(state, item_id, user_id).await
+        local_comments(state, item_id, user.id).await
     }
 }
 
@@ -92,7 +90,10 @@ async fn local_comments(
         .await
         .map_err(internal)?
         .ok_or_else(todo_not_found)?;
-    require_local_item_access(state, &item.cloud_project_id, user_id, &item).await?;
+    if item.cloud_project_id.is_empty() {
+        return Err(todo_not_found());
+    }
+    super::item_access::require_item_access(&state.mysql, &item, user_id).await?;
 
     let comments: Vec<CommentRow> = repository
         .list_comments(item_id)
@@ -105,8 +106,10 @@ async fn local_comments(
         .iter()
         .filter_map(|comment| comment.created_by_user_id)
         .filter(|id| *id != 0)
-        .collect::<BTreeSet<_>>()
+        .map(i64::from)
+        .collect::<brz_collections::BrzHashSet<_>>()
         .into_iter()
+        .map(|id| id as i32)
         .collect();
     let authors: HashMap<i32, String> = repository
         .list_user_names(&author_ids)
@@ -119,49 +122,6 @@ async fn local_comments(
         .iter()
         .map(|comment| local_response(comment, &authors))
         .collect()
-}
-
-/// `_require_item_access`'s view path: `require_cloud_project_role(Viewer)`,
-/// the project entity read, then `_item_permissions` (`can_view_item`).
-async fn require_local_item_access(
-    state: &ProjectState,
-    cloud_project_id: &str,
-    user_id: i32,
-    item: &super::loop_repository::TaskItemFullRow,
-) -> Result<(), FastApiError> {
-    let number: i64 = cloud_project_id
-        .parse()
-        .map_err(|_| cloud_project_not_found())?;
-    let repository = BoardSnapshotRepository::new(&state.mysql);
-    let access = repository
-        .require_cloud_project_role(number, user_id)
-        .await
-        .map_err(internal)?
-        .ok_or_else(cloud_project_not_found)?;
-    // `db.get(CloudProject, str(cloud_project_id))` inside the access helper.
-    repository.project_entity(number).await.map_err(internal)?;
-    if !has_permission(&access.role, "Viewer") {
-        return Err(FastApiError::detail(
-            StatusCode::FORBIDDEN,
-            "Insufficient permission",
-        ));
-    }
-    // `can_view_item`: maintainers and up always see the item; otherwise an
-    // `open` item or an item related to the caller.
-    let security_level = item
-        .metadata()
-        .and_then(metadata_security_level)
-        .unwrap_or_else(|| access.project.default_issue_security());
-    if has_permission(&access.role, "Maintainer")
-        || security_level == "open"
-        || LoopItemRepository::new(&state.mysql)
-            .is_related_item(item.id.as_str(), user_id)
-            .await
-            .map_err(internal)?
-    {
-        return Ok(());
-    }
-    Err(todo_not_found())
 }
 
 /// `comment.description or not (metadata.event_type == "assignment")`: an
@@ -206,7 +166,7 @@ fn local_response(
 async fn external_comments(
     state: &ProjectState,
     item_id: &str,
-    user_id: i32,
+    user: &FlexibleUser,
 ) -> Result<Vec<LoopItemCommentResponse>, FastApiError> {
     let repository = LoopItemRepository::new(&state.mysql);
     // `_resolve_project` re-runs `_find_project`; `None` is the 404.
@@ -216,7 +176,7 @@ async fn external_comments(
         .map_err(internal)?
         .ok_or_else(todo_not_found)?;
     let number = item_number(item_id).ok_or_else(todo_not_found)?;
-    let access = require_cloud_project_role(&state.mysql, &project.id, user_id).await?;
+    let access = require_cloud_project_role(&state.mysql, &project.id, user.id).await?;
     if !has_permission(&access.role, "Viewer") {
         return Err(FastApiError::detail(
             StatusCode::FORBIDDEN,
@@ -232,9 +192,16 @@ async fn external_comments(
         number,
     )
     .await?;
-    let response = issue_response(&state.mysql, &project, &access.role, user_id, &issue)
-        .await
-        .map_err(internal)?;
+    let response = selected_issue_response(
+        &state.mysql,
+        &project,
+        &access.role,
+        user.id,
+        &user.user_name,
+        &issue,
+    )
+    .await
+    .map_err(internal)?;
     if !response.can_view_detail() {
         return Err(todo_not_found());
     }

@@ -50,6 +50,26 @@ async fn connector_call(
     user: &super::auth::ConnectorUser,
     body: &ConnectorToolCallRequest,
 ) -> Result<ConnectorToolCallResponse, FastApiError> {
+    // `name: str = Field(min_length=1, max_length=300)`.
+    let length = body.name.chars().count();
+    if length == 0 {
+        return Err(FastApiError::request_validation([serde_json::json!({
+            "type": "string_too_short",
+            "loc": ["body", "name"],
+            "msg": "String should have at least 1 character",
+            "input": body.name,
+            "ctx": {"min_length": 1},
+        })]));
+    }
+    if length > 300 {
+        return Err(FastApiError::request_validation([serde_json::json!({
+            "type": "string_too_long",
+            "loc": ["body", "name"],
+            "msg": "String should have at most 300 characters",
+            "input": body.name,
+            "ctx": {"max_length": 300},
+        })]));
+    }
     service::call_tool(&state.mysql, &user.0, &body.name, &body.arguments).await
 }
 

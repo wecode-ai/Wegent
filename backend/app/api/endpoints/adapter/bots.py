@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
+from app.api.router import standalone_route
 from app.core import security
 from app.models.user import User
 from app.schemas.bot import BotCreate, BotDetail, BotInDB, BotUpdate
@@ -14,7 +15,9 @@ from app.services.adapters import bot_kinds_service
 router = APIRouter()
 
 
-@router.post("", response_model=BotInDB, status_code=status.HTTP_201_CREATED)
+@standalone_route(
+    router.post("", response_model=BotInDB, status_code=status.HTTP_201_CREATED)
+)
 def create_bot(
     bot_create: BotCreate,
     current_user: User = Depends(security.get_current_user),
@@ -27,7 +30,7 @@ def create_bot(
     return bot_dict
 
 
-@router.get("/{bot_id}", response_model=BotDetail)
+@standalone_route(router.get("/{bot_id}", response_model=BotDetail))
 def get_bot(
     bot_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -40,7 +43,7 @@ def get_bot(
     return bot_dict
 
 
-@router.put("/{bot_id}", response_model=BotInDB)
+@standalone_route(router.put("/{bot_id}", response_model=BotInDB))
 def update_bot(
     bot_id: int,
     bot_update: BotUpdate,

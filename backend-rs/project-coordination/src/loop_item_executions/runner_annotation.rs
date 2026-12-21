@@ -189,11 +189,7 @@ pub(super) async fn candidates<M: Mysql>(
                 .require_cloud_project_role_as(project_id, user_id, viewer.id)
                 .await?
         }
-        RunnerContext::Discovery(_) => {
-            repository
-                .require_cloud_project_role_fresh(project_id, user_id)
-                .await?
-        }
+        RunnerContext::Discovery(_) => repository.runner_project_role(project_id, user_id).await?,
     }
     .ok_or_else(|| {
         CandidateError::Routing(RoutingFailure::new(
@@ -221,11 +217,6 @@ pub(super) async fn candidates<M: Mysql>(
     let authorized = if let Some(device) = offers.device {
         [device.resource].into_iter().collect()
     } else if matches!(context, RunnerContext::Discovery(_)) {
-        if repository.project_entity(project_id).await?.is_none() {
-            return Err(CandidateError::Routing(RoutingFailure::new(
-                "Project not found",
-            )));
-        }
         super::queue_targets::project_devices(mysql, project_id, Some(agent_id)).await?
     } else {
         execution_environment_ids(
@@ -298,8 +289,9 @@ pub(crate) async fn device_grants<M: Mysql>(
         #[mysql(rename = "resource_members_resource_id")]
         resource_id: i64,
     }
+    let columns = "resource_members.resource_id AS resource_members_resource_id";
     let sql = format!(
-        "SELECT resource_members.resource_id AS resource_members_resource_id \nFROM resource_members \n\
+        "SELECT {columns} \nFROM resource_members \n\
          WHERE resource_members.resource_type = 'Device' \
          AND resource_members.entity_type = '{entity_type}' \
          AND resource_members.entity_id = '{entity_id}' \
@@ -366,10 +358,11 @@ pub(super) async fn legacy_project_environment_ids<M: Mysql>(
         }
         // An owner-installed legacy device is usable unless an existing
         // workspace or project grant denies it. A second grant cannot override a denial.
+        let columns = MEMBERSHIP_COLUMNS;
         let grants: Vec<MembershipRow> = mysql
             .fetch_all(
                 format!(
-                    "SELECT {MEMBERSHIP_COLUMNS} FROM resource_members \
+                    "SELECT {columns} FROM resource_members \
              WHERE resource_members.resource_type = 'Device' \
              AND resource_members.resource_id = {} \
              AND (resource_members.entity_type = 'workspace' \

@@ -18,7 +18,7 @@
 //!    `runtime:rpc` emit and await its acknowledgement (30 s timeout plus the
 //!    5 s ack grace);
 //! 3. the per-device workspace listings are merged by
-//!    `(owner_device_id, workspace_path)`, ordered by device rank, the
+//!    `(owner_device_id, workspace_path, owner_project_key)`, ordered by device rank, the
 //!    workspace order reported by the device, and the lowercased path, then
 //!    rendered as `projects` and `chats`.
 //!
@@ -46,7 +46,7 @@ use crate::http_compat::FastApiError;
 use crate::py_json::python_dumps;
 use crate::runtime_work_projection::{
     RuntimeDeviceWorkspace, RuntimeProjectRef, RuntimeProjectWork, RuntimeWorkListResponse,
-    WorkspaceEntry, WorkspaceListing, merge_listing, project_workspaces, runtime_device_order,
+    WorkspaceEntry, WorkspaceGroups, WorkspaceListing, project_workspaces, runtime_device_order,
     runtime_workspace_kind_fields_from_tasks, workspace_order_key,
 };
 use crate::socketio_emit::{SOCKETIO_CHANNEL, emit_message_with_callback};
@@ -90,18 +90,36 @@ async fn list_runtime_work_endpoint(
     #[inject(state)] state: &RuntimeWorkState,
     #[header("x-request-id")] request_id: Option<String>,
     #[auth] user: SessionUser,
+    device_id: Option<String>,
+    pending_only: Option<bool>,
 ) -> Result<RuntimeWorkListResponse, FastApiError> {
-    list_runtime_work(state, user.id, request_id.as_deref()).await
+    list_runtime_work(
+        state,
+        user.id,
+        request_id.as_deref(),
+        device_id.as_deref(),
+        pending_only.unwrap_or_default(),
+    )
+    .await
 }
 
 /// `runtime_work_service.list_runtime_work`.
-async fn list_runtime_work(
+pub(crate) async fn list_runtime_work(
     state: &RuntimeWorkState,
     user_id: i32,
     request_id: Option<&str>,
+    selected: Option<&str>,
+    pending_only: bool,
 ) -> Result<RuntimeWorkListResponse, FastApiError> {
     let numeric_user_id = i64::from(user_id);
-    let devices = list_all_devices(&state.devices, user_id, request_id).await?;
+    let mut devices = list_all_devices(&state.devices, user_id, request_id)
+        .await?
+        .into_iter()
+        .filter_map(DeviceItem::into_personal_task_device)
+        .collect::<Vec<_>>();
+    if let Some(id) = selected {
+        devices.retain(|device| device.device_id() == id);
+    }
     let device_order = runtime_device_order(&devices);
     let devices_by_id: HashMap<&str, &DeviceItem> = devices
         .iter()
@@ -116,20 +134,24 @@ async fn list_runtime_work(
             !device.device_id().is_empty() && matches!(device.status(), "online" | "busy")
         })
         .collect();
-    let results = futures_util::future::join_all(
-        online_devices
-            .iter()
-            .map(|device| list_runtime_workspaces_for_device(state, numeric_user_id, device)),
-    )
+    let results = futures_util::future::join_all(online_devices.iter().map(|device| {
+        list_runtime_workspaces_for_device(state, numeric_user_id, device, pending_only)
+    }))
     .await;
 
-    let mut grouped: HashMap<(String, String), WorkspaceListing> = HashMap::new();
+    let mut grouped = WorkspaceGroups::default();
     for (device, result) in online_devices.into_iter().zip(results) {
         match result {
             Ok(entries) => {
                 for (key, listing) in entries {
-                    merge_listing(&mut grouped, key, listing);
+                    grouped.insert(key, listing);
                 }
+            }
+            Err(_) if pending_only => {
+                return Err(FastApiError::detail(
+                    brz_http_server::StatusCode::BAD_GATEWAY,
+                    "Failed to read pending runtime work",
+                ));
             }
             Err(reason) => tracing::warn!(
                 user_id = numeric_user_id,
@@ -140,7 +162,7 @@ async fn list_runtime_work(
         }
     }
 
-    let mut entries: Vec<((String, String), WorkspaceListing)> = grouped.into_iter().collect();
+    let mut entries: Vec<WorkspaceEntry> = grouped.into_entries();
     entries.sort_by(|left, right| {
         workspace_order_key(left, &device_order).cmp(&workspace_order_key(right, &device_order))
     });
@@ -148,10 +170,13 @@ async fn list_runtime_work(
     let mut projects: Vec<RuntimeProjectWork> = Vec::new();
     let mut conversations: Vec<RuntimeDeviceWorkspace> = Vec::new();
     let mut total_tasks = 0_usize;
-    for ((owner_device_id, workspace_path), listing) in entries {
+    for ((owner_device_id, workspace_path, owner_project_key), listing) in entries {
         total_tasks += listing.tasks.len();
-        let (workspace_kind, worktree_id) =
-            runtime_workspace_kind_fields_from_tasks(&workspace_path, &listing.tasks);
+        let (workspace_kind, worktree_id) = runtime_workspace_kind_fields_from_tasks(
+            &workspace_path,
+            &listing.tasks,
+            listing.workspace_kind.as_deref(),
+        );
         let WorkspaceListing {
             tasks,
             label,
@@ -174,8 +199,12 @@ async fn list_runtime_work(
             conversations.push(workspace);
             continue;
         }
-        let project =
-            RuntimeProjectRef::from_workspace(&owner_device_id, &workspace_path, label.as_deref());
+        let project = RuntimeProjectRef::from_workspace(
+            &owner_device_id,
+            &workspace_path,
+            label.as_deref(),
+            owner_project_key,
+        );
         projects.push(RuntimeProjectWork {
             project,
             device_workspaces: vec![workspace],
@@ -195,6 +224,7 @@ async fn list_runtime_workspaces_for_device(
     state: &RuntimeWorkState,
     user_id: i64,
     device: &DeviceItem,
+    pending_only: bool,
 ) -> Result<Vec<WorkspaceEntry>, String> {
     let identity = match resolve_runtime_route_identity(
         &state.devices.mysql,
@@ -233,13 +263,14 @@ async fn list_runtime_workspaces_for_device(
     if !runtime_instance_matches(&identity.runtime_instance_id, &online) {
         return Err("runtime_route_missing".to_string());
     }
-    // `remote_control_is_enabled`: App devices keep their privileged controls
-    // private.
-    if !remote_control_is_enabled(identity.device_type) {
+    // Recheck consent on the live connection before dispatch.
+    if !remote_control_is_enabled(identity.device_type)
+        && !crate::runtime_rpc_policy::personal_task_access(&online)
+    {
         return Err("remote_control_disabled".to_string());
     }
 
-    let result = call_runtime_tasks_list(state, user_id, socket_id).await?;
+    let result = call_runtime_tasks_list(state, user_id, socket_id, pending_only).await?;
     let mut result = match result {
         Value::Object(object) => object,
         _ => return Err("runtime_rpc_invalid_response".to_string()),
@@ -258,13 +289,18 @@ async fn call_runtime_tasks_list(
     state: &RuntimeWorkState,
     user_id: i64,
     socket_id: &str,
+    pending_only: bool,
 ) -> Result<Value, String> {
     call_runtime_method(
         state.devices.as_ref().into(),
         user_id,
         socket_id,
         RUNTIME_TASKS_LIST_METHOD,
-        Value::Object(Map::new()),
+        if pending_only {
+            json!({"pendingOnly":true})
+        } else {
+            Value::Object(Map::new())
+        },
         RUNTIME_LIST_TIMEOUT_SECONDS,
     )
     .await
@@ -712,6 +748,72 @@ mod tests {
         );
         let object = map(json!({"workspacePath": "   "}));
         assert!(task_workspace_path(&object, "/workspace").is_err());
+    }
+
+    #[test]
+    fn owner_projects_share_a_path_and_replace_remote_projections_in_either_order() {
+        let direct = map(json!({"workspaces":[
+            {"workspacePath":"/same/", "projectKey":" alpha ", "tasks":[]},
+            {"workspacePath":"/same", "projectKey":"beta", "tasks":[]}
+        ]}));
+        let remote = map(json!({"workspaces":[
+            {"workspacePath":"/same", "workspaceSource":"remote", "remoteHostId":"app-record-7","projectKey":"hidden","tasks":[]},
+            {"workspacePath":"/other", "workspaceSource":"remote", "remoteHostId":"app-record-7","projectKey":"hidden","tasks":[]}
+        ]}));
+        for reverse in [false, true] {
+            let mut grouped = WorkspaceGroups::default();
+            let mut reports = [("app-record-7", &direct), ("relay", &remote)];
+            if reverse {
+                reports.reverse();
+            }
+            for (device, result) in reports {
+                for (key, listing) in project_workspaces(device, result).unwrap() {
+                    grouped.insert(key, listing);
+                }
+            }
+            let mut entries = grouped.into_entries();
+            entries.sort_by_key(|e| workspace_order_key(e, &HashMap::new()));
+            let refs: Vec<_> = entries
+                .into_iter()
+                .map(|((device, path, key), _)| {
+                    serde_json::to_value(RuntimeProjectRef::from_workspace(
+                        &device, &path, None, key,
+                    ))
+                    .unwrap()
+                })
+                .collect();
+            assert_eq!(refs.len(), 3);
+            assert_eq!(refs[0]["key"], "app-record-7:project:alpha");
+            assert_eq!(refs[0]["ownerProjectKey"], "alpha");
+            assert_eq!(refs[1]["key"], "app-record-7:/other");
+            assert!(refs[1].get("ownerProjectKey").is_none());
+            assert_eq!(refs[2]["ownerProjectKey"], "beta");
+        }
+    }
+
+    #[test]
+    fn explicit_workspace_kind_takes_precedence_and_acp_tasks_are_preserved() {
+        let result = map(json!({"workspaces":[
+            {"workspacePath":"/work","workspaceKind":"workspace","tasks":[
+                {"taskId":"test","runtime":"acp","title":"demo","workspaceKind":"chat"}
+            ]},
+            {"workspacePath":"/other","workspace_kind":"chat","tasks":[]}
+        ]}));
+        let entries = project_workspaces("device", &result).unwrap();
+        assert_eq!(
+            serde_json::to_value(&entries[0].1.tasks).unwrap()[0]["runtime"],
+            "acp"
+        );
+        for (((_, path, _), listing), expected) in entries.iter().zip(["workspace", "chat"]) {
+            assert_eq!(
+                runtime_workspace_kind_fields_from_tasks(
+                    path,
+                    &listing.tasks,
+                    listing.workspace_kind.as_deref()
+                ),
+                (expected.into(), None)
+            );
+        }
     }
 
     #[test]

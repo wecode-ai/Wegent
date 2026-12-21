@@ -1050,18 +1050,18 @@ async function verifyTools(context) {
     'true',
     'The IDE action was disabled for the cloud Worktree task'
   )
-  const backendLogBefore = await readFile(context.cloudEnvironment.backendLogPath, 'utf8')
+  const { backendApiLogPath } = context.cloudEnvironment
+  const offset = (await readFile(backendApiLogPath, 'utf8')).length
   await context.control.command('click', ideSelector)
   await waitForCondition(
     async () => {
-      const backendLog = await readFile(context.cloudEnvironment.backendLogPath, 'utf8')
-      return (
-        backendLog.length > backendLogBefore.length &&
-        backendLog.includes(`/api/devices/${CLOUD_DEVICE_ID}/code-server`)
-      )
+      const log = await readFile(backendApiLogPath, 'utf8')
+      return log
+        .slice(offset)
+        .includes(`[API] POST /api/devices/${CLOUD_DEVICE_ID}/code-server 200 `)
     },
     WORKBENCH_READY_TIMEOUT_MS,
-    'The IDE action did not reach the real cloud code-server endpoint'
+    'The IDE action did not open a real cloud code-server session'
   )
   assert.equal(
     Number(

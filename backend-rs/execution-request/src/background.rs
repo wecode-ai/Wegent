@@ -20,6 +20,13 @@ pub(super) async fn build(
     let leader_id = configs.first().and_then(|bot| bot["id"].as_i64());
     for member in additional_members(&request.collaboration_model, &input.team.json.0) {
         let reference = &member["botRef"];
+        // Reuse the already resolved leader without reading its Kind again.
+        if leader_id == Some(input.bot.id)
+            && reference["name"].as_str() == Some(input.bot.name.as_str())
+            && reference["namespace"].as_str().unwrap_or("default") == input.bot.namespace
+        {
+            continue;
+        }
         let Some(bot) = resolution::resolve_bot(
             state.mysql,
             input.team.user_id,

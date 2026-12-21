@@ -21,7 +21,6 @@ def isolated_lifespan(monkeypatch: pytest.MonkeyPatch):
         "app.main.require_internal_service_token_configured",
         "app.main._load_system_initialization_state",
         "app.main.SessionLocal",
-        "app.main.start_background_jobs",
         "app.services.builtin_plugin_service.builtin_plugin_service.validate_required_plugins",
         "app.services.task_run_metric_hooks.task_run_metric_hooks.register",
         "app.services.task_run_metric_hooks.task_run_metric_hooks.unregister",
@@ -40,7 +39,6 @@ def isolated_lifespan(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(target, MagicMock())
 
     for target in (
-        "app.main.stop_background_jobs",
         "chat_shell.tools.get_pending_request_registry",
         "chat_shell.tools.shutdown_pending_request_registry",
         "app.services.device_monitor.stop_device_monitor_async",

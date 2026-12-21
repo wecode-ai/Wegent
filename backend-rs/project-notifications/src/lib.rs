@@ -67,7 +67,16 @@ fn channels(preferences: &Value, kind: &str) -> Channels {
 pub use wegent_project_coordination::project_store::new_uuid as uuid;
 
 /// Creation participation is a transient IM notice for the authenticated actor.
-pub fn issue_created(user: i64, preferences: &str, mut payload: Value) -> Option<Pending> {
+pub fn issue_created(user: i64, preferences: &str, payload: Value) -> Option<Pending> {
+    issue_created_with_id(user, preferences, payload, uuid())
+}
+
+pub fn issue_created_with_id(
+    user: i64,
+    preferences: &str,
+    mut payload: Value,
+    id: String,
+) -> Option<Pending> {
     let preferences = serde_json::from_str(preferences).unwrap_or(Value::Null);
     let kind = "issue_participation";
     let channels = channels(&preferences, kind);
@@ -86,7 +95,7 @@ pub fn issue_created(user: i64, preferences: &str, mut payload: Value) -> Option
         .retain(|_, value| !value.is_null() && value != "");
     Some(Pending {
         notification: json!({
-            "id": uuid(),
+            "id": id,
             "user_id": user,
             "kind": kind,
             "title": "事项已创建",
@@ -154,6 +163,10 @@ pub async fn create_with_preferences_on(
 }
 
 impl Pending {
+    pub fn set_destination(&mut self, destination: String) {
+        self.notification["url"] = Value::String(destination);
+    }
+
     pub fn id(&self) -> &str {
         self.notification["id"].as_str().expect("notification id")
     }
@@ -174,6 +187,18 @@ pub fn prepare(
     payload: Value,
     preferences: Option<&str>,
 ) -> Pending {
+    prepare_with_id(uuid(), user, kind, title, body, payload, preferences)
+}
+
+pub fn prepare_with_id(
+    id: String,
+    user: i64,
+    kind: &str,
+    title: &str,
+    body: &str,
+    payload: Value,
+    preferences: Option<&str>,
+) -> Pending {
     let preferences = preferences
         .and_then(|value| serde_json::from_str::<Value>(value).ok())
         .unwrap_or(json!({}));
@@ -187,7 +212,6 @@ pub fn prepare(
     } else {
         channels(&preferences, kind)
     };
-    let id = uuid();
     let project = payload["projectId"].as_str().unwrap_or("");
     let issue = payload["itemId"].as_str().unwrap_or("");
     let encode = url_encode_path;

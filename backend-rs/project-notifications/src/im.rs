@@ -6,7 +6,7 @@
 use super::{IssueImRecipient, IssueImRecipientResolver};
 use anyhow::{Context, Result, bail};
 use brz_mysql::{FromMysqlRow, MysqlService};
-use brz_redis::{Redis, RedisBytes};
+use brz_redis::{Redis, RedisBytes, SetOptions};
 use serde_json::{Value, json};
 use wegent_channel_streaming::messager_config::{
     active_channel_spec, config_value, decrypt_channel_config, messager_enabled,
@@ -83,10 +83,29 @@ pub(super) async fn send_private_on(
     Ok(())
 }
 
+fn legacy_mode(session: &Value) -> Option<&'static str> {
+    match session["mode"].as_str()? {
+        "chat" => Some("chat"),
+        "task" | "stand_in" => Some("stand_in"),
+        _ => None,
+    }
+}
+
+#[test]
+fn legacy_modes_preserve_chat_and_upgrade_task() {
+    assert_eq!(legacy_mode(&json!({"mode":"chat"})), Some("chat"));
+    for mode in ["task", "stand_in"] {
+        assert_eq!(legacy_mode(&json!({"mode":mode})), Some("stand_in"));
+    }
+    assert_eq!(legacy_mode(&json!({"mode":"unknown"})), None);
+    assert_eq!(legacy_mode(&json!({})), None);
+}
+
 async fn private_sessions(redis: &brz_redis::RedisService, user: i64) -> Result<Vec<Value>> {
     let key = format!("channel:user_private_sessions:{user}");
     let sessions: Vec<String> = redis.zrevrange(key.as_str(), 0, -1).await?;
     let mut candidates = Vec::new();
+    let mut stale = Vec::new();
     for session_key in sessions {
         let session = redis
             .get::<_, RedisBytes>(format!("channel:private_session:{session_key}"))
@@ -95,13 +114,42 @@ async fn private_sessions(redis: &brz_redis::RedisService, user: i64) -> Result<
             .and_then(|bytes| serde_json::from_slice::<Value>(bytes.as_ref()).ok())
             .filter(|session| session.is_object());
         let Some(session) = session else {
-            let _ = redis.zrem(key.as_str(), [session_key.as_str()]).await;
+            stale.push(session_key);
             continue;
         };
-        if session["user_id"].as_i64() != Some(user) {
+        let (Some(owner), Some(id)) =
+            (session["user_id"].as_i64(), session["session_key"].as_str())
+        else {
+            stale.push(session_key);
+            continue;
+        };
+        // An explicit choice stored separately takes precedence over legacy data.
+        if let Some(mode) = legacy_mode(&session) {
+            let mode_key = format!("channel:private_session_mode:{owner}:{id}");
+            let _ = redis
+                .set_with(
+                    mode_key.as_str(),
+                    serde_json::to_string(mode)?,
+                    SetOptions::default().if_absent(),
+                )
+                .await;
+            let stored = redis
+                .get::<_, RedisBytes>(mode_key.as_str())
+                .await?
+                .context("Could not migrate private IM mode")?;
+            anyhow::ensure!(
+                !serde_json::from_slice::<Value>(stored.as_ref())?.is_null(),
+                "Missing private IM mode"
+            );
+        }
+        if owner != user {
+            stale.push(session_key);
             continue;
         }
         candidates.push(session);
+    }
+    if !stale.is_empty() {
+        redis.zrem(key.as_str(), stale).await?;
     }
     Ok(candidates)
 }
@@ -352,7 +400,8 @@ async fn dingtalk(
             facts,
             links,
         );
-        let card = json!({"outTrackId":super::uuid(),"cardTemplateId":template,"openSpaceId":format!("dtv1.card//IM_ROBOT.{recipient}"),"cardData":{"cardParamMap":params},"imRobotOpenSpaceModel":{"supportForward":true,"lastMessageI18n":{"ZH_CN":headline}},"imRobotOpenDeliverModel":{"spaceType":"IM_ROBOT"}});
+        let track_id = super::uuid();
+        let card = json!({"outTrackId":track_id,"cardTemplateId":template,"openSpaceId":format!("dtv1.card//IM_ROBOT.{recipient}"),"cardData":{"cardParamMap":params},"imRobotOpenSpaceModel":{"supportForward":true,"lastMessageI18n":{"ZH_CN":headline}},"imRobotOpenDeliverModel":{"spaceType":"IM_ROBOT"}});
         match http_json(
             client,
             &format!("{api}/v1.0/card/instances/createAndDeliver"),

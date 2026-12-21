@@ -64,7 +64,7 @@ fn filter(config: &Value, key: &str, value: &Value) -> bool {
         .is_none_or(|values| values.is_empty() || values.contains(value))
 }
 
-fn entered_processing(project: &Value, previous: &str, current: &str) -> bool {
+pub fn entered_processing(project: &Value, previous: &str, current: &str) -> bool {
     let board = &project["board_config"];
     let statuses: Vec<_> = match board["statuses"].as_array() {
         Some(values) => values.iter().filter_map(|v| v["id"].as_str()).collect(),

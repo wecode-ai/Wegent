@@ -54,8 +54,13 @@ struct TaskRow {
 
 fn decode_task_row(row: &brz_mysql::MysqlRow) -> brz_mysql::MysqlResult<TaskRow> {
     Ok(TaskRow {
-        user_id: row.get_required("user_id")?,
-        json: row.get_required::<brz_mysql::Json<Value>>("json")?.0,
+        user_id: row
+            .get_at(wegent_task_store::task_store::task_column_index("user_id").unwrap())?,
+        json: row
+            .get_at::<Json<Value>>(
+                wegent_task_store::task_store::task_column_index("json").unwrap(),
+            )?
+            .0,
     })
 }
 
@@ -70,10 +75,30 @@ fn decode_subtask_executor(
     row: &brz_mysql::MysqlRow,
 ) -> brz_mysql::MysqlResult<SubtaskExecutorRow> {
     Ok(SubtaskExecutorRow {
-        executor_namespace: row.get("executor_namespace")?,
-        executor_name: row.get("executor_name")?,
-        executor_deleted_at: row.get::<i8>("executor_deleted_at")?.unwrap_or(0),
+        executor_namespace: subtask_column(row, "executor_namespace")?,
+        executor_name: subtask_column(row, "executor_name")?,
+        executor_deleted_at: subtask_column::<Option<i8>>(row, "executor_deleted_at")?.unwrap_or(0),
     })
+}
+
+/// `task_kinds_service.delete_all_archived_tasks`: list every archived task
+/// owned by the caller, then delete each one through the shared delete path.
+/// The source does not catch a failure, so the first error aborts the request.
+pub async fn delete_archived_tasks(
+    state: &TaskMutationsState,
+    user_id: i64,
+    client_origin: &str,
+) -> Result<i64, FastApiError> {
+    let task_ids = state
+        .views
+        .task_store
+        .list_archived_task_ids(user_id, client_origin)
+        .await
+        .map_err(|error| internal(&error))?;
+    for task_id in &task_ids {
+        delete_task(state, user_id, *task_id, Some(client_origin)).await?;
+    }
+    Ok(task_ids.len() as i64)
 }
 
 /// `task_kinds_service.delete_task` at the route's boundaries. The
@@ -106,36 +131,32 @@ pub async fn delete_task(
         return handle_member_leave(state, task_id, user_id, origin).await;
     }
 
-    cleanup_executor_runtime(state, task_id, user_id, task.user_id).await?;
+    let device_ids = cleanup_executor_runtime(state, task_id, task.user_id).await?;
 
-    let updated_at = task_update_timestamp();
-    let deleted = state
-        .views
-        .task_store
-        .mark_task_subtasks_deleted(task_id, task.user_id, &updated_at)
-        .await
-        .map_err(|error| internal(&error))?;
-    // `queue_bulk_subtask_status_metrics` queued the FAILED ASSISTANT events
-    // inside the session; `_after_commit` publishes them after the commit.
-    let metric_events = queued_metric_events(&deleted);
-
-    let payload = mark_task_deleted_payload(&task.json);
-    state
-        .views
-        .task_store
-        .soft_delete_task(task_id, task.user_id, &payload, &updated_at)
-        .await
-        .map_err(|error| internal(&error))?;
-
-    // `db.commit()`: one commit at the end of `delete_task`.
-    state
-        .views
-        .mysql
-        .execute("COMMIT", ())
-        .await
-        .map_err(|error| internal(&error))?;
-    publish_queued_metrics(state, &metric_events).await;
+    let deletion = wegent_task_store::task_store_delete::delete_owned_task(
+        &state.views.mysql,
+        state.views.task_store.as_ref(),
+        task_id,
+        task.user_id,
+        |now| mark_task_deleted_payload(&task.json, now),
+    );
+    // Python schedules device notifications on the event loop while the
+    // request worker deletes the task. Keep both futures in this request.
+    let (deleted, ()) = tokio::join!(
+        deletion,
+        close_device_sessions(state, task_id, user_id, &device_ids)
+    );
+    let deleted = deleted.map_err(|error| internal(&error))?;
+    publish_delete_metrics(state, &deleted).await;
     Ok(())
+}
+
+pub(super) async fn publish_delete_metrics(
+    state: &TaskMutationsState,
+    deleted: &wegent_task_store::task_store::DeletedSubtasks,
+) {
+    let metric_events = queued_metric_events(deleted);
+    publish_queued_metrics(state, &metric_events).await;
 }
 
 /// `queue_bulk_subtask_status_metrics` (`task_run_metric_hooks.py:199-224`):
@@ -331,15 +352,16 @@ pub(super) fn collect_cleanup_targets(
 async fn cleanup_executor_runtime(
     state: &TaskMutationsState,
     task_id: i64,
-    requesting_user_id: i64,
     owner_user_id: i64,
-) -> Result<(), FastApiError> {
-    let rows = state
-        .views
-        .task_store
-        .list_subtasks_by_task_unfiltered(task_id, Some(owner_user_id))
-        .await
-        .map_err(|error| internal(&error))?;
+) -> Result<Vec<String>, FastApiError> {
+    let rows = wegent_task_store::task_store_delete::cleanup_rows(
+        &state.views.mysql,
+        state.views.task_store.as_ref(),
+        task_id,
+        owner_user_id,
+    )
+    .await
+    .map_err(|error| internal(&error))?;
 
     let mut decoded = Vec::with_capacity(rows.len());
     for row in &rows {
@@ -385,8 +407,17 @@ async fn cleanup_executor_runtime(
         }
     }
 
+    Ok(device_ids)
+}
+
+async fn close_device_sessions(
+    state: &TaskMutationsState,
+    task_id: i64,
+    requesting_user_id: i64,
+    device_ids: &[String],
+) {
     if let Some(redis) = state.views.redis.as_ref() {
-        for device_id in &device_ids {
+        for device_id in device_ids {
             if let Err(error) =
                 socketio::publish_close_session(redis, requesting_user_id, device_id, task_id).await
             {
@@ -394,13 +425,15 @@ async fn cleanup_executor_runtime(
             }
         }
     }
-    Ok(())
 }
 
 /// `mark_task_deleted_payload` (`app/services/task_status.py`): deep copy the
 /// task JSON, set `status.status = "DELETE"` and
 /// `status.updatedAt = datetime.now().isoformat()`.
-pub(super) fn mark_task_deleted_payload(task_json: &Value) -> String {
+pub(super) fn mark_task_deleted_payload(
+    task_json: &Value,
+    now: chrono::DateTime<chrono::Local>,
+) -> String {
     let mut payload = task_json.clone();
     if !payload.is_object() {
         payload = Value::Object(Default::default());
@@ -412,17 +445,19 @@ pub(super) fn mark_task_deleted_payload(task_json: &Value) -> String {
     }
     if let Some(status) = payload.get_mut("status").and_then(Value::as_object_mut) {
         status.insert("status".to_owned(), Value::String("DELETE".to_owned()));
-        status.insert("updatedAt".to_owned(), Value::String(now_isoformat()));
+        status.insert(
+            "updatedAt".to_owned(),
+            Value::String(
+                now.format(if now.timestamp_subsec_micros() == 0 {
+                    "%Y-%m-%dT%H:%M:%S"
+                } else {
+                    "%Y-%m-%dT%H:%M:%S%.6f"
+                })
+                .to_string(),
+            ),
+        );
     }
     python_json_value(&payload)
-}
-
-/// `datetime.now().isoformat()` (naive local time, microsecond precision).
-fn now_isoformat() -> String {
-    chrono::Local::now()
-        .naive_local()
-        .format("%Y-%m-%dT%H:%M:%S%.6f")
-        .to_string()
 }
 
 fn not_found() -> FastApiError {

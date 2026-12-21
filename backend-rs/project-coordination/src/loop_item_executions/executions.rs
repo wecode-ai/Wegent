@@ -176,7 +176,7 @@ fn queue_statement(project_id: i64, filters: &QueueFilters) -> String {
 /// full entity projection (`EXECUTION_COLUMNS`); only the response fields and
 /// the runtime intent are decoded.
 #[derive(Debug, FromMysqlRow)]
-pub(super) struct ExecutionRow {
+pub struct ExecutionRow {
     #[mysql(rename = "loop_item_executions_id")]
     id: i64,
     #[mysql(rename = "loop_item_executions_loop_item_id")]
@@ -292,6 +292,10 @@ impl From<ExecutionRow> for crate::project_execution::Execution {
 }
 
 impl ExecutionRow {
+    pub fn lease_expires_at(&self) -> Option<NaiveDateTime> {
+        self.lease_expires_at
+    }
+
     pub(super) fn get_statement(id: i64) -> String {
         annotation::execution_get_statement(id)
     }

@@ -9,7 +9,7 @@
 //! bound. The same reason already split [`crate::task_store_public_share`] and
 //! [`crate::task_store_project_count`].
 use async_trait::async_trait;
-use brz_mysql::{MysqlResult, MysqlRow};
+use brz_mysql::{MysqlResult, MysqlRow, MysqlService};
 use chrono::NaiveDateTime;
 
 use crate::task_store_edit::MessageEditTables;
@@ -46,12 +46,18 @@ impl DeletedSubtasks {
 #[async_trait]
 pub trait TaskStore:
     crate::task_store_create::TaskStoreCreate
+    + crate::task_store_archive::TaskStoreArchive
     + crate::task_store_project_count::TaskStoreProjectCount
     + crate::task_store_project_summaries::TaskStoreProjectSummaries
     + crate::task_store_public_share::TaskStorePublicShare
     + crate::task_store_maintenance::TaskStoreMaintenance
     + crate::task_store_background::TaskStoreBackground
 {
+    /// Apply this store's table routing to an independently opened MySQL pool.
+    fn with_task_routing(&self, mysql: MysqlService) -> MysqlService {
+        mysql
+    }
+
     /// `task_store.list_by_ids` for the running task ids reported by one
     /// device: `user_id` owns the tasks, `task_ids` are the reported ids. An
     /// empty `task_ids` issues no statement.
@@ -206,6 +212,25 @@ pub trait TaskStore:
         namespace: &str,
     ) -> MysqlResult<Option<MysqlRow>>;
 
+    /// Full task projections for mutations. Shards may label columns by physical table.
+    async fn owned_task_for_edit(
+        &self,
+        task_id: i64,
+        user_id: i64,
+        origin: Option<&str>,
+    ) -> MysqlResult<Option<MysqlRow>> {
+        self.get_owned_active_task(task_id, user_id, origin).await
+    }
+
+    async fn workspace_for_edit(
+        &self,
+        user_id: i64,
+        name: &str,
+        namespace: &str,
+    ) -> MysqlResult<Option<MysqlRow>> {
+        self.get_workspace_by_ref(user_id, name, namespace).await
+    }
+
     /// `SubtaskStore.list_by_task_for_user_ordered`: the task's subtasks that
     /// belong to one user, ordered by `message_id`.
     async fn list_subtasks_for_user(
@@ -354,6 +379,16 @@ pub trait TaskStore:
     /// (`db.query(Subtask)`), positioned as [`subtask_by_id_statement`]
     /// projects it.
     async fn get_subtask(&self, subtask_id: i64) -> MysqlResult<Option<MysqlRow>>;
+
+    /// Read one history turn with its deployment's owner guard.
+    async fn history_subtask(
+        &self,
+        mysql: &brz_mysql::MysqlService,
+        subtask_id: i64,
+        owner: i64,
+    ) -> MysqlResult<Option<MysqlRow>> {
+        crate::task_store_history::base_history_subtask(mysql, subtask_id, owner).await
+    }
 
     /// Preserve the subtask result and mark it complete for the system MCP tool.
     async fn mark_subtask_silent_exit(
@@ -734,6 +769,17 @@ pub trait TaskStore:
 
     /// This deployment's physical `tasks` / `subtasks` table templates.
     fn table_templates(&self) -> TableTemplates;
+
+    /// Whether subscription sessions require a separate owner probe on the
+    /// routed task table. Base tables check ownership in the listing itself.
+    fn subscription_owner_probe(&self, _task_id: i64) -> bool {
+        false
+    }
+
+    /// Optional transaction-local table selection for indirectly routed ids.
+    fn task_lookup(&self, _id: i64) -> Option<crate::task_store_edit::TaskLookup> {
+        None
+    }
 
     /// The physical `subtasks` tables a query without a shard key must read.
     ///
