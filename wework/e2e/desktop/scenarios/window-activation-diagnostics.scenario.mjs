@@ -13,6 +13,9 @@ const PREFERENCE_WRITE_TIMEOUT_MS = 15_000
 // always-focusable workspace tab button instead. The shortcut listener lives
 // on the window, so any focused element dispatches it.
 const KEYBOARD_TARGET = '[data-testid="workspace-tab-select-fixed-task"]'
+// The menu dialog traps focus on its command items; Escape must be pressed on
+// the focused item itself, not on an element the trap will reclaim focus from.
+const MENU_KEYBOARD_TARGET = '[data-command-id]'
 
 function preferencesPath(electronUserDataDirectory) {
   return join(electronUserDataDirectory, 'app-preferences.json')
@@ -81,23 +84,23 @@ async function waitForActivationRecord(electronUserDataDirectory, before, timeou
 }
 
 // Late flushes of pre-restart records must not leak into the post-restart
-// slice; snapshot only once the log content has stabilized.
-async function waitForStableMainLog(electronUserDataDirectory, timeoutMs) {
-  let previous = await readMainLog(electronUserDataDirectory)
+// slice; snapshot once the attribution records stop arriving.
+async function waitForStableActivationRecords(electronUserDataDirectory, timeoutMs) {
+  const countRecords = log => (log.match(/\[window-activation\]/g) ?? []).length
+  let previous = countRecords(await readMainLog(electronUserDataDirectory))
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 500))
-    const current = await readMainLog(electronUserDataDirectory)
-    if (current === previous) return current
+    const current = countRecords(await readMainLog(electronUserDataDirectory))
+    if (current === previous) return
     previous = current
   }
-  return previous
 }
 
 async function readToggleLabel(control, timeoutMs) {
   await openDeveloperCommandMenu(control, timeoutMs)
   const label = await control.command('getText', TOGGLE_TESTID)
-  await control.command('nativePress', KEYBOARD_TARGET, { key: 'Escape' })
+  await control.command('nativePress', MENU_KEYBOARD_TARGET, { key: 'Escape' })
   return label
 }
 
@@ -150,10 +153,8 @@ export function createDesktopScenario(options) {
       await waitForPreference(electronUserDataDirectory, false, timeoutMs)
 
       // Disabled means zero cost: a restart writes no new attribution records.
-      const logBeforeSecondRestart = await waitForStableMainLog(
-        electronUserDataDirectory,
-        PREFERENCE_WRITE_TIMEOUT_MS
-      )
+      await waitForStableActivationRecords(electronUserDataDirectory, PREFERENCE_WRITE_TIMEOUT_MS)
+      const logBeforeSecondRestart = await readMainLog(electronUserDataDirectory)
       await restartDesktopApp({})
       await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
         timeoutMs: workbenchReadyTimeoutMs,
