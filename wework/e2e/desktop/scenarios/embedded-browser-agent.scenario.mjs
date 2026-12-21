@@ -10,6 +10,11 @@ import {
   readEditorFixtureState,
   verifyBrowserFullControl,
 } from '../modules/browser-full-control.mjs'
+import {
+  isPanelSlideFrame,
+  settledPanelWidth,
+  writePanelMotionEvidence,
+} from '../modules/conversation-shortcuts.mjs'
 import { createSetupRenderingEvidence } from '../modules/setup-rendering-evidence.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
@@ -558,7 +563,7 @@ async function waitForControlValue(control, selector, expected, timeoutMs, messa
   throw new Error(message)
 }
 
-async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
+async function verifyRetainedBrowserPanelToggle(control, fixtureUrl, resultDir) {
   const shell = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="right-workspace-panel-shell"]`
   const key = process.platform === 'darwin' ? 'Meta+Shift+B' : 'Control+Shift+B'
   const timeoutMs = 5_000
@@ -586,6 +591,7 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
       value: String(4 * timeoutMs),
     })
     let sample
+    let settledOpenWidth
     try {
       await focusGuest()
       await control.command('pressWindowKey', 'body', { key, value: label })
@@ -594,9 +600,10 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
       await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key })
       await control.command('waitFor', `${shell}[aria-hidden="false"]`, { timeoutMs })
       await control.command('waitFor', host, { visible: true, timeoutMs })
-      await control.command('waitFor', `${shell}[data-panel-settled="true"]`, { timeoutMs })
+      settledOpenWidth = await settledPanelWidth(control, shell, timeoutMs)
     } finally {
       sample = JSON.parse(await control.command('stopElementMetricsSampling', 'body'))
+      await writePanelMotionEvidence(resultDir, sample, 'embedded-browser-panel-motion.json')
     }
     assert.equal(sample.expired, false, 'Browser motion sampling expired')
     let closingMotion = false
@@ -626,14 +633,7 @@ async function verifyRetainedBrowserPanelToggle(control, fixtureUrl) {
         Math.abs(guest.width - initialHost.width) <= 1,
         'The native browser must keep its viewport width'
       )
-      const slideAnimations = hostMotion?.animations.length
-        ? hostMotion.animations
-        : panel.animations
-      if (
-        panel.width > 1 &&
-        panel.width < track.width - 1 &&
-        slideAnimations.some(animation => animation.state === 'running')
-      ) {
+      if (isPanelSlideFrame(panel, hostMotion, settledOpenWidth)) {
         assert.ok(
           Math.abs(native.left - panel.left) <= 2,
           'The native browser and panel must slide together'
@@ -2044,7 +2044,7 @@ export function createDesktopScenario({
         timeoutMs: 5_000,
       })
       assert.equal(readyWait.ok, true, `Bridge fixture wait failed: ${JSON.stringify(readyWait)}`)
-      await verifyRetainedBrowserPanelToggle(control, fixtureUrl)
+      await verifyRetainedBrowserPanelToggle(control, fixtureUrl, resultDir)
       const browserTaskTabTestId = await control.command(
         'getAttribute',
         '[data-tab-kind="task"][aria-selected="true"]',

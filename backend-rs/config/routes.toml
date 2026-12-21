@@ -1,3 +1,8 @@
+# Native diagnostics shared by both Rust entrypoints.
+[[routes]]
+methods = ["GET"]
+path = "/metrics"
+
 # Requests matching an active rule are handled by Rust; all other requests
 # are forwarded to the Python backend. Knowledge APIs stay Python-owned;
 # their Rust handlers remain registered without active cutover rules.
