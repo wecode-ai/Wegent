@@ -36,6 +36,7 @@ class ProjectTaskResponse(BaseModel):
     task_id: int = Field(..., description="Task ID")
     task_title: str = Field(..., description="Task title")
     task_status: str = Field(..., description="Task status")
+    pending_cleanup: bool = Field(default=False, exclude_if=lambda pending: not pending)
     device_id: Optional[str] = Field(None, description="Device ID used for execution")
     execution_workspace_source: Optional[str] = Field(
         None, description="Task execution workspace source"
@@ -77,6 +78,10 @@ class ProjectTaskDeletionScope(BaseModel):
 class ProjectTaskDeletionCount(BaseModel):
     count: int
     has_pending_cleanup: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
+class ProjectTaskDeletionStatus(BaseModel):
+    deleted_task_ids: list[str]
 
 
 class ProjectExecutionConfig(BaseModel):

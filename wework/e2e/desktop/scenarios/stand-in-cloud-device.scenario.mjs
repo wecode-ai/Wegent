@@ -445,6 +445,9 @@ export function createDesktopScenario({
 
   async function observeDevice(control, device, status, client = 'primary') {
     await control.command('navigate', 'body', { value: '/cloud-work' })
+    if (status === '离线') {
+      await control.command('clickWhenEnabled', testId('cloud-work-filter-offline'))
+    }
     const selector = `${testId(`connection-device-${device}`)} [data-testid="connection-device-status"]`
     try {
       await control.command('waitFor', selector, {

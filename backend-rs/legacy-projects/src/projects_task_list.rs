@@ -308,6 +308,9 @@ pub(crate) enum ProjectTasksResponse {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         has_more_tasks: bool,
     },
+    Status {
+        deleted_task_ids: Vec<String>,
+    },
 }
 
 /// Readable projects support listing. Deletion previews are owner-only.
@@ -323,12 +326,13 @@ pub(crate) async fn list_project_tasks(
     title: Option<String>,
     include_total: Option<String>,
     deletion_scope: Option<String>,
+    task_id: Vec<String>,
     client_origin: Option<String>,
 ) -> Result<ProjectTasksResponse, FastApiError> {
     // FastAPI validates the path/query parameters before the endpoint body.
     let params =
         ListProjectTasksParams::parse(page, limit, cursor, title, include_total, client_origin)?;
-    if let Some(scope) = DeletionScope::parse(deletion_scope.as_deref())? {
+    if let Some(scope) = DeletionScope::parse(deletion_scope.as_deref(), task_id)? {
         if scope == DeletionScope::Ids && params.cursor.is_some() {
             return Err(FastApiError::detail(
                 StatusCode::GONE,

@@ -263,6 +263,12 @@ class LoopItemActiveAssignment(LoopNode):
     __mapper_args__ = {"polymorphic_identity": "assignment_index"}
 
 
+class FeedbackReceiptIndex(LoopNode):
+    """Reporter-scoped lookup for a committed local or external feedback Issue."""
+
+    __mapper_args__ = {"polymorphic_identity": "feedback_receipt"}
+
+
 class LoopItemChangeRequestIndex(LoopNode):
     """Exact project PR lookup. The parent is the authoritative task binding."""
 

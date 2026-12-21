@@ -1,21 +1,28 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { FlatList, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native'
 import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
 import {
+  WorkspaceDiffReads,
   loadMobileWorkspaceChanges,
   WorkspaceNotGitRepositoryError,
 } from '@/services/mobileWorkspaceGit'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type {
-  MobileWorkspaceChangedFile,
+  WorkspaceChangeSummary,
   MobileWorkspaceChanges,
   WorkspaceGitSelection,
 } from '@/types/workspaceGit'
 import type { FileLocation } from './FileBrowserModal'
 import { FileBrowserHeader, FileErrorState, FileSegments } from './FileBrowserChrome'
 
+const statusLabels = {
+  added: '新增',
+  deleted: '删除',
+  modified: '修改',
+  renamed: '重命名',
+} as const
 const modeLabels = {
   branch: '分支',
   unstaged: '未暂存',
@@ -28,8 +35,6 @@ const emptyLabels = {
   staged: '没有已暂存的更改',
   commit: '没有提交更改',
 } as const
-// Bound native text layout across the whole review. Full diffs remain available on demand.
-const INLINE_REVIEW_LINE_BUDGET = 400
 const INLINE_FILE_LINE_BUDGET = 120
 
 export function FileChangesView({
@@ -53,10 +58,17 @@ export function FileChangesView({
   const [result, setResult] = useState<{ scope: string; value: MobileWorkspaceChanges } | null>(
     null
   )
+  const [branchName, setBranchName] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
   const [revision, setRevision] = useState(0)
-  const scope = JSON.stringify([target.deviceId, target.path, selection.mode])
+  const scope = JSON.stringify([
+    target.deviceId,
+    target.taskId,
+    target.path,
+    selection.mode,
+    revision,
+  ])
   const changes = result?.scope === scope ? result.value : null
   const notGitRepository = error instanceof WorkspaceNotGitRepositoryError
   useEffect(() => {
@@ -64,6 +76,19 @@ export function FileChangesView({
     setLoading(true)
     setError(null)
     setResult(null)
+    setBranchName('')
+    if (selection.mode === 'branch') {
+      void api
+        .getWorkspaceGitBranch(target.deviceId, target.path, controller.signal, target.taskId)
+        .then(
+          name => {
+            if (!controller.signal.aborted) setBranchName(name)
+          },
+          () => {
+            /* Detached HEAD has no branch label. */
+          }
+        )
+    }
     void loadMobileWorkspaceChanges(api, target, selection, controller.signal)
       .then(
         value => {
@@ -79,13 +104,24 @@ export function FileChangesView({
       })
     return () => controller.abort()
   }, [api, target, selection, scope, revision])
-  const deferInline = Boolean(
-    changes &&
-    changes.files.reduce((total, file) => total + file.lines.length, 0) > INLINE_REVIEW_LINE_BUDGET
-  )
   const refresh = () => setRevision(value => value + 1)
-  const openFile = (file: MobileWorkspaceChangedFile) =>
-    onNavigate({ kind: 'file', request: { kind: 'git-diff', target, selection, path: file.path } })
+  const [, updateStats] = useState(0)
+  const reads = useMemo(
+    () => new WorkspaceDiffReads(api, () => updateStats(n => n + 1)),
+    [api, changes]
+  )
+  useEffect(() => () => reads.dispose(), [reads])
+  const openFile = (file: WorkspaceChangeSummary) => {
+    const request = {
+      kind: 'git-diff' as const,
+      target,
+      selection,
+      path: file.path,
+      oldPath: file.oldPath,
+    }
+    reads.transfer(file.path, request)
+    onNavigate({ kind: 'file', request })
+  }
   return (
     <View style={styles.screen}>
       <FileBrowserHeader
@@ -98,7 +134,11 @@ export function FileChangesView({
               {modeLabels[selection.mode]}
             </Text>
             {changes && changes.fileCount ? (
-              <DiffCounts additions={changes.additions} deletions={changes.deletions} />
+              <DiffCounts
+                pending={changes.pendingFiles > reads.additions.size}
+                additions={changes.additions + reads.extra}
+                deletions={changes.deletions}
+              />
             ) : null}
           </View>
         }
@@ -160,10 +200,16 @@ export function FileChangesView({
           style={styles.screen}
           contentContainerStyle={styles.cards}
           data={changes.files}
+          extraData={reads.additions.size}
           keyExtractor={file => file.path}
           testID="files-changes-list"
           renderItem={({ item }) => (
-            <ChangedFileCard file={item} deferInline={deferInline} onOpen={() => openFile(item)} />
+            <ChangedFileCard
+              file={item}
+              reads={reads}
+              changes={changes}
+              onOpen={() => openFile(item)}
+            />
           )}
         />
       ) : !loading && !error && changes ? (
@@ -183,7 +229,7 @@ export function FileChangesView({
       ) : (
         <View style={styles.screen} />
       )}
-      {selection.mode === 'branch' && changes?.branchName ? (
+      {selection.mode === 'branch' && changes && branchName ? (
         <View
           style={[styles.comparison, { borderTopColor: theme.colors.outlineVariant }]}
           testID="files-changes-comparison"
@@ -193,7 +239,7 @@ export function FileChangesView({
             numberOfLines={1}
             style={[styles.branch, { color: theme.colors.onSurfaceVariant }]}
           >
-            {changes.branchName}
+            {branchName}
           </Text>
           <Ionicons name="arrow-forward" size={24} color={theme.colors.onSurfaceVariant} />
           <Text variant="bodyLarge" style={{ color: theme.colors.onSurfaceVariant }}>
@@ -205,12 +251,20 @@ export function FileChangesView({
   )
 }
 
-function DiffCounts({ additions, deletions }: { additions: number; deletions: number }) {
+function DiffCounts({
+  additions,
+  deletions,
+  pending,
+}: {
+  additions: number
+  deletions: number
+  pending?: boolean
+}) {
   const theme = useTheme()
   return (
     <View style={styles.counts}>
       <Text variant="bodySmall" style={{ color: theme.dark ? '#74c878' : '#3f923b' }}>
-        +{additions}
+        {pending ? (additions ? '+' + additions + '…' : '+…') : '+' + additions}
       </Text>
       <Text variant="bodySmall" style={{ color: theme.dark ? '#f07885' : '#d34c5b' }}>
         −{deletions}
@@ -221,57 +275,110 @@ function DiffCounts({ additions, deletions }: { additions: number; deletions: nu
 
 function ChangedFileCard({
   file,
-  deferInline,
+  reads,
+  changes,
   onOpen,
 }: {
-  file: MobileWorkspaceChangedFile
-  deferInline: boolean
+  file: WorkspaceChangeSummary
+  reads: WorkspaceDiffReads
+  changes: MobileWorkspaceChanges
   onOpen: () => void
 }) {
   const theme = useTheme()
   const parts = file.path.split('/')
   const name = parts.pop()
   const directory = parts.join('/')
-  const hunkStart = file.lines.findIndex(line => line.startsWith('@@'))
-  const binary = file.lines.some(
-    line => line.startsWith('Binary files ') || line === 'GIT binary patch'
-  )
-  const deferred = deferInline || file.lines.length > INLINE_FILE_LINE_BUDGET
+  const [expanded, setExpanded] = useState(false)
+  const [patch, setPatch] = useState<string>()
+  const [error, setError] = useState<Error>()
+  const [attempt, retry] = useState(0)
+  useEffect(() => {
+    if (!expanded || patch !== undefined) return
+    let active = true
+    setError(undefined)
+    void reads.load(changes, file).then(
+      value => {
+        if (active) setPatch(value)
+      },
+      cause => {
+        if (active) setError(cause instanceof Error ? cause : new Error(String(cause)))
+      }
+    )
+    return () => {
+      active = false
+    }
+  }, [reads, changes, file, expanded, patch, attempt])
+  const lines = useMemo(() => patch?.split('\n', INLINE_FILE_LINE_BUDGET + 1) ?? [], [patch])
+  const hunkStart = lines.findIndex(line => line.startsWith('@@'))
+  const binary = lines.some(line => line.startsWith('Binary files ') || line === 'GIT binary patch')
+  const deferred = lines.length > INLINE_FILE_LINE_BUDGET || (patch?.length ?? 0) > 64000
   return (
     <View style={styles.card} testID={`files-change-${file.path}`}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`查看 ${file.path} 的更改`}
-        testID={`files-change-open-${file.path}`}
-        onPress={onOpen}
+      <View
         style={[
           styles.cardHeader,
           { backgroundColor: theme.dark ? theme.colors.surfaceVariant : '#e9e9e9' },
         ]}
       >
-        <View style={styles.grow}>
-          <Text variant="bodyMedium" numberOfLines={1} style={styles.fileName}>
-            {name}
-          </Text>
-          {directory ? (
+        <Pressable
+          style={styles.toggle}
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          accessibilityLabel={statusLabels[file.status] + ' ' + file.path}
+          onPress={() => setExpanded(value => !value)}
+          testID={`files-change-toggle-${file.path}`}
+        >
+          <Ionicons
+            name={expanded ? 'chevron-down' : 'chevron-forward'}
+            size={18}
+            color={theme.colors.onSurface}
+          />
+          <View style={styles.grow}>
+            <Text variant="bodyMedium" numberOfLines={1} style={styles.fileName}>
+              {name}
+            </Text>
             <Text
               variant="bodySmall"
               numberOfLines={1}
               style={{ color: theme.colors.onSurfaceVariant }}
             >
-              {directory}
+              {statusLabels[file.status]}
+              {directory ? ' · ' + directory : ''}
             </Text>
-          ) : null}
-        </View>
-        <DiffCounts additions={file.additions} deletions={file.deletions} />
-        <Ionicons name="open-outline" size={22} color={theme.colors.onSurface} />
-      </Pressable>
-      {deferred ? (
+          </View>
+          <DiffCounts
+            pending={file.pendingAdditions && !reads.additions.has(file.path)}
+            additions={reads.additions.get(file.path) ?? file.additions}
+            deletions={file.deletions}
+          />
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`查看 ${file.path} 的更改`}
+          testID={`files-change-open-${file.path}`}
+          onPress={onOpen}
+          style={styles.open}
+        >
+          <Ionicons name="open-outline" size={22} color={theme.colors.onSurface} />
+        </Pressable>
+      </View>
+      {!expanded ? null : error ? (
+        <FileErrorState
+          compact
+          title="暂时无法读取文件差异"
+          message={error.message}
+          testID={`files-change-error-${file.path}`}
+          retryTestID={`files-change-retry-${file.path}`}
+          onRetry={() => retry(value => value + 1)}
+        />
+      ) : patch === undefined ? (
+        <ActivityIndicator style={styles.loading} testID={`files-change-loading-${file.path}`} />
+      ) : deferred ? (
         <Text
           variant="bodySmall"
           style={[styles.deferred, { color: theme.colors.onSurfaceVariant }]}
         >
-          为确保评审保持响应迅速，未以内联方式加载此差异。
+          差异较长，点击右上角图标查看完整内容。
         </Text>
       ) : binary ? (
         <Text
@@ -292,7 +399,7 @@ function ChangedFileCard({
       ) : (
         <ScrollView horizontal testID={`files-change-inline-${file.path}`}>
           <View style={styles.inlineDiff}>
-            {file.lines.slice(hunkStart).map((line, index) => (
+            {lines.slice(hunkStart).map((line, index) => (
               <Text
                 key={index}
                 variant="bodySmall"
@@ -336,13 +443,14 @@ const styles = StyleSheet.create({
   loading: { paddingVertical: 12 },
   cards: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 24 },
   card: { marginBottom: 16, overflow: 'hidden', borderTopLeftRadius: 8, borderTopRightRadius: 8 },
+  toggle: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 48 },
+  open: { height: 48, width: 48, alignItems: 'center', justifyContent: 'center' },
   cardHeader: {
     minHeight: 56,
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 16,
-    paddingVertical: 10,
-    gap: 14,
+    paddingRight: 4,
   },
   fileName: { fontWeight: '600' },
   deferred: { paddingHorizontal: 16, paddingVertical: 16 },

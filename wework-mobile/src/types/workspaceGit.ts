@@ -13,12 +13,15 @@ export interface MobileWorkspaceChangedFile extends DiffFileSection {
   status: 'added' | 'deleted' | 'renamed' | 'modified'
 }
 
+export type WorkspaceChangeSummary = Omit<MobileWorkspaceChangedFile, 'lines'> & {
+  pendingAdditions?: boolean
+}
+
 export interface MobileWorkspaceChanges {
   target: MobileWorkspaceFileTarget
   selection: WorkspaceGitSelection
-  branchName: string
-  diff: string
-  files: MobileWorkspaceChangedFile[]
+  files: WorkspaceChangeSummary[]
+  pendingFiles: number
   fileCount: number
   additions: number
   deletions: number

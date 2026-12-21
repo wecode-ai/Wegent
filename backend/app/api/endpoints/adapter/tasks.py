@@ -311,6 +311,7 @@ def bulk_delete_tasks(
             task_ids=request.task_ids,
             user_id=current_user.id,
             client_origin=client_origin,
+            isolate_cleanup_budget=request.isolate_cleanup_budget,
         )
         return ProjectTaskBulkDeleteResponse(
             message="Project task deletion batch processed",

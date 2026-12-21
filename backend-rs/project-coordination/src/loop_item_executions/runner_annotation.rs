@@ -74,6 +74,17 @@ pub(super) struct QueueAnnotation {
     pub candidates: Vec<KindRow>,
 }
 
+// The API exposes an explicit null for a pool without a pinned environment.
+// Keep the persisted selection unchanged.
+pub(super) fn routing_view(mut selection: Value) -> Value {
+    if let Some(Value::Object(policy)) = selection.pointer_mut("/runner_routing/execution_policy")
+        && policy.get("mode").and_then(Value::as_str) == Some("project_pool")
+    {
+        policy.entry("environment_id").or_insert(Value::Null);
+    }
+    selection
+}
+
 /// Resolve one reloaded queue row's runner annotation.
 ///
 /// `issues` is the loop-item identity map the task-display annotation already
@@ -95,7 +106,7 @@ pub(super) async fn annotate<M: Mysql>(
         return Ok(QueueAnnotation::default());
     };
     let mut annotation = QueueAnnotation {
-        runner_routing: Some(selection.clone()),
+        runner_routing: Some(routing_view(selection.clone())),
         ..Default::default()
     };
     if execution.status != ACTIVE_EXECUTION_STATUS {

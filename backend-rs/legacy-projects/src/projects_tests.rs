@@ -691,6 +691,7 @@ fn list_project_tasks_declares_the_json_response_model() {
                 Option<String>,
                 Option<String>,
                 Option<String>,
+                Vec<String>,
                 Option<String>,
             ) -> Result<ProjectTasksResponse, FastApiError>,
     {
@@ -757,6 +758,7 @@ async fn task_page_database_failure_uses_the_application_exception_response() {
         None,
         Some("false".into()),
         None,
+        Vec::new(),
         None,
     )
     .await

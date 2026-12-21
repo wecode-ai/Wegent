@@ -230,12 +230,19 @@ describe('RuntimeApi', () => {
       catalog_error: null,
     })
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://wegent.example/api/v1/resources/execution-environments',
+      'https://wegent.example/api/v1/resources/execution-environments?device_id=11',
       expect.objectContaining({
         headers: expect.objectContaining({ Authorization: 'Bearer secret-token' }),
       })
     )
     await expect(api.listNativeModels(13)).rejects.toThrow('设备已不可用')
+    fetchMock.mockResolvedValueOnce(
+      new Response('{"detail":"Execution environment not found"}', { status: 404 })
+    )
+    await expect(api.listNativeModels(13)).rejects.toMatchObject({
+      status: 404,
+      message: '设备已不可用，请刷新设备列表',
+    })
   })
 
   it('creates a standalone chat through the existing create endpoint without preparing a directory', async () => {
