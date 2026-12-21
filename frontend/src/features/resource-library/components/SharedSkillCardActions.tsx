@@ -47,6 +47,8 @@ import {
 import { SkillReferenceConflictDialog } from '@/features/settings/components/skills/SkillReferenceConflictDialog'
 import SkillUploadModal from '@/features/settings/components/skills/SkillUploadModal'
 import { useTranslation } from '@/hooks/useTranslation'
+import { getSessionTokenSnapshot } from '@/apis/user'
+import { getApiBaseUrl } from '@/lib/runtime-config'
 import type { Skill } from '@/types/api'
 import type { Group } from '@/types/group'
 import type { ResourceLibraryInstall } from '../types'
@@ -58,6 +60,7 @@ interface SharedSkillCardActionsProps {
   groups: Group[]
   gitUpdating: boolean
   onUpdateFromGit: (skillId: number, update?: () => Promise<unknown>) => Promise<boolean>
+  isActiveAccount: () => boolean
   onConfigure?: () => Promise<void>
   onChanged: (skillId?: number) => void
   children: ReactNode
@@ -74,6 +77,7 @@ export function SharedSkillCardActions({
   groups,
   gitUpdating,
   onUpdateFromGit,
+  isActiveAccount,
   onConfigure,
   onChanged,
   children,
@@ -94,7 +98,9 @@ export function SharedSkillCardActions({
     try {
       await action()
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : t(errorKey))
+      if (isActiveAccount()) {
+        toast.error(error instanceof Error ? error.message : t(errorKey))
+      }
     } finally {
       setBusy(false)
     }
@@ -115,14 +121,14 @@ export function SharedSkillCardActions({
   const download = () =>
     run('skills.download_failed', async () => {
       await downloadSkill(id, skillName, install.installed_reference.namespace)
-      toast.success(t('skills.download_success'))
+      if (isActiveAccount()) toast.success(t('skills.download_success'))
     })
   const views = () =>
     run('skills.references_fetch_failed', async () => {
       const { referenced_ghosts: references } = await fetchSkillReferences(id)
       if (references.length) {
         setDialog({ type: 'view', references })
-      } else {
+      } else if (isActiveAccount()) {
         toast.info(t('skills.no_references_found', { skillName }))
       }
     })
@@ -130,7 +136,7 @@ export function SharedSkillCardActions({
     run('skills.delete_failed', async () => {
       try {
         await deleteSkill(id)
-        toast.success(t('skills.delete_success'))
+        if (isActiveAccount()) toast.success(t('skills.delete_success'))
         onChanged(id)
         setDialog(null)
       } catch (error) {
@@ -307,8 +313,18 @@ export function SharedSkillCardActions({
           skillId={id}
           referencedGhosts={dialog.references}
           mode={dialog.type}
+          isActiveAccount={isActiveAccount}
           onRemoveAllReferences={async () => {
+            const token = getSessionTokenSnapshot()
+            const backend = getApiBaseUrl()
             await removeSkillReferences(id)
+            if (
+              !isActiveAccount() ||
+              getSessionTokenSnapshot() !== token ||
+              getApiBaseUrl() !== backend
+            ) {
+              return false
+            }
             if (dialog.type !== 'delete_conflict') return
             try {
               await deleteSkill(id)

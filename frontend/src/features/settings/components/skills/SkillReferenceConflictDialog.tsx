@@ -45,7 +45,8 @@ interface SkillReferenceConflictDialogProps {
   skillId: number
   referencedGhosts: ReferencedGhost[]
   mode?: 'view' | 'delete_conflict'
-  onRemoveAllReferences: () => Promise<void>
+  isActiveAccount?: () => boolean
+  onRemoveAllReferences: () => Promise<void | false>
   onRemoveSingleReference: (ghostId: number) => Promise<void>
   onAfterUpdate: () => void | Promise<void>
 }
@@ -67,6 +68,7 @@ export function SkillReferenceConflictDialog({
   skillId: _skillId,
   referencedGhosts,
   mode = 'delete_conflict',
+  isActiveAccount,
   onRemoveAllReferences,
   onRemoveSingleReference,
   onAfterUpdate,
@@ -85,7 +87,7 @@ export function SkillReferenceConflictDialog({
   const handleRemoveAll = async () => {
     try {
       setRemovingAll(true)
-      await onRemoveAllReferences()
+      if ((await onRemoveAllReferences()) === false || isActiveAccount?.() === false) return
       toast.success(
         mode === 'delete_conflict'
           ? t('skills.references_removed_success')
@@ -94,7 +96,9 @@ export function SkillReferenceConflictDialog({
       onAfterUpdate()
       onOpenChange(false)
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : t('skills.references_remove_failed'))
+      if (isActiveAccount?.() !== false) {
+        toast.error(error instanceof Error ? error.message : t('skills.references_remove_failed'))
+      }
     } finally {
       setRemovingAll(false)
     }
@@ -104,6 +108,7 @@ export function SkillReferenceConflictDialog({
     try {
       setRemovingGhostId(ghost.id)
       await onRemoveSingleReference(ghost.id)
+      if (isActiveAccount?.() === false) return
       // Remove from local list
       const newGhosts = localGhosts.filter(g => g.id !== ghost.id)
       setLocalGhosts(newGhosts)
@@ -115,7 +120,9 @@ export function SkillReferenceConflictDialog({
         onOpenChange(false)
       }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : t('skills.reference_remove_failed'))
+      if (isActiveAccount?.() !== false) {
+        toast.error(error instanceof Error ? error.message : t('skills.reference_remove_failed'))
+      }
     } finally {
       setRemovingGhostId(null)
     }

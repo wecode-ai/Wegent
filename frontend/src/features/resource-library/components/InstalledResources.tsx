@@ -223,6 +223,7 @@ function AccountSkillActionsProvider({ children }: { children: ReactNode }) {
   const refreshSharedSkills = useCallback((skillId?: number) => {
     activeSkillRefresh.current?.(skillId)
   }, [])
+  const isActiveAccount = useCallback(() => activeAccount.current, [])
 
   const updateSharedSkillDefault = useCallback(async (skillId: number, enabled: boolean) => {
     if (pendingDefaultUpdate.current) return false
@@ -271,6 +272,7 @@ function AccountSkillActionsProvider({ children }: { children: ReactNode }) {
     () => ({
       activeSkillRefresh,
       refreshSharedSkills,
+      isActiveAccount,
       activeDefaultChange,
       updatingDefault,
       updateSharedSkillDefault,
@@ -279,6 +281,7 @@ function AccountSkillActionsProvider({ children }: { children: ReactNode }) {
     }),
     [
       refreshSharedSkills,
+      isActiveAccount,
       updatingDefault,
       updateSharedSkillDefault,
       updatingGitSkillIds,
@@ -295,6 +298,7 @@ function AccountSkillActionsProvider({ children }: { children: ReactNode }) {
 interface SharedSkillActions {
   activeSkillRefresh: RefObject<((skillId?: number) => void) | null>
   refreshSharedSkills: (skillId?: number) => void
+  isActiveAccount: () => boolean
   activeDefaultChange: RefObject<((skillId: number, enabled: boolean) => void) | null>
   updatingDefault: boolean
   updateSharedSkillDefault: (skillId: number, enabled: boolean) => Promise<boolean>
@@ -327,6 +331,7 @@ function InstalledResourceList({
   groups = [],
   activeSkillRefresh,
   refreshSharedSkills,
+  isActiveAccount,
   activeDefaultChange,
   updatingDefault,
   updateSharedSkillDefault,
@@ -355,6 +360,7 @@ function InstalledResourceList({
   const [pendingRemoval, setPendingRemoval] = useState<InstalledResource | null>(null)
   const [removingInstallId, setRemovingInstallId] = useState<number | null>(null)
   const requestGenerationRef = useRef(0)
+  const groupRequestRef = useRef<AbortController | null>(null)
   const configureRequestRef = useRef<{ skillId: number } | null>(null)
   const pendingDefaultChanges = useRef<{ scope: string; skills: Map<number, boolean> } | null>(null)
   const isGroupMode = groupNamespaces !== undefined
@@ -374,6 +380,9 @@ function InstalledResourceList({
 
   const loadInstalls = useCallback(async () => {
     const requestGeneration = ++requestGenerationRef.current
+    groupRequestRef.current?.abort()
+    const groupRequest = paginatesSkills && groupNamespacesKey ? new AbortController() : null
+    groupRequestRef.current = groupRequest
     const isCurrent = () => requestGeneration === requestGenerationRef.current
     const requestDefaultChanges = { scope, skills: new Map<number, boolean>() }
     pendingDefaultChanges.current = requestDefaultChanges
@@ -389,12 +398,16 @@ function InstalledResourceList({
         isGroupMode
           ? selectedGroupNamespaces.length > 0
             ? paginatesSkills
-              ? resourceLibraryApi.listGroupInstallsBatch(selectedGroupNamespaces, {
-                  resourceType,
-                  page,
-                  limit: INSTALLS_PAGE_LIMIT,
-                  ...(groupKeyword ? { keyword: groupKeyword } : {}),
-                })
+              ? resourceLibraryApi.listGroupInstallsBatch(
+                  selectedGroupNamespaces,
+                  {
+                    resourceType,
+                    page,
+                    limit: INSTALLS_PAGE_LIMIT,
+                    ...(groupKeyword ? { keyword: groupKeyword } : {}),
+                  },
+                  groupRequest?.signal
+                )
               : loadAllInstallPages(
                   page =>
                     resourceLibraryApi.listGroupInstallsBatch(selectedGroupNamespaces, {
@@ -442,6 +455,7 @@ function InstalledResourceList({
       }
     } finally {
       if (isCurrent()) {
+        groupRequestRef.current = null
         pendingDefaultChanges.current = null
         setIsLoading(false)
       }
@@ -454,6 +468,8 @@ function InstalledResourceList({
 
     return () => {
       requestGenerationRef.current += 1
+      groupRequestRef.current?.abort()
+      groupRequestRef.current = null
       configureRequestRef.current = null
     }
   }, [awaitsAccount, loadInstalls])
@@ -785,6 +801,7 @@ function InstalledResourceList({
                         groupSkillId !== undefined && updatingGitSkillIds.has(groupSkillId)
                       }
                       onUpdateFromGit={updateSharedSkillFromGit}
+                      isActiveAccount={isActiveAccount}
                       onConfigure={
                         install.inMyDefault ? () => handleConfigureSharedSkill(install) : undefined
                       }
