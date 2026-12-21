@@ -97,6 +97,25 @@ impl RuntimeWorkRpcHandler {
         false
     }
 
+    /// Cleans the terminals of a stopped turn when it needs it, recording a
+    /// failure for the next stop to retry. Returns false while cleanup is pending.
+    pub(super) async fn finish_cancelled_turn_terminals(
+        &self,
+        task_id: &str,
+        thread_id: Option<&str>,
+        needed: bool,
+        stop_timeout: Duration,
+    ) -> bool {
+        let (true, Some(thread_id)) = (needed, thread_id) else {
+            return true;
+        };
+        let stopped = self
+            .stop_cancelled_turn_terminals(thread_id, stop_timeout)
+            .await;
+        self.record_pending_terminal_cleanup(task_id, thread_id, !stopped);
+        stopped
+    }
+
     /// Remembers a failed cleanup so the next stop retries it instead of
     /// reporting a thread whose terminals may still run as stopped.
     pub(super) fn record_pending_terminal_cleanup(
@@ -139,6 +158,8 @@ impl RuntimeWorkRpcHandler {
         )
         .await
         .map_err(|error| AppIpcError::new("background_terminals_clean_failed", error))?;
+        // An explicit clean settles a stop's failed cleanup too.
+        self.record_pending_terminal_cleanup(&link.local_task_id, &thread_id, false);
         Ok(task_action_success(&link))
     }
 }

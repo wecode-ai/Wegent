@@ -129,7 +129,7 @@ async fn failed_terminal_cleanup_reports_the_stop_as_pending() {
 
 #[tokio::test]
 async fn failed_terminal_cleanup_is_retried_by_the_next_stop() {
-    let (handler, root) = running_turn("cancel-terminal-clean-retry", "inProgress");
+    let (mut handler, root) = running_turn("cancel-terminal-clean-retry", "inProgress");
 
     // The first cleanup fails: the obligation must outlive the settled turn.
     let first = cancel(&handler).await;
@@ -137,6 +137,8 @@ async fn failed_terminal_cleanup_is_retried_by_the_next_stop() {
     // The real worker clears the turn's active items when it settles.
     handler.clear_active_codex_transcript("task-1");
     assert!(!handler.active_turn_has_running_command("task-1"));
+    // The obligation survives an executor restart that reloads task metadata.
+    handler.store = RuntimeWorkStore::new(root.join("runtime-work/index.json"));
     assert_eq!(
         handler.local_task_link("task-1").unwrap().runtime_handle["pendingTerminalCleanupThreadId"],
         "thread-1"
@@ -156,6 +158,50 @@ async fn failed_terminal_cleanup_is_retried_by_the_next_stop() {
     let third = cancel(&handler).await;
     assert_eq!(third["cleanupPending"], false);
     assert_eq!(clean_requests(&handler, root).await.len(), 2);
+}
+
+#[tokio::test]
+async fn cancelling_a_queued_message_keeps_the_running_turns_commands() {
+    let (handler, root) = running_turn("cancel-terminal-queued-message", "inProgress");
+    fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
+
+    // The message is not the running turn's: the running turn must go on.
+    handler
+        .cancel_task_with_timeout(
+            json!({"taskId": "task-1", "workspacePath": "/tmp/project", "clientUserMessageId": "queued-2"}),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("cancel should return a successful IPC response");
+
+    assert!(handler.is_active_local_task("task-1"));
+    assert!(handler.active_turn_has_running_command("task-1"));
+    assert!(clean_requests(&handler, root).await.is_empty());
+}
+
+#[tokio::test]
+async fn explicit_terminal_cleanup_settles_a_failed_stop_cleanup() {
+    let (handler, root) = isolated_runtime_work_handler("cancel-terminal-explicit-clean");
+    let mut link =
+        RuntimeTaskLink::new_pending("task-1".into(), "/tmp/project".into(), "Task".into());
+    // Explicit cleanup only addresses native Codex (UUID) threads.
+    let thread_id = "019b2c3d-4e5f-7a8b-9c0d-1e2f3a4b5c6d";
+    link.thread_id = Some(thread_id.into());
+    link.runtime_handle = json!({"pendingTerminalCleanupThreadId": thread_id});
+    handler.upsert_local_task(link);
+    let mut handler = handler;
+    install_native_history(&mut handler, &root, vec![], None);
+    fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
+
+    handler
+        .clean_background_terminals(json!({"taskId": "task-1", "workspacePath": "/tmp/project"}))
+        .await
+        .expect("explicit cleanup should succeed");
+
+    assert!(handler.local_task_link("task-1").unwrap().runtime_handle
+        ["pendingTerminalCleanupThreadId"]
+        .is_null());
+    assert_eq!(clean_requests(&handler, root).await.len(), 1);
 }
 
 /// Mock of the reported Windows scenario: a real PowerShell loop writes ten

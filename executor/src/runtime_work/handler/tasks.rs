@@ -4048,41 +4048,6 @@ impl RuntimeWorkRpcHandler {
         require_stopped: bool,
         role_attempt: Option<u64>,
     ) -> Result<Value, AppIpcError> {
-        // Snapshot before any stop signal: a settling turn clears its active items.
-        let terminal_cleanup = runtime_task_id(&payload).and_then(|task_id| {
-            let local_task_id = self.canonical_local_task_id(&task_id);
-            let link = self.local_task_link(&local_task_id)?;
-            if !link.runtime.eq_ignore_ascii_case("codex") {
-                return None;
-            }
-            let thread_id = runtime_session_id_from_link(&link)?;
-            let needed = self.active_turn_has_running_command(&local_task_id)
-                || pending_terminal_cleanup(&link, &thread_id);
-            needed.then_some((local_task_id, thread_id))
-        });
-        let mut response = self
-            .cancel_turn_with_stop_policy(payload, stop_timeout, require_stopped, role_attempt)
-            .await?;
-        // `turn/interrupt` leaves a command running past its yield window alive
-        // as a background terminal; a stop must end the work it started.
-        if let Some((local_task_id, thread_id)) = terminal_cleanup {
-            let stopped = self
-                .stop_cancelled_turn_terminals(&thread_id, stop_timeout)
-                .await;
-            self.record_pending_terminal_cleanup(&local_task_id, &thread_id, !stopped);
-            let pending = response["cleanupPending"].as_bool().unwrap_or(false);
-            response["cleanupPending"] = Value::Bool(pending || !stopped);
-        }
-        Ok(response)
-    }
-
-    async fn cancel_turn_with_stop_policy(
-        &self,
-        payload: Value,
-        stop_timeout: Duration,
-        require_stopped: bool,
-        role_attempt: Option<u64>,
-    ) -> Result<Value, AppIpcError> {
         let requested_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         self.require_device_task_address(
@@ -4133,6 +4098,17 @@ impl RuntimeWorkRpcHandler {
             .as_ref()
             .is_none_or(|link| link.runtime.eq_ignore_ascii_case("codex"));
         let had_active_local_execution = self.is_active_local_task(&local_task_id);
+        // Snapshot before any stop signal: a settling turn clears its active items.
+        // Only paths below that stop the running turn act on it, so cancelling a
+        // queued message never ends the current turn's commands.
+        let terminal_cleanup_needed = is_codex
+            && link
+                .as_ref()
+                .zip(thread_id.as_deref())
+                .is_some_and(|(link, thread_id)| {
+                    self.active_turn_has_running_command(&local_task_id)
+                        || pending_terminal_cleanup(link, thread_id)
+                });
         self.resolve_pending_request_user_input_for_stop(&local_task_id);
         let removed_queued = self.remove_queued_turn(&local_task_id).await?;
         if removed_queued && require_stopped {
@@ -4195,7 +4171,15 @@ impl RuntimeWorkRpcHandler {
                     )
                     .await
                 {
-                    return Ok(match self.local_task_link(&local_task_id).or(link) {
+                    let terminals_stopped = self
+                        .finish_cancelled_turn_terminals(
+                            &local_task_id,
+                            Some(thread_id),
+                            terminal_cleanup_needed,
+                            stop_timeout,
+                        )
+                        .await;
+                    let mut response = match self.local_task_link(&local_task_id).or(link) {
                         Some(link) => task_action_success(&link),
                         None => json!({
                             "success": true,
@@ -4203,7 +4187,11 @@ impl RuntimeWorkRpcHandler {
                             "taskId": local_task_id,
                             "runtime": "codex",
                         }),
-                    });
+                    };
+                    if !terminals_stopped {
+                        response["cleanupPending"] = Value::Bool(true);
+                    }
+                    return Ok(response);
                 }
             }
         }
@@ -4219,7 +4207,18 @@ impl RuntimeWorkRpcHandler {
             }
         };
         let (local_stopped, provider_stopped) = tokio::join!(local_stop, provider_stop);
-        let cleanup_pending = !local_stopped || !provider_stopped;
+        // `turn/interrupt` leaves a command running past its yield window alive
+        // as a background terminal; a stop must end the work it started. The
+        // send gate is still held, so no new turn can start a command meanwhile.
+        let terminals_stopped = self
+            .finish_cancelled_turn_terminals(
+                &local_task_id,
+                thread_id.as_deref(),
+                terminal_cleanup_needed,
+                stop_timeout,
+            )
+            .await;
+        let cleanup_pending = !local_stopped || !provider_stopped || !terminals_stopped;
 
         Ok(match self.local_task_link(&local_task_id).or(link) {
             Some(link) => {

@@ -55,6 +55,7 @@ const DELETED_ARCHIVED_TASK_ID_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 const DELETED_ARCHIVED_TASK_ID_MAX_COUNT: usize = 2_000;
 pub(super) const OWNER_STOPPED_THROUGH: &str = "standInOwnerStoppedThroughRevision";
 const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
+    "pendingTerminalCleanupThreadId",
     "standInIdentityHistorical",
     "answeredAsyncQuestions",
     "pendingAsyncQuestions",
