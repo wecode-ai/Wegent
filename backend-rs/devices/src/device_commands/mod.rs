@@ -303,7 +303,16 @@ pub fn resolve_local_device_command(
     Ok(default.map(|definition| CommandDefinition {
         command: Cow::Borrowed(definition.command),
         post_processor: definition.post_processor.map(Cow::Borrowed),
-        native_git: matches!(key, "git_clone" | "git_branch" | "git_branch_list"),
+        native_git: matches!(
+            key,
+            "git_clone"
+                | "git_branch"
+                | "git_branch_list"
+                | "git_branch_diff"
+                | "git_diff_unstaged"
+                | "git_diff_staged"
+                | "git_diff_last_commit"
+        ),
     }))
 }
 
@@ -485,7 +494,15 @@ mod tests {
 
     #[test]
     fn native_git_dispatch_preserves_explicit_command_overrides() {
-        for key in ["git_clone", "git_branch", "git_branch_list"] {
+        for key in [
+            "git_clone",
+            "git_branch",
+            "git_branch_list",
+            "git_branch_diff",
+            "git_diff_unstaged",
+            "git_diff_staged",
+            "git_diff_last_commit",
+        ] {
             let definition = resolve_local_device_command(key).unwrap().unwrap();
             let mut payload = Map::new();
             add_executor_command_key(&mut payload, key, definition.native_git);
