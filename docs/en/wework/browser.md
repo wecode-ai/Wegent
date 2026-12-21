@@ -101,8 +101,8 @@ Open **bottom-left account menu → Settings → Integrations → Browser**.
 | Local URL target                     | Choose the destination for local links separately                       | Independent of HTTP/HTTPS link preferences                                                                                       |
 | Browsing history                     | Open Manage, then open or delete entries in the history page            | Not task conversation history; clearing browser data is not required to inspect it                                               |
 | Browsing data                        | Choose Clear browsing data, then confirm or cancel in the dialog        | Clears browsing and download history, cookies, caches, and site storage                                                          |
-| Downloads → Location                 | Choose Change and a directory; restore the default beside a custom path | Affects future downloads, not previously downloaded files                                                                        |
-| Ask where to save before downloading | Enable before downloading                                               | Choose the destination for each download; otherwise use the configured directory                                                 |
+
+Download location and **Ask where to save before downloading** are configured under **Settings → Personal → General → Downloads**; see [Settings and data](./settings.md#settings-controls).
 
 After clearing browsing data, you may need to sign in to websites again. Downloaded files and your Wework sign-in are preserved.
 

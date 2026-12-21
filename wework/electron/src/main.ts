@@ -71,7 +71,7 @@ import { rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { release } from 'node:os'
-import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import {
   captureWebContentsDataUrl,
@@ -1117,7 +1117,19 @@ function installDshWindowLabelHeaders(): void {
     })
   })
   session.defaultSession.on('will-download', (_event, item, webContents) => {
-    desktopDownloadPolicy.apply(item, webContents)
+    const decision = desktopDownloadPolicy.apply(item, webContents)
+    const windowLabel = dshWindowLabels.get(webContents.id) ?? 'main'
+    item.once('done', (_doneEvent, state) => {
+      if (state !== 'completed') return
+      const savePath = item.getSavePath() || (decision.mode === 'save-path' ? decision.path : '')
+      if (!savePath) return
+      desktopHostEvents.publish('desktopDownload.completed', {
+        savePath,
+        filename: basename(savePath),
+        windowLabel,
+        completedAtMs: Date.now(),
+      })
+    })
   })
   void desktopDownloadPolicy.prepare()
 }

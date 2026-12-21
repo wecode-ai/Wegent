@@ -31,6 +31,6 @@ Wework does not read or import passwords, contact details, or personal profiles 
 
 ## Downloads
 
-Downloads use the system Downloads folder by default. You can select another directory or enable **Ask where to save before downloading** to show the system save dialog for every download.
+Downloads use the system Downloads folder by default. Configure a custom directory or enable **Ask where to save before downloading** under **Settings → Personal → General → Downloads** to show the system save dialog for every download.
 
 When a download finishes, use the notification to open the file or reveal it in your file manager. To see previous downloads, select the downloads toolbar button or **More → Downloads**. The list shows each file's name, status, size, and time, including entries for files that have moved or been deleted. You can pause or resume an active download and delete a paused task together with its partial file.
