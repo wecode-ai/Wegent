@@ -9,7 +9,7 @@ from app.models.delivery import LoopItem, ProjectChatAgent
 from app.models.loop_item_execution import LoopItemExecution
 from app.schemas.runtime_work import RuntimeTaskMaterializeRequest
 from app.services.device.identity import resolve_owned_device_alias
-from app.services.project_chat.service import bot_config
+from app.services.project_chat.service import compiled_bot_config
 from app.services.runner_routing import routing_error
 
 if TYPE_CHECKING:
@@ -63,15 +63,22 @@ def prepare_continuation(
     if not source["runtime_request"]:
         raise HTTPException(409, "The original execution configuration is unavailable")
     context["runtime_subject_user_id"] = device.user_id
-    config = bot_config(db.get(ProjectChatAgent, row.agent_id))
+    agent = db.get(ProjectChatAgent, row.agent_id)
+    config = (
+        compiled_bot_config(db, agent, execution_user_id=device.user_id)
+        if agent is not None
+        else {}
+    )
     selection = dict(context.get("runner_selection") or {})
-    if (config.get("execution_policy") or {}).get("mode") == "user_select":
-        selection.setdefault(
-            "execution_policy", {"mode": "fixed", "environment_id": bound_id}
-        )
-    if (config.get("model_policy") or {}).get("mode") == "user_select":
-        selection.setdefault(
-            "model", source["runtime_selection"].get("runner_routing", {}).get("model")
+    if (config.get("execution_policy") or {}).get(
+        "mode"
+    ) == "user_select" and not selection.get("execution_policy"):
+        selection["execution_policy"] = {"mode": "fixed", "environment_id": bound_id}
+    if (config.get("model_policy") or {}).get(
+        "mode"
+    ) == "user_select" and not selection.get("model"):
+        selection["model"] = (
+            source["runtime_selection"].get("runner_routing", {}).get("model")
         )
     context["runner_selection"] = selection
     if context.get("dispatch_kind") == "collaboration_group":
