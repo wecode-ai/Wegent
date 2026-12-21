@@ -28,6 +28,18 @@ fn extension(mime: &str) -> Result<&str, String> {
     }
 }
 
+pub(super) fn result_format(request: &Value, default_format: &str) -> String {
+    match request["output_format"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some("jpg") => "jpeg".to_owned(),
+        Some(value) => value.to_owned(),
+        None => default_format.to_owned(),
+    }
+}
+
 async fn upload_one(
     state: &AppState,
     auth: &TaskTokenIdentity,
@@ -115,19 +127,14 @@ pub(super) async fn persist(
     auth: &TaskTokenIdentity,
     request: &Value,
     response: &Value,
-    internal: bool,
+    default_format: &str,
 ) -> Result<Value, String> {
     let entries = response["data"]
         .as_array()
         .filter(|v| !v.is_empty())
         .ok_or("No images generated")?;
     let size = request.get("size").unwrap_or(&response["size"]);
-    let format = match request["output_format"].as_str() {
-        Some("jpg") => "jpeg",
-        Some(v) => v,
-        None if internal => "jpeg",
-        None => "png",
-    };
+    let format = result_format(request, default_format);
     let mut images = Vec::new();
     let mut urls = Vec::new();
     let mut downloads = Vec::new();
@@ -143,7 +150,7 @@ pub(super) async fn persist(
         {
             continue;
         }
-        let id = upload_one(state, auth, index, item, format, size).await?;
+        let id = upload_one(state, auth, index, item, &format, size).await?;
         let url = build_attachment_download_url(id);
         let download = public_url(state, id).await?;
         images.push(json!({"url":download,"attachment_url":url,"size":size,"attachment_id":id,"expires_in_seconds":3600}));
@@ -174,5 +181,19 @@ mod tests {
     fn filenames_only_use_image_extensions() {
         assert_eq!(extension("image/png").unwrap(), "png");
         assert!(extension("image/../../x").is_err());
+    }
+
+    #[test]
+    fn result_format_uses_provider_default_and_allows_an_override() {
+        assert_eq!(result_format(&json!({}), "png"), "png");
+        assert_eq!(result_format(&json!({}), "jpeg"), "jpeg");
+        assert_eq!(
+            result_format(&json!({"output_format":"webp"}), "jpeg"),
+            "webp"
+        );
+        assert_eq!(
+            result_format(&json!({"output_format":"jpg"}), "png"),
+            "jpeg"
+        );
     }
 }

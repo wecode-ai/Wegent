@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::HashMap;
+
 use super::{FastApiError, Value, normalize_workspace_path};
 use brz_collections::BrzHashSet;
 use brz_mysql::{FromMysqlRow, MysqlService};
@@ -91,9 +93,13 @@ pub(super) async fn load(mysql: &MysqlService, user: i64) -> Result<Vec<Project>
             .fetch_all(sql, ())
             .await
             .map_err(|_| FastApiError::unhandled())?;
+        let active_by_id = active
+            .into_iter()
+            .map(|row| (row.projects_id, row.projects_name))
+            .collect::<HashMap<_, _>>();
         for p in &mut projects {
-            if let Some(row) = active.iter().find(|r| r.projects_id == p.id) {
-                p.name = Some(row.projects_name.clone())
+            if let Some(name) = active_by_id.get(&p.id) {
+                p.name = Some(name.clone())
             }
         }
     }

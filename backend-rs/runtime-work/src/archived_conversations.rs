@@ -3,6 +3,8 @@
 
 //! Archived conversations stay on devices. The server supplies their project
 //! identity and combines each device's results in provider order.
+use std::collections::HashMap;
+
 use crate::{
     CallFailure, RuntimeRequestServices, RuntimeWorkState,
     auth::SessionUser,
@@ -206,10 +208,34 @@ struct Device<'a> {
     source: &'static str,
 }
 
+struct ProjectIndex<'a> {
+    by_device_path: HashMap<&'a str, HashMap<&'a str, &'a Project>>,
+}
+
+impl<'a> ProjectIndex<'a> {
+    fn new(projects: &'a [Project]) -> Self {
+        let mut by_device_path: HashMap<&'a str, HashMap<&'a str, &'a Project>> =
+            HashMap::with_capacity(projects.len());
+        // Python processes mappings newest first and overwrites duplicate keys,
+        // so the oldest mapping for one device/path pair remains authoritative.
+        for project in projects {
+            by_device_path
+                .entry(project.device.as_str())
+                .or_default()
+                .insert(project.path.as_str(), project);
+        }
+        Self { by_device_path }
+    }
+
+    fn find(&self, device: &str, path: &str) -> Option<&'a Project> {
+        self.by_device_path.get(device)?.get(path).copied()
+    }
+}
+
 fn normalize_item(
     raw: &Value,
     device: &Device<'_>,
-    projects: &[Project],
+    projects: &ProjectIndex<'_>,
 ) -> Result<Option<Item>, FastApiError> {
     let Some(task) = ["taskId", "localTaskId", "local_task_id", "id"]
         .iter()
@@ -226,10 +252,7 @@ fn normalize_item(
     else {
         return Ok(None);
     };
-    let project = projects
-        .iter()
-        .rev()
-        .find(|p| p.device == device.id && p.path == path);
+    let project = projects.find(device.id, &path);
     let project_key = project.map_or_else(
         || format!("{}:{path}", device.id),
         |p| format!("project:{}", p.id),
@@ -346,14 +369,17 @@ fn response(mut items: Vec<Item>, sort: &str) -> Value {
         }),
     }
     let mut groups: Vec<Group<'_>> = Vec::new();
+    let mut group_index: HashMap<(Option<i64>, &str, &str), usize> = HashMap::new();
     for i in &items {
-        if let Some(g) = groups.iter_mut().find(|g| {
-            g.project_id == i.project_id
-                && g.project_name == i.project_name
-                && g.project_key == i.project_key
-        }) {
-            g.count += 1
+        let key = (
+            i.project_id,
+            i.project_key.as_str(),
+            i.project_name.as_str(),
+        );
+        if let Some(index) = group_index.get(&key) {
+            groups[*index].count += 1;
         } else {
+            group_index.insert(key, groups.len());
             groups.push(Group {
                 project_id: i.project_id,
                 project_key: &i.project_key,
@@ -398,6 +424,7 @@ async fn list(
         devices.retain(|device| device.device_id() == selected);
     }
     let projects = projects::load(&state.devices.mysql, owner).await?;
+    let projects = ProjectIndex::new(&projects);
     let services = RuntimeRequestServices {
         auth: &state.auth,
         mysql: &state.devices.mysql,

@@ -14,12 +14,14 @@ import sys
 import time
 import unittest
 import uuid
+from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
 from minio import Minio, MinioAdmin
 from minio.credentials import StaticProvider
+from PIL import Image
 from redis import Redis
 
 from app.core.config import settings
@@ -147,6 +149,9 @@ class HostingFixture(unittest.TestCase):
                 check=True,
             )
             media[name] = path.read_bytes()
+        image = BytesIO()
+        Image.new("RGB", (8, 8), "green").save(image, format="PNG")
+        media["image"] = image.getvalue()
         return media
 
     @classmethod

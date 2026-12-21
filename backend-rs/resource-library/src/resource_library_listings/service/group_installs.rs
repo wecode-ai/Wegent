@@ -12,6 +12,7 @@ use brz_http_server::{Query, StatusCode};
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use wegent_access::group_membership::{ErpContext, has_permission};
 use wegent_access::namespace_projection::NAMESPACE_COLUMNS;
 use wegent_access::permissions::{GroupRoleEntry, iter_user_groups_with_roles_for_names};
@@ -309,6 +310,34 @@ fn binding_source(payload: &KindPayload, group: &str) -> Option<i64> {
     scalar_to_int(spec.skill_ref.as_ref()?.skill_id.as_ref()?)
 }
 
+fn source_index(sources: &[KindRow]) -> HashMap<i64, &KindRow> {
+    sources
+        .iter()
+        .map(|source| (source.kinds_id, source))
+        .collect()
+}
+
+/// Match Python's `{member.resource_id: member for member in members}` order.
+/// A repeated key keeps its first position and its last value.
+fn group_members_by_last_value(members: &[ResourceMemberRow]) -> Vec<&ResourceMemberRow> {
+    let mut latest = HashMap::with_capacity(members.len());
+    for member in members {
+        latest.insert(member.resource_members_resource_id, member);
+    }
+    let mut seen = BrzHashSet::with_capacity(latest.len());
+    let mut ordered = Vec::with_capacity(latest.len());
+    for member in members {
+        let id = member.resource_members_resource_id;
+        if !seen.insert(id) {
+            continue;
+        }
+        if let Some(member) = latest.get(&id) {
+            ordered.push(*member);
+        }
+    }
+    ordered
+}
+
 impl<M: Mysql> Reader<'_, M> {
     async fn install(&self, group: &str, source: &KindRow, origin: Origin) -> MysqlResult<Install> {
         let listing = project_listing(
@@ -388,7 +417,10 @@ impl<M: Mysql> Reader<'_, M> {
         if !include_bindings {
             return Ok(items);
         }
-        let owned = items.len();
+        let owned_names = items
+            .iter()
+            .map(|item| item.listing.name.clone())
+            .collect::<BrzHashSet<_>>();
         let rows: Vec<KindRow> = self
             .mysql
             .fetch_all(group_kinds_sql(group, "SkillBinding"), ())
@@ -403,8 +435,9 @@ impl<M: Mysql> Reader<'_, M> {
             .collect::<BrzHashSet<_>>();
         ids.remove(&0);
         let sources = self.sources(ids, false).await?;
+        let sources = source_index(&sources);
         for (binding, id) in bindings {
-            if let Some(source) = sources.iter().find(|s| s.kinds_id == id) {
+            if let Some(source) = sources.get(&id) {
                 let install = self
                     .install(
                         &binding.kinds_namespace,
@@ -412,10 +445,7 @@ impl<M: Mysql> Reader<'_, M> {
                         Origin::kind(binding, "SkillBinding"),
                     )
                     .await?;
-                if !items[..owned]
-                    .iter()
-                    .any(|i| i.listing.name == install.listing.name)
-                {
+                if !owned_names.contains(&install.listing.name) {
                     items.push(install);
                 }
             }
@@ -425,7 +455,10 @@ impl<M: Mysql> Reader<'_, M> {
 
     async fn agents(&self, group: &str) -> MysqlResult<Vec<Install>> {
         let mut items = self.owned(group, "Team").await?;
-        let owned = items.len();
+        let owned_ids = items
+            .iter()
+            .map(|item| item.listing_id)
+            .collect::<BrzHashSet<_>>();
         let namespace:Option<NamespaceRow> = self.mysql.fetch_optional(format!("SELECT {NAMESPACE_COLUMNS} \nFROM namespace \nWHERE namespace.name = {} AND namespace.is_active IS true \n LIMIT 1",quote_literal(group)),()).await?;
         let Some(namespace) = namespace else {
             return Ok(items);
@@ -440,24 +473,15 @@ impl<M: Mysql> Reader<'_, M> {
                 true,
             )
             .await?;
-        // Python's dict keeps the first position and the last value for a repeated key.
-        let mut seen = BrzHashSet::new();
-        for member in &members {
+        let sources = source_index(&sources);
+        for member in group_members_by_last_value(&members) {
             let id = member.resource_members_resource_id;
-            if !seen.insert(id) {
-                continue;
-            }
-            let Some(source) = sources.iter().find(|s| s.kinds_id == id) else {
+            let Some(source) = sources.get(&id) else {
                 continue;
             };
-            let member = members
-                .iter()
-                .rev()
-                .find(|m| m.resource_members_resource_id == id)
-                .unwrap_or(member);
             let origin = Origin::member(member);
             let install = self.install(group, source, origin).await?;
-            if !items[..owned].iter().any(|item| item.listing_id == id) {
+            if !owned_ids.contains(&install.listing_id) {
                 items.push(install);
             }
         }
@@ -554,6 +578,115 @@ mod tests {
             ("kinds_created_at", Value::DateTime),
             ("kinds_updated_at", Value::DateTime),
         ]
+    }
+
+    fn member(id: i64, source: i64, user_id: i64) -> Row {
+        vec![
+            ("resource_members_id", Value::I64(id)),
+            ("resource_members_resource_type", Value::Text("Team".into())),
+            ("resource_members_resource_id", Value::I64(source)),
+            (
+                "resource_members_entity_type",
+                Value::Text("namespace".into()),
+            ),
+            ("resource_members_entity_id", Value::Text("41".into())),
+            (
+                "resource_members_entity_display_name",
+                Value::Text("alpha".into()),
+            ),
+            ("resource_members_user_id", Value::I64(user_id)),
+            ("resource_members_role", Value::Text("Viewer".into())),
+            ("resource_members_status", Value::Text("approved".into())),
+            ("resource_members_invited_by_user_id", Value::I64(0)),
+            ("resource_members_share_link_id", Value::I64(0)),
+            ("resource_members_reviewed_by_user_id", Value::I64(0)),
+            ("resource_members_reviewed_at", Value::Null),
+            ("resource_members_copied_resource_id", Value::I64(0)),
+            ("resource_members_requested_at", Value::Null),
+            ("resource_members_created_at", Value::DateTime),
+            ("resource_members_updated_at", Value::DateTime),
+        ]
+    }
+
+    #[tokio::test]
+    async fn group_agent_members_keep_first_position_and_last_value() {
+        let db = MysqlRows::start_results(|sql| {
+            if sql.contains("kinds.kind = 'Team' AND kinds.namespace = 'alpha'") {
+                return (kind(1, "Team", "unused", "{}"), Vec::new());
+            }
+            if sql.contains("FROM namespace") {
+                let row = vec![
+                    ("namespace_id", Value::I64(41)),
+                    ("namespace_name", Value::Text("alpha".into())),
+                ];
+                return (row.clone(), vec![row]);
+            }
+            if sql.contains(
+                "resource_members.entity_type = 'namespace' \
+                 AND resource_members.entity_id = '41'",
+            ) {
+                let rows = vec![
+                    member(10, 2, 8),
+                    member(30, 9, 8),
+                    member(20, 2, 18),
+                    member(40, 99, 8),
+                ];
+                return (rows[0].clone(), rows);
+            }
+            if sql.contains("FROM kinds") && sql.contains("kinds.id IN") {
+                let rows = vec![kind(9, "Team", "nine", "{}"), kind(2, "Team", "two", "{}")];
+                return (rows[0].clone(), rows);
+            }
+            let rows = if sql.contains("FROM users") {
+                vec![vec![("users_user_name", Value::Text("publisher".into()))]]
+            } else if sql.contains("FROM marketplace_resources") {
+                vec![vec![("marketplace_resources_install_count", Value::I64(4))]]
+            } else if sql.contains("LIMIT 1") {
+                vec![vec![("resource_members_id", Value::I64(1))]]
+            } else {
+                Vec::new()
+            };
+            (
+                rows.first().cloned().unwrap_or_else(|| member(0, 0, 0)),
+                rows,
+            )
+        })
+        .await;
+        let reader = Reader {
+            mysql: &db.mysql,
+            erp: ErpContext {
+                erp: &NoopErpProvider,
+                redis: None,
+            },
+            user_id: 7,
+            user_name: "caller",
+        };
+
+        let items = reader.agents("alpha").await.unwrap();
+
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| (item.id, item.user_id, item.listing_id))
+                .collect::<Vec<_>>(),
+            [(20, 18, 2), (30, 8, 9)]
+        );
+        let queries = db.queries();
+        assert_eq!(queries.len(), 12);
+        assert_eq!(
+            queries
+                .iter()
+                .filter(|sql| sql.contains("kinds.id IN"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            queries
+                .iter()
+                .filter(|sql| sql.contains("entity_id = '41'"))
+                .count(),
+            1
+        );
     }
 
     #[tokio::test]

@@ -56,8 +56,7 @@ impl<M: Mysql> Reader<'_, M> {
                     (),
                 )
                 .await?;
-            let sources: std::collections::HashMap<_, _> =
-                sources.iter().map(|s| (s.kinds_id, s)).collect();
+            let sources = super::source_index(&sources);
             for member in &members {
                 if let Some(source) = sources.get(&member.resource_members_resource_id) {
                     items.push(
@@ -80,8 +79,9 @@ impl<M: Mysql> Reader<'_, M> {
             let sources = self
                 .sources(pairs.iter().map(|(_, id)| *id).collect(), false)
                 .await?;
+            let sources = super::source_index(&sources);
             for (binding, id) in pairs {
-                if let Some(source) = sources.iter().find(|s| s.kinds_id == id) {
+                if let Some(source) = sources.get(&id) {
                     items.push(
                         self.install(
                             &binding.kinds_namespace,
@@ -223,10 +223,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn personal_skills_use_only_accessible_user_bindings() {
+    async fn personal_skills_preserve_duplicate_bindings_and_filter_sources() {
         let db = MysqlRows::start_results(|sql| {
             let rows = if sql.contains("kinds.kind = 'SkillBinding'") {
-                [2,3].into_iter().map(|id| {
+                [2,2,3].into_iter().map(|id| {
                     let mut row=kind(id+10,"SkillBinding","binding",&serde_json::json!({"spec":{"targetType":"user","targetId":"user:7","skillRef":{"skillId":id}}}).to_string());
                     row[4].1=Value::Text("default".into());
                     row
@@ -249,17 +249,25 @@ mod tests {
             limit: 20,
         };
         let result = reader(&db).personal(&params).await.unwrap();
-        assert_eq!(result.total, 1);
-        let item = &result.items[0];
+        assert_eq!(result.total, 2);
+        for item in &result.items {
+            assert_eq!(
+                (
+                    item.id,
+                    item.installed_kind_id,
+                    item.installed_reference.skill_id
+                ),
+                (12, 12, Some(2))
+            );
+            assert!(item.listing.is_installed);
+        }
+        let queries = db.queries();
         assert_eq!(
-            (
-                item.id,
-                item.installed_kind_id,
-                item.installed_reference.skill_id
-            ),
-            (12, 12, Some(2))
+            queries
+                .iter()
+                .filter(|sql| sql.contains("kinds.id IN (2)"))
+                .count(),
+            1
         );
-        assert!(item.listing.is_installed);
-        assert!(db.queries()[2].contains("kinds.id IN (2)"));
     }
 }
