@@ -3135,13 +3135,22 @@ class KnowledgeService:
             role = KnowledgeService._merge_roles(
                 *entity_member_role_map.get(kb_id, []), shared_kb_roles.get(kb_id)
             )
-            for inviter_id in entity_member_inviter_map.get(kb_id, set()):
-                name = inviter_user_map.get(inviter_id)
-                if name:
-                    return role, KnowledgeShareSource(
-                        source_type="user", user_id=inviter_id, name=name
-                    )
-            return role, None
+            # Use a stable representative when several people shared the library.
+            inviter_id = min(
+                (
+                    uid
+                    for uid in entity_member_inviter_map.get(kb_id, ())
+                    if inviter_user_map.get(uid)
+                ),
+                default=None,
+            )
+            if inviter_id is None:
+                return role, None
+            return role, KnowledgeShareSource(
+                source_type="user",
+                user_id=inviter_id,
+                name=inviter_user_map[inviter_id],
+            )
 
         groups = []
         for ns_name, kbs in groups_map.items():

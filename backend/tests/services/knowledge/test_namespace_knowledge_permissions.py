@@ -1806,11 +1806,17 @@ def test_kb_shown_in_all_target_groups_via_namespace_entity(
 
     from app.schemas.share import MemberRole
 
-    for target in (group_a, group_b, child):
+    maintainer = User(id=1000, user_name="second-inviter", password_hash="unused")
+    test_db.add(maintainer)
+    test_db.flush()
+    _add_kb_member(
+        test_db, knowledge_base_id, maintainer, ResourceRole.Maintainer, owner.id
+    )
+    for target, inviter in ((group_a, maintainer), (group_b, owner), (child, owner)):
         knowledge_share_service.add_member(
             test_db,
             resource_id=knowledge_base_id,
-            current_user_id=owner.id,
+            current_user_id=inviter.id,
             target_user_id=0,
             role=MemberRole.Reporter,
             entity_type="namespace",
