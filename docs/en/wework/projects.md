@@ -88,8 +88,8 @@ Select a card under **I maintain** to edit an agent. Creation and editing share 
 
 - In **Basic profile**, enter a name, category and public description. Owners can also configure instructions, skills and tools. New agents have no fixed device or model. You can offer resources separately to each recipient. After saving, select **Delegate work** if available.
 - Expand **Skills and tools** and select **Bind to Agent**. Under **MCP services**, select **Add service** and enter a name and HTTP or HTTPS URL. To add several services, choose **JSON configuration**. Select **Apply** and save the agent. Edit or remove existing services individually.
-- Open the agent details and select **Manage → Assistants**. This agent leads the work and appears at the root of the tree. It can work alone or delegate parts of an issue to assistants before delivering the result. If the agent has no project or existing workspace binding, select **Invite to project** and choose a project you manage. Then configure the collaborators for that project on the agent page.
-- If you can manage roles, select **Add role**. Enter a **Role name** and **Deliverables**. Choose a colleague or another agent as the default assignee, or keep **Assign in project**. Select **Save role** to apply the change. Confirming removal also clears related stage assignments.
+- Open the agent details and select **Manage → Assistants**. This agent leads the work and appears at the root of the tree. It can work alone or delegate parts of an issue to collaborators before delivering the result. If the agent has no project or existing workspace binding, select **Invite to project** and choose a project you manage. Then configure the collaborators for that project on the agent page.
+- If you can manage roles, select **Add collaborator** under **Collaborators**. Enter a **Role name** and **Deliverables**. Choose a colleague or another agent as the default assignee, or keep **Unassigned**. Select **Add collaborator** for a new role or **Save role** when editing one. Confirming removal also clears related stage assignments.
 - **Projects and versions** shows linked workspaces and the current version. If authorized, you can also invite the agent to a project here.
 
 ### Give someone access or add a maintainer
@@ -182,6 +182,8 @@ Credentials are shown only this time. Do not put their values in chat, documents
 
 ## Collaboration templates and configuration sharing
 
+See [Develop Wework with Wework](./self-iteration.md) for an example of product, engineering, testing and analytics agents handling feedback, verifying changes and following PRs.
+
 <a id="collaboration-template-models"></a>
 
 When creating a cloud project from a template that routes new issues, select one available device and confirm or change the agent model. Wework preselects a unique default model when available. Once the group’s agents have execution environments and models, the rule starts enabled. The project lead can start work on new issues without manual reassignment.
@@ -250,6 +252,8 @@ The right workspace uses the task interface's tab style and opens **Assistant** 
 The **Assistant** tab opens a conversation using the default assistant’s identity, configuration, and execution device from My assistants, with separate collaboration history. This conversation stays in the home assistant and is excluded from the ordinary task sidebar. Send your request to discuss projects and Issues using existing collaboration tools and current permissions. No specific business workflow or automatic board subscription is preset. Select **Assistant tasks** to view Issue-related work grouped by assistant and processing status. Select **Chat** to return without losing your draft. Open a work item to continue its original conversation, or a pending Issue to open its details. **Assistant settings** opens the default assistant settings. The work list retains board connection guidance. Chatting does not require automatic processing to be enabled.
 
 Issue rows show title, status, assignee, tags, date and a content excerpt. When an actual assignment comment exists, **Assignment comment** shows its text and author. Assignment context and task bindings load in the same bounded page without per-Issue requests. The linked-task summary shows the task count, the first two names and up to two live statuses. Narrow lists prioritize the count and status, wrapping them when needed. A single task opens directly. Select the summary to choose between multiple tasks. Collaboration items awaiting you show a bell and **Needs my input**, linking to the Issue. Projects use readable group names, cards use #numbers, and detail tabs show Issue titles, with project names and numbers in their tooltips.
+
+Activity in Issue details shows the newest entries first. Click the order button beside Activity to switch to oldest first, then click again to switch back. Replies within each thread stay in chronological order.
 
 Discussions exceeding 20 activity entries preserve the first two and latest ten, with an expandable middle. Comment links and reply targets remain visible.
 
@@ -405,7 +409,7 @@ Expand **Advanced settings** to edit the description or task source; the collaps
 
 ### Create a cloud collaboration project from a template
 
-Choose **Discover templates** when creating a project. In **Configure collaborators**, review the lead agent and the assistants beneath it. Applying the template adds the lead agent with its assigned roles. Use **Add collaborators** to add people or agents. Changing template roles preserves collaborators you added manually.
+When creating a project, select **Discover**, choose a template and select **View template → Use template**. Review the lead agent and collaborators in **Confirm collaboration setup**. To reopen it from the project form, select **Configure collaborators**. Applying the template adds the lead agent with its assigned roles. Use **Add collaborators** to add people or agents. Changing template roles preserves collaborators you added manually.
 
 **Runtime (optional)** starts collapsed below collaborators. It lists online, usable devices; selecting one shares it with the parent group and grants it to the project. Creating a project or importing a template does not require a device or model. You may retry a failed inventory load or configure it later.
 
@@ -609,13 +613,13 @@ Open **Project settings → Project members** to check the device and model for 
 
 When you switch settings pages in the same project, unsaved drafts on visited pages are retained, including project details, repositories and setup steps. Switching does not save changes or run setup commands. Save on the relevant page before leaving project settings, switching projects or reloading the app.
 
-On the **Agents** page, open **All projects** and select a project. Under **Project agents**, find the lead agent and select **Add role** to assign assistants or **Edit roles** to change existing responsibilities. Expand the rows for members, rules, execution requirements and sharing to edit them. Select **Discard changes** to restore the saved settings or **Save** to submit changes.
+On the **Agents** page, open **All projects** and select a project. Under **Project agents**, find the lead agent and select **Add collaborator** to set up roles or **Edit roles** to change existing responsibilities. Expand the rows for members, rules, execution requirements and sharing to edit them. Select **Discard changes** to restore the saved settings or **Save** to submit changes.
 
 Reference stages have a **Stage description** and an **Executor**. Selecting **Back to agents** with unsaved changes offers **Continue editing** or **Discard and return**. Sharing uses the last saved version. Save first to include recent changes.
 
 Use the back button at the top left of the invitation page to return to the previous page. With the search box empty, you can also press Esc. Project dialogs for assigning roles and configuring automatic rules keep Tab / Shift+Tab inside the active dialog. Escape closes the topmost layer and focus returns to its trigger. Deleting an automatic rule requires confirmation. Canceling preserves it. Users without project management access can inspect rules through a read-only editor.
 
-Under **Project settings → Automatic processing**, choose **Agent** and select the agent responsible for the issue. If it has assistants, the lead coordinates their work. Each agent uses its own run settings. In the processing-target list, use arrow keys or Home / End to move focus and Enter to confirm. Escape closes the list and returns focus to its trigger. When the server rejects a Cron expression, the editor preserves the draft, opens advanced settings and focuses the invalid field. Correct the expression and save again.
+Under **Project settings → Automatic processing**, choose **Agent** and select the agent responsible for the issue. For an agent with collaborators, choose **Run alone** to assign only that agent or **Run with collaborators** to let the lead coordinate the work. Each agent uses its own run settings. In the processing-target list, use arrow keys or Home / End to move focus and Enter to confirm. Escape closes the list and returns focus to its trigger. When the server rejects a Cron expression, the editor preserves the draft, opens advanced settings and focuses the invalid field. Correct the expression and save again.
 
 In narrow windows, **Collaboration navigation** above project settings expands Home, projects and the other collaboration entries. Selecting a location collapses it again to leave room for configuration.
 
@@ -850,6 +854,40 @@ In Issue details, the action row beneath each top-level comment places **Create 
 
 The action row beneath an assistant reply provides **Copy** in the same row as **Create child Issue** and other comment actions. It copies the reply's original Markdown before rendering, preserving headings, lists, code blocks, and links for pasting into another task, conversation, or AI agent. The action briefly shows **Copied** after success. If copying fails, it shows **Copy failed**, and clicking again retries. User comments and execution events do not show this action.
 
+<a id="project-integrations"></a>
+
+## System integrations
+
+Enable **Settings → General → Experimental features** in Wework to see **System integrations** and **Device sync**. Both are hidden by default. Members can view workbenches, draft stories and assign work without enabling experimental features.
+
+Disabling the switch pauses collection on this computer. Saved programs, approvals and checkpoints are retained. Re-enabling it resumes local programs previously set to sync continuously. Other devices keep running independently. To stop a program there, select its execution device and choose **Stop** first.
+
+Open **Collaboration → Project → Project settings → System integrations** in Wework. Local projects run on this device. In a cloud project, an Owner or Maintainer can select this Wework instance, an online cloud device or a remote Executor under **Execution device**. Check network access from that device first. Programs and checkpoints live there. Project members read the shared issues and workbench data under the existing project permissions.
+
+- Choose **Import program** to load JSON. A program can contain plain JavaScript, point to an HTTP service that produces project results, or use the optional SDK.
+- Choose **Develop with AI**. Select a development model, describe the sources, business keys, change criteria and destination, and select **Generate code**. You can also edit the JavaScript and JSON directly. Check proposed permission changes and choose **Apply to draft** or **Apply code only**. Select **Review and test**.
+- In a cloud project, preview locally and choose **Edit and debug**. Changing **Execution device** keeps the code and manifest. Authorize sources, select any required runtime model and workbench, and preview on the destination. Switching leaves progress and schedules on the original device. Stop the previous schedule first to keep one writer.
+- For private MCP, verify the endpoint and tool names. Enter the full Authorization header value and choose **Verify and authorize**. Only approve unclassified tools after verifying they are read-only. Keep credentials out of programs and model prompts.
+- For internal sites, sign in through the right-hand built-in browser on the device. Choose **Start with a webpage**. Each run opens a hidden window in that browser session. Temporary filters in the original tab stay there.
+
+**Script** suits sites with a stable structure. Enter the page URL and an optional program name. Edit the JavaScript or choose **Develop a crawler with AI** to create a chat draft. Add the goal before sending. AI can write a script once for future local runs. Use **Read this page** for a single page. Choose **Same-origin browsing and requests** for detail pages, same-origin GET or a site’s JSON responses. Choose **Same-origin requests and interaction** for clicks, input or selections. Check **Allow model calls** only when the code needs a model during execution. Choose **Review program** and review the code and permissions. See the [developer guide](../wegent/developer-guide/collaboration-data-sources.md) for multi-page and API examples.
+
+**AI browsing** lets the model decide how to proceed based on the page. Enter the URL, goal and optional name. Select **Review program** and choose a model. This starter sends visible text and control information to that model, performs browser actions and extracts IDs and titles for issues. Confirm the model is permitted to receive this information. Inspect the page if extraction fails, sign-in expires or the site needs human approval.
+
+**Table helper** handles visible HTML tables with headers. Enter the URL and table number starting at 1, then **Read headers**. Choose the business ID and title manually or click **Suggest with AI**, select a model, then **Send headers and suggest**. Only column names go to the model. Check that the ID is unique and stable. Select optional description columns and click **Review program**. The starter uses Pending or the project’s first status. For custom logic, use **Draft with these columns** and add the URL and business rules in the chat draft.
+
+Select a model or a workbench with approved data access when requested. **Read and preview** accesses real sources and performs browser actions. Model charges may apply. Only approve trusted interactions since website buttons can have side effects. Project writes and declared events wait until saving. Review **Calls**, issue and workbench results and choose **Save and sync**. Saving reads sources again. The history shows `model.generate` for a model call and `model.generate (cache)` for a reused result. Failed previews show error codes such as `!tool` beside the call. Choose **Edit and debug** to make changes or select **Fix with AI**. The development model receives your description, code, manifest and diagnostics. Use `await debug('sample', value)` to inspect samples during preview. Wework does not automatically include them in development prompts. The runtime model is separate. Deterministic programs can omit it.
+
+Select the time under **Last run** to open **Run details** and compare saved and proposed progress, calls, writes, receipts and the last event ID. Choose **Sync once** to recheck sources and pending proposals. Expand an issue to see evidence links or choose **Show source** to read the original content.
+
+**Sync once** runs immediately. Choose an interval and select **Start sync**. The interval starts after each run. Local collectors continue when you leave the project and pause when Wework closes. Cloud devices continue independently with HTTP, direct MCP, approved connectors and cloud models. Use this computer for browser and table sources.
+
+Opening Wework under the same account or restarting the cloud Executor restores enabled programs. Transient connectivity failures retry with backoff. Stopped watches stay stopped. Use **Edit and debug** to replace a program, then re-enable the watch if needed. To move a program, stop the old watch and import and authorize on the new device. Checkpoints stay on the original device.
+
+If an issue has been edited or another device finds a different version of the same business record, sync pauses and shows the existing and proposed values side by side. Open the issue to check it, or choose **Apply proposed change and continue**. The host reads the source again and verifies the issue version before updating it.
+
+Review each destination, key and payload before confirming a send. Actions that require review cannot use automatic delivery. Choose **Decline → Decline event** to save a refusal on this device. Both decisions recheck the source and require a new review if the content has changed. Sync again or wait for the next watch cycle to update issues from the business outcome. If a receipt is unconfirmed, check the event ID in the target system before retrying. Removing a program under **Permissions** keeps existing issues and receipts. See the [integration protocol and examples](../wegent/developer-guide/collaboration-data-sources.md).
+
 <a id="project-workbenches"></a>
 
 ## Project workbenches
@@ -863,3 +901,32 @@ Administrators can configure, reorder, change versions, roll back, disable or un
 Choose **Linked business objects** in the title bar of a cloud project Issue and select the workbench. The list shows only available installation labels and reference numbers. The app checks external permissions and locates the object. Independent and invitation-only Issues omit this control.
 
 Choose **Project settings → Workbenches → Add workbench → Create with AI**. Wework opens a new task with Smart App Builder and the project name. Select a model, add any skills, describe your requirements and send the task. Review the ZIP, then return to **Add workbench → Import workbench** to preview and publish it.
+
+<a id="project-trends-sync"></a>
+
+### Weibo trends and device sync
+
+Open **热搜选题台 → 热点选题**. Browse or search the 50 trending topics on the left. Pick one to see its movement, heat chart and draft on the right. The ranking and suggestions have separate timestamps. You can write or assign any available topic without waiting for an AI suggestion. **选题建议** groups up to eight editions per page and deduplicates topics by day.
+
+#### Take a story
+
+- **Write it yourself.** Select **我来写**, or start typing and select **保存并认领** to save and claim the story together. Continue under **我的稿件**. Save before leaving the page.
+- **Assign it to a colleague.** Select **分给同事**, choose a writer, optionally add an angle, facts to check or a deadline, then select **确认分配**. Select **连同文案一起分配** to send the draft with the assignment. The writer finds it in **我的稿件**. During drafting, the writer or a manager can reassign or release it.
+- **Check the facts together.** Share leads under **讨论**. If two editors change the same story, the second editor can compare the project copy with their local text. The saved version stays intact. Use **核对更新** to check progress while editing. Check who owns the story before resolving unsaved changes.
+
+If **分给同事** is missing, check that the project has another writer and that the administrator granted **View project members** to the workbench. Writing your own draft and opening it for review work without access to the roster.
+
+#### Review and handoff
+
+1. Name a reviewer or leave the review open to other editors. After **提交复审**, a reviewer sees the submitted copy and evidence in **待我复审**. Authors cannot approve their own work.
+2. A reviewer can explain the requested changes and select **退回修改**. When the author resubmits, the previous reviewer is selected by default if still eligible. Select **通过并待发** to approve.
+3. Under **待发**, select **我来跟进**, then **完成交接** once the handoff is complete. **团队进度** shows assignments, copy and up to 32 recent events per topic. Counts and filters apply to the current page of 16 records. Editors publish separately on Weibo.
+
+Eligible unclaimed stories can also be marked **选为待发** or put on hold with **暂缓**. The workbench labels direct selections as unreviewed. High-risk leads flagged for verification require original copy and a second editor's review.
+
+#### Connect live data as a manager
+
+1. Under **Collaboration → cloud project → Project settings → Workbenches → Add workbench → Import workbench**, choose `weibo-hot-editor-1.4.2.zip`. Review its source and allow project data writes, member lookup and event subscriptions so editors can save drafts, assign colleagues and receive updates. Select **Set as default** in the workbench menu to open the ranking on project entry.
+2. Under **Project settings → System integrations**, choose a local or cloud device with intranet access. Import `weibo-editor.json` and choose the installed workbench and model. Check the ranking, rising terms and popular post tools, then [authorize MCP on the device](../wegent/developer-guide/collaboration-data-sources.md). A portal login and device access are separate.
+3. Select **Read and preview** to inspect the live results and call order, then **Save and sync**. Choose an interval and select **Start sync**. Keep the execution device online. Editors can close their computers when a cloud device runs the collector. Verify the binding and preview again after a workbench upgrade.
+4. An installation with approved connector mappings and a model can also run locally under **热搜选题台 → Device sync**. Enable a single sync path.

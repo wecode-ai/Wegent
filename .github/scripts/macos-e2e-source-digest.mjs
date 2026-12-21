@@ -23,6 +23,8 @@ const groups = [
         "sdk/plugin-auth",
         "sdk/plugin-creator",
         "shared/assets",
+        "shared/data/collaboration-templates.json",
+        "shared/data/collaboration-templates.en.json",
         "shared/protocol",
       ]
     : [

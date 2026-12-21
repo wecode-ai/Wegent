@@ -20,6 +20,10 @@ Welcome to the Wegent Developer Guide! This guide will help you understand how t
 
 - [Database Migrations](./database-migrations.md) - Managing database migrations
 
+### Project collaboration
+
+- [Multiple data sources in a collaboration project](./collaboration-data-sources.md) - Device sync, the open protocol, optional SDK and cross-system writes
+
 ### 📱 Frontend Development
 
 - [Responsive Development](./responsive-development.md) - Responsive design guidelines

@@ -6,6 +6,8 @@ sidebar_position: 39
 
 Wework can start an isolated development verification session so an AI can operate and assert against the real Electron application. It reuses the desktop E2E WebView control channel, never drives an external Chrome window, and does not attach to a developer's everyday Wework window.
 
+Use `pnpm --filter wework wework:control` to operate the isolated Electron app. The existing `ai:verify` command uses the same script and sessions.
+
 ## Idle Executor request regression
 
 `idle-executor-requests` uses isolated real Electron and Executor instances with no tasks and no cloud connection. It reuses the shared runner's initial telemetry refusal, reloads the main window, and observes requests. Worktree capability discovery, telemetry configuration, and the shared SSE subscription must each occur once after reload. Foreground and close-to-background observation windows each last 6.5 seconds, crossing the five-second poll interval: pending-interaction discovery and Runtime identity checks must continue, without full task-catalog polling or repeated startup configuration. Known asynchronous bootstrap requests, such as plugin initialization, may finish; a fixed delay is not used to infer startup readiness.
@@ -73,7 +75,7 @@ The process-level protocol regression in `executor/tests/codex_app_server_contra
 During builds, `prepare-codex-binary.mjs` downloads the locked version with Undici streams, follows redirects, enforces connect, response-header, and response-body timeouts, and honors the `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` environment variables. Failed retries remove temporary files; archives are extracted for use only after integrity verification.
 
 ```bash
-pnpm --filter wework ai:verify start
+pnpm --filter wework wework:control start
 ```
 
 The command prints a session file path and a local control URL. It creates a separate Executor Home, projects directory, device ID, IPC socket, Electron app-data namespace, and diagnostics directory, then starts real Electron from the source application directory. Tasks, projects, application data, and the single-instance lock are not shared with release or other verification sessions. Logs are stored in `wework/test-results/ai-verify/<run-id>/`.
@@ -103,27 +105,27 @@ Pass the session path returned by `start` to every later command. Prefer stable 
 After Issue creation, finding the record in the API list does not prove that its detail UI has rendered. The shared `createAndAssignCloudIssue` flow uses `clickWhenEnabled` to wait for the detail assignee control to appear and become enabled before clicking, within the default step timeout. API persistence cannot substitute for control readiness; delays and reruns must not hide the race.
 
 ```bash
-pnpm --filter wework ai:verify snapshot --session /path/to/session.json
-pnpm --filter wework ai:verify fill --session /path/to/session.json \
+pnpm --filter wework wework:control snapshot --session /path/to/session.json
+pnpm --filter wework wework:control fill --session /path/to/session.json \
   --selector '[data-testid="chat-message-input"]' --value 'verification text'
-pnpm --filter wework ai:verify click --session /path/to/session.json \
+pnpm --filter wework wework:control click --session /path/to/session.json \
   --selector '[data-testid="send-message-button"]'
-pnpm --filter wework ai:verify wait-for --session /path/to/session.json \
+pnpm --filter wework wework:control wait-for --session /path/to/session.json \
   --selector '[data-testid="message-assistant"]' --text 'Complete'
-pnpm --filter wework ai:verify stop --session /path/to/session.json
+pnpm --filter wework wework:control stop --session /path/to/session.json
 ```
 
 Supported operations are `snapshot`, `text`, `click`, `fill`, `press`, `wait-for`, `status`, and `stop`. Commands return structured JSON and exit non-zero when the WebView is unavailable, an element is missing, or an assertion times out.
 
 ## Security boundary
 
-The controller listens only on `127.0.0.1` and creates a single-use Bearer token per session. The Vite environment enables the channel only for the development instance started by `ai:verify start`; normal development and production builds do not expose it. The session file contains the token, so treat it as short-lived local credential and never commit or share it.
+The controller listens only on `127.0.0.1` and creates a single-use Bearer token per session. The Vite environment enables the channel only for the development instance started by `wework:control start`; normal development and production builds do not expose it. The session file contains the token, so treat it as short-lived local credential and never commit or share it.
 
 ## Control protocol
 
 After startup, the WebView calls `/ready` and then short-polls `/commands`. The controller immediately returns `204` when the queue is empty; the WebView briefly throttles through `/control-tick` before polling again. After receiving a command, the WebView calls `/started` and `/results` in order to acknowledge execution and submit the final result.
 
-`ai:verify` and desktop E2E share this protocol, so endpoint and polling semantics must remain aligned when either side changes. Do not convert `/commands` to long polling: it conflicts with the WebView control loop, leaves later commands queued, and surfaces as repeated timeouts. The controller must also remove a timed-out command from the queue so a later poll cannot execute stale work.
+`wework:control` and desktop E2E share this protocol, so endpoint and polling semantics must remain aligned when either side changes. Do not convert `/commands` to long polling: it conflicts with the WebView control loop, leaves later commands queued, and surfaces as repeated timeouts. The controller must also remove a timed-out command from the queue so a later poll cannot execute stale work.
 
 ## Native application menu refresh
 
@@ -164,10 +166,10 @@ An AI should start with `snapshot` to confirm the route and available `data-test
 To keep a video of the verification steps, put FFmpeg with `libx264` on PATH. Use `start --record true` to begin recording when the main window is ready. The first frame is captured before the session path is returned. For an existing session, use `record-start` to begin a clip and `record-stop` to finish it. You can start another clip as needed.
 
 ```bash
-pnpm --filter wework ai:verify start --record true
-pnpm --filter wework ai:verify record-stop --session SESSION
-pnpm --filter wework ai:verify record-start --session SESSION
-pnpm --filter wework ai:verify stop --session SESSION
+pnpm --filter wework wework:control start --record true
+pnpm --filter wework wework:control record-stop --session SESSION
+pnpm --filter wework wework:control record-start --session SESSION
+pnpm --filter wework wework:control stop --session SESSION
 ```
 
 `record-stop` saves the video and prints its path. If recording is still active, `stop` saves the video before closing the session and prints the video path. Each clip is a separate MP4 in its session directory under `wework/test-results/ai-verify/`. If frame capture fails mid-recording, the recorder finalizes the frames already captured and reports the saved path with the error.
@@ -179,14 +181,14 @@ Recording samples the isolated Electron main window at five frames per second, i
 Isolated verification instances expose authenticated CDP through the Electron main process. Commands remain available while the renderer is paused at a breakpoint. Ordinary application instances do not register this endpoint. Enumerate targets and substitute a returned `id` for `ID`:
 
 ```bash
-pnpm --filter wework ai:verify start
-pnpm --filter wework ai:verify devtools --session SESSION --value '{"action":"targets"}'
-pnpm --filter wework ai:verify devtools --session SESSION --value '{"action":"command","target":ID,"method":"Schema.getDomains"}'
-pnpm --filter wework ai:verify performance-start --session SESSION --target ID
+pnpm --filter wework wework:control start
+pnpm --filter wework wework:control devtools --session SESSION --value '{"action":"targets"}'
+pnpm --filter wework wework:control devtools --session SESSION --value '{"action":"command","target":ID,"method":"Schema.getDomains"}'
+pnpm --filter wework wework:control performance-start --session SESSION --target ID
 # Reproduce the interaction using existing click, fill, press and wait-for commands.
-pnpm --filter wework ai:verify performance-stop --session SESSION --target ID --output report.json
-pnpm --filter wework ai:verify devtools --session SESSION --value '{"action":"detach","target":ID}'
-pnpm --filter wework ai:verify stop --session SESSION
+pnpm --filter wework wework:control performance-stop --session SESSION --target ID --output report.json
+pnpm --filter wework wework:control devtools --session SESSION --value '{"action":"detach","target":ID}'
+pnpm --filter wework wework:control stop --session SESSION
 ```
 
 The `devtools` command accepts any `Domain.command` supported by the instance, `params`, and an optional child `sessionId`. There is no domain allowlist. Use Network response bodies and request data, Runtime object properties, Debugger sources and breakpoints, DOM, CSS, HeapProfiler, Tracing, or other CDP domains directly. Obtain worker/frame sessions through `Target.setAutoAttach` or `Target.attachToTarget`. Availability depends on the bundled Chromium/Electron version; this transport does not implement the DevTools panel UI or its extensions. See the [Electron Debugger API](https://www.electronjs.org/docs/latest/api/debugger).
@@ -194,9 +196,9 @@ The `devtools` command accepts any `Domain.command` supported by the instance, `
 Use `--file request.json` for JSON input and `--output result.json` for large responses. Enable the desired domains, then read protocol events with a non-destructive cursor:
 
 ```bash
-pnpm --filter wework ai:verify devtools --session SESSION --value '{"action":"command","target":ID,"method":"Network.enable"}'
-pnpm --filter wework ai:verify devtools --session SESSION --value '{"action":"command","target":ID,"method":"Runtime.enable"}'
-pnpm --filter wework ai:verify devtools --session SESSION --value '{"action":"events","target":ID,"after":0,"limit":1000}' --output events.json
+pnpm --filter wework wework:control devtools --session SESSION --value '{"action":"command","target":ID,"method":"Network.enable"}'
+pnpm --filter wework wework:control devtools --session SESSION --value '{"action":"command","target":ID,"method":"Runtime.enable"}'
+pnpm --filter wework wework:control devtools --session SESSION --value '{"action":"events","target":ID,"after":0,"limit":1000}' --output events.json
 ```
 
 Pass `next` as the next `after`; `latest` identifies the current end. Each target retains up to 20,000 events or 32 MiB. `lost` reports events evicted since the supplied cursor. Drain frequently for high-volume capture. For large traces, use `Tracing.start` with `ReturnAsStream`, followed by `IO.read` and `IO.close`. Unexpected detachment retains buffered events and the `Inspector.detached` reason; explicitly detach before reconnecting. Opening the target's DevTools panel may detach Electron's debugger.
@@ -275,7 +277,7 @@ Interpret CPU samples, HTML parsing duration and process memory separately. Heap
 
 ## PR-scoped Bombadil exploration
 
-Use Bombadil 0.7.10 on macOS ARM64 or Linux and set BOMBADIL_BIN to its executable. Preview selection with `pnpm --filter wework ai:verify bombadil --base origin/main --plan true`. Run the same command without --plan, with `--seconds 30`, or explicitly select `--suite appearance` or `--suite workbench`. Obtain the binary from https://github.com/antithesishq/bombadil/releases/tag/v0.7.10.
+Use Bombadil 0.7.10 on macOS ARM64 or Linux and set BOMBADIL_BIN to its executable. Preview selection with `pnpm --filter wework wework:control bombadil --base origin/main --plan true`. Run the same command without --plan, with `--seconds 30`, or explicitly select `--suite appearance` or `--suite workbench`. Obtain the binary from https://github.com/antithesishq/bombadil/releases/tag/v0.7.10.
 
 The base plan uses committed merge-base-to-HEAD paths, including deletions and both sides of renames. Uncommitted work requires an explicit suite. The map in scripts/ai-verify-bombadil.mjs selects appearance changes, workbench/chat/tab changes, and both suites for shared UI or host changes. Unmapped Wework/packages paths are reported as coverage gaps and prevent automatic execution from claiming a pass. Extend the specification and map for new features. Selection is candidate coverage, not correctness evidence.
 

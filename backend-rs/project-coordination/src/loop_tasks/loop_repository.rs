@@ -72,9 +72,10 @@ pub fn has_permission(user_role: &str, required_role: &str) -> bool {
     role_level(user_role) <= role_level(required_role)
 }
 
-/// Shared ordered assignment-event query for transactional and ordinary reads.
-pub fn item_comments_query() -> String {
-    ordered_comments_query("")
+/// The Issue row serializes its assignments. Never take locks across the
+/// project-wide comment index when two different Issues are being assigned.
+pub fn locked_assignment_comments_query() -> String {
+    format!("{} FOR UPDATE", assignment_query("?", true))
 }
 
 fn ordered_comments_query(comment_filter: &str) -> String {
@@ -94,6 +95,15 @@ fn ordered_comments_query(comment_filter: &str) -> String {
 /// the item ids as inlined quoted literals in an `IN (...)` list and the
 /// `event_type` JSON access through the `CASE ... WHEN 'null'` coalesce form.
 pub fn assignment_comments_query(item_ids: &[String]) -> String {
+    let quoted = item_ids
+        .iter()
+        .map(|id| format!("'{id}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    assignment_query(&quoted, item_ids.len() > 1)
+}
+
+fn assignment_query(quoted: &str, by_issue: bool) -> String {
     const ASSIGNMENT_COMMENT_COLUMNS: &str = "loop_items.id AS loop_items_id, \
         loop_items.resource_type AS loop_items_resource_type, \
         loop_items.loop_item_id AS loop_items_loop_item_id, \
@@ -103,17 +113,11 @@ pub fn assignment_comments_query(item_ids: &[String]) -> String {
         loop_items.created_at AS loop_items_created_at, \
         loop_items.updated_at AS loop_items_updated_at";
 
-    // The Source uses the Issue FK for batches. Single-item history needs no hint.
-    let index_hint = if item_ids.len() > 1 {
+    let index_hint = if by_issue {
         "/*+ JOIN_INDEX(loop_items ix_loop_items_loop_item_id) */ "
     } else {
         ""
     };
-    let quoted = item_ids
-        .iter()
-        .map(|id| format!("'{id}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
     format!(
         "SELECT {index_hint}{ASSIGNMENT_COMMENT_COLUMNS} \nFROM loop_items \n\
          WHERE loop_items.loop_item_id IN ({quoted}) \

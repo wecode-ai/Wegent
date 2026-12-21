@@ -366,6 +366,7 @@ async fn releases(
 pub(super) async fn listing(state: &ProjectState, m: &Member, q: &Query) -> Api<Value> {
     let mut default = Value::Null;
     let mut apps = Vec::new();
+    let mut has_feed = false;
     let (rows, next) = if q.only_catalog() {
         if !m.manage() {
             return Err(denied());
@@ -384,6 +385,7 @@ pub(super) async fn listing(state: &ProjectState, m: &Member, q: &Query) -> Api<
         }
         v.as_object_mut().ok_or_else(invalid)?.remove("default");
         normalize_release(&mut v["release"]);
+        has_feed |= v["release"]["manifest"]["projectFeed"].is_string();
         apps.push(v);
     }
     let (catalog, next_catalog) = releases(state, m, q).await?;
@@ -392,10 +394,14 @@ pub(super) async fn listing(state: &ProjectState, m: &Member, q: &Query) -> Api<
     } else {
         None
     };
-    Ok(
-        json!({"invitationRef":invitation,"defaultInstallationId":default,"installations":apps,
-       "catalog":catalog,"canManage":m.manage(),"nextCursor":next,"nextCatalogCursor":next_catalog}),
-    )
+    let mut listing = json!({
+        "invitationRef":invitation,"defaultInstallationId":default,"installations":apps,
+        "catalog":catalog,"canManage":m.manage(),"nextCursor":next,"nextCatalogCursor":next_catalog
+    });
+    if has_feed && m.manage() {
+        listing["modelGatewayConfigured"] = json!(operations::inference_configured());
+    }
+    Ok(listing)
 }
 
 #[derive(serde::Deserialize)]

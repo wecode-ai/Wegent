@@ -336,8 +336,6 @@ pub struct ProjectRow {
     pub name: Option<String>,
     #[mysql(rename = "loop_items_description")]
     pub description: Option<String>,
-    #[mysql(rename = "loop_items_created_by_user_id")]
-    pub created_by_user_id: i32,
     #[mysql(rename = "loop_items_status")]
     pub status: String,
     #[mysql(rename = "loop_items_version")]
@@ -362,7 +360,6 @@ impl ProjectRow {
             project_key: Some("WEWORK".to_string()),
             name: None,
             description: None,
-            created_by_user_id: 1,
             status: "active".to_string(),
             version: 1,
             created_at: None,
@@ -657,8 +654,6 @@ struct ProjectAccessRecord {
     name: Option<String>,
     #[mysql(rename = "loop_items_description")]
     description: Option<String>,
-    #[mysql(rename = "loop_items_created_by_user_id")]
-    created_by_user_id: i32,
     #[mysql(rename = "loop_items_status")]
     status: String,
     #[mysql(rename = "loop_items_version")]
@@ -694,7 +689,6 @@ impl ProjectAccessRecord {
                 project_key: self.project_key,
                 name: self.name,
                 description: self.description,
-                created_by_user_id: self.created_by_user_id,
                 status: self.status,
                 version: self.version,
                 created_at: self.created_at,

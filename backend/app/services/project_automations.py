@@ -25,6 +25,7 @@ from app.models.delivery import (
 )
 from app.models.loop_item_execution import LoopItemExecution
 from app.schemas.base_role import BaseRole
+from app.schemas.issue_workflow import ProjectWorkflowDefinition
 from app.schemas.project_automation import (
     ProjectAutomationCreate,
     ProjectAutomationUpdate,
@@ -41,6 +42,7 @@ from app.services.project_automation_domain import (
     ACTIVE_RUN_STATUSES,
     ProjectAutomationEvent,
     integer,
+    issue_creation_observation,
 )
 from app.services.project_automation_domain import metadata as _metadata
 from app.services.project_automation_domain import next_run as _next_run
@@ -59,6 +61,11 @@ from app.services.project_automation_execution import (
     ProjectAutomationProcessor,
     project_automation_execution,
 )
+from app.services.project_automation_migration import (
+    workflow_event_config,
+    workflow_webhook_route,
+)
+from app.services.project_change_request_index import requires_exact_head
 from app.services.project_event_sources import EXECUTION_TARGETS, event_source
 
 logger = logging.getLogger(__name__)
@@ -152,18 +159,12 @@ class ProjectAutomationService:
                     "Project workflow has already been promoted",
                 )
 
-        automation_values = values.automation.model_copy(deep=True)
-        automation_values.event_config = {
-            **automation_values.event_config,
-            "runtime_workflow_definition": values.workflow_definition.model_dump(
-                mode="json"
-            ),
-        }
         row = self._create_rule(
             db,
             project_id=project_id,
             user_id=user_id,
-            values=automation_values,
+            values=values.automation,
+            workflow=values.workflow_definition,
         )
         project_metadata["workflow_automation_id"] = str(row.id)
         project_metadata["workflow_definition"] = {
@@ -194,6 +195,7 @@ class ProjectAutomationService:
         project_id: str,
         user_id: int,
         values: ProjectAutomationCreate,
+        workflow: ProjectWorkflowDefinition | None = None,
     ) -> ProjectAutomationRule:
         dispatch_target = self._validate_dispatch_target(
             db,
@@ -211,11 +213,12 @@ class ProjectAutomationService:
         if values.enabled:
             self._validate_runner_selection(db, project_id, user_id, dispatch_target)
         validate_trigger(values.trigger_type, values.event_type, values.cron_expression)
-        event_config = _canonical_event_config(
-            values.event_type if values.trigger_type == "event" else None,
-            values.event_config,
-        )
-        self._validate_event_config(
+        event_type = values.event_type if values.trigger_type == "event" else None
+        config = values.event_config
+        if workflow is not None:
+            config = workflow_event_config(event_type, config, workflow)
+        event_config = _canonical_event_config(event_type, config)
+        subscription = self._validate_event_config(
             db,
             project_id=project_id,
             trigger_type=values.trigger_type,
@@ -242,9 +245,7 @@ class ProjectAutomationService:
             updated_by_user_id=user_id,
             metadata_json={
                 "trigger_type": values.trigger_type,
-                "event_type": (
-                    values.event_type if values.trigger_type == "event" else None
-                ),
+                "event_type": event_type,
                 "event_config": event_config,
                 "cron_expression": (
                     values.cron_expression
@@ -257,6 +258,10 @@ class ProjectAutomationService:
                 "dispatch_target": dispatch_target,
             },
         )
+        if workflow is not None:
+            row.parent_id = project_id
+            if subscription is not None:
+                row.path = workflow_webhook_route(row, subscription)
         db.add(row)
         db.flush()
         row.metadata_json = self._bind_self_managed_workflow(
@@ -307,8 +312,6 @@ class ProjectAutomationService:
                 "Automation workflow definition must be an object",
             )
         try:
-            from app.schemas.issue_workflow import ProjectWorkflowDefinition
-
             ProjectWorkflowDefinition.model_validate(raw_definition)
         except ValueError as exc:
             errors = exc.errors() if hasattr(exc, "errors") else []
@@ -328,9 +331,9 @@ class ProjectAutomationService:
         event_type: str | None,
         event_config: dict,
         enabled: bool = True,
-    ) -> None:
+    ) -> ProjectIncomingHook | None:
         if trigger_type != "event":
-            return
+            return None
         target = str(event_config.get("execution_target") or "")
         if target not in EXECUTION_TARGETS:
             raise HTTPException(
@@ -350,7 +353,7 @@ class ProjectAutomationService:
                     event_config=event_config,
                     enabled=enabled,
                 )
-            return
+            return None
         subscription_id = str(event_config.get("subscription_id") or "")
         if not subscription_id:
             raise HTTPException(
@@ -371,7 +374,13 @@ class ProjectAutomationService:
         source_type = str(
             subscription_metadata.get("source_type") or subscription.source or ""
         )
-        definition = event_source(source_type)
+        try:
+            definition = event_source(source_type)
+        except ValueError as exc:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "Event subscription is unavailable",
+            ) from exc
         if event_type not in definition.event_types:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -382,6 +391,7 @@ class ProjectAutomationService:
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
                 f"{source_type} does not support execution target {target}",
             )
+        return subscription
 
     @staticmethod
     def _validate_status_event_config(
@@ -636,6 +646,12 @@ class ProjectAutomationService:
         require_cloud_project_role(db, project_id, user_id, BaseRole.Developer)
         rule = self._rule(db, project_id, automation_id)
         trigger_type = _metadata(rule).get("trigger_type")
+        if requires_exact_head(_metadata(rule)):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "This rule needs a GitHub webhook with a confirmed PR revision. "
+                "Retry the original failed run instead.",
+            )
         if trigger_type == "workflow":
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
@@ -937,11 +953,12 @@ class ProjectAutomationService:
                 )
                 continue
 
+            # Advancing the schedule does not change the editable rule. Both
+            # writers lock the row and merge updates into its current metadata.
             if not can_dispatch:
                 rule.due_at = next_at
                 rule_metadata.pop("schedule_error", None)
                 rule.metadata_json = rule_metadata
-                rule.version += 1
                 db.commit()
                 continue
 
@@ -950,7 +967,6 @@ class ProjectAutomationService:
             rule_metadata["last_run_at"] = scheduled_for.isoformat()
             rule_metadata.pop("schedule_error", None)
             rule.metadata_json = rule_metadata
-            rule.version += 1
             db.commit()
             db.refresh(run)
             await project_automation_execution.dispatch(db, rule, run)
@@ -1201,6 +1217,7 @@ class ProjectAutomationService:
             "created_at": _utc_aware(row.created_at),
             "updated_at": _utc_aware(row.updated_at),
             "completed_at": _utc_aware(row.completed_at),
+            **issue_creation_observation(run_metadata, row.task_id),
             "retryable": row.status == "failed",
             "trigger_type": trigger_type,
             "event_type": event_type or None,

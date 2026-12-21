@@ -165,10 +165,12 @@ async fn build_with_startup_state(
 
     Ok(AppState {
         builtin_history: Default::default(),
+        plugin_write_tracker: Arc::default(),
         recovery_mode: crate::internal_callback::recovery::RecoveryMode::from_env(),
         completion_app: std::sync::OnceLock::new(),
         issue_page_cache: Default::default(),
         issue_creation_notices: Default::default(),
+        issue_automation_events: Default::default(),
         background_jobs: crate::background_jobs::client_from_env()?,
         video_extensions: Arc::new(crate::background_jobs::video::DefaultVideoExtensions),
         entity_resolvers: crate::permissions::EntityResolvers::public(mysql.clone()),

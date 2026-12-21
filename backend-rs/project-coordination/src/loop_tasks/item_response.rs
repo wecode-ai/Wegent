@@ -20,11 +20,13 @@ use brz_http_server::StatusCode;
 use super::http_error::HttpError;
 use super::loop_repository::{
     ChatAgentRow, ExecutionFullRow, ItemMetadata, LoopItemRepository, TaskItemFullRow,
-    datetime_is_unset, has_permission,
+    has_permission,
 };
 use crate::LoopItemReads;
 use crate::auth::UserRow;
-use crate::board_snapshot::repository::{BoardSnapshotRepository, ProjectAccess};
+use crate::board_snapshot::repository::{
+    BoardSnapshotRepository, ProjectAccess, datetime_is_unset as datetime_model_is_unset,
+};
 
 /// The `LoopItemResponse` body (`app.schemas.delivery.LoopItemResponse`):
 /// every field is always emitted (FastAPI has no `response_model_exclude_*`),
@@ -144,20 +146,11 @@ struct ExecutionOverlay {
     ai_state: Option<Value>,
 }
 
-/// The owning project facts `response_values` needs: the numeric id (for the
-/// fallback access re-read), the resolved visibility, whether the task
-/// provider is local, the creator, and the project's default issue security.
-/// Only `number` and `default_issue_security` are consumed by this projection;
-/// the remaining fields are carried for sibling projections.
+/// Project properties used to determine Issue visibility and task bindings.
 pub struct ProjectFacts<'a> {
-    #[allow(dead_code, reason = "carried for sibling item projections")]
     pub number: i64,
-    #[allow(dead_code, reason = "carried for sibling item projections")]
     pub visibility: &'a str,
-    #[allow(dead_code, reason = "carried for sibling item projections")]
     pub provider_is_local: bool,
-    #[allow(dead_code, reason = "carried for sibling item projections")]
-    pub created_by_user_id: i32,
     pub default_issue_security: &'a str,
 }
 
@@ -721,8 +714,8 @@ async fn response_values_in_context(
         workflow: json_object(metadata.workflow.as_ref()).map(|workflow| workflow_view(&workflow)),
         execution_config: execution_config_view(metadata.execution_config.as_ref()),
         priority: item.priority.clone().unwrap_or_default(),
-        start_at: isoformat_unset(item.start_at),
-        due_at: isoformat_unset(item.due_at),
+        start_at: isoformat_model_unset(item.start_at),
+        due_at: isoformat_model_unset(item.due_at),
         sort_order: item.sort_order,
         milestone_id: metadata.milestone_id.clone(),
         tags: normalize_tags(metadata.tags.as_ref()),
@@ -742,7 +735,7 @@ async fn response_values_in_context(
         version: item.version,
         created_at: utc_datetime_string(item.created_at).unwrap_or_default(),
         updated_at: utc_datetime_string(item.updated_at).unwrap_or_default(),
-        completed_at: isoformat_unset(item.completed_at),
+        completed_at: isoformat_model_unset(item.completed_at),
     })
 }
 
@@ -935,29 +928,6 @@ pub fn isoformat(value: Option<NaiveDateTime>) -> Option<String> {
     })
 }
 
-/// `normalize_unset_datetime`: the `1970-01-01 00:00:01` sentinel and NULL
-/// become `None`.
-fn isoformat_unset(value: Option<NaiveDateTime>) -> Option<String> {
-    if datetime_is_unset(value) {
-        None
-    } else {
-        isoformat(value)
-    }
-}
-
-/// `loop_datetime_value_is_unset` (`app.models.delivery`): the model-level
-/// unset check that also treats the `1970-01-01 00:00:00` epoch constant as
-/// absent, used by `_optional_datetime` for the execution AI-state fields.
-fn datetime_model_is_unset(value: Option<NaiveDateTime>) -> bool {
-    match value {
-        None => true,
-        Some(value) => matches!(
-            value.format("%Y-%m-%d %H:%M:%S").to_string().as_str(),
-            "1970-01-01 00:00:00" | "1970-01-01 00:00:01"
-        ),
-    }
-}
-
 /// `iso(value)`: `_optional_datetime(value).isoformat()` — the model-variant
 /// unset datetimes render as `None`.
 pub fn isoformat_model_unset(value: Option<NaiveDateTime>) -> Option<String> {
@@ -980,7 +950,9 @@ pub fn creation_event_payload(item: &TaskItemFullRow) -> Value {
         "id":item.id, "cloud_project_id":item.cloud_project_id, "parent_id":item.parent_id,
         "sequence_number":item.sequence_number, "title":item.title, "description":item.description,
         "priority":item.priority, "status":item.status, "assignee_user_id":item.assignee_user_id,
+        "assignment_history":json_array(metadata.assignment_history.as_ref()),
         "created_by_user_id":item.created_by_user_id,
+        "created_at":utc_datetime_string(item.created_at),
         "tags":normalize_tags(metadata.tags.as_ref()),
         "workflow":json_object(metadata.workflow.as_ref()).map(|workflow| workflow_view(&workflow)),
         "execution_config":execution_config_view(metadata.execution_config.as_ref()),

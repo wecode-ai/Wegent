@@ -1,3 +1,5 @@
+import { Context } from '@deepseek-ai/cordis'
+import { registerManagedPlugins } from './managed-plugins.js'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { Readable } from 'node:stream'
@@ -147,3 +149,77 @@ function createResponse() {
     },
   })
 }
+
+test('managed plugins follow local choices per server and account across upgrades', async t => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const values = new Map()
+  const session = {
+    owner: 'first',
+    userId: 1,
+    apiBaseUrl: 'https://example.org/api',
+    token: 'test',
+  }
+  ctx.provide('weworkDesktop', {
+    preferences: {
+      get: async () => ({
+        cloudConnection: { apiBaseUrl: session.apiBaseUrl, user: { id: session.userId } },
+      }),
+    },
+    secureStorage: { get: key => values.get(key), set: (key, value) => values.set(key, value) },
+  })
+  const host = `export function apply(ctx, {userId,version}) {
+    ctx.effect(() => ctx.reflect.provide('sampleModule', { userId,version }), 'sample')
+  }`
+  const bundle = {
+    id: 'sample',
+    version: '1.0.0',
+    host,
+    client: 'export function apply() {}',
+    enabled_by_default: false,
+  }
+  let plugins = [bundle]
+  let methods
+  registerManagedPlugins(
+    ctx,
+    {
+      register(_, entry) {
+        methods = entry.methods
+      },
+    },
+    async (url, options) => {
+      assert.equal(url.origin, new URL(session.apiBaseUrl).origin)
+      assert.equal(options.redirect, 'error')
+      return Response.json({ user_id: session.userId, plugins, revision: 'test' })
+    }
+  )
+  const sync = change => methods.sync({ ...session, change })
+  await assert.rejects(methods.sync({ ...session, plugins }), /Invalid session/)
+  await assert.rejects(
+    methods.sync({ ...session, apiBaseUrl: 'https://other.example' }),
+    /Invalid account/
+  )
+  assert.deepEqual((await sync()).clients, [])
+  assert.equal(ctx.get('sampleModule'), undefined)
+  assert.equal((await sync({ id: 'sample', enabled: true })).clients.length, 1)
+  assert.equal(ctx.get('sampleModule').userId, 1)
+  bundle.version = '2.0.0'
+  await sync()
+  assert.equal(ctx.get('sampleModule').version, '2.0.0')
+  await sync({ id: 'sample', enabled: false })
+  bundle.enabled_by_default = true
+  assert.deepEqual((await sync()).clients, [])
+  assert.equal(ctx.get('sampleModule'), undefined)
+  session.userId = 2
+  session.owner = 'second'
+  await sync()
+  await methods.release({ owner: 'first' })
+  assert.equal(ctx.get('sampleModule').userId, 2)
+  plugins = null
+  assert.equal(await sync(), null)
+  plugins = []
+  await sync()
+  assert.equal(ctx.get('sampleModule'), undefined)
+  plugins = [bundle, bundle]
+  await assert.rejects(sync(), /Invalid managed plugin/)
+})

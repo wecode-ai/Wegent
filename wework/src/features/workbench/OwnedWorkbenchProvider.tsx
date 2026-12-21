@@ -1,3 +1,5 @@
+import { useProgramAccount } from '@/features/todo/programAccount'
+import { recoverPrograms } from '@/features/todo/programRecovery'
 import { useHarnessAppLaunchInput } from '@/features/harness-apps/useHarnessAppLaunchInput'
 import { workbenchWorkspaceFileApi } from './workbenchWorkspaceFileApi'
 import { NotificationTaskRegistryContext } from '@/features/notifications/NotificationTaskSourceContext'
@@ -206,6 +208,15 @@ export function OwnedWorkbenchProvider({
     projectPluginNamesRef,
   } = stateSource.resources
   const { lifecycleStore, setProjectExecutionMode, setProjectWorktreeBranchState } = stateSource
+  const programAccount = useProgramAccount()
+  const notifyReady = useCallback(
+    (ready: boolean) => {
+      onStartupReadyChange?.(ready)
+      if (ready && programAccount)
+        recoverPrograms(cloudConnection, workbenchIdentity, resolvedServices, programAccount)
+    },
+    [cloudConnection, onStartupReadyChange, programAccount, resolvedServices, workbenchIdentity]
+  )
   const observation = session.observe({
     services: resolvedServices,
     cloudConnected: cloudConnection.isConnected,
@@ -225,7 +236,7 @@ export function OwnedWorkbenchProvider({
     syncRemoteProjects,
     consumePluginTrials,
     composerAppsSourceActive,
-    onStartupReadyChange,
+    onStartupReadyChange: notifyReady,
     marketplaceCacheKey: pluginMarketplaceCacheKey(
       cloudConnection.apiBaseUrl,
       cloudConnection.token

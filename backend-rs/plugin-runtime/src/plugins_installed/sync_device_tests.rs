@@ -6,6 +6,7 @@
 #![cfg(test)]
 
 use super::*;
+use crate::plugins_installed::write_coordination::coordination_error;
 use serde_json::json;
 
 #[test]
@@ -667,5 +668,104 @@ async fn shared_device_snapshot_reconciles_alias_rows_without_querying_devices()
             .iter()
             .any(|sql| sql.contains("kinds.kind = 'Device'")),
         "no Device kind query should be executed: {queries:#?}"
+    );
+}
+
+#[tokio::test]
+async fn bounded_installation_writes_caps_concurrency_and_drains_all_items() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let total = MAX_CONCURRENT_INSTALLATION_WRITES * 3;
+    let writes = (0..total).map(|index| {
+        let active = Arc::clone(&active);
+        let peak = Arc::clone(&peak);
+        (index, move |_| {
+            let active = Arc::clone(&active);
+            let peak = Arc::clone(&peak);
+            async move {
+                let current = active.fetch_add(1, Ordering::AcqRel) + 1;
+                peak.fetch_max(current, Ordering::AcqRel);
+                tokio::task::yield_now().await;
+                active.fetch_sub(1, Ordering::AcqRel);
+                if index % 5 == 0 {
+                    Err(coordination_error("plugin_write_busy"))
+                } else {
+                    Ok(index)
+                }
+            }
+        })
+    });
+
+    let outcomes = run_bounded_installation_writes(
+        writes,
+        Instant::now() + std::time::Duration::from_secs(20),
+        false,
+    )
+    .await;
+    assert_eq!(outcomes.len(), total);
+    assert_eq!(active.load(Ordering::Acquire), 0);
+    assert!(
+        peak.load(Ordering::Acquire) <= MAX_CONCURRENT_INSTALLATION_WRITES,
+        "peak concurrency {} exceeded cap {}",
+        peak.load(Ordering::Acquire),
+        MAX_CONCURRENT_INSTALLATION_WRITES
+    );
+    assert!(
+        peak.load(Ordering::Acquire) > 1,
+        "bounded installation writes should preserve parallel progress across independent plugins"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn busy_installation_retries_release_slots_for_free_installations() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    let blocked_attempts = Arc::new(AtomicUsize::new(0));
+    let free_started = Arc::new(AtomicBool::new(false));
+    let writes = (0..=MAX_CONCURRENT_INSTALLATION_WRITES).map(|index| {
+        let blocked_attempts = Arc::clone(&blocked_attempts);
+        let free_started = Arc::clone(&free_started);
+        (index, move |_| {
+            let blocked_attempts = Arc::clone(&blocked_attempts);
+            let free_started = Arc::clone(&free_started);
+            async move {
+                if index < MAX_CONCURRENT_INSTALLATION_WRITES {
+                    blocked_attempts.fetch_add(1, Ordering::AcqRel);
+                    if free_started.load(Ordering::Acquire) {
+                        Ok(0)
+                    } else {
+                        Err(coordination_error("plugin_write_busy"))
+                    }
+                } else {
+                    free_started.store(true, Ordering::Release);
+                    Ok(1)
+                }
+            }
+        })
+    });
+    let outcomes = run_bounded_installation_writes(
+        writes,
+        Instant::now() + std::time::Duration::from_secs(20),
+        true,
+    )
+    .await;
+    assert_eq!(outcomes.len(), MAX_CONCURRENT_INSTALLATION_WRITES + 1);
+    let free = outcomes
+        .iter()
+        .find(|(index, _)| *index == MAX_CONCURRENT_INSTALLATION_WRITES)
+        .expect("free installation outcome");
+    assert_eq!(free.1.as_ref().copied().unwrap(), 1);
+    assert!(outcomes.iter().all(|(_, outcome)| outcome.is_ok()));
+    assert!(
+        blocked_attempts.load(Ordering::Acquire) >= MAX_CONCURRENT_INSTALLATION_WRITES * 2,
+        "busy installations must release their slots and retry after the free one finishes"
     );
 }

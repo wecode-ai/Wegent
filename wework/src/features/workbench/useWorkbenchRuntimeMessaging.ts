@@ -1788,7 +1788,14 @@ export function useWorkbenchRuntimeMessaging({
         : null
       let rollbackPreparedRuntimeTask: (() => void | Promise<void>) | void
       try {
-        rollbackPreparedRuntimeTask = await options?.prepareRuntimeTask?.(optimisticAddress)
+        const prepared = await options?.prepareRuntimeTask?.(optimisticAddress)
+        if (typeof prepared === 'object') {
+          rollbackPreparedRuntimeTask = prepared.rollback
+          if (prepared.executionDeviceId)
+            createRequest.executionDeviceId = prepared.executionDeviceId
+        } else {
+          rollbackPreparedRuntimeTask = prepared
+        }
       } catch (error) {
         reportPreflightFailure('binding')
         const message = error instanceof Error ? error.message : '任务绑定失败'

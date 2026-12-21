@@ -106,19 +106,22 @@ pub fn write_codex_fixture(path: &std::path::Path, script: &str) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    // Keep macOS first-launch validation of the generated script outside the RPC deadline.
     #[cfg(target_os = "macos")]
-    {
-        let catalog = std::process::Command::new(path)
-            .args(["debug", "models", "--bundled"])
-            .output()
-            .unwrap();
-        assert!(catalog.status.success());
-        assert_eq!(
-            std::str::from_utf8(&catalog.stdout).unwrap().trim(),
-            CODEX_BUNDLED_CATALOG
-        );
-    }
+    verify_codex_fixture_catalog(path);
+}
+
+/// Keep macOS first-launch validation of the generated script outside the RPC deadline.
+#[cfg(target_os = "macos")]
+pub fn verify_codex_fixture_catalog(path: &std::path::Path) {
+    let catalog = std::process::Command::new(path)
+        .args(["debug", "models", "--bundled"])
+        .output()
+        .unwrap();
+    assert!(catalog.status.success());
+    assert_eq!(
+        std::str::from_utf8(&catalog.stdout).unwrap().trim(),
+        CODEX_BUNDLED_CATALOG
+    );
 }
 
 /// Restores one environment variable when a test finishes.

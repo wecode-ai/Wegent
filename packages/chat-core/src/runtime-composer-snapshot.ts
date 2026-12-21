@@ -40,6 +40,7 @@ export interface RuntimeComposerCatalogSnapshot {
   marketplaces: CodexPluginMarketplaceEntry[]
   store: WegentStoreListResult
   cloudInstalledPlugins: InstalledPlugin[]
+  cloudInventoryDeviceId?: string
   partial?: boolean
   unavailableSources?: string[]
 }

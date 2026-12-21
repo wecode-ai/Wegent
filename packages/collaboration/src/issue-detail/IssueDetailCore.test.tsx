@@ -12,6 +12,7 @@ import { IssueDetailAttachments } from './IssueDetailCore'
 import { formatIssueAttachmentSize } from './issueAttachmentSize'
 import {
   issueAssigneeTarget,
+  issueCreationAssignment,
   parseIssueAssigneeTarget,
   persistIssueDetailDraft,
 } from './IssueDetailDraft'
@@ -25,6 +26,15 @@ describe('IssueDetailCore', () => {
       assigneeAgentId: null,
       assigneeTeamId: null,
     })
+  })
+  it('keeps unassigned, local human and independent resource creation distinct', () => {
+    expect(issueCreationAssignment('', 'project', true)).toEqual({})
+    expect(issueCreationAssignment('user:0', 'project', false)).toEqual({
+      assignee_user_id: 0,
+      notify_assignee: false,
+    })
+    expect(issueCreationAssignment('agent:7', '', true)).toEqual({ assignee_agent_id: '7' })
+    expect(issueCreationAssignment('group:8', '', true)).toEqual({ assignee_group_id: '8' })
   })
   it('retains collaboration group ownership when opening an Issue', () => {
     expect(issueAssigneeTarget({ assignee_group_id: 'squad-1' })).toBe('group:squad-1')

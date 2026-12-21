@@ -14,7 +14,6 @@ export {
   resolveRuntimeTranscriptPageSize,
   rollbackRejectedRuntimeConversationTurn,
   runtimeTranscriptHasMoreBefore,
-  scheduleRuntimeTurnNavigationLoad,
 } from './workbenchPaneSessionHelpers'
 
 export function useWorkbenchPaneSession({

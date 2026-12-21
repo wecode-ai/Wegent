@@ -130,6 +130,7 @@ from app.services.loop_items.task_bindings import (
     uncovered_binding_cancellation_targets,
 )
 from app.services.project_automation_domain import (
+    require_creation_assignment,
     runnable_wegent_team,
     status_automation_target,
 )
@@ -832,6 +833,7 @@ class LoopItemService:
         instruction: str | None = None,
         assign_creator_if_unassigned: bool = True,
         apply_project_workflow: bool = True,
+        before_insert: Callable[[CloudProject], None] | None = None,
     ) -> LoopItem:
         self._require_internal_task_project(
             db,
@@ -839,6 +841,65 @@ class LoopItemService:
             user_id,
             BaseRole.Developer,
         )
+        return self._create(
+            db,
+            cloud_project_id,
+            user_id,
+            values,
+            commit=commit,
+            automation_context=automation_context,
+            instruction=instruction,
+            assign_creator_if_unassigned=assign_creator_if_unassigned,
+            apply_project_workflow=apply_project_workflow,
+            before_insert=before_insert,
+        )
+
+    def create_feedback(
+        self,
+        db: Session,
+        project: CloudProject,
+        user_id: int,
+        title: str,
+        description: str,
+        report_id: str,
+        *,
+        can_edit: bool,
+    ) -> LoopItem:
+        if str(project.id) != settings.WEWORK_FEEDBACK_PROJECT_ID.strip():
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid feedback project")
+        self._require_local_task_provider(project)
+        # A report grants no assignment, workflow or project privileges.
+        item = self._create(
+            db,
+            project.id,
+            user_id,
+            LoopItemCreate(
+                title=title, description=description, tags=["feedback", "wework"]
+            ),
+            commit=False,
+            assign_creator_if_unassigned=can_edit,
+            apply_project_workflow=can_edit,
+            notify_creator=can_edit,
+        )
+        item.metadata_json = {**item.metadata_json, "feedback_report_id": report_id}
+        db.commit()
+        return item
+
+    def _create(
+        self,
+        db: Session,
+        cloud_project_id: int,
+        user_id: int,
+        values: LoopItemCreate,
+        *,
+        commit: bool = True,
+        automation_context: dict[str, Any] | None = None,
+        instruction: str | None = None,
+        assign_creator_if_unassigned: bool = True,
+        apply_project_workflow: bool = True,
+        notify_creator: bool = True,
+        before_insert: Callable[[CloudProject], None] | None = None,
+    ) -> LoopItem:
         parent = None
         if values.parent_id is not None:
             parent = self._require_parent(db, values.parent_id, cloud_project_id)
@@ -869,10 +930,15 @@ class LoopItemService:
                         status.HTTP_409_CONFLICT, "Created TODO has been archived"
                     )
                 return existing
+        # Select under the project lock and only for a new Issue. Replays
+        # cannot acquire a rule or grant created after the original insert.
+        if before_insert is not None:
+            before_insert(project)
         sequence = project.next_item_number
         project.next_item_number += 1
         payload = values.model_dump(
             exclude={
+                "assignment_pending",
                 "notify_assignee",
                 "runner_selection",
                 "personal_task",
@@ -1213,7 +1279,6 @@ class LoopItemService:
         from app.services.notification_target import board_notification_target
         from app.services.wework_notifications import notify_issue_participation
 
-        target = board_notification_target(db, project, item)
         assignee_notified = self._notify_updated_assignee(
             db,
             item=item,
@@ -1222,7 +1287,10 @@ class LoopItemService:
             previous_user_id=None,
             notify=values.notify_assignee,
         )
-        if not assignee_notified or item.assignee_user_id != user_id:
+        if notify_creator and (
+            not assignee_notified or item.assignee_user_id != user_id
+        ):
+            target = board_notification_target(db, project, item)
             notify_issue_participation(
                 db, user_id=user_id, actor_user_id=user_id, target=target, created=True
             )
@@ -2144,8 +2212,8 @@ class LoopItemService:
             values.due_at if "due_at" in values.model_fields_set else item.due_at
         )
         if (
-            effective_start_at is not None
-            and effective_due_at is not None
+            not loop_datetime_value_is_unset(effective_start_at)
+            and not loop_datetime_value_is_unset(effective_due_at)
             and normalize_schedule_datetime(effective_start_at)
             > normalize_schedule_datetime(effective_due_at)
         ):
@@ -2893,6 +2961,7 @@ class LoopItemService:
         instruction: str | None = None,
         on_agent_enqueued: Callable[[Session], None] | None = None,
         assignment_comment_id: str | None = None,
+        creation_snapshot: dict[str, Any] | None = None,
         commit: bool = True,
     ) -> LoopItem:
         """Assign a task to an active person, project robot, or Wegent Team.
@@ -2932,8 +3001,13 @@ class LoopItemService:
                 issue_creator_user_id=item.created_by_user_id,
                 user_id=user_id,
             )
+        if creation_snapshot is not None:
+            require_creation_assignment(item, creation_snapshot)
         if item.version != values.version:
-            raise self._issue_version_conflict()
+            if creation_snapshot is None:
+                raise self._issue_version_conflict()
+            # Group assignment delegates to update(), which checks this version.
+            values = values.model_copy(update={"version": item.version})
         previous_assignee_user_id = item.assignee_user_id
         automation_run_requested = bool((automation_context or {}).get("run_id"))
         metadata = dict(item.metadata_json or {})

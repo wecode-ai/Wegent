@@ -10,6 +10,10 @@ sidebar_position: 1
 `auth-overlay/` 在官方认证包中增加交接函数，使用同一把刷新锁与精确账号删除逻辑。
 共享通道来自 `../plugin-auth-go`，插件开发者无需处理套接字、nonce 或帧长度。
 
+`chat-overlay/` 让来源图片复用 DWS 资源下载命令的地址校验。公开 OSS 的 HTTP
+签名地址会在请求前升级为 HTTPS。适配器只允许同源重定向，在内存中校验最多
+8 MiB 的图片，不将下载链接或请求头返回给调用方。
+
 ```bash
 uv run --project backend python sdk/dws-auth/build.py \
   --output executor/target/dws-auth/dws-account-auth --test

@@ -24,7 +24,7 @@ impl Snapshot {
         member_outcome(
             self.execution_outcome.as_ref()?,
             reference.id,
-            reference.member_turn_id.as_deref()?,
+            reference.requested_outcome()?,
         )
     }
 }
@@ -39,11 +39,16 @@ pub(super) async fn read_snapshots(
     let mut pending = vec![(executions, true)];
     let mut snapshots = HashMap::with_capacity(executions.len());
     while let Some((batch, include_outcomes)) = pending.pop() {
-        let tasks: Vec<_> = batch.iter().map(|execution| json!({
-            "taskId": execution.task_id,
-            "turnId": include_outcomes.then_some(execution.member_turn_id.as_deref()).flatten(),
-            "executionId": execution.id,
-        })).collect();
+        let tasks: Vec<_> = batch
+            .iter()
+            .map(|execution| {
+                json!({
+                    "taskId": execution.task_id,
+                    "turnId": include_outcomes.then_some(execution.requested_outcome()).flatten(),
+                    "executionId": execution.id,
+                })
+            })
+            .collect();
         let response = match call_runtime_method_envelope(
             state.transport,
             user_id,

@@ -9,7 +9,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use brz_redis::{Redis, RedisService, SetExpiration, SetOptions};
 use serde::Serialize;
-use tokio::sync::OnceCell;
+use tokio::sync::{Notify, OnceCell};
 
 const SHUTDOWN_STATE_KEY: &str = "wegent:shutdown_state";
 const SHUTDOWN_STATE_TTL_SECONDS: u64 = 120;
@@ -24,11 +24,22 @@ struct ShutdownStateNotice {
 pub(crate) struct ShutdownState {
     started_at: OnceLock<Instant>,
     notice: OnceCell<()>,
+    notify: Notify,
 }
 
 impl ShutdownState {
     pub(crate) fn is_shutting_down(&self) -> bool {
         self.started_at.get().is_some()
+    }
+
+    pub(crate) async fn wait(&self) {
+        let notified = self.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if self.is_shutting_down() {
+            return;
+        }
+        notified.await;
     }
 
     pub(crate) fn duration_seconds(&self) -> Option<f64> {
@@ -42,7 +53,11 @@ impl ShutdownState {
     /// only for the call that actually initiated the shutdown; later callers
     /// take the source's "Shutdown already initiated" early return.
     pub(crate) fn initiate(&self) -> bool {
-        self.started_at.set(Instant::now()).is_ok()
+        let initiated = self.started_at.set(Instant::now()).is_ok();
+        if initiated {
+            self.notify.notify_waiters();
+        }
+        initiated
     }
 
     pub(crate) async fn start_and_publish(&self, redis: Option<&RedisService>) {

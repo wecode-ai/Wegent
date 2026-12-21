@@ -21,7 +21,6 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.db.session import SessionLocal
 from app.models.delivery import (
-    CloudProject,
     ProjectIncomingEvent,
     ProjectIncomingHook,
     loop_datetime_is_unset,
@@ -34,8 +33,18 @@ from app.schemas.project_incoming_hook import (
 )
 from app.services.cloud_projects.access import require_cloud_project_role
 from app.services.project_automation_domain import ProjectAutomationEvent, utcnow
+from app.services.project_change_request_index import python_owns_incoming_event
 from app.services.project_event_polling import EventPollingError
 from app.services.project_event_polling_service import project_event_polling_service
+from app.services.project_event_queue import (
+    PROCESSING_LEASE_SECONDS,
+    PROCESSING_STATUSES,
+    PYTHON_GITHUB_PREFIX,
+    PYTHON_READY_PREFIX,
+    PendingEventCursor,
+    deadline_key,
+    pending_event,
+)
 from app.services.project_event_sources import (
     event_source,
     normalize_observed_resource,
@@ -43,30 +52,40 @@ from app.services.project_event_sources import (
     normalized_event_identity,
     resource_matches,
 )
+from app.services.project_event_wakeup import (
+    NATIVE_DISPATCH,
+    NATIVE_QUEUED,
+    NATIVE_RETRY,
+    READY_EVENT_PREFIX,
+    READY_RECEIPT_PREFIX,
+    notify_native_events,
+)
+from app.services.project_internal_events import (
+    active_internal_subscription,
+    ensure_internal_subscription,
+    internal_event_public_id,
+    internal_subscription,
+)
 
 MAX_BODY_BYTES = 1_048_576
 MAX_STORED_PAYLOAD_BYTES = 65_536
 MAX_PROCESS_ATTEMPTS = 5
-PROCESSING_LEASE_SECONDS = 300
 logger = logging.getLogger(__name__)
 
 
-def _expired_processing(now: datetime) -> ColumnElement[bool]:
+def _python_can_claim() -> ColumnElement[bool]:
+    """Leave deliveries needing the Rust scheduler in the shared durable queue."""
     return and_(
-        ProjectIncomingEvent.status == "processing",
-        ProjectIncomingEvent.metadata_json["collection_mode"].as_string() == "internal",
-        or_(
-            and_(
-                ~loop_datetime_is_unset(ProjectIncomingEvent.due_at),
-                ProjectIncomingEvent.due_at <= now,
-            ),
-            and_(
-                loop_datetime_is_unset(ProjectIncomingEvent.due_at),
-                ProjectIncomingEvent.metadata_json["processing_started_at"].as_string()
-                <= (now - timedelta(seconds=PROCESSING_LEASE_SECONDS)).isoformat(),
-            ),
-        ),
+        ProjectIncomingEvent.metadata_json["native_dispatch"].as_boolean().is_not(True),
+        ProjectIncomingEvent.metadata_json["feedback_handoff_revision"]
+        .as_string()
+        .is_(None),
+        python_owns_incoming_event(),
     )
+
+
+def _leased_github(event: ProjectIncomingEvent, metadata: dict[str, Any]) -> bool:
+    return event.source == "github" and metadata.get("collection_mode") == "webhook"
 
 
 def parse_incoming_body(raw_body: bytes, content_type: str) -> Mapping[str, Any]:
@@ -85,6 +104,9 @@ def parse_incoming_body(raw_body: bytes, content_type: str) -> Mapping[str, Any]
 
 class ProjectIncomingHookService:
     """Own one-to-one observed-resource subscriptions and durable inputs."""
+
+    def __init__(self) -> None:
+        self._pending_cursor = PendingEventCursor()
 
     def list(
         self,
@@ -385,13 +407,18 @@ class ProjectIncomingHookService:
                 "event_id": str(existing.id),
                 "reason": None,
             }
+        # GitHub ownership can change after commit. Legacy workers claim
+        # "received" without rechecking the rule, even for shared queue keys.
+        github = source_type == "github"
+        prefix = PYTHON_GITHUB_PREFIX if github else PYTHON_READY_PREFIX
         event = ProjectIncomingEvent(
             public_id=event_public_id,
+            storage_prefix=prefix + event_public_id,
             cloud_project_id=str(hook.cloud_project_id),
             parent_id=str(hook.id),
             title=self._delivery_name(source_type, headers),
             source=source_type,
-            status="received",
+            status=NATIVE_QUEUED if github else "received",
             created_by_user_id=hook.created_by_user_id,
             metadata_json=self._event_metadata(
                 payload,
@@ -402,6 +429,20 @@ class ProjectIncomingHookService:
         )
         db.add(event)
         try:
+            db.flush()
+            event_id = str(event.id)
+            native = (
+                github
+                and db.query(ProjectIncomingEvent.id)
+                .filter(
+                    ProjectIncomingEvent.id == event_id,
+                    ~python_owns_incoming_event(),
+                )
+                .first()
+                is not None
+            )
+            if native:
+                event.storage_prefix = READY_RECEIPT_PREFIX + event_id
             db.commit()
         except IntegrityError:
             db.rollback()
@@ -416,11 +457,12 @@ class ProjectIncomingHookService:
                 "event_id": str(existing.id),
                 "reason": None,
             }
-        db.refresh(event)
+        if native:
+            await notify_native_events([event_id])
         return {
             "status": "accepted",
             "provider": source_type,
-            "event_id": str(event.id),
+            "event_id": event_id,
             "reason": None,
         }
 
@@ -429,32 +471,52 @@ class ProjectIncomingHookService:
             return 0
         return await self._process_claimed_event(db, event_id)
 
-    def _claim_event(self, db: Session, event_id: str) -> bool:
+    def _claim_event(
+        self, db: Session, event_id: str, *, pending: bool = False
+    ) -> bool:
         now = utcnow()
         event = (
             db.query(ProjectIncomingEvent)
             .filter(
                 ProjectIncomingEvent.id == event_id,
-                or_(
-                    ProjectIncomingEvent.status != "processing",
-                    _expired_processing(now),
+                _python_can_claim(),
+                (
+                    pending_event(now)
+                    if pending
+                    else or_(
+                        ProjectIncomingEvent.status.notin_(
+                            (*PROCESSING_STATUSES, NATIVE_RETRY)
+                        ),
+                        pending_event(now),
+                    )
                 ),
             )
-            .with_for_update()
+            .populate_existing()
+            .with_for_update(skip_locked=pending)
             .one_or_none()
         )
         if event is None or event.status in {"processed", "ignored"}:
-            return 0
+            return False
+        # A routing edit may have handed the receipt back to Python.
+        event.storage_prefix = None
         metadata = self.metadata(event)
         attempts = int(metadata.get("attempt_count") or 0)
         if attempts >= MAX_PROCESS_ATTEMPTS:
             event.status = "failed"
             event.due_at = None
             db.commit()
-            return 0
-        event.status = "processing"
-        if metadata.get("collection_mode") == "internal":
+            return False
+        internal = metadata.get("collection_mode") == "internal"
+        # Legacy consumers also claim expired internal "processing" leases.
+        event.status = (
+            NATIVE_DISPATCH
+            if internal and event.title == "task.created"
+            else "processing"
+        )
+        github = _leased_github(event, metadata)
+        if internal or github:
             event.due_at = now + timedelta(seconds=PROCESSING_LEASE_SECONDS)
+            event.storage_prefix = deadline_key(event.due_at, event_id, shared=github)
         metadata["attempt_count"] = attempts + 1
         metadata["processing_started_at"] = now.isoformat()
         event.metadata_json = metadata
@@ -464,12 +526,25 @@ class ProjectIncomingHookService:
 
     async def _process_claimed_event(self, db: Session, event_id: str) -> int:
         event = db.get(ProjectIncomingEvent, event_id)
-        if event is None or event.status != "processing":
+        if event is None or event.status not in PROCESSING_STATUSES:
             return 0
         event_parent_id = str(event.parent_id)
         metadata = self.metadata(event)
         try:
             hook = db.get(ProjectIncomingHook, event.parent_id)
+            if metadata.get("collection_mode") == "internal" and (
+                hook is None
+                or not active_internal_subscription(hook, event.cloud_project_id)
+            ):
+                self._finish_event(
+                    db,
+                    event_id,
+                    status_value="ignored",
+                    normalized_events=metadata.get("normalized_events") or [],
+                    matched_runs=[],
+                    reason="Internal event subscription is no longer active",
+                )
+                return 0
             if hook is None or not loop_datetime_value_is_unset(hook.deleted_at):
                 raise RuntimeError("Event subscription is unavailable")
             hook_metadata = self.metadata(hook)
@@ -593,10 +668,19 @@ class ProjectIncomingHookService:
         event: ProjectAutomationEvent,
         *,
         automation_id: str | None = None,
+        feedback_handoff_revision: str | None = None,
     ) -> ProjectIncomingEvent | None:
         """Persist an internal event in its caller's transaction."""
-        hook = self._ensure_internal_subscription(db, event.project_id)
-        public_id = self._internal_event_public_id(hook, event)
+        hook = (
+            internal_subscription(
+                db, event.project_id, subscription_id=event.subscription_id, lock=True
+            )
+            if event.subscription_id
+            else ensure_internal_subscription(db, event.project_id)
+        )
+        if hook is None or not active_internal_subscription(hook, event.project_id):
+            return None
+        public_id = internal_event_public_id(hook, event)
         existing = (
             db.query(ProjectIncomingEvent)
             .filter(ProjectIncomingEvent.public_id == public_id)
@@ -606,17 +690,41 @@ class ProjectIncomingHookService:
             return None
         row = ProjectIncomingEvent(
             public_id=public_id,
+            storage_prefix=(
+                f"{READY_EVENT_PREFIX}public:{public_id}"
+                if feedback_handoff_revision
+                else PYTHON_READY_PREFIX + public_id
+            ),
             cloud_project_id=event.project_id,
             parent_id=str(hook.id),
             title=event.event_type,
             source="wework",
-            status="received",
+            # Only current workers restore the creating provider and match
+            # local and wework sources consistently, even for ordinary Issues.
+            status=(
+                NATIVE_QUEUED
+                if event.event_type == "task.created" or feedback_handoff_revision
+                else "received"
+            ),
             created_by_user_id=event.actor_user_id or hook.created_by_user_id,
             metadata_json={
                 "schema_version": 1,
                 "collection_mode": "internal",
                 "attempt_count": 0,
                 "automation_id": automation_id,
+                # The Wework hook transports the event. Only the creating
+                # provider, never a field in the Issue payload, selects rules.
+                **(
+                    {"creation_source": event.source}
+                    if event.event_type == "task.created"
+                    and event.source in {"github", "gitlab"}
+                    else {}
+                ),
+                **(
+                    {"feedback_handoff_revision": feedback_handoff_revision}
+                    if feedback_handoff_revision
+                    else {}
+                ),
                 "actor_user_id": event.actor_user_id,
                 "normalized_events": [
                     {
@@ -635,46 +743,13 @@ class ProjectIncomingHookService:
         return row
 
     async def check_pending(self, db: Session) -> int:
-        now = utcnow()
+        # Find one page without locking every candidate. Recheck ownership and
+        # eligibility by primary key when claiming each individual delivery.
+        queued = self._pending_cursor.page(db, utcnow(), _python_can_claim())
         processed = 0
-        for _ in range(100):
-            event = (
-                db.query(ProjectIncomingEvent)
-                .filter(
-                    or_(
-                        ProjectIncomingEvent.status == "received",
-                        and_(
-                            ProjectIncomingEvent.status == "failed",
-                            ~loop_datetime_is_unset(ProjectIncomingEvent.due_at),
-                            ProjectIncomingEvent.due_at <= now,
-                        ),
-                        _expired_processing(now),
-                    ),
-                    loop_datetime_is_unset(ProjectIncomingEvent.deleted_at),
-                )
-                .order_by(ProjectIncomingEvent.created_at.asc())
-                .with_for_update(skip_locked=True)
-                .first()
-            )
-            if event is None:
-                break
-            event_id = str(event.id)
-            metadata = self.metadata(event)
-            attempts = int(metadata.get("attempt_count") or 0)
-            if attempts >= MAX_PROCESS_ATTEMPTS:
-                event.status = "failed"
-                event.due_at = None
-                db.commit()
-                continue
-            event.status = "processing"
-            if metadata.get("collection_mode") == "internal":
-                event.due_at = now + timedelta(seconds=PROCESSING_LEASE_SECONDS)
-            metadata["attempt_count"] = attempts + 1
-            metadata["processing_started_at"] = now.isoformat()
-            event.metadata_json = metadata
-            event.version += 1
-            db.commit()
-            processed += await self._process_claimed_event(db, event_id)
+        for event_id in queued:
+            if self._claim_event(db, event_id, pending=True):
+                processed += await self._process_claimed_event(db, event_id)
         return processed
 
     @staticmethod
@@ -817,6 +892,7 @@ class ProjectIncomingHookService:
         metadata.pop("last_error", None)
         event.metadata_json = metadata
         event.status = status_value
+        event.storage_prefix = None
         event.description = reason or ""
         event.due_at = None
         event.version += 1
@@ -832,11 +908,18 @@ class ProjectIncomingHookService:
         metadata["reason"] = error
         event.metadata_json = metadata
         event.description = error
-        event.status = "failed"
+        github = _leased_github(event, metadata)
         event.due_at = (
             None
             if attempts >= MAX_PROCESS_ATTEMPTS
             else utcnow() + timedelta(seconds=min(60 * (2 ** (attempts - 1)), 3600))
+        )
+        reserved = github or event.status == NATIVE_DISPATCH
+        event.status = NATIVE_RETRY if reserved and event.due_at else "failed"
+        event.storage_prefix = (
+            deadline_key(event.due_at, event_id, shared=github)
+            if event.due_at
+            else None
         )
         event.version += 1
         db.commit()
@@ -873,88 +956,6 @@ class ProjectIncomingHookService:
         hook.metadata_json = metadata
         hook.version += 1
         db.commit()
-
-    def _ensure_internal_subscription(
-        self,
-        db: Session,
-        project_id: str,
-    ) -> ProjectIncomingHook:
-        hook = (
-            db.query(ProjectIncomingHook)
-            .filter(
-                ProjectIncomingHook.cloud_project_id == project_id,
-                ProjectIncomingHook.source == "wework",
-                loop_datetime_is_unset(ProjectIncomingHook.deleted_at),
-            )
-            .first()
-        )
-        if hook is not None:
-            return hook
-        project = (
-            db.query(CloudProject)
-            .filter(CloudProject.id == project_id)
-            .with_for_update()
-            .one_or_none()
-        )
-        if project is None:
-            raise RuntimeError("Cloud project is unavailable")
-        hook = (
-            db.query(ProjectIncomingHook)
-            .filter(
-                ProjectIncomingHook.cloud_project_id == project_id,
-                ProjectIncomingHook.source == "wework",
-                loop_datetime_is_unset(ProjectIncomingHook.deleted_at),
-            )
-            .with_for_update()
-            .one_or_none()
-        )
-        if hook is not None:
-            return hook
-        hook = ProjectIncomingHook(
-            public_id=hashlib.sha256(
-                f"wework-project:{project_id}".encode()
-            ).hexdigest()[:36],
-            cloud_project_id=project_id,
-            name="Wework",
-            status="active",
-            source="wework",
-            created_by_user_id=project.created_by_user_id,
-            updated_by_user_id=project.created_by_user_id,
-            metadata_json={
-                "schema_version": 1,
-                "source_type": "wework",
-                "collection_mode": "internal",
-                "resource": normalize_observed_resource(
-                    "wework",
-                    {
-                        "resource_type": "project_space",
-                        "external_id": project_id,
-                        "display_name": project.name,
-                    },
-                ),
-                "health": {"status": "healthy"},
-            },
-        )
-        db.add(hook)
-        db.flush()
-        return hook
-
-    @staticmethod
-    def _internal_event_public_id(
-        hook: ProjectIncomingHook,
-        event: ProjectAutomationEvent,
-    ) -> str:
-        identity = event.event_id or json.dumps(
-            {
-                "type": event.event_type,
-                "subject": event.subject_id,
-                "payload": event.payload,
-            },
-            ensure_ascii=False,
-            sort_keys=True,
-            default=str,
-        )
-        return hashlib.sha256(f"{hook.id}:{identity}".encode()).hexdigest()[:36]
 
 
 def process_project_incoming_event_sync(event_id: str) -> int:

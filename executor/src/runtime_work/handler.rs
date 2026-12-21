@@ -191,6 +191,7 @@ mod project_coordination_commands;
 mod project_coordination_execution;
 mod project_coordinator;
 mod project_preparation;
+mod project_programs;
 mod project_router;
 mod queries;
 mod queries_projection;
@@ -607,6 +608,12 @@ fn hook_rpc_error(error: String) -> AppIpcError {
     AppIpcError::new("hook_error", error)
 }
 
+enum RpcControl {
+    Unscoped,
+    DesktopCreate,
+    Personal(Option<turns::ControlAccountScope>),
+}
+
 #[derive(Clone)]
 pub struct RuntimeWorkRpcHandler {
     #[cfg(test)]
@@ -695,6 +702,8 @@ pub struct RuntimeWorkRpcHandler {
     backend_connection: Arc<Mutex<Option<ConnectionConfig>>>,
     verified_connection_owner: runtime_owner::ConnectionOwnerCache,
     connection_owner_initialization: Arc<AsyncMutex<()>>,
+    project_programs: project_programs::Host,
+    connection_owner_verification: Arc<runtime_owner::OwnerVerification>,
     remote_comment_scope_cache:
         Arc<Mutex<Option<stand_in_issue_follow::passive::RemoteCommentScopeCache>>>,
     portable_scope: Arc<Mutex<Option<(String, String)>>>,
@@ -1349,6 +1358,8 @@ impl RuntimeWorkRpcHandler {
             backend_connection,
             verified_connection_owner,
             connection_owner_initialization: Arc::new(AsyncMutex::new(())),
+            project_programs: Default::default(),
+            connection_owner_verification: Arc::default(),
             remote_comment_scope_cache: Arc::new(Mutex::new(None)),
             portable_scope: Arc::new(Mutex::new(None)),
             stand_in_intake_workers: Arc::new(Mutex::new(Default::default())),
@@ -1671,34 +1682,24 @@ impl RuntimeWorkRpcHandler {
         method: &'a str,
         payload: Value,
     ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
-        self.dispatch_with_personal_control(method, payload, false, None, None)
+        self.dispatch_with_personal_control(method, payload, RpcControl::Unscoped, None)
     }
 
     fn dispatch_with_personal_control<'a>(
         &'a self,
         method: &'a str,
         payload: Value,
-        personal_control: bool,
-        continuation_scope: Option<turns::ControlAccountScope>,
+        control: RpcControl,
         submitted_send: Option<submitted_model::SubmittedInterfaceSource<'a>>,
     ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
-        dispatch::boxed_rpc(move || {
-            self.dispatch_inner(
-                method,
-                payload,
-                personal_control,
-                continuation_scope,
-                submitted_send,
-            )
-        })
+        dispatch::boxed_rpc(move || self.dispatch_inner(method, payload, control, submitted_send))
     }
 
     async fn dispatch_inner(
         &self,
         method: &str,
         payload: Value,
-        personal_control: bool,
-        continuation_scope: Option<turns::ControlAccountScope>,
+        control: RpcControl,
         submitted_send: Option<submitted_model::SubmittedInterfaceSource<'_>>,
     ) -> Result<Value, AppIpcError> {
         if method.starts_with("runtime.codex.plugin.")
@@ -1729,26 +1730,31 @@ impl RuntimeWorkRpcHandler {
         }
         let stand_in_operation = self.stand_in_operation(method, &payload);
         let receipt = self.conversation_receipt(method, &payload);
-        let result = match method {
-            "runtime.tasks.create" if personal_control => dispatch::boxed_rpc(|| async {
-                self.create_personal_control_task(payload, continuation_scope)
-                    .await
+        let result = match (method, control) {
+            ("runtime.tasks.create", RpcControl::DesktopCreate) => dispatch::boxed_rpc(|| {
+                self.create_task_with_initial_permissions(
+                    payload,
+                    tasks::TaskStartInput::DesktopCreate,
+                    None,
+                    None,
+                )
             }),
-            "runtime.tasks.create_from_intent" if personal_control => {
+            ("runtime.tasks.create", RpcControl::Personal(scope)) => {
+                dispatch::boxed_rpc(|| self.create_personal_control_task(payload, scope))
+            }
+            ("runtime.tasks.create_from_intent", RpcControl::Personal(scope)) => {
                 dispatch::boxed_rpc(|| async {
                     let compiled = self.compile_creation_intent(payload).await?;
-                    self.create_personal_control_task(compiled, continuation_scope)
-                        .await
+                    self.create_personal_control_task(compiled, scope).await
                 })
             }
-            "runtime.tasks.send" if personal_control || submitted_send.is_some() => {
-                let owner = if personal_control {
-                    continuation_scope.map(tasks::OwnerMessage::AuthenticatedControl)
-                } else {
-                    Some(tasks::OwnerMessage::Direct)
-                };
+            ("runtime.tasks.send", RpcControl::Personal(scope)) => {
+                let owner = scope.map(tasks::OwnerMessage::AuthenticatedControl);
                 dispatch::boxed_rpc(|| self.send_owner_message(payload, owner, submitted_send))
             }
+            ("runtime.tasks.send", _) if submitted_send.is_some() => dispatch::boxed_rpc(|| {
+                self.send_owner_message(payload, Some(tasks::OwnerMessage::Direct), submitted_send)
+            }),
             _ => self.dispatch_method(method, payload),
         }
         .await;

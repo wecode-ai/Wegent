@@ -845,6 +845,9 @@ pub async fn finish_runtime_activity<T: MysqlTransaction>(
     if !matches!(parent.status.as_str(), "pending" | "streaming") {
         return Ok(vec![]);
     }
+    if execution.authorization_revoked() {
+        parent.content.clear();
+    }
     record_runtime_sequence(&mut parent, sequence);
     activities.finish(tx, &mut parent, status, detail).await?;
     if let Some(at) = reconciled_at {
@@ -865,6 +868,9 @@ pub async fn finish_runtime_activity<T: MysqlTransaction>(
     let mut messages = vec![parent];
     for child in children {
         let mut child = child.into_message();
+        if execution.authorization_revoked() {
+            child.content.clear();
+        }
         record_runtime_sequence(&mut child, sequence);
         child.status = status.into();
         child.message_type = "text".into();

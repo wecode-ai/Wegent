@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "id": "purchasing",
+  "name": "采购审批与仓库发货",
+  "sources": [
+    { "id": "orders", "kind": "http", "url": "http://127.0.0.1:47631/orders" },
+    { "id": "inventory", "kind": "http", "url": "http://127.0.0.1:47632/stock" }
+  ],
+  "issues": true,
+  "actions": [{ "id": "ship", "url": "http://127.0.0.1:47632/shipments" }]
+}

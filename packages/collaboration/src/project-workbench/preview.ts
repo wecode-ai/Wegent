@@ -6,31 +6,35 @@ import type {
 } from './client'
 
 // Both author and project management POSTs accept action=preview and either
-// { manifest, files } or a granted releaseId. Tickets only serve static assets.
-export type PreparePreview = (input: WorkbenchParams) => Promise<unknown>
+// { manifest, files } or a granted releaseId. A preview never owns a live session.
+export type PreparePreview = (
+  input: WorkbenchParams,
+  signal?: AbortSignal,
+) => Promise<unknown>
 
 function unavailable(): never {
   throw new Error('UNAVAILABLE')
 }
 
-function ticket(input: unknown) {
-  const { entryUrl, expiresAt } = input as Record<string, unknown>
-  if (typeof entryUrl !== 'string' || typeof expiresAt !== 'string')
-    return unavailable()
-  const url = new URL(entryUrl)
+function previewBundle(input: unknown) {
+  if (!input || typeof input !== 'object') return unavailable()
+  const { bundle, expiresAt, preview, sessionId } = input as Record<
+    string,
+    unknown
+  >
   if (
-    !/^wb-[a-f0-9]{40}\./.test(url.hostname) ||
-    !url.pathname.startsWith('/api/v1/workbench-preview-assets/') ||
-    url.search ||
-    url.hash
+    preview !== true ||
+    sessionId !== undefined ||
+    typeof expiresAt !== 'string' ||
+    !bundle
   )
     return unavailable()
-  return { entryUrl, expiresAt }
+  return { bundle: bundle as import('./client').WorkbenchFiles, expiresAt }
 }
 
 export function previewRuntime(
   manifest: Manifest,
-  prepare: () => Promise<unknown>,
+  prepare: (signal?: AbortSignal) => Promise<unknown>,
   sampleName: string,
 ) {
   const approved = [...manifest.required, ...(manifest.optional ?? [])]
@@ -66,8 +70,8 @@ export function previewRuntime(
   let size = 0
   const client: WorkbenchRuntime = {
     projectId,
-    async launch() {
-      const entry = ticket(await prepare())
+    async launch(_id, signal) {
+      const entry = previewBundle(await prepare(signal))
       expiresAt = entry.expiresAt
       return {
         ...entry,

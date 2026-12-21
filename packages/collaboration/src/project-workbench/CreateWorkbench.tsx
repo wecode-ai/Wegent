@@ -183,12 +183,15 @@ function BundleReview({
       <WorkbenchPreview
         labels={messages(locale)}
         manifest={manifest}
-        prepare={() =>
-          client.preview({
-            action: 'preview',
-            manifest: { ...manifest, name: name.trim() },
-            files,
-          })
+        prepare={signal =>
+          client.preview(
+            {
+              action: 'preview',
+              manifest: { ...manifest, name: name.trim() },
+              files,
+            },
+            signal,
+          )
         }
       />
     </section>

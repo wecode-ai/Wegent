@@ -9,15 +9,20 @@ import { SearchableSelect, type SearchableSelectOption } from '../controls/Searc
 import { TextField } from '../controls/TextField'
 import { Textarea } from '../controls/Textarea'
 import { Button } from '../markdown/Button'
+import type { ProjectAgentConfigurationRecord } from '../project-agent-config/model'
 import type { CollaborationGroupMember, CollaborationGroupStage } from '../types'
 import type { AgentTeamCopy } from './agentTeamMessages'
-import { participantKey, roleId } from './agentTeamRoles'
+import { participantKey, roleId, type teamRoleDirectory } from './agentTeamRoles'
 import styles from './AgentTeamPanel.module.css'
 
+export interface RoleModelContext extends MemberModelContext {
+  resolveAgent(id: string): ProjectAgentConfigurationRecord | undefined
+}
+
 interface RoleProps {
-  modelContext?: MemberModelContext
+  modelContext?: RoleModelContext
   role?: CollaborationGroupStage
-  candidates: ReadonlyMap<string, CollaborationGroupMember>
+  directory: ReturnType<typeof teamRoleDirectory>
   leaderKey: string
   copy: AgentTeamCopy
   editable: boolean
@@ -27,40 +32,43 @@ interface RoleProps {
 }
 
 const RoleAssignee = memo(function RoleAssignee({
-  candidates,
+  directory,
   leaderKey,
   copy,
   disabled,
   value,
   onChange,
-}: Pick<RoleProps, 'candidates' | 'leaderKey' | 'copy'> & {
+}: Pick<RoleProps, 'directory' | 'leaderKey' | 'copy'> & {
   disabled: boolean
   value: string
   onChange(value: string): void
 }) {
   const [open, setOpen] = useState(false)
   const options = useMemo(() => {
+    const displayName = (person: CollaborationGroupMember) =>
+      directory.names.label(person, copy) || copy.unknown
     if (!open) {
-      const current = candidates.get(value)
-      const label = value === 'project' ? copy.later : current?.name || copy.unknown
+      const current = directory.get(value)
+      const label = value === 'project' ? copy.later : current ? displayName(current) : copy.unknown
       return [{ value, label }]
     }
     const choices: SearchableSelectOption[] = [
       { value: 'project', label: copy.later, testId: 'agent-team-assign-later' },
     ]
-    for (const [key, person] of candidates) {
+    for (const person of directory.values()) {
+      const key = participantKey(person)
       if (key === leaderKey) continue
       const Icon = person.kind === 'agent' ? Bot : UserRound
       choices.push({
         value: key,
-        label: person.name || copy.unknown,
+        label: displayName(person),
         group: copy[person.kind],
         icon: <Icon className="size-4" aria-hidden="true" />,
         testId: `agent-team-assign-${person.kind}-${person.id}`,
       })
     }
     return choices
-  }, [candidates, copy, leaderKey, open, value])
+  }, [directory, copy, leaderKey, open, value])
   return (
     <SearchableSelect
       testId="agent-team-assignee"
@@ -75,7 +83,7 @@ const RoleAssignee = memo(function RoleAssignee({
       accessibleLabel={copy.person}
       searchPlaceholder={copy.search}
       emptyLabel={copy.empty}
-      triggerContent={value !== 'project' && !candidates.has(value) ? copy.unavailable : undefined}
+      triggerContent={value !== 'project' && !directory.get(value) ? copy.unavailable : undefined}
       onChange={onChange}
     />
   )
@@ -84,7 +92,7 @@ const RoleAssignee = memo(function RoleAssignee({
 export function AgentTeamRoleEditor({
   modelContext,
   role,
-  candidates,
+  directory,
   leaderKey,
   copy,
   editable,
@@ -98,13 +106,14 @@ export function AgentTeamRoleEditor({
   const [removing, setRemoving] = useState(false)
   const [error, setError] = useState('')
   const busy = useRef(false)
-  const assignee = candidates.get(person) ?? null
-  const agent = assignee?.kind === 'agent' && modelContext?.agents.get(assignee.id)
-  const saved = agent ? modelContext?.saved.get(agent.id) : undefined
+  const assignee = directory.get(person) ?? null
+  const agent = assignee?.kind === 'agent' && modelContext?.resolveAgent(assignee.id)
+  const saved = agent && assignee ? modelContext?.saved.get(assignee.id) : undefined
   const [pick, setPick] = useState<RunnerModelIdentity | null>()
   const model = pick === undefined ? saved : (pick ?? undefined)
+  const modelChanged = (model && runnerModelKey(model)) !== (saved && runnerModelKey(saved))
   const changed =
-    (model && runnerModelKey(model)) !== (saved && runnerModelKey(saved)) ||
+    modelChanged ||
     !role ||
     name.trim() !== role.name ||
     duty.trim() !== role.description ||
@@ -123,7 +132,10 @@ export function AgentTeamRoleEditor({
               id: roleId(role),
               name: name.trim(),
               description: duty.trim(),
-              assignee: assignee && model ? { ...assignee, model_override: model } : assignee,
+              // An untouched picker leaves the member's model alone. Choosing
+              // "inherit" explicitly clears it, even when other roles remain.
+              assignee:
+                assignee && modelChanged ? { ...assignee, model_override: model } : assignee,
             }
       )
       setRemoving(false)
@@ -165,7 +177,7 @@ export function AgentTeamRoleEditor({
       <div className="grid gap-1.5">
         <span>{role ? copy.person : copy.optional}</span>
         <RoleAssignee
-          candidates={candidates}
+          directory={directory}
           leaderKey={leaderKey}
           copy={copy}
           disabled={!editable || pending}

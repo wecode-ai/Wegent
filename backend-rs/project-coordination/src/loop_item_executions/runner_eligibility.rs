@@ -20,7 +20,7 @@ use super::runner_annotation::{
 };
 use crate::board_snapshot::permissions::{project_agent_grant, team_binding_exists, team_grant};
 use crate::board_snapshot::repository::{
-    BoardSnapshotRepository, datetime_is_unset, has_permission,
+    BoardSnapshotRepository, ProjectAccess, datetime_is_unset, has_permission,
 };
 use crate::cloud_projects::LOOP_ITEMS_COLUMNS;
 use crate::cloud_projects::members::workspace_kind;
@@ -37,9 +37,17 @@ pub(super) async fn eligible_runner<M: Mysql>(
         RunnerContext::Annotation { viewer, issues } => (Some(issues), Some(viewer)),
         RunnerContext::Discovery(_) => (None, None),
     };
-    if execution_denial(mysql, redis, execution, issues, viewer.map(|v| v.id), None)
-        .await?
-        .is_some()
+    if check_execution(
+        mysql,
+        redis,
+        execution,
+        issues,
+        viewer.map(|v| v.id),
+        None,
+        false,
+    )
+    .await?
+    .is_some()
     {
         return Ok(false);
     }
@@ -124,25 +132,30 @@ pub(super) async fn eligible_runner<M: Mysql>(
     Ok(true)
 }
 
-/// `execution_authorized` -> `execution_permission` -> `_execution_permission`.
-pub(super) async fn execution_denial<M: Mysql>(
-    mysql: &M,
-    redis: Option<&brz_redis::RedisService>,
-    execution: &QueueExecution,
-    issues: Option<&HashMap<String, IssueMeta>>,
-    viewer_id: Option<i32>,
-    retained_agent: Option<&ChatAgentRow>,
-) -> MysqlResult<Option<&'static str>> {
-    check_execution(
-        mysql,
-        redis,
-        execution,
-        issues,
-        viewer_id,
-        retained_agent,
-        false,
-    )
-    .await
+/// Retain only what execution checks use, never a project document per assigner.
+pub(super) struct ExecutionGrant {
+    role: String,
+    default_issue_security: &'static str,
+    pub(super) workspace_id: Option<i64>,
+    pub(super) membership_mode: String,
+}
+
+impl From<ProjectAccess> for ExecutionGrant {
+    fn from(access: ProjectAccess) -> Self {
+        Self {
+            role: access.role,
+            default_issue_security: access.project.default_issue_security(),
+            workspace_id: access.workspace_id,
+            membership_mode: access.project.membership_mode().to_owned(),
+        }
+    }
+}
+
+/// Created for one permission write. Issue, agent and device checks stay per execution.
+#[derive(Default)]
+pub(super) struct RevocationChecks<'a> {
+    pub(super) agent: Option<&'a ChatAgentRow>,
+    pub(super) roles: HashMap<(i64, i32), Option<ExecutionGrant>>,
 }
 
 pub(super) async fn check_execution<M: Mysql>(
@@ -151,7 +164,7 @@ pub(super) async fn check_execution<M: Mysql>(
     execution: &QueueExecution,
     issues: Option<&HashMap<String, IssueMeta>>,
     viewer_id: Option<i32>,
-    retained_agent: Option<&ChatAgentRow>,
+    batch: Option<&mut RevocationChecks<'_>>,
     for_comment: bool,
 ) -> MysqlResult<Option<&'static str>> {
     let Ok(project_id) = execution.cloud_project_id.parse::<i64>() else {
@@ -161,7 +174,7 @@ pub(super) async fn check_execution<M: Mysql>(
     // `collaboration_permission_service.check(..., "execute", ...)`: the point
     // access query plus permission sources.
     let check_role = || async {
-        match viewer_id {
+        let result = match viewer_id {
             Some(viewer) => {
                 repository
                     .require_cloud_project_role_as(project_id, execution.assigner_user_id, viewer)
@@ -172,19 +185,27 @@ pub(super) async fn check_execution<M: Mysql>(
                     .require_cloud_project_role_fresh(project_id, execution.assigner_user_id)
                     .await
             }
-        }
+        };
+        result.map(|access| access.map(ExecutionGrant::from))
     };
-    let Some(execute_access) = check_role().await? else {
+    let retained_agent = batch.as_ref().and_then(|checks| checks.agent);
+    let current;
+    let access = if let Some(checks) = batch {
+        use std::collections::hash_map::Entry;
+        match checks.roles.entry((project_id, execution.assigner_user_id)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(check_role().await?),
+        }
+    } else {
+        current = check_role().await?;
+        &current
+    };
+    let Some(read_access) = access.as_ref() else {
         return Ok(Some("not_accessible"));
     };
-    if !has_permission(&execute_access.role, "Developer") {
+    if !has_permission(&read_access.role, "Developer") {
         return Ok(Some("insufficient_permission"));
     }
-    // `require_cloud_project_role(db, project_id, assigner_user_id)`: read
-    // access (Viewer) with the same provenance reads.
-    let Some(read_access) = check_role().await? else {
-        return Ok(Some("issue_or_resource_unavailable"));
-    };
 
     // The queue consumer owns a fresh session. Permission and issue scope
     // each load their own entity when there is no retained queue view.
@@ -208,7 +229,7 @@ pub(super) async fn check_execution<M: Mysql>(
     let security = issue.metadata["security_level"]
         .as_str()
         .filter(|level| matches!(*level, "open" | "related"))
-        .unwrap_or_else(|| read_access.project.default_issue_security());
+        .unwrap_or(read_access.default_issue_security);
     if !has_permission(&read_access.role, "Maintainer")
         && security == "related"
         && !crate::loop_tasks::loop_repository::is_related_item_on(
@@ -225,7 +246,7 @@ pub(super) async fn check_execution<M: Mysql>(
         redis,
         execution,
         issue,
-        &read_access,
+        read_access,
         project_id,
         retained_agent,
         for_comment,

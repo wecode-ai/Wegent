@@ -1,3 +1,4 @@
+import { DevelopmentPreferencesStore } from './development-cloud.js'
 import { LOCAL_PROXY_SETTINGS_STORAGE_KEY } from '../shared/local-proxy-config.js'
 import { registerModelConfigurationCapabilities } from './model-configuration-capabilities.js'
 import { openInExternalBrowser } from './external-browser.js'
@@ -15,7 +16,10 @@ import { blurE2EWindow, focusE2EWindow } from './e2e-window-focus.js'
 import { setE2EWindowSize } from './e2e-window-size.js'
 import { withDebuggerSession } from './debugger-session.js'
 import { McpDiscoveryNetworkFault } from './e2e-mcp-discovery-fault.js'
-import { controlInlineVisualizationFrame } from './e2e-inline-visualization.js'
+import {
+  controlInlineVisualizationFrame,
+  controlProjectWorkbenchFrame,
+} from './e2e-inline-visualization.js'
 import {
   app,
   BrowserWindow,
@@ -666,6 +670,7 @@ export function createElectronCapabilityRouter(
       visible: booleanParam(params, 'visible') ?? true,
       navigateExisting: booleanParam(params, 'navigateExisting') ?? true,
       rightWorkspacePanel: booleanParam(params, 'rightWorkspacePanel'),
+      pageFindEnabled: booleanParam(params, 'pageFindEnabled'),
       ...(observer && {
         viewportObserver: {
           id: stringParam(observer, 'id'),
@@ -684,6 +689,13 @@ export function createElectronCapabilityRouter(
     )
   )
   registerBrowserAnnotationCapabilities(router, desktopServices.browserAnnotations)
+  router.register('browser.setFindOpen', params =>
+    browser.setFindOpen(
+      stringParam(params, 'label'),
+      booleanParam(params, 'open') ?? false,
+      booleanParam(params, 'enabled') ?? false
+    )
+  )
   router.register('browser.setBounds', params =>
     browser.setBounds(
       stringParam(params, 'label'),
@@ -809,6 +821,18 @@ export function createElectronCapabilityRouter(
   router.register('browser.removeRequestHeaderRule', params =>
     browser.removeRequestHeaderRule(stringParam(params, 'id'))
   )
+  router.register('browser.projectPage', async (params, context) => {
+    const { projectPage } = await import('./project-source-browser.js')
+    return projectPage(params, context.principal)
+  })
+  router.register('browser.readProjectTable', async params => {
+    const { readProjectTable } = await import('./project-source-table.js')
+    return readProjectTable(
+      stringParam(params, 'url'),
+      numberParam(params, 'table'),
+      params.headersOnly === true
+    )
+  })
   router.register('browser.createBackgroundPage', params =>
     browser.createBackgroundPage(stringParam(params, 'id'))
   )
@@ -1324,6 +1348,13 @@ export function createElectronCapabilityRouter(
     mcpDiscoveryFault ??= new McpDiscoveryNetworkFault(contents.session)
     return mcpDiscoveryFault.configure(params.enabled)
   })
+  router.register('e2e.projectWorkbenchFrame', params => {
+    assertE2EEnabled('Project workbench controls')
+    return controlProjectWorkbenchFrame(
+      e2eHost.captureTarget(optionalStringParam(params, 'windowLabel') ?? 'main'),
+      params
+    )
+  })
   router.register('e2e.inlineVisualizationFrame', params =>
     controlInlineVisualizationFrame(
       e2eHost.captureTarget(optionalStringParam(params, 'windowLabel') ?? 'main'),
@@ -1423,6 +1454,13 @@ export function createElectronCapabilityRouter(
         'preferences_unreadable',
         'Application preferences are unreadable'
       )
+    if (
+      params.restoreCloudLogin === true &&
+      snapshot.readable &&
+      preferences instanceof DevelopmentPreferencesStore
+    ) {
+      return preferences.restoreLogin(snapshot.preferences)
+    }
     return snapshot.preferences
   })
   const updatePreferences = async (

@@ -3,6 +3,10 @@ import type { ProjectBundle } from './bundle'
 export type WorkbenchParams = Record<string, unknown>
 
 export interface Manifest {
+  projectFeed?: string
+  feedCollections?: string[]
+  feedImport?: boolean
+  readOperations?: Record<string, string>
   actions?: {
     name: string
     event?: string
@@ -54,6 +58,7 @@ export interface Installation {
 
 export interface WorkbenchState {
   disabled?: boolean
+  modelGatewayConfigured?: boolean
   defaultInstallationId: string | null
   installations: Installation[]
   catalog: Release[]
@@ -63,10 +68,16 @@ export interface WorkbenchState {
   nextCatalogCursor?: string | null
 }
 
+export interface WorkbenchFiles {
+  entry: string
+  files: ProjectBundle['files']
+}
+
 export interface WorkbenchSession {
   sessionId: string
-  entryUrl: string
+  bundle?: WorkbenchFiles
   context: {
+    modelGatewayConfigured?: boolean
     surface?: 'project' | 'issuePanel'
     issueId?: string
     project: { id: string; name: string }
@@ -96,19 +107,20 @@ export function createWorkbenchClient(projectId: string, request: WorkbenchReque
   const path = '/api/v1/cloud-projects/' + encodeURIComponent(projectId) + '/workbenches'
   return {
     projectId,
-    preview: (input: WorkbenchParams) => request<unknown>(path, post(input)),
+    preview: (input: WorkbenchParams, signal?: AbortSignal) =>
+      request<unknown>(path, post(input, signal)),
     async create(bundle: ProjectBundle): Promise<Release> {
       const { name, manifest, files } = bundle
       const { id, appId } = await request<{ id: string; appId: string }>(
         path,
-        post({ action: 'create', name, manifest, files }),
+        post({ action: 'create', name, manifest, files })
       )
       return { id, appId, name, manifest, version: manifest.version, owned: true, granted: true }
     },
     async installCreated(input: WorkbenchParams) {
       const { id } = await request<{ id: string }>(
         path,
-        post({ ...input, action: 'install', minimal: true }),
+        post({ ...input, action: 'install', minimal: true })
       )
       return id
     },
@@ -119,7 +131,7 @@ export function createWorkbenchClient(projectId: string, request: WorkbenchReque
           '/workbench-links/' +
           encodeURIComponent(issueId) +
           (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''),
-        { signal },
+        { signal }
       ),
     read: (query: Record<string, string> = {}, signal?: AbortSignal) => {
       const params = new URLSearchParams(query)
@@ -131,20 +143,20 @@ export function createWorkbenchClient(projectId: string, request: WorkbenchReque
       if (!minimal) return request<WorkbenchState>(path, post({ ...input, installedOnly: true }))
       await request<{ ok: true }>(path, post({ ...input, minimal: true }))
     },
-    launch: (installationId: string, signal?: AbortSignal, issueId?: string) =>
+    launch: (installationId: string, signal?: AbortSignal, issueId?: string, dataOnly = false) =>
       request<WorkbenchSession>(
         path + '/' + encodeURIComponent(installationId) + '/sessions',
-        post(issueId ? { issueId } : {}, signal),
+        post({ issueId, dataOnly }, signal)
       ),
     async call(
       sessionId: string,
       method: string,
       params: WorkbenchParams,
-      signal?: AbortSignal,
+      signal?: AbortSignal
     ): Promise<unknown> {
       const response = await request<{ result: unknown }>(
         '/api/v1/workbench-sessions/' + encodeURIComponent(sessionId) + '/operations',
-        post({ method, params }, signal),
+        post({ method, params }, signal)
       )
       return response.result
     },

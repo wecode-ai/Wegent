@@ -218,7 +218,11 @@ fn isoformat_matches_pydantic_serialization() {
     );
     assert_eq!(utc_datetime_string(None), None);
     assert_eq!(
-        isoformat_unset(
+        isoformat_model_unset(Some(chrono::DateTime::UNIX_EPOCH.naive_utc())),
+        None
+    );
+    assert_eq!(
+        isoformat_model_unset(
             NaiveDateTime::parse_from_str("1970-01-01 00:00:01", "%Y-%m-%d %H:%M:%S").ok()
         ),
         None

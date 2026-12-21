@@ -328,6 +328,9 @@ impl super::super::super::PluginAuthTransport for FailedDiscovery {
 
 #[tokio::test(start_paused = true)]
 async fn successful_partial_events_preserve_a_failed_full_cycle_retry() {
+    // This scenario requires a stable inventory. A concurrent manifest change
+    // invalidates the full discovery read and schedules a different retry.
+    let _inventory = crate::services::capability_activation::begin_execution().await;
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir(home.path().join("capabilities")).unwrap();
     std::fs::write(
