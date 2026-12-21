@@ -2,7 +2,6 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use super::background_terminals::pending_terminal_cleanup;
 #[cfg(test)]
 use super::context_compaction::context_compaction_outcome;
 use super::context_compaction::wait_for_context_compaction;
@@ -4081,15 +4080,32 @@ impl RuntimeWorkRpcHandler {
         let send_gate = self.task_send_gate(&local_task_id);
         let _send_guard = send_gate.lock().await;
         self.check_role_stop_attempt(&local_task_id, role_attempt)?;
+        // Snapshot before any stop signal: a settling turn clears its active items.
+        // Only paths below that stop the running turn act on it, so cancelling a
+        // queued message never ends the current turn's commands.
+        let cleanup_thread_id = self.terminal_cleanup_thread(&local_task_id);
         if let Some(message_id) = pending_client_user_message_id {
             return self
-                .cancel_client_message(&local_task_id, &message_id, role_attempt, stop_timeout)
+                .cancel_client_message(
+                    &local_task_id,
+                    &message_id,
+                    role_attempt,
+                    stop_timeout,
+                    cleanup_thread_id.as_deref(),
+                )
                 .await;
         }
         if let Err(error) = self.invalidate_stand_in_owner_request(&local_task_id) {
             self.cancel_preparing_turn(&local_task_id);
             self.request_active_turn_stop(&local_task_id);
             self.resolve_pending_request_user_input_for_stop(&local_task_id);
+            // The stop is out: end the commands it leaves running before failing.
+            self.finish_cancelled_turn_terminals(
+                &local_task_id,
+                cleanup_thread_id.as_deref(),
+                stop_timeout,
+            )
+            .await;
             return Err(error);
         }
         let link = self.local_task_link(&local_task_id);
@@ -4098,17 +4114,6 @@ impl RuntimeWorkRpcHandler {
             .as_ref()
             .is_none_or(|link| link.runtime.eq_ignore_ascii_case("codex"));
         let had_active_local_execution = self.is_active_local_task(&local_task_id);
-        // Snapshot before any stop signal: a settling turn clears its active items.
-        // Only paths below that stop the running turn act on it, so cancelling a
-        // queued message never ends the current turn's commands.
-        let terminal_cleanup_needed = is_codex
-            && link
-                .as_ref()
-                .zip(thread_id.as_deref())
-                .is_some_and(|(link, thread_id)| {
-                    self.active_turn_has_running_command(&local_task_id)
-                        || pending_terminal_cleanup(link, thread_id)
-                });
         self.resolve_pending_request_user_input_for_stop(&local_task_id);
         let removed_queued = self.remove_queued_turn(&local_task_id).await?;
         if removed_queued && require_stopped {
@@ -4174,8 +4179,7 @@ impl RuntimeWorkRpcHandler {
                     let terminals_stopped = self
                         .finish_cancelled_turn_terminals(
                             &local_task_id,
-                            Some(thread_id),
-                            terminal_cleanup_needed,
+                            cleanup_thread_id.as_deref(),
                             stop_timeout,
                         )
                         .await;
@@ -4213,8 +4217,7 @@ impl RuntimeWorkRpcHandler {
         let terminals_stopped = self
             .finish_cancelled_turn_terminals(
                 &local_task_id,
-                thread_id.as_deref(),
-                terminal_cleanup_needed,
+                cleanup_thread_id.as_deref(),
                 stop_timeout,
             )
             .await;
@@ -4242,6 +4245,7 @@ impl RuntimeWorkRpcHandler {
         message_id: &str,
         role_attempt: Option<u64>,
         stop_timeout: Duration,
+        cleanup_thread_id: Option<&str>,
     ) -> Result<Value, AppIpcError> {
         let mut cleanup_pending = false;
         if !self
@@ -4266,9 +4270,14 @@ impl RuntimeWorkRpcHandler {
                 })
                 .map(|active| active.execution_id);
             if let Some(execution_id) = execution_id {
-                cleanup_pending = !self
+                let stopped = self
                     .abort_local_task_execution_with_timeout(task_id, execution_id, stop_timeout)
                     .await;
+                // Stopping the running message ends the commands its turn started.
+                let terminals_stopped = self
+                    .finish_cancelled_turn_terminals(task_id, cleanup_thread_id, stop_timeout)
+                    .await;
+                cleanup_pending = !stopped || !terminals_stopped;
             } else {
                 self.cancelled_pending_sends
                     .lock()

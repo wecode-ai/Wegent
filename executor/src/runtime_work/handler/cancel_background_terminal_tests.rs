@@ -180,6 +180,35 @@ async fn cancelling_a_queued_message_keeps_the_running_turns_commands() {
 }
 
 #[tokio::test]
+async fn cancelling_the_running_message_cleans_its_background_terminals() {
+    let (handler, root) = running_turn("cancel-terminal-running-message", "inProgress");
+    fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
+    let mut request = ExecutionRequest::default();
+    request
+        .extra
+        .insert("client_user_message_id".into(), json!("message-1"));
+    handler
+        .active_local_executions
+        .lock()
+        .unwrap()
+        .get_mut("task-1")
+        .unwrap()
+        .request = Some(request);
+
+    let response = handler
+        .cancel_task_with_timeout(
+            json!({"taskId": "task-1", "workspacePath": "/tmp/project", "clientUserMessageId": "message-1"}),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("cancel should return a successful IPC response");
+
+    assert!(!handler.is_active_local_task("task-1"));
+    assert_eq!(response["cleanupPending"], false);
+    assert_eq!(clean_requests(&handler, root).await.len(), 1);
+}
+
+#[tokio::test]
 async fn explicit_terminal_cleanup_settles_a_failed_stop_cleanup() {
     let (handler, root) = isolated_runtime_work_handler("cancel-terminal-explicit-clean");
     let mut link =

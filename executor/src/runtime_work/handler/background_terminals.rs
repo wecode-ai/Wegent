@@ -97,16 +97,28 @@ impl RuntimeWorkRpcHandler {
         false
     }
 
+    /// The thread whose background terminals stopping this task's running turn
+    /// must clean: one with a running command, or one whose last clean failed.
+    pub(super) fn terminal_cleanup_thread(&self, task_id: &str) -> Option<String> {
+        let link = self.local_task_link(task_id)?;
+        if !link.runtime.eq_ignore_ascii_case("codex") {
+            return None;
+        }
+        let thread_id = runtime_session_id_from_link(&link)?;
+        (self.active_turn_has_running_command(task_id)
+            || pending_terminal_cleanup(&link, &thread_id))
+        .then_some(thread_id)
+    }
+
     /// Cleans the terminals of a stopped turn when it needs it, recording a
     /// failure for the next stop to retry. Returns false while cleanup is pending.
     pub(super) async fn finish_cancelled_turn_terminals(
         &self,
         task_id: &str,
-        thread_id: Option<&str>,
-        needed: bool,
+        cleanup_thread_id: Option<&str>,
         stop_timeout: Duration,
     ) -> bool {
-        let (true, Some(thread_id)) = (needed, thread_id) else {
+        let Some(thread_id) = cleanup_thread_id else {
             return true;
         };
         let stopped = self
@@ -166,7 +178,7 @@ impl RuntimeWorkRpcHandler {
 
 const PENDING_TERMINAL_CLEANUP: &str = "pendingTerminalCleanupThreadId";
 
-pub(super) fn pending_terminal_cleanup(link: &RuntimeTaskLink, thread_id: &str) -> bool {
+fn pending_terminal_cleanup(link: &RuntimeTaskLink, thread_id: &str) -> bool {
     link.runtime_handle[PENDING_TERMINAL_CLEANUP].as_str() == Some(thread_id)
 }
 
