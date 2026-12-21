@@ -7,14 +7,19 @@ import { RuntimeTokenMetricsIndicator } from "./RuntimeTokenMetricsIndicator";
 import type { RuntimeTokenMetricsSnapshot } from "@wegent/chat-core/runtime-token-metrics";
 
 const baseSnapshot: RuntimeTokenMetricsSnapshot = {
-  turnId: "turn-1",
-  phase: "streaming",
-  outputStarted: true,
-  tokensPerSecond: 32.4,
-  cacheHitPercent: 99.06,
-  cachedInputTokens: 26_932_864,
-  uncachedInputTokens: 254_574,
-  outputTokens: 169_803,
+  speed: {
+    tokensPerSecond: 32.4,
+    measuredCalls: 2,
+    fallbackCalls: 0,
+  },
+  averageTimeToFirstTokenMs: 800,
+  usage: {
+    cacheHitPercent: 99.06,
+    cachedInputTokens: 26_932_864,
+    uncachedInputTokens: 254_574,
+    outputTokens: 169_803,
+    callCount: 2,
+  },
   updatedAt: 1,
 };
 
@@ -62,84 +67,110 @@ function query(testId: string) {
   return document.querySelector<HTMLElement>('[data-testid="' + testId + '"]');
 }
 
-it("keeps only output speed and cache hit in the summary", async () => {
+it("keeps only speed and cache hit in the summary", async () => {
   await render(baseSnapshot);
 
   expect(query("runtime-token-summary")?.textContent).toBe(
     "32 tok/s · 缓存 99%",
   );
-  expect(document.body.textContent).not.toContain("TTFT");
-  expect(document.body.textContent).not.toContain("本轮平均");
+  expect(
+    query("runtime-token-metrics-trigger")?.getAttribute("aria-label"),
+  ).toBe("本任务模型统计：32 tok/s · 缓存 99%");
+});
+
+it("shows a cache-only summary without a dash when speed is unavailable", async () => {
+  await render({
+    ...baseSnapshot,
+    speed: null,
+    averageTimeToFirstTokenMs: null,
+  });
+
+  expect(query("runtime-token-summary")?.textContent).toBe("缓存 99%");
+  await act(async () => query("runtime-token-metrics-trigger")!.click());
+  const popover = query("runtime-token-metrics-popover");
+  expect(popover?.textContent).toContain("缓存命中");
+  expect(popover?.textContent).not.toContain("输出速度");
+  expect(popover?.textContent).not.toContain("—");
+});
+
+it("hides the indicator when no completed-call metric exists", async () => {
+  await render({
+    speed: null,
+    averageTimeToFirstTokenMs: null,
+    usage: null,
+    updatedAt: 1,
+  });
+
+  expect(query("runtime-token-metrics-trigger")).toBeNull();
+});
+
+it("shows performance and usage without duplicating context occupancy", async () => {
+  await render(baseSnapshot);
+  await act(async () => query("runtime-token-metrics-trigger")!.click());
+
+  const popover = query("runtime-token-metrics-popover");
+  expect(popover?.textContent).toContain("本任务统计");
+  expect(popover?.textContent).toContain("已完成 2 次模型调用");
+  expect(popover?.textContent).toContain("性能");
+  expect(popover?.textContent).toContain("输出速度");
+  expect(popover?.textContent).toContain("32 tok/s");
+  expect(popover?.textContent).toContain("平均首字等待");
+  expect(popover?.textContent).toContain("0.8 秒");
+  expect(popover?.textContent).toContain("用量");
+  expect(popover?.textContent).toContain("缓存读取");
+  expect(popover?.textContent).toContain("26.9m");
+  expect(popover?.textContent).toContain("未缓存输入");
+  expect(popover?.textContent).toContain("输出");
+  expect(popover?.textContent).not.toContain("上下文");
+  expect(popover?.textContent).not.toContain("剩余");
+  expect(popover?.textContent).not.toContain("压缩");
+  expect(popover?.textContent).not.toContain("最近一次调用");
+  expect(popover?.textContent).not.toContain("最近 1 秒");
+  expect(query("runtime-token-metrics-note")?.textContent).toContain(
+    "不含首字等待、工具执行和空闲时间",
+  );
+});
+
+it("shows a fallback note when some calls used request time", async () => {
+  await render({
+    ...baseSnapshot,
+    speed: { ...baseSnapshot.speed!, fallbackCalls: 1 },
+  });
+  await act(async () => query("runtime-token-metrics-trigger")!.click());
+
+  expect(query("runtime-token-metrics-note")?.textContent).toContain(
+    "部分调用按完整请求时间计算",
+  );
 });
 
 it("keeps an explicit zero cache hit visible", async () => {
-  await render({ ...baseSnapshot, cacheHitPercent: 0, cachedInputTokens: 0 });
-
-  expect(query("runtime-token-summary")?.textContent).toContain("缓存 0%");
-});
-
-it("shows a waiting state before the first model output", async () => {
   await render({
     ...baseSnapshot,
-    outputStarted: false,
+    usage: { ...baseSnapshot.usage!, cacheHitPercent: 0, cachedInputTokens: 0 },
   });
 
-  expect(query("runtime-token-summary")?.textContent).toBe("— · 缓存 99%");
-  await act(async () => query("runtime-token-metrics-trigger")!.click());
-  expect(query("runtime-token-metrics-popover")?.textContent).toContain(
-    "等待模型首个输出",
-  );
-});
-
-it("shows a measuring state during the first 250ms of output", async () => {
-  await render({ ...baseSnapshot, tokensPerSecond: null });
-
-  expect(query("runtime-token-summary")?.textContent).toBe(
-    "测速中 · 缓存 99%",
-  );
-  await act(async () => query("runtime-token-metrics-trigger")!.click());
-  expect(query("runtime-token-metrics-popover")?.textContent).toContain(
-    "正在计算输出速度",
-  );
-});
-
-it("shows an explicit zero speed while the turn is still running", async () => {
-  await render({ ...baseSnapshot, tokensPerSecond: 0 });
-
-  expect(query("runtime-token-summary")?.textContent).toBe(
-    "0 tok/s · 缓存 99%",
-  );
+  expect(query("runtime-token-summary")?.textContent).toContain("缓存 0%");
 });
 
 it.each([
   [99.06, "99%"],
   [99.5, "99.5%"],
-  [99.95, "99.95%"],
   [99.995, "99.995%"],
   [99.999996, "99.999%"],
   [100, "100%"],
 ])(
   "formats %s%% cache hits without rounding to a false 100%%",
   async (value, label) => {
-    await render({ ...baseSnapshot, cacheHitPercent: value });
+    await render({
+      ...baseSnapshot,
+      usage: { ...baseSnapshot.usage!, cacheHitPercent: value },
+    });
 
     expect(query("runtime-token-summary")?.textContent).toContain(
       `缓存 ${label}`,
     );
   },
 );
-
-it("shows token details only in the popover", async () => {
-  await render(baseSnapshot);
-  await act(async () => query("runtime-token-metrics-trigger")!.click());
-
-  const popover = query("runtime-token-metrics-popover");
-  expect(popover?.textContent).toContain("缓存读取");
-  expect(popover?.textContent).toContain("26.9m");
-  expect(popover?.textContent).toContain("未缓存输入");
-  expect(popover?.textContent).toContain("输出");
-  expect(query("runtime-token-summary")?.textContent).not.toContain("26.9m");
-});
 
 it("opens above the metric trigger aligned to the end", async () => {
   await render(baseSnapshot);
@@ -151,7 +182,7 @@ it("opens above the metric trigger aligned to the end", async () => {
   expect(popover?.getAttribute("data-align")).toBe("end");
 });
 
-it("keeps the English summary and popover copy concise", async () => {
+it("keeps the English summary and popover concise", async () => {
   await renderEnglish(baseSnapshot);
 
   expect(query("runtime-token-summary")?.textContent).toBe(
@@ -160,12 +191,12 @@ it("keeps the English summary and popover copy concise", async () => {
   await act(async () => query("runtime-token-metrics-trigger")!.click());
 
   expect(query("runtime-token-metrics-popover")?.textContent).toContain(
-    "Latest call",
+    "Task statistics",
   );
   expect(query("runtime-token-metrics-popover")?.textContent).toContain(
-    "32 tok/s",
+    "First token wait",
   );
-  expect(query("runtime-token-metrics-note")?.textContent).toBe(
-    "Estimated over the last second.",
+  expect(query("runtime-token-metrics-note")?.textContent).toContain(
+    "excluding time to first token, tool execution and idle time",
   );
 });

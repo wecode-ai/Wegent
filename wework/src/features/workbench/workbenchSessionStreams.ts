@@ -36,12 +36,14 @@ import {
   beginRuntimeTokenMetrics,
   clearRuntimeTokenMetrics,
   recordRuntimeTokenOutput,
+  recordRuntimeTokenOutputObserved,
+  recordRuntimeTokenToolSettled,
   recordRuntimeTokenUsage,
-  resetRuntimeTokenMetricsOutputWindow,
   resumeRuntimeTokenMetrics,
   runtimeTokenMetricsCollectionEnabled,
   runtimeTokenMetricsTaskHasListeners,
   settleRuntimeTokenMetrics,
+  startRuntimeTokenMetricsModelCall,
 } from '@wegent/chat-core/runtime-token-metrics'
 import type { RuntimeContextUsage } from '@wegent/chat-core/runtime'
 
@@ -207,11 +209,23 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
       if (activeTokenMetricsTurn(address) === turnId)
         recordRuntimeTokenOutput({ address, turnId }, output)
     },
+    onAssistantOutputObserved: (address, turnId) => {
+      if (!owner.isHeld()) return
+      adoptTokenMetricsTask(address)
+      if (activeTokenMetricsTurn(address) === turnId)
+        recordRuntimeTokenOutputObserved({ address, turnId })
+    },
     onAssistantGenerationStarted: (address, turnId) => {
       if (!owner.isHeld()) return
       adoptTokenMetricsTask(address)
       if (activeTokenMetricsTurn(address) === turnId)
-        resetRuntimeTokenMetricsOutputWindow({ address, turnId })
+        startRuntimeTokenMetricsModelCall({ address, turnId })
+    },
+    onAssistantToolSettled: (address, turnId) => {
+      if (!owner.isHeld()) return
+      adoptTokenMetricsTask(address)
+      if (activeTokenMetricsTurn(address) === turnId)
+        recordRuntimeTokenToolSettled({ address, turnId })
     },
     onAssistantResponseSize: (address, turnId, bytes) => {
       if (owner.isHeld()) owner.telemetry.onAssistantResponseSize(address, turnId, bytes)

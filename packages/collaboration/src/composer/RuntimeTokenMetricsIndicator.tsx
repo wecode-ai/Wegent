@@ -17,15 +17,41 @@ export interface RuntimeTokenMetricsIndicatorProps {
 
 const MetricsContext = createContext<MetricsValue | null>(null);
 
-function displayMetrics(snapshot: RuntimeTokenMetricsSnapshot) {
-  const speed = formatSpeed(snapshot.tokensPerSecond);
-  const cacheHit = formatCacheHitPercent(snapshot.cacheHitPercent);
-  const speedWaiting =
-    snapshot.phase === "streaming" && !snapshot.outputStarted;
-  const speedMeasuring =
-    snapshot.phase === "streaming" && snapshot.outputStarted && speed === null;
-  const shownSpeed = speedWaiting ? null : speed;
-  return { snapshot, cacheHit, speedWaiting, speedMeasuring, shownSpeed };
+function buildMetricsSummary({
+  snapshot,
+  translate: t,
+}: {
+  snapshot: RuntimeTokenMetricsSnapshot;
+  translate: CollaborationTranslate;
+}) {
+  const speed = snapshot.speed
+    ? formatSpeed(snapshot.speed.tokensPerSecond)
+    : null;
+  const cacheHit = snapshot.usage
+    ? formatCacheHitPercent(snapshot.usage.cacheHitPercent)
+    : null;
+  const parts = [
+    speed
+      ? t("workbench.runtime_token_metrics_speed_short", "{{speed}} tok/s", {
+          speed,
+        })
+      : null,
+    cacheHit
+      ? t("workbench.runtime_token_metrics_cache_short", "cache {{percent}}%", {
+          percent: cacheHit,
+        })
+      : null,
+  ].filter((part): part is string => Boolean(part));
+  return {
+    speed,
+    cacheHit,
+    summary: parts.join(" · "),
+    ariaLabel: t(
+      "workbench.runtime_token_metrics_aria",
+      "Task model statistics: {{summary}}",
+      { summary: parts.join(" · ") },
+    ),
+  };
 }
 
 export function RuntimeTokenMetricsIndicator({
@@ -33,53 +59,23 @@ export function RuntimeTokenMetricsIndicator({
   snapshot,
   compact = false,
 }: RuntimeTokenMetricsIndicatorProps) {
-  const metrics = displayMetrics(snapshot);
-  const { cacheHit, speedWaiting, speedMeasuring, shownSpeed } = metrics;
-  const summaryParts = [
-    snapshot.tokensPerSecond === 0 && !speedWaiting
-      ? t("workbench.runtime_token_metrics_speed_zero_short", "0 tok/s")
-      : shownSpeed
-        ? t("workbench.runtime_token_metrics_speed_short", "{{speed}} tok/s", {
-            speed: shownSpeed,
-          })
-        : speedWaiting
-          ? t("workbench.runtime_token_metrics_speed_waiting_short", "—")
-          : speedMeasuring
-            ? t(
-                "workbench.runtime_token_metrics_speed_pending_short",
-                "measuring",
-              )
-            : null,
-    cacheHit
-      ? t("workbench.runtime_token_metrics_cache_short", "cache {{percent}}%", {
-          percent: cacheHit,
-        })
-      : null,
-  ].filter((part): part is string => Boolean(part));
-  if (summaryParts.length === 0) return null;
-  const summary = summaryParts.join(" · ");
-  const ariaLabel = t(
-    "workbench.runtime_token_metrics_aria",
-    "Latest model call: {{summary}}",
-    { summary },
-  );
+  const summary = buildMetricsSummary({ snapshot, translate: t });
+  if (!summary.summary) return null;
   return (
-    <MetricsContext.Provider
-      value={{ ...metrics, summary, ariaLabel, compact }}
-    >
+    <MetricsContext.Provider value={{ ...summary, snapshot, compact }}>
       <MetricsPopover translate={t} />
     </MetricsContext.Provider>
   );
 }
 
-type MetricsValue = ReturnType<typeof displayMetrics> & {
-  summary: string;
-  ariaLabel: string;
+type MetricsValue = ReturnType<typeof buildMetricsSummary> & {
+  snapshot: RuntimeTokenMetricsSnapshot;
   compact: boolean;
 };
 type Presentation = Pick<RuntimeTokenMetricsIndicatorProps, "translate">;
 
-// Keep the popover mounted across ticks. Only visible consumers need live values.
+// Keep the popover mounted across completed-call updates. Only visible
+// consumers need live values.
 const MetricsPopover = memo(function MetricsPopover({
   translate: t,
 }: Presentation) {
@@ -89,7 +85,10 @@ const MetricsPopover = memo(function MetricsPopover({
       <MetricsTrigger />
       <PopoverContent
         {...portalTheme}
-        aria-label={t("workbench.runtime_token_metrics_title", "Latest call")}
+        aria-label={t(
+          "workbench.runtime_token_metrics_title",
+          "Task statistics",
+        )}
         side="top"
         align="end"
         sideOffset={8}
@@ -98,7 +97,7 @@ const MetricsPopover = memo(function MetricsPopover({
         className={cn(
           portalTheme.className,
           controlPopup,
-          "w-64 p-3 text-left",
+          "w-72 p-3 text-left",
         )}
       >
         <MetricsDetails translate={t} />
@@ -132,97 +131,162 @@ function MetricsTrigger() {
 }
 
 function MetricsDetails({ translate: t }: Presentation) {
-  const { snapshot, cacheHit, speedWaiting, speedMeasuring, shownSpeed } =
-    useContext(MetricsContext)!;
+  const { snapshot, speed, cacheHit } = useContext(MetricsContext)!;
+  const usage = snapshot.usage;
+  const completedCalls =
+    usage?.callCount ?? snapshot.speed?.measuredCalls ?? null;
+  const promptTokens = usage
+    ? usage.cachedInputTokens + usage.uncachedInputTokens
+    : 0;
+  const showPerformance =
+    speed !== null || snapshot.averageTimeToFirstTokenMs !== null;
+  const showUsage =
+    usage !== null &&
+    (cacheHit !== null || promptTokens > 0 || usage.outputTokens > 0);
+  const fallbackCalls = snapshot.speed?.fallbackCalls ?? 0;
   return (
     <>
       <div className="text-sm font-medium text-text-primary">
-        {t("workbench.runtime_token_metrics_title", "Latest call")}
+        {t("workbench.runtime_token_metrics_title", "Task statistics")}
       </div>
-      <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-xs">
-        <dt className="text-text-secondary">
-          {t("workbench.runtime_token_metrics_speed", "Output speed")}
-        </dt>
-        <dd className="text-right tabular-nums text-text-primary">
-          {snapshot.tokensPerSecond === 0 && !speedWaiting
-            ? t("workbench.runtime_token_metrics_speed_zero_short", "0 tok/s")
-            : shownSpeed
-              ? t(
-                  "workbench.runtime_token_metrics_speed_value",
-                  "{{speed}} tok/s",
-                  { speed: shownSpeed },
-                )
-              : speedWaiting
-                ? t(
-                    "workbench.runtime_token_metrics_speed_waiting",
-                    "Waiting for the first model output",
-                  )
-                : speedMeasuring
-                  ? t(
-                      "workbench.runtime_token_metrics_speed_pending",
-                      "Measuring",
-                    )
-                  : t(
-                      "workbench.runtime_token_metrics_unavailable",
-                      "Unavailable",
-                    )}
-        </dd>
-        <dt className="text-text-secondary">
-          {t("workbench.runtime_token_metrics_cache", "Cache hit")}
-        </dt>
-        <dd className="text-right tabular-nums text-text-primary">
-          {cacheHit
-            ? t(
-                "workbench.runtime_token_metrics_percent_value",
-                "{{percent}}%",
-                {
-                  percent: cacheHit,
-                },
-              )
-            : t("workbench.runtime_token_metrics_unavailable", "Unavailable")}
-        </dd>
-        <dt className="text-text-secondary">
-          {t("workbench.runtime_token_metrics_cache_read", "Cache read")}
-        </dt>
-        <dd className="text-right tabular-nums text-text-primary">
-          {formatTokens(snapshot.cachedInputTokens)}
-        </dd>
-        <dt className="text-text-secondary">
+      {completedCalls !== null && completedCalls > 0 && (
+        <div className="mt-0.5 text-xs text-text-secondary">
           {t(
-            "workbench.runtime_token_metrics_uncached_input",
-            "Uncached input",
+            "workbench.runtime_token_metrics_completed_calls",
+            "{{count}} completed model calls",
+            { count: completedCalls },
           )}
-        </dt>
-        <dd className="text-right tabular-nums text-text-primary">
-          {formatTokens(snapshot.uncachedInputTokens)}
-        </dd>
-        <dt className="text-text-secondary">
-          {t("workbench.runtime_token_metrics_output", "Output")}
-        </dt>
-        <dd className="text-right tabular-nums text-text-primary">
-          {formatTokens(snapshot.outputTokens)}
-        </dd>
-      </dl>
-      <p
-        data-testid="runtime-token-metrics-note"
-        className="mt-2 border-t border-border/60 pt-2 text-xs leading-[18px] text-text-secondary"
-      >
-        {t(
-          "workbench.runtime_token_metrics_estimate_note",
-          "Estimated over the last second.",
-        )}
-      </p>
+        </div>
+      )}
+      {showPerformance && (
+        <section className="mt-2.5">
+          <div className="mb-1 text-xs font-medium text-text-secondary">
+            {t("workbench.runtime_token_metrics_performance", "Performance")}
+          </div>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-xs">
+            {speed !== null && (
+              <>
+                <dt className="text-text-secondary">
+                  {t("workbench.runtime_token_metrics_speed", "Output speed")}
+                </dt>
+                <dd className="text-right tabular-nums text-text-primary">
+                  {t(
+                    "workbench.runtime_token_metrics_speed_value",
+                    "{{speed}} tok/s",
+                    { speed },
+                  )}
+                </dd>
+              </>
+            )}
+            {snapshot.averageTimeToFirstTokenMs !== null && (
+              <>
+                <dt className="text-text-secondary">
+                  {t(
+                    "workbench.runtime_token_metrics_average_first_token",
+                    "First token wait",
+                  )}
+                </dt>
+                <dd className="text-right tabular-nums text-text-primary">
+                  {formatLatency(snapshot.averageTimeToFirstTokenMs, t)}
+                </dd>
+              </>
+            )}
+          </dl>
+        </section>
+      )}
+      {showUsage && usage && (
+        <section className="mt-2.5">
+          <div className="mb-1 text-xs font-medium text-text-secondary">
+            {t("workbench.runtime_token_metrics_usage", "Usage")}
+          </div>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-xs">
+            {cacheHit !== null && (
+              <>
+                <dt className="text-text-secondary">
+                  {t("workbench.runtime_token_metrics_cache", "Cache hit")}
+                </dt>
+                <dd className="text-right tabular-nums text-text-primary">
+                  {t(
+                    "workbench.runtime_token_metrics_percent_value",
+                    "{{percent}}%",
+                    { percent: cacheHit },
+                  )}
+                </dd>
+              </>
+            )}
+            {promptTokens > 0 && (
+              <>
+                <dt className="text-text-secondary">
+                  {t(
+                    "workbench.runtime_token_metrics_cache_read",
+                    "Cache read",
+                  )}
+                </dt>
+                <dd className="text-right tabular-nums text-text-primary">
+                  {formatTokens(usage.cachedInputTokens)}
+                </dd>
+                <dt className="text-text-secondary">
+                  {t(
+                    "workbench.runtime_token_metrics_uncached_input",
+                    "Uncached input",
+                  )}
+                </dt>
+                <dd className="text-right tabular-nums text-text-primary">
+                  {formatTokens(usage.uncachedInputTokens)}
+                </dd>
+              </>
+            )}
+            {usage.outputTokens > 0 && (
+              <>
+                <dt className="text-text-secondary">
+                  {t("workbench.runtime_token_metrics_output", "Output")}
+                </dt>
+                <dd className="text-right tabular-nums text-text-primary">
+                  {formatTokens(usage.outputTokens)}
+                </dd>
+              </>
+            )}
+          </dl>
+        </section>
+      )}
+      {speed !== null && (
+        <p
+          data-testid="runtime-token-metrics-note"
+          className="mt-2 border-t border-border/60 pt-2 text-xs leading-[18px] text-text-secondary"
+        >
+          {t(
+            "workbench.runtime_token_metrics_speed_note",
+            "Output speed is weighted over decode time across measurable model calls, excluding time to first token, tool execution and idle time.",
+          )}
+          {fallbackCalls > 0 && (
+            <>
+              {" "}
+              {t(
+                "workbench.runtime_token_metrics_speed_fallback_note",
+                "Some calls used full request time.",
+              )}
+            </>
+          )}
+        </p>
+      )}
     </>
   );
 }
 
-function formatSpeed(value: number | null): string | null {
-  if (value === null || !Number.isFinite(value) || value < 0) return null;
+function formatLatency(value: number, t: CollaborationTranslate): string {
+  const seconds = Math.max(0, value / 1_000);
+  const rounded =
+    seconds < 10 ? Math.round(seconds * 10) / 10 : Math.round(seconds);
+  return t("workbench.runtime_token_metrics_seconds", "{{value}}s", {
+    value: rounded,
+  });
+}
+
+function formatSpeed(value: number): string {
   return value < 10 ? value.toFixed(1) : String(Math.round(value));
 }
 
-function formatTokens(value: number | null): string {
-  if (value === null || !Number.isFinite(value)) return "—";
+function formatTokens(value: number): string {
   const absolute = Math.abs(value);
   if (absolute >= 1_000_000)
     return formatCompactNumber(value / 1_000_000) + "m";

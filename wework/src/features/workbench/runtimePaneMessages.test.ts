@@ -1837,6 +1837,51 @@ describe('createRuntimeTaskStreamHandlers', () => {
     expect(onAssistantOutputDelta).not.toHaveBeenCalled()
   })
 
+  test('observes tool output boundaries and tool completion without copying arguments', () => {
+    const address: RuntimeTaskAddress = {
+      deviceId: 'device-1',
+      taskId: 'runtime-task-1',
+    }
+    const onAssistantOutputObserved = vi.fn()
+    const onAssistantToolSettled = vi.fn()
+    const handlers = createRuntimeTaskStreamHandlers(address, {
+      onMessageAction: vi.fn(),
+      onAssistantOutputObserved,
+      onAssistantToolSettled,
+    })
+
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      block: {
+        id: 'tool-1',
+        type: 'tool',
+        tool_name: 'exec_command',
+        tool_input: { command: 'pwd' },
+        status: 'generating_arguments',
+      },
+    })
+    handlers.onBlockUpdated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      blockId: 'tool-1',
+      toolInput: { command: 'pwd' },
+      status: 'generating_arguments',
+    })
+    handlers.onBlockUpdated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      blockId: 'tool-1',
+      status: 'done',
+    })
+
+    expect(onAssistantOutputObserved).toHaveBeenCalledTimes(2)
+    expect(onAssistantToolSettled).toHaveBeenCalledTimes(1)
+  })
+
   test('counts explicit tool argument deltas without serializing cumulative input', () => {
     const address: RuntimeTaskAddress = {
       deviceId: 'device-1',
@@ -1945,15 +1990,17 @@ describe('createRuntimeTaskStreamHandlers', () => {
     })
   })
 
-  test('starts a new speed window after a completed file-change block', () => {
+  test('marks tool completion and starts a new model call after a completed file-change block', () => {
     const address: RuntimeTaskAddress = {
       deviceId: 'device-1',
       taskId: 'runtime-task-1',
     }
     const onAssistantGenerationStarted = vi.fn()
+    const onAssistantToolSettled = vi.fn()
     const handlers = createRuntimeTaskStreamHandlers(address, {
       onMessageAction: vi.fn(),
       onAssistantGenerationStarted,
+      onAssistantToolSettled,
     })
 
     handlers.onBlockCreated?.({
@@ -1991,19 +2038,22 @@ describe('createRuntimeTaskStreamHandlers', () => {
     })
 
     expect(onAssistantGenerationStarted).toHaveBeenCalledTimes(2)
+    expect(onAssistantToolSettled).toHaveBeenCalledTimes(1)
   })
 
-  test('starts a new speed window when output resumes on an existing block after a tool call', () => {
+  test('starts a new model call when output resumes on an existing block after a tool call', () => {
     const address: RuntimeTaskAddress = {
       deviceId: 'device-1',
       taskId: 'runtime-task-1',
     }
     const onAssistantGenerationStarted = vi.fn()
     const onAssistantOutputDelta = vi.fn()
+    const onAssistantToolSettled = vi.fn()
     const handlers = createRuntimeTaskStreamHandlers(address, {
       onMessageAction: vi.fn(),
       onAssistantGenerationStarted,
       onAssistantOutputDelta,
+      onAssistantToolSettled,
     })
 
     // First model call streams on a text block.
@@ -2030,6 +2080,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
       status: 'done',
     })
     expect(onAssistantGenerationStarted).toHaveBeenCalledTimes(1)
+    expect(onAssistantToolSettled).toHaveBeenCalledTimes(1)
 
     // The next model call keeps streaming into the SAME text block through
     // block updates, without a new block.created and without chat chunks.
@@ -2090,17 +2141,19 @@ describe('createRuntimeTaskStreamHandlers', () => {
     expect(onContextUsageUpdated).toHaveBeenCalledTimes(1)
   })
 
-  test('late completed blocks from a settled turn do not clear the active speed window', () => {
+  test('late completed blocks from a settled turn do not affect the active model call', () => {
     const address: RuntimeTaskAddress = {
       deviceId: 'device-1',
       taskId: 'runtime-task-1',
     }
     const onAssistantGenerationStarted = vi.fn()
     const onAssistantOutputDelta = vi.fn()
+    const onAssistantToolSettled = vi.fn()
     const handlers = createRuntimeTaskStreamHandlers(address, {
       onMessageAction: vi.fn(),
       onAssistantGenerationStarted,
       onAssistantOutputDelta,
+      onAssistantToolSettled,
     })
 
     // Turn one settles.
@@ -2138,6 +2191,7 @@ describe('createRuntimeTaskStreamHandlers', () => {
       block: { id: 'text-2', type: 'text', content: 'second turn', status: 'streaming' },
     })
     expect(onAssistantGenerationStarted).toHaveBeenCalledTimes(2)
+    expect(onAssistantToolSettled).not.toHaveBeenCalled()
 
     // A late completed tool block from the settled turn one arrives. It must
     // not clear the generation key: the next delta of turn two keeps its

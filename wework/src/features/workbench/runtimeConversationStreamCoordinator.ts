@@ -145,6 +145,10 @@ function createDelegatingHandlers(coordinator: Coordinator): ChatStreamHandlers 
       activeHandlers(coordinator)?.onAssistantUsageUpdated?.(...args),
     onAssistantGenerationStarted: (...args) =>
       activeHandlers(coordinator)?.onAssistantGenerationStarted?.(...args),
+    onAssistantOutputObserved: (...args) =>
+      activeHandlers(coordinator)?.onAssistantOutputObserved?.(...args),
+    onAssistantToolSettled: (...args) =>
+      activeHandlers(coordinator)?.onAssistantToolSettled?.(...args),
     onSubagentActivity: (...args) => activeHandlers(coordinator)?.onSubagentActivity?.(...args),
     onRuntimeTaskTitleUpdated: (...args) =>
       activeHandlers(coordinator)?.onRuntimeTaskTitleUpdated?.(...args),
