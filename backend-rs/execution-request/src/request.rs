@@ -395,7 +395,7 @@ pub async fn build_execution_request(
     generation: Option<&Value>,
 ) -> Result<ExecutionRequest, FastApiError> {
     let requested: Vec<Value> = preload_skills.iter().cloned().map(Value::String).collect();
-    let request = build_request(state, input, false, &requested, generation).await?;
+    let request = build_request(state, input, false, &requested, generation, None).await?;
     if generation.is_some()
         && super::model_config::media_model_type(&request.model_config["modelType"]).is_none()
     {
@@ -462,15 +462,16 @@ pub async fn build_subscription_execution_request(
     input: &BuildExecutionRequestInput<'_>,
     preload_skills: &[Value],
 ) -> Result<ExecutionRequest, FastApiError> {
-    super::background::build(state, input, true, preload_skills).await
+    super::background::build(state, input, true, preload_skills, None).await
 }
 
 /// Background jobs compile every Team member; existing API defaults stay intact.
 pub async fn build_background_execution_request(
     state: &RequestServices<'_>,
     input: &BuildExecutionRequestInput<'_>,
+    lead_model: Option<serde_json::Map<String, Value>>,
 ) -> Result<ExecutionRequest, FastApiError> {
-    super::background::build(state, input, false, &[]).await
+    super::background::build(state, input, false, &[], lead_model).await
 }
 
 pub(super) async fn build_request(
@@ -479,6 +480,7 @@ pub(super) async fn build_request(
     is_subscription: bool,
     preload_skills: &[Value],
     generation: Option<&Value>,
+    runtime_model: Option<serde_json::Map<String, Value>>,
 ) -> Result<ExecutionRequest, FastApiError> {
     build_request_with_runtime(
         state,
@@ -486,7 +488,10 @@ pub(super) async fn build_request(
         is_subscription,
         preload_skills,
         generation,
-        ExecutionOverrides::default(),
+        ExecutionOverrides {
+            runtime_model,
+            ..Default::default()
+        },
     )
     .await
 }
