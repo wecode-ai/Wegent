@@ -64,6 +64,31 @@ async function waitForPreference(electronUserDataDirectory, enabled, timeoutMs) 
   )
 }
 
+// Attributed presentation records land asynchronously after the key press
+// that focuses the window; poll the log for the observable record.
+async function waitForActivationRecord(electronUserDataDirectory, before, timeoutMs) {
+  await waitForValue(
+    async () => (await readMainLog(electronUserDataDirectory)).slice(before.length),
+    records => /\[window-activation\]/.test(records),
+    'No window activation record was written while diagnostics were enabled',
+    timeoutMs
+  )
+}
+
+// Late flushes of pre-restart records must not leak into the post-restart
+// slice; snapshot only once the log content has stabilized.
+async function waitForStableMainLog(electronUserDataDirectory, timeoutMs) {
+  let previous = await readMainLog(electronUserDataDirectory)
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 500))
+    const current = await readMainLog(electronUserDataDirectory)
+    if (current === previous) return current
+    previous = current
+  }
+  return previous
+}
+
 async function readToggleLabel(control, timeoutMs) {
   await openDeveloperCommandMenu(control, timeoutMs)
   const label = await control.command('getText', TOGGLE_TESTID)
@@ -97,12 +122,10 @@ export function createDesktopScenario(options) {
       })
       const persisted = await readPreferences(electronUserDataDirectory)
       assert.equal(persisted.windowActivationDiagnosticsEnabled, true)
-      const newRecords = (await readMainLog(electronUserDataDirectory)).slice(
-        logBeforeRestart.length
-      )
-      assert.match(newRecords, /\[window-activation\]/)
 
       // The menu must reflect the persisted enabled state after the restart.
+      // Opening it presses the shortcut, which focuses the window through the
+      // attributed desktop-control path while diagnostics are enabled.
       const english = (await control.command('getAttribute', 'html', { value: 'lang' })).startsWith(
         'en'
       )
@@ -111,13 +134,21 @@ export function createDesktopScenario(options) {
         label.includes(english ? 'Disable' : '关闭'),
         'The enabled toggle must offer to disable after a restart'
       )
+      await waitForActivationRecord(
+        electronUserDataDirectory,
+        logBeforeRestart,
+        PREFERENCE_WRITE_TIMEOUT_MS
+      )
 
       // Disable again through the menu and verify the persisted value flips back.
       await clickWindowActivationToggle(control, timeoutMs)
       await waitForPreference(electronUserDataDirectory, false, timeoutMs)
 
       // Disabled means zero cost: a restart writes no new attribution records.
-      const logBeforeSecondRestart = await readMainLog(electronUserDataDirectory)
+      const logBeforeSecondRestart = await waitForStableMainLog(
+        electronUserDataDirectory,
+        PREFERENCE_WRITE_TIMEOUT_MS
+      )
       await restartDesktopApp({})
       await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
         timeoutMs: workbenchReadyTimeoutMs,
