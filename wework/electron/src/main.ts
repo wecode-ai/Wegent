@@ -147,6 +147,7 @@ import { DesktopRuntime } from './runtime/desktop-runtime.js'
 import { detectCoreDshStartupPluginFailure } from './host/core-dsh-startup-failure.js'
 import { startStartupMaintenance } from './host/startup-tasks.js'
 import { prepareDevelopmentHistory } from './runtime/development-history-migration.js'
+import { captureFeedbackScreenshot } from './host/feedback-screenshot.js'
 import { FeedbackBundleManager } from './host/feedback-bundle-manager.js'
 import {
   createStartupReadyHandler,
@@ -2805,6 +2806,7 @@ async function configureDesktopRuntime(): Promise<void> {
     cacheDirectory: join(app.getPath('userData'), 'cache'),
     downloadsDirectory,
     logDirectories: runtimeLogDirectories,
+    captureScreenshot: () => captureFeedbackScreenshot(mainWindow),
     feedbackUrl: environment.VITE_WEWORK_FEEDBACK_URL,
   })
   const secureStorage = new SecureValueStore(app.getPath('userData'))

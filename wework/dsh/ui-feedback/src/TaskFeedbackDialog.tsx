@@ -15,6 +15,7 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   Check,
   ChevronRight,
+  Eye,
   FileArchive,
   FileText,
   Image as ImageIcon,
@@ -92,6 +93,8 @@ const defaultSelection: FeedbackSelection = {
   systemInfo: true,
 }
 
+const actionClassName =
+  'min-w-0 gap-1 whitespace-normal rounded-lg px-2 leading-tight [overflow-wrap:anywhere] max-[480px]:min-h-12 max-[480px]:px-1 md:min-h-9'
 const MAX_ATTACHMENT_COUNT = 20
 const MAX_ATTACHMENT_TOTAL_BYTES = 100 * 1024 * 1024
 
@@ -126,22 +129,26 @@ function TaskFeedbackDialogContent({
   const [selection, setSelection] = useState<FeedbackSelection>(defaultSelection)
   const [note, setNote] = useState('')
   const [attachments, setAttachments] = useState<File[]>([])
-  const [exporting, setExporting] = useState(false)
+  const [pendingAction, setPendingAction] = useState<'preview' | 'export' | 'submit' | null>(null)
+  const busy = pendingAction !== null
   const [openingRepairChat, setOpeningRepairChat] = useState(false)
-  const [capturingScreenshot, setCapturingScreenshot] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [phase, setPhase] = useState<DialogPhase>('choose')
   const [preview, setPreview] = useState<FeedbackPreviewResult | null>(null)
   const [result, setResult] = useState<FeedbackExportResult | null>(null)
   const [submitted, setSubmitted] = useState<FeedbackSubmitResult | null>(null)
+  const isManual = phase === 'configure' || phase === 'preview'
+  const canSubmit = Boolean(feedbackApi)
+  const exportOnly = !canSubmit
   const [expandedCategory, setExpandedCategory] = useState<FeedbackCategory | null>(null)
   const [expandedEntry, setExpandedEntry] = useState<string | null>(null)
-  const overlayRef = useRef<HTMLDivElement>(null)
   const attachmentInputRef = useRef<HTMLInputElement>(null)
   const noteRef = useRef<HTMLTextAreaElement>(null)
+  const titleRef = useRef<HTMLHeadingElement>(null)
   const repairButtonRef = useRef<HTMLButtonElement>(null)
   const hasProblem = note.trim() !== ''
 
+  useFocusRequest(titleRef, phase, { enabled: phase === 'preview' })
   useFocusRequest(noteRef, phase, { enabled: phase === 'configure' })
   useFocusRequest(repairButtonRef, phase, { enabled: phase === 'choose' })
 
@@ -213,34 +220,23 @@ function TaskFeedbackDialogContent({
   }
 
   const buildPreview = async () => {
-    setExporting(true)
+    setPendingAction('preview')
     setError(null)
     try {
-      // A checked category whose content turns out to be missing is skipped
-      // by the backend instead of failing the whole export.
-      let taskContext: Record<string, unknown> | null = null
-      if (selection.taskInfo) {
-        try {
-          taskContext = await getTaskContext()
-        } catch {
-          taskContext = null
-        }
-      }
-      let screenshotDataUrl: string | null = null
-      if (selection.screenshot) {
-        const overlay = overlayRef.current
-        overlay?.style.setProperty('visibility', 'hidden')
-        setCapturingScreenshot(true)
-        await waitForScreenshotPaint()
-        try {
-          screenshotDataUrl = await invokeDesktopHost<string>('e2e.capturePrimaryView')
-        } catch {
-          screenshotDataUrl = null
-        } finally {
-          overlay?.style.removeProperty('visibility')
-          setCapturingScreenshot(false)
-        }
-      }
+      const [taskContext, preparedAttachments] = await Promise.all([
+        selection.taskInfo ? getTaskContext().catch(() => null) : null,
+        Promise.all(
+          attachments.map(async attachment => {
+            try {
+              return await serializeAttachment(attachment)
+            } catch {
+              throw new Error(
+                t('workbench.feedback_attachment_read_failed', { name: attachment.name })
+              )
+            }
+          })
+        ),
+      ])
       const prepared = await invokeDesktopHost<FeedbackPreviewResult>('feedback.previewBundle', {
         request: {
           includeRuntimeLogs: selection.runtimeLogs,
@@ -249,24 +245,11 @@ function TaskFeedbackDialogContent({
           includeSystemInfo: selection.systemInfo,
           note,
           taskContext,
-          screenshotDataUrl,
           composerDiagnostics: selection.runtimeLogs ? getComposerDiagnosticsSnapshot() : null,
           conversationDiagnostics: selection.runtimeLogs
             ? getConversationDiagnosticsSnapshot()
             : null,
-          attachments: await Promise.all(
-            attachments.map(async attachment => {
-              try {
-                return await serializeAttachment(attachment)
-              } catch {
-                throw new Error(
-                  t('workbench.feedback_attachment_read_failed', {
-                    name: attachment.name,
-                  })
-                )
-              }
-            })
-          ),
+          attachments: preparedAttachments,
         },
       })
       setPreview(prepared)
@@ -278,13 +261,13 @@ function TaskFeedbackDialogContent({
           : String(caughtError || t('workbench.feedback_export_failed'))
       )
     } finally {
-      setExporting(false)
+      setPendingAction(null)
     }
   }
 
   const confirmExport = async () => {
     if (!preview) return
-    setExporting(true)
+    setPendingAction('export')
     setError(null)
     try {
       const exported = await invokeDesktopHost<FeedbackExportResult>('feedback.confirmBundle', {
@@ -299,13 +282,13 @@ function TaskFeedbackDialogContent({
           : String(caughtError || t('workbench.feedback_export_failed'))
       )
     } finally {
-      setExporting(false)
+      setPendingAction(null)
     }
   }
 
   const submitFeedback = async () => {
     if (!preview || !feedbackApi) return
-    setExporting(true)
+    setPendingAction('submit')
     setError(null)
     try {
       const response = await feedbackApi.submit({
@@ -338,12 +321,13 @@ function TaskFeedbackDialogContent({
         })
       )
     } finally {
-      setExporting(false)
+      setPendingAction(null)
     }
   }
 
-  const backToConfigure = async () => {
-    await discardPreview()
+  const backToConfigure = () => {
+    void discardPreview()
+    setError(null)
     setPreview(null)
     setExpandedCategory(null)
     setExpandedEntry(null)
@@ -471,27 +455,36 @@ function TaskFeedbackDialogContent({
 
   return createPortal(
     <div
-      ref={overlayRef}
       data-testid="task-feedback-dialog-overlay"
-      aria-hidden={capturingScreenshot || undefined}
-      className={cn(
-        'fixed inset-0 z-modal flex items-center justify-center bg-black/35 px-4',
-        capturingScreenshot && 'invisible'
-      )}
+      data-feedback-screenshot={
+        pendingAction === 'preview' && selection.screenshot ? 'pending' : undefined
+      }
+      aria-busy={busy}
+      className="fixed inset-0 z-modal flex items-center justify-center bg-black/[0.13] px-4 transition-opacity duration-150 ease-in-out motion-reduce:transition-none"
     >
       <DialogSurface
-        onClose={exporting ? () => undefined : handleClose}
+        onClose={busy ? () => undefined : handleClose}
         render={
           <div
             aria-labelledby="task-feedback-dialog-title"
-            className="flex max-h-[85vh] w-full max-w-[480px] flex-col rounded-xl border border-border bg-popover p-5 text-text-primary shadow-xl"
+            className={cn(
+              'flex max-h-[85dvh] w-full max-w-[min(520px,92vw)] flex-col rounded-[20px] bg-popover p-5 text-text-primary shadow-lg ring-[0.5px] ring-border',
+              isManual && 'h-[660px]'
+            )}
           />
         }
       >
         <div className="flex shrink-0 items-start justify-between gap-4">
           <div>
-            <h2 id="task-feedback-dialog-title" className="heading-sm">
-              {t('workbench.feedback_title')}
+            <h2
+              ref={titleRef}
+              tabIndex={-1}
+              id="task-feedback-dialog-title"
+              className="heading-sm outline-none"
+            >
+              {phase === 'preview'
+                ? t('workbench.feedback_preview')
+                : t('workbench.feedback_title')}
             </h2>
             <p className="mt-1 text-sm text-text-secondary">
               {phase === 'choose'
@@ -506,7 +499,7 @@ function TaskFeedbackDialogContent({
             type="button"
             data-testid="task-feedback-close-button"
             onClick={handleClose}
-            disabled={exporting || openingRepairChat}
+            disabled={busy || openingRepairChat}
             className="flex h-8 min-w-8 items-center justify-center rounded-md text-text-secondary hover:bg-muted"
             aria-label={t('workbench.close_dialog')}
           >
@@ -600,7 +593,7 @@ function TaskFeedbackDialogContent({
           />
         ) : (
           <>
-            <div className="mt-5 min-h-0 flex-1 space-y-3 overflow-y-auto">
+            <div inert={busy} className="mt-5 min-h-0 flex-1 space-y-3 overflow-y-auto">
               <label className="block text-sm font-medium">
                 {t('workbench.feedback_note')}
                 <ControlTextarea
@@ -745,100 +738,121 @@ function TaskFeedbackDialogContent({
         )}
 
         {error ? (
-          <p role="alert" className="mt-3 text-xs text-destructive wework:text-red-500">
+          <p
+            role="alert"
+            className="mt-3 text-xs text-destructive [overflow-wrap:anywhere] wework:text-red-500"
+          >
             {error}
           </p>
         ) : null}
-        <div className="mt-4 flex shrink-0 justify-end gap-2">
-          {phase === 'preview' || phase === 'configure' ? (
+        {isManual ? (
+          <div
+            className={cn(
+              'mt-4 grid shrink-0 items-stretch gap-2',
+              i18n.language.startsWith('zh')
+                ? 'grid-cols-[minmax(max-content,1fr)_repeat(2,minmax(0,7rem))]'
+                : 'grid-cols-[minmax(max-content,1fr)_repeat(2,minmax(0,11rem))]'
+            )}
+          >
             <ControlButton
-              variant="unstyled"
+              variant="ghost"
+              size="sm"
               type="button"
               data-testid="task-feedback-back-button"
-              onClick={() => {
+              onClick={event => {
+                if (event.detail > 1) return
                 if (phase === 'preview') {
-                  void backToConfigure()
+                  backToConfigure()
                 } else {
                   setError(null)
                   setPhase('choose')
                 }
               }}
-              disabled={exporting}
-              className="h-9 rounded-md px-3 text-sm font-medium hover:bg-muted"
+              disabled={busy}
+              className="justify-self-start max-[480px]:px-1 md:min-h-9"
             >
               {t('workbench.feedback_back')}
             </ControlButton>
-          ) : (
+            {phase === 'configure' ? (
+              <ControlButton
+                variant="primary"
+                size="sm"
+                type="button"
+                data-testid="task-feedback-export-button"
+                disabled={!hasProblem || busy}
+                onClick={() => void buildPreview()}
+                className={cn(actionClassName, 'col-start-3')}
+              >
+                {busy ? (
+                  <Loader2 className="animate-spin" />
+                ) : (
+                  <Eye className="max-[480px]:hidden" />
+                )}
+                {t('workbench.feedback_preview')}
+              </ControlButton>
+            ) : (
+              <>
+                <ControlButton
+                  variant={exportOnly ? 'primary' : 'secondary'}
+                  size="sm"
+                  type="button"
+                  data-testid="task-feedback-confirm-button"
+                  disabled={busy}
+                  onClick={event => {
+                    if (event.detail <= 1) void confirmExport()
+                  }}
+                  className={cn(actionClassName, exportOnly ? 'col-start-3' : 'col-start-2')}
+                >
+                  {pendingAction === 'export' ? (
+                    <Loader2 className="animate-spin" />
+                  ) : (
+                    <FileArchive className="max-[480px]:hidden" />
+                  )}
+                  {t('workbench.feedback_confirm_export')}
+                </ControlButton>
+                {canSubmit && (
+                  <ControlButton
+                    variant="primary"
+                    size="sm"
+                    type="button"
+                    data-testid="task-feedback-submit-button"
+                    disabled={busy}
+                    onClick={event => {
+                      // A double-click on Preview must not also send the report.
+                      if (event.detail <= 1) void submitFeedback()
+                    }}
+                    className={cn(actionClassName, 'col-start-3')}
+                  >
+                    {pendingAction === 'submit' ? (
+                      <Loader2 className="animate-spin" />
+                    ) : (
+                      <Send className="max-[480px]:hidden" />
+                    )}
+                    {t('workbench.feedback_submit')}
+                  </ControlButton>
+                )}
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="mt-4 flex shrink-0 justify-end">
             <ControlButton
-              variant="unstyled"
+              variant="ghost"
+              size="sm"
               type="button"
               data-testid="task-feedback-cancel-button"
               onClick={handleClose}
-              disabled={exporting || openingRepairChat}
-              className="h-9 rounded-md px-3 text-sm font-medium hover:bg-muted"
+              disabled={busy || openingRepairChat}
+              className="md:min-h-9"
             >
               {phase === 'done' ? t('workbench.feedback_close') : t('workbench.cancel')}
             </ControlButton>
-          )}
-          {phase === 'configure' ? (
-            <ControlButton
-              variant="primary"
-              size="sm"
-              type="button"
-              data-testid="task-feedback-export-button"
-              disabled={!hasProblem || exporting}
-              onClick={() => void buildPreview()}
-              className="inline-flex h-9 items-center gap-2 rounded-md bg-text-primary px-3 text-sm font-medium text-background disabled:opacity-50"
-            >
-              {exporting ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <FileArchive className="h-4 w-4" />
-              )}
-              {t('workbench.feedback_preview')}
-            </ControlButton>
-          ) : phase === 'preview' ? (
-            <>
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid="task-feedback-confirm-button"
-                disabled={exporting}
-                onClick={() => void confirmExport()}
-                className="inline-flex h-9 items-center gap-2 rounded-md bg-muted px-3 text-sm font-medium hover:bg-muted/80 disabled:opacity-50"
-              >
-                <FileArchive className="h-4 w-4" />
-                {t('workbench.feedback_confirm_export')}
-              </ControlButton>
-              {feedbackApi ? (
-                <ControlButton
-                  variant="primary"
-                  size="sm"
-                  type="button"
-                  data-testid="task-feedback-submit-button"
-                  disabled={exporting}
-                  onClick={() => void submitFeedback()}
-                  className="inline-flex h-11 items-center gap-2 rounded-md bg-text-primary px-3 text-sm font-medium text-background disabled:opacity-50 md:h-9"
-                >
-                  {exporting ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Send className="h-4 w-4" />
-                  )}
-                  {t('workbench.feedback_submit')}
-                </ControlButton>
-              ) : null}
-            </>
-          ) : null}
-        </div>
+          </div>
+        )}
       </DialogSurface>
     </div>,
     document.body
   )
-}
-
-function waitForScreenshotPaint(): Promise<void> {
-  return new Promise(resolve => window.setTimeout(resolve, 500))
 }
 
 function feedbackErrorKind(error: unknown): string {

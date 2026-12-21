@@ -2273,7 +2273,6 @@ function feedbackRequestParam(params: Record<string, unknown>): FeedbackExportRe
     includeSystemInfo: requiredBooleanValue(request.includeSystemInfo, 'request.includeSystemInfo'),
     note: typeof request.note === 'string' ? request.note : invalidParam('request.note'),
     taskContext: request.taskContext ?? null,
-    screenshotDataUrl: nullableStringValue(request.screenshotDataUrl, 'request.screenshotDataUrl'),
     composerDiagnostics: request.composerDiagnostics ?? null,
     conversationDiagnostics: request.conversationDiagnostics ?? null,
     attachments: attachments.map((attachment, index) => {
@@ -2325,12 +2324,6 @@ function objectValue(value: unknown, key: string): Record<string, unknown> {
 function requiredStringValue(value: unknown, key: string): string {
   if (typeof value !== 'string' || !value.trim()) invalidParam(key)
   return value.trim()
-}
-
-function nullableStringValue(value: unknown, key: string): string | null {
-  if (value == null) return null
-  if (typeof value !== 'string') invalidParam(key)
-  return value
 }
 
 function requiredBooleanValue(value: unknown, key: string): boolean {

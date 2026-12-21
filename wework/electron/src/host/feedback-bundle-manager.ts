@@ -25,7 +25,6 @@ export interface FeedbackExportRequest {
   includeSystemInfo: boolean
   note: string
   taskContext: unknown | null
-  screenshotDataUrl: string | null
   composerDiagnostics: unknown | null
   conversationDiagnostics?: unknown | null
   attachments: FeedbackAttachment[]
@@ -80,12 +79,29 @@ export class FeedbackBundleManager {
       cacheDirectory: string
       downloadsDirectory: () => string
       logDirectories: string[]
+      captureScreenshot: () => Promise<Buffer | null>
       feedbackUrl?: string
     }
   ) {}
 
   async preview(request: FeedbackExportRequest): Promise<FeedbackPreviewResult> {
-    const bundle = await this.buildBundle(request)
+    validateRequest(request)
+    // Finish restoring the window even if log or attachment collection fails.
+    const [prepared, capture] = await Promise.allSettled([
+      this.buildBundle(request),
+      request.includeScreenshot ? this.options.captureScreenshot() : null,
+    ])
+    if (prepared.status === 'rejected') throw prepared.reason
+    const bundle = prepared.value
+    if (request.includeScreenshot) {
+      const screenshot = capture.status === 'fulfilled' ? capture.value : null
+      if (screenshot?.length) {
+        bundle.entries.push({ archivePath: 'screenshot.png', data: screenshot, previewable: false })
+        bundle.included.push('screenshot')
+      } else {
+        bundle.skipped.push('screenshot')
+      }
+    }
     const stagingId = await this.stageBundle(bundle)
     return {
       stagingId,
@@ -156,7 +172,6 @@ export class FeedbackBundleManager {
         includeScreenshot: false,
         note: description,
         taskContext: null,
-        screenshotDataUrl: null,
         composerDiagnostics: null,
         attachments: [],
       },
@@ -288,12 +303,11 @@ export class FeedbackBundleManager {
     request: FeedbackExportRequest,
     requestedReportId?: string
   ): Promise<PendingBundle> {
-    validateRequest(request)
     const createdAtUnixMs = Date.now()
     const reportId = requestedReportId ?? `WF-${createdAtUnixMs.toString(16).toUpperCase()}`
     const included: string[] = []
     const skipped: string[] = []
-    const warnings: string[] = []
+    const warnings = new Set<string>()
     const logFiles: Array<{ archivePath: string; sourceBytes: number }> = []
     const entries: PendingEntry[] = [
       textEntry(
@@ -313,16 +327,16 @@ export class FeedbackBundleManager {
     if (request.includeRuntimeLogs) {
       const entryCount = entries.length
       await this.collectLogs(entries, logFiles, warnings)
-      for (const [name, fileName, diagnostics] of [
-        ['Composer', 'composer-diagnostics.json', request.composerDiagnostics],
-        ['Conversation', 'conversation-diagnostics.json', request.conversationDiagnostics],
+      for (const [name, diagnostics] of [
+        ['composer', request.composerDiagnostics],
+        ['conversation', request.conversationDiagnostics],
       ] as const) {
         if (diagnostics == null) continue
         const content = JSON.stringify(redactJson(diagnostics), null, 2)
         if (Buffer.byteLength(content) <= MAX_WEBVIEW_DIAGNOSTICS_BYTES) {
-          entries.push(textEntry(`logs/webview/${fileName}`, content))
+          entries.push(textEntry(`logs/webview/${name}-diagnostics.json`, content))
         } else {
-          warnings.push(`${name} diagnostics exceeded 256 KB and were skipped`)
+          warnings.add(`${name}_too_large`)
         }
       }
       if (entries.length === entryCount) skipped.push('runtimeLogs')
@@ -359,16 +373,6 @@ export class FeedbackBundleManager {
       included.push('systemInfo')
     }
 
-    if (request.includeScreenshot) {
-      const screenshot = decodeDataUrl(request.screenshotDataUrl)
-      if (screenshot?.length) {
-        entries.push({ archivePath: 'screenshot.png', data: screenshot, previewable: false })
-        included.push('screenshot')
-      } else {
-        skipped.push('screenshot')
-      }
-    }
-
     if (request.attachments.length > 0) {
       let totalBytes = 0
       request.attachments.forEach((attachment, index) => {
@@ -394,7 +398,7 @@ export class FeedbackBundleManager {
       reportId,
       createdAtUnixMs,
       entries,
-      warnings,
+      warnings: [...warnings],
       included,
       skipped,
       logFiles,
@@ -404,22 +408,25 @@ export class FeedbackBundleManager {
   private async collectLogs(
     entries: PendingEntry[],
     logFiles: Array<{ archivePath: string; sourceBytes: number }>,
-    warnings: string[]
+    warnings: Set<string>
   ): Promise<void> {
     const seen = new Set<string>()
     const archivePaths = new Set<string>()
     for (const directory of this.options.logDirectories) {
-      const directoryEntries = await readdir(directory, { withFileTypes: true }).catch(error => {
-        warnings.push(`Could not read ${directory}: ${error}`)
-        return []
-      })
+      const directoryEntries = await readdir(directory, { withFileTypes: true }).catch(
+        (error: NodeJS.ErrnoException) => {
+          // Optional log directories are created only when their component writes a log.
+          if (error.code !== 'ENOENT') warnings.add('logs_unreadable')
+          return []
+        }
+      )
       for (const entry of directoryEntries) {
         if (!entry.isFile() || !isRuntimeLogFile(entry.name)) continue
         const path = join(directory, entry.name)
         if (seen.has(path)) continue
         seen.add(path)
-        const metadata = await stat(path).catch(error => {
-          warnings.push(`Could not inspect ${path}: ${error}`)
+        const metadata = await stat(path).catch(() => {
+          warnings.add('logs_unreadable')
           return null
         })
         if (!metadata) continue
@@ -428,8 +435,8 @@ export class FeedbackBundleManager {
             `Log file ${path} is larger than 200 MB; remove old logs or export it separately`
           )
         }
-        const content = await readFile(path, 'utf8').catch(error => {
-          warnings.push(`Could not read ${path}: ${error}`)
+        const content = await readFile(path, 'utf8').catch(() => {
+          warnings.add('logs_unreadable')
           return null
         })
         if (content == null) continue
@@ -561,12 +568,6 @@ function decodeBase64(value: string, name: string): Buffer {
     throw new Error(`Failed to decode attachment ${name}: invalid base64`)
   }
   return Buffer.from(value, 'base64')
-}
-
-function decodeDataUrl(value: string | null): Buffer | null {
-  if (!value) return null
-  const match = /^data:[^;,]+;base64,([A-Za-z0-9+/]*={0,2})$/.exec(value)
-  return match ? Buffer.from(match[1], 'base64') : null
 }
 
 function emptyValue(value: unknown): boolean {
