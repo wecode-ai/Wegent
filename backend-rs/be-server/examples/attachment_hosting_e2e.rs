@@ -120,8 +120,10 @@ fn inspect_media(content: Vec<u8>, mime: String) -> Result<Value, ExternalAttach
 #[async_trait]
 impl AttachmentUploadBackend for MediaHosting {
     fn external_storage_backend(&self, mime: &str, purpose: &str) -> Option<&str> {
-        // Videos support both purposes; audio hosting is intentionally default-only.
-        (mime == "video/mp4" || (mime == "audio/wav" && purpose == "default"))
+        // Generated images and videos use hosted storage. Audio hosting is intentionally default-only.
+        (mime.starts_with("image/")
+            || mime == "video/mp4"
+            || (mime == "audio/wav" && purpose == "default"))
             .then_some("media_minio")
     }
 
@@ -131,9 +133,18 @@ impl AttachmentUploadBackend for MediaHosting {
     ) -> Result<ExternalAttachmentStorageResult, ExternalAttachmentUploadError> {
         let content = request.content.to_vec();
         let mime = request.mime_type.to_owned();
-        let metadata = tokio::task::spawn_blocking(move || inspect_media(content, mime))
-            .await
-            .map_err(|_| ExternalAttachmentUploadError::Unavailable)??;
+        let metadata = if mime.starts_with("image/") {
+            if content.is_empty() {
+                return Err(ExternalAttachmentUploadError::InvalidInput(
+                    "The file is not a valid image".to_owned(),
+                ));
+            }
+            json!({"streams": [{"codec_type": "image"}]})
+        } else {
+            tokio::task::spawn_blocking(move || inspect_media(content, mime))
+                .await
+                .map_err(|_| ExternalAttachmentUploadError::Unavailable)??
+        };
         let sha256 = format!("{:x}", Sha256::digest(request.content));
         let key = format!("media/{}/{sha256}", request.user_id);
         self.media
