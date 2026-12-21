@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installReactNativeAbortGlobals } from '../../test/reactNativeAbortController'
 import type { WorkspaceGitSelection } from '@/types/workspaceGit'
 import { RuntimeApi } from './runtimeApi'
-import { loadMobileWorkspaceChanges, WorkspaceNotGitRepositoryError } from './mobileWorkspaceGit'
+import {
+  WorkspaceDiffReads,
+  loadMobileWorkspaceChanges,
+  WorkspaceNotGitRepositoryError,
+} from './mobileWorkspaceGit'
 
 const config = {
   apiBaseUrl: 'https://example.com/api',
@@ -38,6 +42,24 @@ afterEach(() => vi.unstubAllGlobals())
 beforeEach(installReactNativeAbortGlobals)
 
 describe('Mobile uses the PC cloud runtime command transport', () => {
+  it('passes literal filenames without trimming the path or its rename source', async () => {
+    const commands = {
+      request: vi.fn(),
+      executeCommand: vi.fn().mockResolvedValue(response(patch)),
+    }
+    const api = new RuntimeApi(config, undefined, undefined, commands)
+    await api.getWorkspaceGitDiff(
+      'cloud',
+      '/repo',
+      { mode: 'branch' },
+      undefined,
+      undefined,
+      ' name ',
+      ' old '
+    )
+    expect(commands.executeCommand.mock.calls[0][1].args).toEqual(['file', ' name ', ' old '])
+  })
+
   it('joins remote snapshot pages without trimming diff content at boundaries', async () => {
     const request = vi
       .fn()
@@ -211,6 +233,24 @@ describe('Mobile workspace changes state', () => {
     ]),
     isWorkspaceGitRepository: vi.fn().mockResolvedValue(true),
   })
+  it('keeps pending reads cancellable beyond the completed cache size', async () => {
+    const changes = await loadMobileWorkspaceChanges(api(), target, { mode: 'branch' })
+    const getWorkspaceGitDiff = vi.fn(
+      (_device, _path, _selection, signal) =>
+        new Promise<string>((_, reject) =>
+          signal.addEventListener('abort', () => reject(new Error('cancelled')))
+        )
+    )
+    const reads = new WorkspaceDiffReads({ getWorkspaceGitDiff })
+    const files = Array.from({ length: 12 }, (_, i) => ({ ...changes.files[0], path: String(i) }))
+    const jobs = files.map(file => reads.load(changes, file))
+    expect(reads.load(changes, files[0])).toBe(jobs[0])
+    expect(getWorkspaceGitDiff).toHaveBeenCalledTimes(4)
+    reads.dispose()
+    expect((await Promise.allSettled(jobs)).every(item => item.status === 'rejected')).toBe(true)
+    expect(getWorkspaceGitDiff).toHaveBeenCalledTimes(4)
+  })
+
   it('returns the exact owner, mode and shared PC per-file statistics', async () => {
     const service = api()
     const result = await loadMobileWorkspaceChanges(service, target, { mode: 'branch' })

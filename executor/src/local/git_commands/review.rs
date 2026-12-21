@@ -4,7 +4,6 @@
 
 //! Metadata-only Git review and literal, workspace-relative file patches.
 use super::*;
-use std::io::Read;
 
 pub(crate) fn supports(key: &str) -> bool {
     matches!(
@@ -15,12 +14,7 @@ pub(crate) fn supports(key: &str) -> bool {
 
 pub(crate) async fn read(key: &str, path: &str, args: &[String]) -> CommandResult {
     let started = Instant::now();
-    match time::timeout(
-        GIT_CALL_TIMEOUT,
-        read_inner(key, Path::new(path), args, started + GIT_CALL_TIMEOUT),
-    )
-    .await
-    {
+    match time::timeout(GIT_CALL_TIMEOUT, read_inner(key, Path::new(path), args)).await {
         Ok(Ok(stdout)) => CommandResult::ok(stdout),
         Ok(Err(message)) => CommandResult::error(message, started.elapsed().as_secs_f64(), false),
         Err(_) => CommandResult::error(
@@ -40,12 +34,7 @@ fn valid_path(path: &str) -> bool {
             .all(|part| matches!(part, std::path::Component::Normal(_)))
 }
 
-async fn read_inner(
-    key: &str,
-    cwd: &Path,
-    args: &[String],
-    deadline: Instant,
-) -> Result<Value, String> {
+async fn read_inner(key: &str, cwd: &Path, args: &[String]) -> Result<Value, String> {
     let env = build_env(&HashMap::new());
     let run = |argv: Vec<String>| {
         let env = &env;
@@ -120,10 +109,19 @@ async fn read_inner(
     argv.extend_from_slice(paths);
     let output = run(argv).await?;
     let branch = key == "git_branch_diff";
-    if !paths.is_empty() && (!branch || !output.is_empty()) {
+    // A staged deletion may have an untracked replacement at the same path.
+    let deleted = output
+        .lines()
+        .nth(1)
+        .is_some_and(|line| line.starts_with("deleted file mode "));
+    if !paths.is_empty() && (!branch || (!output.is_empty() && !deleted)) {
         return Ok(Value::String(output));
     }
-    let mut files = parse_summary(&output).ok_or("Invalid Git statistics")?;
+    let mut files = if paths.is_empty() {
+        parse_summary(&output).ok_or("Invalid Git statistics")?
+    } else {
+        Vec::new()
+    };
     if branch {
         let mut others = owned_args(&[
             "--literal-pathspecs",
@@ -137,9 +135,9 @@ async fn read_inner(
         let names = run(others).await?;
         if let Some(file) = paths.first() {
             if !names.split_terminator('\0').any(|name| name == file) {
-                return Ok(Value::String(String::new()));
+                return Ok(Value::String(output));
             }
-            return run(owned_args(&[
+            let added = run(owned_args(&[
                 "diff",
                 "--no-index",
                 "--no-ext-diff",
@@ -148,19 +146,14 @@ async fn read_inner(
                 "/dev/null",
                 file,
             ]))
-            .await
-            .map(Value::String);
+            .await?;
+            return Ok(Value::String(output + &added));
         }
-        if names.is_empty() {
-            return Ok(Value::Array(files));
+        for name in names.split_terminator('\0') {
+            files.push(json!({"path":name,"status":"added","additions":0,"deletions":0,"pendingAdditions":true}));
         }
-        let root = cwd.to_owned();
-        files = tokio::task::spawn_blocking(move || add_untracked(&root, &names, files, deadline))
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
     }
-    Ok(Value::Array(files))
+    Ok(Value::Array(merge_paths(files)))
 }
 
 // --raw records precede --numstat records in the same order. With -z, a
@@ -204,59 +197,41 @@ fn parse_summary(output: &str) -> Option<Vec<Value>> {
     fields.next().is_none().then_some(files)
 }
 
-fn add_untracked(
-    root: &Path,
-    names: &str,
-    mut files: Vec<Value>,
-    deadline: Instant,
-) -> std::io::Result<Vec<Value>> {
-    let check_deadline = || {
-        if Instant::now() >= deadline {
-            Err(std::io::Error::from(std::io::ErrorKind::TimedOut))
+// Git emits U and M for a conflict, and a staged removal may reappear in
+// ls-files. Keep the first position and combine the two sides of the change.
+fn merge_paths(rows: Vec<Value>) -> Vec<Value> {
+    let mut positions = HashMap::<String, usize>::new();
+    let mut files: Vec<Value> = Vec::new();
+    for row in rows {
+        let path = row["path"].as_str().unwrap();
+        if let Some(&index) = positions.get(path) {
+            let file = &mut files[index];
+            file["status"] = json!("modified");
+            if row["pendingAdditions"] == true {
+                file["pendingAdditions"] = json!(true);
+            }
+            for key in ["additions", "deletions"] {
+                file[key] = json!(file[key].as_u64().unwrap() + row[key].as_u64().unwrap());
+            }
         } else {
-            Ok(())
+            positions.insert(path.to_owned(), files.len());
+            files.push(row);
         }
-    };
-    let mut buffer = [0u8; 65536];
-    let canonical_root = root.canonicalize()?;
-    for name in names.split_terminator('\0') {
-        check_deadline()?;
-        let path = root.join(name);
-        let meta = path.symlink_metadata()?;
-        let additions = if meta.is_symlink() {
-            1
-        } else if meta.is_file() {
-            if !path.canonicalize()?.starts_with(&canonical_root) {
-                return Err(std::io::ErrorKind::PermissionDenied.into());
-            }
-            let mut file = std::fs::File::open(path)?;
-            let mut lines = 0;
-            let mut partial = false;
-            let mut offset = 0usize;
-            loop {
-                check_deadline()?;
-                let n = file.read(&mut buffer)?;
-                if n == 0 {
-                    break lines + usize::from(partial);
-                }
-                if buffer[..n.min(8000usize.saturating_sub(offset))].contains(&0) {
-                    break 0;
-                }
-                lines += buffer[..n].iter().filter(|&&b| b == b'\n').count();
-                partial = buffer[n - 1] != b'\n';
-                offset += n;
-            }
-        } else {
-            continue;
-        };
-        files.push(json!({"path":name,"status":"added","additions":additions,"deletions":0}));
     }
-    Ok(files)
+    files
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conflict_records_share_one_summary_row() {
+        let raw = ":000000 100644 0000000 0000000 U\0a\0:100644 100644 ba2906d 0000000 M\0a\x000\t0\ta\x004\t0\ta\0";
+        let files = merge_paths(parse_summary(raw).unwrap());
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0]["additions"], 4);
+    }
 
     #[tokio::test]
     async fn review_limits_content_to_the_selected_literal_path() {
@@ -292,7 +267,7 @@ mod tests {
         assert!(list.success, "{}", list.stderr);
         let rows = list.stdout.as_array().unwrap();
         assert_eq!(rows.len(), 3);
-        assert_eq!(rows[2]["additions"], 2);
+        assert_eq!(rows[2]["pendingAdditions"], true);
         assert!(!list.stdout.to_string().contains("unrelated"));
         for (name, expected) in [("a[1]", "+selected"), ("new 中文", "+two")] {
             let patch = read(key, path, &owned_args(&["file", name, name])).await;
@@ -317,6 +292,24 @@ mod tests {
         let patch = first["stdout"].as_str().unwrap().to_owned() + last["stdout"].as_str().unwrap();
         assert!(patch.contains(&contents));
         assert!(last.get("diffCursor").is_none());
+        git(&["rm", "-q", "--cached", "--", "a[1]"]);
+        let list = read(key, path, &owned_args(&["summary"])).await;
+        let matches: Vec<_> = list
+            .stdout
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["path"] == "a[1]")
+            .collect();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0]["status"], "modified");
+        let patch = read(key, path, &owned_args(&["file", "a[1]", "a[1]"])).await;
+        let text = patch.stdout.as_str().unwrap();
+        assert!(
+            text.contains("-before") && text.contains("+selected"),
+            "{text}"
+        );
+        git(&["reset", "-q", "HEAD", "--", "a[1]"]);
         git(&["mv", "a1", "renamed"]);
         let staged = read("git_diff_staged", path, &owned_args(&["summary"])).await;
         assert_eq!(staged.stdout[0]["oldPath"], "a1");

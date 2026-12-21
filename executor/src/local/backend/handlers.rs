@@ -215,12 +215,17 @@ where
                     if crate::local::git_commands::review::supports(command_key)
                         && matches!(payload["args"][0].as_str(), Some("summary" | "file"))
                     {
-                        let args = payload["args"]
-                            .as_array()?
-                            .iter()
-                            .map(|v| v.as_str().map(str::to_owned))
-                            .collect::<Option<Vec<_>>>()?;
-                        let path = payload["cwd"].as_str()?;
+                        let args = payload["args"].as_array().and_then(|values| {
+                            values
+                                .iter()
+                                .map(|v| v.as_str().map(str::to_owned))
+                                .collect::<Option<Vec<_>>>()
+                        });
+                        let (Some(args), Some(path)) = (args, payload["cwd"].as_str()) else {
+                            return Some(
+                                json!({"success":false,"error":"Invalid Git review arguments or workspace"}),
+                            );
+                        };
                         return Some(
                             pages
                                 .read(path.into(), path, None, command_key, &args)

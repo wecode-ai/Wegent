@@ -1,3 +1,4 @@
+import { selectedGitPatch } from '@/domain/mobileWorkspaceGit'
 import { workspaceGitDiffCommand } from '../../../packages/chat-core/src/workspace-git'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
 import type { MobileWorkspaceChanges, WorkspaceGitSelection } from '@/types/workspaceGit'
@@ -29,6 +30,7 @@ export async function loadMobileWorkspaceChanges(
     selection: normalized,
     files,
     fileCount: files.length,
+    pendingFiles: files.reduce((count, file) => count + Number(!!file.pendingAdditions), 0),
     additions: files.reduce((total, file) => total + file.additions, 0),
     deletions: files.reduce((total, file) => total + file.deletions, 0),
   }
@@ -91,17 +93,40 @@ export async function takeGitPreview(
 
 /** One cache per loaded comparison. Virtualized rows may unmount while scrolling. */
 export class WorkspaceDiffReads {
-  private readonly reads = new Map<string, FileRead>()
+  private readonly pending = new Map<string, FileRead>()
+  private readonly completed = new Map<string, FileRead>()
+  private readonly waiting = new Set<() => void>()
+  private active = 0
+  readonly additions = new Map<string, number>()
+  extra = 0
 
-  constructor(private readonly api: Pick<RuntimeApi, 'getWorkspaceGitDiff'>) {}
+  private async run(signal: AbortSignal, read: () => Promise<string>) {
+    if (this.active >= 4) await new Promise<void>(resolve => this.waiting.add(resolve))
+    else this.active++
+    try {
+      throwIfAborted(signal)
+      return await read()
+    } finally {
+      const next = this.waiting.values().next().value
+      if (next) {
+        this.waiting.delete(next)
+        next()
+      } else this.active--
+    }
+  }
+
+  constructor(
+    private readonly api: Pick<RuntimeApi, 'getWorkspaceGitDiff'>,
+    private readonly onStats?: () => void
+  ) {}
 
   load(changes: MobileWorkspaceChanges, file: FileSummary) {
-    const cached = this.reads.get(file.path)
+    const cached = this.pending.get(file.path) ?? this.completed.get(file.path)
     if (cached) return cached.value
     const { target, selection } = changes
     const controller = new AbortController()
-    const value = this.api
-      .getWorkspaceGitDiff(
+    const value = this.run(controller.signal, () =>
+      this.api.getWorkspaceGitDiff(
         target.deviceId,
         target.path,
         selection,
@@ -110,31 +135,43 @@ export class WorkspaceDiffReads {
         file.path,
         file.oldPath
       )
-      .then(text => {
-        if (!text) throw new Error('当前更改中没有该文件的差异')
-        return text
-      })
-    const entry = { controller, value }
-    this.reads.set(file.path, entry)
-    value.catch(() => {
-      if (this.reads.get(file.path) === entry) this.reads.delete(file.path)
+    ).then(text => {
+      if (!text) throw new Error('当前更改中没有该文件的差异')
+      const selected = selectedGitPatch(text, file.path)
+      if (file.pendingAdditions && !this.additions.has(file.path) && this.pending.has(file.path)) {
+        // New files have a single zero-context insertion hunk. Binary and empty files have none.
+        const hunk = /^@@ -0,0 [\+]1(?:,(\d+))? @@/m.exec(selected)
+        const count = hunk ? Number(hunk[1] ?? 1) : 0
+        this.additions.set(file.path, count)
+        this.extra += count
+        this.onStats?.()
+      }
+      return selected
     })
-    if (this.reads.size > 8) {
-      const oldest = this.reads.keys().next().value!
-      this.reads.delete(oldest)
-    }
+    const entry = { controller, value }
+    this.pending.set(file.path, entry)
+    value.then(
+      () => {
+        if (!this.pending.delete(file.path)) return
+        this.completed.set(file.path, entry)
+        if (this.completed.size > 8) this.completed.delete(this.completed.keys().next().value!)
+      },
+      () => this.pending.delete(file.path)
+    )
     return value
   }
 
   transfer(path: string, request: object) {
-    const read = this.reads.get(path)
+    const read = this.pending.get(path) ?? this.completed.get(path)
     if (!read) return
-    this.reads.delete(path)
+    this.pending.delete(path)
+    this.completed.delete(path)
     previews.set(request, read)
   }
 
   dispose() {
-    for (const read of this.reads.values()) read.controller.abort()
-    this.reads.clear()
+    for (const read of this.pending.values()) read.controller.abort()
+    this.pending.clear()
+    this.completed.clear()
   }
 }

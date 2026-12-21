@@ -1,5 +1,5 @@
 import type { WorkspaceChangeSummary } from '@/types/workspaceGit'
-import { resolveWorkspaceFilePath as resolveGitPath } from '../../../packages/chat-core/src/workspace-file-paths'
+import { gitRelativePath } from '@/domain/mobileWorkspaceGit'
 import type {
   AssistantConfigurationProposal,
   AssistantDefinitionInput,
@@ -358,16 +358,8 @@ export class RuntimeApi {
     oldPath?: string
   ): Promise<string> {
     const { commandKey } = workspaceGitDiffCommand(selection)
-    const relative = (name: string) => {
-      const full = resolveGitPath({ path }, name)
-      const prefix =
-        normalizeAbsoluteWorkspacePath(path, 'Workspace path must be absolute').replace(
-          /\/+$/,
-          ''
-        ) + '/'
-      if (!full?.startsWith(prefix) || full === prefix) throw new Error('文件差异路径无效')
-      return full.slice(prefix.length)
-    }
+    const relative = (name: string) =>
+      gitRelativePath(normalizeAbsoluteWorkspacePath(path, 'Workspace path must be absolute'), name)
     const args =
       file === undefined ? undefined : ['file', relative(file), relative(oldPath ?? file)]
     const parts: string[] = []

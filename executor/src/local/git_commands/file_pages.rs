@@ -13,7 +13,7 @@ type Scope = (PathBuf, String, Option<String>, String, String, String);
 
 // Stay below the RPC compression threshold even after JSON escaping.
 const PAGE_BYTES: usize = 480_000;
-const MAX_SNAPSHOTS: usize = 8;
+const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 const TTL: Duration = Duration::from_secs(90);
 
 struct Snapshot {
@@ -51,9 +51,11 @@ fn page_end(text: &str) -> usize {
 }
 
 impl DiffPages {
-    fn insert(&mut self, scope: Scope, text: String, offset: usize) -> String {
-        if self.0.len() == MAX_SNAPSHOTS {
-            self.0.pop_front();
+    fn insert(&mut self, scope: Scope, text: String, offset: usize) -> Option<String> {
+        self.0.retain(|entry| entry.created.elapsed() < TTL);
+        let used: usize = self.0.iter().map(|entry| entry.text.capacity()).sum();
+        if used + text.capacity() > MAX_SNAPSHOT_BYTES {
+            return None;
         }
         let cursor = uuid::Uuid::new_v4().to_string();
         self.0.push_back(Snapshot {
@@ -63,7 +65,7 @@ impl DiffPages {
             text,
             offset,
         });
-        cursor
+        Some(cursor)
     }
 
     fn next(&mut self, scope: &Scope, cursor: &str) -> Option<(String, Option<String>)> {
@@ -80,6 +82,7 @@ impl DiffPages {
             self.0.remove(index);
             return Some((page, None));
         }
+        entry.created = Instant::now();
         entry.offset += end;
         entry.cursor = uuid::Uuid::new_v4().to_string();
         Some((page, Some(entry.cursor.clone())))
@@ -134,7 +137,14 @@ impl FilePages {
                     if end < text.len() && result.success {
                         let page = text[..end].to_owned();
                         let snapshot = std::mem::replace(text, page);
-                        cursor = Some(self.0.lock().unwrap().insert(scope, snapshot, end));
+                        cursor = self.0.lock().unwrap().insert(scope, snapshot, end);
+                        if cursor.is_none() {
+                            return json!(CommandResult::error(
+                                "File diff snapshot capacity reached".into(),
+                                0.0,
+                                false
+                            ));
+                        }
                     }
                 }
                 result
@@ -172,7 +182,10 @@ mod tests {
         let mut pages = DiffPages::default();
         let end = page_end(&text);
         let mut output = text[..end].to_owned();
-        let mut cursor = pages.insert(scope.clone(), text.clone(), end);
+        let mut cursor = pages.insert(scope.clone(), text.clone(), end).unwrap();
+        for _ in 0..9 {
+            assert!(pages.insert(scope.clone(), text.clone(), end).is_some());
+        }
         let mut other = scope.clone();
         other.2 = Some("other".into());
         assert!(pages.next(&other, &cursor).is_none());

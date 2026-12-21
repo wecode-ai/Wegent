@@ -5,7 +5,7 @@ import {
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, unlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -169,12 +169,17 @@ export function createDesktopScenario(options) {
       assert.equal(branch.result.stdout.trim(), 'main')
       const content = randomBytes(1024 * 1024).toString('base64')
       const readme = join(sourcePath, 'README.md')
+      const literalName = ' leading-' + randomUUID() + '.txt'
+      await writeFile(join(sourcePath, literalName), 'literal path\n')
       await writeFile(readme, content + '\n')
       try {
         const readDiff = args =>
           rpc('runtime.workspace.read', fileRead('git_branch_diff', sourcePath, args))
         const summary = await readDiff(['summary'])
         assert.equal(summary.ok, true, JSON.stringify(summary.error))
+        assert.equal(summary.result.stdout.find(row => row.path === literalName)?.pendingAdditions, true)
+        const untracked = await readDiff(['file', literalName, literalName])
+        assert.ok(untracked.result.stdout.includes('+literal path'))
         const readmeRow = summary.result.stdout.find(row => row.path === 'README.md')
         assert.equal(readmeRow.additions, 1)
         assert.equal(readmeRow.deletions, 1)
@@ -192,6 +197,7 @@ export function createDesktopScenario(options) {
         }
         assert.ok(diff.includes('+' + content))
       } finally {
+        await unlink(join(sourcePath, literalName))
         await writeFile(readme, 'worktree read fixture\n')
       }
       const outside = await rpc(

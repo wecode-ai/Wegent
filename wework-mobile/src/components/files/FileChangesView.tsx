@@ -105,7 +105,11 @@ export function FileChangesView({
     return () => controller.abort()
   }, [api, target, selection, scope, revision])
   const refresh = () => setRevision(value => value + 1)
-  const reads = useMemo(() => new WorkspaceDiffReads(api), [api, changes])
+  const [, updateStats] = useState(0)
+  const reads = useMemo(
+    () => new WorkspaceDiffReads(api, () => updateStats(n => n + 1)),
+    [api, changes]
+  )
   useEffect(() => () => reads.dispose(), [reads])
   const openFile = (file: WorkspaceChangeSummary) => {
     const request = {
@@ -130,7 +134,11 @@ export function FileChangesView({
               {modeLabels[selection.mode]}
             </Text>
             {changes && changes.fileCount ? (
-              <DiffCounts additions={changes.additions} deletions={changes.deletions} />
+              <DiffCounts
+                pending={changes.pendingFiles > reads.additions.size}
+                additions={changes.additions + reads.extra}
+                deletions={changes.deletions}
+              />
             ) : null}
           </View>
         }
@@ -192,6 +200,7 @@ export function FileChangesView({
           style={styles.screen}
           contentContainerStyle={styles.cards}
           data={changes.files}
+          extraData={reads.additions.size}
           keyExtractor={file => file.path}
           testID="files-changes-list"
           renderItem={({ item }) => (
@@ -242,12 +251,20 @@ export function FileChangesView({
   )
 }
 
-function DiffCounts({ additions, deletions }: { additions: number; deletions: number }) {
+function DiffCounts({
+  additions,
+  deletions,
+  pending,
+}: {
+  additions: number
+  deletions: number
+  pending?: boolean
+}) {
   const theme = useTheme()
   return (
     <View style={styles.counts}>
       <Text variant="bodySmall" style={{ color: theme.dark ? '#74c878' : '#3f923b' }}>
-        +{additions}
+        {pending ? (additions ? '+' + additions + '…' : '+…') : '+' + additions}
       </Text>
       <Text variant="bodySmall" style={{ color: theme.dark ? '#f07885' : '#d34c5b' }}>
         −{deletions}
@@ -329,7 +346,11 @@ function ChangedFileCard({
               {directory ? ' · ' + directory : ''}
             </Text>
           </View>
-          <DiffCounts additions={file.additions} deletions={file.deletions} />
+          <DiffCounts
+            pending={file.pendingAdditions && !reads.additions.has(file.path)}
+            additions={reads.additions.get(file.path) ?? file.additions}
+            deletions={file.deletions}
+          />
         </Pressable>
         <Pressable
           accessibilityRole="button"

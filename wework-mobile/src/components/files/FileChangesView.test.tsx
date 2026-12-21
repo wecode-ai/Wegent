@@ -338,6 +338,22 @@ describe('FileChangesView', () => {
     })
   })
 
+  it('counts an untracked file only when expanded and ignores other patch sections', async () => {
+    api.getWorkspaceGitSummary.mockResolvedValueOnce([
+      { path: ' new ', status: 'added', additions: 0, deletions: 0, pendingAdditions: true },
+    ])
+    api.getWorkspaceGitDiff.mockResolvedValueOnce(
+      patch +
+        '\ndiff --git a/ new  b/ new \nnew file mode 100644\n--- /dev/null\n+++ b/ new \t\n@@ -0,0 +1,2 @@\n+one\n+two'
+    )
+    await render()
+    expect(JSON.stringify(renderer.toJSON())).toContain('+…')
+    expect(api.getWorkspaceGitDiff).not.toHaveBeenCalled()
+    await act(() => element('files-change-toggle- new ')!.props.onPress())
+    expect(JSON.stringify(renderer.toJSON())).toContain('+2')
+    expect(JSON.stringify(renderer.toJSON())).not.toContain('new value')
+  })
+
   it('shows binary and rename metadata instead of a fabricated text diff', async () => {
     api.getWorkspaceGitSummary.mockResolvedValueOnce([
       { path: 'icon.png', status: 'modified', additions: 0, deletions: 0 },
