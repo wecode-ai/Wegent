@@ -1,5 +1,5 @@
 import { useCallback, useDeferredValue, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Cloud, Monitor, Search, Server, X } from 'lucide-react'
+import { Cloud, Layers, Monitor, Search, Server, Wifi, WifiOff, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { SelectField } from '@wegent/collaboration/controls/SelectField'
@@ -27,6 +27,12 @@ import {
   type DeviceFilter,
 } from './cloudWorkInventory'
 import { CloudWorkPagination } from './CloudWorkPagination'
+
+const deviceFilters = [
+  { value: 'online', icon: Wifi },
+  { value: 'offline', icon: WifiOff },
+  { value: 'all', icon: Layers },
+] as const
 
 function computer(device: DeviceInfo) {
   return device.device_type === 'local' || device.device_type === 'app'
@@ -223,19 +229,23 @@ export function CloudWorkDevices({
           <div className="flex min-w-0 flex-col rounded-t-2xl border-b border-border bg-surface/70 p-3 [@container_(min-width:675px)]:rounded-l-2xl [@container_(min-width:675px)]:rounded-tr-none [@container_(min-width:675px)]:border-b-0 [@container_(min-width:675px)]:border-r">
             <h2 className="sr-only">{t('workbench.cloud_work_devices')}</h2>
             <SegmentedControl<DeviceFilter>
-              className="md:!w-full"
+              appearance="sliding"
+              className="[container-type:inline-size] md:!w-full"
               label={t('workbench.cloud_work_filter')}
               value={filter}
-              options={(['online', 'offline', 'all'] as const).map(value => ({
+              options={deviceFilters.map(({ value, icon: Icon }) => ({
                 value,
                 testId: 'cloud-work-filter-' + value,
                 label: (
-                  <>
-                    {t('workbench.cloud_work_filter_' + value)}{' '}
-                    <span className="ml-1 text-xs tabular-nums text-text-secondary">
-                      {count(value)}
-                    </span>
-                  </>
+                  <span className="flex items-center justify-center gap-1.5 [@container_(max-width:275px)]:gap-1">
+                    <Icon
+                      aria-hidden
+                      className="size-3.5 shrink-0 [@container_(max-width:255px)]:hidden"
+                      strokeWidth={1.75}
+                    />
+                    <span className="truncate">{t('workbench.cloud_work_filter_' + value)}</span>{' '}
+                    <span className="text-xs tabular-nums text-text-secondary">{count(value)}</span>
+                  </span>
                 ),
               }))}
               onChange={value => {
