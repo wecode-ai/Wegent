@@ -197,7 +197,11 @@ Optional information behaves as follows:
 
 If a selected item is unavailable (for example, no task data in a new conversation), it is skipped automatically and noted in the preview.
 
-Expand any entry to inspect its content before continuing. When a feedback service is configured, select **Submit feedback** to send the problem. Otherwise select **Confirm export** to save the bundle in the system Downloads directory. The bundle is generated only on the local computer and is never uploaded automatically. Wework redacts common credentials and the user home path, but free text (such as conversation history) cannot be fully redacted, so review the bundle before sharing.
+When you select **Report manually**, Wework checks the configured feedback endpoint and displays the receiving host and project. You can keep writing, reviewing and exporting while the check runs. If no service is configured or the check fails, select **Confirm export** to save the bundle in Downloads.
+
+Expand the entries and check the destination before selecting **Submit feedback**. The desktop app submits anonymously. It never uploads the bundle automatically. Text-only projects receive only the problem description. Wework redacts common credentials and the home directory in logs. Review free text such as conversation history before sharing.
+
+If the result is uncertain, keep the dialog open and select **Check submission**. This reads the receipt without resubmitting. The receipt credential lasts only for the current app session. If an issue was created but its attachment failed, select **Retry attachment** to send the original bundle to the same issue. If the bundle is too large, export a local copy.
 
 <a id="ai-troubleshooting"></a>
 
@@ -205,7 +209,7 @@ Expand any entry to inspect its content before continuing. When a feedback servi
 
 On the affected device, open **Report a problem → Troubleshoot with AI** from the upper-right corner of any Wework desktop page, including My assistants. This opens a local chat draft with the `repair-wework` skill selected and pre-fills an editable prompt for the problem, error message, steps to reproduce, and expected result. If you opened feedback from an existing conversation, the draft includes a reference that the AI can read with the appropriate access after you send it. Add your details before sending. You can also type `$` in a Codex conversation and select `wework-runtime:repair-wework` from the suggestions. A working workbench conversation and local executor are required.
 
-The AI explains what it may inspect and confirms whether you want to **Report a bug** or **Try a fix**. Both paths automatically use the Wework board configured for manual feedback. The official Wegent GitHub issue tracker is used only after confirming that no feedback channel is configured. If the configuration cannot be confirmed, the report stays in draft. If the source cannot be fetched, the AI still prepares a report with the available findings and records the repair blocker. Review the destination and content before submission. After desktop confirmation, the Wework board issue receives a ZIP containing redacted local runtime logs and system information. A published repair PR is linked from the feedback issue. Raw diagnostics stay on the device.
+The AI explains what it may inspect and confirms whether you want to **Report a bug** or **Try a fix**. Both paths automatically use the Wework board configured for manual feedback. The official Wegent GitHub issue tracker is used only after confirming that no feedback channel is configured. If the configuration cannot be confirmed, the report stays in draft. If the source cannot be fetched, the AI still prepares a report with the available findings and records the repair blocker. Review the destination and content before submission. If the board supports attachments, confirming in the desktop app sends the issue a ZIP containing redacted local runtime logs and system information. A published repair PR is linked from the feedback issue. Raw diagnostics stay on the device.
 
 #### Performance and runtime diagnostics for the current instance
 

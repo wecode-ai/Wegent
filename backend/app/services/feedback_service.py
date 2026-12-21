@@ -5,11 +5,21 @@
 
 from __future__ import annotations
 
+import logging
+from hashlib import sha256
+
 from fastapi import HTTPException, UploadFile, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.models.delivery import CloudProject, LoopItem, loop_datetime_is_unset
+from app.models.delivery import (
+    CloudProject,
+    FeedbackReceiptIndex,
+    LoopItem,
+    loop_datetime_is_unset,
+    loop_datetime_value_is_unset,
+)
 from app.models.user import User
 from app.schemas.base_role import BaseRole
 from app.schemas.delivery import LoopItemCreate
@@ -19,6 +29,8 @@ from app.services.feedback_reporters import require_feedback_reporter
 from app.services.loop_items.external_provider import external_loop_item_provider
 from app.services.loop_items.provider_router import loop_item_provider_router
 from app.services.loop_items.service import loop_item_service
+
+logger = logging.getLogger(__name__)
 
 CHANNEL_ERROR = "反馈通道异常，请联系开发者"
 EXTERNAL_PROVIDERS = {"github", "gitlab"}
@@ -33,46 +45,219 @@ class FeedbackService:
         expected_project_id: str | None = None,
         *,
         reporter: User | None = None,
+        receipt_token: str | None = None,
     ) -> FeedbackResponse:
         project, user = self._configured_project_and_user(db, reporter)
+        self._check_target(project, expected_project_id)
+        provider = project.task_provider
+        user_id = user.id
+        receipt, index, internal_item = self._issue_receipt(
+            db,
+            project,
+            user,
+            values,
+            bundle is not None,
+            reporter is not None,
+            receipt_token,
+        )
+        if bundle is None:
+            return receipt
+        if provider == "github":
+            receipt.attachment_error = "unsupported"
+            return receipt
+        # The upload owns the row until commit or rollback. A disconnected worker
+        # releases it automatically, so a lost response cannot strand a retry.
+        db.refresh(index, with_for_update=True)
+        if index.status == "attached":
+            return receipt
+        try:
+            # The local attachment writer commits its own transaction.
+            index.status = "attached"
+            self._ensure_bundle(
+                db,
+                project,
+                receipt.item_id,
+                internal_item,
+                user_id,
+                receipt.report_id,
+                bundle,
+            )
+            db.commit()
+        except Exception as error:
+            db.rollback()
+            if receipt_token is None:
+                # Older clients do not understand a partial receipt.
+                raise
+            logger.warning(
+                "Feedback attachment failed report_id=%s type=%s",
+                values.report_id,
+                type(error).__name__,
+            )
+            receipt.attachment_error = (
+                "too_large"
+                if isinstance(error, HTTPException) and error.status_code == 413
+                else "failed"
+            )
+        return receipt
+
+    def _issue_receipt(
+        self,
+        db: Session,
+        project: CloudProject,
+        user: User,
+        values: FeedbackCreate,
+        with_bundle: bool,
+        authenticated: bool,
+        receipt_token: str | None,
+    ) -> tuple[FeedbackResponse, FeedbackReceiptIndex, LoopItem | None]:
+        user_id = user.id
+        project_id = str(project.id)
+        provider = project.task_provider
+        can_edit = (
+            require_feedback_reporter(db, project, user_id)
+            if authenticated and provider == "local"
+            else False
+        )
+        proof = self._proof(receipt_token)
+        key = self._receipt_key(project, user_id, values.report_id)
+        index = db.get(FeedbackReceiptIndex, key)
+        if index is not None:
+            if index.metadata_json.get("proof") != proof or not index.name:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT, "Feedback receipt unavailable"
+                )
+            item_id = index.name
+            internal_item = db.get(LoopItem, item_id) if provider == "local" else None
+            if provider == "local" and (
+                internal_item is None
+                or not loop_datetime_value_is_unset(internal_item.deleted_at)
+                or str(internal_item.cloud_project_id) != str(project.id)
+                or internal_item.created_by_user_id != user_id
+            ):
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT, "Feedback Issue unavailable"
+                )
+            duplicate = True
+        else:
+            # Only clients predating receipts can have a report without an index.
+            existing = (
+                self._find_existing(db, project, user_id, values.report_id)
+                if receipt_token is None
+                else None
+            )
+            duplicate = existing is not None
+            if not authenticated and provider == "local" and not duplicate:
+                require_cloud_project_role(db, project.id, user_id, BaseRole.Developer)
+                can_edit = True
+            index = FeedbackReceiptIndex(
+                id=key,
+                cloud_project_id=project.id,
+                user_id=user_id,
+                metadata_json={"proof": proof} if proof else {},
+                status=(
+                    "pending" if with_bundle and provider != "github" else "submitted"
+                ),
+            )
+            item_id, internal_item = self._commit_issue(
+                db, index, project, user, values, can_edit, existing
+            )
+
+        receipt = FeedbackResponse(
+            report_id=values.report_id,
+            project_id=project_id,
+            item_id=item_id,
+            duplicate=duplicate,
+        )
+        return receipt, index, internal_item
+
+    def _commit_issue(
+        self,
+        db: Session,
+        index: FeedbackReceiptIndex,
+        project: CloudProject,
+        user: User,
+        values: FeedbackCreate,
+        can_edit: bool,
+        existing: tuple[str, LoopItem | None] | None,
+    ) -> tuple[str, LoopItem | None]:
+        db.add(index)
+        # Reserve the unique receipt before creating a potentially external Issue.
+        try:
+            db.flush()
+        except IntegrityError as error:
+            db.rollback()
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "Feedback already in progress"
+            ) from error
+        try:
+            item_id, internal_item = existing or self._create_item(
+                db, project, user, values, can_edit
+            )
+            index.name = item_id
+            index.parent_id = item_id if internal_item is not None else None
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        return item_id, internal_item
+
+    @staticmethod
+    def _check_target(project: CloudProject, expected_project_id: str | None) -> None:
         if expected_project_id is not None and str(project.id) != expected_project_id:
             raise HTTPException(
                 status.HTTP_409_CONFLICT, "The feedback destination changed"
             )
-        can_edit = (
-            require_feedback_reporter(db, project, user.id)
-            if reporter is not None and project.task_provider == "local"
-            else False
-        )
-        existing = self._find_existing(db, project, user.id, values.report_id)
-        duplicate = existing is not None
-        if existing is not None:
-            item_id, internal_item = existing
-        else:
-            if reporter is None and project.task_provider == "local":
-                # Anonymous reports use the original project creator permissions.
-                require_cloud_project_role(db, project.id, user.id, BaseRole.Developer)
-                can_edit = True
-            item_id, internal_item = self._create_item(
-                db, project, user, values, can_edit
-            )
 
-        if bundle is not None:
-            self._ensure_bundle(
-                db, project, item_id, internal_item, user.id, values.report_id, bundle
-            )
-        return FeedbackResponse(
-            report_id=values.report_id,
-            project_id=str(project.id),
-            item_id=item_id,
-            duplicate=duplicate,
-        )
+    @staticmethod
+    def _proof(token: str | None) -> str | None:
+        return sha256(token.encode()).hexdigest() if token else None
 
-    def destination(self, db: Session) -> str | None:
+    def destination(
+        self,
+        db: Session,
+        reporter: User | None,
+        expected_project_id: str | None,
+        report_id: str,
+        receipt_token: str | None,
+    ) -> dict[str, object]:
         if not settings.WEWORK_FEEDBACK_PROJECT_ID.strip():
-            return None
-        project, _ = self._configured_project_and_user(db)
-        return str(project.id)
+            return {"state": "unconfigured"}
+        project, user = self._configured_project_and_user(db, reporter)
+        self._check_target(project, expected_project_id)
+        if project.task_provider == "local" and reporter is not None:
+            require_feedback_reporter(db, project, user.id)
+        else:
+            require_cloud_project_role(db, project.id, user.id, BaseRole.Developer)
+        result: dict[str, object] = {
+            "state": "configured",
+            "project_id": str(project.id),
+        }
+        if project.task_provider == "github":
+            result["accepts_bundle"] = False
+        if report_id and expected_project_id and receipt_token:
+            key = self._receipt_key(project, user.id, report_id)
+            # An in-flight upload is still unknown. Never offer a concurrent retry.
+            index = db.get(
+                FeedbackReceiptIndex, key, with_for_update={"skip_locked": True}
+            )
+            if (
+                index
+                and index.name
+                and index.metadata_json.get("proof") == self._proof(receipt_token)
+            ):
+                result["item_id"] = index.name
+                result["attached"] = index.status in {"attached", "submitted"} or (
+                    project.task_provider == "local"
+                    and loop_item_service.has_attachment(
+                        db, index.name, f"wework-feedback-{report_id}.zip"
+                    )
+                )
+        return result
+
+    @staticmethod
+    def _receipt_key(project: CloudProject, user_id: int, report_id: str) -> str:
+        scope = f"feedback:{project.id}:{project.task_provider}:{user_id}:{report_id}"
+        return sha256(scope.encode()).hexdigest()
 
     @staticmethod
     def _create_item(
@@ -103,6 +288,7 @@ class FeedbackService:
                 description=FeedbackService._description(values),
                 tags=["feedback", "wework"],
             ),
+            commit=False,
         )
         return str(created.values["id"]), created.internal_item
 

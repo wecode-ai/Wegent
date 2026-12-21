@@ -1,3 +1,4 @@
+import { FeedbackChannel } from './feedback-channel.js'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,6 +10,7 @@ async function previewFixture() {
   const captureScreenshot = vi.fn<() => Promise<Buffer | null>>()
   const preview = (logDirectories: string[], includeScreenshot = false) =>
     new FeedbackBundleManager({
+      channel: new FeedbackChannel(),
       captureScreenshot,
       logDirectories,
       appVersion: () => '1',

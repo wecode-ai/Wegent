@@ -313,6 +313,9 @@ def test_submit_feedback_rate_limits_anonymous_callers_by_ip(
     )
     monkeypatch.setattr(feedback_endpoint.limiter, "enabled", True)
 
+    for _ in range(6):
+        assert test_client.post("/api/v1/feedback?preview=true").status_code == 200
+
     responses = [
         test_client.post(
             "/api/v1/feedback",
@@ -473,12 +476,26 @@ def test_submit_feedback_uses_gitlab_issue_provider_and_uploads_bundle(
     test_db.commit()
     test_db.refresh(project)
     monkeypatch.setattr(settings, "WEWORK_FEEDBACK_PROJECT_ID", str(project.id))
+
+    def create_issue(
+        _project: CloudProject, title: str, description: str, labels: list[str]
+    ) -> dict[str, object]:
+        return {
+            "iid": 7,
+            "title": title,
+            "description": description,
+            "labels": labels,
+            "state": "opened",
+            "created_at": "2026-08-07T00:00:00Z",
+            "updated_at": "2026-08-07T00:00:00Z",
+        }
+
+    monkeypatch.setattr(external_loop_item_provider, "_create_issue", create_issue)
     monkeypatch.setattr(
         external_loop_item_provider,
-        "create",
-        lambda _db, _project_id, _user_id, _user_name, _values: {"id": "GLFEEDBACK-7"},
+        "list",
+        Mock(side_effect=AssertionError("New receipts must not list provider Issues")),
     )
-    monkeypatch.setattr(external_loop_item_provider, "list", lambda *_args: [])
     uploaded: dict[str, object] = {}
 
     def attach(
@@ -512,7 +529,10 @@ def test_submit_feedback_uses_gitlab_issue_provider_and_uploads_bundle(
     response = test_client.post(
         "/api/v1/feedback",
         headers=headers,
-        data=_feedback_form("WF-GITLAB", "GitLab feedback"),
+        data={
+            **_feedback_form("WF-GITLAB", "GitLab feedback"),
+            "receipt_token": "a" * 64,
+        },
         files={"bundle": ("feedback.zip", b"gitlab diagnostics", "application/zip")},
     )
 
@@ -554,9 +574,14 @@ def test_submit_feedback_uses_github_issue_without_persisting_bundle(
     monkeypatch.setattr(
         external_loop_item_provider,
         "create",
-        lambda _db, _project_id, _user_id, _user_name, _values: {"id": "GHFEEDBACK-9"},
+        lambda _db, _project_id, _user_id, _user_name, _values, **_kwargs: {
+            "id": "GHFEEDBACK-9"
+        },
     )
     monkeypatch.setattr(external_loop_item_provider, "list", lambda *_args: [])
+
+    preview = test_client.post("/api/v1/feedback?preview=true")
+    assert preview.json()["accepts_bundle"] is False
 
     def unexpected_gitlab_upload(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("GitHub feedback must not use the GitLab upload API")
@@ -575,6 +600,7 @@ def test_submit_feedback_uses_github_issue_without_persisting_bundle(
 
     assert response.status_code == 201
     assert response.json()["item_id"] == "GHFEEDBACK-9"
+    assert response.json()["attachment_error"] == "unsupported"
     assert "created_by_user_id" not in response.json()
     assert feedback_storage.objects == {}
     assert test_db.query(LoopItem).filter(LoopItem.id == "GHFEEDBACK-9").count() == 0
@@ -714,3 +740,65 @@ def test_gitlab_feedback_bundle_uses_project_upload_and_updates_issue(
     )
     assert content == b"diagnostics"
     assert filename == "bundle.zip"
+
+
+def test_anonymous_receipt_requires_proof_and_retries_only_the_attachment(
+    test_client: TestClient,
+    test_db: Session,
+    feedback_project: CloudProject,
+    feedback_storage: FeedbackStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id = str(feedback_project.id)
+    monkeypatch.setattr(settings, "WEWORK_FEEDBACK_PROJECT_ID", project_id)
+    url = "/api/v1/feedback"
+    lookup = {"expected_project_id": project_id, "report_id": "WF-LOST"}
+    proof = {"receipt_token": "a" * 64}
+    form = {**lookup, **proof, "title": "Attachment retry"}
+    files = {"bundle": ("feedback.zip", b"diagnostics", "application/zip")}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            feedback_storage,
+            "put_stream",
+            Mock(side_effect=HTTPException(503, "Storage unavailable")),
+        )
+        first = test_client.post(url, data=form, files=files)
+    assert first.status_code == 201
+    assert first.json()["attachment_error"] == "failed"
+    assert first.json()["duplicate"] is False
+    item_id = first.json()["item_id"]
+    assert proof["receipt_token"] not in first.text
+
+    for credentials in [{}, {"receipt_token": "b" * 64}]:
+        unauthorized = test_client.post(
+            url + "?preview=true", data={**lookup, **credentials}
+        )
+        assert unauthorized.json() == {"state": "configured", "project_id": project_id}
+        rejected = test_client.post(
+            url, data={**lookup, **credentials, "title": "Other"}, files=files
+        )
+        assert rejected.status_code == 409
+    assert not feedback_storage.objects
+    receipt = test_client.post(url + "?preview=true", data={**lookup, **proof}).json()
+    assert receipt["item_id"] == item_id
+    assert receipt["attached"] is False
+
+    retry = test_client.post(url, data=form, files=files)
+    assert retry.json() == {
+        "project_id": project_id,
+        "report_id": "WF-LOST",
+        "item_id": item_id,
+        "duplicate": True,
+    }
+    assert (
+        test_client.post(url + "?preview=true", data={**lookup, **proof}).json()[
+            "attached"
+        ]
+        is True
+    )
+    assert (
+        test_db.query(LoopItem).filter_by(cloud_project_id=feedback_project.id).count()
+        == 1
+    )
+    assert list(feedback_storage.objects.values()) == [b"diagnostics"]

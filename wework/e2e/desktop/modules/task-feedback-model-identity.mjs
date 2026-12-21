@@ -40,6 +40,11 @@ export async function assertFeedbackModelSnapshot(control, identity, expectedMod
     await control.command('waitFor', '[data-testid="task-feedback-preview-category-screenshot"]', {
       timeoutMs: 2000,
     })
+    await control.command(
+      'waitFor',
+      '[data-testid="task-feedback-destination"], [data-testid="task-feedback-channel-unavailable"]',
+      { visible: true, timeoutMs: 12000 }
+    )
     await control.command('waitFor', '[data-testid="task-feedback-confirm-button"]', {
       visible: true,
       timeoutMs: 2000,
@@ -49,6 +54,11 @@ export async function assertFeedbackModelSnapshot(control, identity, expectedMod
     )
       ? 'submit'
       : 'confirm'
+    assert.equal(
+      Number(await control.command('getElementCount', '[data-testid="task-feedback-destination"]')),
+      primary === 'submit' ? 1 : 0,
+      'Only a reviewed destination may offer online submission'
+    )
     assert.deepEqual(
       await feedbackActions(control, primary),
       configureActions,

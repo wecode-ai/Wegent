@@ -333,6 +333,7 @@ class ExternalLoopItemProvider:
         *,
         automation_context: dict[str, Any] | None = None,
         instruction: str | None = None,
+        commit: bool = True,
     ) -> dict[str, object]:
         access = require_cloud_project_role(db, project_id, user_id, BaseRole.Viewer)
         project = access.project
@@ -464,7 +465,8 @@ class ExternalLoopItemProvider:
                 group=group,
                 user_id=user_id,
             )
-        db.commit()
+        if commit:
+            db.commit()
         return self._response(db, project, issue, access, user_id)
 
     def attach_gitlab_upload(

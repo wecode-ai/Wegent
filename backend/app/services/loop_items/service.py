@@ -881,8 +881,8 @@ class LoopItemService:
             apply_project_workflow=can_edit,
             notify_creator=can_edit,
         )
+        # The caller commits the Issue and its reporter-scoped receipt together.
         item.metadata_json = {**item.metadata_json, "feedback_report_id": report_id}
-        db.commit()
         return item
 
     def _create(

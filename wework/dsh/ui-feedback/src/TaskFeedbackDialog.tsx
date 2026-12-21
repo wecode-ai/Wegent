@@ -1,4 +1,10 @@
-import type { createFeedbackApi, FeedbackSubmitResult } from './feedbackApi'
+import { FeedbackChannelStatus } from './FeedbackChannelStatus'
+import {
+  feedbackApi,
+  type FeedbackDestination,
+  type FeedbackReceipt,
+  type FeedbackResult,
+} from './feedbackApi'
 import { openFeedbackRepairChat } from './openFeedbackRepairChat'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { getComposerDiagnosticsSnapshot } from '@/components/chat/composer/composerDiagnostics'
@@ -60,7 +66,6 @@ interface TaskFeedbackDialogProps {
   open: boolean
   hasActiveTask: boolean
   getTaskContext: () => Promise<Record<string, unknown>>
-  feedbackApi?: ReturnType<typeof createFeedbackApi>
   conversationReference?: string
   onClose: () => void
 }
@@ -102,7 +107,6 @@ export function TaskFeedbackDialog({
   open,
   hasActiveTask,
   getTaskContext,
-  feedbackApi,
   conversationReference,
   onClose,
 }: TaskFeedbackDialogProps) {
@@ -111,7 +115,6 @@ export function TaskFeedbackDialog({
     <TaskFeedbackDialogContent
       hasActiveTask={hasActiveTask}
       getTaskContext={getTaskContext}
-      feedbackApi={feedbackApi}
       conversationReference={conversationReference}
       onClose={onClose}
     />
@@ -121,7 +124,6 @@ export function TaskFeedbackDialog({
 function TaskFeedbackDialogContent({
   hasActiveTask,
   getTaskContext,
-  feedbackApi,
   conversationReference,
   onClose,
 }: Omit<TaskFeedbackDialogProps, 'open'>) {
@@ -136,10 +138,24 @@ function TaskFeedbackDialogContent({
   const [phase, setPhase] = useState<DialogPhase>('choose')
   const [preview, setPreview] = useState<FeedbackPreviewResult | null>(null)
   const [result, setResult] = useState<FeedbackExportResult | null>(null)
-  const [submitted, setSubmitted] = useState<FeedbackSubmitResult | null>(null)
+  const [submitted, setSubmitted] = useState<FeedbackReceipt | null>(null)
+  const [destination, setDestination] = useState<FeedbackDestination | null>(null)
+  const [outcome, setOutcome] = useState<FeedbackResult | null>(null)
   const isManual = phase === 'configure' || phase === 'preview'
-  const canSubmit = Boolean(feedbackApi)
-  const exportOnly = !canSubmit
+  const canSubmit =
+    destination?.state === 'configured' &&
+    !(outcome?.state === 'partial' && outcome.attachment_error !== 'failed')
+  const exportOnly = destination !== null && !canSubmit
+  const checkVersion = useRef(0)
+  const checkDestination = async () => {
+    const version = ++checkVersion.current
+    setDestination(null)
+    setError(null)
+    const next = await feedbackApi
+      .destination()
+      .catch((): FeedbackDestination => ({ state: 'failed', reason: 'unavailable' }))
+    if (version === checkVersion.current) setDestination(next)
+  }
   const [expandedCategory, setExpandedCategory] = useState<FeedbackCategory | null>(null)
   const [expandedEntry, setExpandedEntry] = useState<string | null>(null)
   const attachmentInputRef = useRef<HTMLInputElement>(null)
@@ -287,15 +303,30 @@ function TaskFeedbackDialogContent({
   }
 
   const submitFeedback = async () => {
-    if (!preview || !feedbackApi) return
+    if (!preview || destination?.state !== 'configured') return
+    const target = { projectId: destination.project_id, destinationId: destination.destination_id }
+    const checking = outcome?.state === 'unknown'
     setPendingAction('submit')
     setError(null)
     try {
-      const response = await feedbackApi.submit({
-        stagingId: preview.stagingId,
-        title: note.trim().split('\n')[0] || t('workbench.feedback_default_title'),
-        description: note.trim(),
-      })
+      const response = checking
+        ? await feedbackApi.lookup(target, preview.reportId)
+        : await feedbackApi.submit(target, preview.stagingId, note)
+      if (response.state === 'failed') {
+        track('operation_failed', { operation: 'feedback' })
+        const { reason } = response
+        if (!outcome && ['changed', 'login', 'forbidden', 'unavailable'].includes(reason)) {
+          setDestination(response)
+        } else {
+          setError(t('workbench.feedback_error_' + reason))
+        }
+        return
+      }
+      if (response.state !== 'submitted') {
+        setOutcome(response)
+        return
+      }
+      if (checking) void discardPreview()
       setSubmitted(response)
       setPhase('done')
       const attachmentCount = attachments.length
@@ -309,17 +340,9 @@ function TaskFeedbackDialogContent({
                 ? '2-5'
                 : '6+',
       })
-    } catch (caughtError) {
-      console.warn('[Wework] Feedback submission failed', {
-        reportId: preview.reportId,
-        errorKind: feedbackErrorKind(caughtError),
-      })
+    } catch {
       track('operation_failed', { operation: 'feedback' })
-      setError(
-        t('workbench.feedback_contact_developer_with_report', {
-          reportId: preview.reportId,
-        })
-      )
+      setOutcome({ state: 'unknown', report_id: preview.reportId })
     } finally {
       setPendingAction(null)
     }
@@ -327,8 +350,9 @@ function TaskFeedbackDialogContent({
 
   const backToConfigure = () => {
     void discardPreview()
-    setError(null)
     setPreview(null)
+    setOutcome(null)
+    setError(null)
     setExpandedCategory(null)
     setExpandedEntry(null)
     setPhase('configure')
@@ -537,7 +561,7 @@ function TaskFeedbackDialogContent({
               type="button"
               data-testid="task-feedback-manual-button"
               onClick={() => {
-                setError(null)
+                void checkDestination()
                 setPhase('configure')
               }}
               disabled={openingRepairChat}
@@ -737,14 +761,24 @@ function TaskFeedbackDialogContent({
           </>
         )}
 
-        {error ? (
-          <p
-            role="alert"
-            className="mt-3 text-xs text-destructive [overflow-wrap:anywhere] wework:text-red-500"
-          >
-            {error}
-          </p>
-        ) : null}
+        <div className="max-h-[25dvh] shrink-0 overflow-y-auto [overflow-wrap:anywhere]">
+          {isManual && (
+            <FeedbackChannelStatus
+              destination={destination}
+              outcome={outcome}
+              recheck={() => void checkDestination()}
+              disabled={busy}
+            />
+          )}
+          {error ? (
+            <p
+              role="alert"
+              className="mt-3 text-xs text-destructive [overflow-wrap:anywhere] wework:text-red-500"
+            >
+              {error}
+            </p>
+          ) : null}
+        </div>
         {isManual ? (
           <div
             className={cn(
@@ -828,7 +862,11 @@ function TaskFeedbackDialogContent({
                     ) : (
                       <Send className="max-[480px]:hidden" />
                     )}
-                    {t('workbench.feedback_submit')}
+                    {outcome?.state === 'unknown'
+                      ? t('workbench.feedback_lookup')
+                      : outcome?.state === 'partial'
+                        ? t('workbench.feedback_retry_attachment')
+                        : t('workbench.feedback_submit')}
                   </ControlButton>
                 )}
               </>
@@ -853,16 +891,6 @@ function TaskFeedbackDialogContent({
     </div>,
     document.body
   )
-}
-
-function feedbackErrorKind(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error ?? '')
-  const httpStatus = message.match(/\bHTTP (\d{3})\b/i)
-  if (httpStatus) return `http_${httpStatus[1]}`
-  if (message.includes('Feedback authentication is unavailable')) return 'authentication'
-  if (message.includes('Failed to submit feedback')) return 'request'
-  if (message.includes('Invalid feedback response')) return 'response_parse'
-  return 'native_command'
 }
 
 function serializeAttachment(file: File): Promise<FeedbackAttachment> {

@@ -1,5 +1,7 @@
+import { acceptsBundle, type FeedbackChannel } from './feedback-channel.js'
+import type { FeedbackResult, FeedbackTarget } from './feedback-contract.js'
 import { ZipArchive } from 'archiver'
-import { createWriteStream, openAsBlob } from 'node:fs'
+import { createWriteStream } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -80,7 +82,7 @@ export class FeedbackBundleManager {
       downloadsDirectory: () => string
       logDirectories: string[]
       captureScreenshot: () => Promise<Buffer | null>
-      feedbackUrl?: string
+      channel: FeedbackChannel
     }
   ) {}
 
@@ -113,57 +115,42 @@ export class FeedbackBundleManager {
     }
   }
 
-  async destination(): Promise<
-    { state: 'unconfigured' } | { state: 'configured'; project_id: string }
-  > {
-    if (!this.options.feedbackUrl?.trim()) return { state: 'unconfigured' }
-    const url = this.feedbackEndpoint()
-    url.searchParams.set('preview', 'true')
-    const result = await this.requestFeedback(url, new FormData(), 10_000)
-    if (result.state === 'unconfigured') return { state: 'unconfigured' }
-    if (
-      result.state === 'configured' &&
-      typeof result.project_id === 'string' &&
-      result.project_id
-    ) {
-      return { state: 'configured', project_id: result.project_id }
-    }
-    throw new Error('Could not verify the configured feedback channel')
+  get channel() {
+    return this.options.channel
   }
 
   async submit(
     stagingIdInput: string,
     title: string,
     description: string,
-    expectedProjectId?: string
-  ) {
-    const { stagingId, staged } = await this.resolveStaged(stagingIdInput)
-    const startedAt = Date.now()
-    let bundleBytes: number | undefined
+    target: FeedbackTarget
+  ): Promise<FeedbackResult> {
+    const prepared = await this.resolveStaged(stagingIdInput).catch(() => null)
+    if (!prepared) return { state: 'failed', reason: 'expired' }
+    const { reportId, path } = prepared.staged
+    const result = await this.sendReport(target, reportId, title, description, path)
+    if (result.state === 'submitted') await this.discard(prepared.stagingId).catch(() => undefined)
+    return result
+  }
+
+  private async sendReport(
+    target: FeedbackTarget,
+    reportId: string,
+    title: string,
+    description: string,
+    path?: string
+  ): Promise<FeedbackResult> {
+    if (this.submittingReports.has(reportId)) return { state: 'failed', reason: 'busy' }
+    this.submittingReports.add(reportId)
     try {
-      const bundle = await openAsBlob(staged.path, { type: 'application/zip' })
-      bundleBytes = bundle.size
-      const form = new FormData()
-      if (expectedProjectId !== undefined) form.set('expected_project_id', expectedProjectId)
-      form.set('report_id', staged.reportId)
-      form.set('title', title)
-      form.set('description', description)
-      form.set('bundle', bundle, `wework-feedback-${staged.reportId}.zip`)
-      const result = await this.sendReport(staged.reportId, form)
-      await this.discard(stagingId).catch(() => undefined)
-      return result
-    } catch (error) {
-      console.warn('[Wework] Feedback submission failed', {
-        reportId: staged.reportId,
-        bundleBytes,
-        elapsedMs: Date.now() - startedAt,
-        errorKind: feedbackFailureKind(error),
-      })
-      throw error
+      return await this.channel.submit(target, reportId, title, description, path)
+    } finally {
+      this.submittingReports.delete(reportId)
     }
   }
 
-  async submitReport(projectId: string, reportId: string, title: string, description: string) {
+  async submitReport(target: FeedbackTarget, reportId: string, title: string, description: string) {
+    if (!acceptsBundle(target)) return this.sendReport(target, reportId, title, description)
     const bundle = await this.buildBundle(
       {
         includeRuntimeLogs: true,
@@ -179,70 +166,10 @@ export class FeedbackBundleManager {
     )
     const stagingId = await this.stageBundle(bundle)
     try {
-      return await this.submit(stagingId, title, description, projectId)
-    } catch (error) {
-      await this.discard(stagingId).catch(() => undefined)
-      throw error
-    }
-  }
-
-  private async sendReport(reportId: string, form: FormData) {
-    const url = this.feedbackEndpoint()
-    url.searchParams.delete('preview')
-    if (this.submittingReports.has(reportId)) throw new Error('Feedback submission is in progress')
-    this.submittingReports.add(reportId)
-    try {
-      const result = await this.requestFeedback(url, form, 120_000)
-      if (
-        result.report_id !== reportId ||
-        typeof result.project_id !== 'string' ||
-        (form.has('expected_project_id') &&
-          result.project_id !== form.get('expected_project_id')) ||
-        typeof result.item_id !== 'string' ||
-        typeof result.duplicate !== 'boolean'
-      ) {
-        throw new Error('Invalid feedback response')
-      }
-      return {
-        report_id: reportId,
-        project_id: result.project_id,
-        item_id: result.item_id,
-        duplicate: result.duplicate,
-      }
+      return await this.submit(stagingId, title, description, target)
     } finally {
-      this.submittingReports.delete(reportId)
+      await this.discard(stagingId).catch(() => undefined)
     }
-  }
-
-  get feedbackHost(): string {
-    return this.feedbackEndpoint().host
-  }
-
-  private feedbackEndpoint(): URL {
-    const url = new URL(this.options.feedbackUrl ?? '')
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
-      throw new Error('Invalid configured feedback URL')
-    }
-    return url
-  }
-
-  private async requestFeedback(
-    url: URL,
-    form: FormData,
-    timeoutMs: number
-  ): Promise<Record<string, unknown>> {
-    const response = await fetch(url, {
-      method: 'POST',
-      body: form,
-      redirect: 'error',
-      signal: AbortSignal.timeout(timeoutMs),
-    })
-    if (!response.ok) throw new Error(`Feedback service returned HTTP ${response.status}`)
-    const result: unknown = await response.json()
-    if (!result || typeof result !== 'object' || Array.isArray(result)) {
-      throw new Error('Invalid feedback response')
-    }
-    return result as Record<string, unknown>
   }
 
   async confirm(stagingIdInput: string): Promise<{ reportId: string; path: string }> {
@@ -304,7 +231,7 @@ export class FeedbackBundleManager {
     requestedReportId?: string
   ): Promise<PendingBundle> {
     const createdAtUnixMs = Date.now()
-    const reportId = requestedReportId ?? `WF-${createdAtUnixMs.toString(16).toUpperCase()}`
+    const reportId = requestedReportId ?? `WF-${randomUUID()}`
     const included: string[] = []
     const skipped: string[] = []
     const warnings = new Set<string>()
@@ -450,21 +377,6 @@ export class FeedbackBundleManager {
 
 function isRuntimeLogFile(fileName: string): boolean {
   return /\.log(?:\.\d+)?$/i.test(fileName)
-}
-
-function feedbackFailureKind(error: unknown): string {
-  if (!(error instanceof Error)) return 'unknown'
-  const status = /^Feedback service returned HTTP (\d{3})$/.exec(error.message)
-  if (status) return `http_${status[1]}`
-  if (error.name === 'TimeoutError') return 'timeout'
-  if (error instanceof SyntaxError || error.message === 'Invalid feedback response') {
-    return 'invalid_response'
-  }
-  const cause = error.cause instanceof Error ? error.cause : error
-  if ('code' in cause && typeof cause.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(cause.code)) {
-    return cause.code
-  }
-  return error.message === 'fetch failed' ? 'network' : 'unknown'
 }
 
 async function writeBundleArchive(bundle: PendingBundle, destination: string): Promise<void> {

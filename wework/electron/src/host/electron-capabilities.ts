@@ -2022,6 +2022,14 @@ export function registerDesktopServiceCapabilities(
     services.cleanupStaleTemporaryImages()
   )
   router.register('maintenance.getSystemPressure', () => systemPressureSnapshot())
+  router.register('feedback.destination', () => services.feedback.channel.destination())
+  router.register('feedback.lookup', params => {
+    const request = recordParam(params, 'request')
+    return services.feedback.channel.lookup(
+      feedbackTarget(request),
+      requiredStringValue(request.reportId, 'request.reportId')
+    )
+  })
   router.register('feedback.previewBundle', params =>
     services.feedback.preview(feedbackRequestParam(params))
   )
@@ -2033,7 +2041,8 @@ export function registerDesktopServiceCapabilities(
     return services.feedback.submit(
       requiredStringValue(request.stagingId, 'request.stagingId'),
       requiredStringValue(request.title, 'request.title'),
-      requiredStringValue(request.description, 'request.description')
+      requiredStringValue(request.description, 'request.description'),
+      feedbackTarget(request)
     )
   })
   router.register('feedback.discardBundle', params =>
@@ -2257,6 +2266,13 @@ export function registerPluginDevelopmentCapabilities(
   router.register('pluginDevelopment.deleteData', () =>
     requiredPluginDevelopmentService(services).deleteData()
   )
+}
+
+function feedbackTarget(request: Record<string, unknown>) {
+  return {
+    projectId: requiredStringValue(request.projectId, 'request.projectId'),
+    destinationId: requiredStringValue(request.destinationId, 'request.destinationId'),
+  }
 }
 
 function feedbackRequestParam(params: Record<string, unknown>): FeedbackExportRequest {

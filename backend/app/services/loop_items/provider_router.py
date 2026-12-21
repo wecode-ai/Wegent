@@ -38,7 +38,7 @@ class LoopItemProviderRouter:
         before_insert: Callable[[CloudProject], None] | None = None,
     ) -> RoutedLoopItem:
         if project.task_provider in {"github", "gitlab"}:
-            if automation_context is None and instruction is None:
+            if automation_context is None and instruction is None and commit:
                 created = external_loop_item_provider.create(
                     db, project.id, user.id, user.user_name, values
                 )
@@ -51,6 +51,7 @@ class LoopItemProviderRouter:
                     values,
                     automation_context=automation_context,
                     instruction=instruction,
+                    commit=commit,
                 )
             internal_item = (
                 db.get(LoopItem, str(created["id"]))
