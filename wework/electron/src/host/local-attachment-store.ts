@@ -4,8 +4,10 @@ import { basename, join } from 'node:path'
 
 export const MAX_LOCAL_ATTACHMENT_CHUNK_BYTES = 2 * 1024 * 1024
 const MAX_COMPLETED_ATTACHMENT_UPLOADS = 256
+const TEMPORARY_UPLOAD_TTL_MS = 5 * 60 * 1000
 
 interface AttachmentUpload {
+  expiry?: NodeJS.Timeout
   directory: string
   path: string
   filename: string
@@ -28,7 +30,12 @@ export class LocalAttachmentStore {
   private readonly uploads = new Map<string, AttachmentUpload>()
   private readonly startingUploads = new Map<
     string,
-    { filename: string; size: number; request: Promise<AttachmentUploadStarted> }
+    {
+      filename: string
+      size: number
+      temporary: boolean
+      request: Promise<AttachmentUploadStarted>
+    }
   >()
   private readonly appendingChunks = new Map<
     string,
@@ -45,7 +52,8 @@ export class LocalAttachmentStore {
   async begin(
     filename: string,
     size: number,
-    uploadId: string = randomUUID()
+    uploadId: string = randomUUID(),
+    temporary = false
   ): Promise<AttachmentUploadStarted> {
     if (!Number.isSafeInteger(size) || size <= 0) {
       throw new Error('Attachment size is invalid')
@@ -53,38 +61,44 @@ export class LocalAttachmentStore {
     validateAttachmentId(uploadId)
     const safeFilename = sanitizeAttachmentFilename(filename)
     const existing = this.uploads.get(uploadId)
-    if (existing) return this.existingUpload(uploadId, safeFilename, size, existing)
+    if (existing) return this.existingUpload(uploadId, safeFilename, size, existing, temporary)
     const starting = this.startingUploads.get(uploadId)
     if (starting) {
-      if (starting.filename !== safeFilename || starting.size !== size) {
+      if (
+        starting.filename !== safeFilename ||
+        starting.size !== size ||
+        starting.temporary !== temporary
+      ) {
         throw new Error('Attachment upload retry does not match the original request')
       }
       return starting.request
     }
     const request = (async () => {
       try {
-        return await this.beginUpload(uploadId, safeFilename, size)
+        return await this.beginUpload(uploadId, safeFilename, size, temporary)
       } finally {
         this.startingUploads.delete(uploadId)
       }
     })()
-    this.startingUploads.set(uploadId, { filename: safeFilename, size, request })
+    this.startingUploads.set(uploadId, { filename: safeFilename, size, temporary, request })
     return request
   }
 
   private async beginUpload(
     uploadId: string,
     safeFilename: string,
-    size: number
+    size: number,
+    temporary: boolean
   ): Promise<AttachmentUploadStarted> {
     await this.initialize()
     const existing = this.uploads.get(uploadId)
-    if (existing) return this.existingUpload(uploadId, safeFilename, size, existing)
+    if (existing) return this.existingUpload(uploadId, safeFilename, size, existing, temporary)
     const directory = join(this.stagingRoot, uploadId)
     const path = join(directory, safeFilename)
     await mkdir(directory, { recursive: false })
     await writeFile(path, new Uint8Array())
     this.uploads.set(uploadId, {
+      expiry: temporary ? this.expireAbandonedUpload(uploadId) : undefined,
       directory,
       path,
       filename: safeFilename,
@@ -98,9 +112,14 @@ export class LocalAttachmentStore {
     uploadId: string,
     safeFilename: string,
     size: number,
-    upload: AttachmentUpload
+    upload: AttachmentUpload,
+    temporary: boolean
   ): AttachmentUploadStarted {
-    if (upload.filename !== safeFilename || upload.expectedSize !== size) {
+    if (
+      upload.filename !== safeFilename ||
+      upload.expectedSize !== size ||
+      Boolean(upload.expiry) !== temporary
+    ) {
       throw new Error('Attachment upload id was reused for a different file')
     }
     return { uploadId, chunkSize: MAX_LOCAL_ATTACHMENT_CHUNK_BYTES }
@@ -160,6 +179,7 @@ export class LocalAttachmentStore {
       throw new Error('Attachment exceeds its declared size')
     }
     await appendFile(upload.path, chunk)
+    upload.expiry?.refresh()
     upload.offset += chunk.byteLength
     if (appendId) {
       upload.lastAppend = { id: appendId, offset, digest: chunkDigest }
@@ -183,6 +203,15 @@ export class LocalAttachmentStore {
     return request
   }
 
+  // The renderer may disappear during transfer or before releasing the preview.
+  private expireAbandonedUpload(uploadId: string) {
+    return setTimeout(() => {
+      void this.abort(uploadId).catch(() =>
+        console.warn('[Wework] Temporary upload cleanup failed')
+      )
+    }, TEMPORARY_UPLOAD_TTL_MS).unref()
+  }
+
   private async finishUpload(uploadId: string): Promise<string> {
     const upload = this.requireUpload(uploadId)
     if (upload.offset !== upload.expectedSize) {
@@ -191,6 +220,10 @@ export class LocalAttachmentStore {
     const metadata = await stat(upload.path)
     if (metadata.size !== upload.expectedSize) {
       throw new Error('Attachment size verification failed')
+    }
+    if (upload.expiry) {
+      upload.expiry.refresh()
+      return upload.path
     }
     const finalDirectory = await this.allocateFinalDirectory()
     await rename(upload.directory, finalDirectory)
@@ -207,6 +240,7 @@ export class LocalAttachmentStore {
   async abort(uploadId: string): Promise<void> {
     const upload = this.uploads.get(uploadId)
     if (!upload) return
+    clearTimeout(upload.expiry)
     this.uploads.delete(uploadId)
     await rm(upload.directory, { recursive: true, force: true })
   }

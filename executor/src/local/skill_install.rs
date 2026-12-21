@@ -8,7 +8,6 @@ use super::{
     local_skills::parse_frontmatter_content, native_git::run_git_capture,
     plugin_import::extract_capability_archive,
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -31,6 +30,7 @@ struct Request {
     action: String,
     source: Option<String>,
     source_kind: Option<String>,
+    skill_id: Option<u64>,
     git_ref: Option<String>,
     name: Option<String>,
     description: Option<String>,
@@ -78,8 +78,8 @@ fn dispatch(request: Request, home: &Path) -> Result<Value, String> {
         .map_err(io_error)?;
     lock.lock_exclusive().map_err(io_error)?;
     match request.action.as_str() {
-        "preview" if matches!(request.source_kind.as_deref(), Some("wegent" | "draft")) => {
-            preview_package(&request, home)
+        "preview" if request.source_kind.as_deref() == Some("draft") => {
+            preview_draft(&request, home)
         }
         "preview" => preview_local(&request, home),
         "install" => install(&request, home),
@@ -251,35 +251,19 @@ async fn preview_git(request: Request, home: PathBuf) -> Result<Value, String> {
     .map_err(|_| "Repository preview interrupted".to_owned())?
 }
 
-fn preview_package(request: &Request, home: &Path) -> Result<Value, String> {
+fn preview_draft(request: &Request, home: &Path) -> Result<Value, String> {
     let name = required(&request.name)?;
     let source = required(&request.source)?;
     let (token, stage) = new_stage(home)?;
     let content = stage.join("content");
     let result = (|| {
-        if request.source_kind.as_deref() == Some("draft") {
-            if !safe_name(name) {
-                return Err("Invalid skill name".to_owned());
-            }
-            let description = serde_json::to_string(required(&request.description)?)
-                .map_err(|_| "Invalid description")?;
-            let text = format!("---\nname: {name}\ndescription: {description}\n---\n\n{source}\n");
-            fs::write(content.join("SKILL.md"), text).map_err(io_error)?;
-        } else {
-            if source.len() > 14 * 1024 * 1024 {
-                return Err("Skill archive too large".to_owned());
-            }
-            let archive = STANDARD
-                .decode(source)
-                .map_err(|_| "Invalid skill archive")?;
-            extract_capability_archive(&archive, &content)?;
-            // Web uploads can supply the name separately from the SKILL.md frontmatter.
-            let requirements = normalize_wegent_manifest(&content, name)?;
-            fs::write(stage.join("wegent"), b"").map_err(io_error)?;
-            let mut preview = finish_preview(&stage, &token)?;
-            preview["requirements"] = requirements;
-            return Ok(preview);
+        if !safe_name(name) {
+            return Err("Invalid skill name".to_owned());
         }
+        let description = serde_json::to_string(required(&request.description)?)
+            .map_err(|_| "Invalid description")?;
+        let text = format!("---\nname: {name}\ndescription: {description}\n---\n\n{source}\n");
+        fs::write(content.join("SKILL.md"), text).map_err(io_error)?;
         finish_preview(&stage, &token)
     })();
     if result.is_err() {
@@ -288,7 +272,11 @@ fn preview_package(request: &Request, home: &Path) -> Result<Value, String> {
     result
 }
 
-fn normalize_wegent_manifest(root: &Path, name: &str) -> Result<Value, String> {
+fn normalize_wegent_manifest(
+    root: &Path,
+    request: &Request,
+    has_scripts: bool,
+) -> Result<Value, String> {
     let mut entries = fs::read_dir(root).map_err(io_error)?;
     let folder = entries
         .next()
@@ -301,7 +289,22 @@ fn normalize_wegent_manifest(root: &Path, name: &str) -> Result<Value, String> {
     let path = folder.join("SKILL.md");
     let text = fs::read_to_string(&path).map_err(io_error)?;
     let metadata = parse_frontmatter_content(&text);
-    if !metadata.contains_key("name") && safe_name(name) {
+    // Web uploads can omit name and use a localized listing title. Only use
+    // validated identifiers for the local manifest and installation directory.
+    if !metadata.contains_key("name") {
+        let name = request
+            .name
+            .as_deref()
+            .filter(|name| safe_name(name))
+            .or_else(|| folder.file_name()?.to_str().filter(|name| safe_name(name)))
+            .map(str::to_owned)
+            .or_else(|| {
+                request
+                    .skill_id
+                    .filter(|id| *id > 0)
+                    .map(|id| format!("wegent-{id}"))
+            })
+            .ok_or("Missing skill identifier")?;
         let (header, body) = text.split_once('\n').ok_or("Missing skill frontmatter")?;
         if header.trim() != "---" {
             return Err("Missing skill frontmatter".to_owned());
@@ -318,7 +321,7 @@ fn normalize_wegent_manifest(root: &Path, name: &str) -> Result<Value, String> {
     Ok(json!({
         "mcp": declared("mcpServers") || declared("mcp_servers"),
         "provider": declared("provider"),
-        "scripts": folder.join("scripts").is_dir(),
+        "scripts": has_scripts || folder.join("scripts").is_dir(),
     }))
 }
 
@@ -330,20 +333,31 @@ fn preview_local(request: &Request, home: &Path) -> Result<Value, String> {
     let (token, stage) = new_stage(home)?;
     let content = stage.join("content");
     let result = (|| {
-        if fs::symlink_metadata(source)
-            .map_err(io_error)?
-            .file_type()
-            .is_symlink()
-        {
+        let wegent = request.source_kind.as_deref() == Some("wegent");
+        let metadata = fs::symlink_metadata(source).map_err(io_error)?;
+        if metadata.is_symlink() {
             return Err("Symbolic links cannot be imported".to_owned());
         }
-        if source.is_dir() {
+        if metadata.is_dir() && !wegent {
             copy_tree(source, &content, &mut (0, 0), 0)?;
         } else {
-            if fs::metadata(source).map_err(io_error)?.len() > 50 * 1024 * 1024 {
-                return Err("Skill ZIP exceeds 50 MB".to_owned());
+            let limit_mb = if wegent { 10 } else { 50 };
+            if !metadata.is_file() || metadata.len() == 0 || metadata.len() > limit_mb * 1024 * 1024
+            {
+                return Err(format!(
+                    "Expected a non-empty skill ZIP up to {limit_mb} MB"
+                ));
             }
-            extract_capability_archive(&fs::read(source).map_err(io_error)?, &content)?;
+            let archive =
+                extract_capability_archive(&fs::read(source).map_err(io_error)?, &content)?;
+            if wegent {
+                let requirements =
+                    normalize_wegent_manifest(&content, request, archive.has_scripts)?;
+                fs::write(stage.join("wegent"), b"").map_err(io_error)?;
+                let mut preview = finish_preview(&stage, &token)?;
+                preview["requirements"] = requirements;
+                return Ok(preview);
+            }
         }
         finish_preview(&stage, &token)
     })();

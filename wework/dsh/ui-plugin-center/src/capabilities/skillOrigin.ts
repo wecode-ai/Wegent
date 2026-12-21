@@ -4,6 +4,7 @@ export interface WegentSelection {
   source: WegentSkillSource
   item: SkillCatalogEntry
   installedPaths: ReadonlySet<string>
+  home: string
 }
 interface Receipt {
   requirements?: SkillRequirements
@@ -11,6 +12,17 @@ interface Receipt {
   digest: string
   version?: string
   updatedAt?: string
+}
+
+export function nameConflict(
+  selection: WegentSelection,
+  name: string,
+  receipt: Receipt | undefined,
+  projectPath?: string
+) {
+  const root = projectPath ? projectPath + '/.agents/skills' : selection.home + '/skills'
+  const path = root.replaceAll('\\', '/') + '/' + name + '/SKILL.md'
+  return receipt?.path !== path && selection.installedPaths.has(path)
 }
 function key({ source, item }: WegentSelection, projectPath?: string) {
   return JSON.stringify(['wework.skill-install', source.account, item.id, projectPath || null])

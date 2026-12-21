@@ -48,7 +48,7 @@ function downloadHint(
   bound?: boolean
 ): SkillCatalogEntry['downloadHint'] {
   if (owner === viewer.id || bound || (owner === 0 && viewer.role === 'admin')) return 'likely'
-  if (owner === 0 || namespace !== 'default' || bound !== false) return 'check'
+  if (namespace !== 'default' || bound !== false || (owner === 0 && !viewer.role)) return 'check'
   return 'restricted'
 }
 
@@ -60,8 +60,8 @@ export function createWegentSkillSource(
   // Reuse only the last available page. Marketplace browsing must not trigger
   // additional lookups or downloads to fill missing shell metadata.
   type ShellMetadata = Pick<
-    Available,
-    'name' | 'namespace' | 'version' | 'updated_at' | 'bindShells'
+    SkillCatalogEntry,
+    'name' | 'namespace' | 'version' | 'updated_at' | 'bindShells' | 'downloadHint'
   >
   let available = new Map<number, ShellMetadata>()
   function listingEntry(item: Listing): SkillCatalogEntry {
@@ -72,6 +72,12 @@ export function createWegentSkillSource(
       known.name === item.name &&
       known.version === item.current_version.version &&
       known.updated_at === item.current_version.updated_at
+    const hint = downloadHint(
+      viewer,
+      item.publisher_user_id,
+      item.publisher_namespace,
+      item.is_installed
+    )
     return {
       id: item.id,
       name: item.name,
@@ -84,12 +90,9 @@ export function createWegentSkillSource(
       origin: 'published',
       official: item.publisher_user_id === 0,
       bindShells: sameRevision ? known.bindShells : undefined,
-      downloadHint: downloadHint(
-        viewer,
-        item.publisher_user_id,
-        item.publisher_namespace,
-        item.is_installed
-      ),
+      // A unified group grant may not appear as a personal marketplace install.
+      downloadHint:
+        hint === 'restricted' && sameRevision && known.downloadHint === 'likely' ? 'check' : hint,
     }
   }
   return {
@@ -127,12 +130,12 @@ export function createWegentSkillSource(
               ...item,
               // The resource library represents an unversioned skill as 1.0.0.
               version: item.version || '1.0.0',
-              official: item.is_public,
+              official: item.is_public && item.user_id === 0,
               downloadHint: downloadHint(
                 viewer,
                 item.user_id,
                 item.namespace,
-                item.availability?.in_my_default
+                item.is_group_shared || item.availability?.in_my_default
               ),
               origin: item.is_public
                 ? 'official'
@@ -143,9 +146,9 @@ export function createWegentSkillSource(
         )
       if (!signal.aborted) {
         available = new Map(
-          items.map(({ id, name, namespace, version, updated_at, bindShells }) => [
+          items.map(({ id, name, namespace, version, updated_at, bindShells, downloadHint }) => [
             id,
-            { name, namespace, version, updated_at, bindShells },
+            { name, namespace, version, updated_at, bindShells, downloadHint },
           ])
         )
       }

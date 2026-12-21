@@ -217,7 +217,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 项目菜单、成员、转派、归档所有聊天、归档恢复、看板和执行环境                        | [项目操作](./projects.md#project-controls)                                                                 |
 | 文件路径菜单、IDE、终端、消息操作、Diff 审核、标签页                                | [工作台操作](./workbench.md#workspace-controls)                                                            |
 
-从 **左侧栏 → 插件 → 技能** 可以创建和导入本地技能，或进入 **Wegent** 查看下载权限和本地兼容性，筛选并下载技能。详见[管理独立技能](./plugins-and-skills.md#standalone-skills)。
+从 **左侧栏 → 插件 → 技能** 可以创建和导入本地技能，或进入 **Wegent** 筛选并下载技能。默认隐藏不兼容或下载受限的技能，需要额外配置的技能会标明运行条件。详见[管理独立技能](./plugins-and-skills.md#standalone-skills)。
 
 恢复个人插件账号同步：**左侧栏 → 插件 → 个人创建 → 自己的插件 → 更多操作 → 同步到当前账号**。仅当前账号拥有云端版本且本机有原件时显示，见[同步个人插件到当前账号](./plugins-and-skills.md#sync-personal-plugin-to-account)。
 

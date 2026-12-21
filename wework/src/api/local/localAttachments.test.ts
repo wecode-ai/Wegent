@@ -295,11 +295,20 @@ describe('local attachment API', () => {
       })
       return chunk
     })
-    const encode = btoa
-    vi.spyOn(globalThis, 'btoa').mockImplementation(value => {
-      clock += 3
-      return encode(value)
-    })
+    const bytes = Uint8Array.prototype as Uint8Array & { toBase64(): string }
+    if (typeof bytes.toBase64 === 'function') {
+      const encode = bytes.toBase64
+      vi.spyOn(bytes, 'toBase64').mockImplementation(function (this: Uint8Array) {
+        clock += 3
+        return encode.call(this)
+      })
+    } else {
+      const encode = btoa
+      vi.spyOn(globalThis, 'btoa').mockImplementation(value => {
+        clock += 3
+        return encode(value)
+      })
+    }
     desktopMocks.invoke.mockImplementation(async (capability, params) => {
       clock += 5
       if (capability === 'attachment.begin') {

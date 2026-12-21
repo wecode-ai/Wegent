@@ -5,7 +5,7 @@ import { useMemo, useState, useSyncExternalStore } from 'react'
 import { Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
-import { installation, recordInstall, type WegentSelection } from './skillOrigin'
+import { installation, nameConflict, recordInstall, type WegentSelection } from './skillOrigin'
 import {
   previewDraft,
   previewWegentSkill,
@@ -56,6 +56,8 @@ export function SkillInstallDialog({
     previewResource.getSnapshot
   )
   const [selected, setSelected] = useState<string[]>([])
+  const candidate = preview?.skills[0]
+  const conflict = wegent && candidate && nameConflict(wegent, candidate.name, receipt, target)
   const [page, setPage] = useState(0)
   const selectedPaths = useMemo(() => new Set(selected), [selected])
   const [busy, setBusy] = useState(false)
@@ -83,7 +85,7 @@ export function SkillInstallDialog({
       if (wegent) {
         const archive = await wegent.source.download(wegent.item)
         downloaded = true
-        result = await previewWegentSkill(wegent.item.name, archive)
+        result = await previewWegentSkill(wegent.item.name, wegent.item.id, archive)
       } else if (kind === 'draft') {
         result = await previewDraft(name.trim(), description.trim(), source.trim())
       } else {
@@ -94,7 +96,12 @@ export function SkillInstallDialog({
         )
       }
       if (!previewResource.accept(result)) return
-      if (wegent) onChecked?.({ status: 'downloaded', requirements: result.requirements })
+      if (wegent)
+        onChecked?.({
+          status: 'downloaded',
+          requirements: result.requirements,
+          name: result.skills[0].name,
+        })
       setPage(0)
       setSelected(wegent || kind === 'draft' ? result.skills.map(skill => skill.path) : [])
       if (kind === 'git' && remember) {
@@ -124,7 +131,7 @@ export function SkillInstallDialog({
     }
   }
   async function install() {
-    if (!preview) return
+    if (!preview || conflict) return
     setBusy(true)
     setError('')
     try {
@@ -390,7 +397,12 @@ export function SkillInstallDialog({
                 ]}
               />
             </label>
-            {receipt && (
+            {conflict && (
+              <p role="alert" data-testid="wegent-scope-conflict" className="text-sm">
+                {t('scopeConflict', { name: candidate.name })}
+              </p>
+            )}
+            {receipt && !conflict && (
               <p className="text-sm" role="status">
                 {t('replaceHint')}
               </p>
@@ -423,7 +435,7 @@ export function SkillInstallDialog({
             disabled={
               busy ||
               (preview
-                ? !selected.length
+                ? conflict || !selected.length
                 : !source.trim() || (kind === 'draft' && (!name.trim() || !description.trim())))
             }
           >

@@ -255,6 +255,7 @@ export function SkillsPanel({ onManagePlugin }: { onManagePlugin: () => void }) 
       )}
       {source === 'wegent' ? (
         <WegentSkills
+          home={home}
           installedPaths={installedPaths}
           localReady={snapshot.status === 'ready'}
           projectPath={projectPath}

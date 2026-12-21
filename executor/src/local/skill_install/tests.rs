@@ -229,6 +229,42 @@ fn local_draft_is_validated_and_only_written_on_confirmation() {
 }
 
 #[test]
+fn localized_wegent_listing_uses_safe_archive_folder_or_numeric_id() {
+    use std::io::Write;
+    let home = tempdir();
+    let source = home.path().join("download.zip");
+    for (folder, expected) in [("docs", "docs"), ("文档助手", "wegent-42")] {
+        let mut zip = zip::ZipWriter::new(fs::File::create(&source).unwrap());
+        let options = zip::write::FileOptions::default();
+        zip.start_file(format!("{folder}/SKILL.md"), options)
+            .unwrap();
+        write!(zip, "---\ndescription: 上传文档\n---\nUse upload.py").unwrap();
+        zip.start_file(format!("{folder}/upload.py"), options)
+            .unwrap();
+        zip.finish().unwrap();
+        let preview = dispatch(
+            request(json!({"action":"preview","sourceKind":"wegent",
+            "name":"文档助手","skillId":42,"source":source})),
+            home.path(),
+        )
+        .unwrap();
+        assert_eq!(preview["skills"][0]["name"], expected);
+        assert_eq!(preview["requirements"]["scripts"], true);
+    }
+    fs::File::create(&source)
+        .unwrap()
+        .set_len(10 * 1024 * 1024 + 1)
+        .unwrap();
+    assert!(dispatch(
+        request(json!({"action":"preview","sourceKind":"wegent",
+        "name":"文档助手","skillId":42,"source":source})),
+        home.path()
+    )
+    .unwrap_err()
+    .contains("10 MB"));
+}
+
+#[test]
 fn wegent_import_supplies_missing_name_and_updates_only_unmodified_copies() {
     use std::io::Write;
     let home = tempdir();
@@ -237,7 +273,8 @@ fn wegent_import_supplies_missing_name_and_updates_only_unmodified_copies() {
         zip.start_file("source/SKILL.md", zip::write::FileOptions::default())
             .unwrap();
         write!(zip, "---\ndescription: Example\nmcpServers:\n  tool:\n    url: https://example.org\nprovider:\n  module: provider\n---\n{body}").unwrap();
-        let source = STANDARD.encode(zip.finish().unwrap().into_inner());
+        let source = home.path().join("skill.zip");
+        fs::write(&source, zip.finish().unwrap().into_inner()).unwrap();
         dispatch(
             request(
                 json!({"action":"preview","sourceKind":"wegent","name":"report","source":source}),

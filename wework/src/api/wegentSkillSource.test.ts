@@ -6,6 +6,33 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+test('accounts for system ownership, binding and uncertain grants before download', async () => {
+  const items = [
+    { publisher_user_id: 0, is_installed: false },
+    { publisher_user_id: 0, is_installed: true },
+    { publisher_user_id: 7, is_installed: false },
+    { publisher_user_id: 8, is_installed: false },
+    { publisher_user_id: 8 },
+  ].map((item, id) => ({
+    ...item,
+    id,
+    publisher_namespace: 'default',
+    current_version: { version: '1' },
+  }))
+  vi.stubGlobal('fetch', async () => Response.json({ items }))
+  const client = createHttpClient({
+    baseUrl: 'https://wegent.example/api',
+    redirectOnUnauthorized: false,
+  })
+  async function access(role: 'admin' | 'user') {
+    const source = createWegentSkillSource(client, 'account', { id: 7, role })
+    const page = await source.list('market', '', '', new AbortController().signal)
+    return page.items.map(item => item.downloadHint)
+  }
+  expect(await access('user')).toEqual(['restricted', 'likely', 'likely', 'restricted', 'check'])
+  expect(await access('admin')).toEqual(['likely', 'likely', 'likely', 'restricted', 'check'])
+})
+
 test('browses both sources under the signed-in account without changing cloud installs', async () => {
   const baseUrl = 'https://wegent.example/api'
   const request = vi

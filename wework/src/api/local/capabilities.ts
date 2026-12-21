@@ -1,5 +1,6 @@
 import { ensureLocalExecutorStarted, requestLocalExecutor } from '@/desktop/localExecutor'
 import { notifyLocalPluginSkillsChanged } from '@/features/plugins/pluginTrial'
+import { withTemporaryLocalFile } from './localAttachments'
 
 import { resolveRuntimeProviderExtension, type StandaloneSkill } from '@/providers'
 export type { StandaloneSkill }
@@ -83,13 +84,9 @@ export function previewDraft(name: string, description: string, source: string) 
     source,
   })
 }
-export async function previewWegentSkill(name: string, blob: Blob) {
+export async function previewWegentSkill(name: string, skillId: number, blob: Blob) {
   if (!blob.size || blob.size > 10 * 1024 * 1024) throw new Error('invalid_skill_archive_size')
-  const source = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result).split(',', 2)[1])
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(blob)
-  })
-  return skillOperation<SkillPreview>({ action: 'preview', sourceKind: 'wegent', name, source })
+  return withTemporaryLocalFile(new File([blob], 'skill.zip'), source =>
+    skillOperation<SkillPreview>({ action: 'preview', sourceKind: 'wegent', name, skillId, source })
+  )
 }

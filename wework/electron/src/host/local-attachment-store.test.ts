@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { LocalAttachmentStore, MAX_LOCAL_ATTACHMENT_CHUNK_BYTES } from './local-attachment-store.js'
 
 const temporaryDirectories: string[] = []
@@ -19,6 +19,37 @@ afterEach(async () => {
 })
 
 describe('LocalAttachmentStore', () => {
+  test('releases temporary files after preview or lost renderer connection', async () => {
+    const root = await temporaryDirectory()
+    const store = new LocalAttachmentStore(root)
+    vi.useFakeTimers()
+    try {
+      for (const phase of ['preview', 'transfer', 'released']) {
+        const { uploadId } = await store.begin(
+          'skill.zip',
+          phase === 'transfer' ? 2 : 1,
+          undefined,
+          true
+        )
+        await expect(store.finish(uploadId)).rejects.toThrow('incomplete')
+        await store.append(uploadId, 0, 'YQ==')
+        const path = join(root, '.uploading', uploadId, 'skill.zip')
+        if (phase !== 'transfer') expect(await store.finish(uploadId)).toBe(path)
+        expect(await readFile(path, 'utf8')).toBe('a')
+        if (phase !== 'released') {
+          await vi.runAllTimersAsync()
+          await vi.waitFor(async () => expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' }))
+        } else {
+          await store.abort(uploadId)
+          await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' })
+        }
+        await expect(store.finish(uploadId)).rejects.toThrow('not found')
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   test.each([100 * 1024 * 1024 + 1, 378989795])(
     'accepts a generated attachment of %i bytes and cleans up an aborted write',
     async size => {

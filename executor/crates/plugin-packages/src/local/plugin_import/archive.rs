@@ -13,7 +13,14 @@ pub(super) fn read_plugin_archive(path: &Path) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|error| format!("Unable to read selected plugin ZIP: {error}"))
 }
 
-pub fn extract_capability_archive(package: &[u8], destination: &Path) -> Result<(), String> {
+pub struct ArchiveContents {
+    pub has_scripts: bool,
+}
+
+pub fn extract_capability_archive(
+    package: &[u8],
+    destination: &Path,
+) -> Result<ArchiveContents, String> {
     reject_duplicate_zip_paths(package)?;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(package))
         .map_err(|error| format!("Plugin package is not a valid ZIP: {error}"))?;
@@ -24,6 +31,7 @@ pub fn extract_capability_archive(package: &[u8], destination: &Path) -> Result<
     }
     let mut paths = HashSet::new();
     let mut expanded_size = 0_u64;
+    let mut has_scripts = false;
     for index in 0..archive.len() {
         let mut entry = archive
             .by_index(index)
@@ -56,6 +64,11 @@ pub fn extract_capability_archive(package: &[u8], destination: &Path) -> Result<
                 .map_err(|error| format!("Failed to create {}: {error}", output.display()))?;
             continue;
         }
+        // Record script files during extraction, including those shipped next to SKILL.md.
+        has_scripts |= matches!(
+            relative.extension().and_then(|ext| ext.to_str()),
+            Some("py" | "sh" | "js" | "mjs" | "ps1" | "cmd" | "bat")
+        );
         if let Some(parent) = output.parent() {
             fs::create_dir_all(parent)
                 .map_err(|error| format!("Failed to create {}: {error}", parent.display()))?;
@@ -78,7 +91,7 @@ pub fn extract_capability_archive(package: &[u8], destination: &Path) -> Result<
                 .map_err(|error| format!("Failed to set permissions for {normalized}: {error}"))?;
         }
     }
-    Ok(())
+    Ok(ArchiveContents { has_scripts })
 }
 
 pub(super) fn extract_plugin_copy(package: &[u8], destination: &Path) -> Result<Value, String> {

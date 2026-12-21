@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import '@/i18n'
 import * as api from '@/api/local/capabilities'
-import { localCompatibility, needsSetup } from './skillCompatibility'
+import { hiddenByDefault, localCompatibility, needsSetup } from './skillCompatibility'
 import type { SkillCatalogEntry } from '@/api/wegentSkillSource'
 import { CapabilityWorkspace } from './CapabilityWorkspace'
 import { SkillInstallDialog } from './SkillInstallDialog'
@@ -50,6 +50,15 @@ describe('Plugins capability workspace', () => {
     expect(needsSetup(localCompatibility(item, flags))).toBe(false)
     expect(localCompatibility(item, { ...flags, mcp: true })).toBe('mcp')
     expect(localCompatibility(item, { ...flags, mcp: true, provider: true })).toBe('both')
+    expect(hiddenByDefault('likely', localCompatibility(item))).toBe(true)
+    expect(hiddenByDefault('downloaded', localCompatibility(item, flags))).toBe(false)
+    expect(hiddenByDefault('check', localCompatibility({ ...item, official: false }))).toBe(false)
+    const implicit = { ...item, name: 'wegent-knowledge', version: '1.2.0' }
+    expect(localCompatibility(implicit, flags)).toBe('toolSetup')
+    expect(needsSetup(localCompatibility(implicit))).toBe(true)
+    expect(hiddenByDefault('likely', localCompatibility(implicit))).toBe(false)
+    expect(hiddenByDefault('restricted', 'localSample')).toBe(true)
+    expect(hiddenByDefault('unavailable', 'unchecked')).toBe(true)
   })
   test('switches between plugins and skills without loading unused panels', async () => {
     render(

@@ -13,10 +13,18 @@ import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnect
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { SkillInstallDialog } from './SkillInstallDialog'
-import { checkKey, localCompatibility, needsSetup, type PreviewCheck } from './skillCompatibility'
-import { installation } from './skillOrigin'
+import {
+  checkKey,
+  hiddenByDefault,
+  installationName,
+  localCompatibility,
+  needsSetup,
+  type PreviewCheck,
+} from './skillCompatibility'
+import { installation, nameConflict } from './skillOrigin'
 
 interface CatalogProps {
+  home: string
   installedPaths: ReadonlySet<string>
   localReady: boolean
   projectPath: string
@@ -51,6 +59,7 @@ export function WegentSkills(props: CatalogProps) {
 
 function Catalog({
   source,
+  home,
   installedPaths,
   localReady,
   projectPath,
@@ -63,6 +72,7 @@ function Catalog({
   const [history, setHistory] = useState([''])
   const [selected, setSelected] = useState<SkillCatalogEntry | null>(null)
   const [hideSetup, setHideSetup] = useState(false)
+  const [hideUnavailable, setHideUnavailable] = useState(true)
   const [checks, setChecks] = useState(() => new Map<string, PreviewCheck>())
   const cursor = history[history.length - 1]
   const resource = useMemo(
@@ -82,19 +92,20 @@ function Catalog({
   const rows = useMemo(
     () =>
       snapshot.data?.items.map(item => {
-        const selection = { source, item, installedPaths }
-        const previous =
-          installation(selection) || (projectPath && installation(selection, projectPath))
+        const selection = { source, item, installedPaths, home }
+        const personal = installation(selection)
+        const project = projectPath ? installation(selection, projectPath) : undefined
         const text = [item.name, item.displayName, item.description, item.author, item.namespace]
           .join(' ')
           .toLocaleLowerCase()
-        return { item, previous, text, key: checkKey(item) }
+        return { item, selection, personal, project, text, key: checkKey(item) }
       }),
-    [source, snapshot.data, installedPaths, projectPath]
+    [source, snapshot.data, installedPaths, projectPath, home]
   )
   const assessed = useMemo(
     () =>
-      rows?.map(({ item, previous, text, key }) => {
+      rows?.map(({ item, selection, personal, project, text, key }) => {
+        const previous = personal ?? project
         const check = checks.get(key)
         const installed =
           previous && previous.version === item.version && previous.updatedAt === item.updated_at
@@ -104,13 +115,29 @@ function Catalog({
           item,
           check?.status === 'downloaded' ? check.requirements : installed
         )
-        return { item, previous, text, local, access: check?.status ?? item.downloadHint } as const
+        const name = check?.status === 'downloaded' ? check.name : installationName(item)
+        const conflict =
+          nameConflict(selection, name, personal) ||
+          (projectPath && nameConflict(selection, name, project, projectPath))
+        return {
+          item,
+          previous,
+          text,
+          local,
+          name,
+          conflict,
+          access: check?.status ?? item.downloadHint,
+        } as const
       }),
-    [rows, checks]
+    [rows, checks, projectPath]
   )
   const matching =
     view === 'market' || !search ? assessed : assessed?.filter(row => row.text.includes(search))
-  const items = hideSetup ? matching?.filter(row => !needsSetup(row.local)) : matching
+  const items = matching?.filter(
+    row =>
+      !(hideUnavailable && hiddenByDefault(row.access, row.local)) &&
+      !(hideSetup && needsSetup(row.local))
+  )
   const hidden = (matching?.length ?? 0) - (items?.length ?? 0)
   const next = snapshot.data?.next
   return (
@@ -174,8 +201,16 @@ function Catalog({
           </Button>
         )}
       </form>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm text-text-secondary">
+      <div className="mb-3 flex flex-wrap items-center gap-3 text-sm text-text-secondary">
         <p>{t('sourceHint')}</p>
+        <label className="flex min-h-11 items-center gap-2 md:min-h-0">
+          <Checkbox
+            data-testid="wegent-hide-unavailable"
+            checked={hideUnavailable}
+            onCheckedChange={checked => setHideUnavailable(checked === true)}
+          />
+          {t('hideUnavailable')}
+        </label>
         <label className="flex min-h-11 items-center gap-2 md:min-h-0">
           <Checkbox
             data-testid="wegent-hide-setup"
@@ -183,8 +218,8 @@ function Catalog({
             onCheckedChange={checked => setHideSetup(checked === true)}
           />
           {t('hideSetup')}
-          {hidden > 0 && <span>{t('hiddenCount', { count: hidden })}</span>}
         </label>
+        {hidden > 0 && <span role="status">{t('hiddenCount', { count: hidden })}</span>}
       </div>
       {snapshot.status === 'error' && <p role="alert">{t('cloudFailed')}</p>}
       {busy && <p role="status">{t('loading')}</p>}
@@ -194,7 +229,7 @@ function Catalog({
             {t(hidden ? 'pageHidden' : 'noSearchResults')}
           </p>
         )}
-        {items?.map(({ item, previous, local, access }) => {
+        {items?.map(({ item, previous, local, access, conflict, name }) => {
           const changed =
             previous &&
             (previous.version !== item.version ||
@@ -227,6 +262,11 @@ function Catalog({
                 >
                   {t(access)} · {t(local)}
                 </p>
+                {conflict && (
+                  <p data-testid={`wegent-conflict-${item.id}`} className="text-sm">
+                    {t('nameConflict', { name })}
+                  </p>
+                )}
                 {previous && (
                   <p className="text-sm text-text-secondary">
                     {t(changed ? 'updateAvailable' : 'alreadyInstalled')}
@@ -271,7 +311,7 @@ function Catalog({
       {selected && (
         <SkillInstallDialog
           kind="wegent"
-          wegent={{ source, item: selected, installedPaths }}
+          wegent={{ source, item: selected, installedPaths, home }}
           projectPath={projectPath}
           onChecked={check =>
             setChecks(current => {

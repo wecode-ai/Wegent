@@ -26,6 +26,10 @@ export async function createDesktopScenario({ resultDir, executorHome, captureSc
       await wait('capability-tab-skills')
       await click('capability-tab-skills')
       await wait('skills-panel')
+      const archive = await control.command('previewLargeSkillArchive', 'body', {
+        timeoutMs: 10000,
+      })
+      assert.deepEqual(JSON.parse(archive), { name: 'docs-e2e', scripts: true })
       await click('skills-import')
       await fill('skill-source', source)
       await click('skill-install-submit')
