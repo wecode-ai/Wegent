@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-#[cfg(test)]
 use super::background_terminals::pending_terminal_cleanup;
+#[cfg(test)]
 use super::context_compaction::context_compaction_outcome;
 use super::context_compaction::wait_for_context_compaction;
 use super::stand_in_task_permissions::{InitialStandInPermissions, StandInPermissionAdmission};
