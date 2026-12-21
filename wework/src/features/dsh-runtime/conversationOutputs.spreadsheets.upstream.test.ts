@@ -112,6 +112,40 @@ describe('A boundaries', () => {
     })
   })
 
+  test.each([
+    ['inline code', '`' + link(csv) + '`'],
+    ['double-backtick inline code', '``' + link(xlsx) + '``'],
+    ['fenced code', ['```md', link(csv), '```'].join('\n')],
+    ['tilde fence with a nested info line', ['~~~', '```js', link(xlsx), '~~~'].join('\n')],
+  ])('does not promote a spreadsheet shown in %s', (_name, content) => {
+    expect(panel(content).outputs).toEqual([])
+  })
+
+  test('keeps a prose spreadsheet link next to a code example', () => {
+    const content = ['```', link(xlsx), '```', link(csv)].join('\n')
+    expect(panel(content).outputs).toEqual([file(csv)])
+  })
+
+  test('source stays a source across Windows path separators', () => {
+    const windowsSource = 'D:\\Reports\\report.csv'
+    expect(panel(link(csv) + '\n' + citation(windowsSource, 'source'))).toEqual({
+      outputs: [],
+      sources: [file(windowsSource, 'report.csv')],
+    })
+  })
+
+  test('explicit output still overrides a source across Windows path separators', () => {
+    const windowsPath = 'D:\\Reports\\report.xlsx'
+    const content = [
+      link(xlsx),
+      citation(windowsPath, 'source'),
+      citation(windowsPath, 'output'),
+    ].join('\n')
+    expect(panel(content).outputs.map(item => item.resource)).toEqual([
+      { kind: 'file', path: windowsPath },
+    ])
+  })
+
   test('explicit output takes precedence over a repeated ordinary link', () => {
     expect(panel(link(xlsx) + '\n' + citation(xlsx, 'output'))).toEqual({
       outputs: [file(xlsx, 'report.xlsx')],
