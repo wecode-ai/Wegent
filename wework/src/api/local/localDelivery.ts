@@ -60,7 +60,8 @@ function localTaskUpdate(
 type LocalRequest = <T>(
   method: string,
   params?: Record<string, unknown>,
-  deviceId?: string
+  deviceId?: string,
+  options?: import('../dsh/executorTransport').DshExecutorRequestOptions
 ) => Promise<T>
 
 export interface LocalAssignmentExecutionPayloadInput {
@@ -1018,7 +1019,12 @@ export function createLocalDeliveryApi(
   const taskProjects = new Map<string, CloudProjectId>()
   const trackProjectTaskOnce = createProjectTaskTrackingSingleFlight()
   const myWorkListeners = new Set<() => void>()
-  const notifyMyWorkChanged = () => myWorkListeners.forEach(listener => listener())
+  const batches = new WeakMap<AbortSignal, { dirty: boolean }>()
+  const notifyMyWorkChanged = (signal?: AbortSignal) => {
+    const batch = signal && batches.get(signal)
+    if (batch) batch.dirty = true
+    else myWorkListeners.forEach(listener => listener())
+  }
   let cachedProjectRecords: LocalLoopItemRecord[] | null = null
   let projectCatalogGeneration = 0
   let projectRecordsRequest: {
@@ -1051,22 +1057,30 @@ export function createLocalDeliveryApi(
     for (const record of records) taskProjects.set(record.id, projectId)
   }
 
-  async function resolveProjectId(itemId: string): Promise<CloudProjectId> {
+  async function resolveProjectId(itemId: string, signal?: AbortSignal): Promise<CloudProjectId> {
+    signal?.throwIfAborted()
     const known = taskProjects.get(itemId)
     if (known) return known
     const projectRecords = await loadProjectRecords()
+    signal?.throwIfAborted()
     const projects = projectRecords.map(localProject)
     const prefixMatches = projects.filter(project => itemId.startsWith(`${project.project_key}-`))
     if (prefixMatches.length === 1) return prefixMatches[0].id
     for (const project of projects) {
       try {
-        const record = await request<LocalLoopItemRecord>('todos.get', {
-          project_id: project.id,
-          task_id: itemId,
-        })
+        const record = await request<LocalLoopItemRecord>(
+          'todos.get',
+          {
+            project_id: project.id,
+            task_id: itemId,
+          },
+          undefined,
+          { signal }
+        )
         taskProjects.set(record.id, project.id)
         return project.id
       } catch {
+        signal?.throwIfAborted()
         // Read-only probing is safe when legacy projects reuse a project key.
       }
     }
@@ -1077,7 +1091,8 @@ export function createLocalDeliveryApi(
     projectId: CloudProjectId,
     itemId: string,
     data: Record<string, unknown> & { version: number },
-    runnerSelection?: RunnerSelection
+    runnerSelection?: RunnerSelection,
+    signal?: AbortSignal
   ) {
     let todo = localTaskUpdate(data)
     if (!data.redeliver) delete todo.notify_assignee
@@ -1113,17 +1128,33 @@ export function createLocalDeliveryApi(
       })
       if (executionPayload) todo = { ...todo, execution_payload: executionPayload }
     }
-    const record = await request<LocalLoopItemRecord>('todos.update', {
-      project_id: projectId,
-      task_id: itemId,
-      todo,
-    })
+    const record = await request<LocalLoopItemRecord>(
+      'todos.update',
+      {
+        project_id: projectId,
+        task_id: itemId,
+        todo,
+      },
+      undefined,
+      { signal }
+    )
     taskProjects.set(record.id, projectId)
-    notifyMyWorkChanged()
+    notifyMyWorkChanged(signal)
     return localTask(record)
   }
 
   const api = {
+    async batchMyWorkChanges<T>(signal: AbortSignal, run: () => Promise<T>) {
+      if (batches.has(signal)) return run()
+      const batch = { dirty: false }
+      batches.set(signal, batch)
+      try {
+        return await run()
+      } finally {
+        batches.delete(signal)
+        if (batch.dirty) notifyMyWorkChanged()
+      }
+    },
     subscribeMyWorkChanges(listener: () => void) {
       myWorkListeners.add(listener)
       return () => {
@@ -1167,8 +1198,13 @@ export function createLocalDeliveryApi(
           .map(localProject),
       }
     },
-    async getCloudProject(projectId: CloudProjectId) {
-      const project = await request<LocalLoopItemRecord>('projects.get', { project_id: projectId })
+    async getCloudProject(projectId: CloudProjectId, signal?: AbortSignal) {
+      const project = await request<LocalLoopItemRecord>(
+        'projects.get',
+        { project_id: projectId },
+        undefined,
+        { signal }
+      )
       if (project.metadata.project_store === 'backend') {
         throw new Error('Project was not found')
       }
@@ -1378,12 +1414,17 @@ export function createLocalDeliveryApi(
         })),
       }
     },
-    async getLoopItem(itemId: string, knownProjectId?: CloudProjectId) {
-      const projectId = knownProjectId ?? (await resolveProjectId(itemId))
-      const record = await request<LocalLoopItemRecord>('todos.get', {
-        project_id: projectId,
-        task_id: itemId,
-      })
+    async getLoopItem(itemId: string, knownProjectId?: CloudProjectId, signal?: AbortSignal) {
+      const projectId = knownProjectId ?? (await resolveProjectId(itemId, signal))
+      const record = await request<LocalLoopItemRecord>(
+        'todos.get',
+        {
+          project_id: projectId,
+          task_id: itemId,
+        },
+        undefined,
+        { signal }
+      )
       taskProjects.set(record.id, projectId)
       return localTask(record)
     },
@@ -1422,12 +1463,14 @@ export function createLocalDeliveryApi(
         local_project_id?: number | null
         local_project_name?: string | null
         automation_rule_id?: string | null
+        assignment_pending?: boolean
         assignee_user_id?: number | null
         assignee_group_id?: string | null
         assignee_agent_id?: string | null
         notify_assignee?: boolean
         personal_task?: boolean
-      }
+      },
+      signal?: AbortSignal
     ) {
       const localProjectLabel =
         data.local_project_id && data.local_project_name
@@ -1438,37 +1481,47 @@ export function createLocalDeliveryApi(
               }),
             ]
           : []
-      const record = await request<LocalLoopItemRecord>('todos.create', {
-        project_id: projectId,
-        todo: {
-          request_id: data.request_id,
-          milestone_id: data.milestone_id,
-          title: data.title,
-          ...(data.personal_task !== undefined ? { personal_task: data.personal_task } : {}),
-          description: data.description ?? '',
-          status: data.status ?? 'inbox',
-          priority: data.priority ?? 'none',
-          ...(data.start_at !== undefined ? { start_at: data.start_at } : {}),
-          ...(data.due_at !== undefined ? { due_at: data.due_at } : {}),
-          parent_id: data.parent_id ?? null,
-          tags: [...(data.tags ?? []), ...localProjectLabel],
-          ...(data.assignee_user_id !== undefined
-            ? { assignee_user_id: data.assignee_user_id }
-            : {}),
-          ...(data.assignee_group_id !== undefined
-            ? { assignee_group_id: data.assignee_group_id }
-            : {}),
-          ...(data.assignee_agent_id !== undefined
-            ? { assignee_agent_id: data.assignee_agent_id }
-            : {}),
+      const record = await request<LocalLoopItemRecord>(
+        'todos.create',
+        {
+          project_id: projectId,
+          todo: {
+            request_id: data.request_id,
+            milestone_id: data.milestone_id,
+            title: data.title,
+            ...(data.personal_task !== undefined ? { personal_task: data.personal_task } : {}),
+            ...(data.assignment_pending ? { assignment_pending: true } : {}),
+            description: data.description ?? '',
+            status: data.status ?? 'inbox',
+            priority: data.priority ?? 'none',
+            ...(data.start_at !== undefined ? { start_at: data.start_at } : {}),
+            ...(data.due_at !== undefined ? { due_at: data.due_at } : {}),
+            parent_id: data.parent_id ?? null,
+            tags: [...(data.tags ?? []), ...localProjectLabel],
+            ...(data.assignee_user_id !== undefined
+              ? { assignee_user_id: data.assignee_user_id }
+              : {}),
+            ...(data.assignee_group_id !== undefined
+              ? { assignee_group_id: data.assignee_group_id }
+              : {}),
+            ...(data.assignee_agent_id !== undefined
+              ? { assignee_agent_id: data.assignee_agent_id }
+              : {}),
+          },
         },
-      })
+        undefined,
+        { signal }
+      )
       taskProjects.set(record.id, projectId)
-      notifyMyWorkChanged()
+      notifyMyWorkChanged(signal)
       return localTask(record)
     },
-    async updateLoopItem(itemId: string, data: Record<string, unknown> & { version: number }) {
-      return updateTask(await resolveProjectId(itemId), itemId, data)
+    async updateLoopItem(
+      itemId: string,
+      data: Record<string, unknown> & { version: number },
+      signal?: AbortSignal
+    ) {
+      return updateTask(await resolveProjectId(itemId, signal), itemId, data, undefined, signal)
     },
     async assignLoopItem(
       projectId: CloudProjectId,

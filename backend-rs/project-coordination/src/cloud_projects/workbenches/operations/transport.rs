@@ -166,17 +166,27 @@ impl Gateway {
     }
 }
 
+fn inference_endpoint() -> Result<(String, String), FastApiError> {
+    let endpoint = std::env::var("WEGENT_WORKBENCH_MODEL_ORIGIN").map_err(|_| offline())?;
+    let model = std::env::var("WEGENT_WORKBENCH_MODEL").map_err(|_| offline())?;
+    if model.trim().is_empty() {
+        return Err(offline());
+    }
+    Ok((origin(&endpoint, true)?, model))
+}
+
+pub(in super::super) fn inference_configured() -> bool {
+    inference_endpoint().is_ok()
+}
+
 pub(super) async fn local_inference(params: &Value) -> ResultValue {
+    let (endpoint, model) = inference_endpoint()?;
     let gateway = Gateway {
-        origin: origin(
-            &std::env::var("WEGENT_WORKBENCH_MODEL_ORIGIN").map_err(|_| offline())?,
-            true,
-        )?,
+        origin: endpoint,
         auth: std::env::var("WEGENT_WORKBENCH_MODEL_KEY")
             .ok()
             .map(|key| format!("Bearer {key}")),
     };
-    let model = std::env::var("WEGENT_WORKBENCH_MODEL").map_err(|_| offline())?;
     let instruction = field(params, "instruction", 16384)?;
     let input = params["input"].as_object().ok_or_else(invalid)?;
     let payload = json!({

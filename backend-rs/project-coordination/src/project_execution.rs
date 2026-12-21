@@ -136,39 +136,11 @@ impl Execution {
         note: &str,
         now: NaiveDateTime,
     ) -> MysqlResult<bool> {
-        use crate::loop_item_executions::REVOCATION_NOTE_PREFIX;
-
-        let note: String = note.chars().take(500).collect();
-        let updated = if self.can_cancel_without_runtime() {
-            tx.execute(
-                "UPDATE loop_item_executions SET status='cancelled', completed_at=?,
-                 lease_expires_at='1970-01-01 00:00:01', observed_state='cancelled',
-                 observed_at=?, sync_state='in_sync', termination_reason='cancelled_before_start',
-                 error_message='', execution_note=?, version=version+1, updated_at=UTC_TIMESTAMP(6)
-                 WHERE id=? AND status=? AND version=?",
-                (now, now, note, self.id, self.status.as_str(), self.version),
-            )
-            .await?
-        } else if matches!(self.status.as_str(), "claimed" | "running") {
-            tx.execute(
-                "UPDATE loop_item_executions SET status='cancel_requested', cancel_requested_at=?,
-                 sync_state='pending', execution_note=?, version=version+1, updated_at=UTC_TIMESTAMP(6)
-                 WHERE id=? AND status=? AND version=?",
-                (now, note, self.id, self.status.as_str(), self.version),
-            ).await?
-        } else if self.status == "cancel_requested"
-            && note.starts_with(REVOCATION_NOTE_PREFIX)
-            && !self.execution_note.starts_with(REVOCATION_NOTE_PREFIX)
-        {
-            tx.execute(
-                "UPDATE loop_item_executions SET execution_note=?, version=version+1, updated_at=UTC_TIMESTAMP(6)
-                 WHERE id=? AND status='cancel_requested' AND version=?",
-                (note, self.id, self.version),
-            ).await?
-        } else {
+        let revoking = note.starts_with(crate::loop_item_executions::REVOCATION_NOTE_PREFIX);
+        let Some(action) = Cancellation::for_execution(self, revoking) else {
             return Ok(false);
         };
-        Ok(updated.rows_affected == 1)
+        Ok(action.apply(tx, &[self], note, now).await? == 1)
     }
 
     pub fn can_cancel_without_runtime(&self) -> bool {
@@ -182,6 +154,97 @@ impl Execution {
             _ => false,
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Cancellation {
+    BeforeStart,
+    RequestStop,
+    RevokeStop,
+}
+
+impl Cancellation {
+    fn for_execution(row: &Execution, revoking: bool) -> Option<Self> {
+        if row.can_cancel_without_runtime() {
+            return Some(Self::BeforeStart);
+        }
+        match row.status.as_str() {
+            "claimed" | "running" => Some(Self::RequestStop),
+            "cancel_requested"
+                if revoking
+                    && !row
+                        .execution_note
+                        .starts_with(crate::loop_item_executions::REVOCATION_NOTE_PREFIX) =>
+            {
+                Some(Self::RevokeStop)
+            }
+            _ => None,
+        }
+    }
+
+    async fn apply(
+        self,
+        tx: &mut impl MysqlTransaction,
+        rows: &[&Execution],
+        note: &str,
+        now: NaiveDateTime,
+    ) -> MysqlResult<u64> {
+        use crate::sql_support::StatementArg::{DateTime, Int, Str};
+
+        let (changes, mut args) = match self {
+            Self::BeforeStart => (
+                "status='cancelled', completed_at=?, lease_expires_at='1970-01-01 00:00:01',
+                 observed_state='cancelled', observed_at=?, sync_state='in_sync',
+                 termination_reason='cancelled_before_start', error_message='',",
+                vec![DateTime(now), DateTime(now)],
+            ),
+            Self::RequestStop => (
+                "status='cancel_requested', cancel_requested_at=?, sync_state='pending',",
+                vec![DateTime(now)],
+            ),
+            Self::RevokeStop => ("", vec![]),
+        };
+        args.push(Str(note.chars().take(500).collect()));
+        // A tuple IN, or a dense batch without an index hint, lets MySQL scan
+        // and lock other projects' rows. Keep guarded point lookups on the PK.
+        let guard = vec!["(id=? AND status=? AND version=?)"; rows.len()].join(" OR ");
+        for row in rows {
+            args.extend([Int(row.id), Str(row.status.clone()), Int(row.version)]);
+        }
+        let sql = format!(
+            "UPDATE loop_item_executions FORCE INDEX (PRIMARY)
+             SET {changes} execution_note=?, version=version+1,
+             updated_at=UTC_TIMESTAMP(6) WHERE {guard}"
+        );
+        Ok(tx.execute(sql, args).await?.rows_affected)
+    }
+}
+
+/// The caller has locked all candidate executions under their Issue lock.
+/// Group identical transitions without changing the original stop timestamp.
+pub async fn cancel_locked_executions<'a>(
+    tx: &mut impl MysqlTransaction,
+    rows: impl Iterator<Item = &'a Execution>,
+    note: &str,
+    now: NaiveDateTime,
+) -> MysqlResult<()> {
+    let revoking = note.starts_with(crate::loop_item_executions::REVOCATION_NOTE_PREFIX);
+    let mut batches = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for row in rows {
+        if let Some(action) = Cancellation::for_execution(row, revoking) {
+            batches.entry(action).or_default().push(row);
+        }
+    }
+    for (action, rows) in batches {
+        for batch in rows.chunks(256) {
+            if action.apply(tx, batch, note, now).await? != batch.len() as u64 {
+                return Err(brz_mysql::MysqlError::InvalidQuery {
+                    reason: "Locked execution changed during cancellation".into(),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The root route and each collaboration member's persisted runner policy.

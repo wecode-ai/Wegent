@@ -202,7 +202,18 @@ classify_path() {
       changed[platform_e2e]=true
       changed[wework_e2e]=true
       ;;
+    shared/data/collaboration-templates.en.json)
+      changed[executor]=true
+      changed[frontend]=true
+      changed[wework]=true
+      changed[platform_e2e]=true
+      changed[wework_e2e]=true
+      ;;
     shared/*)
+      if [[ "$path" == shared/data/collaboration-templates.json ]]; then
+        changed[executor]=true
+        changed[wework_e2e]=true
+      fi
       if [[ "$path" == shared/assets/codex-models/* ]]; then
         changed[backend_rs]=true
         changed[wework_e2e]=true

@@ -1,5 +1,6 @@
 //! A context-bound surface for inspecting identities and proposing reviewed changes.
 use super::*;
+use crate::task_runtime::memory_policy::PersonalReviewGrant;
 use crate::task_runtime::personal_stand_in::{
     connection_excludes_resource, is_primary_dingtalk, matches_delegation_account,
     requires_dingtalk_delegation, stand_in_connection,
@@ -177,16 +178,23 @@ pub(crate) fn stand_in_turn_versions(
     Some((ghost.to_owned(), memory))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(super) enum ScheduledRead {
     Connections,
     History,
+    PersonalReview(Arc<super::review_signal::ReviewAccess>),
 }
 
 impl ScheduledRead {
     fn from_origin(origin: &Value) -> Option<Self> {
         if origin["type"] != "stand_in_schedule" {
             return None;
+        }
+        if PersonalReviewGrant::requested(origin) {
+            let grant = PersonalReviewGrant::from_origin(origin)?;
+            return Some(Self::PersonalReview(Arc::new(
+                super::review_signal::ReviewAccess::new(grant.project_id.is_some(), grant.route),
+            )));
         }
         match (
             origin["scheduledSourceRead"] == true,
@@ -214,6 +222,64 @@ pub(crate) struct StandInMcpIdentity {
     pub readonly_worker: bool,
 }
 
+impl StandInMcpIdentity {
+    pub(crate) const PERSONAL_REVIEW_TASK_LIMIT: usize = 12;
+}
+
+#[cfg(test)]
+#[test]
+fn rolling_review_has_only_bounded_history_and_shares_its_budget_across_handles() {
+    let origin = json!({"type":"stand_in_schedule","userId":7,"deviceId":"mac",
+        "standInId":"recap","scheduledHistoryRead":true,"scheduledHistoryWindowHours":6});
+    let request: ExecutionRequest = serde_json::from_value(json!({"origin":origin})).unwrap();
+    let context = SpaceMcpRequestContext {
+        stand_in: stand_in_identity(&request),
+        stand_in_scheduled_read: ScheduledRead::from_origin(&origin),
+        ..Default::default()
+    };
+    let names: Vec<_> = tools(&context)
+        .into_iter()
+        .map(|tool| tool["name"].clone())
+        .collect();
+    assert_eq!(names, vec![json!("list_tasks"), json!("read_task")]);
+    let mut approved = origin;
+    approved["reviewProjectId"] = json!("42");
+    approved["scheduledHistoryWindowHours"] = json!(24);
+    approved["reviewProfile"] = json!("wework");
+    approved["reviewLocale"] = json!("en");
+    approved["reviewAutomationId"] = json!("team-recap");
+    let bound = SpaceMcpRequestContext {
+        stand_in_scheduled_read: ScheduledRead::from_origin(&approved),
+        ..context
+    };
+    let names: Vec<_> = tools(&bound)
+        .into_iter()
+        .map(|tool| tool["name"].clone())
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            json!("list_tasks"),
+            json!("read_task"),
+            json!("submit_review_conclusion")
+        ]
+    );
+    for (key, value) in [
+        ("reviewProfile", json!("free-form")),
+        ("reviewLocale", json!("unknown")),
+        ("reviewAutomationId", json!("not/a/rule")),
+        ("reviewProjectId", json!("")),
+        ("scheduledHistoryWindowHours", json!(25)),
+        ("memoryReview", json!(true)),
+    ] {
+        let mut invalid = approved.clone();
+        invalid[key] = value;
+        assert!(ScheduledRead::from_origin(&invalid).is_none());
+        let request = serde_json::from_value(json!({"origin":invalid})).unwrap();
+        assert!(stand_in_identity(&request).is_none());
+    }
+}
+
 pub(crate) fn stand_in_identity(request: &ExecutionRequest) -> Option<StandInMcpIdentity> {
     let origin = request.extra.get("origin")?;
     if origin["type"] == "issue_dispatch"
@@ -224,8 +290,8 @@ pub(crate) fn stand_in_identity(request: &ExecutionRequest) -> Option<StandInMcp
     let scheduled_read = ScheduledRead::from_origin(origin);
     if origin["type"] == "stand_in_schedule"
         && scheduled_read.is_none()
-        && origin["weeklyReview"] != true
-        && origin["memoryReview"] != true
+        && (PersonalReviewGrant::requested(origin)
+            || (origin["weeklyReview"] != true && origin["memoryReview"] != true))
     {
         return None;
     }
@@ -419,6 +485,9 @@ fn profile_settings_schema() -> Value {
 }
 
 pub(super) fn tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
+    if let Some(ScheduledRead::PersonalReview(access)) = &context.stand_in_scheduled_read {
+        return access.tools();
+    }
     let mut tools = scoped_tools(context);
     if context.stand_in_model_catalog {
         tools.push(super::stand_in_tasks::model_catalog_tool());
@@ -452,12 +521,18 @@ fn scoped_tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
         .as_ref()
         .is_some_and(|identity| identity.readonly_worker)
     {
-        let mut tools = if context.stand_in_scheduled_read == Some(ScheduledRead::Connections) {
+        let mut tools = if matches!(
+            &context.stand_in_scheduled_read,
+            Some(ScheduledRead::Connections)
+        ) {
             Vec::new()
         } else {
             super::stand_in_tasks::read_tools()
         };
-        if context.stand_in_scheduled_read == Some(ScheduledRead::History) {
+        if matches!(
+            &context.stand_in_scheduled_read,
+            Some(ScheduledRead::History)
+        ) {
             return tools;
         }
         if context.stand_in_task_derivation {
@@ -614,6 +689,20 @@ pub(super) async fn call(
     let Some(identity) = &context.stand_in else {
         return text_result("Missing stand-in identity".into(), true);
     };
+    if let Some(ScheduledRead::PersonalReview(access)) = &context.stand_in_scheduled_read {
+        return match access
+            .call(
+                identity,
+                name,
+                arguments,
+                context.stand_in_caller_command.clone(),
+            )
+            .await
+        {
+            Ok(value) => text_result(value.to_string(), false),
+            Err(error) => text_result(error, true),
+        };
+    }
     if tools(context).iter().any(|tool| tool["name"] == name)
         && (name != "list_memory_forgetting_rules" || identity.memory_review)
         && (matches!(name, "list_models" | "activate_prepared_role_task")

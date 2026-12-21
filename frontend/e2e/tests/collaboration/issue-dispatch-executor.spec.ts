@@ -370,7 +370,7 @@ test.describe('Collaboration group Executor coordination', () => {
     const me = await apiRequest<{ id: number }>(request, model.token, '/api/users/me')
     const agent = await createProjectAgent(page, 'Release reviewer')
     const group = await createCollaborationGroup(page, fixture.projectId, 'Release group', {
-      agentIds: [String(agent.wegentTeamId)],
+      agents: [agent],
       humanId: String(me.id),
       leader: { id: String(me.id), type: 'human' },
     })
@@ -624,9 +624,9 @@ test.describe('Collaboration group Executor coordination', () => {
     const reviewer = await createProjectAgent(page, `Coordinate Reviewer ${suffix}`)
     const groupName = `Coordinate Group ${suffix}`
     const groupId = await createCollaborationGroup(page, fixture.projectId, groupName, {
-      agentIds: [leader, collector, reviewer].map(agent => String(agent.wegentTeamId)),
+      agents: [leader, collector, reviewer],
       humanId: '',
-      leader: { id: String(leader.wegentTeamId), type: 'agent' },
+      leader: { id: leader.id, type: 'agent' },
     })
 
     const clearManagerScenario = await configureIssueDispatchModelScenario(request, issueTitle, [

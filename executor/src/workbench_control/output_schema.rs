@@ -287,7 +287,9 @@ pub(super) fn capability(name: &str) -> Value {
         "get_runtime_settings" => settings(),
         "get_runtime_capacity" => capacity(),
         "list_models" => model_catalog(),
-        _ => unreachable!("Missing public output contract for {name}"),
+        _ => super::catalog::assistants::output(name)
+            .or_else(|| super::catalog::assistant_calendar::output(name))
+            .unwrap_or_else(|| unreachable!("Missing public output contract for {name}")),
     }
 }
 

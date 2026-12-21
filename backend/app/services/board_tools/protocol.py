@@ -72,12 +72,26 @@ def counts(results: list[dict[str, Any]]) -> dict[str, int]:
     }
 
 
-def error_result(entry: dict[str, Any], error: Exception) -> dict[str, Any]:
+def error_result(
+    entry: dict[str, Any], error: Exception, *, preview: bool = False
+) -> dict[str, Any]:
     detail = error.detail if isinstance(error, HTTPException) else {}
     code = detail.get("code") if isinstance(detail, dict) else None
+    options: dict[str, Any] = {}
     if isinstance(error, HTTPException) and error.status_code in (403, 404):
         code = "not_found"
         message = "Target is unavailable"
+    elif code in ("automation_selection_required", "automation_selection_stale"):
+        message = detail["message"]
+        if preview and "candidates" in detail:
+            # A stored failure is replayable even after project access is revoked.
+            # Only return choices on a fresh permission-checked preview.
+            options["candidates"] = detail["candidates"]
+        elif not preview:
+            message = (
+                "Preview this entry without item.automation_rule_id to check matching "
+                "rules. Resubmit only failed entries with a new operation_key."
+            )
     elif isinstance(error, HTTPException) and error.status_code == 409:
         code = code or "version_conflict"
         message = "Target changed; read it again before submitting"
@@ -98,5 +112,6 @@ def error_result(entry: dict[str, Any], error: Exception) -> dict[str, Any]:
             "code": code or "invalid_operation",
             "message": message,
             "retryable": False,
+            **options,
         },
     }

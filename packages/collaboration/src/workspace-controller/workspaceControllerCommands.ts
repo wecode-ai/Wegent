@@ -574,7 +574,11 @@ export function createCollaborationWorkspaceControllerCommands(
       } catch (error) {
         if (!isCurrent()) return null
         const status = error && typeof error === 'object' && 'status' in error ? error.status : null
-        dispatch({ type: 'issue-load-failed', issueId, unavailable: status === 403 || status === 404 })
+        dispatch({
+          type: 'issue-load-failed',
+          issueId,
+          unavailable: status === 403 || status === 404,
+        })
         return null
       }
 
@@ -762,6 +766,13 @@ export function createCollaborationWorkspaceControllerCommands(
       markProjectMutated(project.id)
       catalogProjects = catalogProjects.map(item => (item.id === project.id ? project : item))
       dispatch({ type: 'replace-project', project })
+    },
+    mergeIssues: issues => {
+      if (!ownerIsCurrent() || !issues.length) return
+      const projectId = issues[0].cloud_project_id
+      if (!issues.every(issue => issue.cloud_project_id === projectId)) return
+      markProjectMutated(projectId)
+      dispatch({ type: 'merge-issues', projectId, issues })
     },
     appendIssue: issue => {
       if (!ownerIsCurrent()) return

@@ -14,6 +14,7 @@ export type AutomationEventType =
   | "task.tag_added"
   | "task.status_changed"
   | "change_request.checks_failed"
+  | "change_request.checks_completed"
   | "change_request.merge_conflict"
   | "change_request.review_submitted"
   | "change_request.comment_created"

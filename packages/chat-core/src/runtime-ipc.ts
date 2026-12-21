@@ -1,4 +1,4 @@
-import { createSocketClient, type AuthenticatedSocketClient } from "./socket";
+import { createSocketClient, type AuthenticatedSocketClient, type SocketAccount } from "./socket";
 import { readRuntimeTranscript } from "./runtime-transcript-transport";
 
 export interface RuntimeEvent {
@@ -25,6 +25,7 @@ export interface RuntimeIpcClientOptions {
   socketBaseUrl: string | (() => string | Promise<string>);
   socketPath: string;
   getToken: () => string | null;
+  account?: SocketAccount;
   clientOrigin?: "web" | "wework";
 }
 
@@ -63,6 +64,7 @@ export function createCloudRuntimeIpcClient(
     path: options.socketPath,
     namespace: WEWORK_RUNTIME_NAMESPACE,
     getToken: options.getToken,
+    account: options.account,
     auth: { client_origin: options.clientOrigin ?? "wework" },
     logger: console,
   });
@@ -95,6 +97,7 @@ export function createCloudRuntimeIpcClient(
     async subscribe(
       handler: (event: RuntimeEvent) => void,
     ): Promise<() => void> {
+      options.account?.signal.throwIfAborted();
       const runtimeHandler = (event: RuntimeEvent) => {
         handler(event);
       };
@@ -114,6 +117,7 @@ export function createCloudRuntimeIpcClient(
       };
       try {
         await client.connect();
+        options.account?.signal.throwIfAborted();
         return cleanup;
       } catch (error) {
         cleanup();

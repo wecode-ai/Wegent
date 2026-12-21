@@ -3,21 +3,16 @@ import {
   gateRuntimeRequest,
   gateRuntimeResponse,
 } from '@/e2e/runtime-transport-gates'
-import { createCloudRuntimeIpcClient as createSharedCloudRuntimeIpcClient } from '@wegent/chat-core'
+import {
+  createCloudRuntimeIpcClient as createSharedCloudRuntimeIpcClient,
+  type RuntimeIpcClientOptions,
+} from '@wegent/chat-core'
 
 export { RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS } from '@wegent/chat-core'
 export type { CloudRuntimeIpcClient } from '@wegent/chat-core'
 
-export function createCloudRuntimeIpcClient(options: {
-  socketBaseUrl: string
-  socketPath: string
-  token: string
-}) {
-  const client = createSharedCloudRuntimeIpcClient({
-    socketBaseUrl: options.socketBaseUrl,
-    socketPath: options.socketPath,
-    getToken: () => options.token,
-  })
+export function createCloudRuntimeIpcClient(options: RuntimeIpcClientOptions) {
+  const client = createSharedCloudRuntimeIpcClient(options)
   if (import.meta.env.MODE !== 'e2e' && import.meta.env.VITE_WEWORK_E2E !== 'true') return client
   return {
     ...client,

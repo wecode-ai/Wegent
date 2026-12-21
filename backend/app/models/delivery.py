@@ -263,6 +263,12 @@ class LoopItemActiveAssignment(LoopNode):
     __mapper_args__ = {"polymorphic_identity": "assignment_index"}
 
 
+class LoopItemChangeRequestIndex(LoopNode):
+    """Exact project PR lookup. The parent is the authoritative task binding."""
+
+    __mapper_args__ = {"polymorphic_identity": "change_request_index"}
+
+
 class StandInIssueInbox(LoopNode):
     """Recipient-owned sequence for durable Issue wakeups, not human reminders."""
 
