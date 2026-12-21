@@ -252,7 +252,7 @@ export function LiveProcessingPreview({
     <div className="ml-2 min-w-0 border-l border-border pl-3" data-testid="processing-live-preview">
       <div
         ref={scrollRef}
-        className="scrollbar-soft flex min-w-0 flex-col"
+        className="scrollbar-soft min-w-0"
         data-testid="processing-live-preview-scroll"
         style={{
           maxHeight: hasExpandedDetail ? 'none' : '7rem',
