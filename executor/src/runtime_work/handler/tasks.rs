@@ -4097,6 +4097,9 @@ impl RuntimeWorkRpcHandler {
             .as_ref()
             .is_none_or(|link| link.runtime.eq_ignore_ascii_case("codex"));
         let had_active_local_execution = self.is_active_local_task(&local_task_id);
+        // Snapshot before any stop signal: a settling turn clears its active items.
+        let stopped_turn_had_running_command =
+            is_codex && self.active_turn_has_running_command(&local_task_id);
         self.resolve_pending_request_user_input_for_stop(&local_task_id);
         let removed_queued = self.remove_queued_turn(&local_task_id).await?;
         if removed_queued && require_stopped {
@@ -4183,7 +4186,16 @@ impl RuntimeWorkRpcHandler {
             }
         };
         let (local_stopped, provider_stopped) = tokio::join!(local_stop, provider_stop);
-        let cleanup_pending = !local_stopped || !provider_stopped;
+        // `turn/interrupt` leaves a command running past its yield window alive
+        // as a background terminal; a stop must end the work it started.
+        let terminals_stopped = match (stopped_turn_had_running_command, thread_id.as_deref()) {
+            (true, Some(thread_id)) => {
+                self.stop_cancelled_turn_terminals(thread_id, stop_timeout)
+                    .await
+            }
+            _ => true,
+        };
+        let cleanup_pending = !local_stopped || !provider_stopped || !terminals_stopped;
 
         Ok(match self.local_task_link(&local_task_id).or(link) {
             Some(link) => {

@@ -54,6 +54,49 @@ impl RuntimeWorkRpcHandler {
         drop(active_items);
     }
 
+    /// Whether the task's active Codex turn still owns a running command.
+    ///
+    /// Codex keeps a command that outlives its yield window (a background
+    /// terminal) alive across `turn/interrupt`, so a stop must clean it too.
+    pub(super) fn active_turn_has_running_command(&self, task_id: &str) -> bool {
+        let Ok(active_items) = self.active_codex_transcript_items.lock() else {
+            return false;
+        };
+        active_items.get(task_id).is_some_and(|turn| {
+            turn.items.values().any(|item| {
+                item_type(item) == "commandexecution"
+                    && item.get("status").and_then(Value::as_str) == Some("inProgress")
+            })
+        })
+    }
+
+    /// Stops the background terminals a cancelled turn left running.
+    /// Returns false when Codex did not confirm the cleanup in time.
+    pub(super) async fn stop_cancelled_turn_terminals(
+        &self,
+        thread_id: &str,
+        stop_timeout: Duration,
+    ) -> bool {
+        let result = tokio::time::timeout(
+            stop_timeout,
+            self.call_codex_thread_method(
+                "thread/backgroundTerminals/clean",
+                json!({"threadId": thread_id}),
+            ),
+        )
+        .await;
+        let error = match result {
+            Ok(Ok(_)) => return true,
+            Ok(Err(error)) => error,
+            Err(_) => "timed out".to_owned(),
+        };
+        log_executor_event(
+            "runtime work cancelled turn background terminal cleanup failed",
+            &[("thread_id", thread_id.to_owned()), ("error", error)],
+        );
+        false
+    }
+
     pub(super) async fn clean_background_terminals(
         &self,
         payload: Value,
