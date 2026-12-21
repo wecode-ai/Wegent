@@ -17,13 +17,7 @@ fn running_turn(label: &str, command_status: &str) -> (RuntimeWorkRpcHandler, Pa
     link.thread_id = Some("thread-1".into());
     handler.upsert_local_task(link);
     install_native_history(&mut handler, &root, vec![], None);
-    let (cancel_tx, cancel_rx) = oneshot::channel();
-    let (stopped_tx, stopped_rx) = oneshot::channel();
-    handler.start_local_task_execution("task-1".to_owned(), cancel_tx, stopped_rx);
-    tokio::spawn(async move {
-        let _ = cancel_rx.await;
-        let _ = stopped_tx.send(());
-    });
+    start_execution(&handler);
     handler.begin_active_codex_transcript("task-1", "thread-1", "turn-1");
     handler.record_active_codex_transcript_item(
         "task-1",
@@ -35,6 +29,17 @@ fn running_turn(label: &str, command_status: &str) -> (RuntimeWorkRpcHandler, Pa
         }}}),
     );
     (handler, root)
+}
+
+/// A local turn execution whose worker acknowledges the stop.
+fn start_execution(handler: &RuntimeWorkRpcHandler) {
+    let (cancel_tx, cancel_rx) = oneshot::channel();
+    let (stopped_tx, stopped_rx) = oneshot::channel();
+    handler.start_local_task_execution("task-1".to_owned(), cancel_tx, stopped_rx);
+    tokio::spawn(async move {
+        let _ = cancel_rx.await;
+        let _ = stopped_tx.send(());
+    });
 }
 
 async fn cancel(handler: &RuntimeWorkRpcHandler) -> Value {
@@ -122,6 +127,37 @@ async fn failed_terminal_cleanup_reports_the_stop_as_pending() {
     assert_eq!(clean_requests(&handler, root).await.len(), 1);
 }
 
+#[tokio::test]
+async fn failed_terminal_cleanup_is_retried_by_the_next_stop() {
+    let (handler, root) = running_turn("cancel-terminal-clean-retry", "inProgress");
+
+    // The first cleanup fails: the obligation must outlive the settled turn.
+    let first = cancel(&handler).await;
+    assert_eq!(first["cleanupPending"], true);
+    // The real worker clears the turn's active items when it settles.
+    handler.clear_active_codex_transcript("task-1");
+    assert!(!handler.active_turn_has_running_command("task-1"));
+    assert_eq!(
+        handler.local_task_link("task-1").unwrap().runtime_handle["pendingTerminalCleanupThreadId"],
+        "thread-1"
+    );
+
+    // Stopping the next turn retries it even though that turn runs no command.
+    fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
+    start_execution(&handler);
+    let second = cancel(&handler).await;
+    assert_eq!(second["cleanupPending"], false);
+    assert!(handler.local_task_link("task-1").unwrap().runtime_handle
+        ["pendingTerminalCleanupThreadId"]
+        .is_null());
+
+    // Once cleaned, a later stop without a running command leaves terminals alone.
+    start_execution(&handler);
+    let third = cancel(&handler).await;
+    assert_eq!(third["cleanupPending"], false);
+    assert_eq!(clean_requests(&handler, root).await.len(), 2);
+}
+
 /// Mock of the reported Windows scenario: a real PowerShell loop writes ten
 /// numbered files (scaled from 10 s to 1 s apart) as a Codex background
 /// terminal, and the fake app-server kills it only on an explicit cleanup.
@@ -150,7 +186,8 @@ mod powershell_loop {
                    [IO.File]::WriteAllText($p, (Get-Date -Format o)); Write-Output $p; \
                    if ($_ -lt {FILES}) {{ Start-Sleep -Milliseconds {INTERVAL_MS} }} }}; \
                  Write-Output 'Created and verified {FILES}'",
-                dir.display()
+                // A single-quoted PowerShell literal escapes `'` by doubling it.
+                dir.display().to_string().replace('\'', "''")
             );
             let child = Command::new("powershell.exe")
                 .args(["-NoProfile", "-NonInteractive", "-Command", &script])

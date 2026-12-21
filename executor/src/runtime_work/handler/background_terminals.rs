@@ -97,6 +97,29 @@ impl RuntimeWorkRpcHandler {
         false
     }
 
+    /// Remembers a failed cleanup so the next stop retries it instead of
+    /// reporting a thread whose terminals may still run as stopped.
+    pub(super) fn record_pending_terminal_cleanup(
+        &self,
+        task_id: &str,
+        thread_id: &str,
+        pending: bool,
+    ) {
+        let Some(link) = self.local_task_link(task_id) else {
+            return;
+        };
+        if pending_terminal_cleanup(&link, thread_id) == pending {
+            return;
+        }
+        self.store.update_task_without_snapshot(task_id, |link| {
+            if pending {
+                link.runtime_handle[PENDING_TERMINAL_CLEANUP] = json!(thread_id);
+            } else if let Some(handle) = link.runtime_handle.as_object_mut() {
+                handle.remove(PENDING_TERMINAL_CLEANUP);
+            }
+        });
+    }
+
     pub(super) async fn clean_background_terminals(
         &self,
         payload: Value,
@@ -118,6 +141,12 @@ impl RuntimeWorkRpcHandler {
         .map_err(|error| AppIpcError::new("background_terminals_clean_failed", error))?;
         Ok(task_action_success(&link))
     }
+}
+
+const PENDING_TERMINAL_CLEANUP: &str = "pendingTerminalCleanupThreadId";
+
+pub(super) fn pending_terminal_cleanup(link: &RuntimeTaskLink, thread_id: &str) -> bool {
+    link.runtime_handle[PENDING_TERMINAL_CLEANUP].as_str() == Some(thread_id)
 }
 
 fn append_command_output(value: &mut Value, field: &str, delta: &str) {
