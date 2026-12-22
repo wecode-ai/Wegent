@@ -285,6 +285,29 @@ describe('RuntimeApi file protocols', () => {
       expect.any(Number),
       expect.any(Object)
     )
+    const controller = new AbortController()
+    request.mockResolvedValueOnce({ success: true, stdout: chunk() })
+    await api.readWorkspaceFileChunk(
+      'app-record-11',
+      '/project/image.png',
+      0,
+      '/project',
+      'task-1',
+      controller.signal
+    )
+    expect(request).toHaveBeenLastCalledWith(
+      'runtime.workspace.read',
+      {
+        root: '/project',
+        path: '/project',
+        taskId: 'task-1',
+        commandKey: 'workspace_read_file_chunk',
+        args: ['image.png', '0'],
+      },
+      'app-record-11',
+      expect.any(Number),
+      expect.objectContaining({ signal: controller.signal })
+    )
     expect(executeCommand).not.toHaveBeenCalled()
     expect(fetchMock).not.toHaveBeenCalled()
   })
