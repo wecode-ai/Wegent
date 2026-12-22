@@ -1,29 +1,22 @@
 # Wegent backend-rs contributor guide
 
-Read the repository [contributor guide](../AGENTS.md) first. This directory is
-the primary implementation for new Backend APIs and the Rust side of the
-remaining incremental API migration.
+Read the [repository guide](../AGENTS.md) first.
 
 ## API ownership
 
-- Implement new Backend APIs here. Register the handler with `Application`
-  and add focused tests together. Do not add a duplicate Python handler.
-- For an existing API, check the method and path in the composed application's
-  registrations. Shared modules such as authentication and MySQL do not establish
-  API ownership. Keep unregistered APIs in `backend/`.
-- The hybrid gateway forwards unmatched requests to Python. A registered handler's
-  response, including a 404, is final. Replay disables Python fallback.
-- Moving a Python-owned API to Rust or adding/upgrading Rust dependencies
-  requires explicit scope. Change both runtimes only when requested.
+- Implement all new non-knowledge-base APIs here. Register handlers with
+  `Application` and check the method and path in the assembled router.
+- Legacy is read-only. Any change to a Legacy API, including a bug fix,
+  requires migrating the entire endpoint to Rust in the same change.
+  Test the requested change and existing behavior with Python fallback disabled.
+- Upgrade Rust dependencies only within explicit task scope.
 
 ## Migration compatibility
 
-For a Rust-owned API, preserve the observable Python contract unless the task
-explicitly changes it: method and path matching, authentication, request and
-response JSON shape, status codes, error bodies, headers, uploads, streaming,
-and upgrade behavior. Use the existing Python endpoint and its tests as the
-compatibility reference. Keep gateway fallback behavior intact for all
-unmatched routes.
+Use the API contract, callers and observed Legacy behavior as references.
+Preserve method and path, permissions, validation, side effects, response
+formats, errors and streaming unless the task explicitly changes them.
+Keep fallback intact for unmatched routes.
 
 ## Rust conventions and verification
 

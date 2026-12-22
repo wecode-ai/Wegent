@@ -9,7 +9,10 @@ The root `Cargo.toml` pins dependency versions in `[workspace.dependencies]`.
 Member manifests inherit those versions and select the features they need.
 
 The gateway uses the method and path registered by the composed application.
-Unmatched requests go to Python. A matched Rust response, including a 404,
+Unmatched requests go to Python for knowledge base APIs and health probes.
+When configured, Python forwards remaining misses to the read-only Legacy
+service. [Migrate the full endpoint](AGENTS.md) before changing a Legacy API.
+A matched Rust response, including a 404,
 is final. The gateway and the loopback listener share the same router. Each
 resolves the request independently, and the handler reuses the listener's
 prepared route. Socket.IO uses its exact mount path with an optional trailing
