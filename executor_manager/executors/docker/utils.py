@@ -32,6 +32,33 @@ from shared.utils.ip_util import get_host_ip, is_ip_address
 logger = setup_logger(__name__)
 
 
+def validation_pull_failure(detail: str) -> tuple[str, str] | None:
+    """Classify the lowercased Docker diagnostic without exposing raw stderr."""
+    if "repository does not exist or may require" in detail:
+        return (
+            "image_unavailable",
+            "Image not found or access denied. Check the repository, tag and pull permissions.",
+        )
+    if re.search(
+        r"pull access denied|requested access to the resource is denied"
+        r"|no basic auth credentials|authentication required|insufficient_scope"
+        r"|(?:^|\s)(?:unauthorized|forbidden)\b|status(?: code)?[: ]+40[13]\b",
+        detail,
+    ):
+        return (
+            "image_pull_denied",
+            "Image pull denied. Check the registry credentials and pull permissions.",
+        )
+    # A local cache miss is normal. Only a registry lookup can confirm absence.
+    if re.search(
+        r"manifest unknown|manifest_unknown|name unknown|manifest for \S+ not found"
+        r"|failed to resolve reference \S+:(?: \S+:)? not found\b",
+        detail,
+    ):
+        return "image_not_found", "Image not found. Check the repository and tag."
+    return None
+
+
 def build_callback_url(task: dict) -> str:
     """
     Build callback URL for the executor.

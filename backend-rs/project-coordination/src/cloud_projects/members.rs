@@ -104,7 +104,7 @@ pub async fn workspace_kind<M: Mysql>(
 }
 
 pub async fn workspace_kind_on(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     workspace_id: Option<i64>,
 ) -> MysqlResult<Option<WorkspaceKindRow>> {
     let Some(workspace_id) = workspace_id else {
@@ -135,7 +135,7 @@ pub async fn approved_membership_on<Q>(
     user_id: i32,
 ) -> MysqlResult<Option<MembershipRow>>
 where
-    Q: wegent_backend_persistence::mysql_query::MysqlQuery,
+    Q: brz_mysql::MysqlExecutor,
 {
     let columns = MEMBERSHIP_COLUMNS;
     let sql = format!(
@@ -192,7 +192,7 @@ pub async fn project_entity<M: Mysql>(
 }
 
 pub async fn project_entity_on(
-    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    query: &mut impl brz_mysql::MysqlExecutor,
     project_id: i64,
 ) -> MysqlResult<Option<ProjectEntityRow>> {
     let columns = {

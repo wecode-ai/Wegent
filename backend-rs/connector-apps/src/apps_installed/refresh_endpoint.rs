@@ -76,7 +76,6 @@ where
         ));
     };
 
-    let mut row = row;
     let connection = ConnectorConnection::from_row(&row);
     if connection::response(Some(&connection)).status == "expired" {
         let started = Instant::now();
@@ -92,10 +91,6 @@ where
                 );
                 map_refresh_error(error)
             })?;
-        row = db::find_connector_connection(mysql, slug, user.users_id)
-            .await
-            .map_err(internal_error)?
-            .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, CONNECTION_NOT_FOUND))?;
         refreshed.log(&app.slug, "manual", started);
     } else {
         tracing::info!(
@@ -153,13 +148,15 @@ where
         }
     }
 
-    let current = service::credential_row(mysql, &app, user.users_id)
+    let current = refresh::load_refresh_row_from_writer(mysql, &app, user.users_id)
         .await
-        .map_err(internal_error)?
-        .as_ref()
-        .map(ConnectorConnection::from_row)
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, CONNECTION_NOT_FOUND))?;
-    Ok(connection::response(Some(&current)))
+        .map_err(|error| match error {
+            RefreshError::Unavailable => map_refresh_error(error),
+            other => internal_error(other),
+        })?;
+    Ok(connection::response(Some(&ConnectorConnection::from_row(
+        &current,
+    ))))
 }
 
 /// Probe the app's MCP endpoint once with the stored credential.

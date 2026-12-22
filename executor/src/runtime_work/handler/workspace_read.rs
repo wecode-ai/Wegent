@@ -11,7 +11,7 @@ use serde_json::Value;
 use super::*;
 use crate::local::{
     command::{CommandHandler, CommandRequest, CommandResult},
-    git_commands::branch_diff,
+    git_commands::{branch_diff, review},
     native_git::run_git_capture,
     turn_file_changes_commands::turn_file_changes,
     workspace_files::execute_workspace_file_command,
@@ -47,7 +47,11 @@ impl RuntimeWorkRpcHandler {
             _ => return Err(AppIpcError::new("bad_request", "args must be an array")),
         };
         let path = path.to_string_lossy().into_owned();
-        if command_key.starts_with("git_") && !git_repository_is_within(&root, &path).await {
+        let continuation = review::supports(&command_key) && args.len() == 4 && args[0] == "file";
+        if !continuation
+            && command_key.starts_with("git_")
+            && !git_repository_is_within(&root, &path).await
+        {
             let result = if command_key == "git_is_worktree" {
                 CommandResult::ok("false".to_owned())
             } else {
@@ -63,6 +67,12 @@ impl RuntimeWorkRpcHandler {
         let result = match command_key.as_str() {
             "workspace_tree" | "workspace_read_text_file" | "workspace_read_file_chunk" => {
                 execute_workspace_file_command(&command_key, Some(path), args).await
+            }
+            key if review::supports(key) && !args.is_empty() => {
+                return Ok(self
+                    .diff_pages
+                    .read(root, &path, string_field(&payload, "taskId"), key, &args)
+                    .await);
             }
             "git_branch_diff" => {
                 branch_diff(Some(path), &HashMap::new(), 30.0, MAX_DIFF_BYTES).await

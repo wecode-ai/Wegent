@@ -1,8 +1,8 @@
 //! Exercise an unchanged ACK's commit fence using the existing real HTTP fixture.
 use super::*;
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, MysqlArgs, MysqlExecution, MysqlResult, MysqlTransaction};
 use tokio::sync::oneshot;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_plugin_runtime::test_support::{
     plugin_sync_protocol, record_sync_result, write_coordination,
 };
@@ -249,7 +249,28 @@ struct PausedStateRead<'a, T> {
     pause: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
 }
 
-impl<Tx: MysqlTransaction> MysqlQuery for PausedStateRead<'_, Tx> {
+impl<Tx: MysqlTransaction> MysqlExecutor for PausedStateRead<'_, Tx> {
+    async fn fetch_one<S: AsRef<str> + Send, A: MysqlArgs + Send, T: FromMysqlRow + Send>(
+        &mut self,
+        sql: S,
+        args: A,
+    ) -> MysqlResult<T> {
+        MysqlTransaction::fetch_one(self.tx, sql, args).await
+    }
+
+    fn fetch<'a, S, A, T>(
+        &'a mut self,
+        sql: S,
+        args: A,
+    ) -> impl futures_util::Stream<Item = MysqlResult<T>> + Send + 'a
+    where
+        S: AsRef<str> + Send + 'a,
+        A: MysqlArgs + Send + 'a,
+        T: FromMysqlRow + Send + 'a,
+    {
+        MysqlTransaction::fetch(self.tx, sql, args)
+    }
+
     async fn fetch_all<S: AsRef<str> + Send, A: MysqlArgs + Send, T: FromMysqlRow + Send>(
         &mut self,
         sql: S,

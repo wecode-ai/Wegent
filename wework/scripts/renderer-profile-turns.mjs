@@ -48,6 +48,33 @@ export async function resolveRendererSingleTaskHotspots(report, getMap) {
   )
 }
 
+// Compare clocks only within the native task containing the turn observer mark.
+// Without a mark thread clock, the entire task CPU is an upper bound on CPU before the mark.
+export function summarizeTurnTiming(task, mark) {
+  const before = mark.ts - task.ts
+  const after = task.dur - before
+  const cpu = task.tdur
+  const hasCpu = Number.isFinite(cpu) && cpu >= 0
+  const beforeCpu = mark.tts - task.tts
+  const split =
+    hasCpu &&
+    Number.isFinite(mark.tts) &&
+    Number.isFinite(task.tts) &&
+    beforeCpu >= 0 &&
+    beforeCpu <= before &&
+    cpu - beforeCpu >= 0 &&
+    cpu - beforeCpu <= after
+  return {
+    wallMs: task.dur / 1000,
+    threadCpuMs: hasCpu ? cpu / 1000 : null,
+    beforeMarkMs: before / 1000,
+    afterMarkMs: after / 1000,
+    beforeMarkCpuMs: split ? beforeCpu / 1000 : null,
+    afterMarkCpuMs: split ? (cpu - beforeCpu) / 1000 : null,
+    minBeforeMarkOffCpuMs: hasCpu ? Math.max(0, before - (split ? beforeCpu : cpu)) / 1000 : null,
+  }
+}
+
 // Count trace activity in fixed bins during the callback with the largest wall/CPU gap.
 // A quiet bin means no observed starts, not proof that a process was suspended.
 // Never export raw event names, arguments, URLs or identifiers from other processes.

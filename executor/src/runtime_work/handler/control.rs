@@ -216,12 +216,16 @@ impl RuntimeWorkRpcHandler {
             }
             "list_models" => boxed_rpc(move || async move { self.runner_catalog().await }),
             _ => boxed_rpc(move || async move {
-                let link = self.control_target(&args)?;
                 if operation == "continue_conversation" {
+                    let link = self.read_control_target(
+                        &args,
+                        RuntimeTaskLink::control_continuation_snapshot,
+                    )?;
                     validate_continuation_target(&link, &self.device_id)?;
                     self.authorize_control_target(context, &link).await?;
                     return self.control_continue(context, link, args).await;
                 }
+                let link = self.control_target(&args)?;
                 self.authorize_control_target(context, &link).await?;
                 if restricted_execution(&link)
                     && !operation.starts_with("get_")
@@ -333,6 +337,14 @@ impl RuntimeWorkRpcHandler {
     }
 
     fn control_target(&self, args: &Value) -> Result<RuntimeTaskLink, AppIpcError> {
+        self.read_control_target(args, Clone::clone)
+    }
+
+    fn read_control_target(
+        &self,
+        args: &Value,
+        read: impl FnOnce(&RuntimeTaskLink) -> RuntimeTaskLink,
+    ) -> Result<RuntimeTaskLink, AppIpcError> {
         let (device, task) = workbench_control::conversation_address(
             args["conversation_id"].as_str().unwrap_or_default(),
         )?;
@@ -343,8 +355,7 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         self.store
-            .get_task(&task)
-            .filter(|link| !self.archived_link_is_deleted(link))
+            .read_retained_task(&task, read)
             .ok_or_else(|| AppIpcError::new("not_found", "Conversation not found"))
     }
 

@@ -7,7 +7,7 @@ import {
   stripPluginWorkspaceResultMarkers,
 } from "./plugin-workspace-result";
 import { parseCodeCommentContexts } from "./code-comment-context";
-import { prependHistory } from './runtime-history-pages'
+import { appendHistory, historyPrefix, prependHistory } from './runtime-history-pages'
 import type {
   ProcessingBlock,
   RuntimeAssistantDisplayItem,
@@ -47,11 +47,90 @@ interface PrependedProjection {
 // Only retain the previous view until the new page is projected.
 const views = new WeakMap<RuntimeConversationTurn[], ProjectedView | PrependedProjection>()
 
+// Keep rendered rows, never a chain of previous turn arrays or streaming frames.
+interface LivePrefix {
+  count: number
+  view?: ProjectedView | PrependedProjection
+  beforePrevious?: ProjectedView | PrependedProjection
+}
+const livePrefixes = new WeakMap<RuntimeConversationTurn[], LivePrefix>()
+
+export function retainLivePrefix(
+  before: RuntimeConversationTurn[],
+  after: RuntimeConversationTurn[],
+  index = before.length
+) {
+  const prefix = livePrefixes.get(before)
+  if (before.length < after.length) {
+    const view = views.get(before)
+    if (view && 'messages' in view)
+      livePrefixes.set(after, {
+        count: before.length,
+        view,
+        beforePrevious: prefix?.count === before.length - 1 ? prefix.view : undefined,
+      })
+    else if (prefix?.view) livePrefixes.set(after, prefix)
+    return
+  }
+  if (index < before.length - 1) {
+    if (prefix && prefix.count <= index) livePrefixes.set(after, prefix)
+    else if (prefix?.count === index + 1 && prefix.beforePrevious)
+      livePrefixes.set(after, { count: index, view: prefix.beforePrevious })
+    else if (index > 0) {
+      // A refresh or a later start can seal a still-unbound prompt into the
+      // prefix. Unseal only the changed rows, using their actual display sizes.
+      const view = prefix?.view ?? views.get(before)
+      if (!view || !('messages' in view) || view.hierarchical) return
+      let count = view.messages.length
+      for (let i = (prefix?.view ? prefix.count : before.length) - 1; i >= index; i--) {
+        const row = flatTurnProjections.get(before[i])
+        if (!row) return
+        count -= row.messages.length
+      }
+      const first = flatTurnProjections.get(before[0])
+      if (!first) return
+      livePrefixes.set(after, {
+        count: index,
+        view: {
+          messages: historyPrefix(view.messages, count, first.messages),
+          hierarchical: false,
+        },
+      })
+    }
+    return
+  }
+  const shared = prefix ?? { count: before.length - 1 }
+  if (!prefix) livePrefixes.set(before, shared)
+  livePrefixes.set(after, shared)
+}
+
+export function sameTurnsBeforeLast(before: RuntimeConversationTurn[], after: RuntimeConversationTurn[]) {
+  if (before.length !== after.length) return false
+  if (before === after) return true
+  const prefix = livePrefixes.get(before)
+  const start = prefix && prefix === livePrefixes.get(after) ? prefix.count : 0
+  // A late receipt can change the preceding reply while the next one streams.
+  const preceding = before.length - 2
+  if (start <= preceding && before[preceding] !== after[preceding]) return false
+  for (let i = start; i < preceding; i++) if (before[i] !== after[i]) return false
+  return true
+}
+
 function isTextTurn(turn: RuntimeConversationTurn): boolean {
   return turn.items.every(
     item =>
       item.type === 'assistant_text' ||
       (item.type === 'user_message' && !item.message.runtimeGuidance)
+  )
+}
+
+function needsHierarchy(turn: RuntimeConversationTurn) {
+  return (
+    !flatTurnProjections.has(turn) &&
+    !precedingTailProjections.has(turn) &&
+    turn.items.some(
+      item => item.type === 'block' && (item.block.type === 'subagent' || item.block.parentToolUseId)
+    )
   )
 }
 
@@ -66,7 +145,35 @@ export function retainProjectionForPrepend(
   // A text-only page cannot change child ownership. A newly loaded tool
   // might own a previously hidden child, even if the tool is not a subagent.
   if (previous.hierarchical && (!first.textOnly || !prefix.every(isTextTurn))) return
-  views.set(after, { prefix, previous, replaced: first.messages.length })
+  const replaced = first.messages.length
+  const live = livePrefixes.get(before)
+  // A delta may land before the older page renders. Keep the page with the
+  // stable prefix so it can be projected once, independently of the reply.
+  if (
+    live?.view &&
+    'messages' in live.view &&
+    live.count === before.length - 1 &&
+    !previous.hierarchical &&
+    !prefix.some(needsHierarchy)
+  ) {
+    livePrefixes.set(after, {
+      count: after.length - 1,
+      view: { prefix, previous: live.view, replaced },
+    })
+    return
+  }
+  views.set(after, { prefix, previous, replaced })
+}
+
+function projectLivePrefix(prefix: LivePrefix) {
+  const view = prefix.view
+  if (!view || 'messages' in view) return view
+  const page = projectRuntimeConversationTurns(view.prefix)
+  prefix.view = {
+    messages: prependHistory(page, view.previous.messages, view.replaced),
+    hierarchical: view.previous.hierarchical,
+  }
+  return prefix.view
 }
 
 const tailRevisionKeys = new WeakMap<RuntimeConversationTurn, object>();
@@ -150,21 +257,18 @@ export function projectRuntimeConversationTurns(
 ): WorkbenchMessage[] {
   const retained = views.get(turns)
   if (retained && 'messages' in retained) return retained.messages
-  const changed = retained?.prefix ?? turns
+  const prefix = livePrefixes.get(turns)
+  let live = prefix && projectLivePrefix(prefix)
+  let changed = retained?.prefix ?? turns
+  if (prefix && live) {
+    const tail = turns.slice(prefix.count)
+    // A new tool can change ownership of a child in an older turn.
+    if (!live.hierarchical || tail.every(isTextTurn)) changed = tail
+    else live = undefined
+  }
   // A child can keep streaming after guidance splits its parent's display
   // message, or after the root starts another turn. Resolve ownership first.
-  const hierarchy = changed.some(
-    (turn) =>
-      !flatTurnProjections.has(turn) &&
-      !precedingTailProjections.has(turn) &&
-      turn.items.some(
-        (item) =>
-          item.type === "block" &&
-          (item.block.type === "subagent" || item.block.parentToolUseId),
-      ),
-  )
-    ? resolveBlockHierarchy(turns)
-    : undefined;
+  const hierarchy = changed.some(needsHierarchy) ? resolveBlockHierarchy(turns) : undefined
   const projected = (hierarchy ? turns : changed).flatMap(turn => {
     const cached = flatTurnProjections.get(turn);
     if (cached && (!hierarchy || cached.textOnly)) return cached.messages;
@@ -183,14 +287,33 @@ export function projectRuntimeConversationTurns(
       flatTurnProjections.set(turn, { messages, textOnly });
     return messages;
   });
-  const messages =
-    retained && !hierarchy
-      ? prependHistory(projected, retained.previous.messages, retained.replaced)
-      : projected
-  if (turns.length > 1 && turns[0].position !== undefined) {
+  let messages = projected
+  if (!hierarchy && retained)
+    messages = prependHistory(projected, retained.previous.messages, retained.replaced)
+  else if (!hierarchy) {
+    // A refresh or a batch can publish many turns together. Seal the rows
+    // before the live reply once, without changing any sibling snapshot.
+    const last = changed.at(-1)
+    const active =
+      changed.length > 1 &&
+      last &&
+      (last.status === 'streaming' || last.status === 'pending') &&
+      flatTurnProjections.get(last)
+    if (active) {
+      projected.length -= active.messages.length
+      const earlier = live ? appendHistory(live.messages, projected) : projected
+      livePrefixes.set(turns, {
+        count: turns.length - 1,
+        view: { messages: earlier, hierarchical: live?.hierarchical ?? false },
+        beforePrevious: changed.length === 2 ? live : undefined,
+      })
+      messages = appendHistory(earlier, active.messages)
+    } else if (live) messages = appendHistory(live.messages, projected)
+  }
+  if (turns.length > 1) {
     views.set(turns, {
       messages,
-      hierarchical: Boolean(hierarchy || retained?.previous.hierarchical),
+      hierarchical: Boolean(hierarchy || retained?.previous.hierarchical || live?.hierarchical),
     })
   }
   return messages

@@ -202,13 +202,26 @@ function prependRuntimeConversationItems(
   snapshotItems: RuntimeConversationItem[],
   preserveLocalTerminal: boolean,
 ): RuntimeConversationItem[] {
+  // A legacy history page can assign its own item ID to a live user row.
+  // Keep repeated item IDs in occurrence order and prefer the native ID.
+  const byItem = new Map<string, number[]>();
+  const byUser = new Map<string, number>();
+  for (let i = localItems.length - 1; i >= 0; i--) {
+    const item = localItems[i];
+    const indexes = byItem.get(item.id);
+    if (indexes) indexes.push(i);
+    else byItem.set(item.id, [i]);
+    if (item.type === "user_message") byUser.set(item.message.id, i);
+  }
   const matchedLocalIndexes = new Set<number>();
   const mergedSnapshotItems = snapshotItems.map((snapshotItem) => {
-    const localIndex = localItems.findIndex(
-      (localItem, index) =>
-        !matchedLocalIndexes.has(index) && localItem.id === snapshotItem.id,
-    );
-    if (localIndex < 0) return snapshotItem;
+    const indexes = byItem.get(snapshotItem.id);
+    let localIndex = indexes?.pop();
+    while (localIndex !== undefined && matchedLocalIndexes.has(localIndex))
+      localIndex = indexes?.pop();
+    if (localIndex === undefined && snapshotItem.type === "user_message")
+      localIndex = byUser.get(snapshotItem.message.id);
+    if (localIndex === undefined || matchedLocalIndexes.has(localIndex)) return snapshotItem;
     matchedLocalIndexes.add(localIndex);
     return mergeRuntimeConversationItem(
       localItems[localIndex],

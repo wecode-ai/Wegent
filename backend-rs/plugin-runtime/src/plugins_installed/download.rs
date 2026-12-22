@@ -39,7 +39,7 @@ use sha2::{Digest, Sha256};
 use crate::PluginState;
 use crate::http_compat::FastApiError;
 use crate::plugins_marketplace::db::{PLUGIN_COLUMNS, RELEASE_COLUMNS};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 use wegent_storage::minio_client;
 use wegent_storage::plugin_package::plugin_storage_config;
 
@@ -632,7 +632,7 @@ enum ReleaseFailure {
 }
 
 /// `release_package_for_install`.
-async fn release_package_for_install<Q: MysqlQuery>(
+async fn release_package_for_install<Q: MysqlExecutor>(
     session: &mut Q,
     http: &brz_http::RequestHttp<'_>,
     release_id: Option<i64>,
@@ -682,7 +682,7 @@ async fn release_package_for_install<Q: MysqlQuery>(
 }
 
 /// `_owned_install`: the caller's active `InstalledPlugin` kind.
-async fn owned_install<Q: MysqlQuery>(
+async fn owned_install<Q: MysqlExecutor>(
     session: &mut Q,
     user_id: i64,
     installed_id: i64,
@@ -700,7 +700,7 @@ async fn owned_install<Q: MysqlQuery>(
 }
 
 /// `installed_plugin_service.package_data_for_download`.
-async fn package_data_for_download<Q: MysqlQuery>(
+async fn package_data_for_download<Q: MysqlExecutor>(
     session: &mut Q,
     user_id: i64,
     installed_id: i64,

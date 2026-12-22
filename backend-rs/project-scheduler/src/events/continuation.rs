@@ -36,7 +36,7 @@ enum Claim {
 
 #[derive(Clone, Copy)]
 enum Candidate<'a> {
-    Resolved(&'a ContinuationQueue),
+    Resolved(&'a ContinuationQueue, &'static str),
     Hint {
         id: &'a str,
         version: i64,
@@ -94,10 +94,10 @@ impl Candidate<'_> {
                 AND (e.due_at IS NULL OR e.due_at<='1970-01-02' OR e.due_at>UTC_TIMESTAMP(6))) AS live
              FROM loop_items r FORCE INDEX (PRIMARY) WHERE r.resource_type='automation_run'";
         match self {
-            Self::Resolved(queue) => {
+            Self::Resolved(queue, key) => {
                 tx.fetch_optional(
                     format!(
-                        "{SQL} AND r.id=(SELECT id FROM loop_items WHERE storage_prefix=?)
+                        "{SQL} AND r.id=(SELECT id FROM loop_items WHERE {key}=?)
                     AND r.storage_prefix=? FOR UPDATE"
                     ),
                     (queue.key.as_str(), queue.key.as_str()),
@@ -261,11 +261,12 @@ impl Continuation<'_> {
             (key, Some(devices))
         };
         let queue = ContinuationQueue::for_task(self.receipt, key);
+        let column = crate::incoming::prefix_lookup(state).await?;
         let admit = || {
             state
                 .mysql
                 .with_transaction_options(store::automation_write_options(), async |tx| {
-                    self.claim(tx, Candidate::Resolved(&queue)).await
+                    self.claim(tx, Candidate::Resolved(&queue, column)).await
                 })
         };
         // Two bindings can observe the same idle task. The unique key rolls
@@ -350,11 +351,11 @@ impl Continuation<'_> {
             return Ok(Claim::Done(Admission::Deferred));
         }
         if let Some(active) = candidate.active(tx).await? {
-            if active.live == 0 && matches!(candidate, Candidate::Resolved(_)) {
+            if active.live == 0 && matches!(candidate, Candidate::Resolved(..)) {
                 // Its RPC may have been sent. Free the task while preserving
                 // the stable run ID and dispatch state to prohibit replay.
                 tx.execute(
-                    "UPDATE loop_items SET storage_prefix=NULL WHERE id=?",
+                    "UPDATE loop_items SET storage_prefix=DEFAULT WHERE id=?",
                     (active.id,),
                 )
                 .await?;
@@ -375,7 +376,7 @@ impl Continuation<'_> {
                 return Ok(Claim::Parked(queue, active));
             }
         }
-        let Candidate::Resolved(queue) = candidate else {
+        let Candidate::Resolved(queue, _) = candidate else {
             return Ok(Claim::ResolveDevice);
         };
         let (run, dispatch) = if let Some(run) = self.retry {

@@ -199,7 +199,7 @@ export function CloudWorkPage() {
         >
           <main
             data-testid="cloud-work-page"
-            className="min-w-0 flex-1 overflow-y-auto bg-background"
+            className="min-w-0 flex-1 overflow-y-auto bg-background [scrollbar-gutter:stable]"
           >
             <div className="mx-auto w-full max-w-5xl px-4 pb-12 pt-6 md:px-8 md:pt-8">
               <header className="flex flex-wrap items-center gap-2">

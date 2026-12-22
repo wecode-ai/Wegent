@@ -8,9 +8,9 @@ use crate::{
     project_store::{self as store, COLUMNS, LIVE, Node},
 };
 use anyhow::{Context, Result, bail};
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Json, MysqlService, MysqlTransaction};
 use serde_json::{Value, json};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 #[derive(FromMysqlRow)]
 struct Group {
@@ -85,7 +85,7 @@ async fn authorized_definition(
 }
 
 async fn authorized_definition_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     id: &str,
     actor: i64,
@@ -168,7 +168,7 @@ async fn validate_member(
 }
 
 async fn validate_member_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     member: &Value,
     actor: i64,
@@ -195,7 +195,7 @@ async fn validate_member_on(
 }
 
 pub async fn authorize_snapshot_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     project_id: &str,
     snapshot: &Value,
     actor: i64,
@@ -226,7 +226,11 @@ pub async fn resolve_agent(mut mysql: &MysqlService, project_id: &str, id: &str)
     resolve_agent_on(&mut mysql, project_id, id).await
 }
 
-async fn resolve_agent_on(query: &mut impl MysqlQuery, project_id: &str, id: &str) -> Result<Node> {
+async fn resolve_agent_on(
+    query: &mut impl MysqlExecutor,
+    project_id: &str,
+    id: &str,
+) -> Result<Node> {
     let exact: Option<Node> = query.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE id=? AND resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE}"),(id,project_id)).await?;
     if let Some(agent) = exact {
         return Ok(agent);

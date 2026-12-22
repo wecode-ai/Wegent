@@ -8,6 +8,7 @@ import { expect, test } from 'vitest'
 import {
   resolveRendererSingleTaskHotspots,
   summarizeTurnStalls,
+  summarizeTurnTiming,
 } from './renderer-profile-turns.mjs'
 import {
   archiveRendererAssets,
@@ -523,11 +524,22 @@ test('instant timers do not evict thread names or fixed phase and turn markers',
   expect(result.threadCpu.threads[0].observedCpuUnionUs).toBe(2)
 })
 
+test('bounds time off CPU when the turn mark has no usable thread clock', () => {
+  const task = { ts: 1000, dur: 211686, tts: 500, tdur: 9411 }
+  for (const tts of [undefined, 499, 10000]) {
+    expect(summarizeTurnTiming(task, { ts: 184412, tts })).toMatchObject({
+      beforeMarkCpuMs: null,
+      afterMarkCpuMs: null,
+      minBeforeMarkOffCpuMs: 174.001,
+    })
+  }
+})
+
 test('unions same-thread CPU slices and retains terminal work when a phase trace is capped', () => {
   const thread = { pid: 10, tid: 2, ph: 'X' }
   const event = (name, ts, dur, tts, tdur) => ({ ...thread, name, ts, dur, tts, tdur })
   const traceEvents = [
-    { ...thread, ph: 'I', name: 'wework-profile:turn-started', ts: 2 },
+    { ...thread, ph: 'I', name: 'wework-profile:turn-started', ts: 2, tts: 101 },
     event('ThreadControllerImpl::RunTask', 1, 2, 100, 1),
     event('RunTask', 1, 8, 100, 5),
     event('RunMicrotasks', 3, 5, 102, 3),
@@ -578,6 +590,16 @@ test('unions same-thread CPU slices and retains terminal work when a phase trace
   expect(result.turnTasks[1].task).toEqual(event('RunTask', 30_000, 10, 30_000, 7))
   expect(result.traceEvents).toContainEqual(event('RunMicrotasks', 30_001, 9, 30_001, 6))
   expect(result.turnTasks[0].threadCpu.threads[0].observedCpuUnionUs).toBe(5)
+  expect(result.turnTasks[0].timing).toMatchObject({
+    beforeMarkMs: 0.001,
+    afterMarkMs: 0.007,
+    beforeMarkCpuMs: 0.001,
+    afterMarkCpuMs: 0.004,
+  })
+  expect(result.turnTasks[1].timing).toMatchObject({
+    beforeMarkCpuMs: null,
+    afterMarkCpuMs: null,
+  })
 })
 
 test('archives only sampled regular build assets with matching hashes and existing maps', async () => {

@@ -1,4 +1,5 @@
 import type { WorkbenchMessage } from "./runtime-conversation";
+import { lastHistoryIndex } from "./runtime-history-pages";
 
 export const PLUGIN_WORKSPACE_RESULT_MARKER = "[WEGENT_PLUGIN_RESULT]";
 
@@ -124,14 +125,13 @@ export function latestPluginWorkspaceResult(
   taskId?: string | null,
 ): PluginWorkspaceResult | null {
   const normalizedTaskId = taskId?.trim() || "";
-  for (
-    let messageIndex = messages.length - 1;
-    messageIndex >= 0;
-    messageIndex -= 1
-  ) {
-    const message = messages[messageIndex];
-    if (message.role !== "assistant" || message.status === "streaming")
-      continue;
+  let latest: PluginWorkspaceResult | null = null;
+  lastHistoryIndex(messages, message => {
+    if (
+      message.role !== "assistant" ||
+      message.status === "streaming" ||
+      !message.content.includes(PLUGIN_WORKSPACE_RESULT_MARKER)
+    ) return false;
     const results = parsePluginWorkspaceResults(message.content);
     for (
       let resultIndex = results.length - 1;
@@ -139,11 +139,14 @@ export function latestPluginWorkspaceResult(
       resultIndex -= 1
     ) {
       const result = results[resultIndex];
-      if (!normalizedTaskId || result.taskId === normalizedTaskId)
-        return result;
+      if (!normalizedTaskId || result.taskId === normalizedTaskId) {
+        latest = result;
+        return true;
+      }
     }
-  }
-  return null;
+    return false;
+  });
+  return latest;
 }
 
 export function pluginWorkspaceManifestPath(

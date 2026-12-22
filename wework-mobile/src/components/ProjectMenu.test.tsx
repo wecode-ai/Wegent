@@ -30,7 +30,7 @@ const menu = () => renderer.root.findByType('NativeMenu' as never)
 beforeEach(async () => {
   vi.resetAllMocks()
   await act(() => {
-    renderer = create(<ProjectMenu project={project} actions={actions} />)
+    renderer = create(<ProjectMenu hasTasks={false} project={project} actions={actions} />)
   })
 })
 afterEach(async () => {
@@ -43,6 +43,7 @@ describe('project menu', () => {
     await act(() =>
       renderer.update(
         <ProjectMenu
+          hasTasks={false}
           project={{ ...project, project: { ...project.project, pinned: true } }}
           actions={actions}
         />

@@ -8,6 +8,17 @@ import {
   serializeComposerDocument,
 } from "./composerProseMirrorModel";
 
+it('keeps URLs inside file and link labels from shadowing adjacent links', () => {
+  const url = 'https://github.com/example/first'
+  const other = 'https://github.com/example/second'
+  const file = `[source ${url}](file:///notes)`
+  const link = `[see ${url}](${other})`
+  const doc = createComposerDocument(`${url} ${file} ${link} ${other}`)
+  expect(serializeComposerDocument(doc)).toBe(
+    `[example/first](${url}) ${file} ${link} [example/second](${other})`
+  )
+})
+
 it('preserves literal code URLs when a selected code block is copied into another draft', () => {
   const value = '    url = "https://github.com/wecode-ai/Wegent/pull/5305"'
   const doc = createComposerDocument(value)
@@ -46,6 +57,8 @@ it("parses copied rendered link chips into composer_link nodes even without the 
     label: "PR #5306",
     iconUrl: "https://github.githubassets.com/favicons/favicon.svg",
     provider: "github",
+    source: null,
+    boundary: null,
   });
   expect(serializeComposerDocument(doc!)).toBe(`[PR #5306](${url}) 已合并`);
 });

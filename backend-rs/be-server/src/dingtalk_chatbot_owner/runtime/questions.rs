@@ -14,7 +14,7 @@ use std::time::Duration;
 use wegent_python_compat::json_compat::{
     python_json_value, python_json_value_no_ascii, python_str, python_truthy,
 };
-use wegent_runtime_work::unix_seconds;
+use wegent_runtime_work::{OwnedTranscript, TranscriptPurpose, unix_seconds};
 
 const RETENTION: u64 = 7 * 86400;
 const STALE: &str = "这个问题已回答、已取消或已过期，请查看任务中的最新问题。";
@@ -139,14 +139,21 @@ fn is_live(turns: &[Value], payload: &Value) -> bool {
             .is_none_or(|end| end > unix_seconds() * 1000.)
 }
 
-async fn live(session: &Session<'_, impl Sync>, entry: &mut Value) -> Result<bool> {
-    let history = session.transcript(&entry["address"], false).await?;
+async fn live_task(
+    session: &Session<'_, impl Sync>,
+    entry: &mut Value,
+) -> Result<Option<OwnedTranscript>> {
+    let mut history = session
+        .transcript(&entry["address"], TranscriptPurpose::ImQuestion)
+        .await?;
     if is_live(&history.turns, &entry["payload"]) {
-        return Ok(true);
+        // Only the verified task identity is needed while awaiting the reply RPC.
+        history.turns = Vec::new();
+        return Ok(Some(history));
     }
     entry["status"] = json!("expired");
     entry["settled_at"] = json!(unix_seconds());
-    Ok(false)
+    Ok(None)
 }
 
 fn next(entry: &Value) -> Option<&Value> {
@@ -208,7 +215,11 @@ fn answer_id(user: i64, entry: &Value) -> String {
     )
 }
 
-async fn submit(session: &Session<'_, impl Sync>, entry: &Value) -> Result<bool> {
+async fn submit(
+    session: &Session<'_, impl Sync>,
+    entry: &Value,
+    history: &OwnedTranscript,
+) -> Result<bool> {
     let payload = &entry["payload"];
     let mut response = json!({"answers":entry["answers"]});
     for key in [
@@ -223,13 +234,9 @@ async fn submit(session: &Session<'_, impl Sync>, entry: &Value) -> Result<bool>
         }
     }
     let mut request = entry["address"].clone();
-    let device = request["deviceId"]
-        .as_str()
-        .context("Missing owner device")?
-        .to_owned();
     if payload["delivery"] == "async" {
         response["delivery"] = json!("async");
-        cards::resolve_continuation(session, &mut request).await?;
+        cards::apply_continuation(session, &mut request, history).await?;
         request["queueIfBusy"] = json!(true);
     }
     let text = payload["questions"]
@@ -253,9 +260,14 @@ async fn submit(session: &Session<'_, impl Sync>, entry: &Value) -> Result<bool>
     if entry["source"]["source"] == "im" && python_truthy(&entry["source"]["external_id"]) {
         request["source"] = entry["source"].clone()
     }
-    let result = session
-        .rpc(&device, "runtime.tasks.send", request, 600)
-        .await?;
+    let result = wegent_runtime_work::send_im_question_answer(
+        &crate::runtime_work::request_services(session.state),
+        session.user,
+        &entry["address"],
+        request,
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("IM question submission failed"))?;
     Ok(result["accepted"] == true && result["success"] != false)
 }
 
@@ -276,9 +288,12 @@ async fn apply(
     qid: &str,
     text: &str,
 ) -> Result<String> {
-    if entry["status"] != "pending" || !live(session, entry).await? {
+    if entry["status"] != "pending" {
         return Ok(STALE.into());
     }
+    let Some(history) = live_task(session, entry).await? else {
+        return Ok(STALE.into());
+    };
     if entry["answers"].get(qid).is_some() {
         deliver_next(session, entry).await?;
         return Ok("这个问题的答案已记录，请继续回答下一题。".into());
@@ -300,7 +315,7 @@ async fn apply(
         deliver_next(session, entry).await?;
         return Ok(String::new());
     }
-    if !submit(session, &proposed).await? {
+    if !submit(session, &proposed, &history).await? {
         return Ok("回答未被任务接受，请检查任务状态后重试。".into());
     }
     *entry = proposed;
@@ -385,7 +400,7 @@ pub(super) async fn pending_context(
             if entry["status"] != "pending"
                 || !python_truthy(&entry["deliveries"][&session.key])
                 || !business_question(&entry["payload"])
-                || !live(session, entry).await.unwrap_or(false)
+                || live_task(session, entry).await.ok().flatten().is_none()
             {
                 continue;
             }
@@ -588,7 +603,10 @@ pub(crate) async fn interpreted(
         Ok(Some(Ok(entry["address"]["taskId"].clone())))
     })
     .await
-    .map_err(|_| FastApiError::internal())?;
+    .map_err(|error| {
+        tracing::warn!(user_id = user, %error, "Interpreted IM question submission failed");
+        FastApiError::internal()
+    })?;
     let task = outcome
         .unwrap_or_else(|| Err(STALE.to_owned()))
         .map_err(|e| FastApiError::detail(StatusCode::CONFLICT, e))?;

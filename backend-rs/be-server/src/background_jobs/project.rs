@@ -89,6 +89,10 @@ impl<'a> AutomationGateway<'a> {
 
 #[async_trait::async_trait]
 impl AutomationHost for AutomationGateway<'_> {
+    fn generated_queue_prefix(&self) -> Option<&std::sync::OnceLock<bool>> {
+        Some(&self.state.issue_automation_events.generated_prefix)
+    }
+
     async fn handoff_feedback(
         &self,
         event: &scheduler::AutomationEvent,
@@ -236,11 +240,18 @@ pub(super) const WORKBENCH_ACTIONS: &str = "project_workbench_actions";
 const ALL_INCOMING: &str =
     "app.tasks.project_automation_tasks.check_pending_project_incoming_events";
 
-pub(crate) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState>) -> Result<()> {
-    let interval = crate::config::env_or_dotenv("FLOW_SCHEDULER_INTERVAL_SECONDS")
+fn project_interval() -> f64 {
+    crate::config::env_or_dotenv("FLOW_SCHEDULER_INTERVAL_SECONDS")
         .and_then(|value| value.parse::<f64>().ok())
         .filter(|value| value.is_finite() && *value > 0.0)
-        .unwrap_or(60.0);
+        .unwrap_or(60.0)
+}
+
+pub(super) fn register_workbench(
+    registry: &mut BackgroundJobRegistry,
+    state: Arc<AppState>,
+) -> Result<()> {
+    let interval = project_interval();
     let workbench_state = Arc::clone(&state);
     registry.register(WORKBENCH_ACTIONS, move |_, _| {
         let state = Arc::clone(&workbench_state);
@@ -262,13 +273,20 @@ pub(crate) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState
         std::time::Duration::from_secs_f64(interval),
         false,
     )?;
+    Ok(())
+}
+
+pub(crate) fn register(registry: &mut BackgroundJobRegistry, state: Arc<AppState>) -> Result<()> {
+    let interval = project_interval();
     for (kind, name) in [
         (
             0,
             "app.tasks.project_automation_tasks.check_due_project_automations",
         ),
         (1, ALL_INCOMING),
-        (3, incoming::RECOVER),
+        // Keep the migrated pending-event scan above. The extra native recovery
+        // sweep was disabled before cutover and has no Python schedule to replay.
+        // (3, incoming::RECOVER),
         (
             2,
             "app.tasks.project_automation_tasks.check_due_project_event_subscriptions",

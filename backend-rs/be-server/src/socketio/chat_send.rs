@@ -195,6 +195,34 @@ impl ChatSendPayload {
         Some(Value::Object(generation))
     }
 
+    fn echoes_user_message(&self, echo_task: Option<i64>) -> bool {
+        echo_task.is_some() && echo_task == self.task_id
+    }
+
+    fn trigger_reply(
+        &self,
+        task: &Value,
+        team: &str,
+        echo_task: Option<i64>,
+    ) -> Result<bool, Value> {
+        let trigger = should_trigger_ai_response(task, &self.message, team, self.is_group_chat);
+        // A handoff is displayed by the assistant turn. Reject before writing
+        // a silent group message that cannot produce that turn.
+        if !trigger && self.echoes_user_message(echo_task) {
+            return Err(error_ack("Group handoff requires an @team mention"));
+        }
+        Ok(trigger)
+    }
+
+    // The REST endpoint opts an existing task into echoing. Keep the same
+    // attribution on the user row so a restart cannot turn it into a human reply.
+    fn user_result(&self, generation: Option<&Value>, echo_task: Option<i64>) -> Option<Value> {
+        if self.echoes_user_message(echo_task) {
+            return Some(json!({"source":{"source":"wework_control"}}));
+        }
+        self.image_result(generation)
+    }
+
     /// Match the user subtask's image_config written by Python chat.
     fn image_result(&self, generation: Option<&Value>) -> Option<Value> {
         if self.effective_task_type() != "image" {

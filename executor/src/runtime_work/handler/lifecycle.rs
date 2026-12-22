@@ -278,7 +278,12 @@ impl RuntimeWorkRpcHandler {
         request: &ExecutionRequest,
         mut data: Value,
     ) {
-        if let Some(link) = self.local_task_link(task_id) {
+        let link = if event == "response.created" {
+            self.store.get_task_summary(task_id)
+        } else {
+            self.local_task_link(task_id)
+        };
+        if let Some(link) = link {
             data["task"] = self.local_task_json_with_permissions(link);
         }
         emit_response_event(
@@ -423,8 +428,19 @@ impl RuntimeWorkRpcHandler {
         let thread_id = codex_notification_thread_id(message);
         let started = notification.method == "turn/started";
         let before = self
-            .local_task_link(task_id)
-            .and_then(|link| native_execution_state(&link));
+            .store
+            .read_task(task_id, native_execution_state)
+            .flatten();
+        let opening_client_id = if started {
+            self.active_local_executions
+                .lock()
+                .expect("active execution lock")
+                .get(task_id)
+                .and_then(|execution| execution.pending_generated_codex_input(request))
+                .map(|(id, _)| id)
+        } else {
+            None
+        };
         let owned_turn =
             before.as_ref().and_then(|state| state.turn_id.as_deref()) == Some(turn_id.as_str());
         log_executor_event(
@@ -459,7 +475,9 @@ impl RuntimeWorkRpcHandler {
         let settling_execution_id = (!started)
             .then(|| self.active_local_execution_id(task_id))
             .flatten();
-        let updated = self.store.update_task(task_id, |link| {
+        let apply = |link: &mut RuntimeTaskLink| {
+            changed = false;
+            goal_recovered = false;
             if thread_id.is_some() && thread_id != link.thread_id {
                 return;
             }
@@ -551,6 +569,19 @@ impl RuntimeWorkRpcHandler {
             };
             if started {
                 clear_preparation_failure(link);
+                // A refresh can see the native user item before turn/start returns.
+                // Bind it in the same transaction that accepts the first native turn.
+                if let Some(id) = opening_client_id
+                    .as_deref()
+                    .filter(|_| state.request_turn_id.as_deref() == Some(turn_id.as_str()))
+                {
+                    bind_runtime_handle_user_message_presentation_to_turn(
+                        &mut link.runtime_handle,
+                        id,
+                        &turn_id,
+                        link.thread_id.as_deref(),
+                    );
+                }
             }
             if started
                 && link.goal_status.as_deref() == Some("active")
@@ -574,7 +605,13 @@ impl RuntimeWorkRpcHandler {
                 );
             }
             changed = true;
-        });
+        };
+        let updated = self.store.update_native_prompt(
+            task_id,
+            opening_client_id.as_deref(),
+            apply,
+            Clone::clone,
+        );
         let Some(link) = updated.filter(|_| changed) else {
             return;
         };
@@ -598,7 +635,7 @@ impl RuntimeWorkRpcHandler {
         }) {
             self.mark_active_local_execution_native_turn_settled(task_id, execution_id);
         }
-        let terminal_snapshot = owned_turn.then(|| link.clone());
+        let terminal_snapshot = (owned_turn && result.is_some()).then(|| link.clone());
         self.publish_native_execution(task_id, request, link);
         if let (Some(result), Some(snapshot)) = (result, terminal_snapshot) {
             self.persist_portable_codex_completion(&snapshot, &turn_id, &result);

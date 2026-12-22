@@ -2,7 +2,8 @@ use super::*;
 
 #[tokio::test]
 async fn server_created_user_identity_survives_native_transcript_recovery() {
-    let (handler, root) = isolated_runtime_work_handler("server-user-identity");
+    let (mut handler, root) = isolated_runtime_work_handler("server-user-identity");
+    native_history_test_support::install_native_model_discovery(&mut handler, &root);
     for (task_id, client_id) in [
         ("server-created", None),
         ("composer-created", Some("composer-user")),
@@ -42,6 +43,7 @@ async fn server_created_user_identity_survives_native_transcript_recovery() {
         assert_eq!(native.len(), 1);
         assert_eq!(native[0]["clientUserMessageId"], expected);
     }
+    handler.codex_app_server.restart().await;
     let _ = fs::remove_dir_all(root);
 }
 

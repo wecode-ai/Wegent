@@ -189,8 +189,8 @@ export function ConversationMenu(props: Props) {
           </View>
         )}
       </ConversationMenuNative>
-      <Portal>
-        {renaming ? (
+      {renaming ? (
+        <Portal>
           <Dialog
             visible
             onDismiss={dismiss}
@@ -235,10 +235,10 @@ export function ConversationMenu(props: Props) {
               </Button>
             </Dialog.Actions>
           </Dialog>
-        ) : error ? (
-          <NativeErrorAlert error={error} onDismiss={dismiss} />
-        ) : null}
-      </Portal>
+        </Portal>
+      ) : error ? (
+        <NativeErrorAlert error={error} onDismiss={dismiss} />
+      ) : null}
     </>
   )
 }

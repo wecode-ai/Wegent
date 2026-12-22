@@ -11,6 +11,7 @@ const nativeRender = vi.hoisted(() => vi.fn())
 const appearance = vi.hoisted(() => ({ colors: { elevation: { level1: '#fff', level2: '#eee' } } }))
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
 vi.mock('@/services/errorAlerts', () => ({
   showErrorAlert: vi.fn(),
   copyErrorDetails: vi.fn().mockResolvedValue(undefined),
@@ -46,12 +47,15 @@ describe('AssistantMarkdown preview links', () => {
   async function render(
     context: MobileFilePreviewActions | null = null,
     content = '[file](src/main.ts) ![external](https://images.example/test.png)',
-    onOutputCopied?: (kind: 'assistant_message' | 'code_block') => void
+    onOutputCopied?: (kind: 'assistant_message' | 'code_block') => void,
+    streaming = false
   ) {
     await act(() => {
       renderer = create(
         <FilePreviewContext.Provider value={context}>
-          <AssistantMarkdown onOutputCopied={onOutputCopied}>{content}</AssistantMarkdown>
+          <AssistantMarkdown streaming={streaming} onOutputCopied={onOutputCopied}>
+            {content}
+          </AssistantMarkdown>
         </FilePreviewContext.Provider>
       )
     })
@@ -70,13 +74,18 @@ describe('AssistantMarkdown preview links', () => {
     'provides deduplicated file-image preview entries without network work during streaming (%s)',
     async available => {
       const openLink = vi.fn()
+      const acquireImage = vi.fn()
       await render(
         {
+          acquireImage,
           target: available ? { deviceId: 'cloud', path: '/workspace' } : null,
           openLink,
         } as unknown as MobileFilePreviewActions,
-        '![绝对图](/workspace/output.png) ![相对图](<images/a b.webp>) ![重复](/workspace/output.png) ![外部图](https://images.example/test.png)'
+        '![绝对图](/workspace/output.png) ![相对图](<images/a b.webp>) ![重复](/workspace/output.png) ![外部图](https://images.example/test.png)',
+        undefined,
+        true
       )
+      expect(acquireImage).not.toHaveBeenCalled()
       const buttons = renderer!.root.findAll(node => node.type === ('Pressable' as never))
       expect(buttons).toHaveLength(2)
       expect(openLink).not.toHaveBeenCalled()
@@ -89,6 +98,81 @@ describe('AssistantMarkdown preview links', () => {
         expect(openLink.mock.calls).toEqual([['/workspace/output.png'], ['images/a b.webp']])
     }
   )
+  it('loads completed images in place once and leaves code, links and other sections alone', async () => {
+    const pending = Promise.withResolvers<unknown>()
+    const acquireImage = vi.fn(() => pending.promise)
+    const release = vi.fn()
+    const context = {
+      target: { deviceId: 'desktop', path: '/repo' },
+      acquireImage,
+    } as unknown as MobileFilePreviewActions
+    const content = [
+      '## 1. 建模',
+      '![](/repo/model.png)',
+      '## 2. 测量',
+      '![重复](/repo/model.png)',
+      '`![code](secret.png)` [链接](file.png) ![web](https://example.test/a.png)',
+    ].join('\n\n')
+    const tree = (streaming: boolean) => (
+      <FilePreviewContext.Provider value={context}>
+        <AssistantMarkdown streaming={streaming}>{content}</AssistantMarkdown>
+      </FilePreviewContext.Provider>
+    )
+    await act(() => {
+      renderer = create(tree(true))
+    })
+    expect(acquireImage).not.toHaveBeenCalled()
+    await act(() => renderer!.update(tree(false)))
+    expect(acquireImage).toHaveBeenCalledExactlyOnceWith('/repo/model.png', expect.anything())
+    const blocks = () => renderer!.root.findAllByType('Markdown' as never)
+    expect(blocks().map(node => node.props.markdown)).toContain('图片加载中…')
+    nativeRender.mockClear()
+    await act(async () =>
+      pending.resolve({ document: { uri: 'file:///cache/model.png' }, release })
+    )
+    expect(nativeRender.mock.calls.map(([props]) => props.markdown)).toEqual([
+      '![](<file:///cache/model.png>)',
+      '![重复](<file:///cache/model.png>)',
+    ])
+    expect(blocks().at(-1)!.props.markdown).toContain('![web](https://example.test/a.png)')
+    await act(() => blocks()[0]!.props.contextMenuItems[0].onPress())
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith(content)
+    await act(() => renderer!.unmount())
+    renderer = undefined
+    expect(release).toHaveBeenCalledOnce()
+  })
+
+  it('discards late device results and retries only the failed image', async () => {
+    const pending = Promise.withResolvers<unknown>()
+    const previous = vi.fn(() => pending.promise)
+    const release = vi.fn()
+    const next = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({ document: { uri: 'file:///cache/new.png' }, release: vi.fn() })
+    const tree = (acquireImage: unknown) => (
+      <FilePreviewContext.Provider value={{ acquireImage } as MobileFilePreviewActions}>
+        <AssistantMarkdown>{'![图][id]\n\n[id]: <images/a b.png>'}</AssistantMarkdown>
+      </FilePreviewContext.Provider>
+    )
+    await act(() => {
+      renderer = create(tree(previous))
+    })
+    await act(() => renderer!.update(tree(next)))
+    expect(previous).toHaveBeenCalledWith(
+      'images/a b.png',
+      expect.objectContaining({ aborted: true })
+    )
+    await act(async () => pending.resolve({ document: { uri: 'file:///cache/old.png' }, release }))
+    expect(release).toHaveBeenCalledOnce()
+    const markdown = () => renderer!.root.findByType('Markdown' as never).props.markdown
+    expect(markdown()).toContain('图片加载失败')
+    await act(async () =>
+      renderer!.root.findByProps({ testID: 'markdown-image-error-0-retry' }).props.onPress()
+    )
+    expect(markdown()).toContain('![图](<file:///cache/new.png>)')
+    expect(next).toHaveBeenCalledTimes(2)
+  })
   it('opens safe external links without a workspace and shows native open errors', async () => {
     const markdown = await render()
     await act(() => markdown.props.onLinkPress({ url: 'https://example.test' }))

@@ -470,6 +470,44 @@ describe("shared conversation cards without Electron", () => {
     }
   });
 
+  it('forwards only the selected prose of one message and keeps tool output out', () => {
+    container.innerHTML = `<article data-message-id="first">
+      <section><div data-message-selectable-text>before <strong>one</strong></div>
+      <div>tool output</div><div data-message-selectable-text>two after</div></section>
+      <div data-message-id="nested"><div data-message-selectable-text>nested reply</div></div>
+      <div data-message-selectable-text>final answer</div>
+    </article><article data-message-id="next"><div data-message-selectable-text>other</div></article>`
+    const [first, last, , answer, other] = container.querySelectorAll('[data-message-selectable-text]')
+    const range = document.createRange()
+    range.selectNodeContents(first.querySelector('strong')!)
+    range.getBoundingClientRect = () => new DOMRect(100, 100, 40, 20)
+    const selection = document.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    const state = createMessageTextSelectionState('side', false, true, 'text')
+    const detach = state.attach(container)
+    try {
+      state.update()
+      expect(state.getSnapshot().textSelection?.text).toBe('one')
+      range.setEnd(last.firstChild!, 3)
+      state.update()
+      expect(state.getSnapshot().textSelection?.text).toBe('one\n\ntwo')
+      expect(state.getSnapshot().textSelection).not.toHaveProperty('content')
+      range.getBoundingClientRect = () => new DOMRect(100, 200, 40, 20)
+      state.reposition()
+      expect(state.getSnapshot().textSelection).toMatchObject({ text: 'one\n\ntwo', top: 192 })
+      range.setEnd(answer.firstChild!, 5)
+      state.update()
+      expect(state.getSnapshot().textSelection?.text).toBe('one\n\ntwo after\n\nfinal')
+      range.setEnd(other.firstChild!, 5)
+      state.update()
+      expect(state.getSnapshot().textSelection).toBeNull()
+    } finally {
+      selection.removeAllRanges()
+      detach()
+    }
+  })
+
   it('copies the live range across messages without claiming editor or cleared selections', () => {
     container.innerHTML = '<article>first</article><article>second</article><textarea></textarea>'
     const [first, second] = container.querySelectorAll('article')

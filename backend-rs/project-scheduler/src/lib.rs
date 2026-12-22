@@ -75,6 +75,11 @@ impl FeedbackHandoff {
 
 #[async_trait::async_trait]
 pub trait AutomationHost: Sync {
+    /// A cache scoped to this host's database, shared by recovery and dispatch.
+    fn generated_queue_prefix(&self) -> Option<&std::sync::OnceLock<bool>> {
+        None
+    }
+
     async fn handoff_feedback(
         &self,
         event: &AutomationEvent,

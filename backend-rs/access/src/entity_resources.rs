@@ -3,8 +3,8 @@
 
 //! Approved resource grants resolved through external entity ids.
 
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_backend_persistence::sql_support::quote_sql_literal;
 
 /// `IExternalEntityResolver.get_resource_ids_by_entity` step 1: the DISTINCT
@@ -27,7 +27,7 @@ pub async fn distinct_entity_resource_ids_on<Q>(
     entity_type: &str,
 ) -> MysqlResult<Vec<String>>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     #[derive(Debug, FromMysqlRow)]
     struct Row {
@@ -70,7 +70,7 @@ pub async fn resource_ids_by_entity_ids_on<Q>(
     matched_entity_ids: &[String],
 ) -> MysqlResult<Vec<i64>>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     if matched_entity_ids.is_empty() {
         return Ok(Vec::new());

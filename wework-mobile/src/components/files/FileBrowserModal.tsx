@@ -1,3 +1,4 @@
+import { resolveMarkdownResource } from '@/services/markdownImages'
 import { showErrorAlert } from '@/services/errorAlerts'
 import * as Clipboard from 'expo-clipboard'
 import { useEffect, useRef, useState } from 'react'
@@ -10,13 +11,7 @@ import {
   workspaceParentPath,
 } from '../../../../packages/chat-core/src/workspace-file-paths'
 import { canPreviewSource, canSearchPreview, canSwitchPreviewMode } from '../../../preview/protocol'
-import {
-  formatFileSize,
-  mobileAttachmentRequest,
-  mobileFileKey,
-  mobileFileName,
-  resolveMobileFileLink,
-} from '@/domain/mobileFiles'
+import { formatFileSize, mobileFileKey, mobileFileName } from '@/domain/mobileFiles'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
 import type { MobileFileStore } from '@/services/mobileFileStore'
 import type { RuntimeApi } from '@/services/runtimeApi'
@@ -438,13 +433,8 @@ function FilePreviewContent({
           onPositionChange={value => onPositionChange(request, value)}
           onOpenLink={href => onLink(href, owner)}
           onResolveResource={async href => {
-            const attachment = mobileAttachmentRequest(href, apiBaseUrl)
-            const resolved = attachment
-              ? { kind: 'file', request: attachment }
-              : resolveMobileFileLink(href, owner)
-            if (resolved.kind !== 'file' || !('request' in resolved))
-              throw new Error('无法定位图片所属的设备文件')
-            const lease = await store.acquire(resolved.request, {
+            const resource = resolveMarkdownResource(href, owner, apiBaseUrl)
+            const lease = await store.acquire(resource, {
               signal: resourcesAbort.current.signal,
               complete: true,
             })

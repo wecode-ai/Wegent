@@ -18,11 +18,9 @@ function retainSuffix<T>(rows: T[], replaced: number): Chunk<T>[] {
   const front = previous?.front ?? rows
   const suffix = previous?.suffix.slice() ?? []
   if (front.length === replaced) return suffix
-  // Drop superseded split turns from bounded front pages. The initial
-  // transcript may be arbitrarily long, so retain it as a single range.
-  const retained = previous && replaced ? front.slice(replaced) : front
-  const start = previous ? 0 : replaced
-  let chunk: Chunk<T> = { rows: retained, start, size: retained.length - start, level: 0 }
+  // Appending a live turn can leave the entire initial transcript in front.
+  // Keep only the visible range, even when a suffix already exists.
+  let chunk: Chunk<T> = { rows: front, start: replaced, size: front.length - replaced, level: 0 }
   while (suffix.at(-1)?.level === chunk.level) {
     const right = suffix.pop()!
     chunk = { left: chunk, right, size: chunk.size + right.size, level: chunk.level + 1 }
@@ -32,7 +30,7 @@ function retainSuffix<T>(rows: T[], replaced: number): Chunk<T>[] {
 }
 
 function* leaves<T>(pages: Pages<T>) {
-  yield { rows: pages.front, start: 0 }
+  yield { rows: pages.front, start: 0, size: pages.front.length }
   const stack = pages.suffix.slice()
   while (stack.length) {
     const chunk = stack.pop()!
@@ -42,8 +40,8 @@ function* leaves<T>(pages: Pages<T>) {
 }
 
 function* values<T>(pages: Pages<T>): Generator<T> {
-  for (const { rows, start } of leaves(pages))
-    for (let i = start; i < rows.length; i++) yield rows[i]
+  for (const { rows, start, size } of leaves(pages))
+    for (let i = start; i < start + size; i++) yield rows[i]
 }
 
 function readRow<T>({ front, suffix }: Pages<T>, index: number): T | undefined {
@@ -74,14 +72,14 @@ function readers<T>(pages: Pages<T>, view: T[]) {
   function forEach(fn: Visit<void>, receiver?: unknown) {
     const visit = bind(fn, receiver)
     let index = 0
-    for (const { rows, start } of leaves(pages))
-      for (let i = start; i < rows.length; i++, index++) visit(rows[i], index, view)
+    for (const { rows, start, size } of leaves(pages))
+      for (let i = start; i < start + size; i++, index++) visit(rows[i], index, view)
   }
   function findIndex(test: Visit<unknown>, receiver?: unknown) {
     const visit = bind(test, receiver)
     let index = 0
-    for (const { rows, start } of leaves(pages)) {
-      for (let i = start; i < rows.length; i++, index++)
+    for (const { rows, start, size } of leaves(pages)) {
+      for (let i = start; i < start + size; i++, index++)
         if (visit(rows[i], index, view)) return index
     }
     return -1
@@ -99,8 +97,8 @@ function readers<T>(pages: Pages<T>, view: T[]) {
       const visit = bind(fn, receiver)
       const result = new Array<U>(view.length)
       let index = 0
-      for (const { rows, start } of leaves(pages))
-        for (let i = start; i < rows.length; i++, index++)
+      for (const { rows, start, size } of leaves(pages))
+        for (let i = start; i < start + size; i++, index++)
           result[index] = visit(rows[i], index, view)
       return result
     },
@@ -108,8 +106,8 @@ function readers<T>(pages: Pages<T>, view: T[]) {
       const visit = bind(fn, receiver)
       const result: U[] = []
       let index = 0
-      for (const { rows, start } of leaves(pages)) {
-        for (let i = start; i < rows.length; i++, index++) {
+      for (const { rows, start, size } of leaves(pages)) {
+        for (let i = start; i < start + size; i++, index++) {
           const mapped = visit(rows[i], index, view)
           if (Array.isArray(mapped)) {
             for (let j = 0; j < mapped.length; j++) if (j in mapped) result.push(mapped[j])
@@ -122,15 +120,15 @@ function readers<T>(pages: Pages<T>, view: T[]) {
       const visit = bind(fn, receiver)
       const result: T[] = []
       let index = 0
-      for (const { rows, start } of leaves(pages))
-        for (let i = start; i < rows.length; i++, index++)
+      for (const { rows, start, size } of leaves(pages))
+        for (let i = start; i < start + size; i++, index++)
           if (visit(rows[i], index, view)) result.push(rows[i])
       return result
     },
   }
 }
 
-// Live updates need a writable array. Copy dense leaves once at the transition.
+// Materialize a writable array when an edit cannot reuse the page structure.
 export function copyHistory<T>(items: T[]): T[] {
   return snapshots.has(items) ? items.map(item => item) : items.slice()
 }
@@ -149,7 +147,7 @@ export function lastHistoryIndex<T>(
   while (stack.length) {
     const chunk = stack.pop()!
     if ('rows' in chunk) {
-      for (let i = chunk.rows.length - 1; i >= chunk.start; i--)
+      for (let i = chunk.start + chunk.size - 1; i >= chunk.start; i--)
         if (matches(chunk.rows[i], --index)) return index
     } else stack.push(chunk.left, chunk.right)
   }
@@ -169,8 +167,95 @@ function indexOfKey(key: string | symbol): number {
  */
 export function prependHistory<T>(front: T[], previous: T[], replaced: number): T[] {
   if (previous.length === replaced) return front
-  const pages = { front, suffix: retainSuffix(previous, replaced) }
-  const length = front.length + previous.length - replaced
+  return historyView(
+    { front, suffix: retainSuffix(previous, replaced) },
+    front.length + previous.length - replaced
+  )
+}
+
+// Bound the copy on a carry while keeping full list reads on dense arrays.
+const MAX_DENSE_ROWS = 32
+
+// Keep the active row separate. When the next turn starts, fold the previous
+// row into the same balanced chunks used by older pages, from the other end.
+export function appendHistory<T>(previous: T[], rows: T[]): T[] {
+  if (!rows.length) return previous
+  if (!previous.length) return rows
+  const pages = snapshots.get(previous) as Pages<T> | undefined
+  const suffix: Chunk<T>[] = [{ rows, start: 0, size: rows.length, level: 0 }]
+  if (pages?.suffix.length) {
+    let right = pages.suffix[0]
+    let offset = 1
+    while (pages.suffix[offset]?.level === right.level) {
+      const left = pages.suffix[offset++]
+      const size = left.size + right.size
+      const level = right.level + 1
+      // Never copy the hidden portion of a page split by a late prompt.
+      right =
+        size <= MAX_DENSE_ROWS &&
+        'rows' in left &&
+        'rows' in right &&
+        left.size === left.rows.length &&
+        right.size === right.rows.length
+          ? { rows: left.rows.concat(right.rows), start: 0, size, level }
+          : { left, right, size, level }
+    }
+    suffix.push(right, ...pages.suffix.slice(offset))
+  }
+  return historyView({ front: pages?.front ?? previous, suffix }, previous.length + rows.length)
+}
+
+// Keep the visible prefix of a snapshot, splitting only the boundary chunk.
+// Older pages replace a whole turn, which can span several projected rows.
+export function historyPrefix<T>(rows: T[], count: number, firstTurn?: T[]): T[] {
+  if (!count) return []
+  if (count === rows.length) return rows
+  const pages = snapshots.get(rows) as Pages<T> | undefined
+  const front = pages?.front ?? rows
+  if (count === front.length) return front
+  if (count < front.length) {
+    const first = firstTurn ?? [front[0]]
+    const start = first.length
+    if (count === start) return first
+    const chunk = { rows: front, start, size: count - start, level: 0 }
+    return historyView({ front: first, suffix: [chunk] }, count)
+  }
+  const suffix: Chunk<T>[] = []
+  let remaining = count - front.length
+  const stack = pages!.suffix.slice()
+  while (remaining) {
+    const chunk = stack.pop()!
+    if (remaining >= chunk.size) {
+      suffix.push(chunk)
+      remaining -= chunk.size
+    } else if ('left' in chunk) {
+      stack.push(chunk.right, chunk.left)
+    } else {
+      suffix.push({ ...chunk, size: remaining })
+      break
+    }
+  }
+  return historyView({ front, suffix: suffix.reverse() }, count)
+}
+
+export function replaceHistoryRow<T>(previous: T[], index: number, row: T) {
+  const pages = snapshots.get(previous) as Pages<T> | undefined
+  if (!pages && previous.length <= MAX_DENSE_ROWS) {
+    const next = previous.slice()
+    next[index] = row
+    return next
+  }
+  if (index === previous.length - 1 && pages?.suffix[0]?.size === 1) {
+    const suffix = pages.suffix.slice()
+    suffix[0] = { rows: [row], start: 0, size: 1, level: 0 }
+    return historyView({ front: pages.front, suffix }, previous.length)
+  }
+  const rows = previous.slice(index)
+  rows[0] = row
+  return appendHistory(historyPrefix(previous, index), rows)
+}
+
+function historyView<T>(pages: Pages<T>, length: number): T[] {
   const view: T[] = new Proxy<T[]>([], {
     get(target, key, receiver) {
       if (key === 'length') return length

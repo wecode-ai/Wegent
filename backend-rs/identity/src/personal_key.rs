@@ -123,15 +123,13 @@ async fn insert_for(
     description: &str,
 ) -> MysqlResult<PersonalKey> {
     let sql = insert_statement(owner, key, name, description)?;
-    let id = mysql
-        .with_transaction(async |tx| Ok(tx.execute(sql.as_str(), ()).await?.last_insert_id))
-        .await?;
     mysql
-        .fetch_optional(format!("{REFRESH_SELECT} WHERE api_keys.id = {id}"), ())
-        .await?
-        .ok_or_else(|| MysqlError::InvalidQuery {
-            reason: "Created API key not found".into(),
+        .with_transaction(async |tx| {
+            let id = tx.execute(sql.as_str(), ()).await?.last_insert_id;
+            tx.fetch_one(format!("{REFRESH_SELECT} WHERE api_keys.id = {id}"), ())
+                .await
         })
+        .await
 }
 
 /// SQLAlchemy refreshes an already authorized key by primary key without labels.

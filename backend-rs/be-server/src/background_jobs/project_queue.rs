@@ -7,10 +7,10 @@
 use super::{authority, profile, routing, store::Node};
 use crate::state::AppState;
 use anyhow::{Context, Result, bail};
+use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction};
 use chrono::Utc;
 use serde_json::{Value, json};
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 pub(crate) use profile::Admission;
 
@@ -108,7 +108,7 @@ pub(crate) async fn prepare(state: &AppState, issue: &Node, input: &mut Admissio
 }
 
 pub(crate) async fn prepare_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     issue: &Node,
     input: &mut Admission,
 ) -> Result<()> {
