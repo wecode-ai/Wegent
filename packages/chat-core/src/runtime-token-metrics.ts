@@ -205,8 +205,10 @@ export function recordRuntimeTokenOutput(
   const task = getOrCreateTask(identity, now);
   const call = task.currentCall ?? startModelCall(task, now);
   if (call.firstOutputAt === null) call.firstOutputAt = now;
-  call.lastOutputAt = Math.max(call.lastOutputAt ?? now, now);
-  call.reasoningStreamChars += output.reasoning.length;
+  if (output.contentMode !== "snapshot") {
+    call.lastOutputAt = Math.max(call.lastOutputAt ?? now, now);
+    call.reasoningStreamChars += output.reasoning.length;
+  }
 }
 
 export function recordRuntimeTokenOutputObserved(
@@ -449,12 +451,13 @@ export function resumeRuntimeTokenMetrics(
   return beginRuntimeTokenMetrics(identity, baselineUsage, now);
 }
 
-function takeCallForUsage(task: TaskState): ModelCall {
+function takeCallForUsage(task: TaskState, now: number): ModelCall {
   const current = task.currentCall;
   if (current) {
     task.currentCall = null;
     return current;
   }
+  task.pendingRequestStartedAt = now;
   return createModelCall(null);
 }
 
@@ -469,7 +472,7 @@ export function recordRuntimeTokenUsage(
   if (!task || task.turnId !== identity.turnId) return;
   if (isDuplicateUsage(task, usage)) return;
   task.lastAcceptedTotal = { ...usage.total };
-  const call = takeCallForUsage(task);
+  const call = takeCallForUsage(task, now);
   applyCallUsage(task, call, usage, now);
   publishSnapshot(taskKey, task, now);
 }

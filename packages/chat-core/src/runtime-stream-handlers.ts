@@ -387,7 +387,7 @@ export function createRuntimeTaskStreamHandlers(
   const settledAssistantTurnIds = new Set<string>();
   const blockKinds = new Map<string, "thinking" | "text" | "tool">();
   const settledToolBlocks = new Set<string>();
-  const nestedBlockIds = new Set<string>();
+  const nestedBlockIdsBySubtask = new Map<string, Set<string>>();
   const startedTurnIds = new Set<string>();
   const startAssistantTurn = (turnId: string) => {
     if (startedTurnIds.has(turnId)) return;
@@ -407,7 +407,6 @@ export function createRuntimeTaskStreamHandlers(
   };
   const clearTokenMetricBlockState = () => {
     blockKinds.clear();
-    nestedBlockIds.clear();
     generationKey = "";
   };
   // Turns within one task can overlap: a subagent turn can settle while the
@@ -430,14 +429,24 @@ export function createRuntimeTaskStreamHandlers(
       blockKinds.delete(oldest);
     }
   };
-  const rememberNestedBlock = (blockId: string) => {
-    nestedBlockIds.delete(blockId);
-    nestedBlockIds.add(blockId);
-    while (nestedBlockIds.size > MAX_TRACKED_STREAM_BLOCKS) {
-      const oldest = nestedBlockIds.values().next().value;
-      if (oldest === undefined) break;
-      nestedBlockIds.delete(oldest);
+  const rememberNestedBlock = (subtaskId: string, blockId: string) => {
+    let ids = nestedBlockIdsBySubtask.get(subtaskId);
+    if (!ids) {
+      ids = new Set<string>();
+      nestedBlockIdsBySubtask.set(subtaskId, ids);
     }
+    ids.add(blockId);
+  };
+  const forgetNestedBlock = (subtaskId: string, blockId: string) => {
+    const ids = nestedBlockIdsBySubtask.get(subtaskId);
+    if (!ids) return;
+    ids.delete(blockId);
+    if (ids.size === 0) nestedBlockIdsBySubtask.delete(subtaskId);
+  };
+  const isNestedBlock = (subtaskId: string, blockId: string) =>
+    nestedBlockIdsBySubtask.get(subtaskId)?.has(blockId) ?? false;
+  const clearNestedBlocksForSubtask = (subtaskId: string) => {
+    nestedBlockIdsBySubtask.delete(subtaskId);
   };
   const markToolSettled = (subtaskId: string, blockId: string) => {
     const key = subtaskId + ":" + blockId;
@@ -562,6 +571,8 @@ export function createRuntimeTaskStreamHandlers(
     startedTurnIds.delete(lifecycleTurnId);
     clearTokenMetricBlockStateForTurn(lifecycleTurnId);
     clearTokenMetricBlockStateForTurn(terminalTurnId);
+    clearNestedBlocksForSubtask(lifecycleTurnId);
+    clearNestedBlocksForSubtask(terminalTurnId);
     rememberSettledAssistantTurn(terminalTurnId);
     rememberSettledAssistantTurn(lifecycleTurnId);
     if (errorType) {
@@ -572,6 +583,7 @@ export function createRuntimeTaskStreamHandlers(
   };
   const recoverAssistantTurn = (turnId: string) => {
     clearTokenMetricBlockStateForTurn(turnId);
+    clearNestedBlocksForSubtask(turnId);
     unsettledAssistantTurnIds.delete(turnId);
     firstTokenSent.delete(turnId);
     startedTurnIds.delete(turnId);
@@ -962,7 +974,10 @@ export function createRuntimeTaskStreamHandlers(
         const nestedBlockId =
           block?.id ??
           (typeof rawBlock.id === "string" ? rawBlock.id : undefined);
-        if (nestedBlockId) rememberNestedBlock(nestedBlockId);
+        const completed =
+          rawBlock.status === "done" || rawBlock.status === "error";
+        if (nestedBlockId && !completed)
+          rememberNestedBlock(identity.subtaskId, nestedBlockId);
       }
       const completesModelCall =
         rawBlock.type === "file_changes" ||
@@ -1035,8 +1050,12 @@ export function createRuntimeTaskStreamHandlers(
       const nested =
         (payload.parentToolUseId?.length ?? 0) > 0 ||
         (snapshotBlock?.parentToolUseId?.length ?? 0) > 0 ||
-        nestedBlockIds.has(payload.blockId);
-      if (nested) rememberNestedBlock(payload.blockId);
+        isNestedBlock(identity.subtaskId, payload.blockId);
+      if (nested) {
+        if (payload.status === "done" || payload.status === "error")
+          forgetNestedBlock(identity.subtaskId, payload.blockId);
+        else rememberNestedBlock(identity.subtaskId, payload.blockId);
+      }
       if (!nested) {
         // The decoder permits a first tool snapshot to reach onBlockUpdated
         // without a prior block.created event.

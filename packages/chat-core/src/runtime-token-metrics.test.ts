@@ -335,6 +335,61 @@ describe("runtime token metrics", () => {
     });
   });
 
+  test("does not extend decode time for repeated output snapshots", () => {
+    beginRuntimeTokenMetrics(identity, null, 0);
+    startRuntimeTokenMetricsModelCall(identity, 0);
+    recordRuntimeTokenOutput(identity, { text: "a", reasoning: "" }, 100);
+    recordRuntimeTokenOutput(identity, { text: "b", reasoning: "" }, 200);
+    recordRuntimeTokenOutput(
+      identity,
+      { text: "ab", reasoning: "", contentMode: "snapshot" },
+      900,
+    );
+    recordRuntimeTokenUsage(
+      identity,
+      usage({ lastInput: 100, lastCached: 0, lastOutput: 10 }),
+      1_000,
+    );
+
+    expect(getRuntimeTokenMetrics(address)?.speed).toMatchObject({
+      tokensPerSecond: expect.closeTo(100, 5),
+      measuredCalls: 1,
+      fallbackCalls: 0,
+    });
+  });
+
+  test("resets the next request start after usage closes with no open call", () => {
+    beginRuntimeTokenMetrics(identity, null, 0);
+    recordRuntimeTokenUsage(
+      identity,
+      usage({ lastInput: 100, lastCached: 0, lastOutput: 10 }),
+      1_000,
+    );
+
+    expect(getRuntimeTokenMetrics(address)?.speed).toBeNull();
+    expect(getRuntimeTokenMetrics(address)?.usage?.callCount).toBe(1);
+
+    startRuntimeTokenMetricsModelCall(identity, 1_500);
+    recordRuntimeTokenUsage(
+      identity,
+      usage({
+        lastInput: 100,
+        lastCached: 0,
+        lastOutput: 29,
+        totalInput: 200,
+        totalCached: 0,
+        totalOutput: 39,
+      }),
+      2_000,
+    );
+
+    expect(getRuntimeTokenMetrics(address)?.speed).toMatchObject({
+      tokensPerSecond: expect.closeTo(29, 5),
+      measuredCalls: 1,
+      fallbackCalls: 1,
+    });
+  });
+
   test("ignores repeated cumulative usage snapshots", () => {
     beginRuntimeTokenMetrics(identity, null, 0);
     const first = usage({

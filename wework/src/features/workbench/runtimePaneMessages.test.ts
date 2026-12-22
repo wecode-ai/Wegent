@@ -2019,6 +2019,73 @@ describe('createRuntimeTaskStreamHandlers', () => {
     expect(onAssistantToolSettled).toHaveBeenCalledTimes(1)
   })
 
+  test('retains active nested block identities after many nested blocks', () => {
+    const address: RuntimeTaskAddress = {
+      deviceId: 'device-1',
+      taskId: 'runtime-task-1',
+    }
+    const onAssistantGenerationStarted = vi.fn()
+    const onAssistantOutputDelta = vi.fn()
+    const handlers = createRuntimeTaskStreamHandlers(address, {
+      onMessageAction: vi.fn(),
+      onAssistantGenerationStarted,
+      onAssistantOutputDelta,
+    })
+
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      block: {
+        id: 'first-child',
+        type: 'text',
+        content: 'first',
+        status: 'streaming',
+        parent_tool_use_id: 'subagent-child',
+      },
+    })
+    for (let index = 0; index < 80; index += 1) {
+      handlers.onBlockCreated?.({
+        taskId: 'runtime-task-1',
+        subtaskId: 'turn-1',
+        deviceId: 'device-1',
+        block: {
+          id: `other-child-${index}`,
+          type: 'text',
+          content: 'other',
+          status: 'streaming',
+          parent_tool_use_id: 'subagent-child',
+        },
+      })
+    }
+    handlers.onBlockUpdated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      blockId: 'first-child',
+      contentDelta: ' late',
+      status: 'streaming',
+    })
+
+    expect(onAssistantGenerationStarted).not.toHaveBeenCalled()
+    expect(onAssistantOutputDelta).not.toHaveBeenCalled()
+
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      block: {
+        id: 'host-text',
+        type: 'text',
+        content: 'host',
+        status: 'streaming',
+      },
+    })
+
+    expect(onAssistantGenerationStarted).toHaveBeenCalledTimes(1)
+    expect(onAssistantOutputDelta).toHaveBeenCalledTimes(1)
+  })
+
   test('classifies a first tool snapshot before checking completion', () => {
     const address: RuntimeTaskAddress = {
       deviceId: 'device-1',
