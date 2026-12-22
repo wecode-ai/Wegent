@@ -404,6 +404,10 @@ async def legacy(request):
 with patch("httpx.AsyncHTTPTransport", return_value=httpx.MockTransport(legacy)):
     for path in ("/api/skill-market/providers", "/api/knowledge-bases/organization-namespace"):
         assert client.get(path).text == path
+    board = "/mcp/wework-space/sse"
+    assert client.post(board).text == board
+    assert client.post("/mcp/unknown/sse").status_code == 404
+    assert client.post(board, headers={"x-wegent-legacy-hop": "1"}).status_code == 404
     assert client.get("/health").json() == {"status": "healthy"}
 """,
         ],
