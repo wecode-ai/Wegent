@@ -29,7 +29,13 @@ fn remote_reply_prediction_only_refreshes_the_bound_cloud_model() {
     assert!(request.model_config["default_headers"]
         .get("Other")
         .is_none());
+    source.runtime_handle["modelSelection"]["options"]["weworkCloudModelResourceUserId"] = json!(7);
+    assert!(text_generation::app_prediction_request(&source, &payload).is_ok());
     payload["modelConfig"]["default_headers"]["X-Wegent-Model-User-Id"] = json!("8");
+    assert!(text_generation::app_prediction_request(&source, &payload).is_err());
+    source.runtime_handle["modelSelection"]["options"]["weworkCloudModelResourceUserId"] =
+        json!("invalid");
+    payload["modelConfig"]["default_headers"]["X-Wegent-Model-User-Id"] = json!("0");
     assert!(text_generation::app_prediction_request(&source, &payload).is_err());
 }
 

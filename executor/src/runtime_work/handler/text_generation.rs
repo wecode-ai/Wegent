@@ -25,12 +25,16 @@ pub(super) fn app_prediction_request(
         .or_else(|| request.extra.get("model_selection"))
         .ok_or_else(invalid)?;
     let options = &selection["options"];
+    let owner = &options["weworkCloudModelResourceUserId"];
+    let owner = owner
+        .as_u64()
+        .or_else(|| owner.as_str()?.parse().ok())
+        .ok_or_else(invalid)?;
     let reference = cloud_text_model_reference(supplied).ok_or_else(invalid)?;
     if reference["name"] != config["model_id"]
         || reference["type"] != selection["modelType"]
         || reference["namespace"] != options["weworkCloudModelNamespace"]
-        || reference["resource_user_id"].to_string()
-            != id_field(options, "weworkCloudModelResourceUserId").ok_or_else(invalid)?
+        || reference["resource_user_id"] != owner
     {
         return Err(invalid());
     }
