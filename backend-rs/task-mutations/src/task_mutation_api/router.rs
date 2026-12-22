@@ -22,13 +22,12 @@ use wegent_identity::auth::SessionUser;
 #[brz_http_server::delete("/api/tasks/bulk")]
 async fn bulk_delete_tasks_route(
     #[inject(state)] state: &TaskMutationsState,
-    body: TaskBulkDeleteRequest,
+    body: serde_json::Value,
     client_origin: Option<String>,
     #[auth] current_user: SessionUser,
 ) -> Result<TaskArchiveBatchResponse, FastApiError> {
     let origin = validated_origin(client_origin.as_deref())?;
-    body.validate()
-        .map_err(|detail| FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, detail))?;
+    let body = TaskBulkDeleteRequest::decode(body)?;
     if let Some(project) = body.project_id {
         return Ok(super::project_delete::batch(
             state,
@@ -36,6 +35,7 @@ async fn bulk_delete_tasks_route(
             project,
             &origin,
             &body.task_ids,
+            body.isolate_cleanup_budget,
         )
         .await);
     }

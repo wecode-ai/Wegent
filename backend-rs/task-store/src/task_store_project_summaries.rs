@@ -22,7 +22,7 @@ use crate::task_store_default::DefaultTaskStore;
 use crate::task_store_project_count::active_task_status_predicate;
 use crate::task_store_statements::StatementArg;
 
-/// The five plain columns of the summary query are labeled
+/// The plain columns of the summary query are labeled
 /// `<table>_<column>` so every source can be decoded independently of the
 /// physical table name.
 fn summary_projection(table: &str) -> String {
@@ -31,6 +31,7 @@ fn summary_projection(table: &str) -> String {
          {table}.project_id AS {table}_project_id, \
          {table}.created_at AS {table}_created_at, \
          {table}.updated_at AS {table}_updated_at, \
+         {table}.is_active AS {table}_is_active, \
          JSON_EXTRACT({table}.json, '$.\"spec\".\"title\"') AS title, \
          JSON_EXTRACT({table}.json, '$.\"spec\".\"device_id\"') AS device_id, \
          JSON_EXTRACT({table}.json, '$.\"spec\".\"is_group_chat\"') AS is_group_chat, \
@@ -77,6 +78,7 @@ pub struct ProjectTaskSummaryQuery<'a> {
     pub before: Option<(NaiveDateTime, i64)>,
     pub title: Option<&'a str>,
     pub owner_user_id: Option<i64>,
+    pub include_pending_cleanup: bool,
     pub project_id: i64,
     /// None selects all tasks for project detail, newest update first.
     pub limit: Option<i64>,
@@ -178,8 +180,13 @@ impl ProjectTaskSummaryQuery<'_> {
             sql.push_str(predicate);
             sql.push_str(" AND ");
         }
+        let state_filter = if self.include_pending_cleanup {
+            "IN (1, 4)"
+        } else {
+            "= 1"
+        };
         sql.push_str(&format!(
-            "{table}.kind = 'Task' AND {table}.is_active = 1 AND {}",
+            "{table}.kind = 'Task' AND {table}.is_active {state_filter} AND {}",
             active_task_status_predicate(table)
         ));
         if self.owner_user_id.is_some() {
@@ -206,6 +213,7 @@ pub struct ProjectTaskSummary {
     pub project_id: i64,
     pub created_at: NaiveDateTime,
     pub updated_at: NaiveDateTime,
+    pub is_active: i8,
     pub title: Option<serde_json::Value>,
     pub device_id: Option<serde_json::Value>,
     pub is_group_chat: Option<serde_json::Value>,
@@ -223,6 +231,7 @@ impl ProjectTaskSummary {
             project_id: row.get_required(&format!("{table}_project_id"))?,
             created_at: row.get_required(&format!("{table}_created_at"))?,
             updated_at: row.get_required(&format!("{table}_updated_at"))?,
+            is_active: row.get_required(&format!("{table}_is_active"))?,
             title: json_leaf(row, "title")?,
             device_id: json_leaf(row, "device_id")?,
             is_group_chat: json_leaf(row, "is_group_chat")?,
@@ -257,6 +266,7 @@ pub trait TaskStoreProjectSummaries: Send + Sync {
         client_origin: Option<&str>,
         before: Option<(NaiveDateTime, i64)>,
         title: Option<&str>,
+        include_pending_cleanup: bool,
         skip: i64,
         limit: Option<i64>,
     ) -> MysqlResult<Vec<ProjectTaskSummary>>;
@@ -271,6 +281,7 @@ async fn list_single_source<M: Mysql>(
     client_origin: Option<&str>,
     before: Option<(NaiveDateTime, i64)>,
     title: Option<&str>,
+    include_pending_cleanup: bool,
     skip: i64,
     limit: Option<i64>,
 ) -> MysqlResult<Vec<ProjectTaskSummary>> {
@@ -280,6 +291,7 @@ async fn list_single_source<M: Mysql>(
         client_origin,
         before,
         title,
+        include_pending_cleanup,
         owner_user_id: Some(owner_user_id),
         project_id,
         limit,
@@ -301,6 +313,7 @@ pub async fn count_active_project_task_summaries_read<M: Mysql>(
     owner_user_id: Option<i64>,
     client_origin: Option<&str>,
     title: Option<&str>,
+    include_pending_cleanup: bool,
 ) -> MysqlResult<i64> {
     let query = ProjectTaskSummaryQuery {
         table: "tasks",
@@ -308,6 +321,7 @@ pub async fn count_active_project_task_summaries_read<M: Mysql>(
         client_origin,
         before: None,
         title,
+        include_pending_cleanup,
         owner_user_id,
         project_id,
         limit: Some(0),
@@ -332,6 +346,7 @@ impl<M: Mysql> TaskStoreProjectSummaries for DefaultTaskStore<M> {
         client_origin: Option<&str>,
         before: Option<(NaiveDateTime, i64)>,
         title: Option<&str>,
+        include_pending_cleanup: bool,
         skip: i64,
         limit: Option<i64>,
     ) -> MysqlResult<Vec<ProjectTaskSummary>> {
@@ -342,6 +357,7 @@ impl<M: Mysql> TaskStoreProjectSummaries for DefaultTaskStore<M> {
             client_origin,
             before,
             title,
+            include_pending_cleanup,
             skip,
             limit,
         )
@@ -394,13 +410,14 @@ mod tests {
             before: None,
             title: None,
             owner_user_id: Some(1796),
+            include_pending_cleanup: false,
             project_id: 2773,
             limit: Some(51),
             offset: 0,
         };
         let expected = "SELECT tasks.id AS tasks_id, tasks.name AS tasks_name, \
             tasks.project_id AS tasks_project_id, tasks.created_at AS tasks_created_at, \
-            tasks.updated_at AS tasks_updated_at, \
+            tasks.updated_at AS tasks_updated_at, tasks.is_active AS tasks_is_active, \
             JSON_EXTRACT(tasks.json, '$.\"spec\".\"title\"') AS title, \
             JSON_EXTRACT(tasks.json, '$.\"spec\".\"device_id\"') AS device_id, \
             JSON_EXTRACT(tasks.json, '$.\"spec\".\"is_group_chat\"') AS is_group_chat, \
@@ -430,6 +447,7 @@ mod tests {
             before: None,
             title: None,
             owner_user_id: Some(74),
+            include_pending_cleanup: false,
             project_id: 3092,
             limit: Some(0),
             offset: 0,
@@ -455,6 +473,7 @@ mod tests {
             before: Some((datetime("2026-10-20 19:07:25"), 9)),
             title: Some("Ping An"),
             owner_user_id: Some(7),
+            include_pending_cleanup: false,
             project_id: 3,
             limit: Some(11),
             offset: 4,
@@ -501,6 +520,7 @@ mod tests {
                 Some("frontend"),
                 None,
                 None,
+                false,
                 0,
                 Some(51),
             )
@@ -521,6 +541,7 @@ mod tests {
             Some(1796),
             Some("frontend"),
             None,
+            false,
         )
         .await
         .unwrap();

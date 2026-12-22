@@ -16,6 +16,7 @@ use brz_mysql::{Json, MysqlError, MysqlResult, MysqlRow, MysqlTransaction};
 
 use chrono::Local;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use tokio::time::{Duration, Instant};
 use wegent_executor_manager::executor_manager::SandboxLookup;
 use wegent_python_compat::json_compat::python_json_value;
@@ -289,9 +290,13 @@ async fn delete_one(
         Ok(lease) => lease,
         Err(outcome) => return outcome,
     };
-    let outcome = tokio::time::timeout_at(*deadline, cleanup(state, id, owner, &mut lease, routes))
-        .await
-        .unwrap_or(Outcome::Unavailable);
+    let outcome = if Instant::now() >= *deadline {
+        Outcome::Unavailable
+    } else {
+        tokio::time::timeout_at(*deadline, cleanup(state, id, owner, &mut lease, routes))
+            .await
+            .unwrap_or(Outcome::Unavailable)
+    };
     let result = state
         .views
         .mysql
@@ -330,21 +335,65 @@ pub(super) async fn batch(
     project: i64,
     origin: &str,
     ids: &[i64],
+    isolate_cleanup_budget: bool,
 ) -> TaskArchiveBatchResponse {
-    let mut results = ProjectResults::default();
-    // Source checks one batch deadline before each task and limits runtime
-    // cleanup to the same budget. A transaction already committing must finish.
     let deadline = Instant::now() + Duration::from_secs(20);
-    let mut routes = device::Routes::default();
+    let results = run_batch(
+        ids,
+        deadline,
+        isolate_cleanup_budget,
+        device::Routes::default(),
+        |id, task_deadline, mut routes| async move {
+            let outcome = delete_one(
+                state,
+                id,
+                owner,
+                project,
+                origin,
+                &task_deadline,
+                &mut routes,
+            )
+            .await;
+            (routes, outcome)
+        },
+    )
+    .await;
+    TaskArchiveBatchResponse {
+        message: "Project task deletion batch processed",
+        count: results.deleted_task_ids.len() as i64,
+        project: Some(results),
+    }
+}
+
+async fn run_batch<S, F>(
+    ids: &[i64],
+    deadline: Instant,
+    isolate_cleanup_budget: bool,
+    mut cleanup_state: S,
+    mut delete: impl FnMut(i64, Instant, S) -> F,
+) -> ProjectResults
+where
+    F: Future<Output = (S, Outcome)>,
+{
+    let mut seen = HashSet::with_capacity(ids.len());
+    let ids: Vec<_> = ids.iter().copied().filter(|id| seen.insert(*id)).collect();
+    let mut results = ProjectResults::default();
     let mut unavailable = false;
-    for (pos, &id) in ids.iter().enumerate() {
-        if ids[..pos].contains(&id) {
-            continue;
-        }
-        let outcome = if unavailable || Instant::now() >= deadline {
+    for (position, &id) in ids.iter().enumerate() {
+        let now = Instant::now();
+        let outcome = if unavailable || now >= deadline {
             Outcome::Unavailable
         } else {
-            delete_one(state, id, owner, project, origin, &deadline, &mut routes).await
+            // Divide only the remaining runtime budget among unique pending tasks.
+            // A task's final transaction still runs to completion.
+            let task_deadline = if isolate_cleanup_budget {
+                now + (deadline - now) / (ids.len() - position) as u32
+            } else {
+                deadline
+            };
+            let (next_state, outcome) = delete(id, task_deadline, cleanup_state).await;
+            cleanup_state = next_state;
+            outcome
         };
         match outcome {
             Outcome::Deleted => results.deleted_task_ids.push(id.to_string()),
@@ -354,16 +403,12 @@ pub(super) async fn batch(
             }
             Outcome::Skip => {}
             Outcome::Unavailable | Outcome::Failed => {
-                unavailable = matches!(outcome, Outcome::Unavailable);
+                unavailable = !isolate_cleanup_budget && matches!(outcome, Outcome::Unavailable);
                 results.failed_task_ids.push(id.to_string());
             }
         }
     }
-    TaskArchiveBatchResponse {
-        message: "Project task deletion batch processed",
-        count: results.deleted_task_ids.len() as i64,
-        project: Some(results),
-    }
+    results
 }
 
 #[cfg(test)]
@@ -442,6 +487,89 @@ mod tests {
             .is_err()
         );
     }
+    #[test]
+    fn isolated_cleanup_is_limited_to_a_project_batch_of_ten() {
+        for (project_id, count, valid) in
+            [(Some(1), 10, true), (Some(1), 11, false), (None, 1, false)]
+        {
+            let body = json!({
+                "project_id": project_id,
+                "task_ids": vec![1; count],
+                "isolate_cleanup_budget": "t",
+            });
+            let result = TaskBulkDeleteRequest::decode(body.clone());
+            if valid {
+                assert!(result.unwrap().isolate_cleanup_budget);
+            } else {
+                let error = result.unwrap_err();
+                assert_eq!(
+                    error.status(),
+                    brz_http_server::StatusCode::UNPROCESSABLE_ENTITY
+                );
+                let details = error.body_json();
+                assert_eq!(details["errors"][0]["input"], body);
+                assert_eq!(details["errors"][0]["type"], "value_error");
+                assert_eq!(details["errors"][0]["loc"], json!(["body"]));
+            }
+        }
+    }
+
+    #[test]
+    fn cleanup_budget_flag_uses_pydantic_boolean_coercion() {
+        for (flag, isolate) in [(json!(true), true), (json!(1), true), (json!("f"), false)] {
+            let request = TaskBulkDeleteRequest::decode(json!({
+                "project_id": 1, "task_ids": [1], "isolate_cleanup_budget": flag,
+            }))
+            .unwrap();
+            assert_eq!(request.isolate_cleanup_budget, isolate);
+        }
+        let error = TaskBulkDeleteRequest::decode(json!({
+            "project_id": 1, "task_ids": [1], "isolate_cleanup_budget": null,
+        }))
+        .unwrap_err();
+        assert_eq!(
+            error.body_json()["errors"][0]["loc"],
+            json!(["body", "isolate_cleanup_budget"])
+        );
+    }
+
+    #[tokio::test]
+    async fn isolated_cleanup_attempts_later_unique_ids_after_a_timeout() {
+        for isolate in [false, true] {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let result = run_batch(
+                &[1, 1, 2],
+                deadline,
+                isolate,
+                (),
+                |id, task_deadline, ()| async move {
+                    let outcome = if id == 1 {
+                        if isolate {
+                            // The first task receives half the budget even though the input repeats it.
+                            assert!(task_deadline >= deadline - Duration::from_secs(10));
+                            assert!(task_deadline < deadline);
+                        } else {
+                            assert_eq!(task_deadline, deadline);
+                        }
+                        Outcome::Unavailable
+                    } else {
+                        assert_eq!(task_deadline, deadline);
+                        Outcome::Deleted
+                    };
+                    ((), outcome)
+                },
+            )
+            .await;
+            if isolate {
+                assert_eq!(result.failed_task_ids, ["1"]);
+                assert_eq!(result.deleted_task_ids, ["2"]);
+            } else {
+                assert_eq!(result.failed_task_ids, ["1", "2"]);
+                assert!(result.deleted_task_ids.is_empty());
+            }
+        }
+    }
+
     #[test]
     fn project_delete_response() {
         let mut response = TaskArchiveBatchResponse {

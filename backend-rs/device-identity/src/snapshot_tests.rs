@@ -94,6 +94,28 @@ fn snapshot_preserves_alias_precedence_ambiguity_and_owner_boundaries() {
 }
 
 #[test]
+fn cleanup_aliases_preserve_app_precedence_and_ambiguous_routes() {
+    let devices = [
+        device(1, "app", "app", "shared"),
+        device(2, "local", "local", "shared"),
+        device(3, "app-a", "app", "ambiguous"),
+        device(4, "app-b", "app", "ambiguous"),
+        device(5, "cloud-name", "cloud", "cloud-transport"),
+        device(6, " old-local ", "local", "local-alias"),
+        device(7, " old-app ", "app", "app-alias"),
+    ];
+    let routes = crate::historical_device_routes(&devices);
+    assert_eq!(routes["shared"], ["app-record-1"]);
+    assert_eq!(routes["ambiguous"], ["app-record-3", "app-record-4"]);
+    assert_eq!(routes["cloud-name"], ["cloud-transport"]);
+    assert_eq!(routes["old-local"], [" old-local "]);
+    assert_eq!(routes[" old-local "], [" old-local "]);
+    assert_eq!(routes["old-app"], ["app-record-7"]);
+    assert!(!routes.contains_key(" old-app "));
+    assert!(!routes.contains_key("app-record-1"));
+}
+
+#[test]
 fn account_binding_checks_use_the_same_owned_route_precedence_as_dispatch() {
     let devices = vec![
         device(1, "app", "app", "shared"),

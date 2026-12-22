@@ -5,7 +5,10 @@
 //! Request and response models for the task mutation endpoints.
 use serde::{Deserialize, Serialize};
 
+use brz_http_server::StatusCode;
 use brz_json::OpaqueJson;
+use serde_json::{Value, json};
+use wegent_http_compat::{FastApiError, validation};
 
 /// `MAX_TASK_DELETE_BATCH_SIZE` (`app/schemas/task.py`).
 pub const MAX_TASK_DELETE_BATCH_SIZE: usize = 50;
@@ -74,11 +77,45 @@ fn project_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i64>, D::
 pub(crate) struct TaskBulkDeleteRequest {
     #[serde(default, deserialize_with = "project_id")]
     pub project_id: Option<i64>,
+    #[serde(default)]
+    pub isolate_cleanup_budget: bool,
     #[serde(default, deserialize_with = "ids")]
     pub task_ids: Vec<i64>,
 }
 
 impl TaskBulkDeleteRequest {
+    pub(crate) fn decode(mut body: Value) -> Result<Self, FastApiError> {
+        const FIELD: &str = "isolate_cleanup_budget";
+        const INVALID_BATCH: &str = "Isolated cleanup requires a project batch of at most 10 tasks";
+        let original_flag = body.get(FIELD).cloned();
+        validation::validate(
+            &mut body,
+            &[validation::defaulted(FIELD, validation::Rule::Boolean)],
+        )?;
+        let request = Self::deserialize(&body).map_err(|_| {
+            FastApiError::detail(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Request parameter validation failed",
+            )
+        })?;
+        request
+            .validate()
+            .map_err(|detail| FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, detail))?;
+        if request.isolate_cleanup_budget
+            && (request.project_id.is_none() || request.task_ids.len() > 10)
+        {
+            body[FIELD] = original_flag.unwrap_or_default();
+            return Err(FastApiError::request_validation(json!([{
+                "type": "value_error",
+                "loc": ["body"],
+                "msg": format!("Value error, {INVALID_BATCH}"),
+                "input": body,
+                "ctx": {"error": INVALID_BATCH},
+            }])));
+        }
+        Ok(request)
+    }
+
     /// Validate the list bounds the source declares as field constraints; a
     /// violation is the FastAPI 422 the route renders.
     pub(crate) fn validate(&self) -> Result<(), String> {

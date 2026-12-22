@@ -3,10 +3,11 @@
 use super::{Lease, Outcome, TaskMutationsState};
 use brz_redis::{Redis, RedisBytes, RedisService, SetExpiration, SetOptions};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::time::Duration;
+use tokio::task::JoinHandle;
 use wegent_device_identity::{
-    DeviceKindRow, device_connection_route_id, device_identity_ids, kinds_device_query,
-    record_id_from_route, resolve_device_alias,
+    DeviceKindRow, historical_device_routes, kinds_device_query, record_id_from_route,
 };
 use wegent_socket_events::socketio_emit::{SOCKETIO_CHANNEL, emit_message_with_callback};
 
@@ -85,8 +86,47 @@ async fn read(redis: &RedisService, owner: i64, id: &str) -> Result<Value, Outco
         .unwrap_or(Value::Null))
 }
 
+type Aliases = HashMap<String, Vec<String>>;
+
 #[derive(Default)]
-pub(super) struct Routes(Option<Vec<DeviceKindRow>>);
+enum AliasSnapshot {
+    #[default]
+    Empty,
+    Loading(JoinHandle<Result<Aliases, Outcome>>),
+    Ready(Result<Aliases, Outcome>),
+}
+
+impl AliasSnapshot {
+    async fn routes(
+        &mut self,
+        load: impl Future<Output = Result<Aliases, Outcome>> + Send + 'static,
+        id: &str,
+    ) -> Result<&[String], Outcome> {
+        if matches!(self, Self::Empty) {
+            *self = Self::Loading(tokio::spawn(load));
+        }
+        if let Self::Loading(query) = self {
+            // Await by reference so a timed-out cleanup does not lose the shared read.
+            *self = Self::Ready(query.await.unwrap_or(Err(Outcome::Failed)));
+        }
+        match self {
+            Self::Ready(Ok(aliases)) => Ok(aliases.get(id).map(Vec::as_slice).unwrap_or_default()),
+            Self::Ready(Err(_)) => Err(Outcome::Failed),
+            _ => unreachable!("alias load finished before resolving routes"),
+        }
+    }
+}
+
+impl Drop for AliasSnapshot {
+    fn drop(&mut self) {
+        if let Self::Loading(query) = self {
+            query.abort();
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Routes(AliasSnapshot);
 
 impl Routes {
     async fn online(
@@ -100,46 +140,41 @@ impl Routes {
         if info.as_object().is_some_and(|o| !o.is_empty()) || record_id_from_route(id).is_some() {
             return Ok(info);
         }
-        // Snapshot the owner's historical aliases only on the first legacy miss.
-        let rows = match &self.0 {
-            Some(rows) => rows,
-            None => self.0.insert(
-                state
-                    .views
-                    .mysql
-                    .fetch_all(kinds_device_query(owner), ())
-                    .await
-                    .map_err(|_| Outcome::Failed)?,
-            ),
+        let mysql = state.views.mysql.clone();
+        let load = async move {
+            let rows: Vec<DeviceKindRow> = mysql
+                .fetch_all(kinds_device_query(owner), ())
+                .await
+                .map_err(|_| Outcome::Failed)?;
+            Ok(historical_device_routes(&rows))
         };
-        if let Some(row) = resolve_device_alias(rows, id) {
-            let route = device_connection_route_id(row);
-            if route != id {
-                return read(redis, owner, &route).await;
-            }
-        } else {
-            let mut keys: Vec<_> = rows
-                .iter()
-                .filter(|row| device_identity_ids(row).iter().any(|x| x == id))
-                .map(|row| online_key(owner, &device_connection_route_id(row)))
-                .collect();
-            if keys.len() > 1 {
+        match self.0.routes(load, id).await? {
+            [] => Ok(Value::Null),
+            [route] if route != id => read(redis, owner, route).await,
+            [_] => Ok(Value::Null),
+            routes => {
+                let mut keys: Vec<_> = routes
+                    .iter()
+                    .map(|route| online_key(owner, route))
+                    .collect();
                 keys.sort_unstable();
                 keys.dedup();
                 let candidates = redis
                     .mget::<_, RedisBytes>(keys)
                     .await
                     .map_err(|_| Outcome::Unavailable)?;
-                if candidates
-                    .iter()
-                    .flatten()
-                    .any(|b| supported_socket(&decode(b)).is_some())
-                {
-                    return Err(Outcome::Failed);
+                let mut legacy = Value::Null;
+                for candidate in candidates.iter().flatten().map(decode) {
+                    if supported_socket(&candidate).is_some() {
+                        return Err(Outcome::Failed);
+                    }
+                    if legacy.is_null() && candidate.as_object().is_some_and(|o| !o.is_empty()) {
+                        legacy = candidate;
+                    }
                 }
+                Ok(legacy)
             }
         }
-        Ok(Value::Null)
     }
 
     pub(super) async fn close(
@@ -249,6 +284,46 @@ fn classify(ack: &Value) -> Result<(), Outcome> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn cancelling_a_waiter_keeps_the_alias_load_for_the_next_task() {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let mut snapshot = AliasSnapshot::default();
+        let first = tokio::time::timeout(
+            Duration::ZERO,
+            snapshot.routes(
+                async move {
+                    receive.await.unwrap();
+                    Ok(HashMap::from([
+                        ("first".into(), vec!["route-1".into()]),
+                        ("second".into(), vec!["route-2".into()]),
+                    ]))
+                },
+                "first",
+            ),
+        )
+        .await;
+        assert!(first.is_err());
+        send.send(()).unwrap();
+        assert_eq!(
+            snapshot
+                .routes(async { panic!("must reuse the ongoing read") }, "second")
+                .await
+                .ok(),
+            Some(["route-2".to_owned()].as_slice()),
+        );
+        assert!(
+            snapshot
+                .routes(
+                    async { panic!("must reuse the completed snapshot") },
+                    "unknown"
+                )
+                .await
+                .ok()
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn close_call_targets_one_socket_with_string_id_and_confirmation() {

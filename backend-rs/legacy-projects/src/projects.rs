@@ -401,6 +401,8 @@ pub(crate) struct ProjectTaskItem {
     task_id: i64,
     task_title: String,
     task_status: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pending_cleanup: bool,
     device_id: Option<String>,
     execution_workspace_source: Option<String>,
     execution_workspace_path: Option<String>,
@@ -577,6 +579,7 @@ fn task_item(task: &ProjectTaskRow, project_id: i64) -> ProjectTaskItem {
         task_id: task.id,
         task_title,
         task_status,
+        pending_cleanup: false,
         device_id: spec.and_then(|spec| spec.device_id.clone()),
         execution_workspace_source: workspace("source"),
         execution_workspace_path: workspace("path"),
@@ -731,6 +734,7 @@ async fn get_project(
             Some(&origin),
             None,
             None,
+            false,
             0,
             None,
         )

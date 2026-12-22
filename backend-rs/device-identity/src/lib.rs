@@ -14,7 +14,7 @@
 
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use brz_mysql::MysqlExecutor;
 
@@ -221,21 +221,22 @@ fn record_route_id_with_type(device: &DeviceKindRow, device_type: DeviceType) ->
 /// Source `app/services/device/identity.py::device_identity_ids`.
 pub fn device_identity_ids(device: &DeviceKindRow) -> Vec<String> {
     let spec = device.spec();
-    device_identity_ids_with_spec(device, &spec, DeviceType::from_spec(&spec))
+    device_identity_ids_with_spec(device, &spec, DeviceType::from_spec(&spec), &device.name)
 }
 
 fn device_identity_ids_with_spec(
     device: &DeviceKindRow,
     spec: &DeviceSpec,
     device_type: DeviceType,
+    name_alias: &str,
 ) -> Vec<String> {
     let mut candidates: Vec<String> = Vec::new();
     let route = record_route_id_with_type(device, device_type);
     if !route.is_empty() {
         candidates.push(route);
     }
-    if !device.name.is_empty() {
-        candidates.push(device.name.clone());
+    if !name_alias.is_empty() {
+        candidates.push(name_alias.to_owned());
     }
     if let Some(device_id) = &spec.device_id {
         let trimmed = device_id.trim();
@@ -251,6 +252,42 @@ fn device_identity_ids_with_spec(
     }
     candidates.dedup();
     candidates
+}
+
+/// Build the historical cleanup routes for an already owner-scoped device snapshot.
+/// Keep the candidate routes for ambiguous aliases so cleanup can probe presence
+/// without choosing an arbitrary device.
+pub fn historical_device_routes(devices: &[DeviceKindRow]) -> HashMap<String, Vec<String>> {
+    let mut matches: HashMap<String, Vec<(&DeviceKindRow, DeviceType)>> = HashMap::new();
+    for device in devices {
+        let spec = device.spec();
+        let device_type = DeviceType::from_spec(&spec);
+        let ids: HashSet<_> =
+            device_identity_ids_with_spec(device, &spec, device_type, device.name.trim())
+                .into_iter()
+                .filter(|id| record_id_from_route(id).is_none())
+                .collect();
+        for id in ids {
+            matches.entry(id).or_default().push((device, device_type));
+        }
+    }
+    matches
+        .into_iter()
+        .map(|(alias, matches)| {
+            let mut candidates = DeviceCandidates::default();
+            for &(device, device_type) in &matches {
+                candidates.add(device, device_type);
+            }
+            let routes = match candidates.preferred() {
+                Some(device) => vec![device_connection_route_id(device)],
+                None => matches
+                    .into_iter()
+                    .map(|(device, _)| device_connection_route_id(device))
+                    .collect(),
+            };
+            (alias, routes)
+        })
+        .collect()
 }
 
 /// Resolve aliases inside the already owner-scoped set of active devices.
@@ -313,7 +350,7 @@ fn resolve_device_target<'a>(
     for device in devices {
         let spec = device.spec();
         let device_type = DeviceType::from_spec(&spec);
-        if device_identity_ids_with_spec(device, &spec, device_type)
+        if device_identity_ids_with_spec(device, &spec, device_type, &device.name)
             .iter()
             .any(|id| id == submitted)
         {

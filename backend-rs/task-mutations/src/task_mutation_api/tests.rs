@@ -20,18 +20,21 @@ fn update_body(value: Value) -> TaskUpdateBody {
 #[test]
 fn bulk_request_rejects_empty_and_oversized_lists() {
     let empty = TaskBulkDeleteRequest {
+        isolate_cleanup_budget: false,
         project_id: None,
         task_ids: vec![],
     };
     assert!(empty.validate().is_err());
 
     let too_many = TaskBulkDeleteRequest {
+        isolate_cleanup_budget: false,
         project_id: None,
         task_ids: (0..51).collect(),
     };
     assert!(too_many.validate().is_err());
 
     let ok = TaskBulkDeleteRequest {
+        isolate_cleanup_budget: false,
         project_id: None,
         task_ids: vec![1, 2],
     };

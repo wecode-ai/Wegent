@@ -50,6 +50,7 @@ async fn database(conflict: bool) -> (MysqlRows, Arc<ProjectsState>) {
                 ("tasks_project_id", Cell::I64(8)),
                 ("tasks_created_at", Cell::DateTime),
                 ("tasks_updated_at", Cell::DateTime),
+                ("tasks_is_active", Cell::I8(1)),
                 ("title", Cell::Null),
                 ("device_id", Cell::Null),
                 ("is_group_chat", Cell::Null),
@@ -103,6 +104,80 @@ async fn detail_checks_owner_and_origin_before_listing_tasks() {
     assert_eq!(project.tasks[0].task_title, "Test");
     assert_eq!(project.tasks[0].project_id, 8);
     assert_eq!(db.queries().len(), 3);
+}
+
+#[tokio::test]
+async fn pending_cleanup_is_visible_only_when_the_owner_opts_in() {
+    for (owner, opt_in, expected) in [(4, true, true), (4, false, false), (5, true, false)] {
+        let db = MysqlRows::start_results_with_text_updates(move |sql| {
+            let rows = if sql.contains("FROM projects") {
+                vec![
+                    ("projects_id", Cell::I64(8)),
+                    ("projects_user_id", Cell::I64(owner)),
+                    ("projects_name", Cell::Text("example".into())),
+                    ("projects_description", Cell::Null),
+                    ("projects_color", Cell::Null),
+                    ("projects_client_origin", Cell::Text("frontend".into())),
+                    ("projects_config", Cell::Null),
+                    ("projects_sort_order", Cell::I64(0)),
+                    ("projects_is_expanded", Cell::I8(1)),
+                    ("projects_created_at", Cell::DateTime),
+                    ("projects_updated_at", Cell::DateTime),
+                ]
+            } else if sql.starts_with("SELECT count(tasks.id)") {
+                vec![("count_1", Cell::I64(1 + i64::from(expected)))]
+            } else {
+                vec![
+                    ("tasks_id", Cell::I64(17)),
+                    ("tasks_name", Cell::Text("Example task".into())),
+                    ("tasks_project_id", Cell::I64(8)),
+                    ("tasks_created_at", Cell::DateTime),
+                    ("tasks_updated_at", Cell::DateTime),
+                    ("tasks_is_active", Cell::I8(if expected { 4 } else { 1 })),
+                    ("title", Cell::Null),
+                    ("device_id", Cell::Null),
+                    ("is_group_chat", Cell::Null),
+                    ("workspace_source", Cell::Null),
+                    ("workspace_path", Cell::Null),
+                    ("status", Cell::Null),
+                ]
+            };
+            (rows.clone(), vec![rows])
+        })
+        .await;
+        let state = Arc::new(ProjectsState {
+            mysql: db.mysql.clone(),
+            task_store: Arc::new(DefaultTaskStore::new(db.mysql.clone())),
+        });
+        let response = list_project_tasks(
+            &state,
+            user(),
+            8,
+            None,
+            None,
+            None,
+            None,
+            None,
+            opt_in.then(|| "true".into()),
+            None,
+            vec![],
+            None,
+        )
+        .await
+        .unwrap();
+        let body = serde_json::to_value(response).unwrap();
+        assert_eq!(body["total"], 1 + i64::from(expected));
+        assert_eq!(
+            body["items"][0].get("pending_cleanup"),
+            expected.then_some(&serde_json::Value::Bool(true))
+        );
+        let queries = db.queries();
+        assert_eq!(queries.len(), 3);
+        for query in &queries[1..] {
+            assert_eq!(query.contains("tasks.is_active IN (1, 4)"), expected);
+            assert_eq!(query.contains("tasks.is_active = 1"), !expected);
+        }
+    }
 }
 
 #[tokio::test]
@@ -168,6 +243,7 @@ async fn deletion_preview_checks_the_owner_and_rejects_expired_scopes() {
             cursor.map(str::to_owned),
             None,
             None,
+            None,
             Some(scope.into()),
             ids,
             None,
@@ -217,6 +293,7 @@ async fn deletion_preview_reads_counts_and_numerically_sorted_ids() {
             Some("unused".into()),
             None,
             Some("false".into()),
+            None,
             Some("count".into()),
             Vec::new(),
             None,
@@ -233,6 +310,7 @@ async fn deletion_preview_reads_counts_and_numerically_sorted_ids() {
             &state,
             user(),
             8,
+            None,
             None,
             None,
             None,
@@ -258,6 +336,7 @@ async fn deletion_preview_reads_counts_and_numerically_sorted_ids() {
             &state,
             user(),
             8,
+            None,
             None,
             None,
             None,
