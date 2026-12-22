@@ -73,7 +73,8 @@ export function createRuntimeConversationSearchSource(initial: RuntimeConversati
   let pageController = new AbortController()
   let requestedCursors = { before: new Set<string>(), after: new Set<string>() }
   let pendingContext: { generation: number; promise: Promise<void> } | null = null
-  let pendingRead: Promise<unknown> = Promise.resolve()
+  let reading = false
+  let waiting: { start: () => void; cancel: () => void } | undefined
   const listeners = new Set<() => void>()
   const project = () => {
     const transcript = page?.key === observation.target?.key ? page?.transcript : null
@@ -102,13 +103,18 @@ export function createRuntimeConversationSearchSource(initial: RuntimeConversati
     loadTranscript,
   }: RuntimeConversationSearchOptions) => {
     const ownerRevision = scopeRevision
-    const releasePage = () => {
-      pageController.abort()
-      pageController = new AbortController()
+    const clearPage = () => {
       generation += 1
+      waiting?.cancel()
+      waiting = undefined
       requestedCursors = { before: new Set(), after: new Set() }
       pendingContext = null
       publishPage(null)
+    }
+    const releasePage = () => {
+      pageController.abort()
+      pageController = new AbortController()
+      clearPage()
     }
     const assertCurrent = (signal: AbortSignal) => {
       signal.throwIfAborted()
@@ -122,15 +128,30 @@ export function createRuntimeConversationSearchSource(initial: RuntimeConversati
       }
       return target
     }
-    const queueRead = <T>(
+    const queueRead = async <T>(
       signal: AbortSignal,
       operation: (current: SearchTarget) => Promise<T>
     ) => {
-      // Finish one disk read before starting another. Aborted queued queries or
-      // selections are discarded so navigation cannot start concurrent scans.
-      const request = pendingRead.catch(() => {}).then(() => operation(assertCurrent(signal)))
-      pendingRead = request
-      return request
+      // Each selection replaces the page. Keep only its latest pending read.
+      const requestGeneration = generation
+      if (reading) {
+        await new Promise<void>((start, reject) => {
+          waiting = {
+            start,
+            cancel: () => reject(new DOMException('Search changed', 'AbortError')),
+          }
+        })
+      }
+      reading = true
+      try {
+        if (generation !== requestGeneration) throw new DOMException('Search changed', 'AbortError')
+        return await operation(assertCurrent(signal))
+      } finally {
+        const next = waiting
+        waiting = undefined
+        reading = Boolean(next)
+        next?.start()
+      }
     }
     const search = async (query: string, signal: AbortSignal) => {
       assertCurrent(signal)
@@ -143,35 +164,30 @@ export function createRuntimeConversationSearchSource(initial: RuntimeConversati
     }
     const ensureMatch = async (match: RuntimeTranscriptSearchMatch, signal: AbortSignal) => {
       assertCurrent(signal)
-      releasePage()
+      // Cancelling transport does not stop a running executor scan. Let it
+      // finish before the next selection reads, but never publish a stale page.
+      clearPage()
       const requestGeneration = generation
       const controller = pageController
-      const abort = () => controller.abort()
-      signal.addEventListener('abort', abort, { once: true })
-      try {
-        const transcript = await queueRead(controller.signal, current =>
-          loadTranscript(current.address, {
-            beforeCursor: match.cursor,
-            limit: 5,
-            isolated: true,
-            signal: controller.signal,
-          })
-        )
-        const current = assertCurrent(signal)
-        controller.signal.throwIfAborted()
-        if (generation !== requestGeneration) throw new DOMException('Search changed', 'AbortError')
-        // Keep context isolated from the live conversation cache. A different
-        // selection replaces this bounded page instead of joining disjoint slices.
-        publishPage({
-          key: current.key,
-          generation: requestGeneration,
-          transcript,
-          loading: null,
-          loadError: null,
+      const transcript = await queueRead(signal, current =>
+        loadTranscript(current.address, {
+          beforeCursor: match.cursor,
+          limit: 5,
+          isolated: true,
+          signal: controller.signal,
         })
-      } finally {
-        signal.removeEventListener('abort', abort)
-      }
+      )
+      const current = assertCurrent(signal)
+      controller.signal.throwIfAborted()
+      if (generation !== requestGeneration) throw new DOMException('Search changed', 'AbortError')
+      // Keep context isolated from the live conversation cache.
+      publishPage({
+        key: current.key,
+        generation: requestGeneration,
+        transcript,
+        loading: null,
+        loadError: null,
+      })
     }
     const loadMoreContext = (direction: ContextDirection): Promise<void> => {
       const current = page
@@ -277,11 +293,8 @@ export function createRuntimeConversationSearchSource(initial: RuntimeConversati
         listeners.delete(listener)
         queueMicrotask(() => {
           if (listeners.size) return
-          pageController.abort()
-          generation++
           scopeRevision++
-          page = null
-          snapshot = null
+          commands.releasePage()
         })
       }
     },

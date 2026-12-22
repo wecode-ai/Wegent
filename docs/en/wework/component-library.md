@@ -44,7 +44,7 @@ Find the existing component and Story before editing production callers. `compon
 
 Use `ActionMenu` for commands and `SelectField` for choosing a value. Use `SearchableSelect` for searching, grouping and multiple selection, while preserving domain request cancellation and permission filtering. Use `Switch`, `Checkbox` and `RadioGroup` for their corresponding settings. Page tabs use `TabsRoot`, `TabsList` and `TabsTab`. Use `appearance="surface"` in desktop window chrome, where the tab background identifies the active workspace.
 
-Use `SegmentedControl` for a few mutually exclusive settings. For filters on the same list, prefer the [sliding segmented control](../../../wework/DESIGN.md#68-sliding-segmented-controls) with `appearance="sliding"`. In Cloud Work, only the selection background moves between Online, Offline and All. Icons, labels and counts stay in place. Compare `Default` and `Sliding` in the [Storybook examples](../../../wework/src/stories/SegmentedControl.stories.tsx).
+Use the shared [sliding segmented control](../../../wework/DESIGN.md#68-sliding-segmented-controls) `SegmentedControl` for mutually exclusive settings and filters within a view, including the Agent capability source and compact settings. Keep the segments in one row of equal widths. Only the selection background moves. Labels, icons and counts stay in place. Switch immediately when Reduce Motion is on. Use tabs for page navigation. See the [Storybook example](../../../wework/src/stories/SegmentedControl.stories.tsx).
 
 Use `activateSelected` when activating any single-select option starts a follow-up action. For example, choosing the current project again lets a task link to a different Issue in that project.
 

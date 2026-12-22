@@ -2,7 +2,12 @@ import { act, fireEvent, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { projectRuntimeConversationTurns } from '@wegent/chat-core/runtime-conversation-turns'
 import type { RuntimeTaskAddress } from '@/types/api'
-import type { RuntimeConversationTurn } from '@/types/workbench'
+import type {
+  RuntimeConversationTurn,
+  RuntimePaneTranscript,
+  RuntimeTranscriptLoader,
+  WorkbenchMessage,
+} from '@/types/workbench'
 import { useConversationFind } from '@/components/chat/useConversationFind'
 import { conversationOutcomePresentation } from './conversationOutcomePresentation'
 import { useTemporaryChatSearch } from './useTemporaryChatSearch'
@@ -27,6 +32,48 @@ function makeTurn(
   }
 }
 
+function openSearch(
+  searchRuntimeTranscript: Parameters<typeof useTemporaryChatSearch>[0]['searchRuntimeTranscript'],
+  loadRuntimeTranscript: RuntimeTranscriptLoader,
+  messages: WorkbenchMessage[] = []
+) {
+  const { result } = renderHook(() => {
+    const search = useTemporaryChatSearch({
+      active: true,
+      address,
+      hideProcessing: true,
+      hasHistorySource: false,
+      searchRuntimeTranscript,
+      loadRuntimeTranscript,
+    })
+    const find = useConversationFind(
+      {
+        conversationKey: address.taskId,
+        messages,
+        loading: false,
+        searchMessages: search.searchPage?.messages,
+        onSearchTranscript: search.onSearchTranscript,
+        onEnsureSearchMatch: search.onEnsureSearchMatch,
+        onReleaseSearchPage: search.onReleaseSearchPage,
+      },
+      true
+    )
+    return { search, find }
+  })
+
+  act(() => {
+    fireEvent.keyDown(window, { key: 'f', metaKey: true })
+  })
+  expect(result.current.find.open).toBe(true)
+
+  act(() => {
+    result.current.find.changeQuery('needle')
+    result.current.find.submit(1)
+  })
+
+  return result
+}
+
 afterEach(() => {
   vi.restoreAllMocks()
 })
@@ -41,7 +88,8 @@ describe('useTemporaryChatSearch', () => {
           message: {
             id: 'user-live',
             role: 'user',
-            content: 'latest question',
+            content: 'hidden activity needle',
+            source: { source: 'stand_in_activity' },
             createdAt: '2026-12-16T00:01:00.000Z',
             status: 'done',
             turnId: 'turn-live',
@@ -133,39 +181,7 @@ describe('useTemporaryChatSearch', () => {
       afterCursor: null,
     }))
 
-    const { result } = renderHook(() => {
-      const search = useTemporaryChatSearch({
-        active: true,
-        address,
-        hideProcessing: true,
-        hasHistorySource: false,
-        searchRuntimeTranscript,
-        loadRuntimeTranscript,
-      })
-      const find = useConversationFind(
-        {
-          conversationKey: address.taskId,
-          messages: liveOutcome.messages,
-          loading: false,
-          searchMessages: search.searchPage?.messages,
-          onSearchTranscript: search.onSearchTranscript,
-          onEnsureSearchMatch: search.onEnsureSearchMatch,
-          onReleaseSearchPage: search.onReleaseSearchPage,
-        },
-        true
-      )
-      return { search, find }
-    })
-
-    act(() => {
-      fireEvent.keyDown(window, { key: 'f', metaKey: true })
-    })
-    expect(result.current.find.open).toBe(true)
-
-    act(() => {
-      result.current.find.changeQuery('needle')
-      result.current.find.submit(1)
-    })
+    const result = openSearch(searchRuntimeTranscript, loadRuntimeTranscript, liveOutcome.messages)
 
     await waitFor(() =>
       expect(searchRuntimeTranscript).toHaveBeenCalledWith(address, 'needle', { outcomeOnly: true })
@@ -178,6 +194,7 @@ describe('useTemporaryChatSearch', () => {
     )
     await waitFor(() => expect(result.current.find.searchTarget).not.toBeNull())
 
+    expect(result.current.find.result.matches).toBe(1)
     expect(result.current.find.searchTarget).toMatchObject({
       query: 'needle',
       messageId: 'runtime-outcome:turn-old:reply-old-2',
@@ -197,6 +214,68 @@ describe('useTemporaryChatSearch', () => {
     })
     expect(result.current.find.open).toBe(false)
     await waitFor(() => expect(result.current.search.searchPage).toBeNull())
+  })
+
+  it('keeps one history read in flight and locates only the latest selection during rapid navigation', async () => {
+    const matches = Array.from({ length: 250 }, (_, index) => ({
+      turnId: 'turn-' + index,
+      itemId: 'reply-' + index,
+      regionId: 'reply-' + index,
+      range: { start: 0, end: 6 },
+      occurrence: 0,
+      cursor: 'cursor-' + index,
+    }))
+    const searchTranscript = async () => ({ matches, totalMatches: matches.length, isCapped: true })
+    const first = Promise.withResolvers<RuntimePaneTranscript>()
+    const last = Promise.withResolvers<RuntimePaneTranscript>()
+    const load = vi.fn<RuntimeTranscriptLoader>(async (_, options) => {
+      if (options?.beforeCursor === 'cursor-0') return first.promise
+      if (options?.beforeCursor !== 'cursor-15') return last.promise
+      const turns = [
+        makeTurn('turn-15', [
+          {
+            id: 'reply-15',
+            type: 'assistant_text',
+            content: 'needle found',
+            createdAt: '2026-12-16T00:00:05.000Z',
+          },
+        ]),
+      ]
+      return {
+        turns,
+        messages: projectRuntimeConversationTurns(turns),
+        hasMoreBefore: false,
+        hasMoreAfter: false,
+        beforeCursor: null,
+        afterCursor: null,
+      }
+    })
+    const result = openSearch(searchTranscript, load)
+    try {
+      await waitFor(() => expect(load).toHaveBeenCalledTimes(1))
+      for (let i = 1; i < 16; i++) {
+        await act(async () => result.current.find.step(1))
+        expect(result.current.find.result.active).toBe(i + 1)
+      }
+      expect(load.mock.calls.map(([, options]) => options?.beforeCursor)).toEqual(['cursor-0'])
+      expect(load.mock.calls[0][1]?.signal?.aborted).toBe(false)
+      await act(async () => first.reject(new Error('Obsolete read failed')))
+      await waitFor(() => expect(result.current.find.searchTarget?.regionId).toBe('reply-15'))
+      expect(result.current.find.historyFailed).toBe(false)
+      expect(load.mock.calls.map(([, options]) => options?.beforeCursor)).toEqual([
+        'cursor-0',
+        'cursor-15',
+      ])
+
+      await act(async () => result.current.find.step(-1))
+      expect(load.mock.calls[2][1]?.beforeCursor).toBe('cursor-14')
+      act(() => result.current.find.close())
+      expect(load.mock.calls[2][1]?.signal?.aborted).toBe(true)
+      expect(result.current.search.searchPage).toBeNull()
+    } finally {
+      first.resolve({ turns: [], messages: [] })
+      last.resolve({ turns: [], messages: [] })
+    }
   })
 
   it('disables persisted transcript search for private historySource slices or inactive surfaces', () => {
