@@ -40,6 +40,18 @@ test('does not create an unusable session when proxy recovery is disabled', asyn
   expect(deviceApis.startCodeServer).not.toHaveBeenCalled()
 })
 
+test('rejects a sibling directory returned by an older executor that trims the folder', async () => {
+  const target = { device: 'cloud-1', folder: '/workspace/repo ' }
+  const trimmed = launch + '&folder=%2Fworkspace%2Frepo'
+  const exact = trimmed + '+'
+  jest
+    .mocked(deviceApis.startCodeServer)
+    .mockResolvedValueOnce({ url: trimmed })
+    .mockResolvedValueOnce({ url: exact })
+  await expect(reopenIde(target, proxy)).rejects.toThrow('Invalid IDE launch destination')
+  await expect(reopenIde(target, proxy)).resolves.toBe(exact + '&__wegent_reauth=1')
+})
+
 test.each([
   launch.replace('proxy.example.org', 'proxy.example.org.example.org'),
   launch + '&embed=1',

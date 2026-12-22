@@ -44,6 +44,8 @@ export async function reopenIde(target: Target, proxyOrigin: string) {
     ? await projectApis.startWeworkCodeServer(target.project)
     : await deviceApis.startCodeServer(target.device, target.folder)
   const launch = new URL(url)
+  // Older executors may trim the requested path and return a different directory.
+  const folders = launch.searchParams.getAll('folder')
   const match = /^\/([A-Za-z0-9_-]{1,128})\/s\/code-(\d+)-[A-Za-z0-9_-]+\/$/.exec(launch.pathname)
   if (
     launch.protocol !== 'https:' ||
@@ -53,6 +55,7 @@ export async function reopenIde(target: Target, proxyOrigin: string) {
     !match ||
     (!target.project && match[1] !== target.device) ||
     match[2] !== String(target.project ?? 0) ||
+    (target.folder !== undefined && (folders.length !== 1 || folders[0] !== target.folder)) ||
     launch.hash ||
     launch.searchParams.has('embed') ||
     launch.searchParams.has('__wegent_probe') ||
