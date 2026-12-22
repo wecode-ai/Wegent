@@ -41,7 +41,7 @@ export function getSubagentLifecycleStatus(
   status: MessageBlock['status']
 ): SubagentLifecycleStatus {
   if (status === 'error' || status === 'failed') return 'failed'
-  if (status === 'done') return 'completed'
+  if (status === 'done' || status === 'completed') return 'completed'
   if (isRunningStatus(status)) return 'running'
   return 'queued'
 }
