@@ -5,12 +5,22 @@ set -euo pipefail
 
 # Share loopback with the test's database, gateway and dynamically bound mocks.
 # Only pass application settings, never CI credentials.
-image=$(cat "$(dirname "$0")/legacy-image.txt")
+image_file="$(dirname "$0")/legacy-image.txt"
+image=$(<"$image_file")
 name=${1:?container name required}
 port=${2:?port required}
 network=host
-if [[ -f /.dockerenv ]]; then network="container:$(hostname)"; fi
 args=()
+if [[ -f /.dockerenv ]]; then
+    network="container:$(hostname)"
+    # Parallel checkpoints share one Docker daemon. Only the cold pull needs
+    # serialization, so release the lock before starting individual backends.
+    (
+        flock -x 9
+        docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
+    ) 9<"$image_file"
+    args+=(--pull=never)
+fi
 for key in DATABASE_URL REDIS_URL SECRET_KEY ALGORITHM ENVIRONMENT INTERNAL_SERVICE_TOKEN \
     BACKEND_INTERNAL_URL WEGENT_BACKEND_PUBLIC_URL CONNECTOR_OAUTH_REDIRECT_URI \
     GIT_TOKEN_AES_KEY GIT_TOKEN_AES_IV FRONTEND_URL CHAT_SHELL_URL CHAT_SHELL_TOKEN \
