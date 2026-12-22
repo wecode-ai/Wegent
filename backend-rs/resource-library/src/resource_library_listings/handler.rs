@@ -178,6 +178,23 @@ fn parse_bool<'a>(
     }
 }
 
+/// FastAPI validation for an optional positive integer query parameter.
+pub(crate) fn parse_optional_positive_int(
+    field: &str,
+    value: Option<&str>,
+) -> Result<Option<i64>, FastApiError> {
+    let Some(value) = value else { return Ok(None) };
+    match value.trim().parse::<i64>() {
+        Ok(id) if id > 0 => Ok(Some(id)),
+        Ok(_) => Err(FastApiError::validation(vec![
+            ValidationEntry::greater_than_equal(field, value, 1),
+        ])),
+        Err(_) => Err(FastApiError::validation(vec![
+            ValidationEntry::int_parsing(field, value),
+        ])),
+    }
+}
+
 /// FastAPI integer decoding and bounds for `limit`. Shared with the
 /// `users/me/published` handler, whose `limit` uses the same `ge=1, le=100`
 /// bounds and `default=20`.
