@@ -391,19 +391,13 @@ pub async fn owned_identity_ids<T: MysqlTransaction>(
     if submitted.is_empty() {
         return Ok(Vec::new());
     }
-    if let Some(record_id) = record_id_from_route(submitted) {
-        let sql = format!("{KINDS_DEVICE_QUERY} AND kinds.id = ?");
-        let row: Option<DeviceKindRow> = transaction
-            .fetch_optional(sql, (user_id, record_id))
-            .await?;
-        let device = row.filter(is_app_device);
-        let Some(device) = device else {
-            return Ok(vec![submitted.to_owned()]);
-        };
-        return Ok(record_route_aliases(
-            &device_identity_ids(&device),
-            submitted,
-        ));
+    if record_id_from_route(submitted).is_some() {
+        return Ok(
+            ChatProjectionDevices::resolve(transaction, user_id, submitted)
+                .await?
+                .and_then(|devices| devices.owner_ids)
+                .unwrap_or_else(|| vec![submitted.to_owned()]),
+        );
     }
     let devices: Vec<DeviceKindRow> = transaction
         .fetch_all(&kinds_device_query(user_id), ())
@@ -411,9 +405,8 @@ pub async fn owned_identity_ids<T: MysqlTransaction>(
     Ok(unambiguous_device_identity_ids(&devices, submitted))
 }
 
-/// Device identities for one chat projection. The App ownership check still
-/// runs after the execution phase, and a missing record stops chat projection.
-/// Chat uses canonical aliases; recovery includes the submitted transport ID.
+/// Chat uses canonical aliases. Execution lookup also accepts the submitted
+/// transport ID, even when a missing App record prevents chat projection.
 struct ChatProjectionDevices<'a> {
     user_id: i64,
     submitted: &'a str,
@@ -453,8 +446,7 @@ impl<'a> ChatProjectionDevices<'a> {
         &mut self,
         transaction: &mut impl MysqlTransaction,
     ) -> MysqlResult<&[String]> {
-        // Legacy routes do not expand aliases for streaming. Resolve them only
-        // if recovery needs them, and share the result inside this chat phase.
+        // Legacy routes expand aliases only for execution lookup and recovery.
         if self.owner_ids.is_none() {
             self.owner_ids =
                 Some(owned_identity_ids(transaction, self.user_id, self.submitted).await?);
@@ -504,6 +496,7 @@ pub struct Projected {
 
 enum ChatLookup<'a> {
     Deferred(i64, &'a str),
+    Unbound(ChatProjectionDevices<'a>),
     Stream(ChatProjectionDevices<'a>, Option<i64>),
     Unavailable,
 }
@@ -539,6 +532,15 @@ async fn project_runtime_event<T: MysqlTransaction>(
     let (mut devices, mut candidate_id) = match lookup {
         ChatLookup::Unavailable => return Ok(None),
         ChatLookup::Stream(devices, id) => (devices, id),
+        ChatLookup::Unbound(devices) => {
+            let Some(id) = devices
+                .streaming_id(transaction, &identity.runtime_task_id)
+                .await?
+            else {
+                return Ok(None);
+            };
+            (devices, Some(id))
+        }
         ChatLookup::Deferred(user_id, device_id) => {
             let Some(mut devices) =
                 ChatProjectionDevices::resolve(transaction, user_id, device_id).await?
@@ -814,10 +816,14 @@ async fn project_in_transaction<T: MysqlTransaction>(
     let non_binding = non_binding_runtime_event(&event_name);
     // Thread, Goal and turn metadata cannot advance the execution aggregate
     // or acknowledge a human answer. Leave their chat recovery path intact.
-    let (ids, execution) = if non_binding {
-        (Vec::new(), None)
+    let (ids, execution, devices) = if non_binding {
+        (Vec::new(), None, None)
     } else {
-        let ids = owned_identity_ids(transaction, user_id, device_id).await?;
+        let mut devices = ChatProjectionDevices::resolve(transaction, user_id, device_id).await?;
+        let ids = match devices.as_mut() {
+            Some(route) => route.owner_ids(transaction).await?.to_vec(),
+            None => vec![device_id.to_owned()],
+        };
         let execution =
             execution_lookup::event_execution(transaction, &ids, user_id, identity).await?;
         // A manager's plan cannot finish its parent dispatch. Check the same
@@ -833,11 +839,12 @@ async fn project_in_transaction<T: MysqlTransaction>(
         {
             return Ok((None, lifecycle::Effects::default()));
         }
-        (ids, execution.filter(|_| !manager_plan))
+        (ids, execution.filter(|_| !manager_plan), devices)
     };
     let (chat, previous_version) = lifecycle::prepare_chat(
         transaction,
         execution.as_ref(),
+        devices,
         identity,
         user_id,
         device_id,

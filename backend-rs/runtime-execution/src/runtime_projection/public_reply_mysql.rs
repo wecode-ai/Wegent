@@ -161,10 +161,21 @@ async fn verify_live_delta(
     message_id: i64,
     metadata: &Value,
 ) -> anyhow::Result<()> {
-    for (status, event) in [
-        ("pending", "response.output_text.delta"),
-        ("streaming", "response.output_text.delta"),
-        ("pending", "response.refusal.delta"),
+    let app = mysql
+        .execute(
+            "INSERT INTO kinds (user_id,kind,name,namespace,json,is_active)
+         VALUES (7,'Device',?,'default',?,true)",
+            (
+                DEVICE,
+                Json(json!({"spec":{"deviceType":"app","deviceId":DEVICE}})),
+            ),
+        )
+        .await?;
+    let record = format!("app-record-{}", app.last_insert_id);
+    for (status, event, route) in [
+        ("pending", "response.output_text.delta", DEVICE),
+        ("streaming", "response.output_text.delta", record.as_str()),
+        ("pending", "response.refusal.delta", DEVICE),
     ] {
         mysql
             .execute(
@@ -178,20 +189,13 @@ async fn verify_live_delta(
             runtime_task_id: TASK.into(),
             payload: &payload,
         };
-        let projected = mysql
-            .with_transaction(async |tx| {
-                super::project_runtime_event(
-                    tx,
-                    &crate::TestActivities,
-                    super::ChatLookup::Deferred(7, DEVICE),
-                    &identity,
-                    false,
-                    &mut Vec::new(),
-                )
-                .await
-            })
-            .await?
-            .expect("an open activity accepts live output without a start event");
+        // The only execution is completed. A miss on the active execution
+        // lookup must still deliver deltas to the independently open chat.
+        let (projected, effects) =
+            super::project(mysql, &crate::TestActivities, 7, route, &identity).await?;
+        assert!(effects.matched.is_none());
+        let projected =
+            projected.expect("an open activity accepts live output without a start event");
         let (stored_status, stored_content, stored_metadata): (String, String, Json<Value>) = mysql
             .fetch_one(
                 "SELECT status,content,metadata FROM project_chat_messages WHERE id=?",

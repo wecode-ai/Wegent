@@ -279,21 +279,17 @@ async fn a_projection_reuses_the_owner_scoped_execution_read() {
         .iter()
         .map(|(sql, _)| sql.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(queries.len(), 5, "{statements:#?}");
+    assert_eq!(queries.len(), 3, "{statements:#?}");
     assert!(statements[0].contains("FROM kinds"));
     assert!(!statements[0].contains("AND kinds.id"));
     assert!(statements[1].contains("FROM loop_item_executions"));
     assert!(statements[1].contains("executor_owner_user_id = ?"));
     assert!(statements[2].contains("FROM project_chat_messages"));
-    assert!(statements[3].contains("FROM kinds"));
-    assert!(statements[4].contains("FROM loop_item_executions"));
-    assert!(statements[4].contains("executor_owner_user_id = ?"));
-    assert!(!statements[4].to_uppercase().contains("LIMIT"));
     // The owned-device listing inlines its owner id as one text `COM_QUERY`,
     // so the plain listing carries no bound arguments.
     assert_eq!(
         queries.iter().map(|(_, args)| *args).collect::<Vec<_>>(),
-        vec![0, 3, 2, 0, 3]
+        vec![0, 3, 2]
     );
 }
 
@@ -318,24 +314,14 @@ async fn a_record_route_without_its_row_returns_none_before_the_stream() {
     .expect("the projection runs");
     assert!(projected.is_none());
     let queries = recorder.queries();
-    assert_eq!(queries.len(), 3, "{queries:?}");
+    assert_eq!(queries.len(), 2, "{queries:?}");
     assert!(queries[1].0.contains("FROM loop_item_executions"));
     assert!(queries[1].0.contains("executor_owner_user_id = ?"));
-    // The execution lookup and chat projection both narrow device reads to
-    // the owner and record ID.
-    for index in [0, 2] {
-        assert!(
-            queries[index].0.contains("FROM kinds"),
-            "{}",
-            queries[index].0
-        );
-        assert!(
-            queries[index].0.contains("AND kinds.id = ?"),
-            "{}",
-            queries[index].0
-        );
-        assert_eq!(queries[index].1, 2, "{:?}", queries[index]);
-    }
+    // The shared App lookup remains restricted to its owner and record.
+    assert!(queries[0].0.contains("FROM kinds"));
+    assert!(queries[0].0.contains("kinds.user_id = ?"));
+    assert!(queries[0].0.contains("AND kinds.id = ?"));
+    assert_eq!(queries[0].1, 2);
     // The missing record row stops the chat projection before its streaming
     // candidate query.
     assert!(

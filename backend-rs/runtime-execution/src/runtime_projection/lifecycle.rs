@@ -11,15 +11,28 @@ use super::{ExecutionRow, RuntimeIdentity};
 pub(super) async fn prepare_chat<'a>(
     tx: &mut impl MysqlTransaction,
     execution: Option<&ExecutionRow>,
+    devices: Option<super::ChatProjectionDevices<'a>>,
     identity: &RuntimeIdentity<'_>,
     user_id: i64,
     device_id: &'a str,
 ) -> MysqlResult<(super::ChatLookup<'a>, Option<i64>)> {
-    use super::{ChatLookup, ChatProjectionDevices, event_seq};
+    use super::{ChatLookup, event_seq, non_binding_runtime_event};
 
     let deferred = ChatLookup::Deferred(user_id, device_id);
     let Some(row) = execution else {
-        return Ok((deferred, None));
+        // Only an ordinary, nonterminal miss rules out the recovery lookup.
+        // Metadata skipped it, a manager can search its parent, and terminal
+        // recovery reads fresh state after a concurrent acknowledgement.
+        if non_binding_runtime_event(identity.event_name)
+            || identity.settles_execution()
+            || identity.runtime_task_id.ends_with("-manager-initial")
+        {
+            return Ok((deferred, None));
+        }
+        return Ok((
+            devices.map_or(ChatLookup::Unavailable, ChatLookup::Unbound),
+            None,
+        ));
     };
     if row.authorization_revoked()
         || identity.settles_execution()
@@ -27,7 +40,7 @@ pub(super) async fn prepare_chat<'a>(
     {
         return Ok((deferred, before_event(tx, execution, identity).await?));
     }
-    let Some(devices) = ChatProjectionDevices::resolve(tx, user_id, device_id).await? else {
+    let Some(devices) = devices else {
         return Ok((ChatLookup::Unavailable, item_version(tx, execution).await?));
     };
     let id = devices.streaming_id(tx, &identity.runtime_task_id).await?;
