@@ -50,6 +50,7 @@ import { ChatComposer, type ComposerSendOptions } from './ChatComposer'
 import { ChoiceSheet, type Choice } from './ChoiceSheet'
 import { WorktreeBranchSheet } from './WorktreeBranchSheet'
 import { ErrorNotice } from './errors/ErrorNotice'
+import { useProjectWorkPreference } from '@/hooks/useProjectWorkPreference'
 import { useWorkspaceWorktree } from '@/hooks/useWorkspaceWorktree'
 import { worktreeWorkspaceDeviceId } from '../../../packages/chat-core/src/worktree-availability'
 import pcMessages from '../../../wework/src/i18n/locales/zh-CN/common.json'
@@ -92,6 +93,8 @@ interface ConversationScreenProps {
   permissionMode: RuntimePermissionMode
   selectedDeviceId: string | null
   selectedProjectName: string | null
+  selectedProjectId: number | null
+  backendSession: string | null
   selectedWorkspace: RuntimeDeviceWorkspace | null
   running: boolean
   sending: boolean
@@ -127,30 +130,28 @@ export function ConversationScreen(props: ConversationScreenProps) {
   )
   const [modelControlLayer, dispatchModelControl] = useReducer(reduceModelControlLayer, 'composer')
   const [selector, setSelector] = useState<ConversationSelector>(null)
-  const [worktreeDraft, setWorktreeDraft] = useState<{
-    key: string
-    enabled: boolean
-    branch: string | null
-  } | null>(null)
-  const draftKey = JSON.stringify([
-    props.entryRevision,
-    props.selectedDeviceId,
-    props.selectedWorkspace?.projectId,
-    props.selectedWorkspace?.deviceId,
-    props.selectedWorkspace?.workspacePath,
-    props.selectedWorkspace?.remoteHostId,
-  ])
-  const useWorktree = worktreeDraft?.key === draftKey && worktreeDraft.enabled
-  const selectedBranch = worktreeDraft?.key === draftKey ? worktreeDraft.branch : null
+  const preference = useProjectWorkPreference(
+    props.isNew ? props.selectedWorkspace : null,
+    props.selectedProjectId,
+    props.backendSession
+  )
+  const useWorktree = preference.value.executionMode === 'git_worktree'
+  const selectedBranch = useWorktree ? preference.value.worktreeBranch : null
   const setUseWorktree = (enabled: boolean) =>
-    setWorktreeDraft({ key: draftKey, enabled, branch: selectedBranch })
+    preference.select({
+      ...preference.value,
+      executionMode: enabled ? 'git_worktree' : 'current_workspace',
+    })
   const worktree = useWorkspaceWorktree(
     props.api,
-    props.isNew && isFocused,
+    props.isNew && isFocused && !preference.loading,
     props.selectedWorkspace,
     props.devices,
-    useWorktree ? selectedBranch : null
+    selectedBranch
   )
+  const needsChoice = preference.failure?.operation === 'load'
+  const workModePending =
+    preference.loading || needsChoice || (useWorktree && !worktree.availability.available)
   const worktreeReason = worktree.availability.reason
   const worktreeDetail =
     worktreeReason === 'available'
@@ -173,11 +174,6 @@ export function ConversationScreen(props: ConversationScreenProps) {
         (worktreeWorkspaceDeviceId(props.selectedWorkspace) ??
           selectedOnlineDeviceId(onlineDevices, props.selectedDeviceId))
     ) ?? null
-  const availableWorkspaces = props.workspaces.filter(
-    item =>
-      item.workspace.available &&
-      worktreeWorkspaceDeviceId(item.workspace) === configurationDevice?.device_id
-  )
   const selectedDeviceName =
     props.devices.find(
       device =>
@@ -222,30 +218,40 @@ export function ConversationScreen(props: ConversationScreenProps) {
               selected: !props.selectedWorkspace,
               onPress: () => props.onSelectWorkspace(null),
             },
-            ...availableWorkspaces.map(item => ({
-              id: `${item.workspace.deviceId}:${item.workspace.workspacePath}`,
-              label: item.projectName,
-              detail: item.workspace.workspacePath,
-              icon: 'folder-outline' as const,
-              selected:
-                item.workspace.workspacePath === props.selectedWorkspace?.workspacePath &&
-                item.workspace.deviceId === props.selectedWorkspace.deviceId,
-              onPress: () => props.onSelectWorkspace(item.workspace),
-            })),
+            ...props.workspaces
+              .filter(
+                item =>
+                  item.workspace.available &&
+                  worktreeWorkspaceDeviceId(item.workspace) === configurationDevice?.device_id
+              )
+              .map(item => ({
+                id: `${item.workspace.deviceId}:${item.workspace.workspacePath}`,
+                label: item.projectName,
+                detail: item.workspace.workspacePath,
+                icon: 'folder-outline' as const,
+                selected:
+                  item.workspace.workspacePath === props.selectedWorkspace?.workspacePath &&
+                  item.workspace.deviceId === props.selectedWorkspace.deviceId,
+                onPress: () => props.onSelectWorkspace(item.workspace),
+              })),
           ]
         : selector === 'workMode'
           ? [
               {
                 id: 'local',
                 label: '在本地工作',
-                selected: !useWorktree,
+                icon: 'folder-open-outline' as const,
+                detail: '直接在当前工作区修改文件',
+                wrapDetail: true,
+                selected: !useWorktree && !needsChoice,
                 onPress: () => setUseWorktree(false),
               },
               {
                 id: 'worktree',
                 label: '新建工作树',
-                icon: 'git-branch-outline' as const,
-                detail: worktreeDetail,
+                icon: 'git-network-outline' as const,
+                detail: worktreeDetail ?? '从启动分支创建独立工作区',
+                wrapDetail: true,
                 disabled: !worktree.availability.available,
                 selected: useWorktree,
                 onPress: () => setUseWorktree(true),
@@ -325,8 +331,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
     if (props.model) props.onSelectModel(props.model, options)
   }
   const sendMessage = (message: string, composerOptions: ComposerSendOptions) => {
-    if (props.isNew && useWorktree && !worktree.availability.available)
-      return Promise.resolve(false)
+    if (props.isNew && workModePending) return Promise.resolve(false)
     return props.onSend(
       message,
       props.isNew
@@ -367,14 +372,25 @@ export function ConversationScreen(props: ConversationScreenProps) {
           running={props.sending || props.running}
           configuration={
             props.isNew ? (
-              <View style={styles.configuration} testID="new-chat-configuration">
+              <View
+                style={[
+                  styles.configuration,
+                  {
+                    borderColor: theme.colors.outlineVariant,
+                    backgroundColor: theme.colors.surface,
+                  },
+                ]}
+                testID="new-chat-configuration"
+              >
                 <ConfigurationRow
+                  caption="设备"
                   icon="laptop-outline"
                   label={configurationDevice?.name ?? '暂无在线 Executor'}
                   onPress={() => openSelector('device')}
                   testID="new-chat-device"
                 />
                 <ConfigurationRow
+                  caption="项目"
                   disabled={!configurationDevice}
                   icon={props.selectedWorkspace ? 'folder-outline' : 'chatbubbles-outline'}
                   label={props.selectedProjectName ?? '选择项目'}
@@ -384,19 +400,53 @@ export function ConversationScreen(props: ConversationScreenProps) {
                 {props.selectedWorkspace ? (
                   <>
                     <ConfigurationRow
-                      icon={useWorktree ? 'git-branch-outline' : 'laptop-outline'}
-                      label={useWorktree ? '新建工作树' : '在本地工作'}
+                      caption="工作方式"
+                      disabled={preference.loading}
+                      icon={useWorktree ? 'git-network-outline' : 'folder-open-outline'}
+                      label={
+                        preference.loading
+                          ? '读取中…'
+                          : needsChoice
+                            ? '请选择'
+                            : useWorktree
+                              ? '新建工作树'
+                              : '在本地工作'
+                      }
                       onPress={() => openSelector('workMode')}
                       testID="new-chat-work-mode"
                     />
                     {branch || useWorktree ? (
                       <ConfigurationRow
+                        caption={useWorktree ? '启动分支' : '当前分支'}
                         disabled={!useWorktree || !configurationDevice}
                         icon="git-branch-outline"
                         label={selectedBranch ?? branch ?? '选择分支'}
                         onPress={() => openSelector('branch')}
                         testID="new-chat-branch"
                       />
+                    ) : null}
+                    {preference.failure ? (
+                      <ErrorNotice
+                        error={preference.failure.error}
+                        title={
+                          preference.failure.operation === 'load'
+                            ? '无法读取工作方式'
+                            : '未能记住工作方式'
+                        }
+                        onRetry={preference.retry}
+                        testID="new-chat-preference-error"
+                      />
+                    ) : null}
+                    {useWorktree &&
+                    !worktree.error &&
+                    worktreeDetail &&
+                    worktreeReason !== 'preflight_pending' ? (
+                      <Text
+                        style={[styles.worktreeDetail, { color: theme.colors.tertiary }]}
+                        variant="bodySmall"
+                      >
+                        {worktreeDetail}
+                      </Text>
                     ) : null}
                     {useWorktree && worktree.error ? (
                       <ErrorNotice
@@ -524,12 +574,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
                 />
               </Pressable>
             }
-            sendDisabled={
-              props.isNew &&
-              (!configurationDevice ||
-                !props.model ||
-                (useWorktree && !worktree.availability.available))
-            }
+            sendDisabled={props.isNew && (workModePending || !configurationDevice || !props.model)}
             testIDs={
               props.isNew
                 ? {
@@ -562,12 +607,14 @@ export function ConversationScreen(props: ConversationScreenProps) {
       </KeyboardStickyView>
 
       <WorktreeBranchSheet
-        key={draftKey}
+        key={conversationKey}
         currentBranch={branch}
         selectedBranch={selectedBranch}
         onListBranches={loadBranches}
         onDismiss={() => setSelector(null)}
-        onSelectBranch={value => setWorktreeDraft({ key: draftKey, enabled: true, branch: value })}
+        onSelectBranch={worktreeBranch =>
+          preference.select({ executionMode: 'git_worktree', worktreeBranch })
+        }
         visible={props.isNew && useWorktree && selector === 'branch'}
       />
       <ChoiceSheet
@@ -591,12 +638,14 @@ export function ConversationScreen(props: ConversationScreenProps) {
 }
 
 function ConfigurationRow({
+  caption,
   disabled,
   icon,
   label,
   onPress,
   testID,
 }: {
+  caption: string
   disabled?: boolean
   icon: keyof typeof Ionicons.glyphMap
   label: string
@@ -607,28 +656,32 @@ function ConfigurationRow({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={label}
+      accessibilityLabel={caption + '，' + label}
       accessibilityState={{ disabled: Boolean(disabled) }}
       disabled={disabled}
       onPress={onPress}
-      style={({ pressed }) => [
-        styles.configRow,
-        pressed && styles.pressed,
-        disabled && styles.disabled,
-      ]}
+      style={({ pressed }) => [styles.configRow, pressed && styles.pressed]}
       testID={testID}
     >
-      <Ionicons color={theme.colors.onSurfaceVariant} name={icon} size={23} />
+      <Ionicons color={theme.colors.tertiary} name={icon} size={19} />
+      <Text style={{ color: theme.colors.tertiary }} variant="bodyMedium">
+        {caption}
+      </Text>
       <Text
         numberOfLines={1}
-        style={[styles.configLabel, { color: theme.colors.onSurfaceVariant }]}
-        variant="titleMedium"
+        ellipsizeMode="middle"
+        style={[
+          styles.configLabel,
+          { color: disabled ? theme.colors.tertiary : theme.colors.onSurface },
+        ]}
+        variant="titleSmall"
       >
         {label}
       </Text>
-      <View style={styles.chevrons}>
-        <Ionicons color={theme.colors.onSurfaceVariant} name="chevron-up" size={15} />
-        <Ionicons color={theme.colors.onSurfaceVariant} name="chevron-down" size={15} />
+      <View style={styles.chevron}>
+        {!disabled && (
+          <Ionicons color={theme.colors.onSurfaceVariant} name="chevron-down" size={15} />
+        )}
       </View>
     </Pressable>
   )
@@ -699,13 +752,21 @@ const styles = StyleSheet.create({
   contextPills: { flexDirection: 'row', justifyContent: 'center', gap: 8, paddingBottom: 8 },
   collapsedComposer: { position: 'absolute', left: 0, right: 0, opacity: 0 },
   configuration: {
-    paddingHorizontal: 24,
-    gap: 2,
+    marginHorizontal: 18,
+    borderRadius: 20,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingVertical: 4,
   },
-  configRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 4 },
-  configLabel: { marginLeft: 16, maxWidth: '77%', fontWeight: '400' },
-  chevrons: { marginLeft: 6, width: 18, height: 26, justifyContent: 'center' },
+  configRow: {
+    minHeight: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    gap: 9,
+  },
+  configLabel: { flex: 1, textAlign: 'right' },
+  chevron: { width: 15 },
+  worktreeDetail: { paddingHorizontal: 14, paddingBottom: 8 },
   permissionAction: { width: 32, height: 44, alignItems: 'center', justifyContent: 'center' },
   pressed: { opacity: 0.55 },
-  disabled: { opacity: 0.34 },
 })
