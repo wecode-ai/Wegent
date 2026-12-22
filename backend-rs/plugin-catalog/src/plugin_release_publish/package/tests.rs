@@ -52,7 +52,11 @@ fn connection_bundle_requires_declared_files_and_release_confirmation() {
     let mut manifest = json!({
         "name": "sample", "version": "1.0.0", "main": "index.js",
         "dsh": {"bundle": {"patch": "./cordis.patch.yml"}},
-        "wework": {"connections": {"apiVersion": 1, "providers": [{"id":"release"}]}}
+        "wework": {"connections": {"apiVersion": 1, "providers": [{
+            "id":"release","displayName":"Release","uses":[],"collectionModes":["poll"],
+            "resourceKinds":["package"],"resourceLabels":{"package":"Package"},
+            "eventTypes":["npm.release"],"versionedEventTypes":[]
+        }]}}
     });
     let bundle = |manifest: &Value| {
         archive(&[
@@ -71,11 +75,15 @@ fn connection_bundle_requires_declared_files_and_release_confirmation() {
         assert!(parse(&bundle(&manifest)).is_err());
     }
     manifest["main"] = json!("index.js");
+    let valid = manifest["wework"]["connections"]["providers"][0].clone();
+    let mut invalid_id = valid.clone();
+    invalid_id["id"] = json!("..");
     for providers in [
         json!([]),
         json!([null]),
-        json!([{"id":".."}]),
-        json!([{"id":"one"},{"id":"one"}]),
+        json!([{"id":"one"}]),
+        json!([invalid_id]),
+        json!([valid, valid]),
     ] {
         manifest["wework"]["connections"]["providers"] = providers;
         assert!(parse(&bundle(&manifest)).is_err());

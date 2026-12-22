@@ -501,6 +501,7 @@ where
         *abandoned = legacy::restore(tx, marketplace_id, user_id).await?;
     }
     let query = &mut &mut *tx;
+    let plugin = legacy::required_plugin(query, marketplace_id).await?;
     super::catalog_reconcile::reconcile_for_install(
         query,
         redis,
@@ -509,7 +510,7 @@ where
         marketplace_id,
     )
     .await?;
-    let installed = install_on(query, resolvers, user_id, marketplace_id, params).await?;
+    let installed = install_on(query, resolvers, user_id, plugin, params).await?;
     let mut document = state_doc.json.clone();
     let item = remember_install(
         &mut document,
@@ -679,17 +680,14 @@ async fn install_on<Q, R>(
     query: &mut Q,
     resolvers: &crate::permissions::EntityResolvers<R>,
     user_id: i64,
-    plugin_id: i64,
+    mut plugin: PluginRow,
     params: &InstallParams,
 ) -> MysqlResult<super::KindRow>
 where
     Q: MysqlExecutor + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
 {
-    let table = plugin_row(query, plugin_id).await?;
-    let Some(mut plugin) = table else {
-        return Err(coordination_error("MARKETPLACE_PLUGIN_NOT_FOUND"));
-    };
+    let plugin_id = plugin.id;
     let name = super::auto_update::kind_name(&plugin.catalog_namespace, &plugin.slug);
     let existing = match find_installed(query, user_id, plugin_id).await? {
         Some(existing) => Some(existing),
@@ -737,10 +735,14 @@ where
 async fn plugin_row<Q: MysqlExecutor>(
     query: &mut Q,
     plugin_id: i64,
+    installing: bool,
 ) -> MysqlResult<Option<PluginRow>> {
+    // New installs fence grant changes before acquiring their installation lease.
+    // Upgrades already hold that lease and use the installation revision check.
+    let suffix = if installing { " FOR SHARE" } else { "" };
     query
         .fetch_optional(
-            PLUGIN_BY_ID_QUERY
+            format!("{PLUGIN_BY_ID_QUERY}{suffix}")
                 .replace("{cols}", PLUGIN_COLUMNS)
                 .replacen('?', &plugin_id.to_string(), 1),
             (),

@@ -42,8 +42,8 @@ pub(super) async fn legacy_install(
                     abandoned=restore(tx,marketplace_id,user_id).await?;
                 }
                 let mut q=&mut *tx;
-                reconcile_for_install(&mut q,app.redis.as_ref(),&app.entity_resolvers,user_id,marketplace_id).await?;
                 let plugin=required_plugin(&mut q,marketplace_id).await?;
+                reconcile_for_install(&mut q,app.redis.as_ref(),&app.entity_resolvers,user_id,marketplace_id).await?;
                 let name=kind_name(&plugin.catalog_namespace,&plugin.slug);
                 let existing=find(&mut q,user_id,marketplace_id,&name).await?;
                 let identity=existing.map_or(name,|row|row.name);
@@ -66,8 +66,8 @@ pub(super) async fn legacy_install(
     sync::finish(state, user_id, plugin, params.device_id.clone()).await
 }
 
-async fn required_plugin(q: &mut impl MysqlExecutor, id: i64) -> MysqlResult<PluginRow> {
-    plugin_row(q, id)
+pub(super) async fn required_plugin(q: &mut impl MysqlExecutor, id: i64) -> MysqlResult<PluginRow> {
+    plugin_row(q, id, true)
         .await?
         .ok_or_else(|| coordination_error("MARKETPLACE_PLUGIN_NOT_FOUND"))
 }

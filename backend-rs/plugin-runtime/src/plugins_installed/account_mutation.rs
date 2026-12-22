@@ -12,6 +12,8 @@ use crate::plugins_installed::{
 use brz_mysql::{MysqlTransaction, MysqlTransactionService};
 use serde::Deserialize;
 
+#[path = "access_update.rs"]
+mod access_update;
 #[path = "account_removal.rs"]
 pub(super) mod removal;
 
@@ -149,7 +151,7 @@ async fn release_document(
     let plugin_id = old["spec"]["pluginId"]
         .as_i64()
         .ok_or_else(|| coordination_error(LEGACY))?;
-    let plugin = plugin_row(&mut &mut *tx, plugin_id)
+    let plugin = plugin_row(&mut &mut *tx, plugin_id, false)
         .await?
         .ok_or_else(|| coordination_error("MARKETPLACE_PLUGIN_NOT_FOUND"))?;
     let plugin = published_plugin(&mut &mut *tx, &app.entity_resolvers, user, &plugin).await?;

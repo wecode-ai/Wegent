@@ -175,6 +175,59 @@ fn read_manifest(archive: &Archive) -> Result<(String, Value, bool), FastApiErro
     Ok((root, manifest, false))
 }
 
+fn connection_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id.as_bytes()[0].is_ascii_alphanumeric()
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+}
+
+fn valid_provider(provider: &Value, dependencies: &Value) -> bool {
+    let named = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
+    let Some(uses) = provider["uses"].as_array() else {
+        return false;
+    };
+    let Some(kinds) = provider["resourceKinds"].as_array() else {
+        return false;
+    };
+    let Some(events) = provider["eventTypes"].as_array() else {
+        return false;
+    };
+    let Some(versioned) = provider["versionedEventTypes"].as_array() else {
+        return false;
+    };
+    if !named(&provider["displayName"])
+        || !uses.iter().all(|alias| {
+            alias
+                .as_str()
+                .is_some_and(|k| dependencies.get(k).is_some())
+        })
+        || !provider["collectionModes"]
+            .as_array()
+            .is_some_and(|m| m.len() == 1 && m[0] == "poll")
+        || kinds.is_empty()
+        || !provider["resourceLabels"].is_object()
+        || !kinds.iter().all(|v| {
+            v.as_str()
+                .is_some_and(|k| connection_id(k) && named(&provider["resourceLabels"][k]))
+        })
+        || events.is_empty()
+    {
+        return false;
+    }
+    let mut declared = std::collections::HashSet::new();
+    for event in events {
+        let Some(id) = event.as_str().filter(|id| connection_id(id)) else {
+            return false;
+        };
+        declared.insert(id);
+    }
+    versioned
+        .iter()
+        .all(|v| v.as_str().is_some_and(|id| declared.remove(id)))
+}
+
 fn validate_connection_bundle(
     archive: &Archive,
     manifest: &Value,
@@ -185,19 +238,17 @@ fn validate_connection_bundle(
     if connections["apiVersion"] != 1 || providers.is_empty() {
         return Err(bad_request("Invalid DSH connection declaration"));
     }
+    let dependencies = &connections["dependencies"];
+    if !(dependencies.is_null() || dependencies.is_object()) {
+        return Err(invalid());
+    }
     let mut seen = std::collections::HashSet::new();
     for provider in providers {
-        let id = provider
-            .get("id")
-            .and_then(Value::as_str)
+        let id = provider["id"]
+            .as_str()
+            .filter(|id| connection_id(id))
             .ok_or_else(invalid)?;
-        if !(1..=128).contains(&id.len())
-            || !id.as_bytes()[0].is_ascii_alphanumeric()
-            || !id
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-            || !seen.insert(id)
-        {
+        if !seen.insert(id) || !valid_provider(provider, dependencies) {
             return Err(invalid());
         }
     }
