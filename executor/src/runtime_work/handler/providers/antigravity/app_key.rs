@@ -187,8 +187,8 @@ fn persist_billing(verified: Option<(String, i64, ReadVersion)>) -> Result<(), A
     if let Some((generation, _, _)) = &verified {
         let ready: bool = tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM providers WHERE id=?1 AND generation=?2
-             AND EXISTS(SELECT 1 FROM provider_models WHERE provider_id=?1))",
+                "SELECT EXISTS(SELECT 1 FROM provider_bindings WHERE id=?1 AND generation=?2
+             AND EXISTS(SELECT 1 FROM provider_inventory WHERE provider_id=?1 AND has_models=1))",
                 [ID, generation],
                 |row| row.get(0),
             )
@@ -322,9 +322,20 @@ async fn read_current_key(generation: Option<&str>) -> Result<(Vec<u8>, ReadVers
         Ok(value) => value,
         Err(message) => {
             if let Some(generation) = generation.map(str::to_owned) {
-                tokio::task::spawn_blocking(move || mark_unavailable(&generation))
-                    .await
-                    .map_err(store_error)??;
+                if let Some((mut db, fence)) =
+                    tokio::task::spawn_blocking(move || mark_unavailable(&generation))
+                        .await
+                        .map_err(store_error)??
+                {
+                    tokio::task::spawn_blocking(move || {
+                        if let Err(error) = clean_invalidated_models(&mut db, &fence) {
+                            crate::logging::log_executor_event(
+                                "App Key model cleanup deferred",
+                                &[("code", error.code)],
+                            );
+                        }
+                    });
+                }
             }
             return Err(AppIpcError::new("app_key_unavailable", message));
         }
@@ -334,7 +345,7 @@ async fn read_current_key(generation: Option<&str>) -> Result<(Vec<u8>, ReadVers
 
 // Advance the discovery generation, keeping the executable revision intact.
 // Both a stale probe and a late failure must lose to a newer connection.
-fn mark_unavailable(generation: &str) -> Result<(), AppIpcError> {
+fn mark_unavailable(generation: &str) -> Result<Option<(Connection, String)>, AppIpcError> {
     let mut db = provider_db()?;
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -343,21 +354,50 @@ fn mark_unavailable(generation: &str) -> Result<(), AppIpcError> {
         error: Some("app_key_unavailable".into()),
         ..Discovery::default()
     };
-    let snapshot = serde_json::to_string(&unavailable).map_err(store_error)?;
+    let status = serde_json::to_string(&unavailable).map_err(store_error)?;
+    let fence = uuid::Uuid::new_v4().to_string();
     let changed = tx
         .execute(
-            "UPDATE providers SET snapshot=?3, generation=?4
-             WHERE id=?1 AND generation=?2 AND snapshot<>?3",
-            rusqlite::params![ID, generation, snapshot, uuid::Uuid::new_v4().to_string()],
+            "UPDATE provider_inventory SET status=?3, has_models=0, invalidated_generation=?4
+             WHERE provider_id=?1 AND invalidated_generation IS NULL AND status<>?3
+             AND EXISTS(SELECT 1 FROM providers INDEXED BY providers_binding WHERE id=?1 AND generation=?2)",
+            rusqlite::params![ID, generation, status, fence],
         )
         .map_err(store_error)?;
-    if changed == 1 {
-        let provider = stored_provider(&tx, ID)?
-            .filter(|p| p.id == ID && p.kind == ID)
-            .ok_or_else(|| super::invalid_provider("Invalid App Key provider identity"))?;
-        model_index::replace(&tx, &provider, &unavailable)?;
+    if changed == 0 {
+        return Ok(None);
     }
-    tx.commit().map_err(store_error)
+    stored_provider(&tx, ID)?
+        .filter(|p| p.id == ID && p.kind == ID)
+        .ok_or_else(|| super::invalid_provider("Invalid App Key provider identity"))?;
+    tx.execute(
+        "UPDATE provider_model_revision SET revision=?1 WHERE id=1",
+        [&fence],
+    )
+    .map_err(store_error)?;
+    tx.commit().map_err(store_error)?;
+    Ok(Some((db, fence)))
+}
+
+// The fence hides the entire old index before cleanup starts. Reconnection
+// replaces the inventory row atomically, stopping even a partially completed job.
+fn clean_invalidated_models(db: &mut Connection, fence: &str) -> Result<(), AppIpcError> {
+    const BATCH: usize = 32;
+    loop {
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(store_error)?;
+        let count = tx.execute(
+            "DELETE FROM provider_models WHERE provider_id=?1 AND ordinal IN
+             (SELECT ordinal FROM provider_models WHERE provider_id=?1 ORDER BY ordinal LIMIT ?2)
+             AND EXISTS (SELECT 1 FROM provider_inventory WHERE provider_id=?1 AND invalidated_generation=?3)",
+            rusqlite::params![ID, BATCH, fence],
+        ).map_err(store_error)?;
+        tx.commit().map_err(store_error)?;
+        if count < BATCH {
+            return Ok(());
+        }
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

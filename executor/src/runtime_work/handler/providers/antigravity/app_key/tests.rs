@@ -33,7 +33,7 @@ fn key_loss_only_invalidates_the_matching_connection() {
         available.app_key_read = Some(ReadVersion::observe(false).unwrap());
         persist_provider(&app, &available, None).unwrap();
         let old = provider_generation(ID).unwrap().unwrap();
-        mark_unavailable(&old).unwrap();
+        let (mut cleanup, fence) = mark_unavailable(&old).unwrap().unwrap();
         let disconnected = provider_generation(ID).unwrap().unwrap();
         assert_ne!(disconnected, old);
         assert!(
@@ -47,9 +47,35 @@ fn key_loss_only_invalidates_the_matching_connection() {
             assert_eq!(models.len(), 1);
             assert_eq!(models[0]["provider_instance_id"], subscription.id);
         }
+        assert_eq!(fence, disconnected);
+        assert!(model_index::pinned_model(ID, "test-model")
+            .unwrap()
+            .is_none());
+        assert!(model_index::pinned_labels(ID, "test-model")
+            .unwrap()
+            .is_none());
+        assert!(model_index::default_model(Some(ID)).unwrap().is_none());
+        assert_eq!(
+            model_index::default_model(None).unwrap().unwrap()["provider_instance_id"],
+            subscription.id
+        );
+        for name in ["test-model", "test"] {
+            assert!(model_index::search(name, Some(ID)).unwrap().is_empty());
+            let page = model_index::search_page(name, None, None).unwrap();
+            assert_eq!(page.models.len(), 1);
+            assert_eq!(page.models[0]["provider_instance_id"], subscription.id);
+        }
+        let (inventory, _) = read_catalog(false, false).unwrap();
+        assert!(inventory
+            .iter()
+            .any(|p| p["id"] == ID && p["error"] == "app_key_unavailable"));
         stale_probe(Some(&disconnected));
         available.app_key_read = Some(ReadVersion::observe(false).unwrap());
         persist_provider(&app, &available, Some(&disconnected)).unwrap();
+        clean_invalidated_models(&mut cleanup, &fence).unwrap();
+        assert!(model_index::pinned_model(ID, "test-model")
+            .unwrap()
+            .is_some());
         mark_unavailable(&disconnected).unwrap();
         let (providers, models) = read_catalog(true, true).unwrap();
         assert!(providers
@@ -69,6 +95,51 @@ fn key_loss_only_invalidates_the_matching_connection() {
             matches!(persist_provider(&app, &available, generation.as_deref()),Err(e) if e.code == "acp_provider_update_conflict")
         );
         assert!(!billing(&provider_db().unwrap()).unwrap().0);
+    });
+}
+
+#[test]
+fn key_loss_defers_search_cleanup_and_invalidates_open_pages() {
+    use super::super::{persist_provider, provider_generation, AcpProvider};
+    crate::test_env::run_with_executor_home(async {
+        let app = AcpProvider::antigravity_app();
+        let mut available = Discovery::available_for_test();
+        available.models = (0..65)
+            .map(|n| {
+                let mut model = available.models[0].clone();
+                model.id = format!("example-{n}");
+                model
+            })
+            .collect();
+        available.app_key_read = Some(ReadVersion::observe(false).unwrap());
+        persist_provider(&app, &available, None).unwrap();
+        let cursor = model_index::search_page("example", Some(ID), None)
+            .unwrap()
+            .next_cursor
+            .unwrap();
+        let old = provider_generation(ID).unwrap().unwrap();
+        let (mut db, fence) = mark_unavailable(&old).unwrap().unwrap();
+        let count = |db: &Connection| {
+            db.query_row(
+                "SELECT count(*) FROM provider_model_search_keys WHERE provider_id=?1",
+                [ID],
+                |row| row.get::<_, usize>(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(count(&db), 65);
+        assert!(
+            matches!(model_index::search_page("example", Some(ID), Some(&cursor)),
+            Err(error) if error.code == "configuration_changed")
+        );
+        assert!(mark_unavailable(&fence).unwrap().is_none());
+        assert!(
+            matches!(persist_billing(Some((fence.clone(), 0, ReadVersion::observe(false).unwrap()))),
+            Err(error) if error.code == "acp_provider_update_conflict")
+        );
+        clean_invalidated_models(&mut db, &fence).unwrap();
+        assert_eq!(count(&db), 0);
+        assert_eq!(provider_generation(ID).unwrap().unwrap(), fence);
     });
 }
 

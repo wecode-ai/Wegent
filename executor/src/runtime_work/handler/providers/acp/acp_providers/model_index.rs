@@ -115,6 +115,7 @@ pub(super) fn initialize(db: &mut Connection) -> Result<(), AppIpcError> {
     db.pragma_update(None, "foreign_keys", true)
         .map_err(store_error)?;
     page::initialize(db)?;
+    inventory::initialize(db)?;
     if table_exists(db, "provider_model_search").map_err(store_error)? {
         initialize_pinned_index(db)?;
         if !table_exists(db, "provider_approval_capabilities").map_err(store_error)? {
@@ -172,7 +173,7 @@ pub(super) fn initialize(db: &mut Connection) -> Result<(), AppIpcError> {
         for row in rows {
             let (config, snapshot) = row.map_err(store_error)?;
             let provider: AcpProvider = serde_json::from_str(&config).map_err(store_error)?;
-            let discovery: Discovery = serde_json::from_str(&snapshot).map_err(store_error)?;
+            let discovery = inventory::migrate_discovery(snapshot.as_bytes());
             replace(&tx, &provider, &discovery)?;
         }
     }
@@ -184,6 +185,7 @@ pub(super) fn replace(
     provider: &AcpProvider,
     discovery: &Discovery,
 ) -> Result<(), AppIpcError> {
+    inventory::replace(db, &provider.id, discovery)?;
     let auto_review = discovery
         .capabilities
         .get("autoReview")
@@ -357,6 +359,7 @@ const PINNED_MODEL_DETAIL_QUERY: &str = "
     JOIN providers AS provider ON provider.id = model.provider_id
     LEFT JOIN provider_approval_capabilities AS caps ON caps.provider_id = model.provider_id
     WHERE model.model_id = ?1 COLLATE BINARY AND model.provider_id = ?2
+      AND ?2 NOT IN invalidated_providers
     ORDER BY model.ordinal LIMIT 1
 ";
 
@@ -401,6 +404,7 @@ const PINNED_MODEL_QUERY: &str = "
     FROM provider_models AS model INDEXED BY provider_models_pinned
     JOIN providers AS provider ON provider.id = model.provider_id
     WHERE model.model_id = ?1 COLLATE BINARY AND model.provider_id = ?2
+      AND ?2 NOT IN invalidated_providers
     ORDER BY model.ordinal LIMIT 1
 ";
 
@@ -472,17 +476,21 @@ fn exact_query(scoped: bool) -> &'static str {
     // Merge the two indexed ranges while returning each row only once.
     if scoped {
         "SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_id
-         WHERE model_id = ?1 COLLATE NOCASE AND provider_id = ?2
+         WHERE ?2 NOT IN invalidated_providers
+           AND model_id = ?1 COLLATE NOCASE AND provider_id = ?2
          UNION ALL
          SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_label
-         WHERE label = ?1 COLLATE NOCASE AND provider_id = ?2 AND model_id != ?1 COLLATE NOCASE
+         WHERE ?2 NOT IN invalidated_providers
+           AND label = ?1 COLLATE NOCASE AND provider_id = ?2 AND model_id != ?1 COLLATE NOCASE
          ORDER BY provider_id, ordinal"
     } else {
         "SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_id
-         WHERE model_id = ?1 COLLATE NOCASE
+         WHERE provider_id NOT IN invalidated_providers
+           AND model_id = ?1 COLLATE NOCASE
          UNION ALL
          SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_label
-         WHERE label = ?1 COLLATE NOCASE AND model_id != ?1 COLLATE NOCASE
+         WHERE provider_id NOT IN invalidated_providers
+           AND label = ?1 COLLATE NOCASE AND model_id != ?1 COLLATE NOCASE
          ORDER BY provider_id, ordinal"
     }
 }
@@ -516,7 +524,8 @@ const FUZZY_QUERY: &str = "
     SELECT model.payload FROM provider_model_search
     CROSS JOIN provider_model_search_keys AS key ON key.rowid = provider_model_search.rowid
     CROSS JOIN provider_models AS model USING (provider_id, ordinal)
-    WHERE provider_model_search MATCH ?1 ORDER BY key.provider_id, key.ordinal
+    WHERE provider_model_search MATCH ?1 AND key.provider_id NOT IN invalidated_providers
+    ORDER BY key.provider_id, key.ordinal
 ";
 
 pub(in crate::runtime_work::handler) fn default_model(
@@ -550,7 +559,7 @@ fn default_from_with_overlay(
     }
     let first: Option<String> = db
         .query_row(
-            "SELECT provider_id FROM provider_models ORDER BY provider_id LIMIT 1",
+            "SELECT provider_id FROM provider_inventory WHERE has_models = 1 ORDER BY provider_id LIMIT 1",
             [],
             |row| row.get(0),
         )
@@ -561,7 +570,7 @@ fn default_from_with_overlay(
     };
     let another: bool = db
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM provider_models WHERE provider_id > ?1)",
+            "SELECT EXISTS(SELECT 1 FROM provider_inventory WHERE has_models = 1 AND provider_id > ?1)",
             [&provider],
             |row| row.get(0),
         )
@@ -617,6 +626,7 @@ fn default_for_provider(
     let mut query = db
         .prepare_cached(
             "SELECT payload, is_default FROM provider_models WHERE provider_id = ?1
+           AND ?1 NOT IN invalidated_providers
          ORDER BY is_default DESC, ordinal LIMIT 2",
         )
         .map_err(store_error)?;

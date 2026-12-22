@@ -13,6 +13,8 @@ use super::*;
 
 #[path = "../antigravity/app_key.rs"]
 pub(in crate::runtime_work::handler) mod app_key;
+#[path = "acp_providers/inventory.rs"]
+mod inventory;
 #[path = "acp_providers/model_index.rs"]
 pub(super) mod model_index;
 #[path = "acp_providers/stale_models.rs"]
@@ -75,12 +77,6 @@ impl Discovery {
             ..Self::default()
         }
     }
-}
-
-#[derive(Deserialize)]
-struct DiscoveryStatus {
-    error: Option<String>,
-    capabilities: Value,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -517,7 +513,7 @@ fn provider_with_generation(
     id: &str,
 ) -> Result<(AcpProvider, String), AppIpcError> {
     db.query_row(
-        "SELECT config, generation FROM providers INDEXED BY providers_binding WHERE id = ?1",
+        "SELECT config, generation FROM provider_bindings WHERE id = ?1",
         [id],
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
     )
@@ -593,7 +589,11 @@ pub(super) fn read_catalog(
         None
     };
     let mut query = db
-        .prepare("SELECT config, snapshot, generation FROM providers ORDER BY id")
+        .prepare(if include_models {
+            inventory::FULL
+        } else {
+            inventory::SUMMARY
+        })
         .map_err(store_error)?;
     let rows = query
         .query_map([], |row| {
@@ -608,16 +608,7 @@ pub(super) fn read_catalog(
     for row in rows {
         let (config, snapshot, generation) = row.map_err(store_error)?;
         let provider: AcpProvider = serde_json::from_str(&config).map_err(store_error)?;
-        let discovery = if include_models {
-            serde_json::from_str(&snapshot).map_err(store_error)?
-        } else {
-            let status: DiscoveryStatus = serde_json::from_str(&snapshot).map_err(store_error)?;
-            Discovery {
-                error: status.error,
-                capabilities: status.capabilities,
-                ..Discovery::default()
-            }
-        };
+        let discovery: Discovery = serde_json::from_str(&snapshot).map_err(store_error)?;
         let mut descriptor = provider.descriptor(&discovery, include_config);
         if provider.id == app_key::ID {
             descriptor["use_for_new_chats"] = json!(app_key::billing(&db)?.0);
@@ -743,7 +734,7 @@ fn provider_db() -> Result<Connection, AppIpcError> {
 
 fn generation_in(db: &Connection, id: &str) -> Result<Option<String>, AppIpcError> {
     db.query_row(
-        "SELECT generation FROM providers INDEXED BY providers_binding WHERE id = ?1",
+        "SELECT generation FROM provider_bindings WHERE id = ?1",
         [id],
         |row| row.get(0),
     )
@@ -786,7 +777,7 @@ fn persist_provider(
     let written = match previous_generation {
         Some(previous) => tx.execute(
             "UPDATE providers SET config = ?2, snapshot = ?3, generation = ?4
-             WHERE id = ?1 AND generation = ?5",
+             WHERE id = ?1 AND (SELECT generation FROM provider_bindings WHERE id = ?1) = ?5",
             params![provider.id, config, snapshot, generation, previous],
         ),
         None => tx.execute(

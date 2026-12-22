@@ -278,13 +278,15 @@ fn exact_page(
 const EXACT: &str = "
     SELECT * FROM (
         SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_id
-        WHERE model_id = ?1 COLLATE NOCASE AND (provider_id, ordinal) > (?2, ?3)
+        WHERE provider_id NOT IN invalidated_providers
+          AND model_id = ?1 COLLATE NOCASE AND (provider_id, ordinal) > (?2, ?3)
         ORDER BY provider_id, ordinal LIMIT ?4
     )
     UNION
     SELECT * FROM (
         SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_label
-        WHERE label = ?1 COLLATE NOCASE AND (provider_id, ordinal) > (?2, ?3)
+        WHERE provider_id NOT IN invalidated_providers
+          AND label = ?1 COLLATE NOCASE AND (provider_id, ordinal) > (?2, ?3)
         ORDER BY provider_id, ordinal LIMIT ?4
     )
     ORDER BY provider_id, ordinal LIMIT ?4
@@ -292,13 +294,15 @@ const EXACT: &str = "
 const EXACT_SCOPED: &str = "
     SELECT * FROM (
         SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_id
-        WHERE model_id = ?1 COLLATE NOCASE AND provider_id = ?4 AND ordinal > ?2
+        WHERE ?4 NOT IN invalidated_providers
+          AND model_id = ?1 COLLATE NOCASE AND provider_id = ?4 AND ordinal > ?2
         ORDER BY ordinal LIMIT ?3
     )
     UNION
     SELECT * FROM (
         SELECT payload, provider_id, ordinal FROM provider_models INDEXED BY provider_models_label
-        WHERE label = ?1 COLLATE NOCASE AND provider_id = ?4 AND ordinal > ?2
+        WHERE ?4 NOT IN invalidated_providers
+          AND label = ?1 COLLATE NOCASE AND provider_id = ?4 AND ordinal > ?2
         ORDER BY ordinal LIMIT ?3
     )
     ORDER BY provider_id, ordinal LIMIT ?3
@@ -316,6 +320,7 @@ fn fuzzy_page(
          CROSS JOIN provider_model_search_keys AS key ON key.rowid = provider_model_search.rowid
          CROSS JOIN provider_models AS model USING (provider_id, ordinal)
          WHERE provider_model_search MATCH ?1 AND provider_model_search.rowid > ?2
+           AND key.provider_id NOT IN invalidated_providers
          ORDER BY provider_model_search.rowid LIMIT ?3",
         )
         .map_err(store_error)?;
@@ -350,6 +355,7 @@ mod tests {
         db.execute_batch(SCHEMA).unwrap();
         db.execute_batch(SEARCH_SCHEMA).unwrap();
         initialize(&mut db).unwrap();
+        inventory::initialize(&mut db).unwrap();
         db.execute("INSERT INTO providers VALUES ('test-provider')", [])
             .unwrap();
         for ordinal in 0..(2 * PAGE_SIZE + 1) {
