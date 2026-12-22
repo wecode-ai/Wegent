@@ -25,7 +25,8 @@ docker run -d --name "$name" --network "$network" "${args[@]}" \
     -e PORT="$port" -e LEGACY_API_ONLY=true -e SCHEDULED_TASKS_ENABLED=false \
     -e EMBEDDED_CELERY_ENABLED=false -e DB_AUTO_MIGRATE=false "$image"
 for ((i=0; i<90; i++)); do
-    if curl -fs "http://127.0.0.1:$port/api/ready" >/dev/null; then exit 0; fi
+    # Desktop creates the first user after startup. /api/ready requires a nonempty users table.
+    if curl -fs "http://127.0.0.1:$port/api/health" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"healthy"'; then exit 0; fi
     [[ $(docker inspect -f '{{.State.Running}}' "$name") == true ]] || break
     sleep 1
 done
