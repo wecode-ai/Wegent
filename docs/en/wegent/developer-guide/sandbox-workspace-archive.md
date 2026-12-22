@@ -20,7 +20,7 @@ Regular executor Pods continue to use the code task recovery flow. Calls that om
 
 Manual archive, sandbox archive, and sandbox restore requests require `Authorization: Bearer <INTERNAL_SERVICE_TOKEN>`. Backend and Executor Manager must use the same `INTERNAL_SERVICE_TOKEN`. Docker Compose reads it from the root `.env` file.
 
-Before upgrading, check `TASK_API_DOMAIN` on Executor Manager. Archive and restore callbacks send the shared token to this URL. Use plain HTTP only on loopback or an isolated, single-host Docker Compose network (default `http://backend:8000`). All other deployments, including connections across a LAN, require HTTPS or an authenticated encrypted tunnel. Make sure executor containers can also reach the configured URL.
+Before upgrading, check `TASK_API_DOMAIN` on Executor Manager. Archive and restore callbacks send the shared token to this URL. The Docker Compose default, `http://backend:8000`, sends the token in plaintext over `wegent-network`, which executor containers also use. All callbacks outside loopback, including those on this shared network, require HTTPS or an authenticated encrypted tunnel. Set `TASK_API_DOMAIN` to the protected endpoint and make sure executor containers can also reach it.
 
 For rolling upgrades, configure and upgrade all Executor Manager instances before upgrading Backend. Older managers omit the credentials and will receive 401 responses from the upgraded Backend.
 
