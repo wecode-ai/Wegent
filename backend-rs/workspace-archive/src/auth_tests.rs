@@ -70,7 +70,16 @@ async fn archive_callbacks_require_internal_service_authentication() {
     .unwrap();
     let address = server.local_addr().unwrap();
     let task = tokio::spawn(server.serve_until(std::future::pending()));
-    let client = brz_http::Client::builder().build().unwrap();
+    // These requests exercise the local auth boundary. Breeze's 400 ms upstream
+    // defaults can expire while the shared test runtime is descheduled.
+    let deadline = std::time::Duration::from_secs(2);
+    let client = brz_http::Client::builder()
+        .configure(|builder| builder.no_proxy())
+        .connect_timeout(deadline)
+        .read_timeout(deadline)
+        .timeout(deadline)
+        .build()
+        .unwrap();
     for action in ["archive-sandbox", "restore-sandbox"] {
         let url = format!("http://{address}/api/internal/workspace-archives/1/{action}");
         // Only authenticated requests should reach executor_name validation.
