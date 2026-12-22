@@ -14,12 +14,10 @@ use wegent_task_mutations::ProjectDeletionEffects;
 
 impl ProjectDeletionEffects for AppState {
     fn standalone(&self) -> bool {
-        env_or_dotenv("STANDALONE_MODE").is_some_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "true" | "1" | "yes" | "on" | "t" | "y"
-            )
-        })
+        can_stop_embedded_chat(
+            env_or_dotenv("STANDALONE_MODE").as_deref(),
+            &wegent_responses_streaming::routing::chat_shell_mode(),
+        )
     }
 
     fn stop_local_chat(
@@ -48,7 +46,7 @@ impl ProjectDeletionEffects for AppState {
                 .attachment_http
                 .post(endpoint.as_str())
                 .map_err(|_| ())?
-                .header("Authorization", format!("Bearer {token}"))
+                .bearer_auth(token.trim())
                 .timeout(timeout + Duration::from_millis(250))
                 .json(&serde_json::json!({"timeout": timeout.as_secs_f64()}))
                 .send()
@@ -62,12 +60,26 @@ impl ProjectDeletionEffects for AppState {
         })
     }
 
-    fn cleanup_memories(&self, owner: i64, task_id: i64) {
-        if wegent_execution_request::memory_context::enabled() {
-            self.responses_dispatch
-                .submit(crate::responses::dispatch::DispatchJob::MemoryCleanup { owner, task_id });
-        }
+    fn enqueue_memory_cleanup(
+        &self,
+        owner: i64,
+        task_id: i64,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(crate::background_jobs::memory_cleanup::enqueue(
+            self, owner, task_id,
+        ))
     }
+}
+
+fn can_stop_embedded_chat(standalone: Option<&str>, chat_shell_mode: &str) -> bool {
+    // HTTP Chat Shell owns its workers outside the embedded Python process.
+    chat_shell_mode == "package"
+        && standalone.is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "true" | "1" | "yes" | "on" | "t" | "y"
+            )
+        })
 }
 
 pub(crate) fn build(app: &AppState) -> TaskViewsState {
@@ -93,5 +105,18 @@ pub(crate) fn mutations(app: &AppState) -> wegent_task_mutations::TaskMutationsS
         views: Arc::new(build(app)),
         executor_manager: app.executor_manager.clone(),
         user_reader: Arc::clone(&app.user_reader),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::can_stop_embedded_chat;
+
+    #[test]
+    fn embedded_stop_is_used_only_for_standalone_package_mode() {
+        assert!(can_stop_embedded_chat(Some(" TRUE "), "package"));
+        assert!(!can_stop_embedded_chat(Some("true"), "http"));
+        assert!(!can_stop_embedded_chat(Some("false"), "package"));
+        assert!(!can_stop_embedded_chat(None, "package"));
     }
 }

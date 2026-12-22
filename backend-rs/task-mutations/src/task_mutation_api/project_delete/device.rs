@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Project deletion must fence new executions and confirm the device closed its session.
 use super::{Lease, Outcome, TaskMutationsState};
+use brz_mysql::MysqlResult;
 use brz_redis::{Redis, RedisBytes, RedisService, SetExpiration, SetOptions};
 use serde_json::Value;
-use std::time::Duration;
+use std::{future::Future, pin::Pin, time::Duration};
 use wegent_device_identity::{
     DeviceKindRow, device_connection_route_id, device_identity_ids, kinds_device_query,
     record_id_from_route, resolve_device_alias,
@@ -106,7 +107,25 @@ async fn read(redis: &RedisService, owner: i64, id: &str) -> Result<Value, Outco
 }
 
 #[derive(Default)]
-pub(super) struct Routes(Option<Vec<DeviceKindRow>>);
+pub(super) struct Routes(Option<DeviceAliases>);
+
+enum DeviceAliases {
+    Loading(Pin<Box<dyn Future<Output = MysqlResult<Vec<DeviceKindRow>>> + Send>>),
+    Loaded(MysqlResult<Vec<DeviceKindRow>>),
+}
+
+impl DeviceAliases {
+    async fn rows(&mut self) -> Result<&[DeviceKindRow], Outcome> {
+        if let Self::Loading(query) = self {
+            // A per-task timeout must not discard the batch's alias query.
+            *self = Self::Loaded(query.as_mut().await);
+        }
+        match self {
+            Self::Loaded(rows) => rows.as_deref().map_err(|_| Outcome::Failed),
+            Self::Loading(_) => unreachable!("alias query completed"),
+        }
+    }
+}
 
 impl Routes {
     async fn online(
@@ -121,17 +140,13 @@ impl Routes {
             return Ok(info);
         }
         // Snapshot the owner's historical aliases only on the first legacy miss.
-        let rows = match &self.0 {
-            Some(rows) => rows,
-            None => self.0.insert(
-                state
-                    .views
-                    .mysql
-                    .fetch_all(kinds_device_query(owner), ())
-                    .await
-                    .map_err(|_| Outcome::Failed)?,
-            ),
-        };
+        let aliases = self.0.get_or_insert_with(|| {
+            let mysql = state.views.mysql.clone();
+            DeviceAliases::Loading(Box::pin(async move {
+                mysql.fetch_all(kinds_device_query(owner), ()).await
+            }))
+        });
+        let rows = aliases.rows().await?;
         if let Some(row) = resolve_device_alias(rows, id) {
             let route = device_connection_route_id(row);
             if route != id {
@@ -296,6 +311,28 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn cancelled_task_wait_does_not_discard_the_alias_query() {
+        use std::{future::poll_fn, pin::pin, task::Poll};
+
+        let (complete, result) = tokio::sync::oneshot::channel();
+        let mut aliases = DeviceAliases::Loading(Box::pin(async move {
+            result.await.expect("the alias query is still being polled");
+            Ok(Vec::new())
+        }));
+        {
+            let mut first_task = pin!(aliases.rows());
+            poll_fn(|cx| {
+                assert!(first_task.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+        }
+        complete.send(()).unwrap();
+        assert!(aliases.rows().await.unwrap().is_empty());
+        assert!(aliases.rows().await.unwrap().is_empty());
+    }
 
     #[test]
     fn close_call_targets_one_socket_with_string_id_and_confirmation() {

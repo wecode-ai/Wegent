@@ -9,6 +9,7 @@ pub(crate) mod execution;
 pub(crate) mod git_credentials;
 
 mod maintenance;
+pub(crate) mod memory_cleanup;
 pub mod notifications;
 
 mod stale_executor;
@@ -42,6 +43,11 @@ pub(crate) fn register_public_jobs(
     // register_native_jobs(registry, state.clone())?;
     maintenance::register(registry, state.clone())?;
     cleanup::register(registry, state.clone())?;
+    memory_cleanup::register(
+        registry,
+        state.clone(),
+        wegent_execution_request::memory_context::enabled(),
+    )?;
     let stalled = state.clone();
     registry.register("executor.stalled_sweep", move |_, _| {
         let state = stalled.clone();
@@ -93,27 +99,29 @@ async fn cutover_keeps_queue_refresh_and_migrated_jobs_only() -> anyhow::Result<
     register_public_jobs(&mut registry, state.clone())?;
     let mut names = registry.registered_names().collect::<Vec<_>>();
     names.sort_unstable();
-    assert_eq!(
-        names,
-        [
-            "app.tasks.plugin_marketplace_tasks.sync_plugin_upstreams",
-            "app.tasks.project_automation_tasks.check_due_project_automations",
-            "app.tasks.project_automation_tasks.check_due_project_event_subscriptions",
-            "app.tasks.project_automation_tasks.check_pending_project_incoming_events",
-            "app.tasks.project_automation_tasks.execute_managed_project_automation",
-            "app.tasks.project_automation_tasks.process_project_incoming_event",
-            "app.tasks.robot_queue_tasks.scan_robot_queue",
-            "app.tasks.subscription_tasks.check_due_subscriptions",
-            "app.tasks.subscription_tasks.execute_subscription_task",
-            "app.tasks.video_tasks.poll_video_job",
-            "device_heartbeat_monitor",
-            "executor.stalled_sweep",
-            "executor_cleanup",
-            "repository_update",
-            "robot_queue.refresh_ready",
-            "video.recover_jobs",
-        ]
-    );
+    let mut expected = vec![
+        "app.tasks.plugin_marketplace_tasks.sync_plugin_upstreams",
+        "app.tasks.project_automation_tasks.check_due_project_automations",
+        "app.tasks.project_automation_tasks.check_due_project_event_subscriptions",
+        "app.tasks.project_automation_tasks.check_pending_project_incoming_events",
+        "app.tasks.project_automation_tasks.execute_managed_project_automation",
+        "app.tasks.project_automation_tasks.process_project_incoming_event",
+        "app.tasks.robot_queue_tasks.scan_robot_queue",
+        "app.tasks.subscription_tasks.check_due_subscriptions",
+        "app.tasks.subscription_tasks.execute_subscription_task",
+        "app.tasks.video_tasks.poll_video_job",
+        "device_heartbeat_monitor",
+        "executor.stalled_sweep",
+        "executor_cleanup",
+        "repository_update",
+        "robot_queue.refresh_ready",
+        "video.recover_jobs",
+    ];
+    if wegent_execution_request::memory_context::enabled() {
+        expected.push("memory.cleanup_deleted_task");
+        expected.sort_unstable();
+    }
+    assert_eq!(names, expected);
     let shared_count = names.len();
     register_managed_issues(&mut registry, state)?;
     let standalone = registry.registered_names().collect::<Vec<_>>();

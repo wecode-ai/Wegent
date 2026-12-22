@@ -282,7 +282,7 @@ where
         // A large folder deletion must not fill the subscription cleanup queue.
         memory_cleanup_queue: wegent_execution_request::memory_context::enabled().then(|| {
             DispatchQueue::spawn(
-                executor_dispatch_http_client,
+                || HttpClient::builder().build(),
                 DispatchJob::context,
                 |http, job| Box::pin(run(http, job)),
             )
@@ -508,8 +508,10 @@ where
         DispatchJob::SubscriptionCleanup(job) => job.run().await,
         DispatchJob::Pipeline(..) => unreachable!("nested pipeline dispatch"),
         DispatchJob::MemoryCleanup { owner, task_id } => {
-            crate::responses::create::memory_context::cleanup_task_memories(http, owner, task_id)
-                .await;
+            use crate::background_jobs::memory_cleanup::{Cleanup, run_slice};
+            if run_slice(http, &mut Cleanup::new(owner, task_id)).await {
+                tracing::warn!(task_id, "best-effort memory cleanup reached the time limit");
+            }
         }
         DispatchJob::MemorySave(save) => {
             crate::responses::create::memory_context::post_save(http, save).await;

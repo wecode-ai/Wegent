@@ -10,7 +10,10 @@
 //! `MemoryManager.save_user_message_async` (`:137-170`). `memory/utils.py:207-214`
 //! touches each expired existing subtask's `status`/`role`, which is the
 //! primary-key refresh per row performed here before the messages are built.
-use std::time::Duration;
+use std::{
+    collections::{HashSet, VecDeque},
+    time::Duration,
+};
 
 use brz_mysql::{Json, Mysql, MysqlResult, MysqlRow};
 use serde_json::{Value, json};
@@ -373,6 +376,7 @@ struct TaskMemory {
 fn memory_entry_url(base: &str, id: &str) -> Option<String> {
     // The memory service returns UUIDs. Keep an unexpected ID from changing the route.
     (!id.is_empty()
+        && id.len() <= 128
         && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
@@ -380,7 +384,27 @@ fn memory_entry_url(base: &str, id: &str) -> Option<String> {
 }
 
 /// Best-effort removal from Mem0, run by the post-commit cleanup supervisor.
-pub async fn cleanup_task_memories(http: &brz_http::Client, owner: i64, task_id: i64) {
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+pub struct TaskMemoryCleanupProgress {
+    #[serde(default)]
+    recently_deleted: VecDeque<String>,
+    #[serde(skip)]
+    deleted_in_slice: usize,
+}
+
+impl TaskMemoryCleanupProgress {
+    pub fn made_progress(&self) -> bool {
+        self.deleted_in_slice != 0
+    }
+}
+
+pub async fn cleanup_task_memories(
+    http: &brz_http::Client,
+    owner: i64,
+    task_id: i64,
+    progress: &mut TaskMemoryCleanupProgress,
+) {
+    progress.deleted_in_slice = 0;
     let base = memory_base_url();
     if base.is_empty() {
         return;
@@ -394,6 +418,7 @@ pub async fn cleanup_task_memories(http: &brz_http::Client, owner: i64, task_id:
         timeout,
         &prefixed_user(&owner.to_string()),
         task_id,
+        progress,
     )
     .await;
 }
@@ -405,6 +430,7 @@ async fn cleanup_task_memories_at(
     timeout: Duration,
     user_id: &str,
     task_id: i64,
+    cleanup: &mut TaskMemoryCleanupProgress,
 ) {
     let search_url = format!("{base}/search");
     let search_body = task_memory_search(user_id, task_id);
@@ -421,6 +447,8 @@ async fn cleanup_task_memories_at(
     };
 
     let mut no_progress = 0;
+    let recently_deleted = &mut cleanup.recently_deleted;
+    let mut removed: HashSet<_> = recently_deleted.iter().cloned().collect();
     while no_progress < 3 {
         let Some(page) = search().await else {
             tracing::warn!(task_id, "could not search memories for deleted task");
@@ -431,6 +459,9 @@ async fn cleanup_task_memories_at(
         }
         let mut progress = false;
         for memory in page.results {
+            if removed.contains(&memory.id) {
+                continue;
+            }
             let Some(url) = memory_entry_url(base, &memory.id) else {
                 continue;
             };
@@ -443,10 +474,22 @@ async fn cleanup_task_memories_at(
             if !api_key.is_empty() {
                 request = request.header("Authorization", format!("Bearer {api_key}"));
             }
-            progress |= request
+            if request
                 .send()
                 .await
-                .is_ok_and(|response| response.status().as_u16() == 200);
+                .is_ok_and(|response| response.status().as_u16() == 200)
+            {
+                // Keep at most one search page of acknowledged IDs across time slices.
+                if recently_deleted.len() >= 1000
+                    && let Some(oldest) = recently_deleted.pop_front()
+                {
+                    removed.remove(&oldest);
+                }
+                removed.insert(memory.id.clone());
+                recently_deleted.push_back(memory.id);
+                cleanup.deleted_in_slice += 1;
+                progress = true;
+            }
         }
         no_progress = if progress { 0 } else { no_progress + 1 };
     }
@@ -494,7 +537,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn task_memory_cleanup_pages_and_stops_after_three_failed_deletes() {
+    async fn task_memory_cleanup_stops_after_three_pages_without_progress() {
+        for (stale_page, resumed) in [(false, false), (true, false), (true, true)] {
+            check_no_progress_pages(stale_page, resumed).await;
+        }
+    }
+
+    async fn check_no_progress_pages(stale_page: bool, resumed: bool) {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -502,16 +551,23 @@ mod tests {
         let server = tokio::spawn(async move {
             let page = r#"{"results":[{"id":"memory-a"}]}"#;
             let blocked_page = r#"{"results":[{"id":"memory-b"}]}"#;
-            let exchanges = [
-                ("POST /search", "200 OK", page),
-                ("DELETE /memories/memory-a", "200 OK", ""),
-                ("POST /search", "200 OK", blocked_page),
-                ("DELETE /memories/memory-b", "503 Unavailable", ""),
-                ("POST /search", "200 OK", blocked_page),
-                ("DELETE /memories/memory-b", "503 Unavailable", ""),
-                ("POST /search", "200 OK", blocked_page),
-                ("DELETE /memories/memory-b", "503 Unavailable", ""),
-            ];
+            let mut exchanges = Vec::new();
+            if !resumed {
+                exchanges.extend([
+                    ("POST /search", "200 OK", page),
+                    ("DELETE /memories/memory-a", "200 OK", ""),
+                ]);
+            }
+            for _ in 0..3 {
+                if stale_page {
+                    exchanges.push(("POST /search", "200 OK", page));
+                } else {
+                    exchanges.extend([
+                        ("POST /search", "200 OK", blocked_page),
+                        ("DELETE /memories/memory-b", "503 Unavailable", ""),
+                    ]);
+                }
+            }
             for (method, status, body) in exchanges {
                 let (socket, _) = listener.accept().await.unwrap();
                 let mut stream = BufReader::new(socket);
@@ -547,6 +603,11 @@ mod tests {
             }
         });
         let http = brz_http::Client::builder().build().unwrap();
+        let mut progress = if resumed {
+            serde_json::from_value(json!({"recently_deleted": ["memory-a"]})).unwrap()
+        } else {
+            TaskMemoryCleanupProgress::default()
+        };
         cleanup_task_memories_at(
             &http,
             &base,
@@ -554,8 +615,11 @@ mod tests {
             Duration::from_secs(2),
             "deployment:user:41",
             72,
+            &mut progress,
         )
         .await;
+        assert_eq!(progress.deleted_in_slice, usize::from(!resumed));
+        assert_eq!(progress.recently_deleted, ["memory-a"]);
         tokio::time::timeout(Duration::from_secs(3), server)
             .await
             .unwrap()

@@ -34,7 +34,11 @@ pub trait ProjectDeletionEffects: Send + Sync {
         timeout: Duration,
     ) -> Pin<Box<dyn Future<Output = Result<bool, ()>> + Send + '_>>;
 
-    fn cleanup_memories(&self, owner: i64, task_id: i64);
+    fn enqueue_memory_cleanup(
+        &self,
+        owner: i64,
+        task_id: i64,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
 }
 
 pub struct TaskMutationsState {

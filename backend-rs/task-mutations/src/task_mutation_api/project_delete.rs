@@ -407,6 +407,20 @@ async fn cleanup_by_task_id(manager: &ExecutorManager, id: i64) -> Outcome {
     }
 }
 
+async fn cleanup_within_budget(
+    deadline: Instant,
+    cleanup: impl std::future::Future<Output = Outcome>,
+) -> Option<Outcome> {
+    if Instant::now() >= deadline {
+        return None;
+    }
+    Some(
+        tokio::time::timeout_at(deadline, cleanup)
+            .await
+            .unwrap_or(Outcome::Unavailable),
+    )
+}
+
 async fn delete_one(
     state: &TaskMutationsState,
     id: i64,
@@ -419,6 +433,9 @@ async fn delete_one(
     let Ok(tables) = state.views.task_store.message_edit_tables(id).await else {
         return Outcome::Failed;
     };
+    if Instant::now() >= *deadline {
+        return Outcome::Unavailable;
+    }
     let effects = state.project_deletion_effects.upgrade();
     let standalone = effects.as_deref().filter(|effects| effects.standalone());
     let mut lease = match claim(
@@ -435,12 +452,14 @@ async fn delete_one(
         Ok(lease) => lease,
         Err(outcome) => return outcome,
     };
-    let outcome = tokio::time::timeout_at(
+    let attempted = cleanup_within_budget(
         *deadline,
         cleanup(state, id, owner, &mut lease, routes, *deadline, standalone),
     )
-    .await
-    .unwrap_or(Outcome::Unavailable);
+    .await;
+    // If the claim used the remaining budget, no runtime cleanup was started.
+    let restore_original = matches!(attempted, None | Some(Outcome::Queued));
+    let outcome = attempted.unwrap_or(Outcome::Unavailable);
     let result = state
         .views
         .mysql
@@ -456,7 +475,7 @@ async fn delete_one(
                 .await
                 .map(Some)
             } else {
-                if matches!(outcome, Outcome::Queued) {
+                if restore_original {
                     task.state = lease.original;
                 }
                 let sql = claim_update(&tables.tasks, id, &task, previous_state, updated)?;
@@ -468,7 +487,7 @@ async fn delete_one(
     match result {
         Ok(Some(deleted)) => {
             if let Some(effects) = effects {
-                effects.cleanup_memories(owner, id);
+                effects.enqueue_memory_cleanup(owner, id).await;
             }
             publish_delete_metrics(state, &deleted).await;
         }
@@ -909,6 +928,23 @@ mod tests {
             assert_eq!(request.validate().is_ok(), valid);
         }
     }
+
+    #[tokio::test]
+    async fn exhausted_claim_budget_does_not_start_runtime_cleanup() {
+        let attempted = cleanup_within_budget(Instant::now(), async {
+            panic!("runtime must not be called with an expired deadline");
+        })
+        .await;
+        assert_eq!(attempted, None);
+        assert_eq!(
+            cleanup_within_budget(Instant::now() + Duration::from_secs(1), async {
+                Outcome::Deleted
+            })
+            .await,
+            Some(Outcome::Deleted),
+        );
+    }
+
     #[test]
     fn project_delete_response() {
         let mut response = TaskArchiveBatchResponse {
