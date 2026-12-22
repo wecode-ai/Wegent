@@ -12,8 +12,7 @@ use crate::resource_library_listings::repository::quote_literal;
 use crate::skills::{sanitize_source, saved_git_location};
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
 use serde_json::{Value, json};
-use std::sync::{Arc, LazyLock};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Semaphore, SemaphorePermit};
 use wegent_identity::auth::SessionUser;
 use wegent_python_compat::json_compat::python_str;
 
@@ -44,14 +43,52 @@ async fn update_from_git(
     update_one(state, &skill, owner, repo, path, false).await
 }
 
-fn reserve_download() -> Result<OwnedSemaphorePermit, FastApiError> {
-    static DOWNLOADS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
-    Arc::clone(&DOWNLOADS).try_acquire_owned().map_err(|_| {
-        FastApiError::detail(
-            brz_http_server::StatusCode::SERVICE_UNAVAILABLE,
-            "Repository download capacity exhausted",
-        )
-    })
+static DOWNLOADS: ArchiveSlots = ArchiveSlots::new();
+
+struct ArchiveSlots {
+    archives: Semaphore,
+    batches: Semaphore,
+}
+
+struct ArchiveAdmission<'a> {
+    _archive: SemaphorePermit<'a>,
+    _batch: Option<SemaphorePermit<'a>>,
+}
+
+impl ArchiveSlots {
+    const fn new() -> Self {
+        Self {
+            archives: Semaphore::const_new(2),
+            batches: Semaphore::const_new(1),
+        }
+    }
+
+    fn reserve<'a>(
+        &'a self,
+        batch: Option<SemaphorePermit<'a>>,
+    ) -> Result<ArchiveAdmission<'a>, FastApiError> {
+        let archive = self.archives.try_acquire().map_err(|_| {
+            FastApiError::detail(
+                brz_http_server::StatusCode::SERVICE_UNAVAILABLE,
+                "Repository download capacity exhausted",
+            )
+        })?;
+        Ok(ArchiveAdmission {
+            _archive: archive,
+            _batch: batch,
+        })
+    }
+
+    async fn reserve_batch(&self) -> Result<ArchiveAdmission<'_>, FastApiError> {
+        // Batch writes can retain the input ZIP. Leave one archive slot available
+        // for a direct update without staging every packed skill in memory.
+        let batch = self
+            .batches
+            .acquire()
+            .await
+            .map_err(|_| FastApiError::internal())?;
+        self.reserve(Some(batch))
+    }
 }
 
 #[brz_http_server::post("/api/v1/kinds/skills/git/update/:skill_id")]
@@ -113,7 +150,7 @@ async fn update_one(
             "Repository skill name does not match the current skill",
         ));
     }
-    let permit = reserve_download()?;
+    let permit = DOWNLOADS.reserve(None)?;
     let (content, user_name) = provider::download(state, actor, repo).await?;
     let repository = archive::open(content, permit, [path]).await?;
     let (filename, package) = repository.pack(path).await?;
@@ -320,6 +357,21 @@ mod tests {
     use super::*;
     use brz_mysql::{MysqlArgs, MysqlExecution};
 
+    #[tokio::test]
+    async fn batch_archives_leave_capacity_for_direct_updates() {
+        let slots = ArchiveSlots::new();
+        let first_batch = slots.reserve_batch().await.unwrap();
+        let mut next_batch = std::pin::pin!(slots.reserve_batch());
+        assert!(futures_util::poll!(&mut next_batch).is_pending());
+        let direct = slots.reserve(None).unwrap();
+        assert!(slots.reserve(None).is_err());
+        drop(direct);
+        drop(first_batch);
+        drop(next_batch.await.unwrap());
+        let _first_direct = slots.reserve(None).unwrap();
+        let _second_direct = slots.reserve(None).unwrap();
+    }
+
     #[test]
     fn selected_update_reuses_only_the_matching_saved_repository() {
         let saved = "https://example:placeholder@git.example.org/team/repo?ref=main";
@@ -337,6 +389,14 @@ mod tests {
         let source = json!({"repo_url":"https://example:placeholder@git.example.org/a/b?ref=1"});
         let response = git_update_response(1, "demo", &json!(1), source);
         assert_eq!(response["version"], "1");
+        assert_eq!(
+            git_update_response(1, "demo", &json!(0.0000001), json!({}))["version"],
+            "1e-07"
+        );
+        assert_eq!(
+            git_update_response(1, "demo", &json!("1e-7"), json!({}))["version"],
+            "1e-7"
+        );
         assert_eq!(
             response["source"]["repo_url"],
             "https://git.example.org/a/b"

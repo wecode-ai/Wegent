@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Repack one repository subtree without extracting untrusted paths on disk.
 use super::super::{Package, Prepared};
-use super::{FastApiError, bad};
+use super::{ArchiveAdmission, FastApiError, bad};
 use chrono::{Datelike, Timelike};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
 use std::sync::{Arc, Mutex};
-use tokio::sync::OwnedSemaphorePermit;
 use zip::{DateTime, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 const MAX_PACKAGE: usize = 10 * 1024 * 1024;
@@ -186,12 +185,12 @@ fn write(
 pub(super) struct Repository {
     archive: Mutex<Archive>,
     index: Entries,
-    _permit: OwnedSemaphorePermit,
+    _permit: ArchiveAdmission<'static>,
 }
 
 pub(super) async fn open<'a>(
     content: Vec<u8>,
-    permit: OwnedSemaphorePermit,
+    permit: ArchiveAdmission<'static>,
     paths: impl IntoIterator<Item = &'a str>,
 ) -> Result<Arc<Repository>, FastApiError> {
     // Invalid paths are reported for their individual skill by pack.

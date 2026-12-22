@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::super::{SkillTarget, db};
-use super::{
-    FastApiError, ResourceLibraryState, archive, persist_git_skill, provider, reserve_download,
-};
+use super::{DOWNLOADS, FastApiError, ResourceLibraryState, archive, persist_git_skill, provider};
 use crate::http_compat::validation::{Rule, required, validate};
 use crate::skills::saved_git_location;
 use brz_mysql::{FromMysqlRow, Json};
@@ -145,7 +143,7 @@ async fn update_repository(
     result: &mut BatchResult,
 ) {
     let archive = async {
-        let permit = reserve_download()?;
+        let permit = DOWNLOADS.reserve_batch().await?;
         let (content, owner_name) = provider::download(state, owner, repo).await?;
         let paths = skills.iter().map(|(_, path)| *path);
         Ok::<_, FastApiError>((archive::open(content, permit, paths).await?, owner_name))
