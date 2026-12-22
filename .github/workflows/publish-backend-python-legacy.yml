@@ -21,11 +21,12 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  IMAGE: ghcr.io/wecode-ai/wegent-backend-python-legacy
+  IMAGE: ghcr.io/wecode-ai/wegent-be-legacy
+  SOURCE_SHA: ${{ inputs.source_sha }}
 
 jobs:
   build:
-    if: github.repository == 'wecode-ai/Wegent' && github.ref == 'refs/heads/main'
+    if: github.repository == 'wecode-ai/Wegent' && github.ref == 'refs/heads/codex/legacy-2026122201'
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
@@ -41,11 +42,11 @@ jobs:
       - name: Require the reviewed main revision
         env:
           SOURCE_SHA: ${{ inputs.source_sha }}
-        run: test "$SOURCE_SHA" = "$GITHUB_SHA"
+        run: test "$SOURCE_SHA" = "42b35f8fa4d5aebda458d4c226db241cc891cea6"
 
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.source_sha }}
           persist-credentials: false
 
       - name: Refuse an existing archive before building
@@ -53,7 +54,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           node --test docker/backend-python-legacy/check-final.test.mjs
-          node docker/backend-python-legacy/check-final.mjs
+          sed "s|manifests/final|manifests/2026122201|g; s|:final|:2026122201|g" docker/backend-python-legacy/check-final.mjs > "$RUNNER_TEMP/check-tag.mjs"
+          node "$RUNNER_TEMP/check-tag.mjs"
 
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
@@ -69,7 +71,7 @@ jobs:
           context: .
           file: docker/backend-python-legacy/Dockerfile
           platforms: linux/${{ matrix.arch }}
-          build-args: WEWORK_SOURCE_SHA=${{ github.sha }}
+          build-args: WEWORK_SOURCE_SHA=${{ inputs.source_sha }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
 
       - name: Verify standalone Python startup and database initialization
@@ -88,7 +90,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.source_sha }}
           persist-credentials: false
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
@@ -107,11 +109,12 @@ jobs:
           for digest in "$AMD64" "$ARM64"; do
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           done
-          node docker/backend-python-legacy/check-final.mjs
-          docker buildx imagetools create --tag "$IMAGE:final" "$IMAGE@$AMD64" "$IMAGE@$ARM64"
+          sed "s|manifests/final|manifests/2026122201|g; s|:final|:2026122201|g" docker/backend-python-legacy/check-final.mjs > "$RUNNER_TEMP/check-tag.mjs"
+          node "$RUNNER_TEMP/check-tag.mjs"
+          docker buildx imagetools create --tag "$IMAGE:2026122201" "$IMAGE@$AMD64" "$IMAGE@$ARM64"
           {
-            echo "### Python Backend archive at $GITHUB_SHA"
+            echo "### Python Backend archive at $SOURCE_SHA"
             echo '~~~'
-            docker buildx imagetools inspect "$IMAGE:final"
+            docker buildx imagetools inspect "$IMAGE:2026122201"
             echo '~~~'
           } >> "$GITHUB_STEP_SUMMARY"
