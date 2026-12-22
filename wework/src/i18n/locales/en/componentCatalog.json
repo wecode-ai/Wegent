@@ -58,5 +58,6 @@
   "runtimeTokenMetrics": "Runtime token metrics",
   "runtimeSpeedAndCache": "Speed and cache hit",
   "runtimeCacheMiss": "Zero cache hit",
-  "runtimeSettled": "Settled turn"
+  "runtimeSettled": "Settled turn",
+  "runtimeUsageOnly": "Usage only"
 }

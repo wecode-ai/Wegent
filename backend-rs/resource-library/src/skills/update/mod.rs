@@ -88,8 +88,7 @@ async fn update_skill(
     let ns = &skill.kinds_namespace;
     let doc = store(
         state,
-        skill_id,
-        &skill,
+        (&skill).into(),
         filename,
         Package::Upload(&file.bytes),
         source(&form)?,
@@ -307,18 +306,38 @@ enum Package<'a> {
     Git(Prepared),
 }
 
+struct SkillTarget<'a> {
+    id: i64,
+    owner: i64,
+    name: &'a str,
+    namespace: &'a str,
+}
+
+impl<'a> From<&'a KindRow> for SkillTarget<'a> {
+    fn from(skill: &'a KindRow) -> Self {
+        Self {
+            id: skill.kinds_id,
+            owner: skill.kinds_user_id,
+            name: &skill.kinds_name,
+            namespace: &skill.kinds_namespace,
+        }
+    }
+}
+
 async fn store(
     state: &ResourceLibraryState,
-    skill_id: i64,
-    skill: &KindRow,
+    skill: SkillTarget<'_>,
     filename: &str,
     package: Package<'_>,
     source: Value,
     git_user: Option<&str>,
 ) -> Result<Value, FastApiError> {
-    let owner = skill.kinds_user_id;
-    let name = &skill.kinds_name;
-    let ns = &skill.kinds_namespace;
+    let SkillTarget {
+        id: skill_id,
+        owner,
+        name,
+        namespace: ns,
+    } = skill;
     let mut doc = owned(state, skill_id, owner).await?;
     let Prepared {
         mut fields,

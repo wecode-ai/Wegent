@@ -270,7 +270,7 @@ Users who can directly access the library can inspect their effective permission
 
 Select a group and assign its role in **Add collaborator**. Group members inherit that access; existing group grants appear alongside people in the authorization-object list.
 
-**Note:** Libraries received through group grants appear under **Shared with Me**, rather than the receiving group's native library list.
+The knowledge base list includes subgroup libraries you can access through a parent group. Selecting a group shows only libraries owned by that group. To find personal libraries others have shared with you through a group, open **Shared with me**. Sharing a library does not change its ownership.
 
 ### Permission Source Visualization
 
