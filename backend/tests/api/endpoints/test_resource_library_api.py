@@ -286,10 +286,12 @@ def test_list_group_installs_batch_parses_group_names(
     test_client, test_token, monkeypatch
 ):
     captured_namespaces = None
+    captured_keyword = None
 
     def list_group_installs_batch(_db, **kwargs):
-        nonlocal captured_namespaces
+        nonlocal captured_namespaces, captured_keyword
         captured_namespaces = kwargs["group_namespaces"]
+        captured_keyword = kwargs["keyword"]
         return {"items": [], "total": 0, "page": 1, "limit": 100}
 
     monkeypatch.setattr(
@@ -301,12 +303,13 @@ def test_list_group_installs_batch_parses_group_names(
     response = test_client.get(
         "/api/resource-library/groups/installs"
         "?group_names=engineering,platform%2Fteam,engineering"
-        "&resource_type=skill&page=1&limit=100",
+        "&resource_type=skill&page=1&limit=100&keyword=capacity%20review",
         headers=_headers(test_token),
     )
 
     assert response.status_code == 200
     assert captured_namespaces == ["engineering", "platform/team"]
+    assert captured_keyword == "capacity review"
 
 
 def test_list_group_installs_batch_rejects_too_many_groups(test_client, test_token):

@@ -45,7 +45,8 @@ interface SkillReferenceConflictDialogProps {
   skillId: number
   referencedGhosts: ReferencedGhost[]
   mode?: 'view' | 'delete_conflict'
-  onRemoveAllReferences: () => Promise<void>
+  isActiveAccount?: () => boolean
+  onRemoveAllReferences: () => Promise<void | false>
   onRemoveSingleReference: (ghostId: number) => Promise<void>
   onAfterUpdate: () => void | Promise<void>
 }
@@ -67,6 +68,7 @@ export function SkillReferenceConflictDialog({
   skillId: _skillId,
   referencedGhosts,
   mode = 'delete_conflict',
+  isActiveAccount,
   onRemoveAllReferences,
   onRemoveSingleReference,
   onAfterUpdate,
@@ -74,17 +76,18 @@ export function SkillReferenceConflictDialog({
   const { t } = useTranslation('common')
   const [removingAll, setRemovingAll] = useState(false)
   const [removingGhostId, setRemovingGhostId] = useState<number | null>(null)
+  const [referenceInput, setReferenceInput] = useState(referencedGhosts)
   const [localGhosts, setLocalGhosts] = useState<ReferencedGhost[]>(referencedGhosts)
 
-  // Update local ghosts when props change
-  if (referencedGhosts !== localGhosts && referencedGhosts.length > 0) {
+  if (referencedGhosts !== referenceInput) {
+    setReferenceInput(referencedGhosts)
     setLocalGhosts(referencedGhosts)
   }
 
   const handleRemoveAll = async () => {
     try {
       setRemovingAll(true)
-      await onRemoveAllReferences()
+      if ((await onRemoveAllReferences()) === false || isActiveAccount?.() === false) return
       toast.success(
         mode === 'delete_conflict'
           ? t('skills.references_removed_success')
@@ -93,7 +96,9 @@ export function SkillReferenceConflictDialog({
       onAfterUpdate()
       onOpenChange(false)
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : t('skills.references_remove_failed'))
+      if (isActiveAccount?.() !== false) {
+        toast.error(error instanceof Error ? error.message : t('skills.references_remove_failed'))
+      }
     } finally {
       setRemovingAll(false)
     }
@@ -103,6 +108,7 @@ export function SkillReferenceConflictDialog({
     try {
       setRemovingGhostId(ghost.id)
       await onRemoveSingleReference(ghost.id)
+      if (isActiveAccount?.() === false) return
       // Remove from local list
       const newGhosts = localGhosts.filter(g => g.id !== ghost.id)
       setLocalGhosts(newGhosts)
@@ -114,7 +120,9 @@ export function SkillReferenceConflictDialog({
         onOpenChange(false)
       }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : t('skills.reference_remove_failed'))
+      if (isActiveAccount?.() !== false) {
+        toast.error(error instanceof Error ? error.message : t('skills.reference_remove_failed'))
+      }
     } finally {
       setRemovingGhostId(null)
     }
@@ -160,7 +168,7 @@ export function SkillReferenceConflictDialog({
                       variant="ghost"
                       size="sm"
                       onClick={() => handleRemoveSingle(ghost)}
-                      disabled={removingGhostId === ghost.id || removingAll}
+                      disabled={removingGhostId !== null || removingAll}
                       title={t('skills.remove_reference')}
                       className="h-8 w-8 p-0 text-red-500 hover:text-red-600"
                     >
