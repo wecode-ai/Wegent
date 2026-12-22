@@ -19,6 +19,7 @@ from app.models.user import User
 from app.schemas.knowledge import KnowledgeBaseCreate
 from app.schemas.namespace import GroupRole
 from app.services.knowledge.knowledge_service import KnowledgeService
+from tests.reference_http_routes import reference_router
 from tests.services.knowledge.test_namespace_knowledge_permissions import (
     _add_kb_member,
     _add_member,
@@ -29,7 +30,7 @@ from tests.services.knowledge.test_namespace_knowledge_permissions import (
 
 def _member_client(test_db: Session, user: User) -> TestClient:
     app = FastAPI()
-    app.include_router(router, prefix="/share")
+    app.include_router(reference_router(router), prefix="/share")
     app.dependency_overrides[get_db] = lambda: test_db
     app.dependency_overrides[get_current_user] = lambda: user
     return TestClient(app)
@@ -49,7 +50,7 @@ def test_reader_sees_all_grants_but_cannot_edit(test_db: Session) -> None:
     )
     member = _add_kb_member(test_db, kb_id, other, ResourceRole.Reporter, owner.id)
     app = FastAPI()
-    app.include_router(router, prefix="/share")
+    app.include_router(reference_router(router), prefix="/share")
     app.dependency_overrides[get_db] = lambda: test_db
     app.dependency_overrides[get_current_user] = lambda: reader
     with TestClient(app) as client:
@@ -326,7 +327,7 @@ def test_creator_and_organization_rules_do_not_require_explicit_shares(
         test_db, owner.id, KnowledgeBaseCreate(name="context", namespace=namespace)
     )
     app = FastAPI()
-    app.include_router(router, prefix="/share")
+    app.include_router(reference_router(router), prefix="/share")
     app.dependency_overrides[get_db] = lambda: test_db
     app.dependency_overrides[get_current_user] = lambda: owner
     with TestClient(app) as client:

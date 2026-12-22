@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 mod archive;
+mod batch;
 mod provider;
+
+use super::KindRow;
+use std::sync::Arc;
 
 use super::{
     BINARY_SELECT, FastApiError, ResourceLibraryState, SkillUpdate, bad, manageable, owned, store,
@@ -17,6 +21,58 @@ async fn update_from_git(
     #[auth] current: SessionUser,
     skill_id: i64,
 ) -> Result<Value, FastApiError> {
+    update_one(state, current, skill_id, None).await
+}
+
+#[derive(serde::Deserialize)]
+struct Selected {
+    repo_url: String,
+    skill_path: String,
+}
+
+#[brz_http_server::post("/api/v1/kinds/skills/git/update/:skill_id")]
+async fn update_selected(
+    #[inject(state)] state: &ResourceLibraryState,
+    #[auth] current: SessionUser,
+    skill_id: i64,
+    body: Selected,
+) -> Result<Value, FastApiError> {
+    update_one(state, current, skill_id, Some(body)).await
+}
+
+fn location<'a>(
+    source: &'a Value,
+    selected: Option<&'a Selected>,
+    name: &str,
+) -> Result<(&'a str, &'a str), FastApiError> {
+    if let Some(input) = selected {
+        let dir = archive::directory(&input.skill_path)?;
+        if dir.rsplit('/').next() != Some(name) {
+            return Err(bad(
+                "Repository skill name does not match the current skill",
+            ));
+        }
+        // Only the exact sanitized URL of this skill can reuse stored credentials.
+        let repo = saved_git_location(source)
+            .filter(|_| {
+                sanitize_source(source.clone())["repo_url"].as_str()
+                    == Some(input.repo_url.as_str())
+            })
+            .map_or(input.repo_url.as_str(), |(repo, _)| repo);
+        return Ok((repo, &input.skill_path));
+    }
+    if source["type"] != "git" {
+        return Err(bad("Skill was not imported from Git repository"));
+    }
+    saved_git_location(source).ok_or_else(|| bad("Skill source information is incomplete"))
+}
+
+async fn update_one(
+    state: &ResourceLibraryState,
+    current: SessionUser,
+    skill_id: i64,
+    selected: Option<Selected>,
+) -> Result<Value, FastApiError> {
     let skill = manageable(
         state,
         skill_id,
@@ -28,11 +84,28 @@ async fn update_from_git(
     let owner = skill.kinds_user_id;
     let document = owned(state, skill_id, owner).await?;
     let source = &document["spec"]["source"];
-    if source["type"] != "git" {
-        return Err(bad("Skill was not imported from Git repository"));
-    }
-    let (repo, path) =
-        saved_git_location(source).ok_or_else(|| bad("Skill source information is incomplete"))?;
+    let (repo, path) = location(source, selected.as_ref(), &skill.kinds_name)?;
+    let auth_id = if selected.is_some() {
+        i64::from(current.0.id)
+    } else {
+        owner
+    };
+    let download = download(state, auth_id, repo).await?;
+    apply(state, &skill, repo, path, &download).await
+}
+
+struct Download {
+    content: Arc<[u8]>,
+    permit: Arc<tokio::sync::SemaphorePermit<'static>>,
+    user: String,
+    auth_id: i64,
+}
+
+async fn download(
+    state: &ResourceLibraryState,
+    owner: i64,
+    repo: &str,
+) -> Result<Download, FastApiError> {
     // Reserve admission before downloading a potentially large archive.
     static DOWNLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let permit = DOWNLOADS.try_acquire().map_err(|_| {
@@ -42,7 +115,24 @@ async fn update_from_git(
         )
     })?;
     let (content, user) = provider::download(state, owner, repo).await?;
-    let (filename, package) = archive::pack(content, path, permit).await?;
+    Ok(Download {
+        content: content.into(),
+        permit: Arc::new(permit),
+        user,
+        auth_id: owner,
+    })
+}
+
+async fn apply(
+    state: &ResourceLibraryState,
+    skill: &KindRow,
+    repo: &str,
+    path: &str,
+    download: &Download,
+) -> Result<Value, FastApiError> {
+    let skill_id = skill.kinds_id;
+    let (filename, package) =
+        archive::pack(download.content.clone(), path, download.permit.clone()).await?;
     let now = chrono::Utc::now();
     let imported = now.to_rfc3339_opts(
         if now.timestamp_subsec_micros() == 0 {
@@ -56,11 +146,15 @@ async fn update_from_git(
     let doc = store(
         state,
         skill_id,
-        &skill,
+        skill,
         &filename,
         package,
         source.clone(),
-        Some(&user),
+        Some(if download.auth_id == skill.kinds_user_id {
+            &download.user
+        } else {
+            ""
+        }),
     )
     .await?;
     Ok(

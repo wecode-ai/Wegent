@@ -405,7 +405,7 @@ def get_knowledge_base_retrieval_profile(
     }
 
 
-@router.get("/organization-namespace")
+# @router.get("/organization-namespace")
 @trace_sync("get_organization_namespace", "knowledge.api")
 def get_organization_namespace(
     current_user: User = Depends(security.get_current_user),

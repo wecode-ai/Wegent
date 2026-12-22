@@ -527,6 +527,7 @@ jobs:
     timeout-minutes: 60
     env:
       HOME: /root
+      WEWORK_E2E_LEGACY: "1"
       WEWORK_E2E_MYSQLD_BIN: ${{ github.workspace }}/.github/scripts/run-ci-mysqld.sh
     container:
       # Codex creates its own user/mount namespaces inside this disposable runner.
@@ -534,6 +535,8 @@ jobs:
       image: ${{ needs.changes.outputs.desktop_image }}
       # Reuse the hosted runner's browsers without downloading or installing them.
       volumes:
+        - /usr/bin/docker:/usr/bin/docker:ro
+        - /var/run/docker.sock:/var/run/docker.sock
         - /opt/google/chrome:/opt/google/chrome:ro
         - /usr/local/share/chromedriver-linux64:/opt/wegent-e2e/chromedriver:ro
       credentials:
@@ -1099,6 +1102,7 @@ jobs:
     timeout-minutes: 60
     env:
       HOME: /root
+      WEWORK_E2E_LEGACY: "1"
       WEWORK_E2E_MYSQLD_BIN: ${{ github.workspace }}/.github/scripts/run-ci-mysqld.sh
     container:
       # Codex creates its own user/mount namespaces inside this disposable runner.
@@ -1106,6 +1110,8 @@ jobs:
       image: ${{ needs.changes.outputs.desktop_image }}
       # Reuse the hosted runner's browsers for HTTP cloud authorization.
       volumes:
+        - /usr/bin/docker:/usr/bin/docker:ro
+        - /var/run/docker.sock:/var/run/docker.sock
         - /opt/google/chrome:/opt/google/chrome:ro
         - /usr/local/share/chromedriver-linux64:/opt/wegent-e2e/chromedriver:ro
       credentials:
@@ -1327,6 +1333,7 @@ jobs:
     timeout-minutes: 25
     env:
       HOME: /root
+      WEWORK_E2E_LEGACY: "1"
       WEWORK_E2E_MYSQLD_BIN: ${{ github.workspace }}/.github/scripts/run-ci-mysqld.sh
     container:
       # Codex creates its own user/mount namespaces inside this disposable runner.
@@ -1335,6 +1342,9 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
+      volumes:
+        - /usr/bin/docker:/usr/bin/docker:ro
+        - /var/run/docker.sock:/var/run/docker.sock
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.wework_desktop_other_e2e_matrix) }}

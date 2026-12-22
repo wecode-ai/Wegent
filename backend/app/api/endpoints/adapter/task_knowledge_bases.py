@@ -111,10 +111,10 @@ def _get_accessible_task_or_404(db: Session, task_id: int, user_id: int):
 # ============ API Endpoints ============
 
 
-@router.get(
-    "/{task_id}/knowledge-bases",
-    response_model=BoundKnowledgeBaseListResponse,
-)
+# @router.get(
+#     "/{task_id}/knowledge-bases",
+#     response_model=BoundKnowledgeBaseListResponse,
+# )
 def get_bound_knowledge_bases(
     task_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -145,10 +145,10 @@ def get_bound_knowledge_bases(
     )
 
 
-@router.post(
-    "/{task_id}/knowledge-bases",
-    response_model=BoundKnowledgeBaseResponse,
-)
+# @router.post(
+#     "/{task_id}/knowledge-bases",
+#     response_model=BoundKnowledgeBaseResponse,
+# )
 def bind_knowledge_base(
     task_id: int,
     request: BindKnowledgeBaseRequest,
@@ -179,10 +179,10 @@ def bind_knowledge_base(
     )
 
 
-@router.delete(
-    "/{task_id}/knowledge-bases/{kb_name}",
-    response_model=UnbindKnowledgeBaseResponse,
-)
+# @router.delete(
+#     "/{task_id}/knowledge-bases/{kb_name}",
+#     response_model=UnbindKnowledgeBaseResponse,
+# )
 def unbind_knowledge_base(
     task_id: int,
     kb_name: str,
@@ -209,10 +209,10 @@ def unbind_knowledge_base(
     )
 
 
-@router.get(
-    "/{task_id}/external-knowledge-refs",
-    response_model=BoundExternalKnowledgeRefListResponse,
-)
+# @router.get(
+#     "/{task_id}/external-knowledge-refs",
+#     response_model=BoundExternalKnowledgeRefListResponse,
+# )
 def get_bound_external_knowledge_refs(
     task_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -227,10 +227,10 @@ def get_bound_external_knowledge_refs(
     return BoundExternalKnowledgeRefListResponse(items=refs, total=len(refs))
 
 
-@router.post(
-    "/{task_id}/external-knowledge-refs/remove",
-    response_model=RemoveExternalKnowledgeRefResponse,
-)
+# @router.post(
+#     "/{task_id}/external-knowledge-refs/remove",
+#     response_model=RemoveExternalKnowledgeRefResponse,
+# )
 def remove_bound_external_knowledge_ref(
     task_id: int,
     request: RemoveExternalKnowledgeRefRequest,

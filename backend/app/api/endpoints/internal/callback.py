@@ -246,7 +246,7 @@ async def handle_callback(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/batch", response_model=CallbackResponse)
+# @router.post("/batch", response_model=CallbackResponse)
 async def handle_batch_callback(
     events: list[CallbackRequest],
 ) -> CallbackResponse:

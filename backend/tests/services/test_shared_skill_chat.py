@@ -23,6 +23,8 @@ from app.services.task_skill_selection import (
 )
 from shared.models.execution import ExecutionRequest
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 @pytest.fixture
 def shared_skill(test_client, test_db, test_user, test_admin_user, test_token):

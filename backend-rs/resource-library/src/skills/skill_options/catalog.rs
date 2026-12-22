@@ -286,6 +286,8 @@ mod tests {
             ("/api/v1/kinds/skills/:skill_id", GET),
             ("/api/v1/kinds/skills/public/list", GET),
             ("/api/v1/kinds/skills/invoke", POST),
+            ("/api/v1/kinds/skills/git/batch-update", POST),
+            ("/api/v1/kinds/skills/git/update/:skill_id", POST),
             ("/api/v1/kinds/skills/:skill_id/update-from-git", POST),
         ] {
             assert!(
@@ -299,6 +301,11 @@ mod tests {
 
     #[test]
     fn public_source_removes_credentials_and_preserves_the_repository_path() {
+        assert!(
+            sanitize_source(json!({"repo_url":"https://[invalid/repo"}))
+                .get("repo_url")
+                .is_none()
+        );
         for prefix in ["https://", ""] {
             let source = json!({"repo_url":format!("{prefix}u:p@host:8443/team/a@b?x=@")});
             assert_eq!(
