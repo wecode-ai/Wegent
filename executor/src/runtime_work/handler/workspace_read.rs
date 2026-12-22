@@ -177,10 +177,14 @@ async fn read_git(command_key: &str, path: String) -> CommandResult {
 
 async fn git_repository_is_within(root: &Path, path: &str) -> bool {
     let args = ["rev-parse", "--show-toplevel"].map(str::to_owned);
+    // Preserve the host's Git lookup without passing repository selectors or credentials.
+    let env = std::env::var("PATH")
+        .map(|path| HashMap::from([("PATH".to_owned(), path)]))
+        .unwrap_or_default();
     let Ok(result) = run_git_capture(
         &args,
         Some(Path::new(path)),
-        &HashMap::new(),
+        &env,
         Duration::from_secs(10),
         4096,
     )
