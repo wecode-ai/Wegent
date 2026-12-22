@@ -7,6 +7,7 @@ import type {
   RuntimeWorkListResponse,
   RuntimeProjectRef,
 } from '@/types/runtime'
+import { runtimeTaskThreadId } from './conversationActions'
 import { runtimeTaskKey } from './runtimeTaskLifecycle'
 
 const EMPTY_RUNNING_PROJECTION = new Map<string, boolean>()
@@ -191,6 +192,7 @@ function workspaceConversations(
         : {}),
       updatedAt: timestamp(task.updatedAt ?? task.createdAt),
       running: runningByTask.get(runtimeTaskKey(address)) ?? Boolean(task.running),
+      pinThreadId: runtimeTaskThreadId(task),
       pinned: task.pinned,
       pinnedOrder: task.pinnedOrder,
     }
