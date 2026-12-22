@@ -167,8 +167,9 @@ async fn admit(
                 .filter_map(|v| v["execution_id"].as_i64()),
         );
         let frontend = state.oidc_config.frontend_url.trim_end_matches('/');
-        let execution_url = format!("{frontend}/chat?taskId={}", c.task_id);
-        let data = json!({"execution_url":execution_url,"request_digest":digest,"submission_result":result,"dispatch_role":"manager","activity_type":"manager_assignment","dispatch_id":manager.dispatch,"manager_runtime_task_id":manager.turn,"coordination_round_id":round,"dispatch_assignments":assignments,"backend_task_id":c.task_id});
+        let task_id = c.task_id.ok_or_else(denied)?;
+        let execution_url = format!("{frontend}/chat?taskId={task_id}");
+        let data = json!({"execution_url":execution_url,"request_digest":digest,"submission_result":result,"dispatch_role":"manager","activity_type":"manager_assignment","dispatch_id":manager.dispatch,"manager_runtime_task_id":manager.turn,"coordination_round_id":round,"dispatch_assignments":assignments,"backend_task_id":task_id});
         manager.message(tx, &issue, &mid, &mid, "", data).await?;
         root["round"] = json!(root["round"].as_u64().unwrap_or(1) + 1);
         root["last_batch"] = json!(mid);
