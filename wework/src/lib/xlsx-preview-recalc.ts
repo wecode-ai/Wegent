@@ -32,6 +32,8 @@ const MAX_FORMULA_NODES = 2_000
 const MAX_FORMULA_NESTING = 100
 /** Cell reads and node evaluations allowed for the whole workbook. */
 const MAX_EVALUATION_STEPS = 5_000_000
+/** Cells covered by array formulas and data tables in the whole workbook. */
+const MAX_OPAQUE_CELLS = 1_000_000
 const SUPPORTED_FUNCTIONS = new Set(['SUM', 'AVERAGE', 'MIN', 'MAX', 'COUNT', 'ABS', 'ROUND', 'IF'])
 const RELATIONSHIP_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 
@@ -101,8 +103,8 @@ interface SheetModel {
   path: string
   document: Document
   cells: Map<string, CellModel>
-  /** Cells written by array formulas and data tables, which this module does not evaluate. */
-  opaqueRanges: CellRange[]
+  /** Keys of cells written by array formulas and data tables, which this module does not evaluate. */
+  opaqueCells: Set<string>
   changed: boolean
 }
 
@@ -111,12 +113,6 @@ interface CellRange {
   left: number
   bottom: number
   right: number
-}
-
-function insideAny(ranges: CellRange[], row: number, col: number) {
-  return ranges.some(
-    range => row >= range.top && row <= range.bottom && col >= range.left && col <= range.right
-  )
 }
 
 function parseCellRange(text: string): CellRange | null {
@@ -371,7 +367,7 @@ class WorkbookEvaluator {
 
   cellValue(sheet: SheetModel, row: number, col: number): Scalar {
     this.step()
-    if (insideAny(sheet.opaqueRanges, row, col)) throw new Unsupported('opaque formula output')
+    if (sheet.opaqueCells.has(cellKey(row, col))) throw new Unsupported('opaque formula output')
     const cell = sheet.cells.get(cellKey(row, col))
     if (!cell) return null
     if (cell.opaque) throw new Unsupported('opaque formula')
@@ -537,7 +533,13 @@ class WorkbookEvaluator {
   }
 
   private scalar(value: Value): Scalar {
-    if (!isRange(value)) return value
+    if (!isRange(value)) {
+      // Infinity can still produce a finite result, such as IF(1E309>0,1,2).
+      if (typeof value === 'number' && !Number.isFinite(value)) {
+        throw new Unsupported('non-finite result')
+      }
+      return value
+    }
     if (value.top !== value.bottom || value.left !== value.right) {
       throw new Unsupported('implicit intersection')
     }
@@ -704,6 +706,7 @@ async function loadSheets(archive: JSZip, budget: { characters: number }) {
 
   const sheets = new Map<string, SheetModel>()
   let formulas = 0
+  let opaqueCells = 0
   for (const sheet of Array.from(parseXml(workbookSource).getElementsByTagNameNS('*', 'sheet'))) {
     const id = sheet.getAttributeNS(RELATIONSHIP_NS, 'id') ?? sheet.getAttribute('r:id') ?? ''
     const target = targets.get(id)
@@ -717,7 +720,7 @@ async function loadSheets(archive: JSZip, budget: { characters: number }) {
       path,
       document,
       cells: new Map(),
-      opaqueRanges: [],
+      opaqueCells: new Set(),
       changed: false,
     }
     const sharedFormulas = new Map<string, FormulaSource>()
@@ -756,14 +759,24 @@ async function loadSheets(archive: JSZip, budget: { characters: number }) {
             // Array formulas and data tables also write the other cells of their ref.
             model_.opaque = true
             const range = parseCellRange(formula.getAttribute('ref') ?? '')
-            if (range) model.opaqueRanges.push(range)
+            if (range) {
+              const area = (range.bottom - range.top + 1) * (range.right - range.left + 1)
+              opaqueCells += area
+              // Too many covered cells to index: skip recalculation rather than trust them.
+              if (opaqueCells > MAX_OPAQUE_CELLS) throw new Unsupported('too many array outputs')
+              for (let row = range.top; row <= range.bottom; row += 1) {
+                for (let col = range.left; col <= range.right; col += 1) {
+                  model.opaqueCells.add(cellKey(row, col))
+                }
+              }
+            }
           }
         }
         model.cells.set(cellKey(point.row, point.col), model_)
       }
     }
     for (const cell of model.cells.values()) {
-      if (insideAny(model.opaqueRanges, cell.row, cell.col)) cell.opaque = true
+      if (model.opaqueCells.has(cellKey(cell.row, cell.col))) cell.opaque = true
     }
     sheets.set(model.name.toLowerCase(), model)
   }

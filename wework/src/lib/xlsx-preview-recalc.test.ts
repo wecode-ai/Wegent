@@ -175,18 +175,23 @@ describe('recalculateXlsxForPreview', () => {
         // Differs from the cache only after 12 digits; still a real change.
         '<row r="2"><c r="A2"><f>A1+0.5</f><v>1000000000000</v></c>' +
         '<c r="B2"><f>MIN(B1:C1)</f><v>0</v></c><c r="C2"><f>MAX(B1:C1)</f><v>0</v></c>' +
-        '<c r="D2"><f>ROUND(123,309)</f><v>123</v></c></row>'
+        '<c r="D2"><f>ROUND(123,309)</f><v>123</v></c></row>' +
+        // Infinite intermediates that would still yield a finite result.
+        '<row r="3"><c r="A3"><v>1E308</v></c><c r="B3"><v>1E308</v></c>' +
+        '<c r="C3"><f>IF(1E309&gt;0,1,2)</f><v>7</v></c><c r="D3"><f>IF(SUM(A3:B3)&gt;0,1,2)</f><v>7</v></c></row>'
     )
 
     const { file, report } = await recalculateXlsxForPreview(source)
 
     expect(report.recalculatedFormulas).toBe(3)
-    expect(report.unverifiedFormulas).toBe(1)
+    expect(report.unverifiedFormulas).toBe(3)
     expect(await readCells(file, 'xl/worksheets/sheet1.xml')).toMatchObject({
       A2: '1000000000000.5',
       B2: '-4',
       C2: '9',
       D2: '123',
+      C3: '7',
+      D3: '7',
     })
   })
 
