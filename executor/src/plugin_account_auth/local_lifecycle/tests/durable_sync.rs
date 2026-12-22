@@ -287,6 +287,10 @@ async fn queued_logout_survives_stale_receipts_and_precedes_relogin_only_for_its
     first.finish(&scope).await.unwrap();
     assert!(logout.current(&scope).await.unwrap());
     assert_eq!(
+        outbox::revision(&scope, 42, "mail", true).await,
+        Err(AuthError("plugin_auth_revocation_pending"))
+    );
+    assert_eq!(
         outbox::device_login(42, "mail").await.unwrap().login,
         Some(false)
     );
@@ -307,4 +311,13 @@ async fn queued_logout_survives_stale_receipts_and_precedes_relogin_only_for_its
     assert_eq!(device.login, Some(true));
     assert!(device.revoking);
     assert_eq!(pending.target["account_id"], "bob");
+    assert_eq!(
+        outbox::revision(&scope, 42, "mail", true).await,
+        Err(AuthError("plugin_auth_revocation_pending"))
+    );
+    pending.revoked(&scope).await.unwrap();
+    assert_eq!(
+        outbox::revision(&scope, 42, "mail", true).await.unwrap(),
+        Some(pending.revision)
+    );
 }

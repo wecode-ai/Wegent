@@ -294,7 +294,7 @@ pub(crate) async fn register(
                 .await?
                 .ok_or(AuthError("plugin_auth_package_sync_required"))?;
             let _hold = background::Delivery::hold(root, slug);
-            let revision = outbox::revision(&connector.scope, connector.id, slug).await?;
+            let revision = outbox::revision(&connector.scope, connector.id, slug, true).await?;
             if proof.is_none() {
                 authorization::mark_login(connector.id, slug, connector.scope.clone(), None)
                     .await?;
@@ -325,7 +325,7 @@ pub(crate) async fn revoke(
         };
         scope.ensure_current()?;
         let hold = background::Delivery::hold(root, slug);
-        let revision = outbox::revision(&connector.scope, connector.id, slug).await?;
+        let revision = outbox::revision(&connector.scope, connector.id, slug, false).await?;
         let cleanup = authorization::prepare_disconnect(connector.id, slug, scope).await?;
         let response = connector.exchange("logout", &Value::Null, None).await?;
         Ok(Some((response, cleanup, connector.scope, revision, hold)))
@@ -508,6 +508,11 @@ impl DeviceStatus<'_> {
         };
         let binding = connector.payload("status", &Value::Null, None).await?;
         if binding["connection_id"].is_null() {
+            return Ok(None);
+        }
+        let current = outbox::device_login(connector.id, connector.slug).await?;
+        connector.scope.ensure_current()?;
+        if current.revoking || current.login_pending {
             return Ok(None);
         }
         Ok(Some(json!({

@@ -212,6 +212,7 @@ pub(super) async fn revision(
     scope: &AuthorizationScope,
     id: u64,
     slug: &str,
+    registering: bool,
 ) -> Result<Option<String>, AuthError> {
     if scope.account.is_none() || scope.home.is_none() {
         return Ok(None);
@@ -222,13 +223,15 @@ pub(super) async fn revision(
         let Some(db) = open(&directory, false)? else {
             return Ok(None);
         };
-        db.query_row(
-            "SELECT revision FROM intents WHERE installation=?1 AND slug=?2",
+        let item:Option<(String,bool)>=db.query_row(
+            "SELECT revision, pending AND (logout OR revoke_first) FROM intents WHERE installation=?1 AND slug=?2",
             params![id, slug],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|_| STORAGE)
+            |r| Ok((r.get(0)?,r.get(1)?)),
+        ).optional().map_err(|_| STORAGE)?;
+        if registering && item.as_ref().is_some_and(|(_,revoking)| *revoking) {
+            return Err(AuthError("plugin_auth_revocation_pending"));
+        }
+        Ok(item.map(|(revision,_)|revision))
     })
     .await
 }
