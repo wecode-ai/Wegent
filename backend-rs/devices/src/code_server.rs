@@ -35,7 +35,7 @@ fn not_found() -> FastApiError {
     denied("Device not found or access denied")
 }
 
-fn requested_path(body: &[u8]) -> Result<String, FastApiError> {
+fn requested_path(body: &[u8], spec: &SessionSpec) -> Result<String, FastApiError> {
     if body.is_empty() {
         return Ok(String::new());
     }
@@ -51,7 +51,13 @@ fn requested_path(body: &[u8]) -> Result<String, FastApiError> {
             "ctx": {"error": error.to_string()},
         }]))
     })?;
-    session_path(Some(&value)).map(str::to_owned)
+    let path = session_path(Some(&value))?;
+    // IDE bookmarks carry a filesystem path. Whitespace can distinguish sibling folders.
+    let trimmed = path.trim();
+    if spec.name == TERMINAL.name || trimmed.is_empty() {
+        return Ok(trimmed.to_owned());
+    }
+    Ok(path.to_owned())
 }
 
 #[brz_http_server::post("/api/devices/:device_id/code-server")]
@@ -114,7 +120,7 @@ async fn start_session(
     owner: i64,
     spec: &SessionSpec,
 ) -> Result<Value, FastApiError> {
-    let path = requested_path(body)?;
+    let path = requested_path(body, spec)?;
     let route = resolve_runtime_route_identity(&state.mysql, owner, device_id)
         .await
         .map_err(|_| unhandled())?
@@ -515,16 +521,23 @@ mod tests {
 
     #[test]
     fn optional_session_body_and_registered_route() {
-        assert_eq!(requested_path(b"").unwrap(), "");
-        assert_eq!(requested_path(b"null").unwrap(), "");
-        assert_eq!(requested_path(br#"{"path":" /tmp "}"#).unwrap(), "/tmp");
+        assert_eq!(requested_path(b"", &CODE_SERVER).unwrap(), "");
+        assert_eq!(requested_path(b"null", &CODE_SERVER).unwrap(), "");
         assert_eq!(
-            requested_path(b"{").unwrap_err().status(),
+            requested_path(br#"{"path":" /tmp "}"#, &TERMINAL).unwrap(),
+            "/tmp"
+        );
+        assert_eq!(
+            requested_path(b"{", &CODE_SERVER).unwrap_err().status(),
             brz_http_server::StatusCode::UNPROCESSABLE_ENTITY
         );
         assert_eq!(
-            session_path(Some(&json!({"path":" /tmp "}))).unwrap(),
-            "/tmp"
+            requested_path(br#"{"path":"/workspace/repo "}"#, &CODE_SERVER).unwrap(),
+            "/workspace/repo "
+        );
+        assert_eq!(
+            requested_path(br#"{"path":"  "}"#, &CODE_SERVER).unwrap(),
+            ""
         );
         assert!(session_path(Some(&json!({"path":2}))).is_err());
         assert!(
