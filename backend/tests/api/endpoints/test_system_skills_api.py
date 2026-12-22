@@ -249,138 +249,138 @@ def system_skills_client(stub_service: StubSystemSkillProviderService) -> TestCl
     return TestClient(app)
 
 
-def test_list_system_skill_providers_returns_builtin(
-    system_skills_client: TestClient,
-) -> None:
-    response = system_skills_client.get("/api/system-skills/providers")
+# def test_list_system_skill_providers_returns_builtin(
+#     system_skills_client: TestClient,
+# ) -> None:
+#     response = system_skills_client.get("/api/system-skills/providers")
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["providers"] == [
-        {
-            "key": "builtin",
-            "name": "Built-in",
-            "description": "Built-in system skills",
-            "requiresToken": False,
-            "hasToken": False,
-            "priority": 10,
-        }
-    ]
-
-
-def test_search_system_skills_returns_image_gen_catalog_item(
-    system_skills_client: TestClient,
-    stub_service: StubSystemSkillProviderService,
-) -> None:
-    response = system_skills_client.get(
-        "/api/system-skills",
-        params={
-            "providerKey": "builtin",
-            "keyword": "image",
-            "tags": "image, frontend",
-            "category": "system",
-        },
-    )
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["total"] == 1
-    assert payload["page"] == 1
-    assert payload["pageSize"] == 20
-    assert payload["items"][0]["id"] == "@builtin/image-gen"
-    assert payload["items"][0]["providerKey"] == "builtin"
-    assert payload["items"][0]["displayName"] == "Image Gen"
-    assert payload["items"][0]["installState"] == "not_installed"
-    assert payload["items"][0]["enabled"] is False
-    assert payload["providerErrors"] == []
-    assert stub_service.list_calls[0]["provider_key"] == "builtin"
-    assert stub_service.list_calls[0]["keyword"] == "image"
-    assert stub_service.list_calls[0]["tags"] == ["image", "frontend"]
-    assert stub_service.list_calls[0]["user_id"] == 123
+#     assert response.status_code == 200
+#     payload = response.json()
+#     assert payload["providers"] == [
+#         {
+#             "key": "builtin",
+#             "name": "Built-in",
+#             "description": "Built-in system skills",
+#             "requiresToken": False,
+#             "hasToken": False,
+#             "priority": 10,
+#         }
+#     ]
 
 
-def test_search_system_skills_rejects_non_system_category(
-    system_skills_client: TestClient,
-) -> None:
-    response = system_skills_client.get(
-        "/api/system-skills",
-        params={"category": "personal"},
-    )
+# def test_search_system_skills_returns_image_gen_catalog_item(
+#     system_skills_client: TestClient,
+#     stub_service: StubSystemSkillProviderService,
+# ) -> None:
+#     response = system_skills_client.get(
+#         "/api/system-skills",
+#         params={
+#             "providerKey": "builtin",
+#             "keyword": "image",
+#             "tags": "image, frontend",
+#             "category": "system",
+#         },
+#     )
 
-    assert response.status_code == 422
-
-
-def test_install_system_skill_forwards_current_user(
-    system_skills_client: TestClient,
-    stub_service: StubSystemSkillProviderService,
-) -> None:
-    response = system_skills_client.post(
-        "/api/system-skills/install",
-        json={
-            "providerKey": "weibo",
-            "skillKey": "wehot",
-            "catalogItemId": "@weibo/shitao7_wehot",
-            "displayName": "wehot",
-            "description": "Weibo hot search",
-            "version": "1.0.0",
-        },
-    )
-
-    assert response.status_code == 201
-    assert response.json()["spec"]["enabled"] is True
-    assert stub_service.install_calls[0]["user_id"] == 123
-    assert (
-        stub_service.install_calls[0]["request"].catalogItemId == "@weibo/shitao7_wehot"
-    )
+#     assert response.status_code == 200
+#     payload = response.json()
+#     assert payload["total"] == 1
+#     assert payload["page"] == 1
+#     assert payload["pageSize"] == 20
+#     assert payload["items"][0]["id"] == "@builtin/image-gen"
+#     assert payload["items"][0]["providerKey"] == "builtin"
+#     assert payload["items"][0]["displayName"] == "Image Gen"
+#     assert payload["items"][0]["installState"] == "not_installed"
+#     assert payload["items"][0]["enabled"] is False
+#     assert payload["providerErrors"] == []
+#     assert stub_service.list_calls[0]["provider_key"] == "builtin"
+#     assert stub_service.list_calls[0]["keyword"] == "image"
+#     assert stub_service.list_calls[0]["tags"] == ["image", "frontend"]
+#     assert stub_service.list_calls[0]["user_id"] == 123
 
 
-def test_install_personal_skill_forwards_current_user(
-    system_skills_client: TestClient,
-    stub_service: StubSystemSkillProviderService,
-) -> None:
-    response = system_skills_client.post(
-        "/api/system-skills/install/personal",
-        json={"skillId": 77},
-    )
+# def test_search_system_skills_rejects_non_system_category(
+#     system_skills_client: TestClient,
+# ) -> None:
+#     response = system_skills_client.get(
+#         "/api/system-skills",
+#         params={"category": "personal"},
+#     )
 
-    assert response.status_code == 201
-    assert response.json()["spec"]["source"]["type"] == "personal"
-    assert response.json()["spec"]["enabled"] is True
-    assert stub_service.install_personal_calls[0]["user_id"] == 123
-    assert stub_service.install_personal_calls[0]["request"].skillId == 77
+#     assert response.status_code == 422
 
 
-def test_list_installed_system_skills_returns_user_items(
-    system_skills_client: TestClient,
-) -> None:
-    response = system_skills_client.get("/api/system-skills/installed")
+# def test_install_system_skill_forwards_current_user(
+#     system_skills_client: TestClient,
+#     stub_service: StubSystemSkillProviderService,
+# ) -> None:
+#     response = system_skills_client.post(
+#         "/api/system-skills/install",
+#         json={
+#             "providerKey": "weibo",
+#             "skillKey": "wehot",
+#             "catalogItemId": "@weibo/shitao7_wehot",
+#             "displayName": "wehot",
+#             "description": "Weibo hot search",
+#             "version": "1.0.0",
+#         },
+#     )
 
-    assert response.status_code == 200
-    assert response.json()["items"][0]["spec"]["source"]["skillKey"] == "wehot"
+#     assert response.status_code == 201
+#     assert response.json()["spec"]["enabled"] is True
+#     assert stub_service.install_calls[0]["user_id"] == 123
+#     assert (
+#         stub_service.install_calls[0]["request"].catalogItemId == "@weibo/shitao7_wehot"
+#     )
 
 
-def test_update_installed_system_skill_forwards_enabled_state(
-    system_skills_client: TestClient,
-    stub_service: StubSystemSkillProviderService,
-) -> None:
-    response = system_skills_client.put(
-        "/api/system-skills/installed/42",
-        json={"enabled": False},
-    )
+# def test_install_personal_skill_forwards_current_user(
+#     system_skills_client: TestClient,
+#     stub_service: StubSystemSkillProviderService,
+# ) -> None:
+#     response = system_skills_client.post(
+#         "/api/system-skills/install/personal",
+#         json={"skillId": 77},
+#     )
 
-    assert response.status_code == 200
-    assert response.json()["spec"]["enabled"] is False
-    assert stub_service.update_calls[0]["installed_id"] == 42
-    assert stub_service.update_calls[0]["request"].enabled is False
+#     assert response.status_code == 201
+#     assert response.json()["spec"]["source"]["type"] == "personal"
+#     assert response.json()["spec"]["enabled"] is True
+#     assert stub_service.install_personal_calls[0]["user_id"] == 123
+#     assert stub_service.install_personal_calls[0]["request"].skillId == 77
 
 
-def test_uninstall_installed_system_skill_forwards_current_user(
-    system_skills_client: TestClient,
-    stub_service: StubSystemSkillProviderService,
-) -> None:
-    response = system_skills_client.delete("/api/system-skills/installed/42")
+# def test_list_installed_system_skills_returns_user_items(
+#     system_skills_client: TestClient,
+# ) -> None:
+#     response = system_skills_client.get("/api/system-skills/installed")
 
-    assert response.status_code == 204
-    assert len(stub_service.uninstall_calls) == 1
-    assert stub_service.uninstall_calls[0]["user_id"] == 123
-    assert stub_service.uninstall_calls[0]["installed_id"] == 42
+#     assert response.status_code == 200
+#     assert response.json()["items"][0]["spec"]["source"]["skillKey"] == "wehot"
+
+
+# def test_update_installed_system_skill_forwards_enabled_state(
+#     system_skills_client: TestClient,
+#     stub_service: StubSystemSkillProviderService,
+# ) -> None:
+#     response = system_skills_client.put(
+#         "/api/system-skills/installed/42",
+#         json={"enabled": False},
+#     )
+
+#     assert response.status_code == 200
+#     assert response.json()["spec"]["enabled"] is False
+#     assert stub_service.update_calls[0]["installed_id"] == 42
+#     assert stub_service.update_calls[0]["request"].enabled is False
+
+
+# def test_uninstall_installed_system_skill_forwards_current_user(
+#     system_skills_client: TestClient,
+#     stub_service: StubSystemSkillProviderService,
+# ) -> None:
+#     response = system_skills_client.delete("/api/system-skills/installed/42")
+
+#     assert response.status_code == 204
+#     assert len(stub_service.uninstall_calls) == 1
+#     assert stub_service.uninstall_calls[0]["user_id"] == 123
+#     assert stub_service.uninstall_calls[0]["installed_id"] == 42

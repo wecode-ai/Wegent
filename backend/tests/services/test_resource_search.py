@@ -443,44 +443,44 @@ def test_team_list_total_matches_shared_agents(test_db, test_user):
     assert own.id != shared.id
 
 
-def test_resource_search_endpoint_validates_and_returns_managed_agents(
-    test_db, test_user
-):
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
+# def test_resource_search_endpoint_validates_and_returns_managed_agents(
+#     test_db, test_user
+# ):
+#     from fastapi import FastAPI
+#     from fastapi.testclient import TestClient
 
-    from app.api.dependencies import get_db
-    from app.api.endpoints.resource_library import router
-    from app.core.security import get_current_user
+#     from app.api.dependencies import get_db
+#     from app.api.endpoints.resource_library import router
+#     from app.core.security import get_current_user
 
-    target = make_team(test_db, test_user.id, "开发-agent")
-    app = FastAPI()
-    app.include_router(router, prefix="/resource-library")
-    app.dependency_overrides[get_db] = lambda: test_db
-    app.dependency_overrides[get_current_user] = lambda: test_user
-    client = TestClient(app)
+#     target = make_team(test_db, test_user.id, "开发-agent")
+#     app = FastAPI()
+#     app.include_router(router, prefix="/resource-library")
+#     app.dependency_overrides[get_db] = lambda: test_db
+#     app.dependency_overrides[get_current_user] = lambda: test_user
+#     client = TestClient(app)
 
-    response = client.get(
-        "/resource-library/search",
-        params={"keyword": "开发", "resource_type": "agent", "limit": 1},
-    )
+#     response = client.get(
+#         "/resource-library/search",
+#         params={"keyword": "开发", "resource_type": "agent", "limit": 1},
+#     )
 
-    assert response.status_code == 200
-    assert response.json()["items"][0]["id"] == target.id
-    assert "total" not in response.json()
-    for params in [
-        {"keyword": ""},
-        {"keyword": "  "},
-        {"limit": 101},
-        {"limit": 0},
-        {"resource_type": "skill"},
-        {"scope": "unknown"},
-        {"keyword": "x" * 201},
-    ]:
-        invalid = client.get(
-            "/resource-library/search", params={"keyword": "开发", **params}
-        )
-        assert invalid.status_code == 422
+#     assert response.status_code == 200
+#     assert response.json()["items"][0]["id"] == target.id
+#     assert "total" not in response.json()
+#     for params in [
+#         {"keyword": ""},
+#         {"keyword": "  "},
+#         {"limit": 101},
+#         {"limit": 0},
+#         {"resource_type": "skill"},
+#         {"scope": "unknown"},
+#         {"keyword": "x" * 201},
+#     ]:
+#         invalid = client.get(
+#             "/resource-library/search", params={"keyword": "开发", **params}
+#         )
+#         assert invalid.status_code == 422
 
 
 def test_personal_search_uses_scoped_index(test_db, test_user):

@@ -57,7 +57,7 @@ class DownloadURLResponse(BaseModel):
     expires_at: datetime
 
 
-@router.post("/upload-url", response_model=UploadURLResponse)
+# @router.post("/upload-url", response_model=UploadURLResponse)
 def create_upload_url(
     request: UploadURLRequest,
     db: Session = Depends(get_db),
@@ -89,7 +89,7 @@ def create_upload_url(
     )
 
 
-@router.post("/download-url", response_model=DownloadURLResponse)
+# @router.post("/download-url", response_model=DownloadURLResponse)
 def create_download_url(
     request: DownloadURLRequest,
     db: Session = Depends(get_db),

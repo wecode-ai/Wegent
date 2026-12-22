@@ -14,6 +14,8 @@ from app.models.namespace import Namespace
 from app.models.resource_member import ResourceMember
 from app.models.user import User
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 @pytest.fixture
 def kb_owner(test_db: Session) -> User:

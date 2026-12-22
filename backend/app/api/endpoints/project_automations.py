@@ -72,11 +72,11 @@ def create_project_collaboration_group(
     )
 
 
-@router.post(
-    "/{project_id}/collaboration-groups/{group_id}",
-    response_model=CollaborationGroupResponse,
-    status_code=status.HTTP_201_CREATED,
-)
+# @router.post(
+#     "/{project_id}/collaboration-groups/{group_id}",
+#     response_model=CollaborationGroupResponse,
+#     status_code=status.HTTP_201_CREATED,
+# )
 def add_project_collaboration_group(
     project_id: int,
     group_id: int,
@@ -113,10 +113,10 @@ def update_project_collaboration_group(
     )
 
 
-@router.delete(
-    "/{project_id}/collaboration-groups/{group_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
+# @router.delete(
+#     "/{project_id}/collaboration-groups/{group_id}",
+#     status_code=status.HTTP_204_NO_CONTENT,
+# )
 def remove_project_collaboration_group(
     project_id: int,
     group_id: int,
@@ -140,11 +140,11 @@ def list_automations(
     return project_automation_service.list(db, project_id, current_user.id)
 
 
-@router.post(
-    "/{project_id}/automations/migrate-workflow",
-    response_model=ProjectAutomationWorkflowMigrationView,
-    status_code=status.HTTP_201_CREATED,
-)
+# @router.post(
+#     "/{project_id}/automations/migrate-workflow",
+#     response_model=ProjectAutomationWorkflowMigrationView,
+#     status_code=status.HTTP_201_CREATED,
+# )
 def migrate_workflow_automation(
     project_id: str,
     values: ProjectAutomationWorkflowMigration,
@@ -209,10 +209,10 @@ def delete_automation(
     )
 
 
-@router.post(
-    "/{project_id}/automations/{automation_id}/run",
-    response_model=ProjectAutomationRunView,
-)
+# @router.post(
+#     "/{project_id}/automations/{automation_id}/run",
+#     response_model=ProjectAutomationRunView,
+# )
 async def run_automation(
     project_id: str,
     automation_id: str,
@@ -224,10 +224,10 @@ async def run_automation(
     )
 
 
-@router.get(
-    "/{project_id}/automations/{automation_id}/runs",
-    response_model=list[ProjectAutomationRunView],
-)
+# @router.get(
+#     "/{project_id}/automations/{automation_id}/runs",
+#     response_model=list[ProjectAutomationRunView],
+# )
 def list_runs(
     project_id: str,
     automation_id: str,
@@ -239,10 +239,10 @@ def list_runs(
     )
 
 
-@router.post(
-    "/{project_id}/automation-runs/{run_id}/cancel",
-    response_model=ProjectAutomationRunView,
-)
+# @router.post(
+#     "/{project_id}/automation-runs/{run_id}/cancel",
+#     response_model=ProjectAutomationRunView,
+# )
 async def cancel_run(
     project_id: str,
     run_id: str,
@@ -254,10 +254,10 @@ async def cancel_run(
     )
 
 
-@router.post(
-    "/{project_id}/automation-runs/{run_id}/retry",
-    response_model=ProjectAutomationRunView,
-)
+# @router.post(
+#     "/{project_id}/automation-runs/{run_id}/retry",
+#     response_model=ProjectAutomationRunView,
+# )
 async def retry_run(
     project_id: str,
     run_id: str,

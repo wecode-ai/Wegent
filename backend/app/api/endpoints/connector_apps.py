@@ -102,9 +102,9 @@ async def connector_oauth_callback(
     )
 
 
-@standalone_route(
-    router.delete("/{slug}/connection", status_code=status.HTTP_204_NO_CONTENT)
-)
+# @standalone_route(
+#     router.delete("/{slug}/connection", status_code=status.HTTP_204_NO_CONTENT)
+# )
 async def disconnect_connector(
     slug: str,
     db: Session = Depends(get_db),

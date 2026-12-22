@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Sandbox workspace archive and restore endpoints.
+//! Executor and sandbox workspace archive and restore endpoints.
 //!
 //! Mirrors `app/api/endpoints/internal/workspace_archives.py`:
 //! * `POST .../{task_id}/archive-sandbox` archives the sandbox workspace and
@@ -10,7 +10,7 @@
 //! * `POST .../{task_id}/restore-sandbox` restores the sandbox workspace from
 //!   the stored archive (`restore_sandbox_workspace`).
 //!
-//! Both require internal service authentication before loading the active task.
+//! All require internal service authentication before loading the active task.
 use brz_http_server::StatusCode;
 use brz_mysql::Json;
 use serde::Serialize;
@@ -165,6 +165,64 @@ struct ManualArchiveResponse {
     success: bool,
     task_id: i64,
     archive: Option<ArchiveInfo>,
+}
+
+#[brz_http_server::post(
+    "/api/internal/workspace-archives/:task_id/archive",
+    group = workspace_archive
+)]
+async fn manual_archive(
+    #[auth] _service: InternalService,
+    #[inject(state)] state: &ArchiveState,
+    task_id: i64,
+) -> Result<ManualArchiveResponse, FastApiError> {
+    let task = state
+        .task_store
+        .get_active_task_any_owner(task_id)
+        .await
+        .map_err(internal_error)?
+        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Task not found"))?;
+    let owner_id = projected_task_column::<i64>(&task, "user_id")?;
+    let (name, namespace) =
+        wegent_task_store::task_store_executor_reference::latest_archive_executor(
+            &state.mysql,
+            state.task_store.table_templates(),
+            task_id,
+            owner_id,
+        )
+        .await
+        .map_err(internal_error)?
+        .ok_or_else(|| {
+            FastApiError::detail(StatusCode::NOT_FOUND, "No active executor found for task")
+        })?;
+    let failed = || {
+        FastApiError::detail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to archive workspace",
+        )
+    };
+    if !sandbox::archive_enabled() {
+        return Err(failed());
+    }
+    let archive = super::save::archive_executor(
+        &state.http,
+        &state.executor_manager,
+        state.task_store.as_ref(),
+        task_id,
+        owner_id,
+        &name,
+        &namespace,
+    )
+    .await
+    .map_err(|error| {
+        tracing::error!(task_id, %error, "manual workspace archive failed");
+        failed()
+    })?;
+    Ok(ManualArchiveResponse {
+        success: true,
+        task_id,
+        archive: Some(archive),
+    })
 }
 
 /// `POST /api/internal/workspace-archives/{task_id}/archive-sandbox`.
