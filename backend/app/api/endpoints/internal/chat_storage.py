@@ -850,7 +850,7 @@ def _fetch_kb_head_documents_content(
 # ==================== API Endpoints ====================
 
 
-@router.get("/health", response_model=HealthResponse)
+# @router.get("/health", response_model=HealthResponse)
 async def health_check():
     """Health check endpoint for internal chat storage API."""
     return HealthResponse(status="ok")
@@ -955,9 +955,9 @@ async def get_chat_history(
     return HistoryResponse(session_id=session_id, messages=messages)
 
 
-@standalone_route(
-    router.get("/history/{session_id}/subtasks", response_model=SubtaskListResponse)
-)
+# @standalone_route(
+#     router.get("/history/{session_id}/subtasks", response_model=SubtaskListResponse)
+# )
 @trace_async(
     "internal.chat_storage.list_subtasks",
     "internal.chat_storage",
@@ -1004,12 +1004,12 @@ async def list_history_subtasks(
     )
 
 
-@standalone_route(
-    router.get(
-        "/history/{session_id}/subtasks/{subtask_id}",
-        response_model=SubtaskRecordResponse,
-    )
-)
+# @standalone_route(
+#     router.get(
+#         "/history/{session_id}/subtasks/{subtask_id}",
+#         response_model=SubtaskRecordResponse,
+#     )
+# )
 @trace_async(
     "internal.chat_storage.read_subtask",
     "internal.chat_storage",
@@ -1073,7 +1073,7 @@ def _build_subtask_content_fields(
     return {"result": result}
 
 
-@router.post("/history/{session_id}/messages", response_model=MessageIdResponse)
+# @router.post("/history/{session_id}/messages", response_model=MessageIdResponse)
 async def append_message(
     session_id: str,
     message: MessageCreate,
@@ -1142,9 +1142,9 @@ async def append_message(
     return MessageIdResponse(message_id=str(subtask.id))
 
 
-@router.post(
-    "/history/{session_id}/messages/batch", response_model=BatchMessageIdsResponse
-)
+# @router.post(
+#     "/history/{session_id}/messages/batch", response_model=BatchMessageIdsResponse
+# )
 async def append_messages_batch(
     session_id: str,
     batch: BatchMessagesCreate,
@@ -1210,9 +1210,9 @@ async def append_messages_batch(
     return BatchMessageIdsResponse(message_ids=message_ids)
 
 
-@router.delete(
-    "/history/{session_id}/messages/{message_id}", response_model=SuccessResponse
-)
+# @router.delete(
+#     "/history/{session_id}/messages/{message_id}", response_model=SuccessResponse
+# )
 async def delete_message(
     session_id: str,
     message_id: str,
@@ -1242,7 +1242,7 @@ async def delete_message(
     return SuccessResponse(success=True)
 
 
-@router.delete("/history/{session_id}", response_model=SuccessResponse)
+# @router.delete("/history/{session_id}", response_model=SuccessResponse)
 async def clear_history(
     session_id: str,
     db: Session = Depends(get_db),
@@ -1271,7 +1271,7 @@ async def clear_history(
     return SuccessResponse(success=True)
 
 
-@router.get("/sessions", response_model=SessionListResponse)
+# @router.get("/sessions", response_model=SessionListResponse)
 async def list_sessions(
     limit: int = Query(
         100, ge=1, le=1000, description="Max number of sessions to return"
@@ -1294,7 +1294,7 @@ async def list_sessions(
 # ==================== Tool Result Endpoints (Optional) ====================
 
 
-@router.post("/tool-results/{session_id}", response_model=SuccessResponse)
+# @router.post("/tool-results/{session_id}", response_model=SuccessResponse)
 async def save_tool_result(
     session_id: str,
     data: ToolResultCreate,
@@ -1322,7 +1322,7 @@ async def save_tool_result(
     return SuccessResponse(success=True)
 
 
-@router.get("/tool-results/{session_id}/{tool_call_id}")
+# @router.get("/tool-results/{session_id}/{tool_call_id}")
 async def get_tool_result(
     session_id: str,
     tool_call_id: str,
@@ -1341,7 +1341,7 @@ async def get_tool_result(
     return {"result": result}
 
 
-@router.get("/pending-tool-calls/{session_id}")
+# @router.get("/pending-tool-calls/{session_id}")
 async def get_pending_tool_calls(
     session_id: str,
     db: Session = Depends(get_db),
@@ -1357,7 +1357,7 @@ async def get_pending_tool_calls(
     return {"tool_calls": tool_calls or []}
 
 
-@router.post("/pending-tool-calls/{session_id}", response_model=SuccessResponse)
+# @router.post("/pending-tool-calls/{session_id}", response_model=SuccessResponse)
 async def save_pending_tool_call(
     session_id: str,
     tool_call: ToolCallCreate,
@@ -1378,7 +1378,7 @@ async def save_pending_tool_call(
     return SuccessResponse(success=True)
 
 
-@router.delete("/pending-tool-calls/{session_id}", response_model=SuccessResponse)
+# @router.delete("/pending-tool-calls/{session_id}", response_model=SuccessResponse)
 async def clear_pending_tool_calls(
     session_id: str,
     db: Session = Depends(get_db),

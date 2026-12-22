@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { LocalEndpointTransport } from './local-endpoint-transport.js'
 import { isCancellableRuntimeRead } from './read-cancellation.js'
 
@@ -17,19 +18,36 @@ export class ExecutorRuntimeError extends Error {
   }
 }
 
-export class ExecutorRuntimeClient {
+export class ExecutorRuntimeClient extends EventEmitter {
   constructor(options) {
+    super()
     this.transport = options.transport
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
     this.pending = new Map()
     this.description = null
     this.negotiationPromise = null
     this.started = false
+    this.backgroundAttach = false
     this.transport.on('message', message => this.handleMessage(message))
     this.transport.on('close', () => this.handleDisconnect())
     this.transport.on('transportError', error => this.handleTransportError(error))
+    this.transport.on('connected', () => {
+      if (!this.backgroundAttach) return
+      void this.beginNegotiation()
+        .then(() => {
+          if (!this.backgroundAttach) return
+          this.started = true
+          this.emit('ready')
+        })
+        .catch(error => this.handleTransportError(error))
+    })
     this.transport.on('reconnected', () => {
-      void this.beginNegotiation().catch(error => this.handleTransportError(error))
+      void this.beginNegotiation()
+        .then(() => {
+          this.started = true
+          this.emit('ready')
+        })
+        .catch(error => this.handleTransportError(error))
     })
   }
 
@@ -59,8 +77,15 @@ export class ExecutorRuntimeClient {
     }
   }
 
+  startInBackground() {
+    if (this.started || this.backgroundAttach) return
+    this.backgroundAttach = true
+    this.transport.startDeferred()
+  }
+
   async stop() {
     this.started = false
+    this.backgroundAttach = false
     this.description = null
     this.negotiationPromise = null
     this.failPending(new ExecutorRuntimeError('runtime_stopped', 'Executor runtime stopped', true))
@@ -68,7 +93,7 @@ export class ExecutorRuntimeClient {
   }
 
   describe() {
-    if (!this.description) {
+    if (!this.description || !this.started) {
       throw new ExecutorRuntimeError('runtime_not_ready', 'Executor runtime is not ready', true)
     }
     return this.description

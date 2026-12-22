@@ -67,18 +67,28 @@ export const AgentStudioContext = createContext<AgentStudio | null>(null)
 
 function StudioPanel({
   active,
+  heading,
   children,
   value,
 }: {
   active: boolean
+  heading: ReactNode
   children: ReactNode
   value: StudioTab
 }) {
-  const [visited, setVisited] = useState(active)
+  const [visited, setVisited] = useState(active || value === 'basics')
   if (active && !visited) setVisited(true)
   return (
-    <TabsPanel value={value} keepMounted>
-      {visited && children}
+    <TabsPanel
+      value={value}
+      keepMounted
+      className={styles.editorScroll}
+      data-agent-editor-scroll={value}
+    >
+      <div className={styles.editorBody}>
+        {active && heading}
+        {visited && children}
+      </div>
     </TabsPanel>
   )
 }
@@ -173,7 +183,36 @@ export function AgentManagementPage({
     if (saveDisabled) return select('basics')
     onSave()
   }
+  const subtitle = creating
+    ? studio.projectName
+      ? studio.locale === 'zh-CN'
+        ? `创建后加入「${studio.projectName}」`
+        : `Will join “${studio.projectName}” when created`
+      : copy.draft
+    : studio.maintainer !== studio.projectName
+      ? studio.maintainer
+      : ''
   const showSave = creating || tab === 'basics'
+  const heading = (
+    <>
+      {tab !== 'basics' && (
+        <div className="flex items-center gap-3">
+          <AgentAvatar name={name} ownerType={studio.ownerType} />
+          <h1 className="min-w-0 break-words text-heading-sm font-medium">
+            {name.trim() || copy.unnamed}
+          </h1>
+        </div>
+      )}
+      {(subtitle || studio.dirtyAccess) && (
+        <p className="mb-3 text-sm text-text-secondary" role="status">
+          {subtitle}
+          {studio.dirtyAccess &&
+            `${subtitle ? ' · ' : ''}${copy.access}${studio.locale === 'zh-CN' ? '' : ' · '}${copy.dirty}`}
+        </p>
+      )}
+      {feedback}
+    </>
+  )
 
   return (
     <AgentStudioContext.Provider value={null}>
@@ -213,32 +252,28 @@ export function AgentManagementPage({
           testId={testIds.close}
           onBack={onClose}
         />
-        <div className={styles.scroll}>
-          <div className={styles.body}>
-            <div className={styles.hero}>
-              {creating ? (
-                <span className={styles.avatar}>
-                  <Bot aria-hidden />
-                </span>
-              ) : (
-                <AgentAvatar name={name} ownerType={studio.ownerType} />
-              )}
-              <div className={styles.heading}>
-                <h1>{name.trim() || copy.unnamed}</h1>
-                <span>
-                  {creating && studio.projectName
-                    ? studio.locale === 'zh-CN'
-                      ? `创建后加入「${studio.projectName}」`
-                      : `Will join “${studio.projectName}” when created`
-                    : creating
-                      ? copy.draft
-                      : studio.maintainer}
-                  <span role="status">
-                    {studio.dirtyAccess &&
-                      ` · ${copy.access}${studio.locale === 'zh-CN' ? '' : ' · '}${copy.dirty}`}
-                  </span>
-                </span>
-              </div>
+        <TabsRoot
+          className={styles.editorTabs}
+          value={tab}
+          onValueChange={next => {
+            if (tabs.includes(next as StudioTab)) select(next as StudioTab)
+          }}
+        >
+          <div className={styles.toolbarRow}>
+            <div className={styles.toolbar}>
+              <TabsList className={styles.tabs} aria-label={title}>
+                {tabs.map(value => (
+                  <TabsTab
+                    key={value}
+                    disabled={busy || studio.savingAccess}
+                    type="button"
+                    value={value}
+                    data-testid={'agent-studio-tab-' + value}
+                  >
+                    {copy[value]}
+                  </TabsTab>
+                ))}
+              </TabsList>
               <div className={styles.actions}>
                 {studio.delegate && !creating && (
                   <Button
@@ -269,91 +304,70 @@ export function AgentManagementPage({
                 )}
               </div>
             </div>
-            <TabsRoot
-              value={tab}
-              onValueChange={next => {
-                if (tabs.includes(next as StudioTab)) select(next as StudioTab)
-              }}
-            >
-              <TabsList className={styles.tabs} aria-label={title}>
-                {tabs.map(value => (
-                  <TabsTab
-                    key={value}
-                    disabled={busy || studio.savingAccess}
-                    type="button"
-                    value={value}
-                    data-testid={'agent-studio-tab-' + value}
-                  >
-                    {copy[value]}
-                  </TabsTab>
-                ))}
-              </TabsList>
-              {feedback}
-              <TabsPanel value="basics" keepMounted>
-                <DialogForm
-                  onSubmit={event => {
-                    event.preventDefault()
-                    if (tab === 'basics') save()
-                  }}
-                  className={styles.settings}
-                  hidden={loading}
-                >
-                  <section className={styles.basics} data-testid={testIds.dialog + '-panel-basic'}>
-                    {creating && owner && studio.dirtyAccess && (
-                      <p className="text-xs text-text-secondary">{copy.locationHint}</p>
-                    )}
-                    {owner}
-                    <div className={styles.identity}>
-                      {identity}
-                      {category}
-                      {studio.access && (
-                        <div className={styles.maintainers}>
-                          <span>{copy.maintainers}</span>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            aria-label={copy.maintainerHint}
-                            data-testid="agent-studio-maintainers"
-                            disabled={busy || studio.savingAccess}
-                            onClick={() => select('access')}
-                          >
-                            <span className="truncate">{studio.maintainer}</span>
-                            <ChevronRight aria-hidden />
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                    <div className={styles.about}>{about}</div>
-                    <div className={styles.instructions}>{instructions}</div>
-                  </section>
-                  {controls && (
-                    <aside
-                      aria-label={agentEditorMessages[studio.locale].tools}
-                      className={styles.capabilities}
-                    >
-                      {controls}
-                    </aside>
-                  )}
-                </DialogForm>
-              </TabsPanel>
-              {studio.team && (
-                <StudioPanel value="team" active={tab === 'team'}>
-                  {studio.team(name, creating ? save : undefined)}
-                </StudioPanel>
-              )}
-              {studio.access && (
-                <StudioPanel value="access" active={tab === 'access'}>
-                  {studio.access(busy, namespace)}
-                </StudioPanel>
-              )}
-              {studio.projects && (
-                <StudioPanel value="projects" active={tab === 'projects'}>
-                  {studio.projects}
-                </StudioPanel>
-              )}
-            </TabsRoot>
           </div>
-        </div>
+          <StudioPanel heading={heading} value="basics" active={tab === 'basics'}>
+            <DialogForm
+              onSubmit={event => {
+                event.preventDefault()
+                if (tab === 'basics') save()
+              }}
+              className={styles.settings}
+              hidden={loading}
+            >
+              <section className={styles.basics} data-testid={testIds.dialog + '-panel-basic'}>
+                {creating && owner && studio.dirtyAccess && (
+                  <p className="text-xs text-text-secondary">{copy.locationHint}</p>
+                )}
+                {owner}
+                <div className={styles.identity}>
+                  {identity}
+                  {category}
+                  {studio.access && (
+                    <div className={styles.maintainers}>
+                      <span>{copy.maintainers}</span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        aria-label={copy.maintainerHint}
+                        data-testid="agent-studio-maintainers"
+                        disabled={busy || studio.savingAccess}
+                        onClick={() => select('access')}
+                      >
+                        <span className="truncate">{studio.maintainer}</span>
+                        <ChevronRight aria-hidden />
+                      </Button>
+                    </div>
+                  )}
+                </div>
+                {about && <div className={styles.about}>{about}</div>}
+                <div className={styles.instructions}>{instructions}</div>
+              </section>
+              {controls && (
+                <aside
+                  aria-label={agentEditorMessages[studio.locale].tools}
+                  className={styles.capabilities}
+                >
+                  {controls}
+                </aside>
+              )}
+            </DialogForm>
+          </StudioPanel>
+          {studio.team && (
+            <StudioPanel heading={heading} value="team" active={tab === 'team'}>
+              {studio.team(name, creating ? save : undefined)}
+            </StudioPanel>
+          )}
+          {studio.access && (
+            <StudioPanel heading={heading} value="access" active={tab === 'access'}>
+              {studio.access(busy, namespace)}
+            </StudioPanel>
+          )}
+          {studio.projects && (
+            <StudioPanel heading={heading} value="projects" active={tab === 'projects'}>
+              {studio.projects}
+            </StudioPanel>
+          )}
+        </TabsRoot>
       </section>
     </AgentStudioContext.Provider>
   )

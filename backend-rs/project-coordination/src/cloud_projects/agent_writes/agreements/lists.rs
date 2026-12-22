@@ -63,7 +63,7 @@ async fn list(
     let terms = records::TERMS;
     let live = "JOIN kinds k ON k.id=r.resource_id AND k.user_id=c.user_id AND k.is_active=1 AND k.kind='Team'";
     if q.view == "count" {
-        let rows:Vec<(i64,)>=tx.fetch_all(format!("SELECT c.id FROM kinds c FORCE INDEX (ix_kinds_user_kind_ns_active)
+        let rows:Vec<(i64,)>=tx.fetch_all(format!("SELECT c.id FROM kinds c
           JOIN resource_members r ON r.id=CAST(c.name AS SIGNED) AND {relation} AND r.status='pending'
           {live} JOIN loop_items p ON {PROJECT_KEY} AND {LIVE}
           WHERE c.user_id=? AND c.kind='AgentProjectTerms' AND c.namespace='unread' AND c.is_active=1 LIMIT 100"),(user,)).await.map_err(internal_error)?;
@@ -126,13 +126,23 @@ async fn list(
         LEFT JOIN kinds m ON m.id=CAST(NULLIF(c.json->>'$.model','null') AS SIGNED)"
     );
     let queue = |state: &str| {
-        let (from,filter)=match q.view.as_str(){
-            "inbox"=>("kinds c FORCE INDEX (ix_kinds_user_kind_ns_active) JOIN resource_members r ON r.id=CAST(c.name AS SIGNED)".to_owned(),
-                format!("c.user_id={user} AND c.namespace='{state}' AND r.status='pending'")),
-            "team"=>(format!("resource_members r FORCE INDEX (idx_resource_members_resource_status) JOIN kinds c ON {terms}"),
-                format!("r.resource_id={team} AND c.user_id={user} AND r.status='pending'")),
-            _=>(format!("resource_members r FORCE INDEX (idx_resource_members_entity_lookup) JOIN kinds c ON {terms}"),
-                format!("r.entity_id='{project}' AND r.status='{state}'")),
+        let (from, filter) = match q.view.as_str() {
+            "inbox" => (
+                "kinds c JOIN resource_members r ON r.id=CAST(c.name AS SIGNED)".to_owned(),
+                format!("c.user_id={user} AND c.namespace='{state}' AND r.status='pending'"),
+            ),
+            "team" => (
+                format!(
+                    "resource_members r FORCE INDEX (idx_resource_members_resource_status) JOIN kinds c ON {terms}"
+                ),
+                format!("r.resource_id={team} AND c.user_id={user} AND r.status='pending'"),
+            ),
+            _ => (
+                format!(
+                    "resource_members r FORCE INDEX (idx_resource_members_entity_lookup) JOIN kinds c ON {terms}"
+                ),
+                format!("r.entity_id='{project}' AND r.status='{state}'"),
+            ),
         };
         format!("(SELECT {columns} FROM {from} {joins} WHERE {relation} AND c.kind='AgentProjectTerms' AND c.is_active=1
             AND {filter} AND {cursor}<{before} ORDER BY {cursor} DESC LIMIT {limit})")
@@ -169,4 +179,59 @@ async fn joined(
  LEFT JOIN kinds m ON m.id=mr.resource_id AND mr.invited_by_user_id=k.user_id AND m.kind='Model' AND {model}
  WHERE {BOUND} AND (? IS NULL OR a.id<?) ORDER BY a.id DESC LIMIT {}",PAGE+1),(team,owner,team.to_string(),before.as_deref(),before.as_deref())).await.map_err(internal_error)?;
     Ok(page(rows))
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; explicitly run by backend Rust CI"]
+async fn count_and_inbox_accept_alternate_index_names() {
+    use super::super::tests::{setup_agent_project, with_agent_write_database};
+
+    with_agent_write_database(|mysql| async move {
+        let state = setup_agent_project(&mysql).await;
+        mysql
+            .execute(
+                "INSERT INTO kinds (id,user_id,kind,name,namespace,json,is_active)
+                 VALUES (4001,8,'Team','Reviewer','default',JSON_OBJECT(),true)",
+                (),
+            )
+            .await
+            .unwrap();
+        // Production and migration-created schemas use different names for the same key.
+        for ddl in [
+            "CREATE INDEX idx_kinds_user_kind_ns_active ON kinds (user_id,kind,namespace,is_active)",
+            "ALTER TABLE kinds RENAME INDEX idx_kinds_user_kind_ns_active TO ix_kinds_user_kind_ns_active",
+        ] {
+            mysql.execute(ddl, ()).await.unwrap();
+            mysql
+                .with_transaction(async |tx| {
+                    let id = records::start(tx, 4001, 1001, 8, 7, json!({}), false)
+                        .await
+                        .unwrap();
+                    let query = |view: &str| List {
+                        view: view.into(),
+                        team: None,
+                        project: None,
+                        before: None,
+                    };
+                    for unread in [1, 0] {
+                        let count = list(tx, &state, 8, query("count")).await;
+                        let inbox = list(tx, &state, 8, query("inbox")).await;
+                        assert_eq!(count.expect("count query"), json!({"count":unread}));
+                        let inbox = inbox.expect("inbox query");
+                        let items = inbox["items"].as_array().unwrap();
+                        assert_eq!(items.len(), 1);
+                        assert_eq!(items[0]["id"], id.to_string());
+                        assert_eq!(items[0]["unread"], unread);
+                        if unread == 1 {
+                            records::decide(tx, id, "pending", 8, None).await.unwrap();
+                        }
+                    }
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+    })
+    .await;
 }

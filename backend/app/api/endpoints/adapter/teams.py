@@ -32,9 +32,9 @@ from app.services.shared_team import shared_team_service
 router = APIRouter()
 
 
-@standalone_route(
-    router.post("", response_model=TeamInDB, status_code=status.HTTP_201_CREATED)
-)
+# @standalone_route(
+#     router.post("", response_model=TeamInDB, status_code=status.HTTP_201_CREATED)
+# )
 def create_team(
     team_create: TeamCreate,
     current_user: User = Depends(security.get_current_user),
@@ -53,7 +53,7 @@ def create_team(
     )
 
 
-@standalone_route(router.get("/{team_id}", response_model=TeamDetail))
+# @standalone_route(router.get("/{team_id}", response_model=TeamDetail))
 def get_team(
     team_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -65,7 +65,7 @@ def get_team(
     )
 
 
-@standalone_route(router.put("/{team_id}", response_model=TeamInDB))
+# @standalone_route(router.put("/{team_id}", response_model=TeamInDB))
 def update_team(
     team_id: int,
     team_update: TeamUpdate,
@@ -85,7 +85,7 @@ def update_team(
     )
 
 
-@standalone_route(router.delete("/{team_id}"))
+# @standalone_route(router.delete("/{team_id}"))
 def delete_team(
     team_id: int,
     force: bool = Query(False, description="Confirm destructive deletion"),
@@ -103,7 +103,7 @@ def delete_team(
     return {"message": "Team deleted successfully"}
 
 
-@router.get("/{team_id}/copy-preflight")
+# @router.get("/{team_id}/copy-preflight")
 def get_copy_preflight(
     team_id: int,
     target_namespace: str = Query(..., description="Target namespace to copy into"),
@@ -124,9 +124,9 @@ def get_copy_preflight(
     )
 
 
-@router.post(
-    "/{team_id}/copy", response_model=TeamInDB, status_code=status.HTTP_201_CREATED
-)
+# @router.post(
+#     "/{team_id}/copy", response_model=TeamInDB, status_code=status.HTTP_201_CREATED
+# )
 def copy_team(
     team_id: int,
     target_namespace: Optional[str] = Query(
@@ -160,7 +160,7 @@ def copy_team(
     )
 
 
-@router.get("/{team_id}/running-tasks")
+# @router.get("/{team_id}/running-tasks")
 def check_team_running_tasks(
     team_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -173,7 +173,7 @@ def check_team_running_tasks(
     return result
 
 
-@standalone_route(router.post("/{team_id}/share", response_model=TeamShareResponse))
+# @standalone_route(router.post("/{team_id}/share", response_model=TeamShareResponse))
 def share_team(
     team_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -187,7 +187,7 @@ def share_team(
     )
 
 
-@router.get("/{team_id}/input-parameters")
+# @router.get("/{team_id}/input-parameters")
 def get_team_input_parameters(
     team_id: int,
     current_user: User = Depends(security.get_current_user),
@@ -199,7 +199,7 @@ def get_team_input_parameters(
     )
 
 
-@standalone_route(router.get("/share/info"))
+# @standalone_route(router.get("/share/info"))
 def get_share_info(
     share_token: str = Query(..., description="Share token"),
     db: Session = Depends(get_db),
@@ -213,7 +213,7 @@ def get_share_info(
     )
 
 
-@standalone_route(router.post("/share/join", response_model=JoinSharedTeamResponse))
+# @standalone_route(router.post("/share/join", response_model=JoinSharedTeamResponse))
 def join_shared_team(
     request: JoinSharedTeamRequest,
     current_user: User = Depends(security.get_current_user),

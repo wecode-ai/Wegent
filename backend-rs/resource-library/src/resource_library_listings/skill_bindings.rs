@@ -17,7 +17,8 @@ use wegent_access::group_membership::ErpContext;
 
 use super::models::{JsonScalar, KindPayload, scalar_to_int};
 use super::repository::{
-    KindPayloadRow, KindRow, fetch_user_default_bindings, has_resource_reference, has_team_member,
+    KindPayloadRow, KindRow, fetch_user_default_binding, fetch_user_default_bindings,
+    has_resource_reference, has_team_member,
 };
 use super::service::Source;
 
@@ -79,6 +80,7 @@ pub(crate) async fn default_skill_ids_for_user(
         &state.mysql,
         user_id,
         GroupAccess::Registered(&state.entity_resolvers, state.redis.as_ref()),
+        None,
     )
     .await?;
     Ok(binding_ids(bindings))
@@ -99,7 +101,22 @@ pub(crate) async fn accessible_bindings(
     erp: &ErpContext<'_, impl brz_redis::Redis>,
     user_id: i64,
 ) -> MysqlResult<Vec<(KindRow, i64)>> {
-    filter_bindings(mysql, user_id, GroupAccess::Directory(erp)).await
+    filter_bindings(mysql, user_id, GroupAccess::Directory(erp), None).await
+}
+
+pub(crate) async fn accessible_binding_for_skill(
+    state: &crate::ResourceLibraryState,
+    user_id: i64,
+    skill_id: i64,
+) -> MysqlResult<Option<(KindRow, i64)>> {
+    Ok(filter_bindings(
+        &state.mysql,
+        user_id,
+        GroupAccess::Registered(&state.entity_resolvers, state.redis.as_ref()),
+        Some(skill_id),
+    )
+    .await?
+    .pop())
 }
 
 enum GroupAccess<'a, R: brz_redis::Redis> {
@@ -111,10 +128,17 @@ async fn filter_bindings<R: brz_redis::Redis>(
     mysql: &impl Mysql,
     user_id: i64,
     access: GroupAccess<'_, R>,
+    skill_id: Option<i64>,
 ) -> MysqlResult<Vec<(KindRow, i64)>> {
     let target = format!("user:{user_id}");
-    let mut bindings = fetch_user_default_bindings(mysql, user_id)
-        .await?
+    let rows = match skill_id {
+        Some(id) => fetch_user_default_binding(mysql, user_id, id)
+            .await?
+            .into_iter()
+            .collect(),
+        None => fetch_user_default_bindings(mysql, user_id).await?,
+    };
+    let mut bindings = rows
         .into_iter()
         .filter_map(|row| {
             let payload = row.payload()?;
@@ -122,7 +146,9 @@ async fn filter_bindings<R: brz_redis::Redis>(
                 return None;
             }
             let id = extract_skill_id(payload)?;
-            Some((row, id))
+            skill_id
+                .is_none_or(|requested| requested == id)
+                .then_some((row, id))
         })
         .collect::<Vec<_>>();
     let ids = bindings
@@ -204,6 +230,8 @@ fn has_reporter_permission(role: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wegent_backend_test_support::mysql_rows::{MysqlRows, Row, Value};
+    use wegent_directory::erp_provider::NoopErpProvider;
 
     fn kind_payload(json: serde_json::Value) -> KindPayload {
         serde_json::from_value(json).expect("test payload projects")
@@ -221,5 +249,112 @@ mod tests {
         assert_eq!(extract_skill_id(&camel_case), Some(9));
         let empty = kind_payload(serde_json::json!({"spec": {"skillRef": {}}}));
         assert_eq!(extract_skill_id(&empty), None);
+    }
+
+    #[tokio::test]
+    async fn exact_default_binding_keeps_only_the_requested_accessible_skill() {
+        let binding = |id: i64, reference: i64, target_user: i64| -> Row {
+            vec![
+                ("kinds_id", Value::I64(id + 100)),
+                ("kinds_user_id", Value::I64(7)),
+                ("kinds_kind", Value::Text("SkillBinding".into())),
+                ("kinds_name", Value::Text(format!("user-7-skill-{id}"))),
+                ("kinds_namespace", Value::Text("default".into())),
+                (
+                    "kinds_json",
+                    Value::Text(
+                        serde_json::json!({"spec": {
+                            "targetType": "user", "targetId": format!("user:{target_user}"),
+                            "skillRef": {"skillId": reference}
+                        }})
+                        .to_string(),
+                    ),
+                ),
+                ("kinds_is_active", Value::I8(1)),
+                ("kinds_created_at", Value::DateTime),
+                ("kinds_updated_at", Value::DateTime),
+            ]
+        };
+        let skill = |id, owner| -> Row {
+            vec![
+                ("kinds_id", Value::I64(id)),
+                ("kinds_user_id", Value::I64(owner)),
+                ("kinds_namespace", Value::Text("default".into())),
+                ("visibility", Value::Null),
+                ("publish_status", Value::Null),
+            ]
+        };
+        let db = MysqlRows::start_results(move |sql| {
+            if sql.contains("kinds.kind = 'SkillBinding'") {
+                let rows = if sql.contains("'user-7-skill-11'") {
+                    vec![binding(11, 11, 7)]
+                } else if sql.contains("'user-7-skill-12'") {
+                    vec![binding(12, 12, 7)]
+                } else if sql.contains("'user-7-skill-13'") {
+                    vec![binding(13, 11, 7)]
+                } else if sql.contains("'user-7-skill-14'") {
+                    vec![binding(14, 14, 9)]
+                } else if sql.contains("ORDER BY") {
+                    vec![binding(22, 22, 7), binding(11, 11, 7)]
+                } else {
+                    Vec::new()
+                };
+                (binding(0, 0, 0), rows)
+            } else {
+                let rows = [(11, 7), (12, 9), (22, 7)]
+                    .into_iter()
+                    .filter(|(id, _)| {
+                        sql.split("kinds.id IN (")
+                            .nth(1)
+                            .and_then(|tail| tail.split(')').next())
+                            .is_some_and(|ids| ids.split(", ").any(|value| value == id.to_string()))
+                    })
+                    .map(|(id, owner)| skill(id, owner))
+                    .collect();
+                (skill(0, 0), rows)
+            }
+        })
+        .await;
+        let erp = ErpContext::<brz_redis::RedisService> {
+            erp: &NoopErpProvider,
+            redis: None,
+        };
+        let query = |id| filter_bindings(&db.mysql, 7, GroupAccess::Directory(&erp), id);
+
+        assert_eq!(
+            query(None)
+                .await
+                .unwrap()
+                .iter()
+                .map(|(_, id)| *id)
+                .collect::<Vec<_>>(),
+            [22, 11]
+        );
+        let exact = query(Some(11)).await.unwrap();
+        assert_eq!(
+            exact
+                .iter()
+                .map(|(row, id)| (row.kinds_id, *id))
+                .collect::<Vec<_>>(),
+            [(111, 11)]
+        );
+        for id in [12, 13, 14, 15] {
+            assert!(query(Some(id)).await.unwrap().is_empty());
+        }
+        let queries = db.queries();
+        assert_eq!(
+            queries
+                .iter()
+                .filter(|sql| sql.contains("ORDER BY kinds.created_at"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            queries
+                .iter()
+                .filter(|sql| sql.contains("kinds.id IN"))
+                .count(),
+            3
+        );
     }
 }

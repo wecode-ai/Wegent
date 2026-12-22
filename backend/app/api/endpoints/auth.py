@@ -24,7 +24,7 @@ from shared.telemetry.decorators import add_span_event, set_span_attribute, trac
 router = APIRouter()
 
 
-@router.post("/oauth2", response_model=Token, include_in_schema=False)
+# @router.post("/oauth2", response_model=Token, include_in_schema=False)
 def login_swagger(
     db: Session = Depends(get_db), form_data: OAuth2PasswordRequestForm = Depends()
 ) -> LoginResponse:
@@ -45,7 +45,7 @@ def login_swagger(
     return {"access_token": access_token, "token_type": "bearer"}
 
 
-@standalone_route(router.post("/login", response_model=Token))
+# @standalone_route(router.post("/login", response_model=Token))
 def login(db: Session = Depends(get_db), login_data: LoginRequest = Body(...)):
     """
     JSON format login interface
@@ -65,7 +65,7 @@ def login(db: Session = Depends(get_db), login_data: LoginRequest = Body(...)):
     return LoginResponse(access_token=access_token, token_type="bearer")
 
 
-@router.post("/admin-password/setup", response_model=LoginResponse)
+# @router.post("/admin-password/setup", response_model=LoginResponse)
 @trace_sync("auth.admin_password_setup", "backend.auth")
 def setup_admin_password(
     setup_data: AdminPasswordSetupRequest,

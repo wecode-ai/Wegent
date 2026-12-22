@@ -69,13 +69,13 @@ class HealthResponse(BaseModel):
 # ==================== API Endpoints ====================
 
 
-@router.get("/health", response_model=HealthResponse)
+# @router.get("/health", response_model=HealthResponse)
 async def health_check():
     """Health check endpoint for internal services API."""
     return HealthResponse(status="ok")
 
 
-@router.post("/update", response_model=ServiceResponse)
+# @router.post("/update", response_model=ServiceResponse)
 def update_task_services(
     request: ServiceUpdateRequest,
     db: Session = Depends(get_db),
@@ -143,7 +143,7 @@ def update_task_services(
     return ServiceResponse(success=True, app=app_data)
 
 
-@router.get("/{task_id}", response_model=ServiceResponse)
+# @router.get("/{task_id}", response_model=ServiceResponse)
 def get_task_services(
     task_id: int,
     db: Session = Depends(get_db),

@@ -194,6 +194,7 @@ mod tests {
             resource_type: Some("agent"),
             page: 2,
             limit: 1,
+            keyword: None,
         };
         let result = reader(&db).personal(&params).await.unwrap();
         assert_eq!((result.total, result.items.len()), (3, 1));
@@ -247,6 +248,7 @@ mod tests {
             resource_type: Some("skill"),
             page: 1,
             limit: 20,
+            keyword: None,
         };
         let result = reader(&db).personal(&params).await.unwrap();
         assert_eq!(result.total, 2);

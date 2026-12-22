@@ -6,7 +6,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs::File,
     io::{BufRead, BufReader, Seek},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 use serde::{Deserialize, Serialize};
@@ -70,7 +70,7 @@ pub(super) async fn search_legacy_transcript_with_mode(
     query: String,
     limit: usize,
     excluded_turn_ids: HashSet<String>,
-    presentations: SearchUserPresentations,
+    presentations: Arc<SearchUserPresentations>,
     outcome_only: bool,
 ) -> Result<Value, String> {
     tokio::task::spawn_blocking(move || {

@@ -404,6 +404,34 @@ pub(crate) async fn insert_subtask_row<T: MysqlTransaction>(
     })
 }
 
+/// Manual archive selects the newest live executor regardless of message role.
+pub async fn latest_archive_executor(
+    mysql: &brz_mysql::MysqlService,
+    tables: crate::task_store_tables::TableTemplates,
+    task_id: i64,
+    owner_id: i64,
+) -> MysqlResult<Option<(String, String)>> {
+    use wegent_backend_persistence::task_routing::ByTaskId;
+    let query = format!(
+        "SELECT s.executor_name, s.executor_namespace FROM {} s \
+         JOIN {} t ON t.id = s.task_id WHERE s.task_id = ? AND t.user_id = ? \
+         AND s.executor_name IS NOT NULL AND s.executor_name <> '' \
+         AND s.executor_deleted_at = 0 ORDER BY s.id DESC LIMIT 1",
+        tables.subtasks, tables.tasks
+    );
+    let row: Option<MysqlRow> = mysql
+        .route(ByTaskId(task_id as u64))
+        .fetch_optional(query, (task_id, owner_id))
+        .await?;
+    row.map(|r| {
+        Ok((
+            r.get_at(0)?,
+            r.get_at::<Option<String>>(1)?.unwrap_or_default(),
+        ))
+    })
+    .transpose()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -83,13 +83,7 @@ class SkillBindingService:
         if not skill.is_active:
             return False
 
-        capability = self._get_capability(skill)
-        if self._has_direct_skill_access(
-            skill.user_id,
-            user_id,
-            capability.get("visibility"),
-            capability.get("publishStatus"),
-        ):
+        if self.has_direct_skill_access(skill, user_id):
             return True
 
         if skill.namespace != "default":
@@ -98,6 +92,16 @@ class SkillBindingService:
                 return True
 
         return False
+
+    def has_direct_skill_access(self, skill: Kind, user_id: int) -> bool:
+        """Check ownership or publication access without resolving team roles."""
+        capability = self._get_capability(skill)
+        return self._has_direct_skill_access(
+            skill.user_id,
+            user_id,
+            capability.get("visibility"),
+            capability.get("publishStatus"),
+        )
 
     def build_group_name(self, group_namespace: str, skill_id: int) -> str:
         """Return the stable Kind name for a group's binding to a Skill."""
@@ -403,20 +407,30 @@ class SkillBindingService:
             db.refresh(binding)
         return binding
 
-    def list_user_default_bindings(self, db: Session, user_id: int) -> list[Kind]:
+    def list_user_default_bindings(
+        self, db: Session, user_id: int, *, skill_id: int | None = None
+    ) -> list[Kind]:
         """Return active SkillBinding rows for a user's default enabled Skills."""
         target_id = self.get_user_default_target_id(user_id)
-        bindings = (
-            db.query(Kind)
-            .filter(
-                Kind.user_id == user_id,
-                Kind.kind == SKILL_BINDING_KIND,
-                Kind.namespace == SKILL_BINDING_NAMESPACE,
-                Kind.is_active == True,
+        if skill_id is not None:
+            binding = self._get_user_default_binding(
+                db, user_id=user_id, skill_id=skill_id, include_inactive=False
             )
-            .order_by(Kind.created_at.desc())
-            .all()
-        )
+            if not binding or self._extract_skill_id(binding) != skill_id:
+                return []
+            bindings = [binding]
+        else:
+            bindings = (
+                db.query(Kind)
+                .filter(
+                    Kind.user_id == user_id,
+                    Kind.kind == SKILL_BINDING_KIND,
+                    Kind.namespace == SKILL_BINDING_NAMESPACE,
+                    Kind.is_active == True,
+                )
+                .order_by(Kind.created_at.desc())
+                .all()
+            )
         bindings = [
             binding
             for binding in bindings
@@ -487,6 +501,37 @@ class SkillBindingService:
             if skill_id is not None:
                 skill_ids.add(skill_id)
         return skill_ids
+
+    def list_user_default_skill_ids_in_scope(
+        self, db: Session, user_id: int, accessible_skill_ids: set[int]
+    ) -> set[int]:
+        """Read active, canonical default bindings for the authorized page of Skills."""
+        if not accessible_skill_ids:
+            return set()
+        binding_names = {
+            self.build_user_default_name(user_id, skill_id): skill_id
+            for skill_id in accessible_skill_ids
+        }
+        bindings = (
+            db.query(Kind)
+            .filter(
+                Kind.user_id == user_id,
+                Kind.kind == SKILL_BINDING_KIND,
+                Kind.namespace == SKILL_BINDING_NAMESPACE,
+                Kind.name.in_(binding_names),
+                Kind.is_active,
+            )
+            .all()
+        )
+        target_id = self.get_user_default_target_id(user_id)
+        return {
+            skill_id
+            for binding in bindings
+            if self._is_user_default_binding(binding, target_id)
+            and (skill_id := self._extract_skill_id(binding))
+            == binding_names.get(binding.name)
+            and skill_id is not None
+        }
 
     def list_user_default_skill_refs(
         self,

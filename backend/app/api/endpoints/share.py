@@ -77,11 +77,11 @@ def _get_share_service(resource_type: str) -> UnifiedShareService:
 # =============================================================================
 
 
-@router.post(
-    "/{resource_type}/{resource_id}/link",
-    response_model=ShareLinkResponse,
-    summary="Create or update share link",
-)
+# @router.post(
+#     "/{resource_type}/{resource_id}/link",
+#     response_model=ShareLinkResponse,
+#     summary="Create or update share link",
+# )
 def create_share_link(
     resource_type: str,
     resource_id: int,
@@ -108,11 +108,11 @@ def create_share_link(
     )
 
 
-@router.get(
-    "/{resource_type}/{resource_id}/link",
-    response_model=Optional[ShareLinkResponse],
-    summary="Get share link",
-)
+# @router.get(
+#     "/{resource_type}/{resource_id}/link",
+#     response_model=Optional[ShareLinkResponse],
+#     summary="Get share link",
+# )
 def get_share_link(
     resource_type: str,
     resource_id: int,
@@ -135,10 +135,10 @@ def get_share_link(
     )
 
 
-@router.delete(
-    "/{resource_type}/{resource_id}/link",
-    summary="Delete share link",
-)
+# @router.delete(
+#     "/{resource_type}/{resource_id}/link",
+#     summary="Delete share link",
+# )
 def delete_share_link(
     resource_type: str,
     resource_id: int,
@@ -168,11 +168,11 @@ def delete_share_link(
 # =============================================================================
 
 
-@router.get(
-    "/info",
-    response_model=ShareInfoResponse,
-    summary="Get share info (public)",
-)
+# @router.get(
+#     "/info",
+#     response_model=ShareInfoResponse,
+#     summary="Get share info (public)",
+# )
 def get_share_info(
     share_token: str,
     db: Session = Depends(get_db),
@@ -262,11 +262,11 @@ def get_kb_share_token(
 # =============================================================================
 
 
-@router.post(
-    "/join",
-    response_model=JoinByLinkResponse,
-    summary="Join via share link",
-)
+# @router.post(
+#     "/join",
+#     response_model=JoinByLinkResponse,
+#     summary="Join via share link",
+# )
 def join_by_link(
     body: JoinByLinkRequest,
     db: Session = Depends(get_db),
@@ -305,11 +305,11 @@ def join_by_link(
 # =============================================================================
 
 
-@router.get(
-    "/{resource_type}/{resource_id}/members",
-    response_model=Union[KnowledgeBaseMemberListResponse, MemberListResponse],
-    summary="Get members",
-)
+# @router.get(
+#     "/{resource_type}/{resource_id}/members",
+#     response_model=Union[KnowledgeBaseMemberListResponse, MemberListResponse],
+#     summary="Get members",
+# )
 def get_members(
     resource_type: str,
     resource_id: int,
@@ -330,11 +330,11 @@ def get_members(
     )
 
 
-@router.post(
-    "/{resource_type}/{resource_id}/members",
-    response_model=ResourceMemberResponse,
-    summary="Add member",
-)
+# @router.post(
+#     "/{resource_type}/{resource_id}/members",
+#     response_model=ResourceMemberResponse,
+#     summary="Add member",
+# )
 def add_member(
     resource_type: str,
     resource_id: int,
@@ -365,11 +365,11 @@ def add_member(
     )
 
 
-@router.post(
-    "/{resource_type}/{resource_id}/members/batch",
-    response_model=BatchResourceMemberResponse,
-    summary="Batch add members",
-)
+# @router.post(
+#     "/{resource_type}/{resource_id}/members/batch",
+#     response_model=BatchResourceMemberResponse,
+#     summary="Batch add members",
+# )
 def batch_add_members(
     resource_type: str,
     resource_id: int,
@@ -401,11 +401,11 @@ def batch_add_members(
     )
 
 
-@router.put(
-    "/{resource_type}/{resource_id}/members/{member_id}",
-    response_model=ResourceMemberResponse,
-    summary="Update member",
-)
+# @router.put(
+#     "/{resource_type}/{resource_id}/members/{member_id}",
+#     response_model=ResourceMemberResponse,
+#     summary="Update member",
+# )
 def update_member(
     resource_type: str,
     resource_id: int,
@@ -437,10 +437,10 @@ def update_member(
     )
 
 
-@router.delete(
-    "/{resource_type}/{resource_id}/members/{member_id}",
-    summary="Remove member",
-)
+# @router.delete(
+#     "/{resource_type}/{resource_id}/members/{member_id}",
+#     summary="Remove member",
+# )
 def remove_member(
     resource_type: str,
     resource_id: int,
@@ -472,11 +472,11 @@ def remove_member(
 # =============================================================================
 
 
-@router.get(
-    "/{resource_type}/{resource_id}/requests",
-    response_model=PendingRequestListResponse,
-    summary="Get pending requests",
-)
+# @router.get(
+#     "/{resource_type}/{resource_id}/requests",
+#     response_model=PendingRequestListResponse,
+#     summary="Get pending requests",
+# )
 def get_pending_requests(
     resource_type: str,
     resource_id: int,
@@ -499,11 +499,11 @@ def get_pending_requests(
     )
 
 
-@router.post(
-    "/{resource_type}/{resource_id}/requests/{request_id}/review",
-    response_model=ReviewRequestResponse,
-    summary="Review request",
-)
+# @router.post(
+#     "/{resource_type}/{resource_id}/requests/{request_id}/review",
+#     response_model=ReviewRequestResponse,
+#     summary="Review request",
+# )
 def review_request(
     resource_type: str,
     resource_id: int,

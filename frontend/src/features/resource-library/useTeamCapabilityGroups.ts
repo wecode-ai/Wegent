@@ -19,27 +19,38 @@ export type TeamGroupStatus = 'loading' | 'ready' | 'error'
 interface UseTeamCapabilityGroupsOptions {
   enabled?: boolean
   initialGroupName?: string
+  accountId?: number
 }
 
 export function useTeamCapabilityGroups({
   enabled = true,
   initialGroupName,
+  accountId,
 }: UseTeamCapabilityGroupsOptions = {}) {
-  const [groups, setGroups] = useState<Group[]>([])
+  const [directory, setDirectory] = useState<{
+    accountId?: number
+    groups: Group[]
+    status: TeamGroupStatus
+  }>({ accountId, groups: [], status: 'loading' })
   const [selection, setSelection] = useState<TeamGroupSelection>(() =>
     initialGroupName
       ? { all: false, groupNames: [initialGroupName] }
       : { all: true, groupNames: [] }
   )
-  const [status, setStatus] = useState<TeamGroupStatus>('loading')
-  const loadStateRef = useRef<'idle' | 'loading' | 'loaded'>('idle')
+  const loadStateRef = useRef<{ accountId?: number } | null>(null)
 
   const reload = useCallback(async () => {
-    loadStateRef.current = 'loading'
-    setStatus('loading')
+    const request = { accountId }
+    loadStateRef.current = request
+    setDirectory(current => ({
+      accountId,
+      groups: current.accountId === accountId ? current.groups : [],
+      status: 'loading',
+    }))
     try {
       const response = await listGroups({ page: 1, limit: 100 })
-      setGroups(response.items)
+      if (loadStateRef.current !== request) return
+      setDirectory({ accountId, groups: response.items, status: 'ready' })
       setSelection(current => {
         if (current.all) return current
 
@@ -52,18 +63,19 @@ export function useTeamCapabilityGroups({
           ? { all: false, groupNames: availableSelection }
           : { all: true, groupNames: [] }
       })
-      loadStateRef.current = 'loaded'
-      setStatus('ready')
     } catch {
-      loadStateRef.current = 'idle'
-      setGroups([])
-      setStatus('error')
+      if (loadStateRef.current !== request) return
+      loadStateRef.current = null
+      setDirectory({ accountId, groups: [], status: 'error' })
     }
-  }, [])
+  }, [accountId])
 
   useEffect(() => {
-    if (enabled && loadStateRef.current === 'idle') void reload()
-  }, [enabled, reload])
+    if (loadStateRef.current?.accountId !== accountId) loadStateRef.current = null
+    if (enabled && !loadStateRef.current) {
+      void reload()
+    }
+  }, [accountId, enabled, reload])
 
   useEffect(() => {
     if (initialGroupName) {
@@ -71,8 +83,10 @@ export function useTeamCapabilityGroups({
     }
   }, [initialGroupName])
 
+  const currentDirectory = directory.accountId === accountId ? directory : null
+  const status: TeamGroupStatus = currentDirectory?.status ?? 'loading'
   return {
-    groups,
+    groups: currentDirectory?.groups ?? [],
     selection,
     setSelection,
     status,

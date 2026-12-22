@@ -152,6 +152,11 @@ Rules:
   margins; fix or reuse the shared component.
 - Keep a single left and right content edge down a vertical flow so headings,
   metadata rows, containers, and body copy share one alignment axis.
+- Align visible glyphs optically. Check the edges of headings and the visual
+  center of single-line labels against adjacent icons and button surfaces in
+  Chinese and English. Font metrics can leave text visibly off-center even
+  when the line box is centered. Apply any measured correction to the shared
+  label style, keeping the hit area and focus ring stationary.
 - When a row begins with a borderless ghost control, offset its leading edge by
   its horizontal padding so the visible icon or label aligns optically with the
   heading and body text above and below.
@@ -461,7 +466,7 @@ for hover and selection, `8px` horizontal padding, an `8px` icon-label gap and
 `14px` text. Use secondary text for inactive tabs and primary text for the
 active tab. Close controls may reveal on hover or focus and must remain
 keyboard accessible.
-For mutually exclusive filters within one view, see
+For mutually exclusive settings and filters within one view, see
 [sliding segmented controls](#68-sliding-segmented-controls).
 
 ### 5.3 Sidebar
@@ -472,6 +477,13 @@ For mutually exclusive filters within one view, see
   screenshot-matched review artifacts must use that width.
 - Sidebar rows are `30px` high with a `10px` radius, `8px–10px` horizontal
   padding, `14px` text, and an ordinary `16px` icon.
+- Align the title with the leading icon column and Search with the trailing
+  action column. Center adjacent menu and disclosure buttons on the row axis.
+  Their icon boxes, hit areas, and hover backgrounds must match in size and
+  stay aligned on hover, keyboard focus, selection, and expansion. Check the
+  rendered minimum dimensions of nested controls as well as their wrappers.
+- Reserve a leading icon column for optional project badges. Sibling labels
+  must start on the same vertical line with or without a badge.
 - Leading status icons may occupy reserved indentation only when their negative
   offset is fully contained by the row's left padding. Keep icons in the normal
   flex flow for shallow pinned and top-level task rows so the glyph and its hit
@@ -1038,12 +1050,14 @@ content inset so card edges do not overlap the vertical thumb.
 ### 6.8 Sliding segmented controls
 
 Use the shared [`SegmentedControl`](../packages/collaboration/src/controls/SegmentedControl.tsx)
-with `appearance="sliding"` for a small set of mutually exclusive filters that
-fit on one line and update the same view. Keep page navigation in tabs and
-use the default appearance for compact settings. Compare `Default` and
-`Sliding` in [Storybook](src/stories/SegmentedControl.stories.tsx).
+for small sets of mutually exclusive settings and filters within a view.
+All segmented controls use the same sliding indicator, including compact
+settings and the Agent capability source. Use tabs for page navigation.
+See the [Storybook example](src/stories/SegmentedControl.stories.tsx).
 
-- **Track.** Use equal-width segments with no gap, a borderless neutral track,
+- **Track.** Keep segments in one row with equal widths and no gap. If the
+  track needs horizontal scrolling, scroll its parent so the indicator stays
+  aligned with the selected segment. Use a borderless neutral track,
   a `12px` outer radius and a `3px` inset. Each segment is at least `32px` high
   on desktop. Preserve a minimum `44px × 44px` touch target on mobile.
 - **Selection.** Place one rounded surface behind the selected label. Use a
@@ -1051,7 +1065,7 @@ use the default appearance for compact settings. Compare `Default` and
   on a lightly tinted track in light mode and a translucent light surface on
   a darker track in dark mode. Give the active label primary text contrast.
   Hover may tint an inactive segment without moving the selection.
-- **Motion.** Apply the filter immediately. Slide only the selection surface
+- **Motion.** Reflect selection changes immediately. Slide only the selection surface
   using `translateX` in steps of its own width over `300ms` with
   `cubic-bezier(0.32, 0, 0.2, 1)`. Keep labels, icons, counts and the surrounding
   layout stationary. Resizing must keep the surface aligned with the selected

@@ -63,4 +63,24 @@ describe('useTeamCapabilityGroups', () => {
     expect(mockedListGroups).toHaveBeenCalledTimes(2)
     expect(result.current.status).toBe('ready')
   })
+
+  it('ignores a previous account’s late directory result', async () => {
+    const first = await listGroups()
+    mockedListGroups.mockClear()
+    let finishPrevious: (response: Awaited<ReturnType<typeof listGroups>>) => void
+    mockedListGroups
+      .mockImplementationOnce(() => new Promise(resolve => (finishPrevious = resolve)))
+      .mockResolvedValueOnce({ ...first, items: [{ ...first.items[0], name: 'review' }] })
+    const { result, rerender } = renderHook(
+      ({ accountId }) => useTeamCapabilityGroups({ accountId }),
+      { initialProps: { accountId: 1 } }
+    )
+    expect(mockedListGroups).toHaveBeenCalledTimes(1)
+    rerender({ accountId: 2 })
+    await waitFor(() => expect(result.current.groups.map(group => group.name)).toEqual(['review']))
+    await act(async () => finishPrevious(first))
+
+    expect(result.current.groups.map(group => group.name)).toEqual(['review'])
+    expect(mockedListGroups).toHaveBeenCalledTimes(2)
+  })
 })

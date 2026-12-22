@@ -474,11 +474,12 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
 
         await switchAccount(control, member)
         await openMembers(control)
-        // Self-demotion unmounts the role selector as management access is revoked.
-        const board = collaborationProjectViewSelector(CONTENT, 'board', true)
+        // Self-demotion can unmount the role picker before it acknowledges the selection.
+        const selectedBoard = collaborationProjectViewSelector(CONTENT, 'board', true)
         await control.command('chooseWhenEnabled', memberControl('role'), {
           value: 'Viewer',
-          target: board,
+          target: selectedBoard,
+          timeoutMs: uiTimeoutMs,
         })
         await waitForRole('Viewer', 'Viewer')
         await control.command('waitFor', collaborationProjectViewSelector(CONTENT, 'manage'), {
@@ -487,7 +488,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         await control.command('waitFor', scoped('[data-testid="cloud-project-members-panel"]'), {
           visible: false,
         })
-        await control.command('waitFor', board)
+        await control.command('waitFor', selectedBoard)
         assert.equal(
           Number(
             await control.command(

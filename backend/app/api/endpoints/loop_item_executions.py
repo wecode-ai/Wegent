@@ -296,10 +296,10 @@ def _execution_view(
     )
 
 
-@router.put(
-    "/{project_id}/executions/{execution_id}/runtime",
-    response_model=LoopItemExecutionView,
-)
+# @router.put(
+#     "/{project_id}/executions/{execution_id}/runtime",
+#     response_model=LoopItemExecutionView,
+# )
 def select_execution_runtime(
     project_id: int,
     execution_id: int,
@@ -399,7 +399,7 @@ async def list_executions(
     )
 
 
-@router.post("/{project_id}/executions/batch")
+# @router.post("/{project_id}/executions/batch")
 def enqueue_execution_batch(
     project_id: int,
     values: LoopItemExecutionBatchCreate,
@@ -898,7 +898,7 @@ def admit_collaboration_batch(
     return response
 
 
-@router.post("/{project_id}/executions/assignment-status")
+# @router.post("/{project_id}/executions/assignment-status")
 def report_collaboration_assignment_status(
     project_id: int,
     values: LoopItemExecutionManagerStatus | LoopItemExecutionAssignmentStatus,
@@ -963,7 +963,7 @@ def report_collaboration_assignment_status(
     return result
 
 
-@router.post("/{project_id}/executions/manager-decision")
+# @router.post("/{project_id}/executions/manager-decision")
 def decide_collaboration_issue_status(
     project_id: int,
     values: LoopItemExecutionManagerDecision,
@@ -1029,10 +1029,10 @@ def _claimed_execution_view(
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
 
 
-@router.post(
-    "/{project_id}/executions/{execution_id}/heartbeat",
-    response_model=Optional[LoopItemExecutionView],
-)
+# @router.post(
+#     "/{project_id}/executions/{execution_id}/heartbeat",
+#     response_model=Optional[LoopItemExecutionView],
+# )
 def heartbeat_execution(
     project_id: int,
     execution_id: int,
@@ -1056,10 +1056,10 @@ def heartbeat_execution(
     return _execution_view(db, row) if row else None
 
 
-@router.post(
-    "/{project_id}/executions/{execution_id}/start-requested",
-    response_model=Optional[LoopItemExecutionView],
-)
+# @router.post(
+#     "/{project_id}/executions/{execution_id}/start-requested",
+#     response_model=Optional[LoopItemExecutionView],
+# )
 def request_runtime_start(
     project_id: int,
     execution_id: int,
@@ -1084,10 +1084,10 @@ def request_runtime_start(
     return _execution_view(db, row) if row else None
 
 
-@router.post(
-    "/{project_id}/executions/{execution_id}/dispatch-unknown",
-    response_model=Optional[LoopItemExecutionView],
-)
+# @router.post(
+#     "/{project_id}/executions/{execution_id}/dispatch-unknown",
+#     response_model=Optional[LoopItemExecutionView],
+# )
 def report_runtime_dispatch_unknown(
     project_id: int,
     execution_id: int,
@@ -1113,10 +1113,10 @@ def report_runtime_dispatch_unknown(
     return _execution_view(db, row) if row else None
 
 
-@router.post(
-    "/{project_id}/executions/{execution_id}/runtime-start",
-    response_model=Optional[LoopItemExecutionView],
-)
+# @router.post(
+#     "/{project_id}/executions/{execution_id}/runtime-start",
+#     response_model=Optional[LoopItemExecutionView],
+# )
 def runtime_start_execution(
     project_id: int,
     execution_id: int,
@@ -1142,10 +1142,10 @@ def runtime_start_execution(
     return _execution_view(db, accepted) if accepted is not None else None
 
 
-@router.post(
-    "/{project_id}/executions/{execution_id}/dispatch-failed",
-    response_model=Optional[LoopItemExecutionView],
-)
+# @router.post(
+#     "/{project_id}/executions/{execution_id}/dispatch-failed",
+#     response_model=Optional[LoopItemExecutionView],
+# )
 def fail_runtime_preflight(
     project_id: int,
     execution_id: int,
@@ -1168,10 +1168,10 @@ def fail_runtime_preflight(
     return _execution_view(db, row) if row else None
 
 
-@router.post(
-    "/{project_id}/executions/{execution_id}/cancel",
-    response_model=Optional[LoopItemExecutionView],
-)
+# @router.post(
+#     "/{project_id}/executions/{execution_id}/cancel",
+#     response_model=Optional[LoopItemExecutionView],
+# )
 def cancel_execution(
     project_id: int,
     execution_id: int,
@@ -1201,10 +1201,10 @@ def cancel_execution(
     return _execution_view(db, row) if row else None
 
 
-@router.post(
-    "/{project_id}/executions/{execution_id}/stop",
-    response_model=Optional[LoopItemExecutionView],
-)
+# @router.post(
+#     "/{project_id}/executions/{execution_id}/stop",
+#     response_model=Optional[LoopItemExecutionView],
+# )
 def stop_execution(
     project_id: int,
     execution_id: int,

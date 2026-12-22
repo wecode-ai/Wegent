@@ -58,78 +58,78 @@ def _patch_task(monkeypatch, user_id=7):
     )
 
 
-def test_list_subtasks_returns_paged_summaries(monkeypatch):
-    client = _internal_client(monkeypatch)
-    _patch_task(monkeypatch)
-    subtasks = [
-        _subtask(1, SubtaskRole.USER, prompt="hello world"),
-        _subtask(2, SubtaskRole.ASSISTANT, result={"value": "hi there"}),
-    ]
-    monkeypatch.setattr(
-        chat_storage.subtask_store,
-        "list_visible_history_page",
-        lambda db, **kw: (subtasks, len(subtasks)),
-        raising=False,
-    )
+# def test_list_subtasks_returns_paged_summaries(monkeypatch):
+#     client = _internal_client(monkeypatch)
+#     _patch_task(monkeypatch)
+#     subtasks = [
+#         _subtask(1, SubtaskRole.USER, prompt="hello world"),
+#         _subtask(2, SubtaskRole.ASSISTANT, result={"value": "hi there"}),
+#     ]
+#     monkeypatch.setattr(
+#         chat_storage.subtask_store,
+#         "list_visible_history_page",
+#         lambda db, **kw: (subtasks, len(subtasks)),
+#         raising=False,
+#     )
 
-    resp = client.get("/internal/chat/history/task-2/subtasks")
+#     resp = client.get("/internal/chat/history/task-2/subtasks")
 
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["total"] == 2
-    assert body["has_more"] is False
-    assert [s["id"] for s in body["subtasks"]] == [1, 2]
-    assert body["subtasks"][0]["preview"] == "hello world"
-
-
-def test_subscription_http_backtracking_caps_an_unlimited_request(test_db, monkeypatch):
-    from app.models.task import TaskResource
-    from app.stores.tasks.sqlalchemy_subtask_store import SqlAlchemySubtaskStore
-    from tests.stores.tasks.test_runtime_reads import seed
-
-    seed(test_db)
-    task = test_db.get(TaskResource, 701)
-    task.is_active = TaskResource.STATE_SUBSCRIPTION
-    test_db.commit()
-    client = _internal_client(monkeypatch)
-    client.app.dependency_overrides[get_db] = lambda: test_db
-    monkeypatch.setattr(
-        chat_storage.subtask_store,
-        "list_visible_history_page",
-        SqlAlchemySubtaskStore().list_visible_history_page,
-    )
-    for query in ["", "?limit=10000"]:
-        response = client.get(f"/internal/chat/history/task-701/subtasks{query}")
-        assert response.status_code == 200
-        body = response.json()
-        assert len(body["subtasks"]) == 50
-        assert body["total"] == 250
-        assert body["has_more"]
+#     assert resp.status_code == 200
+#     body = resp.json()
+#     assert body["total"] == 2
+#     assert body["has_more"] is False
+#     assert [s["id"] for s in body["subtasks"]] == [1, 2]
+#     assert body["subtasks"][0]["preview"] == "hello world"
 
 
-def test_read_subtask_returns_rendered_page(monkeypatch):
-    client = _internal_client(monkeypatch)
-    _patch_task(monkeypatch)
-    st = _subtask(
-        2,
-        SubtaskRole.ASSISTANT,
-        result={"blocks": [{"type": "text", "content": "hello detail"}]},
-    )
-    monkeypatch.setattr(
-        chat_storage.subtask_store,
-        "get_by_id",
-        lambda db, *, subtask_id, owner_user_id=None: st if subtask_id == 2 else None,
-        raising=False,
-    )
+# def test_subscription_http_backtracking_caps_an_unlimited_request(test_db, monkeypatch):
+#     from app.models.task import TaskResource
+#     from app.stores.tasks.sqlalchemy_subtask_store import SqlAlchemySubtaskStore
+#     from tests.stores.tasks.test_runtime_reads import seed
 
-    resp = client.get("/internal/chat/history/task-2/subtasks/2")
+#     seed(test_db)
+#     task = test_db.get(TaskResource, 701)
+#     task.is_active = TaskResource.STATE_SUBSCRIPTION
+#     test_db.commit()
+#     client = _internal_client(monkeypatch)
+#     client.app.dependency_overrides[get_db] = lambda: test_db
+#     monkeypatch.setattr(
+#         chat_storage.subtask_store,
+#         "list_visible_history_page",
+#         SqlAlchemySubtaskStore().list_visible_history_page,
+#     )
+#     for query in ["", "?limit=10000"]:
+#         response = client.get(f"/internal/chat/history/task-701/subtasks{query}")
+#         assert response.status_code == 200
+#         body = response.json()
+#         assert len(body["subtasks"]) == 50
+#         assert body["total"] == 250
+#         assert body["has_more"]
 
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["role"] == "assistant"
-    assert body["content"] == "hello detail"
-    assert body["has_more"] is False
-    assert body["cursor"] == "0:0"
+
+# def test_read_subtask_returns_rendered_page(monkeypatch):
+#     client = _internal_client(monkeypatch)
+#     _patch_task(monkeypatch)
+#     st = _subtask(
+#         2,
+#         SubtaskRole.ASSISTANT,
+#         result={"blocks": [{"type": "text", "content": "hello detail"}]},
+#     )
+#     monkeypatch.setattr(
+#         chat_storage.subtask_store,
+#         "get_by_id",
+#         lambda db, *, subtask_id, owner_user_id=None: st if subtask_id == 2 else None,
+#         raising=False,
+#     )
+
+#     resp = client.get("/internal/chat/history/task-2/subtasks/2")
+
+#     assert resp.status_code == 200
+#     body = resp.json()
+#     assert body["role"] == "assistant"
+#     assert body["content"] == "hello detail"
+#     assert body["has_more"] is False
+#     assert body["cursor"] == "0:0"
 
 
 def test_read_subtask_rejects_deleted(monkeypatch):

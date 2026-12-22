@@ -184,7 +184,13 @@ impl Repo {
                     _ => request.bearer_auth(&self.token),
                 }
             }
-            let mut response = request.send().await.map_err(|_| {
+            let mut response = request.send().await.map_err(|error| {
+                tracing::warn!(
+                    archive,
+                    connect = error.is_connect(),
+                    timeout = error.is_timeout(),
+                    "Git skill repository request failed"
+                );
                 FastApiError::detail(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "Failed to connect to repository",
