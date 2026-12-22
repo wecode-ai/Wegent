@@ -218,7 +218,7 @@ export function useDesktopPaneFileActions({
   )
   const openFileTab = useCallback<OpenWorkspaceFileTab>(
     (target, path, options) => {
-      if (isCadFile(path)) return openCad(target, path)
+      if (isCadFile(path)) return openCad({ target, path })
       const tab = workspaceFileTabId(target, path)
       const independent = options && 'independent' in options
       const requestOptions = independent ? undefined : options

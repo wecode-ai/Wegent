@@ -8,6 +8,8 @@
     "explode": "Explode",
     "assemble": "Reassemble",
     "title": "3D Builds",
+    "generating": "Creating the 3D model. It will appear here when ready.",
+    "missing": "No editable model received. Ask for a link to the .cad.json file in your workspace.",
     "start": "Describe the object, dimensions and fabrication method in chat. Refine the result here or ask for changes.",
     "prompt": "Use 3D modeling to create an editable .cad.json design and link the model in your response. Design requirements\n",
     "create": "Start in chat",

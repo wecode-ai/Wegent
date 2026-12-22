@@ -126,6 +126,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   terminalContextTitle,
   cadOwner,
   cadDocument,
+  cadRequest,
   workspaceActions = [],
   harnessSessions = [],
   workspaceSessionApi,
@@ -462,6 +463,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
               key={JSON.stringify([cadOwner, cadDocument?.target.deviceId, cadDocument?.path])}
               owner={cadOwner}
               document={cadDocument}
+              request={cadRequest}
               api={workspaceFileApi}
               append={onForwardToMainComposer}
             />

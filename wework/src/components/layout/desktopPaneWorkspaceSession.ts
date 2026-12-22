@@ -304,6 +304,7 @@ export function createDesktopPaneWorkspaceSession(
         rightPanelTabs: [],
         rightPanelExpanded: false,
         cadDocument: undefined,
+        cadRequest: undefined,
         selectedAssistantPlan: null,
         reviewState: { loading: false, diff: '' },
       })
@@ -427,14 +428,20 @@ export function createDesktopPaneWorkspaceSession(
       input.tabs.getSessionSnapshot().state.activeTabId === input.workspaceTabId
     const active =
       input.paneActive && input.paneVisible && input.workbenchVisible && workspaceTabActive
-    const cadPath = observeCadDelivery(
+    const messages = input.paneMessages
+    const delivery = observeCadDelivery(
       input.paneKey,
-      input.paneMessages.at(-1),
+      messages.at(-1),
       input.cadTarget,
-      input.paneBusy
+      input.paneBusy,
+      messages.at(-2)
     )
-    if (active && observers && cadPath && input.cadTarget && !snapshot.fileWorkspaceDirty) {
-      state.openCad(input.cadTarget, cadPath)
+    if (delivery) {
+      if (!active || !observers || snapshot.fileWorkspaceDirty) state.finishCadRequest()
+      else if (typeof delivery === 'string' && input.cadTarget)
+        state.openCad({ target: input.cadTarget, path: delivery })
+      else if (typeof delivery !== 'string' && delivery.request === 'generating') state.openCad()
+      else state.finishCadRequest()
     }
     if (observers) sidebarService.reconcile({ ...input.sidebar, active })
     else sidebarService.suspend()

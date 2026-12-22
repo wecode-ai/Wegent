@@ -1,4 +1,4 @@
-import type { CadDocument } from '@/features/cad/cadDelivery'
+import type { CadDocument, CadRequestStatus } from '@/features/cad/cadDelivery'
 import { type QuestionDiscussionTab } from '@/features/notifications/questionDiscussion'
 import { type McpAppPanelTab } from '@/features/mcp-apps/workspacePanels'
 
@@ -101,6 +101,7 @@ export interface RightWorkspacePanelProps {
   expanded?: boolean
   allowTemporaryChat?: boolean
   cadDocument?: CadDocument
+  cadRequest?: CadRequestStatus
   cadOwner?: string
   activeView: RightWorkspacePanelView
   openTabs: RightWorkspacePanelTab[]

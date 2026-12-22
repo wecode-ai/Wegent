@@ -1,4 +1,4 @@
-import type { CadDocument } from '@/features/cad/cadDelivery'
+import type { CadDocument, CadRequestStatus } from '@/features/cad/cadDelivery'
 import { isMcpAppPanelTab } from '@/features/mcp-apps/workspacePanels'
 import {
   normalizeRightWorkspacePanelView,
@@ -36,6 +36,7 @@ export interface DesktopPaneWorkspaceSnapshot {
   rightPanelView: RightWorkspacePanelView
   rightPanelTabs: RightWorkspacePanelTab[]
   cadDocument?: CadDocument
+  cadRequest?: CadRequestStatus
   selectedAssistantPlan: SelectedAssistantPlan | null
   selectedSubagentConversationId: string | null
   subagentTranscripts: Record<string, SubagentTranscriptState>
@@ -86,11 +87,14 @@ export function createDesktopPaneWorkspaceState(initial: DesktopPaneWorkspaceSna
         listeners.delete(listener)
       }
     },
-    openCad(target: CadDocument['target'], path: string) {
+    openCad(file?: Pick<CadDocument, 'target' | 'path'>) {
       if (!alive) return
       snapshot = {
         ...snapshot,
-        cadDocument: { target, path, generation: (snapshot.cadDocument?.generation ?? 0) + 1 },
+        cadRequest: file ? undefined : 'generating',
+        cadDocument: file
+          ? { ...file, generation: (snapshot.cadDocument?.generation ?? 0) + 1 }
+          : snapshot.cadDocument,
         rightPanelOpen: true,
         rightPanelExpanded: false,
         rightPanelView: 'cad',
@@ -99,6 +103,9 @@ export function createDesktopPaneWorkspaceState(initial: DesktopPaneWorkspaceSna
           : [...snapshot.rightPanelTabs, 'cad'],
       }
       publish()
+    },
+    finishCadRequest() {
+      if (snapshot.cadRequest === 'generating') update('cadRequest', 'missing')
     },
     setCentralHarnessStarting: (value: SetStateAction<boolean>) =>
       update('centralHarnessStarting', value),
@@ -140,6 +147,7 @@ export function createDesktopPaneWorkspaceState(initial: DesktopPaneWorkspaceSna
       snapshot = {
         ...snapshot,
         cadDocument: tab === 'cad' ? undefined : snapshot.cadDocument,
+        cadRequest: tab === 'cad' ? undefined : snapshot.cadRequest,
         rightPanelTabs,
         rightPanelView: active === 'launcher' || !remaining ? 'launcher' : remaining,
         rightPanelOpen: Boolean(remaining) && snapshot.rightPanelOpen,

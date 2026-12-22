@@ -281,7 +281,9 @@ When no task is running, the Wework Popout Window uses a compact composer with a
 
 ### 3D modeling and printing
 
-Open the right workspace in a desktop task and choose **3D Builds**, or use **+ → 3D Builds** when tabs are open. Choose **Start in chat**, add dimensions and fabrication requirements to the main draft, then send it. With the bundled Wework Runtime plugin enabled you can also type `$` and choose `wework-runtime:3d-modeling`. Try “Design an adjustable 60 × 24 × 4 mm plate with two 5 mm holes spaced 40 mm apart.”
+In a desktop task, send “Design an adjustable 60 × 24 × 4 mm plate with two 5 mm holes spaced 40 mm apart.” When Wework recognizes a design request, it opens **3D Builds** beside the conversation while the model is being created. If the reply contains only STEP or STL files, ask for an editable .cad.json model with a workspace file link.
+
+You can also choose **+ → 3D Builds → Start in chat** in the right workspace and add dimensions and fabrication requirements to the draft. With the bundled Wework Runtime plugin enabled, type `$` and select `wework-runtime:3d-modeling`.
 
 A new reply linking a `.cad.json` design inside the active task workspace opens it beside the conversation. Further responses linking the same file refresh that panel. You can also click a model link, or open a model under **Files** and choose **3D Builds**. Use the file preview toolbar to see the source.
 

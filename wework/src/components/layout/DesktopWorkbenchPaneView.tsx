@@ -513,6 +513,7 @@ export function DesktopWorkbenchPaneView({
                 terminalContextTitle={workbenchTitle}
                 cadOwner={model.cadOwner}
                 cadDocument={model.cadDocument}
+                cadRequest={model.cadRequest}
                 workspaceActions={[
                   {
                     id: 'cad',

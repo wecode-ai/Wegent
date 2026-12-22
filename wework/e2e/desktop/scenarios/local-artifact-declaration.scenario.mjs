@@ -1,7 +1,7 @@
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { waitForValue } from '../modules/wait.mjs'
+import { waitForValue, withTimeout } from '../modules/wait.mjs'
 import { readFile, writeFile } from 'node:fs/promises'
 
 import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
@@ -46,6 +46,7 @@ export function createDesktopScenario({
   let requested = false
   let artifact
   let cadPrompt
+  const panelShown = Promise.withResolvers()
   const cadPath = join(workspacePath, 'local-plate.cad.json')
 
   async function verifyCadDelivery(control, composer) {
@@ -62,12 +63,23 @@ export function createDesktopScenario({
     for (const width of [60, 72]) {
       fixture.parameters.Width = width
       await writeFile(cadPath, JSON.stringify(fixture))
-      cadPrompt = 'WEWORK_SHOW_MODEL_' + width
+      cadPrompt = `设计一个双孔安装板，长 ${width}mm，宽 24mm，厚 4mm，孔距 40mm，孔径 5mm，所有尺寸可调整。`
       await waitForRuntimePaneReadyToSend(control, uiTimeoutMs)
       await control.command('fill', composer, { value: cadPrompt })
       await control.command('clickWhenEnabled', PANE + ' [data-testid="send-message-button"]', {
         timeoutMs: uiTimeoutMs,
       })
+      if (width === 60) {
+        try {
+          await control.command('waitFor', '[data-testid="cad-request-status"]', {
+            visible: true,
+            timeoutMs: uiTimeoutMs,
+          })
+          await control.command('waitFor', composer, { visible: true, timeoutMs: uiTimeoutMs })
+        } finally {
+          panelShown.resolve()
+        }
+      }
       await control.command('waitFor', size, {
         visible: true,
         text: width + ' × 24 × 4 mm',
@@ -128,7 +140,17 @@ export function createDesktopScenario({
         return false
       const body = await readRequestBody(req)
       if (await pluginImage.handleModelRequest(body, res)) return true
-      if (cadPrompt && JSON.stringify(body).includes(cadPrompt)) {
+      const requestText = JSON.stringify(body)
+      if (cadPrompt && requestText.includes(cadPrompt)) {
+        assert.ok(
+          requestText.includes('Deliver an editable .cad.json'),
+          'The ordinary design request must include the editable model contract'
+        )
+        await withTimeout(
+          panelShown.promise,
+          uiTimeoutMs,
+          'Waiting for CAD sidebar before the model responds'
+        )
         const id = 'cad-' + Date.now()
         res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
         res.end(
@@ -140,7 +162,7 @@ export function createDesktopScenario({
         )
         return true
       }
-      if (!JSON.stringify(body).includes(PROMPT)) return false
+      if (!requestText.includes(PROMPT)) return false
       const id = `local-artifact-${Date.now()}`
       let events
       if (codexRequestKind(body) === 'prewarm') events = [assistantMessage('Ready')]

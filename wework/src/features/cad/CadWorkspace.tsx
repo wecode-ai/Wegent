@@ -5,7 +5,7 @@ import type { WorkspaceFileApi, WorkspaceTextFileResponse } from '@/types/worksp
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { Box, RefreshCw } from 'lucide-react'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
-import type { CadDocument } from './cadDelivery'
+import type { CadDocument, CadRequestStatus } from './cadDelivery'
 import { cadHistory, retained, versionNumbers } from './cadHistory'
 import CadPreview from './CadPreview'
 import plate from '../../../resources/bundled-plugins/wework-personal/plugins/wework-runtime/skills/3d-modeling/plate.cad.json?raw'
@@ -13,6 +13,7 @@ import plate from '../../../resources/bundled-plugins/wework-personal/plugins/we
 interface Props {
   owner?: string
   document?: CadDocument
+  request?: CadRequestStatus
   api: WorkspaceFileApi
   append?: (request: string) => void
 }
@@ -20,6 +21,9 @@ interface Props {
 export default function CadWorkspace(props: Props) {
   const { t } = useTranslation('common')
   const [sample, setSample] = useState(false)
+  // A newly opened tab must not read the previous design while awaiting its replacement.
+  const [waitingOnMount, setWaitingOnMount] = useState(props.request === 'generating')
+  if (waitingOnMount && props.request !== 'generating') setWaitingOnMount(false)
   const [selection, setSelection] = useState<{ file: File; generation?: number }>()
   const imported =
     selection?.generation === props.document?.generation ? selection?.file : undefined
@@ -86,6 +90,15 @@ export default function CadWorkspace(props: Props) {
             {t('cad.importError')}
           </p>
         )}
+        {props.request && (
+          <p
+            data-testid="cad-request-status"
+            role="status"
+            className="px-3 py-2 text-sm text-text-secondary"
+          >
+            {t('cad.' + props.request)}
+          </p>
+        )}
         {imported ? (
           <CadPreview
             key={imported.name + imported.lastModified + imported.size}
@@ -93,11 +106,11 @@ export default function CadWorkspace(props: Props) {
             content=""
             source={imported}
           />
-        ) : props.document ? (
+        ) : waitingOnMount ? null : props.document ? (
           <SavedModel {...props} document={props.document} />
         ) : sample ? (
           <ScratchModel append={props.append} close={() => setSample(false)} />
-        ) : (
+        ) : props.request === 'generating' ? null : (
           <div
             data-testid="cad-start"
             className="flex min-w-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center"
