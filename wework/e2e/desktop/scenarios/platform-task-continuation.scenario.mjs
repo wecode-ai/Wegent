@@ -32,6 +32,7 @@ export function createDesktopScenario({
 }) {
   let cloud
   const observerJoined = Promise.withResolvers()
+  const messageDisplayed = Promise.withResolvers()
   const calls = []
   const releases = new Map()
   const post = (path, body) =>
@@ -56,6 +57,10 @@ export function createDesktopScenario({
       if (turn < 0) return false
       calls.push({ turn, thread: req.headers['thread-id'] })
       const id = `platform-continuation-${calls.length}`
+      if (turn === 2 && !(await messageDisplayed.promise)) {
+        res.end()
+        return true
+      }
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
       if (turn > 0) {
         const stream = streamingTextEvents(id, replies[turn], 'final_answer')
@@ -120,6 +125,7 @@ export function createDesktopScenario({
           ...(taskId ? {} : { title: 'Ordinary device conversation' }),
           taskId,
           message: prompts[turn],
+          ...(turn === 2 && { echoUserMessage: true }),
         })
       const { io } = createRequire(
         new URL('../../../../packages/chat-core/package.json', import.meta.url)
@@ -158,6 +164,13 @@ export function createDesktopScenario({
             `Task ${first.taskId} did not persist turn ${turn + 1} result`,
             workbenchReadyTimeoutMs
           )
+        const users = `${pane} [data-testid="desktop-workbench-conversation-layout"] [data-testid="user-message-content"]`
+        const assertUserOnce = async turn => {
+          const rows = JSON.parse(
+            await control.command('getElementMetrics', users, { value: 'includeText' })
+          )
+          assert.equal(rows.filter(row => row.text === prompts[turn]).length, 1)
+        }
         const releaseAfterBothReceivedPrefix = async turn => {
           await control.command('waitFor', pane, {
             text: prefixes[turn],
@@ -187,6 +200,7 @@ export function createDesktopScenario({
             !(await control.command('getText', pane)).includes(replies[turn]),
             'Desktop displayed the final reply before release'
           )
+          await assertUserOnce(turn)
           if (turn === 1) await captureScreenshot(control, 'platform-task-streaming.png', pane)
           releases.get(turn)()
           releases.delete(turn)
@@ -222,12 +236,39 @@ export function createDesktopScenario({
           first.deviceId,
           'The platform must retain the original execution route'
         )
+        await control.command('waitFor', users, {
+          text: prompts[2],
+          timeoutMs: workbenchReadyTimeoutMs,
+        })
+        await assertUserOnce(2)
+        messageDisplayed.resolve(true)
         await releaseAfterBothReceivedPrefix(2)
         const final = await waitResult(2)
         await control.command('waitFor', pane, {
           text: replies[2],
           timeoutMs: workbenchReadyTimeoutMs,
         })
+        await assertUserOnce(2)
+        const restored = await requestJson(
+          cloud.backendUrl,
+          cloud.authToken,
+          `/api/tasks/${first.taskId}/wework-continuation?include_history=true`,
+          { signal: AbortSignal.timeout(uiTimeoutMs) }
+        )
+        assert.deepEqual(
+          restored.messages
+            .filter(row => row.id === `platform-user-${third.userSubtaskId}`)
+            .map(row => [row.content, row.turnId]),
+          [[prompts[2], String(third.assistantSubtaskId)]],
+          'Restored history must bind the same user message to the live reply'
+        )
+        assert.deepEqual(
+          restored.messages
+            .filter(row => row.source?.source === 'wework_control')
+            .map(row => row.id),
+          [`platform-user-${third.userSubtaskId}`],
+          'Only the echoed control message must retain automated attribution'
+        )
         assert.deepEqual(
           calls.map(call => call.turn),
           [0, 1, 2],
@@ -263,6 +304,7 @@ export function createDesktopScenario({
         await captureScreenshot(control, 'platform-task-continuation.png', pane)
       } finally {
         observerJoined.resolve()
+        messageDisplayed.resolve(false)
         for (const release of releases.values()) release()
         socket.disconnect()
       }

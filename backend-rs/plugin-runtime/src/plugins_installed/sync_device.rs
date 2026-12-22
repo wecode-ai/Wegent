@@ -32,7 +32,7 @@ use crate::PluginState;
 use crate::device_identity::DeviceIdentitySnapshot;
 use crate::http_compat::FastApiError;
 use crate::user_reader::UserRecord;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 use wegent_plugin_store::PluginDeviceInstallationRow;
 
 use super::EPOCH;
@@ -141,7 +141,7 @@ pub(super) async fn session_user<Q>(
     user_name: &str,
 ) -> MysqlResult<Result<UserRecord, FastApiError>>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     match auth::find_user_row_by_name_on(session, user_name).await? {
         Some(user) if user.is_active => Ok(Ok(user)),
@@ -628,7 +628,7 @@ pub(super) async fn ensure_pending_for_device<Q>(
     guard: Option<&dyn wegent_plugin_store::LeaseCheck>,
 ) -> MysqlResult<usize>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     ensure_pending_for_installs(session, user_id, device_id, guard, None, None).await
 }
@@ -642,7 +642,7 @@ pub(super) async fn ensure_pending_for_installs<Q>(
     devices: Option<&DeviceIdentitySnapshot>,
 ) -> MysqlResult<usize>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     // Resolve the caller's alias once, then preserve that record through alias cleanup.
     let binding = if devices.is_none() {
@@ -801,7 +801,7 @@ async fn ensure_desired_install_pending<Q>(
     intent: InstallIntent,
 ) -> MysqlResult<usize>
 where
-    Q: MysqlQuery,
+    Q: MysqlExecutor,
 {
     let Some(release_id) = integer_release_id(&installed.json) else {
         return Ok(0);

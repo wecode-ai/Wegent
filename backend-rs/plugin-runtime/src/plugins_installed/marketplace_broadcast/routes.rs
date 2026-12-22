@@ -8,8 +8,8 @@ use crate::device_identity::{
     is_app_device, record_id_from_route, resolve_device_alias,
 };
 use crate::plugins_marketplace::db::KIND_COLUMNS;
+use brz_mysql::MysqlExecutor;
 use brz_mysql::MysqlResult;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 fn owned(user: i64) -> String {
     format!(
@@ -25,7 +25,7 @@ fn unique_runtime(rows: &[DeviceKindRow], id: i64, route: &str) -> bool {
     matching.next().is_some_and(|row| row.id == id) && matching.next().is_none()
 }
 
-async fn alias<Q: MysqlQuery>(
+async fn alias<Q: MysqlExecutor>(
     q: &mut Q,
     user: i64,
     target: &str,
@@ -40,7 +40,7 @@ async fn alias<Q: MysqlQuery>(
     Ok(resolve_device_alias(&rows, target).cloned())
 }
 
-pub(in crate::plugins_installed) async fn source<Q: MysqlQuery>(
+pub(in crate::plugins_installed) async fn source<Q: MysqlExecutor>(
     q: &mut Q,
     user: i64,
     target: &str,
@@ -70,7 +70,7 @@ pub(in crate::plugins_installed) async fn source<Q: MysqlQuery>(
         .map(|r| r.logical_device_id))
 }
 
-pub(in crate::plugins_installed) async fn persisted<Q: MysqlQuery>(
+pub(in crate::plugins_installed) async fn persisted<Q: MysqlExecutor>(
     q: &mut Q,
     user: i64,
     target: &str,
@@ -91,7 +91,7 @@ pub(in crate::plugins_installed) async fn persisted<Q: MysqlQuery>(
     Ok(canonical.next().is_none().then_some(row))
 }
 
-pub(in crate::plugins_installed) async fn route<Q: MysqlQuery>(
+pub(in crate::plugins_installed) async fn route<Q: MysqlExecutor>(
     q: &mut Q,
     user: i64,
     target: &str,

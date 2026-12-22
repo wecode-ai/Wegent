@@ -48,7 +48,13 @@ import type {
   RuntimeSupervisorEventPayload,
 } from "./runtime-stream-types";
 
-import type { MessageSource, ProcessingBlock } from "./runtime-conversation";
+import type {
+  MessageSource,
+  ProcessingBlock,
+  RuntimeConversationTurn,
+} from "./runtime-conversation";
+import { findHistoryTurn } from "./runtime-history-index";
+import { isTerminalTurnStatus } from "./runtime-turn-merge";
 
 import {
   mergeTurnFileChanges,
@@ -69,6 +75,7 @@ export type RuntimePaneMessageAction = WorkbenchMessageAction<
 >;
 
 export interface RuntimeTaskStreamHandlers {
+  getTurns?: () => RuntimeConversationTurn[] | undefined;
   onRuntimeWorkChanged?: (payload: RuntimeWorkChangedPayload) => void;
   onMessageAction: (action: RuntimePaneMessageAction) => void;
   onAssistantStart?: (turnId: string) => void;
@@ -108,6 +115,7 @@ export interface RuntimeTaskStreamHandlers {
 }
 
 export interface RuntimeConversationStreamHandlers {
+  getTurns?: (address: RuntimeTaskAddress) => RuntimeConversationTurn[];
   onMessageAction: (
     address: RuntimeTaskAddress,
     action: RuntimePaneMessageAction,
@@ -234,6 +242,7 @@ export function createRuntimeConversationStreamHandlers(
     const streamHandlers = createRuntimeTaskStreamHandlers(
       address,
       {
+        getTurns: () => handlers.getTurns?.(address),
         onMessageAction: (action) => handlers.onMessageAction(address, action),
         onAssistantStart: (turnId) => {
           activeTurnIds.add(turnId);
@@ -332,6 +341,21 @@ export function createRuntimeConversationStreamHandlers(
     onRuntimeTransportReplaced: (payload) =>
       handlers.onRuntimeTransportReplaced?.(payload),
   };
+}
+
+export function hasSettledRuntimeReply(
+  turns: RuntimeConversationTurn[] | undefined,
+  turnId: string,
+): boolean {
+  const turn = turns?.[findHistoryTurn(turns, turnId)];
+  if (!turn || turn.orderOnly || !isTerminalTurnStatus(turn.status)) return false;
+  // Claude and ACP persist the submitted user row as done before queue admission.
+  // Its delivery status alone cannot settle the assistant's turn.
+  return (
+    turn.status !== "done" ||
+    turn.completedAt != null ||
+    turn.items.some(item => item.type !== "user_message")
+  );
 }
 
 export function createRuntimeTaskStreamHandlers(
@@ -453,6 +477,14 @@ export function createRuntimeTaskStreamHandlers(
       settledAssistantTurnIds.delete(oldestTurnId);
     }
   };
+  const isReplayedStart = (turnId: string) => {
+    if (unsettledAssistantTurnIds.has(turnId) || settledAssistantTurnIds.has(turnId)) return true;
+    if (!hasSettledRuntimeReply(handlers.getTurns?.(), turnId)) return false;
+    // An earlier chunk can start metrics before the opening event. A tracked
+    // turn still needs its own settlement even if history already completed.
+    if (!startedTurnIds.has(turnId)) rememberSettledAssistantTurn(turnId);
+    return true;
+  };
   // Providers can start a turn under a provisional id and finish it under a
   // canonical one. Both the start and the settlement of a turn must resolve to
   // the same lifecycle id, otherwise the metrics turn never settles.
@@ -524,30 +556,35 @@ export function createRuntimeTaskStreamHandlers(
         true,
       );
 
-      if (payload.runtimeGeneratedUserMessage) {
+      const user = payload.runtimeGeneratedUserMessage;
+      if (user && (payload.clientUserMessageId ?? user.id) === user.id) {
+        // The start already knows both identities. Never publish an extra
+        // unbound turn between receiving the message and attaching it.
+        const subtaskId = identity.subtaskId;
         handlers.onMessageAction({
           type: "user_added",
+          subtaskId,
           message: {
-            id: payload.runtimeGeneratedUserMessage.id,
+            id: user.id,
             taskId: address.taskId,
+            subtaskId,
+            turnId: subtaskId,
             role: "user",
-            content: payload.runtimeGeneratedUserMessage.message,
+            content: user.message,
             status: "done",
-            source: payload.runtimeGeneratedUserMessage.source as MessageSource,
-            createdAt: new Date(
-              payload.runtimeGeneratedUserMessage.createdAt,
-            ).toISOString(),
+            source: user.source as MessageSource,
+            createdAt: new Date(user.createdAt).toISOString(),
           },
         });
+        // A late prompt can still fill a gap after the reply has settled.
+        if (payload.task?.executionState || isReplayedStart(subtaskId)) return;
       }
       if (payload.task?.executionState) {
         handlers.onMessageAction({
           type: "assistant_bound",
           taskId: payload.taskId,
           subtaskId: identity.subtaskId,
-          clientUserMessageId:
-            payload.clientUserMessageId ??
-            payload.runtimeGeneratedUserMessage?.id,
+          clientUserMessageId: payload.clientUserMessageId,
           shellType: payload.shellType,
         });
         return;
@@ -1092,8 +1129,7 @@ export function createRuntimeTaskStreamHandlers(
         payload.status === "started" &&
         payload.turnId &&
         state?.turnId === payload.turnId &&
-        !settledAssistantTurnIds.has(payload.turnId) &&
-        !unsettledAssistantTurnIds.has(payload.turnId)
+        !isReplayedStart(payload.turnId)
       ) {
         unsettledAssistantTurnIds.add(payload.turnId);
         startAssistantTurn(payload.turnId);

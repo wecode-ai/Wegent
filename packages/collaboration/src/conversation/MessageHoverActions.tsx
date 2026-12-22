@@ -1,16 +1,18 @@
 import { Button as ControlButton } from '../markdown/Button'
 import {
+  useContext,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
   type TransitionEvent as ReactTransitionEvent,
 } from 'react'
-import { Check, CircleAlert, Copy, Pencil } from 'lucide-react'
+import { Check, CircleAlert, Copy, CornerDownLeft, Pencil } from 'lucide-react'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import { Tooltip } from '../controls/Tooltip'
 import { useMarkdownServices } from '../markdown/MarkdownServices'
 import { useConversationTranslation } from './ConversationTranslation'
 import { useToolInteractionServices } from './ToolInteractionServices'
+import { MainComposerActionContext } from './mainComposerAction'
 
 function ForkTurnIcon() {
   return (
@@ -34,6 +36,8 @@ function ForkTurnIcon() {
 }
 
 const RECENT_MESSAGE_TIME_RANGE_MS = 7 * 24 * 60 * 60 * 1000
+const ACTION_CLASS =
+  'flex h-6 w-6 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-muted hover:text-text-secondary'
 function formatMessageTime(
   createdAt: string,
   t: ReturnType<typeof useConversationTranslation>['t']
@@ -72,6 +76,7 @@ function formatMessageTime(
 export function MessageHoverActions({
   message,
   copyContent = message.content,
+  forwardContent = copyContent,
   align,
   visible,
   onEdit,
@@ -79,6 +84,7 @@ export function MessageHoverActions({
 }: {
   message: WorkbenchMessage
   copyContent?: string
+  forwardContent?: string
   align: 'left' | 'right'
   visible: boolean
   onEdit?: () => void
@@ -87,6 +93,7 @@ export function MessageHoverActions({
   const { t } = useConversationTranslation()
   const { copyText } = useMarkdownServices()
   const { onOutputAction } = useToolInteractionServices()
+  const mainComposer = useContext(MainComposerActionContext)
   const [copyFeedback, setCopyFeedback] = useState<{
     status: 'idle' | 'copied' | 'failed'
     generation: number
@@ -168,7 +175,7 @@ export function MessageHoverActions({
           type="button"
           data-testid="copy-message-button"
           onClick={event => void handleCopy(event)}
-          className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-muted hover:text-text-secondary"
+          className={ACTION_CLASS}
           aria-label={copyLabel}
         >
           {copied ? (
@@ -189,6 +196,22 @@ export function MessageHoverActions({
     </span>
   )
 
+  const forwardAction =
+    mainComposer && /\S/.test(forwardContent) ? (
+      <Tooltip label={mainComposer.label} testId="forward-to-main-composer-label">
+        <ControlButton
+          variant="unstyled"
+          type="button"
+          data-testid="forward-to-main-composer-button"
+          onClick={() => mainComposer.append(forwardContent)}
+          className={ACTION_CLASS}
+          aria-label={mainComposer.label}
+        >
+          <CornerDownLeft className="h-3.5 w-3.5" aria-hidden="true" />
+        </ControlButton>
+      </Tooltip>
+    ) : null
+
   const editLabel = t(
     message.runtimeGuidance ? 'message_actions.revise_guidance' : 'message_actions.edit'
   )
@@ -205,7 +228,7 @@ export function MessageHoverActions({
             }
             onEdit()
           }}
-          className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-muted hover:text-text-secondary"
+          className={ACTION_CLASS}
           aria-label={message.runtimeGuidance ? editLabel : t('message_actions.edit_message')}
         >
           <Pencil data-testid="edit-message-icon" className="h-3.5 w-3.5" />
@@ -266,6 +289,7 @@ export function MessageHoverActions({
       {align === 'right' ? (
         <>
           {timeLabel}
+          {forwardAction}
           {copyAction}
           {editAction}
         </>
@@ -273,6 +297,7 @@ export function MessageHoverActions({
         <>
           {editAction}
           {copyAction}
+          {forwardAction}
           {forkAction}
           {timeLabel}
         </>

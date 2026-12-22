@@ -3048,6 +3048,71 @@ function StartSkillChatProbe() {
 }
 
 describe('WorkbenchProvider runtime tasks', () => {
+  test('projects the latest native start in reminders while lifecycle updates stay immediate', async () => {
+    let stream: ChatStreamHandlers
+    const services = createWorkbenchServices({
+      chatStream: {
+        subscribe: (handlers: ChatStreamHandlers) => {
+          stream = handlers
+          return vi.fn()
+        },
+      } as WorkbenchServices['chatStream'],
+    })
+    const address = { deviceId: 'device-1', taskId: 'runtime-restored' }
+    function ReminderReader() {
+      const row = useWorkbenchTaskReminders().items.find(
+        item => item.address.taskId === address.taskId
+      )
+      return (
+        <span data-testid="reminder-start">{row?.lifecycle?.task?.executionState?.startedAt}</span>
+      )
+    }
+    const { lifecycleStore, unmount } = renderWorkbenchWithLifecycleCoordinator(
+      <>
+        <BootstrapProbe />
+        <ReminderReader />
+      </>,
+      services
+    )
+    await waitFor(() => expect(screen.getByTestId('startup-ready')).toHaveTextContent('ready'))
+    const start = (revision: number) =>
+      stream.onRuntimeTurnUpdated?.({
+        ...address,
+        status: 'started',
+        turnId: 'turn',
+        task: {
+          ...address,
+          workspacePath: '/workspace/project-alpha',
+          title: 'Restored runtime',
+          runtime: 'codex',
+          running: true,
+          executionState: {
+            epoch: 'example',
+            revision: String(revision),
+            phase: 'running',
+            turnId: 'turn',
+            latestTurnId: 'turn',
+            startedAt: revision * 1000,
+            outcome: null,
+          },
+        },
+      })
+    act(() => lifecycleStore.sendAccepted(address))
+    for (const revision of [2, 4]) {
+      act(() => {
+        start(revision - 1)
+        start(revision)
+        start(revision - 1)
+      })
+      expect(lifecycleStore.getTask(address)?.task?.executionState?.revision).toBe(String(revision))
+      const row = screen.getByTestId('reminder-start')
+      expect(row).not.toHaveTextContent(String(revision * 1000))
+      await waitFor(() => expect(row).toHaveTextContent(String(revision * 1000)))
+    }
+    act(() => start(5))
+    unmount()
+  })
+
   test('publishes reminder items without invalidating workbench and sidebar consumers', async () => {
     const workbenchRender = vi.fn()
     const sidebarRender = vi.fn()
@@ -16795,13 +16860,21 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
     await waitFor(() => expect(streamHandlers.onChatStart).toBeDefined())
 
+    const summary = {
+      taskId: 'runtime-a',
+      subtaskId: '101',
+      shellType: 'Codex',
+      deviceId: 'device-1',
+      clientUserMessageId: 'summary',
+      runtimeGeneratedUserMessage: {
+        id: 'summary',
+        message: 'Apply the plan',
+        createdAt: 1000,
+        source: { source: 'wework_control' },
+      },
+    }
     act(() => {
-      streamHandlers.onChatStart?.({
-        taskId: 'runtime-a',
-        subtaskId: '101',
-        shellType: 'Codex',
-        deviceId: 'device-1',
-      })
+      streamHandlers.onChatStart?.(summary)
     })
     expect(screen.getByTestId('top-level-runtime-stream-lifecycle')).toHaveTextContent(
       'running:streaming'
@@ -16821,6 +16894,9 @@ describe('WorkbenchProvider runtime tasks', () => {
       )
     )
 
+    act(() => streamHandlers.onChatStart?.(summary))
+    expect(screen.getByTestId('top-level-runtime-stream-lifecycle')).toHaveTextContent('idle:idle')
+
     act(() => {
       streamHandlers.onChatStart?.({
         taskId: 'runtime-a',
@@ -16828,6 +16904,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         shellType: 'Codex',
         deviceId: 'device-1',
       })
+      streamHandlers.onChatStart?.(summary)
       streamHandlers.onChatDone?.({
         taskId: 'runtime-a',
         subtaskId: '101',

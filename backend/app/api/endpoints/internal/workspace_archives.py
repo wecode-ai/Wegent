@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import get_db
 from app.models.task import TaskResource
 from app.schemas.kind import ArchiveInfo
+from app.services.auth.internal_service_token import verify_internal_service_token
 from app.services.workspace_archive import archive_service
 from app.services.workspace_archive.archive_service import ArchiveOutcome
 from app.services.workspace_archive.storage import archive_storage_service
@@ -144,7 +145,11 @@ async def archive_sandbox_workspace(
     return SandboxArchiveResponse(task_id=task_id, archive=archive_info)
 
 
-@router.get("/{task_id}/download-url", response_model=ArchiveDownloadUrlResponse)
+@router.get(
+    "/{task_id}/download-url",
+    response_model=ArchiveDownloadUrlResponse,
+    dependencies=[Depends(verify_internal_service_token)],
+)
 async def get_workspace_archive_download_url(
     task_id: int,
     storage_key: str | None = None,

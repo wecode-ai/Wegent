@@ -59,7 +59,7 @@ use wegent_task_store::task_store::ProjectTaskSummary;
 use crate::ProjectsState;
 use crate::http_compat::FastApiError;
 
-use wegent_backend_persistence::mysql_query::MysqlQuery;
+use brz_mysql::MysqlExecutor;
 
 /// `_extract_project_device_id`'s project read
 /// (`app/services/chat/task_device_resolution.py:195`): the owner's active
@@ -67,7 +67,7 @@ use wegent_backend_persistence::mysql_query::MysqlQuery;
 ///
 /// Runs on the caller's session handle because `chat:send` resolves the task
 /// device target inside its pinned transaction.
-pub async fn project_config_on<Q: MysqlQuery>(
+pub async fn project_config_on<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     project_id: i64,

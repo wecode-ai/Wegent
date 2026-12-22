@@ -211,7 +211,7 @@ pub(super) struct LocalIntentRequest<'a> {
 }
 
 impl LocalIntentRequest<'_> {
-    pub(super) async fn lookup<Q: MysqlQuery>(
+    pub(super) async fn lookup<Q: MysqlExecutor>(
         &self,
         query: &mut Q,
         lease: Option<&dyn wegent_plugin_store::LeaseCheck>,

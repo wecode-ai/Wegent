@@ -14,14 +14,13 @@ import { QuestionDiscussionScope } from '@/features/notifications/QuestionDiscus
 import { WorkbenchCloudDeviceRestarts } from '@/features/cloud-devices/WorkbenchCloudDeviceRestarts'
 import {
   RuntimeTaskLifecycleProvider,
-  useRuntimeTaskLifecycleStoreSnapshot,
+  useRuntimeTaskLifecycleReadStore,
   type RuntimeTaskLifecycleStore,
-  type RuntimeTaskLifecycleStoreSnapshot,
 } from './runtimeTaskLifecycle'
 import { WorkbenchContext, WorkbenchPaneContext } from './useWorkbench'
 import type { WorkbenchContextValue, WorkbenchPaneContextValue } from './workbenchContextTypes'
 import type { WorkbenchSessionOperations } from './workbenchSessionOperations'
-import { memo, useDeferredValue, useMemo, type ReactNode } from 'react'
+import { memo, useCallback, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 
 interface WorkbenchReminderProps {
   runtimeWork: WorkbenchContextValue['state']['runtimeWork']
@@ -31,21 +30,44 @@ interface WorkbenchReminderProps {
   children: ReactNode
 }
 
-function WorkbenchReminderProvider(props: WorkbenchReminderProps) {
-  const lifecycleSnapshot = useDeferredValue(useRuntimeTaskLifecycleStoreSnapshot())
-  return <WorkbenchReminderProjection {...props} lifecycleSnapshot={lifecycleSnapshot} />
+// Defer the projection notification itself. Deferring the value still forces
+// a synchronous React commit with the old snapshot on each native update.
+// Completion events and pending interactions keep their live subscriptions.
+function useReminderSnapshot() {
+  const store = useRuntimeTaskLifecycleReadStore()
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      const { port1, port2 } = new MessageChannel()
+      let pending = false
+      port1.onmessage = () => {
+        pending = false
+        notify()
+      }
+      const stop = store.subscribe(() => {
+        if (pending) return
+        pending = true
+        port2.postMessage(null)
+      })
+      return () => {
+        stop()
+        port1.onmessage = null
+        port1.close()
+        port2.close()
+      }
+    },
+    [store]
+  )
+  return useSyncExternalStore(subscribe, store.getSnapshot, store.getSnapshot)
 }
 
-// The urgent pass of a deferred lifecycle update still has the old snapshot.
-// Keep the reminder hooks and context tree out of that pass.
-const WorkbenchReminderProjection = memo(function WorkbenchReminderProjection({
+const WorkbenchReminderProvider = memo(function WorkbenchReminderProvider({
   runtimeWork,
   lifecycleStore,
-  lifecycleSnapshot,
   services,
   publish,
   children,
-}: WorkbenchReminderProps & { lifecycleSnapshot: RuntimeTaskLifecycleStoreSnapshot }) {
+}: WorkbenchReminderProps) {
+  const lifecycleSnapshot = useReminderSnapshot()
   const runtimeTaskReminders = useRuntimeTaskReminders({
     runtimeWork,
     lifecycleStore,

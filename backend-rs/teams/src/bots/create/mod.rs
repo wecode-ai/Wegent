@@ -13,9 +13,9 @@ use super::{
 use crate::{
     TeamsState,
     auth::SessionUser,
-    create::{NewKind, created, exists, insert},
+    create::{NewKind, created, exists, flush},
     http_compat::FastApiError,
-    teams::{team_detail::get_shell_by_name, teams_repository::KindRow},
+    teams::team_detail::get_shell_by_name,
 };
 use brz_http_server::{Response, StatusCode};
 use serde::Deserialize;
@@ -348,23 +348,29 @@ async fn create_bot(
         name: &body.name,
         document: document("Bot", &body.name, scope, bot_spec),
     };
-    let (ghost_id, model_id, bot_id) = if custom {
+    let mut rows = vec![ghost];
+    if custom {
         let model = NewKind {
             kind: "Model",
             name: &model_name,
             document: document("Model", &model_name, scope, body.custom_model()?),
         };
-        let [g, m, b] = insert(state, owner, scope, [ghost, model, bot]).await?;
-        (g, Some(m), b)
-    } else {
-        let [g, b] = insert(state, owner, scope, [ghost, bot]).await?;
-        (g, None, b)
-    };
-    let bot = refresh_bot_row(state, bot_id).await?;
-    let model = if routed {
-        None
-    } else if model_id.is_some() {
-        component(state, model_id).await?
+        rows.push(model);
+    }
+    rows.push(bot);
+    let (bot, ghost, model) = state
+        .mysql
+        .with_transaction(async |tx| {
+            let ids = flush(state, tx, owner, scope, &rows).await?;
+            let bot = refresh_bot_row(&mut *tx, ids[ids.len() - 1]).await?;
+            let ghost = component(&mut *tx, Some(ids[0])).await?;
+            let model = component(tx, custom.then_some(ids[1])).await?;
+            Ok((bot, ghost, model))
+        })
+        .await
+        .map_err(db)?;
+    let model = if routed || custom {
+        model
     } else {
         resolve_model(state, owner, owner, &model_name, &model_scope, None).await?
     };
@@ -375,14 +381,6 @@ async fn create_bot(
             .await?
             .map(|s| s.component())
     };
-    let ghost: Option<KindRow> = state
-        .mysql
-        .fetch_optional(
-            format!("SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.id = {ghost_id}"),
-            (),
-        )
-        .await
-        .map_err(db)?;
     let mut item = bot_item(&bot, ghost.as_ref(), shell.as_ref(), model.as_ref());
     item.agent_config =
         brz_json::to_raw_value(&body.agent_config).map_err(|_| FastApiError::internal())?;

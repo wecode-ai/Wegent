@@ -16,6 +16,7 @@ import { MarkdownServicesProvider, browserMarkdownServices } from '../markdown/M
 import { ToolInteractionServicesProvider } from './ToolInteractionServices'
 import { AssistantMessage } from './AssistantMessage'
 import { MessageList } from './MessageList'
+import { MainComposerActionContext } from './mainComposerAction'
 
 let container: HTMLDivElement
 let root: Root
@@ -293,7 +294,7 @@ it('opens the correction editor and enables submission for attachment-only guida
   expect(onSubmitEdit).toHaveBeenCalledExactlyOnceWith('')
 })
 
-it('attributes successful Markdown copies only to assistant output', async () => {
+function stubCodeBlockResizeObserver() {
   vi.stubGlobal(
     'ResizeObserver',
     class {
@@ -302,6 +303,10 @@ it('attributes successful Markdown copies only to assistant output', async () =>
       disconnect() {}
     }
   )
+}
+
+it('attributes successful Markdown copies only to assistant output', async () => {
+  stubCodeBlockResizeObserver()
   const content = [
     '```ts',
     'const x = 1',
@@ -340,6 +345,36 @@ it('attributes successful Markdown copies only to assistant output', async () =>
     ['copy', 'code_block'],
     ['copy', 'table'],
   ])
+})
+
+it('forwards selected code to the main draft with its original indentation', () => {
+  stubCodeBlockResizeObserver()
+  const append = vi.fn()
+  const code = '    if ok:\n      run()'
+  const content = ['```text', code, '```'].join('\n')
+  render(
+    <MainComposerActionContext.Provider value={{ label: 'Add to draft', append }}>
+      <MessageList userMessageServices={{ images }} messages={[{ ...message(), content }]} />
+    </MainComposerActionContext.Provider>
+  )
+  const selection = document.getSelection()!
+  const range = document.createRange()
+  range.selectNodeContents(container.querySelector('pre code')!)
+  range.getBoundingClientRect = () => new DOMRect(100, 100, 50, 20)
+  selection.removeAllRanges()
+  selection.addRange(range)
+  try {
+    act(() => document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift' })))
+    const button = document.querySelector<HTMLButtonElement>(
+      '[data-testid="add-selection-to-conversation-button"]'
+    )
+    expect(selection.toString()).toBe(code)
+    expect(button).not.toBeNull()
+    act(() => button!.click())
+    expect(append).toHaveBeenCalledWith(code)
+  } finally {
+    selection.removeAllRanges()
+  }
 })
 
 it('reopens the original message editor after a failed Claude edit without sending', () => {

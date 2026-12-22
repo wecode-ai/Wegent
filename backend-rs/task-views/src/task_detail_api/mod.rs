@@ -24,3 +24,4 @@ mod models;
 mod team_access_policy;
 
 pub(crate) use models::SubtaskBotResponse;
+pub use models::SubtaskMessage;

@@ -7,8 +7,8 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use brz_mysql::FromMysqlRow;
+use brz_mysql::MysqlExecutor;
 use std::collections::BTreeSet;
-use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 pub fn original_session(execution: &Execution) -> bool {
     !execution.runtime_device_id.is_empty()
@@ -16,7 +16,7 @@ pub fn original_session(execution: &Execution) -> bool {
 }
 
 pub async fn session_matches_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     execution: &Execution,
     device_id: i64,
 ) -> Result<bool> {
@@ -32,7 +32,11 @@ pub async fn session_matches_on(
     Ok(source.is_some_and(|device| device.id == device_id))
 }
 
-pub async fn available_on(query: &mut impl MysqlQuery, issue: &str, exclude: i64) -> Result<bool> {
+pub async fn available_on(
+    query: &mut impl MysqlExecutor,
+    issue: &str,
+    exclude: i64,
+) -> Result<bool> {
     let rows: Vec<Execution> = query.fetch_all(
         format!("SELECT {COLUMNS} FROM loop_item_executions WHERE loop_item_id=? AND id<>? AND status IN ('queued','pending_approval','claimed','running','cancel_requested') FOR UPDATE"),
         (issue, exclude),
@@ -41,7 +45,7 @@ pub async fn available_on(query: &mut impl MysqlQuery, issue: &str, exclude: i64
 }
 
 pub async fn revalidate_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     issue: &Node,
     selection: &serde_json::Value,
     exclude: i64,
@@ -72,7 +76,7 @@ pub async fn revalidate_on(
 }
 
 pub async fn permits_on(
-    query: &mut impl MysqlQuery,
+    query: &mut impl MysqlExecutor,
     execution: &Execution,
     bound: &str,
 ) -> Result<bool> {
@@ -92,7 +96,10 @@ pub async fn permits_on(
     available_on(query, &execution.loop_item_id, execution.id).await
 }
 
-pub async fn issue_binding_on(query: &mut impl MysqlQuery, issue: &Node) -> Result<Option<String>> {
+pub async fn issue_binding_on(
+    query: &mut impl MysqlExecutor,
+    issue: &Node,
+) -> Result<Option<String>> {
     let metadata = &issue.metadata.0;
     if authority::truthy(&metadata["runner_binding_conflict"]) {
         bail!(

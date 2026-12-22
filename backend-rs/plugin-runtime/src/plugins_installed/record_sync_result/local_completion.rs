@@ -5,7 +5,7 @@ use crate::plugins_installed::plugin_sync_protocol::{
 };
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::plugins_installed) async fn record_local_completion<Q: MysqlQuery>(
+pub(in crate::plugins_installed) async fn record_local_completion<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     installed: &InstalledKindRow,

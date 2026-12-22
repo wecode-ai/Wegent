@@ -1,6 +1,7 @@
 import {
   CONVERSATION_SCROLL_WRITE_SOURCE,
   recordConversationScrollWrite,
+  type ConversationScrollWriteSource,
 } from './conversationScrollWrite'
 
 export function isConversationScrollInput(event: Event): boolean {
@@ -30,18 +31,7 @@ export function setDistanceFromBottom(
 ): void {
   const distance = Math.max(0, distanceFromBottomPx)
   const top = Math.max(0, element.scrollHeight - element.clientHeight - distance)
-  recordConversationScrollWrite(
-    element,
-    CONVERSATION_SCROLL_WRITE_SOURCE.distanceFromBottom,
-    top,
-    () => {
-      if (typeof element.scrollTo === 'function') {
-        element.scrollTo({ top, behavior })
-      } else {
-        element.scrollTop = top
-      }
-    }
-  )
+  writePosition(element, top, behavior, CONVERSATION_SCROLL_WRITE_SOURCE.distanceFromBottom)
 }
 
 export function getScrollViewportBounds(element: HTMLElement): {
@@ -67,10 +57,26 @@ export function scrollToContentPosition(
   positionPx: number,
   behavior: ScrollBehavior
 ): void {
-  const top = positionPx
+  writePosition(element, positionPx, behavior, CONVERSATION_SCROLL_WRITE_SOURCE.contentPosition)
+}
+
+export function scrollToControllerBottom(
+  element: HTMLElement,
+  top: number,
+  behavior: ScrollBehavior
+): void {
+  writePosition(element, top, behavior, CONVERSATION_SCROLL_WRITE_SOURCE.controllerBottom)
+}
+
+function writePosition(
+  element: HTMLElement,
+  top: number,
+  behavior: ScrollBehavior,
+  source: ConversationScrollWriteSource
+): void {
   recordConversationScrollWrite(
     element,
-    CONVERSATION_SCROLL_WRITE_SOURCE.contentPosition,
+    source,
     top,
     () => {
       if (typeof element.scrollTo === 'function') {
@@ -78,7 +84,8 @@ export function scrollToContentPosition(
       } else {
         element.scrollTop = top
       }
-    }
+    },
+    behavior
   )
 }
 

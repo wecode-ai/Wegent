@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Bot edits, component validation and ORM-style post-commit refresh.
+//! Bot edits, component validation and transactional readback.
 mod policies;
 use super::{
     base_ghost::base_ghost,
@@ -428,16 +428,18 @@ async fn apply_update(
     } else {
         update.agent_config
     };
-    persist(state, writes, obsolete).await?;
-    refreshed_bot(
-        state,
-        bot.id,
-        ghost.map(|row| row.id),
-        shell.map(|row| row.id),
-        model,
-        override_config,
-    )
-    .await
+    let ids = BotIds {
+        bot: bot.id,
+        ghost: ghost.as_ref().map(|r| r.id),
+        shell: shell.as_ref().map(|r| r.id),
+        model: model.as_ref().map(|r| r.kinds_id),
+    };
+    let mut item = persist(state, writes, obsolete, ids).await?;
+    if let Some(config) = override_config {
+        item.agent_config =
+            brz_json::to_raw_value(&config).map_err(|_| FastApiError::unhandled())?;
+    }
+    Ok(item)
 }
 
 fn custom_document(mut value: Value, mut fields: serde_json::Map<String, Value>) -> String {
@@ -520,11 +522,19 @@ fn dedicated_custom_model(
     custom && owner != 0 && owner == bot_owner && old != selected && old == format!("{bot}-model")
 }
 
+struct BotIds {
+    bot: i64,
+    ghost: Option<i64>,
+    shell: Option<i64>,
+    model: Option<i64>,
+}
+
 async fn persist(
     state: &TeamsState,
     mut writes: Vec<Change<'_>>,
     obsolete: Option<KindRow>,
-) -> Result<(), FastApiError> {
+    ids: BotIds,
+) -> Result<BotItem, FastApiError> {
     writes.sort_by_key(|w| w.id);
     state
         .mysql
@@ -554,18 +564,19 @@ async fn persist(
                     tracing::warn!(%error,"Model cache invalidation failed");
                 }
             }
-            Ok(())
-        })
-        .await
-        .map_err(db)?;
-    Ok(())
+            let bot=refresh_bot_row(&mut *tx,ids.bot).await?;
+            let ghost=component(&mut *tx,ids.ghost).await?;
+            let shell=component(&mut *tx,ids.shell).await?;
+            let model=component(tx,ids.model).await?;
+            Ok(bot_item(&bot,ghost.as_ref(),shell.as_ref(),model.as_ref()))
+        }).await.map_err(db)
 }
 
 pub(super) async fn refresh_bot_row(
-    state: &TeamsState,
+    mysql: impl brz_mysql::MysqlExecutor,
     bot_id: i64,
-) -> Result<BotRow, FastApiError> {
-    let refreshed = refresh(state, bot_id).await?;
+) -> brz_mysql::MysqlResult<BotRow> {
+    let refreshed = refresh(mysql, bot_id).await?;
     Ok(BotRow {
         id: refreshed.id,
         user_id: refreshed.user_id,
@@ -576,36 +587,6 @@ pub(super) async fn refresh_bot_row(
         created_at: refreshed.created_at,
         updated_at: refreshed.updated_at,
     })
-}
-
-async fn refreshed_bot(
-    state: &TeamsState,
-    bot_id: i64,
-    ghost_id: Option<i64>,
-    shell_id: Option<i64>,
-    model: Option<KindRow>,
-    config: Option<Value>,
-) -> Result<BotItem, FastApiError> {
-    let bot = refresh_bot_row(state, bot_id).await?;
-    let ghost = component(state, ghost_id).await?;
-    let shell = component(state, shell_id).await?;
-    let model = if let Some(model) = model {
-        let sql = format!(
-            "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.id = {}",
-            model.kinds_id
-        );
-        // Python accesses model.id on the expired ORM instance before db.refresh(model).
-        let expired: Option<KindRow> = state.mysql.fetch_optional(sql, ()).await.map_err(db)?;
-        component(state, expired.map(|r| r.kinds_id)).await?
-    } else {
-        None
-    };
-    let mut item = bot_item(&bot, ghost.as_ref(), shell.as_ref(), model.as_ref());
-    if let Some(config) = config {
-        item.agent_config =
-            brz_json::to_raw_value(&config).map_err(|_| FastApiError::unhandled())?
-    }
-    Ok(item)
 }
 
 struct Change<'a> {
@@ -838,24 +819,22 @@ struct Refreshed {
     created_at: chrono::NaiveDateTime,
     updated_at: chrono::NaiveDateTime,
 }
-async fn refresh(state: &TeamsState, id: i64) -> Result<Refreshed, FastApiError> {
+async fn refresh(
+    mut mysql: impl brz_mysql::MysqlExecutor,
+    id: i64,
+) -> brz_mysql::MysqlResult<Refreshed> {
     let sql = format!(
         "SELECT kinds.id, kinds.user_id, kinds.kind, kinds.name, kinds.namespace, \
          kinds.json, kinds.is_active, kinds.created_at, kinds.updated_at FROM kinds WHERE kinds.id = {id}"
     );
-    state
-        .mysql
-        .fetch_optional(sql, ())
-        .await
-        .map_err(db)?
-        .ok_or_else(FastApiError::unhandled)
+    mysql.fetch_one(sql, ()).await
 }
 pub(super) async fn component(
-    state: &TeamsState,
+    mysql: impl brz_mysql::MysqlExecutor,
     id: Option<i64>,
-) -> Result<Option<KindRow>, FastApiError> {
+) -> brz_mysql::MysqlResult<Option<KindRow>> {
     let Some(id) = id else { return Ok(None) };
-    let row = refresh(state, id).await?;
+    let row = refresh(mysql, id).await?;
     Ok(Some(KindRow {
         kinds_id: row.id,
         kinds_user_id: row.user_id,

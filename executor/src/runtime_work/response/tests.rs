@@ -183,6 +183,36 @@ fn shell_execution_snapshot_keeps_the_native_binding_and_execution_context() {
 }
 
 #[test]
+fn codex_continuation_uses_native_history_only_for_a_bound_local_thread() {
+    let mut task =
+        RuntimeTaskLink::new_pending("task".into(), "/tmp/project".into(), "Task".into());
+    let context = json!({
+        "executionRequest": {"runtime_permission_profile":"read-only"},
+        "modelSelection": {"modelName":"selected"},
+        "origin": {"type":"project_chat"},
+    });
+    task.runtime_handle = context.clone();
+    task.runtime_handle["turnIdsBySubtask"] = json!({"request":"turn"});
+    task.runtime_handle["completedTranscriptMessages"] = json!([{"content":"previous turn"}]);
+    let history = task.runtime_handle.clone();
+    assert_eq!(task.continuation_snapshot().runtime_handle, history);
+
+    task.thread_id = Some("native".into());
+    let native = task.continuation_snapshot();
+    assert_eq!(native.thread_id, task.thread_id);
+    assert_eq!(native.runtime_handle, context);
+    assert_eq!(task.runtime_handle, history);
+
+    task.execution_backend = Some(ExecutionBackend {
+        task_id: Some("platform".into()),
+        url: "https://example.invalid".into(),
+        owner: 1,
+        device: "device".into(),
+    });
+    assert_eq!(task.continuation_snapshot().runtime_handle, history);
+}
+
+#[test]
 fn runtime_task_link_does_not_persist_running_state() {
     let link = RuntimeTaskLink::new_pending(
         "task-1".to_owned(),

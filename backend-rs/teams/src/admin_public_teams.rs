@@ -336,10 +336,10 @@ async fn public_teams(
 }
 
 pub(super) async fn refresh(
-    state: &TeamsState,
+    mysql: impl brz_mysql::MysqlExecutor,
     id: i64,
 ) -> Result<serde_json::Value, FastApiError> {
-    let raw = crate::admin_public_kinds::refresh_row(state, id).await?;
+    let raw = crate::admin_public_kinds::refresh_row(mysql, id).await?;
     let row = PublicTeamRow {
         id: raw
             .get_required("id")
