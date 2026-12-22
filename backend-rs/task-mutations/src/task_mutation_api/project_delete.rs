@@ -123,8 +123,9 @@ fn claim_update(
 struct Lease {
     token: String,
     original: i8,
-    refs: Vec<SubtaskExecutorRow>,
-    all_subtasks_finished: bool,
+    executors: Vec<(String, String)>,
+    devices: Vec<String>,
+    had_completed_chat: bool,
     target: device::Target,
 }
 
@@ -133,6 +134,15 @@ fn project_lock_query(project: i64, owner: i64, origin: &str) -> MysqlResult<Str
         PROJECT_LOCK,
         &[Int(project), Int(owner), Str(origin.to_owned())],
     )
+}
+
+fn inprocess_stage_has_finished(
+    task_finished: bool,
+    task_status: Option<&str>,
+    all_subtasks_finished: bool,
+) -> bool {
+    // A pipeline at its confirmation boundary has no running Chat stage.
+    all_subtasks_finished && (task_finished || task_status == Some("PENDING_CONFIRMATION"))
 }
 
 async fn claim(
@@ -176,16 +186,6 @@ async fn claim(
                 skipped = Outcome::Busy;
                 return Err(MysqlError::RowNotFound);
             }
-            let original = task.state;
-            task.state = DELETING;
-            task.payload
-                .as_object_mut()
-                .ok_or_else(|| input_error("invalid task payload"))?
-                .insert(
-                    CLAIM.to_owned(),
-                    json!({"token":token,"expires_at":now+600.0}),
-                );
-            let updated = Local::now();
             let target = device::Target::from_payload(&task.payload);
             let runtime = project_deletion_executor_refs(tx, tables, id, owner).await?;
             let refs = runtime
@@ -197,13 +197,40 @@ async fn claim(
                     executor_deleted_at: 0,
                 })
                 .collect();
+            let (executors, devices) = collect_cleanup_targets(refs);
+            let (executors, had_completed_chat) = match filter_inprocess_chat(
+                executors,
+                inprocess_stage_has_finished(
+                    target.is_finished(),
+                    task.payload["status"]["status"].as_str(),
+                    runtime.all_subtasks_finished,
+                ),
+            ) {
+                Ok(targets) => targets,
+                Err(outcome) => {
+                    // Keep the task visible to the active Chat completion callback.
+                    skipped = outcome;
+                    return Err(MysqlError::RowNotFound);
+                }
+            };
+            let original = task.state;
+            task.state = DELETING;
+            task.payload
+                .as_object_mut()
+                .ok_or_else(|| input_error("invalid task payload"))?
+                .insert(
+                    CLAIM.to_owned(),
+                    json!({"token":token,"expires_at":now+600.0}),
+                );
+            let updated = Local::now();
             let sql = claim_update(&tables.tasks, id, &task, original, updated)?;
             tx.execute(sql, ()).await?;
             Ok(Lease {
                 token,
                 original,
-                refs,
-                all_subtasks_finished: runtime.all_subtasks_finished,
+                executors,
+                devices,
+                had_completed_chat,
                 target,
             })
         })
@@ -223,14 +250,9 @@ async fn cleanup(
     lease: &mut Lease,
     routes: &mut device::Routes,
 ) -> Outcome {
-    let (executors, devices) = collect_cleanup_targets(std::mem::take(&mut lease.refs));
-    let (executors, had_completed_chat) = match filter_inprocess_chat(
-        executors,
-        lease.target.is_finished() && lease.all_subtasks_finished,
-    ) {
-        Ok(targets) => targets,
-        Err(outcome) => return outcome,
-    };
+    let executors = std::mem::take(&mut lease.executors);
+    let devices = std::mem::take(&mut lease.devices);
+    let had_completed_chat = lease.had_completed_chat;
     if !devices.is_empty() || lease.target.has_live_device() {
         match tokio::time::timeout(
             Duration::from_secs(5),
@@ -299,10 +321,14 @@ async fn cleanup_runtime(
                     Err(_) => return Outcome::Unavailable,
                 }
             }
-            return if ok {
-                Outcome::Deleted
-            } else {
+            return if !ok {
                 Outcome::Failed
+            } else if had_completed_chat {
+                // A sandbox lookup can return 404 when its metadata is
+                // unavailable. Confirm task-scoped cleanup before soft deletion.
+                cleanup_by_task_id(manager, id).await
+            } else {
+                Outcome::Deleted
             };
         }
         Ok(SandboxLookup::NotFound) => {}
@@ -415,12 +441,54 @@ pub(super) async fn batch(
 mod tests {
     use super::super::models::TaskBulkDeleteRequest;
     use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    async fn runtime_request(listener: &TcpListener, status: u16, body: &str) -> (String, Vec<u8>) {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut header = String::new();
+        stream.read_line(&mut header).await.unwrap();
+        let request_line = header.trim_end().to_owned();
+        let mut length = 0;
+        loop {
+            header.clear();
+            assert_ne!(stream.read_line(&mut header).await.unwrap(), 0);
+            if header == "\r\n" {
+                break;
+            }
+            if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        let mut request_body = vec![0; length];
+        stream.read_exact(&mut request_body).await.unwrap();
+        let response = format!(
+            "HTTP/1.1 {status} status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len(),
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+        (request_line, request_body)
+    }
+
+    #[test]
+    fn pipeline_confirmation_does_not_keep_a_finished_chat_stage_running() {
+        assert!(inprocess_stage_has_finished(
+            false,
+            Some("PENDING_CONFIRMATION"),
+            true
+        ));
+        assert!(!inprocess_stage_has_finished(
+            false,
+            Some("PENDING_CONFIRMATION"),
+            false
+        ));
+        assert!(!inprocess_stage_has_finished(false, Some("PENDING"), true));
+        assert!(!inprocess_stage_has_finished(false, Some("RUNNING"), true));
+    }
 
     #[tokio::test]
     async fn completed_inprocess_chat_only_uses_confirmed_cleanup_by_task_id() {
-        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-        use tokio::net::TcpListener;
-
         for (body, expected) in [
             (
                 r#"{"reason":"sandbox_metadata_cleared","redis_cleared":true}"#,
@@ -441,34 +509,7 @@ mod tests {
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
-            let server = tokio::spawn(async move {
-                let (stream, _) = listener.accept().await.unwrap();
-                let mut stream = BufReader::new(stream);
-                let mut header = String::new();
-                stream.read_line(&mut header).await.unwrap();
-                let request_line = header.trim_end().to_owned();
-                let mut length = 0;
-                loop {
-                    header.clear();
-                    let read = stream.read_line(&mut header).await.unwrap();
-                    assert_ne!(read, 0);
-                    if header == "\r\n" {
-                        break;
-                    }
-                    if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:")
-                    {
-                        length = value.trim().parse().unwrap();
-                    }
-                }
-                let mut request_body = vec![0; length];
-                stream.read_exact(&mut request_body).await.unwrap();
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len(),
-                );
-                stream.write_all(response.as_bytes()).await.unwrap();
-                (request_line, request_body)
-            });
+            let server = tokio::spawn(async move { runtime_request(&listener, 200, body).await });
             let manager = ExecutorManager::new(format!("http://{address}")).unwrap();
             let (executors, had_completed_chat) =
                 filter_inprocess_chat(vec![("standalone".into(), "inprocess-chat".into())], true)
@@ -494,6 +535,50 @@ mod tests {
             );
             assert_eq!(outcome, expected);
         }
+    }
+
+    #[tokio::test]
+    async fn mixed_chat_cleanup_requires_sandbox_confirmation_after_removing_real_executor() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (request, _) = runtime_request(&listener, 404, "{}").await;
+            assert_eq!(request, "GET /executor-manager/sandboxes/42 HTTP/1.1");
+            let (request, body) =
+                runtime_request(&listener, 200, r#"{"status":"not_found"}"#).await;
+            assert_eq!(request, "POST /executor-manager/executor/delete HTTP/1.1");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"executor_name":"job-42","executor_namespace":"worker"})
+            );
+            let (request, _) = runtime_request(
+                &listener,
+                200,
+                r#"{"reason":"sandbox_lookup_failed","redis_cleared":false}"#,
+            )
+            .await;
+            assert_eq!(
+                request,
+                "POST /executor-manager/sandboxes/cleanup-by-task HTTP/1.1"
+            );
+        });
+        let manager = ExecutorManager::new(format!("http://{address}")).unwrap();
+        let (executors, had_completed_chat) = filter_inprocess_chat(
+            vec![
+                ("standalone".into(), "inprocess-chat".into()),
+                ("worker".into(), "job-42".into()),
+            ],
+            true,
+        )
+        .unwrap();
+        let outcome = tokio::time::timeout(Duration::from_secs(3), async {
+            let outcome = cleanup_runtime(&manager, 42, executors, had_completed_chat).await;
+            server.await.unwrap();
+            outcome
+        })
+        .await
+        .expect("mixed runtime cleanup did not reach all three requests");
+        assert_eq!(outcome, Outcome::Unavailable);
     }
 
     #[test]

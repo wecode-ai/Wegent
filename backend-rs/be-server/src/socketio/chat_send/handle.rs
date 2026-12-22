@@ -189,7 +189,10 @@ pub(super) async fn persist_turn(
                     FastApiError::internal()
                 })?;
                 let Some(task_json) = row.as_ref()
-                    .filter(|row| task_column::<i64>(row, "user_id") == Some(user_id))
+                    .filter(|row| {
+                        task_column::<i64>(row, "user_id") == Some(user_id)
+                            && task_column::<i64>(row, "is_active") != Some(4)
+                    })
                     .and_then(|row| task_column::<Json<Value>>(row, "json"))
                 else {
                     return Ok(Completion::Rollback(Err(error_ack("Task not found"))));
