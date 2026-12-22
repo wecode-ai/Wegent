@@ -9,6 +9,7 @@ Knowledge base and document service using kinds table.
 import asyncio
 import logging
 from dataclasses import dataclass, field
+from functools import cache
 from time import perf_counter
 from typing import Any, Optional
 
@@ -60,7 +61,7 @@ from app.schemas.knowledge import (
     TeamKnowledgeGroup,
     TransferDocumentsResponse,
 )
-from app.schemas.namespace import GroupLevel
+from app.schemas.namespace import GroupLevel, GroupRole
 from app.services.group_permission import (
     get_effective_role_in_group,
     get_effective_roles_in_groups,
@@ -3116,25 +3117,44 @@ class KnowledgeService:
 
     @staticmethod
     def _build_groups_section(
-        grouped_namespace_names: list[str],
         groups_map: dict[str, list[Kind]],
-        group_kbs: list[Kind],
-        shared_into_group_kbs: list[Kind],
-        entity_member_group_map: dict[int, list[str]],
         entity_member_role_map: dict[int, list[str]],
         entity_member_inviter_map: dict[int, set[int]],
         shared_kb_roles: dict[int, str],
-        group_roles: dict[str, str],
+        group_roles: dict[str, GroupRole],
         namespace_display_names: dict[str, str],
         owner_user_map: dict[int, str],
         inviter_user_map: dict[int, str],
         document_counts: dict[int, int],
     ) -> list[AllGroupedTeamGroup]:
         """Build groups section from native and shared-into-group KBs."""
+
+        @cache
+        def share_details(kb_id: int) -> tuple[str | None, KnowledgeShareSource | None]:
+            # A library may be shared to many groups in this response.
+            role = KnowledgeService._merge_roles(
+                *entity_member_role_map.get(kb_id, []), shared_kb_roles.get(kb_id)
+            )
+            # Use a stable representative when several people shared the library.
+            inviter_id = min(
+                (
+                    uid
+                    for uid in entity_member_inviter_map.get(kb_id, ())
+                    if inviter_user_map.get(uid)
+                ),
+                default=None,
+            )
+            if inviter_id is None:
+                return role, None
+            return role, KnowledgeShareSource(
+                source_type="user",
+                user_id=inviter_id,
+                name=inviter_user_map[inviter_id],
+            )
+
         groups = []
-        for ns_name in grouped_namespace_names:
+        for ns_name, kbs in groups_map.items():
             display_name = namespace_display_names.get(ns_name, ns_name)
-            kbs = groups_map.get(ns_name, [])
             user_group_role = group_roles.get(ns_name)
 
             kb_responses = []
@@ -3144,30 +3164,8 @@ class KnowledgeService:
                     continue
                 seen_kb_ids.add(kb.id)
 
-                is_shared_into_group = (
-                    kb.id in entity_member_group_map
-                    and ns_name in entity_member_group_map.get(kb.id, [])
-                    and kb.namespace != ns_name
-                )
-                if is_shared_into_group:
-                    shared_roles = entity_member_role_map.get(kb.id, [])
-                    merged_shared_role = (
-                        KnowledgeService._merge_roles(*shared_roles)
-                        if shared_roles
-                        else None
-                    )
-                    direct_role = shared_kb_roles.get(kb.id)
-                    merged_role = KnowledgeService._merge_roles(
-                        merged_shared_role, direct_role
-                    )
-                    shared_from_name = None
-                    shared_from_id = None
-                    for inviter_id in entity_member_inviter_map.get(kb.id, set()):
-                        name = inviter_user_map.get(inviter_id)
-                        if name:
-                            shared_from_name = name
-                            shared_from_id = inviter_id
-                            break
+                if kb.namespace != ns_name:
+                    merged_role, source = share_details(kb.id)
                     kb_responses.append(
                         KnowledgeService._kb_to_response(
                             kb,
@@ -3177,19 +3175,9 @@ class KnowledgeService:
                             document_counts,
                             owner_user_map,
                             merged_role,
-                            shared_from=shared_from_name,
+                            shared_from=source.name if source else None,
                             shared_via="namespace",
-                            shared_from_sources=(
-                                [
-                                    KnowledgeShareSource(
-                                        source_type="user",
-                                        user_id=shared_from_id,
-                                        name=shared_from_name,
-                                    )
-                                ]
-                                if shared_from_id and shared_from_name
-                                else []
-                            ),
+                            shared_from_sources=[source] if source else [],
                         )
                     )
                 else:
@@ -3320,59 +3308,31 @@ class KnowledgeService:
         from app.services.group_member_helper import iter_user_groups_with_roles
 
         memberships = iter_user_groups_with_roles(db, user_id, deduplicate=False)
-        group_roles = {
-            name: role.value
-            for name, role in get_effective_roles_in_groups(
-                db, user_id, [row[0] for row in memberships], memberships=memberships
-            ).items()
-        }
-        accessible_group_names = list(group_roles)
-
-        accessible_group_namespaces = {}
-        if accessible_group_names:
-            accessible_group_namespaces = {
-                ns.name: ns
-                for ns in db.query(Namespace)
-                .filter(
-                    Namespace.name.in_(accessible_group_names),
-                    Namespace.is_active == True,
-                )
-                .all()
-            }
-
-        accessible_groups = [
-            group_name
-            for group_name in accessible_group_names
-            if accessible_group_namespaces.get(group_name) is None
-            or accessible_group_namespaces[group_name].level
-            != GroupLevel.organization.value
-        ]
+        # The permission context already includes inherited roles and excludes
+        # organization namespaces. Memberships alone omit accessible subgroups.
+        group_roles = permission_context.group_roles
         shared_group_names = list(
             dict.fromkeys(kb.namespace for kb in shared_group_kbs)
         )
-        grouped_namespace_names = list(dict.fromkeys(accessible_groups))
 
-        # 4. Get ALL group knowledge bases in ONE query (key optimization)
+        # Apply the same direct-access policy before loading group libraries.
         group_kbs: list[Kind] = []
-        if accessible_groups:
+        if group_roles:
+            group_query = db.query(Kind).filter(
+                Kind.kind == "KnowledgeBase",
+                Kind.is_active.is_(True),
+                Kind.namespace.in_(list(group_roles)),
+            )
             group_kbs = (
-                db.query(Kind)
-                .filter(
-                    Kind.kind == "KnowledgeBase",
-                    Kind.is_active == True,
-                    Kind.namespace.in_(accessible_groups),
-                )
+                apply_direct_access_filter(db, group_query, user_id, permission_context)
                 .order_by(Kind.updated_at.desc())
                 .all()
-            )
-            group_kbs = filter_directly_accessible_knowledge_bases(
-                db, group_kbs, user_id, permission_context
             )
         group_kb_map = {kb.id: kb for kb in group_kbs}
 
         remaining_shared_group_kbs: list[Kind] = []
         for kb in shared_group_kbs:
-            if kb.namespace in accessible_groups:
+            if kb.namespace in group_roles:
                 group_kb_map[kb.id] = kb
             else:
                 remaining_shared_group_kbs.append(kb)
@@ -3430,6 +3390,19 @@ class KnowledgeService:
             .first()
         )
 
+        # Preserve directly joined groups even when empty. Add inherited
+        # groups only when a visible library belongs or is shared to them.
+        groups_map: dict[str, list[Kind]] = {
+            name: [] for name, *_ in memberships if name in group_roles
+        }
+        for kb in group_kbs:
+            groups_map.setdefault(kb.namespace, []).append(kb)
+        for kb in shared_into_group_kbs:
+            target_groups = entity_member_group_map.get(kb.id, [])
+            for target_group in target_groups:
+                if target_group in group_roles:
+                    groups_map.setdefault(target_group, []).append(kb)
+
         # 6. Batch fetch metadata
         (
             document_counts,
@@ -3447,7 +3420,7 @@ class KnowledgeService:
             shared_kb_inviter_map,
             entity_member_inviter_map,
             remaining_shared_group_kbs,
-            accessible_groups,
+            list(groups_map),
             shared_group_names,
         )
 
@@ -3483,21 +3456,8 @@ class KnowledgeService:
             db=db,
         )
 
-        # Build groups section - group KBs by namespace in memory
-        groups_map: dict[str, list[Kind]] = {}
-        for kb in group_kbs:
-            groups_map.setdefault(kb.namespace, []).append(kb)
-        for kb in shared_into_group_kbs:
-            target_groups = entity_member_group_map.get(kb.id, [])
-            for target_group in target_groups:
-                groups_map.setdefault(target_group, []).append(kb)
-
         groups = KnowledgeService._build_groups_section(
-            grouped_namespace_names=grouped_namespace_names,
             groups_map=groups_map,
-            group_kbs=group_kbs,
-            shared_into_group_kbs=shared_into_group_kbs,
-            entity_member_group_map=entity_member_group_map,
             entity_member_role_map=entity_member_role_map,
             entity_member_inviter_map=entity_member_inviter_map,
             shared_kb_roles=shared_kb_roles,
