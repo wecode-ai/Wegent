@@ -41,7 +41,10 @@ mod runtime_work_transcript_access;
 mod runtime_work_transcript_request;
 mod runtime_work_transcript_response;
 mod runtime_work_transcript_transfer;
+mod subscription_rpc;
 mod workspace_prepare;
+
+pub use subscription_rpc::SubscriptionRpc;
 
 pub use mcp_app_ownership::Ownership;
 pub use runtime_auth_sync::replace_codex_auth;

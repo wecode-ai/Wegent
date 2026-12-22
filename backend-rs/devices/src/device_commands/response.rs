@@ -30,6 +30,23 @@ pub struct DeviceCommandResponse {
     stderr_truncated: bool,
 }
 
+impl DeviceCommandResponse {
+    /// Move the confirmed Runtime receipt directly into the public command envelope.
+    pub fn runtime_receipt(stdout: Value, elapsed: std::time::Duration) -> Self {
+        Self {
+            success: true,
+            exit_code: Some(0),
+            stdout,
+            stderr: String::new(),
+            duration: elapsed.as_secs_f64(),
+            timed_out: false,
+            error: None,
+            stdout_truncated: false,
+            stderr_truncated: false,
+        }
+    }
+}
+
 /// `DeviceCommandResponse(**result)`.
 pub fn response_from_result(
     result: Map<String, Value>,

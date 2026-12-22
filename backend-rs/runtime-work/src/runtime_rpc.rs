@@ -149,7 +149,7 @@ fn rpc_route_error(
 
 /// `_normalize_timeout`: an unreadable, non-positive or absent value is the 30 s
 /// default, and every accepted value is capped at 600 s.
-fn normalize_timeout(timeout_seconds: i64) -> i64 {
+pub(super) fn normalize_timeout(timeout_seconds: i64) -> i64 {
     if timeout_seconds <= 0 {
         DEFAULT_TIMEOUT_SECONDS
     } else {
@@ -180,20 +180,19 @@ pub(crate) async fn resolve_route(
             submitted_device_id,
         )));
     };
-    online_route(app, user_id, identity)
+    online_route(app.transport, user_id, identity)
         .await
         .map_err(|error| *error)
 }
 
 pub(crate) async fn online_route(
-    app: &RuntimeRequestServices<'_>,
+    transport: crate::RuntimeRpcServices<'_>,
     user_id: i64,
     identity: crate::device_identity::RuntimeRouteIdentity,
 ) -> Result<Route, Box<CallFailure>> {
-    let online =
-        read_online_state::<Value>(app.transport.redis, user_id, &identity.runtime_device_id)
-            .await
-            .map_err(|_| CallFailure::Internal)?;
+    let online = read_online_state::<Value>(transport.redis, user_id, &identity.runtime_device_id)
+        .await
+        .map_err(|_| CallFailure::Internal)?;
     let device = &identity.logical_device_id;
     let unavailable = |code: &str, reason: &str| {
         let message = format!("Device '{device}' {reason}");

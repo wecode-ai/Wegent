@@ -208,6 +208,7 @@ impl AppState {
 
     pub(crate) fn devices_state(&self) -> wegent_devices::DevicesState {
         wegent_devices::DevicesState {
+            subscription_rpc: &wegent_runtime_work::SubscriptionRpc,
             capacity_probe: Arc::new(crate::runtime_work::CapacityProbe(self.auth.clone())),
             mysql: self.mysql.clone(),
             redis: self.redis.clone(),

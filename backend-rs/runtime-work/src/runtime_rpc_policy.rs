@@ -312,6 +312,8 @@ mod tests {
         }
         for method in [
             "runtime.stand_in.binding",
+            "runtime.connections.subscriptions.cancel",
+            "runtime.connections.observations.refresh",
             "runtime.connections.host",
             "runtime.connections.cli",
             "runtime.connections.mcp",

@@ -34,7 +34,7 @@ pub async fn replace_codex_auth(
     if identity.logical_device_id != device_id {
         return Err(unavailable());
     }
-    let route = runtime_rpc::online_route(app, user_id, identity)
+    let route = runtime_rpc::online_route(app.transport, user_id, identity)
         .await
         .map_err(|_| unavailable())?;
     runtime_rpc_policy::authorize(&route, REPLACE, false).ok_or_else(unavailable)?;
