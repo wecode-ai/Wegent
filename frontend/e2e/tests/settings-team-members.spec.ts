@@ -46,7 +46,7 @@ test('keeps a new member after editing its prompt, saving the agent, and reloadi
     await expect(dialog.getByTestId(`pipeline-member-row-${leader.id}`)).toBeVisible()
 
     await dialog.getByTestId(`member-row-header-${member.id}`).click()
-    await dialog.locator('button:has(svg.lucide-chevron-right)').click()
+    await dialog.getByTestId('transfer-move-right').click()
     await expect(dialog.getByTestId(`pipeline-member-row-${member.id}`)).toBeVisible()
     await dialog.getByTestId(`edit-bot-button-${member.id}`).click()
 

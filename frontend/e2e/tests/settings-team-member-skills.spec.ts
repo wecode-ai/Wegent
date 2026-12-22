@@ -280,7 +280,7 @@ test('member edit and same-namespace clones keep group Skill authority and persi
     await expect(drawer).toBeHidden()
 
     await dialog.getByTestId('member-row-header-' + cloneId).click()
-    await dialog.locator('button:has(svg.lucide-chevron-right)').click()
+    await dialog.getByTestId('transfer-move-right').click()
     await expect(dialog.getByTestId('pipeline-member-row-' + cloneId)).toBeVisible()
     const teamSaved = page.waitForResponse(
       response =>
