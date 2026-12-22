@@ -14,7 +14,7 @@ use std::{
 use serde_json::Value;
 use tokio::{process::Command, time};
 
-use crate::process_environment;
+use crate::{local::native_git::clear_local_git_env, process_environment};
 
 pub(crate) const GIT_CURRENT_BRANCH_ARGV: &[&str] =
     &["git", "symbolic-ref", "--quiet", "--short", "HEAD"];
@@ -131,7 +131,7 @@ impl CommandHandler {
                 )
             )
         {
-            clear_git_repository_environment(&mut command);
+            clear_local_git_env(command.as_std_mut());
         }
         log_directory_command_phase(&request, "environment_ready", started_at);
         if let Some(cwd) = request.cwd.as_deref() {
@@ -216,12 +216,6 @@ impl CommandHandler {
     }
 }
 
-fn clear_git_repository_environment(command: &mut Command) {
-    for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CONFIG"] {
-        command.env_remove(key);
-    }
-}
-
 pub(crate) fn strip_http_userinfo(value: &str) -> Option<String> {
     if let Ok(mut url) = url::Url::parse(value.trim()) {
         if matches!(url.scheme(), "http" | "https") {
@@ -271,7 +265,7 @@ async fn execute_git_push_remote_url(
             .current_dir(request.cwd.as_deref().expect("validated workspace"))
             .stdin(Stdio::null())
             .kill_on_drop(true);
-        clear_git_repository_environment(&mut command);
+        clear_local_git_env(command.as_std_mut());
         async move { command.output().await }
     };
     let read = async {
@@ -514,12 +508,11 @@ mod tests {
 
         let workspace = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
-            let status = Command::new("git")
+            let mut command = Command::new("git");
+            super::clear_local_git_env(&mut command);
+            let status = command
                 .args(args)
                 .current_dir(workspace.path())
-                .env_remove("GIT_DIR")
-                .env_remove("GIT_WORK_TREE")
-                .env_remove("GIT_COMMON_DIR")
                 .status()
                 .unwrap();
             assert!(status.success());
@@ -534,7 +527,11 @@ mod tests {
                 command: argv.join(" "),
                 argv: argv.map(str::to_owned).to_vec(),
                 cwd: Some(workspace.path().to_string_lossy().into_owned()),
-                env: [("GIT_DIR".to_owned(), "foreign-git-dir".to_owned())].into(),
+                env: [
+                    ("GIT_DIR".to_owned(), "foreign-git-dir".to_owned()),
+                    ("GIT_INDEX_FILE".to_owned(), "foreign-index".to_owned()),
+                ]
+                .into(),
                 timeout_seconds: 10.0,
                 max_output_bytes: 4096,
             })
