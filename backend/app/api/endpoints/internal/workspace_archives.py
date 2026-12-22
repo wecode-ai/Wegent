@@ -66,7 +66,11 @@ def _get_active_task(db: Session, task_id: int) -> TaskResource:
     return task
 
 
-@router.post("/{task_id}/archive", response_model=ManualArchiveResponse)
+# @router.post(
+#     "/{task_id}/archive",
+#     response_model=ManualArchiveResponse,
+#     dependencies=[Depends(verify_internal_service_token)],
+# )
 async def archive_task_workspace(
     task_id: int,
     db: Session = Depends(get_db),
@@ -145,11 +149,11 @@ async def archive_sandbox_workspace(
     return SandboxArchiveResponse(task_id=task_id, archive=archive_info)
 
 
-@router.get(
-    "/{task_id}/download-url",
-    response_model=ArchiveDownloadUrlResponse,
-    dependencies=[Depends(verify_internal_service_token)],
-)
+# @router.get(
+#     "/{task_id}/download-url",
+#     response_model=ArchiveDownloadUrlResponse,
+#     dependencies=[Depends(verify_internal_service_token)],
+# )
 async def get_workspace_archive_download_url(
     task_id: int,
     storage_key: str | None = None,

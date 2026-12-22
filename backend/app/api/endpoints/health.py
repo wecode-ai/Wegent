@@ -46,7 +46,7 @@ async def health(socketio: bool = False) -> dict[str, str]:
     return {"status": "healthy"}
 
 
-@standalone_route(router.get("/health"))
+# @standalone_route(router.get("/health"))
 def health_check(db: Session = Depends(get_db)):
     """
     This endpoint checks if the application is alive and responding.
@@ -67,7 +67,7 @@ def health_check(db: Session = Depends(get_db)):
         return {"status": "unhealthy", "database": "error", "error": str(e)}
 
 
-@standalone_route(router.get("/ready"))
+# @standalone_route(router.get("/ready"))
 def readiness_check(response: Response, db: Session = Depends(get_db)):
     """
     This endpoint checks if the application is ready to receive traffic.
@@ -109,7 +109,7 @@ def readiness_check(response: Response, db: Session = Depends(get_db)):
         }
 
 
-@standalone_route(router.post("/shutdown/initiate"))
+# @standalone_route(router.post("/shutdown/initiate"))
 async def initiate_shutdown():
     """
     Manually initiate graceful shutdown.
@@ -141,7 +141,7 @@ async def initiate_shutdown():
     }
 
 
-@standalone_route(router.get("/shutdown/status"))
+# @standalone_route(router.get("/shutdown/status"))
 def shutdown_status(response: Response):
     """
     Report whether this instance can accept traffic.
@@ -161,7 +161,7 @@ def shutdown_status(response: Response):
     return {"is_shutting_down": False}
 
 
-@standalone_route(router.post("/shutdown/wait"))
+# @standalone_route(router.post("/shutdown/wait"))
 async def wait_for_shutdown():
     """
     Wait for all active streams to complete during graceful shutdown.
@@ -225,7 +225,7 @@ async def wait_for_shutdown():
         }
 
 
-@standalone_route(router.post("/shutdown/reset"))
+# @standalone_route(router.post("/shutdown/reset"))
 def reset_shutdown():
     """
     Reset shutdown state to restore normal operation.

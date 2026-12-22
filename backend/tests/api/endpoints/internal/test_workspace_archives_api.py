@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
 from app.models.task import TaskResource
 from app.models.user import User
@@ -21,6 +22,27 @@ from app.services.workspace_archive import archive_service, archive_storage_serv
 pytestmark = pytest.mark.usefixtures("python_reference_routes")
 
 ACTIVE_TASK_STATES = [TaskResource.STATE_ACTIVE, TaskResource.STATE_SUBSCRIPTION]
+
+
+@pytest.fixture
+def archive_client(
+    test_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> TestClient:
+    monkeypatch.setattr(settings, "INTERNAL_SERVICE_TOKEN", "archive-test-token")
+    test_client.headers["Authorization"] = "Bearer archive-test-token"
+    return test_client
+
+
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer invalid"}])
+def test_manual_archive_requires_internal_token(
+    test_client: TestClient, monkeypatch: pytest.MonkeyPatch, headers: dict[str, str]
+) -> None:
+    monkeypatch.setattr(settings, "INTERNAL_SERVICE_TOKEN", "archive-test-token")
+    response = test_client.post(
+        "/api/internal/workspace-archives/1/archive", headers=headers
+    )
+    assert response.status_code == 401
+    assert response.headers["WWW-Authenticate"] == "Bearer"
 
 
 def _create_task(
@@ -90,7 +112,7 @@ def _create_subtask(
 
 @pytest.mark.parametrize("task_state", ACTIVE_TASK_STATES)
 def test_manual_archive_endpoint_updates_task_archive(
-    test_client: TestClient,
+    archive_client: TestClient,
     test_db: Session,
     test_user: User,
     mocker,
@@ -132,7 +154,9 @@ def test_manual_archive_endpoint_updates_task_archive(
         ),
     )
 
-    response = test_client.post(f"/api/internal/workspace-archives/{task.id}/archive")
+    response = archive_client.post(
+        f"/api/internal/workspace-archives/{task.id}/archive"
+    )
 
     assert response.status_code == 200
     payload = response.json()
@@ -164,7 +188,7 @@ def test_manual_archive_endpoint_updates_task_archive(
 
 @pytest.mark.parametrize("task_state", ACTIVE_TASK_STATES)
 def test_manual_archive_endpoint_returns_404_without_executor(
-    test_client: TestClient,
+    archive_client: TestClient,
     test_db: Session,
     test_user: User,
     task_state: int,
@@ -173,7 +197,9 @@ def test_manual_archive_endpoint_returns_404_without_executor(
         test_db, task_id=1386, user_id=test_user.id, is_active=task_state
     )
 
-    response = test_client.post(f"/api/internal/workspace-archives/{task.id}/archive")
+    response = archive_client.post(
+        f"/api/internal/workspace-archives/{task.id}/archive"
+    )
 
     assert response.status_code == 404
     assert response.json()["detail"] == "No active executor found for task"
@@ -261,7 +287,7 @@ def test_empty_sandbox_archive_preserves_previous_backup(
 )
 @pytest.mark.parametrize("operation", ["archive", "archive-sandbox"])
 def test_archive_operations_reject_inactive_tasks(
-    test_client: TestClient,
+    archive_client: TestClient,
     test_db: Session,
     test_user: User,
     task_state: int,
@@ -271,7 +297,7 @@ def test_archive_operations_reject_inactive_tasks(
         test_db, task_id=1505, user_id=test_user.id, is_active=task_state
     )
 
-    response = test_client.post(
+    response = archive_client.post(
         f"/api/internal/workspace-archives/{task.id}/{operation}",
         json={"executor_name": "sandbox-1505", "executor_namespace": "default"},
     )

@@ -161,10 +161,10 @@ def _event_view(event: ProjectIncomingEvent) -> ProjectIncomingEventView:
     )
 
 
-@router.get(
-    "/event-sources/catalog",
-    response_model=list[ProjectEventSourceCatalogItem],
-)
+# @router.get(
+#     "/event-sources/catalog",
+#     response_model=list[ProjectEventSourceCatalogItem],
+# )
 def get_event_source_catalog() -> list[ProjectEventSourceCatalogItem]:
     return [
         ProjectEventSourceCatalogItem.model_validate(item)
@@ -172,10 +172,10 @@ def get_event_source_catalog() -> list[ProjectEventSourceCatalogItem]:
     ]
 
 
-@router.get(
-    "/{project_id}/incoming-hooks",
-    response_model=list[ProjectIncomingHookView],
-)
+# @router.get(
+#     "/{project_id}/incoming-hooks",
+#     response_model=list[ProjectIncomingHookView],
+# )
 def list_incoming_hooks(
     project_id: str,
     request: Request,
@@ -188,11 +188,11 @@ def list_incoming_hooks(
     ]
 
 
-@router.post(
-    "/{project_id}/incoming-hooks",
-    response_model=ProjectIncomingHookView,
-    status_code=status.HTTP_201_CREATED,
-)
+# @router.post(
+#     "/{project_id}/incoming-hooks",
+#     response_model=ProjectIncomingHookView,
+#     status_code=status.HTTP_201_CREATED,
+# )
 def create_incoming_hook(
     project_id: str,
     values: ProjectIncomingHookCreate,
@@ -210,10 +210,10 @@ def create_incoming_hook(
     return _view(request, hook)
 
 
-@router.patch(
-    "/{project_id}/incoming-hooks/{hook_id}",
-    response_model=ProjectIncomingHookView,
-)
+# @router.patch(
+#     "/{project_id}/incoming-hooks/{hook_id}",
+#     response_model=ProjectIncomingHookView,
+# )
 def update_incoming_hook(
     project_id: str,
     hook_id: str,
@@ -233,10 +233,10 @@ def update_incoming_hook(
     return _view(request, hook)
 
 
-@router.post(
-    "/{project_id}/incoming-hooks/{hook_id}/rotate",
-    response_model=ProjectIncomingHookView,
-)
+# @router.post(
+#     "/{project_id}/incoming-hooks/{hook_id}/rotate",
+#     response_model=ProjectIncomingHookView,
+# )
 def rotate_incoming_hook(
     project_id: str,
     hook_id: str,
@@ -250,10 +250,10 @@ def rotate_incoming_hook(
     return _view(request, hook)
 
 
-@router.delete(
-    "/{project_id}/incoming-hooks/{hook_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
+# @router.delete(
+#     "/{project_id}/incoming-hooks/{hook_id}",
+#     status_code=status.HTTP_204_NO_CONTENT,
+# )
 def delete_incoming_hook(
     project_id: str,
     hook_id: str,
@@ -268,10 +268,10 @@ def delete_incoming_hook(
     )
 
 
-@router.get(
-    "/{project_id}/incoming-hooks/{hook_id}/events",
-    response_model=list[ProjectIncomingEventView],
-)
+# @router.get(
+#     "/{project_id}/incoming-hooks/{hook_id}/events",
+#     response_model=list[ProjectIncomingEventView],
+# )
 def list_incoming_events(
     project_id: str,
     hook_id: str,
@@ -291,14 +291,14 @@ def list_incoming_events(
     ]
 
 
-@standalone_route(
-    public_router.post(
-        "/{token}",
-        response_model=ProjectIncomingReceipt,
-        status_code=status.HTTP_202_ACCEPTED,
-        name="receive_project_incoming_hook",
-    )
-)
+# @standalone_route(
+#     public_router.post(
+#         "/{token}",
+#         response_model=ProjectIncomingReceipt,
+#         status_code=status.HTTP_202_ACCEPTED,
+#         name="receive_project_incoming_hook",
+#     )
+# )
 async def receive_project_incoming_hook(
     token: str,
     request: Request,

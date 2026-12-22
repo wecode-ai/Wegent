@@ -20,6 +20,8 @@ from app.models.knowledge import KnowledgeDocument
 from app.models.user import User
 from app.services.context import context_service
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 ORIGINAL_BYTES = b"original-document-bytes"
 
 
